@@ -87,8 +87,18 @@ public final class EntityPolicy {
   /** REVIEW M8: "≤3 attempts with backoff per (type, beacon), then stop for that beacon". */
   public static final int MAX_ATTEMPTS_PER_BEACON = FileBeaconLedger.MAX_ATTEMPTS_BEFORE_EXHAUSTED;
 
-  /** REVIEW M8: "disable after two consecutive 500s on the same entity". */
-  public static final int CONSECUTIVE_5XX_DISABLE_THRESHOLD = 2;
+  /**
+   * REVIEW M8: "disable after two consecutive 500s on the same entity". Plan §8 item 7 / REVIEW
+   * round-4 (Medium): <b>exactly</b> HTTP 500, not any 5xx — 502/503/504 are counted for metrics
+   * only ({@link MithrilMetrics}'s {@code SERVER_ERROR_5XX} bucket), never for this policy decision.
+   * M8's own rationale is specific: 500 is the aggregator's own rejection of an invalid signature
+   * (upstream {@code signatures_routes.rs:136-139}, {@code Some(_) | None => reply::server_error}) —
+   * "the only live negative signal" — while 502/503/504 come from the edge/proxy during an outage
+   * and carry no information about the message itself. Narrowing to exactly 500 means a transient
+   * infrastructure blip (a run of 502/503/504s) can never auto-disable an entity for the ~3 epochs
+   * (~15 days) {@link #DEFAULT_CLEAN_MATCHES_TO_REENABLE} would otherwise cost to recover from.
+   */
+  public static final int CONSECUTIVE_500_DISABLE_THRESHOLD = 2;
 
   /**
    * MW1's own judgment call (REVIEW names no concrete {@code N}; see the class javadoc): how many
@@ -111,7 +121,7 @@ public final class EntityPolicy {
   private static final class EntityState {
     volatile boolean disabled;
     volatile String disabledReason = "";
-    final AtomicInteger consecutive5xx = new AtomicInteger();
+    final AtomicInteger consecutive500 = new AtomicInteger();
     final AtomicInteger cleanShadowMatches = new AtomicInteger();
   }
 
@@ -216,19 +226,30 @@ public final class EntityPolicy {
 
   /**
    * Report one HTTP response's status for {@code kind} (plan §5 MW1 "per-entity counters
-   * 201/202/410/400/404/5xx"). A 5xx increments the consecutive-5xx counter, auto-disabling at
-   * {@link #CONSECUTIVE_5XX_DISABLE_THRESHOLD}; anything else resets that counter to 0 — only
-   * <b>consecutive</b> 5xx responses count (REVIEW).
+   * 201/202/410/400/404/5xx"). Exactly 500 increments the consecutive-500 counter, auto-disabling at
+   * {@link #CONSECUTIVE_500_DISABLE_THRESHOLD}; any other status resets that counter to 0 — only
+   * <b>consecutive</b> 500s count (REVIEW).
+   *
+   * <p><b>Plan §8 item 7 / REVIEW round-4 (Medium) — 502/503/504 are deliberately inert here.</b>
+   * They are neither counted toward the consecutive-500 disable threshold NOR treated as a "the
+   * problem went away" reset: {@link #CONSECUTIVE_500_DISABLE_THRESHOLD}'s javadoc explains why they
+   * carry no information about the message either way. {@link MithrilMetrics#recordResponse} still
+   * buckets every 5xx (incl. these) into {@code SERVER_ERROR_5XX} for observability — that is
+   * counting, not policy, and is this policy's caller's job, not this method's.
    */
   public void onHttpStatus(SignedEntityKind kind, int statusCode) {
     EntityState state = entities.get(kind);
-    if (statusCode >= 500 && statusCode < 600) {
-      int consecutive = state.consecutive5xx.incrementAndGet();
-      if (consecutive >= CONSECUTIVE_5XX_DISABLE_THRESHOLD) {
-        disable(kind, "two consecutive HTTP 5xx responses (REVIEW M8)");
+    if (statusCode == 500) {
+      int consecutive = state.consecutive500.incrementAndGet();
+      if (consecutive >= CONSECUTIVE_500_DISABLE_THRESHOLD) {
+        disable(kind, "two consecutive HTTP 500 responses (REVIEW M8)");
       }
-    } else {
-      state.consecutive5xx.set(0);
+    } else if (statusCode < 500 || statusCode >= 600) {
+      // A non-5xx (success, or a 4xx client-side terminal) is real evidence the entity is working
+      // again -- reset. A 502/503/504, by contrast, is left alone: neither evidence of success (so
+      // it must not reset) nor evidence of a bad signature (so it must not count either) -- see the
+      // class-level rationale above.
+      state.consecutive500.set(0);
     }
   }
 
@@ -297,7 +318,7 @@ public final class EntityPolicy {
     boolean wasDisabled = state.disabled;
     state.disabled = false;
     state.disabledReason = "";
-    state.consecutive5xx.set(0);
+    state.consecutive500.set(0);
     state.cleanShadowMatches.set(0);
     if (wasDisabled) {
       LOG.log(Level.INFO, "mithril: re-enabling " + kind.wireTag() + ": " + reason);

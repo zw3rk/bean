@@ -128,11 +128,35 @@ final class EntityPolicyTest {
     assertTrue(policy.isEnabled(SignedEntityKind.CARDANO_TRANSACTIONS));
   }
 
+  // twoConsecutive5xxAutoDisable (500, 503 -> disabled) removed: plan section 8 item 7 / REVIEW
+  // round-4 (Medium) narrows the policy to exactly HTTP 500, not any 5xx, so that input would no
+  // longer disable. Replaced by twoConsecutiveFiveHundredsAutoDisable (500, 500) and
+  // fiveZeroThreeThenFiveHundredDoesNotAutoDisable (503, 500) below, which test the corrected
+  // semantics directly instead of asserting the rejected behaviour.
+
   @Test
-  void twoConsecutive5xxAutoDisable() {
+  void fiveZeroThreeThenFiveHundredDoesNotAutoDisable() {
+    // Plan section 8 item 7 / REVIEW round-4 (Medium): only HTTP 500 counts toward the
+    // two-consecutive auto-disable; 502/503/504 are counted for metrics only (MithrilMetrics'
+    // SERVER_ERROR_5XX bucket), never for this policy decision -- REVIEW M8's own rationale is that
+    // 500 is the aggregator's own rejection of an invalid signature (the only live negative signal),
+    // while 502/503/504 come from the edge/proxy during an outage and carry no information about
+    // the message itself.
+    EntityPolicy policy = new EntityPolicy(ledger());
+    policy.onHttpStatus(SignedEntityKind.CARDANO_TRANSACTIONS, 503);
+    policy.onHttpStatus(SignedEntityKind.CARDANO_TRANSACTIONS, 500);
+    assertTrue(
+        policy.isEnabled(SignedEntityKind.CARDANO_TRANSACTIONS),
+        "a 503 followed by a single 500 is only ONE real (counted) 500 -- must not disable");
+  }
+
+  @Test
+  void twoConsecutiveFiveHundredsAutoDisable() {
+    // Plan section 8 item 7 / REVIEW round-4 (Medium): two real, consecutive HTTP 500s (not any
+    // 5xx) auto-disable.
     EntityPolicy policy = new EntityPolicy(ledger());
     policy.onHttpStatus(SignedEntityKind.CARDANO_TRANSACTIONS, 500);
-    policy.onHttpStatus(SignedEntityKind.CARDANO_TRANSACTIONS, 503);
+    policy.onHttpStatus(SignedEntityKind.CARDANO_TRANSACTIONS, 500);
     assertFalse(policy.isEnabled(SignedEntityKind.CARDANO_TRANSACTIONS));
   }
 
@@ -179,10 +203,12 @@ final class EntityPolicyTest {
 
   @Test
   void cleanMatchesBankedBeforeAFiveHundredDisableDoNotCarryOverTheReenable() {
-    // Supervisor review (this round): 5 MATCHes, then 2 consecutive 5xx (entity disabled), then 1
-    // MATCH must NOT re-enable — the clean-match count banked before the 5xx disable must not carry
+    // Supervisor review (round 2): 5 MATCHes, then 2 consecutive 500s (entity disabled), then 1
+    // MATCH must NOT re-enable — the clean-match count banked before the 500 disable must not carry
     // over, the same way a MISMATCH already resets it. Only disable() resetting the counter (not
     // just the MISMATCH branch) makes this true for every path that can disable an entity.
+    // Round-4: the two 5xx are now exactly 500 (plan section 8 item 7 / REVIEW round-4 (Medium):
+    // only HTTP 500 counts toward the auto-disable threshold -- 503 would no longer trigger it).
     EntityPolicy policy = new EntityPolicy(ledger(), Clock.systemUTC(), a -> 30, 3);
     SignedEntityKind kind = SignedEntityKind.CARDANO_TRANSACTIONS;
     for (int i = 0; i < 5; i++) {
@@ -190,26 +216,26 @@ final class EntityPolicyTest {
     }
     assertTrue(policy.isEnabled(kind), "5 matches alone must never disable an entity");
     policy.onHttpStatus(kind, 500);
-    policy.onHttpStatus(kind, 503);
-    assertFalse(policy.isEnabled(kind), "two consecutive 5xx must disable the entity");
+    policy.onHttpStatus(kind, 500);
+    assertFalse(policy.isEnabled(kind), "two consecutive HTTP 500s must disable the entity");
     policy.onShadowResult(kind, ShadowComparator.Verdict.MATCH);
     assertFalse(
         policy.isEnabled(kind),
-        "1 fresh match after a 5xx disable must not re-enable; banked pre-disable matches must not"
+        "1 fresh match after a 500 disable must not re-enable; banked pre-disable matches must not"
             + " carry over");
   }
 
   @Test
   void msdIsExemptFromTwoConsecutiveFiveHundredsAutoDisable() {
-    // Supervisor review (this round, #2): plan §2 decision 5 ("MSD and forging are never
+    // Supervisor review (round 3, #2): plan §2 decision 5 ("MSD and forging are never
     // affected") was only javadoc, relying on no caller ever invoking this policy for MSD. Make it
-    // true in code: the same two-consecutive-5xx sequence that disables every other entity
-    // (twoConsecutive5xxAutoDisable above) must be a no-op for MSD.
+    // true in code: the same two-consecutive-500 sequence that disables every other entity
+    // (twoConsecutiveFiveHundredsAutoDisable above) must be a no-op for MSD.
     EntityPolicy policy = new EntityPolicy(ledger());
     SignedEntityKind msd = SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION;
     policy.onHttpStatus(msd, 500);
-    policy.onHttpStatus(msd, 503);
-    assertTrue(policy.isEnabled(msd), "plan §2.5: two consecutive 5xx must never disable MSD");
+    policy.onHttpStatus(msd, 500);
+    assertTrue(policy.isEnabled(msd), "plan §2.5: two consecutive HTTP 500s must never disable MSD");
     assertEquals(
         EntityPolicy.Admission.PROCEED,
         policy.admit(new Beacon.MithrilStakeDistribution(659)),
