@@ -266,8 +266,9 @@ final class VolatileTxTail {
    * the UTF-8 bytes of its lowercase-hex string (draft §3.2 "Leaf = UTF-8 of the lowercase-hex tx
    * hash"), ordered {@code (block_number, transaction_hash)} — <b>lexicographically by the hex
    * string</b> within a block, not by in-block position (verified against the real range
-   * [14022495,14022510): {@code U:…/query/cardano_transaction/get_cardano_transaction.rs:47-58,81},
-   * and reproduced byte-exactly against the published sub-proof root by {@code
+   * [14022495,14022510): {@code
+   * internal/mithril-persistence/src/database/query/cardano_transaction/get_cardano_transaction.rs:47-58,81 @
+   * 3f6cb73f}, and reproduced byte-exactly against the published sub-proof root by {@code
    * CtxRealDataVectorTest}).
    */
   static List<byte[]> leavesFor(List<BlockSource> blocksInRange) {
