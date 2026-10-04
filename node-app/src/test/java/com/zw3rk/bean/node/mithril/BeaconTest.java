@@ -35,9 +35,10 @@ final class BeaconTest {
 
   // The real shapes, verbatim (interface freeze S0 reads the saved aggregator responses directly;
   // MW6 owns the committed shared vectors under src/test/resources/mithril/vectors/*, plan §5).
-  // MSD's signed_entity_type is pinned against a real mainnet certificate (REVIEW fix: the saved
-  // mainnet-certificates.json listing carries no MithrilStakeDistribution entry — only CSD/CDB/CTx
-  // — so this is NOT one of those; it is GET /certificate/{hash} for the certificate_hash the
+  // CSD/MSD provenance (REVIEW, corrected twice now): the saved mainnet-certificates.json listing
+  // carries no CardanoStakeDistribution and no MithrilStakeDistribution entry — only CDB/CTx — so
+  // neither of those is "one of those". CSD is real, from data/mithril/mainnet-cert-csd-658.json
+  // (epoch 659's CSD-658 cert). MSD is GET /certificate/{hash} for the certificate_hash the
   // mainnet-artifact_mithril-stake-distributions.json listing's epoch-659 entry names, fetched
   // read-only 2026-10-04 and saved at data/mithril/mainnet-cert-msd-659.json: {"epoch":659,
   // "hash":"5baac7b9f...","signed_entity_type":{"MithrilStakeDistribution":659}}).
