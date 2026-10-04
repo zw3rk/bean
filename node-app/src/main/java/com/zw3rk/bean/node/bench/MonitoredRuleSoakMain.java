@@ -77,6 +77,11 @@ import java.util.Optional;
  *   --sigma-out &lt;file&gt; optional per-boundary sigma dump ({@link SigmaOracleCapture})
  *   --sigma-watch &lt;file&gt; optional credentials ({@code key:<hex>} / {@code script:<hex>}, one
  *                       per line) whose credit and balance each sigma row records
+ *   --csd-vector &lt;file&gt; optional published CardanoStakeDistribution(E) ({@code
+ *                       csd-E-stake-distribution.json}): when the replay crosses the boundary into
+ *                       E+1, bean's mark and its Mithril root are asserted against it (H1, {@link
+ *                       CsdBoundaryCheck}); a mismatch makes the soak exit 1
+ *   --csd-root &lt;hex&gt;    optional certificate root the vector's root must also equal
  * </pre>
  */
 public final class MonitoredRuleSoakMain {
@@ -94,6 +99,8 @@ public final class MonitoredRuleSoakMain {
     Path work = null;
     Path sigmaOut = null;
     Path sigmaWatch = null;
+    Path csdVector = null;
+    String csdRoot = null;
     String network = "preview";
     for (int i = 0; i + 1 < args.length; i += 2) {
       switch (args[i]) {
@@ -104,6 +111,8 @@ public final class MonitoredRuleSoakMain {
         case "--network" -> network = args[i + 1];
         case "--sigma-out" -> sigmaOut = Path.of(args[i + 1]);
         case "--sigma-watch" -> sigmaWatch = Path.of(args[i + 1]);
+        case "--csd-vector" -> csdVector = Path.of(args[i + 1]);
+        case "--csd-root" -> csdRoot = args[i + 1];
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -111,7 +120,8 @@ public final class MonitoredRuleSoakMain {
       LOG.log(
           System.Logger.Level.WARNING,
           "usage: monitoredSoak --snapshot <dir> --chunks <dir> --network <net> --out <report.json>"
-              + " [--work <dir>] [--sigma-out <sigma.json>] [--sigma-watch <credentials>]");
+              + " [--work <dir>] [--sigma-out <sigma.json>] [--sigma-watch <credentials>]"
+              + " [--csd-vector <csd-E.json> [--csd-root <hex>]]");
       System.exit(2);
       return;
     }
@@ -122,7 +132,7 @@ public final class MonitoredRuleSoakMain {
     NativeCrypto.requireLibsodiumEd25519();
     NativeCrypto.installLibsodiumBlake2b();
     List<Credential> watch = sigmaWatch == null ? List.of() : watchList(sigmaWatch);
-    int code = run(snapshot, chunks, network, out, work, sigmaOut, watch);
+    int code = run(snapshot, chunks, network, out, work, sigmaOut, watch, csdVector, csdRoot);
     System.exit(code);
   }
 
@@ -155,6 +165,20 @@ public final class MonitoredRuleSoakMain {
       Path work,
       Path sigmaOut,
       List<Credential> sigmaWatch)
+      throws IOException {
+    return run(snapshot, chunks, network, out, work, sigmaOut, sigmaWatch, null, null);
+  }
+
+  static int run(
+      Path snapshot,
+      Path chunks,
+      String network,
+      Path out,
+      Path work,
+      Path sigmaOut,
+      List<Credential> sigmaWatch,
+      Path csdVector,
+      String csdRoot)
       throws IOException {
     Path ledgerDir = ledgerDir(snapshot);
     byte[] stateBytes = Files.readAllBytes(ledgerDir.resolve("state"));
@@ -208,7 +232,22 @@ public final class MonitoredRuleSoakMain {
       if (sigmaOut != null) {
         sigma = new SigmaOracleCapture.Recorder(ledger);
         sigma.watchCredentials(sigmaWatch);
-        ledger.setEpochBoundaryObserver(sigma);
+      }
+      // H1 on the soak cadence: assert the mark at the boundary a supplied CSD vector is for.
+      CsdBoundaryCheck csdCheck =
+          csdVector == null ? null : CsdBoundaryCheck.load(csdVector, csdRoot, ledger);
+      if (sigma != null || csdCheck != null) {
+        LedgerStateTracker.EpochBoundaryObserver first = sigma;
+        LedgerStateTracker.EpochBoundaryObserver second = csdCheck;
+        ledger.setEpochBoundaryObserver(
+            (entered, slot, update) -> {
+              if (first != null) {
+                first.onBoundary(entered, slot, update);
+              }
+              if (second != null) {
+                second.onBoundary(entered, slot, update);
+              }
+            });
       }
       // WS44: the production shape — the UTxO slot records each phase-2-invalid transaction's
       // forfeited collateral (resolved in the UTxO at the parent) and σ reads it for the block.
@@ -237,6 +276,14 @@ public final class MonitoredRuleSoakMain {
       report.put("sigmaFoldCensusDropped", ledger.sigmaFoldCensus().dropped());
       report.put("sigmaFoldCensusPartial", ledger.sigmaFoldCensus().partial());
       report.put("collateralFeeBlocks", collateralFees.blockCount());
+      if (csdCheck != null) {
+        report.put("csdH1", csdCheck.asserted() ? csdCheck.result() : "boundary not crossed");
+        if (!csdCheck.asserted()) {
+          LOG.log(
+              System.Logger.Level.INFO,
+              "H1 not asserted: the replay did not cross the boundary the CSD vector is for");
+        }
+      }
       if (out.getParent() != null) {
         Files.createDirectories(out.getParent());
       }
@@ -253,6 +300,7 @@ public final class MonitoredRuleSoakMain {
       return cursor.started
               && cursor.slotSpan(point.slot()) >= epochLength
               && cursor.clean(validator)
+              && (csdCheck == null || !csdCheck.failed())
           ? 0
           : 1;
     } finally {
