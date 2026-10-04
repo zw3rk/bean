@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.mithril;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.System.Logger.Level;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,7 +29,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.EnumMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -93,6 +93,9 @@ public final class EntityPolicy {
 
   private static final System.Logger LOG = System.getLogger(EntityPolicy.class.getName());
 
+  /** Longer than the longest backoff step (900 s): an older attempt time is never needed. */
+  private static final java.time.Duration LAST_ATTEMPT_RETENTION = java.time.Duration.ofHours(1);
+
   /** REVIEW M8: "≤3 attempts with backoff per (type, beacon), then stop for that beacon". */
   public static final int MAX_ATTEMPTS_PER_BEACON = FileBeaconLedger.MAX_ATTEMPTS_BEFORE_EXHAUSTED;
 
@@ -115,6 +118,12 @@ public final class EntityPolicy {
    * consecutive clean shadow matches auto-lift a disablement.
    */
   public static final int DEFAULT_CLEAN_MATCHES_TO_REENABLE = 3;
+
+  /** Seconds to wait before the next attempt at a beacon of {@code kind}. */
+  @FunctionalInterface
+  private interface Backoff {
+    int seconds(SignedEntityKind kind, int attemptsSoFar);
+  }
 
   /** What {@link #admit} decided for one {@code (type, beacon)} this call. */
   public enum Admission {
@@ -150,7 +159,7 @@ public final class EntityPolicy {
 
   private final BeaconLedger ledger;
   private final Clock clock;
-  private final IntUnaryOperator backoffSecondsByAttempt;
+  private final Backoff backoff;
   private final int cleanMatchesToReenable;
   private final Map<SignedEntityKind, EntityState> entities = new EnumMap<>(SignedEntityKind.class);
   private final ConcurrentHashMap<String, Instant> lastAttemptAt = new ConcurrentHashMap<>();
@@ -165,7 +174,7 @@ public final class EntityPolicy {
     this(
         ledger,
         Clock.systemUTC(),
-        EntityPolicy::defaultBackoffSeconds,
+        EntityPolicy::backoffSeconds,
         DEFAULT_CLEAN_MATCHES_TO_REENABLE,
         null);
   }
@@ -180,9 +189,18 @@ public final class EntityPolicy {
     this(
         ledger,
         Clock.systemUTC(),
-        EntityPolicy::defaultBackoffSeconds,
+        EntityPolicy::backoffSeconds,
         DEFAULT_CLEAN_MATCHES_TO_REENABLE,
         Objects.requireNonNull(policyDir, "policyDir"));
+  }
+
+  /** Package-visible: an injected clock, the per-kind default schedule, no persistence. */
+  EntityPolicy(BeaconLedger ledger, Clock clock) {
+    this(ledger, clock, EntityPolicy::backoffSeconds, DEFAULT_CLEAN_MATCHES_TO_REENABLE, null);
+  }
+
+  int trackedAttemptCount() {
+    return lastAttemptAt.size();
   }
 
   /** Package-visible so tests can inject a fixed clock and backoff function, no persistence. */
@@ -194,17 +212,33 @@ public final class EntityPolicy {
     this(ledger, clock, backoffSecondsByAttempt, cleanMatchesToReenable, null);
   }
 
-  /** Full constructor — package-visible so tests can inject a fixed clock, backoff, and N too. */
+  /** Package-visible: one schedule for every kind (tests), with persistence if given. */
   EntityPolicy(
       BeaconLedger ledger,
       Clock clock,
       IntUnaryOperator backoffSecondsByAttempt,
       int cleanMatchesToReenable,
       Path policyDir) {
+    this(
+        ledger,
+        clock,
+        (Backoff)
+            ((kind, attemptsSoFar) ->
+                Objects.requireNonNull(backoffSecondsByAttempt, "backoffSecondsByAttempt")
+                    .applyAsInt(attemptsSoFar)),
+        cleanMatchesToReenable,
+        policyDir);
+  }
+
+  private EntityPolicy(
+      BeaconLedger ledger,
+      Clock clock,
+      Backoff backoff,
+      int cleanMatchesToReenable,
+      Path policyDir) {
     this.ledger = Objects.requireNonNull(ledger, "ledger");
     this.clock = Objects.requireNonNull(clock, "clock");
-    this.backoffSecondsByAttempt =
-        Objects.requireNonNull(backoffSecondsByAttempt, "backoffSecondsByAttempt");
+    this.backoff = Objects.requireNonNull(backoff, "backoff");
     if (cleanMatchesToReenable < 1) {
       throw new IllegalArgumentException(
           "cleanMatchesToReenable must be >= 1, got " + cleanMatchesToReenable);
@@ -294,11 +328,13 @@ public final class EntityPolicy {
   /**
    * Load {@link #policyDir}'s state file into {@link #entities}, if it exists. Missing is normal
    * (first boot) and leaves every entity at its freshly-constructed default (enabled, zero
-   * counters). A row that fails to parse, or the wrong number of rows, is corruption, not an
+   * counters). A row that does not parse, or a file that is not valid UTF-8, is corruption, not an
    * in-flight write (this file is only ever replaced via a whole-file atomic move, never appended
-   * to or truncated in place — see {@link #persistState}), so it is loud ({@link
-   * IllegalStateException}) rather than silently discarding policy state the way {@link
-   * FileBeaconLedger} tolerates a genuinely in-flight torn last line.
+   * to or truncated in place — see {@link #persistState}). The file is then moved aside to {@code
+   * state.log.corrupt-<ts>} at WARNING and the policy starts empty: nothing from a corrupt file is
+   * applied, and a bad file under {@code <db>/mithril} never stops the node booting (plan section 2
+   * decision 5). The loader does not check how many rows the file has; a missing kind keeps its
+   * default.
    *
    * <p><b>Defence in depth for MSD.</b> {@link #disableInternal} already refuses to ever disable
    * {@link SignedEntityKind#MITHRIL_STAKE_DISTRIBUTION} on the <em>write</em> path; this guards the
@@ -310,38 +346,23 @@ public final class EntityPolicy {
     if (!Files.exists(stateFile)) {
       return;
     }
-    List<String> lines;
+    Map<SignedEntityKind, PersistedRow> parsed = new EnumMap<>(SignedEntityKind.class);
     try {
-      lines = Files.readAllLines(stateFile, StandardCharsets.UTF_8);
+      for (String line : Files.readAllLines(stateFile, StandardCharsets.UTF_8)) {
+        if (!line.isBlank()) {
+          PersistedRow row = parseRow(line);
+          parsed.put(row.kind(), row);
+        }
+      }
+    } catch (CharacterCodingException | RuntimeException e) {
+      quarantineStateFile(stateFile, e);
+      return;
     } catch (IOException e) {
       throw new UncheckedIOException(
           "failed to read the Mithril entity policy state at " + stateFile, e);
     }
-    for (String line : lines) {
-      if (line.isBlank()) {
-        continue;
-      }
-      String[] fields = line.split(STATE_FIELD_SEPARATOR, 6);
-      if (fields.length != 6) {
-        throw new IllegalStateException(
-            "corrupt Mithril entity policy state at " + stateFile + ": " + line);
-      }
-      SignedEntityKind kind =
-          SignedEntityKind.fromWireTag(fields[0])
-              .orElseThrow(
-                  () ->
-                      new IllegalStateException(
-                          "corrupt Mithril entity policy state at "
-                              + stateFile
-                              + ": unknown entity kind "
-                              + fields[0]));
-      boolean disabled = Boolean.parseBoolean(fields[1]);
-      DisableOrigin origin = fields[2].equals("NONE") ? null : DisableOrigin.valueOf(fields[2]);
-      int consecutive500 = Integer.parseInt(fields[3]);
-      int cleanShadowMatches = Integer.parseInt(fields[4]);
-      String reason = new String(Base64.getDecoder().decode(fields[5]), StandardCharsets.UTF_8);
-
-      if (disabled && kind == SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION) {
+    for (PersistedRow row : parsed.values()) {
+      if (row.disabled() && row.kind() == SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION) {
         LOG.log(
             Level.WARNING,
             "mithril: ignoring a persisted disabled=true row for MithrilStakeDistribution at "
@@ -349,34 +370,65 @@ public final class EntityPolicy {
                 + " -- MSD is never disabled (plan section 2 decision 5)");
         continue;
       }
-      EntityState state = entities.get(kind);
-      state.disabled = disabled;
-      state.disableOrigin = origin;
-      state.disabledReason = reason;
-      state.consecutive500.set(consecutive500);
-      state.cleanShadowMatches.set(cleanShadowMatches);
+      EntityState state = entities.get(row.kind());
+      state.disabled = row.disabled();
+      state.disableOrigin = row.origin();
+      state.disabledReason = row.reason();
+      state.consecutive500.set(row.consecutive500());
+      state.cleanShadowMatches.set(row.cleanShadowMatches());
+    }
+  }
+
+  private record PersistedRow(
+      SignedEntityKind kind,
+      boolean disabled,
+      DisableOrigin origin,
+      int consecutive500,
+      int cleanShadowMatches,
+      String reason) {}
+
+  private static PersistedRow parseRow(String line) {
+    String[] fields = line.split(STATE_FIELD_SEPARATOR, 6);
+    if (fields.length != 6) {
+      throw new IllegalStateException("expected 6 fields, got " + fields.length + ": " + line);
+    }
+    SignedEntityKind kind =
+        SignedEntityKind.fromWireTag(fields[0])
+            .orElseThrow(
+                () -> new IllegalStateException("unknown entity kind " + fields[0] + ": " + line));
+    return new PersistedRow(
+        kind,
+        Boolean.parseBoolean(fields[1]),
+        fields[2].equals("NONE") ? null : DisableOrigin.valueOf(fields[2]),
+        Integer.parseInt(fields[3]),
+        Integer.parseInt(fields[4]),
+        new String(Base64.getDecoder().decode(fields[5]), StandardCharsets.UTF_8));
+  }
+
+  private void quarantineStateFile(Path stateFile, Exception cause) {
+    try {
+      CorruptFiles.quarantine(LOG, stateFile, cause);
+    } catch (IOException e) {
+      throw new UncheckedIOException(
+          "the Mithril entity policy state at " + stateFile + " is corrupt and cannot be moved", e);
     }
   }
 
   /**
-   * The default backoff before attempt {@code attemptsSoFar + 1}: 30s, 60s, 120s — doubling per
-   * attempt. {@link #MAX_ATTEMPTS_PER_BEACON} = 3 means the 3rd backoff (120s) is never actually
-   * waited out in practice (the beacon is exhausted once attempt 3 is recorded), but the formula is
-   * kept monotone and simple rather than special-cased, in case an owner raises the attempt cap.
-   *
-   * <p><b>REVIEW round-4 (Low), carried as an open owner/S2 decision — this single schedule is the
-   * same for every entity kind.</b> It exhausts a beacon's 3 attempts within ~90s regardless of
-   * that beacon's own open window: fine for CTx (open 48-114s), but it abandons CSD (open a whole
-   * epoch) or CDB (open hours) for the <em>entire remaining window</em> after a single ~2-minute
-   * aggregator outage at the first attempt, since {@link #MAX_ATTEMPTS_PER_BEACON} is also shared.
-   * See {@link FileBeaconLedger#MAX_ATTEMPTS_BEFORE_EXHAUSTED}'s own round-4 note: this is made
-   * strictly worse by any caller that (incorrectly) records a not-ready tick as an attempt. Not
-   * changed here — picking a per-kind schedule (or per-kind attempt cap) is S2's or an owner's call
-   * once a real caller exists to validate it against, not a number this freeze should invent.
+   * Seconds to wait before attempt {@code attemptsSoFar + 1} at a beacon of {@code kind} (plan
+   * section 9 ruling): 3 attempts per beacon for every kind; CTx 5/10/20 s, CDB 10/20/40 s, CSD and
+   * MSD 60/300/900 s, matched to each kind's open window (CTx 48-114 s, CDB hours, CSD an epoch).
+   * Only a real submission attempt is ever recorded as an attempt, so a not-ready tick never burns
+   * this budget. A count past the table repeats the last step.
    */
-  static int defaultBackoffSeconds(int attemptsSoFar) {
-    int exponent = Math.max(0, attemptsSoFar - 1);
-    return 30 * (1 << Math.min(exponent, 6)); // capped shift so this can never overflow
+  static int backoffSeconds(SignedEntityKind kind, int attemptsSoFar) {
+    int[] steps =
+        switch (kind) {
+          case CARDANO_TRANSACTIONS -> new int[] {5, 10, 20};
+          case CARDANO_DATABASE -> new int[] {10, 20, 40};
+          case CARDANO_STAKE_DISTRIBUTION, MITHRIL_STAKE_DISTRIBUTION -> new int[] {60, 300, 900};
+        };
+    return steps[Math.min(Math.max(attemptsSoFar, 1), steps.length) - 1];
   }
 
   /** Whether {@code kind} is currently allowed to attempt anything at all. */
@@ -421,7 +473,7 @@ public final class EntityPolicy {
     if (attemptsSoFar > 0) {
       Instant last = lastAttemptAt.get(beaconStateKey(kind, beaconKey));
       if (last != null) {
-        Instant eligibleAt = last.plusSeconds(backoffSecondsByAttempt.applyAsInt(attemptsSoFar));
+        Instant eligibleAt = last.plusSeconds(backoff.seconds(kind, attemptsSoFar));
         if (clock.instant().isBefore(eligibleAt)) {
           return Admission.BACKOFF;
         }
@@ -434,8 +486,12 @@ public final class EntityPolicy {
    * Mark that an attempt at {@code beacon} is starting now, for {@link #admit}'s backoff window.
    */
   public void recordAttemptStarted(Beacon beacon) {
-    lastAttemptAt.put(
-        beaconStateKey(beacon.kind(), BeaconLedger.beaconKey(beacon)), clock.instant());
+    Instant now = clock.instant();
+    // A timestamp older than the longest backoff can no longer delay anything: admit() treats a
+    // missing one as "backoff elapsed". Dropping them keeps this map to the beacons in flight.
+    Instant horizon = now.minus(LAST_ATTEMPT_RETENTION);
+    lastAttemptAt.values().removeIf(t -> t.isBefore(horizon));
+    lastAttemptAt.put(beaconStateKey(beacon.kind(), BeaconLedger.beaconKey(beacon)), now);
   }
 
   private static String beaconStateKey(SignedEntityKind kind, String beaconKey) {
