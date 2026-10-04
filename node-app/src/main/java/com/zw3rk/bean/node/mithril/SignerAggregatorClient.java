@@ -84,6 +84,18 @@ interface SignerAggregatorClient {
    * wrong {@code ProtocolMessage} and be rejected (plan §6.4 "ProtocolMessage seed parts"
    * pre-check). The default is empty (the offline mock has no certificate history); {@link
    * HttpSignerAggregatorClient} reads {@code GET /certificates}.
+   *
+   * <p><b>REVIEW round-2 (Low, non-blocking) — deliberate carry, not a gap.</b> {@link
+   * HttpSignerAggregatorClient} scans {@link #certificates()}, so this method inherits that
+   * endpoint's own {@value #LIST_MAX_ITEMS}-newest cap rather than routing through {@link
+   * #artifacts(SignedEntityKind)} + {@link #certificate(String)} the way {@link #certificates()}'s
+   * own Javadoc sends an MSD/CSD lookup. This is sound for {@code epoch}'s own seed parts: any
+   * certificate the aggregator has sealed for the <i>current</i> signing epoch is, by construction,
+   * among the newest {@value #LIST_MAX_ITEMS} (CTx's ≈30-block cadence means a same-epoch
+   * certificate is never more than a handful of entries old). A caller needing an <i>older</i>
+   * epoch's seed parts — outside this freeze's scope; see {@code LiveSignerContext}, S2 — must
+   * resolve one itself via {@link #artifacts(SignedEntityKind)} + {@link #certificate(String)}
+   * instead of this method.
    */
   default java.util.Optional<ProtocolMessage> latestCertificateMessage(long epoch)
       throws IOException {
