@@ -77,11 +77,28 @@ import java.util.Optional;
  * <p>M6: "CDB/backfill on a node with history truncation (ADR-0020) requires {@code holdsGenesis()}
  * or the digest cache" — i.e. a front-pruned/snapshot-bootstrapped node can still extend the cache
  * incrementally for every chunk <em>within its own retained window</em>; it simply cannot fill the
- * gap <em>before</em> that window itself (the cache must already have been seeded up to the start
- * of bean's retained history by the off-box backfill, plan §2 decision 2). {@link #canAppendNext}
- * answers exactly this gate for the cache's current next-needed chunk, without attempting (and
- * therefore without paying for) a reconstruction; {@link #extend} uses it to stop cleanly rather
- * than throw when the gate is not yet open.
+ * gap <em>before</em> that window itself.
+ *
+ * <p><b>MW4 handover contract (the CDB analogue of M3).</b> Because of the {@code firstChunk <
+ * chunkNo} test, the off-box seed must contain chunk {@code chunkNoOfSlot(db.firstSlot())}
+ * <em>inclusive</em> (cache {@code contiguousFrom0() > F}, where F is the chunk holding bean's
+ * first retained block). A seed ending exactly at F-1 (so the next needed chunk is F) leaves the
+ * gate closed forever: bean's store cannot prove chunk F's opening block is present. {@link
+ * #gateState} / {@link #gateClosedReason} report that wedge as {@link
+ * GateState#STORE_STARTS_AT_OR_AFTER_NEXT_CHUNK}, distinct from the ordinary "waiting for the next
+ * seal" ({@link GateState#NEXT_CHUNK_UNSEALED}), so the signer can log it once at WARNING. {@link
+ * #canAppendNext} is the boolean form; {@link #extend} uses the gate to stop cleanly rather than
+ * throw when it is not open.
+ *
+ * <h2>Per-tick budget</h2>
+ *
+ * The live signer path must call {@link #extend(ImmutableDb, ImmutableDigestCache, long)} with a
+ * small budget (1-2 chunks per tick): each append re-reads and hashes a whole chunk, and a
+ * from-genesis node with an empty or lagging cache would otherwise spend the signer thread on the
+ * whole backlog (232.8 GB on mainnet) before returning. Do not bound a call by interrupting the
+ * thread: that closes the cache's channel (see {@link FileImmutableDigestCache}). The unbounded
+ * {@link #extend(ImmutableDb, ImmutableDigestCache)} is for {@link
+ * FileImmutableDigestCache#rebuild} and tests only.
  */
 public final class IncrementalTrioDigester {
 
@@ -106,24 +123,94 @@ public final class IncrementalTrioDigester {
     if (db == null || cache == null) {
       throw new IllegalArgumentException("db and cache must not be null");
     }
-    return isSealedAndReconstructable(db, cache.contiguousFrom0());
+    return gateState(db, cache) == GateState.READY;
+  }
+
+  /** Why {@link #canAppendNext} is false (or {@link #READY}); see the class javadoc contract. */
+  public enum GateState {
+    /** The cache's next chunk is sealed and fully within bean's retained window. */
+    READY,
+    /** The store holds no settled block (or its first retained block cannot be read). */
+    STORE_EMPTY,
+    /** The next chunk is still the open tip chunk: ordinary waiting for the next seal. */
+    NEXT_CHUNK_UNSEALED,
+    /**
+     * The store starts in a chunk {@code >=} the next needed one (or lacks genesis for chunk 0):
+     * bean cannot reconstruct it and never will. The off-box seed must include the chunk holding
+     * the store's first block, inclusive.
+     */
+    STORE_STARTS_AT_OR_AFTER_NEXT_CHUNK
+  }
+
+  /** The M6 gate state for the cache's next-needed chunk. Cheap: no body reads. */
+  public GateState gateState(ImmutableDb db, ImmutableDigestCache cache) {
+    if (db == null || cache == null) {
+      throw new IllegalArgumentException("db and cache must not be null");
+    }
+    return gateState(db, cache.contiguousFrom0());
+  }
+
+  /**
+   * Empty when the gate is {@link GateState#READY}; otherwise a one-line operator message naming
+   * the cause (for the signer to log once at WARNING when the state is a permanent wedge).
+   */
+  public Optional<String> gateClosedReason(ImmutableDb db, ImmutableDigestCache cache) {
+    long b = cache.contiguousFrom0();
+    switch (gateState(db, cache)) {
+      case READY:
+        return Optional.empty();
+      case STORE_EMPTY:
+        return Optional.of("store is empty; waiting for settled blocks (cache ends at " + b + ")");
+      case NEXT_CHUNK_UNSEALED:
+        return Optional.of("chunk " + b + " is not sealed yet (waiting for the next seal)");
+      default:
+        String store =
+            db.firstSlot().isPresent()
+                ? "store starts in chunk " + info.chunkNoOfSlot(db.firstSlot().getAsLong())
+                : "store does not hold genesis";
+        long f = db.firstSlot().isPresent() ? info.chunkNoOfSlot(db.firstSlot().getAsLong()) : b;
+        return Optional.of(
+            "cache ends at "
+                + b
+                + ", "
+                + store
+                + " >= "
+                + b
+                + ": backfill must include chunk "
+                + f
+                + " (the chunk holding the store's first block, inclusive)");
+    }
   }
 
   private volatile long lastExtendNanos = -1;
 
   /**
-   * Append every chunk {@code cache} is missing that {@code db} can currently reconstruct, in
-   * ascending chunk order, stopping at the first chunk the M6 gate does not yet allow (not sealed,
-   * or a gap bean's own store cannot fill — never a partial/best-effort append of a chunk that did
-   * pass the gate). Returns how many chunks were appended (0 when the gate was already closed for
-   * the very next chunk).
+   * Unbounded {@link #extend(ImmutableDb, ImmutableDigestCache, long)}: appends every
+   * reconstructable sealed chunk. For {@link FileImmutableDigestCache#rebuild} and tests; the live
+   * signer path must pass a small budget instead (class javadoc).
    */
   public int extend(ImmutableDb db, ImmutableDigestCache cache) throws IOException {
+    return extend(db, cache, Long.MAX_VALUE);
+  }
+
+  /**
+   * Append up to {@code maxChunks} chunks {@code cache} is missing that {@code db} can currently
+   * reconstruct, in ascending chunk order, stopping early at the first chunk the M6 gate does not
+   * yet allow (never a partial/best-effort append of a chunk that did not pass the gate). Returns
+   * how many chunks were appended; when it equals {@code maxChunks} the gate may still be open
+   * ({@link #canAppendNext}).
+   *
+   * @throws IllegalArgumentException if {@code maxChunks < 0}
+   */
+  public int extend(ImmutableDb db, ImmutableDigestCache cache, long maxChunks) throws IOException {
     if (db == null || cache == null) {
       throw new IllegalArgumentException("db and cache must not be null");
     }
+    if (maxChunks < 0) {
+      throw new IllegalArgumentException("maxChunks must be >= 0: " + maxChunks);
+    }
     int appended = 0;
-    while (true) {
+    while (appended < maxChunks) {
       long next = cache.contiguousFrom0();
       if (!isSealedAndReconstructable(db, next)) {
         break;
@@ -269,21 +356,26 @@ public final class IncrementalTrioDigester {
   }
 
   private boolean isSealedAndReconstructable(ImmutableDb db, long chunkNo) {
+    return gateState(db, chunkNo) == GateState.READY;
+  }
+
+  private GateState gateState(ImmutableDb db, long chunkNo) {
     if (db.tipSlot().isEmpty()) {
-      return false; // nothing settled yet
+      return GateState.STORE_EMPTY; // nothing settled yet
     }
     long tipChunk = info.chunkNoOfSlot(db.tipSlot().getAsLong());
     if (tipChunk <= chunkNo) {
-      return false; // chunkNo is the open tip chunk (or beyond) — not sealed yet
+      return GateState.NEXT_CHUNK_UNSEALED; // chunkNo is the open tip chunk (or beyond)
     }
     if (chunkNo == 0) {
-      return db.holdsGenesis();
+      return db.holdsGenesis() ? GateState.READY : GateState.STORE_STARTS_AT_OR_AFTER_NEXT_CHUNK;
     }
     if (db.firstSlot().isEmpty()) {
-      return false;
+      return GateState.STORE_EMPTY;
     }
     long firstChunk = info.chunkNoOfSlot(db.firstSlot().getAsLong());
-    return firstChunk < chunkNo; // the store's retained window starts before this chunk
+    // the store's retained window must start strictly before this chunk
+    return firstChunk < chunkNo ? GateState.READY : GateState.STORE_STARTS_AT_OR_AFTER_NEXT_CHUNK;
   }
 
   /**
