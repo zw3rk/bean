@@ -1,0 +1,315 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril.history;
+
+import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
+import com.zw3rk.bean.node.mithril.ImmutableBlock;
+import com.zw3rk.bean.node.mithril.ImmutableChunkInfo;
+import com.zw3rk.bean.node.mithril.ImmutableDigestCache;
+import com.zw3rk.bean.node.mithril.ImmutableFileReconstructor;
+import com.zw3rk.bean.node.mithril.TxRangeRootStore;
+import java.io.IOException;
+import java.nio.file.FileStore;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * The MW4 history backfill's orchestration: for each chunk in a requested span, download it (via an
+ * {@link ImmutableChunkSource}), verify it against the certified digest list, hash-chain-link it to
+ * the previous chunk (or the configured genesis hash for the very first), reconstruct and compare
+ * its {@code .primary}/{@code .secondary} (OQ-1a, every chunk - not only Byron), append its digest
+ * trio to an {@link ImmutableDigestCache}, fold its blocks' transaction hashes into a {@link
+ * TxRangeRootStore} via {@link TxRangeAccumulator}, and persist a {@link BackfillCursor} (plan
+ * section 5 MW4; draft section 7.5 "one archive at a time" - at most one chunk's bytes are held at
+ * once). Both stores are used only through their interfaces; the CLI injects the canonical file
+ * implementations, so the files this tool writes are the files the node opens.
+ *
+ * <p><b>Resume.</b> Chunk boundaries are not 15-aligned, so the range straddling chunk N to N+1 is
+ * open when the cursor for chunk N is saved. The cursor carries that open range's entries ({@link
+ * BackfillCursor}) and the runner hands them back to the accumulator on the next run, so a resumed
+ * run commits the same roots as an unbroken one. Every step is idempotent after a crash between a
+ * store append and the cursor save: blocks below {@code settledEnd()} are ignored by the
+ * accumulator, and a digest-cache entry that already holds the chunk's trio is verified, not
+ * appended again. A cursor that is ahead of the stores (lost store data) fails closed.
+ */
+public final class HistoryBackfillRunner {
+
+  /**
+   * One chunk's worth of bytes, uncompressed — mainnet's own average (draft §4), for pre-flight.
+   */
+  private static final long AVERAGE_CHUNK_BYTES = 25_215_919L;
+
+  /** Safety margin over the raw estimate (temp extraction + the kept small stores). */
+  private static final double DISK_PREFLIGHT_SAFETY_FACTOR = 1.5;
+
+  /** The outcome of one {@link #run} call, including the measured throughput (performance rule). */
+  public record Result(
+      long chunksProcessed,
+      long blocksProcessed,
+      long txHashesExtracted,
+      long bytesProcessed,
+      Duration elapsed) {
+
+    public double blocksPerSecond() {
+      double seconds = elapsed.toNanos() / 1_000_000_000.0;
+      return seconds <= 0 ? 0 : blocksProcessed / seconds;
+    }
+
+    public double megabytesPerSecond() {
+      double seconds = elapsed.toNanos() / 1_000_000_000.0;
+      return seconds <= 0 ? 0 : (bytesProcessed / (1024.0 * 1024.0)) / seconds;
+    }
+  }
+
+  private final ImmutableChunkSource source;
+  private final Map<String, String> digestList;
+  private final TxRangeRootStore rangeStore;
+  private final ImmutableDigestCache digestCache;
+  private final Path cursorPath;
+  private final byte[] configuredGenesisHash;
+  private final ImmutableChunkInfo chunkInfo;
+
+  public HistoryBackfillRunner(
+      ImmutableChunkSource source,
+      Map<String, String> digestList,
+      TxRangeRootStore rangeStore,
+      ImmutableDigestCache digestCache,
+      Path cursorPath,
+      byte[] configuredGenesisHash,
+      ImmutableChunkInfo chunkInfo) {
+    this.source = source;
+    this.digestList = digestList;
+    this.rangeStore = rangeStore;
+    this.digestCache = digestCache;
+    this.cursorPath = cursorPath;
+    this.configuredGenesisHash = configuredGenesisHash.clone();
+    this.chunkInfo = chunkInfo;
+  }
+
+  /**
+   * Run (or resume) the backfill over {@code [fromChunk, toChunkInclusive]}. If a {@link
+   * BackfillCursor} already exists past {@code fromChunk}, resumes from {@code
+   * cursor.lastProcessedChunk() + 1} instead and verifies the new first chunk links to the cursor's
+   * saved hash — exactly as strict a check as a from-scratch run's genesis-hash check.
+   */
+  public Result run(long fromChunk, long toChunkInclusive) throws IOException {
+    Instant started = Instant.now();
+    Optional<BackfillCursor> cursor = BackfillCursor.load(cursorPath);
+    byte[] expectedPrevHash = configuredGenesisHash;
+    long startChunk = fromChunk;
+    long lastBlockNo = -1;
+    if (cursor.isPresent()) {
+      BackfillCursor c = cursor.get();
+      expectedPrevHash = c.lastBlockHash();
+      lastBlockNo = c.lastBlockNo();
+      startChunk = Math.max(fromChunk, c.lastProcessedChunk() + 1);
+    }
+    diskPreflight(toChunkInclusive - startChunk + 1);
+
+    TxRangeAccumulator accumulator = resumeAccumulator(cursor);
+    long blocksProcessed = 0;
+    long txHashesExtracted = 0;
+    long bytesProcessed = 0;
+    byte[] lastHash = expectedPrevHash;
+
+    for (long chunkNo = startChunk; chunkNo <= toChunkInclusive; chunkNo++) {
+      ImmutableFileReconstructor.Trio downloaded = source.fetch(chunkNo); // one archive at a time
+
+      String padded = "%05d".formatted(chunkNo);
+      byte[] chunkBytes = downloaded.chunk(); // each accessor clones: read once
+      byte[] primaryBytes = downloaded.primary();
+      byte[] secondaryBytes = downloaded.secondary();
+      verifyDigest(padded + ".chunk", chunkBytes);
+      verifyDigest(padded + ".primary", primaryBytes);
+      verifyDigest(padded + ".secondary", secondaryBytes);
+      bytesProcessed += chunkBytes.length + primaryBytes.length + secondaryBytes.length;
+
+      List<DecodedBlock> decoded = new ArrayList<>();
+      List<ImmutableBlock> forReconstruct = new ArrayList<>();
+      for (ImmutableChunk.Block b : ImmutableChunk.blocks(chunkBytes)) {
+        DecodedBlock block = DecodedBlock.decode(b.raw(), chunkInfo);
+        if (!Arrays.equals(block.prevHash(), lastHash)) {
+          throw new IOException(
+              "hash-chain break at chunk "
+                  + chunkNo
+                  + " block "
+                  + block.blockNo()
+                  + ": prevHash does not link to the previous block (or the configured genesis"
+                  + " hash for the very first)");
+        }
+        lastHash = block.hash();
+        lastBlockNo = block.blockNo();
+        decoded.add(block);
+        forReconstruct.add(block.toImmutableBlock());
+        blocksProcessed++;
+        txHashesExtracted += block.txHashes().size();
+      }
+
+      // OQ-1a: reconstruct and compare byte-exact, every chunk (not only Byron).
+      ImmutableFileReconstructor.Trio reconstructed =
+          ImmutableFileReconstructor.reconstruct(forReconstruct, chunkInfo, true);
+      requireByteExact(chunkNo, "chunk", chunkBytes, reconstructed.chunk());
+      requireByteExact(chunkNo, "primary", primaryBytes, reconstructed.primary());
+      requireByteExact(chunkNo, "secondary", secondaryBytes, reconstructed.secondary());
+
+      for (DecodedBlock block : decoded) {
+        accumulator.accept(block.toBlockSource());
+      }
+
+      appendDigestsOnce(
+          chunkNo,
+          new ImmutableDigestCache.Trio(
+              sha256(chunkBytes), sha256(primaryBytes), sha256(secondaryBytes)));
+
+      // Last: a crash before this line leaves the cursor one chunk behind the stores, which the
+      // idempotent steps above absorb on the next run.
+      new BackfillCursor(
+              chunkNo,
+              lastBlockNo,
+              lastHash,
+              accumulator.openRangeStart(),
+              accumulator.pendingSnapshot())
+          .save(cursorPath);
+    }
+
+    return new Result(
+        Math.max(0, toChunkInclusive - startChunk + 1),
+        blocksProcessed,
+        txHashesExtracted,
+        bytesProcessed,
+        Duration.between(started, Instant.now()));
+  }
+
+  /**
+   * The accumulator for this run. The range store's {@code settledEnd()} is the first range not yet
+   * closed; the cursor's open-range entries belong to it only if the cursor was saved at exactly
+   * that point. A cursor behind the store (crash before the save) holds entries of ranges the store
+   * already has, which are dropped; a cursor ahead of the store means store data was lost.
+   */
+  private TxRangeAccumulator resumeAccumulator(Optional<BackfillCursor> cursor) throws IOException {
+    long settled = rangeStore.settledEnd();
+    if (cursor.isEmpty()) {
+      return new TxRangeAccumulator(rangeStore, settled);
+    }
+    BackfillCursor c = cursor.get();
+    if (c.openRangeStart() > settled) {
+      throw new IOException(
+          "backfill.cursor is ahead of the range store (open range "
+              + c.openRangeStart()
+              + " > settledEnd "
+              + settled
+              + "): store data was lost - refusing to guess; rebuild the store and the cursor");
+    }
+    return c.openRangeStart() == settled
+        ? new TxRangeAccumulator(rangeStore, settled, c.openEntries())
+        : new TxRangeAccumulator(rangeStore, settled);
+  }
+
+  /**
+   * Append {@code trio} as chunk {@code chunkNo}, unless the cache already holds it (a crash
+   * between this append and the cursor save). An existing entry must equal the computed trio.
+   */
+  private void appendDigestsOnce(long chunkNo, ImmutableDigestCache.Trio trio) throws IOException {
+    if (digestCache.contiguousFrom0() <= chunkNo) {
+      digestCache.append(chunkNo, trio);
+      return;
+    }
+    for (ImmutableDigestCache.DigestKind kind : ImmutableDigestCache.DigestKind.values()) {
+      byte[] stored = digestCache.digest(chunkNo, kind).orElse(null);
+      if (!Arrays.equals(stored, trio.digest(kind))) {
+        throw new IOException(
+            "digest cache already holds a different " + kind + " digest for chunk " + chunkNo);
+      }
+    }
+  }
+
+  private void verifyDigest(String fileName, byte[] bytes) {
+    DigestList.verify(digestList, fileName, HexFormat.of().formatHex(sha256(bytes)));
+  }
+
+  private static void requireByteExact(long chunkNo, String what, byte[] expected, byte[] actual)
+      throws IOException {
+    if (!Arrays.equals(expected, actual)) {
+      throw new IOException(
+          "chunk "
+              + chunkNo
+              + "'s "
+              + what
+              + " does not reconstruct byte-exact from its own blocks (OQ-1a check failed) —"
+              + " expected "
+              + expected.length
+              + " bytes, reconstructed "
+              + actual.length
+              + " bytes");
+    }
+  }
+
+  private static byte[] sha256(byte[] data) {
+    try {
+      return MessageDigest.getInstance("SHA-256").digest(data);
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 must be available on every supported JVM", e);
+    }
+  }
+
+  /**
+   * Abort before downloading anything if the cursor directory's filesystem does not have room for
+   * the requested span (draft §7.5 "Pre-flight free-space check before backfill. Abort below a
+   * floor."). Estimated at mainnet's own average uncompressed chunk size plus a safety margin for
+   * the temporary extraction directory that exists briefly alongside the permanent (tiny) stores.
+   */
+  private void diskPreflight(long chunksToProcess) throws IOException {
+    if (chunksToProcess <= 0) {
+      return;
+    }
+    long estimatedBytes =
+        (long) (chunksToProcess * AVERAGE_CHUNK_BYTES * DISK_PREFLIGHT_SAFETY_FACTOR);
+    Path dir = cursorPath.toAbsolutePath().getParent();
+    if (dir == null) {
+      return;
+    }
+    Files.createDirectories(dir);
+    FileStore store = Files.getFileStore(dir);
+    long usable = store.getUsableSpace();
+    if (usable < estimatedBytes) {
+      throw new IOException(
+          "disk pre-flight failed: "
+              + dir
+              + " has "
+              + usable
+              + " usable bytes, estimated "
+              + estimatedBytes
+              + " needed for "
+              + chunksToProcess
+              + " chunk(s) (average "
+              + AVERAGE_CHUNK_BYTES
+              + " B/chunk x "
+              + DISK_PREFLIGHT_SAFETY_FACTOR
+              + " safety factor) — aborting before downloading anything");
+    }
+  }
+}
