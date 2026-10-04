@@ -63,7 +63,7 @@ import java.util.List;
  * #appendEmpty}. {@link #rebuild} is the separate, explicit, operator-invoked recovery path the
  * interface's Javadoc describes for when {@link #open} refuses.
  */
-final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
+public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
 
   private static final String DATA_FILE = "ctx-ranges.bin";
   private static final String CHECKPOINT_FILE = "ctx-ranges.ckpt";
@@ -120,7 +120,7 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
    *     is an operator event (recoverable via {@link #rebuild}), not an ordinary {@code
    *     *_UNAVAILABLE}.
    */
-  static TxRangeRootStoreFile open(Path dir, int networkMagic) throws IOException {
+  public static TxRangeRootStoreFile open(Path dir, int networkMagic) throws IOException {
     Files.createDirectories(dir);
     Path dataPath = dir.resolve(DATA_FILE);
     Path checkpointPath = dir.resolve(CHECKPOINT_FILE);
@@ -303,7 +303,7 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
    *     validate — rebuild recovers a corrupt/missing checkpoint or an over-long uncommitted tail,
    *     not a missing or unreadable data file
    */
-  static TxRangeRootStoreFile rebuild(Path dir, int networkMagic) throws IOException {
+  public static TxRangeRootStoreFile rebuild(Path dir, int networkMagic) throws IOException {
     Path dataPath = dir.resolve(DATA_FILE);
     Path checkpointPath = dir.resolve(CHECKPOINT_FILE);
     java.nio.channels.FileChannel dataCh =
