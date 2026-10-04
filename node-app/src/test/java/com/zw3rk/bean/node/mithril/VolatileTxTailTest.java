@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.mithril;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -419,6 +420,46 @@ final class VolatileTxTailTest {
           expectedRangeRoot(0, forkedBodies),
           tail.get(0).root(),
           "the tail must reflect the NEW fork's block 15, not the original one");
+    } finally {
+      chainDb.close();
+    }
+  }
+
+  @Test
+  void tailFollowsAForkThatReplacesBlocksInsideTheAssertedRange(@TempDir java.nio.file.Path dir)
+      throws IOException {
+    // M4: unlike the single-block test above (whose asserted range [0,15) never reads block 15),
+    // this fork replaces blocks 10..14 INSIDE [0,15) with different transactions, so the range
+    // root differs between the two forks and only a fork-consistent tail can pass.
+    ChainDb chainDb = newChainDb(dir);
+    try {
+      BuiltChain original = appendChain(chainDb, 16); // blocks 0..15
+      List<TxRangeRootStore.RangeRoot> before = VolatileTxTail.tail(chainDb, 0, 14);
+
+      byte[] prev = original.hashesByBlock().get(9); // common ancestor: block 9
+      List<byte[]> forkedBodies = new ArrayList<>(original.txBodiesByBlock().subList(0, 10));
+      List<ChainDb.Block> forkBlocks = new ArrayList<>();
+      for (int b = 10; b <= 15; b++) {
+        byte[] body = minimalTxBody(8800 + b);
+        forkedBodies.add(body);
+        ChainDb.Block blk =
+            toChainDbBlock(conwayBlockRaw(b, 9100L + b, prev, 60 + b, List.of(body), Set.of()));
+        forkBlocks.add(blk);
+        prev = blk.hash();
+      }
+      assertTrue(
+          chainDb.switchToFork(original.hashesByBlock().get(9), forkBlocks),
+          "the six-block replacement fork must be accepted");
+
+      List<TxRangeRootStore.RangeRoot> after = VolatileTxTail.tail(chainDb, 0, 14);
+      assertEquals(1, after.size());
+      assertArrayEquals(
+          expectedRangeRoot(0, forkedBodies),
+          after.get(0).root(),
+          "the tail must reflect the NEW fork's blocks 10..14");
+      assertFalse(
+          java.util.Arrays.equals(before.get(0).root(), after.get(0).root()),
+          "non-vacuous: the fork must change the range root");
     } finally {
       chainDb.close();
     }
