@@ -19,6 +19,8 @@ package com.zw3rk.bean.node.mithril;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedByInterruptException;
+import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -55,6 +57,16 @@ import java.util.zip.CRC32;
  * committed prefix disagrees, or the header count exceeds the sidecar's by more than one. The only
  * recovery is the explicit, logged {@link #rebuild}.
  *
+ * <h2>Interrupts</h2>
+ *
+ * All I/O goes through a {@link FileChannel}, which is closed by an interrupt delivered while the
+ * thread is inside read/write/force ({@link ClosedByInterruptException}); every later call on this
+ * instance then fails. Never interrupt a signer tick that may be in cache I/O (bound the tick's
+ * work with {@link IncrementalTrioDigester#extend(ImmutableDb, ImmutableDigestCache, long)}
+ * instead). After such a failure the instance is dead: the error says so, and the recovery is to
+ * {@link #open} a new instance (the on-disk state is intact: the write order above commits only
+ * whole records).
+ *
  * <p>Not thread-safe beyond a single writer: every method synchronizes on this instance, which is
  * enough for the one signer-loop thread that owns a given node's cache (plan §5 S2 "every entity on
  * the existing per-tick isolation") but does not make concurrent use from two processes safe.
@@ -69,7 +81,7 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
   private final FileChannel channel;
   private final Path sidecarPath;
   private final int networkMagic;
-  private final CRC32 runningCrc; // over trio records [0, contiguousFrom0) in append order
+  private CRC32 runningCrc; // over trio records [0, contiguousFrom0) in append order
   private long contiguousFrom0;
 
   private FileImmutableDigestCache(
@@ -339,13 +351,32 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
     byte[] record = trio.encode();
     long offset = HEADER_SIZE + chunkNo * (long) CHUNK_RECORD_SIZE;
     writeFully(channel, offset, record);
-    channel.force(true);
+    force();
 
     runningCrc.update(record);
     contiguousFrom0 = chunkNo + 1;
-    writeSidecar();
+    try {
+      writeSidecar();
+    } catch (IOException | RuntimeException e) {
+      rollbackTo(chunkNo, e); // keep contiguousFrom0() == the sidecar's committed count
+      throw e;
+    }
     writeHeader(channel, networkMagic, contiguousFrom0);
-    channel.force(true);
+    force();
+  }
+
+  /**
+   * Restore the in-memory count and CRC to the committed prefix {@code [0, count)} after a failed
+   * sidecar write ({@link CRC32} is not restorable, so recompute it from the data region; the
+   * uncommitted record past {@code count} is ignored by open and overwritten by the next append).
+   */
+  private void rollbackTo(long count, Exception cause) {
+    try {
+      runningCrc = regionCrc(channel, count);
+      contiguousFrom0 = count;
+    } catch (IOException e) {
+      cause.addSuppressed(e); // channel unusable too; the caller sees the original failure
+    }
   }
 
   @Override
@@ -381,11 +412,17 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
       runningCrc.update(record);
       chunkNo++;
     }
-    channel.force(true);
+    force();
+    long committed = contiguousFrom0;
     contiguousFrom0 = chunkNo;
-    writeSidecar();
+    try {
+      writeSidecar();
+    } catch (IOException | RuntimeException e) {
+      rollbackTo(committed, e);
+      throw e;
+    }
     writeHeader(channel, networkMagic, chunkNo);
-    channel.force(true);
+    force();
   }
 
   /**
@@ -462,12 +499,36 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
     writeFully(channel, 0, new Header(networkMagic, contiguousFrom0).encode());
   }
 
+  private void force() throws IOException {
+    try {
+      channel.force(true);
+    } catch (ClosedChannelException e) {
+      throw closed(e);
+    }
+  }
+
+  /** A closed channel is permanent: name the cause and the recovery instead of a bare message. */
+  private static IOException closed(ClosedChannelException e) {
+    return new IOException(
+        BIN_FILE_NAME
+            + ": channel is closed ("
+            + (e instanceof ClosedByInterruptException
+                ? "the thread was interrupted during cache I/O"
+                : "the cache was closed")
+            + "); this instance is unusable, reopen the cache via FileImmutableDigestCache.open",
+        e);
+  }
+
   private static void writeFully(FileChannel channel, long offset, byte[] bytes)
       throws IOException {
     ByteBuffer buf = ByteBuffer.wrap(bytes);
     long pos = offset;
-    while (buf.hasRemaining()) {
-      pos += channel.write(buf, pos);
+    try {
+      while (buf.hasRemaining()) {
+        pos += channel.write(buf, pos);
+      }
+    } catch (ClosedChannelException e) {
+      throw closed(e);
     }
   }
 
@@ -479,12 +540,16 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
       throws IOException {
     ByteBuffer buf = ByteBuffer.wrap(into, 0, length);
     long pos = offset;
-    while (buf.hasRemaining()) {
-      int n = channel.read(buf, pos);
-      if (n < 0) {
-        throw new IOException("unexpected EOF reading " + BIN_FILE_NAME + " at offset " + pos);
+    try {
+      while (buf.hasRemaining()) {
+        int n = channel.read(buf, pos);
+        if (n < 0) {
+          throw new IOException("unexpected EOF reading " + BIN_FILE_NAME + " at offset " + pos);
+        }
+        pos += n;
       }
-      pos += n;
+    } catch (ClosedChannelException e) {
+      throw closed(e);
     }
   }
 
