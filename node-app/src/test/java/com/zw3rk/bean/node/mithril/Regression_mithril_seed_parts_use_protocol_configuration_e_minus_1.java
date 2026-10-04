@@ -209,22 +209,37 @@ final class Regression_mithril_seed_parts_use_protocol_configuration_e_minus_1 {
     assertTrue(provider.nextProtocolParametersHex(900).isEmpty());
   }
 
+  /**
+   * Real-data anchor (replaces a prior tautological {@code HashMap} self-check that read no data).
+   * {@code k/m/phi_f} are identical across epochs 658-660 on real mainnet, so this cannot by itself
+   * distinguish {@code protocol-configuration(E-1)} from {@code protocol-configuration(E)} — the
+   * synthetic test above does that. What this DOES prove: the production hash path ({@link
+   * SeedPartsProvider#nextProtocolParametersHex} → {@link
+   * MithrilSeedParts#protocolParametersHashHex}) reproduces a REAL, sealed mainnet certificate's
+   * published {@code next_protocol_parameters} byte-for-byte when fed the committed real {@code
+   * protocol-configuration(659)} vector — not a fabricated tuple.
+   */
   @Test
   void
-      manifestReminder_mainnetParamsAreConstantAcross658To660_soTheRealDataCannotDistinguishTheBug() {
-    // Documents WHY this regression is synthetic rather than real-data (plan §5 MW6 asks for a
-    // "red->green regression for E+1 vs E+2", not a real-data vector — those are the vectors
-    // committed separately, MithrilTestVectorsTest):
-    // data/mithril/mainnet-protocol-configuration_
-    // {658,659,660}.json all carry {"k":1944,"m":16948,"phi_f":0.2}, so no real two-epoch
-    // mainnet
-    // sample can distinguish "read epoch-settings" from "read protocol-configuration(E-1)" —
-    // only a
-    // scheduled parameter change would, and none is scheduled in the captured window.
-    Map<String, Double> sameAcrossEpochs = new HashMap<>();
-    sameAcrossEpochs.put("658", 0.2);
-    sameAcrossEpochs.put("659", 0.2);
-    sameAcrossEpochs.put("660", 0.2);
-    assertEquals(1, sameAcrossEpochs.values().stream().distinct().count());
+      nextProtocolParametersHex_atRealMainnetEpoch659_matchesTheRealCertificatesNextProtocolParameters()
+          throws IOException {
+    Map<Long, MithrilTestVectors.ProtocolConfigurationVector> real =
+        MithrilTestVectors.protocolConfiguration658To660();
+    Map<Long, SignerAggregatorClient.ProtocolParams> byEpoch = new HashMap<>();
+    for (Map.Entry<Long, MithrilTestVectors.ProtocolConfigurationVector> e : real.entrySet()) {
+      byEpoch.put(e.getKey(), e.getValue().protocolParameters());
+    }
+    FakeAggregator aggregator = new FakeAggregator(byEpoch);
+    SeedPartsProvider provider = new SeedPartsProvider(aggregator);
+
+    Optional<String> hex = provider.nextProtocolParametersHex(659);
+
+    assertTrue(hex.isPresent());
+    assertEquals(
+        "cc6da4edf2228a4bb3650adb42bd598d1778e95325a1b96da173b889f086e578",
+        hex.get(),
+        "must match mainnet-cert-msd-659.json's real published next_protocol_parameters"
+            + " (certificate hash"
+            + " 5baac7b9fdbf1908bfbaef70b02526ffb79cd53eea02029e1d9d1006ab00c029)");
   }
 }

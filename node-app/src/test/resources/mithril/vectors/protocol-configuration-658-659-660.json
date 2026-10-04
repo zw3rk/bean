@@ -1,0 +1,13 @@
+{
+  "_provenance": {
+    "source": "GET /protocol-configuration/{658,659,660}, release-mainnet aggregator, fetched 2026-10-04 (data/mithril/mainnet-protocol-configuration_658.json, _659.json, _660.json — each object below is byte-identical to its source file)",
+    "upstream_pin": "3f6cb73f491eb3195d02318643e40836fb093acc",
+    "note": "k/m/phi_f are identical across all three epochs on real mainnet right now (1944/16948/0.2), so this vector alone cannot distinguish protocol-configuration(E-1) from protocol-configuration(E) -- that is Regression_mithril_seed_parts_use_protocol_configuration_e_minus_1's synthetic FakeAggregator's job. This vector instead ties SeedPartsProvider.nextProtocolParametersHex's HASH COMPUTATION to a real sealed certificate's published value.",
+    "anchor_certificate": "mainnet-cert-msd-659.json: hash 5baac7b9fdbf1908bfbaef70b02526ffb79cd53eea02029e1d9d1006ab00c029, signed_entity_type MithrilStakeDistribution:659, protocol_message.message_parts.next_protocol_parameters = cc6da4edf2228a4bb3650adb42bd598d1778e95325a1b96da173b889f086e578"
+  },
+  "by_epoch": {
+    "658": {"protocol_parameters":{"k":1944,"m":16948,"phi_f":0.2},"cardano_transactions_signing_config":{"security_parameter":100,"step":30},"cardano_blocks_transactions_signing_config":{"security_parameter":100,"step":30},"available_signed_entity_types":["MithrilStakeDistribution","CardanoStakeDistribution","CardanoDatabase","CardanoTransactions"]},
+    "659": {"protocol_parameters":{"k":1944,"m":16948,"phi_f":0.2},"cardano_transactions_signing_config":{"security_parameter":100,"step":30},"cardano_blocks_transactions_signing_config":{"security_parameter":5,"step":15},"available_signed_entity_types":["MithrilStakeDistribution","CardanoStakeDistribution","CardanoDatabase","CardanoTransactions"]},
+    "660": {"protocol_parameters":{"k":1944,"m":16948,"phi_f":0.2},"cardano_transactions_signing_config":{"security_parameter":100,"step":30},"cardano_blocks_transactions_signing_config":{"security_parameter":5,"step":15},"available_signed_entity_types":["MithrilStakeDistribution","CardanoStakeDistribution","CardanoDatabase","CardanoTransactions"]}
+  }
+}

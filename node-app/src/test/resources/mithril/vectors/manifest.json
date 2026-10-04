@@ -21,6 +21,11 @@
  },
  "fetched_at": "2026-10-04",
  "network": "mainnet (release-mainnet aggregator)",
+ "protocol_configuration": {
+  "epochs": [658, 659, 660],
+  "file": "protocol-configuration-658-659-660.json",
+  "note": "real-data anchor for M2's nextProtocolParametersHex; see the file's own _provenance"
+ },
  "signed_messages": {
   "count": 22,
   "file": "signed-messages-22.json"
