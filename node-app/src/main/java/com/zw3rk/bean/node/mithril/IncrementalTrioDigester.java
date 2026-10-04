@@ -125,6 +125,14 @@ public final class IncrementalTrioDigester {
     return firstChunk < chunkNo; // the store's retained window starts before this chunk
   }
 
+  /**
+   * One {@code SHA-256(file bytes)} digest per physical file (upstream {@code
+   * ImmutableFile::compute_raw_hash}, pinned commit {@code 3f6cb73f}, {@code
+   * internal/cardano-node/mithril-cardano-node-internal-database/src/entities/
+   * immutable_file.rs:126-134}: {@code hasher.finalize()} over the whole file's bytes, no framing)
+   * — {@code chunk}, {@code primary}, {@code secondary} each hashed independently, in that order
+   * ({@link ImmutableDigestCache.DigestKind}).
+   */
   private static ImmutableDigestCache.Trio toCacheTrio(ImmutableFileReconstructor.Trio raw) {
     return new ImmutableDigestCache.Trio(
         sha256(raw.chunk()), sha256(raw.primary()), sha256(raw.secondary()));

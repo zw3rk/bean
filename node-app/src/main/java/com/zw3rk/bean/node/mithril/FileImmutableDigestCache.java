@@ -193,6 +193,22 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
     return contiguousFrom0;
   }
 
+  /**
+   * The {@code CardanoDatabaseMerkleRoot} over every cached file {@code [0, upTo]} — upstream
+   * {@code compute_merkle_tree} folds exactly this set, "every immutable file ≤ {@code
+   * beacon.immutable_file_number}" ({@code
+   * internal/cardano-node/mithril-cardano-node-internal-database/src/digesters/
+   * cardano_immutable_digester.rs:119-141}, pinned Mithril commit {@code 3f6cb73f}, calling {@code
+   * list_immutable_files_to_process} (same file, :144-151: {@code f.number <= up_to_file_number})
+   * then {@code MKTree::new(&digests)} over one leaf per physical file — {@code .chunk}/{@code
+   * .primary}/{@code .secondary} are three separate {@code ImmutableFile} entries, not one combined
+   * leaf ({@code entities/immutable_file.rs:46-56}'s {@code ImmutableFile} struct is one {@code
+   * path} per instance). {@link ImmutableDigestCache.Trio#leaves()} supplies each file number's
+   * three leaves in {@code chunk, primary, secondary} order, matching {@code ImmutableFile}'s
+   * {@code Ord} ({@code immutable_file.rs:192-195}, {@code number.cmp} then {@code path.cmp} — same
+   * number, path order groups {@code .chunk < .primary < .secondary} lexically). This cache never
+   * re-hashes them; it only ever reads what {@link #append} already stored.
+   */
   @Override
   public synchronized byte[] merkleRoot(long upTo) {
     if (upTo < 0 || upTo >= contiguousFrom0) {
