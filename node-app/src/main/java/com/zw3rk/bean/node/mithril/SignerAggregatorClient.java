@@ -45,6 +45,19 @@ import java.util.Optional;
  */
 interface SignerAggregatorClient {
 
+  /**
+   * The upstream page cap every certificate/artifact listing endpoint applies, newest first (REVIEW
+   * round-4): upstream hard-codes this constant independently in five route handlers, all {@code
+   * pub const LIST_MAX_ITEMS: usize = 20} (@ {@code 3f6cb73f}): {@code
+   * http_server/routes/certificate_routes.rs:61} (for {@link #certificates()}), {@code
+   * http_server/routes/artifact_routes/mithril_stake_distribution.rs:47}, {@code
+   * .../cardano_stake_distribution.rs:65}, {@code .../cardano_transaction.rs:46}, and {@code
+   * .../cardano_database.rs:90} (the four routes behind {@link #artifacts(SignedEntityKind)}). A
+   * caller after history beyond these {@value #LIST_MAX_ITEMS} rows must paginate by epoch/hash
+   * (not available on this freeze) rather than assume one call sees everything.
+   */
+  int LIST_MAX_ITEMS = 20;
+
   /** {@code GET /epoch-settings}. */
   EpochSettings epochSettings() throws IOException;
 
@@ -111,10 +124,19 @@ interface SignerAggregatorClient {
   record CertificateEntry(MithrilCertificate certificate, Optional<Beacon> beacon) {}
 
   /**
-   * {@code GET /certificates} — every certificate the aggregator currently holds, newest first
-   * (interface freeze S0, plan §4 I4). Used by the shadow comparator (MW1) and by {@link
-   * #latestCertificateMessage}. Default empty; {@link HttpSignerAggregatorClient} implements the
-   * real call.
+   * {@code GET /certificates} — the {@value #LIST_MAX_ITEMS} <b>newest</b> certificates the
+   * aggregator holds, newest first (interface freeze S0, plan §4 I4; <b>REVIEW round-4:
+   * corrected</b> — this Javadoc previously said "every certificate the aggregator currently
+   * holds", which upstream's hard-coded {@link #LIST_MAX_ITEMS} cap makes false). The live mainnet
+   * listing is exactly {@value #LIST_MAX_ITEMS} entries (verified 2026-10-04, {@code
+   * data/mithril/mainnet-certificates.json}: 19 {@code CardanoTransactions} + 1 {@code
+   * CardanoDatabase}, <b>zero</b> {@code MithrilStakeDistribution} or {@code
+   * CardanoStakeDistribution} — CTx's ≈30-block cadence crowds every other kind off this list
+   * within hours). <b>This method is therefore not a way to locate an MSD or CSD certificate</b>: a
+   * caller that needs one must go through {@link #artifacts(SignedEntityKind)} for that kind's
+   * {@code certificate_hash}, then {@link #certificate(String)}. Used by the shadow comparator
+   * (MW1) and by {@link #latestCertificateMessage}. Default empty; {@link
+   * HttpSignerAggregatorClient} implements the real call.
    */
   default List<CertificateEntry> certificates() throws IOException {
     return List.of();
@@ -127,6 +149,45 @@ interface SignerAggregatorClient {
    */
   default Optional<CertificateEntry> certificate(String hash) throws IOException {
     return Optional.empty();
+  }
+
+  /**
+   * One row of an {@link #artifacts(SignedEntityKind)} listing: the {@link Beacon} the row's own
+   * fields identify, and the {@code certificate_hash} of the certificate that sealed it (REVIEW
+   * round-4 gap fix — plan §4 I4). See {@link #artifacts(SignedEntityKind)} for the wire shapes
+   * this is parsed from.
+   */
+  record ArtifactEntry(Beacon beacon, String certificateHash) {}
+
+  /**
+   * {@code GET /artifact/<entity>} — the {@value #LIST_MAX_ITEMS} newest sealed artifacts of {@code
+   * kind}, newest first (REVIEW round-4 gap fix — plan §4 I4). This is the path {@link
+   * #certificates()}'s cap closes off for {@code MithrilStakeDistribution} and {@code
+   * CardanoStakeDistribution}: on mainnet {@link #certificates()} alone can never surface one of
+   * their certificate hashes (its Javadoc above), so the shadow comparator (MW1) and S2/S3 must
+   * start here to find a kind's recent {@code certificate_hash}, then resolve it with {@link
+   * #certificate(String)}. Routes and row shapes (verified against the real listings, {@code
+   * data/mithril/mainnet-artifact_*.json}, fetched 2026-10-04, read-only; routes pinned to {@code
+   * openapi.yaml:208-450} @ {@code 3f6cb73f}):
+   *
+   * <ul>
+   *   <li>{@link SignedEntityKind#MITHRIL_STAKE_DISTRIBUTION} — {@code
+   *       /artifact/mithril-stake-distributions}; each row carries a bare {@code epoch}.
+   *   <li>{@link SignedEntityKind#CARDANO_STAKE_DISTRIBUTION} — {@code
+   *       /artifact/cardano-stake-distributions}; each row carries a bare {@code epoch}.
+   *   <li>{@link SignedEntityKind#CARDANO_TRANSACTIONS} — {@code /artifact/cardano-transactions};
+   *       each row carries {@code epoch} + {@code block_number}.
+   *   <li>{@link SignedEntityKind#CARDANO_DATABASE} — {@code /artifact/cardano-database}; each row
+   *       nests both under a {@code beacon} object, {@code {"epoch":…,"immutable_file_number":…}}.
+   * </ul>
+   *
+   * Every row also carries a top-level {@code certificate_hash} (all four shapes). Default empty
+   * (the offline mock has no artifact history); {@link HttpSignerAggregatorClient} implements the
+   * real call, skipping any row it cannot parse rather than failing the whole listing — matching
+   * {@link #certificates()}'s own leniency.
+   */
+  default List<ArtifactEntry> artifacts(SignedEntityKind kind) throws IOException {
+    return List.of();
   }
 
   /**

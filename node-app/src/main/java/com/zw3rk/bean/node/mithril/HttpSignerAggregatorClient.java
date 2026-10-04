@@ -157,6 +157,7 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
   @Override
   public java.util.Optional<SignerAggregatorClient.CertificateEntry> certificate(String hash)
       throws IOException {
+    requirePathSafe(hash, "hash");
     HttpRequest req =
         HttpRequest.newBuilder(URI.create(base + "/certificate/" + hash))
             .timeout(REQUEST_TIMEOUT)
@@ -194,6 +195,119 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
       return Beacon.parse(m.get("signed_entity_type"));
     }
     return java.util.Optional.empty();
+  }
+
+  /** {@code kind} -> its {@code GET /artifact/<entity>} route (openapi.yaml:208-450 @ 3f6cb73f). */
+  private static final java.util.Map<SignedEntityKind, String> ARTIFACT_ROUTES =
+      java.util.Map.of(
+          SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION, "/artifact/mithril-stake-distributions",
+          SignedEntityKind.CARDANO_STAKE_DISTRIBUTION, "/artifact/cardano-stake-distributions",
+          SignedEntityKind.CARDANO_TRANSACTIONS, "/artifact/cardano-transactions",
+          SignedEntityKind.CARDANO_DATABASE, "/artifact/cardano-database");
+
+  @Override
+  public java.util.List<SignerAggregatorClient.ArtifactEntry> artifacts(SignedEntityKind kind)
+      throws IOException {
+    String route = ARTIFACT_ROUTES.get(kind);
+    if (route == null) {
+      return java.util.List.of();
+    }
+    Object json = getJson(route);
+    if (!(json instanceof java.util.List<?> list)) {
+      return java.util.List.of();
+    }
+    java.util.List<SignerAggregatorClient.ArtifactEntry> out =
+        new java.util.ArrayList<>(list.size());
+    for (Object item : list) {
+      try {
+        out.add(artifactEntryOf(kind, item));
+      } catch (RuntimeException skip) {
+        // a malformed/other-shaped row — skip it rather than fail the whole listing for one row
+      }
+    }
+    return java.util.List.copyOf(out);
+  }
+
+  /**
+   * One {@code GET /artifact/<entity>} row → {@link SignerAggregatorClient.ArtifactEntry}: re-wraps
+   * the row's own beacon field(s) into the same {@code {wireTag: value}} shape {@link Beacon#parse}
+   * already understands (draft §2 item 6), rather than duplicating per-kind beacon parsing here.
+   * Row shapes verified against the real listings, {@code data/mithril/mainnet-artifact_*.json}
+   * (fetched 2026-10-04): MSD/CSD carry a bare {@code epoch}; CTx carries {@code epoch} + {@code
+   * block_number}; CDB nests both under a {@code beacon} object — see {@link
+   * SignerAggregatorClient#artifacts(SignedEntityKind)}'s Javadoc.
+   */
+  private static SignerAggregatorClient.ArtifactEntry artifactEntryOf(
+      SignedEntityKind kind, Object item) {
+    if (!(item instanceof java.util.Map<?, ?> row)) {
+      throw new IllegalArgumentException("artifact row is not a JSON object");
+    }
+    if (!(row.get("certificate_hash") instanceof String hash)) {
+      throw new IllegalArgumentException("artifact row has no certificate_hash");
+    }
+    Object epoch = row.get("epoch");
+    // A switch EXPRESSION (not a statement): every arm either yields the row's own beacon value(s)
+    // or throws, so the compiler itself proves `beaconValue` is assigned on every path — no
+    // reliance
+    // on exhaustiveness analysis of a plain switch statement.
+    Object beaconValue =
+        switch (kind) {
+          case MITHRIL_STAKE_DISTRIBUTION, CARDANO_STAKE_DISTRIBUTION -> {
+            if (epoch == null) {
+              throw new IllegalArgumentException("artifact row has no epoch");
+            }
+            yield epoch;
+          }
+          case CARDANO_TRANSACTIONS -> {
+            Object blockNumber = row.get("block_number");
+            if (epoch == null || blockNumber == null) {
+              throw new IllegalArgumentException("artifact row has no epoch/block_number");
+            }
+            yield java.util.List.of(epoch, blockNumber);
+          }
+          case CARDANO_DATABASE -> {
+            if (!(row.get("beacon") instanceof java.util.Map<?, ?> beaconObj)) {
+              throw new IllegalArgumentException("artifact row has no beacon object");
+            }
+            yield beaconObj;
+          }
+        };
+    Beacon beacon =
+        Beacon.parse(java.util.Map.of(kind.wireTag(), beaconValue))
+            .orElseThrow(() -> new IllegalArgumentException("artifact row's beacon is unparsable"));
+    return new SignerAggregatorClient.ArtifactEntry(beacon, hash);
+  }
+
+  /**
+   * REVIEW round-4 — {@code hash} reaches {@link URI#create} by string concatenation; an
+   * unvalidated value containing {@code /}, {@code ?}, {@code #} or whitespace either throws an
+   * unchecked {@link IllegalArgumentException} from {@code URI.create} (not the documented {@link
+   * IOException}/{@link java.util.Optional#empty()} this method's caller expects) or is silently
+   * re-routed (an embedded {@code /} adds a path segment; {@code ?}/{@code #} start a
+   * query/fragment instead of naming a certificate). This check is deliberately an opaque-token
+   * check, not a strict SHA-256-hex-length check: real certificate hashes are 64 lowercase hex
+   * characters (verified against every hash in {@code data/mithril/mainnet-certificates.json}), but
+   * this client does not reject-by-shape a caller-supplied probe value that is merely unknown to
+   * the aggregator (a 404 is the correct, documented answer for that) — only a value that could
+   * break out of the intended URL path segment.
+   */
+  private static void requirePathSafe(String value, String field) {
+    if (value == null
+        || value.isEmpty()
+        || !value.chars().allMatch(HttpSignerAggregatorClient::isPathSafeChar)) {
+      throw new IllegalArgumentException(
+          field
+              + " is not a safe URL path segment (must be non-empty, no '/', '?', '#', or"
+              + " whitespace): "
+              + value);
+    }
+  }
+
+  private static boolean isPathSafeChar(int c) {
+    return switch (c) {
+      case '/', '?', '#' -> false;
+      default -> !Character.isWhitespace(c) && !Character.isISOControl(c);
+    };
   }
 
   @Override
