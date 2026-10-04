@@ -62,9 +62,15 @@ public final class MithrilMmr {
    * time — without re-building from the full leaf history on every call.
    *
    * @param height 0 for a leaf, incremented by one each time two equal-height peaks merge
-   * @param node this peak's node bytes — a raw leaf at height 0 (whatever length the caller's leaf
-   *     is; {@link TxRangeRootStore} allows 32 or 64 bytes here, round-2 item 1), always exactly 32
-   *     bytes (a {@link Blake2s} digest) at any height ≥ 1, since every merge produces one
+   * @param node this peak's node bytes — at height 0, a raw leaf, whatever length the caller's own
+   *     leaf is for the tree being built (REVIEW round-2 Low — corrected: that length is a per-tree
+   *     choice, not a fixed 32-or-64 alternative). The per-range {@code MKTree} {@link
+   *     TxRangeRootStore} builds over a single block range's transactions uses 64-byte ASCII
+   *     tx-hash-hex leaves (the single-leaf case, round-2 item 1); the <em>master</em> MMR whose
+   *     peaks {@link TxRangeRootStore} persists across restarts, and the CDB digest MMR, both
+   *     always use 32-byte {@link Blake2s} digest leaves — see {@link TxRangeRootStore.Peak}'s own
+   *     Javadoc for that distinction. At any height ≥ 1 a node is always exactly 32 bytes (a {@link
+   *     Blake2s} digest), since every merge produces one
    */
   public record Peak(int height, byte[] node) {
 
@@ -104,8 +110,9 @@ public final class MithrilMmr {
    * existing peak is always the LEFT child of a merge). Pass {@link List#of()} to start a fresh MMR
    * from nothing — {@code appendLeaves(List.of(), leaves)} then {@link #bag} reproduces {@link
    * #computeRoot(List)} exactly. The returned list is the new peak stack, left-to-right by
-   * ascending height; it is safe to pass straight back in as {@code peaks} for a later call (the
-   * incremental use this method exists for).
+   * <b>strictly descending</b> height (REVIEW round-2 Low — corrected: an MMR's peaks are tallest
+   * first, e.g. 3 leaves → heights {@code [1, 0]}, never ascending); it is safe to pass straight
+   * back in as {@code peaks} for a later call (the incremental use this method exists for).
    *
    * @param peaks the current peak stack, left-to-right (empty for a fresh MMR)
    * @param leaves the new leaf node-bytes to append, in order
