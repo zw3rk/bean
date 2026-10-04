@@ -67,8 +67,10 @@ import java.util.Optional;
  * <p>{@link #tail} refuses rather than walk an unbounded span: if the settled frontier is more than
  * {@link #MAX_TAIL_BLOCKS} behind the beacon's top block, the in-node settled-range appender this
  * plan's §5.3 describes is evidently not running (or the chain stalled), and materialising days' or
- * weeks' worth of blocks on a producer node is never the right response — the caller (via {@link
- * CtxMessageBuilder}) reports "not ready" for this tick instead. Within that bound, the walk itself
+ * weeks' worth of blocks on a producer node is never the right response — it throws {@link
+ * IOException}, which {@link CtxMessageBuilder#entityParts} rethrows as an {@link
+ * java.io.UncheckedIOException}; S2 (the signer loop) must map that exception to {@code
+ * CARDANO_TRANSACTIONS_UNAVAILABLE} for this tick. Within that bound, the walk itself
  * retains only each visited block's number and transaction hashes (an internal, lightweight
  * record), never the full {@link BlockSource} — in particular never its cloned {@code rawBlock} —
  * so memory is bounded by hash count, not by {@code (bn - settledEnd) × block size}; only the
@@ -136,9 +138,10 @@ final class VolatileTxTail {
    *     applies the {@code floor((tip-security_parameter)/step')*step'-1} formula first
    * @throws IOException if the chain is empty, has not yet reached a block numbered {@code
    *     settledEnd + BLOCK_RANGE_LENGTH - 1} or higher, or the backward hash-chain walk cannot
-   *     resolve an ancestor (a reorg deeper than this store retains, or external corruption) — the
-   *     caller (CtxMessageBuilder) turns this into "no beacon right now", never a thrown-through
-   *     tick failure
+   *     resolve an ancestor (a reorg deeper than this store retains, or external corruption).
+   *     {@link CtxMessageBuilder#entityParts} wraps it in an {@link java.io.UncheckedIOException}, it
+   *     is NOT turned into "no beacon right now"; S2 must map that exception to {@code
+   *     CARDANO_TRANSACTIONS_UNAVAILABLE}
    * @throws IllegalArgumentException if {@code settledEnd} is not {@code
    *     BLOCK_RANGE_LENGTH}-aligned
    */

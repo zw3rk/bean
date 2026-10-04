@@ -39,9 +39,10 @@ import org.junit.jupiter.api.io.TempDir;
  * {@link TxRangeRootStoreFile} — the real {@code ctx-ranges.bin}/{@code ctx-ranges.ckpt}-backed
  * {@link TxRangeRootStore} (plan §5 MW3). Cross-checks every fold against an independent
  * reimplementation of the exact algorithm the class Javadoc specifies (append-merge then
- * right-to-left bag, {@code Blake2s256(right||left)}), and exercises the crash-truncate contract
- * the frozen interface's class Javadoc requires ("truncate {@code ctx-ranges.bin} to {@code
- * Checkpoint#recordCount()} ... on open").
+ * right-to-left bag, {@code Blake2s256(right||left)}), and exercises the fail-closed open rule the
+ * frozen interface's class Javadoc requires (refuse on any inconsistency; tolerate and discard
+ * only an uncommitted tail of at most one complete-or-partial record beyond the checkpoint's
+ * committed prefix, never reading it).
  */
 final class TxRangeRootStoreFileTest {
 
