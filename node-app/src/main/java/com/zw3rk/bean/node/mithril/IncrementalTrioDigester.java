@@ -130,6 +130,9 @@ public final class IncrementalTrioDigester {
       }
       long start = System.nanoTime();
       List<ImmutableBlock> blocks = collectChunkBlocks(db, next);
+      if (!isSealedAndReconstructable(db, next)) {
+        break; // a prune landed during the read: append nothing for this chunk
+      }
       // An empty chunk (no block landed in it) is an empty-file trio, not a gap — see
       // collectChunkBlocks. reconstructChunk rejects an empty list, so build that trio directly.
       ImmutableFileReconstructor.Trio raw =
@@ -169,7 +172,9 @@ public final class IncrementalTrioDigester {
    * while the block is still inside it (~the chunk's own block count more reads) — never the blocks
    * before it.
    *
-   * @return the chunk's blocks; EMPTY when no block landed in {@code chunkNo}. That is a valid
+   * @return the chunk's blocks; EMPTY when no block landed in {@code chunkNo}, and only when the
+   *     store positively holds the range around it (else {@link IllegalStateException}). That is a
+   *     valid
    *     chunk, not a gap: the node writes an empty-file trio for a skipped chunk (ouroboros-consensus
    *     {@code Storage/ImmutableDB/Impl.hs:530-536} "possibly skipping some chunks" and {@code
    *     :625-670}, read at 259e00754b), and real preprod has 164 of them (00166..00489: {@code
@@ -177,10 +182,12 @@ public final class IncrementalTrioDigester {
    *     aggregator publishes (00169.chunk = 00169.secondary = sha256 of empty). Proven by {@link
    *     IncrementalTrioDigesterEmptyChunkTest} on vendored real preprod chunks 167, 168 and 170.
    */
-  private List<ImmutableBlock> collectChunkBlocks(ImmutableDb db, long chunkNo) {
+  List<ImmutableBlock> collectChunkBlocks(ImmutableDb db, long chunkNo) {
     Optional<ImmutableDb.StoredBlock> first = db.next(null);
     if (first.isEmpty()) {
-      return List.of();
+      // An empty store, or a prune retiring the first segment mid-read: never proof of an empty
+      // chunk. Fail closed.
+      throw new IllegalStateException("store has no readable first block; cannot place chunk");
     }
     long tipNo =
         db.tipNumber()
@@ -197,6 +204,20 @@ public final class IncrementalTrioDigester {
     }
     // lo is now the first block landing in chunkNo (or past it, if chunkNo is an empty gap) — walk
     // forward from there to the store's actual tip, not to the (now collapsed) search bound `hi`.
+    if (info.chunkNoOfSlot(atNumberOrThrow(db, lo).slotNo()) < chunkNo) {
+      throw new IllegalStateException("tip lies before chunk " + chunkNo);
+    }
+    // Positive evidence that the store holds the range up to the chunk: the block before `lo` is
+    // retained and lies in an earlier chunk (chunk 0: the store starts at block 0). Without it
+    // `lo` is merely the store's front, and an empty or short result is a pruned store, not an
+    // empty or complete chunk.
+    if (lo == 0) {
+      if (!db.holdsGenesis()) {
+        throw new IllegalStateException("store does not hold block 0; cannot place chunk");
+      }
+    } else if (info.chunkNoOfSlot(atNumberOrThrow(db, lo - 1).slotNo()) >= chunkNo) {
+      throw new IllegalStateException("block before " + lo + " is not in an earlier chunk");
+    }
     List<ImmutableBlock> blocks = new ArrayList<>();
     for (long n = lo; n <= tipNo; n++) {
       ImmutableDb.StoredBlock block = atNumberOrThrow(db, n);
