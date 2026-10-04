@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
@@ -72,6 +73,16 @@ import java.util.concurrent.ConcurrentHashMap;
  * record (already applied to {@link #state} the same as any other line) and instead repairs the
  * <em>file</em> by appending the single missing separator byte before returning, so the next {@link
  * #appendLine} is guaranteed to start a fresh physical line.
+ *
+ * <p><b>REVIEW round-4 — a torn write can land inside the base64 field itself, not only at the
+ * line's edges.</b> {@link Base64.Decoder} does not require padding, so a crash that tears the
+ * write mid-base64 can still decode cleanly to a shorter, never-matching {@code beaconKey} fragment
+ * whenever the surviving prefix's length is not {@code ≡ 1 (mod 4)} — round-2/3's handling above
+ * only distinguished "parses" from "does not parse" at the line level, so such a fragment looked
+ * like a perfectly good (if separator-torn) record and was kept, or even repaired and kept forever
+ * by the round-3 fix above. {@link #applyLine} now also requires every {@code beaconKey} to
+ * round-trip through {@link Beacon#parse}, so a torn base64 fragment falls into the same
+ * torn-tail-truncate path as any other unparsable last line instead of being treated as real data.
  *
  * <h2>Terminal classification (this class's own policy decision)</h2>
  *
@@ -225,6 +236,23 @@ public final class FileBeaconLedger implements BeaconLedger {
     MithrilSignerLoop.TickOutcome outcome = MithrilSignerLoop.TickOutcome.valueOf(fields[1]);
     int attempt = Integer.parseInt(fields[2]);
     String beaconKey = new String(Base64.getDecoder().decode(fields[3]), StandardCharsets.UTF_8);
+    // REVIEW round-4 (Low): java.util.Base64.getDecoder() does not require padding, so a crash that
+    // tears the write mid-base64 (inside the beaconKey field, not at a line-separator boundary) can
+    // still decode cleanly whenever the surviving prefix's length is not congruent to 1 mod 4 --
+    // producing a shorter, never-matching beaconKey (e.g. a prefix of
+    // {"CardanoTransactions":[659,14022599]} missing its closing bracket/brace). Without this check
+    // such a fragment parses as a syntactically valid line and is kept (or, if its trailing
+    // separator was lost too, REPAIRED and kept forever) even though it can never match a real
+    // beacon again -- a phantom row. A beaconKey must round-trip through the exact inverse of every
+    // Beacon variant's entityTypeJson(): valid JSON that Beacon#parse recognises. A torn fragment
+    // fails one of the two (DiagnosticsJson#parse throws on the incomplete JSON, or -- for a
+    // fragment that happens to still be syntactically valid JSON -- Beacon#parse returns empty),
+    // and either way this throws, so the caller's existing last-line handling (load()) treats it
+    // exactly like any other torn fragment: truncated, not repaired.
+    if (Beacon.parse(DiagnosticsJson.parse(beaconKey)).isEmpty()) {
+      throw new IllegalArgumentException(
+          "beaconKey does not round-trip through Beacon.parse: " + beaconKey);
+    }
     state.put(stateKey(kind, beaconKey), new Entry(outcome, attempt));
   }
 

@@ -237,4 +237,83 @@ final class FileBeaconLedgerTest {
         reopenedAgain.attempts(secondBeacon.kind(), BeaconLedger.beaconKey(secondBeacon)),
         "the second record, appended after the torn-separator reopen, must also survive");
   }
+
+  @Test
+  void aTornBase64FieldFallsIntoTheTruncatePathNotTheRepairPath() throws IOException {
+    // Review round-4 (Low): java.util.Base64.getDecoder() does not require padding, so a crash
+    // that tears the write INSIDE the base64 beaconKey field (not at the line's edges) can still
+    // decode cleanly whenever the surviving prefix's length is not congruent to 1 mod 4 -- yielding
+    // a syntactically-fine-looking line whose beaconKey is a truncated JSON fragment that can never
+    // match a real beacon again (e.g. a prefix of {"CardanoTransactions":[659,14022599]} missing
+    // its closing bracket/brace). Before the fix, applyLine never validated the decoded beaconKey,
+    // so this fragment was accepted into state; since the file (in this scenario) also lost its
+    // trailing separator to the same crash, round-3's repair path kept it FOREVER as a phantom row
+    // instead of discarding it. The fix adds an explicit round-trip check through Beacon#parse, so
+    // this falls into the existing torn-tail TRUNCATE path instead.
+    Path dir = ledgerDir();
+    Files.createDirectories(dir);
+    Beacon firstBeacon = new Beacon.MithrilStakeDistribution(659);
+    Beacon thirdBeacon = new Beacon.MithrilStakeDistribution(660);
+    {
+      BeaconLedger first = new FileBeaconLedger(dir);
+      first.record(firstBeacon.kind(), BeaconLedger.beaconKey(firstBeacon), TickOutcome.SIGNED, 1);
+    }
+    Path log = dir.resolve("entries.log");
+
+    // Build the exact bytes a real appendLine() would have written for a second, real beacon, then
+    // simulate a crash that tore the write partway through the base64 field (dropping both the rest
+    // of the base64 AND the trailing separator -- a single contiguous tear, as a real crash mid
+    // write() would produce). Search downward from the full base64's length for the longest prefix
+    // that (a) still decodes without java.util.Base64's padding exception and (b) decodes to a
+    // strict, incomplete prefix of the real beaconKey (never the whole thing) -- i.e. a realistic
+    // "torn mid-write" byte sequence, not a hand-picked magic length.
+    Beacon secondBeacon = new Beacon.CardanoTransactions(659, 14022599);
+    String prefix = secondBeacon.kind().wireTag() + " ERROR 1 ";
+    String fullBeaconKey = BeaconLedger.beaconKey(secondBeacon);
+    String fullBase64 =
+        java.util.Base64.getEncoder()
+            .encodeToString(fullBeaconKey.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    String tornBase64 = null;
+    for (int len = fullBase64.length() - 1; len > 0; len--) {
+      String candidate = fullBase64.substring(0, len);
+      if (len % 4 == 1) {
+        continue; // java.util.Base64.getDecoder() throws on this remainder -- not our scenario.
+      }
+      try {
+        String decoded =
+            new String(
+                java.util.Base64.getDecoder().decode(candidate),
+                java.nio.charset.StandardCharsets.UTF_8);
+        if (!decoded.equals(fullBeaconKey)) {
+          tornBase64 = candidate;
+          break;
+        }
+      } catch (IllegalArgumentException notThisLength) {
+        // keep searching shorter lengths
+      }
+    }
+    assertTrue(tornBase64 != null, "test setup: must find a cleanly-decoding torn base64 prefix");
+    Files.write(
+        log,
+        (prefix + tornBase64).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+        java.nio.file.StandardOpenOption.APPEND);
+
+    BeaconLedger reopened = new FileBeaconLedger(dir);
+    reopened.record(thirdBeacon.kind(), BeaconLedger.beaconKey(thirdBeacon), TickOutcome.ERROR, 1);
+
+    // The real assertion: the phantom fragment must be GONE (not kept/repaired), while both the
+    // real first and third records survive a second reopen.
+    BeaconLedger reopenedAgain = new FileBeaconLedger(dir);
+    assertTrue(
+        reopenedAgain.handled(firstBeacon.kind(), BeaconLedger.beaconKey(firstBeacon)),
+        "the first (terminal, SIGNED) record must survive");
+    assertEquals(
+        1,
+        reopenedAgain.attempts(thirdBeacon.kind(), BeaconLedger.beaconKey(thirdBeacon)),
+        "the third record, appended after the torn-base64 reopen, must survive");
+    String finalContent = Files.readString(log);
+    assertFalse(
+        finalContent.contains(secondBeacon.kind().wireTag() + " ERROR 1 "),
+        "the torn base64 fragment must be discarded (truncated), never repaired/kept: " + finalContent);
+  }
 }
