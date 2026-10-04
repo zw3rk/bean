@@ -62,12 +62,22 @@ import java.util.Optional;
  * TxRangeRootStore.Checkpoint}).</b> An implementation must append a trio and {@code fsync} the
  * data file <b>first</b>, then write {@link IntegritySidecar} via temp-file-plus-atomic-rename —
  * never the other order — so a crash leaves at most one trio beyond the sidecar's committed {@link
- * IntegritySidecar#contiguousFrom0()}: the header's own live {@link #contiguousFrom0()} may
- * therefore exceed the sidecar's {@link IntegritySidecar#contiguousFrom0()} by <b>at most one</b>
- * at any time. This one-trio bound is exactly what keeps a crash between a data append and its
- * sidecar write from costing the full rebuild below (232.8 GB on mainnet) — without it, "any
- * disagreement refuses" would turn that ordinary case into a multi-hour re-hash. Normal open
- * applies one rule, stated identically here and in {@link TxRangeRootStore}'s class Javadoc:
+ * IntegritySidecar#contiguousFrom0()}: on disk, the header's <b>stored</b> count may therefore
+ * exceed the sidecar's committed count by <b>at most one</b> at any time — an on-disk relation
+ * between the two files, not a statement about the live accessor below. This one-trio bound is
+ * exactly what keeps a crash between a data append and its sidecar write from costing the full
+ * rebuild below (232.8 GB on mainnet) — without it, "any disagreement refuses" would turn that
+ * ordinary case into a multi-hour re-hash.
+ *
+ * <p><b>The sidecar's committed count is authoritative (REVIEW round-4 ruling).</b> After any
+ * successful open, {@link #contiguousFrom0()} on this interface <b>is</b> the sidecar's committed
+ * count {@code n} — never the header's stored count, which is merely an upper bound on it (see
+ * {@link Header#contiguousFrom0()}). {@link #digest} and {@link #merkleRoot} serve only {@code [0,
+ * n)}. The next {@link #append(long, Trio)} call is necessarily {@code append(n)} (per that
+ * method's own contract below); it overwrites the uncommitted tail trio's bytes at {@code
+ * HEADER_SIZE + n * CHUNK_RECORD_SIZE} and, once its own fsync-then-sidecar sequence completes,
+ * rewrites the header's stored count to {@code n + 1}. Normal open applies one rule, stated
+ * identically here and in {@link TxRangeRootStore}'s class Javadoc:
  *
  * <ol>
  *   <li><b>Refuse</b> (throw; no rewrite, no self-heal) when: the sidecar is missing while data
@@ -75,13 +85,16 @@ import java.util.Optional;
  *       {@link IntegritySidecar#dataRegionCrc32()}) fails; {@code cdb-digests.bin} holds
  *       <em>fewer</em> complete trios than {@link IntegritySidecar#contiguousFrom0()}; the CRC32
  *       recomputed over exactly the sidecar's committed prefix ({@code [0, contiguousFrom0())})
- *       disagrees with {@link IntegritySidecar#dataRegionCrc32()}; or {@link #contiguousFrom0()}
- *       (the header's live count) exceeds the sidecar's {@link IntegritySidecar#contiguousFrom0()}
- *       by <em>more than one</em>.
+ *       disagrees with {@link IntegritySidecar#dataRegionCrc32()}; or {@link
+ *       Header#contiguousFrom0()} (the header's <b>stored</b> count, on disk — distinct from the
+ *       live {@link #contiguousFrom0()} this interface exposes after open, which is always exactly
+ *       the sidecar's) exceeds the sidecar's {@link IntegritySidecar#contiguousFrom0()} by <em>more
+ *       than one</em>.
  *   <li>Otherwise, an uncommitted tail of <b>at most one</b> trio beyond the sidecar's committed
- *       {@link IntegritySidecar#contiguousFrom0()} is <b>not data</b> — never covered by {@link
- *       #merkleRoot} — so it is logged once at {@code WARNING} as an interrupted append, never
- *       read, and overwritten by the next {@link #append} call.
+ *       {@link IntegritySidecar#contiguousFrom0()} is <b>not data</b> — invisible to both {@link
+ *       #digest} and {@link #merkleRoot}, which (per the ruling above) serve only {@code [0, n)} —
+ *       so it is logged once at {@code WARNING} as an interrupted append, never read, and
+ *       overwritten by the next {@link #append} call.
  * </ol>
  *
  * <p>Never self-heal past that bound: an implementation's normal open path must refuse rather than
@@ -227,8 +240,10 @@ public interface ImmutableDigestCache {
    *
    * @param networkMagic the Cardano network magic this cache was built for
    * @param contiguousFrom0 how many immutable files, starting at 0, have a trio with no gap (draft
-   *     §7.3's "contiguity from chunk 0 is explicit"); {@link #contiguousFrom0()} on the interface
-   *     returns exactly this value
+   *     §7.3's "contiguity from chunk 0 is explicit") — but only an upper bound on the committed
+   *     count; the interface's {@link #contiguousFrom0()} returns the {@link IntegritySidecar}'s
+   *     committed count after open, and this field is rewritten to it on the next {@link
+   *     #append(long, Trio)}
    */
   record Header(int networkMagic, long contiguousFrom0) {
 
@@ -279,7 +294,12 @@ public interface ImmutableDigestCache {
    */
   void append(long chunkNo, Trio trio) throws IOException;
 
-  /** How many immutable files, from 0, have a cached trio with no gap. */
+  /**
+   * How many immutable files, from 0, have a cached trio with no gap. After any successful open
+   * this is exactly the {@link IntegritySidecar}'s committed count (REVIEW round-4 ruling: the
+   * sidecar's committed count is authoritative, never the on-disk {@link Header}'s stored count —
+   * class Javadoc above).
+   */
   long contiguousFrom0();
 
   /**
@@ -303,14 +323,18 @@ public interface ImmutableDigestCache {
    * TxRangeRootStore.Checkpoint} is (a trailing CRC32 over its own body), so a reader can tell "the
    * sidecar itself is torn/corrupt" from "the data region it describes no longer matches it".
    *
-   * @param contiguousFrom0 the digest count {@code dataRegionCrc32} was computed over — this is the
-   *     cache's <b>committed</b> count; the class Javadoc's write-order rule bounds how far the
-   *     cache's live {@link #contiguousFrom0()} may exceed it (at most one trio, the ordinary
-   *     crash-mid-append case — logged and overwritten, never a refusal) versus by more (refused)
+   * @param contiguousFrom0 the digest count {@code dataRegionCrc32} was computed over — this
+   *     <b>is</b> the interface's live {@link #contiguousFrom0()} after any successful open (REVIEW
+   *     round-4 ruling: the sidecar's committed count is authoritative, never the header's stored
+   *     one); the class Javadoc's write-order rule instead bounds how far the <em>header's
+   *     stored</em> count ({@link Header#contiguousFrom0()}, an on-disk field, not this live
+   *     accessor) may exceed it (at most one trio, the ordinary crash-mid-append case — logged and
+   *     overwritten, never a refusal) versus by more (refused)
    * @param dataRegionCrc32 {@code CRC32} over {@code cdb-digests.bin}'s entire <b>committed</b>
    *     data region — every byte from offset {@link #HEADER_SIZE} up to {@code HEADER_SIZE +
    *     contiguousFrom0 × CHUNK_RECORD_SIZE} (this record's own {@code contiguousFrom0}, not the
-   *     cache's live one) — recomputed over exactly that span and compared on every open
+   *     header's separately-stored count, which per the write-order rule may be one trio ahead) —
+   *     recomputed over exactly that span and compared on every open
    */
   record IntegritySidecar(long contiguousFrom0, int dataRegionCrc32) {
 
