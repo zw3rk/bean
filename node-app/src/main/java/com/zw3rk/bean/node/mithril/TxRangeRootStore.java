@@ -70,22 +70,63 @@ import java.util.zip.CRC32;
  *
  * <p>{@code ctx-ranges.ckpt} — a {@link Checkpoint}: the record count, the settled-end block
  * number, the current MMR peaks (so a restart does not refold the whole table), and a CRC32 over
- * everything before it in the file. On open, an implementation truncates {@code ctx-ranges.bin} to
- * {@link Checkpoint#recordCount()} records (replaying from the start to find that byte offset, v2's
- * variable-length records) and discards a checkpoint whose CRC does not verify (draft §7.5
- * "Restart. Checkpointed stores... A per-beacon signed ledger prevents duplicates").
+ * everything before it in the file. {@link Checkpoint#recordCount()}/{@link
+ * Checkpoint#settledEnd()}/ {@link Checkpoint#peaks()} are this store's <b>committed</b> state —
+ * the only state a restart may trust (draft §7.5 "Restart. Checkpointed stores... A per-beacon
+ * signed ledger prevents duplicates").
  *
- * <p><b>Fail-closed corruption policy (round-2 architect decision item 4, plan §8).</b> A missing
- * or CRC-invalid {@link Checkpoint}, or a {@link Checkpoint#recordCount()} that disagrees with
- * {@code ctx-ranges.bin}'s actual contents, must be <b>refused</b> by an implementation's normal
- * open path — thrown, never silently discarded or self-healed (self-heal masks real data loss: a
- * corrupt store that quietly "fixes itself" can sign a wrong root with no record that anything was
- * ever wrong). Recovery is a separate, explicit, <b>logged</b> operation — conventionally named
- * {@code rebuild} on the concrete implementation (this interface does not declare it, since it is
- * necessarily file/path-specific) — that re-derives the checkpoint by replaying every complete
- * record in {@code ctx-ranges.bin} from the start and discards only a genuinely torn trailing
- * record; it is never invoked automatically from the normal open path. (MW3's and MW4's two S1
- * implementations disagreed on this exact point — throw vs self-heal; this is the resolution.)
+ * <p><b>Write order and the bounded uncommitted tail (round-2 architect decision item 4, plan §8;
+ * REVIEW round-2 Medium — replaces an earlier draft of this Javadoc that said two incompatible
+ * things about open).</b> An implementation must append the record(s) and {@code fsync} the data
+ * file <b>first</b>, then write the checkpoint via temp-file-plus-atomic-rename — never the other
+ * order. This bounds what a crash can leave behind to at most one record (complete or torn) beyond
+ * the committed prefix: the one that was mid-append when the crash happened, never committed
+ * because the checkpoint that would have covered it was never (re)written. Normal open applies one
+ * rule, stated identically here and for {@code cdb-digests.bin}/{@link
+ * ImmutableDigestCache.IntegritySidecar} (same rule, same reasoning):
+ *
+ * <ol>
+ *   <li><b>Refuse</b> (throw; no truncation, no rewrite) when: the checkpoint is missing while data
+ *       exists; the checkpoint's own trailing CRC32 fails; {@code ctx-ranges.bin} holds
+ *       <em>fewer</em> complete records than {@link Checkpoint#recordCount()}; any record
+ *       <em>inside</em> the committed prefix (index {@code < recordCount}) fails {@link
+ *       RangeRoot#decode}; or <em>more than one</em> record (complete or partial) lies beyond the
+ *       committed prefix.
+ *   <li>Otherwise, an uncommitted tail of <b>at most one</b> complete-or-partial record beyond the
+ *       committed prefix is <b>not data</b> — never covered by {@link Checkpoint#settledEnd()} or
+ *       {@link #peaks()} — so it is logged once at {@code WARNING} as an interrupted append, never
+ *       read, and simply overwritten from the committed byte offset by the next {@link #append} or
+ *       {@link #appendEmpty} call.
+ * </ol>
+ *
+ * <p>This is sound against item 4's own data-loss concern: the committed state is authoritative, so
+ * discarding bytes that were never committed cannot mask a loss the checkpoint ever claimed — the
+ * importer simply redoes that one append (idempotent: re-appending the same {@code [start, start +
+ * BLOCK_RANGE_LENGTH)} range after a crash reproduces the identical record), and bounding the
+ * uncommitted span to exactly one record keeps every <em>other</em> disagreement a hard refusal
+ * rather than a guess about how much to discard — never silently self-healed (self-heal past that
+ * bound would mask exactly the data loss this policy exists to catch). (MW3's and MW4's two S1
+ * implementations disagreed on throw vs self-heal; this is the resolution.)
+ *
+ * <p><b>Explicit rebuild (round-2 architect decision item 4, plan §8).</b> When open refuses, there
+ * is no store instance left to call a recovery method on — so {@code rebuild} is necessarily a
+ * <b>factory-level</b> operation on the concrete implementation, shaped {@code static <Impl>
+ * rebuild(Path dir, ...)}, never reachable from the normal open factory and never invoked
+ * automatically; this interface does not declare it, since that factory signature is necessarily
+ * concrete-type- and path-specific. Its required contract: replay every complete record in {@code
+ * ctx-ranges.bin} from byte 0, validating each via {@link RangeRoot#decode}; recompute {@code
+ * recordCount} and {@link #peaks()} <b>exclusively</b> through {@link MithrilMmr#appendLeaves} over
+ * the master-MMR leaves {@code Blake2s256(ASCII "{start}-{end}" || root)} (the leaf-derivation rule
+ * below — never re-derived ad hoc by {@code rebuild}); discard only a single genuinely torn
+ * trailing record (logged at {@code WARNING} with its byte count); and set {@link
+ * Checkpoint#settledEnd()} to the last surviving record's {@code end} (0 if none) — explicitly a
+ * <b>lower bound</b>, never upward-adjusted, since an empty window beyond the last record (one
+ * {@link #appendEmpty} handled by leaving no record at all) is unrecoverable from the data file
+ * alone and {@code rebuild} must never guess it was settled. The CTx importer then re-processes
+ * {@code [settledEnd, …)} via {@link #appendEmpty}/{@link #append} exactly as a fresh resume would
+ * — idempotent, and the same shortcut upstream's own resume takes ({@code
+ * block_ranges_importer.rs:35-46} @ {@code 3f6cb73f}: re-deriving its cursor from the highest
+ * stored record on every run).
  *
  * <p>All multi-byte integers are big-endian (matches {@link ImmutableDigestCache}, {@link
  * ImmutableBlock}, and every other binary format in this package).
@@ -379,7 +420,24 @@ public interface TxRangeRootStore {
     }
   }
 
-  /** One MMR peak over the range-root sequence: {@code height} (0 = leaf) and its node bytes. */
+  /**
+   * One MMR peak over the range-root sequence: {@code height} (0 = leaf) and its node bytes.
+   *
+   * <p><b>REVIEW round-2 Low — mapping to {@link MithrilMmr.Peak}, not yet unified.</b> This type
+   * duplicates {@link MithrilMmr.Peak}({@code height}, {@code node}): {@code
+   * TxRangeRootStore.Peak(h, root)} ⇄ {@code MithrilMmr.Peak(h, node)}, field-for-field, and here
+   * {@code root} is <b>always</b> exactly {@link #HASH_SIZE} bytes — never {@link
+   * #RAW_SINGLE_LEAF_SIZE} — because every master-MMR node, leaf (height 0) included, is a {@code
+   * Blake2s256} digest (the class Javadoc's leaf-derivation rule: {@code Blake2s256(ASCII
+   * "{start}-{end}" || root)}); {@link #RAW_SINGLE_LEAF_SIZE} is strictly a {@link RangeRoot}-level
+   * concept (the per-range {@code MKTree}'s own raw single-leaf root), never a master-MMR peak's.
+   * An implementation must build every peak list exclusively via {@link
+   * MithrilMmr#appendLeaves}/{@link MithrilMmr#bag} and convert the result to this type, never fold
+   * or bag ad hoc. The two types are kept separate deliberately in this round: unifying them would
+   * require editing the pre-existing {@code TxRangeRootStoreFormatTest} (it constructs {@code
+   * TxRangeRootStore.Peak} directly), which is carried as an owner-approved follow-up, not done
+   * here.
+   */
   record Peak(int height, byte[] root) {
 
     public Peak {
@@ -418,8 +476,9 @@ public interface TxRangeRootStore {
   }
 
   /**
-   * {@code ctx-ranges.ckpt}: how many records {@code ctx-ranges.bin} should hold (truncate beyond
-   * this on open — an interrupted append leaves a torn tail record), the persisted processing
+   * {@code ctx-ranges.ckpt}: how many records {@code ctx-ranges.bin} <b>commits to</b> — the class
+   * Javadoc's write-order and bounded-uncommitted-tail rule (REVIEW round-2 Medium) governs what an
+   * open path does with any bytes beyond this, never a bare truncate — the persisted processing
    * frontier (REVIEW round-4 — see {@link #settledEnd} below; this is the one authoritative
    * definition {@link TxRangeRootStore#settledEnd()} must return verbatim, never re-derive from the
    * records themselves), and the current MMR peaks (left-to-right, as {@link MithrilMmr} would bag

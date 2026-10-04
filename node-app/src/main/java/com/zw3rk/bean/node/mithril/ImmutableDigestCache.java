@@ -55,15 +55,50 @@ import java.util.Optional;
  * fed (draft §2.4) — by which point the entity may already have been auto-disabled (plan §2.5). The
  * chosen fix (of the two that round-4 left open) is {@link IntegritySidecar}: a small sidecar file
  * alongside {@code cdb-digests.bin} (conventionally {@code cdb-digests.bin.crc}) holding a CRC32
- * over the <b>entire</b> data region. <b>Fail-closed</b> (matching {@link TxRangeRootStore}'s
- * {@code Checkpoint} policy, round-2 item 4): an implementation's normal open path must recompute
- * the data-region CRC32 and compare it against the sidecar's; on any mismatch (sidecar missing, the
- * sidecar's own self-CRC32 invalid, or the recomputed data CRC32 disagreeing) it must refuse to
- * open and serve no digest — never self-heal past it, which would mask exactly the
- * undetectable-corruption gap this sidecar exists to close. Recovery is a separate, explicit,
- * logged operation (conventionally named {@code rebuild} on the concrete implementation — re-hash
- * every file {@code [0, contiguousFrom0())} and rewrite both files), never automatic from the
- * normal open path — this interface does not declare it, since it is necessarily path-specific.
+ * over the <b>entire</b> data region.
+ *
+ * <p><b>Write order and the bounded uncommitted tail (REVIEW round-2 Medium — the identical rule
+ * {@link TxRangeRootStore}'s class Javadoc states for its own {@link
+ * TxRangeRootStore.Checkpoint}).</b> An implementation must append a trio and {@code fsync} the
+ * data file <b>first</b>, then write {@link IntegritySidecar} via temp-file-plus-atomic-rename —
+ * never the other order — so a crash leaves at most one trio beyond the sidecar's committed {@link
+ * IntegritySidecar#contiguousFrom0()}: the header's own live {@link #contiguousFrom0()} may
+ * therefore exceed the sidecar's {@link IntegritySidecar#contiguousFrom0()} by <b>at most one</b>
+ * at any time. This one-trio bound is exactly what keeps a crash between a data append and its
+ * sidecar write from costing the full rebuild below (232.8 GB on mainnet) — without it, "any
+ * disagreement refuses" would turn that ordinary case into a multi-hour re-hash. Normal open
+ * applies one rule, stated identically here and in {@link TxRangeRootStore}'s class Javadoc:
+ *
+ * <ol>
+ *   <li><b>Refuse</b> (throw; no rewrite, no self-heal) when: the sidecar is missing while data
+ *       exists; the sidecar's own self-CRC32 (its trailing CRC32 over its own body, distinct from
+ *       {@link IntegritySidecar#dataRegionCrc32()}) fails; {@code cdb-digests.bin} holds
+ *       <em>fewer</em> complete trios than {@link IntegritySidecar#contiguousFrom0()}; the CRC32
+ *       recomputed over exactly the sidecar's committed prefix ({@code [0, contiguousFrom0())})
+ *       disagrees with {@link IntegritySidecar#dataRegionCrc32()}; or {@link #contiguousFrom0()}
+ *       (the header's live count) exceeds the sidecar's {@link IntegritySidecar#contiguousFrom0()}
+ *       by <em>more than one</em>.
+ *   <li>Otherwise, an uncommitted tail of <b>at most one</b> trio beyond the sidecar's committed
+ *       {@link IntegritySidecar#contiguousFrom0()} is <b>not data</b> — never covered by {@link
+ *       #merkleRoot} — so it is logged once at {@code WARNING} as an interrupted append, never
+ *       read, and overwritten by the next {@link #append} call.
+ * </ol>
+ *
+ * <p>Never self-heal past that bound: an implementation's normal open path must refuse rather than
+ * silently rewrite, which would mask exactly the undetectable-corruption gap this sidecar exists to
+ * close.
+ *
+ * <p><b>Explicit rebuild (round-2 architect decision item 4, plan §8).</b> As with {@link
+ * TxRangeRootStore}, when open refuses there is no cache instance left to call a recovery method on
+ * — {@code rebuild} is necessarily a <b>factory-level</b> operation on the concrete implementation,
+ * shaped {@code static <Impl> rebuild(Path dir, ...)}, never reachable from the normal open factory
+ * and never invoked automatically; this interface does not declare it, since that factory signature
+ * is necessarily concrete-type- and path-specific. Its contract: re-hash every immutable file in
+ * {@code [0, contiguousFrom0())} from the chain store, recomputing every {@link Trio} and the full
+ * {@link #merkleRoot} from scratch, and rewrite both {@code cdb-digests.bin} and the sidecar. State
+ * the cost plainly — on a from-genesis mainnet store this is 232.8 GB of immutable data (H2, plan
+ * §3) — which is exactly why this is a separate, explicit, logged, never-automatic operation rather
+ * than something {@code open} could ever decide to do on its own.
  */
 public interface ImmutableDigestCache {
 
@@ -268,12 +303,14 @@ public interface ImmutableDigestCache {
    * TxRangeRootStore.Checkpoint} is (a trailing CRC32 over its own body), so a reader can tell "the
    * sidecar itself is torn/corrupt" from "the data region it describes no longer matches it".
    *
-   * @param contiguousFrom0 the digest count {@code dataRegionCrc32} was computed over — compared
-   *     against the cache's live {@link #contiguousFrom0()} so a reader can tell a stale sidecar
-   *     (written before the most recent {@link #append}) from a genuinely corrupt one
-   * @param dataRegionCrc32 {@code CRC32} over {@code cdb-digests.bin}'s entire data region — every
-   *     byte from offset {@link #HEADER_SIZE} up to {@code HEADER_SIZE + contiguousFrom0 ×
-   *     CHUNK_RECORD_SIZE} — recomputed and compared on every open
+   * @param contiguousFrom0 the digest count {@code dataRegionCrc32} was computed over — this is the
+   *     cache's <b>committed</b> count; the class Javadoc's write-order rule bounds how far the
+   *     cache's live {@link #contiguousFrom0()} may exceed it (at most one trio, the ordinary
+   *     crash-mid-append case — logged and overwritten, never a refusal) versus by more (refused)
+   * @param dataRegionCrc32 {@code CRC32} over {@code cdb-digests.bin}'s entire <b>committed</b>
+   *     data region — every byte from offset {@link #HEADER_SIZE} up to {@code HEADER_SIZE +
+   *     contiguousFrom0 × CHUNK_RECORD_SIZE} (this record's own {@code contiguousFrom0}, not the
+   *     cache's live one) — recomputed over exactly that span and compared on every open
    */
   record IntegritySidecar(long contiguousFrom0, int dataRegionCrc32) {
 
