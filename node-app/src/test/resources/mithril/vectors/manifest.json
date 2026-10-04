@@ -1,4 +1,10 @@
 {
+ "bean_mark_659": {
+  "entering_epoch": 659,
+  "file": "bean-mark-659-excerpt.json",
+  "note": "bean's own mark entering epoch 659 (offline replay, H1, plan section 8 item 10), compared with csd-658-stake-distribution.json; the file's own _provenance names the replay SHA",
+  "pools_positive": 2673
+ },
  "cdb": {
   "artifact_file": "cdb-9233-artifact.json",
   "digest_count": 27702,
