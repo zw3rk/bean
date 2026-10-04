@@ -32,16 +32,23 @@ import java.util.List;
  * ranges and appends each one's root as soon as it closes (research draft section 3.2 "Per-range
  * root", section 5.3 "Range finalisation rule").
  *
- * <p><b>Leaf order</b> is upstream's {@code (block_number, transaction_hash)}: <em>within</em> one
- * block number, transaction hashes sort lexicographically by their lowercase-hex string, not by
- * on-chain position (draft section 1.3, real mainnet ranges reproduce their published sub-roots).
+ * <p>Upstream citations are at Mithril commit 3f6cb73f491eb3195d02318643e40836fb093acc, under
+ * {@code mithril-common/src/entities}, {@code internal/mithril-merkle-tree/src}, {@code
+ * internal/cardano-node/mithril-cardano-node-chain/src/chain_importer} and {@code
+ * internal/mithril-persistence/src/database/query/cardano_transaction}.
  *
- * <p><b>Empty windows</b> are not leaves (as upstream), but they are not skipped silently either:
- * {@link TxRangeRootStore#appendEmpty} advances {@link TxRangeRootStore#settledEnd()} across them,
- * so after every closed window {@code settledEnd() == openRangeStart()} and the store alone says
- * where to resume (plan section 8 item 2). <b>A one-transaction range</b> has the raw 64-byte ASCII
- * leaf as its root (upstream {@code MKTree} with one leaf has no merge step); the v2 store holds it
- * (plan section 8 item 1).
+ * <p><b>Leaf order</b> is upstream's {@code (block_number, transaction_hash)}
+ * (cardano_transaction.rs:48-51; get_cardano_transaction.rs:81): <em>within</em> one block number,
+ * transaction hashes sort lexicographically by their lowercase-hex string, not by on-chain position
+ * (draft section 1.3, real mainnet ranges reproduce their published sub-roots).
+ *
+ * <p><b>Empty windows</b> are not leaves (as upstream: block_ranges_importer.rs:62-64, 127-129),
+ * but they are not skipped silently either: {@link TxRangeRootStore#appendEmpty} advances {@link
+ * TxRangeRootStore#settledEnd()} across them, so after every closed window {@code settledEnd() ==
+ * openRangeStart()} and the store alone says where to resume (plan section 8 item 2). <b>A
+ * one-transaction range</b> has the raw 64-byte ASCII leaf as its root (upstream {@code MKTree}
+ * with one leaf has no merge step: merkle_tree.rs:404-410); the v2 store holds it (plan section 8
+ * item 1).
  *
  * <p><b>Open range.</b> The range still open when the block stream ends is never force-closed (a
  * not-yet-seen block may still land in it). Its entries are exposed by {@link #pendingSnapshot()}
