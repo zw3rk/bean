@@ -72,7 +72,11 @@ import java.util.Optional;
  * retains only each visited block's number and transaction hashes (an internal, lightweight record),
  * never the full {@link BlockSource} — in particular never its cloned {@code rawBlock} — so memory
  * is bounded by hash count, not by {@code (bn - settledEnd) × block size}; only the single current
- * {@link BlockSource} being decoded at each step is ever live at once.
+ * {@link BlockSource} being decoded at each step is ever live at once. The same {@link
+ * #MAX_TAIL_BLOCKS} bound also applies to the preliminary walk from the live tip down to the
+ * beacon's top block (supervisor review): that span is never retained either, so an unbounded one is
+ * a CPU cost only, not a memory one — but it is still unbounded, and paid in full on every attempt
+ * for an old shadow beacon replayed while the live tip has moved far ahead of it.
  */
 final class VolatileTxTail {
 
@@ -177,6 +181,22 @@ final class VolatileTxTail {
               + cursor.blockNo()
               + " has not reached the bn-derived block "
               + topBlockNo);
+    }
+    // Supervisor review (Info/non-blocking): this walk (tip down to topBlockNo) retains nothing
+    // either, so an unbounded span here is a CPU cost only, never a memory one -- but it is still
+    // unbounded, paid in full on every attempt for an old shadow beacon replayed while the live tip
+    // has moved far ahead of it. Bound it the same way as the settled-frontier check above.
+    if (cursor.blockNo() - topBlockNo > MAX_TAIL_BLOCKS) {
+      throw new IOException(
+          "VolatileTxTail: the live tip ("
+              + cursor.blockNo()
+              + ") is "
+              + (cursor.blockNo() - topBlockNo)
+              + " blocks ahead of the beacon's top block ("
+              + topBlockNo
+              + "), exceeding the "
+              + MAX_TAIL_BLOCKS
+              + "-block bound — refusing rather than walking an unbounded span back down to it");
     }
     // Walk down to topBlockNo without retaining blocks above it (not part of any range we need).
     while (cursor.blockNo() > topBlockNo) {

@@ -361,6 +361,39 @@ final class VolatileTxTailTest {
   }
 
   @Test
+  void tailRefusesWhenTheLiveTipIsTooFarAheadOfTheBeaconsTopBlock(@TempDir java.nio.file.Path dir)
+      throws IOException {
+    // Supervisor review (Info/non-blocking (d)): the FIRST walk -- from the live tip down to
+    // topBlockNo, BEFORE the settled-to-topBlockNo walk the Medium finding above already bounds --
+    // had no bound of its own. An old shadow beacon replayed while the in-node appender is stalled
+    // far behind the LIVE tip pays an unbounded CPU cost walking all the way down from the current
+    // tip, even though nothing from that span is ever retained. MAX_TAIL_BLOCKS now bounds this
+    // walk too.
+    int blockCount = (int) VolatileTxTail.MAX_TAIL_BLOCKS + 100;
+    // k large enough that the WHOLE chain stays volatile (this test is about the live-tip walk,
+    // not immutable/volatile handover).
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), blockCount + 10);
+    try {
+      // No transactions per block (cheap): only the walk DISTANCE matters for this bound, not the
+      // chain's content.
+      byte[] prevHash = new byte[0];
+      for (int i = 0; i < blockCount; i++) {
+        byte[] raw = conwayBlockRaw(i, 100L + i, prevHash, i + 1, List.of(), Set.of());
+        ChainDb.Block block = toChainDbBlock(raw);
+        assertTrue(chainDb.addBlock(block), "block " + i + " must be accepted");
+        prevHash = block.hash();
+      }
+      // bn=14 -> topBlockNo=14, settledEnd=0: well within MAX_TAIL_BLOCKS of settledEnd (the
+      // Medium-finding cap above), but the live tip (blockCount-1) is MAX_TAIL_BLOCKS blocks ahead
+      // of topBlockNo.
+      IOException e = assertThrows(IOException.class, () -> VolatileTxTail.tail(chainDb, 0, 14));
+      assertTrue(e.getMessage().contains("ahead"), e.getMessage());
+    } finally {
+      chainDb.close();
+    }
+  }
+
+  @Test
   void tailFollowsTheNewForkAfterASwitch(@TempDir java.nio.file.Path dir) throws IOException {
     ChainDb chainDb = newChainDb(dir);
     try {
