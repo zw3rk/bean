@@ -1,0 +1,34 @@
+{
+ "_provenance": {
+  "obtained": "offline-live (fetched directly during S0b implementation, 2026-10-04), not copied from another workstream's saved files -- MW4 independently found the same block range from its own vendored chunk-0 fixture (see HistoryBackfillRunner.java class javadoc in the mithril/mw4-backfill branch); this vector was fetched fresh via the public read-only Koios API and the public Mithril aggregator, per plan item 5's instruction to say which.",
+  "method": [
+   "GET https://api.koios.rest/api/v1/blocks?block_height=gte.3298&block_height=lte.3316&select=hash,block_height,tx_count,abs_slot -- confirms blocks 3300-3313 have tx_count=0 and block 3314 has tx_count=1 (the only non-empty block in range [3300,3315))",
+   "POST https://api.koios.rest/api/v1/block_txs {\"_block_hashes\":[\"<block 3314 hash>\"]} -- returns the block's sole tx hash",
+   "GET https://aggregator.release-mainnet.api.mithril.network/aggregator/proof/cardano-transaction?transaction_hashes=<tx_hash> -- certificate_hash + hex-encoded proof JSON; decoding the proof gives sub_proofs=[[{\"inner_range\":{\"start\":3300,\"end\":3315}}, {\"master_proof\":{\"inner_root\":{\"hash\":[...64 bytes...]},\"inner_proof_size\":1,\"inner_proof_items\":[]}}]] -- a 64-byte (not 32-byte) inner_root with zero proof items IS upstream's one-leaf-MKTree-has-the-raw-unhashed-leaf-as-its-root rule, observed directly on real data, independently confirming MW4's finding",
+   "GET https://aggregator.release-mainnet.api.mithril.network/aggregator/certificate/<certificate_hash> -- confirms the outer master_proof.inner_root equals this live sealed CardanoTransactions certificate's cardano_transactions_merkle_root"
+  ],
+  "upstream_pin": "mithril 2630.1-hotfix 3f6cb73f491eb3195d02318643e40836fb093acc (aggregator 0.9.22) -- internal/mithril-merkle-tree/src/merkle_tree.rs:25-26 (MKTreeNode is a variable-length Vec<u8>) and merkle_tree.rs (a one-leaf tree has no merge step)",
+  "fetched_at": "2026-10-04",
+  "network": "mainnet (release-mainnet aggregator)"
+ },
+ "range": {
+  "start": 3300,
+  "end": 3315
+ },
+ "tx": {
+  "block_number": 3314,
+  "tx_hash": "6497b33b10fa2619c6efbd9f874ecd1c91badb10bf70850732aab45b90524d9e"
+ },
+ "expected_sub_root_hex": "36343937623333623130666132363139633665666264396638373465636431633931626164623130626637303835303733326161623435623930353234643965",
+ "expected_sub_root_length_bytes": 64,
+ "expected_sub_root_is_raw_unhashed_tx_hash_leaf": true,
+ "expected_master_leaf_hex": "e3fef86041601577a74a3db8f455f67580aaec14fe42be7faa2659892714a2f2",
+ "expected_master_root_hex": "b52c4c0c60ec361025cddd14f9a1425c5781f0eb6afa7168236d8649a62edd3f",
+ "certificate_hash": "c94f3b37a2694f0621cbeefe79d07076e7741be8b021c3203f9f6cc38041faa9",
+ "certificate_signed_entity_type": {
+  "CardanoTransactions": [
+   659,
+   14024009
+  ]
+ }
+}

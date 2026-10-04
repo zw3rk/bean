@@ -30,39 +30,79 @@ import java.util.zip.CRC32;
  * (immutable-chain) ranges only — the volatile tail is recomputed per signature, never stored
  * (draft §5.2). On mainnet this is ≈37.1 MB, +≈57 KB/epoch (draft §7.4, corrected L1).
  *
- * <p><b>This interface freezes the v1 on-disk format and the API shape only — no implementation
- * ships in S0.</b> MW3 ({@code lode/plan/...} §5 S1) implements it; MW5 (CDB) and the history
- * backfill tool (MW4) are the only other writers. {@link #unavailable()} is the S0 placeholder:
- * every mutating/reading call either reports "nothing here yet" or throws, so code that depends on
- * this interface compiles and fails safely before a real implementation exists, without a null
- * store sprinkled through call sites (draft §7.5 "a missing or partial store gives {@code
- * *_UNAVAILABLE}, never {@code ERROR} loops").
+ * <p><b>This interface freezes the v2 on-disk format and the API shape only — no implementation
+ * ships in S0/S0b.</b> MW3 ({@code lode/plan/...} §5 S1, confirmed canonical by §8 item 3)
+ * implements it; MW5 (CDB) and the history backfill tool (MW4) are the only other writers. {@link
+ * #unavailable()} is the S0 placeholder: every mutating/reading call either reports "nothing here
+ * yet" or throws, so code that depends on this interface compiles and fails safely before a real
+ * implementation exists, without a null store sprinkled through call sites (draft §7.5 "a missing
+ * or partial store gives {@code *_UNAVAILABLE}, never {@code ERROR} loops").
  *
- * <h2>v1 on-disk format (two files under {@code <db>/mithril/})</h2>
+ * <h2>v2 on-disk format (two files under {@code <db>/mithril/})</h2>
+ *
+ * <p><b>v2, round-2 architect decision item 1 (plan §8):</b> real mainnet data proves a {@code
+ * MKTree} with exactly ONE leaf has no merge step, so its "root" is the raw, un-hashed leaf — 64
+ * bytes for this tree's hex-tx-hash-string leaves, not {@link #HASH_SIZE} (32). Upstream's own
+ * {@code MKTreeNode} is a variable-length {@code Vec<u8>} (mithril {@code 3f6cb73f}
+ * internal/mithril-merkle-tree/src/merkle_tree.rs:25-26). A real case: mainnet block range {@code
+ * [3300, 3315)} has exactly one transaction (block 3314's sole tx) — confirmed independently twice,
+ * by MW4 from its own vendored chunk-0 fixture and again here, fetched fresh and read-only from the
+ * public Koios API and the public Mithril aggregator's own {@code /proof/cardano-transaction} and
+ * {@code /certificate/{hash}} (2026-10-04): the proof's {@code
+ * sub_proofs[0].master_proof.inner_root .hash} is 64 bytes with zero proof items, and is exactly
+ * the ASCII tx-hash-hex string itself — see {@code TxRangeRootStoreV2SingleLeafRealDataTest} and
+ * the committed vector {@code mithril/vectors/ctx-range-single-leaf-3300-3315.json}. v1's
+ * fixed-{@link #HASH_SIZE}-byte {@link RangeRoot#root()} cannot hold this, so the header version
+ * moves to 2 and {@link RangeRoot} now carries its own root length (one byte, {@link #HASH_SIZE} or
+ * {@link #RAW_SINGLE_LEAF_SIZE}) in every record; <b>a v1 file is refused loudly</b> ({@link
+ * Header#decode} below) — no v1 store has ever been deployed, so there is nothing to migrate.
  *
  * <p>{@code ctx-ranges.bin} — a {@link Header} ({@link #HEADER_SIZE} bytes) followed by zero or
- * more fixed {@link #RECORD_SIZE}-byte {@link RangeRoot} records, ascending by {@code start},
- * append-only (draft §7.3: "header carries a leaf-kind version"; {@link Header#leafKind()} is that
- * field, reserved for the future {@code CardanoBlocksTransactions} leaf kind, draft §7.7).
+ * more variable-length {@link RangeRoot} records (each {@code start(8) + rootLen(1) +
+ * root(rootLen)} bytes, {@link #RECORD_SIZE} for the common {@link #HASH_SIZE}-byte case),
+ * ascending by {@code start}, append-only (draft §7.3: "header carries a leaf-kind version"; {@link
+ * Header#leafKind()} is that field, reserved for the future {@code CardanoBlocksTransactions} leaf
+ * kind, draft §7.7). Records are no longer fixed-stride (v1 was): a sequential reader determines
+ * each record's length from its own {@code rootLen} byte, not from a constant — {@link
+ * #RECORD_SIZE} alone can no longer locate record N's offset by multiplication, and a
+ * corruption-recovery {@code rebuild} (item 4 below) must replay every complete record from the
+ * start rather than seek by {@code recordCount × RECORD_SIZE}.
  *
  * <p>{@code ctx-ranges.ckpt} — a {@link Checkpoint}: the record count, the settled-end block
  * number, the current MMR peaks (so a restart does not refold the whole table), and a CRC32 over
  * everything before it in the file. On open, an implementation truncates {@code ctx-ranges.bin} to
- * {@link Checkpoint#recordCount()} records and discards a checkpoint whose CRC does not verify
- * (draft §7.5 "Restart. Checkpointed stores... A per-beacon signed ledger prevents duplicates").
+ * {@link Checkpoint#recordCount()} records (replaying from the start to find that byte offset, v2's
+ * variable-length records) and discards a checkpoint whose CRC does not verify (draft §7.5
+ * "Restart. Checkpointed stores... A per-beacon signed ledger prevents duplicates").
+ *
+ * <p><b>Fail-closed corruption policy (round-2 architect decision item 4, plan §8).</b> A missing
+ * or CRC-invalid {@link Checkpoint}, or a {@link Checkpoint#recordCount()} that disagrees with
+ * {@code ctx-ranges.bin}'s actual contents, must be <b>refused</b> by an implementation's normal
+ * open path — thrown, never silently discarded or self-healed (self-heal masks real data loss: a
+ * corrupt store that quietly "fixes itself" can sign a wrong root with no record that anything was
+ * ever wrong). Recovery is a separate, explicit, <b>logged</b> operation — conventionally named
+ * {@code rebuild} on the concrete implementation (this interface does not declare it, since it is
+ * necessarily file/path-specific) — that re-derives the checkpoint by replaying every complete
+ * record in {@code ctx-ranges.bin} from the start and discards only a genuinely torn trailing
+ * record; it is never invoked automatically from the normal open path. (MW3's and MW4's two S1
+ * implementations disagreed on this exact point — throw vs self-heal; this is the resolution.)
  *
  * <p>All multi-byte integers are big-endian (matches {@link ImmutableDigestCache}, {@link
  * ImmutableBlock}, and every other binary format in this package).
  *
  * <p>The master-MMR leaf for each appended range is <b>not</b> the raw {@link RangeRoot#root()}
- * (REVIEW — part of the frozen v1 format, not an implementation choice MW3 is free to make):
+ * (REVIEW — part of the frozen v2 format, not an implementation choice MW3 is free to make):
  * matching upstream's map-then-tree design, the leaf is {@code Blake2s256(ASCII "{start}-{end}" ||
  * root)} ({@code mktree_node_key + mktree_node_value} in {@code insert_unchecked}, {@code
  * internal/mithril-merkle-tree/src/merkle_map.rs:94-103}; the key's {@code "{start}-{end}"} byte
  * encoding is {@code impl From<BlockRange> for MKTreeNode}, {@code
  * mithril-common/src/entities/block_range.rs:137-145}), and interior nodes merge as {@code
  * Blake2s256(left || right)} ({@code impl Add for &MKTreeNode}, {@code
- * internal/mithril-merkle-tree/src/merkle_tree.rs:107-117}).
+ * internal/mithril-merkle-tree/src/merkle_tree.rs:107-117}). {@code root} here hashes at whatever
+ * length it actually is — {@link #HASH_SIZE} (32) or, v2, {@link #RAW_SINGLE_LEAF_SIZE} (64) for a
+ * single-transaction range — {@code Blake2s256} takes arbitrary-length input either way; verified
+ * directly against the real single-leaf range (class Javadoc above, {@code
+ * TxRangeRootStoreV2SingleLeafRealDataTest}).
  *
  * <p><b>REVIEW round-4 — correction: {@link #peaks()} does not bag anything</b> (it returns the
  * per-mountain peaks left-to-right, unbagged — its own Javadoc below). {@link #rootWithTail} is
@@ -77,16 +117,31 @@ import java.util.zip.CRC32;
  */
 public interface TxRangeRootStore {
 
-  /** A Blake2s256 hash's length, in bytes — every root and peak node in this format. */
+  /** A Blake2s256 hash's length, in bytes — the common-case root and every peak node. */
   int HASH_SIZE = 32;
+
+  /**
+   * v2 (round-2 architect decision item 1, plan §8): a one-leaf {@code MKTree}'s raw, un-hashed
+   * leaf length — the only other value {@link RangeRoot#root()} may be, alongside {@link
+   * #HASH_SIZE}. See the class Javadoc's v2 section and {@code
+   * TxRangeRootStoreV2SingleLeafRealDataTest} (real mainnet range {@code [3300, 3315)}).
+   */
+  int RAW_SINGLE_LEAF_SIZE = 64;
 
   /** Mithril's fixed block-range length (draft §3.2, upstream {@code BlockRange::LENGTH}). */
   int BLOCK_RANGE_LENGTH = 15;
 
-  /** The v1 leaf kind: a block range's transaction-hash Merkle root (draft §7.7). */
+  /** The v1/v2 leaf kind: a block range's transaction-hash Merkle root (draft §7.7). */
   int LEAF_KIND_CARDANO_TRANSACTIONS = 1;
 
-  /** {@code ctx-ranges.bin}'s magic, ASCII {@code "BNCTXR1\0"} (8 bytes). */
+  /**
+   * {@code ctx-ranges.bin}'s magic, ASCII {@code "BNCTXR1\0"} (8 bytes) — <b>unchanged across the
+   * v1→v2 format bump</b> (deliberately: the trailing {@code '1'} is this file's fixed type tag,
+   * not a format-version indicator — that lives in the header's own {@link #VERSION} field, encoded
+   * separately). Keeping the magic constant means a genuine v1 file is recognised past the magic
+   * check and then refused by {@link Header#decode} with the specific, actionable v1 message below,
+   * rather than a generic "bad magic" that would not name what is actually wrong.
+   */
   byte[] MAGIC = {'B', 'N', 'C', 'T', 'X', 'R', '1', 0};
 
   /**
@@ -95,19 +150,34 @@ public interface TxRangeRootStore {
    */
   byte[] CHECKPOINT_MAGIC = {'B', 'N', 'C', 'T', 'X', 'C', 'K', '1'};
 
-  /** The current (and so far only) format version. */
-  int VERSION = 1;
+  /**
+   * The current format version. <b>v2</b> (round-2 architect decision item 1, plan §8): {@link
+   * RangeRoot} records are now variable-length (a one-byte root-length tag precedes each root); a
+   * stored {@code version == 1} is refused loudly by {@link Header#decode} (no v1 store is ever
+   * deployed — nothing to migrate).
+   */
+  int VERSION = 2;
 
   /**
    * {@code magic(8) + version(4) + networkMagic(4) + blockRangeLength(4) + leafKind(4) +
-   * reserved(8)}.
+   * reserved(8)}. Unchanged by the v1→v2 bump (only {@link RangeRoot}'s own record layout changed).
    */
   int HEADER_SIZE = 32;
 
-  /** {@code start(8) + root(32)} — one range's coordinate and Blake2s256 root. */
-  int RECORD_SIZE = 8 + HASH_SIZE;
+  /**
+   * {@code start(8) + rootLen(1) + root(32)} — one range record's size in the common case (a
+   * merged, {@link #HASH_SIZE}-byte root). v2: a {@link #RAW_SINGLE_LEAF_SIZE}-byte root's record
+   * is {@code RECORD_SIZE + RAW_SINGLE_LEAF_SIZE - HASH_SIZE} (73) bytes instead — {@link
+   * RangeRoot#encodedSize()} gives any specific record's exact size; this constant is the common
+   * case only, kept for compatibility with existing v1-root-size-shaped call sites and tests.
+   */
+  int RECORD_SIZE = 8 + 1 + HASH_SIZE;
 
-  /** {@code height(4) + root(32)} — one MMR peak, as {@link MithrilMmr} builds it. */
+  /**
+   * {@code height(4) + root(32)} — one MMR peak, as {@link MithrilMmr} builds it. Always 32 bytes:
+   * a peak is either a master-map leaf ({@code Blake2s256(key||root)}) or an interior merge, never
+   * a raw per-range {@link RangeRoot#root()} — unaffected by v2's variable root length.
+   */
   int PEAK_SIZE = 4 + HASH_SIZE;
 
   /**
@@ -146,6 +216,24 @@ public interface TxRangeRootStore {
         throw new IllegalArgumentException("ctx-ranges.bin: bad magic");
       }
       int version = buf.getInt();
+      // v2 (round-2 architect decision item 1, plan §8): a v1 file is refused loudly, by name, not
+      // folded into the generic "unsupported version" branch below — no v1 store has ever been
+      // deployed (nothing to migrate), so this is always a genuine format mismatch an operator must
+      // resolve by deleting and rebuilding, never a transient/forward-compat situation.
+      if (version == 1) {
+        throw new IllegalArgumentException(
+            "ctx-ranges.bin: v1 format (fixed "
+                + HASH_SIZE
+                + "-byte roots) is refused — v2 ("
+                + HASH_SIZE
+                + "|"
+                + RAW_SINGLE_LEAF_SIZE
+                + "-byte roots) is required to represent a real single-transaction range's raw"
+                + " root (mainnet [3300, 3315), confirmed via a live Mithril aggregator proof,"
+                + " 2026-10-04). No v1 store has ever been deployed, so there is nothing to"
+                + " migrate — delete ctx-ranges.bin and ctx-ranges.ckpt and rebuild from the"
+                + " history backfill.");
+      }
       if (version != VERSION) {
         throw new IllegalArgumentException("ctx-ranges.bin: unsupported version " + version);
       }
@@ -178,7 +266,11 @@ public interface TxRangeRootStore {
   /**
    * One settled range's root: {@code start} is the range's first block number (the range spans
    * {@code [start, start + BLOCK_RANGE_LENGTH)}); {@code root} is the {@code MKTree} root over that
-   * range's tx hashes (draft §3.2 "Per-range root"), exactly {@link #HASH_SIZE} bytes.
+   * range's tx hashes (draft §3.2 "Per-range root") — v2 (round-2 architect decision item 1, plan
+   * §8): exactly {@link #HASH_SIZE} (32) bytes in the common (merged, ≥2-leaf) case, or exactly
+   * {@link #RAW_SINGLE_LEAF_SIZE} (64) bytes for a range with precisely one transaction, where the
+   * {@code MKTree} has no merge step and its "root" is the raw, un-hashed leaf. No other length is
+   * valid.
    */
   record RangeRoot(long start, byte[] root) {
 
@@ -186,33 +278,78 @@ public interface TxRangeRootStore {
       if (start < 0) {
         throw new IllegalArgumentException("range start must be non-negative: " + start);
       }
-      if (root == null || root.length != HASH_SIZE) {
+      if (root == null || (root.length != HASH_SIZE && root.length != RAW_SINGLE_LEAF_SIZE)) {
         throw new IllegalArgumentException(
             "range root must be "
                 + HASH_SIZE
+                + " or "
+                + RAW_SINGLE_LEAF_SIZE
                 + " bytes, got "
                 + (root == null ? "null" : root.length));
       }
       root = root.clone(); // byte[]-copy rule: a record must not alias its caller's array
     }
 
-    /** Encode as the {@link #RECORD_SIZE}-byte on-disk record. */
+    /**
+     * This specific record's on-disk size: {@code start(8) + rootLen(1) + root.length} — {@link
+     * #RECORD_SIZE} only for the common {@link #HASH_SIZE}-byte case; a {@link
+     * #RAW_SINGLE_LEAF_SIZE}-byte root's record is larger. A sequential reader needs this (or the
+     * equivalent read of the {@code rootLen} byte) to find the next record, since v2 records are no
+     * longer fixed-stride.
+     */
+    public int encodedSize() {
+      return 8 + 1 + root.length;
+    }
+
+    /**
+     * Encode as {@code start(8) + rootLen(1) + root(root.length)} ({@link #encodedSize()} bytes;
+     * {@link #RECORD_SIZE} when {@code root} is the common {@link #HASH_SIZE}-byte case — v2,
+     * round-2 architect decision item 1).
+     */
     public byte[] encode() {
-      ByteBuffer buf = ByteBuffer.allocate(RECORD_SIZE).order(ByteOrder.BIG_ENDIAN);
+      ByteBuffer buf = ByteBuffer.allocate(encodedSize()).order(ByteOrder.BIG_ENDIAN);
       buf.putLong(start);
+      buf.put((byte) root.length);
       buf.put(root);
       return buf.array();
     }
 
-    /** Decode one {@link #RECORD_SIZE}-byte record. */
+    /**
+     * Decode one record from exactly its own bytes (the caller slices it out — e.g. from a known
+     * file offset plus the {@code rootLen} byte read just after {@code start}; this method does not
+     * itself read from a stream). Validates that {@code bytes.length} is exactly {@code 9 +
+     * rootLen} for the {@code rootLen} the record's own second byte declares, and that {@code
+     * rootLen} is {@link #HASH_SIZE} or {@link #RAW_SINGLE_LEAF_SIZE} — v2, round-2 architect
+     * decision item 1.
+     */
     public static RangeRoot decode(byte[] bytes) {
-      if (bytes.length != RECORD_SIZE) {
+      if (bytes.length < 9) {
         throw new IllegalArgumentException(
-            "range-root record must be " + RECORD_SIZE + " bytes, got " + bytes.length);
+            "range-root record must be at least 9 bytes (start+rootLen), got " + bytes.length);
       }
       ByteBuffer buf = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN);
       long start = buf.getLong();
-      byte[] root = new byte[HASH_SIZE];
+      int rootLen = buf.get() & 0xFF;
+      if (rootLen != HASH_SIZE && rootLen != RAW_SINGLE_LEAF_SIZE) {
+        throw new IllegalArgumentException(
+            "range-root record: rootLen must be "
+                + HASH_SIZE
+                + " or "
+                + RAW_SINGLE_LEAF_SIZE
+                + ", got "
+                + rootLen
+                + " (corrupt record, or a v1 reader attempted on v2 data)");
+      }
+      if (bytes.length != 9 + rootLen) {
+        throw new IllegalArgumentException(
+            "range-root record declares rootLen "
+                + rootLen
+                + " but is "
+                + bytes.length
+                + " bytes, expected "
+                + (9 + rootLen));
+      }
+      byte[] root = new byte[rootLen];
       buf.get(root);
       return new RangeRoot(start, root);
     }
@@ -420,6 +557,27 @@ public interface TxRangeRootStore {
    */
   void append(long start, byte[] root) throws IOException;
 
+  /**
+   * Advance {@link #settledEnd()} by exactly one window ({@link #BLOCK_RANGE_LENGTH} blocks)
+   * <b>without</b> appending a {@link RangeRoot} record — round-2 architect decision item 2, plan
+   * §8: the window {@code [windowStart, windowStart + BLOCK_RANGE_LENGTH)} had zero transactions,
+   * so it contributes no leaf to the master MMR at all (matching upstream's own shortcut, draft
+   * §5.3, {@code block_ranges_importer.rs:127-129} @ {@code 3f6cb73f} — "a range with no
+   * transactions is skipped"). This is not a bookkeeping nicety: on real mainnet data the first 220
+   * consecutive windows (blocks 0–3,299) are ALL empty (confirmed by MW4's real-chunk-0 backfill
+   * and by {@code TxRangeRootStoreV2SingleLeafRealDataTest}'s own Koios fetch) — {@link
+   * #settledEnd()} would otherwise never advance past 0 for that entire prefix, since {@link
+   * #append} is the only other way this interface moves it, and it is never called for an empty
+   * window.
+   *
+   * @param windowStart must equal {@link #settledEnd()} exactly — the same strictly-in-order
+   *     requirement {@link #append} enforces via its own {@code start}, so a caller cannot skip
+   *     ahead of or re-skip a window
+   * @throws IllegalArgumentException if {@code windowStart != settledEnd()} or is not a multiple of
+   *     {@link #BLOCK_RANGE_LENGTH}
+   */
+  void appendEmpty(long windowStart) throws IOException;
+
   /** The current MMR peaks over every appended range root, left-to-right. */
   List<Peak> peaks();
 
@@ -485,6 +643,11 @@ public interface TxRangeRootStore {
     return new TxRangeRootStore() {
       @Override
       public void append(long start, byte[] root) throws IOException {
+        throw new IOException("TxRangeRootStore not yet implemented (S0 interface freeze only)");
+      }
+
+      @Override
+      public void appendEmpty(long windowStart) throws IOException {
         throw new IOException("TxRangeRootStore not yet implemented (S0 interface freeze only)");
       }
 
