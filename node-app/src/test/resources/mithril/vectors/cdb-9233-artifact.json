@@ -1,0 +1,14 @@
+{
+ "_provenance": {
+  "digests_count": 27702,
+  "digests_file": "cdb-9233-digests.json.gz",
+  "source": "GET /artifact/cardano-database/9233-list-entry (release-mainnet, fetched 2026-10-04)"
+ },
+ "beacon": {
+  "epoch": 659,
+  "immutable_file_number": 9233
+ },
+ "certificate_hash": "7cc59a24437510d3ba32ec00826004053a99ee1611072a649d42e48a429422de",
+ "hash": "62b3a4d81aa388b2f914fbfed87bb9c3513b7d2cef16ca00ca33407f5faa7784",
+ "merkle_root": "3a6aa012c3a5cef82477cd3c2de648e003ad057018887d50dbc32d9c88b5518b"
+}

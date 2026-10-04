@@ -1,0 +1,63 @@
+{
+ "_provenance": {
+  "source": "Koios block_txs (Byron epoch 69, mainnet blocks 1500000-1500014) + GET /proof/cardano-transaction + GET /certificate/<hash> for beacon (659,14022689), fetched 2026-10-04 (independent review extension)"
+ },
+ "certificate": {
+  "expected_master_root_hex": "9acc6a2679bdb8f5c3f62624ab7c6bdb08a6a868e940eb379b39f1f17531c674",
+  "signed_entity_type": {
+   "CardanoTransactions": [
+    659,
+    14022689
+   ]
+  }
+ },
+ "expected_master_leaf_hex": "8dc6c8495f81a4a4c4fbd759316369d8c4df497c3434f3460e0624e5dfdadb46",
+ "expected_sub_root_hex": "32793c8e82d1f36207e5b693f6141f36fab4b1ac28b45f3325432ea6a7424d86",
+ "master_leaf_mmr_position": 188753,
+ "range": {
+  "end": 1500015,
+  "start": 1500000
+ },
+ "txs": [
+  {
+   "block_number": 1500002,
+   "tx_hash": "fa3343ee0d7c7d72be2ccf13fd3f890ebfd32669709735b24c7b07a83774baa0"
+  },
+  {
+   "block_number": 1500005,
+   "tx_hash": "40b35ee9225db2bb64feb44299f6efb93894c759e22e9b9739d2bbc73db3ee37"
+  },
+  {
+   "block_number": 1500009,
+   "tx_hash": "a80a288e7293ab3235a876c93b090da1587dc639caf84713475f40f9c6276570"
+  },
+  {
+   "block_number": 1500012,
+   "tx_hash": "06e02dfd0f0fc200fdc33e39a73e738930b88030b29c2ad2c14ed0ee40ab0e45"
+  },
+  {
+   "block_number": 1500012,
+   "tx_hash": "64d8e6441ce9cd355fc08ccde517db496422d96d012edd5cb24e427e108a6796"
+  },
+  {
+   "block_number": 1500013,
+   "tx_hash": "5033ca4b1a81669180dce0984d980e36d910172bbec6a6b122b46ac6ff013e11"
+  },
+  {
+   "block_number": 1500014,
+   "tx_hash": "138a86923e2d8185c4089965e9abc0ff972a2532cb145b22b004b1ed11a1f05a"
+  },
+  {
+   "block_number": 1500014,
+   "tx_hash": "88b085e68c4ac163064c92206a7a6fe01d548dae3972707b21674c196e5aa3cb"
+  },
+  {
+   "block_number": 1500014,
+   "tx_hash": "a4db5cfaf5c4968b23378be8f82486f314b64dd84573815f02ff693be9c1be4d"
+  },
+  {
+   "block_number": 1500014,
+   "tx_hash": "f1a82aa3c0305f6fc99537c70348502bdf4ac2ff7a68eccca53a616023b377e2"
+  }
+ ]
+}

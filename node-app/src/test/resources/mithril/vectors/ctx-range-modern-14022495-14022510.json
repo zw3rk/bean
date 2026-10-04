@@ -1,0 +1,243 @@
+{
+ "_provenance": {
+  "source": "Koios block_txs (mainnet) + GET /proof/cardano-transaction (release-mainnet) + GET /certificate/<hash> for beacon (659,14022629), fetched 2026-10-04"
+ },
+ "certificate": {
+  "expected_master_root_hex": "f0bacd755c467a2d4e8ca41a4bc339bc4f2f4d7cae2dd0e485c773529f09e585",
+  "signed_entity_type": {
+   "CardanoTransactions": [
+    659,
+    14022629
+   ]
+  }
+ },
+ "expected_master_leaf_hex": "b67b84bd262b00c876da0d50831a504194c0e888fa3ab366ea303b5634082d38",
+ "expected_sub_root_hex": "40a7ca56798b3c7f40a0024fc59395d0ee0fb70ff3ad502574c38648e4112be7",
+ "master_leaf_mmr_position": 1855486,
+ "range": {
+  "end": 14022510,
+  "start": 14022495
+ },
+ "txs": [
+  {
+   "block_number": 14022495,
+   "tx_hash": "b3a4592912105772638af80b5896d856db6a76612608184f959ebc539ddb1481"
+  },
+  {
+   "block_number": 14022495,
+   "tx_hash": "8bafc53e77aa5353ecbfe49e144628a83850ce42b5428e8aa10a7f1725cd4434"
+  },
+  {
+   "block_number": 14022495,
+   "tx_hash": "026ef10658a304d1a13ca25d069adeca31e2b625f5c5a02f8e1393cc7cbfd59e"
+  },
+  {
+   "block_number": 14022495,
+   "tx_hash": "1458b11b292a9d7749782945c5df6df31287a20aae6b2d8368a2a2d714ed5b9d"
+  },
+  {
+   "block_number": 14022495,
+   "tx_hash": "b135f808d616f366c6e38644b8953f3232b71db7111a04c6a4f6c48daa5009ad"
+  },
+  {
+   "block_number": 14022496,
+   "tx_hash": "ca8b0166d2f940b73d8c69e9686301195eabed66cfb4bf283cfeb72690986b66"
+  },
+  {
+   "block_number": 14022496,
+   "tx_hash": "3f056288411b6082e92a26652f66169ae23926791033018cfaf7e720fbae92a7"
+  },
+  {
+   "block_number": 14022496,
+   "tx_hash": "200e2dd0c3c5d646c1bc537424d5d48b22308de6fba31f0ef1666caab4f4f980"
+  },
+  {
+   "block_number": 14022498,
+   "tx_hash": "b1ec847b3f5ede1cc30bd4a04b0e2d2aeb335a137e2589c03e92a477389ecd78"
+  },
+  {
+   "block_number": 14022499,
+   "tx_hash": "8508f01ab40e8e93d866fa725bc9d9f42f35a912bf62a9c789219b290392cb14"
+  },
+  {
+   "block_number": 14022499,
+   "tx_hash": "a598528dd9e268f9fdbffb78c2cd944b88597a9b327f1cb8640e35c3ff040555"
+  },
+  {
+   "block_number": 14022499,
+   "tx_hash": "477000789eafb0d88a539b88082d49776fca2a6ef24eb2da8fa8b4d4b7767b65"
+  },
+  {
+   "block_number": 14022500,
+   "tx_hash": "722c6cec42238d07810bd5b51033b0dc96fc43c9559119e65de49ed5e06c0883"
+  },
+  {
+   "block_number": 14022500,
+   "tx_hash": "ab186f3f6539cba96598499996cf051ae90cd3eec30e8893e341d198c88a1744"
+  },
+  {
+   "block_number": 14022500,
+   "tx_hash": "d0eeee0fee6dd82966ee96792e9d9d5d4e82c63a6c7ae677241b90f1efbead22"
+  },
+  {
+   "block_number": 14022500,
+   "tx_hash": "07b6ebb03a14aba13c1f2660766a0aa149288866fbbe5a192a0ac8a70eff215c"
+  },
+  {
+   "block_number": 14022500,
+   "tx_hash": "3a6826fb75008d8368abe77dbcca5415f1f71bdcda0d78857358c438f70d75ba"
+  },
+  {
+   "block_number": 14022500,
+   "tx_hash": "db39de7389ca115271a30bb4e7595d6db116d36af3de697cbb1e5f8867d77390"
+  },
+  {
+   "block_number": 14022500,
+   "tx_hash": "e6ed6e087c732fa72acdcb2362c59daea2aff4525aa434393ffd2ac49a19f8d1"
+  },
+  {
+   "block_number": 14022500,
+   "tx_hash": "18acddde76a2cd2191cc0a698fce3414c3e2ddbf9915de9f5facfdfa42091d7b"
+  },
+  {
+   "block_number": 14022501,
+   "tx_hash": "56e07e493b43d101f7617e1e3fb2213ef0e6f03097657d1a7157cb66fe109c01"
+  },
+  {
+   "block_number": 14022501,
+   "tx_hash": "cb15d7de689a35b474d9b0c1fe264c68b9fdc65c18bdd23e7431742ee4ad8e6b"
+  },
+  {
+   "block_number": 14022501,
+   "tx_hash": "d90ba5cebec3000f36d570e4acb14ae2b77017b70d21bd7359cb15b09891ed8a"
+  },
+  {
+   "block_number": 14022501,
+   "tx_hash": "64b5b35e34b3fef87f5c0a54c4838c3fa9becaea1e8c49aac00cc8ea4ff6598d"
+  },
+  {
+   "block_number": 14022502,
+   "tx_hash": "35b649343f84970a6402d6682536d650442fb6b4e08c845a460c0cf8c27799b0"
+  },
+  {
+   "block_number": 14022502,
+   "tx_hash": "e57505017fff45632f87ffd357886bed6af36a863b59338138b6eeab40359f67"
+  },
+  {
+   "block_number": 14022502,
+   "tx_hash": "2fbe8586d395c3efb60b50b2630b5f1e81a6d5c433f82df53256a152412ac9db"
+  },
+  {
+   "block_number": 14022503,
+   "tx_hash": "a1a344ec46ff116bf1181c87a8be009c7b786597fff98086349c4d753a6f936a"
+  },
+  {
+   "block_number": 14022503,
+   "tx_hash": "fb4b3bf82e4e36853a741cec796d11d93e8ef20cbe326eccf3b9654b37590e61"
+  },
+  {
+   "block_number": 14022503,
+   "tx_hash": "028ba3dec8d877269bb5257e65a7f37cdbad4906754365d02741e40157937cb4"
+  },
+  {
+   "block_number": 14022504,
+   "tx_hash": "580016571dffc55e5b8ab3e50a8b042cea148abcb4183640114eb599f37fa0ba"
+  },
+  {
+   "block_number": 14022504,
+   "tx_hash": "e6a814146d217775b022a329c2a81121311cb9c25fc08ed2a653a768272633ad"
+  },
+  {
+   "block_number": 14022504,
+   "tx_hash": "c883a30335c296f19213a56a12e7b1f30f76e099f3a4d35853e347dcda37c53e"
+  },
+  {
+   "block_number": 14022504,
+   "tx_hash": "71c0ade3ad7e100ba28eae6a2cffc837bc8bcc7ba1c790732c96fd50ce23e5dd"
+  },
+  {
+   "block_number": 14022504,
+   "tx_hash": "16121d7597260b931e195ddc4aebabaae7542f0494040598028b9cde57025dff"
+  },
+  {
+   "block_number": 14022504,
+   "tx_hash": "843fe0bab21d5680ad3cdaaafb67266cd3456443f9c9766675646cdbde6d38ba"
+  },
+  {
+   "block_number": 14022506,
+   "tx_hash": "20b66fcdac2ef0e94c2573c7dd8073f70dec99de5602409ed11f6e96495447b7"
+  },
+  {
+   "block_number": 14022506,
+   "tx_hash": "35bec6de12a89833151a4817f58b5c14536105a27f52cade150477e3f8626816"
+  },
+  {
+   "block_number": 14022506,
+   "tx_hash": "e4ed515990407398dabeaa27104067467d124788188a5480d368792f701449ae"
+  },
+  {
+   "block_number": 14022506,
+   "tx_hash": "d109f7a0c02bbf1754dedca3628745ef4be0d9eab01d83b58e1368e08b9ae3d5"
+  },
+  {
+   "block_number": 14022506,
+   "tx_hash": "1f085a1957ce2d6ae10e2c2845ebcbab9100d61849dd7ccd54c872cc4d9cc88e"
+  },
+  {
+   "block_number": 14022506,
+   "tx_hash": "be36889b5758cf8767450c2f3e88fbc1c59ce0e0c84611d72821d9a41ff4ed17"
+  },
+  {
+   "block_number": 14022506,
+   "tx_hash": "2f0016f44b0a3fed08ae8bd42d99effd6a7d1501e3a0a596b47118b6143dbefa"
+  },
+  {
+   "block_number": 14022506,
+   "tx_hash": "78d4f7aa2787b72f5c69aa05684e81545188593b90c735f4fef547fc2e5f6f5a"
+  },
+  {
+   "block_number": 14022506,
+   "tx_hash": "21ed4f38ec686f7cdaa4404d05e399c92336c449553986b11432c0daa9e78548"
+  },
+  {
+   "block_number": 14022506,
+   "tx_hash": "6cef7314828f54960d3d5de56fee8493121451582904ff3173ece4da18b74fb1"
+  },
+  {
+   "block_number": 14022507,
+   "tx_hash": "903f54435538cb2e2b7deacbaf553cdab0c53524b943b8e13e4a1ea4c9524fff"
+  },
+  {
+   "block_number": 14022507,
+   "tx_hash": "6a08c08d9708f07caf7d36391f2b6446c03dcc8b159fea5588e24a214eccf35f"
+  },
+  {
+   "block_number": 14022507,
+   "tx_hash": "88e8ae4eecee07f379787ae470be7cf0cc83c9e8ac9512486480f6794b65970a"
+  },
+  {
+   "block_number": 14022508,
+   "tx_hash": "c3a68b7dd80dca7d6f8db5606cb26f8a9673e9bc9b2750341dfc7990591a353f"
+  },
+  {
+   "block_number": 14022508,
+   "tx_hash": "2850518eead624544c223de3afb88778ca212cb97179019dface3086064f2c91"
+  },
+  {
+   "block_number": 14022508,
+   "tx_hash": "0521a8d8f00438442ab237a30c3a0b81d5c58cae890575b3f938ff24ca0c71f4"
+  },
+  {
+   "block_number": 14022508,
+   "tx_hash": "03ce82e25fa75b95feaa97bc7780b45a76a35347179946fbd6efc3faebebd637"
+  },
+  {
+   "block_number": 14022508,
+   "tx_hash": "5d320f75794f1926f91d68f585c74c3da6e5580956b2549ea2209eb88bbd1c58"
+  },
+  {
+   "block_number": 14022509,
+   "tx_hash": "bc4e9ce8907ec40391bbd8857ef3916c5fa73c487b1ccc6d427891546371036d"
+  }
+ ]
+}

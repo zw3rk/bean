@@ -1,0 +1,29 @@
+{
+ "cdb": {
+  "artifact_file": "cdb-9233-artifact.json",
+  "digest_count": 27702,
+  "digests_file": "cdb-9233-digests.json.gz",
+  "epoch": 659,
+  "expected_merkle_root_hex": "3a6aa012c3a5cef82477cd3c2de648e003ad057018887d50dbc32d9c88b5518b",
+  "immutable_file_number": 9233
+ },
+ "csd": {
+  "epoch": 658,
+  "expected_merkle_root_hex": "64cf7a69368fd8f2a0b1327d7bfe1f7db29ebffdebc2e2387671ba0e6062835b",
+  "file": "csd-658-stake-distribution.json",
+  "pool_count": 2673
+ },
+ "ctx": {
+  "ranges": [
+   "ctx-range-modern-14022495-14022510.json",
+   "ctx-range-byron-1500000-1500015.json"
+  ]
+ },
+ "fetched_at": "2026-10-04",
+ "network": "mainnet (release-mainnet aggregator)",
+ "signed_messages": {
+  "count": 22,
+  "file": "signed-messages-22.json"
+ },
+ "upstream_pin": "mithril 2630.1-hotfix 3f6cb73f491eb3195d02318643e40836fb093acc (aggregator 0.9.22, signer 1.1.9, openapi 0.1.68)"
+}
