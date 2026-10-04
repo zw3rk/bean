@@ -141,6 +141,12 @@ interface SignerAggregatorClient {
    *                                    "CardanoDatabase","CardanoTransactions"]}
    * }</pre>
    *
+   * @param cardanoTransactionsSigningConfig {@link Optional} because upstream declares it so
+   *     (REVIEW: {@code #[serde(skip_serializing_if = "Option::is_none")] pub
+   *     cardano_transactions_signing_config: Option<...>}, {@code
+   *     mithril-common/src/messages/protocol_configuration.rs:17-18} @ {@code 3f6cb73f}) — present
+   *     on mainnet today, but a caller must not assume it, the way the pre-REVIEW implementation
+   *     wrongly did (it treated this field as required and threw when an aggregator omitted it)
    * @param cardanoBlocksTransactionsSigningConfig present on mainnet today (M9: {@code
    *     CardanoBlocksTransactions} is configured ahead of being enabled — {@code
    *     available_signed_entity_types} is the activation gate, not this field's presence), but kept
@@ -148,7 +154,7 @@ interface SignerAggregatorClient {
    */
   record ProtocolConfiguration(
       ProtocolParams protocolParameters,
-      SigningConfig cardanoTransactionsSigningConfig,
+      Optional<SigningConfig> cardanoTransactionsSigningConfig,
       Optional<SigningConfig> cardanoBlocksTransactionsSigningConfig,
       List<String> availableSignedEntityTypes) {
 
@@ -178,20 +184,27 @@ interface SignerAggregatorClient {
               asLong(ppm.get("k"), "k"),
               asLong(ppm.get("m"), "m"),
               asDouble(ppm.get("phi_f"), "phi_f"));
-      SigningConfig ctx =
-          SigningConfig.parse(
-              obj.get("cardano_transactions_signing_config"),
-              "cardano_transactions_signing_config");
+      Optional<SigningConfig> ctx =
+          obj.get("cardano_transactions_signing_config") instanceof Map<?, ?> ctxm
+              ? Optional.of(SigningConfig.parse(ctxm, "cardano_transactions_signing_config"))
+              : Optional.empty();
       Optional<SigningConfig> cbt =
           obj.get("cardano_blocks_transactions_signing_config") instanceof Map<?, ?> cbtm
               ? Optional.of(SigningConfig.parse(cbtm, "cardano_blocks_transactions_signing_config"))
               : Optional.empty();
+      // REVIEW: upstream marks this field required (minItems 1; openapi.yaml:1137-1139 lists only
+      // protocol_parameters + available_signed_entity_types as required) — a missing or malformed
+      // gate must be loud, never silently "nothing allowed" (the pre-REVIEW code defaulted to an
+      // empty list here, so allows() answered false for every entity without any signal why; proven
+      // in logs/s0-round3-red-available-types.log).
+      if (!(obj.get("available_signed_entity_types") instanceof List<?> rawTypes)) {
+        throw new IllegalArgumentException(
+            "protocol-configuration has no available_signed_entity_types list");
+      }
       List<String> types = new ArrayList<>();
-      if (obj.get("available_signed_entity_types") instanceof List<?> list) {
-        for (Object o : list) {
-          if (o instanceof String t) {
-            types.add(t);
-          }
+      for (Object o : rawTypes) {
+        if (o instanceof String t) {
+          types.add(t);
         }
       }
       return new ProtocolConfiguration(params, ctx, cbt, List.copyOf(types));

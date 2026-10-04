@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.mithril;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
@@ -48,8 +49,9 @@ final class SignerAggregatorClientProtocolConfigurationTest {
     assertEquals(1944L, pc.protocolParameters().k());
     assertEquals(16948L, pc.protocolParameters().m());
     assertEquals(0.2, pc.protocolParameters().phiF(), 1e-12);
-    assertEquals(100L, pc.cardanoTransactionsSigningConfig().securityParameter());
-    assertEquals(30L, pc.cardanoTransactionsSigningConfig().step());
+    assertTrue(pc.cardanoTransactionsSigningConfig().isPresent());
+    assertEquals(100L, pc.cardanoTransactionsSigningConfig().get().securityParameter());
+    assertEquals(30L, pc.cardanoTransactionsSigningConfig().get().step());
     assertTrue(pc.cardanoBlocksTransactionsSigningConfig().isPresent());
     assertEquals(5L, pc.cardanoBlocksTransactionsSigningConfig().get().securityParameter());
     assertEquals(15L, pc.cardanoBlocksTransactionsSigningConfig().get().step());
@@ -73,6 +75,36 @@ final class SignerAggregatorClientProtocolConfigurationTest {
     SignerAggregatorClient.ProtocolConfiguration pc =
         SignerAggregatorClient.ProtocolConfiguration.parse(DiagnosticsJson.parse(json));
     assertTrue(pc.cardanoBlocksTransactionsSigningConfig().isEmpty());
+  }
+
+  @Test
+  void cardanoTransactionsSigningConfigIsAbsentWhenTheFieldIsMissing() {
+    // REVIEW M9/M2: upstream declares this field Optional (#[serde(skip_serializing_if =
+    // "Option::is_none")] pub cardano_transactions_signing_config: Option<...>,
+    // mithril-common/src/messages/protocol_configuration.rs:17-18 @ 3f6cb73f) — the pre-REVIEW
+    // parser wrongly required it and threw IllegalArgumentException when an aggregator omitted it,
+    // which would have surfaced as an unchecked tick ERROR on every call to
+    // protocolConfiguration().
+    String json =
+        "{\"protocol_parameters\":{\"k\":1,\"m\":2,\"phi_f\":0.5},"
+            + "\"available_signed_entity_types\":[\"MithrilStakeDistribution\"]}";
+    SignerAggregatorClient.ProtocolConfiguration pc =
+        SignerAggregatorClient.ProtocolConfiguration.parse(DiagnosticsJson.parse(json));
+    assertTrue(pc.cardanoTransactionsSigningConfig().isEmpty());
+  }
+
+  @Test
+  void parseThrowsWhenAvailableSignedEntityTypesIsMissing() {
+    // REVIEW M9: upstream marks this field required (minItems 1; openapi.yaml:1137-1139 lists only
+    // protocol_parameters + available_signed_entity_types as required) — the pre-REVIEW parser
+    // silently defaulted a missing/malformed field to an empty list, so allows() answered false for
+    // EVERY entity with no signal why. A missing required gate must be loud.
+    String json =
+        "{\"protocol_parameters\":{\"k\":1,\"m\":2,\"phi_f\":0.5},"
+            + "\"cardano_transactions_signing_config\":{\"security_parameter\":10,\"step\":5}}";
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SignerAggregatorClient.ProtocolConfiguration.parse(DiagnosticsJson.parse(json)));
   }
 
   @Test

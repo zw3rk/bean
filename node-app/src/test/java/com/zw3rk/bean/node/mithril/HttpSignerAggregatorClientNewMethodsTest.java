@@ -126,7 +126,7 @@ final class HttpSignerAggregatorClientNewMethodsTest {
     Optional<SignerAggregatorClient.ProtocolConfiguration> pc = client.protocolConfiguration(659);
     assertTrue(pc.isPresent());
     assertEquals(1944L, pc.get().protocolParameters().k());
-    assertEquals(100L, pc.get().cardanoTransactionsSigningConfig().securityParameter());
+    assertEquals(100L, pc.get().cardanoTransactionsSigningConfig().get().securityParameter());
   }
 
   @Test
