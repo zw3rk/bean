@@ -31,13 +31,27 @@ import java.util.Optional;
  * separately (and, for pre-retention history, the off-box backfill's, plan §5 MW4); this class only
  * ever reads what is already there.
  *
- * <p>{@link #beaconFor} answers "beacon = last sealed file below the settled tip" (plan §5 MW5)
- * directly from the cache's own {@link ImmutableDigestCache#contiguousFrom0()} — not from {@link
- * TimePoint#immutableFileNumber()} alone — because the cache, not the chain observer, is the
- * authority on what this node can actually prove a root for right now (M6: a node mid-catch-up on
- * its own incremental digesting, or still waiting on an off-box backfill, may lag behind what the
- * chain observer already considers sealed). The lower of the two is used defensively, so this
- * builder never claims a beacon beyond what {@link TimePoint} itself considers signable either.
+ * <p><b>Beacon derivation (upstream {@code signed_entity_config.rs:93-95}, pinned Mithril commit
+ * {@code 3f6cb73f}):</b>
+ *
+ * <pre>
+ *   SignedEntityTypeDiscriminants::CardanoDatabase =&gt; SignedEntityType::CardanoDatabase(
+ *       CardanoDbBeacon::new(*time_point.epoch, time_point.immutable_file_number),
+ *   ),
+ * </pre>
+ *
+ * Upstream's beacon is <b>exactly</b> {@code (time_point.epoch, time_point.immutable_file_number)}
+ * — never a value derived from how much a signer happens to have cached. {@link #beaconFor}
+ * therefore returns that beacon only when the cache can actually prove a root for it ({@link
+ * ImmutableDigestCache#contiguousFrom0()} {@code > timePoint.immutableFileNumber()}); when the
+ * cache lags (mid catch-up on its own incremental digesting, or still waiting on an off-box
+ * backfill — M6), it returns {@link Optional#empty()} rather than a different, earlier beacon
+ * nobody asked for. No aggregator ever opens a beacon the chain observer itself does not consider
+ * sealed, so signing a message for one would be signing for nothing: no 201/202 is possible, and
+ * the per-beacon ledger (plan §4 I1) would record an attempt for a beacon key the aggregator can
+ * never match against a real one. (A prior version of this method returned {@code
+ * min(cache.contiguousFrom0() - 1, timePoint.immutableFileNumber())} — a cache-authoritative but
+ * non-upstream beacon; corrected 2026-10-04 per supervisor review, citing this file:line.)
  */
 public final class CdbMessageBuilder implements EntityMessageBuilder {
 
@@ -61,16 +75,14 @@ public final class CdbMessageBuilder implements EntityMessageBuilder {
     if (timePoint == null) {
       throw new IllegalArgumentException("timePoint must not be null");
     }
-    long cachedCount = cache.contiguousFrom0();
-    if (cachedCount <= 0) {
-      return Optional.empty(); // nothing sealed and cached yet (fresh node, or backfill pending)
-    }
-    long lastCachedFile = cachedCount - 1;
-    long fileNo = Math.min(lastCachedFile, timePoint.immutableFileNumber());
-    if (fileNo < 0) {
+    // Upstream's beacon is exactly (epoch, immutableFileNumber) — signed_entity_config.rs:93-95,
+    // see class javadoc. Only ever return it when the cache can actually prove a root for it;
+    // otherwise there is no beacon to offer yet (never substitute an earlier, cache-bound one).
+    if (cache.contiguousFrom0() <= timePoint.immutableFileNumber()) {
       return Optional.empty();
     }
-    return Optional.of(new Beacon.CardanoDatabase(timePoint.epoch(), fileNo));
+    return Optional.of(
+        new Beacon.CardanoDatabase(timePoint.epoch(), timePoint.immutableFileNumber()));
   }
 
   @Override

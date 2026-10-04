@@ -31,8 +31,10 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * {@link CdbMessageBuilder} — the {@code CardanoDatabase} {@link EntityMessageBuilder} (plan §5 S1
  * MW5). Exercised against a real {@link FileImmutableDigestCache} (not a hand-rolled test double)
- * so the "beacon = last sealed file below the settled tip" and "never re-hashes, cache-only"
- * behaviours are proven against the same code path production wiring would use.
+ * so the upstream beacon derivation ({@code signed_entity_config.rs:93-95}, exactly {@code (epoch,
+ * immutableFileNumber)}, gated — never substituted — by what the cache can actually prove) and
+ * "never re-hashes, cache-only" behaviours are proven against the same code path production wiring
+ * would use.
  */
 final class CdbMessageBuilderTest {
 
@@ -84,14 +86,15 @@ final class CdbMessageBuilderTest {
   }
 
   @Test
-  void beaconForUsesTheLastCachedFileWhenTheCacheLagsTheTimePoint(@TempDir Path dir)
-      throws IOException {
+  void beaconForIsEmptyWhenTheCacheLagsTheTimePoint(@TempDir Path dir) throws IOException {
     // Cache only holds files [0,4] (contiguousFrom0 = 5) but the chain observer already considers
-    // file 9233 sealed — the cache, not the raw TimePoint, is the authority (class javadoc).
+    // file 9233 sealed. Upstream's beacon is exactly (epoch, immutableFileNumber) —
+    // signed_entity_config.rs:93-95 (class javadoc) — never a different, cache-bound value, so a
+    // lagging cache must answer "no beacon yet", not a phantom (659, 4) no aggregator ever opened.
     try (FileImmutableDigestCache cache = cacheWith(dir, 5)) {
       CdbMessageBuilder builder = new CdbMessageBuilder(cache);
       Optional<Beacon> beacon = builder.beaconFor(TimePoint.withoutTip(659, 9233));
-      assertEquals(Optional.of(new Beacon.CardanoDatabase(659, 4)), beacon);
+      assertEquals(Optional.empty(), beacon);
     }
   }
 
