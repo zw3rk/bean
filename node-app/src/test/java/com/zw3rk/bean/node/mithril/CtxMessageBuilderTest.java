@@ -159,10 +159,65 @@ final class CtxMessageBuilderTest {
       assertTrue(beacon.isPresent());
       Beacon.CardanoTransactions ctx = (Beacon.CardanoTransactions) beacon.get();
       assertEquals(659, ctx.epoch());
-      // bn = floor((14022629 - 100) / 30) * 30 - 1
-      long expected = Math.floorDiv(14022629L - 100, 30) * 30 - 1;
-      assertEquals(expected, ctx.blockNumber());
+      // step=30 is already BLOCK_RANGE_LENGTH-aligned, so step'=30 unchanged; bn = floor((tip -
+      // sp) / step') * step' - 1 = floor((14022629 - 100) / 30) * 30 - 1. Literal, not
+      // recomputed with production's own formula (REVIEW round 3) -- independently verified by
+      // hand: 14022629-100=14022529, /30 floors to 467417, *30=14022510, -1=14022509.
+      assertEquals(14022509L, ctx.blockNumber());
       assertEquals(1, aggregator.protocolConfigurationCalls, "fetched protocol-configuration once");
+    } finally {
+      chainDb.close();
+    }
+  }
+
+  /**
+   * REVIEW round 3 (low): the test above uses step=30, already a multiple of {@link
+   * TxRangeRootStore#BLOCK_RANGE_LENGTH} (15), so it never exercises the {@code step'} rounding
+   * ({@code floor(step/15)*15}, then {@code max} with 15; pinned source: {@code
+   * mithril-common/src/entities/signed_entity_config.rs:149-157 @ 3f6cb73f}). This case uses a
+   * non-multiple step (40), which rounds down to step'=30 -- the same step' as the test above, so
+   * the same {@code bn} (14022509).
+   */
+  @Test
+  void beaconForRoundsANonMultipleStepDownToTheBlockRangeGrid(@TempDir Path dir)
+      throws IOException {
+    ChainDb chainDb = newEmptyChainDb(dir);
+    try {
+      FakeAggregator aggregator = new FakeAggregator();
+      aggregator.setCtxConfig(100, 40); // step'=floor(40/15)*15=30, same grid as step=30 above
+      CtxMessageBuilder builder =
+          new CtxMessageBuilder(chainDb, TxRangeRootStore.unavailable(), aggregator);
+      TimePoint tp = new TimePoint(659, 9233, Optional.of(14022629L));
+
+      Optional<Beacon> beacon = builder.beaconFor(tp);
+
+      assertTrue(beacon.isPresent());
+      assertEquals(14022509L, ((Beacon.CardanoTransactions) beacon.get()).blockNumber());
+    } finally {
+      chainDb.close();
+    }
+  }
+
+  /**
+   * REVIEW round 3 (low): a step below {@link TxRangeRootStore#BLOCK_RANGE_LENGTH} (15) must floor
+   * to the 15-block minimum, not to 0 -- the {@code max(..., BLOCK_RANGE_LENGTH)} half of the
+   * formula.
+   */
+  @Test
+  void beaconForFloorsATooSmallStepUpToTheBlockRangeMinimum(@TempDir Path dir) throws IOException {
+    ChainDb chainDb = newEmptyChainDb(dir);
+    try {
+      FakeAggregator aggregator = new FakeAggregator();
+      aggregator.setCtxConfig(100, 7); // step'=max(floor(7/15)*15, 15)=max(0,15)=15
+      CtxMessageBuilder builder =
+          new CtxMessageBuilder(chainDb, TxRangeRootStore.unavailable(), aggregator);
+      TimePoint tp = new TimePoint(659, 9233, Optional.of(14022629L));
+
+      Optional<Beacon> beacon = builder.beaconFor(tp);
+
+      assertTrue(beacon.isPresent());
+      // bn = floor((14022629 - 100) / 15) * 15 - 1 = floor(14022529/15)*15-1 = 934835*15-1
+      assertEquals(14022524L, ((Beacon.CardanoTransactions) beacon.get()).blockNumber());
     } finally {
       chainDb.close();
     }
