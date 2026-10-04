@@ -21,6 +21,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.EnumMap;
 import java.util.Map;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Function;
 
 /**
@@ -50,6 +51,15 @@ import java.util.function.Function;
  * (constructor / {@link #TIMERS_ENABLED_PROPERTY}) so the hot path pays no {@link System#nanoTime}
  * cost unless an operator asks for it — {@link #startTimer} returns a zero-cost no-op {@link
  * Timing} when disabled.
+ *
+ * <h2>Concurrency (REVIEW round-3 #3)</h2>
+ *
+ * The response and shadow counters use {@link LongAdder}, not a plain {@code long}, because plan
+ * MW3 adds an event-driven arm that runs concurrently with the main loop's own tick (a tip-listener
+ * thread racing the loop thread) — both can call {@link #recordResponse}/{@link #recordShadowResult}
+ * for the same {@code kind} at the same time, and an unsynchronised {@code long++} can lose an
+ * increment under that race. The per-timer sample rings were already correctly synchronised ({@link
+ * #recordDurationNanos}/{@link #timerSnapshot}); only the counters were not.
  */
 public final class MithrilMetrics {
 
@@ -97,9 +107,9 @@ public final class MithrilMetrics {
   }
 
   private final boolean timersEnabled;
-  private final Map<SignedEntityKind, EnumMap<ResponseBucket, long[]>> responseCounts =
+  private final Map<SignedEntityKind, EnumMap<ResponseBucket, LongAdder>> responseCounts =
       new EnumMap<>(SignedEntityKind.class);
-  private final Map<SignedEntityKind, EnumMap<ShadowComparator.Verdict, long[]>> shadowCounts =
+  private final Map<SignedEntityKind, EnumMap<ShadowComparator.Verdict, LongAdder>> shadowCounts =
       new EnumMap<>(SignedEntityKind.class);
   private final Map<SignedEntityKind, EnumMap<TimerName, Deque<Long>>> timerSamples =
       new EnumMap<>(SignedEntityKind.class);
@@ -112,16 +122,16 @@ public final class MithrilMetrics {
   public MithrilMetrics(boolean timersEnabled) {
     this.timersEnabled = timersEnabled;
     for (SignedEntityKind kind : SignedEntityKind.values()) {
-      EnumMap<ResponseBucket, long[]> responses = new EnumMap<>(ResponseBucket.class);
+      EnumMap<ResponseBucket, LongAdder> responses = new EnumMap<>(ResponseBucket.class);
       for (ResponseBucket bucket : ResponseBucket.values()) {
-        responses.put(bucket, new long[1]);
+        responses.put(bucket, new LongAdder());
       }
       responseCounts.put(kind, responses);
 
-      EnumMap<ShadowComparator.Verdict, long[]> shadow =
+      EnumMap<ShadowComparator.Verdict, LongAdder> shadow =
           new EnumMap<>(ShadowComparator.Verdict.class);
       for (ShadowComparator.Verdict verdict : ShadowComparator.Verdict.values()) {
-        shadow.put(verdict, new long[1]);
+        shadow.put(verdict, new LongAdder());
       }
       shadowCounts.put(kind, shadow);
 
@@ -146,7 +156,7 @@ public final class MithrilMetrics {
    * Classify {@code statusCode} into a {@link ResponseBucket} and increment {@code kind}'s counter.
    */
   public void recordResponse(SignedEntityKind kind, int statusCode) {
-    responseCounts.get(kind).get(bucketOf(statusCode))[0]++;
+    responseCounts.get(kind).get(bucketOf(statusCode)).increment();
   }
 
   static ResponseBucket bucketOf(int statusCode) {
@@ -165,19 +175,19 @@ public final class MithrilMetrics {
 
   /** The current count for {@code (kind, bucket)}. */
   public long responseCount(SignedEntityKind kind, ResponseBucket bucket) {
-    return responseCounts.get(kind).get(bucket)[0];
+    return responseCounts.get(kind).get(bucket).sum();
   }
 
   /**
    * Increment {@code kind}'s MATCH/MISMATCH counter (plan §7.6 "shadow_match / shadow_mismatch").
    */
   public void recordShadowResult(SignedEntityKind kind, ShadowComparator.Verdict verdict) {
-    shadowCounts.get(kind).get(verdict)[0]++;
+    shadowCounts.get(kind).get(verdict).increment();
   }
 
   /** The current shadow-verdict count for {@code (kind, verdict)}. */
   public long shadowCount(SignedEntityKind kind, ShadowComparator.Verdict verdict) {
-    return shadowCounts.get(kind).get(verdict)[0];
+    return shadowCounts.get(kind).get(verdict).sum();
   }
 
   /**
