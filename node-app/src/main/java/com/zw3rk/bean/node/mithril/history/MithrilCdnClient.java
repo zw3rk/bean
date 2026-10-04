@@ -62,6 +62,10 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
   private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(30);
   private static final Duration REQUEST_TIMEOUT = Duration.ofMinutes(5);
 
+  /** Attempts per chunk for a transient 5xx. */
+  static final int MAX_ATTEMPTS = 3;
+
+  private final Duration retryBackoff;
   private final String urlTemplate;
   private final HttpClient http;
   private final MithrilArchive.ExtractLimits limits;
@@ -71,6 +75,12 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
   }
 
   public MithrilCdnClient(String urlTemplate, MithrilArchive.ExtractLimits limits) {
+    this(urlTemplate, limits, Duration.ofSeconds(2));
+  }
+
+  /** {@code retryBackoff} is the first wait; each further attempt doubles it. */
+  MithrilCdnClient(String urlTemplate, MithrilArchive.ExtractLimits limits, Duration retryBackoff) {
+    this.retryBackoff = retryBackoff;
     this.urlTemplate = urlTemplate;
     this.limits = limits;
     // Never follow a redirect: an operator-configured CDN base is a fixed endpoint (same reasoning
@@ -95,16 +105,7 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
     String url = urlFor(urlTemplate, chunkNo);
     HttpRequest request =
         HttpRequest.newBuilder(URI.create(url)).timeout(REQUEST_TIMEOUT).GET().build();
-    HttpResponse<InputStream> response;
-    try {
-      response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new IOException("interrupted downloading chunk " + chunkNo, e);
-    }
-    if (response.statusCode() != 200) {
-      throw new IOException("chunk " + chunkNo + " (" + url + ") -> HTTP " + response.statusCode());
-    }
+    HttpResponse<InputStream> response = sendWithRetry(request, chunkNo, url);
     Path scratch = Files.createTempDirectory("mithril-backfill-chunk-" + chunkNo + "-");
     try (InputStream body = response.body()) {
       List<String> entries = MithrilArchive.extractTarZst(body, scratch, limits);
@@ -114,6 +115,56 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
           readBySuffix(scratch, entries, ".secondary"));
     } finally {
       deleteRecursively(scratch);
+    }
+  }
+
+  /**
+   * Sends {@code request}, retrying a transient failure (HTTP 5xx, or an I/O error such as a
+   * timeout) up to {@link #MAX_ATTEMPTS} times with doubling backoff. Never retried: a 4xx, an
+   * interruption, or anything after the response started to stream (a digest mismatch is raised
+   * later by the runner). Every non-200 body is closed.
+   */
+  private HttpResponse<InputStream> sendWithRetry(HttpRequest request, long chunkNo, String url)
+      throws IOException {
+    Duration wait = retryBackoff;
+    for (int attempt = 1; ; attempt++) {
+      HttpResponse<InputStream> response = null;
+      IOException failure = null;
+      try {
+        response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+      } catch (IOException e) {
+        failure = e; // connect/read timeout or reset: transient
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IOException("interrupted downloading chunk " + chunkNo, e);
+      }
+      if (response != null) {
+        if (response.statusCode() == 200) {
+          return response;
+        }
+        try (InputStream ignored = response.body()) {
+          // closed: an unread body would hold the connection
+        }
+        failure =
+            new IOException("chunk " + chunkNo + " (" + url + ") -> HTTP " + response.statusCode());
+        if (response.statusCode() < 500) {
+          throw failure; // a 4xx is the CDN's answer, not a transient fault
+        }
+      }
+      if (attempt >= MAX_ATTEMPTS) {
+        throw failure;
+      }
+      sleep(wait, chunkNo);
+      wait = wait.multipliedBy(2);
+    }
+  }
+
+  private static void sleep(Duration wait, long chunkNo) throws IOException {
+    try {
+      Thread.sleep(wait.toMillis());
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IOException("interrupted downloading chunk " + chunkNo, e);
     }
   }
 
