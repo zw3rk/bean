@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.mithril.history;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
 import com.zw3rk.bean.node.mithril.ImmutableFileReconstructor;
@@ -108,6 +109,30 @@ final class MithrilCdnClientTest {
               + "/immutable/{immutable_file_number}.tar.zst";
       MithrilCdnClient client = new MithrilCdnClient(template);
       assertThrows(IOException.class, () -> client.fetch(99));
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  /** Names the status: without the status check, extracting the empty body also throws. */
+  @Test
+  void aNon200ResponseIsReportedAsItsHttpStatus() throws Exception {
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/immutable/00098.tar.zst",
+        exchange -> {
+          exchange.sendResponseHeaders(404, -1);
+          exchange.close();
+        });
+    server.start();
+    try {
+      MithrilCdnClient client =
+          new MithrilCdnClient(
+              "http://127.0.0.1:"
+                  + server.getAddress().getPort()
+                  + "/immutable/{immutable_file_number}.tar.zst");
+      IOException e = assertThrows(IOException.class, () -> client.fetch(98));
+      assertTrue(e.getMessage().contains("HTTP 404"), e.getMessage());
     } finally {
       server.stop(0);
     }
