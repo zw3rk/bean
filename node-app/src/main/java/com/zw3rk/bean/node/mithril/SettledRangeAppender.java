@@ -49,6 +49,11 @@ import java.util.function.Consumer;
  * every later root. The handover from a backfilled store works because the backfill's frontier is
  * always {@link TxRangeRootStore#BLOCK_RANGE_LENGTH}-aligned (a window is never half backfilled).
  *
+ * <p>Trust anchor: {@link ImmutableDb} is canonical and never rolled back, and the store is
+ * append-only with no rebuild path. If the node ever settled a non-canonical block, every later CTx
+ * root is wrong. Recovery: stop the node, remove {@code ctx-ranges.bin} and {@code
+ * ctx-ranges.ckpt}, and re-seed from the off-box backfill; the shadow comparator is the detector.
+ *
  * <p>Bounded: at most {@code maxWindowsPerTick} windows (15 block decodes each) per call. The class
  * owns no thread; a caller's tick drives it and must not run it on the block-production path.
  */
@@ -56,7 +61,12 @@ public final class SettledRangeAppender {
 
   private static final System.Logger LOG = System.getLogger(SettledRangeAppender.class.getName());
 
-  /** Default per-tick budget: about 2 hours of mainnet windows, cheap enough for one tick. */
+  /**
+   * Default per-tick budget: 8 windows = 120 blocks (about 40 minutes of mainnet at 20 s/block),
+   * 120 decodes per tick. After a larger backlog (store seeded far behind, long outage) the caller
+   * must repeat {@link #tick()} while the result is {@link State#MORE_PENDING}, under its own time
+   * budget.
+   */
   public static final int DEFAULT_MAX_WINDOWS_PER_TICK = 8;
 
   /** Read access to bean's settled (immutable) blocks by block number. */
@@ -154,8 +164,23 @@ public final class SettledRangeAppender {
         Optional<BlockSource> b;
         try {
           b = blocks.block(n);
-        } catch (IllegalArgumentException e) {
-          return blocked(appended, empty, "block " + n + " cannot be decoded: " + e.getMessage());
+        } catch (RuntimeException e) {
+          // IllegalArgumentException: a pre-Conway block (the decoder is Conway/Dijkstra only);
+          // anything else: a corrupt block or ImmutableDb's content check. Nothing is appended.
+          return blocked(
+              appended,
+              empty,
+              "block "
+                  + n
+                  + " cannot be decoded ("
+                  + e.getClass().getSimpleName()
+                  + ": "
+                  + e.getMessage()
+                  + "); the settled store must hold Conway/Dijkstra blocks from settledEnd, so a"
+                  + " store still at pre-Conway history needs the Mithril history backfill to hand"
+                  + " over at a "
+                  + len
+                  + "-block boundary");
         }
         if (b.isEmpty() || b.get().blockNo() != n) {
           return blocked(

@@ -127,3 +127,9 @@ Each item: [workstream] severity — where — issue — proposed fix. Items mar
 - [Low] node-app/src/main/java/com/zw3rk/bean/node/mithril/history/BackfillCursor.java:195-212
   ISSUE: save() fsyncs the temp file but not the parent directory after the atomic move, so on power loss the rename itself may not be durable. The outcome is a cursor one chunk behind the stores, which resumeAccumulator and appendDigestsOnce absorb idempotently (verified by the stale-cursor test), so this is informational.
   FIX: Optionally open the parent directory and force() it after Files.move, as the stores' own checkpoint writers do if they do.
+
+## S2a notes for S2b
+
+- SettledRangeAppender.tick() is capped at 120 block decodes (8 windows). After a backlog (store seeded far behind, long outage) S2b must repeat tick() while the result is MORE_PENDING, under a time budget, not once per loop cadence.
+- CdbCacheExtender implements ImmutableDigestCache as a read-through view of its live cache. S2b must pass the extender itself to `new CdbMessageBuilder(extender)`; never hand the builder a separate cache instance.
+- Recovery from a wrong settled prefix (a non-canonical block was settled): stop the node, remove ctx-ranges.bin and ctx-ranges.ckpt, re-seed from the off-box backfill. The shadow comparator is the detector.
