@@ -288,18 +288,32 @@ public interface TxRangeRootStore {
    * records themselves), and the current MMR peaks (left-to-right, as {@link MithrilMmr} would bag
    * them).
    *
-   * @param settledEnd the highest block number this store has <b>processed</b> through, whether or
-   *     not every 15-block range below it has a record: a window {@code [start, start +
-   *     BLOCK_RANGE_LENGTH)} with {@code start + BLOCK_RANGE_LENGTH - 1 <= settledEnd} has already
-   *     been either appended (its root is in {@code ctx-ranges.bin}) or determined to contain zero
-   *     transactions and so deliberately skipped (draft §5.3; upstream's own importer takes the
-   *     same empty-range shortcut, {@code block_ranges_importer.rs:127-129} @ {@code 3f6cb73f}).
-   *     <b>An implementation must persist this as its own explicit cursor and must never compute it
-   *     as "the last record's end"</b> — those two diverge exactly when the newest processed
-   *     range(s) were empty, and upstream's own resume logic (which re-derives its cursor from the
-   *     highest stored record every run, {@code block_ranges_importer.rs:35-46}) tolerates that
-   *     only by cheaply re-scanning the gap on every call; this store's checkpoint exists precisely
-   *     so MW3 does not have to.
+   * @param settledEnd <b>REVIEW round-5 (Medium #2) — redefinition, EXCLUSIVE and grid-aligned.</b>
+   *     The first block number <b>not yet covered</b> by any processed window: always a multiple of
+   *     {@link #BLOCK_RANGE_LENGTH}, {@code 0} if the store is empty. Equivalently, upstream's own
+   *     resume point {@code BlockRange::start(highest_stored.end)} ({@code
+   *     block_ranges_importer.rs:37-39} @ {@code 3f6cb73f}, verified against {@code
+   *     BlockRange::start}'s grid-floor definition, {@code mithril-common/src/entities/
+   *     block_range.rs:30-32}) — but <b>persisted</b> as this store's own explicit cursor rather
+   *     than re-derived every run. A window {@code [start, start + BLOCK_RANGE_LENGTH)} with {@code
+   *     start + BLOCK_RANGE_LENGTH <= settledEnd} has already been either appended (its root is in
+   *     {@code ctx-ranges.bin}) or determined to contain zero transactions and so deliberately
+   *     skipped (draft §5.3; upstream's own importer takes the same empty-range shortcut, {@code
+   *     block_ranges_importer.rs:127-129} @ {@code 3f6cb73f}).
+   *     <p><b>This is explicitly NOT "the settled tip block number"</b> (a reading the draft's
+   *     §5.1/§5.3 phrasing "bean's settled tip block number" could invite, and round-4's wording
+   *     here did not rule out): a tip-style inclusive frontier is not generally 15-aligned, and
+   *     reading it as this field's grid-aligned window boundary would silently drop the straddling
+   *     window — neither appendable (its end exceeds the tip) nor admissible in {@link
+   *     #rootWithTail}'s tail (its start does not clear the tip) — producing a wrong root with no
+   *     error. The compact constructor below enforces the alignment invariant so a tip-shaped value
+   *     can never reach this field unnoticed.
+   *     <p>An implementation must persist this as its own explicit cursor and must never compute it
+   *     as "the last record's end": those two diverge exactly when the newest processed range(s)
+   *     were empty, and upstream's own resume logic (which re-derives its cursor from the highest
+   *     stored record every run, {@code block_ranges_importer.rs:35-46}) tolerates that only by
+   *     cheaply re-scanning the gap on every call; this store's checkpoint exists precisely so MW3
+   *     does not have to.
    */
   record Checkpoint(long recordCount, long settledEnd, List<Peak> peaks) {
 
@@ -309,6 +323,19 @@ public interface TxRangeRootStore {
       }
       if (settledEnd < 0) {
         throw new IllegalArgumentException("settledEnd must be non-negative: " + settledEnd);
+      }
+      // REVIEW round-5 (Medium #2): settledEnd is the EXCLUSIVE, grid-aligned processing frontier
+      // (Javadoc above) — never a bare "settled tip" block number, which is not generally a
+      // multiple of BLOCK_RANGE_LENGTH. Rejecting a misaligned value here, at construction, is what
+      // stops that confusion from ever reaching append/rootWithTail, where it would silently drop
+      // the straddling window instead of raising.
+      if (settledEnd % BLOCK_RANGE_LENGTH != 0) {
+        throw new IllegalArgumentException(
+            "settledEnd must be a multiple of BLOCK_RANGE_LENGTH ("
+                + BLOCK_RANGE_LENGTH
+                + "), got "
+                + settledEnd
+                + " — this is the exclusive window frontier, not a settled-tip block number");
       }
       peaks = List.copyOf(peaks);
     }
@@ -397,11 +424,14 @@ public interface TxRangeRootStore {
   List<Peak> peaks();
 
   /**
-   * The persisted processing frontier (0 if empty) — <b>exactly</b> {@link Checkpoint#settledEnd},
-   * never re-derived from {@link #peaks()} or from the last appended {@code start} (REVIEW round-4;
-   * see {@link Checkpoint#settledEnd}'s full contract, which this method returns verbatim). Every
-   * 15-block window below this point has already been either appended or determined empty; nothing
-   * below it is ever revisited.
+   * The persisted, EXCLUSIVE, {@link #BLOCK_RANGE_LENGTH}-aligned processing frontier (0 if empty)
+   * — <b>exactly</b> {@link Checkpoint#settledEnd}, never re-derived from {@link #peaks()} or from
+   * the last appended {@code start} (see {@link Checkpoint#settledEnd}'s full contract, which this
+   * method returns verbatim — REVIEW round-5, Medium #2: this is the first block number <b>not
+   * yet</b> covered by a processed window, not a settled-tip block number, and is never a value
+   * other than a multiple of {@link #BLOCK_RANGE_LENGTH}). Every window {@code [start, start +
+   * BLOCK_RANGE_LENGTH)} with {@code start + BLOCK_RANGE_LENGTH <= settledEnd()} has already been
+   * either appended or determined empty; nothing below it is ever revisited.
    */
   long settledEnd();
 
@@ -412,17 +442,21 @@ public interface TxRangeRootStore {
    * the class Javadoc's REVIEW round-4 note for the exact fold (append-then-bag, right-to-left,
    * {@code Blake2s256(right || left)}; not the interior-node merge order).
    *
-   * <p><b>REVIEW round-4 — {@code tail}'s contract</b> (this method has no block-number parameter
-   * of its own to bound it against, so the caller, not this store, owns the upper bound): every
-   * element must have {@code start > settledEnd()}; elements must be strictly ascending by {@code
-   * start} with no duplicate and no gap other than {@link #BLOCK_RANGE_LENGTH}-aligned empty ranges
-   * the caller has already decided to omit (matching this store's own append contract); and no
-   * element may be one this store has already appended — that is a caller bug (a stale {@code
-   * VolatileTxTail} snapshot taken before {@link #settledEnd()} advanced), since it would
-   * double-count a range into the root twice. An implementation must validate this and throw {@link
-   * IllegalArgumentException} rather than silently produce a wrong root; it is never this store's
-   * job to know the beacon's own block number (upstream's analogous bound is {@code start <
-   * up_to_beacon}, {@code GetBlockRangeRootQuery::contains_or_below_block_number}, {@code
+   * <p><b>REVIEW round-5 (Medium #2) — {@code tail}'s contract, updated for the now-EXCLUSIVE
+   * {@link #settledEnd()}</b> (this method has no block-number parameter of its own to bound it
+   * against, so the caller, not this store, owns the upper bound): every element's {@code start}
+   * must be a multiple of {@link #BLOCK_RANGE_LENGTH} and satisfy {@code start >= settledEnd()} —
+   * not {@code >}, since {@link #settledEnd()} is now itself the first not-yet-covered window's
+   * start, so the window starting exactly there is a valid, still-unsettled tail element, not an
+   * already-appended one; elements must be strictly ascending by {@code start} with no duplicate
+   * and no gap other than {@link #BLOCK_RANGE_LENGTH}-aligned empty ranges the caller has already
+   * decided to omit (matching this store's own append contract); and no element may be one this
+   * store has already appended — that is a caller bug (a stale {@code VolatileTxTail} snapshot
+   * taken before {@link #settledEnd()} advanced), since it would double-count a range into the root
+   * twice. An implementation must validate this and throw {@link IllegalArgumentException} rather
+   * than silently produce a wrong root; it is never this store's job to know the beacon's own block
+   * number (upstream's analogous bound is {@code start < up_to_beacon}, {@code
+   * GetBlockRangeRootQuery::contains_or_below_block_number}, {@code
    * internal/mithril-persistence/src/database/query/block_range_root/get_block_range_root.rs:20-27} @
    * {@code 3f6cb73f}) — that bound is the caller's to enforce when it builds {@code tail}.
    */

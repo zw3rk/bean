@@ -123,10 +123,13 @@ final class TxRangeRootStoreFormatTest {
         new TxRangeRootStore.Peak(3, hash(1)).hashCode());
 
     // Checkpoint's own (record-default) equals depends on Peak's: two checkpoints built from
-    // separately-constructed-but-equal-content peak lists must compare equal too.
+    // separately-constructed-but-equal-content peak lists must compare equal too. settledEnd=105
+    // (7*BLOCK_RANGE_LENGTH) — REVIEW round-5: settledEnd must be grid-aligned (see
+    // checkpointRejectsAnUnalignedSettledEnd); this test is about Peak/Checkpoint equality, not
+    // settledEnd semantics, so the fixture value only needs to satisfy that invariant.
     assertEquals(
-        new TxRangeRootStore.Checkpoint(5, 100, List.of(new TxRangeRootStore.Peak(0, hash(9)))),
-        new TxRangeRootStore.Checkpoint(5, 100, List.of(new TxRangeRootStore.Peak(0, hash(9)))));
+        new TxRangeRootStore.Checkpoint(5, 105, List.of(new TxRangeRootStore.Peak(0, hash(9)))),
+        new TxRangeRootStore.Checkpoint(5, 105, List.of(new TxRangeRootStore.Peak(0, hash(9)))));
   }
 
   @Test
@@ -148,7 +151,9 @@ final class TxRangeRootStoreFormatTest {
   void checkpointRoundTripsWithPeaks() {
     List<TxRangeRootStore.Peak> peaks =
         List.of(new TxRangeRootStore.Peak(3, hash(1)), new TxRangeRootStore.Peak(1, hash(2)));
-    TxRangeRootStore.Checkpoint ckpt = new TxRangeRootStore.Checkpoint(927_755, 14_022_629, peaks);
+    // REVIEW round-5: settledEnd must be a BLOCK_RANGE_LENGTH multiple (see
+    // checkpointRejectsAnUnalignedSettledEnd); 14_022_630 = 934_842 * 15.
+    TxRangeRootStore.Checkpoint ckpt = new TxRangeRootStore.Checkpoint(927_755, 14_022_630, peaks);
     byte[] encoded = ckpt.encode();
     TxRangeRootStore.Checkpoint decoded = TxRangeRootStore.Checkpoint.decode(encoded);
     assertEquals(ckpt.recordCount(), decoded.recordCount());
@@ -161,6 +166,19 @@ final class TxRangeRootStoreFormatTest {
   }
 
   @Test
+  void checkpointRejectsAnUnalignedSettledEnd() {
+    // REVIEW round-5 (Medium #2): settledEnd is now the EXCLUSIVE, grid-aligned processing
+    // frontier — "the first block number not yet covered by a processed window" — so it must
+    // always be a multiple of BLOCK_RANGE_LENGTH. A bare settled-TIP block number (what the draft's
+    // §5.1/§5.3 phrasing could be misread as, and what this freeze now explicitly rules out) must
+    // be rejected at construction, not accepted and later misread as a window boundary by
+    // rootWithTail/append. 14_022_590 is one block short of the 15-aligned 14_022_595.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new TxRangeRootStore.Checkpoint(0, 14_022_590, List.of()));
+  }
+
+  @Test
   void checkpointRoundTripsWithNoPeaks() {
     TxRangeRootStore.Checkpoint ckpt = new TxRangeRootStore.Checkpoint(0, 0, List.of());
     assertEquals(ckpt, TxRangeRootStore.Checkpoint.decode(ckpt.encode()));
@@ -168,8 +186,10 @@ final class TxRangeRootStoreFormatTest {
 
   @Test
   void checkpointDecodeRejectsAFlippedByte() {
+    // settledEnd=105 (7*BLOCK_RANGE_LENGTH) — REVIEW round-5: grid-aligned per
+    // checkpointRejectsAnUnalignedSettledEnd; this test is about the CRC32, not settledEnd.
     TxRangeRootStore.Checkpoint ckpt =
-        new TxRangeRootStore.Checkpoint(5, 100, List.of(new TxRangeRootStore.Peak(0, hash(9))));
+        new TxRangeRootStore.Checkpoint(5, 105, List.of(new TxRangeRootStore.Peak(0, hash(9))));
     byte[] encoded = ckpt.encode();
     encoded[10] ^= 0x01; // corrupt one body byte; the trailing CRC32 must catch it
     assertThrows(IllegalArgumentException.class, () -> TxRangeRootStore.Checkpoint.decode(encoded));
@@ -182,7 +202,10 @@ final class TxRangeRootStoreFormatTest {
     // sane, so decode must bounds-check it against the body's actual remaining length BEFORE
     // allocating `new ArrayList<>(peakCount)` — otherwise this throws NegativeArraySizeException /
     // OutOfMemoryError instead of the documented IllegalArgumentException.
-    TxRangeRootStore.Checkpoint ckpt = new TxRangeRootStore.Checkpoint(5, 100, List.of());
+    //
+    // settledEnd=105 (7*BLOCK_RANGE_LENGTH) satisfies the alignment invariant added by
+    // checkpointRejectsAnUnalignedSettledEnd; unrelated to what this test itself checks.
+    TxRangeRootStore.Checkpoint ckpt = new TxRangeRootStore.Checkpoint(5, 105, List.of());
     byte[] encoded = ckpt.encode();
     byte[] body = java.util.Arrays.copyOfRange(encoded, 0, encoded.length - 4);
     // peakCount sits right after magic(8) + version(4) + recordCount(8) + settledEnd(8) = offset
@@ -212,11 +235,14 @@ final class TxRangeRootStoreFormatTest {
 
   @Test
   void rootWithTailRejectsEveryInputBecauseItIsWhollyUnimplemented() {
-    // REVIEW round-4: TxRangeRootStore#rootWithTail's frozen contract requires every tail element
-    // to satisfy start > settledEnd(), strictly ascending, with no element already covered by an
-    // appended range — violations must throw IllegalArgumentException. The S0 placeholder has
-    // nothing settled to validate against, so it throws unconditionally, for a tail that already
-    // satisfies that contract too; MW3 inherits the interface's stricter, input-dependent contract,
+    // REVIEW round-5 (Medium #2): TxRangeRootStore#rootWithTail's frozen contract requires every
+    // tail element to satisfy start >= settledEnd() (EXCLUSIVE frontier — not `>`; see
+    // TxRangeRootStore#rootWithTail's Javadoc), 15-aligned and strictly ascending, with no element
+    // already covered by an appended range — violations must throw IllegalArgumentException. On the
+    // empty S0 placeholder settledEnd() is 0, so a tail starting at block 0 (and continuing at 15)
+    // is genuinely well-formed under that contract: start=0 >= settledEnd()=0 holds. The
+    // placeholder has nothing settled to validate against anyway, so it throws unconditionally even
+    // for this well-formed tail; MW3 inherits the interface's stricter, input-dependent contract,
     // not this placeholder's blanket refusal.
     TxRangeRootStore store = TxRangeRootStore.unavailable();
     List<TxRangeRootStore.RangeRoot> wellFormedTail =
