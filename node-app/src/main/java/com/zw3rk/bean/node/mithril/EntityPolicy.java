@@ -62,6 +62,21 @@ import java.util.function.IntUnaryOperator;
  * MITHRIL_STAKE_DISTRIBUTION}'s independent per-entity state (each {@link SignedEntityKind} owns
  * its own counters and disabled flag — see {@code EntityPolicyTest
  * #disablingOneEntityNeverAffectsAnother}).
+ *
+ * <p><b>REVIEW round-2 — the disabled flag itself is in-memory only, unlike {@link BeaconLedger}'s
+ * per-beacon state.</b> A process restart silently lifts any auto-disable this class ever applied,
+ * shadow-{@code MISMATCH}-triggered or two-consecutive-5xx-triggered alike, even though the
+ * condition that caused it (a builder computing the wrong message, or an aggregator returning 5xx)
+ * may still hold. This freeze does not persist {@link EntityState#disabled}/{@link
+ * EntityState#disabledReason} under {@code <db>/mithril} the way {@link FileBeaconLedger} persists
+ * its own state, and does not choose to here either — MW1's gate (plan §5) is the per-beacon ledger
+ * and the offline shadow match, neither of which exercises this flag's restart behaviour. Whoever
+ * wires this policy into a live loop (S2, per the "MSD is never touched" paragraph above) must
+ * treat that wiring as the point this is decided: either persist the flag beside the ledger (same
+ * append-log technique, keyed on {@link SignedEntityKind} alone since there is one flag per kind,
+ * not per beacon), or accept that every restart gives a previously-auto-disabled entity type a
+ * fresh {@link #MAX_ATTEMPTS_PER_BEACON}-attempt budget on its next beacon before the same signal
+ * (MISMATCH or 5xx) can disable it again.
  */
 public final class EntityPolicy {
 
