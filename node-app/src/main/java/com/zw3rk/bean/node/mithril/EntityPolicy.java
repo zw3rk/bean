@@ -1,0 +1,261 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import java.lang.System.Logger.Level;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.EnumMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntUnaryOperator;
+
+/**
+ * The "wrong-message policy" state machine (REVIEW M8; plan {@code
+ * lode/plan/2026-10-04-mithril-full-signer-implementation.md} §2 decision 5, §5 MW1 row): governs
+ * whether a tick may attempt a given {@code (type, beacon)} at all, and auto-disables an entire
+ * entity type on a strong enough negative signal.
+ *
+ * <h2>Two independent axes</h2>
+ *
+ * <ul>
+ *   <li><b>Per-beacon admission</b> ({@link #admit}): at most {@link
+ *       FileBeaconLedger#MAX_ATTEMPTS_BEFORE_EXHAUSTED} attempts per {@code (type, beacon)}, with
+ *       backoff between them (REVIEW M8 "≤3 attempts with backoff per (type, beacon), then stop for
+ *       that beacon"). Backed by {@link BeaconLedger#attempts}/{@link BeaconLedger#handled} for the
+ *       durable count, and an in-memory last-attempt timestamp for the backoff window itself — the
+ *       timestamp is deliberately <b>not</b> persisted (a restart never leaves a beacon stuck
+ *       waiting out a backoff it can no longer remember starting; see {@link #admit}'s javadoc).
+ *   <li><b>Per-entity circuit breaker</b> ({@link #isEnabled}/{@link #disable}/{@link #enable}):
+ *       auto-disabled on a shadow {@link ShadowComparator.Verdict#MISMATCH} or two
+ *       <b>consecutive</b> HTTP 5xx responses for the same entity (REVIEW: "let the shadow
+ *       comparator — not the HTTP code — drive auto-disable; also disable after two consecutive
+ *       500s on the same entity, since 500 is the only live negative signal"), lifted either
+ *       manually ({@link #enable}) or automatically after {@code N} consecutive clean shadow
+ *       matches (REVIEW: "re-enable manually or after N clean shadow matches"). {@code N} is {@link
+ *       #DEFAULT_CLEAN_MATCHES_TO_REENABLE} by default — the review names no concrete value, so
+ *       this is MW1's own judgment call, documented here and in the task report;
+ *       constructor-injectable for an owner to tune.
+ * </ul>
+ *
+ * <p><b>MSD is never touched by this class.</b> Nothing in {@link MithrilSignerLoop}, {@link
+ * SignedEntityKind#MITHRIL_STAKE_DISTRIBUTION}'s path included, consults this policy by this freeze
+ * (S2 wires it in) — plan §2 decision 5: "MSD and forging are never affected". A caller that
+ * disables {@code CardanoDatabase} cannot, even by construction, reach {@code
+ * MITHRIL_STAKE_DISTRIBUTION}'s independent per-entity state (each {@link SignedEntityKind} owns
+ * its own counters and disabled flag — see {@code EntityPolicyTest
+ * #disablingOneEntityNeverAffectsAnother}).
+ */
+public final class EntityPolicy {
+
+  private static final System.Logger LOG = System.getLogger(EntityPolicy.class.getName());
+
+  /** REVIEW M8: "≤3 attempts with backoff per (type, beacon), then stop for that beacon". */
+  public static final int MAX_ATTEMPTS_PER_BEACON = FileBeaconLedger.MAX_ATTEMPTS_BEFORE_EXHAUSTED;
+
+  /** REVIEW M8: "disable after two consecutive 500s on the same entity". */
+  public static final int CONSECUTIVE_5XX_DISABLE_THRESHOLD = 2;
+
+  /**
+   * MW1's own judgment call (REVIEW names no concrete {@code N}; see the class javadoc): how many
+   * consecutive clean shadow matches auto-lift a disablement.
+   */
+  public static final int DEFAULT_CLEAN_MATCHES_TO_REENABLE = 3;
+
+  /** What {@link #admit} decided for one {@code (type, beacon)} this call. */
+  public enum Admission {
+    /** The entity is enabled and this beacon has budget left — go ahead. */
+    PROCEED,
+    /** The entity itself is disabled (shadow MISMATCH or two consecutive 5xx); skip entirely. */
+    ENTITY_DISABLED,
+    /** This beacon already hit {@link #MAX_ATTEMPTS_PER_BEACON} or a terminal ledger outcome. */
+    BEACON_EXHAUSTED,
+    /** An attempt was already made for this beacon and its backoff window has not elapsed. */
+    BACKOFF
+  }
+
+  private static final class EntityState {
+    volatile boolean disabled;
+    volatile String disabledReason = "";
+    final AtomicInteger consecutive5xx = new AtomicInteger();
+    final AtomicInteger cleanShadowMatches = new AtomicInteger();
+  }
+
+  private final BeaconLedger ledger;
+  private final Clock clock;
+  private final IntUnaryOperator backoffSecondsByAttempt;
+  private final int cleanMatchesToReenable;
+  private final Map<SignedEntityKind, EntityState> entities = new EnumMap<>(SignedEntityKind.class);
+  private final ConcurrentHashMap<String, Instant> lastAttemptAt = new ConcurrentHashMap<>();
+
+  /** Production entry point: real clock, the default doubling backoff, the default re-enable N. */
+  public EntityPolicy(BeaconLedger ledger) {
+    this(
+        ledger,
+        Clock.systemUTC(),
+        EntityPolicy::defaultBackoffSeconds,
+        DEFAULT_CLEAN_MATCHES_TO_REENABLE);
+  }
+
+  /** Full constructor — package-visible so tests can inject a fixed clock and backoff function. */
+  EntityPolicy(
+      BeaconLedger ledger,
+      Clock clock,
+      IntUnaryOperator backoffSecondsByAttempt,
+      int cleanMatchesToReenable) {
+    this.ledger = Objects.requireNonNull(ledger, "ledger");
+    this.clock = Objects.requireNonNull(clock, "clock");
+    this.backoffSecondsByAttempt =
+        Objects.requireNonNull(backoffSecondsByAttempt, "backoffSecondsByAttempt");
+    if (cleanMatchesToReenable < 1) {
+      throw new IllegalArgumentException(
+          "cleanMatchesToReenable must be >= 1, got " + cleanMatchesToReenable);
+    }
+    this.cleanMatchesToReenable = cleanMatchesToReenable;
+    for (SignedEntityKind kind : SignedEntityKind.values()) {
+      entities.put(kind, new EntityState());
+    }
+  }
+
+  /**
+   * The default backoff before attempt {@code attemptsSoFar + 1}: 30s, 60s, 120s — doubling per
+   * attempt. {@link #MAX_ATTEMPTS_PER_BEACON} = 3 means the 3rd backoff (120s) is never actually
+   * waited out in practice (the beacon is exhausted once attempt 3 is recorded), but the formula is
+   * kept monotone and simple rather than special-cased, in case an owner raises the attempt cap.
+   */
+  static int defaultBackoffSeconds(int attemptsSoFar) {
+    int exponent = Math.max(0, attemptsSoFar - 1);
+    return 30 * (1 << Math.min(exponent, 6)); // capped shift so this can never overflow
+  }
+
+  /** Whether {@code kind} is currently allowed to attempt anything at all. */
+  public boolean isEnabled(SignedEntityKind kind) {
+    return !entities.get(kind).disabled;
+  }
+
+  /** Why {@code kind} is disabled, if it is. */
+  public Optional<String> disabledReason(SignedEntityKind kind) {
+    EntityState state = entities.get(kind);
+    return state.disabled ? Optional.of(state.disabledReason) : Optional.empty();
+  }
+
+  /**
+   * Whether a tick may attempt {@code beacon} right now. Consults, in order: the entity-level
+   * circuit breaker, the ledger's own terminal/exhausted-attempts state, then this policy's
+   * in-memory backoff window. Never mutates anything — see {@link #recordAttemptStarted} and {@link
+   * #onHttpStatus}/{@link #onShadowResult} for the calls that do.
+   */
+  public Admission admit(Beacon beacon) {
+    SignedEntityKind kind = beacon.kind();
+    if (!isEnabled(kind)) {
+      return Admission.ENTITY_DISABLED;
+    }
+    String beaconKey = BeaconLedger.beaconKey(beacon);
+    if (ledger.handled(kind, beaconKey)
+        || ledger.attempts(kind, beaconKey) >= MAX_ATTEMPTS_PER_BEACON) {
+      return Admission.BEACON_EXHAUSTED;
+    }
+    int attemptsSoFar = ledger.attempts(kind, beaconKey);
+    if (attemptsSoFar > 0) {
+      Instant last = lastAttemptAt.get(beaconStateKey(kind, beaconKey));
+      if (last != null) {
+        Instant eligibleAt = last.plusSeconds(backoffSecondsByAttempt.applyAsInt(attemptsSoFar));
+        if (clock.instant().isBefore(eligibleAt)) {
+          return Admission.BACKOFF;
+        }
+      }
+    }
+    return Admission.PROCEED;
+  }
+
+  /**
+   * Mark that an attempt at {@code beacon} is starting now, for {@link #admit}'s backoff window.
+   */
+  public void recordAttemptStarted(Beacon beacon) {
+    lastAttemptAt.put(
+        beaconStateKey(beacon.kind(), BeaconLedger.beaconKey(beacon)), clock.instant());
+  }
+
+  private static String beaconStateKey(SignedEntityKind kind, String beaconKey) {
+    return kind.wireTag() + "\u0000" + beaconKey;
+  }
+
+  /**
+   * Report one HTTP response's status for {@code kind} (plan §5 MW1 "per-entity counters
+   * 201/202/410/400/404/5xx"). A 5xx increments the consecutive-5xx counter, auto-disabling at
+   * {@link #CONSECUTIVE_5XX_DISABLE_THRESHOLD}; anything else resets that counter to 0 — only
+   * <b>consecutive</b> 5xx responses count (REVIEW).
+   */
+  public void onHttpStatus(SignedEntityKind kind, int statusCode) {
+    EntityState state = entities.get(kind);
+    if (statusCode >= 500 && statusCode < 600) {
+      int consecutive = state.consecutive5xx.incrementAndGet();
+      if (consecutive >= CONSECUTIVE_5XX_DISABLE_THRESHOLD) {
+        disable(kind, "two consecutive HTTP 5xx responses (REVIEW M8)");
+      }
+    } else {
+      state.consecutive5xx.set(0);
+    }
+  }
+
+  /**
+   * Report one shadow comparison's verdict for {@code kind}. A {@link
+   * ShadowComparator.Verdict#MISMATCH} disables the entity immediately and resets the clean-match
+   * counter; a {@link ShadowComparator.Verdict#MATCH} increments it, auto-re-enabling a currently
+   * disabled entity once it reaches the constructor's {@code cleanMatchesToReenable} (REVIEW: "N
+   * clean shadow matches").
+   */
+  public void onShadowResult(SignedEntityKind kind, ShadowComparator.Verdict verdict) {
+    EntityState state = entities.get(kind);
+    if (verdict == ShadowComparator.Verdict.MISMATCH) {
+      state.cleanShadowMatches.set(0);
+      disable(kind, "shadow MISMATCH (REVIEW M8)");
+    } else {
+      int clean = state.cleanShadowMatches.incrementAndGet();
+      if (state.disabled && clean >= cleanMatchesToReenable) {
+        enable(kind, clean + " consecutive clean shadow matches");
+      }
+    }
+  }
+
+  /** Disable {@code kind} (auto or manual) with {@code reason}, logged once per transition. */
+  public void disable(SignedEntityKind kind, String reason) {
+    EntityState state = entities.get(kind);
+    boolean wasEnabled = !state.disabled;
+    state.disabled = true;
+    state.disabledReason = reason;
+    if (wasEnabled) {
+      LOG.log(Level.WARNING, "mithril: auto-disabling " + kind.wireTag() + ": " + reason);
+    }
+  }
+
+  /** Re-enable {@code kind} (manual operator action, or N clean matches) and reset its counters. */
+  public void enable(SignedEntityKind kind, String reason) {
+    EntityState state = entities.get(kind);
+    boolean wasDisabled = state.disabled;
+    state.disabled = false;
+    state.disabledReason = "";
+    state.consecutive5xx.set(0);
+    state.cleanShadowMatches.set(0);
+    if (wasDisabled) {
+      LOG.log(Level.INFO, "mithril: re-enabling " + kind.wireTag() + ": " + reason);
+    }
+  }
+}
