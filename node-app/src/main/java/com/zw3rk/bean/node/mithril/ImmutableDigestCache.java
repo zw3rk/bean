@@ -48,20 +48,22 @@ import java.util.Optional;
  *
  * <p>All multi-byte integers are big-endian (matches {@link TxRangeRootStore}).
  *
- * <p><b>REVIEW round-4 — no integrity check over the data region.</b> Unlike {@link
- * TxRangeRootStore Checkpoint} (a CRC32 over its whole body), this header reserves no checksum, so
- * a torn write or a single bit-flip in a cached {@code SHA-256} digest is undetectable until the
- * aggregator rejects the {@code CardanoDatabase} signature it feeds (draft §2.4) — by which point
- * the entity may already have been auto-disabled (plan §2.5). Owner decision §2.2 (the two small
- * stores are verified on node-1 against certified roots after being copied there) mitigates this
- * for the backfill handover, but it does not cover corruption introduced by {@link #append} during
- * normal incremental operation. An implementation of this interface must therefore do one of the
- * two: (a) add its own checksum over the data region (e.g. a trailing CRC32, mirroring {@link
- * TxRangeRootStore.Checkpoint}) in a versioned successor format, since {@link #VERSION} 1's {@link
- * #HEADER_SIZE} and record layout are frozen by this interface and cannot silently grow a field; or
- * (b) verify {@link #merkleRoot} against a certified {@code cardano_database_merkle_root} on every
- * open and refuse to serve any digest until that check passes. This freeze does not choose between
- * them — MW5 (plan §5 S1) must pick one before shipping an on-disk implementation.
+ * <p><b>Round-2 architect decision item 4 (plan §8) — resolved: a whole-region CRC32 sidecar,
+ * checked on open, fail-closed.</b> REVIEW round-4 flagged that this header alone reserves no
+ * checksum over the data region, so a torn write or a single bit-flip in a cached {@code SHA-256}
+ * digest was undetectable until the aggregator rejected the {@code CardanoDatabase} signature it
+ * fed (draft §2.4) — by which point the entity may already have been auto-disabled (plan §2.5). The
+ * chosen fix (of the two that round-4 left open) is {@link IntegritySidecar}: a small sidecar file
+ * alongside {@code cdb-digests.bin} (conventionally {@code cdb-digests.bin.crc}) holding a CRC32
+ * over the <b>entire</b> data region. <b>Fail-closed</b> (matching {@link TxRangeRootStore}'s
+ * {@code Checkpoint} policy, round-2 item 4): an implementation's normal open path must recompute
+ * the data-region CRC32 and compare it against the sidecar's; on any mismatch (sidecar missing, the
+ * sidecar's own self-CRC32 invalid, or the recomputed data CRC32 disagreeing) it must refuse to
+ * open and serve no digest — never self-heal past it, which would mask exactly the
+ * undetectable-corruption gap this sidecar exists to close. Recovery is a separate, explicit,
+ * logged operation (conventionally named {@code rebuild} on the concrete implementation — re-hash
+ * every file {@code [0, contiguousFrom0())} and rewrite both files), never automatic from the
+ * normal open path — this interface does not declare it, since it is necessarily path-specific.
  */
 public interface ImmutableDigestCache {
 
@@ -250,6 +252,93 @@ public interface ImmutableDigestCache {
    * numbers {@code [0, upTo]} inclusive. Requires {@code upTo < contiguousFrom0()}.
    */
   byte[] merkleRoot(long upTo);
+
+  /**
+   * {@code cdb-digests.bin.crc}'s magic, ASCII {@code "BNCDBX1\0"} (8 bytes) — distinct from {@link
+   * #MAGIC} and from every {@link TxRangeRootStore} magic.
+   */
+  byte[] SIDECAR_MAGIC = {'B', 'N', 'C', 'D', 'B', 'X', '1', 0};
+
+  /** The current (and so far only) sidecar format version. */
+  int SIDECAR_VERSION = 1;
+
+  /**
+   * {@code cdb-digests.bin.crc} — round-2 architect decision item 4 (plan §8): the whole-region
+   * CRC32 sidecar (class Javadoc above). Self-verifying the same way {@link
+   * TxRangeRootStore.Checkpoint} is (a trailing CRC32 over its own body), so a reader can tell "the
+   * sidecar itself is torn/corrupt" from "the data region it describes no longer matches it".
+   *
+   * @param contiguousFrom0 the digest count {@code dataRegionCrc32} was computed over — compared
+   *     against the cache's live {@link #contiguousFrom0()} so a reader can tell a stale sidecar
+   *     (written before the most recent {@link #append}) from a genuinely corrupt one
+   * @param dataRegionCrc32 {@code CRC32} over {@code cdb-digests.bin}'s entire data region — every
+   *     byte from offset {@link #HEADER_SIZE} up to {@code HEADER_SIZE + contiguousFrom0 ×
+   *     CHUNK_RECORD_SIZE} — recomputed and compared on every open
+   */
+  record IntegritySidecar(long contiguousFrom0, int dataRegionCrc32) {
+
+    public IntegritySidecar {
+      if (contiguousFrom0 < 0) {
+        throw new IllegalArgumentException(
+            "contiguousFrom0 must be non-negative: " + contiguousFrom0);
+      }
+    }
+
+    /** {@code magic(8) + version(4) + contiguousFrom0(8) + dataRegionCrc32(4) + selfCrc32(4)}. */
+    public byte[] encode() {
+      int bodySize = 8 + 4 + 8 + 4;
+      ByteBuffer body = ByteBuffer.allocate(bodySize).order(ByteOrder.BIG_ENDIAN);
+      body.put(SIDECAR_MAGIC);
+      body.putInt(SIDECAR_VERSION);
+      body.putLong(contiguousFrom0);
+      body.putInt(dataRegionCrc32);
+      byte[] bodyBytes = body.array();
+      java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+      crc.update(bodyBytes);
+      ByteBuffer out = ByteBuffer.allocate(bodySize + 4).order(ByteOrder.BIG_ENDIAN);
+      out.put(bodyBytes);
+      out.putInt((int) crc.getValue());
+      return out.array();
+    }
+
+    /**
+     * Decode, verifying the trailing self-CRC32 first. Throws {@link IllegalArgumentException} on
+     * any mismatch (a torn or corrupt sidecar file) — this is distinct from, and checked before,
+     * any comparison of {@link #dataRegionCrc32} against a freshly recomputed value (the caller's
+     * job once this returns successfully).
+     */
+    public static IntegritySidecar decode(byte[] bytes) {
+      int expectedBodyLen = 8 + 4 + 8 + 4;
+      if (bytes.length != expectedBodyLen + 4) {
+        throw new IllegalArgumentException(
+            "cdb-digests.bin.crc: must be "
+                + (expectedBodyLen + 4)
+                + " bytes, got "
+                + bytes.length);
+      }
+      byte[] body = java.util.Arrays.copyOfRange(bytes, 0, expectedBodyLen);
+      java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+      crc.update(body);
+      int expectedCrc =
+          ByteBuffer.wrap(bytes, expectedBodyLen, 4).order(ByteOrder.BIG_ENDIAN).getInt();
+      if ((int) crc.getValue() != expectedCrc) {
+        throw new IllegalArgumentException("cdb-digests.bin.crc: CRC32 mismatch (corrupt sidecar)");
+      }
+      ByteBuffer buf = ByteBuffer.wrap(body).order(ByteOrder.BIG_ENDIAN);
+      byte[] magic = new byte[SIDECAR_MAGIC.length];
+      buf.get(magic);
+      if (!java.util.Arrays.equals(magic, SIDECAR_MAGIC)) {
+        throw new IllegalArgumentException("cdb-digests.bin.crc: bad magic");
+      }
+      int version = buf.getInt();
+      if (version != SIDECAR_VERSION) {
+        throw new IllegalArgumentException("cdb-digests.bin.crc: unsupported version " + version);
+      }
+      long contiguousFrom0 = buf.getLong();
+      int dataRegionCrc32 = buf.getInt();
+      return new IntegritySidecar(contiguousFrom0, dataRegionCrc32);
+    }
+  }
 
   /**
    * The S0 placeholder: reports zero cached digests and refuses every mutation. MW5 replaces every
