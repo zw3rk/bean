@@ -560,10 +560,9 @@ public final class MithrilSignerLoop {
       return TickOutcome.REGISTRATION_BLOCKED;
     }
     // Register the per-epoch BLS key + KES-signed vk‖pop for the REGISTRATION (recording) epoch,
-    // and
-    // key the durable keystore by it, so a restart within the round reuses the identical registered
-    // key. The KES period is the current-slot evolution (independent of the Mithril epoch); it
-    // authorizes the registration-epoch BLS vk under the forge opcert.
+    // and key the durable keystore by it, so a restart within the round reuses the identical
+    // registered key. The KES period is the current-slot evolution (independent of the Mithril
+    // epoch); it authorizes the registration-epoch BLS vk under the forge opcert.
     try {
       aggregator.registerSigner(
           custody.registerSignerBody(registrationEpoch, context.currentKesPeriod()));
