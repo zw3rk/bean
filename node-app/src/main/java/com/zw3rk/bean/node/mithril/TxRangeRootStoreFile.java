@@ -170,22 +170,27 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
                 + " (a store from the wrong network must never be read as this one's)");
       }
 
-      // Walk the committed prefix sequentially — records are variable-length, so there is no way to
-      // locate record N's byte offset without decoding every record before it. Validates every
-      // record inside the committed prefix via RangeRoot#decode (class Javadoc refuse condition).
+      // Walk the committed prefix sequentially in ONE streamed pass (a 1 MiB buffer over the
+      // channel, not two positional reads per record): records are variable-length, so there is no
+      // way to locate record N's byte offset without decoding every record before it. Validates
+      // every record inside the committed prefix via RangeRoot#decode and folds each leaf into an
+      // MMR so the checkpoint's peaks and settledEnd are cross-checked against the records
+      // themselves (REVIEW follow-up: a CRC-valid but stale or foreign checkpoint is refused).
+      dataCh.position(HEADER_SIZE);
+      java.io.DataInputStream in =
+          new java.io.DataInputStream(
+              new java.io.BufferedInputStream(
+                  java.nio.channels.Channels.newInputStream(dataCh), 1 << 20));
       long offset = HEADER_SIZE;
+      long lastEnd = 0;
+      List<MithrilMmr.Peak> walkedPeaks = List.of();
+      List<byte[]> pendingLeaves = new ArrayList<>();
       for (long i = 0; i < checkpoint.recordCount(); i++) {
-        byte[] lenPrefix;
+        byte[] lenPrefix = new byte[9];
         try {
-          lenPrefix = readFully(dataCh, offset, 9);
+          in.readFully(lenPrefix);
         } catch (IOException e) {
-          throw new IOException(
-              "ctx-ranges.bin holds fewer complete records ("
-                  + i
-                  + ") than its checkpoint claims ("
-                  + checkpoint.recordCount()
-                  + ") -- external corruption inside the committed prefix",
-              e);
+          throw fewerRecordsThanCheckpoint(i, checkpoint, e);
         }
         int rootLen = lenPrefix[8] & 0xFF;
         if (rootLen != HASH_SIZE && rootLen != RAW_SINGLE_LEAF_SIZE) {
@@ -197,20 +202,15 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
                   + " -- corrupt record inside the committed prefix, refused (not self-healed)");
         }
         int total = 9 + rootLen;
-        byte[] recordBytes;
+        byte[] recordBytes = java.util.Arrays.copyOf(lenPrefix, total);
         try {
-          recordBytes = readFully(dataCh, offset, total);
+          in.readFully(recordBytes, 9, rootLen);
         } catch (IOException e) {
-          throw new IOException(
-              "ctx-ranges.bin holds fewer complete records ("
-                  + i
-                  + ") than its checkpoint claims ("
-                  + checkpoint.recordCount()
-                  + ") -- external corruption inside the committed prefix",
-              e);
+          throw fewerRecordsThanCheckpoint(i, checkpoint, e);
         }
+        RangeRoot decoded;
         try {
-          RangeRoot.decode(recordBytes);
+          decoded = RangeRoot.decode(recordBytes);
         } catch (IllegalArgumentException e) {
           throw new IOException(
               "ctx-ranges.bin: record "
@@ -219,7 +219,33 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
                   + e.getMessage(),
               e);
         }
+        pendingLeaves.add(mapLeaf(decoded.start(), decoded.root()));
+        if (pendingLeaves.size() >= 4096) {
+          walkedPeaks = MithrilMmr.appendLeaves(walkedPeaks, pendingLeaves);
+          pendingLeaves.clear();
+        }
+        lastEnd = decoded.start() + BLOCK_RANGE_LENGTH;
         offset += total;
+      }
+      if (!pendingLeaves.isEmpty()) {
+        walkedPeaks = MithrilMmr.appendLeaves(walkedPeaks, pendingLeaves);
+      }
+      if (lastEnd > checkpoint.settledEnd()) {
+        throw new IOException(
+            "ctx-ranges.ckpt settledEnd "
+                + checkpoint.settledEnd()
+                + " is below the end of the last committed record ("
+                + lastEnd
+                + ") -- the checkpoint is stale or foreign to this data file, refusing per the"
+                + " fail-closed corruption policy; run the explicit rebuild operation to recover.");
+      }
+      if (!samePeaks(walkedPeaks, checkpoint.peaks())) {
+        throw new IOException(
+            "ctx-ranges.ckpt peaks disagree with the "
+                + checkpoint.recordCount()
+                + " records in ctx-ranges.bin -- the checkpoint is stale or foreign to this data"
+                + " file, refusing per the fail-closed corruption policy; run the explicit rebuild"
+                + " operation to recover.");
       }
       long committedEnd = offset;
       long fileSize = dataCh.size();
@@ -283,6 +309,31 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
       closeQuietly(dataCh, e);
       throw e;
     }
+  }
+
+  /** Peak equality by height and node bytes ({@code Peak} is a record over a byte array). */
+  private static boolean samePeaks(List<MithrilMmr.Peak> walked, List<Peak> checkpointPeaks) {
+    if (walked.size() != checkpointPeaks.size()) {
+      return false;
+    }
+    for (int i = 0; i < walked.size(); i++) {
+      if (walked.get(i).height() != checkpointPeaks.get(i).height()
+          || !java.util.Arrays.equals(walked.get(i).node(), checkpointPeaks.get(i).root())) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static IOException fewerRecordsThanCheckpoint(
+      long walked, Checkpoint checkpoint, IOException cause) {
+    return new IOException(
+        "ctx-ranges.bin holds fewer complete records ("
+            + walked
+            + ") than its checkpoint claims ("
+            + checkpoint.recordCount()
+            + ") -- external corruption inside the committed prefix",
+        cause);
   }
 
   /** {@link Header#decode} with its unchecked refusal surfaced as the documented IOException. */
@@ -734,6 +785,17 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
     }
     Files.move(
         tmp, checkpointPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    fsyncDirectory(checkpointPath.toAbsolutePath().getParent());
+  }
+
+  /** Makes the rename durable. A filesystem that refuses a directory force is tolerated. */
+  private static void fsyncDirectory(Path dir) throws IOException {
+    try (java.nio.channels.FileChannel d =
+        java.nio.channels.FileChannel.open(dir, StandardOpenOption.READ)) {
+      d.force(true);
+    } catch (UnsupportedOperationException | java.nio.file.AccessDeniedException ignored) {
+      // Windows and some network filesystems cannot open or force a directory.
+    }
   }
 
   private static void closeQuietly(java.nio.channels.FileChannel ch, Throwable primary) {
