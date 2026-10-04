@@ -1,0 +1,26 @@
+[
+  {
+    "immutable_file_name": "00000.chunk",
+    "digest": "2cfbfd294b148ab09058adb26341e7204422bbdd07844aedf23147eee34e13b1"
+  },
+  {
+    "immutable_file_name": "00000.primary",
+    "digest": "a91cd061326bccbfa026e4f410926d41cfb08a63fe9c3510a867f7ebeeab50e7"
+  },
+  {
+    "immutable_file_name": "00000.secondary",
+    "digest": "3480527684d737235d41ff48d74c7fe20ab752ea21b46f5d55fef4fb06867e82"
+  },
+  {
+    "immutable_file_name": "00001.chunk",
+    "digest": "f17d79b8c80082b1ca997512597dbad14a0c91e6cab139f381a023ce73a36d08"
+  },
+  {
+    "immutable_file_name": "00001.primary",
+    "digest": "902e96e006fc45b5aee26a30197d976b8934c4d1ceee8406d7f525a476c963e7"
+  },
+  {
+    "immutable_file_name": "00001.secondary",
+    "digest": "8590260700bb2e6bb252b13c6fbba5d9bf9d0a54baf9c91cd69d09a51f9193d3"
+  }
+]

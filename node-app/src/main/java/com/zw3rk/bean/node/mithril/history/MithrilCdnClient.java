@@ -1,0 +1,158 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril.history;
+
+import com.zw3rk.bean.node.mithril.ImmutableFileReconstructor;
+import com.zw3rk.bean.node.mithril.MithrilArchive;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Comparator;
+import java.util.List;
+import java.util.stream.Stream;
+
+/**
+ * The live {@link ImmutableChunkSource}: downloads one Mithril {@code cardano-database/immutable}
+ * chunk archive ({@code NNNNN.tar.zst}) from a CDN and extracts it with {@link
+ * MithrilArchive#extractTarZst} (BOOT-01 resource bounds already enforced there).
+ *
+ * <p>The URL is a template carrying the literal {@code {immutable_file_number}} placeholder — the
+ * same shape the aggregator's own {@code immutables.locations[].uri.Template} field uses (plan §4
+ * Option A; a real example, saved 2026-10-04: {@code
+ * https://storage.googleapis.com/cdn.aggregator.release-mainnet.api.mithril.network/
+ * cardano-database/immutable/{immutable_file_number}.tar.zst}). {@link #MAINNET_URL_TEMPLATE} is
+ * that exact mainnet value, a convenience default only — the operator-configured value from a fresh
+ * {@code GET /artifact/cardano-database/{beacon}} response is authoritative.
+ *
+ * <p>Streams the HTTP response body straight into extraction (never buffers a whole archive in
+ * memory) and deletes its scratch directory in a {@code finally}, so a long backfill run's disk
+ * footprint stays at "one archive at a time" (plan §5 MW4) regardless of how many chunks it has
+ * already processed.
+ */
+public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseable {
+
+  /**
+   * mainnet's immutable-archive CDN URL template, verified against a live {@code cardano-database}
+   * artifact 2026-10-04.
+   */
+  public static final String MAINNET_URL_TEMPLATE =
+      "https://storage.googleapis.com/cdn.aggregator.release-mainnet.api.mithril.network"
+          + "/cardano-database/immutable/{immutable_file_number}.tar.zst";
+
+  private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(30);
+  private static final Duration REQUEST_TIMEOUT = Duration.ofMinutes(5);
+
+  private final String urlTemplate;
+  private final HttpClient http;
+  private final MithrilArchive.ExtractLimits limits;
+
+  public MithrilCdnClient(String urlTemplate) {
+    this(urlTemplate, MithrilArchive.ExtractLimits.defaults());
+  }
+
+  public MithrilCdnClient(String urlTemplate, MithrilArchive.ExtractLimits limits) {
+    this.urlTemplate = urlTemplate;
+    this.limits = limits;
+    // Never follow a redirect: an operator-configured CDN base is a fixed endpoint (same reasoning
+    // as HttpSignerAggregatorClient, BEAN-AR-20260818-31).
+    this.http =
+        HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .connectTimeout(CONNECT_TIMEOUT)
+            .build();
+  }
+
+  /** Substitute {@code chunkNo} (zero-padded to 5 digits) into {@code template}'s placeholder. */
+  static String urlFor(String template, long chunkNo) {
+    if (chunkNo < 0) {
+      throw new IllegalArgumentException("chunkNo must be non-negative: " + chunkNo);
+    }
+    return template.replace("{immutable_file_number}", String.format("%05d", chunkNo));
+  }
+
+  @Override
+  public ImmutableFileReconstructor.Trio fetch(long chunkNo) throws IOException {
+    String url = urlFor(urlTemplate, chunkNo);
+    HttpRequest request =
+        HttpRequest.newBuilder(URI.create(url)).timeout(REQUEST_TIMEOUT).GET().build();
+    HttpResponse<InputStream> response;
+    try {
+      response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IOException("interrupted downloading chunk " + chunkNo, e);
+    }
+    if (response.statusCode() != 200) {
+      throw new IOException("chunk " + chunkNo + " (" + url + ") -> HTTP " + response.statusCode());
+    }
+    Path scratch = Files.createTempDirectory("mithril-backfill-chunk-" + chunkNo + "-");
+    try (InputStream body = response.body()) {
+      List<String> entries = MithrilArchive.extractTarZst(body, scratch, limits);
+      return new ImmutableFileReconstructor.Trio(
+          readBySuffix(scratch, entries, ".chunk"),
+          readBySuffix(scratch, entries, ".primary"),
+          readBySuffix(scratch, entries, ".secondary"));
+    } finally {
+      deleteRecursively(scratch);
+    }
+  }
+
+  /** Find the one extracted entry ending in {@code suffix} and read it. */
+  private static byte[] readBySuffix(Path scratch, List<String> entries, String suffix)
+      throws IOException {
+    List<String> matches = entries.stream().filter(e -> e.endsWith(suffix)).toList();
+    if (matches.size() != 1) {
+      throw new IOException(
+          "archive must contain exactly one *"
+              + suffix
+              + " entry, found "
+              + matches.size()
+              + ": "
+              + matches);
+    }
+    return Files.readAllBytes(scratch.resolve(matches.get(0)));
+  }
+
+  private static void deleteRecursively(Path dir) {
+    try (Stream<Path> walk = Files.walk(dir)) {
+      walk.sorted(Comparator.reverseOrder())
+          .forEach(
+              p -> {
+                try {
+                  Files.deleteIfExists(p);
+                } catch (IOException ignored) {
+                  // Best-effort scratch cleanup; a leftover temp dir is not a correctness issue.
+                }
+              });
+    } catch (IOException ignored) {
+      // Same: best-effort.
+    }
+  }
+
+  @Override
+  public void close() {
+    // HttpClient has no explicit close in this JDK version's API surface used elsewhere in this
+    // package (HttpSignerAggregatorClient does not close its client either); present for
+    // try-with-resources symmetry with the other ImmutableChunkSource implementations.
+  }
+}
