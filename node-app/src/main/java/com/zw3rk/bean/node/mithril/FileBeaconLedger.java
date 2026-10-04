@@ -1,0 +1,215 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.lang.System.Logger.Level;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.Base64;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * The MW1 implementation of {@link BeaconLedger} (plan {@code
+ * lode/plan/2026-10-04-mithril-full-signer-implementation.md} §4 I1, §5 MW1 row): a per-beacon
+ * attempt ledger persisted under {@code <db>/mithril/ledger}, mirroring upstream's {@code
+ * SignedBeaconStore} ({@code mithril-signer/.../certifier.rs:41-53}) closely enough to serve the
+ * same purpose — answer "have I already dealt with this exact beacon" durably across a restart —
+ * without needing a SQL dependency bean does not otherwise carry in this package.
+ *
+ * <h2>Format</h2>
+ *
+ * An append-only UTF-8 text log, one record per line: {@code <kind wire tag> <outcome name>
+ * <attempt> <base64(beaconKey)>}. The beacon key is base64-encoded so the four whitespace-delimited
+ * fields never need to guess where an arbitrary key (a JSON string, {@link Beacon#entityTypeJson})
+ * ends — a format decision kept deliberately simple (no new JSON/CBOR dependency) because this
+ * ledger's entire job is a handful of small, append-mostly records, not a general store.
+ *
+ * <h2>Recovery</h2>
+ *
+ * The full log is replayed into an in-memory map at construction. Only the <b>last</b> line may be
+ * torn by a crash mid-{@link OutputStream#write}; a parse failure there is logged and the line
+ * dropped (the record it would have added is simply missing — safe, since the caller that was
+ * mid-{@link #record} will see {@link #attempts} as if that call never happened and retry). A parse
+ * failure anywhere <b>other</b> than the last line is a corrupt file, not an in-flight write, and
+ * is loud ({@link IllegalStateException}) rather than silently losing history.
+ *
+ * <h2>Terminal classification (this class's own policy decision)</h2>
+ *
+ * {@link BeaconLedger#handled}'s javadoc leaves "which outcomes are terminal" to the
+ * implementation. This one treats {@link MithrilSignerLoop.TickOutcome#SIGNED}, {@link
+ * MithrilSignerLoop.TickOutcome#ALREADY_SIGNED}, {@link MithrilSignerLoop.TickOutcome#LOTTERY_LOST}
+ * and {@link MithrilSignerLoop.TickOutcome#SHADOW_ONLY} as terminal outright (H2: "a beacon handled
+ * even on {@code LOTTERY_LOST}" — the same reasoning extends to a completed shadow-only comparison,
+ * since re-running it costs the same expensive recompute for no new information), and additionally
+ * treats <b>any</b> beacon with {@link #MAX_ATTEMPTS_BEFORE_EXHAUSTED} or more recorded attempts as
+ * terminal regardless of its last outcome (REVIEW M8: "≤3 attempts ... then stop for that beacon" —
+ * the "exhausted retries" case {@link BeaconLedger#handled}'s javadoc names explicitly).
+ */
+public final class FileBeaconLedger implements BeaconLedger {
+
+  private static final System.Logger LOG = System.getLogger(FileBeaconLedger.class.getName());
+  private static final String LOG_FILE_NAME = "entries.log";
+  private static final String FIELD_SEPARATOR = " ";
+
+  /** REVIEW M8: "≤3 attempts with backoff per (type, beacon), then stop for that beacon". */
+  public static final int MAX_ATTEMPTS_BEFORE_EXHAUSTED = 3;
+
+  /** See the class javadoc "Terminal classification" section. */
+  private static final Set<MithrilSignerLoop.TickOutcome> TERMINAL_OUTCOMES =
+      EnumSet.of(
+          MithrilSignerLoop.TickOutcome.SIGNED,
+          MithrilSignerLoop.TickOutcome.ALREADY_SIGNED,
+          MithrilSignerLoop.TickOutcome.LOTTERY_LOST,
+          MithrilSignerLoop.TickOutcome.SHADOW_ONLY);
+
+  private record Entry(MithrilSignerLoop.TickOutcome outcome, int attempt) {}
+
+  private final Path logFile;
+  private final Object writeLock = new Object();
+  private final ConcurrentHashMap<String, Entry> state = new ConcurrentHashMap<>();
+
+  /**
+   * Open (creating if absent) the ledger persisted under {@code ledgerDir} (plan §4 I1: {@code
+   * <db>/mithril/ledger}), replaying any existing log into memory.
+   */
+  public FileBeaconLedger(Path ledgerDir) {
+    this.logFile = ledgerDir.resolve(LOG_FILE_NAME);
+    try {
+      Files.createDirectories(ledgerDir);
+      load();
+    } catch (IOException e) {
+      throw new UncheckedIOException(
+          "failed to initialise the Mithril beacon ledger at " + ledgerDir, e);
+    }
+  }
+
+  private void load() throws IOException {
+    if (!Files.exists(logFile)) {
+      return;
+    }
+    List<String> lines = Files.readAllLines(logFile, StandardCharsets.UTF_8);
+    for (int i = 0; i < lines.size(); i++) {
+      String line = lines.get(i);
+      if (line.isBlank()) {
+        continue;
+      }
+      try {
+        applyLine(line);
+      } catch (RuntimeException e) {
+        if (i == lines.size() - 1) {
+          LOG.log(
+              Level.WARNING,
+              "mithril: ignoring a truncated final beacon-ledger line (crash mid-write): "
+                  + e.getMessage());
+        } else {
+          throw new IllegalStateException(
+              "corrupt Mithril beacon ledger at " + logFile + " line " + (i + 1) + ": " + line, e);
+        }
+      }
+    }
+  }
+
+  private void applyLine(String line) {
+    String[] fields = line.split(FIELD_SEPARATOR, 4);
+    if (fields.length != 4) {
+      throw new IllegalArgumentException("expected 4 fields, got " + fields.length);
+    }
+    SignedEntityKind kind =
+        SignedEntityKind.fromWireTag(fields[0])
+            .orElseThrow(() -> new IllegalArgumentException("unknown entity kind: " + fields[0]));
+    MithrilSignerLoop.TickOutcome outcome = MithrilSignerLoop.TickOutcome.valueOf(fields[1]);
+    int attempt = Integer.parseInt(fields[2]);
+    String beaconKey = new String(Base64.getDecoder().decode(fields[3]), StandardCharsets.UTF_8);
+    state.put(stateKey(kind, beaconKey), new Entry(outcome, attempt));
+  }
+
+  private static String stateKey(SignedEntityKind kind, String beaconKey) {
+    // \0 cannot appear in either the wire tag (a fixed enum literal) or beaconKey (JSON text), so
+    // this cannot collide the way a plain concatenation could (e.g. "AB"+"C" vs "A"+"BC").
+    return kind.wireTag() + "\u0000" + beaconKey;
+  }
+
+  @Override
+  public boolean handled(SignedEntityKind kind, String beaconKey) {
+    Entry e = state.get(stateKey(kind, beaconKey));
+    if (e == null) {
+      return false;
+    }
+    return TERMINAL_OUTCOMES.contains(e.outcome()) || e.attempt() >= MAX_ATTEMPTS_BEFORE_EXHAUSTED;
+  }
+
+  @Override
+  public void record(
+      SignedEntityKind kind, String beaconKey, MithrilSignerLoop.TickOutcome outcome, int attempt) {
+    if (kind == null || beaconKey == null || outcome == null) {
+      throw new IllegalArgumentException("kind, beaconKey and outcome must be non-null");
+    }
+    if (attempt < 1) {
+      throw new IllegalArgumentException("attempt must be >= 1, got " + attempt);
+    }
+    String key = stateKey(kind, beaconKey);
+    Entry existing = state.get(key);
+    if (existing != null && handled(kind, beaconKey)) {
+      // Idempotent per the interface's javadoc: never un-handle an already-terminal beacon.
+      LOG.log(
+          Level.DEBUG,
+          "mithril: beacon ledger ignoring record("
+              + outcome
+              + ") after a terminal outcome for "
+              + key);
+      return;
+    }
+    appendLine(kind, beaconKey, outcome, attempt);
+    state.put(key, new Entry(outcome, attempt));
+  }
+
+  private void appendLine(
+      SignedEntityKind kind, String beaconKey, MithrilSignerLoop.TickOutcome outcome, int attempt) {
+    String line =
+        kind.wireTag()
+            + FIELD_SEPARATOR
+            + outcome.name()
+            + FIELD_SEPARATOR
+            + attempt
+            + FIELD_SEPARATOR
+            + Base64.getEncoder().encodeToString(beaconKey.getBytes(StandardCharsets.UTF_8))
+            + System.lineSeparator();
+    synchronized (writeLock) {
+      try (OutputStream out =
+          Files.newOutputStream(logFile, StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
+        out.write(line.getBytes(StandardCharsets.UTF_8));
+      } catch (IOException e) {
+        throw new UncheckedIOException(
+            "failed to append to the Mithril beacon ledger at " + logFile, e);
+      }
+    }
+  }
+
+  @Override
+  public int attempts(SignedEntityKind kind, String beaconKey) {
+    Entry e = state.get(stateKey(kind, beaconKey));
+    return e == null ? 0 : e.attempt();
+  }
+}
