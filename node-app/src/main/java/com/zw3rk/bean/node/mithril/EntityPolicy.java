@@ -90,13 +90,14 @@ public final class EntityPolicy {
   /**
    * REVIEW M8: "disable after two consecutive 500s on the same entity". Plan §8 item 7 / REVIEW
    * round-4 (Medium): <b>exactly</b> HTTP 500, not any 5xx — 502/503/504 are counted for metrics
-   * only ({@link MithrilMetrics}'s {@code SERVER_ERROR_5XX} bucket), never for this policy decision.
-   * M8's own rationale is specific: 500 is the aggregator's own rejection of an invalid signature
-   * (upstream {@code signatures_routes.rs:136-139}, {@code Some(_) | None => reply::server_error}) —
-   * "the only live negative signal" — while 502/503/504 come from the edge/proxy during an outage
-   * and carry no information about the message itself. Narrowing to exactly 500 means a transient
-   * infrastructure blip (a run of 502/503/504s) can never auto-disable an entity for the ~3 epochs
-   * (~15 days) {@link #DEFAULT_CLEAN_MATCHES_TO_REENABLE} would otherwise cost to recover from.
+   * only ({@link MithrilMetrics}'s {@code SERVER_ERROR_5XX} bucket), never for this policy
+   * decision. M8's own rationale is specific: 500 is the aggregator's own rejection of an invalid
+   * signature (upstream {@code signatures_routes.rs:136-139}, {@code Some(_) | None =>
+   * reply::server_error}) — "the only live negative signal" — while 502/503/504 come from the
+   * edge/proxy during an outage and carry no information about the message itself. Narrowing to
+   * exactly 500 means a transient infrastructure blip (a run of 502/503/504s) can never
+   * auto-disable an entity for the ~3 epochs (~15 days) {@link #DEFAULT_CLEAN_MATCHES_TO_REENABLE}
+   * would otherwise cost to recover from.
    */
   public static final int CONSECUTIVE_500_DISABLE_THRESHOLD = 2;
 
@@ -110,7 +111,7 @@ public final class EntityPolicy {
   public enum Admission {
     /** The entity is enabled and this beacon has budget left — go ahead. */
     PROCEED,
-    /** The entity itself is disabled (shadow MISMATCH or two consecutive 5xx); skip entirely. */
+    /** The entity itself is disabled (shadow MISMATCH, two consecutive 500s, or manual); skip. */
     ENTITY_DISABLED,
     /** This beacon already hit {@link #MAX_ATTEMPTS_PER_BEACON} or a terminal ledger outcome. */
     BEACON_EXHAUSTED,
@@ -118,8 +119,21 @@ public final class EntityPolicy {
     BACKOFF
   }
 
+  /**
+   * How an entity came to be disabled (plan §8 item 7: "N = 3 clean shadow matches re-enable an
+   * AUTOMATIC disable; a MANUAL disable is lifted only manually"). {@code null} on an {@link
+   * EntityState} that is currently enabled.
+   */
+  public enum DisableOrigin {
+    /** Triggered by this class itself: two consecutive HTTP 500s, or a shadow MISMATCH. */
+    AUTOMATIC,
+    /** Triggered by a direct {@link #disable} call — an operator action, never automatic. */
+    MANUAL
+  }
+
   private static final class EntityState {
     volatile boolean disabled;
+    volatile DisableOrigin disableOrigin;
     volatile String disabledReason = "";
     final AtomicInteger consecutive500 = new AtomicInteger();
     final AtomicInteger cleanShadowMatches = new AtomicInteger();
@@ -184,6 +198,17 @@ public final class EntityPolicy {
   }
 
   /**
+   * Whether {@code kind}'s current disablement (if any) is {@link DisableOrigin#AUTOMATIC} or
+   * {@link DisableOrigin#MANUAL} (plan §8 item 7) — e.g. for an operator tool to show "will
+   * auto-recover after N clean matches" only when that is actually true. Empty when {@code kind} is
+   * enabled.
+   */
+  public Optional<DisableOrigin> disableOrigin(SignedEntityKind kind) {
+    EntityState state = entities.get(kind);
+    return state.disabled ? Optional.ofNullable(state.disableOrigin) : Optional.empty();
+  }
+
+  /**
    * Whether a tick may attempt {@code beacon} right now. Consults, in order: the entity-level
    * circuit breaker, the ledger's own terminal/exhausted-attempts state, then this policy's
    * in-memory backoff window. Never mutates anything — see {@link #recordAttemptStarted} and {@link
@@ -226,15 +251,15 @@ public final class EntityPolicy {
 
   /**
    * Report one HTTP response's status for {@code kind} (plan §5 MW1 "per-entity counters
-   * 201/202/410/400/404/5xx"). Exactly 500 increments the consecutive-500 counter, auto-disabling at
-   * {@link #CONSECUTIVE_500_DISABLE_THRESHOLD}; any other status resets that counter to 0 — only
+   * 201/202/410/400/404/5xx"). Exactly 500 increments the consecutive-500 counter, auto-disabling
+   * at {@link #CONSECUTIVE_500_DISABLE_THRESHOLD}; any other status resets that counter to 0 — only
    * <b>consecutive</b> 500s count (REVIEW).
    *
    * <p><b>Plan §8 item 7 / REVIEW round-4 (Medium) — 502/503/504 are deliberately inert here.</b>
    * They are neither counted toward the consecutive-500 disable threshold NOR treated as a "the
-   * problem went away" reset: {@link #CONSECUTIVE_500_DISABLE_THRESHOLD}'s javadoc explains why they
-   * carry no information about the message either way. {@link MithrilMetrics#recordResponse} still
-   * buckets every 5xx (incl. these) into {@code SERVER_ERROR_5XX} for observability — that is
+   * problem went away" reset: {@link #CONSECUTIVE_500_DISABLE_THRESHOLD}'s javadoc explains why
+   * they carry no information about the message either way. {@link MithrilMetrics#recordResponse}
+   * still buckets every 5xx (incl. these) into {@code SERVER_ERROR_5XX} for observability — that is
    * counting, not policy, and is this policy's caller's job, not this method's.
    */
   public void onHttpStatus(SignedEntityKind kind, int statusCode) {
@@ -242,7 +267,7 @@ public final class EntityPolicy {
     if (statusCode == 500) {
       int consecutive = state.consecutive500.incrementAndGet();
       if (consecutive >= CONSECUTIVE_500_DISABLE_THRESHOLD) {
-        disable(kind, "two consecutive HTTP 500 responses (REVIEW M8)");
+        autoDisable(kind, "two consecutive HTTP 500 responses (REVIEW M8)");
       }
     } else if (statusCode < 500 || statusCode >= 600) {
       // A non-5xx (success, or a 4xx client-side terminal) is real evidence the entity is working
@@ -255,31 +280,58 @@ public final class EntityPolicy {
 
   /**
    * Report one shadow comparison's verdict for {@code kind}. A {@link
-   * ShadowComparator.Verdict#MISMATCH} disables the entity immediately and resets the clean-match
-   * counter; a {@link ShadowComparator.Verdict#MATCH} increments it, auto-re-enabling a currently
-   * disabled entity once it reaches the constructor's {@code cleanMatchesToReenable} (REVIEW: "N
-   * clean shadow matches").
+   * ShadowComparator.Verdict#MISMATCH} disables the entity immediately (an {@link
+   * DisableOrigin#AUTOMATIC} disable) and resets the clean-match counter; a {@link
+   * ShadowComparator.Verdict#MATCH} increments it, auto-re-enabling a currently disabled entity
+   * once it reaches the constructor's {@code cleanMatchesToReenable} (REVIEW: "N clean shadow
+   * matches") — but <b>only</b> when that disable was itself {@link DisableOrigin#AUTOMATIC} (plan
+   * §8 item 7: "a MANUAL disable is lifted only manually"); see {@link #disable}.
    */
   public void onShadowResult(SignedEntityKind kind, ShadowComparator.Verdict verdict) {
     EntityState state = entities.get(kind);
     if (verdict == ShadowComparator.Verdict.MISMATCH) {
-      // disable() itself resets cleanShadowMatches (see its javadoc) — no need to do it here too.
-      disable(kind, "shadow MISMATCH (REVIEW M8)");
+      // autoDisable() itself resets cleanShadowMatches (see disableInternal's javadoc) -- no need
+      // to do it here too.
+      autoDisable(kind, "shadow MISMATCH (REVIEW M8)");
     } else {
       int clean = state.cleanShadowMatches.incrementAndGet();
-      if (state.disabled && clean >= cleanMatchesToReenable) {
+      if (state.disabled
+          && state.disableOrigin == DisableOrigin.AUTOMATIC
+          && clean >= cleanMatchesToReenable) {
         enable(kind, clean + " consecutive clean shadow matches");
       }
     }
   }
 
   /**
-   * Disable {@code kind} (auto or manual) with {@code reason}, logged once per transition.
+   * Disable {@code kind} <b>manually</b> (an operator action) with {@code reason}. Plan §8 item 7:
+   * a manual disable is lifted only by an explicit {@link #enable} call — never automatically by N
+   * clean shadow matches, unlike {@link #autoDisable}. Internal triggers ({@link #onHttpStatus}'s
+   * two-consecutive-500 rule, {@link #onShadowResult}'s MISMATCH) never call this method; they call
+   * {@link #autoDisable}.
+   */
+  public void disable(SignedEntityKind kind, String reason) {
+    disableInternal(kind, reason, DisableOrigin.MANUAL);
+  }
+
+  /**
+   * Disable {@code kind} <b>automatically</b> (this class's own two-consecutive-500 rule or a
+   * shadow MISMATCH) with {@code reason}. Unlike {@link #disable}, an {@link
+   * DisableOrigin#AUTOMATIC} disable from here IS eligible for {@link #onShadowResult}'s N-clean-
+   * match auto-lift.
+   */
+  private void autoDisable(SignedEntityKind kind, String reason) {
+    disableInternal(kind, reason, DisableOrigin.AUTOMATIC);
+  }
+
+  /**
+   * Shared disable logic for both {@link #disable} and {@link #autoDisable}, logged once per
+   * transition.
    *
    * <p>Resets {@link EntityState#cleanShadowMatches} to 0 regardless of which path disabled the
-   * entity (supervisor round-this-review: a 5xx-triggered or manual disable must demand {@code N}
-   * <b>fresh</b> matches afterward, the same as a MISMATCH-triggered one — otherwise matches banked
-   * before the disable silently carry over and the entity can re-enable on the very next match).
+   * entity (REVIEW round-2: a 500-triggered or manual disable must demand {@code N} <b>fresh</b>
+   * matches afterward, the same as a MISMATCH-triggered one — otherwise matches banked before the
+   * disable silently carry over and the entity can re-enable on the very next match).
    *
    * <p><b>REVIEW round-3 (#2) — {@link SignedEntityKind#MITHRIL_STAKE_DISTRIBUTION} is exempt,
    * unconditionally.</b> Plan §2 decision 5 ("MSD and forging are never affected") previously held
@@ -288,10 +340,10 @@ public final class EntityPolicy {
    * entirely on {@code MithrilSignerLoop} never routing MSD through this policy. Guarding it here,
    * in the one method every disable path funnels through, makes the guarantee true in code instead
    * of by convention: MSD's {@link EntityState#disabled} can never become {@code true}, so {@link
-   * #isEnabled} and {@link #admit} can never report it disabled, regardless of how {@code disable}
-   * was reached.
+   * #isEnabled} and {@link #admit} can never report it disabled, regardless of how disabling it was
+   * attempted.
    */
-  public void disable(SignedEntityKind kind, String reason) {
+  private void disableInternal(SignedEntityKind kind, String reason, DisableOrigin origin) {
     if (kind == SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION) {
       LOG.log(
           Level.DEBUG,
@@ -305,10 +357,12 @@ public final class EntityPolicy {
     EntityState state = entities.get(kind);
     boolean wasEnabled = !state.disabled;
     state.disabled = true;
+    state.disableOrigin = origin;
     state.disabledReason = reason;
     state.cleanShadowMatches.set(0);
     if (wasEnabled) {
-      LOG.log(Level.WARNING, "mithril: auto-disabling " + kind.wireTag() + ": " + reason);
+      LOG.log(
+          Level.WARNING, "mithril: disabling " + kind.wireTag() + " (" + origin + "): " + reason);
     }
   }
 
@@ -317,6 +371,7 @@ public final class EntityPolicy {
     EntityState state = entities.get(kind);
     boolean wasDisabled = state.disabled;
     state.disabled = false;
+    state.disableOrigin = null;
     state.disabledReason = "";
     state.consecutive500.set(0);
     state.cleanShadowMatches.set(0);

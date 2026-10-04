@@ -192,6 +192,43 @@ final class EntityPolicyTest {
   }
 
   @Test
+  void manualDisableIsNotLiftedByCleanShadowMatchesOnlyByManualEnable() {
+    // Plan section 8 item 7: "N = 3 clean shadow matches re-enable an AUTOMATIC disable; a MANUAL
+    // disable is lifted only manually." disable(kind, reason) called directly (never via
+    // onHttpStatus/onShadowResult) is the MANUAL path -- N clean matches must never lift it, however
+    // many accumulate; only an explicit enable() call may.
+    EntityPolicy policy = new EntityPolicy(ledger(), Clock.systemUTC(), a -> 30, 2);
+    SignedEntityKind kind = SignedEntityKind.CARDANO_DATABASE;
+    policy.disable(kind, "operator: investigating a suspected builder bug");
+    assertFalse(policy.isEnabled(kind));
+    for (int i = 0; i < 10; i++) {
+      policy.onShadowResult(kind, ShadowComparator.Verdict.MATCH);
+    }
+    assertFalse(
+        policy.isEnabled(kind),
+        "a MANUAL disable must stay disabled no matter how many clean shadow matches accumulate");
+    policy.enable(kind, "operator: bug fixed, re-enabling manually");
+    assertTrue(policy.isEnabled(kind), "a MANUAL disable is lifted by an explicit enable() call");
+  }
+
+  @Test
+  void anAutomaticDisableIsStillLiftedByCleanShadowMatches() {
+    // Companion to the MANUAL test above: an AUTO disable (via onHttpStatus or onShadowResult, never
+    // a direct disable() call) keeps its existing N-clean-matches auto-lift behaviour unchanged --
+    // nCleanShadowMatchesReenableWithoutManualAction above already proves the MISMATCH-triggered
+    // case; this proves the two-consecutive-500-triggered case too, since both are "automatic".
+    EntityPolicy policy = new EntityPolicy(ledger(), Clock.systemUTC(), a -> 30, 2);
+    SignedEntityKind kind = SignedEntityKind.CARDANO_TRANSACTIONS;
+    policy.onHttpStatus(kind, 500);
+    policy.onHttpStatus(kind, 500);
+    assertFalse(policy.isEnabled(kind));
+    policy.onShadowResult(kind, ShadowComparator.Verdict.MATCH);
+    policy.onShadowResult(kind, ShadowComparator.Verdict.MATCH);
+    assertTrue(
+        policy.isEnabled(kind), "an AUTOMATIC (500-triggered) disable IS lifted by N clean matches");
+  }
+
+  @Test
   void aMismatchAfterReenableCanDisableAgain() {
     EntityPolicy policy = new EntityPolicy(ledger(), Clock.systemUTC(), a -> 30, 1);
     policy.onShadowResult(SignedEntityKind.CARDANO_DATABASE, ShadowComparator.Verdict.MISMATCH);
