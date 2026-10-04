@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node.mithril;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.node.mithril.MithrilEntityFlags.Mode;
 import java.util.Map;
@@ -27,7 +26,9 @@ import org.junit.jupiter.api.Test;
  * {@link MithrilEntityFlags} parsing and defaults (interface freeze S0, plan §4 I6): MSD defaults
  * to {@link Mode#SIGN} (today's behaviour, unchanged), the three new entities default to {@link
  * Mode#OFF}, every property name is {@code cardano.bean.mithril.<entity>.mode}, and an unrecognised
- * value fails fast rather than silently falling back.
+ * value on one entity falls back to that entity's own default and never throws (REVIEW: {@link
+ * #resolve} is reached from {@code MithrilSignerService.startIfEnabled}'s wiring, so a typo must
+ * never disable or abort MSD).
  */
 final class MithrilEntityFlagsTest {
 
@@ -78,8 +79,21 @@ final class MithrilEntityFlagsTest {
   }
 
   @Test
-  void anUnrecognisedValueFailsFastRatherThanSilentlyFallingBack() {
-    assertThrows(IllegalArgumentException.class, () -> MithrilEntityFlags.resolve(name -> "bogus"));
+  void anUnrecognisedValueFallsBackToTheEntityDefaultAndNeverThrows() {
+    // REVIEW: every property reads "bogus" — each entity must independently fall back to its OWN
+    // default (SIGN for MSD, OFF for the rest), not to a shared/first-seen value, and resolve()
+    // must not throw (a typo must never disable MSD or abort signer start-up).
+    MithrilEntityFlags flags = MithrilEntityFlags.resolve(name -> "bogus");
+    assertEquals(Mode.SIGN, flags.msd());
+    assertEquals(Mode.OFF, flags.csd());
+    assertEquals(Mode.OFF, flags.cdb());
+    assertEquals(Mode.OFF, flags.ctx());
+  }
+
+  @Test
+  void parseItselfReturnsTheFallbackOnAnUnrecognisedValueRatherThanThrowing() {
+    assertEquals(Mode.SIGN, MithrilEntityFlags.parse("bogus", Mode.SIGN));
+    assertEquals(Mode.OFF, MithrilEntityFlags.parse("bogus", Mode.OFF));
   }
 
   @Test
