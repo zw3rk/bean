@@ -63,6 +63,33 @@ final class TxRangeRootStoreFormatTest {
   }
 
   @Test
+  void headerDecodeRejectsAWrongBlockRangeLengthOrLeafKind() {
+    // REVIEW: these fields are carried "so a future change to the constant cannot silently misread
+    // an old store" (class javadoc) — that only holds if decode actually checks them.
+    TxRangeRootStore.Header h =
+        new TxRangeRootStore.Header(
+            764824073,
+            TxRangeRootStore.BLOCK_RANGE_LENGTH,
+            TxRangeRootStore.LEAF_KIND_CARDANO_TRANSACTIONS);
+    byte[] encoded = h.encode();
+
+    // blockRangeLength sits right after magic(8) + version(4) + networkMagic(4) = offset 16.
+    byte[] badBlockRangeLength = encoded.clone();
+    java.nio.ByteBuffer.wrap(badBlockRangeLength)
+        .order(java.nio.ByteOrder.BIG_ENDIAN)
+        .putInt(16, TxRangeRootStore.BLOCK_RANGE_LENGTH + 1);
+    assertThrows(
+        IllegalArgumentException.class, () -> TxRangeRootStore.Header.decode(badBlockRangeLength));
+
+    // leafKind sits right after that, offset 20.
+    byte[] badLeafKind = encoded.clone();
+    java.nio.ByteBuffer.wrap(badLeafKind)
+        .order(java.nio.ByteOrder.BIG_ENDIAN)
+        .putInt(20, TxRangeRootStore.LEAF_KIND_CARDANO_TRANSACTIONS + 1);
+    assertThrows(IllegalArgumentException.class, () -> TxRangeRootStore.Header.decode(badLeafKind));
+  }
+
+  @Test
   void rangeRootRoundTrips() {
     TxRangeRootStore.RangeRoot r = new TxRangeRootStore.RangeRoot(14022495, hash(0x42));
     byte[] encoded = r.encode();

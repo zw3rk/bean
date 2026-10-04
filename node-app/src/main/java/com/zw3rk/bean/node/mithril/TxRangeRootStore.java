@@ -53,6 +53,17 @@ import java.util.zip.CRC32;
  *
  * <p>All multi-byte integers are big-endian (matches {@link ImmutableDigestCache}, {@link
  * ImmutableBlock}, and every other binary format in this package).
+ *
+ * <p>The master-MMR leaf for each appended range is <b>not</b> the raw {@link RangeRoot#root()}
+ * (REVIEW — part of the frozen v1 format, not an implementation choice MW3 is free to make):
+ * matching upstream's map-then-tree design, the leaf is {@code Blake2s256(ASCII "{start}-{end}" ||
+ * root)} ({@code mktree_node_key + mktree_node_value} in {@code insert_unchecked}, {@code
+ * internal/mithril-merkle-tree/src/merkle_map.rs:94-103}; the key's {@code "{start}-{end}"} byte
+ * encoding is {@code impl From<BlockRange> for MKTreeNode}, {@code
+ * mithril-common/src/entities/block_range.rs:137-145}), interior nodes merge as {@code
+ * Blake2s256(left || right)} ({@code impl Add for &MKTreeNode}, {@code
+ * internal/mithril-merkle-tree/src/merkle_tree.rs:107-117}), and {@link #peaks()} bags the
+ * resulting Merkle-mountain-range peaks the same way (all @ {@code 3f6cb73f}).
  */
 public interface TxRangeRootStore {
 
@@ -131,6 +142,25 @@ public interface TxRangeRootStore {
       int networkMagic = buf.getInt();
       int blockRangeLength = buf.getInt();
       int leafKind = buf.getInt();
+      // REVIEW: carried explicitly "so a future change to the constant cannot silently misread an
+      // old store" (class javadoc) only if decode actually checks them — do so here, not just at
+      // encode time (proven in logs/s0-round3-red-headercheck.log).
+      if (blockRangeLength != BLOCK_RANGE_LENGTH) {
+        throw new IllegalArgumentException(
+            "ctx-ranges.bin: blockRangeLength "
+                + blockRangeLength
+                + " != "
+                + BLOCK_RANGE_LENGTH
+                + " (store built for a different block-range length)");
+      }
+      if (leafKind != LEAF_KIND_CARDANO_TRANSACTIONS) {
+        throw new IllegalArgumentException(
+            "ctx-ranges.bin: leafKind "
+                + leafKind
+                + " != "
+                + LEAF_KIND_CARDANO_TRANSACTIONS
+                + " (a future leaf-kind store must never be read as this one)");
+      }
       return new Header(networkMagic, blockRangeLength, leafKind);
     }
   }
