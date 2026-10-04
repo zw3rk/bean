@@ -84,6 +84,17 @@ import java.util.concurrent.ConcurrentHashMap;
  * round-trip through {@link Beacon#parse}, so a torn base64 fragment falls into the same
  * torn-tail-truncate path as any other unparsable last line instead of being treated as real data.
  *
+ * <h2>Concurrency</h2>
+ *
+ * <p><b>REVIEW round-4 (Medium) / plan §8 item 7 — {@link #record} is one critical
+ * section.</b> The existing-beacon check, the file append, and the in-memory {@link #state} update
+ * all happen inside the same {@code synchronized (writeLock)} block, so two threads racing {@link
+ * #record} for the same {@code (kind, beaconKey)} can never interleave a terminal write from one
+ * with a stale {@link #state} entry from the other — {@link #handled} stays consistent with the
+ * file without needing a restart to reconcile them. {@link #appendLine} keeps its own inner {@code
+ * synchronized(writeLock)} (Java monitors are reentrant), and every other writer of {@link #logFile}
+ * ({@link #terminateLastLine}, {@link #truncateTornTail}) already serializes on the same lock.
+ *
  * <h2>Terminal classification (this class's own policy decision)</h2>
  *
  * {@link BeaconLedger#handled}'s javadoc leaves "which outcomes are terminal" to the
@@ -280,20 +291,31 @@ public final class FileBeaconLedger implements BeaconLedger {
     if (attempt < 1) {
       throw new IllegalArgumentException("attempt must be >= 1, got " + attempt);
     }
-    String key = stateKey(kind, beaconKey);
-    Entry existing = state.get(key);
-    if (existing != null && handled(kind, beaconKey)) {
-      // Idempotent per the interface's javadoc: never un-handle an already-terminal beacon.
-      LOG.log(
-          Level.DEBUG,
-          "mithril: beacon ledger ignoring record("
-              + outcome
-              + ") after a terminal outcome for "
-              + key);
-      return;
+    // REVIEW round-4 (Medium) / plan §8 item 7 ("the ledger's record() is one critical section"):
+    // the existing-check, the file append and the in-memory state.put must all happen under the
+    // SAME lock. Previously only appendLine's own body was synchronized; two concurrent record()
+    // calls for the same (kind, beaconKey) could both pass the handled()-check below, append in one
+    // order and state.put in the other, leaving the map holding a non-terminal/lower-attempt entry
+    // even though the file's last line for this key is terminal -- handled() would then wrongly
+    // answer false until the next restart (reload from the file self-corrects, but the live process
+    // would permit a redundant re-attempt/POST meanwhile). synchronized is reentrant, so
+    // appendLine's own inner synchronized(writeLock) is unaffected by nesting inside this one.
+    synchronized (writeLock) {
+      String key = stateKey(kind, beaconKey);
+      Entry existing = state.get(key);
+      if (existing != null && handled(kind, beaconKey)) {
+        // Idempotent per the interface's javadoc: never un-handle an already-terminal beacon.
+        LOG.log(
+            Level.DEBUG,
+            "mithril: beacon ledger ignoring record("
+                + outcome
+                + ") after a terminal outcome for "
+                + key);
+        return;
+      }
+      appendLine(kind, beaconKey, outcome, attempt);
+      state.put(key, new Entry(outcome, attempt));
     }
-    appendLine(kind, beaconKey, outcome, attempt);
-    state.put(key, new Entry(outcome, attempt));
   }
 
   private void appendLine(
@@ -307,6 +329,10 @@ public final class FileBeaconLedger implements BeaconLedger {
             + FIELD_SEPARATOR
             + Base64.getEncoder().encodeToString(beaconKey.getBytes(StandardCharsets.UTF_8))
             + System.lineSeparator();
+    // Called only from inside record()'s synchronized(writeLock) block -- synchronized is
+    // reentrant, so this re-acquisition is free, and every writer of logFile (this, plus load()'s
+    // own terminateLastLine/truncateTornTail repairs, each independently synchronized on the same
+    // lock) is serialized through the one lock.
     synchronized (writeLock) {
       // REVIEW round-2: DSYNC forces this write to the storage device before the call returns, so
       // "survives restart" (the class javadoc / plan §5 MW1 gate) holds across a power loss too,
