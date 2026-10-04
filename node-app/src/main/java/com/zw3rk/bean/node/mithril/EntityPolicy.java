@@ -363,6 +363,16 @@ public final class EntityPolicy {
    * attempt. {@link #MAX_ATTEMPTS_PER_BEACON} = 3 means the 3rd backoff (120s) is never actually
    * waited out in practice (the beacon is exhausted once attempt 3 is recorded), but the formula is
    * kept monotone and simple rather than special-cased, in case an owner raises the attempt cap.
+   *
+   * <p><b>REVIEW round-4 (Low), carried as an open owner/S2 decision — this single schedule is the
+   * same for every entity kind.</b> It exhausts a beacon's 3 attempts within ~90s regardless of
+   * that beacon's own open window: fine for CTx (open 48-114s), but it abandons CSD (open a whole
+   * epoch) or CDB (open hours) for the <em>entire remaining window</em> after a single ~2-minute
+   * aggregator outage at the first attempt, since {@link #MAX_ATTEMPTS_PER_BEACON} is also shared.
+   * See {@link FileBeaconLedger#MAX_ATTEMPTS_BEFORE_EXHAUSTED}'s own round-4 note: this is made
+   * strictly worse by any caller that (incorrectly) records a not-ready tick as an attempt. Not
+   * changed here — picking a per-kind schedule (or per-kind attempt cap) is S2's or an owner's call
+   * once a real caller exists to validate it against, not a number this freeze should invent.
    */
   static int defaultBackoffSeconds(int attemptsSoFar) {
     int exponent = Math.max(0, attemptsSoFar - 1);

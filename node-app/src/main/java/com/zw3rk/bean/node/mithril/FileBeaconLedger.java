@@ -114,7 +114,16 @@ public final class FileBeaconLedger implements BeaconLedger {
   private static final String LOG_FILE_NAME = "entries.log";
   private static final String FIELD_SEPARATOR = " ";
 
-  /** REVIEW M8: "≤3 attempts with backoff per (type, beacon), then stop for that beacon". */
+  /**
+   * REVIEW M8: "≤3 attempts with backoff per (type, beacon), then stop for that beacon".
+   *
+   * <p><b>REVIEW round-4 (Low) — only genuine submission attempts may count here.</b> {@link
+   * #record} must only be called by a caller (S2) for an outcome that represents an actual
+   * submission attempt that errored or came back 5xx — never for a not-ready tick outcome such as
+   * {@code *_UNAVAILABLE}, a not-yet-eligible lottery result, or "no open message right now". A
+   * beacon with a long open window (e.g. a whole epoch for CSD, hours for CDB) must not be
+   * exhausted by three quick not-ready ticks before it ever had a real chance to submit.
+   */
   public static final int MAX_ATTEMPTS_BEFORE_EXHAUSTED = 3;
 
   /** See the class javadoc "Terminal classification" section. */
