@@ -38,16 +38,15 @@ import java.util.function.Function;
  * system properties; {@link #fromSystemProperties()} is the production convenience that wires it to
  * the real ones.
  *
- * <p><b>REVIEW round-4 — {@code msd}'s {@link Mode#OFF} is parsed but not yet given meaning.</b>
- * {@link #resolveOne} treats every entity identically, so {@code cardano.bean.mithril.msd.mode=off}
- * parses to {@link Mode#OFF} exactly like any other entity's — but no {@link
- * MithrilSignerLoop.TickOutcome} value exists for "MSD disabled" (that enum's own S0 block
- * documents why: plan §4 I1 scopes new {@code *_DISABLED} values to the three new entities), and
- * nothing in this interface freeze consumes {@code msd}'s mode at all yet regardless of its value.
- * Before S2 wires this flag into the loop, the owner must decide whether MSD ever honours {@code
- * OFF} (needing a new, scope-exceeding {@code TickOutcome} ordinal) or never does (operator intent
- * logged and ignored, consistent with plan §2 decision 5, "MSD and forging are never affected") —
- * this freeze changes nothing either way.
+ * <p><b>Round-2 architect decision item 8 (plan §8) — resolved: MSD never honours {@code OFF}.</b>
+ * {@code cardano.bean.mithril.msd.mode=off} is parsed, logged, and <b>ignored</b> — {@link
+ * #resolveOne} forces {@link Mode#SIGN} for {@link SignedEntityKind#MITHRIL_STAKE_DISTRIBUTION}
+ * whenever the resolved mode would otherwise be {@link Mode#OFF}, matching plan §2 decision 5 ("MSD
+ * and forging are never affected") exactly: there is still no {@code *_DISABLED} {@code
+ * TickOutcome} for MSD (plan §4 I1 scopes those three values to the new entities only), and this
+ * decision means there never needs to be one. {@link Mode#SHADOW} for MSD is unaffected by this
+ * override (not addressed by item 8, and not today's shipped behaviour either way) — only {@code
+ * OFF} is special-cased. See {@code MithrilEntityFlagsMsdNeverHonoursOffTest}.
  */
 public record MithrilEntityFlags(Mode msd, Mode csd, Mode cdb, Mode ctx) {
 
@@ -164,7 +163,21 @@ public record MithrilEntityFlags(Mode msd, Mode csd, Mode cdb, Mode ctx) {
               + fallback
               + "); every other entity's flag is unaffected");
     }
-    return parse(raw, fallback);
+    Mode resolved = parse(raw, fallback);
+    // Round-2 architect decision item 8 (plan §8): MSD never honours OFF — logged and ignored,
+    // forced back to SIGN (today's shipped behaviour), consistent with plan §2 decision 5 ("MSD and
+    // forging are never affected"). Only OFF is special-cased; SHADOW for MSD resolves normally.
+    if (kind == SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION && resolved == Mode.OFF) {
+      LOG.log(
+          Level.WARNING,
+          "mithril: "
+              + property
+              + "=off is logged and ignored — MithrilStakeDistribution is never turned off this"
+              + " way (round-2 architect decision item 8: 'MSD and forging are never affected');"
+              + " forcing SIGN");
+      return Mode.SIGN;
+    }
+    return resolved;
   }
 
   /** {@link #resolve} against the real JVM system properties — the production entry point. */
