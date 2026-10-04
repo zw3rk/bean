@@ -47,6 +47,21 @@ import java.util.Optional;
  * each exactly {@link #DIGEST_SIZE} (SHA-256) bytes.
  *
  * <p>All multi-byte integers are big-endian (matches {@link TxRangeRootStore}).
+ *
+ * <p><b>REVIEW round-4 — no integrity check over the data region.</b> Unlike {@link
+ * TxRangeRootStore Checkpoint} (a CRC32 over its whole body), this header reserves no checksum, so
+ * a torn write or a single bit-flip in a cached {@code SHA-256} digest is undetectable until the
+ * aggregator rejects the {@code CardanoDatabase} signature it feeds (draft §2.4) — by which point
+ * the entity may already have been auto-disabled (plan §2.5). Owner decision §2.2 (the two small
+ * stores are verified on node-1 against certified roots after being copied there) mitigates this
+ * for the backfill handover, but it does not cover corruption introduced by {@link #append} during
+ * normal incremental operation. An implementation of this interface must therefore do one of the
+ * two: (a) add its own checksum over the data region (e.g. a trailing CRC32, mirroring {@link
+ * TxRangeRootStore.Checkpoint}) in a versioned successor format, since {@link #VERSION} 1's {@link
+ * #HEADER_SIZE} and record layout are frozen by this interface and cannot silently grow a field; or
+ * (b) verify {@link #merkleRoot} against a certified {@code cardano_database_merkle_root} on every
+ * open and refuse to serve any digest until that check passes. This freeze does not choose between
+ * them — MW5 (plan §5 S1) must pick one before shipping an on-disk implementation.
  */
 public interface ImmutableDigestCache {
 
