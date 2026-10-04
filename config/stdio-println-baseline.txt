@@ -25,4 +25,8 @@
 # Raised 103 -> 111 on 2026-10-04: the Leios closure-prefetch loopback measurement harness (WS85,
 # benchmark LeiosClosurePrefetchMain, 8) prints its before/after measurement table to stdout — that
 # output IS the program's result, as for the other CLI mains. No library code gained a site.
-111
+#
+# Raised 111 -> 116 on 2026-10-05: the off-box Mithril history backfill CLI (MW4,
+# node-app mithril/history/MithrilHistoryBackfillMain, 5) prints its usage, progress and result
+# summary to stdout/stderr — a command-line program's own output. No library code gained a site.
+116
