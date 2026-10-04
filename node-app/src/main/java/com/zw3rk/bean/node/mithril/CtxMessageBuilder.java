@@ -28,7 +28,11 @@ import java.util.Optional;
 /**
  * {@link EntityMessageBuilder} for {@link SignedEntityKind#CARDANO_TRANSACTIONS} (plan §5 MW3,
  * draft §3.2). The beacon is upstream's {@code bn} formula applied to the <b>volatile</b> tip
- * (draft §3.2, verified table in the review §1 "✓"):
+ * (draft §3.2, verified table in the review §1 "✓"; pinned source: {@code
+ * mithril-common/src/entities/signed_entity_config.rs:149-157,190-197 @ 3f6cb73f} — {@code
+ * CardanoTransactionsSigningConfig::compute_block_number_to_be_signed}'s {@code adjusted_step =
+ * max(BlockRange::from_block_number(step).start, BlockRange::LENGTH)} then {@code
+ * compute_block_number_to_be_signed(tip, security_parameter, adjusted_step) - 1}):
  *
  * <pre>{@code
  * step'      = max(floor(step / BLOCK_RANGE_LENGTH) * BLOCK_RANGE_LENGTH, BLOCK_RANGE_LENGTH)
@@ -45,7 +49,10 @@ import java.util.Optional;
  * Beacon.CardanoTransactions} it is given (built by {@link #beaconFor}, or replayed by the shadow
  * comparator for a past certificate) and asks {@link TxRangeRootStore#rootWithTail} for the root
  * over the settled peaks plus the {@link VolatileTxTail#tail} between {@link
- * TxRangeRootStore#settledEnd()} and that {@code bn}.
+ * TxRangeRootStore#settledEnd()} and that {@code bn}; the two {@link ProtocolMessage} parts it
+ * emits ({@code CardanoTransactionsMerkleRoot}, {@code LatestBlockNumber}) match upstream's own
+ * pair, pinned at {@code mithril-common/src/signable_builder/cardano_transactions.rs:80-88 @
+ * 3f6cb73f}.
  */
 final class CtxMessageBuilder implements EntityMessageBuilder {
 
