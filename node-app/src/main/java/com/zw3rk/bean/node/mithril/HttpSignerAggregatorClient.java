@@ -144,14 +144,46 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
         new java.util.ArrayList<>(list.size());
     for (Object item : list) {
       try {
+        Object patched = withoutMissingMultiSignature(item);
         out.add(
             new SignerAggregatorClient.CertificateEntry(
-                MithrilCertificate.fromJson(item), beaconOf(item)));
+                MithrilCertificate.fromJson(patched), beaconOf(item)));
       } catch (RuntimeException skip) {
         // a malformed/other-shaped entry — skip it rather than fail the whole listing for one item
       }
     }
     return java.util.List.copyOf(out);
+  }
+
+  /**
+   * {@code GET /certificates}' listing shape omits {@code multi_signature} entirely (round-2
+   * architect decision item 6, plan §8: "parse the listing shape correctly") — verified against the
+   * real listing ({@code data/mithril/mainnet-certificates.json}, fetched 2026-10-04): every other
+   * field {@link MithrilCertificate#fromJson} reads is present, identically shaped, to {@code GET
+   * /certificate/{hash}}'s. {@link MithrilCertificate#fromJson} requires {@code multi_signature} as
+   * a string and throws when it is absent, which — via {@link #certificates()}'s catch-and-skip —
+   * silently discarded <b>every</b> real listing item (found live by MW1's shadow-comparator work).
+   * This interface's {@link SignerAggregatorClient.CertificateEntry} never needs the real
+   * multi-signature: the shadow comparator only compares {@code protocol_message} parts, it never
+   * verifies the STM signature. Supplying the field's own documented empty sentinel ({@code ""} —
+   * the same one {@link MithrilCertificate#fromJson} already uses for an absent {@code
+   * genesis_signature}) lets this reuse that class's full, already-tested parsing instead of
+   * duplicating it. A caller that needs the real signature resolves the hash through {@link
+   * #certificate(String)}, which reads the single-certificate route where upstream does include it.
+   *
+   * @return {@code item} unchanged if it already carries {@code multi_signature} (or is not a JSON
+   *     object — {@link MithrilCertificate#fromJson} will reject that itself), otherwise a shallow
+   *     copy with {@code multi_signature: ""} added
+   */
+  @SuppressWarnings("unchecked")
+  private static Object withoutMissingMultiSignature(Object item) {
+    if (item instanceof java.util.Map<?, ?> m && !m.containsKey("multi_signature")) {
+      java.util.Map<String, Object> patched =
+          new java.util.LinkedHashMap<>((java.util.Map<String, Object>) m);
+      patched.put("multi_signature", "");
+      return patched;
+    }
+    return item;
   }
 
   @Override
@@ -322,7 +354,11 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
     }
     for (Object item : list) {
       try {
-        MithrilCertificate cert = MithrilCertificate.fromJson(item);
+        // Same listing-shape gap as certificates() (round-2 architect decision item 6, plan §8):
+        // GET /certificates omits multi_signature, which MithrilCertificate.fromJson otherwise
+        // requires — without this, every real item threw here and was skipped, so this method could
+        // never actually find a seed-parts certificate on real data.
+        MithrilCertificate cert = MithrilCertificate.fromJson(withoutMissingMultiSignature(item));
         if (cert.epoch() == epoch) {
           return java.util.Optional.of(cert.protocolMessage());
         }
