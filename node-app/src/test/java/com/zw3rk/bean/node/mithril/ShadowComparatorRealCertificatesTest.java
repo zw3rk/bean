@@ -283,15 +283,11 @@ final class ShadowComparatorRealCertificatesTest {
   @Test
   void twentyTwoSavedCertificatesRoundTripThroughTheComparator() {
     // The real 22-certificate corpus (mainnet-certificates.json's 20 newest + the
-    // separately-fetched
-    // CSD-658 and CDB-9233 certs) that data/mithril/scripts/msg_check.py already proved 22/22
-    // against
-    // the hash formula directly. This re-proves the SAME real messages through ShadowComparator's
-    // own
-    // merge+compare+hash path (via the known-answer test double — see its javadoc), for every
-    // entity
-    // kind this evidence actually contains (CardanoTransactions, CardanoDatabase,
-    // CardanoStakeDistribution).
+    // separately-fetched CSD-658 and CDB-9233 certs) that data/mithril/scripts/msg_check.py already
+    // proved 22/22 against the hash formula directly. This re-proves the SAME real messages through
+    // ShadowComparator's own merge+compare+hash path (via the known-answer test double — see its
+    // javadoc), for every entity kind this evidence actually contains (CardanoTransactions,
+    // CardanoDatabase, CardanoStakeDistribution).
     List<SignerAggregatorClient.CertificateEntry> entries = new ArrayList<>();
     Object listJson =
         DiagnosticsJson.parse(
