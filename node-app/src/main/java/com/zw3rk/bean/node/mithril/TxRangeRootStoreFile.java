@@ -57,10 +57,10 @@ import java.util.List;
  * order and the bounded uncommitted tail") is applied exactly: refuse when the checkpoint is
  * missing while data exists, or data is missing while the checkpoint exists (either direction of
  * that mismatch is refused — never guessed as "trivially empty"), when any record inside the
- * committed prefix fails to decode, or when more than one record's worth of bytes (more than {@link
- * #MAX_RECORD_SIZE}) lies beyond it; otherwise an uncommitted tail of at most one record is logged
- * once at {@code WARNING}, never read, and simply overwritten by the next {@link #append}/{@link
- * #appendEmpty}. {@link #rebuild} is the separate, explicit, operator-invoked recovery path the
+ * committed prefix fails to decode, or when more than one record lies beyond it (more than {@link
+ * #MAX_RECORD_SIZE} bytes, or one complete record followed by any further byte); otherwise an
+ * uncommitted tail of at most one record is logged once at {@code WARNING}, never read, and
+ * truncated at once. {@link #rebuild} is the separate, explicit, operator-invoked recovery path the
  * interface's Javadoc describes for when {@link #open} refuses.
  */
 public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
@@ -115,7 +115,9 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
    * @throws IOException on any I/O failure, or any condition the class Javadoc's fail-closed policy
    *     refuses (missing/CRC-invalid checkpoint, a checkpoint/data existence mismatch in either
    *     direction, a record inside the committed prefix that fails to decode, a wrong {@code
-   *     networkMagic}, or more than one record's worth of bytes beyond the committed prefix) —
+   *     networkMagic}, a header that fails to validate (v1, bad magic: the cause is chained), or
+   *     more than one record beyond the committed prefix: over {@link #MAX_RECORD_SIZE} bytes, or a
+   *     complete record plus any further byte; a tolerated tail is truncated, not kept) —
    *     deliberately loud rather than silently discarding or fabricating history: corruption here
    *     is an operator event (recoverable via {@link #rebuild}), not an ordinary {@code
    *     *_UNAVAILABLE}.
@@ -158,7 +160,7 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
       }
 
       byte[] headerBytes = readFully(dataCh, 0, HEADER_SIZE);
-      Header header = Header.decode(headerBytes); // throws on bad magic/version/length/leafKind
+      Header header = decodeHeader(headerBytes);
       if (header.networkMagic() != networkMagic) {
         throw new IOException(
             "ctx-ranges.bin: networkMagic "
@@ -264,8 +266,7 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
                 + trailing
                 + " uncommitted byte(s) beyond the checkpoint's committed "
                 + checkpoint.recordCount()
-                + " records (an interrupted append; never read, will be overwritten by the next"
-                + " append/appendEmpty)");
+                + " records (an interrupted append; never read, truncated now)");
         dataCh.truncate(committedEnd);
         dataCh.force(true);
       }
@@ -281,6 +282,15 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
     } catch (IOException | RuntimeException e) {
       closeQuietly(dataCh, e);
       throw e;
+    }
+  }
+
+  /** {@link Header#decode} with its unchecked refusal surfaced as the documented IOException. */
+  private static Header decodeHeader(byte[] headerBytes) throws IOException {
+    try {
+      return Header.decode(headerBytes);
+    } catch (IllegalArgumentException e) {
+      throw new IOException(e.getMessage(), e);
     }
   }
 
@@ -324,9 +334,18 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
    * torn is accepted as a valid record. The guard is the S3 check of the full root against a
    * certificate, not this method.
    *
-   * @throws IOException if {@code ctx-ranges.bin} itself does not exist or its header fails to
-   *     validate — rebuild recovers a corrupt/missing checkpoint or an over-long uncommitted tail,
-   *     not a missing or unreadable data file
+   * <p>A corrupt but grid-aligned {@code start} is also accepted: it moves {@code settledEnd}
+   *     forward and every later genuine record is discarded as the undecodable span (probe: a
+   *     10-record store with record 3's start set to 15000000 rebuilds to records=4,
+   *     settledEnd=15000015, 246 bytes discarded).
+   *
+   * <p>A data file shorter than the header is an interrupted creation (it holds no record): a
+   * fresh header and the empty checkpoint are written, with a {@code WARNING}.
+   *
+   * @throws IOException if {@code ctx-ranges.bin} does not exist, or a full-length header fails to
+   *     validate (v1 or bad magic, cause chained, nothing rewritten) — rebuild recovers a
+   *     corrupt/missing checkpoint, an over-long uncommitted tail or an interrupted creation, not
+   *     a missing data file or a foreign header
    */
   public static TxRangeRootStoreFile rebuild(Path dir, int networkMagic) throws IOException {
     Path dataPath = dir.resolve(DATA_FILE);
@@ -335,8 +354,31 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
         java.nio.channels.FileChannel.open(
             dataPath, StandardOpenOption.READ, StandardOpenOption.WRITE);
     try {
+      if (dataCh.size() < HEADER_SIZE) {
+        // An interrupted createFresh: the header was not yet durable, so the file holds no record
+        // (it is shorter than a header) and the checkpoint was never written. Recreate the empty
+        // store; nothing is lost.
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "rebuild: ctx-ranges.bin is "
+                + dataCh.size()
+                + " byte(s), shorter than its "
+                + HEADER_SIZE
+                + "-byte header -- an interrupted creation that holds no record; recreating the"
+                + " empty store");
+        dataCh.truncate(0);
+        writeFully(
+            dataCh,
+            0,
+            new Header(networkMagic, BLOCK_RANGE_LENGTH, LEAF_KIND_CARDANO_TRANSACTIONS)
+                .encode());
+        dataCh.force(true);
+        atomicWriteCheckpoint(checkpointPath, new Checkpoint(0, 0, List.of()));
+        return new TxRangeRootStoreFile(
+            dataCh, checkpointPath, networkMagic, 0, 0, HEADER_SIZE, List.of());
+      }
       byte[] headerBytes = readFully(dataCh, 0, HEADER_SIZE);
-      Header header = Header.decode(headerBytes);
+      Header header = decodeHeader(headerBytes);
       if (header.networkMagic() != networkMagic) {
         throw new IOException(
             "ctx-ranges.bin: networkMagic "
@@ -366,7 +408,7 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
             } catch (IllegalArgumentException ignored) {
               record = null;
             }
-            // A decodable record must also sit on the window grid and strictly above the previous
+            // A decodable record must also sit on the window grid and not below the previous
             // record's end: otherwise the Checkpoint constructor would throw (unaligned) or
             // settledEnd would move backwards and break the ascending order rebuildPeaksAt relies
             // on. Such a record starts the undecodable span (logged and truncated below).
