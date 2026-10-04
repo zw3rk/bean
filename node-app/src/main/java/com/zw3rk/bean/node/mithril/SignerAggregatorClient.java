@@ -266,8 +266,7 @@ interface SignerAggregatorClient {
       // the identical way (allows() silently false for every entity, no signal why) — upstream
       // declares this array minItems:1 (openapi.yaml:1150 @ 3f6cb73f) and every element a
       // SignedEntityTypes string (openapi.yaml:1148-1149), so an empty array or a non-string
-      // element
-      // is exactly as malformed as a missing array and must be exactly as loud.
+      // element is exactly as malformed as a missing array and must be exactly as loud.
       if (rawTypes.isEmpty()) {
         throw new IllegalArgumentException(
             "protocol-configuration's available_signed_entity_types is empty"

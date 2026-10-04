@@ -247,9 +247,8 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
     }
     Object epoch = row.get("epoch");
     // A switch EXPRESSION (not a statement): every arm either yields the row's own beacon value(s)
-    // or throws, so the compiler itself proves `beaconValue` is assigned on every path — no
-    // reliance
-    // on exhaustiveness analysis of a plain switch statement.
+    // or throws, so the compiler itself proves `beaconValue` is assigned on every path — not just
+    // an exhaustiveness analysis of a plain switch statement.
     Object beaconValue =
         switch (kind) {
           case MITHRIL_STAKE_DISTRIBUTION, CARDANO_STAKE_DISTRIBUTION -> {
