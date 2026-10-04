@@ -49,10 +49,13 @@ import org.junit.jupiter.api.Test;
  */
 final class HttpSignerAggregatorClientCertificatesListingShapeTest {
 
-  // Verbatim shape of one real mainnet /certificates listing item (data/mithril/mainnet-
-  // certificates.json, fetched 2026-10-04) with its payload fields shortened to the MINIMUM
-  // MithrilCertificate.fromJson needs — but the KEY SET is exactly real: no multi_signature, no
-  // genesis_signature, present aggregate_verification_key.
+  // Verbatim one real mainnet /certificates listing item (data/mithril/mainnet-certificates.json,
+  // item 0, fetched 2026-10-04) — EVERY field value byte-for-byte as the aggregator sent it,
+  // including the full-length aggregate_verification_key / next_aggregate_verification_key hex
+  // (REVIEW round-2 Low: a prior round of this fixture shortened those two to placeholder "7b7d";
+  // the key SET was already real — no multi_signature, no genesis_signature). None of this test's
+  // assertions depend on the AVK hex's content, only on the field being present and on
+  // multiSignatureHex() coming back as the documented "" sentinel.
   private static final String REAL_LISTING_ITEM_SHAPE =
       """
       {
@@ -71,14 +74,14 @@ final class HttpSignerAggregatorClientCertificatesListingShapeTest {
         "protocol_message": {
           "message_parts": {
             "cardano_transactions_merkle_root": "7ce8997a64764d88627ec37bedc94e7ee6d9dfdc34ff659bacb72cbe3e63cd77",
-            "next_aggregate_verification_key": "7b7d",
+            "next_aggregate_verification_key": "7b226d745f636f6d6d69746d656e74223a7b22726f6f74223a5b32342c3230352c3232382c3232322c39302c36382c3230312c3235352c39392c3137312c31332c3130322c33332c3230362c3132382c3138322c34332c38332c3137352c3230332c352c3137322c36352c3136312c3230312c36302c33302c36362c3230322c3233332c34352c3230395d2c226e725f6c6561766573223a3231342c22686173686572223a6e756c6c7d2c22746f74616c5f7374616b65223a343034313735373332343333383435327d",
             "next_protocol_parameters": "cc6da4edf2228a4bb3650adb42bd598d1778e95325a1b96da173b889f086e578",
             "current_epoch": "659",
             "latest_block_number": "14022599"
           }
         },
         "signed_message": "9d055d17b084dd43b79674d71c1203e15280bf2a00939495f05143c5c9bd88f2",
-        "aggregate_verification_key": "7b7d"
+        "aggregate_verification_key": "7b226d745f636f6d6d69746d656e74223a7b22726f6f74223a5b332c31382c39392c34332c3233382c39392c33312c3136302c3235332c3138392c3233332c36392c31362c3135372c32382c36342c3139302c3132392c37352c37312c3134372c3134392c33332c3231332c35372c3235332c3138382c3230342c3134352c37372c352c3139325d2c226e725f6c6561766573223a3231352c22686173686572223a6e756c6c7d2c22746f74616c5f7374616b65223a343030323230303835353935313033307d"
       }
       """;
 
