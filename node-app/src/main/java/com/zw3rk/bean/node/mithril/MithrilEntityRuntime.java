@@ -249,6 +249,9 @@ final class MithrilEntityRuntime implements AutoCloseable {
   private volatile CtxArm arm;
   private volatile boolean stopping;
 
+  /** Set once a non-fatal Throwable escaped opt-in entity code: no non-MSD code runs again. */
+  private volatile boolean faulted;
+
   private record Held(String key, long atNanos) {}
 
   // ------------------------------------------------------------------------------ held file
@@ -488,8 +491,45 @@ final class MithrilEntityRuntime implements AutoCloseable {
     } catch (Exception e) {
       count("run_errors");
       LOG.log(Level.WARNING, "mithril: entity run failed (will retry next cycle)", e);
+    } catch (Throwable t) {
+      onThrowable(t, "run");
     }
     logSummaryIfDue();
+  }
+
+  /**
+   * Plan section 10 item 6. A {@link VirtualMachineError} other than {@link StackOverflowError}
+   * follows the node-wide policy (WS78: report and halt, then rethrow so this thread ends too). Any
+   * other {@link Throwable} in opt-in entity code disables the non-MSD entities (persisted) and
+   * stops all non-MSD work in this runtime; MSD and forging are never touched.
+   */
+  private void onThrowable(Throwable t, String where) {
+    if (t instanceof VirtualMachineError && !(t instanceof StackOverflowError)) {
+      NodeFatal.fail("mithril-entities", t);
+      if (t instanceof Error err) {
+        throw err;
+      }
+    }
+    faulted = true;
+    count("entity_faults");
+    LOG.log(
+        Level.ERROR,
+        "mithril: ENTITIES DISABLED after "
+            + t.getClass().getName()
+            + " in "
+            + where
+            + " — CSD, CDB and CTx will not sign or run until an operator re-enables them; MSD and"
+            + " forging are unaffected",
+        t);
+    for (SignedEntityKind kind : SIGNING_ORDER) {
+      try {
+        w.policy().disable(kind, "Throwable in entity code: " + t.getClass().getName());
+      } catch (RuntimeException persistFailed) {
+        LOG.log(
+            Level.WARNING,
+            () -> "mithril: cannot persist the disable of " + kind + ": " + persistFailed);
+      }
+    }
   }
 
   private void logSummaryIfDue() {
@@ -550,7 +590,7 @@ final class MithrilEntityRuntime implements AutoCloseable {
     if (epoch < 0) {
       return TickOutcome.INIT;
     }
-    if (full) {
+    if (full && !faulted) {
       maintain();
     }
     TimePoint tp = timePoint(epoch);
@@ -566,6 +606,9 @@ final class MithrilEntityRuntime implements AutoCloseable {
       kinds.add(SignedEntityKind.CARDANO_TRANSACTIONS);
     }
     for (SignedEntityKind kind : kinds) {
+      if (faulted && kind != SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION) {
+        continue; // item 6: no non-MSD code after a Throwable
+      }
       TickOutcome o;
       try {
         o = step(kind, tp);
@@ -574,6 +617,9 @@ final class MithrilEntityRuntime implements AutoCloseable {
         LOG.log(
             Level.WARNING,
             () -> "mithril: " + kind.wireTag() + " step failed (other entities unaffected): " + e);
+        o = TickOutcome.ERROR;
+      } catch (Throwable t) {
+        onThrowable(t, kind.wireTag());
         o = TickOutcome.ERROR;
       }
       if (o != null) {
