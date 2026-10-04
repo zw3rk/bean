@@ -24,6 +24,7 @@ import java.lang.System.Logger.Level;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.Base64;
 import java.util.EnumSet;
@@ -218,6 +219,15 @@ public final class FileBeaconLedger implements BeaconLedger {
    * originally written by {@link #appendLine}, which always terminates a line with {@link
    * System#lineSeparator()}, so reconstructing with the same separator reproduces those lines'
    * original bytes exactly — this never rewrites anything but the torn tail itself.
+   *
+   * <p><b>REVIEW round-4 (Low) — written via a temp file + atomic move, not in place.</b> The
+   * previous {@link StandardOpenOption#TRUNCATE_EXISTING} write rewrote {@link #logFile} in place: a
+   * crash between the truncate and the completed write would lose the <b>whole</b> ledger (every
+   * handled beacon forgotten — tolerated by the aggregator's insert-or-replace + 410, but needless).
+   * Writing the rebuilt content to a sibling {@code .tmp} file (still {@link
+   * StandardOpenOption#DSYNC}) and {@linkplain Files#move atomically} renaming it over {@link
+   * #logFile} means every instant has either the old, fully-intact file or the new, fully-written
+   * one — never a partial truncate.
    */
   private void truncateTornTail(List<String> lines, int tornIndex) throws IOException {
     StringBuilder rebuilt = new StringBuilder();
@@ -225,14 +235,16 @@ public final class FileBeaconLedger implements BeaconLedger {
       rebuilt.append(lines.get(i)).append(System.lineSeparator());
     }
     synchronized (writeLock) {
+      Path tmp = logFile.resolveSibling(LOG_FILE_NAME + ".tmp");
       Files.writeString(
-          logFile,
+          tmp,
           rebuilt,
           StandardCharsets.UTF_8,
           StandardOpenOption.CREATE,
           StandardOpenOption.TRUNCATE_EXISTING,
           StandardOpenOption.WRITE,
           StandardOpenOption.DSYNC);
+      Files.move(tmp, logFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     }
   }
 
