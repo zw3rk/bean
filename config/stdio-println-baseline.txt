@@ -21,4 +21,8 @@
 # node-app deploy/DeployGateCheckMain, 6) and its bench harness (node-app bench/DeployGateHarnessMain,
 # 7) print their verdicts (AFFECTED / NOT AFFECTED, READY socket=...) to stdout — that output IS the
 # program's result, as for the other CLI mains. Four sites elsewhere were removed meanwhile (net +9).
-103
+#
+# Raised 103 -> 111 on 2026-10-04: the Leios closure-prefetch loopback measurement harness (WS85,
+# benchmark LeiosClosurePrefetchMain, 8) prints its before/after measurement table to stdout — that
+# output IS the program's result, as for the other CLI mains. No library code gained a site.
+111
