@@ -22,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.time.Clock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -31,10 +30,11 @@ import org.junit.jupiter.api.io.TempDir;
  * {@link EntityPolicy}'s persisted state (plan {@code
  * lode/plan/2026-10-04-mithril-full-signer-implementation.md} §8 item 7: "The policy state
  * (disabled flags, consecutive counts) is persisted beside the ledger under {@code <db>/mithril}").
- * Previously the {@code disabled}/{@code consecutive500}/{@code cleanShadowMatches} state lived only
- * in process memory (documented as an explicit, open S2 wiring decision in round 2) — a restart
- * silently lifted any auto-disable, and reset every counter, even though the underlying condition
- * (a builder computing the wrong message, or the aggregator returning 500s) might still hold.
+ * Previously the {@code disabled}/{@code consecutive500}/{@code cleanShadowMatches} state lived
+ * only in process memory (documented as an explicit, open S2 wiring decision in round 2) — a
+ * restart silently lifted any auto-disable, and reset every counter, even though the underlying
+ * condition (a builder computing the wrong message, or the aggregator returning 500s) might still
+ * hold.
  */
 final class EntityPolicyPersistenceTest {
 
@@ -82,6 +82,38 @@ final class EntityPolicyPersistenceTest {
     assertFalse(
         reopened.isEnabled(SignedEntityKind.CARDANO_DATABASE),
         "a reloaded MANUAL disable must still resist N clean shadow matches");
+  }
+
+  @Test
+  void aManualDisableOriginSurvivesAShadowMismatchAndARestart() {
+    // Supervisor review (this round, optional #3): combines the MANUAL-origin-is-sticky fix in
+    // EntityPolicyTest with persistence -- a MANUAL disable that later receives a shadow MISMATCH
+    // must still read MANUAL (not AUTOMATIC) after a restart through this same policyDir
+    // constructor, so a reopened policy still refuses to auto-re-enable it on clean matches.
+    BeaconLedger ledger = ledger();
+    Path dir = policyDir();
+    SignedEntityKind kind = SignedEntityKind.CARDANO_DATABASE;
+    {
+      EntityPolicy first = new EntityPolicy(ledger, dir);
+      first.disable(kind, "operator: investigating a suspected builder bug");
+      first.onShadowResult(kind, ShadowComparator.Verdict.MISMATCH);
+      assertEquals(
+          EntityPolicy.DisableOrigin.MANUAL,
+          first.disableOrigin(kind).orElseThrow(),
+          "the MISMATCH must not downgrade MANUAL before the restart either");
+    }
+    EntityPolicy reopened = new EntityPolicy(ledger, dir);
+    assertFalse(reopened.isEnabled(kind), "the disable must survive the restart");
+    assertEquals(
+        EntityPolicy.DisableOrigin.MANUAL,
+        reopened.disableOrigin(kind).orElseThrow(),
+        "the MANUAL origin, not AUTOMATIC, must survive the restart");
+    for (int i = 0; i < 10; i++) {
+      reopened.onShadowResult(kind, ShadowComparator.Verdict.MATCH);
+    }
+    assertFalse(
+        reopened.isEnabled(kind),
+        "a reloaded MANUAL-origin disable must still resist N clean shadow matches");
   }
 
   @Test
@@ -147,8 +179,7 @@ final class EntityPolicyPersistenceTest {
     Path stateFile = dir.resolve("state.log");
     String content = Files.readString(stateFile);
     String tampered =
-        content.replace(
-            "MithrilStakeDistribution false", "MithrilStakeDistribution true");
+        content.replace("MithrilStakeDistribution false", "MithrilStakeDistribution true");
     assertTrue(!content.equals(tampered), "test setup: the replace must actually find the MSD row");
     Files.write(stateFile, tampered.getBytes(java.nio.charset.StandardCharsets.UTF_8));
 

@@ -101,12 +101,12 @@ public final class EntityPolicy {
    * round-4 (Medium): <b>exactly</b> HTTP 500, not any 5xx — 502/503/504 are counted for metrics
    * only ({@link MithrilMetrics}'s {@code SERVER_ERROR_5XX} bucket), never for this policy
    * decision. M8's own rationale is specific: 500 is the aggregator's own rejection of an invalid
-   * signature (upstream {@code signatures_routes.rs:136-139}, {@code Some(_) | None =>
-   * reply::server_error}) — "the only live negative signal" — while 502/503/504 come from the
-   * edge/proxy during an outage and carry no information about the message itself. Narrowing to
-   * exactly 500 means a transient infrastructure blip (a run of 502/503/504s) can never
-   * auto-disable an entity for the ~3 epochs (~15 days) {@link #DEFAULT_CLEAN_MATCHES_TO_REENABLE}
-   * would otherwise cost to recover from.
+   * signature (upstream {@code signatures_routes.rs:134-137 @ 3f6cb73f}, {@code Some(_) | None =>}
+   * at line 134, {@code Ok(reply::server_error(err))} at line 136) — "the only live negative
+   * signal" — while 502/503/504 come from the edge/proxy during an outage and carry no information
+   * about the message itself. Narrowing to exactly 500 means a transient infrastructure blip (a run
+   * of 502/503/504s) can never auto-disable an entity for the ~3 epochs (~15 days) {@link
+   * #DEFAULT_CLEAN_MATCHES_TO_REENABLE} would otherwise cost to recover from.
    */
   public static final int CONSECUTIVE_500_DISABLE_THRESHOLD = 2;
 
@@ -242,8 +242,8 @@ public final class EntityPolicy {
    * Rewrite {@link #policyDir}'s state file with every entity's current state (one line per {@link
    * SignedEntityKind}, enum order): {@code <wire tag> <disabled> <origin|NONE> <consecutive500>
    * <cleanShadowMatches> <base64(reason)>}. A no-op when {@link #policyDir} is {@code null}
-   * (in-memory-only mode). Called after every state-mutating method
-   * ({@link #disableInternal}/{@link #enable}/{@link #onHttpStatus}/{@link #onShadowResult}).
+   * (in-memory-only mode). Called after every state-mutating method ({@link
+   * #disableInternal}/{@link #enable}/{@link #onHttpStatus}/{@link #onShadowResult}).
    */
   private void persistState() {
     if (policyDir == null) {
@@ -471,7 +471,8 @@ public final class EntityPolicy {
     }
     // Persist unconditionally: the consecutive500 count itself is part of plan §8 item 7's
     // "consecutive counts" and must survive a restart even on a tick that does NOT cross the
-    // disable threshold (a threshold-crossing call also persists again via autoDisable, harmlessly).
+    // disable threshold (a threshold-crossing call also persists again via autoDisable,
+    // harmlessly).
     persistState();
   }
 
@@ -534,6 +535,21 @@ public final class EntityPolicy {
    * matches afterward, the same as a MISMATCH-triggered one — otherwise matches banked before the
    * disable silently carry over and the entity can re-enable on the very next match).
    *
+   * <p><b>Plan §8 item 7 / REVIEW round-5 (Blocking) — a {@link DisableOrigin#MANUAL} disable is
+   * never downgraded to {@link DisableOrigin#AUTOMATIC}.</b> Before this fix, this method
+   * unconditionally overwrote {@link EntityState#disableOrigin} with the CURRENT call's {@code
+   * origin}: an operator's {@link #disable} (origin {@code MANUAL}) left the entity disabled while
+   * the shadow comparator — or {@link #onHttpStatus}'s two-consecutive-500 rule — kept running
+   * against it; the very next {@link #autoDisable} call (one shadow MISMATCH, or two more
+   * consecutive 500s) then silently rewrote {@code disableOrigin} to {@code AUTOMATIC}, after which
+   * {@code N} clean shadow matches auto-re-enabled an entity the operator had deliberately taken
+   * offline — exactly what plan §8 item 7 ("a MANUAL disable is lifted only manually") forbids. The
+   * fix: once an entity is disabled with origin {@code MANUAL}, a later {@link #autoDisable} call
+   * still records the new {@code reason} and still resets {@link EntityState#cleanShadowMatches}
+   * (the signal genuinely happened and must still demand fresh matches once the entity IS manually
+   * re-enabled), but leaves {@code disableOrigin} as {@code MANUAL}. A later {@link #disable} call
+   * (itself always origin {@code MANUAL}) is unaffected by this guard either way.
+   *
    * <p><b>REVIEW round-3 (#2) — {@link SignedEntityKind#MITHRIL_STAKE_DISTRIBUTION} is exempt,
    * unconditionally.</b> Plan §2 decision 5 ("MSD and forging are never affected") previously held
    * only by convention — nothing in this class stopped a stray {@link #onHttpStatus}, {@link
@@ -557,8 +573,12 @@ public final class EntityPolicy {
     }
     EntityState state = entities.get(kind);
     boolean wasEnabled = !state.disabled;
+    boolean keepExistingManualOrigin =
+        state.disabled && state.disableOrigin == DisableOrigin.MANUAL;
     state.disabled = true;
-    state.disableOrigin = origin;
+    if (!keepExistingManualOrigin) {
+      state.disableOrigin = origin;
+    }
     state.disabledReason = reason;
     state.cleanShadowMatches.set(0);
     if (wasEnabled) {

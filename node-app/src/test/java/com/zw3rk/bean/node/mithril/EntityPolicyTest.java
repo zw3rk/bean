@@ -51,10 +51,10 @@ final class EntityPolicyTest {
   }
 
   /**
-   * A {@link Clock} whose {@link #instant()} can be advanced mid-test — unlike {@link
-   * Clock#fixed}, this lets one test exercise {@link EntityPolicy#admit} both before and after a
-   * backoff window elapses on the SAME {@link EntityPolicy} instance (review round-4, Low: see
-   * {@link #admitProceedsOnceBackoffActuallyElapsesOnTheSameInstance}).
+   * A {@link Clock} whose {@link #instant()} can be advanced mid-test — unlike {@link Clock#fixed},
+   * this lets one test exercise {@link EntityPolicy#admit} both before and after a backoff window
+   * elapses on the SAME {@link EntityPolicy} instance (review round-4, Low: see {@link
+   * #admitProceedsOnceBackoffActuallyElapsesOnTheSameInstance}).
    */
   private static final class MutableClock extends Clock {
     private volatile Instant now;
@@ -160,8 +160,7 @@ final class EntityPolicyTest {
     assertEquals(
         EntityPolicy.Admission.BACKOFF, policy.admit(beacon), "t0: backoff not yet elapsed");
     clock.advanceTo(t0.plusSeconds(29));
-    assertEquals(
-        EntityPolicy.Admission.BACKOFF, policy.admit(beacon), "t0+29s: still not elapsed");
+    assertEquals(EntityPolicy.Admission.BACKOFF, policy.admit(beacon), "t0+29s: still not elapsed");
     clock.advanceTo(t0.plusSeconds(30));
     assertEquals(
         EntityPolicy.Admission.PROCEED, policy.admit(beacon), "t0+30s: backoff has elapsed");
@@ -201,7 +200,8 @@ final class EntityPolicyTest {
     // Plan section 8 item 7 / REVIEW round-4 (Medium): only HTTP 500 counts toward the
     // two-consecutive auto-disable; 502/503/504 are counted for metrics only (MithrilMetrics'
     // SERVER_ERROR_5XX bucket), never for this policy decision -- REVIEW M8's own rationale is that
-    // 500 is the aggregator's own rejection of an invalid signature (the only live negative signal),
+    // 500 is the aggregator's own rejection of an invalid signature (the only live negative
+    // signal),
     // while 502/503/504 come from the edge/proxy during an outage and carry no information about
     // the message itself.
     EntityPolicy policy = new EntityPolicy(ledger());
@@ -257,7 +257,8 @@ final class EntityPolicyTest {
   void manualDisableIsNotLiftedByCleanShadowMatchesOnlyByManualEnable() {
     // Plan section 8 item 7: "N = 3 clean shadow matches re-enable an AUTOMATIC disable; a MANUAL
     // disable is lifted only manually." disable(kind, reason) called directly (never via
-    // onHttpStatus/onShadowResult) is the MANUAL path -- N clean matches must never lift it, however
+    // onHttpStatus/onShadowResult) is the MANUAL path -- N clean matches must never lift it,
+    // however
     // many accumulate; only an explicit enable() call may.
     EntityPolicy policy = new EntityPolicy(ledger(), Clock.systemUTC(), a -> 30, 2);
     SignedEntityKind kind = SignedEntityKind.CARDANO_DATABASE;
@@ -275,7 +276,8 @@ final class EntityPolicyTest {
 
   @Test
   void anAutomaticDisableIsStillLiftedByCleanShadowMatches() {
-    // Companion to the MANUAL test above: an AUTO disable (via onHttpStatus or onShadowResult, never
+    // Companion to the MANUAL test above: an AUTO disable (via onHttpStatus or onShadowResult,
+    // never
     // a direct disable() call) keeps its existing N-clean-matches auto-lift behaviour unchanged --
     // nCleanShadowMatchesReenableWithoutManualAction above already proves the MISMATCH-triggered
     // case; this proves the two-consecutive-500-triggered case too, since both are "automatic".
@@ -287,7 +289,8 @@ final class EntityPolicyTest {
     policy.onShadowResult(kind, ShadowComparator.Verdict.MATCH);
     policy.onShadowResult(kind, ShadowComparator.Verdict.MATCH);
     assertTrue(
-        policy.isEnabled(kind), "an AUTOMATIC (500-triggered) disable IS lifted by N clean matches");
+        policy.isEnabled(kind),
+        "an AUTOMATIC (500-triggered) disable IS lifted by N clean matches");
   }
 
   @Test
@@ -298,6 +301,64 @@ final class EntityPolicyTest {
     assertTrue(policy.isEnabled(SignedEntityKind.CARDANO_DATABASE));
     policy.onShadowResult(SignedEntityKind.CARDANO_DATABASE, ShadowComparator.Verdict.MISMATCH);
     assertFalse(policy.isEnabled(SignedEntityKind.CARDANO_DATABASE));
+  }
+
+  @Test
+  void aManualDisableOriginIsNotOverwrittenByALaterShadowMismatch() {
+    // Supervisor review (this round, blocking, plan section 8 item 7): "a MANUAL disable is lifted
+    // only manually". Before this fix, disableInternal unconditionally overwrote
+    // EntityState.disableOrigin with whatever triggered the CURRENT call, so an already-manually-
+    // disabled entity that later received a shadow MISMATCH (onShadowResult -> autoDisable ->
+    // disableInternal(..., AUTOMATIC)) silently became AUTOMATIC -- and N subsequent clean shadow
+    // matches then auto-re-enabled an entity an operator had deliberately taken offline.
+    EntityPolicy policy = new EntityPolicy(ledger(), Clock.systemUTC(), a -> 30, 2);
+    SignedEntityKind kind = SignedEntityKind.CARDANO_DATABASE;
+    policy.disable(kind, "operator: investigating a suspected builder bug");
+    assertEquals(EntityPolicy.DisableOrigin.MANUAL, policy.disableOrigin(kind).orElseThrow());
+
+    policy.onShadowResult(kind, ShadowComparator.Verdict.MISMATCH);
+    assertFalse(policy.isEnabled(kind), "still disabled after the MISMATCH");
+    assertEquals(
+        EntityPolicy.DisableOrigin.MANUAL,
+        policy.disableOrigin(kind).orElseThrow(),
+        "a shadow MISMATCH must never downgrade an existing MANUAL disable to AUTOMATIC");
+
+    for (int i = 0; i < 10; i++) {
+      policy.onShadowResult(kind, ShadowComparator.Verdict.MATCH);
+    }
+    assertFalse(
+        policy.isEnabled(kind),
+        "the origin must still read MANUAL, so no number of clean matches may re-enable it");
+    assertEquals(EntityPolicy.DisableOrigin.MANUAL, policy.disableOrigin(kind).orElseThrow());
+
+    policy.enable(kind, "operator: bug fixed, re-enabling manually");
+    assertTrue(policy.isEnabled(kind), "an explicit enable() call still lifts it");
+  }
+
+  @Test
+  void aManualDisableOriginIsNotOverwrittenByTwoLaterConsecutive500s() {
+    // Companion to the MISMATCH case above: two consecutive HTTP 500s is the OTHER automatic
+    // trigger (onHttpStatus -> autoDisable -> disableInternal(..., AUTOMATIC)); it must likewise
+    // never downgrade an existing MANUAL disable to AUTOMATIC.
+    EntityPolicy policy = new EntityPolicy(ledger(), Clock.systemUTC(), a -> 30, 2);
+    SignedEntityKind kind = SignedEntityKind.CARDANO_TRANSACTIONS;
+    policy.disable(kind, "operator: investigating a suspected builder bug");
+    assertEquals(EntityPolicy.DisableOrigin.MANUAL, policy.disableOrigin(kind).orElseThrow());
+
+    policy.onHttpStatus(kind, 500);
+    policy.onHttpStatus(kind, 500);
+    assertFalse(policy.isEnabled(kind), "still disabled after the two consecutive 500s");
+    assertEquals(
+        EntityPolicy.DisableOrigin.MANUAL,
+        policy.disableOrigin(kind).orElseThrow(),
+        "two consecutive HTTP 500s must never downgrade an existing MANUAL disable to AUTOMATIC");
+
+    for (int i = 0; i < 10; i++) {
+      policy.onShadowResult(kind, ShadowComparator.Verdict.MATCH);
+    }
+    assertFalse(
+        policy.isEnabled(kind),
+        "the origin must still read MANUAL, so no number of clean matches may re-enable it");
   }
 
   @Test
@@ -334,7 +395,8 @@ final class EntityPolicyTest {
     SignedEntityKind msd = SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION;
     policy.onHttpStatus(msd, 500);
     policy.onHttpStatus(msd, 500);
-    assertTrue(policy.isEnabled(msd), "plan §2.5: two consecutive HTTP 500s must never disable MSD");
+    assertTrue(
+        policy.isEnabled(msd), "plan §2.5: two consecutive HTTP 500s must never disable MSD");
     assertEquals(
         EntityPolicy.Admission.PROCEED,
         policy.admit(new Beacon.MithrilStakeDistribution(659)),
