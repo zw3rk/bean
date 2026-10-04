@@ -87,11 +87,91 @@ final class TxRangeRootStoreFileTest {
   }
 
   @Test
-  void appendRejectsNonAscendingStart(@TempDir Path dir) throws IOException {
+  void appendRejectsAStartThatIsNotExactlySettledEnd(@TempDir Path dir) throws IOException {
+    // Frozen interface, REVIEW round-2 (Low), now the stated contract: start must equal
+    // settledEnd() EXACTLY -- not "greater than the last start" -- so a caller cannot skip ahead
+    // over an unrecorded (not-yet-decided-empty) window.
     try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
-      store.append(30, hash(1));
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> store.append(30, hash(1)),
+          "settledEnd() is 0; appending at 30 skips over an undecided window");
+      store.append(0, hash(1));
+      assertThrows(IllegalArgumentException.class, () -> store.append(0, hash(2)));
       assertThrows(IllegalArgumentException.class, () -> store.append(30, hash(2)));
-      assertThrows(IllegalArgumentException.class, () -> store.append(15, hash(2)));
+      store.append(15, hash(2)); // the one value that equals settledEnd() now succeeds
+      assertEquals(30L, store.settledEnd());
+    }
+  }
+
+  @Test
+  void appendRejectsAnUnalignedStart(@TempDir Path dir) throws IOException {
+    try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      assertThrows(IllegalArgumentException.class, () -> store.append(7, hash(1)));
+    }
+  }
+
+  // ---- v2: 32- or 64-byte roots, the empty-range primitive (round-2 architect decision items 1,2)
+
+  @Test
+  void appendAcceptsARawSixtyFourByteSingleLeafRoot(@TempDir Path dir) throws IOException {
+    // Round-2 item 1 (plan §8): a one-tx range's MKTree has no merge step, so its root is the raw,
+    // un-hashed 64-byte leaf -- the real mainnet [3300,3315) case (High finding). v1's fixed
+    // HASH_SIZE-byte RangeRoot could not hold this at all; v2's RangeRoot accepts either length.
+    byte[] rawLeaf = new byte[TxRangeRootStore.RAW_SINGLE_LEAF_SIZE];
+    java.util.Arrays.fill(rawLeaf, (byte) 0x61);
+    try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      store.append(0, rawLeaf);
+      assertEquals(15L, store.settledEnd());
+      List<TxRangeRootStore.Peak> peaks = store.peaks();
+      assertEquals(1, peaks.size());
+      assertArrayEquals(mapLeaf(0, rawLeaf), peaks.get(0).root());
+      // Survives a reopen: the committed prefix's variable-length record is parsed correctly.
+    }
+    try (TxRangeRootStoreFile reopened = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      assertEquals(15L, reopened.settledEnd());
+      assertArrayEquals(mapLeaf(0, rawLeaf), reopened.peaks().get(0).root());
+      reopened.append(15, hash(1)); // a mixed-length sequence (64-byte then 32-byte) round-trips
+      assertEquals(30L, reopened.settledEnd());
+    }
+  }
+
+  @Test
+  void appendEmptyAdvancesSettledEndWithoutARecordOrAPeak(@TempDir Path dir) throws IOException {
+    // Round-2 item 2: mainnet blocks 0-3,299 are 220 consecutive empty windows; without this
+    // primitive settledEnd could never advance past 0 for that whole prefix.
+    try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      for (long s = 0; s < 220 * (long) TxRangeRootStore.BLOCK_RANGE_LENGTH;
+          s += TxRangeRootStore.BLOCK_RANGE_LENGTH) {
+        store.appendEmpty(s);
+      }
+      assertEquals(220L * TxRangeRootStore.BLOCK_RANGE_LENGTH, store.settledEnd());
+      assertTrue(store.peaks().isEmpty(), "an empty window is never a leaf (round-2 item 2)");
+      // A non-empty range can follow immediately, at exactly the advanced settledEnd().
+      store.append(store.settledEnd(), hash(1));
+      assertEquals(1, store.peaks().size());
+    }
+  }
+
+  @Test
+  void appendEmptyRejectsAStartThatIsNotExactlySettledEnd(@TempDir Path dir) throws IOException {
+    try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      assertThrows(IllegalArgumentException.class, () -> store.appendEmpty(15));
+      store.appendEmpty(0);
+      assertThrows(IllegalArgumentException.class, () -> store.appendEmpty(0));
+    }
+  }
+
+  @Test
+  void appendEmptyThenAppendThenReopenSurvives(@TempDir Path dir) throws IOException {
+    try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      store.appendEmpty(0);
+      store.append(15, hash(1));
+      store.appendEmpty(30);
+    }
+    try (TxRangeRootStoreFile reopened = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      assertEquals(45L, reopened.settledEnd());
+      assertEquals(1, reopened.peaks().size());
     }
   }
 
@@ -149,6 +229,26 @@ final class TxRangeRootStoreFileTest {
       assertThrows(
           IllegalArgumentException.class,
           () -> store.rootWithTail(List.of(new TxRangeRootStore.RangeRoot(0, hash(2)))));
+    }
+  }
+
+  @Test
+  void rootWithTailAllowsAGapForAnAlreadyDecidedEmptyWindow(@TempDir Path dir) throws IOException {
+    // Frozen interface, REVIEW round-5 (Medium #2): a tail may skip a BLOCK_RANGE_LENGTH-aligned
+    // window the caller has already decided is empty -- not an error, unlike a v1-era stricter
+    // "no gap at all" reading. Settled: range 0. Tail: ranges 30 and 60 (15 is the gap, empty).
+    try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      store.append(0, hash(1));
+      List<TxRangeRootStore.RangeRoot> tail =
+          List.of(
+              new TxRangeRootStore.RangeRoot(30, hash(2)),
+              new TxRangeRootStore.RangeRoot(60, hash(3)));
+      byte[] root = store.rootWithTail(tail); // must not throw
+      List<TxRangeRootStore.RangeRoot> expected =
+          List.of(new TxRangeRootStore.RangeRoot(0, hash(1)));
+      List<TxRangeRootStore.RangeRoot> all = new ArrayList<>(expected);
+      all.addAll(tail);
+      assertArrayEquals(expectedRoot(all), root);
     }
   }
 
@@ -311,5 +411,135 @@ final class TxRangeRootStoreFileTest {
           TxRangeRootStore.HEADER_SIZE + TxRangeRootStore.RECORD_SIZE); // drop the 2nd record
     }
     assertThrows(IOException.class, () -> TxRangeRootStoreFile.open(dir, NETWORK_MAGIC));
+  }
+
+  @Test
+  void aMissingDataFileWithAnExistingCheckpointIsRefused(@TempDir Path dir) throws IOException {
+    // Round-2 findings, Low (b): the OTHER direction of the checkpoint/data mismatch -- a present
+    // checkpoint with no data file must never be silently treated as "fresh" (that would overwrite
+    // the checkpoint's committed state with an empty one, a silent history loss).
+    try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      store.append(0, hash(1));
+    }
+    Files.delete(dir.resolve("ctx-ranges.bin"));
+    IOException e =
+        assertThrows(IOException.class, () -> TxRangeRootStoreFile.open(dir, NETWORK_MAGIC));
+    assertTrue(e.getMessage().contains("ctx-ranges.bin"), e.getMessage());
+  }
+
+  @Test
+  void aTrailingSpanLargerThanOneRecordIsRefusedNotGuessed(@TempDir Path dir) throws IOException {
+    // The frozen interface's bound: AT MOST ONE record (complete or torn) may lie beyond the
+    // committed prefix (the single-writer invariant: only one append is ever in flight). More than
+    // MAX_RECORD_SIZE bytes beyond it can never be "just one interrupted append" and is refused
+    // rather than guessed at.
+    try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      store.append(0, hash(1));
+    }
+    Path dataFile = dir.resolve("ctx-ranges.bin");
+    try (FileChannel ch = FileChannel.open(dataFile, StandardOpenOption.WRITE)) {
+      // Append two full 32-byte-root records' worth of garbage beyond the committed prefix (2 x 41
+      // = 82 bytes > MAX_RECORD_SIZE's 73).
+      byte[] garbage = new byte[2 * (8 + 1 + TxRangeRootStore.HASH_SIZE)];
+      java.util.Arrays.fill(garbage, (byte) 0xAB);
+      ch.write(java.nio.ByteBuffer.wrap(garbage), ch.size());
+    }
+    IOException e =
+        assertThrows(IOException.class, () -> TxRangeRootStoreFile.open(dir, NETWORK_MAGIC));
+    assertTrue(e.getMessage().contains("more than one record"), e.getMessage());
+  }
+
+  @Test
+  void aTornSixtyFourByteRecordBeyondTheCheckpointIsTruncatedOnOpen(@TempDir Path dir)
+      throws IOException {
+    // The v2 analogue of the existing 32-byte crash-truncate gate: a torn trailing record with a
+    // 64-byte (single-leaf) root is exactly one record (73 bytes, within MAX_RECORD_SIZE) and must
+    // be tolerated the same way.
+    try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      store.append(0, hash(1));
+    }
+    byte[] rawLeaf = new byte[TxRangeRootStore.RAW_SINGLE_LEAF_SIZE];
+    java.util.Arrays.fill(rawLeaf, (byte) 0x62);
+    Path dataFile = dir.resolve("ctx-ranges.bin");
+    byte[] tornRecord = new TxRangeRootStore.RangeRoot(15, rawLeaf).encode();
+    assertEquals(73, tornRecord.length);
+    try (FileChannel ch = FileChannel.open(dataFile, StandardOpenOption.WRITE)) {
+      ch.write(java.nio.ByteBuffer.wrap(tornRecord), ch.size());
+    }
+    try (TxRangeRootStoreFile reopened = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      assertEquals(15L, reopened.settledEnd()); // the torn 64-byte record is invisible
+      assertEquals(1, reopened.peaks().size());
+      reopened.append(15, rawLeaf); // re-applying it after recovery still works
+      assertEquals(30L, reopened.settledEnd());
+    }
+  }
+
+  // ---- rebuildPeaksAt over a mixed-length prefix (round-2 item 1) --------------------------
+
+  @Test
+  void rebuildPeaksAtHandlesAMixOfThirtyTwoAndSixtyFourByteRoots(@TempDir Path dir)
+      throws IOException {
+    byte[] rawLeaf = new byte[TxRangeRootStore.RAW_SINGLE_LEAF_SIZE];
+    java.util.Arrays.fill(rawLeaf, (byte) 0x63);
+    List<TxRangeRootStore.RangeRoot> ranges =
+        List.of(
+            new TxRangeRootStore.RangeRoot(0, hash(1)),
+            new TxRangeRootStore.RangeRoot(15, rawLeaf), // the single-leaf, 64-byte case
+            new TxRangeRootStore.RangeRoot(30, hash(2)));
+    try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      for (TxRangeRootStore.RangeRoot r : ranges) {
+        store.append(r.start(), r.root());
+      }
+      List<TxRangeRootStore.Peak> rebuilt = store.rebuildPeaksAt(30); // ranges 0 and 15 only
+      byte[] root = TxRangeRootStoreFile.bag(rebuilt);
+      assertArrayEquals(expectedRoot(ranges.subList(0, 2)), root);
+      // The full store's own root (all 3 ranges) must differ from the rebuilt 2-range prefix.
+      assertArrayEquals(expectedRoot(ranges), store.rootWithTail(List.of()));
+    }
+  }
+
+  // ---- rebuild() — the explicit recovery operation (round-2 architect decision item 4) ------
+
+  @Test
+  void rebuildRecoversFromAMissingCheckpoint(@TempDir Path dir) throws IOException {
+    try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      store.append(0, hash(1));
+      store.append(15, hash(2));
+    }
+    Files.delete(dir.resolve("ctx-ranges.ckpt"));
+    assertThrows(IOException.class, () -> TxRangeRootStoreFile.open(dir, NETWORK_MAGIC));
+
+    try (TxRangeRootStoreFile rebuilt = TxRangeRootStoreFile.rebuild(dir, NETWORK_MAGIC)) {
+      assertEquals(30L, rebuilt.settledEnd());
+      assertEquals(1, rebuilt.peaks().size());
+    }
+    // And a normal open now succeeds again, against the freshly written checkpoint.
+    try (TxRangeRootStoreFile reopened = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      assertEquals(30L, reopened.settledEnd());
+    }
+  }
+
+  @Test
+  void rebuildDiscardsOnlyATrulyTornFinalRecordAndKeepsEverythingBeforeIt(@TempDir Path dir)
+      throws IOException {
+    try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      store.append(0, hash(1));
+      store.append(15, hash(2));
+    }
+    Path dataFile = dir.resolve("ctx-ranges.bin");
+    try (FileChannel ch = FileChannel.open(dataFile, StandardOpenOption.WRITE)) {
+      // Garbage well beyond what open() would tolerate (refused by open(), recoverable by rebuild).
+      byte[] garbage = new byte[200];
+      java.util.Arrays.fill(garbage, (byte) 0xFF);
+      ch.write(java.nio.ByteBuffer.wrap(garbage), ch.size());
+    }
+    assertThrows(IOException.class, () -> TxRangeRootStoreFile.open(dir, NETWORK_MAGIC));
+
+    try (TxRangeRootStoreFile rebuilt = TxRangeRootStoreFile.rebuild(dir, NETWORK_MAGIC)) {
+      assertEquals(30L, rebuilt.settledEnd()); // the 2 genuine records survive
+      assertEquals(1, rebuilt.peaks().size());
+      rebuilt.append(30, hash(3)); // writable again, right after the recovered position
+      assertEquals(45L, rebuilt.settledEnd());
+    }
   }
 }

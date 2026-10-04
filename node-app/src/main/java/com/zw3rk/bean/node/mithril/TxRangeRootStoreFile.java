@@ -18,57 +18,59 @@ package com.zw3rk.bean.node.mithril;
 
 import com.zw3rk.bean.crypto.Blake2s;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.util.ArrayDeque;
-import java.util.Deque;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The {@code ctx-ranges.bin} / {@code ctx-ranges.ckpt}-backed {@link TxRangeRootStore} (MW3, plan
- * §5 S1, implementing the v1 format {@link TxRangeRootStore} freezes). One instance owns both files
- * under a given directory (normally {@code <db>/mithril/}) for its whole lifetime.
+ * The {@code ctx-ranges.bin} / {@code ctx-ranges.ckpt}-backed {@link TxRangeRootStore} — the
+ * <b>canonical</b> implementation (round-2 architect decision item 3, plan §8: "{@code
+ * TxRangeRootStore}: MW3's implementation is canonical"). Implements the frozen interface's v2
+ * format exactly as its class Javadoc specifies: variable-length {@link RangeRoot} records (32- or
+ * 64-byte roots), the {@link #appendEmpty} empty-range primitive, the fail-closed/bounded-
+ * uncommitted-tail open policy, and an explicit {@link #rebuild} recovery operation — and builds
+ * every peak list exclusively through {@link MithrilMmr#appendLeaves}/{@link MithrilMmr#bag} (round-2
+ * item 5), never a duplicated merge/bag loop. One instance owns both files under a given directory
+ * (normally {@code <db>/mithril/}) for its whole lifetime.
  *
  * <h2>Crash safety</h2>
  *
- * <p>{@link #append} writes the new {@link RangeRoot} record to {@code ctx-ranges.bin} and forces
- * it to disk <b>before</b> the in-memory peaks/recordCount/settledEnd advance or the checkpoint is
- * rewritten. The checkpoint itself is written to a sibling temp file, forced, then atomically
- * renamed over {@code ctx-ranges.ckpt} (POSIX {@code rename} is atomic on the same filesystem), so
- * a crash mid-write of the checkpoint leaves either the old or the new checkpoint intact, never a
- * torn one. {@link #open} then truncates {@code ctx-ranges.bin} back to {@link
- * Checkpoint#recordCount()} records — undoing a record whose data write landed but whose checkpoint
- * commit did not (the one window a crash can still leave inconsistent), exactly the "truncate to
- * the checkpoint on open" contract the frozen interface's class Javadoc states.
+ * <p>{@link #append} writes the new {@link RangeRoot} record to {@code ctx-ranges.bin} and forces it
+ * to disk <b>before</b> the in-memory state advances or the checkpoint is rewritten; {@link
+ * #appendEmpty} touches only the checkpoint (there is no record to write). The checkpoint itself is
+ * written to a sibling temp file, forced, then atomically renamed over {@code ctx-ranges.ckpt}
+ * (POSIX {@code rename} is atomic on the same filesystem) — exactly the frozen interface's stated
+ * write order.
  *
- * <h2>{@link ImmutableDigestCache}-style empty-range gap</h2>
+ * <h2>Open: validate the committed prefix, tolerate at most one uncommitted record</h2>
  *
- * <p>The frozen interface's only mutator is {@link #append(long, byte[])}: there is no API to
- * advance {@link #settledEnd()} past a window this store determined to be empty without recording
- * anything for it (draft §5.3 skips empty ranges; upstream does the same, {@code
- * block_ranges_importer.rs:127-129} @ {@code 3f6cb73f}). This implementation's {@link #append}
- * always sets {@code settledEnd = start + BLOCK_RANGE_LENGTH}, so a gap between two appended {@code
- * start}s is legal (per the interface's own append contract — {@code start} need only be strictly
- * ascending) and is implicitly "determined empty" the moment the next non-empty range is appended.
- * The one case this cannot express is a <em>currently open, still-unsettled, run of trailing empty
- * windows with no later non-empty window yet to anchor them</em>: a writer in that state has
- * nothing to call {@link #append} with, so {@link #settledEnd()} legitimately lags the writer's own
- * scan position until the next non-empty range is appended (or the writer re-derives its own resume
- * point by re-scanning the gap, exactly as upstream's own resume logic does — see the frozen
- * interface's {@link Checkpoint#settledEnd} Javadoc). A future writer that needs to persist "empty
- * through block N" without an accompanying record is an additive extension (a new method on this
- * concrete class), not a change to the frozen v1 format — <b>flagged for the S2 owner</b> rather
- * than added speculatively here, since no MW3 gate exercises it (mainnet CTx ranges in the gated
- * windows are all non-empty) and the frozen interface itself has no such method.
+ * <p>Because v2 records are variable-length, the committed prefix's end byte offset cannot be
+ * computed by multiplying a record count by a fixed stride — {@link #open} must walk every committed
+ * record once, decoding each via {@link RangeRoot#decode} (cheap: a sequential scan, done once per
+ * process lifetime). The frozen interface's refuse/tolerate rule (class Javadoc, "Write order and the
+ * bounded uncommitted tail") is applied exactly: refuse when the checkpoint is missing while data
+ * exists, or data is missing while the checkpoint exists (either direction of that mismatch is
+ * refused — never guessed as "trivially empty"), when any record inside the committed prefix fails to
+ * decode, or when more than one record's worth of bytes (more than {@link #MAX_RECORD_SIZE}) lies
+ * beyond it; otherwise an uncommitted tail of at most one record is logged once at {@code WARNING},
+ * never read, and simply overwritten by the next {@link #append}/{@link #appendEmpty}. {@link
+ * #rebuild} is the separate, explicit, operator-invoked recovery path the interface's Javadoc
+ * describes for when {@link #open} refuses.
  */
 final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
 
   private static final String DATA_FILE = "ctx-ranges.bin";
   private static final String CHECKPOINT_FILE = "ctx-ranges.ckpt";
+  private static final System.Logger LOG = System.getLogger(TxRangeRootStoreFile.class.getName());
+
+  /** {@code start(8) + rootLen(1) + root(<= RAW_SINGLE_LEAF_SIZE)} — the largest possible record. */
+  private static final int MAX_RECORD_SIZE = 8 + 1 + RAW_SINGLE_LEAF_SIZE;
 
   private final java.nio.channels.FileChannel data;
   private final Path checkpointPath;
@@ -77,7 +79,15 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
   // In-memory mirror of the checkpoint, advanced only after a successful checkpoint commit.
   private long recordCount;
   private long settledEnd;
-  private final Deque<Peak> peaks;
+
+  // The committed prefix's byte length (HEADER_SIZE + the sum of every committed record's own
+  // encodedSize()). Variable-length records mean this cannot be recovered by multiplying
+  // recordCount by a fixed stride, so it is tracked explicitly rather than recomputed per call.
+  private long dataEndOffset;
+
+  // Built and maintained exclusively via MithrilMmr.appendLeaves/bag (round-2 item 5) — never a
+  // duplicated merge/bag loop. Replaced wholesale (immutable List) on every append.
+  private List<MithrilMmr.Peak> peaks;
 
   private TxRangeRootStoreFile(
       java.nio.channels.FileChannel data,
@@ -85,50 +95,67 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
       int networkMagic,
       long recordCount,
       long settledEnd,
-      List<Peak> initialPeaks) {
+      long dataEndOffset,
+      List<MithrilMmr.Peak> peaks) {
     this.data = data;
     this.checkpointPath = checkpointPath;
     this.networkMagic = networkMagic;
     this.recordCount = recordCount;
     this.settledEnd = settledEnd;
-    this.peaks = new ArrayDeque<>(initialPeaks);
+    this.dataEndOffset = dataEndOffset;
+    this.peaks = peaks;
   }
 
   /**
-   * Open the store under {@code dir} (created if missing), creating a fresh empty store the first
-   * time. {@code networkMagic} is checked against an existing store's header (a store from the
-   * wrong network must never be read as if it were another's — {@link Header#networkMagic()}'s
-   * contract) and stamped into a freshly created one.
+   * Open the store under {@code dir} (created if missing). {@code networkMagic} is checked against
+   * an existing store's header and stamped into a freshly created one.
    *
-   * @throws IOException on any I/O failure, a header/checkpoint that fails to validate (bad magic,
-   *     wrong version, wrong {@code networkMagic}, a checkpoint CRC mismatch), or a data file
-   *     shorter than its own checkpoint claims (impossible under this class's own write order, so
-   *     this signals external corruption) — deliberately loud rather than silently discarding
-   *     history: unlike a missing or not-yet-settled range (an ordinary {@code *_UNAVAILABLE}),
-   *     corruption here is an operator event. A caller that wants the S0 fail-safe placeholder
-   *     instead falls back to {@link TxRangeRootStore#unavailable()} itself.
+   * @throws IOException on any I/O failure, or any condition the class Javadoc's fail-closed policy
+   *     refuses (missing/CRC-invalid checkpoint, a checkpoint/data existence mismatch in either
+   *     direction, a record inside the committed prefix that fails to decode, a wrong {@code
+   *     networkMagic}, or more than one record's worth of bytes beyond the committed prefix) —
+   *     deliberately loud rather than silently discarding or fabricating history: corruption here is
+   *     an operator event (recoverable via {@link #rebuild}), not an ordinary {@code *_UNAVAILABLE}.
    */
   static TxRangeRootStoreFile open(Path dir, int networkMagic) throws IOException {
     Files.createDirectories(dir);
     Path dataPath = dir.resolve(DATA_FILE);
     Path checkpointPath = dir.resolve(CHECKPOINT_FILE);
-    boolean fresh = !Files.exists(dataPath);
-    java.nio.channels.FileChannel data =
+    boolean dataExists = Files.exists(dataPath);
+    boolean checkpointExists = Files.exists(checkpointPath);
+
+    if (!dataExists && !checkpointExists) {
+      return createFresh(dataPath, checkpointPath, networkMagic);
+    }
+    if (dataExists && !checkpointExists) {
+      throw new IOException(
+          "ctx-ranges.ckpt is missing but ctx-ranges.bin exists -- refusing per the fail-closed"
+              + " corruption policy (round-2 architect decision item 4, plan section 8): a missing"
+              + " checkpoint while data exists is never treated as 'trivially empty', since the data"
+              + " file may hold records this checkpoint's loss would silently discard. Run the"
+              + " explicit rebuild operation (TxRangeRootStoreFile#rebuild) to recover.");
+    }
+    if (!dataExists) {
+      throw new IOException(
+          "ctx-ranges.bin is missing but ctx-ranges.ckpt exists -- refusing rather than silently"
+              + " recreating an empty store and overwriting this checkpoint's committed state"
+              + " without any evidence the store is actually empty.");
+    }
+
+    java.nio.channels.FileChannel dataCh =
         java.nio.channels.FileChannel.open(
-            dataPath, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
+            dataPath, StandardOpenOption.READ, StandardOpenOption.WRITE);
     try {
-      if (fresh) {
-        Header header =
-            new Header(networkMagic, BLOCK_RANGE_LENGTH, LEAF_KIND_CARDANO_TRANSACTIONS);
-        writeFully(data, 0, header.encode());
-        data.force(true);
-        Checkpoint empty = new Checkpoint(0, 0, List.of());
-        atomicWriteCheckpoint(checkpointPath, empty);
-        return new TxRangeRootStoreFile(data, checkpointPath, networkMagic, 0, 0, List.of());
+      byte[] checkpointBytes = Files.readAllBytes(checkpointPath);
+      Checkpoint checkpoint;
+      try {
+        checkpoint = Checkpoint.decode(checkpointBytes);
+      } catch (IllegalArgumentException e) {
+        throw new IOException("ctx-ranges.ckpt failed to validate: " + e.getMessage(), e);
       }
-      byte[] headerBytes = readFully(data, 0, HEADER_SIZE);
-      Header header =
-          Header.decode(headerBytes); // throws on bad magic/version/blockRangeLength/leafKind
+
+      byte[] headerBytes = readFully(dataCh, 0, HEADER_SIZE);
+      Header header = Header.decode(headerBytes); // throws on bad magic/version/length/leafKind
       if (header.networkMagic() != networkMagic) {
         throw new IOException(
             "ctx-ranges.bin: networkMagic "
@@ -137,93 +164,267 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
                 + networkMagic
                 + " (a store from the wrong network must never be read as this one's)");
       }
-      if (!Files.exists(checkpointPath)) {
-        throw new IOException(
-            "ctx-ranges.ckpt is missing but ctx-ranges.bin exists — cannot recover settledEnd/peaks"
-                + " safely (see TxRangeRootStoreFile#open's Javadoc)");
+
+      // Walk the committed prefix sequentially — records are variable-length, so there is no way to
+      // locate record N's byte offset without decoding every record before it. Validates every
+      // record inside the committed prefix via RangeRoot#decode (class Javadoc refuse condition).
+      long offset = HEADER_SIZE;
+      for (long i = 0; i < checkpoint.recordCount(); i++) {
+        byte[] lenPrefix;
+        try {
+          lenPrefix = readFully(dataCh, offset, 9);
+        } catch (IOException e) {
+          throw new IOException(
+              "ctx-ranges.bin holds fewer complete records ("
+                  + i
+                  + ") than its checkpoint claims ("
+                  + checkpoint.recordCount()
+                  + ") -- external corruption inside the committed prefix",
+              e);
+        }
+        int rootLen = lenPrefix[8] & 0xFF;
+        if (rootLen != HASH_SIZE && rootLen != RAW_SINGLE_LEAF_SIZE) {
+          throw new IOException(
+              "ctx-ranges.bin: record "
+                  + i
+                  + " inside the committed prefix has an invalid root length "
+                  + rootLen
+                  + " -- corrupt record inside the committed prefix, refused (not self-healed)");
+        }
+        int total = 9 + rootLen;
+        byte[] recordBytes;
+        try {
+          recordBytes = readFully(dataCh, offset, total);
+        } catch (IOException e) {
+          throw new IOException(
+              "ctx-ranges.bin holds fewer complete records ("
+                  + i
+                  + ") than its checkpoint claims ("
+                  + checkpoint.recordCount()
+                  + ") -- external corruption inside the committed prefix",
+              e);
+        }
+        try {
+          RangeRoot.decode(recordBytes);
+        } catch (IllegalArgumentException e) {
+          throw new IOException(
+              "ctx-ranges.bin: record " + i + " inside the committed prefix fails to decode: "
+                  + e.getMessage(),
+              e);
+        }
+        offset += total;
       }
-      byte[] checkpointBytes = Files.readAllBytes(checkpointPath);
-      Checkpoint checkpoint;
-      try {
-        checkpoint =
-            Checkpoint.decode(checkpointBytes); // throws IllegalArgumentException on bad CRC
-      } catch (IllegalArgumentException e) {
-        throw new IOException("ctx-ranges.ckpt failed to validate: " + e.getMessage(), e);
-      }
-      long expectedLength = HEADER_SIZE + checkpoint.recordCount() * (long) RECORD_SIZE;
-      long actualLength = data.size();
-      if (actualLength < expectedLength) {
+      long committedEnd = offset;
+      long fileSize = dataCh.size();
+      long trailing = fileSize - committedEnd;
+      if (trailing > MAX_RECORD_SIZE) {
         throw new IOException(
-            "ctx-ranges.bin is shorter ("
-                + actualLength
-                + " bytes) than its own checkpoint claims ("
-                + expectedLength
-                + " bytes for "
+            "ctx-ranges.bin has "
+                + trailing
+                + " bytes beyond its committed "
                 + checkpoint.recordCount()
-                + " records) — external corruption, not an ordinary torn-write crash");
+                + " records -- more than one record's worth (max "
+                + MAX_RECORD_SIZE
+                + ") lies beyond the committed prefix, refusing per the fail-closed corruption"
+                + " policy (round-2 architect decision item 4) rather than guessing how much to"
+                + " discard");
       }
-      if (actualLength > expectedLength) {
-        // Truncate-to-checkpoint on open (frozen interface's class Javadoc): a record's data bytes
-        // landed and were fsynced, but the crash happened before this store committed the matching
-        // checkpoint. Discard the uncommitted tail rather than guess at its validity.
-        data.truncate(expectedLength);
-        data.force(true);
+      if (trailing > 0) {
+        // At most one append is ever in flight at a time (append/appendEmpty are both
+        // synchronized, and each append's own fsync completes before the next call starts), so
+        // this is necessarily the one record that was mid-write when a crash happened — complete
+        // or torn, but never more than one. Not data: never covered by the checkpoint, never read.
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "ctx-ranges.bin: discarding "
+                + trailing
+                + " uncommitted byte(s) beyond the checkpoint's committed "
+                + checkpoint.recordCount()
+                + " records (an interrupted append; never read, will be overwritten by the next"
+                + " append/appendEmpty)");
+        dataCh.truncate(committedEnd);
+        dataCh.force(true);
       }
+
       return new TxRangeRootStoreFile(
-          data,
+          dataCh,
           checkpointPath,
           networkMagic,
           checkpoint.recordCount(),
           checkpoint.settledEnd(),
-          checkpoint.peaks());
+          committedEnd,
+          toMithrilPeaks(checkpoint.peaks()));
     } catch (IOException | RuntimeException e) {
-      try {
-        data.close();
-      } catch (IOException closeFailure) {
-        e.addSuppressed(closeFailure);
+      closeQuietly(dataCh, e);
+      throw e;
+    }
+  }
+
+  private static TxRangeRootStoreFile createFresh(Path dataPath, Path checkpointPath, int networkMagic)
+      throws IOException {
+    java.nio.channels.FileChannel dataCh =
+        java.nio.channels.FileChannel.open(
+            dataPath,
+            StandardOpenOption.CREATE_NEW,
+            StandardOpenOption.READ,
+            StandardOpenOption.WRITE);
+    try {
+      Header header = new Header(networkMagic, BLOCK_RANGE_LENGTH, LEAF_KIND_CARDANO_TRANSACTIONS);
+      writeFully(dataCh, 0, header.encode());
+      dataCh.force(true);
+      Checkpoint empty = new Checkpoint(0, 0, List.of());
+      atomicWriteCheckpoint(checkpointPath, empty);
+      return new TxRangeRootStoreFile(
+          dataCh, checkpointPath, networkMagic, 0, 0, HEADER_SIZE, List.of());
+    } catch (IOException | RuntimeException e) {
+      closeQuietly(dataCh, e);
+      throw e;
+    }
+  }
+
+  /**
+   * The explicit, operator-invoked recovery operation the frozen interface's class Javadoc describes
+   * ("Explicit rebuild", round-2 architect decision item 4): replays every complete record in {@code
+   * ctx-ranges.bin} from byte 0 — never trusting any existing {@code ctx-ranges.ckpt} — discards only
+   * the single trailing span that fails to decode as a complete record (logged at {@code WARNING}
+   * with its byte count), recomputes {@link #peaks()} exclusively through {@link
+   * MithrilMmr#appendLeaves}, and writes a fresh checkpoint whose {@code settledEnd} is the last
+   * surviving record's {@code end} (0 if none) — a lower bound only, never upward-adjusted (an empty
+   * window beyond the last record is unrecoverable from the data file alone). Not reachable from
+   * {@link #open} and never invoked automatically; a caller runs this only after {@link #open} has
+   * refused.
+   *
+   * @throws IOException if {@code ctx-ranges.bin} itself does not exist or its header fails to
+   *     validate — rebuild recovers a corrupt/missing checkpoint or an over-long uncommitted tail,
+   *     not a missing or unreadable data file
+   */
+  static TxRangeRootStoreFile rebuild(Path dir, int networkMagic) throws IOException {
+    Path dataPath = dir.resolve(DATA_FILE);
+    Path checkpointPath = dir.resolve(CHECKPOINT_FILE);
+    java.nio.channels.FileChannel dataCh =
+        java.nio.channels.FileChannel.open(
+            dataPath, StandardOpenOption.READ, StandardOpenOption.WRITE);
+    try {
+      byte[] headerBytes = readFully(dataCh, 0, HEADER_SIZE);
+      Header header = Header.decode(headerBytes);
+      if (header.networkMagic() != networkMagic) {
+        throw new IOException(
+            "ctx-ranges.bin: networkMagic "
+                + header.networkMagic()
+                + " != expected "
+                + networkMagic
+                + " -- refusing to rebuild a store for the wrong network");
       }
+      long fileSize = dataCh.size();
+      long offset = HEADER_SIZE;
+      long recordCount = 0;
+      long settledEndRebuilt = 0;
+      List<MithrilMmr.Peak> rebuiltPeaks = List.of();
+      while (offset < fileSize) {
+        long remaining = fileSize - offset;
+        Long total = null;
+        RangeRoot record = null;
+        if (remaining >= 9) {
+          byte[] lenPrefix = readFully(dataCh, offset, 9);
+          int rootLen = lenPrefix[8] & 0xFF;
+          if ((rootLen == HASH_SIZE || rootLen == RAW_SINGLE_LEAF_SIZE)
+              && remaining >= 9 + (long) rootLen) {
+            total = 9L + rootLen;
+            byte[] recordBytes = readFully(dataCh, offset, total.intValue());
+            try {
+              record = RangeRoot.decode(recordBytes);
+            } catch (IllegalArgumentException ignored) {
+              record = null;
+            }
+          }
+        }
+        if (record == null) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "rebuild: discarding a final "
+                  + remaining
+                  + "-byte torn record at offset "
+                  + offset
+                  + " (ctx-ranges.bin)");
+          break;
+        }
+        rebuiltPeaks =
+            MithrilMmr.appendLeaves(rebuiltPeaks, List.of(mapLeaf(record.start(), record.root())));
+        recordCount++;
+        settledEndRebuilt = record.start() + BLOCK_RANGE_LENGTH;
+        offset += total;
+      }
+      dataCh.truncate(offset);
+      dataCh.force(true);
+      Checkpoint rebuiltCheckpoint =
+          new Checkpoint(recordCount, settledEndRebuilt, toStorePeaks(rebuiltPeaks));
+      atomicWriteCheckpoint(checkpointPath, rebuiltCheckpoint);
+      return new TxRangeRootStoreFile(
+          dataCh, checkpointPath, networkMagic, recordCount, settledEndRebuilt, offset, rebuiltPeaks);
+    } catch (IOException | RuntimeException e) {
+      closeQuietly(dataCh, e);
       throw e;
     }
   }
 
   @Override
   public synchronized void append(long start, byte[] root) throws IOException {
-    if (root == null || root.length != HASH_SIZE) {
+    // Frozen interface (REVIEW round-2, Low, now the stated contract): start must equal
+    // settledEnd() EXACTLY, not merely be greater than the last appended start — a caller cannot
+    // skip ahead over an unrecorded window; appendEmpty is the only way to advance past one.
+    if (start != settledEnd) {
       throw new IllegalArgumentException(
-          "range root must be "
-              + HASH_SIZE
-              + " bytes, got "
-              + (root == null ? "null" : root.length));
+          "append: start " + start + " must equal settledEnd() exactly (" + settledEnd + ")");
     }
-    if (recordCount > 0) {
-      long lastStart = lastAppendedStart();
-      if (start <= lastStart) {
-        throw new IllegalArgumentException(
-            "append is ascending-only: start " + start + " <= last appended start " + lastStart);
-      }
+    if (start % BLOCK_RANGE_LENGTH != 0) {
+      throw new IllegalArgumentException(
+          "append: start " + start + " is not a multiple of BLOCK_RANGE_LENGTH ("
+              + BLOCK_RANGE_LENGTH
+              + ")");
     }
-    RangeRoot record = new RangeRoot(start, root); // validates start>=0, root length, clones root
-    long offset = HEADER_SIZE + recordCount * (long) RECORD_SIZE;
-    writeFully(data, offset, record.encode());
-    data.force(true); // the record's bytes are durable before anything observes recordCount+1
+    RangeRoot record = new RangeRoot(start, root); // validates root length 32|64, clones it
+    byte[] encoded = record.encode();
+    writeFully(data, dataEndOffset, encoded);
+    data.force(true); // the record's bytes are durable before anything observes the new state
 
-    // Advance the in-memory peaks exactly like MithrilMmr's own append-merge loop, but over this
-    // store's own Peak record (height, root) rather than MithrilMmr's private one — see the frozen
-    // interface's class Javadoc for why this duplicates rather than reuses MithrilMmr's algorithm
-    // (S0 round-4/5 flagged MithrilMmr's incremental-append seam as an unresolved ownership
-    // question for S1; MW3's task scope is this file plus VolatileTxTail/CtxMessageBuilder/CtxArm
-    // only, so this implementation does not touch MithrilMmr.java).
-    byte[] mapLeaf = mapLeaf(start, root);
-    mergeLeaf(peaks, mapLeaf);
+    byte[] leaf = mapLeaf(start, record.root());
+    peaks = MithrilMmr.appendLeaves(peaks, List.of(leaf)); // round-2 item 5: the shared MMR seam
     recordCount++;
+    dataEndOffset += encoded.length;
     settledEnd = start + BLOCK_RANGE_LENGTH;
     atomicWriteCheckpoint(
-        checkpointPath, new Checkpoint(recordCount, settledEnd, List.copyOf(peaks)));
+        checkpointPath, new Checkpoint(recordCount, settledEnd, toStorePeaks(peaks)));
+  }
+
+  @Override
+  public synchronized void appendEmpty(long windowStart) throws IOException {
+    if (windowStart != settledEnd) {
+      throw new IllegalArgumentException(
+          "appendEmpty: windowStart "
+              + windowStart
+              + " must equal settledEnd() exactly ("
+              + settledEnd
+              + ")");
+    }
+    if (windowStart % BLOCK_RANGE_LENGTH != 0) {
+      throw new IllegalArgumentException(
+          "appendEmpty: windowStart "
+              + windowStart
+              + " is not a multiple of BLOCK_RANGE_LENGTH ("
+              + BLOCK_RANGE_LENGTH
+              + ")");
+    }
+    // No RangeRoot record and no MMR leaf (round-2 item 2): an empty window is not a leaf, matching
+    // upstream's own empty-range skip. Only settledEnd advances; the data file is untouched, so a
+    // crash before the checkpoint commit is trivially idempotent on retry.
+    settledEnd = windowStart + BLOCK_RANGE_LENGTH;
+    atomicWriteCheckpoint(
+        checkpointPath, new Checkpoint(recordCount, settledEnd, toStorePeaks(peaks)));
   }
 
   @Override
   public synchronized List<Peak> peaks() {
-    return List.copyOf(peaks);
+    return toStorePeaks(peaks);
   }
 
   @Override
@@ -236,9 +437,9 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
     if (tail == null) {
       throw new IllegalArgumentException("tail must not be null");
     }
-    Deque<Peak> working = new ArrayDeque<>(peaks);
-    long expectedNext =
-        settledEnd; // the first still-open window's start (frozen interface: >=, not >)
+    List<MithrilMmr.Peak> working = peaks;
+    long previousStart = -1;
+    boolean first = true;
     for (RangeRoot r : tail) {
       if (r.start() % BLOCK_RANGE_LENGTH != 0) {
         throw new IllegalArgumentException(
@@ -252,44 +453,91 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
                 + settledEnd
                 + " — already appended, would double-count");
       }
-      if (r.start() < expectedNext) {
+      // Frozen interface (REVIEW round-5, Medium #2): strictly ascending, no duplicate — but a GAP
+      // is allowed (an already-decided-empty window the caller omitted), unlike v1's stricter
+      // "no gap" reading this store's own append contract never actually required of a tail.
+      if (!first && r.start() <= previousStart) {
         throw new IllegalArgumentException(
             "rootWithTail: tail element start "
                 + r.start()
-                + " is out of order or duplicates a prior tail element (expected >= "
-                + expectedNext
+                + " is out of order or duplicates a prior tail element (previous start "
+                + previousStart
                 + ")");
       }
-      mergeLeaf(working, mapLeaf(r.start(), r.root()));
-      expectedNext = r.start() + BLOCK_RANGE_LENGTH;
+      working = MithrilMmr.appendLeaves(working, List.of(mapLeaf(r.start(), r.root())));
+      previousStart = r.start();
+      first = false;
     }
     if (working.isEmpty()) {
       throw new IllegalStateException(
           "rootWithTail: no settled ranges and an empty tail — no root");
     }
-    return bagPeaks(working);
+    return MithrilMmr.bag(working); // round-2 item 5: the shared MMR seam, not a duplicated loop
   }
 
   @Override
-  public synchronized List<Peak> rebuildPeaksAt(long prefixEnd) {
-    // Re-fold from the start: cheap even at mainnet scale (M5: "≤927k leaves, seconds"). Reads the
-    // persisted records directly rather than trusting any later-truncated in-memory state, so a
-    // caller can verify an arbitrary past certificate independently of this instance's current
-    // position.
-    try {
-      Deque<Peak> rebuilt = new ArrayDeque<>();
-      for (long i = 0; i < recordCount; i++) {
-        long offset = HEADER_SIZE + i * (long) RECORD_SIZE;
-        RangeRoot r = RangeRoot.decode(readFully(data, offset, RECORD_SIZE));
-        if (r.start() >= prefixEnd) {
-          break; // records are ascending by start — nothing further can satisfy start < prefixEnd
-        }
-        mergeLeaf(rebuilt, mapLeaf(r.start(), r.root()));
-      }
-      return List.copyOf(rebuilt);
-    } catch (IOException e) {
-      throw new java.io.UncheckedIOException("rebuildPeaksAt: failed to re-read ctx-ranges.bin", e);
+  public List<Peak> rebuildPeaksAt(long prefixEnd) {
+    // REVIEW round-2 (Low): snapshot the two longs under the lock, then read OUTSIDE it in one bulk
+    // read instead of one pread per record while holding the monitor — the committed byte range
+    // [HEADER_SIZE, snapshotDataEnd) is immutable (append-only), so reading it lock-free is safe
+    // regardless of what a concurrent append does past that point.
+    long snapshotRecordCount;
+    long snapshotDataEnd;
+    synchronized (this) {
+      snapshotRecordCount = recordCount;
+      snapshotDataEnd = dataEndOffset;
     }
+    if (snapshotRecordCount == 0) {
+      return List.of();
+    }
+    long length = snapshotDataEnd - HEADER_SIZE;
+    if (length < 0 || length > Integer.MAX_VALUE - 16) {
+      throw new IllegalStateException(
+          "rebuildPeaksAt: committed data (" + length + " bytes) is out of this method's bound");
+    }
+    byte[] buf;
+    try {
+      buf = readFully(data, HEADER_SIZE, (int) length);
+    } catch (IOException e) {
+      throw new UncheckedIOException("rebuildPeaksAt: failed to re-read ctx-ranges.bin", e);
+    }
+    List<MithrilMmr.Peak> rebuilt = List.of();
+    int pos = 0;
+    for (long i = 0; i < snapshotRecordCount; i++) {
+      long start = readLongBE(buf, pos);
+      int rootLen = buf[pos + 8] & 0xFF;
+      if (start >= prefixEnd) {
+        break; // records are ascending by start — nothing further can satisfy start < prefixEnd
+      }
+      byte[] root = java.util.Arrays.copyOfRange(buf, pos + 9, pos + 9 + rootLen);
+      rebuilt = MithrilMmr.appendLeaves(rebuilt, List.of(mapLeaf(start, root)));
+      pos += 9 + rootLen;
+    }
+    return toStorePeaks(rebuilt);
+  }
+
+  /**
+   * The master-map leaf {@link #append} would compute for this range — {@code
+   * Blake2s256(ASCII "{start}-{end}" || root)} — exposed read-only (no store I/O, no state) for
+   * real-data vector tests that check one isolated historical range's leaf against a published
+   * proof without replaying an entire from-genesis history: the frozen interface's exact {@code
+   * start == settledEnd()} append contract (round-2 architect decision item 1) makes driving a real
+   * store to an arbitrary mainnet-scale {@code start} (e.g. block 14,022,495) via actual {@link
+   * #append}/{@link #appendEmpty} calls impractical for a unit test, even though the leaf formula
+   * itself — what this method isolates — is exactly what is under test.
+   */
+  static byte[] mapLeafFor(long start, byte[] root) {
+    return mapLeaf(start, root);
+  }
+
+  /**
+   * Bag an already-rebuilt peak list — e.g. {@link #rebuildPeaksAt}'s result — into one root, via
+   * {@link MithrilMmr#bag} (round-2 item 5: no duplicated bag loop). Package-private: {@link
+   * CtxMessageBuilder} uses this to finish a root for a beacon below the live settled frontier,
+   * where {@link #rootWithTail} would otherwise silently bag the CURRENT (too-far-advanced) peaks.
+   */
+  static byte[] bag(List<Peak> peaksToBag) {
+    return MithrilMmr.bag(toMithrilPeaks(peaksToBag));
   }
 
   @Override
@@ -299,42 +547,34 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
 
   // ---- internals --------------------------------------------------------------------------
 
-  private long lastAppendedStart() throws IOException {
-    long offset = HEADER_SIZE + (recordCount - 1) * (long) RECORD_SIZE;
-    return RangeRoot.decode(readFully(data, offset, RECORD_SIZE)).start();
-  }
-
-  /** {@code Blake2s256(ASCII "{start}-{end}" ‖ root)} — the master-map leaf (class Javadoc). */
+  /** {@code Blake2s256(ASCII "{start}-{end}" ‖ root)} — the master-map leaf (frozen interface). */
   private static byte[] mapLeaf(long start, byte[] root) {
     String key = start + "-" + (start + BLOCK_RANGE_LENGTH);
     return Blake2s.hash256(key.getBytes(StandardCharsets.US_ASCII), root);
   }
 
-  /** The equal-height peak merge, identical in shape to {@link MithrilMmr#computeRoot}'s loop. */
-  private static void mergeLeaf(Deque<Peak> peaks, byte[] leafNode) {
-    Peak cur = new Peak(0, leafNode);
-    while (!peaks.isEmpty() && peaks.peekLast().height() == cur.height()) {
-      Peak left = peaks.removeLast();
-      cur = new Peak(cur.height() + 1, Blake2s.hash256(left.root(), cur.root()));
+  private static List<Peak> toStorePeaks(List<MithrilMmr.Peak> mmrPeaks) {
+    List<Peak> converted = new ArrayList<>(mmrPeaks.size());
+    for (MithrilMmr.Peak p : mmrPeaks) {
+      converted.add(new Peak(p.height(), p.node()));
     }
-    peaks.addLast(cur);
+    return List.copyOf(converted);
   }
 
-  /** Bag the given peaks (left-to-right) right-to-left as {@code Blake2s256(right || left)}. */
-  private static byte[] bagPeaks(Deque<Peak> peaksToBag) {
-    if (peaksToBag.size() == 1) {
-      return peaksToBag.peekFirst().root();
+  private static List<MithrilMmr.Peak> toMithrilPeaks(List<Peak> storePeaks) {
+    List<MithrilMmr.Peak> converted = new ArrayList<>(storePeaks.size());
+    for (Peak p : storePeaks) {
+      converted.add(new MithrilMmr.Peak(p.height(), p.root()));
     }
-    Deque<byte[]> bag = new ArrayDeque<>();
-    for (Peak p : peaksToBag) {
-      bag.addLast(p.root());
+    return List.copyOf(converted);
+  }
+
+  private static long readLongBE(byte[] buf, int offset) {
+    long v = 0;
+    for (int i = 0; i < 8; i++) {
+      v = (v << 8) | (buf[offset + i] & 0xFFL);
     }
-    while (bag.size() > 1) {
-      byte[] right = bag.removeLast();
-      byte[] left = bag.removeLast();
-      bag.addLast(Blake2s.hash256(right, left));
-    }
-    return bag.removeLast();
+    return v;
   }
 
   private static void writeFully(java.nio.channels.FileChannel ch, long offset, byte[] bytes)
@@ -376,5 +616,13 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
     }
     Files.move(
         tmp, checkpointPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+  }
+
+  private static void closeQuietly(java.nio.channels.FileChannel ch, Throwable primary) {
+    try {
+      ch.close();
+    } catch (IOException closeFailure) {
+      primary.addSuppressed(closeFailure);
+    }
   }
 }

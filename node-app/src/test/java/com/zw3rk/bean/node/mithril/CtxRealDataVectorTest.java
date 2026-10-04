@@ -22,13 +22,11 @@ import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
 /**
  * <b>Plan §5 MW3 gate:</b> the real mainnet range {@code [14022495,14022510)} and the Byron range
@@ -54,13 +52,19 @@ import org.junit.jupiter.api.io.TempDir;
  *
  * <p>This test does <b>not</b> attempt the full 927,755-leaf master root (that needs the whole
  * chain's history — {@code HistoryBackfill}, MW4); it reproduces the one sub-root each published
- * proof names, plus (via {@link TxRangeRootStoreFile#peaks()} after a single {@code append}) the
- * one master-map leaf that range contributes, both independently verifiable facts about real
- * mainnet data.
+ * proof names, plus (via {@link TxRangeRootStoreFile#mapLeafFor}) the one master-map leaf that
+ * range contributes, both independently verifiable facts about real mainnet data.
+ *
+ * <p><b>Round-2 note:</b> this no longer drives a real, persisted {@link TxRangeRootStoreFile}
+ * through {@link TxRangeRootStoreFile#append} for these ranges: the frozen interface's v2 append
+ * contract (round-2 architect decision item 1) requires {@code start == settledEnd()} exactly, so a
+ * fresh store could only reach a mainnet-scale {@code start} like 14,022,495 by replaying ~934,833
+ * {@code appendEmpty} windows first — not what this test is for. {@link
+ * TxRangeRootStoreFile#mapLeafFor} isolates the exact same leaf formula {@link
+ * TxRangeRootStoreFile#append} uses internally without that replay; {@code
+ * TxRangeRootStoreFileTest} separately covers the stateful append/checkpoint/peaks machinery.
  */
 final class CtxRealDataVectorTest {
-
-  private static final int NETWORK_MAGIC = 764824073; // mainnet
 
   private record Tx(long blockHeight, String txHashHex) {}
 
@@ -125,8 +129,7 @@ final class CtxRealDataVectorTest {
   }
 
   @Test
-  void mainnetRangeReproducesThePublishedSubRootAndMasterLeaf(@TempDir Path dir)
-      throws IOException {
+  void mainnetRangeReproducesThePublishedSubRootAndMasterLeaf() throws IOException {
     List<Tx> txs = loadKoiosTxs("/mithril/ctx-real-data/koios-block-txs-14022495-14022509.json");
     List<BlockSource> blocks = toBlockSources(txs, 14022495, 14022510);
 
@@ -140,20 +143,16 @@ final class CtxRealDataVectorTest {
         "40a7ca56798b3c7f40a0024fc59395d0ee0fb70ff3ad502574c38648e4112be7",
         HexFormat.of().formatHex(subRoot));
 
-    try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
-      store.append(14022495, subRoot);
-      List<TxRangeRootStore.Peak> peaks = store.peaks();
-      assertEquals(1, peaks.size());
-      // The master-map leaf TxRangeRootStoreFile computed for this one range must equal the
-      // published master leaf at MMR position 1855486 (mainnet-proof-ctx-...json, DRAFT §1.3).
-      assertEquals(
-          "b67b84bd262b00c876da0d50831a504194c0e888fa3ab366ea303b5634082d38",
-          HexFormat.of().formatHex(peaks.get(0).root()));
-    }
+    // The master-map leaf TxRangeRootStoreFile#append would compute for this one range must equal
+    // the published master leaf at MMR position 1855486 (mainnet-proof-ctx-...json, DRAFT §1.3).
+    byte[] masterLeaf = TxRangeRootStoreFile.mapLeafFor(14022495, subRoot);
+    assertEquals(
+        "b67b84bd262b00c876da0d50831a504194c0e888fa3ab366ea303b5634082d38",
+        HexFormat.of().formatHex(masterLeaf));
   }
 
   @Test
-  void byronRangeReproducesThePublishedSubRootAndMasterLeaf(@TempDir Path dir) throws IOException {
+  void byronRangeReproducesThePublishedSubRootAndMasterLeaf() throws IOException {
     List<Tx> txs = loadKoiosTxs("/mithril/ctx-real-data/koios-byron-block-txs-1500000.json");
     List<BlockSource> blocks = toBlockSources(txs, 1500000, 1500015);
 
@@ -167,13 +166,9 @@ final class CtxRealDataVectorTest {
         "32793c8e82d1f36207e5b693f6141f36fab4b1ac28b45f3325432ea6a7424d86",
         HexFormat.of().formatHex(subRoot));
 
-    try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
-      store.append(1500000, subRoot);
-      List<TxRangeRootStore.Peak> peaks = store.peaks();
-      assertEquals(1, peaks.size());
-      assertEquals(
-          "8dc6c8495f81a4a4c4fbd759316369d8c4df497c3434f3460e0624e5dfdadb46",
-          HexFormat.of().formatHex(peaks.get(0).root()));
-    }
+    byte[] masterLeaf = TxRangeRootStoreFile.mapLeafFor(1500000, subRoot);
+    assertEquals(
+        "8dc6c8495f81a4a4c4fbd759316369d8c4df497c3434f3460e0624e5dfdadb46",
+        HexFormat.of().formatHex(masterLeaf));
   }
 }
