@@ -17,116 +17,77 @@
 package com.zw3rk.bean.node.mithril;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Map;
-import java.util.TreeMap;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
  * THE MW5 real-data acceptance gate (plan §5 MW5 "CDB root == published for beacon (659, 9233) from
- * the saved digest list"; H2). Loads the real mainnet digest list fetched read-only 2026-10-04 (the
- * 27,702 {@code {immutable_file_name, digest}} entries for files {@code [00000,09233]}, {@code
- * scratchpad/grok/data/mithril/mainnet-cdb-digests-latest.json}) into a fresh {@link
- * FileImmutableDigestCache} via {@link ImmutableDigestCache#append} exactly as {@link
- * IncrementalTrioDigester} would (one {@link ImmutableDigestCache.Trio} per file number, in order),
- * then asserts {@link ImmutableDigestCache#merkleRoot} for file 9233 reproduces the real
- * aggregator's certified {@code cardano_database_merkle_root} for beacon {@code (epoch 659,
- * immutable_file_number 9233)} ({@code scratchpad/grok/data/mithril/mainnet-cert-cdb-9233.json}).
+ * the saved digest list"; H2). Loads the committed {@link MithrilTestVectors#cdb9233()} vector —
+ * the real mainnet {@code cardano-database} digest list for beacon {@code (epoch 659,
+ * immutable_file_number 9233)}, 27,702 {@code (number, path)}-ordered {@code
+ * lowercase_hex(SHA-256(file))} entries, three per sealed immutable file ({@code .chunk < .primary
+ * < .secondary}) — into a fresh {@link FileImmutableDigestCache} via {@link
+ * ImmutableDigestCache#append} exactly as {@link IncrementalTrioDigester} would (one {@link
+ * ImmutableDigestCache.Trio} per file number, in order), then asserts {@link
+ * ImmutableDigestCache#merkleRoot} for file 9233 reproduces the real aggregator's certified {@code
+ * cardano_database_merkle_root} the vector carries.
  *
  * <p>This proves the cache's wire format, append sequencing, and {@link MithrilMmr} wiring against
  * real chain data end-to-end — the complement to {@link FileImmutableDigestCacheTest}'s synthetic
- * unit coverage. It does not exercise {@link IncrementalTrioDigester}'s block reconstruction (no
- * real mainnet block bytes are available in this environment — see that class's test for the
- * synthetic/real-preview-fixture coverage it does have).
+ * unit coverage. It does not itself exercise {@link IncrementalTrioDigester}'s block
+ * <i>reconstruction</i> (building a trio from bean's own block bytes rather than an already-known
+ * digest list) — see {@link IncrementalTrioDigesterMainnetRealDataTest} for that real-data gate
+ * (added in the supervisor rework round, 2026-10-04; real block bytes are available for it, fetched
+ * from the public Mithril CDN, but kept scratchpad-only since the ~36 MB of real {@code .chunk}
+ * bytes it needs are not vendored into the repo — see that class's own javadoc).
  *
- * <p>Per {@code CLAUDE-AGENT-RULES.md} / the plan's "real-data evidence (read-only)": reads the
- * saved aggregator responses directly from the scratchpad copy rather than vendoring them into the
- * repo (MW6 owns turning these into committed {@code src/test/resources/mithril/vectors/*} fixtures
- * — plan §5 MW6); until that lands, this test skips (does not fail) when the scratchpad path is
- * unavailable, exactly as the H1 gate test for MW2's CSD root does for its own saved fixture.
+ * <p>Unlike the original round of this test (which read the saved aggregator responses directly
+ * from a per-machine scratchpad path and skipped via {@code assumeTrue} when absent, per {@code
+ * CLAUDE-AGENT-RULES.md} / the plan's "real-data evidence (read-only)"), this gate now reads the
+ * vectors MW6 committed to {@code src/test/resources/mithril/vectors/} ({@code 2843abe19}), so it
+ * runs unconditionally — on every machine and in CI, not only on the box that fetched the data.
  */
 final class FileImmutableDigestCacheMainnetRealDataTest {
 
-  private static final Path DIGESTS_JSON =
-      Path.of(
-          "/private/tmp/claude-501/-Users-angerman-Projects-iohk-cardano-bean"
-              + "/5a269f82-f076-47d7-b2e0-64e2ec9c5f3e/scratchpad/grok/data/mithril"
-              + "/mainnet-cdb-digests-latest.json");
-  private static final Path CERT_JSON =
-      Path.of(
-          "/private/tmp/claude-501/-Users-angerman-Projects-iohk-cardano-bean"
-              + "/5a269f82-f076-47d7-b2e0-64e2ec9c5f3e/scratchpad/grok/data/mithril"
-              + "/mainnet-cert-cdb-9233.json");
-  private static final long BEACON_IMMUTABLE_FILE_NUMBER = 9233;
   private static final int MAGIC = 764824073; // mainnet
 
   @Test
   void cdbRootFromTheSavedMainnetDigestListMatchesTheCertifiedRootForBeacon659_9233(
       @TempDir Path dir) throws IOException {
-    assumeTrue(
-        Files.exists(DIGESTS_JSON) && Files.exists(CERT_JSON),
-        "scratchpad real-data fixtures not present on this machine — see class javadoc");
-
-    List<CardanoDatabaseDigests.Entry> entries =
-        CardanoDatabaseDigests.parse(Files.readAllBytes(DIGESTS_JSON));
-    // Group the flat entry list into one Trio per immutable-file number — exactly the shape
-    // IncrementalTrioDigester hands to ImmutableDigestCache#append, just sourced from the saved
-    // digest list instead of a live reconstruction.
-    Map<Long, byte[][]> byNumber = new TreeMap<>(); // [chunk, primary, secondary]
-    for (CardanoDatabaseDigests.Entry e : entries) {
-      byte[][] slot = byNumber.computeIfAbsent(e.number(), k -> new byte[3][]);
-      int idx = kindIndex(e.fileName());
-      slot[idx] = HexFormat.of().parseHex(e.digestHex());
-    }
+    MithrilTestVectors.CdbVector v = MithrilTestVectors.cdb9233();
+    assertEquals(659L, v.epoch());
+    assertEquals(9233L, v.immutableFileNumber());
+    List<String> digests = v.digestsInOrder();
     assertEquals(
-        BEACON_IMMUTABLE_FILE_NUMBER + 1,
-        byNumber.size(),
-        "expected a contiguous run of files [0, " + BEACON_IMMUTABLE_FILE_NUMBER + "]");
+        (v.immutableFileNumber() + 1) * 3,
+        digests.size(),
+        "expected 3 digests per file for a contiguous run of files [0, "
+            + v.immutableFileNumber()
+            + "]");
 
     try (FileImmutableDigestCache cache = FileImmutableDigestCache.open(dir, MAGIC)) {
-      for (Map.Entry<Long, byte[][]> e : byNumber.entrySet()) {
-        byte[][] slot = e.getValue();
-        cache.append(e.getKey(), new ImmutableDigestCache.Trio(slot[0], slot[1], slot[2]));
+      HexFormat hex = HexFormat.of();
+      for (long fileNo = 0; fileNo <= v.immutableFileNumber(); fileNo++) {
+        int base = (int) (fileNo * 3); // the vector is already (number, path) ordered — see javadoc
+        cache.append(
+            fileNo,
+            new ImmutableDigestCache.Trio(
+                hex.parseHex(digests.get(base)),
+                hex.parseHex(digests.get(base + 1)),
+                hex.parseHex(digests.get(base + 2))));
       }
-      assertEquals(BEACON_IMMUTABLE_FILE_NUMBER + 1, cache.contiguousFrom0());
+      assertEquals(v.immutableFileNumber() + 1, cache.contiguousFrom0());
 
-      byte[] root = cache.merkleRoot(BEACON_IMMUTABLE_FILE_NUMBER);
-      String rootHex = HexFormat.of().formatHex(root);
-
-      String certifiedRoot = certifiedMerkleRoot();
+      byte[] root = cache.merkleRoot(v.immutableFileNumber());
       assertEquals(
-          certifiedRoot, rootHex, "CDB root must equal the certified root for (659, 9233)");
+          v.expectedMerkleRootHex(),
+          hex.formatHex(root),
+          "CDB root must equal the certified root for (659, " + v.immutableFileNumber() + ")");
     }
-  }
-
-  private static int kindIndex(String fileName) {
-    if (fileName.endsWith(".chunk")) {
-      return 0;
-    }
-    if (fileName.endsWith(".primary")) {
-      return 1;
-    }
-    if (fileName.endsWith(".secondary")) {
-      return 2;
-    }
-    throw new IllegalArgumentException("unrecognised immutable file name: " + fileName);
-  }
-
-  @SuppressWarnings("unchecked")
-  private static String certifiedMerkleRoot() throws IOException {
-    String json = Files.readString(CERT_JSON, StandardCharsets.UTF_8);
-    Map<String, Object> cert = (Map<String, Object>) DiagnosticsJson.parse(json);
-    Map<String, Object> protocolMessage = (Map<String, Object>) cert.get("protocol_message");
-    Map<String, Object> parts = (Map<String, Object>) protocolMessage.get("message_parts");
-    return (String) parts.get("cardano_database_merkle_root");
   }
 }
