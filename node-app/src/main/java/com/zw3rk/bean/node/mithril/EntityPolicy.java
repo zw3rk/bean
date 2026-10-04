@@ -16,10 +16,19 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.System.Logger.Level;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -146,21 +155,52 @@ public final class EntityPolicy {
   private final Map<SignedEntityKind, EntityState> entities = new EnumMap<>(SignedEntityKind.class);
   private final ConcurrentHashMap<String, Instant> lastAttemptAt = new ConcurrentHashMap<>();
 
-  /** Production entry point: real clock, the default doubling backoff, the default re-enable N. */
+  /** {@code null} for an in-memory-only policy (no persistence); see the "Persistence" section. */
+  private final Path policyDir;
+
+  private final Object persistLock = new Object();
+
+  /** Production entry point, no persistence: see {@link #EntityPolicy(BeaconLedger, Path)}. */
   public EntityPolicy(BeaconLedger ledger) {
     this(
         ledger,
         Clock.systemUTC(),
         EntityPolicy::defaultBackoffSeconds,
-        DEFAULT_CLEAN_MATCHES_TO_REENABLE);
+        DEFAULT_CLEAN_MATCHES_TO_REENABLE,
+        null);
   }
 
-  /** Full constructor — package-visible so tests can inject a fixed clock and backoff function. */
+  /**
+   * Production entry point with persistence (plan §8 item 7: "the policy state ... is persisted
+   * beside the ledger under {@code <db>/mithril}"): real clock, the default doubling backoff, the
+   * default re-enable N, state loaded from and saved under {@code policyDir} — a sibling of {@link
+   * FileBeaconLedger}'s own {@code ledger} directory, e.g. {@code <db>/mithril/policy}.
+   */
+  public EntityPolicy(BeaconLedger ledger, Path policyDir) {
+    this(
+        ledger,
+        Clock.systemUTC(),
+        EntityPolicy::defaultBackoffSeconds,
+        DEFAULT_CLEAN_MATCHES_TO_REENABLE,
+        Objects.requireNonNull(policyDir, "policyDir"));
+  }
+
+  /** Package-visible so tests can inject a fixed clock and backoff function, no persistence. */
   EntityPolicy(
       BeaconLedger ledger,
       Clock clock,
       IntUnaryOperator backoffSecondsByAttempt,
       int cleanMatchesToReenable) {
+    this(ledger, clock, backoffSecondsByAttempt, cleanMatchesToReenable, null);
+  }
+
+  /** Full constructor — package-visible so tests can inject a fixed clock, backoff, and N too. */
+  EntityPolicy(
+      BeaconLedger ledger,
+      Clock clock,
+      IntUnaryOperator backoffSecondsByAttempt,
+      int cleanMatchesToReenable,
+      Path policyDir) {
     this.ledger = Objects.requireNonNull(ledger, "ledger");
     this.clock = Objects.requireNonNull(clock, "clock");
     this.backoffSecondsByAttempt =
@@ -170,8 +210,151 @@ public final class EntityPolicy {
           "cleanMatchesToReenable must be >= 1, got " + cleanMatchesToReenable);
     }
     this.cleanMatchesToReenable = cleanMatchesToReenable;
+    this.policyDir = policyDir;
     for (SignedEntityKind kind : SignedEntityKind.values()) {
       entities.put(kind, new EntityState());
+    }
+    if (policyDir != null) {
+      loadPersistedState();
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Persistence (plan §8 item 7: "the policy state (disabled flags, consecutive counts) is
+  // persisted beside the ledger under <db>/mithril").
+  //
+  // Unlike FileBeaconLedger's growing append-only log, this state is a handful of fixed records
+  // (one per SignedEntityKind) that change rarely, so it is kept as a single small FULL SNAPSHOT,
+  // rewritten via a temp file + atomic move on every mutation (the same durable-rename technique
+  // FileBeaconLedger's own truncateTornTail uses, REVIEW round-4) rather than an append log: at
+  // every instant a reader sees either the complete old snapshot or the complete new one, never a
+  // partial write, with no torn-tail recovery logic needed at all. lastAttemptAt (the backoff
+  // window) is deliberately NOT part of this snapshot -- plan §8 item 7 scopes persistence to
+  // "disabled flags, consecutive counts"; the backoff window stays process-lifetime-only exactly as
+  // documented in the class javadoc (a restart never deadlocks a beacon waiting out a backoff it
+  // can no longer remember starting).
+  // ---------------------------------------------------------------------------------------------
+
+  private static final String STATE_FILE_NAME = "state.log";
+  private static final String STATE_FIELD_SEPARATOR = " ";
+
+  /**
+   * Rewrite {@link #policyDir}'s state file with every entity's current state (one line per {@link
+   * SignedEntityKind}, enum order): {@code <wire tag> <disabled> <origin|NONE> <consecutive500>
+   * <cleanShadowMatches> <base64(reason)>}. A no-op when {@link #policyDir} is {@code null}
+   * (in-memory-only mode). Called after every state-mutating method
+   * ({@link #disableInternal}/{@link #enable}/{@link #onHttpStatus}/{@link #onShadowResult}).
+   */
+  private void persistState() {
+    if (policyDir == null) {
+      return;
+    }
+    synchronized (persistLock) {
+      StringBuilder sb = new StringBuilder();
+      for (SignedEntityKind kind : SignedEntityKind.values()) {
+        EntityState state = entities.get(kind);
+        sb.append(kind.wireTag())
+            .append(STATE_FIELD_SEPARATOR)
+            .append(state.disabled)
+            .append(STATE_FIELD_SEPARATOR)
+            .append(state.disableOrigin == null ? "NONE" : state.disableOrigin.name())
+            .append(STATE_FIELD_SEPARATOR)
+            .append(state.consecutive500.get())
+            .append(STATE_FIELD_SEPARATOR)
+            .append(state.cleanShadowMatches.get())
+            .append(STATE_FIELD_SEPARATOR)
+            .append(
+                Base64.getEncoder()
+                    .encodeToString(state.disabledReason.getBytes(StandardCharsets.UTF_8)))
+            .append(System.lineSeparator());
+      }
+      try {
+        Files.createDirectories(policyDir);
+        Path tmp = policyDir.resolve(STATE_FILE_NAME + ".tmp");
+        Files.writeString(
+            tmp,
+            sb,
+            StandardCharsets.UTF_8,
+            StandardOpenOption.CREATE,
+            StandardOpenOption.TRUNCATE_EXISTING,
+            StandardOpenOption.WRITE,
+            StandardOpenOption.DSYNC);
+        Files.move(
+            tmp,
+            policyDir.resolve(STATE_FILE_NAME),
+            StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING);
+      } catch (IOException e) {
+        throw new UncheckedIOException(
+            "failed to persist Mithril entity policy state under " + policyDir, e);
+      }
+    }
+  }
+
+  /**
+   * Load {@link #policyDir}'s state file into {@link #entities}, if it exists. Missing is normal
+   * (first boot) and leaves every entity at its freshly-constructed default (enabled, zero
+   * counters). A row that fails to parse, or the wrong number of rows, is corruption, not an
+   * in-flight write (this file is only ever replaced via a whole-file atomic move, never appended
+   * to or truncated in place — see {@link #persistState}), so it is loud ({@link
+   * IllegalStateException}) rather than silently discarding policy state the way {@link
+   * FileBeaconLedger} tolerates a genuinely in-flight torn last line.
+   *
+   * <p><b>Defence in depth for MSD.</b> {@link #disableInternal} already refuses to ever disable
+   * {@link SignedEntityKind#MITHRIL_STAKE_DISTRIBUTION} on the <em>write</em> path; this guards the
+   * <em>read</em> path too (a hand-edited or bit-flipped file) by simply never applying a disabled
+   * row for MSD, logging a warning instead of trusting it.
+   */
+  private void loadPersistedState() {
+    Path stateFile = policyDir.resolve(STATE_FILE_NAME);
+    if (!Files.exists(stateFile)) {
+      return;
+    }
+    List<String> lines;
+    try {
+      lines = Files.readAllLines(stateFile, StandardCharsets.UTF_8);
+    } catch (IOException e) {
+      throw new UncheckedIOException(
+          "failed to read the Mithril entity policy state at " + stateFile, e);
+    }
+    for (String line : lines) {
+      if (line.isBlank()) {
+        continue;
+      }
+      String[] fields = line.split(STATE_FIELD_SEPARATOR, 6);
+      if (fields.length != 6) {
+        throw new IllegalStateException(
+            "corrupt Mithril entity policy state at " + stateFile + ": " + line);
+      }
+      SignedEntityKind kind =
+          SignedEntityKind.fromWireTag(fields[0])
+              .orElseThrow(
+                  () ->
+                      new IllegalStateException(
+                          "corrupt Mithril entity policy state at "
+                              + stateFile
+                              + ": unknown entity kind "
+                              + fields[0]));
+      boolean disabled = Boolean.parseBoolean(fields[1]);
+      DisableOrigin origin = fields[2].equals("NONE") ? null : DisableOrigin.valueOf(fields[2]);
+      int consecutive500 = Integer.parseInt(fields[3]);
+      int cleanShadowMatches = Integer.parseInt(fields[4]);
+      String reason = new String(Base64.getDecoder().decode(fields[5]), StandardCharsets.UTF_8);
+
+      if (disabled && kind == SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION) {
+        LOG.log(
+            Level.WARNING,
+            "mithril: ignoring a persisted disabled=true row for MithrilStakeDistribution at "
+                + stateFile
+                + " -- MSD is never disabled (plan section 2 decision 5)");
+        continue;
+      }
+      EntityState state = entities.get(kind);
+      state.disabled = disabled;
+      state.disableOrigin = origin;
+      state.disabledReason = reason;
+      state.consecutive500.set(consecutive500);
+      state.cleanShadowMatches.set(cleanShadowMatches);
     }
   }
 
@@ -276,6 +459,10 @@ public final class EntityPolicy {
       // class-level rationale above.
       state.consecutive500.set(0);
     }
+    // Persist unconditionally: the consecutive500 count itself is part of plan §8 item 7's
+    // "consecutive counts" and must survive a restart even on a tick that does NOT cross the
+    // disable threshold (a threshold-crossing call also persists again via autoDisable, harmlessly).
+    persistState();
   }
 
   /**
@@ -301,6 +488,10 @@ public final class EntityPolicy {
         enable(kind, clean + " consecutive clean shadow matches");
       }
     }
+    // Persist unconditionally, same reasoning as onHttpStatus: cleanShadowMatches must survive a
+    // restart even on a tick that does not cross the re-enable threshold (a threshold-crossing call
+    // also persists again via enable()/autoDisable(), harmlessly).
+    persistState();
   }
 
   /**
@@ -364,6 +555,7 @@ public final class EntityPolicy {
       LOG.log(
           Level.WARNING, "mithril: disabling " + kind.wireTag() + " (" + origin + "): " + reason);
     }
+    persistState();
   }
 
   /** Re-enable {@code kind} (manual operator action, or N clean matches) and reset its counters. */
@@ -378,5 +570,6 @@ public final class EntityPolicy {
     if (wasDisabled) {
       LOG.log(Level.INFO, "mithril: re-enabling " + kind.wireTag() + ": " + reason);
     }
+    persistState();
   }
 }
