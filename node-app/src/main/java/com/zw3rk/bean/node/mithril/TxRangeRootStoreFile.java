@@ -315,8 +315,14 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
    * through {@link MithrilMmr#appendLeaves}, and writes a fresh checkpoint whose {@code settledEnd}
    * is the last surviving record's {@code end} (0 if none) — a lower bound only, never
    * upward-adjusted (an empty window beyond the last record is unrecoverable from the data file
-   * alone). Not reachable from {@link #open} and never invoked automatically; a caller runs this
-   * only after {@link #open} has refused.
+   * alone). A record whose {@code start} is not {@code BLOCK_RANGE_LENGTH}-aligned or lies below
+   * the previous record's end is treated as the start of the undecodable span. Not reachable from
+   * {@link #open} and never invoked automatically; a caller runs this only after {@link #open} has
+   * refused.
+   *
+   * <p><b>Limit:</b> the format has no per-record CRC, so a full-length record whose root bytes are
+   * torn is accepted as a valid record. The guard is the S3 check of the full root against a
+   * certificate, not this method.
    *
    * @throws IOException if {@code ctx-ranges.bin} itself does not exist or its header fails to
    *     validate — rebuild recovers a corrupt/missing checkpoint or an over-long uncommitted tail,
@@ -358,6 +364,15 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
             try {
               record = RangeRoot.decode(recordBytes);
             } catch (IllegalArgumentException ignored) {
+              record = null;
+            }
+            // A decodable record must also sit on the window grid and strictly above the previous
+            // record's end: otherwise the Checkpoint constructor would throw (unaligned) or
+            // settledEnd would move backwards and break the ascending order rebuildPeaksAt relies
+            // on. Such a record starts the undecodable span (logged and truncated below).
+            if (record != null
+                && (record.start() % BLOCK_RANGE_LENGTH != 0
+                    || record.start() < settledEndRebuilt)) {
               record = null;
             }
           }

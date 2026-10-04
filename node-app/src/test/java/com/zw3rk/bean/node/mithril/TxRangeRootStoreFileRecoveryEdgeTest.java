@@ -80,4 +80,40 @@ final class TxRangeRootStoreFileRecoveryEdgeTest {
           TxRangeRootStore.HEADER_SIZE + 3L * TxRangeRootStore.RECORD_SIZE, Files.size(dataFile));
     }
   }
+
+  @Test
+  void rebuildTruncatesAtARecordWhoseStartIsNotGridAligned(@TempDir Path dir) throws IOException {
+    twoCommittedRecords(dir);
+    Path dataFile = dir.resolve("ctx-ranges.bin");
+    appendRaw(dataFile, new TxRangeRootStore.RangeRoot(20, hash(3)).encode()); // 20 % 15 != 0
+    Files.delete(dir.resolve("ctx-ranges.ckpt"));
+
+    for (int run = 0; run < 2; run++) { // a second rebuild must work too, not fail the same way
+      try (TxRangeRootStoreFile rebuilt = TxRangeRootStoreFile.rebuild(dir, MAGIC)) {
+        assertEquals(30L, rebuilt.settledEnd());
+      }
+    }
+    assertEquals(
+        TxRangeRootStore.HEADER_SIZE + 2L * TxRangeRootStore.RECORD_SIZE, Files.size(dataFile));
+    try (TxRangeRootStoreFile reopened = TxRangeRootStoreFile.open(dir, MAGIC)) {
+      assertEquals(30L, reopened.settledEnd());
+    }
+  }
+
+  @Test
+  void rebuildTruncatesAtARecordThatIsNotAboveThePreviousRecordsEnd(@TempDir Path dir)
+      throws IOException {
+    twoCommittedRecords(dir);
+    Path dataFile = dir.resolve("ctx-ranges.bin");
+    // Aligned but start 15 < previous end 30: would move settledEnd backwards.
+    appendRaw(dataFile, new TxRangeRootStore.RangeRoot(15, hash(3)).encode());
+    Files.delete(dir.resolve("ctx-ranges.ckpt"));
+
+    try (TxRangeRootStoreFile rebuilt = TxRangeRootStoreFile.rebuild(dir, MAGIC)) {
+      assertEquals(30L, rebuilt.settledEnd());
+      assertEquals(1, rebuilt.peaks().size());
+    }
+    assertEquals(
+        TxRangeRootStore.HEADER_SIZE + 2L * TxRangeRootStore.RECORD_SIZE, Files.size(dataFile));
+  }
 }
