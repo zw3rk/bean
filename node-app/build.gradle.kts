@@ -133,6 +133,10 @@ tasks.test {
     // segments) from outside the repo — the bytes are never committed. Forward the pointer so the
     // test can find it; without it the test self-skips.
     System.getProperty("bean.evidence.dir")?.let { systemProperty("bean.evidence.dir", it) }
+    // Mithril local-only real-data gates (opt-in, no default; see the mithril test package-info).
+    System.getProperty("cardano.bean.mithril.realdata.dir")?.let {
+        systemProperty("cardano.bean.mithril.realdata.dir", it)
+    }
     // The boot-harness tests boot the REAL node, which calls NativeCrypto.requireLibsodiumEd25519()
     // exactly as production does. Ed25519 latches its verification backend on FIRST USE and then
     // refuses to swap it (CRY-1), and the default backend is the BouncyCastle lambda — so whichever
