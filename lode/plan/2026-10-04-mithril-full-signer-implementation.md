@@ -1,0 +1,158 @@
+# Mithril full signer support — implementation plan (2026-10-04)
+
+**Status:** approved design, ready for implementation by parallel agents.
+**Inputs:** `lode/research/mithril/2026-10-04-full-signer-plan-draft.md` (research + draft, "DRAFT"),
+`lode/research/mithril/2026-10-04-full-signer-plan-review.md` (independent review, "REVIEW", verdict *sound with
+changes*). Section references like "DRAFT §3.2" or "REVIEW H2" point into those files.
+**Upstream pin:** Mithril `2630.1-hotfix`, commit `3f6cb73f491eb3195d02318643e40836fb093acc` (aggregator 0.9.22,
+signer 1.1.9, openapi 0.1.68) — what `release-mainnet` and `release-preprod` run. pallas `v1.3.0`.
+
+## 1. Goal and scope
+
+Bean signs **every signed entity type the mainnet aggregator opens**:
+
+| Entity | Today (node-1) | Target |
+|---|---|---|
+| MithrilStakeDistribution (MSD) | signing, accepted (e658, e659) | unchanged; seed-part fixes only |
+| CardanoStakeDistribution (CSD) | not implemented | sign, once per epoch |
+| CardanoTransactions (CTx) | not implemented | sign, every 30 blocks (`step 30`, `security_parameter 100`) |
+| CardanoDatabase (CDB) | implemented, skipped (snapshot store lacks genesis) | sign, every sealed immutable file |
+
+Out of scope: `CardanoImmutableFilesFull` (no longer signed on mainnet — closes OQ-2),
+`CardanoBlocksTransactions` (preprod/preview only; the range store is versioned so a second leaf kind can be
+added later), DMQ signature diffusion.
+
+## 2. Owner decisions (2026-10-04)
+
+1. **History for a snapshot-booted node:** one verified streaming pass over Mithril's own immutable archives
+   (DRAFT §4 "Option A"), with REVIEW M1's additions: verify the `.chunk` hash chain from the **configured genesis
+   hash** to bean's own snapshot anchor, and **reconstruct `.primary`/`.secondary` from the chunk bytes and compare**
+   (closes OQ-1a with the Byron trios). Never sign the aggregator's digest list unverified (Option D off).
+2. **Where:** the backfill runs **off-box**. node-1 keeps **digests only** (range-root table ≈37 MB + digest cache
+   ≈0.9 MB); the two small stores are copied to node-1 and **verified there** against certified roots.
+3. **Seed parts:** the certificate / aggregator-recorded values stay primary until the CSD shadow proves bean's
+   mark for ≥ 2 epochs **and** the E+1/E+2 parameter bug (REVIEW M2) is fixed; then local computation is primary
+   with the aggregator value as a cross-check — abstain and alert on mismatch.
+4. **Rollout gates (REVIEW §6.7):** preprod — CSD ≥ 2 epochs byte-exact shadow, CTx ≥ 48 h (~300 certs) ≥ 99 %
+   match with beacon-visible→POST p95 ≤ 30 s, CDB ≥ 4 beacons; then mainnet — one full epoch of byte-exact shadow
+   per entity before enabling it. Zero MSD and forge-path regressions throughout.
+5. **Wrong-message policy (REVIEW M8):** ≤ 3 attempts with backoff per (type, beacon); auto-disable an entity on a
+   shadow MISMATCH or two consecutive 500s on it; re-enable manually or after N clean shadow matches. MSD and
+   forging are never affected.
+
+## 3. Requirements absorbed from the review
+
+- **H1** CSD correctness rests on bean's `mark` == cardano-node's. **Hard gate before any CSD code:** an offline test
+  that bean's mark for epoch 659 equals `mainnet-csd-658.json` (2,673 pools) and the root equals the certificate's.
+- **H2** The CDB digest cache is a correctness requirement (open→seal ≈ 60 s; 232.8 GB cannot be hashed per
+  attempt). The per-beacon ledger must also record lottery-lost and terminal outcomes so nothing is recomputed per
+  tick.
+- **H3** CTx is latency-bound (open→seal 48–114 s): event-driven arming on the volatile tip (≤ 5 s cadence),
+  cached seed parts, and a beacon-visible→POST timer.
+- **M2** Lottery params and local next-protocol-params must come from `/protocol-configuration/{E-1}` (aggregation
+  epoch, E+1 semantics), not `/epoch-settings.signer_registration_protocol` (E+2).
+- **M3** Backfill↔own-store handover happens at a **15-block range boundary**, not a chunk boundary.
+- **M4** The CTx tail must be read from one fork-consistent view of the selected chain.
+- **M5** Keep the full range table; `rebuildPeaksAt(prefixEnd)` lets the shadow verify any past certificate.
+- **M6** CDB/backfill on a node with history truncation (ADR-0020) requires `holdsGenesis()` or the digest cache.
+- **M7** The aggregator buffers `insert or replace` per (type, party): never run two beacons ahead.
+- **M9** Allowed types and CTx config are read per epoch from `/protocol-configuration/{E-1}`.
+- REVIEW §3: per-beacon ledger keyed on the **full beacon** (CDB re-signs `(658,9224)` then `(659,9224)`); one
+  open message at a time in enum order; KES/Mithril key use unchanged (state it in docs).
+
+## 4. Architecture
+
+New code lives in `node-app/src/main/java/com/zw3rk/bean/node/mithril/` unless stated. Each type below is owned
+by exactly one workstream after the interface freeze (§5, S0), so parallel agents never edit the same file.
+
+```
+                      ┌──────────────────────── MithrilSignerLoop (tick / event arm) ───────────────┐
+                      │  for type in enum order: allowed? → beacon? → ledger.handled? → build → sign │
+                      └───────┬───────────────┬──────────────────┬──────────────────┬───────────────┘
+                              │               │                  │                  │
+                MsdMessageBuilder   CsdMessageBuilder   CtxMessageBuilder   CdbMessageBuilder   (EntityMessageBuilder)
+                              │               │                  │                  │
+                         SeedPartsProvider  CsdStakeSource   TxRangeRootStore    ImmutableDigestCache
+                              │               │              + VolatileTxTail     + IncrementalTrioDigester
+                    SignerAggregatorClient    │                  │                  │
+                  (+protocolConfiguration,    │                  └──── HistoryBackfill (off-box tool) ────┘
+                    certificates, cert)       │                          ↑ BlockSource (archives | own store)
+                              │               │
+                       ShadowComparator ──── BeaconLedger (per full beacon: outcome, attempts)
+```
+
+Frozen interfaces (S0):
+
+- **I1** `EntityMessageBuilder` — `SignedEntityKind kind()`, `Optional<Beacon> beaconFor(TimePoint)`,
+  `ProtocolMessage entityParts(Beacon)` (seed parts merged by the loop via `SeedPartsProvider`). New
+  `TickOutcome` values per entity (`*_UNAVAILABLE`, `*_DISABLED`, `SHADOW_ONLY`). `BeaconLedger`:
+  `handled(kind, beaconKey)`, `record(kind, beaconKey, outcome, attempt)`, persisted under `<db>/mithril/ledger`.
+- **I2** `TxRangeRootStore` v1 — file format `ctx-ranges.bin` + `ctx-ranges.ckpt` (DRAFT §7.3; header carries a
+  leaf-kind version), API `append(start, root)`, `peaks()`, `settledEnd()`, `rootWithTail(List<RangeRoot>)`,
+  `rebuildPeaksAt(prefixEnd)`.
+- **I3** `ImmutableDigestCache` v1 — `cdb-digests.bin` (per chunk 3 × SHA-256 at `chunkNo × 96`), API
+  `digest(fileNo, kind)`, `append(chunkNo, trio)`, `contiguousFrom0()`, `merkleRoot(upTo)`.
+- **I4** `SignerAggregatorClient` additions — `protocolConfiguration(epoch)`, `certificates()`,
+  `certificate(hash)`; DTOs for the four entity beacons (wire shapes DRAFT §2.6).
+- **I5** `BlockSource` record `(blockNo, slot, hash, prevHash, List<byte[]> txHashes, byte[] rawBlock)` and a
+  `BlockSourceStream` interface, produced by both the archive streamer and bean's own stores.
+- **I6** `MithrilEntityFlags` — per-entity mode `OFF | SHADOW | SIGN` from system properties
+  (`cardano.bean.mithril.<entity>.mode`), default `OFF` for CSD/CTx/CDB, `SIGN` for MSD (today's behaviour).
+
+## 5. Work plan — stages and parallel workstreams
+
+All implementation workstreams run on **Sonnet 5** under `CLAUDE-AGENT-RULES.md` (worktree per WS, red first,
+saved logs, one commit per fix, never edit an existing test without owner approval, full suite before FF-READY).
+Byte-exactness is gated by real-data vectors, never by agent claims.
+
+### S0 — interface freeze (1 agent, sequential, small)
+Create I1–I6 as interfaces, records, file-format constants and no-op/`UNAVAILABLE` implementations wired
+nowhere new; MSD keeps working unchanged. Tests: format round-trips, wire-shape goldens for all four beacons
+(DRAFT §2.6), `TickOutcome` ordering. **Exit:** merged; every later WS starts from it.
+
+### S1 — parallel workstreams (6 agents, concurrently, after S0)
+
+| WS | Scope | Owns (files) | Key tests / gates |
+|---|---|---|---|
+| **MW1 Shadow + ledger + metrics** (M0) | `BeaconLedger` impl; `ShadowComparator` (fetch sealed certs, recompute parts, MATCH/MISMATCH, first differing part); per-entity counters 201/202/410/400/404/5xx; timers: tail build, map root, digest, mark read, **beacon-visible→POST**; auto-disable + ≤ 3-attempt backoff policy (REVIEW M8) | `BeaconLedger*`, `ShadowComparator*`, `MithrilMetrics*`, `EntityPolicy*` | Shadow MSD MATCH on the 22 saved mainnet certificates (offline); policy state machine unit tests; ledger survives restart |
+| **MW2 CSD** (M1) | **First** the H1 gate test (bean mark e659 vs `mainnet-csd-658.json`); only if green: `CsdStakeSource.markSnapshot(epoch)` (read under the fold's monitor), `CsdMessageBuilder` (leaf encoding, beacon = previous epoch) | `CsdStakeSource*`, `CsdMessageBuilder*` | H1 gate; root == `64cf7a69…` for 658; STOP and report if H1 is red |
+| **MW3 CTx** (M2) | `TxRangeRootStore` impl (append-only, checkpoint, CRC, `rebuildPeaksAt`); `VolatileTxTail` (fork-consistent snapshot of the selected chain, M4); beacon from the volatile tip with `security_parameter`/`step` from `protocolConfiguration(E-1)`; `CtxMessageBuilder`; **event-driven arm** (tip listener, ≤ 5 s) with cached seed parts (H3) | `TxRangeRootStore*`, `VolatileTxTail*`, `CtxMessageBuilder*`, `CtxArm*` | Real ranges `[14022495,14022510)` and Byron `[1500000,1500015)` reproduce the published sub-roots; `is_valid=false` txs included (real-tx regression, REVIEW L3); crash-truncate tests |
+| **MW4 History backfill** (M3) | Off-box CLI tool `MithrilHistoryBackfillMain`: download Mithril immutable archives, verify each against the certified digest list, hash-chain `.chunk` from the configured genesis hash to the anchor, **reconstruct `.primary/.secondary` and compare** (OQ-1a), extract per-block tx hashes, fill `ctx-ranges.bin` + `cdb-digests.bin`, resumable `backfill.cursor`, handover at a 15-block range boundary (M3); disk pre-flight; bounded memory (one archive at a time) | `history/*` (new package), `MithrilHistoryBackfillMain` | Byron trio fixture (files 00000–00207) reconstruct byte-exact; offline run over a sampled range reproduces published digests; **measure** parse throughput (REVIEW §5) before any full run |
+| **MW5 CDB cache + incremental** (M4) | `ImmutableDigestCache` impl; `IncrementalTrioDigester` (reconstruct each newly sealed chunk's trio from bean's own blocks, append 3 digests); `CdbMessageBuilder` reads the cache, never re-hashes history; `holdsGenesis()` / cache-contiguity gate (M6); beacon = last sealed file below bean's settled tip | `ImmutableDigestCache*`, `IncrementalTrioDigester*`, `CdbMessageBuilder*` | CDB root == published for beacon (659, 9233) from the saved digest list; incremental append == published digest for the next files; per-attempt cost measured (timer) |
+| **MW6 Real-data vectors + seed-part fix** (W6 + W7) | Turn the saved responses into committed test vectors (CSD 658, CDB 9233, two CTx ranges incl. Byron, 22 signed messages); fix lottery params + local next-protocol-params to `protocolConfiguration(E-1)` (M2) | `src/test/resources/mithril/vectors/*`, `SeedPartsProvider` impl | Vectors load and match recomputation; M2 regression (E+1 vs E+2) red→green |
+
+Rules for parallel safety: each WS edits **only** the files it owns plus new tests; nobody edits
+`MithrilSignerLoop`, `LiveSignerContext`, `MithrilSignerService` or `BootServices` in S1 — those change only in S2.
+Shared test vectors come from MW6; until merged, WSs read the saved responses directly from the scratchpad copy.
+
+### S2 — integration (1 agent, sequential, after S1 merges)
+Wire builders into `MithrilSignerLoop` behind `MithrilEntityFlags` (enum order, one open message at a time, never
+two beacons ahead — M7); pass the volatile tip and `ChainDb` into `MithrilSignerService` (`BootServices`); allowed
+types per epoch from `protocolConfiguration(E-1)` (M9); CTx event arm; shadow comparator on for every entity in
+`SHADOW`; isolation: every entity on the existing per-tick isolation, backfill never in-node. Tests: end-to-end with
+a fake aggregator (201/202/410/400/500 paths, auto-disable, restart with ledger), MSD regression, forge-path timer
+unchanged. **Exit:** full suite green; `make policy-check` green.
+
+### S3 — verification on real data (owner-authorized runs)
+1. **Offline (no live systems):** shadow every entity against saved/public certificates — CSD 658+, CTx a range of
+   recent certificates, CDB recent beacons.
+2. **Backfill (off-box host):** full mainnet run → stores verified: CDB merkle root == certified
+   `cardano_database_merkle_root`; full CTx root == a live certificate at the same block number.
+3. **Preprod shadow → preprod sign** (a bean preprod node with the new build — a deploy, owner-gated), gates §2.4.
+4. **Mainnet shadow → mainnet sign on node-1**, per entity, gates §2.4 (deploy + store copy, owner-gated; away
+   from node-1's leader slots).
+
+## 6. Resource bounds (mainnet)
+
+Range table ≈ 37.1 MB, +57 KB/epoch; digest cache ≈ 0.9 MB, +96 B per sealed file; CTx tail per signature ≈ 12.6 k
+hashes (sub-second); backfill download ≈ 56 GB, 232.8 GB decompressed, 14.0 M blocks, 124.3 M tx hashes — run
+off-box; Java CBOR parse throughput is the unknown and is **measured first** (MW4). CTx adds ~700 signatures/epoch;
+no new key exposure (registration is once per epoch, unchanged).
+
+## 7. Risks and re-pin trigger
+
+- H1 (mark parity) — gated in MW2 before code; if red, CSD waits for a σ RCA.
+- Beacon parity of bean's settled frontier with cardano-node's immutable tip (CDB) — the shadow detects drift.
+- API drift: `testing-preview` already runs 0.1.71 (additive). **Re-pin trigger:** `aggregator_node_version` on
+  release-mainnet changes → re-diff before signing continues.
+- Signature diffusion moving to DMQ (future).
