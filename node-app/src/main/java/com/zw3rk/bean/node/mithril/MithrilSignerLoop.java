@@ -345,27 +345,24 @@ public final class MithrilSignerLoop {
      */
     SHADOW_ONLY
 
-    // --- REVIEW round-4: two gaps documented for S2, deliberately not fixed here (rank()/
-    // moreSignificant and this enum's declaration-order scope are both outside S0's edit surface —
-    // see the class-level TickOutcomeOrderingTest Javadoc and plan §5's "nobody edits
-    // MithrilSignerLoop... in S1" rule). ---
+    // --- REVIEW round-4 flagged two gaps here; both are now resolved (S0b, plan §8 item 8) ---
     //
-    // 1) rank() (below) currently falls through every one of the six values above to its
-    // `default -> 0` branch — the same rank as ENTITY_NOT_ADVERTISED and the pre-signing states.
-    // Once S2 feeds CARDANO_TRANSACTIONS_UNAVAILABLE / CARDANO_STAKE_DISTRIBUTION_UNAVAILABLE into
-    // the loop that is inconsistent with CARDANO_DATABASE_UNAVAILABLE's existing rank (3). S2 must
-    // add explicit cases (`*_UNAVAILABLE -> 3`, and a considered rank each for `SHADOW_ONLY` and
-    // `*_DISABLED`) and extend moreSignificant's Javadoc ranking list to match.
+    // 1) rank()/moreSignificant (below) now rank every one of the six values added above
+    // explicitly, via an exhaustive enum switch expression (no `default`, so a future TickOutcome
+    // addition fails to compile here until it too is given a rank): CARDANO_DATABASE_UNAVAILABLE /
+    // CARDANO_STAKE_DISTRIBUTION_UNAVAILABLE / CARDANO_TRANSACTIONS_UNAVAILABLE all rank 3 (tied,
+    // as CARDANO_DATABASE_UNAVAILABLE already did alone); SHADOW_ONLY ties NOT_ELIGIBLE at 4 (real
+    // work — the message was computed and compared — above the *_UNAVAILABLE/ALREADY_SIGNED tier,
+    // but never a lottery attempt, so below LOTTERY_LOST); the three *_DISABLED values rank 0
+    // (deliberate non-participation, the same significance as ENTITY_NOT_ADVERTISED). See
+    // TickOutcomeRankTest for the full pinned table.
     //
-    // 2) This vocabulary has no MITHRIL_STAKE_DISTRIBUTION_DISABLED, by design: plan §4 I1 scopes
-    // new *_DISABLED/*_UNAVAILABLE values to the three NEW entities only. MithrilEntityFlags still
-    // parses `cardano.bean.mithril.msd.mode=off` the same as any other entity's mode (nothing
-    // entity-specific in MithrilEntityFlags#resolveOne) — but nothing in this interface freeze
-    // consumes any entity's mode yet, MSD's included (MithrilEntityFlagsTest
-    // #defaultsPreserveTodaysBehaviour). OWNER DECISION before S2 wires flags into the loop:
-    // either MSD never honours OFF (an operator's msd.mode=off is logged and ignored — consistent
-    // with plan §2 decision 5, "MSD and forging are never affected"), or it does, which needs a new
-    // ordinal appended here.
+    // 2) This vocabulary has no MITHRIL_STAKE_DISTRIBUTION_DISABLED, by design — and that is now
+    // the resolved answer, not an open question: MithrilEntityFlags#resolveOne never lets MSD's
+    // mode resolve to OFF in the first place (an operator's `cardano.bean.mithril.msd.mode=off` is
+    // logged and forced to SIGN — plan §2 decision 5, "MSD and forging are never affected"), so the
+    // loop can only ever observe MSD at SIGN or SHADOW and no MSD-specific DISABLED ordinal is
+    // needed here.
   }
 
   private final MithrilChainObserver observer;
@@ -817,24 +814,51 @@ public final class MithrilSignerLoop {
 
   /**
    * Combine the two per-entity outcomes into the tick's summary: the one that did the most
-   * significant work. The ranking (high → low) is {@code SIGNED} &gt; {@code LOTTERY_LOST} &gt;
-   * {@code NOT_ELIGIBLE} &gt; {@code CARDANO_DATABASE_UNAVAILABLE} &gt; {@code ALREADY_SIGNED} &gt;
-   * {@code NO_OPEN_MESSAGE} &gt; {@code ENTITY_NOT_ADVERTISED}, so e.g. an MSD {@code SIGNED} with
-   * a CardanoDatabase {@code CARDANO_DATABASE_UNAVAILABLE} reports {@code SIGNED} for the cycle.
+   * significant work. The ranking (high → low; round-2 architect decision, plan §8 item 8 — {@link
+   * #rank}'s exhaustive {@code switch} is the compiler-checked source of truth, this list must
+   * match it) is {@code SIGNED}(6) &gt; {@code LOTTERY_LOST}(5) &gt; {@code NOT_ELIGIBLE}/{@code
+   * SHADOW_ONLY}(4, tied — a shadow comparison computed and compared the message, real work above
+   * an unavailable/disabled entity, but never attempted a lottery) &gt; {@code
+   * CARDANO_DATABASE_UNAVAILABLE}/{@code CARDANO_STAKE_DISTRIBUTION_UNAVAILABLE}/{@code
+   * CARDANO_TRANSACTIONS_UNAVAILABLE}(3, tied) &gt; {@code ALREADY_SIGNED}(2) &gt; {@code
+   * NO_OPEN_MESSAGE}(1) &gt; everything else (0: {@code INIT}, {@code REGISTERED}, {@code
+   * ENTITY_NOT_ADVERTISED}, {@code REGISTRATION_BLOCKED}, {@code ERROR}, and the three {@code
+   * *_DISABLED} values — deliberate non-participation ranks with the pre-signing/not-advertised
+   * states, not with an unavailable-but-attempted entity). So e.g. an MSD {@code SIGNED} with a
+   * CardanoDatabase {@code CARDANO_DATABASE_UNAVAILABLE} reports {@code SIGNED} for the cycle, and
+   * {@code moreSignificant(SHADOW_ONLY, CARDANO_TRANSACTIONS_UNAVAILABLE)} reports {@code
+   * SHADOW_ONLY} (4 &gt; 3).
    */
-  private static TickOutcome moreSignificant(TickOutcome a, TickOutcome b) {
+  // Package-private (not private): visible for tests (TickOutcomeRankTest) — no behaviour change.
+  static TickOutcome moreSignificant(TickOutcome a, TickOutcome b) {
     return rank(a) >= rank(b) ? a : b;
   }
 
-  private static int rank(TickOutcome o) {
+  // Package-private (not private): visible for tests (TickOutcomeRankTest) — no behaviour change.
+  // An EXHAUSTIVE enum switch expression (no `default`, round-2 architect decision, plan §8 item
+  // 8): every one of the 17 TickOutcome values is ranked explicitly, so the compiler — not a
+  // silent fallthrough — refuses to build this file the next time a TickOutcome value is added
+  // without also giving it a rank here.
+  static int rank(TickOutcome o) {
     return switch (o) {
       case SIGNED -> 6;
       case LOTTERY_LOST -> 5;
-      case NOT_ELIGIBLE -> 4;
-      case CARDANO_DATABASE_UNAVAILABLE -> 3;
+      case NOT_ELIGIBLE, SHADOW_ONLY -> 4;
+      case CARDANO_DATABASE_UNAVAILABLE,
+          CARDANO_STAKE_DISTRIBUTION_UNAVAILABLE,
+          CARDANO_TRANSACTIONS_UNAVAILABLE ->
+          3;
       case ALREADY_SIGNED -> 2;
       case NO_OPEN_MESSAGE -> 1;
-      default -> 0; // ENTITY_NOT_ADVERTISED and the pre-signing states (INIT/REGISTERED/…)
+      case INIT,
+          REGISTERED,
+          ENTITY_NOT_ADVERTISED,
+          REGISTRATION_BLOCKED,
+          ERROR,
+          CARDANO_STAKE_DISTRIBUTION_DISABLED,
+          CARDANO_TRANSACTIONS_DISABLED,
+          CARDANO_DATABASE_DISABLED ->
+          0;
     };
   }
 }
