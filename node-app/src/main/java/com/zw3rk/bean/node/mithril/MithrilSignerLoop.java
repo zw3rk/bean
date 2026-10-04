@@ -104,14 +104,14 @@ public final class MithrilSignerLoop {
   private static final String MITHRIL_STAKE_DISTRIBUTION = "MithrilStakeDistribution";
 
   /**
-   * Mithril's fixed <b>signer-registration recording offset</b> ({@code SIGNER_RECORDING_OFFSET = 1},
-   * mithril-common {@code entities/epoch.rs} @ {@code e5f3c86b}). A signer registers its verification
-   * key for the aggregator's advertised <em>current</em> epoch <b>plus one</b> (the "recording"
-   * epoch, {@code Epoch::offset_to_recording_epoch}) — never for its own local ledger epoch. The
-   * aggregator opens the registration round at that epoch and rejects any other with {@code HTTP 500
-   * "unexpected signer registration round epoch"} — the first live mainnet register hit exactly this
-   * ({@code current_round_epoch: 645, received_epoch: 643}; network epoch 644, {@code
-   * /epoch-settings.epoch} = 644, round = 644 + 1 = 645).
+   * Mithril's fixed <b>signer-registration recording offset</b> ({@code SIGNER_RECORDING_OFFSET =
+   * 1}, mithril-common {@code entities/epoch.rs} @ {@code e5f3c86b}). A signer registers its
+   * verification key for the aggregator's advertised <em>current</em> epoch <b>plus one</b> (the
+   * "recording" epoch, {@code Epoch::offset_to_recording_epoch}) — never for its own local ledger
+   * epoch. The aggregator opens the registration round at that epoch and rejects any other with
+   * {@code HTTP 500 "unexpected signer registration round epoch"} — the first live mainnet register
+   * hit exactly this ({@code current_round_epoch: 645, received_epoch: 643}; network epoch 644,
+   * {@code /epoch-settings.epoch} = 644, round = 644 + 1 = 645).
    */
   private static final long SIGNER_RECORDING_OFFSET = 1;
 
@@ -309,7 +309,41 @@ public final class MithrilSignerLoop {
     /** Won the lottery and submitted a single signature. */
     SIGNED,
     /** A recoverable error this cycle — logged, retried next tick (never fatal). */
-    ERROR
+    ERROR,
+
+    // --- Added at the S0 interface freeze
+    // (lode/plan/2026-10-04-mithril-full-signer-implementation.md
+    // §4 I1) for the three new entity types. Declared here only — S2 is what makes the loop ever
+    // produce one of these; until then they exist so BeaconLedger/EntityMessageBuilder callers and
+    // tests have a complete, stable TickOutcome vocabulary to compile and test against. ---
+
+    /**
+     * A {@code CardanoStakeDistribution} message is open but bean cannot compute it right now (e.g.
+     * the required {@code mark} stake snapshot is not yet available) — never fatal, mirrors {@link
+     * #CARDANO_DATABASE_UNAVAILABLE}'s contract for a different entity.
+     */
+    CARDANO_STAKE_DISTRIBUTION_UNAVAILABLE,
+    /**
+     * A {@code CardanoTransactions} message is open but bean cannot compute it right now (e.g. the
+     * range-root store has not reached the beacon's block number) — never fatal.
+     */
+    CARDANO_TRANSACTIONS_UNAVAILABLE,
+    /**
+     * {@code CardanoStakeDistribution} is open and computable, but {@link MithrilEntityFlags} has
+     * it at {@link MithrilEntityFlags.Mode#OFF} — nothing is computed or submitted for it this
+     * tick.
+     */
+    CARDANO_STAKE_DISTRIBUTION_DISABLED,
+    /** As {@link #CARDANO_STAKE_DISTRIBUTION_DISABLED}, for {@code CardanoTransactions}. */
+    CARDANO_TRANSACTIONS_DISABLED,
+    /** As {@link #CARDANO_STAKE_DISTRIBUTION_DISABLED}, for {@code CardanoDatabase}. */
+    CARDANO_DATABASE_DISABLED,
+    /**
+     * An entity at {@link MithrilEntityFlags.Mode#SHADOW}: its message was computed and compared
+     * against a sealed certificate (MATCH or MISMATCH logged separately by the shadow comparator,
+     * MW1), but nothing was submitted to the aggregator — shadow mode never signs.
+     */
+    SHADOW_ONLY
   }
 
   private final MithrilChainObserver observer;
@@ -439,9 +473,8 @@ public final class MithrilSignerLoop {
    *
    * <p>Logs at INFO <b>only when the outcome changes</b> from the previous tick (never per tick —
    * 2880/day at the default 30s interval would drown any other signal): {@code "mithril: state
-   * <OLD> -> <NEW> (epoch <E>)"}. This is the fix for why B1 (18 days of {@code NOT_ELIGIBLE})
-   * went unnoticed: the loop never announced it was stuck at any level anyone would routinely
-   * watch.
+   * <OLD> -> <NEW> (epoch <E>)"}. This is the fix for why B1 (18 days of {@code NOT_ELIGIBLE}) went
+   * unnoticed: the loop never announced it was stuck at any level anyone would routinely watch.
    */
   public TickOutcome tick() {
     TickOutcome outcome = tickInner();
@@ -526,7 +559,8 @@ public final class MithrilSignerLoop {
                   + reject.get());
       return TickOutcome.REGISTRATION_BLOCKED;
     }
-    // Register the per-epoch BLS key + KES-signed vk‖pop for the REGISTRATION (recording) epoch, and
+    // Register the per-epoch BLS key + KES-signed vk‖pop for the REGISTRATION (recording) epoch,
+    // and
     // key the durable keystore by it, so a restart within the round reuses the identical registered
     // key. The KES period is the current-slot evolution (independent of the Mithril epoch); it
     // authorizes the registration-epoch BLS vk under the forge opcert.
@@ -537,7 +571,8 @@ public final class MithrilSignerLoop {
       // 409 Conflict is the standard REST signal for "this exact resource already exists" — the
       // durable keystore (MithrilSignerKeyStore) means a restart mid-round re-POSTs the IDENTICAL
       // registration it already submitted, and that must not be loud. Deliberately narrow: every
-      // OTHER 4xx (and every 5xx) stays loud and propagates — that is how the 2026-07-20 wrong-epoch
+      // OTHER 4xx (and every 5xx) stays loud and propagates — that is how the 2026-07-20
+      // wrong-epoch
       // bug (aggregator: "unexpected signer registration round epoch") was caught, and a broader
       // "any 4xx means already-registered" rule would have silently swallowed it.
       if (e.statusCode() != 409) {
@@ -728,9 +763,9 @@ public final class MithrilSignerLoop {
    * means the aggregator has definitively rejected this submission (the message is closed, or this
    * is a superseded duplicate), never something an identical retry could fix. A {@code 5xx} or
    * network failure is unclassified and propagates unchanged, so {@link #tick()}'s existing
-   * catch-log-and-retry still applies. Before this method existed the dedupe marker was only set
-   * on success, so a {@code 4xx} rejection re-POSTed the same doomed body every tick (every 30s)
-   * for the rest of the epoch.
+   * catch-log-and-retry still applies. Before this method existed the dedupe marker was only set on
+   * success, so a {@code 4xx} rejection re-POSTed the same doomed body every tick (every 30s) for
+   * the rest of the epoch.
    */
   private TickOutcome submitSignature(String body, String entityDescription, Runnable markSubmitted)
       throws java.io.IOException {

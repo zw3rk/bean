@@ -99,11 +99,61 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
   }
 
   @Override
+  public java.util.Optional<SignerAggregatorClient.ProtocolConfiguration> protocolConfiguration(
+      long epoch) throws IOException {
+    return java.util.Optional.of(
+        SignerAggregatorClient.ProtocolConfiguration.parse(
+            getJson("/protocol-configuration/" + epoch)));
+  }
+
+  @Override
+  public java.util.List<MithrilCertificate> certificates() throws IOException {
+    Object json = getJson("/certificates");
+    if (!(json instanceof java.util.List<?> list)) {
+      return java.util.List.of();
+    }
+    java.util.List<MithrilCertificate> out = new java.util.ArrayList<>(list.size());
+    for (Object item : list) {
+      try {
+        out.add(MithrilCertificate.fromJson(item));
+      } catch (RuntimeException skip) {
+        // a malformed/other-shaped list entry — skip it, never fail the whole listing for one bad
+        // item
+      }
+    }
+    return java.util.List.copyOf(out);
+  }
+
+  @Override
+  public java.util.Optional<MithrilCertificate> certificate(String hash) throws IOException {
+    HttpRequest req =
+        HttpRequest.newBuilder(URI.create(base + "/certificate/" + hash))
+            .timeout(REQUEST_TIMEOUT)
+            .header("Accept", "application/json")
+            .GET()
+            .build();
+    HttpResponse<String> r = send(req);
+    if (r.statusCode() == 404) {
+      return java.util.Optional.empty();
+    }
+    if (r.statusCode() != 200) {
+      throw new IOException(
+          "GET /certificate/" + hash + " -> HTTP " + r.statusCode() + " : " + snippet(r.body()));
+    }
+    if (r.body().length() > MAX_BODY) {
+      throw new IOException(
+          "GET /certificate/" + hash + " response exceeds " + MAX_BODY + " bytes");
+    }
+    return java.util.Optional.of(MithrilCertificate.fromJson(DiagnosticsJson.parse(r.body())));
+  }
+
+  @Override
   public java.util.Optional<ProtocolMessage> latestCertificateMessage(long epoch)
       throws IOException {
     // GET /certificates returns full certificates, newest first, each carrying its protocol_message
     // (verified live against release-preprod: every list item includes message_parts with the seed
-    // parts). Take the newest whose epoch matches — its seed parts are the ones this epoch's message
+    // parts). Take the newest whose epoch matches — its seed parts are the ones this epoch's
+    // message
     // must carry. A parse failure on a single entry is skipped (never fatal to signing).
     Object json = getJson("/certificates");
     if (!(json instanceof java.util.List<?> list)) {

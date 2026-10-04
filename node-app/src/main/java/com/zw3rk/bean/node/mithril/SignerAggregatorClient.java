@@ -16,11 +16,13 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.diagnostics.mithril.MithrilCertificate;
 import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * The signer-facing slice of the Mithril aggregator HTTP API (design phase S4, {@code
@@ -61,14 +63,14 @@ interface SignerAggregatorClient {
   SignatureOutcome registerSignatures(String jsonBody) throws IOException;
 
   /**
-   * The {@link ProtocolMessage} of the newest certificate the aggregator holds for {@code epoch}, if
-   * any. This is the byte-exact source of the epoch's <b>seed parts</b> ({@code
+   * The {@link ProtocolMessage} of the newest certificate the aggregator holds for {@code epoch},
+   * if any. This is the byte-exact source of the epoch's <b>seed parts</b> ({@code
    * next_aggregate_verification_key} + {@code next_protocol_parameters}): every certificate for an
-   * epoch carries the same seed parts (the seed builder injects them into every message), so a signer
-   * reuses them verbatim rather than recomputing — a recomputation mismatch would sign the wrong
-   * {@code ProtocolMessage} and be rejected (plan §6.4 "ProtocolMessage seed parts" pre-check). The
-   * default is empty (the offline mock has no certificate history); {@link HttpSignerAggregatorClient}
-   * reads {@code GET /certificates}.
+   * epoch carries the same seed parts (the seed builder injects them into every message), so a
+   * signer reuses them verbatim rather than recomputing — a recomputation mismatch would sign the
+   * wrong {@code ProtocolMessage} and be rejected (plan §6.4 "ProtocolMessage seed parts"
+   * pre-check). The default is empty (the offline mock has no certificate history); {@link
+   * HttpSignerAggregatorClient} reads {@code GET /certificates}.
    */
   default java.util.Optional<ProtocolMessage> latestCertificateMessage(long epoch)
       throws IOException {
@@ -76,11 +78,118 @@ interface SignerAggregatorClient {
   }
 
   /**
+   * {@code GET /protocol-configuration/{epoch}} — the aggregation-epoch protocol configuration
+   * (interface freeze S0, plan §4 I4; REVIEW M2/M9): the STM parameters and {@code
+   * cardano_transactions}/{@code cardano_blocks_transactions} signing configs <b>for signing at
+   * {@code epoch + 1}</b>, and the entity kinds allowed that epoch. M2: this is the fix for bean's
+   * current fallback (hashing {@code /epoch-settings.signer_registration_protocol}, which is the
+   * <em>registration</em> config for {@code epoch + 2}, one epoch too far ahead). Default empty —
+   * the offline mock has no protocol-configuration history; {@link HttpSignerAggregatorClient}
+   * implements the real call. Not wired into the loop by this interface freeze (S2 does that).
+   */
+  default Optional<ProtocolConfiguration> protocolConfiguration(long epoch) throws IOException {
+    return Optional.empty();
+  }
+
+  /**
+   * {@code GET /certificates} — every certificate the aggregator currently holds, newest first
+   * (interface freeze S0, plan §4 I4). Used by the shadow comparator (MW1) and by {@link
+   * #latestCertificateMessage}. Default empty; {@link HttpSignerAggregatorClient} implements the
+   * real call.
+   */
+  default List<MithrilCertificate> certificates() throws IOException {
+    return List.of();
+  }
+
+  /**
+   * {@code GET /certificate/{hash}} — one certificate by hash, or {@link Optional#empty()} if the
+   * aggregator does not have it (a 404, not an error — plan §4 I4). Default empty; {@link
+   * HttpSignerAggregatorClient} implements the real call.
+   */
+  default Optional<MithrilCertificate> certificate(String hash) throws IOException {
+    return Optional.empty();
+  }
+
+  /**
+   * {@code GET /protocol-configuration/{epoch}}'s parsed response (interface freeze S0, plan §4 I4;
+   * wire shape {@code data/mithril/mainnet-protocol-configuration_659.json}, fetched 2026-10-04):
+   *
+   * <pre>{@code
+   * {"protocol_parameters":{"k":1944,"m":16948,"phi_f":0.2},
+   *  "cardano_transactions_signing_config":{"security_parameter":100,"step":30},
+   *  "cardano_blocks_transactions_signing_config":{"security_parameter":100,"step":30},
+   *  "available_signed_entity_types":["MithrilStakeDistribution","CardanoStakeDistribution",
+   *                                    "CardanoDatabase","CardanoTransactions"]}
+   * }</pre>
+   *
+   * @param cardanoBlocksTransactionsSigningConfig present on mainnet today (M9: {@code
+   *     CardanoBlocksTransactions} is configured ahead of being enabled — {@code
+   *     available_signed_entity_types} is the activation gate, not this field's presence), but kept
+   *     {@link Optional} since this plan does not depend on it (CBT is out of scope, §1)
+   */
+  record ProtocolConfiguration(
+      ProtocolParams protocolParameters,
+      SigningConfig cardanoTransactionsSigningConfig,
+      Optional<SigningConfig> cardanoBlocksTransactionsSigningConfig,
+      List<String> availableSignedEntityTypes) {
+
+    /** A {@code {security_parameter, step}} signing-config pair (shared by CTx and CBT). */
+    public record SigningConfig(long securityParameter, long step) {
+
+      static SigningConfig parse(Object json, String field) {
+        if (!(json instanceof Map<?, ?> obj)) {
+          throw new IllegalArgumentException("protocol-configuration has no " + field + " object");
+        }
+        return new SigningConfig(
+            asLong(obj.get("security_parameter"), field + ".security_parameter"),
+            asLong(obj.get("step"), field + ".step"));
+      }
+    }
+
+    static ProtocolConfiguration parse(Object json) {
+      if (!(json instanceof Map<?, ?> obj)) {
+        throw new IllegalArgumentException("protocol-configuration is not a JSON object");
+      }
+      Object pp = obj.get("protocol_parameters");
+      if (!(pp instanceof Map<?, ?> ppm)) {
+        throw new IllegalArgumentException("protocol-configuration has no protocol_parameters");
+      }
+      ProtocolParams params =
+          new ProtocolParams(
+              asLong(ppm.get("k"), "k"),
+              asLong(ppm.get("m"), "m"),
+              asDouble(ppm.get("phi_f"), "phi_f"));
+      SigningConfig ctx =
+          SigningConfig.parse(
+              obj.get("cardano_transactions_signing_config"),
+              "cardano_transactions_signing_config");
+      Optional<SigningConfig> cbt =
+          obj.get("cardano_blocks_transactions_signing_config") instanceof Map<?, ?> cbtm
+              ? Optional.of(SigningConfig.parse(cbtm, "cardano_blocks_transactions_signing_config"))
+              : Optional.empty();
+      List<String> types = new ArrayList<>();
+      if (obj.get("available_signed_entity_types") instanceof List<?> list) {
+        for (Object o : list) {
+          if (o instanceof String t) {
+            types.add(t);
+          }
+        }
+      }
+      return new ProtocolConfiguration(params, ctx, cbt, List.copyOf(types));
+    }
+
+    /** Whether {@code entityType} (e.g. {@code "CardanoDatabase"}) is allowed this epoch (M9). */
+    public boolean allows(String entityType) {
+      return availableSignedEntityTypes.contains(entityType);
+    }
+  }
+
+  /**
    * {@code GET /signers/registered/{epoch}} — the stakes an already-closed registration round
    * recorded, keyed by party id (no verification key here; that lives in {@code /epoch-settings}).
-   * This is the authoritative stake source for a certificate's AVK: the aggregator computes the
-   * AVK from whatever this round recorded, never from a signer's own locally-observed σ (bean's
-   * own σ can differ at the ppm level — B2, {@code lode/plan/bean-native-mithril.md} §6.6).
+   * This is the authoritative stake source for a certificate's AVK: the aggregator computes the AVK
+   * from whatever this round recorded, never from a signer's own locally-observed σ (bean's own σ
+   * can differ at the ppm level — B2, {@code lode/plan/bean-native-mithril.md} §6.6).
    */
   RegistrationRound registeredSigners(long epoch) throws IOException;
 

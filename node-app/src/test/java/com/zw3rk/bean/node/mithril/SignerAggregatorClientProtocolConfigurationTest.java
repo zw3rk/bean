@@ -1,0 +1,113 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
+import org.junit.jupiter.api.Test;
+
+/**
+ * {@link SignerAggregatorClient.ProtocolConfiguration}'s parser, pinned to the real {@code GET
+ * /protocol-configuration/{epoch}} wire shape (interface freeze S0, plan §4 I4; {@code
+ * data/mithril/mainnet-protocol-configuration_659.json}, scratchpad, fetched 2026-10-04). This is
+ * the fix M2 (REVIEW) asks for: these are the parameters for signing at {@code epoch + 1}, distinct
+ * from {@code /epoch-settings.signer_registration_protocol} (the registration parameters for {@code
+ * epoch + 2}) — bean's current fallback.
+ */
+final class SignerAggregatorClientProtocolConfigurationTest {
+
+  // data/mithril/mainnet-protocol-configuration_659.json, verbatim.
+  private static final String REAL_659 =
+      "{\"protocol_parameters\":{\"k\":1944,\"m\":16948,\"phi_f\":0.2},"
+          + "\"cardano_transactions_signing_config\":{\"security_parameter\":100,\"step\":30},"
+          + "\"cardano_blocks_transactions_signing_config\":{\"security_parameter\":5,\"step\":15},"
+          + "\"available_signed_entity_types\":[\"MithrilStakeDistribution\",\"CardanoStakeDistribution\","
+          + "\"CardanoDatabase\",\"CardanoTransactions\"]}";
+
+  @Test
+  void parsesTheRealMainnet659Shape() {
+    SignerAggregatorClient.ProtocolConfiguration pc =
+        SignerAggregatorClient.ProtocolConfiguration.parse(DiagnosticsJson.parse(REAL_659));
+    assertEquals(1944L, pc.protocolParameters().k());
+    assertEquals(16948L, pc.protocolParameters().m());
+    assertEquals(0.2, pc.protocolParameters().phiF(), 1e-12);
+    assertEquals(100L, pc.cardanoTransactionsSigningConfig().securityParameter());
+    assertEquals(30L, pc.cardanoTransactionsSigningConfig().step());
+    assertTrue(pc.cardanoBlocksTransactionsSigningConfig().isPresent());
+    assertEquals(5L, pc.cardanoBlocksTransactionsSigningConfig().get().securityParameter());
+    assertEquals(15L, pc.cardanoBlocksTransactionsSigningConfig().get().step());
+    assertEquals(
+        java.util.List.of(
+            "MithrilStakeDistribution",
+            "CardanoStakeDistribution",
+            "CardanoDatabase",
+            "CardanoTransactions"),
+        pc.availableSignedEntityTypes());
+    assertTrue(pc.allows("CardanoTransactions"));
+    assertFalse(pc.allows("CardanoBlocksTransactions"));
+  }
+
+  @Test
+  void cardanoBlocksTransactionsSigningConfigIsAbsentWhenTheFieldIsMissing() {
+    String json =
+        "{\"protocol_parameters\":{\"k\":1,\"m\":2,\"phi_f\":0.5},"
+            + "\"cardano_transactions_signing_config\":{\"security_parameter\":10,\"step\":5},"
+            + "\"available_signed_entity_types\":[\"MithrilStakeDistribution\"]}";
+    SignerAggregatorClient.ProtocolConfiguration pc =
+        SignerAggregatorClient.ProtocolConfiguration.parse(DiagnosticsJson.parse(json));
+    assertTrue(pc.cardanoBlocksTransactionsSigningConfig().isEmpty());
+  }
+
+  @Test
+  void defaultInterfaceMethodsAreEmptyUnlessOverridden() throws Exception {
+    // Any pre-existing test double implementing SignerAggregatorClient (none of which this S0
+    // change may edit) must keep compiling untouched — these three methods MUST be default.
+    SignerAggregatorClient minimal =
+        new SignerAggregatorClient() {
+          @Override
+          public EpochSettings epochSettings() {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public AggregatorFeatures features() {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public void registerSigner(String jsonBody) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public SignatureOutcome registerSignatures(String jsonBody) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public RegistrationRound registeredSigners(long epoch) {
+            throw new UnsupportedOperationException();
+          }
+        };
+    assertTrue(minimal.protocolConfiguration(659).isEmpty());
+    assertTrue(minimal.certificates().isEmpty());
+    assertTrue(minimal.certificate("deadbeef").isEmpty());
+  }
+}

@@ -1,0 +1,342 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.zip.CRC32;
+
+/**
+ * The persistent CardanoTransactions block-range-root store (interface freeze S0, {@code
+ * lode/plan/2026-10-04-mithril-full-signer-implementation.md} §4 I2; research draft §7.3). Holds
+ * one Blake2s256 root per non-empty 15-block range from block 0 (draft §3.2 "Root"), settled
+ * (immutable-chain) ranges only — the volatile tail is recomputed per signature, never stored
+ * (draft §5.2). On mainnet this is ≈37.1 MB, +≈57 KB/epoch (draft §7.4, corrected L1).
+ *
+ * <p><b>This interface freezes the v1 on-disk format and the API shape only — no implementation
+ * ships in S0.</b> MW3 ({@code lode/plan/...} §5 S1) implements it; MW5 (CDB) and the history
+ * backfill tool (MW4) are the only other writers. {@link #unavailable()} is the S0 placeholder:
+ * every mutating/reading call either reports "nothing here yet" or throws, so code that depends on
+ * this interface compiles and fails safely before a real implementation exists, without a null
+ * store sprinkled through call sites (draft §7.5 "a missing or partial store gives {@code
+ * *_UNAVAILABLE}, never {@code ERROR} loops").
+ *
+ * <h2>v1 on-disk format (two files under {@code <db>/mithril/})</h2>
+ *
+ * <p>{@code ctx-ranges.bin} — a {@link Header} ({@link #HEADER_SIZE} bytes) followed by zero or
+ * more fixed {@link #RECORD_SIZE}-byte {@link RangeRoot} records, ascending by {@code start},
+ * append-only (draft §7.3: "header carries a leaf-kind version"; {@link Header#leafKind()} is that
+ * field, reserved for the future {@code CardanoBlocksTransactions} leaf kind, draft §7.7).
+ *
+ * <p>{@code ctx-ranges.ckpt} — a {@link Checkpoint}: the record count, the settled-end block
+ * number, the current MMR peaks (so a restart does not refold the whole table), and a CRC32 over
+ * everything before it in the file. On open, an implementation truncates {@code ctx-ranges.bin} to
+ * {@link Checkpoint#recordCount()} records and discards a checkpoint whose CRC does not verify
+ * (draft §7.5 "Restart. Checkpointed stores... A per-beacon signed ledger prevents duplicates").
+ *
+ * <p>All multi-byte integers are big-endian (matches {@link ImmutableDigestCache}, {@link
+ * ImmutableBlock}, and every other binary format in this package).
+ */
+public interface TxRangeRootStore {
+
+  /** A Blake2s256 hash's length, in bytes — every root and peak node in this format. */
+  int HASH_SIZE = 32;
+
+  /** Mithril's fixed block-range length (draft §3.2, upstream {@code BlockRange::LENGTH}). */
+  int BLOCK_RANGE_LENGTH = 15;
+
+  /** The v1 leaf kind: a block range's transaction-hash Merkle root (draft §7.7). */
+  int LEAF_KIND_CARDANO_TRANSACTIONS = 1;
+
+  /** {@code ctx-ranges.bin}'s magic, ASCII {@code "BNCTXR1\0"} (8 bytes). */
+  byte[] MAGIC = {'B', 'N', 'C', 'T', 'X', 'R', '1', 0};
+
+  /**
+   * {@code ctx-ranges.ckpt}'s magic, ASCII {@code "BNCTXCK1"} (8 bytes) — distinct from {@link
+   * #MAGIC}.
+   */
+  byte[] CHECKPOINT_MAGIC = {'B', 'N', 'C', 'T', 'X', 'C', 'K', '1'};
+
+  /** The current (and so far only) format version. */
+  int VERSION = 1;
+
+  /**
+   * {@code magic(8) + version(4) + networkMagic(4) + blockRangeLength(4) + leafKind(4) +
+   * reserved(8)}.
+   */
+  int HEADER_SIZE = 32;
+
+  /** {@code start(8) + root(32)} — one range's coordinate and Blake2s256 root. */
+  int RECORD_SIZE = 8 + HASH_SIZE;
+
+  /** {@code height(4) + root(32)} — one MMR peak, as {@link MithrilMmr} builds it. */
+  int PEAK_SIZE = 4 + HASH_SIZE;
+
+  /**
+   * {@code ctx-ranges.bin}'s fixed header.
+   *
+   * @param networkMagic the Cardano network magic this store was built for (a store from the wrong
+   *     network must never be read as if it were another's)
+   * @param blockRangeLength {@link #BLOCK_RANGE_LENGTH} at format-freeze time, carried explicitly
+   *     so a future change to the constant cannot silently misread an old store
+   * @param leafKind {@link #LEAF_KIND_CARDANO_TRANSACTIONS} today; a second value is reserved for a
+   *     future {@code CardanoBlocksTransactions} leaf kind (draft §7.7) in a versioned successor
+   *     store, never mixed into this one
+   */
+  record Header(int networkMagic, int blockRangeLength, int leafKind) {
+
+    public byte[] encode() {
+      ByteBuffer buf = ByteBuffer.allocate(HEADER_SIZE).order(ByteOrder.BIG_ENDIAN);
+      buf.put(MAGIC);
+      buf.putInt(VERSION);
+      buf.putInt(networkMagic);
+      buf.putInt(blockRangeLength);
+      buf.putInt(leafKind);
+      // 8 reserved bytes, left zero.
+      return buf.array();
+    }
+
+    public static Header decode(byte[] bytes) {
+      if (bytes.length != HEADER_SIZE) {
+        throw new IllegalArgumentException(
+            "ctx-ranges.bin header must be " + HEADER_SIZE + " bytes, got " + bytes.length);
+      }
+      ByteBuffer buf = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN);
+      byte[] magic = new byte[MAGIC.length];
+      buf.get(magic);
+      if (!java.util.Arrays.equals(magic, MAGIC)) {
+        throw new IllegalArgumentException("ctx-ranges.bin: bad magic");
+      }
+      int version = buf.getInt();
+      if (version != VERSION) {
+        throw new IllegalArgumentException("ctx-ranges.bin: unsupported version " + version);
+      }
+      int networkMagic = buf.getInt();
+      int blockRangeLength = buf.getInt();
+      int leafKind = buf.getInt();
+      return new Header(networkMagic, blockRangeLength, leafKind);
+    }
+  }
+
+  /**
+   * One settled range's root: {@code start} is the range's first block number (the range spans
+   * {@code [start, start + BLOCK_RANGE_LENGTH)}); {@code root} is the {@code MKTree} root over that
+   * range's tx hashes (draft §3.2 "Per-range root"), exactly {@link #HASH_SIZE} bytes.
+   */
+  record RangeRoot(long start, byte[] root) {
+
+    public RangeRoot {
+      if (start < 0) {
+        throw new IllegalArgumentException("range start must be non-negative: " + start);
+      }
+      if (root == null || root.length != HASH_SIZE) {
+        throw new IllegalArgumentException(
+            "range root must be "
+                + HASH_SIZE
+                + " bytes, got "
+                + (root == null ? "null" : root.length));
+      }
+    }
+
+    /** Encode as the {@link #RECORD_SIZE}-byte on-disk record. */
+    public byte[] encode() {
+      ByteBuffer buf = ByteBuffer.allocate(RECORD_SIZE).order(ByteOrder.BIG_ENDIAN);
+      buf.putLong(start);
+      buf.put(root);
+      return buf.array();
+    }
+
+    /** Decode one {@link #RECORD_SIZE}-byte record. */
+    public static RangeRoot decode(byte[] bytes) {
+      if (bytes.length != RECORD_SIZE) {
+        throw new IllegalArgumentException(
+            "range-root record must be " + RECORD_SIZE + " bytes, got " + bytes.length);
+      }
+      ByteBuffer buf = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN);
+      long start = buf.getLong();
+      byte[] root = new byte[HASH_SIZE];
+      buf.get(root);
+      return new RangeRoot(start, root);
+    }
+  }
+
+  /** One MMR peak over the range-root sequence: {@code height} (0 = leaf) and its node bytes. */
+  record Peak(int height, byte[] root) {
+
+    public Peak {
+      if (height < 0) {
+        throw new IllegalArgumentException("peak height must be non-negative: " + height);
+      }
+      if (root == null || root.length != HASH_SIZE) {
+        throw new IllegalArgumentException(
+            "peak root must be "
+                + HASH_SIZE
+                + " bytes, got "
+                + (root == null ? "null" : root.length));
+      }
+    }
+  }
+
+  /**
+   * {@code ctx-ranges.ckpt}: how many records {@code ctx-ranges.bin} should hold (truncate beyond
+   * this on open — an interrupted append leaves a torn tail record), the settled-chain block number
+   * this checkpoint covers, and the current MMR peaks (left-to-right, as {@link MithrilMmr} would
+   * bag them).
+   */
+  record Checkpoint(long recordCount, long settledEnd, List<Peak> peaks) {
+
+    public Checkpoint {
+      if (recordCount < 0) {
+        throw new IllegalArgumentException("recordCount must be non-negative: " + recordCount);
+      }
+      if (settledEnd < 0) {
+        throw new IllegalArgumentException("settledEnd must be non-negative: " + settledEnd);
+      }
+      peaks = List.copyOf(peaks);
+    }
+
+    /**
+     * {@code magic(8) + version(4) + recordCount(8) + settledEnd(8) + peakCount(4) + peaks(..) +
+     * crc32(4)}.
+     */
+    public byte[] encode() {
+      int bodySize = 8 + 4 + 8 + 8 + 4 + peaks.size() * PEAK_SIZE;
+      ByteBuffer body = ByteBuffer.allocate(bodySize).order(ByteOrder.BIG_ENDIAN);
+      body.put(CHECKPOINT_MAGIC);
+      body.putInt(VERSION);
+      body.putLong(recordCount);
+      body.putLong(settledEnd);
+      body.putInt(peaks.size());
+      for (Peak p : peaks) {
+        body.putInt(p.height());
+        body.put(p.root());
+      }
+      byte[] bodyBytes = body.array();
+      CRC32 crc = new CRC32();
+      crc.update(bodyBytes);
+      ByteBuffer out = ByteBuffer.allocate(bodySize + 4).order(ByteOrder.BIG_ENDIAN);
+      out.put(bodyBytes);
+      out.putInt((int) crc.getValue());
+      return out.array();
+    }
+
+    /**
+     * Decode, verifying the trailing CRC32. Throws {@link IllegalArgumentException} on any
+     * mismatch.
+     */
+    public static Checkpoint decode(byte[] bytes) {
+      if (bytes.length < 8 + 4 + 8 + 8 + 4 + 4) {
+        throw new IllegalArgumentException("ctx-ranges.ckpt: too short to be a checkpoint");
+      }
+      int bodyLen = bytes.length - 4;
+      byte[] body = java.util.Arrays.copyOfRange(bytes, 0, bodyLen);
+      CRC32 crc = new CRC32();
+      crc.update(body);
+      int expectedCrc = ByteBuffer.wrap(bytes, bodyLen, 4).order(ByteOrder.BIG_ENDIAN).getInt();
+      if ((int) crc.getValue() != expectedCrc) {
+        throw new IllegalArgumentException("ctx-ranges.ckpt: CRC32 mismatch (corrupt checkpoint)");
+      }
+      ByteBuffer buf = ByteBuffer.wrap(body).order(ByteOrder.BIG_ENDIAN);
+      byte[] magic = new byte[CHECKPOINT_MAGIC.length];
+      buf.get(magic);
+      if (!java.util.Arrays.equals(magic, CHECKPOINT_MAGIC)) {
+        throw new IllegalArgumentException("ctx-ranges.ckpt: bad magic");
+      }
+      int version = buf.getInt();
+      if (version != VERSION) {
+        throw new IllegalArgumentException("ctx-ranges.ckpt: unsupported version " + version);
+      }
+      long recordCount = buf.getLong();
+      long settledEnd = buf.getLong();
+      int peakCount = buf.getInt();
+      List<Peak> peaks = new ArrayList<>(peakCount);
+      for (int i = 0; i < peakCount; i++) {
+        int height = buf.getInt();
+        byte[] root = new byte[HASH_SIZE];
+        buf.get(root);
+        peaks.add(new Peak(height, root));
+      }
+      return new Checkpoint(recordCount, settledEnd, peaks);
+    }
+  }
+
+  /**
+   * Append one settled range's root. {@code start} must be strictly greater than every
+   * previously-appended {@code start} (ascending, append-only — draft §7.3).
+   */
+  void append(long start, byte[] root) throws IOException;
+
+  /** The current MMR peaks over every appended range root, left-to-right. */
+  List<Peak> peaks();
+
+  /** The highest settled block number this store's ranges cover (0 if empty). */
+  long settledEnd();
+
+  /**
+   * The full CardanoTransactions map root: this store's settled {@link #peaks()} bagged together
+   * with {@code tail} (the volatile ranges beyond {@link #settledEnd()}, supplied by {@code
+   * VolatileTxTail} — draft §5.2, never persisted here).
+   */
+  byte[] rootWithTail(List<RangeRoot> tail);
+
+  /**
+   * Recompute and return what the peaks were when the store held exactly the ranges up to {@code
+   * prefixEnd} (inclusive), without mutating the store — M5: lets the shadow comparator verify any
+   * past certificate by re-folding a prefix of the table (draft/REVIEW M5, "≤927k leaves,
+   * seconds").
+   */
+  List<Peak> rebuildPeaksAt(long prefixEnd);
+
+  /**
+   * The S0 placeholder: an empty, read-only store that answers "nothing settled yet" and refuses
+   * every mutation. Exists so code written against this interface during the freeze compiles and
+   * fails safely, never silently; MW3 replaces every call site with the real {@code
+   * ctx-ranges.bin}-backed implementation in S1.
+   */
+  static TxRangeRootStore unavailable() {
+    return new TxRangeRootStore() {
+      @Override
+      public void append(long start, byte[] root) throws IOException {
+        throw new IOException("TxRangeRootStore not yet implemented (S0 interface freeze only)");
+      }
+
+      @Override
+      public List<Peak> peaks() {
+        return List.of();
+      }
+
+      @Override
+      public long settledEnd() {
+        return 0;
+      }
+
+      @Override
+      public byte[] rootWithTail(List<RangeRoot> tail) {
+        throw new UnsupportedOperationException(
+            "TxRangeRootStore not yet implemented (S0 interface freeze only)");
+      }
+
+      @Override
+      public List<Peak> rebuildPeaksAt(long prefixEnd) {
+        return List.of();
+      }
+    };
+  }
+}
