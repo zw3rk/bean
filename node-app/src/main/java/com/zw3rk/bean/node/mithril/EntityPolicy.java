@@ -55,13 +55,15 @@ import java.util.function.IntUnaryOperator;
  *       constructor-injectable for an owner to tune.
  * </ul>
  *
- * <p><b>MSD is never touched by this class.</b> Nothing in {@link MithrilSignerLoop}, {@link
+ * <p><b>MSD can never be disabled by this class.</b> Nothing in {@link MithrilSignerLoop}, {@link
  * SignedEntityKind#MITHRIL_STAKE_DISTRIBUTION}'s path included, consults this policy by this freeze
  * (S2 wires it in) — plan §2 decision 5: "MSD and forging are never affected". A caller that
  * disables {@code CardanoDatabase} cannot, even by construction, reach {@code
  * MITHRIL_STAKE_DISTRIBUTION}'s independent per-entity state (each {@link SignedEntityKind} owns
  * its own counters and disabled flag — see {@code EntityPolicyTest
- * #disablingOneEntityNeverAffectsAnother}).
+ * #disablingOneEntityNeverAffectsAnother}). <b>Round-3 (#2):</b> this is now also enforced directly
+ * — {@link #disable} is a no-op for MSD regardless of caller, so even a stray call (manual or
+ * automatic) cannot disable it; see {@code EntityPolicyTest#msdIsExemptFrom*}.
  *
  * <p><b>REVIEW round-2 — the disabled flag itself is in-memory only, unlike {@link BeaconLedger}'s
  * per-beacon state.</b> A process restart silently lifts any auto-disable this class ever applied,
@@ -257,8 +259,28 @@ public final class EntityPolicy {
    * entity (supervisor round-this-review: a 5xx-triggered or manual disable must demand {@code N}
    * <b>fresh</b> matches afterward, the same as a MISMATCH-triggered one — otherwise matches banked
    * before the disable silently carry over and the entity can re-enable on the very next match).
+   *
+   * <p><b>REVIEW round-3 (#2) — {@link SignedEntityKind#MITHRIL_STAKE_DISTRIBUTION} is exempt,
+   * unconditionally.</b> Plan §2 decision 5 ("MSD and forging are never affected") previously held
+   * only by convention — nothing in this class stopped a stray {@link #onHttpStatus}, {@link
+   * #onShadowResult} or a direct manual call from disabling MSD like any other kind, relying
+   * entirely on {@code MithrilSignerLoop} never routing MSD through this policy. Guarding it here,
+   * in the one method every disable path funnels through, makes the guarantee true in code instead
+   * of by convention: MSD's {@link EntityState#disabled} can never become {@code true}, so {@link
+   * #isEnabled} and {@link #admit} can never report it disabled, regardless of how {@code disable}
+   * was reached.
    */
   public void disable(SignedEntityKind kind, String reason) {
+    if (kind == SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION) {
+      LOG.log(
+          Level.DEBUG,
+          "mithril: ignoring a disable request for "
+              + kind.wireTag()
+              + " ("
+              + reason
+              + ") -- MSD is never auto-disabled (plan section 2 decision 5)");
+      return;
+    }
     EntityState state = entities.get(kind);
     boolean wasEnabled = !state.disabled;
     state.disabled = true;

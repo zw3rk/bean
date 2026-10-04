@@ -200,6 +200,47 @@ final class EntityPolicyTest {
   }
 
   @Test
+  void msdIsExemptFromTwoConsecutiveFiveHundredsAutoDisable() {
+    // Supervisor review (this round, #2): plan §2 decision 5 ("MSD and forging are never
+    // affected") was only javadoc, relying on no caller ever invoking this policy for MSD. Make it
+    // true in code: the same two-consecutive-5xx sequence that disables every other entity
+    // (twoConsecutive5xxAutoDisable above) must be a no-op for MSD.
+    EntityPolicy policy = new EntityPolicy(ledger());
+    SignedEntityKind msd = SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION;
+    policy.onHttpStatus(msd, 500);
+    policy.onHttpStatus(msd, 503);
+    assertTrue(policy.isEnabled(msd), "plan §2.5: two consecutive 5xx must never disable MSD");
+    assertEquals(
+        EntityPolicy.Admission.PROCEED,
+        policy.admit(new Beacon.MithrilStakeDistribution(659)),
+        "admit() must never return ENTITY_DISABLED for MSD");
+  }
+
+  @Test
+  void msdIsExemptFromShadowMismatchAutoDisable() {
+    // Supervisor review (this round, #2): the shadow-MISMATCH path (aShadowMismatchAutoDisables
+    // TheEntity above) must likewise be a no-op for MSD.
+    EntityPolicy policy = new EntityPolicy(ledger());
+    SignedEntityKind msd = SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION;
+    policy.onShadowResult(msd, ShadowComparator.Verdict.MISMATCH);
+    assertTrue(policy.isEnabled(msd), "plan §2.5: a shadow MISMATCH must never disable MSD");
+    assertEquals(
+        EntityPolicy.Admission.PROCEED,
+        policy.admit(new Beacon.MithrilStakeDistribution(659)),
+        "admit() must never return ENTITY_DISABLED for MSD");
+  }
+
+  @Test
+  void msdIsExemptFromManualDisableToo() {
+    // Supervisor review (this round, #2): "or disable(MSD, ...)" -- a direct manual call must also
+    // be a no-op, not only the two automatic paths above.
+    EntityPolicy policy = new EntityPolicy(ledger());
+    SignedEntityKind msd = SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION;
+    policy.disable(msd, "test: an operator mistakenly targets MSD");
+    assertTrue(policy.isEnabled(msd), "plan §2.5: MSD can never be disabled, manually or not");
+  }
+
+  @Test
   void disablingOneEntityNeverAffectsAnother() {
     EntityPolicy policy = new EntityPolicy(ledger());
     policy.onShadowResult(SignedEntityKind.CARDANO_DATABASE, ShadowComparator.Verdict.MISMATCH);
