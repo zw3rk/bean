@@ -156,3 +156,39 @@ no new key exposure (registration is once per epoch, unchanged).
 - API drift: `testing-preview` already runs 0.1.71 (additive). **Re-pin trigger:** `aggregator_node_version` on
   release-mainnet changes → re-diff before signing continues.
 - Signature diffusion moving to DMQ (future).
+
+## 8. Round-2 architect decisions (2026-10-04, after S0 + MW6 merged; MW1–MW5 reviewed)
+
+Binding for all round-2 work. Found by MW3, MW4 and the Fable reviews.
+
+1. **TxRangeRootStore format v2 (S0b).** Upstream at `3f6cb73f`: an MKTree with ONE leaf has the raw leaf as its root
+   (64 bytes, unhashed); a real case is mainnet range [3300,3315). v1's fixed 32-byte root slot cannot hold it.
+   v2 records carry a root length (32 or 64). The header version moves to 2; a v1 file is refused loudly (none deployed).
+   The MMR master leaf hashes the root bytes exactly as upstream (verify against the single-tx range).
+2. **Empty ranges.** Add an explicit primitive to advance `settledEnd()` across windows with no transactions without an
+   append (mainnet blocks 0–3299 are 220 consecutive empty windows). Empty windows are not leaves (as upstream).
+3. **One implementation per store.** `TxRangeRootStore`: MW3's implementation is canonical. `ImmutableDigestCache`: MW5's
+   is canonical, adopting a whole-region CRC32 sidecar checked on open (fail closed). MW4 consumes both through the
+   interfaces and deletes its own copies.
+4. **Corruption policy: fail closed.** A missing/CRC-invalid checkpoint or a record count that disagrees with the data
+   file is refused loudly (self-heal masks data loss). Recovery is an explicit, logged `rebuild` operation.
+5. **Public incremental MMR seam (S0b).** `MithrilMmr` gains a public `Peak` and `appendLeaves`/`bag` helpers with a
+   real-data test reproducing the published cdb-9233 root; `TxRangeRootStore` and the digest cache use it (no duplicate
+   merge/bag loops).
+6. **Aggregator client (S0b).** `GET /certificates` returns only the 20 newest and its items lack `multi_signature`:
+   parse the listing shape correctly, and locate MSD/CSD/CTx/CDB certificates through the per-entity artifact listings +
+   `certificate(hash)`.
+7. **Signer policy (MW1).** Only HTTP 500 counts toward the two-consecutive auto-disable (502/503/504 are counted for
+   metrics only). N = 3 clean shadow matches re-enable an AUTOMATIC disable; a MANUAL disable is lifted only manually.
+   The policy state (disabled flags, consecutive counts) is persisted beside the ledger under `<db>/mithril`. The ledger's
+   `record()` is one critical section. MW1's MSD gate substitute (real MSD-659/652 MATCH + CSD-658 injected-mismatch
+   detection + 22-certificate round-trip) replaces the unmeetable "22 MSD certificates" wording.
+8. **MSD never honours OFF.** `cardano.bean.mithril.msd.mode=off` is logged and ignored (plan §2.5: MSD and forging are
+   never affected). New TickOutcome values get explicit ranks (`*_UNAVAILABLE` = 3 like CARDANO_DATABASE_UNAVAILABLE).
+9. **Test data.** No large real-data blobs in the repo (project rule: no databases/captures/raw evidence). Committed
+   fixtures are small excerpts (the existing 7.7 KB chunk-excerpt precedent); larger real-data checks may run as
+   additional local-only gates, never as the only gate. MW4 rewrites its unmerged branch to drop the ~35 MB chunk files.
+10. **H1 (MW2), owner 2026-10-04: offline replay with the current code.** Snapshot-boot the current build from a public
+    Mithril mainnet snapshot before the 658→659 boundary and replay public Mithril immutable chunks across it (the
+    `sigma-oracle-soak` path); bean's mark entering 659 must equal `mainnet-csd-658.json` and its root the certificate's.
+    No live system. CSD code only after H1 is green.
