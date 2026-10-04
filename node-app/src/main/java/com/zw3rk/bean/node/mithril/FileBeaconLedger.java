@@ -156,7 +156,8 @@ public final class FileBeaconLedger implements BeaconLedger {
           StandardCharsets.UTF_8,
           StandardOpenOption.CREATE,
           StandardOpenOption.TRUNCATE_EXISTING,
-          StandardOpenOption.WRITE);
+          StandardOpenOption.WRITE,
+          StandardOpenOption.DSYNC);
     }
   }
 
@@ -226,8 +227,16 @@ public final class FileBeaconLedger implements BeaconLedger {
             + Base64.getEncoder().encodeToString(beaconKey.getBytes(StandardCharsets.UTF_8))
             + System.lineSeparator();
     synchronized (writeLock) {
+      // REVIEW round-2: DSYNC forces this write to the storage device before the call returns, so
+      // "survives restart" (the class javadoc / plan §5 MW1 gate) holds across a power loss too,
+      // not only a clean process restart — a plain APPEND write can sit in the OS page cache
+      // arbitrarily long otherwise.
       try (OutputStream out =
-          Files.newOutputStream(logFile, StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
+          Files.newOutputStream(
+              logFile,
+              StandardOpenOption.CREATE,
+              StandardOpenOption.APPEND,
+              StandardOpenOption.DSYNC)) {
         out.write(line.getBytes(StandardCharsets.UTF_8));
       } catch (IOException e) {
         throw new UncheckedIOException(
