@@ -45,6 +45,20 @@ import java.util.Set;
  * in a seed part would mean a builder wrongly produced one (a builder-contract violation, not
  * something this comparator is designed to attribute, since it would be masked by the merge below —
  * see the class's test suite for why that is an acceptable trade rather than a silent gap).
+ *
+ * <h2>Fetching is not this class's job (REVIEW round-2, item c)</h2>
+ *
+ * The plan row's own wording ("fetch sealed certificates, recompute ... MATCH/MISMATCH") reads as
+ * if this class fetches; it does not. {@link #compare} takes an already-fetched {@link
+ * SignerAggregatorClient.CertificateEntry} and has no network or client dependency anywhere in this
+ * file — fetching is the caller's job. That caller is S2 (this class's own javadoc already says "S2
+ * wires it in" is how {@link EntityPolicy} gets used; the same applies here), which this freeze
+ * does not own. This matters because the obvious fetch path, {@link
+ * SignerAggregatorClient#certificates()} against the real {@code GET /certificates} listing, is
+ * currently broken (every listing item is missing {@code multi_signature}, which {@code
+ * HttpSignerAggregatorClient}'s parse requires, so the whole listing is silently discarded today —
+ * see {@code ShadowComparatorRealCertificatesTest}'s {@code certificateFromListingItem} workaround
+ * and this workstream's task report for the owner decision this leaves open).
  */
 public final class ShadowComparator {
 
