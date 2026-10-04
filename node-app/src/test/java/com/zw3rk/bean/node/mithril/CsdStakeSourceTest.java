@@ -103,4 +103,18 @@ final class CsdStakeSourceTest {
         CsdStakeSource.ofLedger(LedgerReadGate.confined(() -> ls)).markSnapshot(659).orElseThrow();
     assertThrows(UnsupportedOperationException.class, () -> m.put(POOL_ZERO, 1L));
   }
+
+  @Test
+  void markReadyFollowsTheSameGateWithoutAggregating() {
+    LedgerState ls = ledgerAt(659);
+    CsdStakeSource src = CsdStakeSource.ofLedger(LedgerReadGate.confined(() -> ls));
+    assertEquals(true, src.markReady(659));
+    assertEquals(false, src.markReady(660));
+    assertEquals(false, src.markReady(658));
+    assertEquals(
+        false, CsdStakeSource.ofLedger(LedgerReadGate.confined(() -> null)).markReady(659));
+    LedgerState unseeded = new LedgerState();
+    assertEquals(
+        false, CsdStakeSource.ofLedger(LedgerReadGate.confined(() -> unseeded)).markReady(659));
+  }
 }

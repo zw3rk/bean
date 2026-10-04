@@ -29,15 +29,22 @@ import java.util.Optional;
  *
  * <p>Upstream signs {@code CardanoStakeDistribution(e)} during epoch {@code e+1} over the
  * distribution the signer observed then: {@code GetStakeSnapshots}, {@code snapshot_mark_pool} per
- * pool, only pools with {@code mark > 0} ({@code mithril-cardano-node-chain/src/chain_observer/
- * pallas_observer.rs:213-235} at mithril {@code 3f6cb73f}); the store offset is {@code
+ * pool, only pools with {@code mark > 0} ({@code
+ * internal/cardano-node/mithril-cardano-node-chain/src/ chain_observer/pallas_observer.rs:213-235}
+ * at mithril {@code 3f6cb73f}); the store offset is {@code
  * CARDANO_STAKE_DISTRIBUTION_SNAPSHOT_OFFSET = 2} ({@code mithril-common/src/entities/epoch.rs:
  * 42-44,94-97}). So CSD(e) is bean's mark entering epoch {@code e+1}. The offline replay of mainnet
  * epoch 658 to 659 proved bean's mark equal to the published CSD(658) for all 2,673 pools (H1, plan
  * §8 item 10).
  */
-@FunctionalInterface
 public interface CsdStakeSource {
+
+  /**
+   * O(1) readiness probe, taken at the same gate as {@link #markSnapshot}: the snapshots are
+   * seeded, the ledger is exactly at {@code enteringEpoch} and the mark is not empty. It never
+   * aggregates the mark, so the signer loop may poll it every tick.
+   */
+  boolean markReady(long enteringEpoch);
 
   /**
    * Bean's {@code mark} entering {@code enteringEpoch} ({@code hex(poolId) -> lovelace}, {@code >
@@ -53,7 +60,27 @@ public interface CsdStakeSource {
    */
   static CsdStakeSource ofLedger(LedgerReadGate gate) {
     Objects.requireNonNull(gate, "gate");
-    return enteringEpoch -> Optional.ofNullable(gate.read(ls -> markOf(ls, enteringEpoch)));
+    return new CsdStakeSource() {
+      @Override
+      public boolean markReady(long enteringEpoch) {
+        return Boolean.TRUE.equals(gate.read(ls -> readyOf(ls, enteringEpoch)));
+      }
+
+      @Override
+      public Optional<Map<String, Long>> markSnapshot(long enteringEpoch) {
+        return Optional.ofNullable(gate.read(ls -> markOf(ls, enteringEpoch)));
+      }
+    };
+  }
+
+  private static boolean readyOf(LedgerState ls, long enteringEpoch) {
+    if (ls == null) {
+      return false;
+    }
+    Optional<StakeSnapshots> snaps = ls.stakeSnapshots();
+    return snaps.isPresent()
+        && snaps.get().currentEpoch() == enteringEpoch
+        && !snaps.get().mark().stake().isEmpty();
   }
 
   private static Map<String, Long> markOf(LedgerState ls, long enteringEpoch) {

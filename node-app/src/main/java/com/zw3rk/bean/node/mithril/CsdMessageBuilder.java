@@ -66,10 +66,10 @@ public final class CsdMessageBuilder implements EntityMessageBuilder {
     if (signedEpoch < 0) {
       return Optional.empty();
     }
-    return source
-        .markSnapshot(timePoint.epoch())
-        .filter(mark -> !mark.isEmpty())
-        .map(mark -> new Beacon.CardanoStakeDistribution(signedEpoch));
+    // Polled every tick: only the O(1) probe, never the per-pool aggregation.
+    return source.markReady(timePoint.epoch())
+        ? Optional.of(new Beacon.CardanoStakeDistribution(signedEpoch))
+        : Optional.empty();
   }
 
   @Override
@@ -87,6 +87,10 @@ public final class CsdMessageBuilder implements EntityMessageBuilder {
                         "bean's mark entering epoch "
                             + enteringEpoch
                             + " is not available (ledger moved on or not seeded)"));
+    if (mark.isEmpty()) {
+      throw new IllegalStateException(
+          "bean's mark entering epoch " + enteringEpoch + " has no pool with positive stake");
+    }
     EnumMap<PartKey, String> parts = new EnumMap<>(PartKey.class);
     parts.put(PartKey.CARDANO_STAKE_DISTRIBUTION_EPOCH, Long.toString(csd.epoch()));
     parts.put(PartKey.CARDANO_STAKE_DISTRIBUTION_MERKLE_ROOT, rootHex(mark));

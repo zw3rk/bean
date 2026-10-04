@@ -53,7 +53,17 @@ final class CsdMessageBuilderTest {
   }
 
   private static CsdStakeSource sourceReadyFor(long epoch, Map<String, Long> mark) {
-    return e -> e == epoch ? Optional.of(mark) : Optional.empty();
+    return new CsdStakeSource() {
+      @Override
+      public boolean markReady(long e) {
+        return e == epoch && !mark.isEmpty();
+      }
+
+      @Override
+      public Optional<Map<String, Long>> markSnapshot(long e) {
+        return e == epoch ? Optional.of(mark) : Optional.empty();
+      }
+    };
   }
 
   @Test
@@ -95,9 +105,17 @@ final class CsdMessageBuilderTest {
     AtomicLong asked = new AtomicLong(-1);
     Map<String, Long> mark = beanKeyed();
     CsdStakeSource src =
-        e -> {
-          asked.set(e);
-          return Optional.of(mark);
+        new CsdStakeSource() {
+          @Override
+          public boolean markReady(long e) {
+            return true;
+          }
+
+          @Override
+          public Optional<Map<String, Long>> markSnapshot(long e) {
+            asked.set(e);
+            return Optional.of(mark);
+          }
         };
     ProtocolMessage parts =
         new CsdMessageBuilder(src).entityParts(new Beacon.CardanoStakeDistribution(658));
@@ -158,5 +176,38 @@ final class CsdMessageBuilderTest {
             () -> b.entityParts(new Beacon.CardanoStakeDistribution(658)));
     assertTrue(e.getMessage().contains("659"), e.getMessage());
     assertFalse(e.getMessage().isBlank());
+  }
+
+  @Test
+  void beaconForNeverAggregatesTheMarkAndEntityPartsAggregatesItExactlyOnce() {
+    AtomicLong aggregations = new AtomicLong();
+    Map<String, Long> mark = beanKeyed();
+    CsdStakeSource counting =
+        new CsdStakeSource() {
+          @Override
+          public boolean markReady(long e) {
+            return true;
+          }
+
+          @Override
+          public Optional<Map<String, Long>> markSnapshot(long e) {
+            aggregations.incrementAndGet();
+            return Optional.of(mark);
+          }
+        };
+    CsdMessageBuilder b = new CsdMessageBuilder(counting);
+    for (int tick = 0; tick < 5; tick++) {
+      assertTrue(b.beaconFor(TimePoint.withoutTip(659, 9233)).isPresent());
+    }
+    assertEquals(0, aggregations.get(), "beaconFor is polled every tick: no mark aggregation");
+    b.entityParts(new Beacon.CardanoStakeDistribution(658));
+    assertEquals(1, aggregations.get(), "entityParts aggregates the mark exactly once");
+  }
+
+  @Test
+  void entityPartsFailLoudlyWhenNoPoolHasPositiveStake() {
+    CsdMessageBuilder b = new CsdMessageBuilder(sourceReadyFor(659, Map.of()));
+    assertThrows(
+        IllegalStateException.class, () -> b.entityParts(new Beacon.CardanoStakeDistribution(658)));
   }
 }
