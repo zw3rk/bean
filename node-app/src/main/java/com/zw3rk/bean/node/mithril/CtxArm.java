@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.mithril;
 
 import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.storage.ChainDb;
 import java.io.IOException;
 import java.time.Duration;
@@ -92,6 +93,10 @@ final class CtxArm implements AutoCloseable {
     this.cadence = cadence;
     this.thread = new Thread(this::runLoop, "ctx-arm");
     this.thread.setDaemon(true);
+    // WS78: node-wide thread — an uncaught failure here (not a listener exception, already
+    // isolated in runLoop) means the arm stopped watching the tip forever with no signal; that is
+    // exactly the silent-failure case NodeFatal.HANDLER exists to turn loud.
+    this.thread.setUncaughtExceptionHandler(NodeFatal.HANDLER);
   }
 
   Duration cadence() {
