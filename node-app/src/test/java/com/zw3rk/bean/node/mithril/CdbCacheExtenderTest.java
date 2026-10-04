@@ -100,6 +100,12 @@ final class CdbCacheExtenderTest {
     assertEquals(1, ex.tick().appended());
     assertEquals(2, opens[0], "the reopened cache is kept");
     assertEquals(2L, FileImmutableDigestCache.open(dir.resolve("m"), 1).contiguousFrom0());
+    // a reader going through the extender sees the live (reopened) cache, not the closed one
+    assertEquals(2L, ex.contiguousFrom0());
+    assertTrue(ex.digest(1, ImmutableDigestCache.DigestKind.CHUNK).isPresent());
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> ex.append(2, new ImmutableDigestCache.Trio(F, F, F)));
   }
 
   @Test

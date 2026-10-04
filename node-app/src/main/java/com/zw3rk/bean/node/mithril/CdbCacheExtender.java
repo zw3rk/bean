@@ -19,7 +19,9 @@ package com.zw3rk.bean.node.mithril;
 import com.zw3rk.bean.node.mithril.IncrementalTrioDigester.GateState;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.channels.ClosedChannelException;
+import java.util.Optional;
 import java.util.function.Consumer;
 
 /**
@@ -36,8 +38,16 @@ import java.util.function.Consumer;
  * <p>A permanent wedge ({@link GateState#STORE_STARTS_AT_OR_AFTER_NEXT_CHUNK}) is logged once at
  * WARNING with {@link IncrementalTrioDigester#gateClosedReason}; the one-shot re-arms when the gate
  * opens again. The class owns no thread and keeps no committed state beyond the cache itself.
+ *
+ * <p><b>Readers must go through this object.</b> It implements {@link ImmutableDigestCache} as a
+ * synchronized read-through view of the LIVE cache (opened on demand), so S2b passes the extender
+ * itself to {@code new CdbMessageBuilder(extender)}. A reader that kept the instance it was first
+ * given would hold the closed cache after a reopen, and a second instance would never see this
+ * class's appends ({@code FileImmutableDigestCache} keeps {@code contiguousFrom0} in memory).
+ * {@link #append} is refused: only {@link #tick()} writes. Read methods wrap an open failure in
+ * {@link UncheckedIOException}, as the file cache does for its own I/O.
  */
-public final class CdbCacheExtender {
+public final class CdbCacheExtender implements ImmutableDigestCache {
 
   private static final System.Logger LOG = System.getLogger(CdbCacheExtender.class.getName());
 
@@ -115,6 +125,38 @@ public final class CdbCacheExtender {
       wedgeLogged = false;
     }
     return new Result(appended, gate);
+  }
+
+  private ImmutableDigestCache live() {
+    try {
+      if (cache == null) {
+        cache = opener.open();
+      }
+      return cache;
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  @Override
+  public synchronized Optional<byte[]> digest(long fileNo, DigestKind kind) {
+    return live().digest(fileNo, kind);
+  }
+
+  /** Always refused: only {@link #tick()} appends. */
+  @Override
+  public void append(long chunkNo, Trio trio) {
+    throw new UnsupportedOperationException("CdbCacheExtender.tick() is the only writer");
+  }
+
+  @Override
+  public synchronized long contiguousFrom0() {
+    return live().contiguousFrom0();
+  }
+
+  @Override
+  public synchronized byte[] merkleRoot(long upTo) {
+    return live().merkleRoot(upTo);
   }
 
   private void discardCache() {
