@@ -235,4 +235,51 @@ final class IncrementalTrioDigesterTest {
       throw new IllegalStateException(e);
     }
   }
+
+  @Test
+  void extendReadsOnlyTheNewlySealedChunkNotTheWholeStore(@TempDir Path dir) throws IOException {
+    // Round-2 review, High: the old db-walking reconstruction started at the store's FIRST
+    // retained block on every single extend() call. Build a store with 200 already-cached chunks
+    // (2,000 blocks, TINY chunk size = 10) ahead of ONE newly-sealed chunk (chunk 200, blocks
+    // 2000-2009) plus one more block sealing it (chunk 201, the open tip) — the steady-state,
+    // one-new-chunk-per-tick shape a live signer actually sees. The old code would re-read all
+    // 2,010 retained bodies to append this one chunk; the fix reads only this chunk's own 10 blocks
+    // plus a ~log2(2011)-deep binary search, regardless of how much history precedes it.
+    long[] slots = new long[2011];
+    for (int i = 0; i < slots.length; i++) {
+      slots[i] = i; // one block per slot => chunk i/10 (TINY = 10 regular blocks/chunk)
+    }
+    ImmutableDb db = storeFromGenesis(dir.resolve("db"), slots);
+    IncrementalTrioDigester digester = new IncrementalTrioDigester(TINY);
+    try (FileImmutableDigestCache cache = freshCache(dir)) {
+      byte[] filler = new byte[32];
+      for (long chunkNo = 0; chunkNo < 200; chunkNo++) {
+        cache.append(chunkNo, new ImmutableDigestCache.Trio(filler, filler, filler));
+      }
+      assertEquals(200L, cache.contiguousFrom0());
+
+      long before = db.bodyReadCount();
+      int appended = digester.extend(db, cache);
+      long reads = db.bodyReadCount() - before;
+
+      assertEquals(1, appended); // chunk 200 only; chunk 201 (one block) is the open tip
+      assertEquals(201L, cache.contiguousFrom0());
+      // Budget: this chunk's own 10 blocks + a generous binary-search allowance (~2*log2(2011)=22)
+      // and slack — nowhere near the 2,010 reads the old db-walking code made for this same call.
+      assertTrue(reads <= 60, "expected O(chunk size + log N) body reads, got " + reads);
+      assertTrue(reads >= 10, "must read at least chunk 200's own 10 blocks, got " + reads);
+    }
+  }
+
+  @Test
+  void lastExtendNanosIsSetAfterASuccessfulAppendAndStaysUnsetBeforeOne(@TempDir Path dir)
+      throws IOException {
+    ImmutableDb db = storeFromGenesis(dir.resolve("db"), 0, 5, 12);
+    IncrementalTrioDigester digester = new IncrementalTrioDigester(TINY);
+    assertEquals(-1L, digester.lastExtendNanos(), "unset before the first append");
+    try (FileImmutableDigestCache cache = freshCache(dir)) {
+      digester.extend(db, cache);
+      assertTrue(digester.lastExtendNanos() >= 0, "set after a successful append");
+    }
+  }
 }

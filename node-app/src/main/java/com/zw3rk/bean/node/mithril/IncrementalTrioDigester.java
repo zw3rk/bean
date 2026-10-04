@@ -20,6 +20,9 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
 
 /**
  * Extends an {@link ImmutableDigestCache} by exactly the newly-sealed immutable files bean's own
@@ -29,10 +32,15 @@ import java.security.NoSuchAlgorithmException;
  * purely from bean's own blocks (plan §5 MW5 "reconstruct each newly sealed chunk's trio from
  * bean's own blocks and append 3 digests").
  *
- * <p>Reuses {@link MithrilImmutableDigester} / {@link ImmutableFileReconstructor} for the actual
- * byte-exact reconstruction (proven against real data by {@link MithrilImmutableTrioByteExactTest})
- * rather than re-deriving chunk-file framing here; this class is only the "which chunk, from where,
- * append it" orchestration around that proven core.
+ * <p>Reuses {@link MithrilImmutableDigester#reconstructChunk(long, List, boolean)} / {@link
+ * ImmutableFileReconstructor} for the actual byte-exact reconstruction (proven against real data by
+ * {@link MithrilImmutableTrioByteExactTest}) rather than re-deriving chunk-file framing here; this
+ * class is only the "which chunk, from where, append it" orchestration around that proven core —
+ * plus {@link #collectChunkBlocks}, a round-2 review finding (plan §8 item 3's "fix every finding")
+ * the generic digester cannot do on its own: it reads only {@code chunkNo}'s own blocks from {@code
+ * db} (binary search + a bounded forward walk), never the whole retained store — the generic
+ * digester's db-walking overload starts at the store's first retained block on every call, which is
+ * O(history) per sealed chunk on an archival from-genesis node.
  *
  * <h2>The M6 contiguity gate</h2>
  *
@@ -83,6 +91,8 @@ public final class IncrementalTrioDigester {
     return isSealedAndReconstructable(db, cache.contiguousFrom0());
   }
 
+  private volatile long lastExtendNanos = -1;
+
   /**
    * Append every chunk {@code cache} is missing that {@code db} can currently reconstruct, in
    * ascending chunk order, stopping at the first chunk the M6 gate does not yet allow (not sealed,
@@ -100,11 +110,89 @@ public final class IncrementalTrioDigester {
       if (!isSealedAndReconstructable(db, next)) {
         break;
       }
-      ImmutableFileReconstructor.Trio raw = digester.reconstructChunk(db, next, true);
+      long start = System.nanoTime();
+      List<ImmutableBlock> blocks = collectChunkBlocks(db, next);
+      ImmutableFileReconstructor.Trio raw = digester.reconstructChunk(next, blocks, true);
       cache.append(next, toCacheTrio(raw));
+      lastExtendNanos = System.nanoTime() - start;
       appended++;
     }
     return appended;
+  }
+
+  /**
+   * The wall-clock cost, in nanoseconds, of the most recent single-chunk reconstruct-and-append
+   * inside {@link #extend} — the per-attempt timer the round-2 review found missing for this, the
+   * expensive half of a signing attempt's cost ({@link CdbMessageBuilder#lastAttemptNanos} already
+   * times the cheap, cache-only half: entity-message building never touches {@code db}). {@code -1}
+   * before this instance's first successful append.
+   */
+  public long lastExtendNanos() {
+    return lastExtendNanos;
+  }
+
+  /**
+   * Collect exactly {@code chunkNo}'s blocks from {@code db}, in chain order, reading no other
+   * chunk's body bytes (round-2 review, High: the previous db-walking reconstruction started at the
+   * store's <em>first retained block</em> on every single call and walked forward to {@code
+   * chunkNo} — O(history) body reads per sealed chunk, unbounded on an archival from-genesis store,
+   * where a sealed mainnet chunk every ~6h would otherwise re-read up to hundreds of GB each time).
+   *
+   * <p>Block numbers are dense and contiguous and slots are monotone non-decreasing ({@link
+   * ImmutableDb}'s own append contract), so {@link ImmutableChunkInfo#chunkNoOfSlot} is monotone
+   * non-decreasing over block number too: binary-search {@code [firstRetainedBlockNo, tipBlockNo]}
+   * for the first block landing in {@code chunkNo} (~log2(N) body reads), then walk forward only
+   * while the block is still inside it (~the chunk's own block count more reads) — never the blocks
+   * before it.
+   *
+   * <p>Every collected block is adapted via {@link ImmutableBlock#regular} — correct for the
+   * Conway-and-later blocks this orchestration has handled so far; Byron epoch-boundary
+   * classification is a separate, dedicated fix (round-2 review, High finding #2).
+   *
+   * @throws IllegalArgumentException if the store holds no block for {@code chunkNo} (a skipped
+   *     chunk; the empty-chunk policy is an open follow-up, unchanged by this fix either way)
+   */
+  private List<ImmutableBlock> collectChunkBlocks(ImmutableDb db, long chunkNo) {
+    Optional<ImmutableDb.StoredBlock> first = db.next(null);
+    if (first.isEmpty()) {
+      throw new IllegalArgumentException("no blocks for chunk " + chunkNo + " in the store");
+    }
+    long tipNo =
+        db.tipNumber()
+            .orElseThrow(() -> new IllegalStateException("store has a first block but no tip"));
+    long lo = first.get().blockNo();
+    long hi = tipNo; // narrowed by the search below to the first block landing in chunkNo
+    while (lo < hi) {
+      long mid = lo + (hi - lo) / 2;
+      if (info.chunkNoOfSlot(atNumberOrThrow(db, mid).slotNo()) < chunkNo) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    // lo is now the first block landing in chunkNo (or past it, if chunkNo is an empty gap) — walk
+    // forward from there to the store's actual tip, not to the (now collapsed) search bound `hi`.
+    List<ImmutableBlock> blocks = new ArrayList<>();
+    for (long n = lo; n <= tipNo; n++) {
+      ImmutableDb.StoredBlock block = atNumberOrThrow(db, n);
+      long owner = info.chunkNoOfSlot(block.slotNo());
+      if (owner < chunkNo) {
+        continue; // defensive: the binary search already lands at or past chunkNo's first block
+      }
+      if (owner > chunkNo) {
+        break; // slots are ascending — past the chunk
+      }
+      blocks.add(ImmutableBlock.regular(block));
+    }
+    if (blocks.isEmpty()) {
+      throw new IllegalArgumentException("no blocks for chunk " + chunkNo + " in the store");
+    }
+    return blocks;
+  }
+
+  private static ImmutableDb.StoredBlock atNumberOrThrow(ImmutableDb db, long blockNo) {
+    return db.atNumber(blockNo)
+        .orElseThrow(() -> new IllegalStateException("gap at retained block number " + blockNo));
   }
 
   private boolean isSealedAndReconstructable(ImmutableDb db, long chunkNo) {
