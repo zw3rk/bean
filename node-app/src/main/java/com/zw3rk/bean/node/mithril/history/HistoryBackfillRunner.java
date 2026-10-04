@@ -58,12 +58,11 @@ import java.util.Optional;
 public final class HistoryBackfillRunner {
 
   /**
-   * One chunk's worth of bytes, uncompressed — mainnet's own average (draft §4), for pre-flight.
+   * Documented worst case for ONE chunk's uncompressed extraction (1,080 blocks of up to 88 KB is
+   * about 95 MB; mainnet's average is 25 MB). The true maximum is not measured yet (the saved size
+   * list holds compressed sizes only), so this is a floor, not a guarantee.
    */
-  private static final long AVERAGE_CHUNK_BYTES = 25_215_919L;
-
-  /** Safety margin over the raw estimate (temp extraction + the kept small stores). */
-  private static final double DISK_PREFLIGHT_SAFETY_FACTOR = 1.5;
+  private static final long WORST_CASE_CHUNK_BYTES = 128L * 1024 * 1024;
 
   /** The outcome of one {@link #run} call, including the measured throughput (performance rule). */
   public record Result(
@@ -279,12 +278,12 @@ public final class HistoryBackfillRunner {
   private static final long WORK_FLOOR_BYTES = 64L * 1024 * 1024;
 
   /**
-   * What the tool holds at once: one archive extracted on the temporary filesystem (mainnet's own
-   * average chunk plus a margin). It does not scale with the span, because one archive is held at a
-   * time and is deleted before the next download.
+   * What the tool holds at once: one archive extracted on the temporary filesystem, sized on the
+   * worst-case chunk and not on the average. It does not scale with the span, because one archive
+   * is held at a time and is deleted before the next download.
    */
   static long requiredTempBytes() {
-    return (long) (AVERAGE_CHUNK_BYTES * DISK_PREFLIGHT_SAFETY_FACTOR);
+    return WORST_CASE_CHUNK_BYTES;
   }
 
   static void requireSpace(Path dir, long usable, long needed, String what) throws IOException {
@@ -298,7 +297,7 @@ public final class HistoryBackfillRunner {
               + usable
               + " usable bytes, needs "
               + needed
-              + " — aborting before downloading anything");
+              + " (a floor, not a guarantee) — aborting before downloading anything");
     }
   }
 
