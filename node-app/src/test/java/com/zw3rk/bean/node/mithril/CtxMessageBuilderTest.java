@@ -1,0 +1,323 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2s;
+import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.node.sync.SyntheticConwayChain;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * {@link CtxMessageBuilder} — the {@code bn} beacon formula (draft §3.2, review table "✓") and the
+ * {@link ProtocolMessage} it builds via {@link TxRangeRootStore#rootWithTail} + {@link
+ * VolatileTxTail#tail}.
+ */
+final class CtxMessageBuilderTest {
+
+  private static final byte[] ISSUER = SyntheticConwayChain.filled(32, 0x41);
+
+  /**
+   * A {@link SignerAggregatorClient} test double exposing only what {@link CtxMessageBuilder} uses.
+   */
+  private static final class FakeAggregator implements SignerAggregatorClient {
+    private ProtocolConfiguration.SigningConfig ctxConfig;
+    int protocolConfigurationCalls;
+
+    void setCtxConfig(long securityParameter, long step) {
+      this.ctxConfig = new ProtocolConfiguration.SigningConfig(securityParameter, step);
+    }
+
+    @Override
+    public Optional<ProtocolConfiguration> protocolConfiguration(long epoch) {
+      protocolConfigurationCalls++;
+      if (ctxConfig == null) {
+        return Optional.empty();
+      }
+      return Optional.of(
+          new ProtocolConfiguration(
+              new ProtocolParams(0, 0, 0),
+              Optional.of(ctxConfig),
+              Optional.empty(),
+              List.of("CardanoTransactions")));
+    }
+
+    @Override
+    public EpochSettings epochSettings() {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public AggregatorFeatures features() {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public void registerSigner(String jsonBody) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public SignatureOutcome registerSignatures(String jsonBody) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public RegistrationRound registeredSigners(long epoch) {
+      throw new UnsupportedOperationException();
+    }
+  }
+
+  private static ChainDb newEmptyChainDb(Path dir) throws IOException {
+    return new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2000);
+  }
+
+  @Test
+  void kindIsCardanoTransactions(@TempDir Path dir) throws IOException {
+    ChainDb chainDb = newEmptyChainDb(dir);
+    try {
+      CtxMessageBuilder builder =
+          new CtxMessageBuilder(chainDb, TxRangeRootStore.unavailable(), new FakeAggregator());
+      assertEquals(SignedEntityKind.CARDANO_TRANSACTIONS, builder.kind());
+    } finally {
+      chainDb.close();
+    }
+  }
+
+  @Test
+  void beaconForIsEmptyWithoutAVolatileTip(@TempDir Path dir) throws IOException {
+    ChainDb chainDb = newEmptyChainDb(dir);
+    try {
+      FakeAggregator aggregator = new FakeAggregator();
+      aggregator.setCtxConfig(100, 30);
+      CtxMessageBuilder builder =
+          new CtxMessageBuilder(chainDb, TxRangeRootStore.unavailable(), aggregator);
+      assertTrue(builder.beaconFor(TimePoint.withoutTip(659, 9233)).isEmpty());
+    } finally {
+      chainDb.close();
+    }
+  }
+
+  @Test
+  void beaconForIsEmptyWithoutProtocolConfiguration(@TempDir Path dir) throws IOException {
+    ChainDb chainDb = newEmptyChainDb(dir);
+    try {
+      CtxMessageBuilder builder =
+          new CtxMessageBuilder(chainDb, TxRangeRootStore.unavailable(), new FakeAggregator());
+      TimePoint tp = new TimePoint(659, 9233, Optional.of(14022629L));
+      assertTrue(builder.beaconFor(tp).isEmpty());
+    } finally {
+      chainDb.close();
+    }
+  }
+
+  @Test
+  void beaconForAppliesTheUpstreamBnFormula(@TempDir Path dir) throws IOException {
+    ChainDb chainDb = newEmptyChainDb(dir);
+    try {
+      FakeAggregator aggregator = new FakeAggregator();
+      aggregator.setCtxConfig(100, 30); // mainnet {658,659,660}: step'=30, sp=100
+      CtxMessageBuilder builder =
+          new CtxMessageBuilder(chainDb, TxRangeRootStore.unavailable(), aggregator);
+      TimePoint tp = new TimePoint(659, 9233, Optional.of(14022629L));
+
+      Optional<Beacon> beacon = builder.beaconFor(tp);
+
+      assertTrue(beacon.isPresent());
+      Beacon.CardanoTransactions ctx = (Beacon.CardanoTransactions) beacon.get();
+      assertEquals(659, ctx.epoch());
+      // bn = floor((14022629 - 100) / 30) * 30 - 1
+      long expected = Math.floorDiv(14022629L - 100, 30) * 30 - 1;
+      assertEquals(expected, ctx.blockNumber());
+      assertEquals(1, aggregator.protocolConfigurationCalls, "fetched protocol-configuration once");
+    } finally {
+      chainDb.close();
+    }
+  }
+
+  @Test
+  void beaconForCachesTheSigningConfigWithinAnEpoch(@TempDir Path dir) throws IOException {
+    ChainDb chainDb = newEmptyChainDb(dir);
+    try {
+      FakeAggregator aggregator = new FakeAggregator();
+      aggregator.setCtxConfig(100, 30);
+      CtxMessageBuilder builder =
+          new CtxMessageBuilder(chainDb, TxRangeRootStore.unavailable(), aggregator);
+      TimePoint tp1 = new TimePoint(659, 9233, Optional.of(14022629L));
+      TimePoint tp2 = new TimePoint(659, 9233, Optional.of(14022659L));
+
+      builder.beaconFor(tp1);
+      builder.beaconFor(tp2);
+
+      assertEquals(1, aggregator.protocolConfigurationCalls, "H3: cached per epoch, not refetched");
+    } finally {
+      chainDb.close();
+    }
+  }
+
+  @Test
+  void beaconForIsEmptyBeforeTheChainReachesTheSecurityParameter(@TempDir Path dir)
+      throws IOException {
+    ChainDb chainDb = newEmptyChainDb(dir);
+    try {
+      FakeAggregator aggregator = new FakeAggregator();
+      aggregator.setCtxConfig(100, 30);
+      CtxMessageBuilder builder =
+          new CtxMessageBuilder(chainDb, TxRangeRootStore.unavailable(), aggregator);
+      TimePoint tp = new TimePoint(659, 0, Optional.of(50L)); // tip < security_parameter
+      assertTrue(builder.beaconFor(tp).isEmpty());
+    } finally {
+      chainDb.close();
+    }
+  }
+
+  @Test
+  void entityPartsRejectsANonCtxBeacon(@TempDir Path dir) throws IOException {
+    ChainDb chainDb = newEmptyChainDb(dir);
+    try {
+      CtxMessageBuilder builder =
+          new CtxMessageBuilder(chainDb, TxRangeRootStore.unavailable(), new FakeAggregator());
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> builder.entityParts(new Beacon.CardanoStakeDistribution(658)));
+    } finally {
+      chainDb.close();
+    }
+  }
+
+  // ---- entityParts over a real ChainDb + TxRangeRootStoreFile ------------------------------
+
+  private static byte[] minimalTxBody(int marker) {
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeArrayHeader(0)
+        .writeUInt(1)
+        .writeArrayHeader(0)
+        .writeUInt(2)
+        .writeUInt(marker)
+        .toByteArray();
+  }
+
+  private static byte[] conwayBlockRaw(
+      long blockNo, long slot, byte[] prevHash, int vrfByte, byte[] txBody) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(BlockView.CONWAY_BLOCK)
+        .writeArrayHeader(5)
+        .writeEncoded(SyntheticConwayChain.header(blockNo, slot, prevHash, vrfByte, ISSUER, 0))
+        .writeArrayHeader(1)
+        .writeEncoded(txBody)
+        .writeArrayHeader(1)
+        .writeEncoded(new CborWriter().writeMapHeader(0).toByteArray())
+        .writeMapHeader(0)
+        .writeArrayHeader(0)
+        .toByteArray();
+  }
+
+  private static ChainDb.Block toChainDbBlock(byte[] rawBlock) {
+    BlockHeader header = BlockView.decode(rawBlock).header();
+    byte[] storedHeader =
+        SyntheticConwayChain.ns8Header(
+            header.blockNo(),
+            header.slot(),
+            header.prevHash(),
+            (int) header.vrfOutput()[0],
+            ISSUER,
+            header.opcertCounter());
+    return new ChainDb.Block(
+        header.blockNo(),
+        header.slot(),
+        header.headerHash(),
+        header.prevHash(),
+        storedHeader,
+        rawBlock);
+  }
+
+  @Test
+  void entityPartsBuildsTheMerkleRootAndBlockNumberParts(@TempDir Path dir) throws IOException {
+    ChainDb chainDb = newEmptyChainDb(dir);
+    try {
+      byte[] prevHash = new byte[0];
+      List<byte[]> txBodies = new ArrayList<>();
+      for (int i = 0; i < 16; i++) { // blocks 0..15, one full range [0,15)
+        byte[] body = minimalTxBody(2000 + i);
+        txBodies.add(body);
+        ChainDb.Block block = toChainDbBlock(conwayBlockRaw(i, 100L + i, prevHash, i + 1, body));
+        assertTrue(chainDb.addBlock(block));
+        prevHash = block.hash();
+      }
+
+      TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir.resolve("mithril"), 764824073);
+      try {
+        CtxMessageBuilder builder = new CtxMessageBuilder(chainDb, store, new FakeAggregator());
+        Beacon.CardanoTransactions beacon = new Beacon.CardanoTransactions(1, 14);
+
+        ProtocolMessage parts = builder.entityParts(beacon);
+
+        assertEquals(Optional.of("14"), parts.part(ProtocolMessage.PartKey.LATEST_BLOCK_NUMBER));
+        assertTrue(
+            parts.part(ProtocolMessage.PartKey.CARDANO_TRANSACTIONS_MERKLE_ROOT).isPresent());
+        // No seed parts: EntityMessageBuilder's contract is entity-only parts (merged by the loop).
+        assertFalse(parts.part(ProtocolMessage.PartKey.CURRENT_EPOCH).isPresent());
+
+        // Cross-check against an independent fold over the same 15 tx hashes.
+        HexFormat hex = HexFormat.of();
+        record Keyed(long blockNo, String h) {}
+        List<Keyed> keyed = new ArrayList<>();
+        for (int i = 0; i < 15; i++) {
+          byte[] txId = ConwayTx.txId(txBodies.get(i));
+          keyed.add(new Keyed(i, hex.formatHex(txId)));
+        }
+        keyed.sort(Comparator.comparingLong(Keyed::blockNo).thenComparing(Keyed::h));
+        List<byte[]> leaves = new ArrayList<>();
+        for (Keyed k : keyed) {
+          leaves.add(k.h().getBytes(StandardCharsets.US_ASCII));
+        }
+        byte[] subRoot = MithrilMmr.computeRoot(leaves);
+        byte[] expectedMapLeaf =
+            Blake2s.hash256("0-15".getBytes(StandardCharsets.US_ASCII), subRoot);
+        assertEquals(
+            hex.formatHex(expectedMapLeaf),
+            parts.part(ProtocolMessage.PartKey.CARDANO_TRANSACTIONS_MERKLE_ROOT).orElseThrow());
+      } finally {
+        store.close();
+      }
+    } finally {
+      chainDb.close();
+    }
+  }
+}

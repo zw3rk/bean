@@ -1,0 +1,151 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
+import com.zw3rk.bean.storage.ChainDb;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.EnumMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * {@link EntityMessageBuilder} for {@link SignedEntityKind#CARDANO_TRANSACTIONS} (plan §5 MW3,
+ * draft §3.2). The beacon is upstream's {@code bn} formula applied to the <b>volatile</b> tip
+ * (draft §3.2, verified table in the review §1 "✓"):
+ *
+ * <pre>{@code
+ * step'      = max(floor(step / BLOCK_RANGE_LENGTH) * BLOCK_RANGE_LENGTH, BLOCK_RANGE_LENGTH)
+ * bn         = floor((tip - security_parameter) / step') * step' - 1
+ * }</pre>
+ *
+ * <p>{@code security_parameter}/{@code step} come from {@code GET /protocol-configuration/{E-1}}
+ * (M2/M9 — the aggregation-epoch config, not the stale {@code /epoch-settings} fallback), cached
+ * per aggregation epoch (H3: "cache the epoch's seed parts... instead of refetching... at every
+ * attempt" — the same discipline applied to this config, which is likewise constant within an
+ * epoch).
+ *
+ * <p>{@link #entityParts} never re-derives the beacon's {@code bn}: it trusts the {@link
+ * Beacon.CardanoTransactions} it is given (built by {@link #beaconFor}, or replayed by the shadow
+ * comparator for a past certificate) and asks {@link TxRangeRootStore#rootWithTail} for the root
+ * over the settled peaks plus the {@link VolatileTxTail#tail} between {@link
+ * TxRangeRootStore#settledEnd()} and that {@code bn}.
+ */
+final class CtxMessageBuilder implements EntityMessageBuilder {
+
+  private final ChainDb chainDb;
+  private final TxRangeRootStore store;
+  private final SignerAggregatorClient aggregator;
+
+  // Per-aggregation-epoch cache (H3): protocol-configuration is fetched at most once per epoch.
+  private volatile long cachedAggregationEpoch = Long.MIN_VALUE;
+  private volatile SignerAggregatorClient.ProtocolConfiguration.SigningConfig cachedSigningConfig;
+
+  CtxMessageBuilder(ChainDb chainDb, TxRangeRootStore store, SignerAggregatorClient aggregator) {
+    this.chainDb = java.util.Objects.requireNonNull(chainDb, "chainDb");
+    this.store = java.util.Objects.requireNonNull(store, "store");
+    this.aggregator = java.util.Objects.requireNonNull(aggregator, "aggregator");
+  }
+
+  @Override
+  public SignedEntityKind kind() {
+    return SignedEntityKind.CARDANO_TRANSACTIONS;
+  }
+
+  @Override
+  public Optional<Beacon> beaconFor(TimePoint timePoint) {
+    if (timePoint == null) {
+      throw new IllegalArgumentException("timePoint must not be null");
+    }
+    Optional<Long> tipOpt = timePoint.volatileTipBlockNumber();
+    if (tipOpt.isEmpty()) {
+      return Optional.empty(); // no volatile-tip source wired yet (S2) — not ready, not an error
+    }
+    long tip = tipOpt.get();
+    Optional<SignerAggregatorClient.ProtocolConfiguration.SigningConfig> cfg;
+    try {
+      cfg = signingConfig(timePoint.epoch());
+    } catch (IOException e) {
+      return Optional.empty(); // aggregator unreachable right now — not ready, not an error
+    }
+    if (cfg.isEmpty()) {
+      return Optional.empty();
+    }
+    long securityParameter = cfg.get().securityParameter();
+    long step = cfg.get().step();
+    if (tip < securityParameter) {
+      return Optional.empty(); // the chain has not yet reached the first possible beacon
+    }
+    long stepPrime =
+        Math.max(
+            (step / TxRangeRootStore.BLOCK_RANGE_LENGTH) * TxRangeRootStore.BLOCK_RANGE_LENGTH,
+            TxRangeRootStore.BLOCK_RANGE_LENGTH);
+    long bn = Math.floorDiv(tip - securityParameter, stepPrime) * stepPrime - 1;
+    if (bn < 0) {
+      return Optional.empty();
+    }
+    return Optional.of(new Beacon.CardanoTransactions(timePoint.epoch(), bn));
+  }
+
+  @Override
+  public ProtocolMessage entityParts(Beacon beacon) {
+    if (beacon == null) {
+      throw new IllegalArgumentException("beacon must not be null");
+    }
+    if (!(beacon instanceof Beacon.CardanoTransactions ctx)) {
+      throw new IllegalArgumentException(
+          "CtxMessageBuilder only builds CardanoTransactions messages, got " + beacon);
+    }
+    try {
+      List<TxRangeRootStore.RangeRoot> tail =
+          VolatileTxTail.tail(chainDb, store.settledEnd(), ctx.blockNumber());
+      byte[] root = store.rootWithTail(tail);
+      EnumMap<ProtocolMessage.PartKey, String> parts = new EnumMap<>(ProtocolMessage.PartKey.class);
+      parts.put(
+          ProtocolMessage.PartKey.CARDANO_TRANSACTIONS_MERKLE_ROOT, HexFormat.of().formatHex(root));
+      parts.put(ProtocolMessage.PartKey.LATEST_BLOCK_NUMBER, Long.toString(ctx.blockNumber()));
+      return new ProtocolMessage(parts);
+    } catch (IOException e) {
+      // entityParts is only called once beaconFor has already reported a ready beacon; a failure
+      // here (e.g. a reorg deeper than this store retains, racing the two calls) is an exceptional
+      // condition the per-entity tick isolation (MithrilSignerLoop, S2) catches — not a "not ready"
+      // state this interface's contract asks beaconFor-callers to expect silently.
+      throw new UncheckedIOException("CtxMessageBuilder: failed to build the CTx tail", e);
+    }
+  }
+
+  /** {@code GET /protocol-configuration/{epoch-1}}'s CTx signing config, cached per epoch (H3). */
+  private Optional<SignerAggregatorClient.ProtocolConfiguration.SigningConfig> signingConfig(
+      long epoch) throws IOException {
+    long aggregationEpoch = epoch - 1;
+    if (cachedAggregationEpoch == aggregationEpoch && cachedSigningConfig != null) {
+      return Optional.of(cachedSigningConfig);
+    }
+    Optional<SignerAggregatorClient.ProtocolConfiguration> pc =
+        aggregator.protocolConfiguration(aggregationEpoch);
+    if (pc.isEmpty() || pc.get().cardanoTransactionsSigningConfig().isEmpty()) {
+      return Optional.empty();
+    }
+    SignerAggregatorClient.ProtocolConfiguration.SigningConfig sc =
+        pc.get().cardanoTransactionsSigningConfig().get();
+    cachedSigningConfig = sc;
+    cachedAggregationEpoch = aggregationEpoch;
+    return Optional.of(sc);
+  }
+}
