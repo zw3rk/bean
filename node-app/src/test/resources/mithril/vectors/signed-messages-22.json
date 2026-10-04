@@ -14,7 +14,9 @@
    "cardano_database_merkle_root",
    "next_aggregate_verification_key_snark"
   ],
-  "source": "GET /certificates (20 entries) + GET /certificate/<csd-658 hash> + GET /certificate/<cdb-9233 hash>, release-mainnet, fetched 2026-10-04"
+  "source": "GET /certificates (20 entries) + GET /certificate/<csd-658 hash> + GET /certificate/<cdb-9233 hash>, release-mainnet, fetched 2026-10-04",
+  "distinct_count": 21,
+  "duplicate_note": "messages[17] and messages[21] are both CardanoDatabase(epoch=659, immutable_file_number=9233): the former surfaced via GET /certificates (20 newest, which happened to include the CDB-9233 certificate at capture time), the latter via the separate GET /certificate/<cdb-9233 hash> fetch MW6 always performs for CDB. 22 entries, 21 DISTINCT signed messages \u2014 mirrors the independent review msg_check.py 22/22 count, which also counts this duplicate. A consumer counting signed-entity-kind coverage should treat this as 21, not 22."
  },
  "messages": [
   {

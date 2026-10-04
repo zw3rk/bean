@@ -28,6 +28,8 @@
  },
  "signed_messages": {
   "count": 22,
+  "distinct_count": 21,
+  "duplicate_note": "entries[17] and entries[21] are both CardanoDatabase(659,9233); see signed-messages-22.json's own _provenance",
   "file": "signed-messages-22.json"
  },
  "upstream_pin": "mithril 2630.1-hotfix 3f6cb73f491eb3195d02318643e40836fb093acc (aggregator 0.9.22, signer 1.1.9, openapi 0.1.68)"
