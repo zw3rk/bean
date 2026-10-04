@@ -1,0 +1,80 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.StakeSnapshots;
+import com.zw3rk.bean.node.localclient.LedgerReadGate;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+
+/**
+ * Bean's input to a {@code CardanoStakeDistribution}: the {@code mark} stake snapshot frozen at the
+ * boundary INTO an epoch.
+ *
+ * <p>Upstream signs {@code CardanoStakeDistribution(e)} during epoch {@code e+1} over the
+ * distribution the signer observed then: {@code GetStakeSnapshots}, {@code snapshot_mark_pool} per
+ * pool, only pools with {@code mark > 0} ({@code mithril-cardano-node-chain/src/chain_observer/
+ * pallas_observer.rs:213-235} at mithril {@code 3f6cb73f}); the store offset is {@code
+ * CARDANO_STAKE_DISTRIBUTION_SNAPSHOT_OFFSET = 2} ({@code mithril-common/src/entities/epoch.rs:
+ * 42-44,94-97}). So CSD(e) is bean's mark entering epoch {@code e+1}. The offline replay of mainnet
+ * epoch 658 to 659 proved bean's mark equal to the published CSD(658) for all 2,673 pools (H1, plan
+ * §8 item 10).
+ */
+@FunctionalInterface
+public interface CsdStakeSource {
+
+  /**
+   * Bean's {@code mark} entering {@code enteringEpoch} ({@code hex(poolId) -> lovelace}, {@code >
+   * 0} only, an immutable copy). Empty when the ledger is not exactly at {@code enteringEpoch} (the
+   * boundary is not folded yet, or the mark has already rotated into {@code set}) or has no seeded
+   * snapshots. Empty means "not ready", never "no pools".
+   */
+  Optional<Map<String, Long>> markSnapshot(long enteringEpoch);
+
+  /**
+   * Reads the mark through {@code gate}, so the epoch check and the mark come from ONE fold
+   * position (A-MED-24: the snapshots are mutated in place and rotate at the boundary).
+   */
+  static CsdStakeSource ofLedger(LedgerReadGate gate) {
+    Objects.requireNonNull(gate, "gate");
+    return enteringEpoch -> Optional.ofNullable(gate.read(ls -> markOf(ls, enteringEpoch)));
+  }
+
+  private static Map<String, Long> markOf(LedgerState ls, long enteringEpoch) {
+    if (ls == null) {
+      return null;
+    }
+    Optional<StakeSnapshots> snaps = ls.stakeSnapshots();
+    if (snaps.isEmpty() || snaps.get().currentEpoch() != enteringEpoch) {
+      return null;
+    }
+    Map<String, Long> positive = new java.util.HashMap<>();
+    snaps
+        .get()
+        .mark()
+        .stakeByPool()
+        .forEach(
+            (pool, stake) -> {
+              if (stake > 0) {
+                positive.put(pool, stake);
+              }
+            });
+    return Map.copyOf(positive);
+  }
+}
