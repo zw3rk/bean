@@ -344,6 +344,28 @@ public final class MithrilSignerLoop {
      * MW1), but nothing was submitted to the aggregator — shadow mode never signs.
      */
     SHADOW_ONLY
+
+    // --- REVIEW round-4: two gaps documented for S2, deliberately not fixed here (rank()/
+    // moreSignificant and this enum's declaration-order scope are both outside S0's edit surface —
+    // see the class-level TickOutcomeOrderingTest Javadoc and plan §5's "nobody edits
+    // MithrilSignerLoop... in S1" rule). ---
+    //
+    // 1) rank() (below) currently falls through every one of the six values above to its
+    // `default -> 0` branch — the same rank as ENTITY_NOT_ADVERTISED and the pre-signing states.
+    // Once S2 feeds CARDANO_TRANSACTIONS_UNAVAILABLE / CARDANO_STAKE_DISTRIBUTION_UNAVAILABLE into
+    // the loop that is inconsistent with CARDANO_DATABASE_UNAVAILABLE's existing rank (3). S2 must
+    // add explicit cases (`*_UNAVAILABLE -> 3`, and a considered rank each for `SHADOW_ONLY` and
+    // `*_DISABLED`) and extend moreSignificant's Javadoc ranking list to match.
+    //
+    // 2) This vocabulary has no MITHRIL_STAKE_DISTRIBUTION_DISABLED, by design: plan §4 I1 scopes
+    // new *_DISABLED/*_UNAVAILABLE values to the three NEW entities only. MithrilEntityFlags still
+    // parses `cardano.bean.mithril.msd.mode=off` the same as any other entity's mode (nothing
+    // entity-specific in MithrilEntityFlags#resolveOne) — but nothing in this interface freeze
+    // consumes any entity's mode yet, MSD's included (MithrilEntityFlagsTest
+    // #defaultsPreserveTodaysBehaviour). OWNER DECISION before S2 wires flags into the loop:
+    // either MSD never honours OFF (an operator's msd.mode=off is logged and ignored — consistent
+    // with plan §2 decision 5, "MSD and forging are never affected"), or it does, which needs a new
+    // ordinal appended here.
   }
 
   private final MithrilChainObserver observer;

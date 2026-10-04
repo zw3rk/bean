@@ -37,6 +37,17 @@ import java.util.function.Function;
  * System#getProperty} directly, so a test drives it from a plain {@code Map} without touching real
  * system properties; {@link #fromSystemProperties()} is the production convenience that wires it to
  * the real ones.
+ *
+ * <p><b>REVIEW round-4 — {@code msd}'s {@link Mode#OFF} is parsed but not yet given meaning.</b>
+ * {@link #resolveOne} treats every entity identically, so {@code cardano.bean.mithril.msd.mode=off}
+ * parses to {@link Mode#OFF} exactly like any other entity's — but no {@link
+ * MithrilSignerLoop.TickOutcome} value exists for "MSD disabled" (that enum's own S0 block
+ * documents why: plan §4 I1 scopes new {@code *_DISABLED} values to the three new entities), and
+ * nothing in this interface freeze consumes {@code msd}'s mode at all yet regardless of its value.
+ * Before S2 wires this flag into the loop, the owner must decide whether MSD ever honours {@code
+ * OFF} (needing a new, scope-exceeding {@code TickOutcome} ordinal) or never does (operator intent
+ * logged and ignored, consistent with plan §2 decision 5, "MSD and forging are never affected") —
+ * this freeze changes nothing either way.
  */
 public record MithrilEntityFlags(Mode msd, Mode csd, Mode cdb, Mode ctx) {
 
