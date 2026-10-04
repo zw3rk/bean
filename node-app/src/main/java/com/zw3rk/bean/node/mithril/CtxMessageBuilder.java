@@ -60,9 +60,17 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
   private final TxRangeRootStore store;
   private final SignerAggregatorClient aggregator;
 
+  /**
+   * One aggregation epoch's cached signing config, published as a single immutable value (REVIEW
+   * round 3, low) so a concurrent reader can never pair one epoch's key with a different epoch's
+   * value — which two separate {@code volatile} fields (epoch written, then value; or value
+   * written, then epoch) cannot guarantee under concurrent {@code beaconFor} calls.
+   */
+  private record SigningConfigCache(
+      long aggregationEpoch, SignerAggregatorClient.ProtocolConfiguration.SigningConfig config) {}
+
   // Per-aggregation-epoch cache (H3): protocol-configuration is fetched at most once per epoch.
-  private volatile long cachedAggregationEpoch = Long.MIN_VALUE;
-  private volatile SignerAggregatorClient.ProtocolConfiguration.SigningConfig cachedSigningConfig;
+  private volatile SigningConfigCache cachedSigningConfig;
 
   CtxMessageBuilder(ChainDb chainDb, TxRangeRootStore store, SignerAggregatorClient aggregator) {
     this.chainDb = java.util.Objects.requireNonNull(chainDb, "chainDb");
@@ -141,8 +149,9 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
   private Optional<SignerAggregatorClient.ProtocolConfiguration.SigningConfig> signingConfig(
       long epoch) throws IOException {
     long aggregationEpoch = epoch - 1;
-    if (cachedAggregationEpoch == aggregationEpoch && cachedSigningConfig != null) {
-      return Optional.of(cachedSigningConfig);
+    SigningConfigCache cached = cachedSigningConfig; // one read of the volatile — atomic snapshot
+    if (cached != null && cached.aggregationEpoch() == aggregationEpoch) {
+      return Optional.of(cached.config());
     }
     Optional<SignerAggregatorClient.ProtocolConfiguration> pc =
         aggregator.protocolConfiguration(aggregationEpoch);
@@ -151,8 +160,7 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
     }
     SignerAggregatorClient.ProtocolConfiguration.SigningConfig sc =
         pc.get().cardanoTransactionsSigningConfig().get();
-    cachedSigningConfig = sc;
-    cachedAggregationEpoch = aggregationEpoch;
+    cachedSigningConfig = new SigningConfigCache(aggregationEpoch, sc); // one atomic publish
     return Optional.of(sc);
   }
 }

@@ -65,10 +65,17 @@ final class CtxArm implements AutoCloseable {
   private final Thread thread;
   private volatile boolean running;
 
+  /**
+   * One epoch's cached seed parts, published as a single immutable value (REVIEW round 3, low) so a
+   * concurrent reader can never pair one epoch's key with a different epoch's parts — which two
+   * separate {@code volatile} fields cannot guarantee under concurrent {@link #cachedSeedParts}
+   * calls.
+   */
+  private record SeedPartsCache(long epoch, ProtocolMessage parts) {}
+
   // Per-epoch seed-parts cache (H3). A single-slot cache is enough: only the current epoch's seed
   // parts are ever asked for in normal operation (certificates are per-epoch and monotonic).
-  private volatile long cachedSeedPartsEpoch = Long.MIN_VALUE;
-  private volatile ProtocolMessage cachedSeedParts;
+  private volatile SeedPartsCache cachedSeedParts;
 
   CtxArm(ChainDb chainDb, SignerAggregatorClient aggregator, TipArmedListener listener) {
     this(chainDb, aggregator, listener, MAX_CADENCE);
@@ -149,17 +156,14 @@ final class CtxArm implements AutoCloseable {
    * cached yet."
    */
   Optional<ProtocolMessage> cachedSeedParts(long epoch) {
-    if (cachedSeedPartsEpoch == epoch) {
-      ProtocolMessage cached = cachedSeedParts;
-      if (cached != null) {
-        return Optional.of(cached);
-      }
+    SeedPartsCache cached = cachedSeedParts; // one read of the volatile — atomic snapshot
+    if (cached != null && cached.epoch() == epoch) {
+      return Optional.of(cached.parts());
     }
     try {
       Optional<ProtocolMessage> fresh = aggregator.latestCertificateMessage(epoch);
       if (fresh.isPresent()) {
-        cachedSeedParts = fresh.get();
-        cachedSeedPartsEpoch = epoch;
+        cachedSeedParts = new SeedPartsCache(epoch, fresh.get()); // one atomic publish
       }
       return fresh;
     } catch (IOException e) {
