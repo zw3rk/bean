@@ -53,6 +53,13 @@ import java.util.Optional;
  *       false the moment this class runs against a from-genesis store spanning the Byron era (M6).
  * </ul>
  *
+ * <h2>Empty chunks</h2>
+ *
+ * A chunk the chain skipped (no block landed in it) is appended as an empty-file trio: {@code
+ * .chunk} and {@code .secondary} empty, {@code .primary} the zero-offset index ({@link
+ * ImmutableFileReconstructor#primaryBytes}). See {@link #collectChunkBlocks} for the consensus
+ * source and the real preprod evidence.
+ *
  * <h2>The M6 contiguity gate</h2>
  *
  * {@link ImmutableDigestCache#append} requires its {@code chunkNo} to equal the cache's current
@@ -123,7 +130,13 @@ public final class IncrementalTrioDigester {
       }
       long start = System.nanoTime();
       List<ImmutableBlock> blocks = collectChunkBlocks(db, next);
-      ImmutableFileReconstructor.Trio raw = digester.reconstructChunk(next, blocks, true);
+      // An empty chunk (no block landed in it) is an empty-file trio, not a gap — see
+      // collectChunkBlocks. reconstructChunk rejects an empty list, so build that trio directly.
+      ImmutableFileReconstructor.Trio raw =
+          blocks.isEmpty()
+              ? new ImmutableFileReconstructor.Trio(
+                  new byte[0], ImmutableFileReconstructor.primaryBytes(List.of(), info, true), new byte[0])
+              : digester.reconstructChunk(next, blocks, true);
       cache.append(next, toCacheTrio(raw));
       lastExtendNanos = System.nanoTime() - start;
       appended++;
@@ -156,13 +169,18 @@ public final class IncrementalTrioDigester {
    * while the block is still inside it (~the chunk's own block count more reads) — never the blocks
    * before it.
    *
-   * @throws IllegalArgumentException if the store holds no block for {@code chunkNo} (a skipped
-   *     chunk; the empty-chunk policy is an open follow-up, unchanged by this fix either way)
+   * @return the chunk's blocks; EMPTY when no block landed in {@code chunkNo}. That is a valid
+   *     chunk, not a gap: the node writes an empty-file trio for a skipped chunk (ouroboros-consensus
+   *     {@code Storage/ImmutableDB/Impl.hs:530-536} "possibly skipping some chunks" and {@code
+   *     :625-670}, read at 259e00754b), and real preprod has 164 of them (00166..00489: {@code
+   *     .chunk}/{@code .secondary} 0 B, {@code .primary} 86,409 B), whose digests the public
+   *     aggregator publishes (00169.chunk = 00169.secondary = sha256 of empty). Proven by {@link
+   *     IncrementalTrioDigesterEmptyChunkTest} on vendored real preprod chunks 167, 168 and 170.
    */
   private List<ImmutableBlock> collectChunkBlocks(ImmutableDb db, long chunkNo) {
     Optional<ImmutableDb.StoredBlock> first = db.next(null);
     if (first.isEmpty()) {
-      throw new IllegalArgumentException("no blocks for chunk " + chunkNo + " in the store");
+      return List.of();
     }
     long tipNo =
         db.tipNumber()
@@ -190,9 +208,6 @@ public final class IncrementalTrioDigester {
         break; // slots are ascending — past the chunk
       }
       blocks.add(classify(block));
-    }
-    if (blocks.isEmpty()) {
-      throw new IllegalArgumentException("no blocks for chunk " + chunkNo + " in the store");
     }
     return blocks;
   }
