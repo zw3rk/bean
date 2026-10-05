@@ -82,10 +82,12 @@ public final class MithrilStmVerifier {
   }
 
   /**
-   * Whether a claimed lottery index is inside the legal range. Mithril STM indices are
-   * <b>1-indexed</b>: a party's eligible draws are {@code 1 <= index <= m}
-   * (rust {@code mithril-stm}: {@code for index in 0..params.m} over a 1-based sequence; the
-   * verifier's own bound is {@code index > m ⇒ reject}).
+   * Whether a claimed lottery index is inside the legal range {@code 0 <= index <= m}. Upstream
+   * signers draw {@code for index in 0..m} (mithril-stm {@code
+   * proof_system/concatenation/signer.rs:82} @ 3f6cb73f), so index 0 is a real, winnable draw; the
+   * verifier rejects only {@code index > m} on an unsigned integer ({@code
+   * proof_system/concatenation/single_signature.rs:64}). Java's signed {@code long} needs the
+   * explicit {@code >= 0}.
    *
    * <p><b>Why the lower bound is not cosmetic.</b> Each index is an INDEPENDENT lottery draw
    * ({@code evaluateDenseMapping(sigma, msgp, index)} then {@link MithrilLottery#isWon}), and
@@ -99,7 +101,7 @@ public final class MithrilStmVerifier {
    * gate the snapshot bean bootstraps from.
    */
   static boolean indexInRange(long index, long m) {
-    return index >= 1 && index <= m;
+    return index >= 0 && index <= m;
   }
 
   private static boolean verifyChecked(MithrilCertificate cert) {
