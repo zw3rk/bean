@@ -51,12 +51,11 @@ import org.junit.jupiter.api.io.TempDir;
  *       backfill (plan §5 MW4) would have handed a node before its own incremental digesting takes
  *       over (M6);
  *   <li>build a temporary {@link ImmutableDb} from <b>real</b> mainnet immutable-file bytes,
- *       fetched read-only from the public Mithril CDN 2026-10-04 and cached under the scratchpad
- *       (never vendored into the repo — see {@code
- *       scratchpad/grok/data/mithril/cdb-real-immutable-09231-09233/PROVENANCE.txt}): one real
- *       block from file 09231 (so the store's retained window starts before chunk 9232 — the M6
- *       contiguity gate), every real block of file 09232 (the chunk under test), and one real block
- *       from file 09233 (so the settled tip sits beyond chunk 9232, i.e. 9232 is sealed);
+ *       fetched read-only from the public Mithril CDN 2026-10-04 and kept outside the repo (never
+ *       vendored; see the {@code PROVENANCE.txt} in the data directory): one real block from file
+ *       09231 (so the store's retained window starts before chunk 9232 — the M6 contiguity gate),
+ *       every real block of file 09232 (the chunk under test), and one real block from file 09233
+ *       (so the settled tip sits beyond chunk 9232, i.e. 9232 is sealed);
  *   <li>run {@link IncrementalTrioDigester#extend} and assert it appends <b>exactly one</b> trio
  *       (file 9232, stopping at the open tip chunk 9233) whose three digests are byte-for-byte the
  *       published {@code 09232.chunk}/{@code .primary}/{@code .secondary} digests, and that {@link
@@ -70,19 +69,17 @@ import org.junit.jupiter.api.io.TempDir;
  * #appendsMatchAnIndependentDigestOfTheSameRange}'s synthetic-equivalence proof, which only showed
  * this class's orchestration agrees with {@link MithrilImmutableDigester} on synthetic data — it
  * never touched real block bytes or a real certified root. Per {@code CLAUDE-AGENT-RULES.md} /
- * plan's "real-data evidence (read-only)": skips (does not fail) when the scratchpad fixtures are
- * not present on this machine. ({@link FileImmutableDigestCacheMainnetRealDataTest} no longer
- * skips: it runs on committed vectors.)
+ * plan's "real-data evidence (read-only)": skips (does not fail) unless the data directory is named
+ * by the opt-in property. ({@link FileImmutableDigestCacheMainnetRealDataTest} no longer skips: it
+ * runs on committed vectors.)
  *
  * <p><b>Local-only gate (round-2 review finding, Low).</b> Unlike {@link
  * FileImmutableDigestCacheMainnetRealDataTest} (vector-backed, committed, runs everywhere), this
  * test still reads ~36 MB of real {@code .chunk} bytes from a per-machine directory — not vendored
  * into the repo (plan §8 item 9: "no large real-data blobs in the repo... larger real-data checks
  * may run as additional local-only gates, never as the only gate"). The directory is the system
- * property {@code -Dcardano.bean.mithril.realdata.dir}, defaulting to the scratchpad path this
- * workstream fetched the data into — a per-machine constant, not a hard-coded one, so another
- * machine (or a future vendored-fixture location) can point here without editing this file. It
- * {@code assumeTrue}-skips (reports {@code skipped}, never {@code failed}) wherever that
+ * property {@code -Dcardano.bean.mithril.realdata.dir}; it has no default, so the test is opt-in.
+ * It {@code assumeTrue}-skips (reports {@code skipped}, never {@code failed}) wherever that
  * directory's fixtures are absent, including CI.
  *
  * <h2>Upstream citations (verified against the pinned Mithril clone, commit {@code 3f6cb73f})</h2>
@@ -102,18 +99,18 @@ import org.junit.jupiter.api.io.TempDir;
 final class IncrementalTrioDigesterMainnetRealDataTest {
 
   private static final String REALDATA_DIR_PROPERTY = "cardano.bean.mithril.realdata.dir";
-  private static final Path SCRATCHPAD_MITHRIL_DATA =
-      Path.of(
-          System.getProperty(
-              REALDATA_DIR_PROPERTY,
-              "/private/tmp/claude-501/-Users-angerman-Projects-iohk-cardano-bean"
-                  + "/5a269f82-f076-47d7-b2e0-64e2ec9c5f3e/scratchpad/grok/data/mithril"));
+  // Opt-in: no default path. Unset means the test is skipped.
+  private static final String REALDATA_DIR = System.getProperty(REALDATA_DIR_PROPERTY);
+  private static final Path REALDATA_PATH =
+      REALDATA_DIR == null || REALDATA_DIR.isBlank() ? null : Path.of(REALDATA_DIR);
   private static final Path DIGESTS_JSON =
-      SCRATCHPAD_MITHRIL_DATA.resolve("mainnet-cdb-digests-latest.json");
+      REALDATA_PATH == null ? null : REALDATA_PATH.resolve("mainnet-cdb-digests-latest.json");
   private static final Path ARTIFACT_JSON =
-      SCRATCHPAD_MITHRIL_DATA.resolve("mainnet-artifact_cardano-database.json");
+      REALDATA_PATH == null
+          ? null
+          : REALDATA_PATH.resolve("mainnet-artifact_cardano-database.json");
   private static final Path REAL_IMMUTABLE_DIR =
-      SCRATCHPAD_MITHRIL_DATA.resolve("cdb-real-immutable-09231-09233");
+      REALDATA_PATH == null ? null : REALDATA_PATH.resolve("cdb-real-immutable-09231-09233");
 
   private static final ImmutableChunkInfo MAINNET = ImmutableChunkInfo.forNetwork("mainnet");
   private static final long PRECEDING_CHUNK = 9231;
@@ -131,12 +128,11 @@ final class IncrementalTrioDigesterMainnetRealDataTest {
   void incrementalAppendOfTheNextRealSealedChunkMatchesPublishedDigestsAndCertifiedRoot(
       @TempDir Path dir) throws IOException {
     assumeTrue(
+        REALDATA_PATH != null,
+        "opt-in: set -D" + REALDATA_DIR_PROPERTY + "=<dir> (see package-info)");
+    assumeTrue(
         Files.exists(DIGESTS_JSON) && Files.exists(ARTIFACT_JSON) && realImmutableFilesPresent(),
-        "real-data fixtures not present under "
-            + SCRATCHPAD_MITHRIL_DATA
-            + " — see class javadoc (-D"
-            + REALDATA_DIR_PROPERTY
-            + " to point elsewhere)");
+        "real-data fixtures not present under " + REALDATA_PATH);
 
     Map<Long, byte[][]> publishedByNumber = loadPublishedDigests();
     assertTrue(
