@@ -644,6 +644,23 @@ public final class EntityPolicy {
     persistState();
   }
 
+  /**
+   * The operator's one-shot boot re-enable ({@code cardano.bean.mithril.<entity>.reenable=true}):
+   * clears {@code kind}'s persisted disable whatever its origin (a MANUAL or fault disable that
+   * clean shadow matches never lift included) and resets its counters. Returns the previous origin
+   * and reason when {@code kind} was disabled, empty when there was nothing to clear. Never applies
+   * to MSD, which cannot be disabled.
+   */
+  Optional<String> reenableAtBoot(SignedEntityKind kind) {
+    EntityState state = entities.get(kind);
+    if (!state.disabled) {
+      return Optional.empty();
+    }
+    String previous = "was disabled (" + state.disableOrigin + "): " + state.disabledReason;
+    enable(kind, "operator re-enable at boot");
+    return Optional.of(previous);
+  }
+
   /** Re-enable {@code kind} (manual operator action, or N clean matches) and reset its counters. */
   public void enable(SignedEntityKind kind, String reason) {
     EntityState state = entities.get(kind);

@@ -29,6 +29,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.function.LongPredicate;
 
 /**
@@ -81,6 +82,11 @@ final class MithrilEntityWiring {
   }
 
   static Optional<MithrilEntityRuntime> build(Inputs in) {
+    return build(in, System::getProperty);
+  }
+
+  /** {@link #build(Inputs)} with an injectable property lookup (the one-shot re-enable flags). */
+  static Optional<MithrilEntityRuntime> build(Inputs in, Function<String, String> properties) {
     MithrilEntityFlags flags = in.flags();
     if (!wanted(flags)) {
       return Optional.empty();
@@ -91,6 +97,7 @@ final class MithrilEntityWiring {
       MithrilMetrics metrics = new MithrilMetrics();
       BeaconLedger ledger = new FileBeaconLedger(dir.resolve("ledger"));
       EntityPolicy policy = new EntityPolicy(ledger, dir.resolve("policy"));
+      reenableRequested(policy, properties);
       Map<SignedEntityKind, EntityMessageBuilder> builders = new EnumMap<>(SignedEntityKind.class);
       LongPredicate csdGuard = epoch -> true;
       SettledRangeAppender appender = null;
@@ -194,6 +201,30 @@ final class MithrilEntityWiring {
               + " unaffected)",
           e);
       return Optional.empty();
+    }
+  }
+
+  /**
+   * The operator's one-shot {@code cardano.bean.mithril.<entity>.reenable=true}: clears that
+   * entity's persisted disable, whatever its origin, and says so at WARNING with the previous
+   * origin and reason. Without the property a disable stays across restarts. MSD is never touched.
+   */
+  private static void reenableRequested(EntityPolicy policy, Function<String, String> properties) {
+    for (SignedEntityKind kind : SignedEntityKind.values()) {
+      if (!MithrilEntityFlags.reenableRequested(properties, kind)) {
+        continue;
+      }
+      String property = MithrilEntityFlags.reenablePropertyName(kind);
+      Optional<String> previous = policy.reenableAtBoot(kind);
+      LOG.log(
+          Level.WARNING,
+          () ->
+              "mithril: "
+                  + property
+                  + "=true: "
+                  + kind.wireTag()
+                  + previous.map(p -> " " + p + " -- cleared").orElse(" was not disabled")
+                  + "; remove the property after this boot so a later fault is not cleared again");
     }
   }
 

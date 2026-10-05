@@ -81,6 +81,32 @@ public record MithrilEntityFlags(Mode msd, Mode csd, Mode cdb, Mode ctx) {
     return PROPERTY_PREFIX + entitySegment(kind) + PROPERTY_SUFFIX;
   }
 
+  /** The system-property suffix of the one-shot operator re-enable flag. */
+  public static final String REENABLE_SUFFIX = ".reenable";
+
+  /**
+   * The one-shot re-enable property for {@code kind}, e.g. {@code
+   * cardano.bean.mithril.ctx.reenable}.
+   */
+  public static String reenablePropertyName(SignedEntityKind kind) {
+    return PROPERTY_PREFIX + entitySegment(kind) + REENABLE_SUFFIX;
+  }
+
+  /**
+   * Whether the operator asked, with {@code cardano.bean.mithril.<entity>.reenable=true} (the value
+   * is trimmed and case-insensitive; anything else is false), that {@code kind}'s persisted disable
+   * be cleared at this boot. Never true for MSD, which cannot be disabled (plan section 2 decision
+   * 5), so the property is not even read for it.
+   */
+  public static boolean reenableRequested(
+      Function<String, String> propertyLookup, SignedEntityKind kind) {
+    if (kind == SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION) {
+      return false;
+    }
+    String raw = propertyLookup.apply(reenablePropertyName(kind));
+    return raw != null && raw.trim().equalsIgnoreCase("true");
+  }
+
   private static String entitySegment(SignedEntityKind kind) {
     return switch (kind) {
       case MITHRIL_STAKE_DISTRIBUTION -> "msd";
