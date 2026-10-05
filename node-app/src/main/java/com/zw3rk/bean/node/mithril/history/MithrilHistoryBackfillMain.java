@@ -17,9 +17,11 @@
 package com.zw3rk.bean.node.mithril.history;
 
 import com.zw3rk.bean.node.NetworkTarget;
+import com.zw3rk.bean.node.mithril.CertifiedRoots;
 import com.zw3rk.bean.node.mithril.FileImmutableDigestCache;
 import com.zw3rk.bean.node.mithril.ImmutableChunkInfo;
 import com.zw3rk.bean.node.mithril.ImmutableDigestCache;
+import com.zw3rk.bean.node.mithril.MithrilVerificationException;
 import com.zw3rk.bean.node.mithril.TxRangeRootStore;
 import com.zw3rk.bean.node.mithril.TxRangeRootStoreFile;
 import java.io.IOException;
@@ -51,6 +53,8 @@ import java.util.Map;
  *   --cdn-template &lt;url&gt;     the immutable-archive URL template, {immutable_file_number} placeholder
  *                            (default: MithrilCdnClient.MAINNET_URL_TEMPLATE, mainnet only)
  *   --genesis-hash &lt;hex&gt;     the configured genesis hash (default: GenesisAnchors, mainnet only)
+ *   --aggregator &lt;url&gt;       the Mithril aggregator that certifies the digest list (default: the
+ *                            network's public aggregator)
  * </pre>
  *
  * <p>The two stores are the canonical file implementations ({@link TxRangeRootStoreFile}, {@link
@@ -71,7 +75,8 @@ public final class MithrilHistoryBackfillMain {
       Path digestsFile,
       String digestsUrl,
       String cdnTemplate,
-      String genesisHashHex) {}
+      String genesisHashHex,
+      String aggregator) {}
 
   private static String value(String[] args, int i) {
     if (i >= args.length) {
@@ -89,6 +94,7 @@ public final class MithrilHistoryBackfillMain {
     String digestsUrl = null;
     String cdnTemplate = null;
     String genesisHashHex = null;
+    String aggregator = null;
 
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
@@ -100,6 +106,7 @@ public final class MithrilHistoryBackfillMain {
         case "--digests-url" -> digestsUrl = value(args, ++i);
         case "--cdn-template" -> cdnTemplate = value(args, ++i);
         case "--genesis-hash" -> genesisHashHex = value(args, ++i);
+        case "--aggregator" -> aggregator = value(args, ++i);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -113,7 +120,15 @@ public final class MithrilHistoryBackfillMain {
       throw new IllegalArgumentException("one of --digests-file or --digests-url is required");
     }
     return new Args(
-        network, fromChunk, toChunk, workDir, digestsFile, digestsUrl, cdnTemplate, genesisHashHex);
+        network,
+        fromChunk,
+        toChunk,
+        workDir,
+        digestsFile,
+        digestsUrl,
+        cdnTemplate,
+        genesisHashHex,
+        aggregator);
   }
 
   public static void main(String[] args) throws Exception {
@@ -140,11 +155,14 @@ public final class MithrilHistoryBackfillMain {
                 ? MithrilCdnClient.MAINNET_URL_TEMPLATE
                 : requireExplicit("--cdn-template", a.network());
 
-    Map<String, String> digests =
-        DigestList.parse(
-            a.digestsFile() != null
-                ? Files.readAllBytes(a.digestsFile())
-                : fetchDigests(a.digestsUrl()));
+    byte[] digestsJson =
+        a.digestsFile() != null
+            ? Files.readAllBytes(a.digestsFile())
+            : fetchDigests(a.digestsUrl());
+    Map<String, String> digests = DigestList.parse(digestsJson);
+    // The list is trusted only once it equals a chain-verified certified root
+    // (CertifiedDigestsSource).
+    CertifiedRoots certifiedRoots = CertifiedRoots.forNetwork(a.network(), a.aggregator());
 
     System.out.println(
         "MithrilHistoryBackfillMain: network="
@@ -165,7 +183,22 @@ public final class MithrilHistoryBackfillMain {
             FileImmutableDigestCache.open(a.workDir(), networkMagic)) {
       HistoryBackfillRunner runner =
           new HistoryBackfillRunner(
-              source,
+              new CertifiedDigestsSource(
+                  source,
+                  digestsJson,
+                  list -> {
+                    CertifiedRoots.Certified c = certifiedRoots.requireDigestListCertified(list);
+                    System.out.println(
+                        "digest list certified: root "
+                            + c.rootHex()
+                            + " = certificate "
+                            + c.certificateHash()
+                            + " (immutable file "
+                            + c.number()
+                            + ", chain of "
+                            + c.chainLength()
+                            + " certificates verified to the genesis key)");
+                  }),
               digests,
               rangeStore,
               digestCache,
@@ -175,7 +208,7 @@ public final class MithrilHistoryBackfillMain {
 
       HistoryBackfillRunner.Result result = runner.run(a.fromChunk(), a.toChunk());
       report(result, rangeStore, digestCache);
-    } catch (IllegalStateException | IOException e) {
+    } catch (IllegalStateException | IOException | MithrilVerificationException e) {
       // An invariant this tool enforces (digest mismatch, store contradiction) or an I/O failure
       // (CDN, hash-chain break, reconstruction) surfaces here: report it plainly, since a human
       // must act on it.
