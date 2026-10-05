@@ -71,6 +71,9 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
   private static final String CHECKPOINT_FILE = "ctx-ranges.ckpt";
   private static final System.Logger LOG = System.getLogger(TxRangeRootStoreFile.class.getName());
 
+  private static final java.util.concurrent.atomic.AtomicBoolean FSYNC_DIR_WARNED =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
   /**
    * {@code start(8) + rootLen(1) + root(<= RAW_SINGLE_LEAF_SIZE)} — the largest possible record.
    */
@@ -792,13 +795,26 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
     fsyncDirectory(checkpointPath.toAbsolutePath().getParent());
   }
 
-  /** Makes the rename durable. A filesystem that refuses a directory force is tolerated. */
-  static void fsyncDirectory(Path dir) throws IOException {
+  /**
+   * Makes the rename durable. Best effort: the rename and the synced content are already in place,
+   * so a filesystem that cannot open or force a directory (Windows, some network filesystems) is
+   * tolerated with one WARNING per process rather than failing every append or write.
+   */
+  static void fsyncDirectory(Path dir) {
     try (java.nio.channels.FileChannel d =
         java.nio.channels.FileChannel.open(dir, StandardOpenOption.READ)) {
       d.force(true);
-    } catch (UnsupportedOperationException | java.nio.file.AccessDeniedException ignored) {
-      // Windows and some network filesystems cannot open or force a directory.
+    } catch (IOException | UnsupportedOperationException e) {
+      if (FSYNC_DIR_WARNED.compareAndSet(false, true)) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "mithril: directory fsync of "
+                + dir
+                + " failed ("
+                + e
+                + "); rename durability is"
+                + " best effort on this filesystem (logged once)");
+      }
     }
   }
 
