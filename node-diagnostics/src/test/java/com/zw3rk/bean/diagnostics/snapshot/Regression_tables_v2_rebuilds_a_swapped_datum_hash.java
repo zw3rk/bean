@@ -96,20 +96,20 @@ final class Regression_tables_v2_rebuilds_a_swapped_datum_hash {
   }
 
   /**
-   * Copy of the real preview store WS6 wrote (no manifest, legacy {@code utxo.idx} pair). Set
-   * {@code WS18B_REAL_STORE=1}. The original under {@code G/data} is only read.
+   * Copy of the real preview store WS6 wrote (no manifest, legacy {@code utxo.idx} pair). Strictly
+   * opt-in: set the environment variable {@code WS18B_REAL_STORE_DIR} to a directory holding
+   * {@code work/utxo/utxo.{idx,dat}} and {@code ancillary/ledger/123724741/tables}. There is no
+   * default location. The originals are only read.
    */
   @Test
   void aCopiedPreviewStoreIsRebuiltAndTheTag3HashMatchesTheDecoder(@TempDir Path root)
       throws Exception {
+    String dataDir = System.getenv("WS18B_REAL_STORE_DIR");
     Assumptions.assumeTrue(
-        "1".equals(System.getenv("WS18B_REAL_STORE")), "set WS18B_REAL_STORE=1");
-    Path original =
-        Path.of(
-            "/private/tmp/claude-501/-Users-angerman-Projects-iohk-cardano-bean/5a269f82-f076-47d7-b2e0-64e2ec9c5f3e/scratchpad/grok/data/preview-e1432-i28640/work/utxo");
-    Path tables =
-        Path.of(
-            "/private/tmp/claude-501/-Users-angerman-Projects-iohk-cardano-bean/5a269f82-f076-47d7-b2e0-64e2ec9c5f3e/scratchpad/grok/data/preview-e1432-i28640/ancillary/ledger/123724741/tables");
+        dataDir != null && !dataDir.isBlank(),
+        "opt-in: set WS18B_REAL_STORE_DIR to the preview real-store data directory");
+    Path original = Path.of(dataDir, "work", "utxo");
+    Path tables = Path.of(dataDir, "ancillary", "ledger", "123724741", "tables");
     Assumptions.assumeTrue(Files.isRegularFile(original.resolve("utxo.idx")));
     Assumptions.assumeTrue(Files.isRegularFile(tables));
 
