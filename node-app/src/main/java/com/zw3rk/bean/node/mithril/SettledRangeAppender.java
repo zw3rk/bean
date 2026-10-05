@@ -169,22 +169,29 @@ public final class SettledRangeAppender {
         try {
           b = blocks.block(n);
         } catch (RuntimeException e) {
-          // IllegalArgumentException: a pre-Conway block (the decoder is Conway/Dijkstra only);
-          // anything else: a corrupt block or ImmutableDb's content check. Nothing is appended.
+          // IllegalArgumentException: a pre-Conway block (the decoder is Conway/Dijkstra only), and
+          // the backfill is the remedy. Anything else (a corrupt block, ImmutableDb's content
+          // check, a read under an interrupt) is a storage fault; the backfill would not help.
+          // Nothing is appended.
+          String cause = e.getClass().getSimpleName() + ": " + e.getMessage();
           return blocked(
               appended,
               empty,
-              "block "
-                  + n
-                  + " cannot be decoded ("
-                  + e.getClass().getSimpleName()
-                  + ": "
-                  + e.getMessage()
-                  + "); the settled store must hold Conway/Dijkstra blocks from settledEnd, so a"
-                  + " store still at pre-Conway history needs the Mithril history backfill to hand"
-                  + " over at a "
-                  + len
-                  + "-block boundary");
+              e instanceof IllegalArgumentException
+                  ? "block "
+                      + n
+                      + " cannot be decoded ("
+                      + cause
+                      + "); the settled store must hold Conway/Dijkstra blocks from settledEnd, so"
+                      + " a store still at pre-Conway history needs the Mithril history backfill to"
+                      + " hand over at a "
+                      + len
+                      + "-block boundary"
+                  : "block "
+                      + n
+                      + " could not be read from the settled store (storage fault: "
+                      + cause
+                      + "); nothing was appended and the tick is retried");
         }
         if (b.isEmpty() || b.get().blockNo() != n) {
           return blocked(
