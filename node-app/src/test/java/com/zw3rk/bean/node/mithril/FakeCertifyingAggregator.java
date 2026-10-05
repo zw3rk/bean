@@ -1,0 +1,148 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import com.zw3rk.bean.diagnostics.mithril.MithrilCertificate;
+import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * A fake aggregator for {@link CertifiedRoots} / {@link MithrilStoreVerifyMain} tests: artifact
+ * listings per kind and certificates by hash, each with a one-certificate-deep chain to a stub
+ * genesis certificate (the chain verifier is injected by the test).
+ */
+final class FakeCertifyingAggregator implements SignerAggregatorClient {
+
+  static final String GENESIS_HASH = "00".repeat(32);
+
+  private final Map<SignedEntityKind, List<ArtifactEntry>> artifacts = new HashMap<>();
+  private final Map<String, MithrilCertificate> certificates = new HashMap<>();
+  int certificateCalls;
+
+  FakeCertifyingAggregator() {
+    certificates.put(GENESIS_HASH, certificate(GENESIS_HASH, "", 1, Map.of(), null, "g"));
+  }
+
+  private static MithrilCertificate certificate(
+      String hash,
+      String previous,
+      long epoch,
+      Map<ProtocolMessage.PartKey, String> parts,
+      MithrilCertificate.CardanoDatabaseBeacon beacon,
+      String genesisSignature) {
+    EnumMap<ProtocolMessage.PartKey, String> m = new EnumMap<>(ProtocolMessage.PartKey.class);
+    m.putAll(parts);
+    return new MithrilCertificate(
+        hash,
+        previous,
+        epoch,
+        new ProtocolMessage(m),
+        "signed",
+        "avk",
+        "multi",
+        genesisSignature,
+        new MithrilCertificate.Parameters(5, 100, 0.2),
+        beacon);
+  }
+
+  /** A CardanoDatabase artifact row and its certificate, which carries {@code rootHex}. */
+  FakeCertifyingAggregator addCdb(long epoch, long immutable, String certHash, String rootHex) {
+    return addCdb(epoch, immutable, immutable, certHash, rootHex);
+  }
+
+  /** As {@link #addCdb(long, long, String, String)} but the certificate names another file no. */
+  FakeCertifyingAggregator addCdb(
+      long epoch, long listedImmutable, long certImmutable, String certHash, String rootHex) {
+    artifacts
+        .computeIfAbsent(SignedEntityKind.CARDANO_DATABASE, k -> new ArrayList<>())
+        .add(new ArtifactEntry(new Beacon.CardanoDatabase(epoch, listedImmutable), certHash));
+    certificates.put(
+        certHash,
+        certificate(
+            certHash,
+            GENESIS_HASH,
+            epoch,
+            Map.of(ProtocolMessage.PartKey.CARDANO_DATABASE_MERKLE_ROOT, rootHex),
+            new MithrilCertificate.CardanoDatabaseBeacon(epoch, certImmutable),
+            ""));
+    return this;
+  }
+
+  /** A CardanoTransactions artifact row and its certificate (signed block {@code signedBlock}). */
+  FakeCertifyingAggregator addCtx(
+      long epoch, long block, long signedBlock, String certHash, String rootHex) {
+    artifacts
+        .computeIfAbsent(SignedEntityKind.CARDANO_TRANSACTIONS, k -> new ArrayList<>())
+        .add(new ArtifactEntry(new Beacon.CardanoTransactions(epoch, block), certHash));
+    certificates.put(
+        certHash,
+        certificate(
+            certHash,
+            GENESIS_HASH,
+            epoch,
+            Map.of(
+                ProtocolMessage.PartKey.CARDANO_TRANSACTIONS_MERKLE_ROOT,
+                rootHex,
+                ProtocolMessage.PartKey.LATEST_BLOCK_NUMBER,
+                Long.toString(signedBlock)),
+            null,
+            ""));
+    return this;
+  }
+
+  @Override
+  public List<ArtifactEntry> artifacts(SignedEntityKind kind) {
+    return List.copyOf(artifacts.getOrDefault(kind, List.of()));
+  }
+
+  @Override
+  public Optional<CertificateEntry> certificate(String hash) {
+    certificateCalls++;
+    MithrilCertificate c = certificates.get(hash);
+    return c == null ? Optional.empty() : Optional.of(new CertificateEntry(c, Optional.empty()));
+  }
+
+  @Override
+  public EpochSettings epochSettings() {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
+  public AggregatorFeatures features() {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
+  public void registerSigner(String jsonBody) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
+  public SignatureOutcome registerSignatures(String jsonBody) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
+  public RegistrationRound registeredSigners(long epoch) {
+    throw new UnsupportedOperationException();
+  }
+}

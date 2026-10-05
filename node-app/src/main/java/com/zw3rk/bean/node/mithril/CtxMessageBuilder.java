@@ -261,10 +261,27 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
         lastRace);
   }
 
+  /**
+   * The root for beacon block number {@code bn} when {@code store} alone covers it, by the same
+   * rule {@link #rootForSettledEnd} applies: below the frontier ({@code bn + 1 < settled}) the
+   * bagged {@link TxRangeRootStore#rebuildPeaksAt}; at the frontier ({@code bn + 1 == settled}) the
+   * bagged settled peaks with an empty tail. Empty when {@code bn + 1 > settled}: the volatile tail
+   * is needed. {@link MithrilStoreVerifyMain} uses this, with no chain database.
+   */
+  static Optional<byte[]> rootCoveredBySettled(TxRangeRootStore store, long bn, long settled) {
+    if (bn + 1 < settled) {
+      return Optional.of(TxRangeRootStoreFile.bag(store.rebuildPeaksAt(bn)));
+    }
+    if (bn + 1 == settled) {
+      return Optional.of(store.rootWithTail(List.of()));
+    }
+    return Optional.empty();
+  }
+
   /** One attempt at {@link #rootFor}'s branch decision, fixed against the given {@code settled}. */
   private byte[] rootForSettledEnd(long bn, long settled) throws IOException {
     if (bn + 1 < settled) {
-      return TxRangeRootStoreFile.bag(store.rebuildPeaksAt(bn));
+      return rootCoveredBySettled(store, bn, settled).orElseThrow();
     }
     List<TxRangeRootStore.RangeRoot> tail = VolatileTxTail.tail(chainDb, settled, bn);
     return store.rootWithTail(tail);
