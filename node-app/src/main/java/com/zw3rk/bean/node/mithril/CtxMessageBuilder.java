@@ -271,7 +271,8 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
 
   /**
    * {@code GET /protocol-configuration/{epoch-1}}'s CTx signing config, cached per epoch (H3); a
-   * failed or empty fetch is not repeated for {@link #CONFIG_RETRY_BACKOFF_NANOS} (60 s).
+   * failed or empty fetch is not repeated for {@link #CONFIG_RETRY_BACKOFF_NANOS} (60 s), counted
+   * from the moment the fetch failed.
    *
    * <p>The request epoch is {@code epoch - 1} (the signer-retrieval offset), upstream @ {@code
    * 3f6cb73f}: {@code internal/mithril-protocol-config/src/http.rs:67} ({@code aggregation_epoch =
@@ -298,11 +299,11 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
     try {
       pc = aggregator.protocolConfiguration(aggregationEpoch);
     } catch (IOException e) {
-      lastFailedFetch = new FailedFetch(aggregationEpoch, now);
+      lastFailedFetch = new FailedFetch(aggregationEpoch, nanoClock.getAsLong());
       throw e;
     }
     if (pc.isEmpty() || pc.get().cardanoTransactionsSigningConfig().isEmpty()) {
-      lastFailedFetch = new FailedFetch(aggregationEpoch, now);
+      lastFailedFetch = new FailedFetch(aggregationEpoch, nanoClock.getAsLong());
       return Optional.empty();
     }
     lastFailedFetch = null;
