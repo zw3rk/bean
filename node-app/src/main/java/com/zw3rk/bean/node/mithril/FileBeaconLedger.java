@@ -185,7 +185,6 @@ public final class FileBeaconLedger implements BeaconLedger {
       Files.createDirectories(ledgerDir);
       try {
         load();
-        compactIfLoadedLogIsLong();
       } catch (IllegalStateException | CharacterCodingException e) {
         // Corrupt beyond a torn tail: keep the evidence, start empty, never stop the node booting
         // (plan section 2 decision 5).
@@ -194,6 +193,8 @@ public final class FileBeaconLedger implements BeaconLedger {
         CorruptFiles.quarantine(LOG, logFile, e);
         recordsSinceCompaction = 0;
       }
+      // outside the quarantine try: a compaction fault must never quarantine a healthy log
+      compactIfLoadedLogIsLong();
     } catch (IOException e) {
       throw new UncheckedIOException(
           "failed to initialise the Mithril beacon ledger at " + ledgerDir, e);
@@ -212,7 +213,7 @@ public final class FileBeaconLedger implements BeaconLedger {
     synchronized (writeLock) {
       try {
         compactLocked(newestEpoch);
-      } catch (IOException e) {
+      } catch (IOException | RuntimeException e) {
         LOG.log(Level.WARNING, "mithril: beacon ledger compaction at load failed: " + e);
       }
     }
