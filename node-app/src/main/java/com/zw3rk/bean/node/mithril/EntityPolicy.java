@@ -325,10 +325,10 @@ public final class EntityPolicy {
    * counters). A row that does not parse, or a file that is not valid UTF-8, is corruption, not an
    * in-flight write (this file is only ever replaced via a whole-file atomic move, never appended
    * to or truncated in place — see {@link #persistState}). The file is then moved aside to {@code
-   * state.log.corrupt-<ts>} at WARNING and the policy starts empty: nothing from a corrupt file is
-   * applied, and a bad file under {@code <db>/mithril} never stops the node booting (plan section 2
-   * decision 5). The loader does not check how many rows the file has; a missing kind keeps its
-   * default.
+   * state.log.corrupt-<ts>} at WARNING and nothing from it is applied; every non-MSD kind then
+   * starts disabled (MANUAL) until the operator re-enables it. A bad file under {@code
+   * <db>/mithril} never stops the node booting (plan section 2 decision 5). The loader does not
+   * check how many rows the file has; a missing kind keeps its default.
    *
    * <p><b>Defence in depth for MSD.</b> {@link #disableInternal} already refuses to ever disable
    * {@link SignedEntityKind#MITHRIL_STAKE_DISTRIBUTION} on the <em>write</em> path; this guards the
@@ -350,6 +350,7 @@ public final class EntityPolicy {
       }
     } catch (CharacterCodingException | RuntimeException e) {
       quarantineStateFile(stateFile, e);
+      disableEveryKindAfterQuarantine();
       return;
     } catch (IOException e) {
       throw new UncheckedIOException(
@@ -397,6 +398,23 @@ public final class EntityPolicy {
         Integer.parseInt(fields[3]),
         Integer.parseInt(fields[4]),
         new String(Base64.getDecoder().decode(fields[5]), StandardCharsets.UTF_8));
+  }
+
+  /**
+   * A corrupt file may have held a MANUAL or fault disable that is now unknown. Fail closed: every
+   * kind that can be disabled starts disabled (MANUAL origin, so clean shadow matches never lift
+   * it) until the operator sets {@code cardano.bean.mithril.<entity>.reenable=true} (S2e). MSD is
+   * exempt ({@link #disableInternal}).
+   */
+  private void disableEveryKindAfterQuarantine() {
+    for (SignedEntityKind kind : SignedEntityKind.values()) {
+      applyDisable(
+          kind,
+          "policy state.log was corrupt and quarantined: disable flags unknown, kept off until the"
+              + " operator re-enables",
+          DisableOrigin.MANUAL);
+    }
+    persistState();
   }
 
   private void quarantineStateFile(Path stateFile, Exception cause) {
@@ -613,6 +631,14 @@ public final class EntityPolicy {
    * attempted.
    */
   private void disableInternal(SignedEntityKind kind, String reason, DisableOrigin origin) {
+    applyDisable(kind, reason, origin);
+    persistState();
+  }
+
+  /**
+   * {@link #disableInternal} without the persist, so a caller disabling many kinds persists once.
+   */
+  private void applyDisable(SignedEntityKind kind, String reason, DisableOrigin origin) {
     if (kind == SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION) {
       LOG.log(
           Level.DEBUG,
@@ -637,7 +663,6 @@ public final class EntityPolicy {
       LOG.log(
           Level.WARNING, "mithril: disabling " + kind.wireTag() + " (" + origin + "): " + reason);
     }
-    persistState();
   }
 
   /**
