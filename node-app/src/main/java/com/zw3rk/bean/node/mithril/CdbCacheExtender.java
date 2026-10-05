@@ -100,6 +100,7 @@ public final class CdbCacheExtender implements ImmutableDigestCache {
     if (cache == null) {
       cache = opener.open();
     }
+    long before = cache.contiguousFrom0();
     int appended;
     try {
       appended = digester.extend(db, cache, maxChunksPerTick);
@@ -112,7 +113,14 @@ public final class CdbCacheExtender implements ImmutableDigestCache {
         throw e; // a retry would close the fresh channel again; the next tick reopens
       }
       cache = opener.open();
-      appended = digester.extend(db, cache, maxChunksPerTick);
+      // The failed call may have committed chunks before the channel died. The retry gets only what
+      // is left of this tick's budget, and the report counts the whole tick.
+      long committed = cache.contiguousFrom0() - before;
+      long remaining = maxChunksPerTick - committed;
+      if (remaining > 0) {
+        digester.extend(db, cache, remaining);
+      }
+      appended = (int) (cache.contiguousFrom0() - before);
     }
     GateState gate = digester.gateState(db, cache);
     if (gate == GateState.STORE_STARTS_AT_OR_AFTER_NEXT_CHUNK) {
