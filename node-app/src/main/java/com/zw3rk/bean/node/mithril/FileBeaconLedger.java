@@ -159,6 +159,7 @@ public final class FileBeaconLedger implements BeaconLedger {
   private final int compactEveryRecords;
   private long newestEpoch = Long.MIN_VALUE; // guarded by writeLock (and the constructor)
   private int recordsSinceCompaction; // guarded by writeLock (and the constructor)
+  private int loadedRows; // non-blank rows replayed by load(); constructor only
 
   /**
    * Open (creating if absent) the ledger persisted under {@code ledgerDir} (plan §4 I1: {@code
@@ -179,6 +180,7 @@ public final class FileBeaconLedger implements BeaconLedger {
       Files.createDirectories(ledgerDir);
       try {
         load();
+        compactIfLoadedLogIsLong();
       } catch (IllegalStateException | CharacterCodingException e) {
         // Corrupt beyond a torn tail: keep the evidence, start empty, never stop the node booting
         // (plan section 2 decision 5).
@@ -190,6 +192,24 @@ public final class FileBeaconLedger implements BeaconLedger {
     } catch (IOException e) {
       throw new UncheckedIOException(
           "failed to initialise the Mithril beacon ledger at " + ledgerDir, e);
+    }
+  }
+
+  /**
+   * The record counter restarts with the process, so a node restarted more often than it records
+   * {@code compactEveryRecords} rows would never compact (about 700 CTx rows an epoch). A log that
+   * loads with that many rows is compacted once here. A failure only leaves the log longer.
+   */
+  private void compactIfLoadedLogIsLong() {
+    if (loadedRows < compactEveryRecords || newestEpoch == Long.MIN_VALUE) {
+      return;
+    }
+    synchronized (writeLock) {
+      try {
+        compactLocked(newestEpoch);
+      } catch (IOException e) {
+        LOG.log(Level.WARNING, "mithril: beacon ledger compaction at load failed: " + e);
+      }
     }
   }
 
@@ -241,6 +261,7 @@ public final class FileBeaconLedger implements BeaconLedger {
     boolean lastLineUnterminated = !raw.endsWith(System.lineSeparator());
     List<String> lines = Files.readAllLines(logFile, StandardCharsets.UTF_8);
     boolean lastLineKept = false;
+    loadedRows = (int) lines.stream().filter(l -> !l.isBlank()).count();
     for (int i = 0; i < lines.size(); i++) {
       String line = lines.get(i);
       boolean isLastLine = i == lines.size() - 1;
