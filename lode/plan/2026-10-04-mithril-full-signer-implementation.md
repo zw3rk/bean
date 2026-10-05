@@ -254,3 +254,28 @@ is green (11,356 tests, 0 failures). Rulings on S2b's open questions:
    the flag set again) re-enables it; clean shadow matches never lift it. Accepted as implemented. (b) The SIGN-mode
    post-seal comparison keeps its pending beacons in memory only; beacons signed just before a restart are not compared
    afterwards. Accepted for S2 (every later beacon is compared); persisting the pending set is a Low follow-up.
+
+## 11. S2 complete (2026-10-05) — what remains before S3
+
+**S2 is merged (local integration branch, tip `42a11b9d9`):** S2a `550b284c2` (settled-range appender, digest-cache
+extender), S2c `6185cbfd9` (S1 follow-ups), S2d `f3103c37f` (opt-in real-data tests, cross-check test 86.7 s → 0.3 s
+with the >4096-record flush still covered), S2b `42a11b9d9` (the four entities wired into the signer loop behind
+`cardano.bean.mithril.<entity>.mode`, shadow comparison, per-kind retry, CSD guard, SIGN-mode post-seal check, entity
+faults isolated from MSD and forging, counters and timer quantiles on `/metrics`, H1 check in the sigma-oracle soak).
+Last full suite at the merged tree: 11,365 tests, 0 failures, 0 cached. With every new entity `OFF` (the default) MSD
+behaves as before. Carried Low follow-ups: `lode/research/mithril/2026-10-05-s2-followups.md`.
+
+**S2e (before S3):**
+1. Operator re-enable path. A fault or MANUAL disable is persisted under `<db>/mithril/policy` and nothing re-enables
+   it (§10 item 9(a)'s "restart with the flag set" was wrong — the code is sticky across restarts, which is the safer
+   behaviour). Add a one-shot boot property `cardano.bean.mithril.<entity>.reenable=true` that clears that entity's
+   disable at wiring, logged at WARNING, documented in the system-properties audit; test both directions.
+2. Runbook + USAGE: `lode/runbooks/mithril-full-signer.md` (modes and flags, the stores under `<db>/mithril`, the
+   off-box backfill invocation and what it verifies, copying and verifying the two stores on the producer, the
+   rollout gates and the metric names that measure them, disable / re-enable, troubleshooting) and a USAGE section.
+3. The remaining Low follow-ups in the S2 follow-ups file that are code or test changes.
+
+**S3 (owner-gated real runs), in order:** (1) the off-box backfill of mainnet history (≈56 GB download, verified,
+nothing retained) producing `ctx-ranges.bin` and `cdb-digests.bin`, then their verification against certified roots;
+(2) offline shadow of all four entities against published mainnet certificates using those stores; (3) preprod shadow,
+then preprod signing; (4) mainnet shadow on node-1, then signing — each per the gates in §2.4. Steps 3–4 are deploys.
