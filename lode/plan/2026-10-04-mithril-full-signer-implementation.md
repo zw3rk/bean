@@ -279,3 +279,11 @@ behaves as before. Carried Low follow-ups: `lode/research/mithril/2026-10-05-s2-
 nothing retained) producing `ctx-ranges.bin` and `cdb-digests.bin`, then their verification against certified roots;
 (2) offline shadow of all four entities against published mainnet certificates using those stores; (3) preprod shadow,
 then preprod signing; (4) mainnet shadow on node-1, then signing — each per the gates in §2.4. Steps 3–4 are deploys.
+
+**Owner decisions 2026-10-05/06 (S2e and S3):**
+- A corrupt Mithril policy file starts CSD / CTx / CDB **disabled** (fail closed, loud WARNING); the operator re-enables
+  each with `cardano.bean.mithril.<entity>.reenable=true`. MSD and forging are unaffected.
+- S3 step 1 (history backfill) runs on the development machine after S2e merges; then the offline shadow against
+  published mainnet certificates; any preprod or mainnet deploy is asked for separately.
+- S2e also adds a read-only `MithrilStoreVerifyMain` (stores vs chain-verified certificates) and makes the backfill tool
+  check its digest list against a chain-verified certificate before trusting any archive.
