@@ -119,6 +119,13 @@ final class TxRangeRootStoreFileCheckpointCrossCheckTest {
     try (TxRangeRootStoreFile s = TxRangeRootStoreFile.open(dir, MAGIC)) {
       assertEquals(settledEnd, s.settledEnd());
       assertArrayEquals(MithrilMmr.bag(mmrPeaks), s.rootWithTail(List.of()));
+      // Independent of the checkpoint: the same leaves folded in two batches (4096 + the rest, the
+      // walk's flush size) must bag to the root the store reports.
+      List<MithrilMmr.Peak> batched =
+          MithrilMmr.appendLeaves(
+              MithrilMmr.appendLeaves(List.of(), leaves.subList(0, 4096)),
+              leaves.subList(4096, records));
+      assertArrayEquals(MithrilMmr.bag(batched), s.rootWithTail(List.of()));
     }
   }
 }
