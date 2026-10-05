@@ -196,6 +196,25 @@ final class CertifiedRootsTest {
   }
 
   @Test
+  void aListCertifiedOnlyByTheFirstFetchOfACertificateIsRefused() throws IOException {
+    MithrilTestVectors.CdbVector vec = MithrilTestVectors.cdb9233();
+    // the first fetch (the listing comparison) carries the list's root; the fetch the chain
+    // check walks carries another root: the verified tip certificate does not certify the list
+    FakeCertifyingAggregator agg =
+        new FakeCertifyingAggregator()
+            .addCdb(659, 9233, "c9233", vec.expectedMerkleRootHex())
+            .answerLaterFetchesWithCdbRoot("c9233", 659, 9233, "ee".repeat(32));
+
+    MithrilVerificationException e =
+        assertThrows(
+            MithrilVerificationException.class,
+            () ->
+                roots(agg, new RecordingVerifier(true))
+                    .requireDigestListCertified(realDigestList()));
+    assertTrue(e.getMessage().contains("verified"), e.getMessage());
+  }
+
+  @Test
   void aMatchingDigestListWhoseCertificateChainFailsIsRefused() throws IOException {
     MithrilTestVectors.CdbVector vec = MithrilTestVectors.cdb9233();
     FakeCertifyingAggregator agg =

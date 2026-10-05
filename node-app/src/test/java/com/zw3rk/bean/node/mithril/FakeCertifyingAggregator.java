@@ -37,6 +37,8 @@ final class FakeCertifyingAggregator implements SignerAggregatorClient {
   private final Map<SignedEntityKind, List<ArtifactEntry>> artifacts = new HashMap<>();
   private final Map<String, MithrilCertificate> certificates = new HashMap<>();
   int certificateCalls;
+  private final Map<String, MithrilCertificate> secondFetch = new HashMap<>();
+  private final Map<String, Integer> fetches = new HashMap<>();
 
   FakeCertifyingAggregator() {
     certificates.put(GENESIS_HASH, certificate(GENESIS_HASH, "", 1, Map.of(), null, "g"));
@@ -69,6 +71,36 @@ final class FakeCertifyingAggregator implements SignerAggregatorClient {
     return addCdb(epoch, immutable, immutable, certHash, rootHex);
   }
 
+  /** A CardanoDatabase certificate that the artifact listing does not show (an old one). */
+  FakeCertifyingAggregator addCdbCertificateOnly(
+      long epoch, long immutable, String certHash, String rootHex) {
+    certificates.put(
+        certHash,
+        certificate(
+            certHash,
+            GENESIS_HASH,
+            epoch,
+            Map.of(ProtocolMessage.PartKey.CARDANO_DATABASE_MERKLE_ROOT, rootHex),
+            new MithrilCertificate.CardanoDatabaseBeacon(epoch, immutable),
+            ""));
+    return this;
+  }
+
+  /** From the second fetch of {@code hash} on, answer with a certificate carrying {@code root}. */
+  FakeCertifyingAggregator answerLaterFetchesWithCdbRoot(
+      String hash, long epoch, long immutable, String rootHex) {
+    secondFetch.put(
+        hash,
+        certificate(
+            hash,
+            GENESIS_HASH,
+            epoch,
+            Map.of(ProtocolMessage.PartKey.CARDANO_DATABASE_MERKLE_ROOT, rootHex),
+            new MithrilCertificate.CardanoDatabaseBeacon(epoch, immutable),
+            ""));
+    return this;
+  }
+
   /** As {@link #addCdb(long, long, String, String)} but the certificate names another file no. */
   FakeCertifyingAggregator addCdb(
       long epoch, long listedImmutable, long certImmutable, String certHash, String rootHex) {
@@ -93,6 +125,12 @@ final class FakeCertifyingAggregator implements SignerAggregatorClient {
     artifacts
         .computeIfAbsent(SignedEntityKind.CARDANO_TRANSACTIONS, k -> new ArrayList<>())
         .add(new ArtifactEntry(new Beacon.CardanoTransactions(epoch, block), certHash));
+    return addCtxCertificateOnly(epoch, signedBlock, certHash, rootHex);
+  }
+
+  /** A CardanoTransactions certificate that the artifact listing does not show (an old one). */
+  FakeCertifyingAggregator addCtxCertificateOnly(
+      long epoch, long signedBlock, String certHash, String rootHex) {
     certificates.put(
         certHash,
         certificate(
@@ -117,7 +155,9 @@ final class FakeCertifyingAggregator implements SignerAggregatorClient {
   @Override
   public Optional<CertificateEntry> certificate(String hash) {
     certificateCalls++;
-    MithrilCertificate c = certificates.get(hash);
+    int n = fetches.merge(hash, 1, Integer::sum);
+    MithrilCertificate c =
+        n > 1 && secondFetch.containsKey(hash) ? secondFetch.get(hash) : certificates.get(hash);
     return c == null ? Optional.empty() : Optional.of(new CertificateEntry(c, Optional.empty()));
   }
 

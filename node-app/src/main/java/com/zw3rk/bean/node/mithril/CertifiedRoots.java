@@ -241,6 +241,18 @@ public final class CertifiedRoots {
                       .part(ProtocolMessage.PartKey.CARDANO_DATABASE_MERKLE_ROOT));
       if (root.isPresent() && root.get().toLowerCase(Locale.ROOT).equals(listRoot)) {
         List<MithrilCertificate> chain = verifiedChain(e.certificateHash());
+        // the chain walk fetched the tip again: the root that is trusted is the VERIFIED tip's
+        String verifiedRoot =
+            requirePart(chain.get(0), ProtocolMessage.PartKey.CARDANO_DATABASE_MERKLE_ROOT);
+        if (!verifiedRoot.equals(listRoot)) {
+          throw new MithrilVerificationException(
+              "certificate "
+                  + e.certificateHash()
+                  + " carried the digest list's root when listed, but its verified chain tip"
+                  + " carries "
+                  + verifiedRoot
+                  + " — the aggregator answered the same hash differently");
+        }
         return new Certified(
             SignedEntityKind.CARDANO_DATABASE,
             b.epoch(),
