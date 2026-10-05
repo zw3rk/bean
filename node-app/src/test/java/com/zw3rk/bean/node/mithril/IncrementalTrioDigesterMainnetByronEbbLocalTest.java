@@ -40,23 +40,26 @@ import org.junit.jupiter.api.io.TempDir;
  *
  * <p>Reads {@code mainnet-byron-ebb/immutable/0000{0,1}.chunk} (public Mithril CDN, {@code
  * 0000N.tar.zst}) and {@code mainnet-cdb-digests-latest.json} under {@code
- * -Dcardano.bean.mithril.realdata.dir}; skips when they are absent.
+ * -Dcardano.bean.mithril.realdata.dir}; skips unless the property is set (opt-in, no default) and
+ * they are present.
  */
 final class IncrementalTrioDigesterMainnetByronEbbLocalTest {
 
-  private static final Path DATA =
-      Path.of(
-          System.getProperty(
-              "cardano.bean.mithril.realdata.dir",
-              "/private/tmp/claude-501/-Users-angerman-Projects-iohk-cardano-bean"
-                  + "/5a269f82-f076-47d7-b2e0-64e2ec9c5f3e/scratchpad/grok/data/mithril"));
-  private static final Path IMMUTABLE = DATA.resolve("mainnet-byron-ebb/immutable");
-  private static final Path DIGESTS = DATA.resolve("mainnet-cdb-digests-latest.json");
+  /** Opt-in data directory; no default. Unset means every test here is skipped. */
+  private static final String PROPERTY = "cardano.bean.mithril.realdata.dir";
+
+  private static final String DIR = System.getProperty(PROPERTY);
+  private static final Path DATA = DIR == null || DIR.isBlank() ? null : Path.of(DIR);
+  private static final Path IMMUTABLE =
+      DATA == null ? null : DATA.resolve("mainnet-byron-ebb/immutable");
+  private static final Path DIGESTS =
+      DATA == null ? null : DATA.resolve("mainnet-cdb-digests-latest.json");
   private static final ImmutableChunkInfo MAINNET = ImmutableChunkInfo.forNetwork("mainnet");
 
   @Test
   void extendReproducesThePublishedDigestsOfRealMainnetChunksZeroAndOne(@TempDir Path dir)
       throws IOException {
+    assumeTrue(DATA != null, "opt-in: set -D" + PROPERTY + "=<dir> (see package-info)");
     assumeTrue(
         Files.exists(IMMUTABLE.resolve("00000.chunk"))
             && Files.exists(IMMUTABLE.resolve("00001.chunk"))
