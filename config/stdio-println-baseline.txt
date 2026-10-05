@@ -29,4 +29,10 @@
 # Raised 111 -> 116 on 2026-10-05: the off-box Mithril history backfill CLI (MW4,
 # node-app mithril/history/MithrilHistoryBackfillMain, 5) prints its usage, progress and result
 # summary to stdout/stderr — a command-line program's own output. No library code gained a site.
-116
+#
+# Raised 116 -> 117 on 2026-10-06: the off-box Mithril history backfill CLI (node-app
+# mithril/history/MithrilHistoryBackfillMain) prints one result line, "digest list certified: ...",
+# after it checks the digest list against a chain-verified certificate (S2e). A command-line
+# program's own result output. MithrilStoreVerifyMain writes through a PrintStream parameter and
+# adds no System.out/System.err call site. No library code gained a site.
+117

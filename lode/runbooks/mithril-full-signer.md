@@ -6,7 +6,8 @@ CardanoDatabase `cdb`) next to the MithrilStakeDistribution (`msd`) signer. Plan
 Every statement below was checked against the code at the commit that added this file. File names
 are under `node-app/src/main/java/com/zw3rk/bean/node/mithril/` unless a path is given.
 
-Status: S2 code is merged. Nothing here is deployed. S3 (the real backfill, shadow runs and
+Status: S2 code is merged; S2e adds the re-enable path, the store verifier and the backfill trust
+check. Nothing here is deployed. S3 (the real backfill, shadow runs and
 signing) needs separate owner authority. A shadow or sign run on node-1 is a deploy.
 
 ## 1. Modes and properties
@@ -46,7 +47,7 @@ directory, `<db>/mithril-signer`.
 | Path | Owner class | Holds | Bad or missing file |
 |---|---|---|---|
 | `ledger/entries.log` | `FileBeaconLedger` | per (kind, beacon) attempt records, so a restart does not re-sign | A torn final line (crash mid-write) is dropped at WARNING. A corrupt file is moved to `entries.log.corrupt-<UTC>` and the ledger starts empty (`CorruptFiles.java`). A long log is compacted at load. |
-| `policy/state.log` | `EntityPolicy` | per kind: disabled flag, origin (`MANUAL`/`AUTOMATIC`), reason, consecutive-500 count, clean-match count | Written whole and renamed (atomic). Corrupt: moved to `state.log.corrupt-<UTC>` at WARNING and the policy starts EMPTY, so every kind is ENABLED, including one that had been disabled. See section 7. |
+| `policy/state.log` | `EntityPolicy` | per kind: disabled flag, origin (`MANUAL`/`AUTOMATIC`), reason, consecutive-500 count, clean-match count | Written whole and renamed (atomic). Corrupt: moved to `state.log.corrupt-<UTC>` at WARNING; csd, ctx and cdb then start DISABLED (MANUAL) until `reenable=true`, MSD is unaffected. See section 7. |
 | `held/<Kind>.held` | `MithrilEntityRuntime` | M7 hold: the beacon last answered 202 | Unreadable: ignored at WARNING (`ignoring an unreadable M7 hold`). |
 | `ctx-ranges.bin`, `ctx-ranges.ckpt` | `TxRangeRootStoreFile` | CTx per-15-block range roots (v2 records) and the checkpoint (peaks, `settledEnd`) | Fail-closed. `open` refuses a missing checkpoint with data present (and the reverse), a record that does not decode, a checkpoint whose peaks disagree with the data, a `settledEnd` below the last record, a wrong network magic, a v1 or foreign header, or more than one uncommitted record past the checkpoint. At most one uncommitted tail record is truncated at WARNING. A refusal means CTx is not wired (ERROR, `CardanoTransactions_UNAVAILABLE`). Nothing is rewritten. |
 | `cdb-digests.bin`, `cdb-digests.bin.crc` | `FileImmutableDigestCache` | one SHA-256 digest trio (chunk, primary, secondary) per immutable chunk, and a whole-region CRC32 sidecar | Fail-closed on open: missing sidecar with data present, bad sidecar self-CRC, fewer trios than committed, CRC mismatch over the committed prefix, header count more than one ahead of the sidecar. Nothing is rewritten. CDB is then not wired. |
@@ -94,7 +95,8 @@ java -Xmx2g -cp 'node-app/build/install/node-app/lib/*' \
   --digests-file /path/to/digests.json
 ```
 
-(`--digests-url <url>` instead of `--digests-file`; one of the two is required.) The classpath form
+(`--digests-url <url>` instead of `--digests-file`; one of the two is required. The list is
+`GET <aggregator>/artifact/cardano-database/digests`, openapi.yaml:253 at the pin.) The classpath form
 is the standard one for the `application` plugin; it was not run for this runbook. Check it before
 the S3 run.
 
@@ -109,11 +111,27 @@ Arguments (`MithrilHistoryBackfillMain.parseArgs`):
 | `--digests-file` / `--digests-url` | The certified digests list (JSON). Fetched with a 2 min timeout and a 64 MiB cap, no redirects. About 3.2 MB on mainnet. |
 | `--cdn-template` | Archive URL with `{immutable_file_number}`. Default is built in for mainnet only (`MithrilCdnClient.MAINNET_URL_TEMPLATE`). Other networks need it explicitly. |
 | `--genesis-hash` | Hex of the configured genesis hash. Default built in for mainnet only (`GenesisAnchors`). Other networks need it explicitly. |
+| `--aggregator` | The Mithril aggregator that certifies the digest list. Default: the public aggregator of `--network` (`CertifiedRoots.defaultAggregator`: `release-mainnet`, `release-preprod`, `pre-release-preview`). |
 
-Inputs and trust: the digests list must be the certified one. The off-box operator must check its
-Merkle root against the `cardano_database_merkle_root` of a sealed CardanoDatabase certificate
-before the run (section 5, check A). The tool verifies each chunk against the list but cannot
-know the list is the certified one.
+Inputs and trust: the digests list must be the certified one, and the tool now checks it
+(`CertifiedDigestsSource`, `CertifiedRoots.requireDigestListCertified`). After the first archive is
+fetched and before anything is verified against the list or written to a store, the tool computes
+the Merkle root over the list (`CardanoDatabaseDigests.rootHex`) and looks for a CardanoDatabase
+certificate among the aggregator's newest 20 (`SignerAggregatorClient.LIST_MAX_ITEMS`) whose
+`cardano_database_merkle_root` equals it. It then verifies that certificate's chain down to the
+bundled genesis verification key (`MithrilCertificateChain.verifyChain`,
+`node-app/src/main/resources/mithril/vkeys/<network>/genesis.vkey`). It prints
+`digest list certified: root <hex> = certificate <hash> (immutable file <n>, chain of <c> certificates verified to the genesis key)`.
+If no listed certificate carries the root, or the chain fails, the run stops with `backfill
+stopped: ... not the certified list ...` or `... does not verify to the bundled genesis ...` and
+a non-zero exit. The first archive is already downloaded when this happens, but no store was
+written. The check runs once per process, so a resumed run needs a list that is still among the 20
+newest. Fetch a fresh list with `--digests-url` for every run or resume (a newer list has the same
+digests for the older chunks).
+
+Known blocker for a live run (S2e finding, see section 5): the existing STM verifier rejects every
+certificate whose signature contains lottery index 0. On the public preview chain this is 170 of
+314 certificates, so the check above refuses real lists until the verifier fix is approved.
 
 What it verifies per chunk (`HistoryBackfillRunner.run`):
 
@@ -165,30 +183,89 @@ a 15-block boundary, and in Conway or later where the producer decodes (section 
 3. Copy `ctx-ranges.bin`, `ctx-ranges.ckpt`, `cdb-digests.bin`, `cdb-digests.bin.crc` into
    `<db>/mithril/`. Do not copy `backfill.cursor`. Copy each pair as a pair, and the `.ckpt` and
    `.crc` files with their data file. Same user and mode as the node.
-4. Start with the entities in `shadow`. A refusal shows as the ERROR line of section 1. Do not
+4. Run `MithrilStoreVerifyMain` on the copied directory (section 5) where it can cover a listed
+   certificate. Do not delete a refused file in place.
+5. Start with the entities in `shadow`. A refusal shows as the ERROR line of section 1. Do not
    delete a refused file in place. Move it aside and copy again.
 
 ## 5. Verify the stores against certified roots
 
-There is no standalone verify command at HEAD. These checks exist:
+Class `MithrilStoreVerifyMain` (`MithrilStoreVerifyMain.java`, `CertifiedRoots.java`). Read-only:
+it copies the store files to a scratch directory under `java.io.tmpdir` and opens the copies, so
+nothing in `--dir` changes and a running node's files are not locked.
 
-A. Digest list vs certificate (off-box, before copying). Opt-in test
-   `CardanoDatabaseDigestsTest.liveDigestsRootMatchesCertificate`
-   (`-Dbean.mithril.digests=<file> -Dbean.mithril.cert.root=<hex>`;
-   `node-app/build.gradle.kts` does not forward these two properties at HEAD, per the S2d
-   follow-up, so run it with the JUnit console or add the forwarding). It recomputes the MMR root of
-   the list and compares it with the certificate's signed root.
+```
+java -Xmx2g -cp 'node-app/build/install/node-app/lib/*' \
+  com.zw3rk.bean.node.mithril.MithrilStoreVerifyMain \
+  --network mainnet --dir <directory holding ctx-ranges.bin(+.ckpt) and cdb-digests.bin(+.crc)> \
+  [--aggregator <url>]
+```
+
+`--network` is `mainnet` (default), `preprod` or `preview`. `--aggregator` defaults to the public
+aggregator of the network. Per store the tool:
+
+1. Lists the aggregator's newest 20 artifacts of the kind (`/artifact/cardano-database`,
+   `/artifact/cardano-transactions`) and takes the newest one the store covers. CDB: immutable file
+   number below `contiguousFrom0`. CTx: block number `bn` with `bn + 1 <= settledEnd`.
+2. Fetches that certificate and its whole chain, and verifies it with the existing
+   `MithrilCertificateChain.verifyChain` down to the bundled genesis key. No new crypto.
+3. Compares the store's root with the certified one. CDB: `merkleRoot(<immutable file number>)`
+   against `cardano_database_merkle_root`. CTx: `CtxMessageBuilder.rootCoveredBySettled` (below the
+   frontier, `bn + 1 < settledEnd`, the bagged `rebuildPeaksAt(bn)`; at it, `bn + 1 == settledEnd`,
+   the bagged peaks) against `cardano_transactions_merkle_root`. The CTx certificate's signed
+   `latest_block_number` must equal the listed `bn`.
+
+Output, one verdict line per store, then a `RESULT` line:
+
+```
+CardanoDatabase: VERIFIED at immutable file <n> (epoch <e>): root <hex> equals the certified root of certificate <hash> (chain of <c> certificates verified to the genesis key)
+CardanoDatabase: MISMATCH at immutable file <n>: store root <hex> but certified root <hex> (certificate <hash>)
+CardanoDatabase: NOT VERIFIED: <reason>
+CardanoTransactions: (the same three shapes, "block <bn>")
+RESULT: VERIFIED            (or: RESULT: NOT VERIFIED)
+```
+
+Exit code: 0 only if both roots match. 1 for any MISMATCH or NOT VERIFIED: an absent store file
+(`... not found in <dir>`), a store refused on open (the message is the open refusal, section 2),
+no listed certificate covered, an aggregator error, or a chain that fails
+(`NOT VERIFIED: certificate check failed: ... does not verify to the bundled genesis ...`). 2 for
+bad arguments. A MISMATCH names the store root and the certified root.
+
+Limits, stated plainly:
+
+- The aggregator lists only its 20 newest artifacts per kind (about 10 minutes of CTx, about 7
+  hours of CDB). A store that stops before the oldest listed beacon cannot be verified: `NOT
+  VERIFIED: the store settles blocks below <n> and no listed ... certificate is at or below
+  that`. A freshly backfilled store usually ends earlier. Verify it after the node has caught it
+  up to the tip (shadow mode on the producer, or a second pass of the backfill), or use check B.
+- The existing verifier does not recompute a certificate's `hash`, and a CardanoDatabase beacon is
+  not in the signed message. A wrong beacon can only make a good store look wrong. It cannot make a
+  wrong store look right.
+- S2e finding: the existing STM verifier (`MithrilStmVerifier.indexInRange`) rejects lottery index
+  0, which upstream signers draw (`mithril-stm` `proof_system/concatenation/signer.rs:82`, verifier
+  bound `single_signature.rs:64`, both at `3f6cb73f`). On the public preview chain 170 of 314
+  certificates fail for that reason alone, and with `>= 0` the whole chain verifies (the opt-in
+  live test `CertifiedRootsLiveTest`, `BEAN_MITHRIL_LIVE=1`). Until the owner approves
+  `grok/patches/S2e-MithrilStmVerifier-index-zero-main.patch` and the matching change to the
+  existing test `Regression_mi_stmidx_lottery_index_lower_bound`, `MithrilStoreVerifyMain` and the
+  backfill check report `does not verify to the bundled genesis` on most live chains. A refusal
+  from this cause is a verifier defect, not evidence about the store.
+
+Other checks:
+
+A. Digest list vs certificate (off-box): the backfill tool does it itself (section 3). The opt-in
+   test `CardanoDatabaseDigestsTest.liveDigestsRootMatchesCertificate` is the older, manual form.
 B. On the producer, in `shadow` mode, with the real stores: the node recomputes the CDB and CTx
-   message for each sealed artifact and compares it with the certificate
-   (`ShadowComparator`). `mithril: shadow MATCH <Kind> <beacon>` on the first beacons after the
-   copy is the check that the copied stores reproduce the certified roots. A
-   `mithril: shadow MISMATCH <Kind> <beacon> first differing part: <part>` means the store or
-   the code is wrong. The entity auto-disables (section 6). Do not sign.
+   message for each sealed artifact and compares it with the certificate (`ShadowComparator`).
+   `mithril: shadow MATCH <Kind> <beacon>` on the first beacons after the copy is the check that
+   the copied stores reproduce the certified roots. A `mithril: shadow MISMATCH <Kind> <beacon>
+   first differing part: <part>` means the store or the code is wrong. The entity auto-disables
+   (section 7). Do not sign.
 C. The rollout gates of section 6.
 
 `TxRangeRootStoreFile` has no per-record CRC (class Javadoc of `rebuild`): a torn root inside a
-full-length record is accepted on open. Check B is the only guard for that. The CDB cache has the
-CRC sidecar, so it detects such damage on open.
+full-length record is accepted on open. `MithrilStoreVerifyMain` and check B are the guards for
+that. The CDB cache has the CRC sidecar, so it detects such damage on open.
 
 ## 6. Rollout gates and the series that measure them
 
@@ -251,13 +328,14 @@ that entity's counters, persists the result, and logs at WARNING
 after that boot: if it stays, the next restart clears the next fault too. Without it a disable
 survives restarts (`MithrilEntityReenableTest`).
 
-Corrupt `state.log` at HEAD: the file is moved to `state.log.corrupt-<UTC>` and every kind starts
-ENABLED. A disable that was in the file is lost. Read the quarantined file (it keeps the old
-content) to see what had been disabled, and set the modes of those entities to `off` or `shadow`
-before the node posts again. A fail-closed change (every non-MSD kind starts disabled after a
-quarantine, kept off until `reenable=true`) is written and tested but NOT committed: it needs an
-owner-approved edit of the existing `EntityPolicyQuarantineTest` (S2e report). Until then, treat
-this paragraph as the rule.
+Corrupt `state.log` (owner decision 2026-10-06, `EntityPolicy.loadPersistedState`): the file is
+moved to `state.log.corrupt-<UTC>` at WARNING, nothing from it is applied, and every non-MSD kind
+(csd, ctx, cdb) starts DISABLED with origin MANUAL and the reason `policy state.log was corrupt and
+quarantined: disable flags unknown, kept off until the operator re-enables`. One WARNING `mithril:
+disabling <Kind> (MANUAL): ...` per kind, and the state is written once. Clean shadow matches never
+lift it. It survives restarts. Read the quarantined file to see what had been disabled, then
+re-enable each entity you want with `-Dcardano.bean.mithril.<e>.reenable=true` for one boot. MSD
+is never affected (`EntityPolicyQuarantineFailClosedTest`).
 
 ## 8. The wrong-message policy
 
@@ -323,6 +401,8 @@ Other symptoms:
 - Store refused at boot: section 2. Move the files aside, copy again, restart.
 - `mithril: ... is corrupt (...); moved to ...corrupt-<UTC> and starting empty`: a quarantine. For
   `state.log` see section 7.
-- Backfill stopped: `hash-chain break`, `does not reconstruct byte-exact (OQ-1a check failed)`,
+- Backfill stopped: `not the certified list` (the list is stale or tampered: fetch a fresh one with
+  `--digests-url`), `does not verify to the bundled genesis` (section 5, verifier defect),
+  `hash-chain break`, `does not reconstruct byte-exact (OQ-1a check failed)`,
   digest mismatch, `disk pre-flight failed`, `HTTP <n>` from the CDN. Fix the cause. Never edit the
   stores. Run again for a resume.

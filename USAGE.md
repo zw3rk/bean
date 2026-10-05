@@ -36,6 +36,18 @@ java -Xmx2g -cp 'node-app/build/install/node-app/lib/*' \
   com.zw3rk.bean.node.mithril.history.MithrilHistoryBackfillMain \
   --network mainnet --from-chunk 0 --to-chunk <N> --work-dir <dir> \
   --digests-file <certified digests list JSON>      # or --digests-url <url>
+  [--aggregator <url>]   # certifies the list; default: the network's public aggregator
+```
+
+The backfill refuses a digest list whose Merkle root is not the `cardano_database_merkle_root` of a
+chain-verified CardanoDatabase certificate (use a fresh `--digests-url` list). Check the finished
+stores against certified roots, read-only, with:
+
+```
+java -Xmx2g -cp 'node-app/build/install/node-app/lib/*' \
+  com.zw3rk.bean.node.mithril.MithrilStoreVerifyMain \
+  --network mainnet --dir <dir with ctx-ranges.bin(+.ckpt) and cdb-digests.bin(+.crc)> \
+  [--aggregator <url>]     # exit 0 only if both roots match; 1 = MISMATCH / NOT VERIFIED; 2 = usage
 ```
 
 `--to-chunk` is inclusive and must reach `chunkNoOfSlot(db.firstSlot())` of the producer. Run the
