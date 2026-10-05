@@ -80,25 +80,45 @@ final class TxRangeRootStoreFileCheckpointCrossCheckTest {
     assertTrue(e.getMessage().contains("settledEnd"), e.getMessage());
   }
 
+  /**
+   * 5000 records (more than the 4096-leaf mid-walk flush in {@link TxRangeRootStoreFile#open}) are
+   * written straight to disk, without the per-append fsyncs that made the append-built version take
+   * over a minute; the checkpoint is computed independently with {@link MithrilMmr#appendLeaves}.
+   * {@code open} must accept it and bag the same root.
+   */
   @Test
   void anHonestStoreWithEmptyWindowsAndManyRecordsReopensToTheSameRoot(@TempDir Path dir)
       throws IOException {
-    byte[] before;
-    long end;
-    try (TxRangeRootStoreFile s = TxRangeRootStoreFile.open(dir, MAGIC)) {
-      s.appendEmpty(0);
-      long start = 15;
-      for (int i = 0; i < 5000; i++) {
-        s.append(start, hash(i & 0xFF));
-        start += 15;
-      }
-      s.appendEmpty(start);
-      end = s.settledEnd();
-      before = s.rootWithTail(List.of());
+    int records = 5000;
+    List<byte[]> leaves = new java.util.ArrayList<>();
+    java.io.ByteArrayOutputStream data = new java.io.ByteArrayOutputStream();
+    data.write(
+        new TxRangeRootStore.Header(
+                MAGIC,
+                TxRangeRootStore.BLOCK_RANGE_LENGTH,
+                TxRangeRootStore.LEAF_KIND_CARDANO_TRANSACTIONS)
+            .encode());
+    long start = TxRangeRootStore.BLOCK_RANGE_LENGTH; // window 0 is empty: checkpoint only
+    for (int i = 0; i < records; i++) {
+      byte[] root = hash(i & 0xFF);
+      data.write(new TxRangeRootStore.RangeRoot(start, root).encode());
+      leaves.add(TxRangeRootStoreFile.mapLeafFor(start, root));
+      start += TxRangeRootStore.BLOCK_RANGE_LENGTH;
     }
+    long settledEnd = start + TxRangeRootStore.BLOCK_RANGE_LENGTH; // trailing empty window
+    List<MithrilMmr.Peak> mmrPeaks = MithrilMmr.appendLeaves(List.of(), leaves);
+    List<TxRangeRootStore.Peak> peaks = new java.util.ArrayList<>();
+    for (MithrilMmr.Peak p : mmrPeaks) {
+      peaks.add(new TxRangeRootStore.Peak(p.height(), p.node()));
+    }
+    Files.write(dir.resolve("ctx-ranges.bin"), data.toByteArray());
+    Files.write(
+        dir.resolve("ctx-ranges.ckpt"),
+        new TxRangeRootStore.Checkpoint(records, settledEnd, peaks).encode());
+
     try (TxRangeRootStoreFile s = TxRangeRootStoreFile.open(dir, MAGIC)) {
-      assertEquals(end, s.settledEnd());
-      assertArrayEquals(before, s.rootWithTail(List.of()));
+      assertEquals(settledEnd, s.settledEnd());
+      assertArrayEquals(MithrilMmr.bag(mmrPeaks), s.rootWithTail(List.of()));
     }
   }
 }
