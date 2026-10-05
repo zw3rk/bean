@@ -16,13 +16,10 @@
  */
 package com.zw3rk.bean.node.mithril;
 
-import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.storage.ChainDb;
-import java.io.IOException;
 import java.time.Duration;
 import java.util.Objects;
-import java.util.Optional;
 
 /**
  * The CardanoTransactions event-driven arm (plan §5 MW3, REVIEW H3): wakes a listener on every
@@ -31,20 +28,9 @@ import java.util.Optional;
  * 30 s tick, with a 410 ("already certified") looking identical to "late"; this closes that latency
  * gap by arming the instant a new block lands rather than waiting for the next tick boundary.
  *
- * <p>Also caches each epoch's <b>seed parts</b> ({@code next_aggregate_verification_key}, {@code
- * next_protocol_parameters}, {@code current_epoch} — {@link
- * SignerAggregatorClient#latestCertificateMessage}): H3 calls out that bean's {@code openSeedParts}
- * today refetches a certificate on every attempt even though upstream's own signer "never polls"
- * and these parts are constant within an epoch; {@link #cachedSeedParts} answers from memory once
- * the first fetch for an epoch succeeds.
- *
- * <p><b>Seed parts (S2b, plan section 9 ruling).</b> {@link #cachedSeedParts} is a SECOND
- * seed-parts source parallel to {@code SeedPartsProvider} and does not carry its M2 fix, so S2b
- * does <b>not</b> use it: {@code MithrilEntityRuntime} takes every entity's seed parts from {@code
- * LiveSignerContext} (certificate first, then the local computation whose {@code
- * next_protocol_parameters} comes from {@code SeedPartsProvider}). The method stays only because
- * existing tests pin it; it is deprecated, has no caller in main code, and a later cleanup removes
- * it together with those tests.
+ * <p><b>Seed parts.</b> This class holds none: {@code MithrilEntityRuntime} takes every entity's
+ * seed parts from {@code LiveSignerContext}, the only source (certificate first, then the local
+ * computation whose {@code next_protocol_parameters} comes from {@code SeedPartsProvider}).
  *
  * <p><b>Self-contained.</b> A standalone, independently testable component (plan §5 MW3) that owns
  * its lifecycle ({@link #start()} / {@link #close()}) and a single daemon thread. {@code
@@ -71,18 +57,6 @@ final class CtxArm implements AutoCloseable {
   private final Duration cadence;
   private final Thread thread;
   private volatile boolean running;
-
-  /**
-   * One epoch's cached seed parts, published as a single immutable value (REVIEW round 3, low) so a
-   * concurrent reader can never pair one epoch's key with a different epoch's parts — which two
-   * separate {@code volatile} fields cannot guarantee under concurrent {@link #cachedSeedParts}
-   * calls.
-   */
-  private record SeedPartsCache(long epoch, ProtocolMessage parts) {}
-
-  // Per-epoch seed-parts cache (H3). A single-slot cache is enough: only the current epoch's seed
-  // parts are ever asked for in normal operation (certificates are per-epoch and monotonic).
-  private volatile SeedPartsCache cachedSeedParts;
 
   CtxArm(ChainDb chainDb, SignerAggregatorClient aggregator, TipArmedListener listener) {
     this(chainDb, aggregator, listener, MAX_CADENCE);
@@ -160,29 +134,6 @@ final class CtxArm implements AutoCloseable {
         LOG.log(
             System.Logger.Level.WARNING, "CtxArm listener failed; will retry on the next arm", e);
       }
-    }
-  }
-
-  /**
-   * This epoch's seed parts, from cache if already fetched this epoch, else fetched once via {@link
-   * SignerAggregatorClient#latestCertificateMessage} and cached (H3). Empty if the aggregator has
-   * no certificate for {@code epoch} yet, or is unreachable right now — not an error, just "not
-   * cached yet."
-   */
-  @Deprecated
-  Optional<ProtocolMessage> cachedSeedParts(long epoch) {
-    SeedPartsCache cached = cachedSeedParts; // one read of the volatile — atomic snapshot
-    if (cached != null && cached.epoch() == epoch) {
-      return Optional.of(cached.parts());
-    }
-    try {
-      Optional<ProtocolMessage> fresh = aggregator.latestCertificateMessage(epoch);
-      if (fresh.isPresent()) {
-        cachedSeedParts = new SeedPartsCache(epoch, fresh.get()); // one atomic publish
-      }
-      return fresh;
-    } catch (IOException e) {
-      return Optional.empty();
     }
   }
 }

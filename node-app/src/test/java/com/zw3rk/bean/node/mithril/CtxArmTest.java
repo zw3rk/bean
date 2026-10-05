@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node.mithril;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -31,7 +30,6 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.EnumMap;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -252,68 +250,6 @@ final class CtxArmTest {
       int countAtClose = calls.get();
       Thread.sleep(200);
       assertEquals(countAtClose, calls.get(), "no further arms after close()");
-    } finally {
-      chainDb.close();
-    }
-  }
-
-  // ---- cached seed parts (H3) ---------------------------------------------------------------
-
-  private static ProtocolMessage msgWithEpoch(long epoch) {
-    EnumMap<ProtocolMessage.PartKey, String> parts = new EnumMap<>(ProtocolMessage.PartKey.class);
-    parts.put(ProtocolMessage.PartKey.CURRENT_EPOCH, Long.toString(epoch));
-    return new ProtocolMessage(parts);
-  }
-
-  @Test
-  void cachedSeedPartsFetchesOnceThenServesFromCacheForTheSameEpoch(@TempDir Path dir)
-      throws IOException {
-    ChainDb chainDb = newChainDb(dir);
-    try {
-      FakeAggregator aggregator = new FakeAggregator();
-      aggregator.setNext(msgWithEpoch(659));
-      CtxArm arm = new CtxArm(chainDb, aggregator, v -> {});
-
-      Optional<ProtocolMessage> first = arm.cachedSeedParts(659);
-      Optional<ProtocolMessage> second = arm.cachedSeedParts(659);
-
-      assertEquals(
-          Optional.of("659"),
-          first.map(m -> m.part(ProtocolMessage.PartKey.CURRENT_EPOCH).orElseThrow()));
-      assertEquals(first, second);
-      assertEquals(1, aggregator.latestCertificateMessageCalls.get(), "H3: fetched once, cached");
-    } finally {
-      chainDb.close();
-    }
-  }
-
-  @Test
-  void cachedSeedPartsRefetchesOnAnEpochChange(@TempDir Path dir) throws IOException {
-    ChainDb chainDb = newChainDb(dir);
-    try {
-      FakeAggregator aggregator = new FakeAggregator();
-      aggregator.setNext(msgWithEpoch(659));
-      CtxArm arm = new CtxArm(chainDb, aggregator, v -> {});
-
-      arm.cachedSeedParts(659);
-      aggregator.setNext(msgWithEpoch(660));
-      Optional<ProtocolMessage> forNextEpoch = arm.cachedSeedParts(660);
-
-      assertEquals(
-          Optional.of("660"),
-          forNextEpoch.map(m -> m.part(ProtocolMessage.PartKey.CURRENT_EPOCH).orElseThrow()));
-      assertEquals(2, aggregator.latestCertificateMessageCalls.get());
-    } finally {
-      chainDb.close();
-    }
-  }
-
-  @Test
-  void cachedSeedPartsIsEmptyWhenTheAggregatorHasNothingYet(@TempDir Path dir) throws IOException {
-    ChainDb chainDb = newChainDb(dir);
-    try {
-      CtxArm arm = new CtxArm(chainDb, new FakeAggregator(), v -> {}); // next == null
-      assertFalse(arm.cachedSeedParts(659).isPresent());
     } finally {
       chainDb.close();
     }
