@@ -339,7 +339,9 @@ public final class FileBeaconLedger implements BeaconLedger {
     replaceLogFile(rebuilt);
   }
 
-  /** Atomically replaces the log with {@code content}: temp file (DSYNC) then rename. */
+  /**
+   * Atomically replaces the log with {@code content}: temp file (DSYNC), rename, directory sync.
+   */
   private void replaceLogFile(CharSequence content) throws IOException {
     synchronized (writeLock) {
       Path tmp = logFile.resolveSibling(LOG_FILE_NAME + ".tmp");
@@ -352,6 +354,9 @@ public final class FileBeaconLedger implements BeaconLedger {
           StandardOpenOption.WRITE,
           StandardOpenOption.DSYNC);
       Files.move(tmp, logFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      // Makes the rename durable (as TxRangeRootStoreFile and BackfillCursor do): without it a
+      // power loss could bring back the pre-compaction file.
+      TxRangeRootStoreFile.fsyncDirectory(logFile.toAbsolutePath().getParent());
     }
   }
 

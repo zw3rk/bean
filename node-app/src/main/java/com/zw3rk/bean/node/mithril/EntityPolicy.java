@@ -318,6 +318,7 @@ public final class EntityPolicy {
             policyDir.resolve(STATE_FILE_NAME),
             StandardCopyOption.ATOMIC_MOVE,
             StandardCopyOption.REPLACE_EXISTING);
+        TxRangeRootStoreFile.fsyncDirectory(policyDir.toAbsolutePath());
       } catch (IOException e) {
         throw new UncheckedIOException(
             "failed to persist Mithril entity policy state under " + policyDir, e);

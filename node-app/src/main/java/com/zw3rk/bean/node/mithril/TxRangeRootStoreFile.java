@@ -789,7 +789,7 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
   }
 
   /** Makes the rename durable. A filesystem that refuses a directory force is tolerated. */
-  private static void fsyncDirectory(Path dir) throws IOException {
+  static void fsyncDirectory(Path dir) throws IOException {
     try (java.nio.channels.FileChannel d =
         java.nio.channels.FileChannel.open(dir, StandardOpenOption.READ)) {
       d.force(true);
