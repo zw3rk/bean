@@ -56,9 +56,8 @@ final class Regression_mi_stmidx_lottery_index_lower_bound {
   private static final long M = 16_948;
 
   @Test
-  @DisplayName("indices at or below zero are refused — they are not lottery draws at all")
-  void nonPositiveIndicesAreOutOfRange() {
-    assertFalse(MithrilStmVerifier.indexInRange(0, M), "0 is not a legal 1-indexed lottery index");
+  @DisplayName("negative indices are refused — they are not lottery draws at all")
+  void negativeIndicesAreOutOfRange() {
     assertFalse(MithrilStmVerifier.indexInRange(-1, M), "-1 is not a legal lottery index");
     assertFalse(
         MithrilStmVerifier.indexInRange(Long.MIN_VALUE, M),
@@ -66,9 +65,12 @@ final class Regression_mi_stmidx_lottery_index_lower_bound {
   }
 
   @Test
-  @DisplayName("the legal 1..m range still verifies, both boundaries included")
-  void theLegalRangeIsUnchanged() {
-    assertTrue(MithrilStmVerifier.indexInRange(1, M), "1 is the first legal index");
+  @DisplayName("the legal 0..m range verifies, both boundaries included")
+  void theLegalRangeIncludesZero() {
+    assertTrue(
+        MithrilStmVerifier.indexInRange(0, M),
+        "0 is a legal draw: upstream signers draw 0..m (mithril-stm signer.rs:82)");
+    assertTrue(MithrilStmVerifier.indexInRange(1, M), "1 is a legal index");
     assertTrue(MithrilStmVerifier.indexInRange(M / 2, M), "an interior index is legal");
     assertTrue(MithrilStmVerifier.indexInRange(M, M), "m itself is legal (the bound is inclusive)");
   }
