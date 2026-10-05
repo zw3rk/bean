@@ -58,6 +58,9 @@ public record MithrilEntityFlags(Mode msd, Mode csd, Mode cdb, Mode ctx) {
     OFF,
     /**
      * Compute the message and compare against sealed certificates, but never submit a signature.
+     * For MSD this only suppresses posting: MSD has no entity part and the comparator takes the
+     * seed parts from the certificate, so {@code msd=shadow} yields no comparison evidence (every
+     * verdict is MATCH). Do not read it as a rollout gate.
      */
     SHADOW,
     /** Compute, sign, and submit — today's behaviour for MithrilStakeDistribution. */

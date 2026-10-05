@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.diagnostics.mithril.MithrilCertificate;
 import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.node.mithril.MithrilEntityFlags.Mode;
@@ -229,8 +230,11 @@ final class MithrilEntityRuntime implements AutoCloseable {
   private final Map<SignedEntityKind, Held> held = new EnumMap<>(SignedEntityKind.class);
 
   /** Beacons bean signed (201/202) and not yet compared with their sealed certificate. */
-  private final Map<SignedEntityKind, Map<String, Beacon>> awaitingSeal =
+  private final Map<SignedEntityKind, Map<String, Signed>> awaitingSeal =
       new EnumMap<>(SignedEntityKind.class);
+
+  /** What bean signed for a beacon: the full message, kept as signed (no recomputation later). */
+  private record Signed(Beacon beacon, ProtocolMessage message) {}
 
   private final Map<SignedEntityKind, Long> lastSealPoll = new EnumMap<>(SignedEntityKind.class);
   private final Map<String, MithrilMetrics.Timing> visibleSince = new ConcurrentHashMap<>();
@@ -339,7 +343,10 @@ final class MithrilEntityRuntime implements AutoCloseable {
     loadHeld();
   }
 
-  /** MSD has no entity part (upstream's message is the seed parts alone), so shadow is trivial. */
+  /**
+   * MSD has no entity part (upstream's message is the seed parts alone), so shadow is trivial: it
+   * suppresses posting and produces no comparison evidence (see {@link MithrilEntityFlags.Mode}).
+   */
   private static final class MsdShadowBuilder implements EntityMessageBuilder {
     @Override
     public SignedEntityKind kind() {
@@ -714,7 +721,7 @@ final class MithrilEntityRuntime implements AutoCloseable {
       }
     }
     if (mode == Mode.SIGN) {
-      postSealCheck(kind, builder);
+      postSealCheck(kind);
     }
     boolean enabled = w.policy().isEnabled(kind);
     if (mode == Mode.SHADOW || !enabled) {
@@ -826,11 +833,16 @@ final class MithrilEntityRuntime implements AutoCloseable {
       visibleSince.remove(visibleKey(kind, key));
       return TickOutcome.LOTTERY_LOST;
     }
-    return submit(kind, beacon, key, body.get(), attempt);
+    return submit(kind, beacon, key, body.get(), attempt, new ProtocolMessage(parts));
   }
 
   private TickOutcome submit(
-      SignedEntityKind kind, Beacon beacon, String key, String body, int attempt) {
+      SignedEntityKind kind,
+      Beacon beacon,
+      String key,
+      String body,
+      int attempt,
+      ProtocolMessage signedMessage) {
     w.policy().recordAttemptStarted(beacon);
     MithrilMetrics.Timing visible = visibleSince.remove(visibleKey(kind, key));
     if (visible != null) {
@@ -894,9 +906,9 @@ final class MithrilEntityRuntime implements AutoCloseable {
     w.metrics().recordResponse(kind, status);
     w.policy().onHttpStatus(kind, status);
     w.ledger().record(kind, key, TickOutcome.SIGNED, attempt);
-    Map<String, Beacon> awaiting =
+    Map<String, Signed> awaiting =
         awaitingSeal.computeIfAbsent(kind, k -> new java.util.LinkedHashMap<>());
-    awaiting.put(key, beacon);
+    awaiting.put(key, new Signed(beacon, signedMessage));
     while (awaiting.size() > MAX_AWAITING_SEAL) {
       awaiting.remove(awaiting.keySet().iterator().next()); // bounded: the oldest is dropped
     }
@@ -995,8 +1007,31 @@ final class MithrilEntityRuntime implements AutoCloseable {
    * #ARTIFACT_POLL_NANOS}, and only while something is awaited; an aggregator failure here never
    * blocks signing.
    */
-  private void postSealCheck(SignedEntityKind kind, EntityMessageBuilder builder) {
-    Map<String, Beacon> awaiting = awaitingSeal.get(kind);
+  /**
+   * What bean signed against what the network sealed: every part, seed parts included, and the
+   * signed-message hash. Nothing is recomputed and nothing is copied from the certificate, so a
+   * seed-part error or a sign-time data divergence is a MISMATCH.
+   */
+  private static ShadowComparator.Result compareSigned(
+      ProtocolMessage signed, MithrilCertificate sealed) {
+    ProtocolMessage expected = sealed.protocolMessage();
+    Optional<ProtocolMessage.PartKey> firstDiff = Optional.empty();
+    for (ProtocolMessage.PartKey k : ProtocolMessage.PartKey.values()) {
+      if (!expected.part(k).equals(signed.part(k))) {
+        firstDiff = Optional.of(k);
+        break;
+      }
+    }
+    boolean match = firstDiff.isEmpty() && signed.computeHash().equals(sealed.signedMessage());
+    return new ShadowComparator.Result(
+        match ? ShadowComparator.Verdict.MATCH : ShadowComparator.Verdict.MISMATCH,
+        firstDiff,
+        expected,
+        signed);
+  }
+
+  private void postSealCheck(SignedEntityKind kind) {
+    Map<String, Signed> awaiting = awaitingSeal.get(kind);
     if (awaiting == null || awaiting.isEmpty()) {
       return;
     }
@@ -1017,10 +1052,10 @@ final class MithrilEntityRuntime implements AutoCloseable {
         if (sealed.isEmpty() || sealed.get().beacon().isEmpty()) {
           continue; // not readable yet: asked again next poll
         }
-        awaiting.remove(key);
+        Signed signed = awaiting.remove(key);
         ShadowComparator.Result r;
         try {
-          r = ShadowComparator.compare(sealed.get(), builder);
+          r = compareSigned(signed.message(), sealed.get().certificate());
         } catch (RuntimeException cannotCompare) {
           count("post_seal_unavailable_" + kind.wireTag());
           continue;

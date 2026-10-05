@@ -88,4 +88,20 @@ final class MithrilEntityRuntimePostSealTest {
     assertTrue(p.policy().isEnabled(CTX));
     assertTrue(h.aggregator.certificatesAsked.isEmpty());
   }
+
+  @Test
+  void aSealedCertificateThatDiffersOnlyInASeedPartDisablesTheEntity() throws IOException {
+    EntityRuntimeHarness h = new EntityRuntimeHarness(dir);
+    h.ctx(14_022_599);
+    var p = h.runtime(CTX_SIGN);
+    assertEquals(MithrilSignerLoop.TickOutcome.SIGNED, p.runtime().run(true));
+
+    // Same entity parts, but the network's next_protocol_parameters differ from what bean signed.
+    h.sealedCtx(14_022_599, "sealed1", "ab".repeat(32), "{\"k\":6,\"m\":256,\"phi_f\":0.9}");
+    h.nanos[0] += POLL;
+    p.runtime().run(true);
+
+    assertFalse(p.policy().isEnabled(CTX), "a seed-part divergence is a post-seal MISMATCH");
+    assertEquals(1, h.metrics.shadowCount(CTX, ShadowComparator.Verdict.MISMATCH));
+  }
 }

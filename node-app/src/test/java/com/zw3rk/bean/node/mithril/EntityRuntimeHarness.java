@@ -149,9 +149,7 @@ final class EntityRuntimeHarness {
 
       @Override
       public Optional<MithrilSignerLoop.SeedParts> openCardanoDatabaseMessage(long epoch) {
-        return Optional.of(
-            new MithrilSignerLoop.SeedParts(
-                "0102030405060708090a0b0c0d0e0f10", "{\"k\":5,\"m\":256,\"phi_f\":0.9}"));
+        return Optional.of(new MithrilSignerLoop.SeedParts(SEED_AVK_HEX, SEED_PARAMS_JSON));
       }
 
       @Override
@@ -356,12 +354,20 @@ final class EntityRuntimeHarness {
 
   /** As above with the sealed certificate carrying {@code merkleRoot} (a differing one = wrong). */
   void sealedCtx(long blockNumber, String hash, String merkleRoot) {
+    sealedCtx(blockNumber, hash, merkleRoot, SEED_PARAMS_JSON);
+  }
+
+  static final String SEED_AVK_HEX = "0102030405060708090a0b0c0d0e0f10";
+  static final String SEED_PARAMS_JSON = "{\"k\":5,\"m\":256,\"phi_f\":0.9}";
+
+  /** As above with the sealed certificate carrying {@code nextProtocolParameters} (seed part). */
+  void sealedCtx(long blockNumber, String hash, String merkleRoot, String nextProtocolParameters) {
     Beacon beacon = new Beacon.CardanoTransactions(EPOCH, blockNumber);
     EnumMap<ProtocolMessage.PartKey, String> parts = new EnumMap<>(ProtocolMessage.PartKey.class);
     parts.putAll(ctxParts(blockNumber));
     parts.put(ProtocolMessage.PartKey.CARDANO_TRANSACTIONS_MERKLE_ROOT, merkleRoot);
-    parts.put(ProtocolMessage.PartKey.NEXT_AGGREGATE_VERIFICATION_KEY, "avk");
-    parts.put(ProtocolMessage.PartKey.NEXT_PROTOCOL_PARAMETERS, "params");
+    parts.put(ProtocolMessage.PartKey.NEXT_AGGREGATE_VERIFICATION_KEY, SEED_AVK_HEX);
+    parts.put(ProtocolMessage.PartKey.NEXT_PROTOCOL_PARAMETERS, nextProtocolParameters);
     parts.put(ProtocolMessage.PartKey.CURRENT_EPOCH, Long.toString(EPOCH));
     ProtocolMessage pm = new ProtocolMessage(parts);
     MithrilCertificate cert =
