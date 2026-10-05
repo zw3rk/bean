@@ -217,6 +217,87 @@ final class MithrilStoreVerifyMainTest {
         r.out);
   }
 
+  private static Result runWithCtxCertificate(Path dir, CertifiedRoots roots, String hash) {
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    Result r = new Result();
+    r.exit =
+        MithrilStoreVerifyMain.run(
+            new MithrilStoreVerifyMain.Args("mainnet", dir, null, hash, null),
+            roots,
+            new PrintStream(buf, true, StandardCharsets.UTF_8));
+    r.out = buf.toString(StandardCharsets.UTF_8);
+    return r;
+  }
+
+  @Test
+  void aCtxCertificateGivenByHashVerifiesAlthoughTheListingIsAboveTheStore(@TempDir Path dir)
+      throws IOException {
+    writeCdbStore(dir);
+    writeCtxStore(dir);
+    // the listing holds only a block above settledEnd 150: without the flag this is NOT VERIFIED
+    FakeCertifyingAggregator agg =
+        new FakeCertifyingAggregator()
+            .addCdb(659, 9233, "cdb9233", MithrilTestVectors.cdb9233().expectedMerkleRootHex())
+            .addCtx(659, 900, 900, "ctx900", "11".repeat(32))
+            .addCtxCertificateOnly(659, 149, "ctx149", ctxRoot(RANGES));
+
+    Result with = runWithCtxCertificate(dir, roots(agg, true), "ctx149");
+    assertEquals(0, with.exit, with.out);
+    assertTrue(with.out.contains("CardanoTransactions: VERIFIED at block 149"), with.out);
+
+    Result without = run(dir, roots(agg, true));
+    assertEquals(1, without.exit, without.out);
+    assertTrue(without.out.contains("--ctx-certificate"), without.out);
+  }
+
+  @Test
+  void aCtxCertificateAboveTheSettledFrontierOrWithAFailingChainIsNotVerified(@TempDir Path dir)
+      throws IOException {
+    writeCdbStore(dir);
+    writeCtxStore(dir);
+    FakeCertifyingAggregator agg =
+        new FakeCertifyingAggregator()
+            .addCdb(659, 9233, "cdb9233", MithrilTestVectors.cdb9233().expectedMerkleRootHex())
+            .addCtxCertificateOnly(659, 150, "ctx150", ctxRoot(RANGES))
+            .addCtxCertificateOnly(659, 149, "ctx149", ctxRoot(RANGES))
+            .addCdbCertificateOnly(659, 9233, "cdbOther", "aa".repeat(32));
+
+    Result above = runWithCtxCertificate(dir, roots(agg, true), "ctx150");
+    assertEquals(1, above.exit, above.out);
+    assertTrue(above.out.contains("CardanoTransactions: NOT VERIFIED"), above.out);
+    assertTrue(above.out.contains("above"), above.out);
+
+    Result chain = runWithCtxCertificate(dir, roots(agg, false), "ctx149");
+    assertEquals(1, chain.exit, chain.out);
+    assertTrue(chain.out.contains("CardanoTransactions: NOT VERIFIED: certificate check failed"));
+
+    Result kind = runWithCtxCertificate(dir, roots(agg, true), "cdbOther");
+    assertEquals(1, kind.exit, kind.out);
+    assertTrue(kind.out.contains("CardanoTransactions: NOT VERIFIED"), kind.out);
+  }
+
+  @Test
+  void aCdbCertificateGivenByHashIsUsed(@TempDir Path dir) throws IOException {
+    writeCdbStore(dir);
+    writeCtxStore(dir);
+    FakeCertifyingAggregator agg =
+        new FakeCertifyingAggregator()
+            .addCdbCertificateOnly(
+                659, 9233, "cdbOld", MithrilTestVectors.cdb9233().expectedMerkleRootHex())
+            .addCtx(659, 149, 149, "ctx149", ctxRoot(RANGES));
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+
+    int exit =
+        MithrilStoreVerifyMain.run(
+            new MithrilStoreVerifyMain.Args("mainnet", dir, null, null, "cdbOld"),
+            roots(agg, true),
+            new PrintStream(buf, true, StandardCharsets.UTF_8));
+
+    String out = buf.toString(StandardCharsets.UTF_8);
+    assertEquals(0, exit, out);
+    assertTrue(out.contains("CardanoDatabase: VERIFIED at immutable file 9233"), out);
+  }
+
   @Test
   void aCertificateChainThatFailsIsNotVerified(@TempDir Path dir) throws IOException {
     writeCdbStore(dir);
@@ -288,6 +369,12 @@ final class MithrilStoreVerifyMainTest {
     assertEquals("preprod", a.network());
     assertEquals(Path.of("/x"), a.dir());
     assertEquals("http://h/a", a.aggregator());
+    MithrilStoreVerifyMain.Args c =
+        MithrilStoreVerifyMain.parseArgs(
+            new String[] {"--dir", "/x", "--ctx-certificate", "abc", "--cdb-certificate", "def"});
+    assertEquals("abc", c.ctxCertificate());
+    assertEquals("def", c.cdbCertificate());
+    assertEquals(null, a.ctxCertificate());
     assertEquals(
         "mainnet", MithrilStoreVerifyMain.parseArgs(new String[] {"--dir", "/x"}).network());
     assertThrows(

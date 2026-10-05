@@ -144,6 +144,102 @@ final class CertifiedRootsTest {
         () -> roots(agg, new RecordingVerifier(true)).newestCtxWithin(150));
   }
 
+  @Test
+  void aCtxCertificateThatIsNotListedVerifiesByItsHash() throws IOException {
+    // the listing shows only newer certificates; the old one is fetched by hash
+    FakeCertifyingAggregator agg =
+        new FakeCertifyingAggregator()
+            .addCtx(659, 900, 900, "t900", "11".repeat(32))
+            .addCtxCertificateOnly(659, 134, "t134", "22".repeat(32));
+    RecordingVerifier v = new RecordingVerifier(true);
+
+    CertifiedRoots.Certified c = roots(agg, v).ctxByCertificate("t134", 150).orElseThrow();
+
+    assertEquals(SignedEntityKind.CARDANO_TRANSACTIONS, c.kind());
+    assertEquals(134, c.number());
+    assertEquals(659, c.epoch());
+    assertEquals("t134", c.certificateHash());
+    assertEquals("22".repeat(32), c.rootHex());
+    assertEquals(1, v.chains.size());
+  }
+
+  @Test
+  void aCtxCertificateWhoseSignedBlockIsAboveTheSettledFrontierIsNotCovered() throws IOException {
+    FakeCertifyingAggregator agg =
+        new FakeCertifyingAggregator().addCtxCertificateOnly(659, 150, "t150", "22".repeat(32));
+
+    // bn + 1 = 151 > settledEnd 150
+    assertEquals(
+        Optional.empty(), roots(agg, new RecordingVerifier(true)).ctxByCertificate("t150", 150));
+    assertEquals(
+        150,
+        roots(agg, new RecordingVerifier(true))
+            .ctxByCertificate("t150", 151)
+            .orElseThrow()
+            .number());
+  }
+
+  @Test
+  void aCtxCertificateWhoseChainFailsIsRefused() {
+    FakeCertifyingAggregator agg =
+        new FakeCertifyingAggregator().addCtxCertificateOnly(659, 134, "t134", "22".repeat(32));
+
+    MithrilVerificationException e =
+        assertThrows(
+            MithrilVerificationException.class,
+            () -> roots(agg, new RecordingVerifier(false)).ctxByCertificate("t134", 150));
+    assertTrue(e.getMessage().contains("does not verify to the bundled genesis"), e.getMessage());
+  }
+
+  @Test
+  void aCtxCertificateOfAnotherKindIsRefused() {
+    FakeCertifyingAggregator agg =
+        new FakeCertifyingAggregator().addCdbCertificateOnly(659, 9233, "d9233", "aa".repeat(32));
+
+    assertThrows(
+        MithrilVerificationException.class,
+        () -> roots(agg, new RecordingVerifier(true)).ctxByCertificate("d9233", 150));
+  }
+
+  @Test
+  void anUnknownCertificateHashIsAnIoError() {
+    FakeCertifyingAggregator agg = new FakeCertifyingAggregator();
+    assertThrows(
+        IOException.class,
+        () -> roots(agg, new RecordingVerifier(true)).ctxByCertificate("nope", 150));
+  }
+
+  @Test
+  void aCdbCertificateThatIsNotListedVerifiesByItsHash() throws IOException {
+    FakeCertifyingAggregator agg =
+        new FakeCertifyingAggregator().addCdbCertificateOnly(659, 9100, "d9100", "bb".repeat(32));
+
+    CertifiedRoots.Certified c =
+        roots(agg, new RecordingVerifier(true)).cdbByCertificate("d9100", 9234).orElseThrow();
+
+    assertEquals(SignedEntityKind.CARDANO_DATABASE, c.kind());
+    assertEquals(9100, c.number());
+    assertEquals("bb".repeat(32), c.rootHex());
+    // the store covers files 0..9099 only: 9100 is not covered
+    assertEquals(
+        Optional.empty(), roots(agg, new RecordingVerifier(true)).cdbByCertificate("d9100", 9100));
+  }
+
+  @Test
+  void aCdbCertificateOfAnotherKindOrWithAFailingChainIsRefused() {
+    FakeCertifyingAggregator agg =
+        new FakeCertifyingAggregator()
+            .addCtxCertificateOnly(659, 134, "t134", "22".repeat(32))
+            .addCdbCertificateOnly(659, 9100, "d9100", "bb".repeat(32));
+
+    assertThrows(
+        MithrilVerificationException.class,
+        () -> roots(agg, new RecordingVerifier(true)).cdbByCertificate("t134", 9234));
+    assertThrows(
+        MithrilVerificationException.class,
+        () -> roots(agg, new RecordingVerifier(false)).cdbByCertificate("d9100", 9234));
+  }
+
   private static byte[] realDigestList() throws IOException {
     try (InputStream in =
             CertifiedRootsTest.class.getResourceAsStream(

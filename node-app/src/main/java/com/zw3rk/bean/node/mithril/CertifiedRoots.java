@@ -215,6 +215,79 @@ public final class CertifiedRoots {
   }
 
   /**
+   * The CardanoDatabase certificate {@code hash}, fetched by hash (it need not be listed),
+   * chain-verified. Empty when its immutable file number is not below {@code contiguousFrom0}.
+   * Needed because the listing shows only the newest artifacts.
+   *
+   * @throws MithrilVerificationException when the chain does not verify or the certificate is not a
+   *     CardanoDatabase one
+   * @throws IOException when the aggregator does not know {@code hash}
+   */
+  public Optional<Certified> cdbByCertificate(String hash, long contiguousFrom0)
+      throws IOException {
+    List<MithrilCertificate> chain = verifiedChain(hash);
+    MithrilCertificate cert = chain.get(0);
+    MithrilCertificate.CardanoDatabaseBeacon beacon = cert.cardanoDatabaseBeacon();
+    if (beacon == null
+        || cert.protocolMessage()
+            .part(ProtocolMessage.PartKey.CARDANO_DATABASE_MERKLE_ROOT)
+            .isEmpty()) {
+      throw new MithrilVerificationException(
+          "certificate " + cert.hash() + " is not a CardanoDatabase certificate");
+    }
+    if (beacon.immutableFileNumber() >= contiguousFrom0) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        new Certified(
+            SignedEntityKind.CARDANO_DATABASE,
+            beacon.epoch(),
+            beacon.immutableFileNumber(),
+            cert.hash(),
+            requirePart(cert, ProtocolMessage.PartKey.CARDANO_DATABASE_MERKLE_ROOT),
+            chain.size()));
+  }
+
+  /**
+   * The CardanoTransactions certificate {@code hash}, fetched by hash (it need not be listed),
+   * chain-verified; the block number is the SIGNED {@code latest_block_number} {@code bn}. Empty
+   * when {@code bn + 1 > settledEnd}, that is when the range store does not yet hold every range
+   * below the root.
+   *
+   * @throws MithrilVerificationException when the chain does not verify or the certificate is not a
+   *     CardanoTransactions one
+   * @throws IOException when the aggregator does not know {@code hash}
+   */
+  public Optional<Certified> ctxByCertificate(String hash, long settledEnd) throws IOException {
+    List<MithrilCertificate> chain = verifiedChain(hash);
+    MithrilCertificate cert = chain.get(0);
+    ProtocolMessage msg = cert.protocolMessage();
+    if (msg.part(ProtocolMessage.PartKey.LATEST_BLOCK_NUMBER).isEmpty()
+        || msg.part(ProtocolMessage.PartKey.CARDANO_TRANSACTIONS_MERKLE_ROOT).isEmpty()) {
+      throw new MithrilVerificationException(
+          "certificate " + cert.hash() + " is not a CardanoTransactions certificate");
+    }
+    long bn;
+    try {
+      bn = Long.parseLong(requirePart(cert, ProtocolMessage.PartKey.LATEST_BLOCK_NUMBER));
+    } catch (NumberFormatException e) {
+      throw new MithrilVerificationException(
+          "certificate " + cert.hash() + " signs a non-numeric latest_block_number");
+    }
+    if (bn + 1 > settledEnd) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        new Certified(
+            SignedEntityKind.CARDANO_TRANSACTIONS,
+            cert.epoch(),
+            bn,
+            cert.hash(),
+            requirePart(cert, ProtocolMessage.PartKey.CARDANO_TRANSACTIONS_MERKLE_ROOT),
+            chain.size()));
+  }
+
+  /**
    * Require that {@code digestsJson} (the digest list the backfill trusts) hashes to the {@code
    * cardano_database_merkle_root} of a chain-verified CardanoDatabase certificate among the listed
    * ones. Returns that certificate.

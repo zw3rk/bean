@@ -35,7 +35,14 @@ import java.util.stream.Stream;
  *   --network &lt;net&gt;     mainnet|preprod|preview (default mainnet)
  *   --dir &lt;directory&gt;   holds ctx-ranges.bin(+.ckpt) and cdb-digests.bin(+.crc) (required)
  *   --aggregator &lt;url&gt;  default: the network's public aggregator
+ *   --ctx-certificate &lt;hash&gt;  verify against this CardanoTransactions certificate
+ *   --cdb-certificate &lt;hash&gt;  verify against this CardanoDatabase certificate
  * </pre>
+ *
+ * <p>With {@code --ctx-certificate} / {@code --cdb-certificate} the named certificate is fetched by
+ * hash instead of picked from the listing. This is the only way to verify a CardanoTransactions
+ * store: a store settles at most at the ImmutableDb tip (k blocks behind the chain tip), while the
+ * aggregator lists only its 20 newest certificates, which are always newer (S2e).
  *
  * <p>The stores are copied to a scratch directory and opened there, so nothing in {@code --dir} is
  * modified and a running node's files are not locked. Per store the tool takes the newest listed
@@ -49,12 +56,19 @@ public final class MithrilStoreVerifyMain {
 
   private MithrilStoreVerifyMain() {}
 
-  record Args(String network, Path dir, String aggregator) {}
+  record Args(
+      String network, Path dir, String aggregator, String ctxCertificate, String cdbCertificate) {
+    Args(String network, Path dir, String aggregator) {
+      this(network, dir, aggregator, null, null);
+    }
+  }
 
   static Args parseArgs(String[] args) {
     String network = "mainnet";
     Path dir = null;
     String aggregator = null;
+    String ctxCertificate = null;
+    String cdbCertificate = null;
     for (int i = 0; i < args.length; i++) {
       if (i + 1 >= args.length && args[i].startsWith("--")) {
         throw new IllegalArgumentException(args[i] + " requires a value");
@@ -63,13 +77,15 @@ public final class MithrilStoreVerifyMain {
         case "--network" -> network = args[++i];
         case "--dir" -> dir = Path.of(args[++i]);
         case "--aggregator" -> aggregator = args[++i];
+        case "--ctx-certificate" -> ctxCertificate = args[++i];
+        case "--cdb-certificate" -> cdbCertificate = args[++i];
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
     if (dir == null) {
       throw new IllegalArgumentException("--dir is required");
     }
-    return new Args(network, dir, aggregator);
+    return new Args(network, dir, aggregator, ctxCertificate, cdbCertificate);
   }
 
   public static void main(String[] args) {
@@ -104,8 +120,8 @@ public final class MithrilStoreVerifyMain {
     boolean ok;
     try {
       scratch = Files.createTempDirectory("bean-mithril-verify-");
-      boolean cdb = verifyCdb(a.dir(), scratch, magic, roots, out);
-      boolean ctx = verifyCtx(a.dir(), scratch, magic, roots, out);
+      boolean cdb = verifyCdb(a.dir(), scratch, magic, roots, a.cdbCertificate(), out);
+      boolean ctx = verifyCtx(a.dir(), scratch, magic, roots, a.ctxCertificate(), out);
       ok = cdb && ctx;
     } catch (IOException e) {
       out.println("RESULT: NOT VERIFIED (scratch directory: " + e.getMessage() + ")");
@@ -118,14 +134,14 @@ public final class MithrilStoreVerifyMain {
   }
 
   private static boolean verifyCdb(
-      Path dir, Path scratch, int magic, CertifiedRoots roots, PrintStream out) {
+      Path dir, Path scratch, int magic, CertifiedRoots roots, String cert, PrintStream out) {
     String label = "CardanoDatabase: ";
     try {
       if (!copyIfPresent(dir, scratch, "cdb-digests.bin", "cdb-digests.bin.crc")) {
         out.println(label + "NOT VERIFIED: cdb-digests.bin not found in " + dir);
         return false;
       }
-      return verifyCdbCopy(scratch, magic, roots, out, label);
+      return verifyCdbCopy(scratch, magic, roots, cert, out, label);
     } catch (IOException | RuntimeException e) {
       out.println(label + "NOT VERIFIED: " + e.getMessage());
       return false;
@@ -133,16 +149,27 @@ public final class MithrilStoreVerifyMain {
   }
 
   private static boolean verifyCdbCopy(
-      Path scratch, int magic, CertifiedRoots roots, PrintStream out, String label) {
+      Path scratch,
+      int magic,
+      CertifiedRoots roots,
+      String certHash,
+      PrintStream out,
+      String label) {
     try (FileImmutableDigestCache cache = FileImmutableDigestCache.open(scratch, magic)) {
       long covered = cache.contiguousFrom0();
-      Optional<CertifiedRoots.Certified> cert = roots.newestCdbWithin(covered);
+      Optional<CertifiedRoots.Certified> cert =
+          certHash != null
+              ? roots.cdbByCertificate(certHash, covered)
+              : roots.newestCdbWithin(covered);
       if (cert.isEmpty()) {
         out.println(
             label
                 + "NOT VERIFIED: the store covers immutable files 0.."
                 + (covered - 1)
-                + " and no listed CardanoDatabase certificate is at or below that");
+                + (certHash != null
+                    ? " but certificate " + certHash + " is for a later immutable file"
+                    : " and no listed CardanoDatabase certificate is at or below that"
+                        + " (pass --cdb-certificate <hash> of an older one)"));
         return false;
       }
       CertifiedRoots.Certified c = cert.get();
@@ -158,14 +185,14 @@ public final class MithrilStoreVerifyMain {
   }
 
   private static boolean verifyCtx(
-      Path dir, Path scratch, int magic, CertifiedRoots roots, PrintStream out) {
+      Path dir, Path scratch, int magic, CertifiedRoots roots, String cert, PrintStream out) {
     String label = "CardanoTransactions: ";
     try {
       if (!copyIfPresent(dir, scratch, "ctx-ranges.bin", "ctx-ranges.ckpt")) {
         out.println(label + "NOT VERIFIED: ctx-ranges.bin not found in " + dir);
         return false;
       }
-      return verifyCtxCopy(scratch, magic, roots, out, label);
+      return verifyCtxCopy(scratch, magic, roots, cert, out, label);
     } catch (IOException | RuntimeException e) {
       out.println(label + "NOT VERIFIED: " + e.getMessage());
       return false;
@@ -173,16 +200,28 @@ public final class MithrilStoreVerifyMain {
   }
 
   private static boolean verifyCtxCopy(
-      Path scratch, int magic, CertifiedRoots roots, PrintStream out, String label) {
+      Path scratch,
+      int magic,
+      CertifiedRoots roots,
+      String certHash,
+      PrintStream out,
+      String label) {
     try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(scratch, magic)) {
       long settled = store.settledEnd();
-      Optional<CertifiedRoots.Certified> cert = roots.newestCtxWithin(settled);
+      Optional<CertifiedRoots.Certified> cert =
+          certHash != null
+              ? roots.ctxByCertificate(certHash, settled)
+              : roots.newestCtxWithin(settled);
       if (cert.isEmpty()) {
         out.println(
             label
                 + "NOT VERIFIED: the store settles blocks below "
                 + settled
-                + " and no listed CardanoTransactions certificate is at or below that");
+                + (certHash != null
+                    ? " but the signed block number of certificate " + certHash + " is above that"
+                    : " and no listed CardanoTransactions certificate is at or below that"
+                        + " (the listed ones are newer than any settled store; pass"
+                        + " --ctx-certificate <hash> of an older one)"));
         return false;
       }
       CertifiedRoots.Certified c = cert.get();
