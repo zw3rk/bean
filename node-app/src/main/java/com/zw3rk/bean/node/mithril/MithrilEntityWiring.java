@@ -138,7 +138,9 @@ final class MithrilEntityWiring {
       }
       if (flags.ctx() != Mode.OFF) {
         if (in.chainDb() == null || in.immutableDb() == null) {
-          notWired(SignedEntityKind.CARDANO_TRANSACTIONS, "no chain db given");
+          notWired(
+              SignedEntityKind.CARDANO_TRANSACTIONS,
+              in.chainDb() == null ? "no chain db given" : "no immutable db given");
         } else {
           try {
             TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, magic);
