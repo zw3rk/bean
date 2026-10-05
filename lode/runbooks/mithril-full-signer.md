@@ -129,9 +129,12 @@ written. The check runs once per process, so a resumed run needs a list that is 
 newest. Fetch a fresh list with `--digests-url` for every run or resume (a newer list has the same
 digests for the older chunks).
 
-Known blocker for a live run (S2e finding, see section 5): the existing STM verifier rejects every
-certificate whose signature contains lottery index 0. On the public preview chain this is 170 of
-314 certificates, so the check above refuses real lists until the verifier fix is approved.
+The chain check accepts STM lottery index 0. Commit 0c7124a82 applied that fix (upstream signers
+draw `for index in 0..m`, `mithril-stm` `proof_system/concatenation/signer.rs:82`, and the
+verifier bound is `index > m`, `single_signature.rs:64`, both at `3f6cb73f`). A live mainnet chain
+of 122 certificates verifies with the production verifier. After the chain check the verified tip's
+`cardano_database_merkle_root` must equal the list's root again, so an aggregator that answers the
+same hash differently on two fetches cannot pass a forged list.
 
 What it verifies per chunk (`HistoryBackfillRunner.run`):
 
@@ -183,8 +186,10 @@ a 15-block boundary, and in Conway or later where the producer decodes (section 
 3. Copy `ctx-ranges.bin`, `ctx-ranges.ckpt`, `cdb-digests.bin`, `cdb-digests.bin.crc` into
    `<db>/mithril/`. Do not copy `backfill.cursor`. Copy each pair as a pair, and the `.ckpt` and
    `.crc` files with their data file. Same user and mode as the node.
-4. Run `MithrilStoreVerifyMain` on the copied directory (section 5) where it can cover a listed
-   certificate. Do not delete a refused file in place.
+4. Run `MithrilStoreVerifyMain` on the copied directory (section 5). The CDB store verifies
+   against a listed certificate when one is covered. The CTx store needs `--ctx-certificate <hash>`
+   (a listed CTx certificate is always above `settledEnd`; section 5 Limits). Do not delete a
+   refused file in place. On the producer, check B is the CTx check.
 5. Start with the entities in `shadow`. A refusal shows as the ERROR line of section 1. Do not
    delete a refused file in place. Move it aside and copy again.
 
@@ -198,15 +203,17 @@ nothing in `--dir` changes and a running node's files are not locked.
 java -Xmx2g -cp 'node-app/build/install/node-app/lib/*' \
   com.zw3rk.bean.node.mithril.MithrilStoreVerifyMain \
   --network mainnet --dir <directory holding ctx-ranges.bin(+.ckpt) and cdb-digests.bin(+.crc)> \
-  [--aggregator <url>]
+  [--aggregator <url>] [--ctx-certificate <hash>] [--cdb-certificate <hash>]
 ```
 
 `--network` is `mainnet` (default), `preprod` or `preview`. `--aggregator` defaults to the public
-aggregator of the network. Per store the tool:
+aggregator of the network. `--ctx-certificate` and `--cdb-certificate` name the certificate to use
+(see Limits below; a CTx store needs `--ctx-certificate`). Per store the tool:
 
-1. Lists the aggregator's newest 20 artifacts of the kind (`/artifact/cardano-database`,
-   `/artifact/cardano-transactions`) and takes the newest one the store covers. CDB: immutable file
-   number below `contiguousFrom0`. CTx: block number `bn` with `bn + 1 <= settledEnd`.
+1. Takes the certificate named by the flag, or else the newest of the aggregator's 20 listed
+   artifacts of the kind (`/artifact/cardano-database`, `/artifact/cardano-transactions`) that the
+   store covers. CDB: immutable file number below `contiguousFrom0`. CTx: block number `bn` with
+   `bn + 1 <= settledEnd`.
 2. Fetches that certificate and its whole chain, and verifies it with the existing
    `MithrilCertificateChain.verifyChain` down to the bundled genesis key. No new crypto.
 3. Compares the store's root with the certified one. CDB: `merkleRoot(<immutable file number>)`
@@ -233,23 +240,38 @@ bad arguments. A MISMATCH names the store root and the certified root.
 
 Limits, stated plainly:
 
-- The aggregator lists only its 20 newest artifacts per kind (about 10 minutes of CTx, about 7
-  hours of CDB). A store that stops before the oldest listed beacon cannot be verified: `NOT
-  VERIFIED: the store settles blocks below <n> and no listed ... certificate is at or below
-  that`. A freshly backfilled store usually ends earlier. Verify it after the node has caught it
-  up to the tip (shadow mode on the producer, or a second pass of the backfill), or use check B.
+- A store settles at most at the ImmutableDb tip (`SettledRangeAppender.SettledBlocks.of` uses
+  `db.tipNumber()`, and `storage/ChainDb.java` keeps the newest k blocks volatile), so
+  `settledEnd <= tip - k` (k = 2160 on mainnet and preprod). The aggregator lists only its 20
+  newest artifacts per kind (`SignerAggregatorClient.LIST_MAX_ITEMS`). Measured on mainnet on
+  2026-10-05: the 20 listed CTx certificates span about 570 blocks (about 3 h 17 min), the 20
+  listed CDB certificates about 4.5 days. The listed CTx certificates are therefore ALWAYS above a
+  store's `settledEnd`. Without `--ctx-certificate`, the CardanoTransactions line is `NOT
+  VERIFIED: ... (the listed ones are newer than any settled store; pass --ctx-certificate <hash>
+  ...)` for a fresh backfill and for a caught-up producer store alike. That is expected, not a
+  store defect. Re-measure the spans: save `GET <aggregator>/artifact/cardano-transactions` and
+  read the block numbers and `created_at` values.
+- `--ctx-certificate <hash>` (and `--cdb-certificate <hash>`) fetch that certificate by hash. The
+  aggregator still serves old certificates by hash (a 2-day-old mainnet CTx certificate returned
+  200). The tool verifies its chain to the bundled genesis key, takes `bn` from the SIGNED
+  `latest_block_number`, and requires `bn + 1 <= settledEnd` (CDB: immutable file number below
+  `contiguousFrom0`). A certificate of the other kind is refused. A certificate above the store
+  prints `NOT VERIFIED: ... the signed block number of certificate <hash> is above that`.
+- How to get a hash for a CTx store. Save `GET <aggregator>/artifact/cardano-transactions` when
+  you start the backfill (or use any earlier saved listing); each row has `certificate_hash` and
+  `beacon.block_number`. Pick a row whose `block_number + 1 <= settledEnd` of the finished store.
+  A row from the start of the backfill passes once the store has settled beyond that block, about
+  12 h of chain on mainnet. Run the tool again with that hash.
+- For a producer copy, check B (shadow `MATCH` on the producer, below) stays the CTx check: the
+  node compares each new sealed artifact itself.
 - The existing verifier does not recompute a certificate's `hash`, and a CardanoDatabase beacon is
   not in the signed message. A wrong beacon can only make a good store look wrong. It cannot make a
   wrong store look right.
-- S2e finding: the existing STM verifier (`MithrilStmVerifier.indexInRange`) rejects lottery index
-  0, which upstream signers draw (`mithril-stm` `proof_system/concatenation/signer.rs:82`, verifier
-  bound `single_signature.rs:64`, both at `3f6cb73f`). On the public preview chain 170 of 314
-  certificates fail for that reason alone, and with `>= 0` the whole chain verifies (the opt-in
-  live test `CertifiedRootsLiveTest`, `BEAN_MITHRIL_LIVE=1`). Until the owner approves
-  `grok/patches/S2e-MithrilStmVerifier-index-zero-main.patch` and the matching change to the
-  existing test `Regression_mi_stmidx_lottery_index_lower_bound`, `MithrilStoreVerifyMain` and the
-  backfill check report `does not verify to the bundled genesis` on most live chains. A refusal
-  from this cause is a verifier defect, not evidence about the store.
+- A `does not verify to the bundled genesis verification key` result is real evidence, not a tool
+  defect. The index-0 verifier bug is fixed (commit 0c7124a82; upstream `signer.rs:82` and
+  `single_signature.rs:64` at `3f6cb73f`). Likely causes: the wrong `--network` or `--aggregator`,
+  a wrong genesis key, or a forged or incomplete chain. Stop. Do not use the list or the stores
+  until the cause is known.
 
 Other checks:
 
@@ -275,7 +297,7 @@ throughout.
 | Gate | Pass condition | Series and log lines |
 |---|---|---|
 | CSD preprod | at least 2 epochs of byte-exact shadow | `bean_mithril_shadow_total{kind="CardanoStakeDistribution",verdict="MATCH"}` rises, `verdict="MISMATCH"` stays 0. Log `mithril: shadow MATCH CardanoStakeDistribution <epoch>`. |
-| CTx preprod | at least 48 h (about 300 certificates), at least 99 % MATCH, `BEACON_VISIBLE_TO_POST` p95 at most 30 s | MATCH/(MATCH+MISMATCH) from `bean_mithril_shadow_total{kind="CardanoTransactions",...}`. Latency: `bean_mithril_timer_seconds{kind="CardanoTransactions",timer="BEACON_VISIBLE_TO_POST",quantile="0.95"}` (seconds; needs `cardano.bean.mithril.metrics.timers.enabled=true`; the timer exists in `sign` mode only, because `markVisible` runs on the sign path). |
+| CTx preprod | at least 48 h (about 300 certificates), at least 99 % MATCH, `BEACON_VISIBLE_TO_POST` p95 at most 30 s | MATCH/(MATCH+MISMATCH) from `bean_mithril_shadow_total{kind="CardanoTransactions",...}`. Latency: `bean_mithril_timer_seconds{kind="CardanoTransactions",timer="BEACON_VISIBLE_TO_POST",quantile="0.95"}` (seconds; needs `cardano.bean.mithril.metrics.timers.enabled=true`; the timer exists in `sign` mode only, because `markVisible` runs on the sign path, so the p95 gate cannot be measured in the preprod shadow phase: measure it in preprod `sign` mode, or add a shadow-side timer; S3 decides). |
 | CDB preprod | at least 4 beacons MATCH | `bean_mithril_shadow_total{kind="CardanoDatabase",...}` |
 | Mainnet | one full epoch of byte-exact shadow per entity before it is enabled to sign | same series on the mainnet node |
 
@@ -402,7 +424,8 @@ Other symptoms:
 - `mithril: ... is corrupt (...); moved to ...corrupt-<UTC> and starting empty`: a quarantine. For
   `state.log` see section 7.
 - Backfill stopped: `not the certified list` (the list is stale or tampered: fetch a fresh one with
-  `--digests-url`), `does not verify to the bundled genesis` (section 5, verifier defect),
+  `--digests-url`), `does not verify to the bundled genesis verification key` (real evidence: wrong network or key,
+  or a forged or incomplete chain; stop and do not use the list or the stores, section 5),
   `hash-chain break`, `does not reconstruct byte-exact (OQ-1a check failed)`,
   digest mismatch, `disk pre-flight failed`, `HTTP <n>` from the CDN. Fix the cause. Never edit the
   stores. Run again for a resume.

@@ -47,8 +47,15 @@ stores against certified roots, read-only, with:
 java -Xmx2g -cp 'node-app/build/install/node-app/lib/*' \
   com.zw3rk.bean.node.mithril.MithrilStoreVerifyMain \
   --network mainnet --dir <dir with ctx-ranges.bin(+.ckpt) and cdb-digests.bin(+.crc)> \
-  [--aggregator <url>]     # exit 0 only if both roots match; 1 = MISMATCH / NOT VERIFIED; 2 = usage
+  [--aggregator <url>] [--ctx-certificate <hash>] [--cdb-certificate <hash>]
+  # exit 0 only if both roots match; 1 = MISMATCH / NOT VERIFIED; 2 = usage
 ```
+
+A CardanoTransactions store always needs `--ctx-certificate`: the aggregator lists only its 20
+newest certificates (about 3 h on mainnet), and a store settles at most at the ImmutableDb tip, so
+every listed certificate is above it. Use the `certificate_hash` of an older row from a saved
+`GET <aggregator>/artifact/cardano-transactions` whose `block_number + 1 <= settledEnd`. See
+`lode/runbooks/mithril-full-signer.md` section 5.
 
 `--to-chunk` is inclusive and must reach `chunkNoOfSlot(db.firstSlot())` of the producer. Run the
 same command again to resume. Output: `ctx-ranges.bin/.ckpt`, `cdb-digests.bin/.crc`,
