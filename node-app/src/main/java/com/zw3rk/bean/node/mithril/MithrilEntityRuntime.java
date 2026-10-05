@@ -523,7 +523,14 @@ final class MithrilEntityRuntime implements AutoCloseable {
     } catch (Throwable t) {
       onThrowable(t, "run");
     }
-    logSummaryIfDue();
+    try {
+      logSummaryIfDue();
+    } catch (RuntimeException e) {
+      // Diagnostics only: a formatting fault must not end the worker, whose uncaught handler halts
+      // the node (plan section 10 item 6).
+      count("summary_errors");
+      LOG.log(Level.WARNING, "mithril: entity summary failed: " + e);
+    }
   }
 
   /**
@@ -1000,14 +1007,6 @@ final class MithrilEntityRuntime implements AutoCloseable {
   // ------------------------------------------------------------------------------ post-seal
 
   /**
-   * Plan section 10 item 7. Once a beacon bean signed appears among the sealed artifacts, compare
-   * bean's own message for it with the sealed certificate's. A MISMATCH disables the kind like a
-   * shadow MISMATCH ({@link EntityPolicy#onShadowResult}). Held in memory only: a beacon signed
-   * before a restart is not checked. At most one artifact listing per kind per {@link
-   * #ARTIFACT_POLL_NANOS}, and only while something is awaited; an aggregator failure here never
-   * blocks signing.
-   */
-  /**
    * What bean signed against what the network sealed: every part, seed parts included, and the
    * signed-message hash. Nothing is recomputed and nothing is copied from the certificate, so a
    * seed-part error or a sign-time data divergence is a MISMATCH.
@@ -1030,6 +1029,14 @@ final class MithrilEntityRuntime implements AutoCloseable {
         signed);
   }
 
+  /**
+   * Plan section 10 item 7. Once a beacon bean signed appears among the sealed artifacts, compare
+   * bean's own message for it with the sealed certificate's. A MISMATCH disables the kind like a
+   * shadow MISMATCH ({@link EntityPolicy#onShadowResult}). Held in memory only: a beacon signed
+   * before a restart is not checked. At most one artifact listing per kind per {@link
+   * #ARTIFACT_POLL_NANOS}, and only while something is awaited; an aggregator failure here never
+   * blocks signing.
+   */
   private void postSealCheck(SignedEntityKind kind) {
     Map<String, Signed> awaiting = awaitingSeal.get(kind);
     if (awaiting == null || awaiting.isEmpty()) {
