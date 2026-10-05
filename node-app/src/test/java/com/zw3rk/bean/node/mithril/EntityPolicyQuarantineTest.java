@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node.mithril;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -27,13 +26,16 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** S2c: a corrupt policy file is quarantined and the policy starts empty (never fails boot). */
+/**
+ * S2c: a corrupt policy file is quarantined and never fails boot; S2e: every non-MSD kind then
+ * starts disabled (fail closed) until the operator re-enables it.
+ */
 final class EntityPolicyQuarantineTest {
 
   @TempDir Path tmp;
 
   @Test
-  void aCorruptStateFileIsQuarantinedAndEveryEntityStartsEnabled() throws IOException {
+  void aCorruptStateFileIsQuarantinedAndEveryNonMsdKindStartsDisabled() throws IOException {
     Path dir = tmp.resolve("policy");
     Files.createDirectories(dir);
     String good = SignedEntityKind.CARDANO_DATABASE.wireTag() + " true MANUAL 0 0 ";
@@ -43,7 +45,10 @@ final class EntityPolicyQuarantineTest {
     EntityPolicy policy = new EntityPolicy(new FileBeaconLedger(tmp.resolve("ledger")), dir);
 
     for (SignedEntityKind kind : SignedEntityKind.values()) {
-      assertTrue(policy.isEnabled(kind), kind + ": no partial application of a corrupt file");
+      assertEquals(
+          kind == SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION,
+          policy.isEnabled(kind),
+          kind + ": only MSD, which cannot be disabled, stays enabled");
     }
     try (Stream<Path> s = Files.list(dir)) {
       assertEquals(
