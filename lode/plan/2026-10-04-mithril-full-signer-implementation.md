@@ -249,3 +249,8 @@ is green (11,356 tests, 0 failures). Rulings on S2b's open questions:
    path (one took 202 s per suite on the development machine and pointed at a session scratchpad by default);
    `TxRangeRootStoreFileCheckpointCrossCheckTest` is brought under ~5 s. Agents start the ~9-minute suite detached
    and poll it (a blocked agent is killed after 10 minutes without progress — the cause of the S2b interruption).
+9. **Rulings on S2b's two remaining questions (2026-10-05):** (a) a disable caused by a `Throwable` in entity code is
+   recorded with manual origin and is sticky — a code fault is not self-healing, so only an operator (or a restart with
+   the flag set again) re-enables it; clean shadow matches never lift it. Accepted as implemented. (b) The SIGN-mode
+   post-seal comparison keeps its pending beacons in memory only; beacons signed just before a restart are not compared
+   afterwards. Accepted for S2 (every later beacon is compared); persisting the pending set is a Low follow-up.
