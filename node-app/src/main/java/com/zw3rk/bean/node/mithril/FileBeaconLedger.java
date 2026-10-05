@@ -58,12 +58,16 @@ import java.util.concurrent.ConcurrentHashMap;
  * itself truncated to the last complete line (REVIEW round-2: without this, the next {@link
  * #appendLine} — opened in {@link StandardOpenOption#APPEND} — lands on the same physical line as
  * the torn fragment, which either silently loses that next record, if it ends up the new last line,
- * or turns it into a loud {@link IllegalStateException} on the reopen after that). A parse failure
- * anywhere <b>other</b> than the last line (or a file that is not valid UTF-8) is a corrupt file,
- * not an in-flight write: the file is moved aside to {@code entries.log.corrupt-<ts>} at WARNING
- * and the ledger starts empty, so a bad file never stops the node booting (plan section 2 decision
- * 5; the evidence is kept, not deleted). A compacted-away or lost beacon only costs a redundant
- * attempt, which the aggregator tolerates (insert-or-replace, 410).
+ * or turns it into a merged line that the next reopen quarantines with the rest of the file). A
+ * parse failure anywhere <b>other</b> than the last line (or a file that is not valid UTF-8) is a
+ * corrupt file, not an in-flight write: the file is moved aside to {@code entries.log.corrupt-<ts>}
+ * at WARNING and the ledger starts empty, so a bad file never stops the node booting (plan section
+ * 2 decision 5; the evidence is kept, not deleted). A compacted-away or lost beacon only costs a
+ * redundant attempt, which the aggregator tolerates (upstream @ 3f6cb73f: a repeated signature is
+ * an {@code insert or replace}, {@code
+ * mithril-aggregator/src/database/query/single_signature/update_single_signature.rs:52}; a sealed
+ * or expired open message answers 410, {@code
+ * mithril-aggregator/src/http_server/routes/signatures_routes.rs:118-128}).
  *
  * <p><b>REVIEW round-3 (blocking #1) — a crash can tear the write exactly before the trailing
  * separator byte, leaving a last line whose content is complete and parses cleanly.</b> Round-2's
@@ -72,12 +76,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * line (no separator between the two records), producing one merged line that a <em>later</em>
  * reopen fails to parse — and, because that merge makes it the new last line, the existing
  * torn-tail path above silently discards it whole, losing <b>both</b> the earlier terminal record
- * and the new one (or, if further records follow before that reopen, a loud {@link
- * IllegalStateException} instead). Unlike an unparsable last line, this one carries real,
- * successfully-decoded information, so {@link #load} does <b>not</b> discard it: it keeps the
- * record (already applied to {@link #state} the same as any other line) and instead repairs the
- * <em>file</em> by appending the single missing separator byte before returning, so the next {@link
- * #appendLine} is guaranteed to start a fresh physical line.
+ * and the new one (or, if further records follow before that reopen, a quarantine of the whole file
+ * instead). Unlike an unparsable last line, this one carries real, successfully-decoded
+ * information, so {@link #load} does <b>not</b> discard it: it keeps the record (already applied to
+ * {@link #state} the same as any other line) and instead repairs the <em>file</em> by appending the
+ * single missing separator byte before returning, so the next {@link #appendLine} is guaranteed to
+ * start a fresh physical line.
  *
  * <p><b>REVIEW round-4 — a torn write can land inside the base64 field itself, not only at the
  * line's edges.</b> {@link Base64.Decoder} does not require padding, so a crash that tears the
@@ -126,7 +130,8 @@ public final class FileBeaconLedger implements BeaconLedger {
    * #record} must only be called by a caller (S2) for an outcome that represents an actual
    * submission attempt that errored or came back 5xx — never for a not-ready tick outcome such as
    * {@code *_UNAVAILABLE}, a not-yet-eligible lottery result, or "no open message right now". A
-   * beacon with a long open window (e.g. a whole epoch for CSD, hours for CDB) must not be
+   * beacon with a long open window (upstream @ 3f6cb73f, {@code
+   * mithril-common/src/entities/signed_entity_type.rs:146-154}: CSD 1800 s, MSD 3600 s) must not be
    * exhausted by three quick not-ready ticks before it ever had a real chance to submit.
    */
   public static final int MAX_ATTEMPTS_BEFORE_EXHAUSTED = 3;

@@ -24,6 +24,7 @@ import java.util.EnumMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.LongSupplier;
 
 /**
  * {@link EntityMessageBuilder} for {@link SignedEntityKind#CARDANO_TRANSACTIONS} (plan §5 MW3,
@@ -102,7 +103,7 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
   private record FailedFetch(long aggregationEpoch, long atNanos) {}
 
   private volatile FailedFetch lastFailedFetch;
-  private final java.util.function.LongSupplier nanoClock;
+  private final LongSupplier nanoClock;
 
   CtxMessageBuilder(ChainDb chainDb, TxRangeRootStore store, SignerAggregatorClient aggregator) {
     this(chainDb, store, aggregator, System::nanoTime);
@@ -112,7 +113,7 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
       ChainDb chainDb,
       TxRangeRootStore store,
       SignerAggregatorClient aggregator,
-      java.util.function.LongSupplier nanoClock) {
+      LongSupplier nanoClock) {
     this.nanoClock = java.util.Objects.requireNonNull(nanoClock, "nanoClock");
     this.chainDb = java.util.Objects.requireNonNull(chainDb, "chainDb");
     this.store = java.util.Objects.requireNonNull(store, "store");

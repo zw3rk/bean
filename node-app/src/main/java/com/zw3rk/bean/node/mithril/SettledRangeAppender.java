@@ -43,8 +43,9 @@ import java.util.function.Consumer;
  * </ul>
  *
  * <p>Upstream citations (mithril 3f6cb73f): an empty legacy range is skipped, not a leaf, at {@code
- * block_ranges_importer.rs:127-129}; the leaf order is {@code ORDER BY block_number,
- * transaction_hash} at {@code get_cardano_transaction.rs:81}.
+ * internal/cardano-node/mithril-cardano-node-chain/src/chain_importer/block_ranges_importer.rs:127-129};
+ * the leaf order is {@code ORDER BY block_number, transaction_hash} at {@code
+ * internal/mithril-persistence/src/database/query/cardano_transaction/get_cardano_transaction.rs:81}.
  *
  * <p>A volatile window is never touched: only blocks the {@link SettledBlocks} source reports at or
  * below its settled tip are read. A window whose blocks the source cannot supply (pruned, or the

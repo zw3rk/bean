@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.mithril;
 
 import com.zw3rk.bean.crypto.Blake2s;
+import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
@@ -26,6 +27,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -120,7 +122,9 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
    *     complete record plus any further byte; a tolerated tail is truncated, not kept) —
    *     deliberately loud rather than silently discarding or fabricating history: corruption here
    *     is an operator event (recoverable via {@link #rebuild}), not an ordinary {@code
-   *     *_UNAVAILABLE}.
+   *     *_UNAVAILABLE}. Two refusals come from cross-checking the checkpoint against the data: its
+   *     peaks disagree with the peaks walked from the records, and its settledEnd is below the end
+   *     of the last committed record.
    */
   public static TxRangeRootStoreFile open(Path dir, int networkMagic) throws IOException {
     Files.createDirectories(dir);
@@ -177,8 +181,8 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
       // MMR so the checkpoint's peaks and settledEnd are cross-checked against the records
       // themselves (REVIEW follow-up: a CRC-valid but stale or foreign checkpoint is refused).
       dataCh.position(HEADER_SIZE);
-      java.io.DataInputStream in =
-          new java.io.DataInputStream(
+      DataInputStream in =
+          new DataInputStream(
               new java.io.BufferedInputStream(
                   java.nio.channels.Channels.newInputStream(dataCh), 1 << 20));
       long offset = HEADER_SIZE;
@@ -202,7 +206,7 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
                   + " -- corrupt record inside the committed prefix, refused (not self-healed)");
         }
         int total = 9 + rootLen;
-        byte[] recordBytes = java.util.Arrays.copyOf(lenPrefix, total);
+        byte[] recordBytes = Arrays.copyOf(lenPrefix, total);
         try {
           in.readFully(recordBytes, 9, rootLen);
         } catch (IOException e) {
@@ -318,7 +322,7 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
     }
     for (int i = 0; i < walked.size(); i++) {
       if (walked.get(i).height() != checkpointPeaks.get(i).height()
-          || !java.util.Arrays.equals(walked.get(i).node(), checkpointPeaks.get(i).root())) {
+          || !Arrays.equals(walked.get(i).node(), checkpointPeaks.get(i).root())) {
         return false;
       }
     }
@@ -678,7 +682,7 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
       if (start >= prefixEnd) {
         break; // records are ascending by start — nothing further can satisfy start < prefixEnd
       }
-      byte[] root = java.util.Arrays.copyOfRange(buf, pos + 9, pos + 9 + rootLen);
+      byte[] root = Arrays.copyOfRange(buf, pos + 9, pos + 9 + rootLen);
       rebuilt = MithrilMmr.appendLeaves(rebuilt, List.of(mapLeaf(start, root)));
       pos += 9 + rootLen;
     }

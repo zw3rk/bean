@@ -74,20 +74,13 @@ import java.util.function.IntUnaryOperator;
  * — {@link #disable} is a no-op for MSD regardless of caller, so even a stray call (manual or
  * automatic) cannot disable it; see {@code EntityPolicyTest#msdIsExemptFrom*}.
  *
- * <p><b>REVIEW round-2 — the disabled flag itself is in-memory only, unlike {@link BeaconLedger}'s
- * per-beacon state.</b> A process restart silently lifts any auto-disable this class ever applied,
- * shadow-{@code MISMATCH}-triggered or two-consecutive-5xx-triggered alike, even though the
- * condition that caused it (a builder computing the wrong message, or an aggregator returning 5xx)
- * may still hold. This freeze does not persist {@link EntityState#disabled}/{@link
- * EntityState#disabledReason} under {@code <db>/mithril} the way {@link FileBeaconLedger} persists
- * its own state, and does not choose to here either — MW1's gate (plan §5) is the per-beacon ledger
- * and the offline shadow match, neither of which exercises this flag's restart behaviour. Whoever
- * wires this policy into a live loop (S2, per the "MSD is never touched" paragraph above) must
- * treat that wiring as the point this is decided: either persist the flag beside the ledger (same
- * append-log technique, keyed on {@link SignedEntityKind} alone since there is one flag per kind,
- * not per beacon), or accept that every restart gives a previously-auto-disabled entity type a
- * fresh {@link #MAX_ATTEMPTS_PER_BEACON}-attempt budget on its next beacon before the same signal
- * (MISMATCH or 5xx) can disable it again.
+ * <p><b>Persistence.</b> The disabled flags, their origin and reason, and the consecutive-500 and
+ * clean-match counters are persisted in a small snapshot under {@code <db>/mithril/policy} (see
+ * "Persistence" below), so a restart does <em>not</em> lift a disable: an automatic, manual or
+ * fault disable is sticky. The operator clears it with the one-shot boot property {@code
+ * cardano.bean.mithril.<entity>.reenable=true} ({@link #reenableAtBoot}); a manual or fault disable
+ * is never lifted by clean shadow matches. The per-attempt backoff window is deliberately not
+ * persisted.
  */
 public final class EntityPolicy {
 
@@ -418,7 +411,9 @@ public final class EntityPolicy {
   /**
    * Seconds to wait before attempt {@code attemptsSoFar + 1} at a beacon of {@code kind} (plan
    * section 9 ruling): 3 attempts per beacon for every kind; CTx 5/10/20 s, CDB 10/20/40 s, CSD and
-   * MSD 60/300/900 s, matched to each kind's open window (CTx 48-114 s, CDB hours, CSD an epoch).
+   * MSD 60/300/900 s. For scale, upstream's open-message timeouts @ 3f6cb73f are CTx 600 s, CDB 600
+   * s, CSD 1800 s, MSD 3600 s ({@code mithril-common/src/entities/signed_entity_type.rs:146-154},
+   * {@code get_open_message_timeout}); the observed open-to-seal time of a CTx beacon is 48-114 s.
    * Only a real submission attempt is ever recorded as an attempt, so a not-ready tick never burns
    * this budget. A count past the table repeats the last step.
    */

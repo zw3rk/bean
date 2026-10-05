@@ -30,10 +30,12 @@ import java.util.Optional;
  * certificate seals come from {@code GET /protocol-configuration/{E}} ({@link
  * #nextProtocolParametersHex}) — ONE EPOCH LATER than the lottery index, never from {@code
  * /epoch-settings.signer_registration_protocol}, which names the <b>registration</b> round for
- * {@code E+2} (two or three epochs too far ahead the moment a parameter change is scheduled;
- * harmless only while mainnet's (k, m, phi_f) stays constant, as it has across epochs 658-660 —
- * {@code data/mithril/mainnet-protocol-configuration_658.json}, {@code _659.json}, {@code
- * _660.json}).
+ * {@code E+2} (three epochs ahead of the lottery index {@code E-1} and two ahead of the seed-part
+ * index {@code E}, upstream @ 3f6cb73f {@code
+ * mithril-aggregator/src/services/network_configuration_provider.rs:98-101}; so wrong the moment a
+ * parameter change is scheduled; harmless only while mainnet's (k, m, phi_f) stays constant, as it
+ * has across epochs 658-660 — {@code data/mithril/mainnet-protocol-configuration_658.json}, {@code
+ * _659.json}, {@code _660.json}).
  *
  * <h2>Why the two accessors read different epochs (upstream-verified at {@code 3f6cb73f})</h2>
  *
