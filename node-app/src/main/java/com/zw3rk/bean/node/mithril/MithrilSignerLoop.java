@@ -490,7 +490,9 @@ public final class MithrilSignerLoop {
     synchronized (this) {
       running = thread;
       if (running == null) {
-        return true;
+        // No loop thread, but a runtime started on its own (or by a caller that never started the
+        // loop) still owns a worker and a metrics section: stop it on the same bound.
+        return entities == null || entities.stopAndJoin(timeout);
       }
       running.interrupt();
     }
@@ -561,7 +563,17 @@ public final class MithrilSignerLoop {
       // read /epoch-settings once (it also carries the STM params) and apply Mithril's fixed
       // recording offset (+1). Deriving it locally — bean's own current epoch, or a current−1 — is
       // exactly the first-mainnet-register bug (bean sent 643; the aggregator's round was 645).
-      SignerAggregatorClient.EpochSettings epochSettings = aggregator.epochSettings();
+      SignerAggregatorClient.EpochSettings epochSettings;
+      try {
+        epochSettings = aggregator.epochSettings();
+      } catch (java.io.IOException | RuntimeException unreachable) {
+        // Store upkeep and shadow evidence must not stall for the length of an aggregator outage:
+        // kick the entity worker (never blocks) before reporting the failure.
+        if (entities != null) {
+          entities.kick();
+        }
+        throw unreachable;
+      }
       long registrationEpoch = recordingEpoch(epochSettings.epoch());
 
       // 1. Register (or re-register) when the aggregator's registration round advances.
