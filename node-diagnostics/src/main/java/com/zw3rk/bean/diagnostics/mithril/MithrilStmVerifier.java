@@ -48,8 +48,7 @@ import java.util.Set;
  */
 public final class MithrilStmVerifier {
 
-  private static final System.Logger LOG =
-      System.getLogger(MithrilStmVerifier.class.getName());
+  private static final System.Logger LOG = System.getLogger(MithrilStmVerifier.class.getName());
 
   private MithrilStmVerifier() {}
 
@@ -92,9 +91,9 @@ public final class MithrilStmVerifier {
    * <p><b>Why the lower bound is not cosmetic.</b> Each index is an INDEPENDENT lottery draw
    * ({@code evaluateDenseMapping(sigma, msgp, index)} then {@link MithrilLottery#isWon}), and
    * distinct indices each count once toward the quorum {@code k}. Checking only the upper bound
-   * leaves every index {@code <= 0} legal — roughly 2^63 extra draws per party. A single genuinely
+   * leaves every index {@code < 0} legal — roughly 2^63 extra draws per party. A single genuinely
    * registered signer (committed under the AVK, holding a real BLS key) could then grind indices
-   * {@code 0, -1, -2, …} offline, keep {@code k} winners, and satisfy every remaining check: the
+   * {@code -1, -2, …} offline, keep {@code k} winners, and satisfy every remaining check: the
    * indices are distinct, the count reaches {@code k}, the party IS in the Merkle commitment, and
    * the aggregate signature IS theirs. That forges a standard certificate for a protocol message
    * the committee never certified — and {@code MithrilSnapshotVerification} trusts this verifier to
