@@ -161,4 +161,19 @@ final class MithrilSignerLoopEntityIsolationTest {
     assertEquals(CARDANO_DATABASE_UNAVAILABLE, loop.tick());
     assertEquals(1, h.aggregator.posts.size());
   }
+
+  @Test
+  void aRegistrationTickStillRunsTheEntityMaintenance() throws Exception {
+    EntityRuntimeHarness h = new EntityRuntimeHarness(dir);
+    h.ctx(14_022_599);
+    var parts = h.runtime(CTX_SIGN);
+    MithrilEntityRuntime runtime = h.runtime(CTX_SIGN, parts.ledger(), parts.policy(), true);
+    MithrilSignerLoop loop = loop(h, runtime);
+
+    assertEquals(REGISTERED, loop.tick());
+
+    assertTrue(
+        runtime.counters().getOrDefault("runs_full", 0L) >= 1,
+        "store upkeep and shadow evidence do not wait for registration to finish");
+  }
 }

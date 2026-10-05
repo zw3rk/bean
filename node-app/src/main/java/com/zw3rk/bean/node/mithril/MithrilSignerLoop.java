@@ -566,6 +566,12 @@ public final class MithrilSignerLoop {
 
       // 1. Register (or re-register) when the aggregator's registration round advances.
       if (registrationEpoch != registeredEpoch) {
+        // Store upkeep and shadow evidence must not stall while registration is refused or
+        // failing. The runtime itself gates every POST on registration, so this only runs the
+        // bounded maintenance and comparisons; the outcome of this tick stays the registration's.
+        if (entities != null) {
+          entities.kick();
+        }
         return register(registrationEpoch, signingEpoch);
       }
 
