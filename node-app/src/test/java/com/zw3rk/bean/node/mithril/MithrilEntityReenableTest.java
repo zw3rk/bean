@@ -21,6 +21,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.node.mithril.MithrilEntityFlags.Mode;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.Optional;
@@ -81,6 +84,36 @@ final class MithrilEntityReenableTest {
     built.get().close();
     return new EntityPolicy(
         new FileBeaconLedger(mithril().resolve("ledger")), mithril().resolve("policy"));
+  }
+
+  @Test
+  void theBootLogsAWarningNamingThePropertyThePreviousOriginAndTheReason() {
+    persistThreeDisables();
+    PrintStream oldOut = System.out;
+    PrintStream oldErr = System.err;
+    ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+    ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+    System.setOut(new PrintStream(outBuf, true, StandardCharsets.UTF_8));
+    System.setErr(new PrintStream(errBuf, true, StandardCharsets.UTF_8));
+    try {
+      bootAndReopen(Map.of("cardano.bean.mithril.cdb.reenable", "true"));
+    } finally {
+      System.setOut(oldOut);
+      System.setErr(oldErr);
+    }
+
+    // BeanLoggerFinder writes WARNING and ERROR to stderr and INFO to stdout
+    String err = errBuf.toString(StandardCharsets.UTF_8);
+    String line =
+        err.lines()
+            .filter(l -> l.contains("cardano.bean.mithril.cdb.reenable=true"))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("no WARNING line; stderr: " + err));
+    assertTrue(line.contains("MANUAL"), line);
+    assertTrue(line.contains("operator said so"), line);
+    assertTrue(line.contains("cleared"), line);
+    assertFalse(
+        outBuf.toString(StandardCharsets.UTF_8).contains("reenable=true"), "not logged at INFO");
   }
 
   @Test
