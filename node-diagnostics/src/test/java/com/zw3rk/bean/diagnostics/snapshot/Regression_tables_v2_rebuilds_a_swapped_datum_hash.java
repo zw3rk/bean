@@ -97,9 +97,9 @@ final class Regression_tables_v2_rebuilds_a_swapped_datum_hash {
 
   /**
    * Copy of the real preview store WS6 wrote (no manifest, legacy {@code utxo.idx} pair). Strictly
-   * opt-in: set the environment variable {@code WS18B_REAL_STORE_DIR} to a directory holding
-   * {@code work/utxo/utxo.{idx,dat}} and {@code ancillary/ledger/123724741/tables}. There is no
-   * default location. The originals are only read.
+   * opt-in: set the environment variable {@code WS18B_REAL_STORE_DIR} to a directory holding {@code
+   * work/utxo/utxo.{idx,dat}} and {@code ancillary/ledger/123724741/tables}. There is no default
+   * location. The originals are only read.
    */
   @Test
   void aCopiedPreviewStoreIsRebuiltAndTheTag3HashMatchesTheDecoder(@TempDir Path root)
@@ -115,8 +115,10 @@ final class Regression_tables_v2_rebuilds_a_swapped_datum_hash {
 
     Path copy = root.resolve("utxo");
     Files.createDirectories(copy);
-    Files.copy(original.resolve("utxo.idx"), copy.resolve("utxo.idx"), StandardCopyOption.COPY_ATTRIBUTES);
-    Files.copy(original.resolve("utxo.dat"), copy.resolve("utxo.dat"), StandardCopyOption.COPY_ATTRIBUTES);
+    Files.copy(
+        original.resolve("utxo.idx"), copy.resolve("utxo.idx"), StandardCopyOption.COPY_ATTRIBUTES);
+    Files.copy(
+        original.resolve("utxo.dat"), copy.resolve("utxo.dat"), StandardCopyOption.COPY_ATTRIBUTES);
     assertTrue(Files.isRegularFile(original.resolve("utxo.idx")), "the original store stays");
 
     byte[] corrected = wordReverse(SWAPPED);
