@@ -81,7 +81,7 @@ Appender and extender stay blocked (not fatal) in these cases. Each logs once pe
 
 Class `com.zw3rk.bean.node.mithril.history.MithrilHistoryBackfillMain` (`history/`). Run it
 OFF the producer, on a machine with network and disk. It is never started by the node. It
-downloads Mithril's own immutable archives (`<n>.tar.zst`), one at a time, and keeps only digests
+downloads Mithril's own immutable archives (`<n>.tar.zst`), up to `--fetch-threads` ahead of the chunk it is processing and processes them strictly in chain order, and keeps only digests
 and range roots.
 
 Build and invoke (no Gradle task exists for it at HEAD; run the class from the installed
@@ -89,7 +89,7 @@ distribution):
 
 ```
 nix develop -c gradle :node-app:installDist -PbeanCutSha=<40-hex commit>   # see root build.gradle.kts
-java -Xmx2g -cp 'node-app/build/install/node-app/lib/*' \
+java -Xmx3g -cp 'node-app/build/install/node-app/lib/*' \
   com.zw3rk.bean.node.mithril.history.MithrilHistoryBackfillMain \
   --network mainnet --from-chunk 0 --to-chunk <N> --work-dir /path/to/work \
   --digests-file /path/to/digests.json
@@ -108,11 +108,55 @@ as `CARDANO_BEAN_LIBSODIUM`, `CARDANO_BEAN_LIBSECP256K1` and `CARDANO_BEAN_LIBBL
 `--enable-native-access=ALL-UNNAMED`, and point `-Djava.io.tmpdir` at a directory that the system
 does not clean (the archives are unpacked there).
 
-Measured on the development machine (2026-10-06, Byron chunks 18-22, marginal rate over 100 s):
-25 s per chunk, 58 ranges/s. The run is bounded by `fsync` in the range store (three per 15-block
-range: 5 of 6 samples of the main thread were in `FileChannel.force`), not by download or parsing.
-A Byron chunk holds 1,440 ranges; a Shelley-or-later chunk about 72, so later chunks are not
-bounded this way and their rate is not measured yet.
+Speed (S3a, 2026-10-07; development machine, public Mithril CDN, other jobs running, so read the
+ratios, not the absolute seconds; logs `bean-agent-work/grok/logs/s3a-measure-*.log`). The
+distribution of 3ed1a8468 fetched one archive at a time and made the range store durable
+per 15-block range (three `fsync` calls per range). Measured with the phase timers
+(`-Dcardano.bean.mithril.metrics.timers.enabled=true`):
+
+| Run (mainnet chunks 0..24) | Wall | Where the time went |
+|---|---|---|
+| Sequential, per-range fsync (3ed1a8468 behaviour, chunks 7..24 of the resumed run) | 726 s for 18 chunks, about 40 s per chunk | `fsync` in the range store 413 s (57%), download 212 s (29%), certification 54 to 125 s in later runs (one-off; here it is inside fetch wait, 307 s minus 212 s); decode, SHA-256, reconstruction, cursor: under 3 s together |
+| `--fetch-threads 8`, per-range fsync (fix A only) | 839 s for 25 chunks, about 34 s per chunk | `fsync` 614 s (73%); download hidden behind it (594 s summed over 8 threads). Parallel fetch alone does NOT speed up Byron: the run is fsync-bound |
+| `--fetch-threads 8`, one commit per chunk (A + B, the default) | 181 s for 25 chunks (a one-off certification of roughly 100 s is inside it) | `fsync` 0.4 s; the run is download-bound (609 s summed over 8 threads). Output files byte-identical to both runs above (SHA-256 of `ctx-ranges.bin`, `ctx-ranges.ckpt`, `cdb-digests.bin(.crc)`, `backfill.cursor` equal; `logs/s3a-byte-identity-real-0-24.txt`) |
+
+Whole early history with the default flags: chunks 0..260 (all of Byron plus the first Shelley chunks)
+in 663 s including 54 s certification, 0.43 chunks/s on average, 4.9 GB of unpacked data; 98 s of that
+is the consumer's own work (decode, SHA-256, reconstruction, append, commit, cursor), the rest is
+download. Chunks 261..420 (early Shelley, about 1,060 blocks per chunk): 90 s for 160 chunks after the
+certification, 0.56 s per chunk. The owner's sequential run measured 4.3 s per Shelley chunk on
+chunks 225-253 (11 of 14 samples in the download), so 8 threads are about 7 times faster there
+(a plain `curl` of 8 Shelley archives in parallel took 5 s against 4.2 s each one at a time:
+`logs/s3a-shelley-download-scaling.txt`). Later chunks are larger; the remaining cost is the
+download volume (about 56 GB) over the link, which this tool no longer serialises. The full-mainnet
+time is therefore a projection, not a measurement: expect it to be bounded by the link and the CDN
+(order of 2 hours at the rate above, instead of 11+ hours), and read the progress line, whose rate is
+the MARGINAL chunks/s over the last 60 s. If the progress line shows `fetch wait` dominating, raise
+`--fetch-threads`; if the table shows decode or append dominating, the CDN is no longer the limit.
+
+Memory and disk bound of the parallel fetch (`PrefetchingChunkSource`): at most `2 x
+--fetch-threads` chunks are in flight or buffered (16 at the default), and a chunk other than the
+next one is not started while 512 MiB of completed chunks wait (`PREFETCH_BUFFER_BYTES`). The byte
+bound is soft: the size of a chunk is known only when it completes, so up to `threads - 1` fetches
+already running can add to it. Heap use, typical mainnet chunk (25 MB unpacked): the buffer plus 8
+fetches that each hold their three files twice for a moment, plus the consumer's copies, about 1.2
+GiB. Worst case, every running fetch at the documented 128 MiB chunk bound: about 4.5 GiB. Run with
+`-Xmx3g` (the default 8 threads) and lower `--fetch-threads` if the heap is smaller; the peak heap was
+not measured, these figures come from the code. Temporary disk: each running fetch unpacks its
+archive under `java.io.tmpdir` and removes it at once, so the pre-flight asks for `--fetch-threads`
+times 128 MiB (1 GiB at the default). Every temporary directory is removed on success, on failure and
+on close (`PrefetchingChunkSourceTest.everyTempDirIsRemovedOnSuccessFailureAndClose`).
+
+Crash safety of the batch commit (default; `--per-range-fsync` turns it off): the range store is
+made durable once per chunk, after that chunk's appends and digest append and before the cursor is
+saved. The data file is forced first and the checkpoint is then replaced atomically, so a kill at any
+step leaves the store at its last commit (a half-written batch past the checkpoint is discarded when
+the tool opens the store again) and the cursor at or behind it. The resume steps that the per-append
+tool already had absorb that. The on-disk formats did not change: a work directory begun by 3ed1a8468
+resumes with this tool, and a committed work directory opens with the node's own `open()`. The node's
+`SettledRangeAppender` is unchanged (per-append durability, refusal of more than one uncommitted
+record). A work directory killed mid-batch and then opened by the OLD tool (or by the node) is
+refused because of the longer uncommitted tail; open it once with this tool, or rebuild it.
 
 Arguments (`MithrilHistoryBackfillMain.parseArgs`):
 
@@ -125,11 +169,13 @@ Arguments (`MithrilHistoryBackfillMain.parseArgs`):
 | `--digests-file` / `--digests-url` | The certified digests list (JSON). Fetched with a 2 min timeout and a 64 MiB cap, no redirects. About 3.2 MB on mainnet. |
 | `--cdn-template` | Archive URL with `{immutable_file_number}`. Default is built in for mainnet only (`MithrilCdnClient.MAINNET_URL_TEMPLATE`). Other networks need it explicitly. |
 | `--genesis-hash` | Hex of the configured genesis hash. Default built in for mainnet only (`GenesisAnchors`). Other networks need it explicitly. |
+| `--fetch-threads` | Archives fetched in parallel, 1 to 64, default 8. 1 is the old one-at-a-time behaviour. Needs `-Xmx3g` at 8 (see the bound above). |
+| `--per-range-fsync` | Make every 15-block range durable on its own (the behaviour before S3a). Default: one durable commit per chunk. |
 | `--aggregator` | The Mithril aggregator that certifies the digest list. Default: the public aggregator of `--network` (`CertifiedRoots.defaultAggregator`: `release-mainnet`, `release-preprod`, `pre-release-preview`). |
 
 Inputs and trust: the digests list must be the certified one, and the tool now checks it
-(`CertifiedDigestsSource`, `CertifiedRoots.requireDigestListCertified`). After the first archive is
-fetched and before anything is verified against the list or written to a store, the tool computes
+(`CertifiedDigestsSource`, `CertifiedRoots.requireDigestListCertified`). Before the FIRST archive is
+requested (S3a: with parallel fetch no archive may run ahead of the check), the tool computes
 the Merkle root over the list (`CardanoDatabaseDigests.rootHex`) and looks for a CardanoDatabase
 certificate among the aggregator's newest 20 (`SignerAggregatorClient.LIST_MAX_ITEMS`) whose
 `cardano_database_merkle_root` equals it. It then verifies that certificate's chain down to the
@@ -138,8 +184,7 @@ bundled genesis verification key (`MithrilCertificateChain.verifyChain`,
 `digest list certified: root <hex> = certificate <hash> (immutable file <n>, chain of <c> certificates verified to the genesis key)`.
 If no listed certificate carries the root, or the chain fails, the run stops with `backfill
 stopped: ... not the certified list ...` or `... does not verify to the bundled genesis ...` and
-a non-zero exit. The first archive is already downloaded when this happens, but no store was
-written. The check runs once per process, so a resumed run needs a list that is still among the 20
+a non-zero exit. Nothing was downloaded and no store was written. The check runs once per process, so a resumed run needs a list that is still among the 20
 newest. Fetch a fresh list with `--digests-url` for every run or resume (a newer list has the same
 digests for the older chunks).
 
