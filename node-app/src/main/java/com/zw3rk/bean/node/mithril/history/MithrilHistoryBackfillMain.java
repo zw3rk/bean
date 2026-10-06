@@ -241,7 +241,9 @@ public final class MithrilHistoryBackfillMain {
               certifierOverride != null
                   ? certifierOverride
                   : list -> {
+                    long certifyMark = timers.start();
                     CertifiedRoots.Certified c = certifiedRoots.requireDigestListCertified(list);
+                    timers.stop(BackfillTimers.Phase.CERTIFY, certifyMark);
                     System.out.println(
                         "digest list certified: root "
                             + c.rootHex()

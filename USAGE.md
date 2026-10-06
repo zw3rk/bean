@@ -32,12 +32,19 @@ Off-box history backfill (never on a producer; about 56 GB download on mainnet):
 
 ```
 nix develop -c gradle :node-app:installDist -PbeanCutSha=<40-hex commit>
-java -Xmx2g -cp 'node-app/build/install/node-app/lib/*' \
+java -Xmx3g -cp 'node-app/build/install/node-app/lib/*' \
   com.zw3rk.bean.node.mithril.history.MithrilHistoryBackfillMain \
   --network mainnet --from-chunk 0 --to-chunk <N> --work-dir <dir> \
   --digests-file <certified digests list JSON>      # or --digests-url <url>
   [--aggregator <url>]   # certifies the list; default: the network's public aggregator
+  [--fetch-threads 8]    # archives fetched in parallel (1 = one at a time); needs -Xmx3g (see runbook)
+  [--per-range-fsync]    # old behaviour: every 15-block range durable on its own (slow in Byron)
 ```
+
+The tool fetches up to `--fetch-threads` archives ahead of the chunk it is processing and commits
+the range store once per chunk. Add `-Dcardano.bean.mithril.metrics.timers.enabled=true` for a
+per-phase timer table at the end and a progress line (marginal chunks/s) every 60 s. Measured
+numbers and the memory bound: `lode/runbooks/mithril-full-signer.md` section 3.
 
 The backfill refuses a digest list whose Merkle root is not the `cardano_database_merkle_root` of a
 chain-verified CardanoDatabase certificate (use a fresh `--digests-url` list). Check the finished

@@ -44,6 +44,8 @@ public final class BackfillTimers {
 
   /** The phases of one chunk's life, in pipeline order. */
   public enum Phase {
+    /** One-off: the digest-list certification (certificate chain to the genesis key). */
+    CERTIFY("digest list certification (one-off, inside the first fetch)"),
     /** The consumer waiting for the next chunk's trio from the source. */
     FETCH_WAIT("fetch wait (consumer blocked on the source)"),
     /** HTTP download plus tar.zst unpack plus reading the three files (all fetch threads). */
