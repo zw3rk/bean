@@ -249,8 +249,8 @@ and `HANG` are listed separately: 162 `CRASH` (all `block`), 0 `HANG`.
 | `account_balance_interval` | `DECODE_ONLY` | 60/100 | - | 100/100 | 100/100 | 100/100 | 0 | `account_balance_interval must be a 2-element [lower, upper], got -1` (40): an indefinite-length array |
 | `account_balance_intervals` | `DECODE_ONLY` | 0/100 | - | 100/100 | 100/100 | 100/100 | 0 | 6176 keys are `credential`; W36 wants `reward_account` (d93c6546) so all 100 valid are refused; W35 flips this rule and the one above |
 | `auxiliary_data` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample |
-| `block` | `DECODE_ONLY` | 0/0 | 47/100 | 55/100 | 58/100 | 58/100 | 162 | CRASH x162: an indefinite-length outer `[header, block_body]` array leaves `BlockView.decode` with no body segment and `ConwayBlockBody.decode` throws `ArrayIndexOutOfBoundsException` (`StrictBlockVectorCheck.java:109`); reject-only rule |
-| `block_body` | `DECODE_ONLY` | 21/100 | - | 75/100 | 88/100 | 94/100 | 0 | 47 refused for the outer array arity (`must be a definite 3- or 4-element array`); 32 transactions contained as undecodable |
+| `block` | `DECODE_ONLY` | 0/0 | 29/100 | 39/100 | 43/100 | 44/100 | 162 | CRASH x162: an indefinite-length outer `[header, block_body]` array leaves `BlockView.decode` with no body segment and `ConwayBlockBody.decode` throws `ArrayIndexOutOfBoundsException` (`StrictBlockVectorCheck.java:109`); reject-only rule; decoder-only finding, not a hostile-peer crash through BlockFetch: `FetchedBlockVerifier.verify` runs `verifyBodyHash` (`FetchedBlockVerifier.java:119`, `:255-270`) before any body decode and `NodeFollower.java:1702` does the same, and a view with zero body segments hashes Blake2b(empty), which never equals the committed hash, so such a block is refused with `ProtocolException` before `ConwayShapedBody.of` runs (the site is `BlockView.decode:218-232` silently yielding no segments on an indefinite outer array) |
+| `block_body` | `DECODE_ONLY` | 53/100 | - | 47/100 | 56/100 | 51/100 | 0 | 47 valid refused for the outer array arity (`must be a definite 3- or 4-element array`); a transaction bean contains (`decoded() == false`) is production-ACCEPT: 32 valid samples read as agreement although the transaction was not decoded (ids in `reports/CBD-D-contained-valid-block-body.txt`) |
 | `certificate` | `DECODE_ONLY` | 39/100 | - | 97/100 | 99/100 | 100/100 | 0 | refused inside `decodeCertificates`: `trailing bytes after transaction_body` (45), uint/text/null reads in pool metadata and relays |
 | `certificates` | `DECODE_ONLY` | 2/100 | - | 100/100 | 100/100 | 100/100 | 0 | same sites; `expected major type 4 but found major type 7` (37) |
 | `cost_models` | `ROUND_TRIP` | 100/100 | - | 0/100 | 0/100 | 0/100 | 0 | embedded as key 18 of a parameter-change update, verdict the wire path (which keeps it raw, so it accepts every zap sample); re-encoding `StockShapes.COST_MODELS`. `CostModels.decode` alone: valid 100/100, zap 300/300 (finding below) |
@@ -278,13 +278,13 @@ and `HANG` are listed separately: 162 `CRASH` (all `block`), 0 `HANG`.
 | `voting_procedure` | `DECODE_ONLY` | 100/100 | - | 58/100 | 84/100 | 100/100 | 0 | agrees on every valid sample; 58 zap samples accepted |
 | `voting_procedures` | `DECODE_ONLY` | 3/100 | - | 100/100 | 100/100 | 100/100 | 0 | `unexpected break (0xFF) outside an indefinite-length item` in `collectVotingScriptNeeds` (97) |
 
-Totals: 11,900 samples, ACCEPT 3,927, REJECT 7,811, CRASH 162, HANG 0, divergences 4,153 in 30
-acknowledged files (`auxiliary_data` has no divergence, so the harness writes no file for it). 1,455 of
-the 2,800 valid samples are refused (1,409) or re-encode differently (46, all `value`). Most refusals are a `CborException`
+Totals: 11,900 samples, ACCEPT 4,125, REJECT 7,613, CRASH 162, HANG 0, divergences 4,287 in 30
+acknowledged files (`auxiliary_data` has no divergence, so the harness writes no file for it). 1,423 of
+the 2,800 valid samples are refused (1,377) or re-encode differently (46, all `value`). Most refusals are a `CborException`
 from a definite-length read (`expected major type 4 but found major type 7` is a break byte where
 an array item was expected); the dataset's generator emits indefinite-length containers (`9f .. ff`,
 `bf .. ff`) widely, and a throwaway probe (not kept) with a hand-built indefinite `transaction_input` record in an
-otherwise minimal body reproduced one of these sites. Not every one of the 1,455 was root-caused to that
+otherwise minimal body reproduced one of these sites. Not every one of the 1,423 was root-caused to that
 single reason: the failure site of each rule is in the Notes column, the sample ids in the
 acknowledged files.
 
@@ -303,19 +303,13 @@ acknowledged files.
   `block` is `BlockView.decode` + `ConwayShapedBody.of`. That path decodes a transaction body with
   the Conway body decoder (not `DijkstraTx.decodeBody`) and **contains** a refusal to the one
   transaction (`decoded() == false`, `ConwayBlockBody.java:241-250`); the mapping treats a contained
-  transaction as a REJECT and rethrows the contained exception itself, so a contained
-  `NullPointerException` would be a CRASH. This is an open OWNER decision: the production decoder
-  returns normally and the node adopts the block. Neither choice is right in both directions:
-
-  | contained transaction counted as | `block_body` valid agree | `block_body` zap divergences | `block` divergences (zap-0..3) | all Dijkstra divergences |
-  |---|---|---|---|---|
-  | REJECT (current) | 21/100 | 43 (25 + 12 + 6) | 182 (162 CRASH + 20 accepted zap) | 4,153 |
-  | ACCEPT | 53/100 | 146 (53 + 44 + 49) | 245 (162 CRASH + 83 accepted zap) | 4,287 |
-
-  REJECT counts 166 zap samples (103 `block_body`: 28, 32, 43 per level; 63 `block`: 18, 16, 15, 14
-  per zap-0..3) as correct rejections that the node accepts; ACCEPT removes the 32 valid-sample
-  divergences of `block_body` but adds those 166 zap divergences. Evidence:
-  `logs/cbdd-r2-variant-accept-contained.log` (a throwaway run, not kept in the tree).
+  transaction as ACCEPT, because the production decoder returns normally and the node adopts the block
+  (`LedgerStateTracker.java:672-692` records a fold failure and continues). Consequences, both ways:
+  166 zap samples (103 `block_body`, 63 `block`) that the Haskell decoder rejects and the node accepts
+  are divergences in the ratchet; and 32 valid `block_body` samples whose transaction bean contains
+  read as agreement although bean did not decode the transaction (named in
+  `reports/CBD-D-contained-valid-block-body.txt`). Earlier rounds counted a contained transaction
+  as REJECT (21/100 valid, 4,153 divergences in total); that undercounted by those 166.
 * `ROUND_TRIP` is used where a production encoder or a stored verbatim part exists: `transaction`
   (`TxEnvelope.dijkstra`), the hashed `transaction_body`, `transaction_witness_set`,
   `auxiliary_data`, `plutus_data`, `header` (bytes bean keeps), `value` (`MaryValueEncoder`), and,

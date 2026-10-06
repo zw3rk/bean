@@ -232,11 +232,13 @@ class DijkstraCborDatasetMappingsTest {
   }
 
   @Test
-  void aMalformedItemOfEveryRuleIsRefusedWithADeclaredRejectionNeverACrash() {
+  void aMalformedItemOfEveryRuleIsRefusedByTheDecoderOrTheWrapperNeverAnUnexpectedCrash() {
     for (RuleMapping m : RULES.values()) {
       byte[] bad = items(m.rule())[1];
       Throwable t = assertThrows(Throwable.class, () -> m.codec().run(bad), m.rule());
-      assertTrue(m.isDeclaredRejection(t), m.rule() + ": a declared rejection, got " + t);
+      assertTrue(
+          m.isDeclaredRejection(t) || t instanceof DijkstraDatasetWrappers.WrapperRefusal,
+          m.rule() + ": a declared rejection or a wrapper refusal, got " + t);
     }
   }
 
@@ -246,7 +248,9 @@ class DijkstraCborDatasetMappingsTest {
       byte[] good = items(m.rule())[0];
       byte[] trailing = concat(good, uint(0));
       Throwable t = assertThrows(Throwable.class, () -> m.codec().run(trailing), m.rule());
-      assertTrue(m.isDeclaredRejection(t), m.rule() + ": a declared rejection, got " + t);
+      assertTrue(
+          m.isDeclaredRejection(t) || t instanceof DijkstraDatasetWrappers.WrapperRefusal,
+          m.rule() + ": a declared rejection or a wrapper refusal, got " + t);
     }
   }
 
@@ -316,18 +320,16 @@ class DijkstraCborDatasetMappingsTest {
   }
 
   @Test
-  void aContainedFailureIsRethrownAsItsOwnTypeSoAProgrammingErrorIsACrash() {
-    var contained =
-        new com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction(
-            null, null, null, null, null, true, new NullPointerException("contained"));
-    var body = new com.zw3rk.bean.ledger.conway.ConwayBlockBody(List.of(contained));
-    Throwable t =
-        assertThrows(
-            Throwable.class, () -> DijkstraCborDatasetMappings.requireDecoded(body), "contained");
-    assertTrue(t instanceof NullPointerException, "the real type, got " + t);
-    assertTrue(
-        !RULES.get("block_body").isDeclaredRejection(t),
-        "a contained NPE is a CRASH, not a REJECT");
+  void theWrapperRefusingASampleIsACrashNeverARejection() {
+    RuleMapping m = RULES.get("script");
+    for (byte[] bad : new byte[][] {new byte[] {(byte) 0x82, 0x01}, new byte[] {0x01, 0x02}}) {
+      Throwable t =
+          assertThrows(
+              Throwable.class, () -> DijkstraDatasetWrappers.oneItem(bad), "wrapper refusal");
+      assertTrue(t instanceof DijkstraDatasetWrappers.WrapperRefusal, "got " + t);
+      assertTrue(!m.isDeclaredRejection(t), "a wrapper refusal must not count as a REJECT");
+    }
+    assertArrayEquals(keyHashCredential(), DijkstraDatasetWrappers.oneItem(keyHashCredential()));
   }
 
   @Test

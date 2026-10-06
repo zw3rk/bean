@@ -190,16 +190,37 @@ final class DijkstraDatasetWrappers {
   }
 
   /**
+   * The wrapper, not bean, refused the sample: it is not exactly one CBOR item. Deliberately NOT a
+   * declared rejection type, so a sample the wrapper decides is reported as CRASH and investigated
+   * instead of counting as an agreement with the Haskell decoder while the production decoder
+   * (which may accept the same bytes, for example {@code ConwayOutputCodec.decodeReferenceScript}
+   * contains any {@code RuntimeException}) never saw it.
+   */
+  static final class WrapperRefusal extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+
+    WrapperRefusal(String message, Throwable cause) {
+      super(message, cause);
+    }
+  }
+
+  /**
    * Check that {@code sample} is exactly one CBOR item: a sample is one complete item, and a
-   * wrapper that embeds it cannot see bytes after it, so they are rejected here (the Haskell
-   * decoder's {@code decodeFull} rejects them too).
+   * wrapper that embeds it cannot see bytes after it. A failure is a {@link WrapperRefusal}, never
+   * a declared rejection type.
    */
   static byte[] oneItem(byte[] sample) {
-    CborReader r = new CborReader(MemorySegment.ofArray(sample));
-    r.skipValue();
-    if (r.hasRemaining()) {
-      throw new IllegalStateException("bytes after the sample item");
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(sample));
+      r.skipValue();
+      if (r.hasRemaining()) {
+        throw new WrapperRefusal("bytes after the sample item", null);
+      }
+      return sample;
+    } catch (WrapperRefusal e) {
+      throw e;
+    } catch (Exception e) {
+      throw new WrapperRefusal("the sample is not one well-formed item", e);
     }
-    return sample;
   }
 }

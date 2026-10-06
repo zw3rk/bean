@@ -657,36 +657,27 @@ final class DijkstraCborDatasetMappings {
   // ---- blocks --------------------------------------------------------------------------------
 
   /**
-   * A contained refusal is treated as a rejection: the block-body decoder keeps a transaction it
-   * cannot decode as an entry with {@code decoded() == false} instead of throwing ({@code
-   * ConwayBlockBody.java:241-250}, {@code undecodable}) and returns normally, so the node ADOPTS
-   * such a block. Whether the harness counts that as REJECT (this choice) or ACCEPT is an open
-   * owner decision; both sets of numbers are in the README. The contained exception itself is
-   * rethrown, so the harness classifies its real type: a contained {@code NullPointerException} is
-   * a CRASH, not a REJECT.
-   */
-  static ConwayBlockBody requireDecoded(ConwayBlockBody body) {
-    for (var tx : body.transactions()) {
-      if (!tx.decoded()) {
-        throw tx.decodeFailure();
-      }
-    }
-    return body;
-  }
-
-  /**
    * {@code block_body}: DECODE_ONLY, the CIP-176 non-segregated body of a Dijkstra block through
    * {@code ConwayBlockBody.decodeNonSegregated} at the report's protocol major, the entry the
-   * follower uses ({@code ConwayShapedBody.of}). bean has no block-body encoder.
+   * follower uses ({@code ConwayShapedBody.of}).
+   *
+   * <p><b>A contained transaction is production-ACCEPT.</b> The body decoder keeps a transaction it
+   * cannot decode as an entry with {@code decoded() == false} and returns normally ({@code
+   * ConwayBlockBody.java:241-250}); the node adopts such a block ({@code
+   * LedgerStateTracker.java:672-692} records the fold failure and continues). The mapping takes
+   * that production verdict, so a block whose transaction is contained is ACCEPT, which for a valid
+   * sample reads as agreement although bean did not decode the transaction (named in the
+   * README and {@code reports/CBD-D-contained-valid-block-body.txt}).
    */
   private static RuleMapping blockBody(int protocolMajor) {
     return RuleMapping.decodeOnly(
         "block_body",
         "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayBlockBody.java:448"
             + " (decodeNonSegregated), as consensus ConwayShapedBody.java:69",
-        "bean has no block_body encoder (a forged body is built by DijkstraNonSegregatedBody)",
+        "DijkstraNonSegregatedBody serialises a body from bean's own transaction parts at forge time;"
+            + " there is no path from a decoded ConwayBlockBody back to bytes",
         input -> {
-          requireDecoded(ConwayBlockBody.decodeNonSegregated(oneItem(input), protocolMajor));
+          ConwayBlockBody.decodeNonSegregated(oneItem(input), protocolMajor);
           return null;
         },
         REJECTS);
@@ -696,6 +687,7 @@ final class DijkstraCborDatasetMappings {
    * {@code block}: DECODE_ONLY, reject-only in the dataset. The sample is wrapped as the Dijkstra
    * arm of a {@code cardanoBlock} ({@code [8, block]}) and decoded as a fetched block is: {@code
    * BlockView.decode} (header, body segments) then {@code ConwayShapedBody.of} (the transactions).
+   * A contained transaction is production-ACCEPT, as for {@code block_body}.
    */
   private static RuleMapping block() {
     return RuleMapping.decodeOnly(
@@ -710,7 +702,7 @@ final class DijkstraCborDatasetMappings {
               concat(new byte[] {(byte) 0x82}, uint(BlockView.DIJKSTRA_BLOCK), oneItem(input));
           BlockView view = BlockView.decode(bare);
           view.requireParsed();
-          requireDecoded(ConwayShapedBody.of(view));
+          ConwayShapedBody.of(view);
           return null;
         },
         REJECTS);
