@@ -236,8 +236,95 @@ sample bytes itself after the wire decoder accepted them; an encoder refusal ret
 Several rules have more than one production decoder; one mapping per rule is the open decision
 CBD0 recorded.
 
-### Dijkstra (protocol 12.0)
+### Dijkstra (protocol 12.0), CBD-D baseline
 
-| Rule | State | valid | zap-1 | Notes |
-|---|---|---|---|---|
-| `credential` | `DECODE_ONLY` (no reachable encoder) | 55/100 | 100/100 | bean refuses the indefinite-length `[type, hash]` array that the Haskell decoder accepts |
+All 31 rules are mapped (none `UNMAPPED`). Numbers are `agree/total` per directory, from `make
+cbor-dataset-check`; every divergence is `UNTRIAGED` in `acknowledged/dijkstra/<rule>.txt`. `CRASH`
+and `HANG` are listed separately: 168 `CRASH` (162 `block`, 6 `protocol_param_update`), 0 `HANG`.
+
+| Rule | State | valid | zap-0 | zap-1 | zap-2 | zap-3 | Crash | Notes |
+|---|---|---|---|---|---|---|---|---|
+| `account_balance_interval` | `DECODE_ONLY` | 60/100 | - | 100/100 | 100/100 | 100/100 | 0 | `account_balance_interval must be a 2-element [lower, upper], got -1` (40): an indefinite-length array |
+| `account_balance_intervals` | `DECODE_ONLY` | 0/100 | - | 100/100 | 100/100 | 100/100 | 0 | 6176 keys are `credential`; W36 wants `reward_account` (d93c6546) so all 100 valid are refused; W35 flips this rule and the one above |
+| `auxiliary_data` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample |
+| `block` | `DECODE_ONLY` | 0/0 | 47/100 | 55/100 | 58/100 | 58/100 | 162 | CRASH x162: an indefinite-length outer `[header, block_body]` array leaves `BlockView.decode` with no body segment and `ConwayBlockBody.decode` throws `ArrayIndexOutOfBoundsException` (`StrictBlockVectorCheck.java:109`); reject-only rule |
+| `block_body` | `DECODE_ONLY` | 21/100 | - | 75/100 | 88/100 | 94/100 | 0 | 47 refused for the outer array arity (`must be a definite 3- or 4-element array`); 32 transactions contained as undecodable |
+| `certificate` | `DECODE_ONLY` | 39/100 | - | 97/100 | 99/100 | 100/100 | 0 | refused inside `decodeCertificates`: `trailing bytes after transaction_body` (45), uint/text/null reads in pool metadata and relays |
+| `certificates` | `DECODE_ONLY` | 2/100 | - | 100/100 | 100/100 | 100/100 | 0 | same sites; `expected major type 4 but found major type 7` (37) |
+| `cost_models` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample (`CostModels.decode` + `encodeCbor`; the wire path never calls it) |
+| `credential` | `DECODE_ONLY` | 55/100 | - | 100/100 | - | - | 0 | `credential must be a 2-element [type, hash] ... got -1` (45): an indefinite-length array |
+| `datum_option` | `DECODE_ONLY` | 50/100 | - | 87/100 | 54/100 | 58/100 | 0 | `datum_option must be a 2-element array, got -1` (50); 101 zap samples accepted |
+| `drep` | `DECODE_ONLY` | 48/100 | - | 100/100 | - | - | 0 | `trailing bytes after transaction_body` (52) |
+| `gov_action` | `DECODE_ONLY` | 34/100 | - | 84/100 | 85/100 | 84/100 | 0 | `expected null (0xF6) but found 0xff` in the anchor/guardrail slot (65) |
+| `header` | `ROUND_TRIP` | 0/0 | 0/100 | 23/100 | 38/100 | 59/100 | 0 | reject-only; bean accepts 280 of 400 samples the Haskell decoder rejects (no field size checks) |
+| `header_body` | `DECODE_ONLY` | 0/0 | 0/100 | 22/100 | 41/100 | 63/100 | 0 | reject-only; as `header` |
+| `native_script` | `DECODE_ONLY` | 73/100 | - | 45/100 | 69/100 | 75/100 | 0 | 27 valid refused through a witness set (16 array-item reads, 11 `unknown native_script tag 6`); 111 zap samples accepted |
+| `plutus_data` | `ROUND_TRIP` | 100/100 | - | 0/100 | 0/100 | 0/100 | 0 | bean keeps the datum bytes and validates nothing: every zap accepted |
+| `proposal_procedure` | `DECODE_ONLY` | 41/100 | - | 75/100 | 74/100 | 88/100 | 0 | `expected null but found 0xff` in the anchor slot (52), unexpected break (7) |
+| `proposal_procedures` | `DECODE_ONLY` | 4/100 | - | 99/100 | 100/100 | 98/100 | 0 | `expected major type 4 but found major type 7` in `collectProposalScriptNeeds` (50) and the anchor slot |
+| `protocol_param_update` | `DECODE_ONLY` | 15/100 | - | 87/100 | 84/100 | 84/100 | 6 | CRASH x6: `Ratio.<init>` throws `ArithmeticException` (zero denominator) in `EnactedParamUpdate.readRational`; the update is kept raw and read only at ratification; 85 valid refused (`tag-30 rational is a two-element array`) |
+| `redeemers` | `DECODE_ONLY` | 75/100 | - | 28/100 | 22/100 | 24/100 | 0 | 226 zap samples accepted; 25 valid refused (`expected major type 4 but found major type 7` in `decodeRedeemers`) |
+| `relay` | `DECODE_ONLY` | 56/100 | - | 53/100 | 90/100 | 100/100 | 0 | `expected null (0xF6) but found 0xff` in `readPoolMetadata` (44); also accepts an unknown relay tag (`decodeRelay` default arm, `ConwayTx.java:1259`) |
+| `script` | `DECODE_ONLY` | 100/100 | - | 0/100 | 0/100 | 0/100 | 0 | a reference script is kept as bytes and decoded not at all: every zap accepted |
+| `sub_transaction_body` | `DECODE_ONLY` | 0/100 | - | 100/100 | 100/100 | 100/100 | 0 | every valid refused, at the sub-body's input set (45), map key read (43), 2^63 validity-start slot (2), others |
+| `transaction` | `ROUND_TRIP` | 0/100 | - | 100/100 | 100/100 | 100/100 | 0 | every valid refused: at the input set decode (40), a map-key read (41+8), certificates (5), 2^63 fee (2), others |
+| `transaction_body` | `ROUND_TRIP` | 0/100 | - | 100/100 | 100/100 | 100/100 | 0 | as `transaction` |
+| `transaction_input` | `DECODE_ONLY` | 53/100 | - | 95/100 | 100/100 | - | 0 | `expected unsigned integer but found major type 7` at the key read after the input set (47) |
+| `transaction_output` | `DECODE_ONLY` | 69/100 | - | 82/100 | 98/100 | 96/100 | 0 | `datum_option must be a 2-element array, got -1` (31) |
+| `transaction_witness_set` | `ROUND_TRIP` | 8/100 | - | 91/100 | 96/100 | 93/100 | 0 | refused at map-key (47+4) and array-item (34+1) reads; `unknown native_script tag 6` (5) |
+| `value` | `ROUND_TRIP` | 54/100 | - | 100/100 | 100/100 | 100/100 | 0 | a coin of 2^63 or more re-encodes wrong (signed `long`) |
+| `voting_procedure` | `DECODE_ONLY` | 100/100 | - | 58/100 | 84/100 | 100/100 | 0 | agrees on every valid sample; 58 zap samples accepted |
+| `voting_procedures` | `DECODE_ONLY` | 3/100 | - | 100/100 | 100/100 | 100/100 | 0 | `unexpected break (0xFF) outside an indefinite-length item` in `collectVotingScriptNeeds` (97) |
+
+Totals: 11,900 samples, ACCEPT 3,281, REJECT 8,451, CRASH 168, HANG 0, divergences 3,683. 1,540 of
+the 2,800 valid samples are refused or re-encode differently. Most refusals are a `CborException`
+from a definite-length read (`expected major type 4 but found major type 7` is a break byte where
+an array item was expected); the dataset's generator emits indefinite-length containers (`9f .. ff`,
+`bf .. ff`) widely, and a throwaway probe (not kept) with a hand-built indefinite `transaction_input` record in an
+otherwise minimal body reproduced one of these sites. Not every one of the 1,540 was root-caused to that
+single reason: the failure site of each rule is in the Notes column, the sample ids in the
+acknowledged files.
+
+#### How each Dijkstra rule is reached
+
+* **Transaction path** (the rules inside a transaction): the sample is embedded in the smallest
+  transaction `[ {0: [], 1: [], 2: 0}, {}, nil ]` with the sample in the one slot it belongs to and
+  run through `DijkstraTx.decodeTransaction` (`TxEnvelope.read` at decoder version 12, the
+  level-aware Dijkstra body decoder, the reused Conway body and witness decoders, the Dijkstra
+  novelties), then the lazily typed views of body keys 14, 23, 24, 25, 26 and 27 are forced, as the
+  validator reads them. Governance rules also run `Governance.fromTxBody`; `protocol_param_update`
+  also the ratification readers. The mapping file cites file:line for every entry point.
+* **Block path**: `block_body` is `ConwayBlockBody.decodeNonSegregated` at protocol major 12 and
+  `block` is `BlockView.decode` + `ConwayShapedBody.of`. That path decodes a transaction body with
+  the Conway body decoder (not `DijkstraTx.decodeBody`) and **contains** a refusal to the one
+  transaction (`decoded() == false`); the mapping treats a contained transaction as a rejection.
+  This is an open decision: the node accepts such a block and quarantines forging.
+* `ROUND_TRIP` is used where a production encoder or a stored verbatim part exists: `transaction`
+  (`TxEnvelope.dijkstra`), the hashed `transaction_body`, `transaction_witness_set`,
+  `auxiliary_data`, `plutus_data`, `header` (bytes bean keeps), `value` (`MaryValueEncoder`),
+  `cost_models` (`CostModels.encodeCbor`). Every other rule is `DECODE_ONLY` with its reason in the
+  mapping (bean keeps the bytes of the enclosing part and has no encoder for the decoded type).
+* **`cost_models` is not on the wire path**: a transaction carries cost models only inside a
+  parameter-change update, which bean keeps raw; `CostModels.decode` is the one typed decoder
+  (snapshots, pre-Conway updates).
+* **Context**: every Dijkstra decode runs under the Leios prototype generation `W36`, passed
+  explicitly (`DijkstraCborDatasetMappings.PROTOTYPE`). `W36` is the generation of bean's Leios pin
+  (`d93c6546` keeps its shapes) and the only one that admits the top-level body keys 24 and 27 the
+  dataset's bodies carry. The armed default `W35` differs only for `account_balance_interval(s)`
+  (measured: 0/100 and 1/100 valid agree, versus 60/100 and 0/100 under `W36`); the other 29 rules
+  are identical under both (`logs/cbdd-sensitivity-w35.log`).
+
+#### Dataset ledger `6176e413` versus bean's Leios pin `d93c6546`
+
+`eras/dijkstra/impl/cddl/data/dijkstra.cddl` at the two revisions (diff):
+
+| Rule | `6176e413` | `d93c6546` | Effect on the baseline |
+|---|---|---|---|
+| `account_balance_intervals` (:831 / :840) | `{+ credential => account_balance_interval}` | `{+ reward_account => ...}` | all 100 valid refused under `W36`; recorded UNTRIAGED |
+| `starting_account_balance_intervals` (:909 / :918) | keyed by `credential` | keyed by `reward_account` | no rule of its own; reached through body key 27 |
+| `block_body` (:104 / :109) | `[invalid_transactions/nil, [* transaction], leios, peras]` | `[[* block_transaction], leios, peras]` | bean reads both by arity (4 = `W35`, 3 = `W36`); the dataset is the 4-element form |
+| `transaction` (:5) vs `block_transaction` (:8) / `mempool_transaction` (:21) | `transaction = [body, ws, aux]`, `transaction_mempool` also admits `is_valid = true` | `block_transaction` adds a trailing `bool`; `mempool_transaction = [body, ws, aux]` | the dataset rule `transaction` has no namesake at `d93c6546`; mapped to the wire entry `DijkstraTx.decodeTransaction` |
+| `protocol_param_update` | keys 0-39 | adds Leios keys 40-48 | the dataset cannot exercise keys 40-48 |
+
+Everything else in the CDDL is identical at the two revisions (`diff` of the two files is those five
+hunks plus the move of `nonempty_set`). Neither revision is bean's mainnet pin `a8202cd7f3`.
