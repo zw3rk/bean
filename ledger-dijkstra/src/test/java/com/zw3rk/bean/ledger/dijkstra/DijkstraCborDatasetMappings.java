@@ -72,8 +72,9 @@ import java.util.function.UnaryOperator;
  * the CDDL at the two revisions is compared in {@code conformance/cbor-dataset/README.md}.
  *
  * <p><b>Whole input.</b> The dataset's sample is one complete CBOR item; {@link
- * DijkstraDatasetWrappers#oneItem} rejects a sample with bytes after the item before it is
- * embedded.
+ * DijkstraDatasetWrappers#oneItem} refuses a sample with bytes after the item before it is
+ * embedded, by throwing {@code WrapperRefusal}, which is outside every declared rejection type, so
+ * the harness records such a sample as a CRASH, not a REJECT.
  */
 final class DijkstraCborDatasetMappings {
 
@@ -377,7 +378,9 @@ final class DijkstraCborDatasetMappings {
   private static RuleMapping value() {
     return viaTx(
         "value",
-        TX_ENTRY + ", ConwayOutputCodec.decodeSizedOutput value arm (ledger-conway :346)",
+        TX_ENTRY
+            + ", ConwayOutputCodec.decodeSizedOutput (ledger-conway :125) reaching decodeValue"
+            + " (:346)",
         null,
         in -> txWithBody(bodyWithOutput(arr(bstr(H29), in))),
         d -> {
@@ -428,9 +431,10 @@ final class DijkstraCborDatasetMappings {
     return decodeOnlyViaTx(
         "native_script",
         TX_ENTRY + ", witness set key 1 (ConwayTx.java:1759, NativeScriptDecoder.java:72)",
-        "a script_require_guard arm (tag 6) is deferred as a Dijkstra novelty"
+        "for the script_require_guard subset (tag 6) the arm is deferred as a Dijkstra novelty"
             + " (DijkstraWitnessSet.recognise), leaving no typed NativeScriptWitness.rawScript to"
-            + " take the hashed bytes from; "
+            + " take the hashed bytes from; for the other native scripts this reason does not"
+            + " hold and a ROUND_TRIP would need a package-visible accessor in ledger-conway; "
             + NO_ENCODER,
         in -> txWithWitnessSet(map(uint(1), arr(in))));
   }
@@ -499,7 +503,11 @@ final class DijkstraCborDatasetMappings {
     return decodeOnlyViaTx(
         "drep",
         TX_ENTRY + ", ConwayTx.readDRep (ledger-conway ConwayTx.java:1192) in decodeCertificates",
-        NO_ENCODER + " (Cert.DRep has no encoder)",
+        NO_ENCODER
+            + " (the DRep writers in ledger-conway, GovStateCheckpointCodec.java:475 and"
+            + " LedgerAccountingGovernanceState.java:980, are private to their classes, so no test"
+            + " in ledger-dijkstra can call them; whether they write the dataset's wire shape was"
+            + " not checked)",
         in -> txWithBody(bodyWith(4, arr(arr(uint(9), keyHashCredential(), in)))));
   }
 
@@ -687,7 +695,9 @@ final class DijkstraCborDatasetMappings {
    * {@code block}: DECODE_ONLY, reject-only in the dataset. The sample is wrapped as the Dijkstra
    * arm of a {@code cardanoBlock} ({@code [8, block]}) and decoded as a fetched block is: {@code
    * BlockView.decode} (header, body segments) then {@code ConwayShapedBody.of} (the transactions).
-   * A contained transaction is production-ACCEPT, as for {@code block_body}.
+   * A contained transaction is production-ACCEPT, as for {@code block_body}. The one-argument
+   * {@code ConwayShapedBody.of(view)} used here delegates with {@code strictWireEnforce = false}
+   * (the strict wire checks apply only to a Conway block, not to a Dijkstra one).
    */
   private static RuleMapping block() {
     return RuleMapping.decodeOnly(

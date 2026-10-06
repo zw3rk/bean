@@ -36,10 +36,10 @@ import org.junit.jupiter.api.Test;
 /**
  * The Dijkstra mappings of the CBOR dataset on hand-built bytes (no dataset byte is used): every
  * rule is mapped, each mapping accepts a minimal well-formed item of its rule and rejects a
- * malformed one with a declared rejection (never a crash), so a mapping whose wrapper rejects
- * everything or accepts everything is caught here and not recorded as a bean divergence. The
- * hand-built items are written from the CDDL ({@code dijkstra.cddl} at ledger {@code 6176e413}),
- * not from a corpus sample.
+ * malformed one with a declared rejection or the wrapper's own {@code WrapperRefusal} (a CRASH at
+ * the harness, never a silent accept), so a mapping whose wrapper rejects everything or accepts
+ * everything is caught here and not recorded as a bean divergence. The hand-built items are written
+ * from the CDDL ({@code dijkstra.cddl} at ledger {@code 6176e413}), not from a corpus sample.
  */
 class DijkstraCborDatasetMappingsTest {
 
