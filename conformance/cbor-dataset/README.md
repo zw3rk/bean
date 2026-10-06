@@ -143,8 +143,8 @@ A mapping may not declare a rejection type that also covers `NullPointerExceptio
 and the `RuleMapping` constructor refuses such a type.
 
 Mapping files are per era, so the workstreams that map the remaining rules (CBD-C for Conway,
-CBD-D for Dijkstra) edit different files. Every rule not yet mapped is listed as `UNMAPPED` with a
-`PENDING CBD-C` / `PENDING CBD-D` reason; replace the entry, never add a second.
+CBD-D for Dijkstra) edit different files. Every Conway rule is mapped; the Dijkstra rules not yet mapped are
+listed as `UNMAPPED` with a `PENDING CBD-D` reason; replace the entry, never add a second.
 
 ## The ratchet
 
@@ -182,20 +182,56 @@ reason, and its counts of the four outcome classes and of samples not run.
 | `buildSrc/.../CborDatasetSupport.kt` | the `cborDatasetTest` Gradle task, shared by both modules |
 | `conformance/cbor-dataset/{pin,fetch.sh,acknowledged/}` | the pin, the fetch, the ratchet |
 
-## Baseline at CBD0
+## Baseline
 
-CBD0 wires one valid-bearing rule per era as proof (value, plutus_data, credential); the other
-rules are `UNMAPPED` pending CBD-C and CBD-D. The numbers below are measured in the default
-configuration: `cardano.bean.strict-wire.enforce` is off (`StrictWireValidation` is default-off). The
-acknowledged files are the record. Each era has its own table so CBD-C and CBD-D edit different
-lines.
+CBD0 built the harness and wired three proof rules; CBD-C maps all 25 Conway rules. The numbers
+below are measured in the default configuration: `cardano.bean.strict-wire.enforce` is off
+(`StrictWireValidation` is default-off). The acknowledged files are the record. Every entry is
+`UNTRIAGED`: triage (fixing bean, or classifying a divergence as accepted) is the next workstream.
+Each era has its own table so CBD-C and CBD-D edit different lines.
 
 ### Conway (protocol 11.0)
 
-| Rule | State | valid | zap-0 | zap-1..3 | Notes |
-|---|---|---|---|---|---|
-| `plutus_data` | `ROUND_TRIP` (hashed, exact bytes) | 100/100 | - | 0/300 | bean keeps a datum as the stored bytes of the item and validates nothing about them, so every mutated sample is accepted |
-| `value` | `ROUND_TRIP` | 31/53 | 23/47 | 300/300 | through the production framing gate; a coin of 2^63 or more re-encodes wrong (the coin is a signed `long`); 24 generator samples the Haskell decoder rejects are accepted |
+Wire rules run through `ConwayTx.decodeTransaction(tx, 11)` (the TxSubmission2/mempool decoder:
+`TxEnvelope.read`, the framing gate at decoder version 9, then `decodeBody`/`decodeWitnessSet`) with
+the sample embedded in the smallest standalone transaction that reaches its decoder. `block` and
+`header` use `BlockView.decode` and `BlockHeader.decodeConway`. Each mapping cites file:line in
+`ConwayCborDatasetMappings`; a sample with a byte after the item is rejected by the mapping.
+Zap columns are agreements out of the samples present (a rule can lack a severity).
+
+| Rule | State | valid | zap-0 | zap-1..3 | CRASH | Notes |
+|---|---|---|---|---|---|---|
+| `auxiliary_data` | `ROUND_TRIP` (hashed: stored `rawAuxiliaryData`) | 47/49 | 51/51 | 300/300 | 0 | the 2 refused valid samples use the ordinary indefinite `[metadata, scripts]` record, refused below decoder version 12 (`TxAuxDataGrammar`) |
+| `block` | `DECODE_ONLY` (no valid sample) | 0/0 | 39/100 | 140/300 | 221 | 221 `ArrayIndexOutOfBoundsException` in `StrictBlockVectorCheck.inspect:109` (a block with no body segment: `segments.get(0)` on an empty list), reached through `ConwayBlockBody.decode` |
+| `certificate` | `DECODE_ONLY` (no encoder) | 15/35 | 38/65 | 293/300 | 0 | the 20 refused valid samples are indefinite-length certificates: the break is never consumed (`trailing bytes after transaction_body`) |
+| `cost_models` | `ROUND_TRIP` (`CostModels.encodeCbor`) | 100/100 | 0/0 | 0/0 | 0 | the corpus has no rejected sample for this rule |
+| `credential` | `ROUND_TRIP` (`StockShapes.CREDENTIAL`) | 50/50 | 0/50 | 100/100 | 0 | bean accepts every generator credential the reference rejects |
+| `datum_option` | `DECODE_ONLY` (no encoder) | 30/55 | 25/45 | 199/300 | 0 | the 25 refused valid samples are indefinite-length (`must be a 2-element array, got -1`) |
+| `drep` | `DECODE_ONLY` (no encoder) | 29/60 | 21/40 | 100/100 | 0 | the 31 refused valid samples are indefinite-length |
+| `gov_action` | `ROUND_TRIP` (`StockShapes.GOV_ACTION`) | 10/33 | 56/67 | 293/300 | 0 | the 23 refused valid samples are indefinite-length |
+| `header` | `ROUND_TRIP` (hashed: `rawHeader`) | 0/0 | 0/100 | 139/300 | 0 | bean accepts all 100 generator headers the reference rejects |
+| `header_body` | `DECODE_ONLY` (no valid sample) | 0/0 | 0/100 | 143/300 | 0 | as `header` |
+| `native_script` | `ROUND_TRIP` (hashed: `rawScript`) | 41/46 | 23/54 | 166/300 | 0 | the 5 refused valid samples are indefinite-length |
+| `plutus_data` | `ROUND_TRIP` (hashed, stored bytes) | 100/100 | - | 0/300 | 0 | CBD0 |
+| `proposal_procedure` | `ROUND_TRIP` (`StockShapes.PROPOSAL_PROCEDURE`) | 0/3 | 91/97 | 294/300 | 0 | the 3 valid samples hold an indefinite-length `gov_action` |
+| `protocol_param_update` | `ROUND_TRIP` (`StockShapes.PPARAMS_UPDATE`) | 14/14 | 86/86 | 254/300 | 0 | the update is kept raw; its typed read is `EnactedParamUpdate` at enactment, which cannot refuse a block |
+| `redeemer` | `DECODE_ONLY` (no encoder) | 47/47 | 53/53 | 219/300 | 0 | |
+| `redeemers` | `ROUND_TRIP` (hashed: `ScriptIntegrity.witnessPieces`) | 2/2 | 97/98 | 292/300 | 0 | |
+| `relay` | `ROUND_TRIP` (`StockShapes.RELAY`) | 26/47 | 23/53 | 243/300 | 0 | the 21 refused valid samples are indefinite-length |
+| `script` | `DECODE_ONLY` (no encoder) | 89/89 | 0/11 | 0/300 | 0 | `decodeReferenceScript` accepts anything (`RefScript.NONE` on a malformed script) |
+| `transaction` | `DECODE_ONLY` (no valid sample) | 0/0 | 100/100 | 300/300 | 0 | |
+| `transaction_body` | `DECODE_ONLY` (no valid sample) | 0/0 | 100/100 | 300/300 | 0 | |
+| `transaction_input` | `DECODE_ONLY` (no encoder) | 31/50 | 28/50 | 195/200 | 0 | the 19 refused valid samples are indefinite-length |
+| `transaction_output` | `ROUND_TRIP` (`StockTxOut.encode`) | 19/26 | 43/74 | 278/300 | 0 | the 7 refused valid samples hold an indefinite-length `datum_option` |
+| `transaction_witness_set` | `DECODE_ONLY` (no valid sample) | 0/0 | 100/100 | 299/300 | 0 | |
+| `value` | `ROUND_TRIP` (`MaryValueEncoder`) | 31/53 | 23/47 | 300/300 | 0 | CBD0: a coin of 2^63 or more re-encodes wrong (signed `long`) |
+| `voting_procedure` | `DECODE_ONLY` (no encoder) | 7/7 | 86/93 | 284/300 | 0 | |
+
+HANG: 0 on every rule. `ROUND_TRIP` through a `StockShapes` shape or `StockTxOut` re-encodes the
+sample bytes itself after the wire decoder accepted them; an encoder refusal returns no bytes
+(`REENCODE_UNNORMALISABLE` on a valid sample) and never turns an accepted mutation into a REJECT.
+Several rules have more than one production decoder; one mapping per rule is the open decision
+CBD0 recorded.
 
 ### Dijkstra (protocol 12.0)
 
