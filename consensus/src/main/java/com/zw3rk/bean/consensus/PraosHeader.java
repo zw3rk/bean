@@ -17,10 +17,10 @@
 package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.consensus.TPraosHeader.VrfCert;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.Optional;
 
 /**
@@ -49,9 +49,9 @@ import java.util.Optional;
  * header hash. Both upstreams keep the 10-field form <em>backwards-compatible</em> by array length
  * (10 ⇒ no Leios ext, 12 ⇒ present). This decoder mirrors that: it accepts BOTH lengths, reading
  * {@code leiosCertified} / {@code leiosAnnouncement} only when the array has 12 elements. Following
- * the wire is thus safe whichever form the testnet runs. Verified against the
- * ouroboros-consensus #2102 {@code Header_Dijkstra} golden (12-field) and the live testnet
- * {@code rb-81117} header (10-field).
+ * the wire is thus safe whichever form the testnet runs. Verified against the ouroboros-consensus
+ * #2102 {@code Header_Dijkstra} golden (12-field) and the live testnet {@code rb-81117} header
+ * (10-field).
  *
  * <p>This is the structural decode used by the replay chain-spine ({@code ChainIntegrity}) and the
  * complement of {@link TPraosHeader}; bean's {@code HeaderValidator} does the full Praos
@@ -74,6 +74,8 @@ public record PraosHeader(
     long ocertKesPeriod,
     byte[] ocertSigma,
     int protocolMajor,
+    // The Word32 protocol minor as its 32-bit pattern: a value from 2^31 shows as a negative int
+    // here (no Math.toIntExact, the header is not refused); protocolMinorWord32() is its value.
     int protocolMinor,
     // Dijkstra Leios header extension (12-field form). On a 10-field header these are the
     // pre-Leios defaults: {@code leiosCertified = false} and {@code leiosAnnouncement = empty}.
@@ -84,6 +86,11 @@ public record PraosHeader(
     Optional<byte[]> leiosAnnouncement,
     byte[] kesSignature) {
 
+  /** The protocol minor as the unsigned {@code Word32} value, 0 .. 2<sup>32</sup>-1. */
+  public long protocolMinorWord32() {
+    return Integer.toUnsignedLong(protocolMinor);
+  }
+
   /** Number of fields in a pre-Leios Praos {@code header_body} (vs TPraos's 15). */
   public static final int HEADER_BODY_FIELDS = 10;
 
@@ -91,103 +98,56 @@ public record PraosHeader(
   public static final int HEADER_BODY_FIELDS_LEIOS = 12;
 
   /**
-   * Decode a Praos header from its CBOR bytes ({@code [header_body, kes_signature]}) — a 10-field
-   * (pre-Leios / current testnet) or 12-field (Dijkstra Leios extension, #167) {@code header_body}.
+   * Decode a Praos header from its CBOR bytes ({@code [header_body, kes_signature]}) through {@link
+   * PraosHeaderCodec}, the one typed header reader {@code BlockHeader} and {@code HeaderValidator}
+   * use too. The era is not given, so the Conway reader is tried first and the Dijkstra reader
+   * second: a header the network decoder admits for either era decodes here. Use {@link
+   * #decode(byte[], int)} where the era is known.
    *
-   * @throws IllegalArgumentException if the bytes are not a 10- or 12-field Praos header
+   * @throws IllegalArgumentException if the bytes are not a Praos header of either era
    */
   public static PraosHeader decode(byte[] headerCbor) {
     try {
-      CborReader r = new CborReader(MemorySegment.ofArray(headerCbor));
-      if (r.readArrayHeader() != 2) {
-        throw new IllegalArgumentException("Praos header is [header_body, kes_signature]");
+      return decode(headerCbor, BlockHeader.CONWAY_ERA);
+    } catch (IllegalArgumentException conway) {
+      try {
+        return decode(headerCbor, BlockHeader.DIJKSTRA_ERA);
+      } catch (IllegalArgumentException dijkstra) {
+        throw conway;
       }
-      long fields = r.readArrayHeader();
-      if (fields != HEADER_BODY_FIELDS && fields != HEADER_BODY_FIELDS_LEIOS) {
-        throw new IllegalArgumentException(
-            "Praos header_body must have "
-                + HEADER_BODY_FIELDS
-                + " or "
-                + HEADER_BODY_FIELDS_LEIOS
-                + " fields (TPraos has 15), got "
-                + fields);
-      }
-      long blockNo = r.readUInt();
-      long slot = r.readUInt();
-      Optional<byte[]> prevHash = r.peekMajorType() == 2 ? Optional.of(bytes(r)) : skipNull(r);
-      byte[] issuerVkey = bytes(r);
-      byte[] vrfVkey = bytes(r);
-      VrfCert vrfResult = vrfCert(r);
-      long blockBodySize = r.readUInt();
-      byte[] blockBodyHash = bytes(r);
-      // operational_cert is NESTED in Praos (TPraos inlines it).
-      if (r.readArrayHeader() != 4) {
-        throw new IllegalArgumentException("operational_cert is [hot_vkey, n, kes_period, sigma]");
-      }
-      byte[] ocertHotVkey = bytes(r);
-      long ocertN = r.readUInt();
-      long ocertKesPeriod = r.readUInt();
-      byte[] ocertSigma = bytes(r);
-      // protocol_version is NESTED in Praos.
-      if (r.readArrayHeader() != 2) {
-        throw new IllegalArgumentException("protocol_version is [major, minor]");
-      }
-      int protocolMajor = Math.toIntExact(r.readUInt());
-      int protocolMinor = Math.toIntExact(r.readUInt());
-      // Dijkstra Leios extension (12-field form only): leios_certified (bool) then
-      // leios_announcement ([announced_eb, size] / nil). Read them ONLY when the array had 12
-      // elements — a 10-field header keeps the pre-Leios defaults (false / empty).
-      boolean leiosCertified = false;
-      Optional<byte[]> leiosAnnouncement = Optional.empty();
-      if (fields == HEADER_BODY_FIELDS_LEIOS) {
-        leiosCertified = r.readBool();
-        // leios_announcement / nil — CBOR null (major type 7) is the absent arm; otherwise the raw
-        // CBOR of the present [announced_eb, announced_eb_size] array is preserved verbatim.
-        if (r.peekMajorType() == 7) {
-          r.readNull();
-        } else {
-          leiosAnnouncement = Optional.of(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
-        }
-      }
-      byte[] kesSignature = bytes(r);
+    }
+  }
+
+  /**
+   * Decode a Praos header of the era {@code eraIndex} ({@link BlockHeader#CONWAY_ERA} or {@link
+   * BlockHeader#DIJKSTRA_ERA}) with that era's exact reader.
+   *
+   * @throws IllegalArgumentException if the bytes are not a header of that era
+   */
+  public static PraosHeader decode(byte[] headerCbor, int eraIndex) {
+    try {
+      PraosHeaderCodec.Header h =
+          PraosHeaderCodec.read(new CborReader(MemorySegment.ofArray(headerCbor)), eraIndex);
       return new PraosHeader(
-          blockNo,
-          slot,
-          prevHash,
-          issuerVkey,
-          vrfVkey,
-          vrfResult,
-          blockBodySize,
-          blockBodyHash,
-          ocertHotVkey,
-          ocertN,
-          ocertKesPeriod,
-          ocertSigma,
-          protocolMajor,
-          protocolMinor,
-          leiosCertified,
-          leiosAnnouncement,
-          kesSignature);
-    } catch (IllegalArgumentException e) {
-      throw e;
+          h.blockNo(),
+          h.slot(),
+          h.prevHash().length == 0 ? Optional.empty() : Optional.of(h.prevHash()),
+          h.issuerVkey(),
+          h.vrfVkey(),
+          new VrfCert(h.vrfOutput(), h.vrfProof()),
+          h.bodySize(),
+          h.bodyHash(),
+          h.hotVkey(),
+          h.counter(),
+          h.kesPeriod(),
+          h.ocertSigma(),
+          (int) h.protocolMajor(), // at most PraosHeaderCodec.MAX_PROTOCOL_MAJOR
+          (int) h.protocolMinor(), // a Word32 (the codec refuses more): keep its bit pattern
+          h.leiosCertified(),
+          Optional.ofNullable(h.announcementRaw()),
+          h.kesSignature());
     } catch (RuntimeException e) {
       throw new IllegalArgumentException("malformed Praos header", e);
     }
-  }
-
-  private static byte[] bytes(CborReader r) {
-    return CborSegments.bytes(r.readByteString());
-  }
-
-  private static Optional<byte[]> skipNull(CborReader r) {
-    r.readNull();
-    return Optional.empty();
-  }
-
-  private static VrfCert vrfCert(CborReader r) {
-    if (r.readArrayHeader() != 2) {
-      throw new IllegalArgumentException("VRF result is [output, proof]");
-    }
-    return new VrfCert(bytes(r), bytes(r));
   }
 }

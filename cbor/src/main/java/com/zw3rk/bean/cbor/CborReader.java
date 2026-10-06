@@ -461,6 +461,26 @@ public final class CborReader {
     skipValue0(true);
   }
 
+  /** The refusal of an indefinite-length string where the decoder reads a definite one. */
+  private static CborException indefiniteStringRefused(int major) {
+    String kind = major == 2 ? "byte" : "text";
+    return new CborException(
+        "indefinite-length " + kind + " string must be a definite " + kind + " string");
+  }
+
+  /**
+   * {@link #readByteString()}, refusing the indefinite-length form with a {@link CborException}:
+   * the read counterpart of {@link #skipValueDefiniteStrings()}, for a typed byte-string position
+   * below decoder version 12 ({@code decodeBytes}, {@code Decoding/Decoder.hs:358-363} at {@code
+   * a8202cd7f3}). {@link #readByteString()} itself stays lenient.
+   */
+  public MemorySegment readByteStringDefinite() {
+    if (atIndefiniteString(2)) {
+      throw indefiniteStringRefused(2);
+    }
+    return readByteString();
+  }
+
   /**
    * The shared loop of {@link #skipValue()} and {@link #skipValueDefiniteStrings()}; {@code
    * definiteStringsOnly} refuses the indefinite string form.
@@ -508,12 +528,7 @@ public final class CborReader {
           case 0, 1 -> readArgument(ai); // integer: consume its argument bytes, no children
           case 2, 3 -> { // byte / text string
             if (ai == 31 && definiteStringsOnly) {
-              throw new CborException(
-                  "indefinite-length "
-                      + (major == 2 ? "byte" : "text")
-                      + " string must be a definite "
-                      + (major == 2 ? "byte" : "text")
-                      + " string");
+              throw indefiniteStringRefused(major);
             }
             if (ai == 31) {
               // Indefinite-length string: skip its definite-length chunks up to the break. Cardano

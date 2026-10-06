@@ -980,9 +980,18 @@ cross-validates the hash/serialisation model.
   the field is part of the encoding and because the encoder version changes). The same version drives
   `mkMemoized` when a header is constructed locally.
 - **Naive-implementation trap**: signing/verifying against a fixed encoder version, or against a
-  canonical re-encoding rather than the version the header declares. Also: for a *received* header
-  you must verify the KES signature over the **body sub-slice of the received bytes**, not over a
-  re-encoding (see PRA-29).
+  canonical re-encoding rather than the version the header declares. Also: the signed bytes are a
+  **re-encoding of the decoded body** (`serialize'` of the typed value), not the body sub-slice of
+  the received bytes. The two are equal only for a canonical body (definite arrays, minimal integer
+  heads, definite strings); a body that decodes but is not canonical (for example a `slot` with a
+  nine-byte head, which `Word64` accepts) verifies upstream when signed over the canonical form.
+  Bean (`HeaderValidator.kesSignatureValid`) accepts a signature over the canonical re-encoding
+  (`PraosHeaderCodec.Header.canonicalBody`) **or** over the wire slice. The wire slice is wider
+  than upstream and is kept until an oracle run against a Haskell node (a header with one
+  non-minimal item signed over the canonical form, and one signed over its own wire bytes) shows
+  whether upstream refuses it. Correction of an earlier text of this entry, which required the
+  wire slice: the quoted `getSignableRepresentation` below says the opposite, and refusing the
+  canonical form stalls a node on a block every Haskell node accepts (see PRA-29).
 - **Evidence**: `cl/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:170`
   ```haskell
   instance Crypto c => SignableRepresentation (BHBody c) where

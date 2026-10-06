@@ -18,16 +18,14 @@ package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.cbor.CborSegments;
-import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
 import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Optional;
@@ -134,8 +132,8 @@ public final class HeaderValidator {
   /**
    * As above, plus the Praos VRF <b>key binding</b> (#202 / K-VRFBIND): when {@code
    * registeredVrfKeyHash} is non-null, the VRF verification key carried in the header must hash to
-   * it, as upstream's {@code doValidateVRFSignature} requires
-   * ({@code vrfHKStake == VRF.hashVerKeyVRF vrfK ?! VRFKeyWrongVRFKey}).
+   * it, as upstream's {@code doValidateVRFSignature} requires ({@code vrfHKStake ==
+   * VRF.hashVerKeyVRF vrfK ?! VRFKeyWrongVRFKey}).
    *
    * <p>Without this the remaining chain never ties the header's VRF keypair to the one the pool
    * registered, so a pool holding its own cold and KES keys could grind VRF keypairs offline and
@@ -160,18 +158,18 @@ public final class HeaderValidator {
       int maxKesEvolutions,
       boolean checkLeadership,
       byte[] registeredVrfKeyHash) {
-    Optional<DecodedHeader> decoded = decodeHeader(header);
+    Optional<PraosHeaderCodec.Header> decoded = decodeHeader(header);
     if (decoded.isEmpty()) {
       if (DIAG) {
         LOG.log(System.Logger.Level.WARNING, "[hdr-diag] REJECT MALFORMED (undecodable header)");
       }
       return false; // malformed header (a negative slot, a wrong-size ocert key, bad CBOR)
     }
-    DecodedHeader d = decoded.get();
+    PraosHeaderCodec.Header d = decoded.get();
 
     // 1. The cold key authorized the hot KES key.
     OperationalCert ocert =
-        new OperationalCert(d.hotKesVkey(), d.counter(), d.ocertKesPeriod(), d.ocertSigma());
+        new OperationalCert(d.hotVkey(), d.counter(), d.kesPeriod(), d.ocertSigma());
     if (!ocert.verify(d.issuerVkey())) {
       if (DIAG) {
         LOG.log(
@@ -195,13 +193,13 @@ public final class HeaderValidator {
                     + " window, ocertKesPeriod %d, maxEvol %d)",
                 d.slot(),
                 blockKesPeriod,
-                d.ocertKesPeriod(),
+                d.kesPeriod(),
                 Math.min(maxKesEvolutions, Sum6Kes.PERIODS)));
       }
       return false;
     }
-    int keyPeriod = Math.toIntExact(blockKesPeriod - d.ocertKesPeriod());
-    if (!Sum6Kes.verify(d.hotKesVkey(), keyPeriod, d.headerBody(), d.kesSignature())) {
+    int keyPeriod = Math.toIntExact(blockKesPeriod - d.kesPeriod());
+    if (!kesSignatureValid(d, keyPeriod)) {
       if (DIAG) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -274,23 +272,25 @@ public final class HeaderValidator {
   }
 
   /**
-   * The fields of a Conway {@code [header_body, kes_signature]} the trust-chain checks consume,
-   * decoded once. A private, single-use carrier that never escapes {@link #verify}; the byte[]
-   * fields are intentionally <em>not</em> defensively copied (per-block hot path, no aliasing
-   * risk).
+   * The KES check over the header body. Upstream verifies the signature over the canonical
+   * re-encoding of the decoded body ({@code getSignableRepresentation = serialize'}, cardano-ledger
+   * {@code libs/cardano-protocol/src/Cardano/Protocol/Praos/BlockHeader.hs:115-119} at {@code
+   * a8202cd7f3}; consensus {@code Protocol/Praos.hs:634-645}), so a body that decodes but is not
+   * canonical (a {@code slot} with a nine-byte head) verifies upstream when signed over the
+   * canonical form. This gate accepts a signature over that canonical form <b>or</b> over the wire
+   * slice. The wire slice is what this gate checked before; keeping it removes no header bean
+   * accepted, while the canonical form removes the refusal of headers every upstream node accepts.
+   * (Accepting the wire slice is wider than upstream; narrowing it waits for an oracle run against
+   * a Haskell node.) For a canonical body the two are equal, and the signature is checked once.
    */
-  private record DecodedHeader(
-      long slot,
-      byte[] issuerVkey,
-      byte[] vrfVkey,
-      byte[] vrfOutput,
-      byte[] vrfProof,
-      byte[] hotKesVkey,
-      long counter,
-      long ocertKesPeriod,
-      byte[] ocertSigma,
-      byte[] headerBody,
-      byte[] kesSignature) {}
+  private static boolean kesSignatureValid(PraosHeaderCodec.Header d, int keyPeriod) {
+    if (Sum6Kes.verify(d.hotVkey(), keyPeriod, d.bodyBytes(), d.kesSignature())) {
+      return true;
+    }
+    byte[] canonical = d.canonicalBody();
+    return !Arrays.equals(canonical, d.bodyBytes())
+        && Sum6Kes.verify(d.hotVkey(), keyPeriod, canonical, d.kesSignature());
+  }
 
   /**
    * Decode {@code [header_body, kes_signature]} and the 10- or 12-field {@code header_body} into
@@ -320,25 +320,23 @@ public final class HeaderValidator {
    *       against the wrong epoch nonce.
    * </ul>
    *
-   * <p>So the ocert key size is checked here, at the wire boundary, exactly as the structural rule
-   * states it: {@code operational_cert = [hot_vkey : kes_vkey, …]} with {@code kes_vkey = bytes
-   * .size 32} (golden {@code dijkstra.cddl:80-87}; {@code Sum6Kes.VERIFICATION_KEY_SIZE} on bean's
-   * own encode side, and {@code Sum6Kes.verify} already refuses any other size). Nothing broader is
-   * asserted: a 32-byte key is admitted whatever it contains, and the verdict stays with the
-   * cryptographic checks. {@code OperationalCert}'s own invariant is deliberately left throwing —
-   * it guards bean's <em>forge</em> side, where a wrong-size key is a local configuration fault.
+   * <p>So the ocert key size is checked here (in {@code PraosHeaderCodec}), at the wire boundary,
+   * exactly as the structural rule states it: {@code operational_cert = [hot_vkey : kes_vkey, …]}
+   * with {@code kes_vkey = bytes .size 32} (golden {@code dijkstra.cddl:80-87}; {@code
+   * Sum6Kes.VERIFICATION_KEY_SIZE} on bean's own encode side, and {@code Sum6Kes.verify} already
+   * refuses any other size). Nothing broader is asserted: a 32-byte key is admitted whatever it
+   * contains, and the verdict stays with the cryptographic checks. {@code OperationalCert}'s own
+   * invariant is deliberately left throwing — it guards bean's <em>forge</em> side, where a
+   * wrong-size key is a local configuration fault.
    *
-   * <p>The {@link CborException} catch covers the same defect for the fields the network decoder
-   * skipped rather than typed. {@code BlockHeader.readPraosFields} — which runs first, and whose
-   * success is why {@code verify} is reached at all — uses {@code skipValue()} for {@code
-   * vrf_vkey}, the VRF proof, {@code hot_vkey}, {@code kes_period} and {@code sigma}, so a header
-   * carrying, say, a {@code uint} where the VRF key belongs reaches this decode and raises out of
-   * {@code readByteString}. That is the identical escape with the identical consequences. It is
-   * caught here and nowhere else: the scope is this decode, never the crypto chain, so a fault
-   * inside a cryptographic primitive still propagates. A header the network accepts is by
-   * construction a well-formed Conway header and cannot reach the catch; were bean's own decoder
-   * ever wrong about one, the resulting {@code false} is what the follow path's fail-open machinery
-   * is built to detect and alert on, whereas today's escaping throw is silent.
+   * <p>The {@link CborException} catch covers the same defect for any other field of the wire
+   * header: {@code PraosHeaderCodec}, which {@code BlockHeader.readPraosFields} uses too, types
+   * every field (no {@code skipValue()}), so a {@code uint} where the VRF key belongs is refused
+   * there and here alike. It is caught here and nowhere else: the scope is this decode, never the
+   * crypto chain, so a fault inside a cryptographic primitive still propagates. A header the
+   * network decoder accepts cannot reach the catch; were the two ever to differ, the resulting
+   * {@code false} is what the follow path's fail-open machinery is built to detect and alert on,
+   * whereas an escaping throw is silent.
    */
   /**
    * Whether {@code header} passes {@link #verify}'s structural decode — the wire-shape half of the
@@ -349,7 +347,16 @@ public final class HeaderValidator {
     return decodeHeader(header).isPresent();
   }
 
-  private static Optional<DecodedHeader> decodeHeader(byte[] header) {
+  /** {@link #isWellFormed(byte[])} for a header of one era: the exact reader of that era. */
+  static boolean isWellFormed(byte[] header, int eraIndex) {
+    try {
+      return accept(PraosHeaderCodec.read(reader(header), eraIndex)).isPresent();
+    } catch (CborException refused) {
+      return false;
+    }
+  }
+
+  private static Optional<PraosHeaderCodec.Header> decodeHeader(byte[] header) {
     try {
       return readHeaderFields(header);
     } catch (CborException notAConwayHeader) {
@@ -358,74 +365,34 @@ public final class HeaderValidator {
   }
 
   /**
-   * {@link #decodeHeader}'s body; raises {@link CborException} on bytes that are not a header.
-   *
-   * <p>Every array arity is enforced (review finding D-HDRARITY), by the same rules as {@code
-   * BlockHeader.readPraosFields}: the header, {@code vrf_cert}, {@code operational_cert} and {@code
-   * protocol_version} are {@code decodeRecordNamed} records of 2 / 2 / 4 / 2, and {@code
-   * header_body} has 10 or 12 fields ({@link BlockHeader#readHeaderBodyArity}). Otherwise a field
-   * appended inside the KES-signed region passes every cryptographic check below and the header
-   * verifies, although no upstream node can decode it.
+   * {@link #decodeHeader}'s body; raises {@link CborException} on bytes that are not a header. It
+   * is {@link PraosHeaderCodec#read}, the one typed header reader that {@code BlockHeader} and
+   * {@code PraosHeader} use too: every field is typed and checked as the Haskell decoder checks it,
+   * so a header this gate admits decodes the same everywhere. The era is the one the bytes decode
+   * under: the Conway reader first, then the Dijkstra one (the validator is not told the era; the
+   * two readers differ in the forms they take, and an era's header is refused by the other only
+   * where they disagree).
    */
-  private static Optional<DecodedHeader> readHeaderFields(byte[] header) {
-    CborReader r = new CborReader(MemorySegment.ofArray(header));
-    StrictCborReader sr = new StrictCborReader(r);
-    boolean headerIndefinite = sr.readRecordHeader(2); // [header_body, kes_signature]
-    byte[] headerBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-    byte[] kesSignature = CborSegments.bytes(r.readByteString());
-    sr.readRecordEnd(headerIndefinite);
+  private static Optional<PraosHeaderCodec.Header> readHeaderFields(byte[] header) {
+    CborException conway;
+    try {
+      return accept(PraosHeaderCodec.read(reader(header), BlockHeader.CONWAY_ERA));
+    } catch (CborException e) {
+      conway = e;
+    }
+    try {
+      return accept(PraosHeaderCodec.read(reader(header), BlockHeader.DIJKSTRA_ERA));
+    } catch (CborException dijkstra) {
+      throw conway; // the mainnet reader's reason is the one worth reporting
+    }
+  }
 
-    CborReader h = new CborReader(MemorySegment.ofArray(headerBody));
-    StrictCborReader sh = new StrictCborReader(h);
-    long bodyArity = BlockHeader.readHeaderBodyArity(h); // 10- or 12-field header_body
-    h.readUInt(); // 0 block_number
-    long slot = h.readUInt(); // 1 slot
-    if (slot < 0) {
-      return Optional.empty(); // slot must be non-negative
-    }
-    if (h.peekMajorType() == 7) {
-      h.readNull(); // 2 prev_hash = null (genesis)
-    } else {
-      h.readByteString(); // 2 prev_hash
-    }
-    byte[] issuerVkey = CborSegments.bytes(h.readByteString()); // 3 (cold vkey)
-    byte[] vrfVkey = CborSegments.bytes(h.readByteString()); // 4
-    boolean vrfIndefinite = sh.readRecordHeader(2); // 5 vrf_cert = [output, proof]
-    byte[] vrfOutput = CborSegments.bytes(h.readByteString());
-    byte[] vrfProof = CborSegments.bytes(h.readByteString());
-    sh.readRecordEnd(vrfIndefinite);
-    h.readUInt(); // 6 block_body_size
-    h.readByteString(); // 7 block_body_hash
-    boolean ocertIndefinite = sh.readRecordHeader(4); // 8 operational_cert
-    byte[] hotKesVkey = CborSegments.bytes(h.readByteString());
-    if (hotKesVkey.length != Sum6Kes.VERIFICATION_KEY_SIZE) {
-      // `kes_vkey = bytes .size 32` — a structural rule, not a cryptographic judgement. Refused
-      // here so the OperationalCert built below (which throws on any other size) never sees a size
-      // the wire chose. See this method's contract.
-      return Optional.empty();
-    }
-    long counter = h.readUInt();
-    long ocertKesPeriod = h.readUInt();
-    byte[] ocertSigma = CborSegments.bytes(h.readByteString());
-    sh.readRecordEnd(ocertIndefinite);
-    // field 9 (protocol_version) is not needed here, but its shape is part of the header's.
-    boolean versionIndefinite = sh.readRecordHeader(2);
-    h.readUInt(); // major
-    h.readUInt(); // minor
-    sh.readRecordEnd(versionIndefinite);
-    BlockHeader.readHeaderBodyTail(h, bodyArity); // 10-11 the Leios extension, when present
-    return Optional.of(
-        new DecodedHeader(
-            slot,
-            issuerVkey,
-            vrfVkey,
-            vrfOutput,
-            vrfProof,
-            hotKesVkey,
-            counter,
-            ocertKesPeriod,
-            ocertSigma,
-            headerBody,
-            kesSignature));
+  private static CborReader reader(byte[] header) {
+    return new CborReader(MemorySegment.ofArray(header));
+  }
+
+  /** A slot with the high bit set (a {@code Word64} above 2^63-1) is malformed here. */
+  private static Optional<PraosHeaderCodec.Header> accept(PraosHeaderCodec.Header h) {
+    return h.slot() < 0 ? Optional.empty() : Optional.of(h);
   }
 }

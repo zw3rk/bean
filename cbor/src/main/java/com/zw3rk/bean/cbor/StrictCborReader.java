@@ -115,6 +115,35 @@ public final class StrictCborReader {
   }
 
   /**
+   * Read a typed byte string at {@code decoderVersion}: definite only below {@link
+   * TxPartGrammar#RECORD_FIELDS_INSIDE_VERSION} (12), definite or chunked from 12 — {@code
+   * decodeBytes} ({@code Decoding/Decoder.hs:358-363} at {@code a8202cd7f3}). The same gate {@link
+   * TxPartGrammar} applies to a transaction part, through {@link
+   * CborReader#readByteStringDefinite()}.
+   */
+  public byte[] readBytes(int decoderVersion) {
+    return CborSegments.bytes(
+        decoderVersion < TxPartGrammar.RECORD_FIELDS_INSIDE_VERSION
+            ? reader.readByteStringDefinite()
+            : reader.readByteString());
+  }
+
+  /**
+   * {@link #readBytes(int)} of exactly {@code size} bytes ({@code decodeFixedSized}, {@code
+   * Cardano/Binary/FixedSizeCodec.hs:31-52} at cardano-base {@code 242f1ebde}). The size is checked
+   * after a chunked string is joined.
+   *
+   * @param what the field name, for the error message
+   */
+  public byte[] readFixedBytes(int size, int decoderVersion, String what) {
+    byte[] b = readBytes(decoderVersion);
+    if (b.length != size) {
+      throw new CborException(what + " must be " + size + " bytes, got " + b.length);
+    }
+    return b;
+  }
+
+  /**
    * Read an unsigned 32-bit integer (Word32, 0 .. 2<sup>32</sup>-1) and return its 32-bit bits as
    * an {@code int}. Rejects any value whose full 64-bit argument exceeds 2<sup>32</sup>-1 (the
    * alias-a-Word32-from-a-uint's-low-bits class) before narrowing.
@@ -301,8 +330,7 @@ public final class StrictCborReader {
   public boolean readRecordHeader(long expected) {
     long n = reader.readArrayHeader();
     if (n >= 0 && n != expected) {
-      throw new CborException(
-          "expected a record of " + expected + " element(s) but found " + n);
+      throw new CborException("expected a record of " + expected + " element(s) but found " + n);
     }
     return n < 0;
   }
@@ -355,8 +383,8 @@ public final class StrictCborReader {
    * Iterate a keyed CBOR map under one {@link DuplicateKeyPolicy}: {@code readKey} decodes each key
    * (and so defines its domain), a repeat fails with {@code onDuplicate}'s exception under {@link
    * DuplicateKeyPolicy#REJECT}, and {@code value} then runs positioned at the value. One seen-set,
-   * one loop, one policy enum — the three things the hand-rolled keyed-map copies each got
-   * slightly differently.
+   * one loop, one policy enum — the three things the hand-rolled keyed-map copies each got slightly
+   * differently.
    *
    * <p>The key type is the caller's because duplicate detection is <em>content</em> equality: a
    * byte-string key has to be wrapped ({@link #forEachByteKey} uses {@link ByteBuffer}) rather than

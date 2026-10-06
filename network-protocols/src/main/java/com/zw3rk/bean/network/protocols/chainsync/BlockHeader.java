@@ -16,14 +16,12 @@
  */
 package com.zw3rk.bean.network.protocols.chainsync;
 
-import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.Optional;
 
 /**
@@ -86,40 +84,17 @@ public record BlockHeader(
   }
 
   /**
-   * The field count of a Leios-extended Dijkstra {@code header_body} (cardano-ledger #5889 +
-   * ouroboros-consensus #2102) — the 10 pre-Leios fields plus {@code leios_certified} and {@code
-   * leios_announcement}. Mirrors {@code PraosHeader.HEADER_BODY_FIELDS_LEIOS} in the consensus
-   * module (which network-protocols must not depend on).
-   */
-  private static final int LEIOS_HEADER_BODY_FIELDS = 12;
-
-  /** The field count of a pre-Leios Praos {@code header_body}. */
-  private static final int PRAOS_HEADER_BODY_FIELDS = 10;
-
-  /**
    * Whether this (parsed Praos) header carries the 12-field Dijkstra Leios {@code header_body}
    * extension — i.e. the upstream 10→12-field change is present on the wire (task #168 / LX2). Read
    * on demand from the verbatim {@link #rawHeader} (a cheap re-read of the two leading CBOR array
-   * headers), so it needs no extra record field. An un-parsed era (Byron near origin, etc.) — whose
-   * {@code rawHeader} is the era-tagged outer bytes, not a {@code [header_body, sig]} — is {@code
-   * false}. Used by the auto-detector to track the format bean adopts into its canonical chain.
+   * headers, {@link PraosHeaderCodec#hasLeiosExtension}), so it needs no extra record field. An
+   * un-parsed era (Byron near origin, etc.) — whose {@code rawHeader} is the era-tagged outer
+   * bytes, not a {@code [header_body, sig]} — is {@code false}. Used by the auto-detector to track
+   * the format bean adopts into its canonical chain.
    */
   public boolean hasLeiosHeaderExtension() {
-    if (!isParsed()) {
-      return false;
-    }
-    CborReader h = new CborReader(MemorySegment.ofArray(rawHeader));
-    h.readArrayHeader(); // [header_body, body_signature]
-    long n = h.readArrayHeader();
-    if (n >= 0) {
-      return n == LEIOS_HEADER_BODY_FIELDS;
-    }
-    // An indefinite header_body (admitted by readHeaderBodyArity): the extension is present iff
-    // anything follows the ten Praos fields.
-    for (int i = 0; i < PRAOS_HEADER_BODY_FIELDS; i++) {
-      h.skipValue();
-    }
-    return !h.atBreak();
+    return isParsed()
+        && PraosHeaderCodec.hasLeiosExtension(new CborReader(MemorySegment.ofArray(rawHeader)));
   }
 
   /**
@@ -141,8 +116,8 @@ public record BlockHeader(
    * Fail loudly if this is not a Conway header. {@link #decode} deliberately returns a non-Conway
    * header un-parsed (era index only) so the follower can recognise and <em>skip</em> it (we only
    * fully parse Conway); but the Conway-only fields/hash are meaningless then, so any code that
-   * consumes them must assert Conway first and fail loudly otherwise. The message
-   * names the era when the registry knows it (e.g. Dijkstra) rather than printing a bare index.
+   * consumes them must assert Conway first and fail loudly otherwise. The message names the era
+   * when the registry knows it (e.g. Dijkstra) rather than printing a bare index.
    */
   public void requireConway() {
     if (!isConway()) {
@@ -218,16 +193,18 @@ public record BlockHeader(
   /**
    * Decode-tolerant variant of {@link #decode} (HDR-9): returns empty when the header CBOR is
    * <em>malformed</em> rather than throwing. An unparsed <em>era</em> is <b>not</b> malformed — it
-   * decodes to the era sentinel and is returned present (the caller skips it via {@link #isParsed}).
-   * A follow loop must call this and {@code continue} on empty, so a single garbage header does not
-   * throw out of the loop and tear the connection down — mirroring the exhaustively tolerant tx path.
+   * decodes to the era sentinel and is returned present (the caller skips it via {@link
+   * #isParsed}). A follow loop must call this and {@code continue} on empty, so a single garbage
+   * header does not throw out of the loop and tear the connection down — mirroring the exhaustively
+   * tolerant tx path.
    */
   public static Optional<BlockHeader> tryDecode(byte[] ns8HeaderBytes) {
     try {
       return Optional.of(decode(ns8HeaderBytes));
     } catch (RuntimeException malformed) {
       // Truncated frame, non-array CBOR, a header_body that isn't the expected shape, etc. Swallow
-      // and let the caller skip this header (it stays undecodable; central decodes raw bytes anyway).
+      // and let the caller skip this header (it stays undecodable; central decodes raw bytes
+      // anyway).
       return Optional.empty();
     }
   }
@@ -288,111 +265,28 @@ public record BlockHeader(
   }
 
   /**
-   * Decode a Praos {@code [header_body, body_signature]} with <b>every array arity enforced</b>
-   * (review finding D-HDRARITY). Positional reads that ignored the declared counts let a slot
-   * leader append a field inside the KES-signed region — the ocert, KES and VRF checks still pass
-   * — and bean adopted a header every upstream node refuses. The rules are the running decoders':
-   * the header, {@code vrf_cert}, {@code operational_cert} and {@code protocol_version} are {@code
-   * decodeRecordNamed} records of 2 / 2 / 4 / 2 (definite with exactly that count, or indefinite
-   * with exactly that many items), and {@code header_body} has 10 or 12 fields (see {@link
-   * #readHeaderBodyArity}).
+   * Decode a Praos {@code [header_body, body_signature]} through {@link PraosHeaderCodec}, the one
+   * typed header reader: every field is typed and checked as the Haskell decoder checks it (chunked
+   * byte strings below decoder version 12, field sizes, {@code Word32} bounds, the protocol major
+   * bound, record arities). Review findings D-HDRARITY and CBD header-decoder-skips-fields.
    */
   private static BlockHeader readPraosFields(CborReader source, int eraIndex) {
-    // Capture the [header_body, body_signature] bytes verbatim so we can hash
-    // them for the block identity, then decode the fields we need from a copy.
-    byte[] headerBytes = source.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-    CborReader h = new CborReader(MemorySegment.ofArray(headerBytes));
-    StrictCborReader s = new StrictCborReader(h);
-    boolean headerIndefinite = s.readRecordHeader(2); // header = [header_body, body_signature]
-    long bodyArity = readHeaderBodyArity(h); // header_body (10 or 12 fields)
-    long blockNo = h.readUInt(); // 0 block_number
-    long slot = h.readUInt(); // 1 slot
-    byte[] prevHash = readPrevHash(h); // 2 prev_hash ($hash32 / nil at the genesis successor)
-    byte[] issuerVkey = CborSegments.bytes(h.readByteString()); // 3 issuer cold vkey
-    byte[] issuerVkeyHash = Blake2b.hash224(issuerVkey); // the pool id / issuer identity
-    h.skipValue(); // 4 vrf_vkey
-    boolean vrfIndefinite = s.readRecordHeader(2); // 5 vrf_cert = [output, proof]
-    // The certified VRF output — element 0, the raw bytes (not the proof, not a hash). This is the
-    // Praos chain-selection tiebreak value (lower is preferred); see consensus/SelectView.
-    byte[] vrfOutput = CborSegments.bytes(h.readByteString());
-    h.skipValue(); // the VRF proof (element 1)
-    s.readRecordEnd(vrfIndefinite);
-    long bodySize = h.readUInt(); // 6 block_body_size
-    byte[] bodyHash = CborSegments.bytes(h.readByteString()); // 7 block_body_hash
-    // 8 operational_cert = [hot_vkey, counter, kes_period, sigma]
-    boolean ocertIndefinite = s.readRecordHeader(4);
-    h.skipValue(); // hot_vkey
-    long opcertCounter = h.readUInt(); // the operational-cert counter (issueNo)
-    h.skipValue(); // kes_period
-    h.skipValue(); // sigma
-    s.readRecordEnd(ocertIndefinite);
-    boolean versionIndefinite = s.readRecordHeader(2); // 9 protocol_version = [major, minor]
-    long protocolMajor = h.readUInt();
-    long protocolMinor = h.readUInt();
-    s.readRecordEnd(versionIndefinite);
-    readHeaderBodyTail(h, bodyArity); // 10-11 the Leios extension, when present
-    h.readByteString(); // body_signature
-    s.readRecordEnd(headerIndefinite);
+    PraosHeaderCodec.Header h = PraosHeaderCodec.read(source, eraIndex);
     return new BlockHeader(
         eraIndex,
-        blockNo,
-        slot,
-        prevHash,
-        issuerVkeyHash,
-        vrfOutput,
-        bodySize,
-        bodyHash,
-        opcertCounter,
-        protocolMajor,
-        protocolMinor,
-        headerBytes);
-  }
-
-  /**
-   * Open a Praos {@code header_body} and return its arity: 10 (pre-Leios), 12 (the Dijkstra Leios
-   * extension) or {@code -1} (indefinite length, resolved by {@link #readHeaderBodyTail}). Any
-   * other definite count is refused. This is the union of the upstream decoders, and never
-   * stricter than any of them: cardano-ledger {@code a8202cd7f3} decodes {@code decodeRecordNamed
-   * "HeaderBody" (const 10)} ({@code libs/cardano-protocol/src/Cardano/Protocol/Praos/
-   * BlockHeader.hs:204-206}, which admits the indefinite form), and the Leios consensus decoder
-   * fails anything but 10 or 12 ({@code ouroboros-consensus-leios Protocol/Praos/Header.hs:
-   * 253-270}). Public so that {@code HeaderValidator} applies the identical rule.
-   *
-   * @throws CborException on a definite arity other than 10 or 12
-   */
-  public static long readHeaderBodyArity(CborReader h) {
-    long n = h.readArrayHeader();
-    if (n >= 0 && n != PRAOS_HEADER_BODY_FIELDS && n != LEIOS_HEADER_BODY_FIELDS) {
-      throw new CborException(
-          "Praos header_body must have "
-              + PRAOS_HEADER_BODY_FIELDS
-              + " or "
-              + LEIOS_HEADER_BODY_FIELDS
-              + " fields, got "
-              + n);
-    }
-    return n;
-  }
-
-  /**
-   * Finish a {@code header_body} opened by {@link #readHeaderBodyArity}, with the reader after
-   * field 9 ({@code protocol_version}). A 12-field body, or an indefinite one not yet at its break,
-   * carries the Leios extension ({@code leios_certified : bool}, then {@code leios_announcement /
-   * nil}), which is consumed. An indefinite body must then end.
-   *
-   * @throws CborException on a malformed extension or excess fields in an indefinite body
-   */
-  public static void readHeaderBodyTail(CborReader h, long arity) {
-    boolean indefinite = arity < 0;
-    if (arity == LEIOS_HEADER_BODY_FIELDS || (indefinite && !h.atBreak())) {
-      h.readBool(); // 10 leios_certified
-      if (h.peekMajorType() == 7) {
-        h.readNull(); // 11 leios_announcement = nil
-      } else {
-        h.skipValue(); // 11 leios_announcement = [announced_eb, announced_eb_size]
-      }
-    }
-    new StrictCborReader(h).readRecordEnd(indefinite);
+        h.blockNo(),
+        h.slot(),
+        h.prevHash(),
+        Blake2b.hash224(h.issuerVkey()), // the pool id / issuer identity
+        // The certified VRF output — the raw bytes (not the proof, not a hash): the Praos
+        // chain-selection tiebreak value (lower is preferred); see consensus/SelectView.
+        h.vrfOutput(),
+        h.bodySize(),
+        h.bodyHash(),
+        h.counter(), // the operational-cert counter (issueNo)
+        h.protocolMajor(),
+        h.protocolMinor(),
+        h.headerBytes());
   }
 
   /** prev_hash is a 32-byte hash, or null for the genesis successor (then an empty array). */
