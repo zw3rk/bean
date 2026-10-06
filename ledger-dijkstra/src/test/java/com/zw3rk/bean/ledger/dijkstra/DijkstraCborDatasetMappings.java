@@ -666,16 +666,16 @@ final class DijkstraCborDatasetMappings {
    * ConwayBlockBody.java:241-250}); the node adopts such a block ({@code
    * LedgerStateTracker.java:672-692} records the fold failure and continues). The mapping takes
    * that production verdict, so a block whose transaction is contained is ACCEPT, which for a valid
-   * sample reads as agreement although bean did not decode the transaction (named in the
-   * README and {@code reports/CBD-D-contained-valid-block-body.txt}).
+   * sample reads as agreement although bean did not decode the transaction (named in the README and
+   * {@code reports/CBD-D-contained-valid-block-body.txt}).
    */
   private static RuleMapping blockBody(int protocolMajor) {
     return RuleMapping.decodeOnly(
         "block_body",
         "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayBlockBody.java:448"
             + " (decodeNonSegregated), as consensus ConwayShapedBody.java:69",
-        "DijkstraNonSegregatedBody serialises a body from bean's own transaction parts at forge time;"
-            + " there is no path from a decoded ConwayBlockBody back to bytes",
+        "DijkstraNonSegregatedBody serialises a body from bean's own transaction parts at forge"
+            + " time; there is no path from a decoded ConwayBlockBody back to bytes",
         input -> {
           ConwayBlockBody.decodeNonSegregated(oneItem(input), protocolMajor);
           return null;
