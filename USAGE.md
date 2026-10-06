@@ -64,3 +64,16 @@ same command again to resume. Output: `ctx-ranges.bin/.ckpt`, `cdb-digests.bin/.
 Metrics on `/metrics` (`--metrics-bind <addr>` for an off-box scrape): `bean_mithril_shadow_total`,
 `bean_mithril_responses_total`, `bean_mithril_entity_enabled`, `bean_mithril_timer_seconds`,
 `bean_mithril_entity_events_total`.
+
+## CBOR dataset conformance
+
+Full description: `conformance/cbor-dataset/README.md`. Two targets; only the first uses the network.
+
+```
+make cbor-dataset-fetch   # fetch the pinned corpus (conformance/cbor-dataset/pin) into .cache/cbor-dataset, verified
+make cbor-dataset-check   # run :ledger-conway:cborDatasetTest :ledger-dijkstra:cborDatasetTest; fails on any change to
+                          # conformance/cbor-dataset/acknowledged/; reports in <module>/build/reports/cbor-dataset/<era>.json
+```
+
+`CBOR_DATASET_DIR` moves the cache; `-Dcbor.dataset.timeoutMillis=N` sets the per-sample bound
+(default 20000); `make cbor-dataset-baseline` rewrites the acknowledged files (triage commits only).

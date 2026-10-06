@@ -1,3 +1,5 @@
+import com.zw3rk.bean.build.registerCborDatasetTest
+
 plugins {
     id("cardano-bean.java-conventions")
     id("cardano-bean.local-publication")
@@ -15,3 +17,6 @@ dependencies {
     // Shared test support (CddlSupport, fixtures).
     testImplementation(project(":testkit"))
 }
+
+// CBOR dataset conformance (tag `cbor-dataset`): a separate task, excluded from `test`.
+registerCborDatasetTest()

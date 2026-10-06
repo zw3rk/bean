@@ -21,7 +21,7 @@ INTEGRATION_RESULT_DIRS := \
 .PHONY: help boundary-check policy-check cut-cold-preflight cut-cold-check \
   build check integration-check test-report test-report-selftest test-pairing-check \
   tech-debt-check secret-scan push-gate-check conformance-check conformance-index \
-  conformance-upstream file-size-trend println-trend-check config-key-docs-check \
+  conformance-upstream cbor-dataset-fetch cbor-dataset-check cbor-dataset-baseline file-size-trend println-trend-check config-key-docs-check \
   leios-key-cert monitored-soak sigma-oracle-soak \
   install-hooks publish release deploy materialize
 
@@ -40,6 +40,9 @@ help:
 	  'conformance-index  Regenerate conformance/CATALOGUE.md and conformance/MANIFEST.json' \
 	  'conformance-check  Fail if the conformance index is stale or a vector is malformed' \
 	  'conformance-upstream  Drift-check the vendored UPLC corpus against live upstream (NETWORK)' \
+	  'cbor-dataset-fetch  Fetch the pinned CBOR conformance dataset into the gitignored cache (NETWORK)' \
+	  'cbor-dataset-check  Run bean'"'"'s decoders against the fetched dataset; fails on any change to the acknowledged divergences' \
+	  'cbor-dataset-baseline  Rewrite conformance/cbor-dataset/acknowledged/ from the current run (triage commit only)' \
 	  'file-size-trend  Advisory: report main sources that grew past the size baseline (never fails)' \
 	  'println-trend-check  Ratchet: fails if main-source System.out/err sites exceed the baseline' \
 	  'config-key-docs-check  Ratchet: fails if undocumented cardano.bean.* keys exceed the baseline' \
@@ -256,6 +259,25 @@ println-trend-check:
 # boundary-check. Ratchet with `scripts/check-config-key-docs.sh --update`.
 config-key-docs-check:
 	@scripts/check-config-key-docs.sh
+
+# CBOR dataset conformance (conformance/cbor-dataset/README.md). The corpus has no licence, so it is
+# never vendored: `cbor-dataset-fetch` is the ONLY target that touches the network, and it fetches
+# the commit in conformance/cbor-dataset/pin into the gitignored .cache/cbor-dataset, verified by
+# git's object ids. `cbor-dataset-check` never fetches; it fails, naming the fetch target, when the
+# cache is absent or not at the pin, and passes only when the divergence set EQUALS the acknowledged
+# one. Neither is a check/policy-check prerequisite.
+cbor-dataset-fetch:
+	@conformance/cbor-dataset/fetch.sh
+
+cbor-dataset-check:
+	@conformance/cbor-dataset/fetch.sh --verify
+	$(GRADLE) --no-daemon --continue :ledger-conway:cborDatasetTest :ledger-dijkstra:cborDatasetTest
+
+# Triage commits only: rewrites the acknowledged files (keeping each surviving entry's status).
+cbor-dataset-baseline:
+	@conformance/cbor-dataset/fetch.sh --verify
+	$(GRADLE) --no-daemon --continue -Dcbor.dataset.writeBaseline=true \
+	  :ledger-conway:cborDatasetTest :ledger-dijkstra:cborDatasetTest
 
 # The vendored UPLC corpus under plutus-uplc/conformance/ is what `make check` judges the evaluator
 # against, offline. This checks that ORACLE for drift: clone current upstream, report what changed,

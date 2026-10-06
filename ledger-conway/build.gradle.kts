@@ -1,4 +1,5 @@
 import com.zw3rk.bean.build.forwardSystemProperties
+import com.zw3rk.bean.build.registerCborDatasetTest
 
 plugins {
     id("cardano-bean.java-conventions")
@@ -38,3 +39,6 @@ tasks.named<Test>("integrationTest") {
         "snapshot.dir",
     )
 }
+
+// CBOR dataset conformance (tag `cbor-dataset`): a separate task, excluded from `test`.
+registerCborDatasetTest()

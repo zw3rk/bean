@@ -59,6 +59,7 @@ public final class EraCheck {
     }
     List<String> problems = Ratchet.problems(cfg.acknowledgedDir(), result);
     if (!problems.isEmpty()) {
+      problems.forEach(out); // the console shows these; the assertion carries them to the report
       throw new AssertionError(
           era
               + ": the divergences differ from the acknowledged set"
