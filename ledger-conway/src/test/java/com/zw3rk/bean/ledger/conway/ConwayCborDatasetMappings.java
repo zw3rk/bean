@@ -222,7 +222,7 @@ final class ConwayCborDatasetMappings {
 
   /**
    * As {@link #inBody}, ROUND_TRIP: after the wire decoder accepts the sample, its re-encoding is
-   * {@code StockCbor.reencode(shape, sample)} ({@code StockCbor.java:76}), bean's production
+   * {@code StockCbor.reencode(shape, sample)} ({@code StockCbor.java:81}), bean's production
    * encoder of the stock node's {@code EncCBOR} for that type ({@code StockShapes}, the N2C reply
    * path). The encoder reads the sample bytes itself and is not the block-acceptance verdict, so
    * see {@link #encoded}: a refusal by the encoder never turns an accepted sample into a REJECT.
@@ -301,7 +301,13 @@ final class ConwayCborDatasetMappings {
 
   /**
    * {@code cost_models}: ROUND_TRIP through {@code CostModels.decode} and its production encoder
-   * {@code encodeCbor}. The corpus has no rejected sample for this rule.
+   * {@code encodeCbor}. This is NOT the wire entry point: a Conway transaction keeps cost_models
+   * raw inside the protocol_param_update ({@code protocol_param_update} rule); {@code
+   * CostModels.decode} is the typed reader of its production callers {@code
+   * SnapshotLoader.java:271} and node-app {@code PreConwayPParamUpdate.java:187}. Through the wire
+   * wrapper ({@code {18: sample}} in a parameter change) all 100 valid samples are also accepted
+   * and {@code StockShapes.COST_MODELS} re-encodes all 100 equal to the reference, so the baseline
+   * does not depend on this choice. The corpus has no rejected sample for this rule.
    */
   private static RuleMapping costModels() {
     return RuleMapping.roundTrip(
@@ -332,7 +338,9 @@ final class ConwayCborDatasetMappings {
     return inBody(
         "datum_option",
         "ConwayOutputCodec.java:150 (decodeDatumOption) via output key 2",
-        ENCODER_REASON + " (the output keeps the hash or the inline datum bytes)",
+        "bean has no stand-alone encoder for this type: its only encoder is part of"
+            + " StockTxOut.encode (ledger-conway StockTxOut.java:76; datum_option read at :105,"
+            + " written at :148-154), which the transaction_output rule exercises",
         in -> bodyWithOutput(cat(hex("a30040010002"), in)),
         pv);
   }
@@ -342,7 +350,9 @@ final class ConwayCborDatasetMappings {
     return inBody(
         "drep",
         "ConwayTx.java:1192 (readDRep) via certificate tag 9",
-        ENCODER_REASON,
+        "an encoder exists, node-app StakingQueryCodec.java:669 (writeDRep, the N2C EncCBOR DRep),"
+            + " but ledger-conway tests cannot reach node-app, so the wire decoder is measured"
+            + " without a re-encoding",
         in -> bodyWith(4, list1(cat(hex("830982"), hex("00581c"), zeros(28), in))),
         pv);
   }
@@ -351,7 +361,9 @@ final class ConwayCborDatasetMappings {
   private static RuleMapping govAction(int pv) {
     return inBodyStock(
         "gov_action",
-        "Governance.java:470 (decodeGovAction) via decodeProposalProcedure :417, body key 20;"
+        "Governance.java:470 (decodeGovAction) via decodeProposalProcedure :417, body key 20, after"
+            + " the body scan ConwayTx.java:793 (collectProposalScriptNeeds) that refuses an"
+            + " out-of-range type first (:807);"
             + " encoder StockShapes.java:155 (GOV_ACTION)",
         StockShapes.GOV_ACTION,
         in -> bodyWith(20, list1(proposal(in))),
@@ -416,7 +428,8 @@ final class ConwayCborDatasetMappings {
   private static RuleMapping proposalProcedure(int pv) {
     return inBodyStock(
         "proposal_procedure",
-        "Governance.java:417 (decodeProposalProcedure) via body key 20; encoder"
+        "Governance.java:417 (decodeProposalProcedure) via body key 20, after the body scan"
+            + " ConwayTx.java:793 (collectProposalScriptNeeds); encoder"
             + " StockShapes.java:174 (PROPOSAL_PROCEDURE)",
         StockShapes.PROPOSAL_PROCEDURE,
         in -> bodyWith(20, list1(in)),
@@ -499,7 +512,9 @@ final class ConwayCborDatasetMappings {
     return inBody(
         "script",
         "ConwayOutputCodec.java:207 (decodeReferenceScript) via output key 3",
-        ENCODER_REASON + " (the output keeps the script hash and, for Plutus, the script bytes)",
+        "bean has no stand-alone encoder for this type: its only encoder is part of"
+            + " StockTxOut.encode (ledger-conway StockTxOut.java:76; script_ref read at :122,"
+            + " written at :148-154), which the transaction_output rule exercises",
         in -> bodyWithOutput(cat(hex("a30040010003"), cborInCbor(in))),
         pv);
   }
@@ -520,15 +535,12 @@ final class ConwayCborDatasetMappings {
 
   /** {@code transaction_body}: the first element of a transaction. */
   private static RuleMapping transactionBody(int pv) {
-    return RuleMapping.decodeOnly(
+    return RuleMapping.roundTrip(
         "transaction_body",
-        TX_ENTRY + "; ConwayTx.java:442 (decodeBody0)",
-        "no valid sample exists for this rule; bean hashes the verbatim body (rawBody, the"
-            + " transaction id) and re-encodes none",
-        input -> {
-          wire(input, txWithBody(input), pv);
-          return null;
-        },
+        TX_ENTRY
+            + "; ConwayTx.java:442 (decodeBody0); hashed: the stored rawBody is the transaction id"
+            + " preimage (no valid sample exists today)",
+        input -> wire(input, txWithBody(input), pv).rawBody(),
         REJECTS);
   }
 
@@ -577,15 +589,12 @@ final class ConwayCborDatasetMappings {
 
   /** {@code transaction_witness_set}: the second element of a transaction. */
   private static RuleMapping transactionWitnessSet(int pv) {
-    return RuleMapping.decodeOnly(
+    return RuleMapping.roundTrip(
         "transaction_witness_set",
-        TX_ENTRY + "; ConwayTx.java:1734 (decodeWitnessSet)",
-        "no valid sample exists for this rule; bean keeps the verbatim witness set"
-            + " (rawWitnessSet) and re-encodes none",
-        input -> {
-          wire(input, tx(MIN_BODY, input, hex("f6")), pv);
-          return null;
-        },
+        TX_ENTRY
+            + "; ConwayTx.java:1734 (decodeWitnessSet); hashed: the stored rawWitnessSet (no valid"
+            + " sample exists today)",
+        input -> wire(input, tx(MIN_BODY, input, hex("f6")), pv).rawWitnessSet(),
         REJECTS);
   }
 
