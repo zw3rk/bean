@@ -185,6 +185,9 @@ public final class MithrilHistoryDecodeScanMain {
         result.blocksThisRun(),
         result.elapsed(),
         result.blocksThisRun() / Math.max(1e-9, result.elapsed().toNanos() / 1e9));
+    out.printf(
+        "phases this run: fetch+verify wait=%.1fs framing+decode=%.1fs%n",
+        result.fetchAndVerify().toNanos() / 1e9, result.decode().toNanos() / 1e9);
     result
         .byEra()
         .forEach(

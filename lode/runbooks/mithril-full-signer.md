@@ -165,7 +165,7 @@ Arguments (`MithrilHistoryBackfillMain.parseArgs`):
 | `--network` | `mainnet` (default), `preprod`, `preview`. Selects the chunk geometry and the network magic. |
 | `--from-chunk` | First chunk, default 0. A saved cursor overrides it upward (resume). |
 | `--to-chunk` | Last chunk, INCLUSIVE. Required. |
-| `--work-dir` | Output and cursor directory. Required. |
+| `--work-dir` | Output and cursor directory. Required. The run holds a single-writer lock on it (`work.lock`, `FileChannel.tryLock`, shared with the decode scan, section 3.1); a second process on the same directory stops at once. The kernel frees the lock when the process dies. |
 | `--digests-file` / `--digests-url` | The certified digests list (JSON). Fetched with a 2 min timeout and a 64 MiB cap, no redirects. About 3.2 MB on mainnet. |
 | `--cdn-template` | Archive URL with `{immutable_file_number}`. Default is built in for mainnet only (`MithrilCdnClient.MAINNET_URL_TEMPLATE`). Other networks need it explicitly. |
 | `--genesis-hash` | Hex of the configured genesis hash. Default built in for mainnet only (`GenesisAnchors`). Other networks need it explicitly. |
@@ -215,7 +215,7 @@ as an unbroken one. A cursor ahead of the range store fails closed
 (`backfill.cursor is ahead of the range store`): rebuild the work directory.
 
 Output files in `--work-dir`: `ctx-ranges.bin`, `ctx-ranges.ckpt`, `cdb-digests.bin`,
-`cdb-digests.bin.crc`, `backfill.cursor`. The final lines are `chunksProcessed=... blocksProcessed=...
+`cdb-digests.bin.crc`, `backfill.cursor`, and the empty lock file `work.lock`. The final lines are `chunksProcessed=... blocksProcessed=...
 txHashesExtracted=... bytesProcessed=... elapsed=...`, `throughput: ... blocks/s, ... MB/s` and
 `rangeStore.settledEnd()=... digestCache.contiguousFrom0()=...`. The throughput of a real run is
 not measured yet (plan section 11, S3 step 1).
@@ -236,6 +236,63 @@ block. A seed that ends one chunk earlier leaves the CDB gate closed for good:
 logs `cdb-cache-extender: store starts in chunk <F> ...` (`IncrementalTrioDigester.java:83-90`).
 For CTx, the backfill must reach a `settledEnd` at or after the producer's first retained block, on
 a 15-block boundary, and in Conway or later where the producer decodes (section 2).
+
+### 3.1 The history decode scan (deploy gate for decoder changes)
+
+Class `com.zw3rk.bean.node.mithril.history.MithrilHistoryDecodeScanMain` (`history/`). The
+owner's gate for a decoder change is "fix, replay history, then deploy": a decoder that newly
+refuses bytes the chain already holds wedges a node. This tool replays the stored history against
+the decoders in the build and counts what they refuse. Run it OFF the producer, like the backfill,
+and from the same distribution. It keeps no block data and changes no decoder.
+
+```
+nix develop -c gradle :node-app:installDist -PbeanCutSha=<40-hex commit>
+nix develop -c java -Xmx3g --enable-native-access=ALL-UNNAMED -Djava.io.tmpdir=<dir not cleaned> \
+  -cp 'node-app/build/install/node-app/lib/*' \
+  com.zw3rk.bean.node.mithril.history.MithrilHistoryDecodeScanMain \
+  --network mainnet --from-chunk 0 --to-chunk <N> --work-dir <dir> \
+  --digests-url https://aggregator.release-mainnet.api.mithril.network/aggregator/artifact/cardano-database/digests
+```
+
+Run it inside the Nix dev shell: the certificate check needs `libblst` (section 3). The arguments are
+the backfill's (`--network`, `--from-chunk`, `--to-chunk`, `--work-dir`, `--digests-file` /
+`--digests-url`, `--cdn-template`, `--fetch-threads`, `--aggregator`, `--genesis-hash`) except
+`--per-range-fsync`, which is refused. `--genesis-hash` is the hash the span's first block must link
+to; without it a span starting at chunk 0 uses the built-in anchor (mainnet) and any other span does
+not check the first block's link (every later link is checked). The tool takes the same
+single-writer lock on `--work-dir` as the backfill (`work.lock`, `FileChannel.tryLock`): a second
+process on that directory stops at once with exit code 2.
+
+Trust is the backfill's: the digest list must equal a chain-verified certified root before the first
+archive is requested, and the SHA-256 of every `.chunk`, `.primary` and `.secondary` must equal the
+list. Blocks must hash-chain-link. The scan does not reconstruct the index files (the backfill's
+OQ-1a check): it asks a different question.
+
+What it decodes, per block (`HistoryBlockDecode`), with containment OFF for counting:
+
+| Era (`eraIdx`) | Decode |
+|---|---|
+| Byron (0 EBB, 1 main) | `ByronBlock.decode` (header) and `ByronTx.decodeBlockTxs`. Counted as `byron`, apart from the others. |
+| Conway (7), Dijkstra (8) | The follow path's own calls: `BlockView.decode` (envelope, header, transaction-part grammar at the era's decoder version) and `ConwayShapedBody.of` (typed decode of every transaction). A transaction the block decoder keeps as undecoded (`BlockTransaction.decoded()` false) is a finding. |
+| Shelley to Babbage (2 to 6) | `BlockView` does not parse these. The from-genesis fold's decode is run: the same envelope split at `TxPartGrammar.decoderVersionOfBlockArm`, then `ConwayBlockBody.decode(segments, true, version)`. |
+
+A block the decoder refuses is a finding on the block (`txIndex` = `block`); the scan goes on with
+the next block. A chunk whose framing the grammar refuses is re-framed item by item so that the
+refused block is named.
+
+Output in `--work-dir`: `scan-chunks.tsv` (chunk, era, blocks, transactions, findings),
+`scan-findings.tsv` (one line per finding: chunk, slot, block hash, transaction index, exception
+class, message, first bean stack frame), `scan-summary.json` (totals, per-era first and last chunk,
+blocks, transactions and findings, and the per-chunk rows), `scan.cursor`. Progress lines show the
+marginal blocks per second since the previous line (every 30 s). The last lines are one per era and
+`TOTAL blocks=... transactions=... findings=...`.
+
+Exit code: 0 only if the scan finished with zero findings; 1 if it finished with findings; 2 if it
+stopped on a trust or I/O failure (digest mismatch, hash-chain break, CDN error, directory in use).
+Resume: run the same command again. The cursor holds the last finished chunk, its last block hash and
+the lengths of the two `.tsv` files; a resumed run cuts both files back to those lengths first, so a
+crash cannot duplicate or lose a chunk's lines. A cursor of another network or another
+`--from-chunk` is refused: use a fresh work directory for a different span.
 
 ## 4. Copy the two stores to a producer
 

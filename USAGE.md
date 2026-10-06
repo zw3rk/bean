@@ -46,6 +46,22 @@ the range store once per chunk. Add `-Dcardano.bean.mithril.metrics.timers.enabl
 per-phase timer table at the end and a progress line (marginal chunks/s) every 60 s. Measured
 numbers and the memory bound: `lode/runbooks/mithril-full-signer.md` section 3.
 
+History decode scan (off-box; the deploy gate that replays stored history against the build's
+decoders; keeps no block data; same trust and flags as the backfill, minus `--per-range-fsync`):
+
+```
+java -Xmx3g --enable-native-access=ALL-UNNAMED -Djava.io.tmpdir=<dir not cleaned> \
+  -cp 'node-app/build/install/node-app/lib/*' \
+  com.zw3rk.bean.node.mithril.history.MithrilHistoryDecodeScanMain \
+  --network mainnet --from-chunk <A> --to-chunk <B> --work-dir <dir> \
+  --digests-url <certified digests list URL>        # or --digests-file <file>
+  # exit 0 only with zero findings; 1 = findings (<dir>/scan-findings.tsv); 2 = trust/I/O failure
+```
+
+Output in `<dir>`: `scan-findings.tsv`, `scan-chunks.tsv`, `scan-summary.json`, `scan.cursor`; run the
+same command again to resume. Both history tools lock `<dir>/work.lock`: one process per directory.
+Details: `lode/runbooks/mithril-full-signer.md` section 3.1.
+
 The backfill refuses a digest list whose Merkle root is not the `cardano_database_merkle_root` of a
 chain-verified CardanoDatabase certificate (use a fresh `--digests-url` list). Check the finished
 stores against certified roots, read-only, with:

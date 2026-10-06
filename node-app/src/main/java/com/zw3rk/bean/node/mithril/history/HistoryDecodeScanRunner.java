@@ -74,13 +74,19 @@ public final class HistoryDecodeScanRunner {
   /** Counts for one era (Byron is its own era here, counted apart from the segwit eras). */
   public record EraTotals(long firstChunk, long lastChunk, long blocks, long txs, long findings) {}
 
-  /** The outcome of a {@link #run}; totals cover the whole work directory, resumed chunks too. */
+  /**
+   * The outcome of a {@link #run}; totals cover the whole work directory, resumed chunks too. The
+   * two phase times are this run's: waiting for the source (fetch, unpack, SHA-256 check) and
+   * framing plus decoding.
+   */
   public record Result(
       long fromChunk,
       long toChunk,
       long chunksThisRun,
       long blocksThisRun,
       Duration elapsed,
+      Duration fetchAndVerify,
+      Duration decode,
       Map<String, EraTotals> byEra) {
 
     public long blocks() {
@@ -185,11 +191,14 @@ public final class HistoryDecodeScanRunner {
     }
 
     long blocksThisRun = 0;
+    long fetchNanos = 0;
+    long decodeNanos = 0;
     long chunksThisRun = 0;
     long lastProgressNanos = System.nanoTime();
     long blocksAtLastProgress = 0;
     long totalChunks = toChunkInclusive - startChunk + 1;
     for (long chunkNo = startChunk; chunkNo <= toChunkInclusive; chunkNo++) {
+      long phase = System.nanoTime();
       ImmutableFileReconstructor.Trio downloaded = source.fetch(chunkNo);
       String padded = "%05d".formatted(chunkNo);
       byte[] chunkBytes = downloaded.chunk();
@@ -197,6 +206,8 @@ public final class HistoryDecodeScanRunner {
       verifyDigest(padded + ".primary", downloaded.primary());
       verifyDigest(padded + ".secondary", downloaded.secondary());
 
+      fetchNanos += System.nanoTime() - phase;
+      phase = System.nanoTime();
       Map<String, long[]> counts = new TreeMap<>(); // era -> blocks, txs, findings
       StringBuilder findingLines = new StringBuilder();
       for (RawBlock raw : frame(chunkBytes)) {
@@ -228,6 +239,7 @@ public final class HistoryDecodeScanRunner {
         }
       }
 
+      decodeNanos += System.nanoTime() - phase;
       StringBuilder chunkLines = new StringBuilder();
       final long thisChunk = chunkNo;
       counts.forEach(
@@ -278,6 +290,8 @@ public final class HistoryDecodeScanRunner {
             chunksThisRun,
             blocksThisRun,
             Duration.between(started, Instant.now()),
+            Duration.ofNanos(fetchNanos),
+            Duration.ofNanos(decodeNanos),
             readTotals(chunksFile));
     writeSummary(result, chunksFile);
     return result;
