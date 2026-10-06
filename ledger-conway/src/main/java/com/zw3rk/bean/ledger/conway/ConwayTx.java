@@ -718,8 +718,13 @@ public final class ConwayTx {
             hashes.add(bytes(r.readByteString())); // bare addr_keyhash
             return;
           }
+          // A Dijkstra guard credential: decodeRecordSum "Credential", either spelling
+          // (Credential.hs:
+          // 327-343, d93c6546). Only the Dijkstra body reaches this arm upstream; Conway refuses
+          // any
+          // array in required_signers, a pre-existing leniency this does not widen in kind.
           long items = r.readArrayHeader();
-          if (items != 2) {
+          if (items >= 0 && items != 2) {
             throw new IllegalStateException(
                 "required_signers credential must be [type, hash] but declares "
                     + items
@@ -727,6 +732,7 @@ public final class ConwayTx {
           }
           long kind = r.readUInt();
           byte[] hash = bytes(r.readByteString());
+          RecordFraming.end(r, items, 2);
           if (kind == 0) {
             hashes.add(hash); // key credential — a real vkey-witness need
           } else if (kind != 1) {
@@ -1636,11 +1642,18 @@ public final class ConwayTx {
    * decoder is unchanged. The list form stays legal on this Conway decoder below PV 12.
    */
   public static WitnessSet decodeWitnessSet(byte[] witnessBytes, int protocolMajor) {
-    return decodeWitnessSet(
+    CborReader r =
         new CborReader(
             MemorySegment.ofArray(
-                TxPartGrammar.normalize(witnessBytes, TxPartGrammar.Part.WITNESS_SET))),
-        protocolMajor);
+                TxPartGrammar.normalize(witnessBytes, TxPartGrammar.Part.WITNESS_SET)));
+    WitnessSet decoded = decodeWitnessSet(r, protocolMajor);
+    // The witness set is one item (the node's decodeFull is total). A reader that stopped early —
+    // a record whose break was left behind ends a list, then the map, one level too soon — must not
+    // pass with the rest of the set silently dropped (a script or a witness lost).
+    if (r.hasRemaining()) {
+      throw new IllegalStateException("trailing bytes after transaction_witness_set");
+    }
+    return decoded;
   }
 
   /**
@@ -1780,12 +1793,15 @@ public final class ConwayTx {
         key -> {
           switch (key) {
             case 0 -> { // vkey witnesses
+              // decodeRecordNamed "WitVKey" (const 2) (Keys/WitVKey.hs:106-110, a8202cd7f3).
+              StrictCborReader sr = new StrictCborReader(r);
               forEachSetItem(
                   r,
                   () -> {
-                    r.readArrayHeader();
+                    boolean indef = sr.readRecordHeader(2);
                     byte[] vkey = bytes(r.readByteString());
                     byte[] signature = bytes(r.readByteString());
+                    sr.readRecordEnd(indef);
                     vkeyWitnesses.add(new WitnessSet.VkeyWitness(vkey, signature));
                   });
             }
@@ -1820,7 +1836,8 @@ public final class ConwayTx {
                 throw new IllegalStateException(
                     "List encoding of redeemers not supported starting with PV 12");
               }
-              decodeRedeemers(r, redeemers, protocolMajor >= 9);
+              decodeRedeemers(
+                  r, redeemers, protocolMajor >= 9, TxEnvelope.decoderVersionFor(protocolMajor));
             }
             case 6 -> { // plutus_v2_script (set)
               forEachSetItem(
@@ -1863,17 +1880,17 @@ public final class ConwayTx {
   private static WitnessSet.BootstrapWitness decodeBootstrapWitness(byte[] raw) {
     try {
       CborReader witness = new CborReader(MemorySegment.ofArray(raw));
-      long arity = witness.readArrayHeader();
-      if (arity != 4) {
-        throw new IllegalStateException(
-            "bootstrap witness must contain four fields, found " + arity);
-      }
+      // decodeRecordNamed "BootstrapWitness" (const 4) (Keys/Bootstrap.hs:111-116, a8202cd7f3),
+      // either spelling; a wrong arity throws and marks the witness Malformed below.
+      StrictCborReader sr = new StrictCborReader(witness);
+      boolean indef = sr.readRecordHeader(4);
       byte[] vkey = bytes(witness.readByteString());
       byte[] signature = bytes(witness.readByteString());
       byte[] chainCode = bytes(witness.readByteString());
       // At the pinned pre-PV12 decoder version, ChainCode accepts any byte-string length and the
       // exact bytes enter bootstrapWitKeyHash. A future PV>=12 decoder must add the 32-byte check.
       byte[] attributes = bytes(witness.readByteString());
+      sr.readRecordEnd(indef);
       if (witness.hasRemaining()) {
         throw new IllegalStateException("trailing bytes after bootstrap witness");
       }
@@ -1950,7 +1967,7 @@ public final class ConwayTx {
    * where it expects an array header does exactly that, with no special-cased rejection needed.
    */
   private static void decodeRedeemers(
-      CborReader r, List<WitnessSet.Redeemer> out, boolean requireNonEmpty) {
+      CborReader r, List<WitnessSet.Redeemer> out, boolean requireNonEmpty, int decoderVersion) {
     // (tag<<32 | index) -> redeemer, last-wins, preserving first-seen iteration position (the
     // downstream ScriptContext + eval re-sort by RdmrPtr Ord anyway). A LinkedHashMap keeps the
     // result deterministic; replacing the value on a duplicate key is exactly Map.fromList
@@ -1963,20 +1980,32 @@ public final class ConwayTx {
         throw new IllegalStateException("Expected redeemers map to be non-empty");
       }
       for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
-        r.readArrayHeader(); // key: [tag, index]
+        // key: [tag, index] is a CBORGroup (PlutusPurpose AsIx): decodeRecordNamed, either spelling
+        // (Group.hs:33-35, Conway/Scripts.hs:292, a8202cd7f3).
+        StrictCborReader sr = new StrictCborReader(r);
+        boolean keyIndef = sr.readRecordHeader(2);
         // redeemer_tag is 0..5 in Conway, 6 (guarding) in Dijkstra — the node decodes it as a Word8
         // enum —
         // validate the full 64-bit argument before narrowing, else a uint ≥ 2^32 whose low 32
         // bits land in 0..5 aliases a valid tag (C-CRIT-01). StrictRedeemerTagCheck remains the
         // independent default-off monitor for this domain.
-        StrictCborReader sr = new StrictCborReader(r);
         int tag = sr.readSmallTag(6);
         int index = sr.readWord32();
-        r.readArrayHeader(); // value: [data, ex_units]
+        sr.readRecordEnd(keyIndef);
+        // value: [data, ex_units] is the pair instance, decodeTuple 2 (Alonzo/TxWits.hs:574-578).
+        // decodeTuple is decodeRecordNamed from decoder version 12 and decodeListLenOf 2 — definite
+        // only — below it (DecCBOR.hs:289-295 at a8202cd7f3, :296-302 at d93c6546).
+        boolean valueIndef = sr.readRecordHeader(2);
+        if (valueIndef && decoderVersion < TxPartGrammar.RECORD_FIELDS_INSIDE_VERSION) {
+          throw new IllegalStateException(
+              "an indefinite-length redeemer [data, ex_units] is refused below decoder version 12,"
+                  + " as cardano-ledger's decodeTuple refuses it");
+        }
         byte[] data = bytes(r.readRawItem());
-        r.readArrayHeader(); // ex_units: [mem, steps]
-        long mem = readExecutionUnit(r, "memory");
-        long steps = readExecutionUnit(r, "steps");
+        long[] units = readExUnits(r, sr);
+        sr.readRecordEnd(valueIndef);
+        long mem = units[0];
+        long steps = units[1];
         byPtr.put(ptrKey(tag, index), redeemer(tag, index, data, mem, steps));
       }
     } else { // legacy array form. Legal below PV 12. NO tag accepted here (WS51 M3) — a tag token
@@ -1987,20 +2016,31 @@ public final class ConwayTx {
         throw new IllegalStateException("Empty list found, expected non-empty");
       }
       for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
-        r.readArrayHeader(); // [tag, index, data, ex_units]
+        // decodeRecordNamed "Redeemer" (const 4) (Alonzo/TxWits.hs:591-599), either spelling.
+        StrictCborReader sr = new StrictCborReader(r);
+        boolean redeemerIndef = sr.readRecordHeader(4); // [tag, index, data, ex_units]
         // Full-64-bit tag and index domain check, exactly as the map-form branch above
         // (C-CRIT-01, DEF-02).
-        StrictCborReader sr = new StrictCborReader(r);
         int tag = sr.readSmallTag(6);
         int index = sr.readWord32();
         byte[] data = bytes(r.readRawItem());
-        r.readArrayHeader(); // ex_units: [mem, steps]
-        long mem = readExecutionUnit(r, "memory");
-        long steps = readExecutionUnit(r, "steps");
+        long[] units = readExUnits(r, sr);
+        sr.readRecordEnd(redeemerIndef);
+        long mem = units[0];
+        long steps = units[1];
         byPtr.put(ptrKey(tag, index), redeemer(tag, index, data, mem, steps));
       }
     }
     out.addAll(byPtr.values());
+  }
+
+  /** {@code ex_units = [mem, steps]}: {@code decodeRecordNamed "ExUnits"}, either spelling. */
+  private static long[] readExUnits(CborReader r, StrictCborReader sr) {
+    boolean indef = sr.readRecordHeader(2);
+    long mem = readExecutionUnit(r, "memory");
+    long steps = readExecutionUnit(r, "steps");
+    sr.readRecordEnd(indef);
+    return new long[] {mem, steps};
   }
 
   private static long readExecutionUnit(CborReader r, String dimension) {

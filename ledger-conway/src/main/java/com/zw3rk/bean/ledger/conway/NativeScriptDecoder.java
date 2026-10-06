@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
-import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborException;
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -59,19 +59,22 @@ final class NativeScriptDecoder {
     final int kind;
     final long required; // n_of_k threshold (MOF only) — signed int64, carried verbatim
     long remaining; // sub-scripts still to read; -1 = indefinite (read until break)
+    final boolean
+        headIndefinite; // the script's own [tag, ...] array is indefinite: its break is due
     final List<NativeScript> children = new ArrayList<>();
 
-    Frame(int kind, long required, long remaining) {
+    Frame(int kind, long required, long remaining, boolean headIndefinite) {
       this.kind = kind;
       this.required = required;
       this.remaining = remaining;
+      this.headIndefinite = headIndefinite;
     }
   }
 
   /** Decode one native script from a reader positioned at its {@code [tag, ...]} array. */
   static NativeScript decode(CborReader r) {
     Deque<Frame> stack = new ArrayDeque<>();
-    stack.push(new Frame(ROOT, 0, 1)); // the root frame captures exactly one script
+    stack.push(new Frame(ROOT, 0, 1, false)); // the root frame captures exactly one script
     NativeScript justBuilt = null; // a completed sub-script awaiting attachment to its parent
     while (true) {
       Frame top = stack.peek();
@@ -88,6 +91,9 @@ final class NativeScriptDecoder {
           top.remaining < 0 && top.kind != ROOT ? r.tryReadBreak() : top.remaining == 0;
       if (complete) {
         NativeScript node = build(top);
+        if (top.headIndefinite) {
+          requireBreak(r); // the script's own array: decodeRecordSum "TimelockRaw"'s break
+        }
         stack.pop();
         if (stack.isEmpty()) {
           return node; // the root script is fully built
@@ -97,11 +103,17 @@ final class NativeScriptDecoder {
       }
       // `top` needs another sub-script: read one native_script head. A leaf is finished immediately
       // (becomes justBuilt); a container pushes a new frame whose children are read next.
-      r.readArrayHeader();
+      // Each script is a record-sum, either spelling at every decoder version: Summands
+      // "TimelockRaw" (Allegra/Scripts.hs:235-245, a8202cd7f3), decodeRecordSum
+      // "DijkstraNativeScriptRaw" (Dijkstra/Scripts.hs:292-315, d93c6546). An indefinite head is
+      // closed by its break after the fields — right away for a leaf, after the sub-script list for
+      // a container.
+      boolean headIndef = r.readArrayHeader() < 0;
       // C-CRIT-01: reject only a tag that cannot be narrowed FAITHFULLY — a uint whose low 32 bits
       // would alias a valid tag (e.g. 0x1_0000_0004 -> 4). An alias-only guard (not readSmallTag,
       // which would over-reject a legit small out-of-range tag with the wrong exception): any value
-      // that fits a non-negative int narrows exactly and reaches the switch unchanged, so a Dijkstra
+      // that fits a non-negative int narrows exactly and reaches the switch unchanged, so a
+      // Dijkstra
       // script_require_guard (tag 6) still hits the switch default -> IllegalStateException, the
       // form the Dijkstra witness-set path relies on to recognise/defer that novelty.
       long rawTag = r.readUInt();
@@ -110,11 +122,14 @@ final class NativeScriptDecoder {
       }
       int tag = (int) rawTag;
       switch (tag) {
-        case 0 ->
-            justBuilt =
-                new NativeScript.Signature(CborSegments.bytes(r.readByteString()));
-        case 1 -> stack.push(new Frame(ALL, 0, listHeader(r)));
-        case 2 -> stack.push(new Frame(ANY, 0, listHeader(r)));
+        case 0 -> {
+          justBuilt = new NativeScript.Signature(CborSegments.bytes(r.readByteString()));
+          if (headIndef) {
+            requireBreak(r);
+          }
+        }
+        case 1 -> stack.push(new Frame(ALL, 0, listHeader(r), headIndef));
+        case 2 -> stack.push(new Frame(ANY, 0, listHeader(r), headIndef));
         case 3 -> {
           // script_n_of_k threshold `n` is a signed int64 (conway.cddl `n : int64`; cardano-ledger
           // RequireMOf !Int decoded via decodeInt). Read the FULL signed 64-bit value: the old
@@ -123,15 +138,33 @@ final class NativeScriptDecoder {
           // C-CRIT-01-adjacent). readInt matches decodeInt exactly: it accepts the whole
           // [-2^63, 2^63-1] range across CBOR major 0/1 and rejects a magnitude outside it (as
           // decodeInt overflows the Int). The value is carried verbatim — no range check against
-          // the sub-script count — so a huge threshold is unsatisfiable and a negative one trivially
+          // the sub-script count — so a huge threshold is unsatisfiable and a negative one
+          // trivially
           // satisfied at evaluation, exactly as evalTimelock (`m <= satisfiedCount`) computes.
           long required = r.readInt();
-          stack.push(new Frame(MOF, required, listHeader(r)));
+          stack.push(new Frame(MOF, required, listHeader(r), headIndef));
         }
-        case 4 -> justBuilt = new NativeScript.InvalidBefore(r.readUInt());
-        case 5 -> justBuilt = new NativeScript.InvalidHereafter(r.readUInt());
+        case 4 -> {
+          justBuilt = new NativeScript.InvalidBefore(r.readUInt());
+          if (headIndef) {
+            requireBreak(r);
+          }
+        }
+        case 5 -> {
+          justBuilt = new NativeScript.InvalidHereafter(r.readUInt());
+          if (headIndef) {
+            requireBreak(r);
+          }
+        }
         default -> throw new IllegalStateException("unknown native_script tag " + tag);
       }
+    }
+  }
+
+  /** The break that closes an indefinite script head; anything else is "Excess terms in array". */
+  private static void requireBreak(CborReader r) {
+    if (!r.tryReadBreak()) {
+      throw new CborException("excess terms in an indefinite-length native_script");
     }
   }
 
