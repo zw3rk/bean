@@ -430,8 +430,10 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    * whose arity is neither 3 nor 4, a w35 body carrying 4-element transactions, and a w36 body
    * carrying 3-element ones are all refusals naming what was expected and what arrived.
    *
-   * <p>The two trailing certificate slots carry no transactions and are ignored here (they are
-   * bound by the header's {@code block_body_hash}, not by the ledger tx application).
+   * <p>The two trailing certificate slots carry no transactions, but they ARE decoded, as the
+   * Haskell decoder decodes them: a malformed certificate refuses the body ({@link
+   * DijkstraCertificateSlots}). Their content is bound by the header's {@code block_body_hash} and
+   * is read by certificate observers from the raw body, not kept here.
    */
   public static ConwayBlockBody decodeNonSegregated(byte[] blockBody) {
     // Preserves this overload's historical behaviour byte-for-byte for every existing caller and
@@ -560,6 +562,10 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
       transactions.add(pairAtMajor(bodyBytes, witnessBytes, auxBytes, valid, protocolMajor));
     }
     requireInvalidIndicesInRange(invalid, transactions.size());
+    // Both certificate slots are decoded, not skipped: a block the Haskell decoder cannot decode is
+    // refused as a block, whatever it carries (see DijkstraCertificateSlots).
+    DijkstraCertificateSlots.readLeios(r);
+    DijkstraCertificateSlots.readPeras(r);
     return new ConwayBlockBody(transactions);
   }
 
