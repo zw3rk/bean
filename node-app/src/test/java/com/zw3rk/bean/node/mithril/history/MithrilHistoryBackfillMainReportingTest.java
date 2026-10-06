@@ -55,7 +55,7 @@ final class MithrilHistoryBackfillMainReportingTest {
       assertThrows(
           IOException.class,
           () ->
-              MithrilHistoryBackfillMain.main(
+              MithrilHistoryBackfillMain.run(
                   new String[] {
                     "--to-chunk",
                     "0",
@@ -67,7 +67,8 @@ final class MithrilHistoryBackfillMainReportingTest {
                     "http://127.0.0.1:"
                         + server.getAddress().getPort()
                         + "/{immutable_file_number}.tar.zst"
-                  }));
+                  },
+                  list -> {})); // S3a: the list is certified before any fetch; stub the live check
     } finally {
       System.setErr(originalErr);
       System.setOut(originalOut);
