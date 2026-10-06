@@ -114,3 +114,41 @@
 Open for S3: where to measure the CTx p95 <= 30 s gate (preprod sign mode, or a shadow-side BEACON_VISIBLE_TO_POST
 timer); the first live `--ctx-certificate` check with an old mainnet CTx certificate; persisting the SIGN-mode
 post-seal pending set (deferred: not small; its loss costs one skipped comparison per in-flight beacon at restart).
+
+## S3a (merged 2026-10-07 at b0fb3e193) — backfill speed; carried follow-ups
+
+Owner, 2026-10-06, on the first backfill run: "don't we have a lot of turbo sync logic? Why can't we use any of that?"
+The MW4 tool fetched one archive at a time although `node/sync/TurboChunkSync` already had a parallel fetch pool with a
+reorder buffer. S3a added `PrefetchingChunkSource` (modelled on it, not shared code — stated reason: `TurboChunkSync`
+has no byte bound, no end bound and no cleanup; NOT checked by the Supervisor) and one durable range-store commit per
+chunk.
+
+Measured on the live mainnet run (development machine):
+
+| Era | 3ed1a8468 (sequential, three fsyncs per range) | b0fb3e193 (8 fetch threads, one commit per chunk) |
+|---|---|---|
+| Byron | 25 s per chunk | about 1.1 s per chunk |
+| early Shelley | 4.3 to 5.2 s per chunk | about 0.2 to 0.3 s per chunk |
+
+Parallel fetch alone gave nothing in Byron (the implementer's measurement: 839 s for 25 chunks, fsync 73 %); the commit
+per chunk is what removed the Byron bound. Byte identity on real data: the first 2,026 chunks written by the old tool
+and by the new one are identical (`ctx-ranges.bin` first 17,693,469 bytes; all 2,026 `cdb-digests.bin` entries; only
+the header's stored count differs, as it must).
+
+- [Medium, operational, found 2026-10-07] **The tool does not lock its work directory.** A second run was started
+  on the same directory while the first was still alive (an operator error: a `kill` that did nothing); both wrote the
+  stores for 84 s. The second stopped on `NoSuchFileException: ctx-ranges.ckpt.tmp -> ctx-ranges.ckpt` (the two shared
+  one temp-file name); the first kept running. The comparison above shows no damage that time, but nothing guarantees
+  it. FIX: take an exclusive `FileChannel.tryLock` on a lock file in `--work-dir` for the life of the process and stop
+  with a plain message when it is held; consider the same for the node's `<db>/mithril` stores against a backfill run
+  pointed at a live node's directory.
+- [Low] `CertifiedDigestsSource.java:64-69` — a refused certification is not remembered, so each waiting prefetch
+  thread repeats the aggregator check (54 to 125 s each) before the consumer sees the failure. FIX: store and rethrow
+  the first failure; test that the certifier runs once.
+- [Low] Heap bound unmeasured for late chunks; the runbook's own worst case (about 4.5 GiB) exceeds its `-Xmx3g`;
+  `PrefetchingChunkSource.sizeOf` clones every trio. The live run uses `-Xmx6g` and logs GC (after-GC heap about 0.46 GB,
+  peaks about 3.5 GB through chunk 1,500). FIX: a non-cloning `Trio.totalLength()`; record the measured peak.
+- [Low] `PrefetchingChunkSource.fetch(lastChunk + 1)` on a started source waits forever (unreachable from the runner).
+- [Low] Timing-based assertions in `PrefetchingChunkSourceTest` (`Thread.sleep(300)`, exact claim counts) can flake
+  under load. FIX: latches or a bounded poll.
+- [Low] `close()` may wait `threads x 15 s` on fetches that ignore the interrupt. FIX: one shared deadline.
