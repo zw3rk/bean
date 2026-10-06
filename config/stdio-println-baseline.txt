@@ -35,4 +35,9 @@
 # after it checks the digest list against a chain-verified certificate (S2e). A command-line
 # program's own result output. MithrilStoreVerifyMain writes through a PrintStream parameter and
 # adds no System.out/System.err call site. No library code gained a site.
-117
+# Raised 117 -> 118 on 2026-10-07: the off-box Mithril history backfill CLI (node-app
+# mithril/history/MithrilHistoryBackfillMain) prints the per-phase timer table at the end of a run
+# when -Dcardano.bean.mithril.metrics.timers.enabled=true (S3a). It is a command-line program's own
+# result output, like the existing result lines in the same main. The progress line goes through an
+# injected Consumer<String> and adds no call site. No library code gained a site.
+118
