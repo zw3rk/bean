@@ -134,7 +134,11 @@ public final class PrefetchingChunkSource implements ImmutableChunkSource, AutoC
         int n = (int) Math.min(threads, lastChunk - chunkNo + 1);
         for (int i = 0; i < n; i++) {
           Thread t =
-              Thread.ofPlatform().daemon().name("history-prefetch-" + i).unstarted(this::work);
+              Thread.ofPlatform()
+                  .daemon()
+                  .name("history-prefetch-" + i)
+                  .uncaughtExceptionHandler((th, e) -> workerDied(e))
+                  .unstarted(this::work);
           workers.add(t);
           t.start();
         }
@@ -160,6 +164,24 @@ public final class PrefetchingChunkSource implements ImmutableChunkSource, AutoC
       next = chunkNo + 1;
       changed.signalAll();
       return b.trio();
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /**
+   * A worker died outside the guarded fetch (a bug, an Error): fail the whole source at the chunk
+   * the consumer needs next, so the consumer sees it instead of waiting for a chunk no thread will
+   * ever deliver.
+   */
+  private void workerDied(Throwable e) {
+    lock.lock();
+    try {
+      if (next < failedAt) {
+        failedAt = next;
+        failure = e;
+      }
+      changed.signalAll();
     } finally {
       lock.unlock();
     }
