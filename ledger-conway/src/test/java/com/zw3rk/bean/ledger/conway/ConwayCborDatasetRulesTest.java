@@ -138,7 +138,7 @@ class ConwayCborDatasetRulesTest {
         });
     c.put("protocol_param_update", new byte[][] {hex("a100182c"), hex("a1149f0102ff")});
     c.put("redeemer", new byte[][] {hex("84010207820304"), hex("84090207820304")});
-    c.put("redeemers", new byte[][] {hex("a18201028205820304"), hex("a0")});
+    c.put("redeemers", new byte[][] {hex("a18201028205820304"), hex("a18209008200820000")});
     c.put("relay", new byte[][] {hex("82026b" + "6578616d706c652e6f7267"), hex("820200")});
     // No (-) sample: at the default posture decodeReferenceScript returns RefScript.NONE for a
     // malformed script instead of refusing it, so no well-formed item is rejected.
