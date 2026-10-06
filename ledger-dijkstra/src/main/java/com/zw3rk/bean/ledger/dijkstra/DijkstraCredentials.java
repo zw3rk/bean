@@ -33,12 +33,13 @@ import java.lang.foreign.ValueLayout;
  * ignored (A-MED-15) and each is an accept-what-the-network-rejects hole on its own:
  *
  * <ul>
- *   <li>the arity was read and <em>discarded</em>, so {@code [0, hash, junk]} left the reader inside
- *       the element and desynchronised every element after it (silently mis-decoding, or aborting,
- *       the rest of the field);
- *   <li>any tag other than 1 was treated as a <em>key-hash</em>, so {@code [2, <28-byte hash>]} — which
- *       upstream's {@code credential} {@code DecCBOR} rejects outright — became a key-hash guard, and
- *       with a matching signature bean validated a transaction the network drops at decode.
+ *   <li>the arity was read and <em>discarded</em>, so {@code [0, hash, junk]} left the reader
+ *       inside the element and desynchronised every element after it (silently mis-decoding, or
+ *       aborting, the rest of the field);
+ *   <li>any tag other than 1 was treated as a <em>key-hash</em>, so {@code [2, <28-byte hash>]} —
+ *       which upstream's {@code credential} {@code DecCBOR} rejects outright — became a key-hash
+ *       guard, and with a matching signature bean validated a transaction the network drops at
+ *       decode.
  * </ul>
  *
  * <p>There is deliberately one implementation rather than three: the grammar is one rule in the
@@ -57,8 +58,10 @@ final class DijkstraCredentials {
    * {0, 1}}.
    */
   static Credential decode(CborReader r) {
+    // decodeRecordSum "Credential" from decoder version 12 (Credential.hs:327-343, d93c6546): a
+    // definite header must declare 2 elements, an indefinite one must break right after them.
     long arity = r.readArrayHeader();
-    if (arity != 2) {
+    if (arity >= 0 && arity != 2) {
       throw new IllegalStateException(
           "credential must be a 2-element [type, hash] ([0, addr_keyhash] / [1, script_hash]), got "
               + arity
@@ -71,6 +74,9 @@ final class DijkstraCredentials {
               + Long.toUnsignedString(type));
     }
     byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    if (arity < 0 && !r.tryReadBreak()) {
+      throw new IllegalStateException("excess terms in an indefinite-length credential");
+    }
     return new Credential(type == TYPE_SCRIPT_HASH, hash);
   }
 }

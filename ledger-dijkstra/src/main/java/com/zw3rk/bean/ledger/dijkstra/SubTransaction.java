@@ -135,8 +135,10 @@ public record SubTransaction(
    */
   private static SubTransaction decodeOne(byte[] subTxCbor, LeiosPrototype prototype) {
     CborReader r = new CborReader(MemorySegment.ofArray(subTxCbor));
+    // decodeRecordNamed "DijkstraSubTx" (const 3) (Dijkstra/Tx.hs:182-189, d93c6546), either
+    // spelling.
     long n = r.readArrayHeader();
-    if (n != 3) {
+    if (n >= 0 && n != 3) {
       throw new IllegalStateException(
           "sub_transaction must be a 3-element [sub_transaction_body, witness_set,"
               + " auxiliary_data/nil], got "
@@ -150,6 +152,9 @@ public record SubTransaction(
       r.readNull(); // auxiliary_data = nil
     } else {
       rawAuxiliaryData = CborSegments.bytes(r.readRawItem());
+    }
+    if (n < 0 && !r.tryReadBreak()) {
+      throw new IllegalStateException("excess terms in an indefinite-length sub_transaction");
     }
     if (r.hasRemaining()) {
       throw new IllegalStateException("trailing bytes after sub_transaction");

@@ -16,8 +16,12 @@
  */
 package com.zw3rk.bean.ledger.dijkstra;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import java.lang.foreign.MemorySegment;
+import java.util.ArrayDeque;
+import java.util.Deque;
 
 /**
  * Recognition of the two Dijkstra witness-set novelties the reused Conway witness decoder cannot
@@ -66,7 +70,8 @@ public final class DijkstraWitnessSet {
   }
 
   // The keys/tags are compared as `long`, exactly as `readUInt` returns them: a `(int)` narrowing
-  // truncated the high half, so a huge wire value congruent to a Dijkstra tag mod 2^32 (e.g. 2^32+6)
+  // truncated the high half, so a huge wire value congruent to a Dijkstra tag mod 2^32 (e.g.
+  // 2^32+6)
   // was misclassified as the guard arm / guarding redeemer — a malformed witness set reported as a
   // recognised novelty, which would let it borrow that novelty's deferral wording.
   private static final long KEY_NATIVE_SCRIPTS = 1;
@@ -135,56 +140,76 @@ public final class DijkstraWitnessSet {
    * Read one native script in full (iteratively, CBOR-DEPTH) and report whether it contains a tag-6
    * {@code script_require_guard} arm. Always consumes the whole script — including the credential
    * of any guard arm — so the reader stays aligned.
+   *
+   * <p>Each script head, and each sub-script list, is read in either spelling: {@code
+   * decodeRecordSum "DijkstraNativeScriptRaw"} accepts an indefinite array and needs its break
+   * right after the fields ({@code Dijkstra/Scripts.hs:292-315}, {@code d93c6546}). A frame on the
+   * work stack is one open container: {@code {sub-scripts still to read (-1: indefinite), head
+   * indefinite}}.
    */
   private static boolean scanOneNativeScript(CborReader r) {
     boolean found = false;
-    long pending = 1; // native scripts still to read at the current frontier
-    while (pending > 0) {
-      pending--;
+    Deque<long[]> open = new ArrayDeque<>();
+    boolean readHead = true;
+    while (readHead) {
       if (r.peekMajorType() == 6) {
         r.readTag(); // tolerate an optional set tag before a sub-script list
       }
-      r.readArrayHeader(); // native_script = [tag, ...]
+      boolean headIndef = r.readArrayHeader() < 0; // native_script = [tag, ...]
       long tag = r.readUInt();
+      boolean container = false;
       if (tag == NATIVE_SCRIPT_REQUIRE_GUARD_TAG) {
         r.skipValue(); // script_require_guard = [6, credential] — consume the credential
         found = true;
       } else if (tag == 0) {
         r.skipValue(); // script_pubkey = [0, addr_keyhash]
-      } else if (tag == 1 || tag == 2) {
-        pending += childCount(r); // script_all / script_any = [t, [* native_script]]
-      } else if (tag == 3) { // script_n_of_k = [3, n, [* native_script]]
-        r.readInt(); // threshold n is int64 (script_n_of_k CDDL); readUInt would reject a legal
-        // negative m (major 1) -> reject-valid. Value discarded here (scan only); Conway evaluates it.
-        pending += childCount(r);
+      } else if (tag == 1 || tag == 2 || tag == 3) {
+        if (tag == 3) {
+          r.readInt(); // threshold n is int64 (script_n_of_k CDDL); readUInt would reject a legal
+          // negative m (major 1) -> reject-valid. Value discarded here (scan only); Conway
+          // evaluates it.
+        }
+        if (r.peekMajorType() == 6) {
+          r.readTag(); // optional 258 set tag on the sub-script list
+        }
+        open.push(new long[] {r.readArrayHeader(), headIndef ? 1 : 0});
+        container = true;
       } else if (tag == 4 || tag == 5) {
         r.readUInt(); // invalid_before / invalid_hereafter = [t, slot]
       }
-      // Any other tag (including a huge uint that is NOT the guard arm) is malformed; let the Conway
-      // decode report it. Not consuming it here keeps the scan total — recognition never throws on a
+      // Any other tag (including a huge uint that is NOT the guard arm) is malformed; let the
+      // Conway
+      // decode report it. Not consuming it here keeps the scan total — recognition never throws on
+      // a
       // shape it does not own, it just reports NONE.
+      if (!container && headIndef) {
+        requireBreak(r); // a leaf's own break follows its fields at once
+      }
+      // Unwind the finished sub-script lists, then open the next sub-script, if any.
+      readHead = false;
+      while (!open.isEmpty()) {
+        long[] frame = open.peek();
+        if (frame[0] < 0 ? r.tryReadBreak() : frame[0] == 0) {
+          open.pop(); // this container's list is done: its own break (if indefinite) is next
+          if (frame[1] == 1) {
+            requireBreak(r);
+          }
+          continue;
+        }
+        if (frame[0] > 0) {
+          frame[0]--;
+        }
+        readHead = true;
+        break;
+      }
     }
     return found;
   }
 
-  /**
-   * Read a sub-script list header (tolerating a 258 set tag) and return its element count (>=0).
-   */
-  private static long childCount(CborReader r) {
-    if (r.peekMajorType() == 6) {
-      r.readTag();
+  private static void requireBreak(CborReader r) {
+    if (!r.tryReadBreak()) {
+      throw new CborException("excess terms in an indefinite-length record");
     }
-    long n = r.readArrayHeader();
-    if (n < 0) {
-      // An indefinite sub-script list cannot be counted up-front; consume it fully here, scanning
-      // each child, and contribute nothing to `pending`. (Indefinite native-script lists are not a
-      // real wire shape — sets are definite — but the scan stays total.)
-      while (!r.tryReadBreak()) {
-        scanOneNativeScript(r);
-      }
-      return 0;
-    }
-    return n;
   }
 
   /**
@@ -199,9 +224,11 @@ public final class DijkstraWitnessSet {
       long i = 0;
       while (indef ? !r.tryReadBreak() : i < n) {
         i++;
-        r.readArrayHeader(); // key: [tag, index]
+        StrictCborReader sr = new StrictCborReader(r);
+        boolean keyIndef = sr.readRecordHeader(2); // key: [tag, index], either spelling
         long tag = r.readUInt();
         r.readUInt(); // index
+        sr.readRecordEnd(keyIndef);
         r.skipValue(); // value: [data, ex_units]
         if (tag == REDEEMER_TAG_GUARDING) {
           return true;
@@ -218,11 +245,13 @@ public final class DijkstraWitnessSet {
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
-      r.readArrayHeader(); // [tag, index, data, ex_units]
+      StrictCborReader sr = new StrictCborReader(r);
+      boolean indefRedeemer = sr.readRecordHeader(4); // [tag, index, data, ex_units]
       long tag = r.readUInt();
       r.readUInt(); // index
       r.skipValue(); // data
       r.skipValue(); // ex_units
+      sr.readRecordEnd(indefRedeemer);
       if (tag == REDEEMER_TAG_GUARDING) {
         return true;
       }
