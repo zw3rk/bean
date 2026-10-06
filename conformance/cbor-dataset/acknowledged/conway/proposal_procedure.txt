@@ -1,0 +1,17 @@
+# Acknowledged divergences of conway/proposal_procedure.
+# sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
+proposal_procedure/invalid-zap-0/00003-559c16e4fa3bdce2	REJECT	ACCEPT	-	UNTRIAGED
+proposal_procedure/invalid-zap-0/00004-e47695f1d6e2b281	REJECT	ACCEPT	-	UNTRIAGED
+proposal_procedure/invalid-zap-0/00053-9c60da98cfb1e9ac	REJECT	ACCEPT	-	UNTRIAGED
+proposal_procedure/invalid-zap-0/00056-faa0b80937af0be2	REJECT	ACCEPT	-	UNTRIAGED
+proposal_procedure/invalid-zap-0/00084-17d063d15381a3e8	REJECT	ACCEPT	-	UNTRIAGED
+proposal_procedure/invalid-zap-0/00095-411d1ca744a297d2	REJECT	ACCEPT	-	UNTRIAGED
+proposal_procedure/invalid-zap-1/00040-3995f35a7cb5857b	REJECT	ACCEPT	-	UNTRIAGED
+proposal_procedure/invalid-zap-1/00053-340973d8ebe154e6	REJECT	ACCEPT	-	UNTRIAGED
+proposal_procedure/invalid-zap-1/00066-d3520ce331012219	REJECT	ACCEPT	-	UNTRIAGED
+proposal_procedure/invalid-zap-1/00070-90660cc268b188f6	REJECT	ACCEPT	-	UNTRIAGED
+proposal_procedure/invalid-zap-2/00032-879e71d38c82c28b	REJECT	ACCEPT	-	UNTRIAGED
+proposal_procedure/invalid-zap-3/00070-0f30c3037740b6e3	REJECT	ACCEPT	-	UNTRIAGED
+proposal_procedure/valid/00001-69af1f2d1f177098	ACCEPT	REJECT	-	UNTRIAGED
+proposal_procedure/valid/00002-be01f2844ba62655	ACCEPT	REJECT	-	UNTRIAGED
+proposal_procedure/valid/00003-324bed419ff4cae5	ACCEPT	REJECT	-	UNTRIAGED

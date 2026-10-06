@@ -1,0 +1,4 @@
+# Acknowledged divergences of conway/auxiliary_data.
+# sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
+auxiliary_data/valid/00003-a457defa17a4ecca	ACCEPT	REJECT	-	UNTRIAGED
+auxiliary_data/valid/00025-756519256dadb3b0	ACCEPT	REJECT	-	UNTRIAGED
