@@ -1,3 +1,0 @@
-# Acknowledged divergences of conway/transaction_witness_set.
-# sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
-transaction_witness_set/invalid-zap-3/00062-56c87c33e81bc273	REJECT	ACCEPT	-	UNTRIAGED

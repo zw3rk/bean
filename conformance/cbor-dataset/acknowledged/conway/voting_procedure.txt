@@ -1,25 +1,7 @@
 # Acknowledged divergences of conway/voting_procedure.
 # sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
-voting_procedure/invalid-zap-0/00021-e96855d871d86366	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedure/invalid-zap-0/00043-35bffd1cc3763117	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedure/invalid-zap-0/00044-142814707f519fbd	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedure/invalid-zap-0/00055-94072d80c4766f50	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedure/invalid-zap-0/00057-827885aa82cc4ef2	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedure/invalid-zap-0/00061-718cafc18c669f8d	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedure/invalid-zap-0/00064-e5a060f42e7fe28e	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedure/invalid-zap-1/00012-43b9d6fcadbd579d	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedure/invalid-zap-1/00020-d7ed611a141691e8	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedure/invalid-zap-1/00022-8dc640773cd9dcca	REJECT	ACCEPT	-	UNTRIAGED
 voting_procedure/invalid-zap-1/00024-09ad2ae4ae101979	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedure/invalid-zap-1/00033-f0a6ae2a223023ca	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedure/invalid-zap-1/00059-4666c21319386740	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedure/invalid-zap-1/00070-b0737b46c463d969	REJECT	ACCEPT	-	UNTRIAGED
 voting_procedure/invalid-zap-1/00071-f77d3ffb308ff910	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedure/invalid-zap-1/00076-28a081735cdaa84d	REJECT	ACCEPT	-	UNTRIAGED
 voting_procedure/invalid-zap-1/00084-a118f041a54d34bd	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedure/invalid-zap-1/00087-04807abadb168dbb	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedure/invalid-zap-1/00093-f3e30d28506bce7c	REJECT	ACCEPT	-	UNTRIAGED
 voting_procedure/invalid-zap-2/00017-ed0558fe6915a11c	REJECT	ACCEPT	-	UNTRIAGED
 voting_procedure/invalid-zap-2/00059-3fcea0385363b939	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedure/invalid-zap-2/00067-5689e8dc7a7197c3	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedure/invalid-zap-2/00085-8a9b17facca57128	REJECT	ACCEPT	-	UNTRIAGED

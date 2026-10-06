@@ -204,33 +204,38 @@ the sample embedded in the smallest standalone transaction that reaches its deco
 `ConwayCborDatasetMappings`; a sample with a byte after the item is rejected by the mapping.
 Zap columns are agreements out of the samples present (a rule can lack a severity).
 
+Chunked (indefinite-length) byte and text strings are refused below decoder version 12 in every
+typed position of a transaction part (`TxPartGrammar`, as cardano-ledger-binary's `decodeBytes`,
+`decodeByteArray` and `decodeString`), except in Plutus Data and metadata. This cleared 515 Conway
+entries (`conway-chunked-strings-accepted`); the rest of the zap columns are other causes.
+
 | Rule | State | valid | zap-0 | zap-1..3 | CRASH | Notes |
 |---|---|---|---|---|---|---|
 | `auxiliary_data` | `ROUND_TRIP` (hashed: stored `rawAuxiliaryData`) | 47/49 | 51/51 | 300/300 | 0 | the 2 refused valid samples use the ordinary indefinite `[metadata, scripts]` record, refused below decoder version 12 (`TxAuxDataGrammar`) |
 | `block` | `DECODE_ONLY` (no valid sample) | 0/0 | 39/100 | 140/300 | 221 | 221 `ArrayIndexOutOfBoundsException`. Trigger: all 221 start with `0x9f`, an indefinite-length block array; `BlockView.decode` reads `elements = -1`, its segment loop (`for (i = 1; i < elements; ...)`) adds nothing, and `ConwayBlockBody.decode` indexes the empty segment list. 47 carry `StrictBlockVectorCheck.java:109` <- `ConwayBlockBody.java:341`; 174 have no stack trace in the report (JVM fast-throw). Reachability through BlockFetch is NOT PROVEN either way and not traced (see the Dijkstra block row); triage must treat these 221 samples as reachable until it is |
-| `certificate` | `DECODE_ONLY` (no encoder) | 15/35 | 38/65 | 293/300 | 0 | the 20 refused valid samples are indefinite-length certificates: the break is never consumed (`trailing bytes after transaction_body`) |
+| `certificate` | `DECODE_ONLY` (no encoder) | 15/35 | 65/65 | 300/300 | 0 | the 20 refused valid samples are indefinite-length certificates: the break is never consumed (`trailing bytes after transaction_body`) |
 | `cost_models` | `ROUND_TRIP` (`CostModels.encodeCbor`) | 100/100 | 0/0 | 0/0 | 0 | not the wire entry point: a transaction keeps cost_models raw inside `protocol_param_update`; `CostModels.decode` is the typed reader of `SnapshotLoader.java:271` and node-app `PreConwayPParamUpdate.java:187`. Through the wire (`{18: sample}` in a parameter change) all 100 are accepted and `StockShapes.COST_MODELS` re-encodes all 100 equal, so the baseline does not depend on the choice. No rejected sample exists |
-| `credential` | `ROUND_TRIP` (`StockShapes.CREDENTIAL`) | 50/50 | 0/50 | 100/100 | 0 | bean accepts every generator credential the reference rejects |
-| `datum_option` | `DECODE_ONLY` (only encoder is inside `StockTxOut.encode`, exercised by `transaction_output`) | 30/55 | 25/45 | 199/300 | 0 | the 25 refused valid samples are indefinite-length (`must be a 2-element array, got -1`) |
-| `drep` | `DECODE_ONLY` (encoder is node-app `StakingQueryCodec.writeDRep`, unreachable from ledger-conway tests) | 29/60 | 21/40 | 100/100 | 0 | the 31 refused valid samples are indefinite-length |
-| `gov_action` | `ROUND_TRIP` (`StockShapes.GOV_ACTION`) | 10/33 | 56/67 | 293/300 | 0 | the 23 refused valid samples are indefinite-length |
+| `credential` | `ROUND_TRIP` (`StockShapes.CREDENTIAL`) | 50/50 | 50/50 | 100/100 | 0 | the 50 unmutated generator credentials the reference rejects hold a chunked string, refused below decoder version 12 (`TxPartGrammar`, `CborReader.skipValueDefiniteStrings`) |
+| `datum_option` | `DECODE_ONLY` (only encoder is inside `StockTxOut.encode`, exercised by `transaction_output`) | 30/55 | 45/45 | 257/300 | 0 | the 25 refused valid samples are indefinite-length (`must be a 2-element array, got -1`) |
+| `drep` | `DECODE_ONLY` (encoder is node-app `StakingQueryCodec.writeDRep`, unreachable from ledger-conway tests) | 29/60 | 40/40 | 100/100 | 0 | the 31 refused valid samples are indefinite-length |
+| `gov_action` | `ROUND_TRIP` (`StockShapes.GOV_ACTION`) | 10/33 | 67/67 | 298/300 | 0 | the 23 refused valid samples are indefinite-length |
 | `header` | `ROUND_TRIP` (hashed: `rawHeader`) | 0/0 | 0/100 | 139/300 | 0 | bean accepts all 100 generator headers the reference rejects |
 | `header_body` | `DECODE_ONLY` (no valid sample) | 0/0 | 0/100 | 143/300 | 0 | as `header`. `BlockHeader.decodeConway` skips vrf_vkey, the VRF proof, hot_vkey, kes_period and sigma; consensus `PraosHeader.decode` reads them but is unreachable from ledger-conway tests: triage must check `PraosHeader.decode` before treating these 518 divergences (`header`, `header_body`) as fork risks |
-| `native_script` | `ROUND_TRIP` (hashed: `rawScript`) | 41/46 | 23/54 | 166/300 | 0 | the 5 refused valid samples are indefinite-length |
+| `native_script` | `ROUND_TRIP` (hashed: `rawScript`) | 41/46 | 54/54 | 266/300 | 0 | the 5 refused valid samples are indefinite-length |
 | `plutus_data` | `ROUND_TRIP` (hashed, stored bytes) | 100/100 | - | 0/300 | 0 | CBD0 |
-| `proposal_procedure` | `ROUND_TRIP` (`StockShapes.PROPOSAL_PROCEDURE`) | 0/3 | 91/97 | 294/300 | 0 | the 3 valid samples hold an indefinite-length `gov_action` |
-| `protocol_param_update` | `ROUND_TRIP` (`StockShapes.PPARAMS_UPDATE`) | 14/14 | 86/86 | 254/300 | 0 | the update is kept raw; its typed read is `EnactedParamUpdate` at enactment, which cannot refuse a block |
+| `proposal_procedure` | `ROUND_TRIP` (`StockShapes.PROPOSAL_PROCEDURE`) | 0/3 | 97/97 | 297/300 | 0 | the 3 valid samples hold an indefinite-length `gov_action` |
+| `protocol_param_update` | `ROUND_TRIP` (`StockShapes.PPARAMS_UPDATE`) | 14/14 | 86/86 | 255/300 | 0 | the update is kept raw; its typed read is `EnactedParamUpdate` at enactment, which cannot refuse a block |
 | `redeemer` | `DECODE_ONLY` (no encoder) | 47/47 | 53/53 | 219/300 | 0 | |
 | `redeemers` | `ROUND_TRIP` (hashed: `ScriptIntegrity.witnessPieces`) | 2/2 | 97/98 | 292/300 | 0 | |
-| `relay` | `ROUND_TRIP` (`StockShapes.RELAY`) | 26/47 | 23/53 | 243/300 | 0 | the 21 refused valid samples are indefinite-length |
+| `relay` | `ROUND_TRIP` (`StockShapes.RELAY`) | 26/47 | 53/53 | 276/300 | 0 | the 21 refused valid samples are indefinite-length |
 | `script` | `DECODE_ONLY` (only encoder is inside `StockTxOut.encode`, exercised by `transaction_output`) | 89/89 | 0/11 | 0/300 | 0 | `decodeReferenceScript` accepts anything (`RefScript.NONE` on a malformed script) |
 | `transaction` | `DECODE_ONLY` (no valid sample) | 0/0 | 100/100 | 300/300 | 0 | |
 | `transaction_body` | `ROUND_TRIP` (hashed: `rawBody`; no valid sample today) | 0/0 | 100/100 | 300/300 | 0 | |
-| `transaction_input` | `DECODE_ONLY` (no encoder) | 31/50 | 28/50 | 195/200 | 0 | the 19 refused valid samples are indefinite-length |
-| `transaction_output` | `ROUND_TRIP` (`StockTxOut.encode`) | 19/26 | 43/74 | 278/300 | 0 | the 7 refused valid samples hold an indefinite-length `datum_option` |
-| `transaction_witness_set` | `ROUND_TRIP` (hashed: `rawWitnessSet`; no valid sample today) | 0/0 | 100/100 | 299/300 | 0 | |
-| `value` | `ROUND_TRIP` (`MaryValueEncoder`) | 31/53 | 23/47 | 300/300 | 0 | CBD0: a coin of 2^63 or more re-encodes wrong (signed `long`) |
-| `voting_procedure` | `DECODE_ONLY` (no encoder) | 7/7 | 86/93 | 284/300 | 0 | |
+| `transaction_input` | `DECODE_ONLY` (no encoder) | 31/50 | 50/50 | 198/200 | 0 | the 19 refused valid samples are indefinite-length |
+| `transaction_output` | `ROUND_TRIP` (`StockTxOut.encode`) | 19/26 | 74/74 | 293/300 | 0 | the 7 refused valid samples hold an indefinite-length `datum_option` |
+| `transaction_witness_set` | `ROUND_TRIP` (hashed: `rawWitnessSet`; no valid sample today) | 0/0 | 100/100 | 300/300 | 0 | |
+| `value` | `ROUND_TRIP` (`MaryValueEncoder`) | 31/53 | 47/47 | 300/300 | 0 | CBD0: a coin of 2^63 or more re-encodes wrong (signed `long`) |
+| `voting_procedure` | `DECODE_ONLY` (no encoder) | 7/7 | 93/93 | 295/300 | 0 | |
 
 HANG: 0 on every rule. `ROUND_TRIP` through a `StockShapes` shape or `StockTxOut` re-encodes the
 sample bytes itself after the wire decoder accepted them; an encoder refusal returns no bytes

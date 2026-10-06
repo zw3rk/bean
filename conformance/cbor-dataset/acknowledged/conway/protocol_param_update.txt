@@ -1,6 +1,5 @@
 # Acknowledged divergences of conway/protocol_param_update.
 # sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
-protocol_param_update/invalid-zap-1/00003-c132e88ff1277d9d	REJECT	ACCEPT	-	UNTRIAGED
 protocol_param_update/invalid-zap-1/00009-05b5a3dfde753cfd	REJECT	ACCEPT	-	UNTRIAGED
 protocol_param_update/invalid-zap-1/00012-98b932d4309cfb8e	REJECT	ACCEPT	-	UNTRIAGED
 protocol_param_update/invalid-zap-1/00018-dab52bfbebccfbc2	REJECT	ACCEPT	-	UNTRIAGED
