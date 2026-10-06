@@ -109,7 +109,8 @@ final class ConwayOutputCodec {
               // BEAN-AR-20260818-12: charge the WHOLE inner payload rather than zero. Falling back
               // to 0 was a fee bypass — the TX-3 reference-script surcharge is levied on real bytes
               // the transaction carries, so a peer that made the inner structure unparseable paid
-              // nothing for them. Over-charging on an unparseable body is the safe direction (it can
+              // nothing for them. Over-charging on an unparseable body is the safe direction (it
+              // can
               // only refuse an underpaying tx, never admit one), and it is unreachable in practice
               // now that decodeReferenceScript rejects a malformed outer shape outright.
               size[0] = (int) inner.byteSize();
@@ -157,13 +158,16 @@ final class ConwayOutputCodec {
     // Both the arity and the tag domain are part of it. Accepting `[5, <arbitrary>]` as an inline
     // datum — or a 3-element array — admits an output the network rejects, on a field the peer
     // controls, which is an accept-vs-reject divergence rather than mere leniency.
-    long arity = r.readArrayHeader(); // [tag, value]
-    if (arity != 2) {
+    // Either spelling, as decodeRecordSum "Datum" / Summands "Datum" (Plutus/Data.hs:303-319): a
+    // definite header must declare 2 elements, an indefinite one must break right after them.
+    long arity = r.readArrayHeader(); // [tag, value]; -1 => indefinite
+    if (arity >= 0 && arity != 2) {
       throw new IllegalStateException("datum_option must be a 2-element array, got " + arity);
     }
     long tag = r.readUInt();
     if (tag != 0 && tag != 1) {
-      throw new IllegalStateException("datum_option tag must be 0 (hash) or 1 (inline), got " + tag);
+      throw new IllegalStateException(
+          "datum_option tag must be 0 (hash) or 1 (inline), got " + tag);
     }
     if (tag == 0) {
       byte[] datumHash = bytes(r.readByteString());
@@ -173,10 +177,12 @@ final class ConwayOutputCodec {
         throw new IllegalStateException(
             "output datum hash must be 32 bytes (hash32), got " + datumHash.length);
       }
+      RecordFraming.end(r, arity, 2);
       return new Transaction.Output.OutputDatum(datumHash, null);
     }
     // tag 1: inline datum, wrapped #6.24(bytes .cbor plutus_data); unwrap to the inner plutus_data.
     byte[] inline = r.peekMajorType() == 6 ? bytes(r.readCborInCbor()) : bytes(r.readRawItem());
+    RecordFraming.end(r, arity, 2);
     return new Transaction.Output.OutputDatum(null, inline);
   }
 
@@ -265,8 +271,8 @@ final class ConwayOutputCodec {
    * <p>The rule is the decoder's, not the CDDL's. Conway and Dijkstra both reuse {@code
    * BabbageTxOut} ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxOut.hs:29}), and {@code
    * decodeTxOut} (cardano-ledger {@code a8202cd7f3}, {@code
-   * eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:610-665}) selects between two engines that
-   * agree on both points: {@code bodyFields n = invalidField n} / {@code decoderByKey … _ ->
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:610-665}) selects between two engines
+   * that agree on both points: {@code bodyFields n = invalidField n} / {@code decoderByKey … _ ->
    * Nothing} reject an unknown key, and {@code requiredFields = [(0, "addr"), (1, "val")]} fails a
    * body missing either. The table has been 0..3 since Babbage and no later era widens it.
    */
@@ -296,8 +302,7 @@ final class ConwayOutputCodec {
             }
           });
       if (address[0] == null) {
-        throw new IllegalStateException(
-            "transaction_output is missing the required key 0 (addr)");
+        throw new IllegalStateException("transaction_output is missing the required key 0 (addr)");
       }
       if (value[0] == null) {
         throw new IllegalStateException("transaction_output is missing the required key 1 (val)");
@@ -322,7 +327,14 @@ final class ConwayOutputCodec {
     Transaction.Value value =
         decodeValue(new CborReader(MemorySegment.ofArray(rawValue)), preConway);
     Transaction.Output.OutputDatum datum = null;
-    if (len > 2) {
+    if (len < 0) {
+      // Indefinite: upstream's oldTxOut (Babbage/TxOut.hs:546-583, a8202cd7f3) reads the datum hash
+      // iff decodeBreakOr finds no break after the value, then needs the break to close the array.
+      if (!r.tryReadBreak()) {
+        datum = new Transaction.Output.OutputDatum(bytes(r.readByteString()), null);
+        RecordFraming.end(r, len, 3);
+      }
+    } else if (len > 2) {
       datum = new Transaction.Output.OutputDatum(bytes(r.readByteString()), null);
       for (long i = 3; i < len; i++) {
         r.skipValue();
@@ -335,8 +347,8 @@ final class ConwayOutputCodec {
    * D-TXOUT: the {@code [coin, multiasset]} pair's arity is exactly 2 upstream and was unchecked
    * here. {@code decodeValuePair} ({@code eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:306-318})
    * is {@code decodeRecordNamed "MaryValue" (const 2)} at decoder version 12 and {@code decode $
-   * RecD MaryValue <! From <! D (decodeMultiAsset …)} below it, and {@code decodeCount (RecD cn) n =
-   * decodeRecordNamed "RecD" (const n) …} — so both paths run {@code matchSize} against 2.
+   * RecD MaryValue <! From <! D (decodeMultiAsset …)} below it, and {@code decodeCount (RecD cn) n
+   * = decodeRecordNamed "RecD" (const n) …} — so both paths run {@code matchSize} against 2.
    *
    * <p>{@code decodeRecordNamed} reads {@code decodeListLenOrIndef}: a definite length must equal
    * 2, and an <b>indefinite</b> array must break immediately after the second element ("Excess
