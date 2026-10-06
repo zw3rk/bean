@@ -18,6 +18,8 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.TxEnvelope;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.testkit.cbordataset.EraContext;
 import com.zw3rk.bean.testkit.cbordataset.RuleMapping;
 import java.lang.foreign.MemorySegment;
@@ -77,27 +79,28 @@ final class ConwayCborDatasetMappings {
     m.add(RuleMapping.unmapped("transaction_input", PENDING));
     m.add(RuleMapping.unmapped("transaction_output", PENDING));
     m.add(RuleMapping.unmapped("transaction_witness_set", PENDING));
-    m.add(value());
+    m.add(value(pv));
     m.add(RuleMapping.unmapped("voting_procedure", PENDING));
     return m;
   }
 
   /**
-   * {@code plutus_data}: DECODE_ONLY, bytes hashed. bean has no Plutus {@code Data} type on the
-   * ledger side: a datum in a witness set is kept as the verbatim bytes of its CBOR item ({@code
-   * WitnessSet.plutusDatums}, "raw CBOR Plutus Data"), exactly like the reference's memoized bytes,
-   * so there is no encoder and a "re-encoding" would be the input compared with itself. The entry
-   * point is the witness-set decoder the wire uses ({@code ConwayTx.decodeWitnessSet}, key 4 {@code
-   * [* plutus_data]}); the sample is wrapped as {@code {4: [sample]}}.
+   * {@code plutus_data}: ROUND_TRIP, bytes hashed (exact comparison, no normalisation). bean has no
+   * Plutus {@code Data} type on the ledger side and so no encoder; what it keeps is the datum's
+   * stored bytes, sliced from {@code TxPartGrammar.normalize(..)} output ({@code
+   * ConwayTx.decodeWitnessSet}, :1608) as the raw item ({@code ConwayTx.java:1782-1783}, {@code
+   * WitnessSet.plutusDatums}), and those stored bytes are what bean hashes. They are the
+   * "re-encoding" compared with the reference, so a slicing or normalising fault shows as a
+   * divergence. The decoder validates nothing of the item beyond its CBOR framing ({@code
+   * PlutusDataValidator} is used only for flat {@code con data} constants, {@code
+   * UplcFlatDecoder.java:579}). The entry point is the witness-set decoder the wire uses (key 4
+   * {@code [* plutus_data]}); the sample is wrapped as {@code {4: [sample]}}.
    */
   private static RuleMapping plutusData(int protocolMajor) {
-    return RuleMapping.decodeOnly(
+    return RuleMapping.roundTrip(
         "plutus_data",
         "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayTx.java:1608"
             + " (decodeWitnessSet, case 4 at :1782)",
-        "bean keeps a datum as the verbatim bytes of its CBOR item (WitnessSet.plutusDatums), so it"
-            + " has no encoder; the exact-bytes comparison of a hashed rule would compare the input"
-            + " with itself",
         input -> {
           byte[] wrapped = new byte[input.length + 3];
           wrapped[0] = (byte) 0xa1; // {
@@ -109,31 +112,56 @@ final class ConwayCborDatasetMappings {
           if (datums.size() != 1 || datums.get(0).length != input.length) {
             throw new IllegalStateException("bytes after the plutus_data item");
           }
-          return null;
+          return datums.get(0);
         },
         REJECTS);
   }
 
   /**
-   * {@code value}: ROUND_TRIP. bean decodes a {@code value} only inside a transaction output, so
-   * the sample is embedded as the second element of a legacy array output {@code [h'', value]} and
-   * decoded by the TxOut decoder every block output goes through ({@code
-   * ConwayOutputCodec.decodeSizedOutput}, Conway-strict). Its re-encoding is {@link
-   * MaryValueEncoder}, bean's byte-identical encoder of the reference's {@code EncCBOR MaryValue}.
+   * {@code value}: ROUND_TRIP. bean decodes a {@code value} only inside a transaction output of a
+   * body, so the sample is embedded in the smallest body, {@code {1: [[h'', value]]}}, and run the
+   * way production sequences it:
+   *
+   * <ol>
+   *   <li>the framing gate at the report's decoder version, {@code TxPartGrammar.check(body, BODY,
+   *       TxEnvelope.decoderVersionFor(protocol))} (block path: {@code ConwayBlockBody.java:343}
+   *       {@code TxPartGrammar.items(.., Part.BODY, decoderVersion)}; wire path: {@code
+   *       ConwayTx.java:136} -> {@code TxEnvelope.java:181} {@code TxPartGrammar.readPart}). Below
+   *       decoder version 12 it refuses the ordinary indefinite {@code [coin, multiasset]} record
+   *       ({@code Excess terms in array}) that a bare TxOut decoder would accept;
+   *   <li>{@code TxPartGrammar.normalize(body, BODY)}, the bytes every later decoder reads;
+   *   <li>the TxOut decoder every block output goes through, {@code
+   *       ConwayOutputCodec.decodeSizedOutput} ({@code ConwayOutputCodec.java:125}, value arm
+   *       {@code decodeValue} at :346), on that normalized body.
+   * </ol>
+   *
+   * Its re-encoding is {@link MaryValueEncoder}, bean's byte-identical encoder of the reference's
+   * {@code EncCBOR MaryValue}.
    */
-  private static RuleMapping value() {
+  private static RuleMapping value(int protocolMajor) {
+    int decoderVersion = TxEnvelope.decoderVersionFor(protocolMajor);
     return RuleMapping.roundTrip(
         "value",
         "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayOutputCodec.java:125"
-            + " (decodeSizedOutput; the value arm is decodeValue at :346)",
+            + " (decodeSizedOutput) behind the production gate"
+            + " cbor/src/main/java/com/zw3rk/bean/cbor/TxPartGrammar.java:155 (check), as"
+            + " ConwayBlockBody.java:343",
         input -> {
-          byte[] wrapped = new byte[input.length + 2];
-          wrapped[0] = (byte) 0x82; // [
-          wrapped[1] = 0x40; //   h'' (the address, not examined here)
-          System.arraycopy(input, 0, wrapped, 2, input.length);
-          CborReader outer = new CborReader(MemorySegment.ofArray(wrapped));
-          Transaction.Output out = ConwayOutputCodec.decodeSizedOutput(outer, false);
-          if (outer.hasRemaining()) {
+          byte[] body = new byte[input.length + 5];
+          body[0] = (byte) 0xa1; // { one entry
+          body[1] = 0x01; //   1: outputs
+          body[2] = (byte) 0x81; //   [ one output
+          body[3] = (byte) 0x82; //     [
+          body[4] = 0x40; //       h'' (the address, not examined here)
+          System.arraycopy(input, 0, body, 5, input.length);
+          TxPartGrammar.check(body, TxPartGrammar.Part.BODY, decoderVersion);
+          byte[] normalized = TxPartGrammar.normalize(body, TxPartGrammar.Part.BODY);
+          CborReader r = new CborReader(MemorySegment.ofArray(normalized));
+          r.readMapHeader();
+          r.readUInt();
+          r.readArrayHeader();
+          Transaction.Output out = ConwayOutputCodec.decodeSizedOutput(r, false);
+          if (r.hasRemaining()) {
             throw new IllegalStateException("bytes after the value item");
           }
           return MaryValueEncoder.encode(out.value());
