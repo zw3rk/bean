@@ -614,11 +614,12 @@ final class SinglePeerValidationWindowTest {
     return new CborWriter()
         .writeArrayHeader(2)
         .writeUInt(BlockView.CONWAY_BLOCK)
-        .writeArrayHeader(4)
+        .writeArrayHeader(5)
         .writeEncoded(header)
         .writeArrayHeader(0)
         .writeArrayHeader(0)
         .writeMapHeader(0)
+        .writeArrayHeader(0) // invalid_transactions
         .toByteArray();
   }
 

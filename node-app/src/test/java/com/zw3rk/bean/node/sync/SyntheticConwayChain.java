@@ -84,11 +84,12 @@ public final class SyntheticConwayChain {
     return new CborWriter()
         .writeArrayHeader(2)
         .writeUInt(Era.CONWAY.blockArm()) // 7 — the cardanoBlock arm (one above the ns8 index 6)
-        .writeArrayHeader(4)
+        .writeArrayHeader(5)
         .writeEncoded(header(blockNo, slot, prevHash, vrf, issuer, opcertCounter))
         .writeArrayHeader(0) // transaction bodies
         .writeArrayHeader(0) // transaction witness sets
         .writeMapHeader(0) // auxiliary data
+        .writeArrayHeader(0) // invalid_transactions
         .toByteArray();
   }
 

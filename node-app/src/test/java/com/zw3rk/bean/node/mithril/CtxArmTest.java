@@ -56,13 +56,14 @@ final class CtxArmTest {
         new CborWriter()
             .writeArrayHeader(2)
             .writeUInt(BlockView.CONWAY_BLOCK)
-            .writeArrayHeader(4)
+            .writeArrayHeader(5)
             .writeEncoded(
                 SyntheticConwayChain.header(
                     blockNo, 100L + blockNo, prevHash, (int) blockNo + 1, ISSUER, 0))
             .writeArrayHeader(0)
             .writeArrayHeader(0)
             .writeMapHeader(0)
+            .writeArrayHeader(0) // invalid_transactions
             .toByteArray();
     BlockHeader header = BlockView.decode(raw).header();
     byte[] storedHeader =
