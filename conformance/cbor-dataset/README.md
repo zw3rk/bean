@@ -212,7 +212,7 @@ entries (`conway-chunked-strings-accepted`); the rest of the zap columns are oth
 | Rule | State | valid | zap-0 | zap-1..3 | CRASH | Notes |
 |---|---|---|---|---|---|---|
 | `auxiliary_data` | `ROUND_TRIP` (hashed: stored `rawAuxiliaryData`) | 47/49 | 51/51 | 300/300 | 0 | the 2 refused valid samples use the ordinary indefinite `[metadata, scripts]` record, refused below decoder version 12 (`TxAuxDataGrammar`) |
-| `block` | `DECODE_ONLY` (no valid sample) | 0/0 | 39/100 | 140/300 | 221 | 221 `ArrayIndexOutOfBoundsException`. Trigger: all 221 start with `0x9f`, an indefinite-length block array; `BlockView.decode` reads `elements = -1`, its segment loop (`for (i = 1; i < elements; ...)`) adds nothing, and `ConwayBlockBody.decode` indexes the empty segment list. 47 carry `StrictBlockVectorCheck.java:109` <- `ConwayBlockBody.java:341`; 174 have no stack trace in the report (JVM fast-throw). Reachability through BlockFetch is NOT PROVEN either way and not traced (see the Dijkstra block row); triage must treat these 221 samples as reachable until it is |
+| `block` | `DECODE_ONLY` (no valid sample) | 0/0 | 100/100 | 300/300 | 0 | all 400 samples agree (REJECT). The 221 `ArrayIndexOutOfBoundsException` entries cleared: `BlockView.decode` read an indefinite-length outer block array as an element count of -1; it now reads the era's record (Conway 5 items, then the break for an indefinite array), as upstream `decodeListLikeT` (T2-E). `SegwitBlock.decode` reads an indefinite outer array the same way |
 | `certificate` | `DECODE_ONLY` (no encoder) | 15/35 | 65/65 | 300/300 | 0 | the 20 refused valid samples are indefinite-length certificates: the break is never consumed (`trailing bytes after transaction_body`) |
 | `cost_models` | `ROUND_TRIP` (`CostModels.encodeCbor`) | 100/100 | 0/0 | 0/0 | 0 | not the wire entry point: a transaction keeps cost_models raw inside `protocol_param_update`; `CostModels.decode` is the typed reader of `SnapshotLoader.java:271` and node-app `PreConwayPParamUpdate.java:187`. Through the wire (`{18: sample}` in a parameter change) all 100 are accepted and `StockShapes.COST_MODELS` re-encodes all 100 equal, so the baseline does not depend on the choice. No rejected sample exists |
 | `credential` | `ROUND_TRIP` (`StockShapes.CREDENTIAL`) | 50/50 | 50/50 | 100/100 | 0 | the 50 unmutated generator credentials the reference rejects hold a chunked string, refused below decoder version 12 (`TxPartGrammar`, `CborReader.skipValueDefiniteStrings`) |
@@ -247,14 +247,14 @@ CBD0 recorded.
 
 All 31 rules are mapped (none `UNMAPPED`). Numbers are `agree/total` per directory, from `make
 cbor-dataset-check`; every divergence is `UNTRIAGED` in `acknowledged/dijkstra/<rule>.txt`. `CRASH`
-and `HANG` are listed separately: 162 `CRASH` (all `block`), 0 `HANG`.
+and `HANG` are listed separately: 0 `CRASH`, 0 `HANG`.
 
 | Rule | State | valid | zap-0 | zap-1 | zap-2 | zap-3 | Crash | Notes |
 |---|---|---|---|---|---|---|---|---|
 | `account_balance_interval` | `DECODE_ONLY` | 60/100 | - | 100/100 | 100/100 | 100/100 | 0 | `account_balance_interval must be a 2-element [lower, upper], got -1` (40): an indefinite-length array |
 | `account_balance_intervals` | `DECODE_ONLY` | 0/100 | - | 100/100 | 100/100 | 100/100 | 0 | 6176 keys are `credential`; W36 wants `reward_account` (d93c6546) so all 100 valid are refused; W35 flips this rule and the one above |
 | `auxiliary_data` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample |
-| `block` | `DECODE_ONLY` | 0/0 | 29/100 | 39/100 | 43/100 | 44/100 | 162 | CRASH x162: an indefinite-length outer `[header, block_body]` array leaves `BlockView.decode` with no body segment and `ConwayBlockBody.decode` throws `ArrayIndexOutOfBoundsException` (`StrictBlockVectorCheck.java:109`); reject-only rule; reachability through BlockFetch is NOT PROVEN either way. What is known: the check order is as follows, `FetchedBlockVerifier.verify` runs `verifyBodyHash` (`FetchedBlockVerifier.java:119`, `:255-270`) and `NodeFollower.java:1702` likewise, before any body decode, and the site is `BlockView.decode:218-232` silently yielding no segments on an indefinite outer array. What is not known: the body hash in the header is chosen by the sender, so an elected block producer may be able to make a body hash match and reach the `ArrayIndexOutOfBoundsException`; what the node does with that exception after `NodeFollower`'s fetch handling is NOT traced. Triage must trace it, and must treat the 162 Dijkstra `block` CRASH samples (and the 221 Conway ones) as reachable until then |
+| `block` | `DECODE_ONLY` | 0/0 | 62/100 | 61/100 | 60/100 | 68/100 | 0 | the 162 `CRASH` entries cleared (T2-E, outer block array read as the era's record): 96 now REJECT as the reference does; 66 zap-0 samples now reach the body decoder and are ACCEPTED, a pre-existing leniency the crash hid (indefinite byte strings and arrays, integers above 2^63, duplicate map keys; recorded `UNTRIAGED`, each marked `exposed by T2-E` in `acknowledged/dijkstra/block.txt`). Reachability through BlockFetch of the old crash was never proven; a block the arity check refuses is reported as an undecodable block by `FetchedBlockVerifier` |
 | `block_body` | `DECODE_ONLY` | 53/100 | - | 47/100 | 56/100 | 51/100 | 0 | 47 valid refused for the outer array arity (`must be a definite 3- or 4-element array`); a transaction bean contains (`decoded() == false`) is production-ACCEPT: 32 valid samples read as agreement although the transaction was not decoded (ids in `reports/CBD-D-contained-valid-block-body.txt`) |
 | `certificate` | `DECODE_ONLY` | 39/100 | - | 97/100 | 99/100 | 100/100 | 0 | refused inside `decodeCertificates`: `trailing bytes after transaction_body` (45), uint/text/null reads in pool metadata and relays |
 | `certificates` | `DECODE_ONLY` | 2/100 | - | 100/100 | 100/100 | 100/100 | 0 | same sites; `expected major type 4 but found major type 7` (37) |
@@ -283,7 +283,7 @@ and `HANG` are listed separately: 162 `CRASH` (all `block`), 0 `HANG`.
 | `voting_procedure` | `DECODE_ONLY` | 100/100 | - | 58/100 | 84/100 | 100/100 | 0 | agrees on every valid sample; 58 zap samples accepted |
 | `voting_procedures` | `DECODE_ONLY` | 3/100 | - | 100/100 | 100/100 | 100/100 | 0 | `unexpected break (0xFF) outside an indefinite-length item` in `collectVotingScriptNeeds` (97) |
 
-Totals: 11,900 samples, ACCEPT 4,125, REJECT 7,613, CRASH 162, HANG 0, divergences 4,287 in 30
+Totals: 11,900 samples, ACCEPT 4,191, REJECT 7,709, CRASH 0, HANG 0, divergences 4,191 in 30
 acknowledged files (`auxiliary_data` has no divergence, so the harness writes no file for it). 1,423 of
 the 2,800 valid samples are refused (1,377) or re-encode differently (46, all `value`). Most refusals are a `CborException`
 from a definite-length read (`expected major type 4 but found major type 7` is a break byte where
