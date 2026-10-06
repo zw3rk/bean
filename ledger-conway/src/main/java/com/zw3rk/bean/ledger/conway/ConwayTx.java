@@ -1549,12 +1549,14 @@ public final class ConwayTx {
     List<Transaction.Input> inputs = new ArrayList<>();
     Set<String> seen =
         new HashSet<>(); // Transaction.Input has reference equality; dedupe on content
+    StrictCborReader sr = new StrictCborReader(r);
     forEachSetItem(
         r,
         () -> {
-          r.readArrayHeader(); // [tx_id, index]
+          boolean indef = sr.readRecordHeader(2); // [tx_id, index]
           byte[] txId = bytes(r.readByteString());
           long index = r.readUInt();
+          sr.readRecordEnd(indef);
           if (seen.add(HexFormat.of().formatHex(txId) + ':' + index)) {
             inputs.add(new Transaction.Input(txId, index));
           }
@@ -1688,10 +1690,12 @@ public final class ConwayTx {
     // duplicate elements — real historical Babbage transactions carry duplicate input array
     // elements — so for a multi-era replay we dedupe (skip the repeat) instead of rejecting.
     Set<String> seen = new HashSet<>();
+    StrictCborReader sr = new StrictCborReader(r);
     forEachSetItem(
         r,
         () -> {
-          r.readArrayHeader(); // [tx_id, index]
+          // decodeRecordNamed "TxIn" (const 2), either spelling (TxIn.hs:126-131, a8202cd7f3).
+          boolean indef = sr.readRecordHeader(2); // [tx_id, index]
           byte[] txId = bytes(r.readByteString());
           // transaction_id is hash32 — exactly 32 bytes. cardano-node's Hash decoder rejects any
           // other length (it does NOT truncate); a wrong-length id is off-grammar and would never
@@ -1704,6 +1708,7 @@ public final class ConwayTx {
                 "transaction_id must be 32 bytes (hash32), got " + txId.length);
           }
           long index = r.readUInt();
+          sr.readRecordEnd(indef);
           if (!seen.add(HexFormat.of().formatHex(txId) + ':' + index)) {
             if (preConway) {
               return; // pre-Conway decodeSet collapses duplicates
