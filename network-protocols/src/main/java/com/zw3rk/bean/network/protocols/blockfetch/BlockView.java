@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols.blockfetch;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.StrictCborReader;
@@ -191,6 +192,18 @@ public record BlockView(
         .toByteArray();
   }
 
+  /** Body segments of a Conway block; the block record has this many plus the header. */
+  private static final int CONWAY_SEGMENTS = 4;
+
+  /** Body segments of bean's legacy segregated Dijkstra ranking block (four Conway + two Leios). */
+  private static final int LEGACY_DIJKSTRA_SEGMENTS = 6;
+
+  private static void requireArity(boolean ok, long elements, String what) {
+    if (!ok) {
+      throw new CborException(what + ": unexpected array length " + elements);
+    }
+  }
+
   /** Decode the era, header, and raw body segments from era-tagged block bytes. */
   public static BlockView decode(byte[] blockBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(blockBytes));
@@ -209,7 +222,7 @@ public record BlockView(
       // header and segregated-witness body segments.
       return new BlockView(era, null, new byte[0], List.of(), blockBytes);
     }
-    long elements = r.readArrayHeader(); // [header, ...body segments] (Conway 4, Dijkstra 6)
+    long elements = r.readArrayHeader(); // [header, ...body segments]; -1 when indefinite
     byte[] headerCbor = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     // WS75 (D-ENV-RECD-QUIRK): a segregated segment ends where the node's decoder ends it, which is
     // not where a structural skip does once a transaction part holds a record framed header-first
@@ -219,16 +232,43 @@ public record BlockView(
     // non-segregated body (one element) is a single Dijkstra item, read whole.
     int decoderVersion =
         era == CONWAY_BLOCK ? CONWAY_DECODER_VERSION : TxPartGrammar.RECORD_FIELDS_INSIDE_VERSION;
-    boolean segregated = elements != 2;
+    // The record arity is the era's, never the walk's: upstream decodeRecordNamed reads exactly
+    // the record's items and, for an indefinite array, then REQUIRES the break (cardano-ledger
+    // a8202cd7f3 Binary/Decoding/Decoder.hs:690-699: definite -> matchSize, indefinite ->
+    // decodeBreakOr else "Excess terms in array"; Conway BlockBody.hs:47-55 const 5, Dijkstra
+    // Block.hs:34-42 const 2). So an indefinite block reads exactly its items then the break, and a
+    // definite one must have an arity the era knows: a short view can never be built.
+    boolean indefinite = elements < 0;
+    int segmentCount;
+    boolean segregated;
+    if (era == CONWAY_BLOCK) {
+      segmentCount = CONWAY_SEGMENTS;
+      segregated = true;
+      requireArity(indefinite || elements == CONWAY_SEGMENTS + 1, elements, "Conway block");
+    } else if (indefinite || elements == 2) {
+      segmentCount = 1; // CIP-176 block_body, read whole
+      segregated = false;
+    } else {
+      // bean's legacy segregated Dijkstra forms: four Conway segments, or those plus two Leios.
+      requireArity(
+          elements == CONWAY_SEGMENTS + 1 || elements == LEGACY_DIJKSTRA_SEGMENTS + 1,
+          elements,
+          "Dijkstra block");
+      segmentCount = (int) elements - 1;
+      segregated = true;
+    }
     List<byte[]> segments = new ArrayList<>();
-    for (long i = 1; i < elements; i++) {
+    for (int i = 0; i < segmentCount; i++) {
       long start = r.position();
       if (segregated) {
-        TxPartGrammar.skipBodySegment(r, (int) (i - 1), decoderVersion);
+        TxPartGrammar.skipBodySegment(r, i, decoderVersion);
       } else {
         r.skipValue();
       }
       segments.add(r.copyBytes(start, r.position()));
+    }
+    if (indefinite && !r.tryReadBreak()) {
+      throw new CborException("block: excess terms in indefinite-length array");
     }
     // Conway and Dijkstra share the 10-field Praos header layout; only the era label differs. The
     // extra Dijkstra body segments (announced_eb, certificate) are kept verbatim so
