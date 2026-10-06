@@ -226,8 +226,8 @@ runs the gate before the typed decoder.
 | `datum_option` | `DECODE_ONLY` (only encoder is inside `StockTxOut.encode`, exercised by `transaction_output`) | 55/55 | 45/45 | 300/300 | 0 | the inline datum must be `#6.24` over bytes holding exactly one Plutus Data value (`TxPartGrammar`, T2-G) |
 | `drep` | `DECODE_ONLY` (encoder is node-app `StakingQueryCodec.writeDRep`, unreachable from ledger-conway tests) | 29/60 | 40/40 | 100/100 | 0 | the 31 refused valid samples are indefinite-length |
 | `gov_action` | `ROUND_TRIP` (`StockShapes.GOV_ACTION`) | 10/33 | 67/67 | 298/300 | 0 | the 23 refused valid samples are indefinite-length |
-| `header` | `ROUND_TRIP` (hashed: `rawHeader`) | 0/0 | 0/100 | 139/300 | 0 | bean accepts all 100 generator headers the reference rejects |
-| `header_body` | `DECODE_ONLY` (no valid sample) | 0/0 | 0/100 | 143/300 | 0 | as `header`. `BlockHeader.decodeConway` skips vrf_vkey, the VRF proof, hot_vkey, kes_period and sigma; consensus `PraosHeader.decode` reads them but is unreachable from ledger-conway tests: triage must check `PraosHeader.decode` before treating these 518 divergences (`header`, `header_body`) as fork risks |
+| `header` | `ROUND_TRIP` (hashed: `rawHeader`) | 0/0 | 100/100 | 300/300 | 0 | reject-only; fixed by T2-D (cluster header-decoder-skips-fields): every header is read by `PraosHeaderCodec` at decoder version 9 (Conway) / 12 (Dijkstra), with the exact field sizes, `Word32` bounds and chunked-string gate of the Haskell decoder |
+| `header_body` | `DECODE_ONLY` (no valid sample) | 0/0 | 100/100 | 300/300 | 0 | as `header` |
 | `native_script` | `ROUND_TRIP` (hashed: `rawScript`) | 41/46 | 54/54 | 266/300 | 0 | the 5 refused valid samples are indefinite-length |
 | `plutus_data` | `ROUND_TRIP` (hashed, stored bytes) | 100/100 | - | 0/300 | 0 | production refuses all 300 (`TxPartGrammar` Plutus Data gate, T2-G); the mapping calls the typed witness-set decoder below that gate, so they stay acknowledged until the mapping edit of T2-G is approved |
 | `proposal_procedure` | `ROUND_TRIP` (`StockShapes.PROPOSAL_PROCEDURE`) | 0/3 | 97/97 | 297/300 | 0 | the 3 valid samples hold an indefinite-length `gov_action` |
@@ -270,8 +270,8 @@ and `HANG` are listed separately: 0 `CRASH`, 0 `HANG`.
 | `datum_option` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | the inline datum must be `#6.24` over bytes holding exactly one Plutus Data value (`TxPartGrammar`, T2-G) |
 | `drep` | `DECODE_ONLY` | 48/100 | - | 100/100 | - | - | 0 | `trailing bytes after transaction_body` (52) |
 | `gov_action` | `ROUND_TRIP` | 34/100 | - | 84/100 | 85/100 | 84/100 | 0 | `expected null (0xF6) but found 0xff` in the anchor/guardrail slot (65); re-encoding `StockShapes.GOV_ACTION` |
-| `header` | `ROUND_TRIP` | 0/0 | 0/100 | 23/100 | 38/100 | 59/100 | 0 | reject-only; bean accepts 280 of 400 samples the Haskell decoder rejects (no field size checks) |
-| `header_body` | `DECODE_ONLY` | 0/0 | 0/100 | 22/100 | 41/100 | 63/100 | 0 | reject-only; as `header` |
+| `header` | `ROUND_TRIP` | 0/0 | 90/100 | 100/100 | 100/100 | 100/100 | 0 | reject-only; 10 `ACCEPTED` entries remain: the dataset decodes the rule with the TPraos `BHeader` (`app/LedgerRules.hs:190-191`), and the header type the Leios testnet node runs (consensus `7db3f7c0`, `Protocol/Praos/Header.hs:249-298`) accepts them. The reference header type is that one: 153 zap-0 samples (90 `header`, 63 `header_body`) that the ledger's own `Leios.Header` would accept are refused, as the node refuses them |
+| `header_body` | `DECODE_ONLY` | 0/0 | 63/100 | 100/100 | 100/100 | 100/100 | 0 | as `header`; 37 `ACCEPTED` entries remain |
 | `native_script` | `DECODE_ONLY` | 73/100 | - | 45/100 | 69/100 | 75/100 | 0 | 27 valid refused through a witness set (16 array-item reads, 11 `unknown native_script tag 6`); 111 zap samples accepted |
 | `plutus_data` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample: the mapping goes through the envelope, so the Plutus Data gate of `TxPartGrammar` runs (T2-G) |
 | `proposal_procedure` | `ROUND_TRIP` | 41/100 | - | 75/100 | 74/100 | 88/100 | 0 | `expected null but found 0xff` in the anchor slot (52), unexpected break (7); re-encoding `StockShapes.PROPOSAL_PROCEDURE` |
