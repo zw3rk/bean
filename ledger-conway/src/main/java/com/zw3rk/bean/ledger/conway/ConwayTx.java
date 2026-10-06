@@ -843,28 +843,28 @@ public final class ConwayTx {
               keyRegs[0]++;
               Credential c = readCredential(r);
               certs.add(new Cert.RegStaking(c, java.util.OptionalLong.empty()));
-              skipItems(r, rest - 1);
+              RecordFraming.end(r, fields, 2);
             }
             case 1 -> { // stake_deregistration => -keyDeposit; the credential authorizes
               keyDeregs[0]++;
               Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
               certs.add(new Cert.UnRegStaking(c, java.util.OptionalLong.empty()));
-              skipItems(r, rest - 1);
+              RecordFraming.end(r, fields, 2);
             }
             case 2 -> { // stake_delegation (to a pool): the credential authorizes
               Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
               byte[] pool = hashOfSize(r, 28, "pool key-hash");
               certs.add(new Cert.DelegStaking(c, new Cert.Delegatee.Stake(pool)));
-              skipItems(r, rest - 2);
+              RecordFraming.end(r, fields, 3);
             }
             case 9 -> { // vote_deleg (to a DRep): the credential authorizes
               Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
               Cert.DRep drep = readDRep(r);
               certs.add(new Cert.DelegStaking(c, new Cert.Delegatee.Vote(drep)));
-              skipItems(r, rest - 2);
+              RecordFraming.end(r, fields, 3);
             }
             case 10 -> { // stake_vote_deleg: the credential authorizes
               Credential c = readCredential(r);
@@ -872,7 +872,7 @@ public final class ConwayTx {
               byte[] pool = hashOfSize(r, 28, "pool key-hash");
               Cert.DRep drep = readDRep(r);
               certs.add(new Cert.DelegStaking(c, new Cert.Delegatee.StakeVote(pool, drep)));
-              skipItems(r, rest - 3);
+              RecordFraming.end(r, fields, 4);
             }
             case 3 -> { // pool_registration: the operator (cold) key and every owner authorize
               poolReg[0] = true; // poolDeposit is conditional on untracked state (see conservation)
@@ -916,14 +916,14 @@ public final class ConwayTx {
               // might append, so the reader stays positioned for the next cert — the same defensive
               // skip every sibling case does (forward-compat, ADR-0012 era-agnostic). rest == 9 for
               // deployed Conway → a no-op; rest == 10 for a pv-12 cert carrying a leios_key.
-              skipItems(r, rest - 9 - leiosKeyFields);
+              RecordFraming.end(r, fields, 10 + leiosKeyFields);
             }
             case 4 -> { // pool_retirement: the pool (cold) key authorizes
               byte[] pool = hashOfSize(r, 28, "pool cold key-hash");
               witnesses.add(pool);
               long epoch = r.readUInt();
               certs.add(new Cert.PoolRetire(pool, epoch));
-              skipItems(r, rest - 2);
+              RecordFraming.end(r, fields, 3);
             }
             case 7 -> { // reg_cert: credential authorizes, then explicit deposit
               Credential c = readCredential(r);
@@ -931,7 +931,7 @@ public final class ConwayTx {
               long deposit = r.readUInt();
               deposits[0] += deposit;
               certs.add(new Cert.RegStaking(c, java.util.OptionalLong.of(deposit)));
-              skipItems(r, rest - 2);
+              RecordFraming.end(r, fields, 3);
             }
             case 8 -> { // unreg_cert: credential authorizes, then refund
               Credential c = readCredential(r);
@@ -939,7 +939,7 @@ public final class ConwayTx {
               long refund = r.readUInt();
               refunds[0] += refund;
               certs.add(new Cert.UnRegStaking(c, java.util.OptionalLong.of(refund)));
-              skipItems(r, rest - 2);
+              RecordFraming.end(r, fields, 3);
             }
             case 17 -> { // unreg_drep_cert: credential authorizes, then refund
               Credential c = readCredential(r);
@@ -947,7 +947,7 @@ public final class ConwayTx {
               long refund = r.readUInt();
               refunds[0] += refund;
               certs.add(new Cert.UnRegDRep(c, refund));
-              skipItems(r, rest - 2);
+              RecordFraming.end(r, fields, 3);
             }
             case 16 -> { // reg_drep_cert: credential authorizes, then deposit, then anchor.
               // A script-credential DRep registration needs the script as a certifying witness, a
@@ -961,33 +961,32 @@ public final class ConwayTx {
               deposits[0] += deposit;
               // Capture the off-chain metadata anchor ([url, hash] / nil) for the metadata archive
               // (Workstream E) — script-invisible, but of interest to an observing consumer.
-              long afterDeposit = rest - 2;
+              boolean hasAnchor = fields < 0 ? !r.atBreak() : rest - 2 >= 1;
               Cert.Anchor anchor = null;
-              if (afterDeposit >= 1) {
+              if (hasAnchor) {
                 anchor = readAnchor(r);
-                afterDeposit -= 1;
               }
               certs.add(new Cert.RegDRep(c, deposit, Optional.ofNullable(anchor)));
-              skipItems(r, afterDeposit);
+              RecordFraming.end(r, fields, hasAnchor ? 4 : 3);
             }
             case 18 -> { // update_drep: the credential authorizes; anchor dropped
               Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
               certs.add(new Cert.UpdateDRep(c));
-              skipItems(r, rest - 1); // anchor (dropped)
+              RecordFraming.endAfterSkipping(r, fields, 2, 1); // anchor (dropped)
             }
             case 14 -> { // auth_committee_hot: the cold credential authorizes
               Credential cold = readCredential(r);
               addCredWitness(cold, witnesses, scriptWitnesses);
               Credential hot = readCredential(r);
               certs.add(new Cert.AuthHotCommittee(cold, hot));
-              skipItems(r, rest - 2);
+              RecordFraming.end(r, fields, 3);
             }
             case 15 -> { // resign_committee_cold: the cold credential authorizes; anchor dropped
               Credential cold = readCredential(r);
               addCredWitness(cold, witnesses, scriptWitnesses);
               certs.add(new Cert.ResignColdCommittee(cold));
-              skipItems(r, rest - 1); // anchor (dropped)
+              RecordFraming.endAfterSkipping(r, fields, 2, 1); // anchor (dropped)
             }
             case 11 -> { // stake_reg_deleg (to a pool): credential authorizes, then deposit
               Credential c = readCredential(r);
@@ -996,7 +995,7 @@ public final class ConwayTx {
               long deposit = r.readUInt();
               deposits[0] += deposit;
               certs.add(new Cert.RegDeleg(c, new Cert.Delegatee.Stake(pool), deposit));
-              skipItems(r, rest - 3);
+              RecordFraming.end(r, fields, 4);
             }
             case 12 -> { // vote_reg_deleg (to a DRep): credential authorizes, then deposit
               Credential c = readCredential(r);
@@ -1005,7 +1004,7 @@ public final class ConwayTx {
               long deposit = r.readUInt();
               deposits[0] += deposit;
               certs.add(new Cert.RegDeleg(c, new Cert.Delegatee.Vote(drep), deposit));
-              skipItems(r, rest - 3);
+              RecordFraming.end(r, fields, 4);
             }
             case 13 -> { // stake_vote_reg_deleg: credential authorizes, pool, drep, then deposit
               Credential c = readCredential(r);
@@ -1015,7 +1014,7 @@ public final class ConwayTx {
               long deposit = r.readUInt();
               deposits[0] += deposit;
               certs.add(new Cert.RegDeleg(c, new Cert.Delegatee.StakeVote(pool, drep), deposit));
-              skipItems(r, rest - 4);
+              RecordFraming.end(r, fields, 5);
             }
             case 5 -> {
               // genesis_key_delegation [5, genesishash, genesis_delegate_hash, vrf_keyhash] —
@@ -1025,7 +1024,7 @@ public final class ConwayTx {
                 throw new IllegalStateException(
                     "certificate tag 5 (genesis_key_delegation) is not valid in Conway");
               }
-              skipItems(r, rest);
+              RecordFraming.skipRest(r, fields, 1);
             }
             case 6 -> {
               // move_instantaneous_rewards [6, {pot, {credential => coin}}] — Shelley→Babbage only
@@ -1035,7 +1034,7 @@ public final class ConwayTx {
                 throw new IllegalStateException(
                     "certificate tag 6 (move_instantaneous_rewards) is not valid in Conway");
               }
-              skipItems(r, rest);
+              RecordFraming.skipRest(r, fields, 1);
             }
             case 19 -> {
               // bls_key_registration_cert = (19, pool_keyhash, bls_pubkey, bls_possession_proof)
@@ -1190,23 +1189,21 @@ public final class ConwayTx {
 
   /** Read a {@code drep} ({@code [0,keyhash] / [1,scripthash] / [2] / [3]}). */
   private static Cert.DRep readDRep(CborReader r) {
-    r.readArrayHeader(); // [type] or [type, hash]
+    // decodeRecordSum "DRep" / Summands "DRep" (DRep.hs:90-109, a8202cd7f3), either spelling.
+    long fields = r.readArrayHeader(); // [type] or [type, hash]; -1 => indefinite
     // drep is the closed set 0..3 upstream — validate the full 64-bit argument before narrowing,
     // else a uint ≥ 2^32 whose low 32 bits land in 0..3 aliases a valid variant (C-CRIT-01).
     int type = new StrictCborReader(r).readSmallTag(3);
-    return switch (type) {
-      case 0 -> new Cert.DRep.Cred(Credential.keyHash(bytes(r.readByteString())));
-      case 1 -> new Cert.DRep.Cred(Credential.scriptHash(bytes(r.readByteString())));
-      case 2 -> new Cert.DRep.AlwaysAbstain();
-      case 3 -> new Cert.DRep.AlwaysNoConfidence();
-      default -> throw new IllegalStateException("unknown drep type " + type);
-    };
-  }
-
-  private static void skipItems(CborReader r, long count) {
-    for (long i = 0; i < count; i++) {
-      r.skipValue();
-    }
+    Cert.DRep drep =
+        switch (type) {
+          case 0 -> new Cert.DRep.Cred(Credential.keyHash(bytes(r.readByteString())));
+          case 1 -> new Cert.DRep.Cred(Credential.scriptHash(bytes(r.readByteString())));
+          case 2 -> new Cert.DRep.AlwaysAbstain();
+          case 3 -> new Cert.DRep.AlwaysNoConfidence();
+          default -> throw new IllegalStateException("unknown drep type " + type);
+        };
+    RecordFraming.end(r, fields, type < 2 ? 2 : 1);
+    return drep;
   }
 
   /**
@@ -1237,6 +1234,7 @@ public final class ConwayTx {
     long n = r.readArrayHeader();
     long tag = r.readUInt();
     int read = 1;
+    boolean known = true;
     String relay;
     switch ((int) tag) {
       case 0 -> { // single_host_addr = [0, port/nil, ipv4/nil, ipv6/nil]
@@ -1257,10 +1255,15 @@ public final class ConwayTx {
         relay = r.readTextString();
         read = 2;
       }
-      default -> relay = "relay#" + tag;
+      default -> {
+        relay = "relay#" + tag;
+        known = false;
+      }
     }
-    for (long i = read; i < n; i++) {
-      r.skipValue();
+    if (known) {
+      RecordFraming.end(r, n, read); // decodeRecordSum "StakePoolRelay" (StakePool.hs:435-450)
+    } else {
+      RecordFraming.skipRest(r, n, read); // unknown variant: tolerated, stays aligned
     }
     return relay;
   }
@@ -1306,9 +1309,13 @@ public final class ConwayTx {
       r.readNull();
       return null;
     }
-    r.readArrayHeader(); // [url, metadata_hash]
+    // decodeRecordNamed "PoolMetadata" (const 2) (StakePool.hs:631-633, a8202cd7f3), either
+    // spelling.
+    StrictCborReader sr = new StrictCborReader(r);
+    boolean indef = sr.readRecordHeader(2); // [url, metadata_hash]
     String url = r.readTextString();
     byte[] hash = bytes(r.readByteString());
+    sr.readRecordEnd(indef);
     return new Cert.PoolRegister.MetadataRef(url, hash);
   }
 

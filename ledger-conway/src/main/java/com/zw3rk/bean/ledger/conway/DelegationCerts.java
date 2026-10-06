@@ -230,6 +230,10 @@ public final class DelegationCerts {
             r.skipValue();
           }
         });
+    // See StakeDelegationCerts.fromTxBody: a reader that stops early loses certificates silently.
+    if (r.hasRemaining()) {
+      throw new IllegalStateException("trailing bytes after transaction_body");
+    }
     return out[0];
   }
 
@@ -317,10 +321,9 @@ public final class DelegationCerts {
             // delegation nor a committee authorization: skip whole.
             default -> {}
           }
-          // Consume any fields of this certificate we did not read, to leave the reader aligned.
-          for (long i = read; i < n; i++) {
-            r.skipValue();
-          }
+          // Consume any fields of this certificate we did not read (to the break, for an indefinite
+          // one), to leave the reader aligned.
+          RecordFraming.skipRest(r, n, read);
         });
     return new TxDelegations(
         delegations, registrations, unregistrations, committeeCerts, stakeDeregistrations, order);
@@ -350,9 +353,7 @@ public final class DelegationCerts {
           case 3 -> new DRep.NoConfidence();
           default -> throw new IllegalStateException("unknown drep tag " + tag);
         };
-    for (long i = read; i < n; i++) {
-      r.skipValue();
-    }
+    RecordFraming.skipRest(r, n, read);
     return drep;
   }
 
