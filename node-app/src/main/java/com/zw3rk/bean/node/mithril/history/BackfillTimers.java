@@ -56,6 +56,8 @@ public final class BackfillTimers {
     RECONSTRUCT("index reconstruction + compare"),
     /** Folding blocks into ranges and appending closed ranges to the store. */
     RANGE_APPEND("range append (includes store durability)"),
+    /** The once-per-chunk durable commit of the range store (batch mode; zero per-append). */
+    RANGE_COMMIT("range store commit (batch mode)"),
     /** Time inside the store's force / checkpoint write, rename and directory sync. */
     STORE_DURABILITY("  of which store durability (fsync)"),
     /** Digest cache append (three forces per chunk). */

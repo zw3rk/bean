@@ -80,6 +80,9 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
   private static final int MAX_RECORD_SIZE = 8 + 1 + RAW_SINGLE_LEAF_SIZE;
 
   private final java.nio.channels.FileChannel data;
+  private final boolean batched; // off-box batch durability: see openBatched / commit
+  private final Faults faults;
+  private boolean uncommitted; // batched only: state advanced past the last commit
   private final Path checkpointPath;
   private final int networkMagic;
 
@@ -107,7 +110,11 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
       long recordCount,
       long settledEnd,
       long dataEndOffset,
-      List<MithrilMmr.Peak> peaks) {
+      List<MithrilMmr.Peak> peaks,
+      boolean batched,
+      Faults faults) {
+    this.batched = batched;
+    this.faults = faults;
     this.data = data;
     this.checkpointPath = checkpointPath;
     this.networkMagic = networkMagic;
@@ -134,6 +141,50 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
    *     of the last committed record.
    */
   public static TxRangeRootStoreFile open(Path dir, int networkMagic) throws IOException {
+    return open(dir, networkMagic, false, Faults.NONE);
+  }
+
+  /**
+   * Open for the off-box history backfill's <b>batch durability</b> (S3a): {@link #append} and
+   * {@link #appendEmpty} write and advance in memory but make nothing durable; {@link #commit}
+   * forces the data file and then replaces the checkpoint atomically, once per batch (the
+   * backfill's chunk). A crash between commits leaves any number of records beyond the committed
+   * prefix, so this open <b>truncates any uncommitted tail</b> (logged at {@code WARNING}) where
+   * {@link #open} refuses more than one record. Everything inside the committed prefix is validated
+   * exactly as {@link #open} does. The node never uses this: its appender keeps the per-append
+   * durability and the refusal policy of {@link #open}. Files written this way have the v2 format
+   * byte for byte; once committed they open with {@link #open}.
+   */
+  public static TxRangeRootStoreFile openBatched(Path dir, int networkMagic) throws IOException {
+    return open(dir, networkMagic, true, Faults.NONE);
+  }
+
+  /** Test seam: {@link #openBatched} with a fault injector on every write/force/rename step. */
+  static TxRangeRootStoreFile openBatched(Path dir, int networkMagic, Faults faults)
+      throws IOException {
+    return open(dir, networkMagic, true, faults);
+  }
+
+  /** Test seam: {@link #open} (per-append durability) with a fault injector. */
+  static TxRangeRootStoreFile open(Path dir, int networkMagic, Faults faults) throws IOException {
+    return open(dir, networkMagic, false, faults);
+  }
+
+  /**
+   * Fault injection for crash tests: called with the name of each durable step just BEFORE it
+   * happens ({@code data.write}, {@code data.force}, {@code ckpt.write}, {@code ckpt.force}, {@code
+   * ckpt.rename}, {@code ckpt.dirsync}, {@code commit.done}); throwing simulates a kill at that
+   * point. {@link #NONE} (the production value) does nothing.
+   */
+  @FunctionalInterface
+  interface Faults {
+    Faults NONE = step -> {};
+
+    void at(String step) throws IOException;
+  }
+
+  private static TxRangeRootStoreFile open(
+      Path dir, int networkMagic, boolean batched, Faults faults) throws IOException {
     Files.createDirectories(dir);
     Path dataPath = dir.resolve(DATA_FILE);
     Path checkpointPath = dir.resolve(CHECKPOINT_FILE);
@@ -141,7 +192,7 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
     boolean checkpointExists = Files.exists(checkpointPath);
 
     if (!dataExists && !checkpointExists) {
-      return createFresh(dataPath, checkpointPath, networkMagic);
+      return createFresh(dataPath, checkpointPath, networkMagic, batched, faults);
     }
     if (dataExists && !checkpointExists) {
       throw new IOException(
@@ -261,6 +312,20 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
       long committedEnd = offset;
       long fileSize = dataCh.size();
       long trailing = fileSize - committedEnd;
+      if (batched && trailing > 0) {
+        // A batch killed before its commit: any number of whole or torn records past the committed
+        // prefix. None is covered by the checkpoint, so none is data.
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "ctx-ranges.bin: discarding "
+                + trailing
+                + " uncommitted byte(s) beyond the checkpoint's committed "
+                + checkpoint.recordCount()
+                + " records (an interrupted batch; never read, truncated now)");
+        dataCh.truncate(committedEnd);
+        dataCh.force(true);
+        trailing = 0;
+      }
       if (trailing > MAX_RECORD_SIZE) {
         throw new IOException(
             "ctx-ranges.bin has "
@@ -315,7 +380,9 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
           checkpoint.recordCount(),
           checkpoint.settledEnd(),
           committedEnd,
-          toMithrilPeaks(checkpoint.peaks()));
+          toMithrilPeaks(checkpoint.peaks()),
+          batched,
+          faults);
     } catch (IOException | RuntimeException e) {
       closeQuietly(dataCh, e);
       throw e;
@@ -357,7 +424,8 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
   }
 
   private static TxRangeRootStoreFile createFresh(
-      Path dataPath, Path checkpointPath, int networkMagic) throws IOException {
+      Path dataPath, Path checkpointPath, int networkMagic, boolean batched, Faults faults)
+      throws IOException {
     java.nio.channels.FileChannel dataCh =
         java.nio.channels.FileChannel.open(
             dataPath,
@@ -371,7 +439,7 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
       Checkpoint empty = new Checkpoint(0, 0, List.of());
       atomicWriteCheckpoint(checkpointPath, empty);
       return new TxRangeRootStoreFile(
-          dataCh, checkpointPath, networkMagic, 0, 0, HEADER_SIZE, List.of());
+          dataCh, checkpointPath, networkMagic, 0, 0, HEADER_SIZE, List.of(), batched, faults);
     } catch (IOException | RuntimeException e) {
       closeQuietly(dataCh, e);
       throw e;
@@ -436,7 +504,7 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
         dataCh.force(true);
         atomicWriteCheckpoint(checkpointPath, new Checkpoint(0, 0, List.of()));
         return new TxRangeRootStoreFile(
-            dataCh, checkpointPath, networkMagic, 0, 0, HEADER_SIZE, List.of());
+            dataCh, checkpointPath, networkMagic, 0, 0, HEADER_SIZE, List.of(), false, Faults.NONE);
       }
       byte[] headerBytes = readFully(dataCh, 0, HEADER_SIZE);
       Header header = decodeHeader(headerBytes);
@@ -525,7 +593,9 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
           recordCount,
           settledEndRebuilt,
           offset,
-          rebuiltPeaks);
+          rebuiltPeaks,
+          false,
+          Faults.NONE);
     } catch (IOException | RuntimeException e) {
       closeQuietly(dataCh, e);
       throw e;
@@ -551,6 +621,16 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
     }
     RangeRoot record = new RangeRoot(start, root); // validates root length 32|64, clones it
     byte[] encoded = record.encode();
+    if (batched) {
+      faults.at("data.write");
+      writeFully(data, dataEndOffset, encoded);
+      peaks = MithrilMmr.appendLeaves(peaks, List.of(mapLeaf(start, record.root())));
+      recordCount++;
+      dataEndOffset += encoded.length;
+      settledEnd = start + BLOCK_RANGE_LENGTH;
+      uncommitted = true;
+      return;
+    }
     writeFully(data, dataEndOffset, encoded);
     long forceStart = System.nanoTime();
     data.force(true); // the record's bytes are durable before anything observes the new state
@@ -601,11 +681,37 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
     // crash before the checkpoint commit is trivially idempotent on retry. Supervisor review: the
     // field is published only AFTER the checkpoint write succeeds, same reasoning as append().
     long newSettledEnd = windowStart + BLOCK_RANGE_LENGTH;
+    if (batched) {
+      settledEnd = newSettledEnd;
+      uncommitted = true;
+      return;
+    }
     long ckptStart = System.nanoTime();
     atomicWriteCheckpoint(
         checkpointPath, new Checkpoint(recordCount, newSettledEnd, toStorePeaks(peaks)));
     durabilityNanos += System.nanoTime() - ckptStart;
     settledEnd = newSettledEnd;
+  }
+
+  /**
+   * Make everything appended since the last commit durable: force the data file, then replace the
+   * checkpoint atomically (temp file, force, rename, directory sync). The record bytes are durable
+   * before any checkpoint covers them, so a kill at any step leaves the previous committed state
+   * (the checkpoint is replaced atomically) or the new one. A no-op on a store opened with {@link
+   * #open}, whose appends are already durable, and when nothing is pending.
+   */
+  public synchronized void commit() throws IOException {
+    if (!batched || !uncommitted) {
+      return;
+    }
+    long start = System.nanoTime();
+    faults.at("data.force");
+    data.force(true);
+    atomicWriteCheckpoint(
+        checkpointPath, new Checkpoint(recordCount, settledEnd, toStorePeaks(peaks)), faults);
+    uncommitted = false;
+    durabilityNanos += System.nanoTime() - start;
+    faults.at("commit.done");
   }
 
   /** Nanoseconds spent so far making appends durable (instrumentation; monotonic). */
@@ -795,6 +901,12 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
   /** Write-temp-then-atomic-rename so a crash never leaves a torn checkpoint (class Javadoc). */
   private static void atomicWriteCheckpoint(Path checkpointPath, Checkpoint checkpoint)
       throws IOException {
+    atomicWriteCheckpoint(checkpointPath, checkpoint, Faults.NONE);
+  }
+
+  private static void atomicWriteCheckpoint(
+      Path checkpointPath, Checkpoint checkpoint, Faults faults) throws IOException {
+    faults.at("ckpt.write");
     Path tmp = checkpointPath.resolveSibling(checkpointPath.getFileName() + ".tmp");
     try (java.nio.channels.FileChannel tmpChannel =
         java.nio.channels.FileChannel.open(
@@ -803,10 +915,13 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
             StandardOpenOption.WRITE,
             StandardOpenOption.TRUNCATE_EXISTING)) {
       writeFully(tmpChannel, 0, checkpoint.encode());
+      faults.at("ckpt.force");
       tmpChannel.force(true);
     }
+    faults.at("ckpt.rename");
     Files.move(
         tmp, checkpointPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    faults.at("ckpt.dirsync");
     fsyncDirectory(checkpointPath.toAbsolutePath().getParent());
   }
 

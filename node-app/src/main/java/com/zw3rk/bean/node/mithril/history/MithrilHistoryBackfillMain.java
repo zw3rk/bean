@@ -54,6 +54,8 @@ import java.util.Map;
  *                            (default: MithrilCdnClient.MAINNET_URL_TEMPLATE, mainnet only)
  *   --genesis-hash &lt;hex&gt;     the configured genesis hash (default: GenesisAnchors, mainnet only)
  *   --fetch-threads &lt;n&gt;     archives fetched in parallel (default 8; 1 = one at a time)
+ *   --per-range-fsync        make every 15-block range durable on its own (the pre-S3a
+ *                            behaviour; default: one durable commit per chunk)
  *   --aggregator &lt;url&gt;       the Mithril aggregator that certifies the digest list (default: the
  *                            network's public aggregator)
  * </pre>
@@ -82,7 +84,8 @@ public final class MithrilHistoryBackfillMain {
       String cdnTemplate,
       String genesisHashHex,
       String aggregator,
-      int fetchThreads) {}
+      int fetchThreads,
+      boolean perRangeFsync) {}
 
   /** Default and upper bound of {@code --fetch-threads}. */
   static final int DEFAULT_FETCH_THREADS = 8;
@@ -110,6 +113,7 @@ public final class MithrilHistoryBackfillMain {
     String genesisHashHex = null;
     String aggregator = null;
     int fetchThreads = DEFAULT_FETCH_THREADS;
+    boolean perRangeFsync = false;
 
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
@@ -122,6 +126,7 @@ public final class MithrilHistoryBackfillMain {
         case "--cdn-template" -> cdnTemplate = value(args, ++i);
         case "--genesis-hash" -> genesisHashHex = value(args, ++i);
         case "--aggregator" -> aggregator = value(args, ++i);
+        case "--per-range-fsync" -> perRangeFsync = true;
         case "--fetch-threads" -> fetchThreads = parseFetchThreads(value(args, ++i));
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
@@ -145,7 +150,8 @@ public final class MithrilHistoryBackfillMain {
         cdnTemplate,
         genesisHashHex,
         aggregator,
-        fetchThreads);
+        fetchThreads,
+        perRangeFsync);
   }
 
   private static int parseFetchThreads(String text) {
@@ -220,7 +226,10 @@ public final class MithrilHistoryBackfillMain {
 
     BackfillTimers timers = BackfillTimers.fromProperties();
     try (MithrilCdnClient cdn = new MithrilCdnClient(cdnTemplate);
-        TxRangeRootStoreFile rangeStore = TxRangeRootStoreFile.open(a.workDir(), networkMagic);
+        TxRangeRootStoreFile rangeStore =
+            a.perRangeFsync()
+                ? TxRangeRootStoreFile.open(a.workDir(), networkMagic)
+                : TxRangeRootStoreFile.openBatched(a.workDir(), networkMagic);
         FileImmutableDigestCache digestCache =
             FileImmutableDigestCache.open(a.workDir(), networkMagic)) {
       // Certify first, then fetch: the gate sits UNDER the prefetch window so that no fetch thread
@@ -261,6 +270,7 @@ public final class MithrilHistoryBackfillMain {
                     genesisHash,
                     chunkInfo)
                 .withFetchSlots(a.fetchThreads())
+                .withDurableCommit(rangeStore::commit)
                 .withTimers(timers, System.out::println, rangeStore::durabilityNanos);
 
         HistoryBackfillRunner.Result result = runner.run(a.fromChunk(), a.toChunk());

@@ -97,6 +97,13 @@ public final class HistoryBackfillRunner {
   private Consumer<String> progressSink = line -> {};
   private LongSupplier storeDurabilityNanos = () -> 0L;
   private int fetchSlots = 1;
+  private DurableCommit commit = () -> {};
+
+  /** Makes everything the stores took since the last call durable (batch durability). */
+  @FunctionalInterface
+  public interface DurableCommit {
+    void commit() throws IOException;
+  }
 
   /** Interval between progress lines when the timers are on. */
   private static final long PROGRESS_INTERVAL_NANOS = 60_000_000_000L;
@@ -139,6 +146,17 @@ public final class HistoryBackfillRunner {
       throw new IllegalArgumentException("slots must be at least 1: " + slots);
     }
     this.fetchSlots = slots;
+    return this;
+  }
+
+  /**
+   * Batch durability: the range store was opened batched (appends are not durable one by one), so
+   * {@code commit} is called once per chunk, after the chunk's appends and BEFORE the cursor save.
+   * A kill anywhere leaves the store at its last commit and the cursor at or behind it; the
+   * idempotent resume steps absorb that. Default: nothing to commit (per-append durability).
+   */
+  public HistoryBackfillRunner withDurableCommit(DurableCommit commit) {
+    this.commit = commit;
     return this;
   }
 
@@ -222,7 +240,6 @@ public final class HistoryBackfillRunner {
       for (DecodedBlock block : decoded) {
         accumulator.accept(block.toBlockSource());
       }
-      timers.chargeDurability(storeDurabilityNanos, durabilityBefore);
       timers.stop(BackfillTimers.Phase.RANGE_APPEND, mark);
 
       mark = timers.start();
@@ -231,6 +248,13 @@ public final class HistoryBackfillRunner {
           new ImmutableDigestCache.Trio(
               sha256(chunkBytes), sha256(primaryBytes), sha256(secondaryBytes)));
       timers.stop(BackfillTimers.Phase.DIGEST_APPEND, mark);
+
+      // Batch durability: the range store becomes durable HERE (data force, then the checkpoint),
+      // before the cursor can say the chunk is done.
+      mark = timers.start();
+      commit.commit();
+      timers.stop(BackfillTimers.Phase.RANGE_COMMIT, mark);
+      timers.chargeDurability(storeDurabilityNanos, durabilityBefore);
 
       // Last: a crash before this line leaves the cursor one chunk behind the stores, which the
       // idempotent steps above absorb on the next run.
