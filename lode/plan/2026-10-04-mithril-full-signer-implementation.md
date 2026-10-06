@@ -287,3 +287,22 @@ then preprod signing; (4) mainnet shadow on node-1, then signing — each per th
   published mainnet certificates; any preprod or mainnet deploy is asked for separately.
 - S2e also adds a read-only `MithrilStoreVerifyMain` (stores vs chain-verified certificates) and makes the backfill tool
   check its digest list against a chain-verified certificate before trusting any archive.
+
+## 12. S2e complete (2026-10-06) — S3 step 1 started
+
+S2e merged at `3ed1a8468` (27 commits; full suite 11,422 tests, 0 failures, 0 errors, 0 cached test tasks;
+`make policy-check` exit 0). It delivered the one-shot re-enable property, the fail-closed policy file (owner decision),
+the runbook `lode/runbooks/mithril-full-signer.md` and the USAGE section, `MithrilStoreVerifyMain`, the certified
+digest-list check in the backfill tool, and the Low follow-ups. Carried follow-ups: the S2e section of
+`lode/research/mithril/2026-10-05-s2-followups.md`.
+
+**Defect found and fixed on the way (0c7124a82):** `MithrilStmVerifier.indexInRange` required `index >= 1`. Upstream
+signers draw `for index in 0..m` (`mithril-stm` `proof_system/concatenation/signer.rs:82` @ 3f6cb73f) and the verifier
+rejects only `index > m` (`single_signature.rs:64`). Bean's verifier therefore refused valid certificate chains (fail
+closed; it never accepted an invalid one). Bean's own signing loop already drew from 0 (`MithrilBls.java:130`), so the
+live MSD signer on node-1 was not affected. The existing regression test was edited with Fable approval
+(owner-delegated).
+
+**S3 step 1 (owner-approved 2026-10-05: development machine, then the offline shadow, then ask):** the mainnet history
+backfill runs from the distribution built at `3ed1a8468` into a work directory outside the repository. The digest list
+is certified against a chain of 122 certificates down to the bundled genesis key before any archive is trusted.

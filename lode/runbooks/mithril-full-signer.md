@@ -96,9 +96,23 @@ java -Xmx2g -cp 'node-app/build/install/node-app/lib/*' \
 ```
 
 (`--digests-url <url>` instead of `--digests-file`; one of the two is required. The list is
-`GET <aggregator>/artifact/cardano-database/digests`, openapi.yaml:253 at the pin.) The classpath form
-is the standard one for the `application` plugin; it was not run for this runbook. Check it before
-the S3 run.
+`GET <aggregator>/artifact/cardano-database/digests`, openapi.yaml:253 at the pin.)
+
+Run it INSIDE the Nix dev shell (`nix develop -c java ...`), or give the JVM the native libraries the
+dev shell provides. The certificate-chain check needs `libblst`; without it the run stops after the
+first download with `Cannot open library: libblst.dylib` (seen in the S3 sample run of 2026-10-06,
+before any store record was written). Outside the shell, export
+`DYLD_FALLBACK_LIBRARY_PATH` (`LD_LIBRARY_PATH` on Linux) with the three directories the shell exports
+as `CARDANO_BEAN_LIBSODIUM`, `CARDANO_BEAN_LIBSECP256K1` and `CARDANO_BEAN_LIBBLST`, or pass
+`-Dcardano.bean.libblst.path=<dir>/libblst.dylib` (`Bls12381.java:122`). Also pass
+`--enable-native-access=ALL-UNNAMED`, and point `-Djava.io.tmpdir` at a directory that the system
+does not clean (the archives are unpacked there).
+
+Measured on the development machine (2026-10-06, Byron chunks 18-22, marginal rate over 100 s):
+25 s per chunk, 58 ranges/s. The run is bounded by `fsync` in the range store (three per 15-block
+range: 5 of 6 samples of the main thread were in `FileChannel.force`), not by download or parsing.
+A Byron chunk holds 1,440 ranges; a Shelley-or-later chunk about 72, so later chunks are not
+bounded this way and their rate is not measured yet.
 
 Arguments (`MithrilHistoryBackfillMain.parseArgs`):
 

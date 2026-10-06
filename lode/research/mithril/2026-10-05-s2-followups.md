@@ -88,3 +88,29 @@
 - [Low, follow-up] Stale prose: 'scratchpad' remains in javadoc or comments (no path) in FileImmutableDigestCacheMainnetRealDataTest.java:47,51, BeaconTest.java:30, SignedEntityKindTest.java:50, SignerAggregatorClientProtocolConfigurationTest.java:30, MithrilTestVectors.java:46, MithrilTestVectorsTest.java:40; IncrementalTrioDigesterMainnetRealDataTest javadoc still cites CLAUDE-AGENT-RULES.md. No tracked non-doc file contains the session scratchpad path.
 - [Low, follow-up] reports/S2d.md has no after-table for the whole Mithril package (only the TxRange class XML was saved), and the subjects of 2da79afc9 and e746d777c name the patch file, not the change. Supervisor after-measurement is in grok/logs/s2d-sup2-default-xml.
 - [Low, follow-up] The integration branch moved by one docs-only commit after the suite ran (4474af693, lode/plan/2026-10-04-mithril-full-signer-implementation.md only). The suite base d7d64d9da is therefore one commit behind; git merge-tree against the tip is clean and no code changes, so the merge step needs a rebase but no new suite evidence for code.
+
+## S2e (merged 2026-10-06 at 3ed1a8468) — carried Low follow-ups
+
+- [Low] `MithrilSignerLoop.java:490-494` — in the `running == null` branch `entities.stopAndJoin(timeout)` runs while
+  holding the loop monitor. No deadlock (the entity worker never takes that monitor); production always has a loop
+  thread. FIX: capture `entities` inside the synchronized block and join after leaving it.
+- [Low] `TxRangeRootStoreFile.java:803-818` — `fsyncDirectory` swallows every `IOException` with one WARNING per
+  process, so a later, different fault is silent. FIX: warn once per distinct fault, or count failures in a metric.
+- [Low] `CtxMessageBuilder.java:271-279` / `MithrilStoreVerifyMain` — a hand-passed `--ctx-certificate` whose
+  `latest_block_number + 1` is not a multiple of 15 prints a false MISMATCH (never a false VERIFIED). FIX: print a
+  note in that case.
+- [Low] `CertifiedRootsTest.java:326-332` — the production chain verifier's ACCEPT path is exercised offline only
+  through a fake; real acceptance is live, opt-in evidence. FIX: an offline accept test over a saved mainnet chain.
+- [Low] `history/CertifiedDigestsSource.java:54-61` — the digest list is certified only after the first archive is
+  fetched. FIX: certify before the first fetch.
+- [Low, found in the S3 sample run] The runbook's backfill invocation omitted the native libraries: outside the Nix
+  dev shell the certificate-chain check stops with `Cannot open library: libblst.dylib`. Runbook corrected.
+- [Medium, measured in the S3 sample run, performance only] The backfill is bounded by `fsync`: 5 of 6 thread samples
+  of the main thread were in `FileChannel.force` under `TxRangeRootStoreFile.append` (record, checkpoint and
+  directory: three per 15-block range; 58 ranges/s on the development machine over Byron chunks 18-22, so about
+  4.5 h of fsync for mainnet's ~935k ranges if that rate holds). The stores it writes are the same either way. FIX (after measuring again): a batch mode for the
+  off-box tool that makes the range store durable once per chunk; the cursor already makes a chunk the unit of resume.
+
+Open for S3: where to measure the CTx p95 <= 30 s gate (preprod sign mode, or a shadow-side BEACON_VISIBLE_TO_POST
+timer); the first live `--ctx-certificate` check with an old mainnet CTx certificate; persisting the SIGN-mode
+post-seal pending set (deferred: not small; its loss costs one skipped comparison per in-flight beacon at restart).
