@@ -37,9 +37,11 @@ import org.junit.jupiter.api.TestFactory;
 /**
  * Every Conway rule of the CBOR dataset, wired by {@link ConwayCborDatasetMappings}, on hand-built
  * bytes (no dataset byte is used): a minimal sample the rule's production decoder accepts (+), one
- * it rejects with a declared rejection type (-), and the same accepted sample with a byte after the
- * item, which every mapping must reject. This is the proof that each wrapper reaches the decoder it
- * cites, at the report's protocol version; the dataset run only measures bean against the corpus.
+ * it rejects with a declared rejection type (-; one well-formed item, so the refusal is the cited
+ * decoder's and not the mapping's single-item pre-check; script has none, see {@link #cases}), and
+ * the same accepted sample with a byte after the item, which every mapping must reject. This is the
+ * proof that each wrapper reaches the decoder it cites, at the report's protocol version; the
+ * dataset run only measures bean against the corpus.
  */
 class ConwayCborDatasetRulesTest {
 
@@ -100,9 +102,9 @@ class ConwayCborDatasetRulesTest {
     c.put(
         "certificate",
         new byte[][] {
-          cat(hex("8200"), keyCredential(0x31)), cat(hex("8263"), keyCredential(0x31))
+          cat(hex("8200"), keyCredential(0x31)), cat(hex("821863"), keyCredential(0x31))
         });
-    c.put("cost_models", new byte[][] {hex("a100820b15"), hex("a1008100a0")});
+    c.put("cost_models", new byte[][] {hex("a100820b15"), hex("a1008160")});
     c.put("credential", new byte[][] {keyCredential(0x32), cat(hex("8202581c"), h28(0x32))});
     c.put(
         "datum_option",
@@ -125,13 +127,22 @@ class ConwayCborDatasetRulesTest {
               hex("826058"),
               hex("20"),
               fill(0x38, 32)),
-          hex("8400")
+          cat(
+              hex("8400"),
+              hex("581de1"),
+              h28(0x37),
+              hex("8109"),
+              hex("826058"),
+              hex("20"),
+              fill(0x38, 32))
         });
-    c.put("protocol_param_update", new byte[][] {hex("a100182c"), hex("a100")});
+    c.put("protocol_param_update", new byte[][] {hex("a100182c"), hex("a1149f0102ff")});
     c.put("redeemer", new byte[][] {hex("84010207820304"), hex("84090207820304")});
-    c.put("redeemers", new byte[][] {hex("a18201028205820304"), hex("a182010282")});
-    c.put("relay", new byte[][] {hex("82026b" + "6578616d706c652e6f7267"), hex("8203")});
-    c.put("script", new byte[][] {hex("8201410a"), hex("82")});
+    c.put("redeemers", new byte[][] {hex("a18201028205820304"), hex("a0")});
+    c.put("relay", new byte[][] {hex("82026b" + "6578616d706c652e6f7267"), hex("820200")});
+    // No (-) sample: at the default posture decodeReferenceScript returns RefScript.NONE for a
+    // malformed script instead of refusing it, so no well-formed item is rejected.
+    c.put("script", new byte[][] {hex("8201410a"), null});
     c.put("transaction", new byte[][] {tx(), hex("8100")});
     c.put("transaction_body", new byte[][] {ConwayCborDatasetWrappers.MIN_BODY, hex("a10080")});
     c.put(
@@ -182,15 +193,24 @@ class ConwayCborDatasetRulesTest {
     List<DynamicTest> tests = new ArrayList<>();
     cases()
         .forEach(
-            (rule, c) ->
-                tests.add(
-                    DynamicTest.dynamicTest(
-                        rule + " (-)",
-                        () -> {
-                          Throwable t =
-                              assertThrows(Throwable.class, () -> mapping(rule).codec().run(c[1]));
-                          assertTrue(mapping(rule).isDeclaredRejection(t), rule + ": " + t);
-                        })));
+            (rule, c) -> {
+              if (c[1] == null) {
+                return;
+              }
+              tests.add(
+                  DynamicTest.dynamicTest(
+                      rule + " (-)",
+                      () -> {
+                        // The rejection must come from the cited decoder, not from the
+                        // mapping's own single-item pre-check on a truncated sample.
+                        assertDoesNotThrow(
+                            () -> ConwayCborDatasetWrappers.requireSingleItem(c[1]),
+                            rule + ": the (-) sample is not exactly one well-formed item");
+                        Throwable t =
+                            assertThrows(Throwable.class, () -> mapping(rule).codec().run(c[1]));
+                        assertTrue(mapping(rule).isDeclaredRejection(t), rule + ": " + t);
+                      }));
+            });
     return tests;
   }
 
