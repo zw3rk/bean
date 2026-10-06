@@ -92,6 +92,10 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
   // recordCount by a fixed stride, so it is tracked explicitly rather than recomputed per call.
   private long dataEndOffset;
 
+  // Running total of the nanoseconds append/appendEmpty spent making state durable (record force,
+  // checkpoint write+force+rename+directory sync). Instrumentation only (history backfill timers).
+  private long durabilityNanos;
+
   // Built and maintained exclusively via MithrilMmr.appendLeaves/bag (round-2 item 5) — never a
   // duplicated merge/bag loop. Replaced wholesale (immutable List) on every append.
   private List<MithrilMmr.Peak> peaks;
@@ -548,7 +552,9 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
     RangeRoot record = new RangeRoot(start, root); // validates root length 32|64, clones it
     byte[] encoded = record.encode();
     writeFully(data, dataEndOffset, encoded);
+    long forceStart = System.nanoTime();
     data.force(true); // the record's bytes are durable before anything observes the new state
+    durabilityNanos += System.nanoTime() - forceStart;
 
     // Supervisor review: compute the NEW state in locals and commit the checkpoint BEFORE
     // publishing any of it to the fields -- matching the field comment's own stated contract
@@ -562,8 +568,10 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
     long newRecordCount = recordCount + 1;
     long newDataEndOffset = dataEndOffset + encoded.length;
     long newSettledEnd = start + BLOCK_RANGE_LENGTH;
+    long ckptStart = System.nanoTime();
     atomicWriteCheckpoint(
         checkpointPath, new Checkpoint(newRecordCount, newSettledEnd, toStorePeaks(newPeaks)));
+    durabilityNanos += System.nanoTime() - ckptStart;
     peaks = newPeaks;
     recordCount = newRecordCount;
     dataEndOffset = newDataEndOffset;
@@ -593,9 +601,16 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
     // crash before the checkpoint commit is trivially idempotent on retry. Supervisor review: the
     // field is published only AFTER the checkpoint write succeeds, same reasoning as append().
     long newSettledEnd = windowStart + BLOCK_RANGE_LENGTH;
+    long ckptStart = System.nanoTime();
     atomicWriteCheckpoint(
         checkpointPath, new Checkpoint(recordCount, newSettledEnd, toStorePeaks(peaks)));
+    durabilityNanos += System.nanoTime() - ckptStart;
     settledEnd = newSettledEnd;
+  }
+
+  /** Nanoseconds spent so far making appends durable (instrumentation; monotonic). */
+  public synchronized long durabilityNanos() {
+    return durabilityNanos;
   }
 
   @Override

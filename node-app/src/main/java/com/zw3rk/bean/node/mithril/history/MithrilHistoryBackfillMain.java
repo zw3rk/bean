@@ -57,6 +57,10 @@ import java.util.Map;
  *                            network's public aggregator)
  * </pre>
  *
+ * <p>Set {@code -Dcardano.bean.mithril.metrics.timers.enabled=true} for per-phase timers ({@link
+ * BackfillTimers}): a progress line (marginal chunks/s) every 60 s and a phase table at the end.
+ * Default off.
+ *
  * <p>The two stores are the canonical file implementations ({@link TxRangeRootStoreFile}, {@link
  * FileImmutableDigestCache}); the files written here open unchanged on the node.
  */
@@ -177,6 +181,7 @@ public final class MithrilHistoryBackfillMain {
             + digests.size()
             + " entries");
 
+    BackfillTimers timers = BackfillTimers.fromProperties();
     try (MithrilCdnClient source = new MithrilCdnClient(cdnTemplate);
         TxRangeRootStoreFile rangeStore = TxRangeRootStoreFile.open(a.workDir(), networkMagic);
         FileImmutableDigestCache digestCache =
@@ -184,7 +189,7 @@ public final class MithrilHistoryBackfillMain {
       HistoryBackfillRunner runner =
           new HistoryBackfillRunner(
               new CertifiedDigestsSource(
-                  source,
+                  timers.timed(source),
                   digestsJson,
                   list -> {
                     CertifiedRoots.Certified c = certifiedRoots.requireDigestListCertified(list);
@@ -205,9 +210,11 @@ public final class MithrilHistoryBackfillMain {
               a.workDir().resolve("backfill.cursor"),
               genesisHash,
               chunkInfo);
+      runner.withTimers(timers, System.out::println, rangeStore::durabilityNanos);
 
       HistoryBackfillRunner.Result result = runner.run(a.fromChunk(), a.toChunk());
       report(result, rangeStore, digestCache);
+      System.out.print(timers.summary());
     } catch (IllegalStateException | IOException | MithrilVerificationException e) {
       // An invariant this tool enforces (digest mismatch, store contradiction) or an I/O failure
       // (CDN, hash-chain break, reconstruction) surfaces here: report it plainly, since a human

@@ -35,6 +35,8 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 /**
  * The MW4 history backfill's orchestration: for each chunk in a requested span, download it (via an
@@ -91,6 +93,13 @@ public final class HistoryBackfillRunner {
   private final byte[] configuredGenesisHash;
   private final ImmutableChunkInfo chunkInfo;
 
+  private BackfillTimers timers = BackfillTimers.disabled();
+  private Consumer<String> progressSink = line -> {};
+  private LongSupplier storeDurabilityNanos = () -> 0L;
+
+  /** Interval between progress lines when the timers are on. */
+  private static final long PROGRESS_INTERVAL_NANOS = 60_000_000_000L;
+
   public HistoryBackfillRunner(
       ImmutableChunkSource source,
       Map<String, String> digestList,
@@ -106,6 +115,18 @@ public final class HistoryBackfillRunner {
     this.cursorPath = cursorPath;
     this.configuredGenesisHash = configuredGenesisHash.clone();
     this.chunkInfo = chunkInfo;
+  }
+
+  /**
+   * Switch the per-phase timers and the progress line on (they are inert when {@code timers} is
+   * disabled). {@code storeDurabilityNanos} reads the range store's running durability total.
+   */
+  public HistoryBackfillRunner withTimers(
+      BackfillTimers timers, Consumer<String> progressSink, LongSupplier storeDurabilityNanos) {
+    this.timers = timers;
+    this.progressSink = progressSink;
+    this.storeDurabilityNanos = storeDurabilityNanos;
+    return this;
   }
 
   /**
@@ -135,17 +156,22 @@ public final class HistoryBackfillRunner {
     byte[] lastHash = expectedPrevHash;
 
     for (long chunkNo = startChunk; chunkNo <= toChunkInclusive; chunkNo++) {
+      long mark = timers.start();
       ImmutableFileReconstructor.Trio downloaded = source.fetch(chunkNo); // one archive at a time
+      timers.stop(BackfillTimers.Phase.FETCH_WAIT, mark);
 
       String padded = "%05d".formatted(chunkNo);
       byte[] chunkBytes = downloaded.chunk(); // each accessor clones: read once
       byte[] primaryBytes = downloaded.primary();
       byte[] secondaryBytes = downloaded.secondary();
+      mark = timers.start();
       verifyDigest(padded + ".chunk", chunkBytes);
       verifyDigest(padded + ".primary", primaryBytes);
       verifyDigest(padded + ".secondary", secondaryBytes);
+      timers.stop(BackfillTimers.Phase.SHA256_VERIFY, mark);
       bytesProcessed += chunkBytes.length + primaryBytes.length + secondaryBytes.length;
 
+      mark = timers.start();
       List<DecodedBlock> decoded = new ArrayList<>();
       List<ImmutableBlock> forReconstruct = new ArrayList<>();
       for (ImmutableChunk.Block b : ImmutableChunk.blocks(chunkBytes)) {
@@ -167,24 +193,35 @@ public final class HistoryBackfillRunner {
         txHashesExtracted += block.txHashes().size();
       }
 
+      timers.stop(BackfillTimers.Phase.DECODE, mark);
+
       // OQ-1a: reconstruct and compare byte-exact, every chunk (not only Byron).
+      mark = timers.start();
       ImmutableFileReconstructor.Trio reconstructed =
           ImmutableFileReconstructor.reconstruct(forReconstruct, chunkInfo, true);
       requireByteExact(chunkNo, "chunk", chunkBytes, reconstructed.chunk());
       requireByteExact(chunkNo, "primary", primaryBytes, reconstructed.primary());
       requireByteExact(chunkNo, "secondary", secondaryBytes, reconstructed.secondary());
+      timers.stop(BackfillTimers.Phase.RECONSTRUCT, mark);
 
+      mark = timers.start();
+      long durabilityBefore = storeDurabilityNanos.getAsLong();
       for (DecodedBlock block : decoded) {
         accumulator.accept(block.toBlockSource());
       }
+      timers.chargeDurability(storeDurabilityNanos, durabilityBefore);
+      timers.stop(BackfillTimers.Phase.RANGE_APPEND, mark);
 
+      mark = timers.start();
       appendDigestsOnce(
           chunkNo,
           new ImmutableDigestCache.Trio(
               sha256(chunkBytes), sha256(primaryBytes), sha256(secondaryBytes)));
+      timers.stop(BackfillTimers.Phase.DIGEST_APPEND, mark);
 
       // Last: a crash before this line leaves the cursor one chunk behind the stores, which the
       // idempotent steps above absorb on the next run.
+      mark = timers.start();
       new BackfillCursor(
               chunkNo,
               lastBlockNo,
@@ -192,6 +229,14 @@ public final class HistoryBackfillRunner {
               accumulator.openRangeStart(),
               accumulator.pendingSnapshot())
           .save(cursorPath);
+      timers.stop(BackfillTimers.Phase.CURSOR_SAVE, mark);
+      timers.progress(
+          progressSink,
+          PROGRESS_INTERVAL_NANOS,
+          chunkNo,
+          chunkNo - startChunk + 1,
+          blocksProcessed,
+          bytesProcessed);
     }
 
     return new Result(
