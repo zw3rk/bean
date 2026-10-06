@@ -49,7 +49,6 @@ transaction_body/valid/00046-3a1f089931335af7	ACCEPT	REJECT	-	UNTRIAGED
 transaction_body/valid/00047-615f5e3c5ef64e4e	ACCEPT	REJECT	-	UNTRIAGED
 transaction_body/valid/00048-4f797757fcea657a	ACCEPT	REJECT	-	UNTRIAGED
 transaction_body/valid/00049-76f0856b0bebdf9f	ACCEPT	REJECT	-	UNTRIAGED
-transaction_body/valid/00050-e4430e62fc86f234	ACCEPT	REJECT	-	UNTRIAGED
 transaction_body/valid/00051-9408192cdebba704	ACCEPT	REJECT	-	UNTRIAGED
 transaction_body/valid/00052-8828f563ee14846b	ACCEPT	REJECT	-	UNTRIAGED
 transaction_body/valid/00053-4e3e53590aed41e8	ACCEPT	REJECT	-	UNTRIAGED

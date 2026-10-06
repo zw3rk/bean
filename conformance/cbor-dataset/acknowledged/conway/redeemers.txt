@@ -1,11 +1,7 @@
 # Acknowledged divergences of conway/redeemers.
 # sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
-redeemers/invalid-zap-0/00005-608fa11a6ad808c7	REJECT	ACCEPT	-	UNTRIAGED
-redeemers/invalid-zap-1/00033-15f59f86cc0a1c65	REJECT	ACCEPT	-	UNTRIAGED
 redeemers/invalid-zap-1/00065-80c9a80f446cf797	REJECT	ACCEPT	-	UNTRIAGED
 redeemers/invalid-zap-2/00009-f3245a602099c9e7	REJECT	ACCEPT	-	UNTRIAGED
-redeemers/invalid-zap-2/00068-776f74dd720438de	REJECT	ACCEPT	-	UNTRIAGED
-redeemers/invalid-zap-2/00100-eb1e2abadc382e48	REJECT	ACCEPT	-	UNTRIAGED
 redeemers/invalid-zap-3/00039-39d1c6b149a91efa	REJECT	ACCEPT	-	UNTRIAGED
 redeemers/invalid-zap-3/00067-4fb0f3e10d9a4a7a	REJECT	ACCEPT	-	UNTRIAGED
 redeemers/invalid-zap-3/00090-2ac2db7e57c270a3	REJECT	ACCEPT	-	UNTRIAGED
