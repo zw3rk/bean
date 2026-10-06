@@ -43,7 +43,10 @@ import java.util.Arrays;
  * on-chain (a live Preview block at slot 114401367 carries an indefinite-length string), so a
  * chain-following decoder must accept what {@code cborg} produces — the same leniency rationale as
  * non-canonical integers (an earlier reject of indefinite-length strings, audit item CBOR-5, wedged
- * the follower on that block; see {@code Regression_cbor_indefinite_length_strings}).
+ * the follower on that block; see {@code Regression_cbor_indefinite_length_strings}). The leniency
+ * belongs to this generic reader. Below decoder version 12 the typed string positions of a
+ * transaction are gated by the grammar walk ({@link TxPartGrammar}, {@link
+ * #skipValueDefiniteStrings()}), because upstream refuses the chunked form there.
  *
  * <p>The leniency is about <em>length form</em> only. Where {@code cborg} itself rejects, this
  * reader rejects: invalid UTF-8 in a text string fails the decode rather than being repaired into
@@ -329,8 +332,8 @@ public final class CborReader {
 
   /**
    * Whether the cursor sits on a boolean (0xF4 / 0xF5) <em>without</em> consuming it — the
-   * counterpart of cborg's {@code peekTokenType == TypeBool}, which the ledger uses to decide whether
-   * an optional flag is present (e.g. the standalone transaction's {@code is_valid}).
+   * counterpart of cborg's {@code peekTokenType == TypeBool}, which the ledger uses to decide
+   * whether an optional flag is present (e.g. the standalone transaction's {@code is_valid}).
    */
   public boolean atBool() {
     if (pos >= limit) {
@@ -424,6 +427,27 @@ public final class CborReader {
    * malformed item (indefinite string, reserved major-7 info, over-range count).
    */
   public void skipValue() {
+    skipValue0(false);
+  }
+
+  /**
+   * {@link #skipValue()}, refusing an indefinite-length byte or text string anywhere in the item
+   * with a {@link CborException}. This is what cardano-ledger-binary's {@code decodeBytes}, {@code
+   * decodeByteArray} and {@code decodeString} do below decoder version 12 ({@code
+   * Decoding/Decoder.hs:358-363, :1379-1384, :1555-1560} at {@code a8202cd7f3}). It is the one
+   * primitive for a typed string position; {@link TxPartGrammar} calls it for every transaction
+   * position below that version. A distinct name, not an overload of {@code skipValue}: an overload
+   * makes the method reference {@code exact::skipValue} in {@code CborSkipTest} ambiguous.
+   */
+  public void skipValueDefiniteStrings() {
+    skipValue0(true);
+  }
+
+  /**
+   * The shared loop of {@link #skipValue()} and {@link #skipValueDefiniteStrings()}; {@code
+   * definiteStringsOnly} refuses the indefinite string form.
+   */
+  private void skipValue0(boolean definiteStringsOnly) {
     // One slot per byte still in the reader. An empty window is already end of input.
     long remaining = limit - pos;
     if (remaining <= 0) {
@@ -465,6 +489,13 @@ public final class CborReader {
         switch (major) {
           case 0, 1 -> readArgument(ai); // integer: consume its argument bytes, no children
           case 2, 3 -> { // byte / text string
+            if (ai == 31 && definiteStringsOnly) {
+              throw new CborException(
+                  "indefinite-length "
+                      + (major == 2 ? "byte" : "text")
+                      + " string where the decoder reads a definite one (before decoder version"
+                      + " 12)");
+            }
             if (ai == 31) {
               // Indefinite-length string: skip its definite-length chunks up to the break. Cardano
               // emits these on-chain (Preview slot 114401367), so skipValue must match the read
@@ -629,9 +660,9 @@ public final class CborReader {
    * so a multi-byte character split across a chunk boundary fails the whole decode upstream. bean
    * used to validate the concatenation instead and accept such a split — an <b>accept-invalid</b>
    * divergence (bean's mempool would admit, and a forge would pack, a transaction the network
-   * rejects), not the reject-valid direction the CBOR-5 leniency guards against. Every chunk that is
-   * individually valid UTF-8 still decodes exactly as before: the per-chunk texts concatenate to the
-   * same string, and the RFC's own encoder contract produces nothing else.
+   * rejects), not the reject-valid direction the CBOR-5 leniency guards against. Every chunk that
+   * is individually valid UTF-8 still decodes exactly as before: the per-chunk texts concatenate to
+   * the same string, and the RFC's own encoder contract produces nothing else.
    *
    * <p>Note this only tightens <em>text</em>. Indefinite <em>byte</em> strings keep concatenating
    * verbatim ({@code decodeBytesIndefLen} does the same upstream), and {@link #skipValue()} still
@@ -650,8 +681,9 @@ public final class CborReader {
   }
 
   /**
-   * Feed every definite-length chunk of an indefinite-length string of {@code major} to {@code sink}
-   * up to the {@code 0xFF} break. The initial {@code 0x5F}/{@code 0x7F} must already be consumed.
+   * Feed every definite-length chunk of an indefinite-length string of {@code major} to {@code
+   * sink} up to the {@code 0xFF} break. The initial {@code 0x5F}/{@code 0x7F} must already be
+   * consumed.
    */
   private void forEachIndefiniteChunk(int major, ChunkSink sink) {
     while (true) {

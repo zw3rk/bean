@@ -94,6 +94,19 @@ import java.util.Map;
  * output's {@code serializedSize}) are the verbatim ones, and a slice located in the normalized
  * bytes can be cut from the verbatim bytes. Hashes (transaction id, {@code auxiliary_data_hash},
  * {@code script_data_hash}, {@code block_body_hash}) stay over the verbatim bytes.
+ *
+ * <h2>Chunked strings</h2>
+ *
+ * <p>Below decoder version 12 an indefinite-length byte or text string is refused wherever the
+ * ledger reads a typed value (a hash, address, reward account, asset name, key, signature, DNS
+ * name, URL, the {@code #6.24} wrapper string), because {@code decodeBytes} / {@code
+ * decodeByteArray} / {@code decodeString} are definite-only there ({@code
+ * Decoding/Decoder.hs:358-363, :1379-1384, :1555-1560} at {@code a8202cd7f3}). The decoder version
+ * is the era's {@code eraProtVerLow} (9 for Conway), so the rule holds at protocol 9, 10 and 11
+ * alike. Two positions take the chunked form at every version and are walked leniently: Plutus
+ * {@code Data} (witness-set key 4, a redeemer's data) and metadata (the Shelley map form, element 0
+ * of the list form, key 0 of the tag-259 map). The content of a {@code #6.24} wrapper is not
+ * walked. {@link #normalize} never refuses.
  */
 public final class TxPartGrammar {
 
@@ -445,7 +458,7 @@ public final class TxPartGrammar {
      */
     private void body(boolean topLevel) {
       if (r.peekMajorType() != 5) {
-        r.skipValue();
+        typed();
         return;
       }
       long n = r.readMapHeader();
@@ -466,7 +479,7 @@ public final class TxPartGrammar {
         } else if (key == 23 && (any() || version >= RECORD_FIELDS_INSIDE_VERSION)) {
           subTransactions(topLevel);
         } else {
-          r.skipValue();
+          typed();
         }
       }
     }
@@ -476,12 +489,12 @@ public final class TxPartGrammar {
       if (r.peekMajorType() == 6) {
         long tag = r.readTag();
         if (tag != SET_TAG || r.peekMajorType() != 4) {
-          r.skipValue(); // the tagged item; the decoder refuses a foreign tag
+          typed(); // the tagged item; the decoder refuses a foreign tag
           return;
         }
       }
       if (r.peekMajorType() != 4) {
-        r.skipValue();
+        typed();
         return;
       }
       long n = r.readArrayHeader();
@@ -499,7 +512,7 @@ public final class TxPartGrammar {
             if (i == 1) {
               value();
             } else {
-              r.skipValue();
+              typed();
             }
           }
         }
@@ -509,11 +522,11 @@ public final class TxPartGrammar {
             if (key() == 1) {
               value();
             } else {
-              r.skipValue();
+              typed();
             }
           }
         }
-        default -> r.skipValue();
+        default -> typed();
       }
     }
 
@@ -522,7 +535,7 @@ public final class TxPartGrammar {
       if (r.peekMajorType() == 4) {
         record(2, this::skip, this::skip);
       } else {
-        r.skipValue();
+        typed();
       }
     }
 
@@ -533,7 +546,7 @@ public final class TxPartGrammar {
      */
     private void certificate() {
       if (r.peekMajorType() != 4) {
-        r.skipValue();
+        typed();
         return;
       }
       long n = r.readArrayHeader();
@@ -570,12 +583,12 @@ public final class TxPartGrammar {
 
     private void proposedUpdates() {
       if (r.peekMajorType() != 5) {
-        r.skipValue();
+        typed();
         return;
       }
       long n = r.readMapHeader();
       for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
-        r.skipValue(); // genesis key hash
+        typed(); // genesis key hash
         parameterUpdate();
       }
     }
@@ -586,7 +599,7 @@ public final class TxPartGrammar {
      */
     private void parameterUpdate() {
       if (r.peekMajorType() != 5) {
-        r.skipValue();
+        typed();
         return;
       }
       long n = r.readMapHeader();
@@ -595,7 +608,7 @@ public final class TxPartGrammar {
         if (key == 19 || key == 20 || key == 21) {
           record(2, this::skip, this::skip);
         } else {
-          r.skipValue();
+          typed();
         }
       }
     }
@@ -606,14 +619,14 @@ public final class TxPartGrammar {
      */
     private void votingProcedures() {
       if (r.peekMajorType() != 5) {
-        r.skipValue();
+        typed();
         return;
       }
       long n = r.readMapHeader();
       for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
-        r.skipValue(); // voter (a record-sum, fields inside)
+        typed(); // voter (a record-sum, fields inside)
         if (r.peekMajorType() != 5) {
-          r.skipValue();
+          typed();
           continue;
         }
         long m = r.readMapHeader();
@@ -635,7 +648,7 @@ public final class TxPartGrammar {
      */
     private void govAction() {
       if (r.peekMajorType() != 4) {
-        r.skipValue();
+        typed();
         return;
       }
       long n = r.readArrayHeader();
@@ -698,7 +711,7 @@ public final class TxPartGrammar {
       if (topLevel) {
         sequence(this::subTransaction);
       } else if (any()) {
-        r.skipValue();
+        typed();
       } else {
         throw new Refused(
             "Unknown field key 23: sub_transactions are a field of a top-level transaction_body"
@@ -712,7 +725,7 @@ public final class TxPartGrammar {
      */
     private void subTransaction() {
       if (r.peekMajorType() != 4) {
-        r.skipValue();
+        typed();
         return;
       }
       long n = r.readArrayHeader();
@@ -722,7 +735,7 @@ public final class TxPartGrammar {
           case 0 -> body(false);
           case 1 -> witnessSet();
           case 2 -> nullable(this::auxiliaryData);
-          default -> r.skipValue();
+          default -> typed();
         }
       }
     }
@@ -732,15 +745,18 @@ public final class TxPartGrammar {
     /** The witness map: only the redeemers (key 5) hold records. */
     private void witnessSet() {
       if (r.peekMajorType() != 5) {
-        r.skipValue();
+        typed();
         return;
       }
       long n = r.readMapHeader();
       for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
-        if (key() == 5) {
+        long key = key();
+        if (key == 5) {
           redeemers();
+        } else if (key == 4) {
+          data(); // [* plutus_data]: plutus-core's own decoder, chunked bytes at every version
         } else {
-          r.skipValue();
+          typed();
         }
       }
     }
@@ -755,7 +771,7 @@ public final class TxPartGrammar {
         case 5 -> {
           long n = r.readMapHeader();
           for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
-            r.skipValue(); // [tag, index]
+            typed(); // [tag, index]
             fieldsThenRest(1); // [data, ex_units]
           }
         }
@@ -765,7 +781,7 @@ public final class TxPartGrammar {
             fieldsThenRest(3); // [tag, index, data, ex_units]
           }
         }
-        default -> r.skipValue();
+        default -> typed();
       }
     }
 
@@ -776,15 +792,17 @@ public final class TxPartGrammar {
      */
     private void fieldsThenRest(int exUnitsAt) {
       if (r.peekMajorType() != 4) {
-        r.skipValue();
+        typed();
         return;
       }
       long n = r.readArrayHeader();
       for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
         if (i == exUnitsAt) {
           record(2, this::skip, this::skip);
+        } else if (i == exUnitsAt - 1) {
+          data(); // the redeemer's plutus_data
         } else {
-          r.skipValue();
+          typed();
         }
       }
     }
@@ -793,8 +811,48 @@ public final class TxPartGrammar {
 
     /** Only the list form {@code [metadata, scripts]} is a record (TxAuxData.hs:245-257). */
     private void auxiliaryData() {
-      if (r.peekMajorType() == 4) {
-        record(2, this::skip, this::skip);
+      int major = r.peekMajorType();
+      if (major == 4) {
+        record(2, this::data, this::skip); // [metadata, native scripts]
+      } else if (major == 5) {
+        data(); // Shelley metadata: decodeMetadatum reads chunked strings at every version
+      } else if (major == 6) {
+        long tag = r.readTag();
+        if (tag != 259 || r.peekMajorType() != 5) {
+          typed();
+          return;
+        }
+        long n = r.readMapHeader();
+        for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+          if (key() == 0) {
+            data(); // metadata
+          } else {
+            typed(); // native scripts, Plutus script bytes
+          }
+        }
+      } else {
+        typed();
+      }
+    }
+
+    /**
+     * Skip one item whose strings upstream reads with a decoder that takes the indefinite form at
+     * every version: Plutus {@code Data} ({@code Plutus/Data.hs:99-103}, plutus-core's own decoder)
+     * and a metadatum ({@code Metadata.hs:154-185}).
+     */
+    private void data() {
+      r.skipValue();
+    }
+
+    /**
+     * Skip one item whose strings upstream reads with {@code decodeBytes} / {@code decodeByteArray}
+     * / {@code decodeString}: definite only below decoder version 12 ({@code
+     * Decoding/Decoder.hs:358-363, :1379-1384, :1555-1560} at {@code a8202cd7f3}; the same at
+     * {@code d93c6546}). {@link #normalize} never refuses.
+     */
+    private void typed() {
+      if (!any() && version < RECORD_FIELDS_INSIDE_VERSION) {
+        r.skipValueDefiniteStrings();
       } else {
         r.skipValue();
       }
@@ -803,7 +861,7 @@ public final class TxPartGrammar {
     // ---- records --------------------------------------------------------------------------
 
     private void skip() {
-      r.skipValue();
+      typed();
     }
 
     /**
@@ -815,7 +873,7 @@ public final class TxPartGrammar {
         long key = r.readUInt();
         return key < 0 ? -1 : key;
       }
-      r.skipValue();
+      typed();
       return -1;
     }
 
@@ -825,7 +883,7 @@ public final class TxPartGrammar {
      */
     private void nullable(Runnable present) {
       if (r.peekMajorType() == 7) {
-        r.skipValue();
+        typed();
       } else {
         present.run();
       }
@@ -839,7 +897,7 @@ public final class TxPartGrammar {
      */
     private void record(int k, Runnable... fields) {
       if (r.peekMajorType() != 4) {
-        r.skipValue(); // not a record at all: the field decoder refuses it
+        typed(); // not a record at all: the field decoder refuses it
         return;
       }
       long start = r.position();
@@ -893,12 +951,12 @@ public final class TxPartGrammar {
     private void rest(long n, long read) {
       if (n < 0) {
         while (!r.tryReadBreak()) {
-          r.skipValue();
+          typed();
         }
         return;
       }
       for (long i = read; i < n; i++) {
-        r.skipValue();
+        typed();
       }
     }
 
