@@ -250,21 +250,7 @@ public final class MithrilHistoryBackfillMain {
               digestsJson,
               certifierOverride != null
                   ? certifierOverride
-                  : list -> {
-                    long certifyMark = timers.start();
-                    CertifiedRoots.Certified c = certifiedRoots.requireDigestListCertified(list);
-                    timers.stop(BackfillTimers.Phase.CERTIFY, certifyMark);
-                    System.out.println(
-                        "digest list certified: root "
-                            + c.rootHex()
-                            + " = certificate "
-                            + c.certificateHash()
-                            + " (immutable file "
-                            + c.number()
-                            + ", chain of "
-                            + c.chainLength()
-                            + " certificates verified to the genesis key)");
-                  });
+                  : liveCertifier(certifiedRoots, timers));
       // The prefetch window (null for --fetch-threads 1) is closed with the try: it stops its
       // threads and drops what it holds before the stores close.
       try (PrefetchingChunkSource prefetch =
@@ -298,6 +284,29 @@ public final class MithrilHistoryBackfillMain {
     }
   }
 
+  /**
+   * The production certifier: the digest list must equal a chain-verified certified root. Shared
+   * with the history decode scan, which trusts the list on exactly the same terms.
+   */
+  static CertifiedDigestsSource.Certifier liveCertifier(
+      CertifiedRoots certifiedRoots, BackfillTimers timers) {
+    return list -> {
+      long certifyMark = timers.start();
+      CertifiedRoots.Certified c = certifiedRoots.requireDigestListCertified(list);
+      timers.stop(BackfillTimers.Phase.CERTIFY, certifyMark);
+      System.out.println(
+          "digest list certified: root "
+              + c.rootHex()
+              + " = certificate "
+              + c.certificateHash()
+              + " (immutable file "
+              + c.number()
+              + ", chain of "
+              + c.chainLength()
+              + " certificates verified to the genesis key)");
+    };
+  }
+
   private static void report(
       HistoryBackfillRunner.Result result,
       TxRangeRootStore rangeStore,
@@ -327,7 +336,7 @@ public final class MithrilHistoryBackfillMain {
   /**
    * A small, bounded GET — the digests list is ~3.2 MB on mainnet today (draft data, 2026-10-04).
    */
-  private static byte[] fetchDigests(String url) throws IOException, InterruptedException {
+  static byte[] fetchDigests(String url) throws IOException, InterruptedException {
     HttpClient http =
         HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NEVER)

@@ -1,0 +1,222 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril.history;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
+import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
+import com.zw3rk.bean.ledger.byron.ByronBlock;
+import com.zw3rk.bean.ledger.byron.ByronTx;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.StrictWireValidation;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
+import com.zw3rk.bean.node.mithril.ImmutableChunkInfo;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Decodes one ImmutableDB chunk item {@code [eraIdx, eraBlock]} exactly as the node's own paths
+ * decode it, with the transaction-level <b>containment turned off for counting</b>: a transaction
+ * the block decoder keeps as undecoded ({@link ConwayBlockBody.BlockTransaction#decoded()} false)
+ * and a block the decoder refuses are both reported as {@link Finding}s, never skipped. It changes
+ * no decoder; it only reads what the decoders already retain.
+ *
+ * <ul>
+ *   <li><b>Byron</b> (era 0 EBB / 1 main): {@link ByronBlock#decode} for the header and {@link
+ *       ByronTx#decodeBlockTxs} for the transactions.
+ *   <li><b>Conway and Dijkstra</b> (7, 8): the follow path's own pair, {@link BlockView#decode}
+ *       (envelope, header, transaction-part grammar at the era's decoder version) then {@link
+ *       ConwayShapedBody#of} (typed transaction decode), with the strict-wire posture the follow
+ *       path reads from {@link StrictWireValidation#enforcementConfigured()}.
+ *   <li><b>Shelley to Babbage</b> (2..6): {@link BlockView} does not parse these, so the
+ *       from-genesis fold's decode is run: the same envelope split at {@link
+ *       TxPartGrammar#decoderVersionOfBlockArm}, then {@link ConwayBlockBody#decode(List, boolean,
+ *       int)} with {@code preConway = true}.
+ * </ul>
+ */
+public final class HistoryBlockDecode {
+
+  private HistoryBlockDecode() {}
+
+  /**
+   * One refusal: a transaction left undecoded ({@code txIndex >= 0}) or a block that could not be
+   * decoded at all ({@code txIndex == BLOCK}).
+   */
+  public record Finding(int txIndex, Throwable cause) {
+    /** The {@code txIndex} of a finding on the block itself. */
+    public static final int BLOCK = -1;
+  }
+
+  /**
+   * The result of decoding one block. {@code identityKnown} is false when not even the header could
+   * be read; {@code slot}, {@code hash} and {@code prevHash} are then placeholders.
+   */
+  public record Outcome(
+      int eraTag,
+      boolean identityKnown,
+      long slot,
+      byte[] hash,
+      byte[] prevHash,
+      int txCount,
+      List<Finding> findings) {}
+
+  private static final byte[] NO_HASH = new byte[0];
+
+  private static final String[] ERA_NAMES = {
+    "byron", "byron", "shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"
+  };
+
+  /** The era's name for an {@code eraIdx}; {@code era-N} past the known arms. */
+  public static String eraName(int eraTag) {
+    return eraTag >= 0 && eraTag < ERA_NAMES.length ? ERA_NAMES[eraTag] : "era-" + eraTag;
+  }
+
+  /**
+   * The decoder version a block of this era is decoded at (one place, so a rule change follows).
+   */
+  static int decoderVersion(int eraTag) {
+    return TxPartGrammar.decoderVersionOfBlockArm(eraTag);
+  }
+
+  /** Decode {@code rawItem}, a verbatim chunk item. Never throws for a malformed block. */
+  public static Outcome decode(byte[] rawItem, ImmutableChunkInfo info) {
+    int eraTag;
+    try {
+      CborReader peek = new CborReader(MemorySegment.ofArray(rawItem));
+      peek.readArrayHeader();
+      eraTag = (int) peek.readUInt();
+    } catch (RuntimeException | StackOverflowError e) {
+      return new Outcome(-1, false, -1, NO_HASH, NO_HASH, 0, List.of(blockFinding(e)));
+    }
+    return eraTag < 2 ? decodeByron(rawItem, eraTag, info) : decodeSegwit(rawItem, eraTag);
+  }
+
+  private static Outcome decodeByron(byte[] raw, int tag, ImmutableChunkInfo info) {
+    ByronBlock header;
+    try {
+      header = ByronBlock.decode(raw);
+    } catch (RuntimeException | StackOverflowError e) {
+      return new Outcome(tag, false, -1, NO_HASH, NO_HASH, 0, List.of(blockFinding(e)));
+    }
+    long slot = header.absoluteSlot(info.numRegularBlocks());
+    try {
+      int txs = ByronTx.decodeBlockTxs(raw).size();
+      return new Outcome(tag, true, slot, header.hash(), header.prevHash(), txs, List.of());
+    } catch (RuntimeException | StackOverflowError e) {
+      return new Outcome(
+          tag, true, slot, header.hash(), header.prevHash(), 0, List.of(blockFinding(e)));
+    }
+  }
+
+  private static Outcome decodeSegwit(byte[] raw, int tag) {
+    byte[] headerCbor = null;
+    EraHeaderPoint point = null;
+    ConwayBlockBody body;
+    try {
+      if (tag == BlockView.CONWAY_BLOCK || tag == BlockView.DIJKSTRA_BLOCK) {
+        BlockView view = BlockView.decode(raw);
+        headerCbor = view.headerCbor();
+        point = EraHeaderPoint.fromSegwitHeader(tag, headerCbor);
+        body = ConwayShapedBody.of(view, StrictWireValidation.enforcementConfigured());
+      } else {
+        List<byte[]> segments = new ArrayList<>();
+        headerCbor = splitPreConway(raw, tag, segments);
+        point = EraHeaderPoint.fromSegwitHeader(tag, headerCbor);
+        body = ConwayBlockBody.decode(segments, true, decoderVersion(tag));
+      }
+    } catch (RuntimeException | StackOverflowError e) {
+      return failed(raw, tag, headerCbor, point, e);
+    }
+    List<Finding> findings = new ArrayList<>();
+    List<ConwayBlockBody.BlockTransaction> txs = body.transactions();
+    for (int i = 0; i < txs.size(); i++) {
+      if (!txs.get(i).decoded()) {
+        findings.add(new Finding(i, txs.get(i).decodeFailure()));
+      }
+    }
+    return new Outcome(
+        tag, true, point.slot(), point.headerHash(), point.prevHash(), txs.size(), findings);
+  }
+
+  /** Split a Shelley..Babbage {@code [eraIdx, [header, segment...]]} as the node's grammar does. */
+  private static byte[] splitPreConway(byte[] raw, int tag, List<byte[]> segments) {
+    CborReader r = new CborReader(MemorySegment.ofArray(raw));
+    r.readArrayHeader();
+    r.readUInt();
+    long elements = r.readArrayHeader();
+    long headerStart = r.position();
+    r.skipValue();
+    byte[] header = r.copyBytes(headerStart, r.position());
+    for (long i = 1; i < elements; i++) {
+      long start = r.position();
+      TxPartGrammar.skipBodySegment(r, (int) (i - 1), decoderVersion(tag));
+      segments.add(r.copyBytes(start, r.position()));
+    }
+    return header;
+  }
+
+  private static Outcome failed(
+      byte[] raw, int tag, byte[] headerCbor, EraHeaderPoint point, Throwable e) {
+    if (point == null) {
+      try {
+        if (headerCbor == null) {
+          // The refusal came before the header was split off: read it structurally, so the finding
+          // still names the block.
+          CborReader r = new CborReader(MemorySegment.ofArray(raw));
+          r.readArrayHeader();
+          r.readUInt();
+          r.readArrayHeader();
+          headerCbor = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+        }
+        point = EraHeaderPoint.fromSegwitHeader(tag, headerCbor);
+      } catch (RuntimeException ignored) {
+        // identity stays unknown
+      }
+    }
+    return point == null
+        ? new Outcome(tag, false, -1, NO_HASH, NO_HASH, 0, List.of(blockFinding(e)))
+        : new Outcome(
+            tag,
+            true,
+            point.slot(),
+            point.headerHash(),
+            point.prevHash(),
+            0,
+            List.of(blockFinding(e)));
+  }
+
+  private static Finding blockFinding(Throwable e) {
+    return new Finding(Finding.BLOCK, e);
+  }
+
+  /**
+   * The first stack frame of {@code t} inside bean's own packages, or its top frame when none is,
+   * as {@code Class.method(File:line)}.
+   */
+  public static String firstBeanFrame(Throwable t) {
+    StackTraceElement[] frames = t.getStackTrace();
+    for (StackTraceElement f : frames) {
+      if (f.getClassName().startsWith("com.zw3rk.bean.")) {
+        return f.toString();
+      }
+    }
+    return frames.length == 0 ? "-" : frames[0].toString();
+  }
+}
