@@ -49,6 +49,11 @@ make cbor-dataset-check    # no network. Runs :ledger-conway:cborDatasetTest :le
   is the pinned commit and has not been touched). If the corpus is missing, or not at the pin, or
   does not match the Haskell reference report's counts (a truncated fetch), it fails with a plain
   message naming `make cbor-dataset-fetch`.
+  After Gradle, the target also asserts that both era tests EXECUTED in this run (a fresh
+  `build/test-results/cborDatasetTest/TEST-*.xml` with `tests>=1` per module), so a renamed or
+  untagged class cannot pass with zero tests.
+* **The fetch only replaces a cache it made.** A `CBOR_DATASET_DIR` that exists, is not empty and
+  holds no `.verified-commit` is refused, never deleted.
 * Output: one summary line per rule on the console, `build/reports/cbor-dataset/<era>.json` in each
   module (`ledger-conway`, `ledger-dijkstra`), and `BUILD SUCCESSFUL` only if the ratchet is exact.
 * `cbor.dataset.timeoutMillis` (default 20000) is the per-sample wall-clock bound.
@@ -110,6 +115,33 @@ larger structure, the sample is embedded in the smallest wrapper that reaches it
 bytes after the item is rejected (the mapping says so). Each mapping also declares the throwable
 types its decoder uses to reject.
 
+**The framing gate.** A wrapper must pass the same framing gate production applies, at the decoder
+version of the report's protocol version, before it reaches the rule's decoder: every Conway or
+Dijkstra transaction body and witness set first goes through `TxPartGrammar`
+(`TxPartGrammar.check(part, Part, TxEnvelope.decoderVersionFor(protocolMajor))`, then
+`TxPartGrammar.normalize`), as `ConwayBlockBody.java:343` and `ConwayTx.java:136` do. Below decoder
+version 12 that gate refuses the ordinary indefinite `[a, b, ...]` form of every `RecD` record
+(`anchor`, `gov_action_id`, `voting_procedure`, `proposal_procedure`, `ex_units`, `value`) and
+accepts the header-first form. A mapping that calls the inner decoder on raw bytes accepts what
+production never lets through and records a harness artefact as a divergence. The Conway `value`
+mapping is the worked example, with a hand-built test (`ConwayCborDatasetMappingsTest`).
+
+**A `ROUND_TRIP` codec must call a production encoder** (or return the bytes bean itself stores and
+hashes, as Conway `plutus_data` does), never an encoder written inside the mapping: that would
+measure test code. When bean has no encoder reachable from the module, the rule is `DECODE_ONLY`
+with that reason (Dijkstra `credential`).
+
+**One mapping per rule.** The harness takes one entry point per rule. Several rules have more than
+one production decoder (`credential`: `DijkstraCredentials` for body keys 14/24/26, the Conway
+decoders for certificates and voters; `value`: outputs and mint; `plutus_data`: witness datum,
+redeemer data, inline datum). Only one can be checked per rule; whether a rule may carry several
+named entry points is an open decision for CBD-C / CBD-D.
+
+A mapping may not declare a rejection type that also covers `NullPointerException`,
+`IndexOutOfBoundsException`, `ClassCastException`, `ArithmeticException`, `StackOverflowError` or
+`OutOfMemoryError` (`Throwable`, `Exception`, `RuntimeException`, `Error`, ...): those are `CRASH`
+and the `RuleMapping` constructor refuses such a type.
+
 Mapping files are per era, so the workstreams that map the remaining rules (CBD-C for Conway,
 CBD-D for Dijkstra) edit different files. Every rule not yet mapped is listed as `UNMAPPED` with a
 `PENDING CBD-C` / `PENDING CBD-D` reason; replace the entry, never add a second.
@@ -152,12 +184,21 @@ reason, and its counts of the four outcome classes and of samples not run.
 
 ## Baseline at CBD0
 
-CBD0 wires one valid-bearing rule per era as proof; the other rules are `UNMAPPED` pending CBD-C
-and CBD-D. Current numbers are in the console output and the reports; the acknowledged files are
-the record. The wired rules:
+CBD0 wires one valid-bearing rule per era as proof (value, plutus_data, credential); the other
+rules are `UNMAPPED` pending CBD-C and CBD-D. The numbers below are measured in the default
+configuration: `cardano.bean.strict-wire.enforce` is off (`StrictWireValidation` is default-off). The
+acknowledged files are the record. Each era has its own table so CBD-C and CBD-D edit different
+lines.
 
-| Era | Rule | State | Notes |
-|---|---|---|---|
-| conway | `plutus_data` | `DECODE_ONLY` | bean keeps datums as the verbatim bytes of the item and validates nothing about them, so every mutated sample is accepted |
-| conway | `value` | `ROUND_TRIP` | via the TxOut decoder; a coin of 2^63 or more re-encodes wrong (the coin is a signed `long`); generator samples the Haskell decoder rejects are accepted |
-| dijkstra | `credential` | `ROUND_TRIP` | bean refuses the indefinite-length `[type, hash]` array that the Haskell decoder accepts |
+### Conway (protocol 11.0)
+
+| Rule | State | valid | zap-0 | zap-1..3 | Notes |
+|---|---|---|---|---|---|
+| `plutus_data` | `ROUND_TRIP` (hashed, exact bytes) | 100/100 | - | 0/300 | bean keeps a datum as the stored bytes of the item and validates nothing about them, so every mutated sample is accepted |
+| `value` | `ROUND_TRIP` | 31/53 | 23/47 | 300/300 | through the production framing gate; a coin of 2^63 or more re-encodes wrong (the coin is a signed `long`); 24 generator samples the Haskell decoder rejects are accepted |
+
+### Dijkstra (protocol 12.0)
+
+| Rule | State | valid | zap-1 | Notes |
+|---|---|---|---|---|
+| `credential` | `DECODE_ONLY` (no reachable encoder) | 55/100 | 100/100 | bean refuses the indefinite-length `[type, hash]` array that the Haskell decoder accepts |

@@ -269,9 +269,21 @@ config-key-docs-check:
 cbor-dataset-fetch:
 	@conformance/cbor-dataset/fetch.sh
 
+# After Gradle: both era tests must have EXECUTED in this run (a renamed or untagged class would
+# otherwise let the task pass with zero tests): a fresh TEST-*.xml with tests>=1 per era module.
 cbor-dataset-check:
 	@conformance/cbor-dataset/fetch.sh --verify
-	$(GRADLE) --no-daemon --continue :ledger-conway:cborDatasetTest :ledger-dijkstra:cborDatasetTest
+	@stamp=$$(mktemp) && trap 'rm -f "$$stamp"' EXIT && \
+	  $(GRADLE) --no-daemon --continue :ledger-conway:cborDatasetTest :ledger-dijkstra:cborDatasetTest && \
+	  for m in ledger-conway ledger-dijkstra; do \
+	    ok=0; \
+	    for x in $$(find $$m/build/test-results/cborDatasetTest -name 'TEST-*.xml' -newer "$$stamp" 2>/dev/null); do \
+	      n=$$(sed -n 's/.*<testsuite [^>]*tests="\([0-9]*\)".*/\1/p' "$$x" | head -1); \
+	      [ "$${n:-0}" -ge 1 ] && ok=1; \
+	    done; \
+	    [ $$ok = 1 ] || { echo "cbor-dataset-check: $$m ran no cborDatasetTest in this run (class renamed or untagged?)" >&2; exit 1; }; \
+	    echo "cbor-dataset-check: $$m executed its dataset test"; \
+	  done
 
 # Triage commits only: rewrites the acknowledged files (keeping each surviving entry's status).
 cbor-dataset-baseline:

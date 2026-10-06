@@ -56,6 +56,14 @@ if [ "${1:-}" = "--verify" ]; then
   exit 0
 fi
 
+# The fetch replaces the cache, so it must be a cache this script made: absent, empty, or holding
+# .verified-commit. A user-supplied CBOR_DATASET_DIR that is anything else (an existing clone, a
+# home directory) is refused, never deleted.
+if [ -e "$cache" ] && [ ! -f "$cache/.verified-commit" ] \
+  && [ -n "$(ls -A "$cache" 2>/dev/null || echo unreadable)" ]; then
+  echo "cbor-dataset: refusing to replace $cache: it is not empty and holds no .verified-commit, so it is not a cache this script created" >&2
+  exit 2
+fi
 echo "cbor-dataset: fetching $pin from $url into $cache"
 rm -rf "$cache"
 mkdir -p "$cache"
