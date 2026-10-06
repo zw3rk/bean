@@ -18,8 +18,6 @@ package com.zw3rk.bean.ledger.dijkstra;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.testkit.cbordataset.EraContext;
 import com.zw3rk.bean.testkit.cbordataset.RuleMapping;
 import java.lang.foreign.MemorySegment;
@@ -86,26 +84,28 @@ final class DijkstraCborDatasetMappings {
   }
 
   /**
-   * {@code credential}: ROUND_TRIP, the one decoder the three Dijkstra credential-keyed body fields
-   * share. The re-encoding is {@code [type, hash]} built from the decoded {@link Credential}, never
-   * from the input bytes.
+   * {@code credential}: DECODE_ONLY, the one decoder the three Dijkstra credential-keyed body
+   * fields share. ledger-dijkstra and ledger-conway have no credential encoder; the only ones are
+   * node-app's {@code StakingQueryCodec.writeCredential} and {@code
+   * PulserFreezeSidecarCodec.writeCred}, which a ledger-dijkstra test cannot reach, and an encoder
+   * written inside this mapping would measure test code (CBD rule 6). So the decode verdict is the
+   * whole check.
    */
   private static RuleMapping credential() {
-    return RuleMapping.roundTrip(
+    return RuleMapping.decodeOnly(
         "credential",
         "ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraCredentials.java:59"
             + " (decode)",
+        "neither ledger-dijkstra nor ledger-conway has a credential encoder (the only ones are in"
+            + " node-app: StakingQueryCodec.writeCredential, PulserFreezeSidecarCodec.writeCred,"
+            + " unreachable from this module)",
         input -> {
           CborReader r = new CborReader(MemorySegment.ofArray(input));
-          Credential c = DijkstraCredentials.decode(r);
+          DijkstraCredentials.decode(r);
           if (r.hasRemaining()) {
             throw new IllegalStateException("bytes after the credential item");
           }
-          return new CborWriter()
-              .writeArrayHeader(2)
-              .writeUInt(c.isScript() ? 1 : 0)
-              .writeBytes(c.hash())
-              .toByteArray();
+          return null;
         },
         REJECTS);
   }
