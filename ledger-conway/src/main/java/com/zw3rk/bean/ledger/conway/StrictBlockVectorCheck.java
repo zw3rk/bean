@@ -104,6 +104,11 @@ public final class StrictBlockVectorCheck {
    * record framed header-first ({@code 9f ff f1 … fk}, valid below version 12).
    */
   public static void inspect(List<byte[]> bodySegments, int decoderVersion) {
+    // Defence in depth: a block view carries four segments; never index an empty or short list.
+    if (bodySegments.size() < 2) {
+      throw new CborException(
+          "block body has " + bodySegments.size() + " segments; need bodies and witness sets");
+    }
     // b == length transaction_bodies, w == length transaction_witness_sets (TxSeq.hs: `let b =
     // length bodies ... w = length ws`). Both segments are their own self-delimited CBOR array.
     long b = countArrayElements(bodySegments.get(0), TxPartGrammar.Part.BODY, decoderVersion);
