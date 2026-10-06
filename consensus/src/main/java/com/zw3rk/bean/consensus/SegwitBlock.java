@@ -103,24 +103,33 @@ public record SegwitBlock(int blockArm, byte[] header, List<byte[]> segments) {
         throw new IllegalArgumentException("block is [blockArm, eraBlock]");
       }
       int blockArm = Math.toIntExact(r.readUInt());
-      long elements = r.readArrayHeader(); // [header, segment₀, …]
-      if (elements < 1) {
+      long elements = r.readArrayHeader(); // [header, segment₀, …]; -1 when indefinite
+      // The record arity is the era's, as upstream decodeListLikeT: an indefinite array reads
+      // exactly the record's items and then REQUIRES the break (cardano-ledger a8202cd7f3
+      // Binary/Decoding/Decoder.hs:690-699; Conway BlockBody.hs:47-55 const 5; Dijkstra Block.hs
+      // const 2; Shelley-Mary blocks carry three body segments, Alonzo-Conway four).
+      boolean indefinite = elements < 0;
+      if (!indefinite && elements < 1) {
         throw new IllegalArgumentException("eraBlock must start with a header");
       }
       byte[] header = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
       List<byte[]> segments = new ArrayList<>();
-      boolean segregated = elements != 2;
-      for (long i = 1; i < elements; i++) {
+      long segmentCount = indefinite ? indefiniteSegmentCount(blockArm) : elements - 1;
+      boolean segregated = indefinite ? segmentCount != 1 : elements != 2;
+      for (long i = 0; i < segmentCount; i++) {
         // WS75: a segment ends where the node's decoder ends it (TxPartGrammar), which is not a
         // structural item boundary once a transaction part holds a header-first record.
         long start = r.position();
         if (segregated) {
           TxPartGrammar.skipBodySegment(
-              r, (int) Math.min(i - 1, 3), TxPartGrammar.decoderVersionOfBlockArm(blockArm));
+              r, (int) Math.min(i, 3), TxPartGrammar.decoderVersionOfBlockArm(blockArm));
         } else {
           r.skipValue();
         }
         segments.add(r.copyBytes(start, r.position()));
+      }
+      if (indefinite && !r.tryReadBreak()) {
+        throw new IllegalArgumentException("excess terms in indefinite-length era block");
       }
       return new SegwitBlock(blockArm, header, segments);
     } catch (IllegalArgumentException e) {
@@ -128,5 +137,22 @@ public record SegwitBlock(int blockArm, byte[] header, List<byte[]> segments) {
     } catch (RuntimeException e) {
       throw new IllegalArgumentException("malformed era block", e);
     }
+  }
+
+  /**
+   * Body segments of an indefinite-length era block, by its arm: Shelley, Allegra and Mary (arms
+   * 2-4) three, Alonzo to Conway (arms 5-7) four, Dijkstra the single CIP-176 block body.
+   */
+  private static int indefiniteSegmentCount(int blockArm) {
+    if (blockArm >= 2 && blockArm <= 4) {
+      return 3;
+    }
+    if (blockArm >= 5 && blockArm <= 7) {
+      return 4;
+    }
+    if (blockArm == 8) {
+      return 1;
+    }
+    throw new IllegalArgumentException("no block record arity for block arm " + blockArm);
   }
 }
