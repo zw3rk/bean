@@ -96,6 +96,7 @@ public final class HistoryBackfillRunner {
   private BackfillTimers timers = BackfillTimers.disabled();
   private Consumer<String> progressSink = line -> {};
   private LongSupplier storeDurabilityNanos = () -> 0L;
+  private int fetchSlots = 1;
 
   /** Interval between progress lines when the timers are on. */
   private static final long PROGRESS_INTERVAL_NANOS = 60_000_000_000L;
@@ -126,6 +127,18 @@ public final class HistoryBackfillRunner {
     this.timers = timers;
     this.progressSink = progressSink;
     this.storeDurabilityNanos = storeDurabilityNanos;
+    return this;
+  }
+
+  /**
+   * The number of archives the source may unpack at once (the {@link PrefetchingChunkSource} thread
+   * count); it scales the temporary-space pre-flight. 1 is the sequential default.
+   */
+  public HistoryBackfillRunner withFetchSlots(int slots) {
+    if (slots < 1) {
+      throw new IllegalArgumentException("slots must be at least 1: " + slots);
+    }
+    this.fetchSlots = slots;
     return this;
   }
 
@@ -328,7 +341,12 @@ public final class HistoryBackfillRunner {
    * is held at a time and is deleted before the next download.
    */
   static long requiredTempBytes() {
-    return WORST_CASE_CHUNK_BYTES;
+    return requiredTempBytes(1);
+  }
+
+  /** The same worst case for {@code slots} archives unpacked at once (parallel fetch). */
+  static long requiredTempBytes(int slots) {
+    return WORST_CASE_CHUNK_BYTES * slots;
   }
 
   static void requireSpace(Path dir, long usable, long needed, String what) throws IOException {
@@ -362,6 +380,7 @@ public final class HistoryBackfillRunner {
       requireSpace(dir, Files.getFileStore(dir).getUsableSpace(), WORK_FLOOR_BYTES, "work");
     }
     Path tmp = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath();
-    requireSpace(tmp, Files.getFileStore(tmp).getUsableSpace(), requiredTempBytes(), "temporary");
+    requireSpace(
+        tmp, Files.getFileStore(tmp).getUsableSpace(), requiredTempBytes(fetchSlots), "temporary");
   }
 }

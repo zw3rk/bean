@@ -53,6 +53,7 @@ import java.util.Map;
  *   --cdn-template &lt;url&gt;     the immutable-archive URL template, {immutable_file_number} placeholder
  *                            (default: MithrilCdnClient.MAINNET_URL_TEMPLATE, mainnet only)
  *   --genesis-hash &lt;hex&gt;     the configured genesis hash (default: GenesisAnchors, mainnet only)
+ *   --fetch-threads &lt;n&gt;     archives fetched in parallel (default 8; 1 = one at a time)
  *   --aggregator &lt;url&gt;       the Mithril aggregator that certifies the digest list (default: the
  *                            network's public aggregator)
  * </pre>
@@ -80,7 +81,16 @@ public final class MithrilHistoryBackfillMain {
       String digestsUrl,
       String cdnTemplate,
       String genesisHashHex,
-      String aggregator) {}
+      String aggregator,
+      int fetchThreads) {}
+
+  /** Default and upper bound of {@code --fetch-threads}. */
+  static final int DEFAULT_FETCH_THREADS = 8;
+
+  static final int MAX_FETCH_THREADS = 64;
+
+  /** Soft bound on fetched-but-unprocessed bytes held by the prefetch window. */
+  static final long PREFETCH_BUFFER_BYTES = 512L * 1024 * 1024;
 
   private static String value(String[] args, int i) {
     if (i >= args.length) {
@@ -99,6 +109,7 @@ public final class MithrilHistoryBackfillMain {
     String cdnTemplate = null;
     String genesisHashHex = null;
     String aggregator = null;
+    int fetchThreads = DEFAULT_FETCH_THREADS;
 
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
@@ -111,6 +122,7 @@ public final class MithrilHistoryBackfillMain {
         case "--cdn-template" -> cdnTemplate = value(args, ++i);
         case "--genesis-hash" -> genesisHashHex = value(args, ++i);
         case "--aggregator" -> aggregator = value(args, ++i);
+        case "--fetch-threads" -> fetchThreads = parseFetchThreads(value(args, ++i));
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -132,10 +144,35 @@ public final class MithrilHistoryBackfillMain {
         digestsUrl,
         cdnTemplate,
         genesisHashHex,
-        aggregator);
+        aggregator,
+        fetchThreads);
+  }
+
+  private static int parseFetchThreads(String text) {
+    int n;
+    try {
+      n = Integer.parseInt(text);
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException("--fetch-threads must be a number: " + text);
+    }
+    if (n < 1 || n > MAX_FETCH_THREADS) {
+      throw new IllegalArgumentException(
+          "--fetch-threads must be between 1 and " + MAX_FETCH_THREADS + ": " + n);
+    }
+    return n;
   }
 
   public static void main(String[] args) throws Exception {
+    run(args, null);
+  }
+
+  /**
+   * {@link #main} with an optional certifier replacing the live aggregator check (tests only; the
+   * production path passes {@code null}). The check runs before the first archive is requested, so
+   * an offline test needs this seam to reach the archive path.
+   */
+  static void run(String[] args, CertifiedDigestsSource.Certifier certifierOverride)
+      throws Exception {
     Args a = parseArgs(args);
 
     ImmutableChunkInfo chunkInfo = ImmutableChunkInfo.forNetwork(a.network());
@@ -182,16 +219,19 @@ public final class MithrilHistoryBackfillMain {
             + " entries");
 
     BackfillTimers timers = BackfillTimers.fromProperties();
-    try (MithrilCdnClient source = new MithrilCdnClient(cdnTemplate);
+    try (MithrilCdnClient cdn = new MithrilCdnClient(cdnTemplate);
         TxRangeRootStoreFile rangeStore = TxRangeRootStoreFile.open(a.workDir(), networkMagic);
         FileImmutableDigestCache digestCache =
             FileImmutableDigestCache.open(a.workDir(), networkMagic)) {
-      HistoryBackfillRunner runner =
-          new HistoryBackfillRunner(
-              new CertifiedDigestsSource(
-                  timers.timed(source),
-                  digestsJson,
-                  list -> {
+      // Certify first, then fetch: the gate sits UNDER the prefetch window so that no fetch thread
+      // requests an archive before the list is certified.
+      ImmutableChunkSource gated =
+          new CertifiedDigestsSource(
+              timers.timed(cdn),
+              digestsJson,
+              certifierOverride != null
+                  ? certifierOverride
+                  : list -> {
                     CertifiedRoots.Certified c = certifiedRoots.requireDigestListCertified(list);
                     System.out.println(
                         "digest list certified: root "
@@ -203,18 +243,30 @@ public final class MithrilHistoryBackfillMain {
                             + ", chain of "
                             + c.chainLength()
                             + " certificates verified to the genesis key)");
-                  }),
-              digests,
-              rangeStore,
-              digestCache,
-              a.workDir().resolve("backfill.cursor"),
-              genesisHash,
-              chunkInfo);
-      runner.withTimers(timers, System.out::println, rangeStore::durabilityNanos);
+                  });
+      // The prefetch window (null for --fetch-threads 1) is closed with the try: it stops its
+      // threads and drops what it holds before the stores close.
+      try (PrefetchingChunkSource prefetch =
+          a.fetchThreads() > 1
+              ? new PrefetchingChunkSource(
+                  gated, a.fetchThreads(), 2 * a.fetchThreads(), PREFETCH_BUFFER_BYTES, a.toChunk())
+              : null) {
+        HistoryBackfillRunner runner =
+            new HistoryBackfillRunner(
+                    prefetch != null ? prefetch : gated,
+                    digests,
+                    rangeStore,
+                    digestCache,
+                    a.workDir().resolve("backfill.cursor"),
+                    genesisHash,
+                    chunkInfo)
+                .withFetchSlots(a.fetchThreads())
+                .withTimers(timers, System.out::println, rangeStore::durabilityNanos);
 
-      HistoryBackfillRunner.Result result = runner.run(a.fromChunk(), a.toChunk());
-      report(result, rangeStore, digestCache);
-      System.out.print(timers.summary());
+        HistoryBackfillRunner.Result result = runner.run(a.fromChunk(), a.toChunk());
+        report(result, rangeStore, digestCache);
+        System.out.print(timers.summary());
+      }
     } catch (IllegalStateException | IOException | MithrilVerificationException e) {
       // An invariant this tool enforces (digest mismatch, store contradiction) or an I/O failure
       // (CDN, hash-chain break, reconstruction) surfaces here: report it plainly, since a human

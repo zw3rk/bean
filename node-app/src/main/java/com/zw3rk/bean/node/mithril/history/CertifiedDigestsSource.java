@@ -22,11 +22,12 @@ import java.util.Objects;
 
 /**
  * Closes the backfill's trust gap (S2e): the digest list it verifies archives against must be the
- * certified one. Before the first fetched archive is handed to {@link HistoryBackfillRunner} (which
- * would trust it against the list and write the stores), {@link Certifier#requireCertified} must
- * accept the list: its Merkle root has to equal the {@code cardano_database_merkle_root} of a
- * chain-verified CardanoDatabase certificate. The check runs once. If it refuses, nothing was
- * verified against the list and nothing was written; the first archive is already downloaded.
+ * certified one. Before the first archive is requested ({@link HistoryBackfillRunner} would trust
+ * it against the list and write the stores), {@link Certifier#requireCertified} must accept the
+ * list: its Merkle root has to equal the {@code cardano_database_merkle_root} of a chain-verified
+ * CardanoDatabase certificate. The check runs once, BEFORE the first archive is requested (S3a:
+ * with a parallel prefetch no archive may be fetched ahead of it). If it refuses, nothing was
+ * downloaded, verified against the list or written.
  */
 final class CertifiedDigestsSource implements ImmutableChunkSource {
 
@@ -52,11 +53,18 @@ final class CertifiedDigestsSource implements ImmutableChunkSource {
 
   @Override
   public ImmutableFileReconstructor.Trio fetch(long chunkNo) throws IOException {
-    ImmutableFileReconstructor.Trio trio = delegate.fetch(chunkNo);
+    requireCertifiedOnce();
+    return delegate.fetch(chunkNo);
+  }
+
+  /**
+   * Certify before the FIRST fetch. Concurrent callers (parallel fetch threads) block here until
+   * the one check is done; if it fails every caller sees the failure and nothing was requested.
+   */
+  private synchronized void requireCertifiedOnce() throws IOException {
     if (!certified) {
       certifier.requireCertified(digestsJson);
       certified = true;
     }
-    return trio;
   }
 }
