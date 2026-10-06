@@ -493,14 +493,14 @@ public final class CborReader {
               throw new CborException(
                   "indefinite-length "
                       + (major == 2 ? "byte" : "text")
-                      + " string where the decoder reads a definite one (before decoder version"
-                      + " 12)");
+                      + " string must be a definite "
+                      + (major == 2 ? "byte" : "text")
+                      + " string");
             }
             if (ai == 31) {
               // Indefinite-length string: skip its definite-length chunks up to the break. Cardano
               // emits these on-chain (Preview slot 114401367), so skipValue must match the read
-              // path
-              // and accept them (CBOR-5 reversed; Regression_cbor_indefinite_length_strings).
+              // path and accept them (CBOR-5 reversed; Regression_cbor_indefinite_length_strings).
               readIndefiniteString(major);
             } else {
               advance(readArgument(ai));

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.cbor;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -152,6 +153,11 @@ final class TxPartGrammarChunkedStringsTest {
                       + "03"
                       + "d818"
                       + bs("8200" + "40", c)),
+          // Shelley-to-Babbage update (body key 6): the genesis key hash is a typed string
+          new Pos(
+              "update genesis key hash",
+              Part.BODY,
+              c -> "a106" + "82" + "a1" + h28(c) + "a0" + "00"),
           // conway:credential/invalid-zap-0/00001-4b52ba691fc956ed
           new Pos(
               "certificate credential hash", Part.BODY, c -> "a1048182" + "00" + "8200" + h28(c)),
@@ -225,7 +231,7 @@ final class TxPartGrammarChunkedStringsTest {
     for (Pos p : POSITIONS) {
       String definite = p.build().apply(false);
       String chunked = p.build().apply(true);
-      for (int v : new int[] {CONWAY, DIJKSTRA}) {
+      for (int v : new int[] {2, 7, CONWAY, DIJKSTRA}) {
         assertDoesNotThrow(() -> check(definite, p.part(), v), "definite " + p.name() + " @" + v);
       }
       assertDoesNotThrow(() -> check(chunked, p.part(), DIJKSTRA), "chunked " + p.name() + " @12");
@@ -240,6 +246,12 @@ final class TxPartGrammarChunkedStringsTest {
     assertThrows(CborException.class, () -> TxPartGrammar.auxiliaryDataSet(bad, CONWAY));
     assertDoesNotThrow(() -> TxPartGrammar.auxiliaryDataSet(bad, DIJKSTRA));
     assertDoesNotThrow(() -> TxPartGrammar.auxiliaryDataSet(good, CONWAY));
+    // the tag-259 form
+    byte[] bad259 = HEX.parseHex("a100" + "d90103a10181" + "82" + "00" + h28(true));
+    byte[] good259 = HEX.parseHex("a100" + "d90103a10181" + "82" + "00" + h28(false));
+    assertThrows(CborException.class, () -> TxPartGrammar.auxiliaryDataSet(bad259, CONWAY));
+    assertDoesNotThrow(() -> TxPartGrammar.auxiliaryDataSet(bad259, DIJKSTRA));
+    assertDoesNotThrow(() -> TxPartGrammar.auxiliaryDataSet(good259, CONWAY));
   }
 
   /** A chunked string inside the payload of a {@code #6.24} wrapper is not walked. */
@@ -305,5 +317,27 @@ final class TxPartGrammarChunkedStringsTest {
       byte[] part = HEX.parseHex(p.build().apply(true));
       assertDoesNotThrow(() -> TxPartGrammar.normalize(part, p.part()), p.name());
     }
+  }
+
+  /**
+   * A part that holds a chunked typed string AND an indefinite record is still rewritten: the
+   * "never refuse" guard of the walk must not stop {@code normalize} at the chunked string. The
+   * record {@code 9f 01 a0 ff} becomes {@code 98 02 01 a0}; the chunked string is left as it is.
+   */
+  @Test
+  void normalizeRewritesARecordBesideAChunkedString() {
+    String address = "5f4e" + rep("44", 14) + "4f" + rep("44", 15) + "ff";
+    byte[] body = HEX.parseHex("a10181" + "82" + address + "9f01a0ff");
+    byte[] expected = HEX.parseHex("a10181" + "82" + address + "980201a0");
+    assertArrayEquals(expected, TxPartGrammar.normalize(body, Part.BODY));
+  }
+
+  /** {@link #normalizeRewritesARecordBesideAChunkedString} for one transaction output. */
+  @Test
+  void normalizeOutputRewritesARecordBesideAChunkedString() {
+    String address = "5f4e" + rep("44", 14) + "4f" + rep("44", 15) + "ff";
+    byte[] output = HEX.parseHex("82" + address + "9f01a0ff");
+    byte[] expected = HEX.parseHex("82" + address + "980201a0");
+    assertArrayEquals(expected, TxPartGrammar.normalizeOutput(output));
   }
 }

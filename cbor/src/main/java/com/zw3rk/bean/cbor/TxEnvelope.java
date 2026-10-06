@@ -152,7 +152,9 @@ public final class TxEnvelope {
    * {@code RecD} records differently, so neither accepts everything the other does (WS75). Throws
    * {@link Malformed} for a grammar violation, {@link TxPartGrammar.Refused} for a record framing
    * the node at that version refuses, and {@link CborException} (or {@link CborUnderflowException})
-   * for bytes that are not CBOR, not an array, or end early.
+   * for bytes that are not CBOR, not an array, or end early, and also, below version 12, for an
+   * indefinite-length byte or text string at a typed position (well-formed CBOR that decoder
+   * refuses; not a {@link TxPartGrammar.Refused}).
    */
   public static Parts read(byte[] tx) {
     return read(tx, DIJKSTRA_DECODER_VERSION);

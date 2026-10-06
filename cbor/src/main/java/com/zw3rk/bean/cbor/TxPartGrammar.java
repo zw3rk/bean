@@ -103,10 +103,11 @@ import java.util.Map;
  * decodeByteArray} / {@code decodeString} are definite-only there ({@code
  * Decoding/Decoder.hs:358-363, :1379-1384, :1555-1560} at {@code a8202cd7f3}). The decoder version
  * is the era's {@code eraProtVerLow} (9 for Conway), so the rule holds at protocol 9, 10 and 11
- * alike. Two positions take the chunked form at every version and are walked leniently: Plutus
- * {@code Data} (witness-set key 4, a redeemer's data) and metadata (the Shelley map form, element 0
- * of the list form, key 0 of the tag-259 map). The content of a {@code #6.24} wrapper is not
- * walked. {@link #normalize} never refuses.
+ * alike. Two positions are exempt and walked leniently: Plutus {@code Data} (witness-set key 4, a
+ * redeemer's data), which takes the chunked form by plutus-core's own rules (each chunk at most 64
+ * bytes; {@code data()} does not apply that bound, the plutus_data cluster owns it), and metadata
+ * (the Shelley map form, element 0 of the list form, key 0 of the tag-259 map). The content of a
+ * {@code #6.24} wrapper is not walked. {@link #normalize} never refuses.
  */
 public final class TxPartGrammar {
 
@@ -148,7 +149,10 @@ public final class TxPartGrammar {
   /**
    * Read one {@code part} at {@code r}'s cursor as upstream's decoder at {@code decoderVersion}
    * frames it, leaving the cursor just past the part. Throws {@link Refused} for a record header
-   * that decoder refuses, and {@link CborException} for bytes that are not CBOR or end early.
+   * that decoder refuses, and a plain {@link CborException} for bytes that are not CBOR or end
+   * early, and also for an indefinite-length byte or text string at a typed position below decoder
+   * version 12 (well-formed CBOR that the decoder at that version refuses; {@link Refused} is not
+   * used for it).
    */
   public static void read(CborReader r, Part part, int decoderVersion) {
     if (decoderVersion < 0) {
@@ -836,9 +840,10 @@ public final class TxPartGrammar {
     }
 
     /**
-     * Skip one item whose strings upstream reads with a decoder that takes the indefinite form at
-     * every version: Plutus {@code Data} ({@code Plutus/Data.hs:99-103}, plutus-core's own decoder)
-     * and a metadatum ({@code Metadata.hs:154-185}).
+     * Skip one item whose strings upstream does not read with {@code decodeBytes} / {@code
+     * decodeString}: Plutus {@code Data} ({@code Plutus/Data.hs:99-103}), which follows
+     * plutus-core's own rules (each chunk at most 64 bytes; this skip does not apply that bound,
+     * the plutus_data cluster owns it), and a metadatum ({@code Metadata.hs:154-185}).
      */
     private void data() {
       r.skipValue();
