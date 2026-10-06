@@ -64,6 +64,9 @@ import java.util.Map;
  * BackfillTimers}): a progress line (marginal chunks/s) every 60 s and a phase table at the end.
  * Default off.
  *
+ * <p>The tool takes a single-writer lock on {@code --work-dir} ({@link WorkDirLock}); a second
+ * process on the same directory is refused.
+ *
  * <p>The two stores are the canonical file implementations ({@link TxRangeRootStoreFile}, {@link
  * FileImmutableDigestCache}); the files written here open unchanged on the node.
  */
@@ -180,7 +183,14 @@ public final class MithrilHistoryBackfillMain {
   static void run(String[] args, CertifiedDigestsSource.Certifier certifierOverride)
       throws Exception {
     Args a = parseArgs(args);
+    // One backfill per work directory: the cursor and the stores are single-writer state.
+    try (WorkDirLock ignored = WorkDirLock.acquire(a.workDir())) {
+      runLocked(a, certifierOverride);
+    }
+  }
 
+  private static void runLocked(Args a, CertifiedDigestsSource.Certifier certifierOverride)
+      throws Exception {
     ImmutableChunkInfo chunkInfo = ImmutableChunkInfo.forNetwork(a.network());
     int networkMagic = (int) NetworkTarget.resolve(a.network()).magic();
 
