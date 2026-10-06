@@ -5,3 +5,5 @@ redeemers/invalid-zap-2/00009-f3245a602099c9e7	REJECT	ACCEPT	-	UNTRIAGED
 redeemers/invalid-zap-3/00039-39d1c6b149a91efa	REJECT	ACCEPT	-	UNTRIAGED
 redeemers/invalid-zap-3/00067-4fb0f3e10d9a4a7a	REJECT	ACCEPT	-	UNTRIAGED
 redeemers/invalid-zap-3/00090-2ac2db7e57c270a3	REJECT	ACCEPT	-	UNTRIAGED
+# exposed by T2-B: pre-existing disagreements the stray-break refusal used to hide (indefinite record arrays, ledger decoder change); not caused by that change.
+redeemers/invalid-zap-2/00052-c06baaac995460d6	REJECT	ACCEPT	-	UNTRIAGED

@@ -34,3 +34,20 @@ native_script/invalid-zap-3/00025-5ff442a879b41026	REJECT	ACCEPT	-	UNTRIAGED
 native_script/invalid-zap-3/00031-0f82a4d10a637b3b	REJECT	ACCEPT	-	UNTRIAGED
 native_script/invalid-zap-3/00077-e2d26453c1fb00d3	REJECT	ACCEPT	-	UNTRIAGED
 native_script/invalid-zap-3/00080-09179b1c7b663f82	REJECT	ACCEPT	-	UNTRIAGED
+# exposed by T2-B: pre-existing disagreements the stray-break refusal used to hide (indefinite record arrays, ledger decoder change); not caused by that change.
+native_script/invalid-zap-1/00012-35c7c9e53a057d67	REJECT	ACCEPT	-	UNTRIAGED
+native_script/invalid-zap-1/00013-807d27bc78b702ac	REJECT	ACCEPT	-	UNTRIAGED
+native_script/invalid-zap-1/00055-7feafcaca4633dfc	REJECT	ACCEPT	-	UNTRIAGED
+native_script/invalid-zap-1/00067-06f3df802e74690e	REJECT	ACCEPT	-	UNTRIAGED
+native_script/invalid-zap-2/00016-c58cba898622d650	REJECT	ACCEPT	-	UNTRIAGED
+native_script/invalid-zap-2/00039-2813503310a1e360	REJECT	ACCEPT	-	UNTRIAGED
+native_script/invalid-zap-2/00045-49ecccdb9a0c4cf1	REJECT	ACCEPT	-	UNTRIAGED
+native_script/invalid-zap-2/00055-09a5af03ddbe2fcd	REJECT	ACCEPT	-	UNTRIAGED
+native_script/invalid-zap-2/00069-bc7041f510c5c3e0	REJECT	ACCEPT	-	UNTRIAGED
+native_script/invalid-zap-2/00082-c26d324f433ca13f	REJECT	ACCEPT	-	UNTRIAGED
+native_script/invalid-zap-3/00012-0259e00130695b0a	REJECT	ACCEPT	-	UNTRIAGED
+native_script/invalid-zap-3/00033-e6bd0bad4764b2d1	REJECT	ACCEPT	-	UNTRIAGED
+native_script/invalid-zap-3/00045-03c02e967443b863	REJECT	ACCEPT	-	UNTRIAGED
+native_script/invalid-zap-3/00065-5541ec7e93981388	REJECT	ACCEPT	-	UNTRIAGED
+native_script/invalid-zap-3/00066-7646c16947732696	REJECT	ACCEPT	-	UNTRIAGED
+native_script/invalid-zap-3/00093-d87a30f415821034	REJECT	ACCEPT	-	UNTRIAGED

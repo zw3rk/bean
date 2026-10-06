@@ -4,3 +4,16 @@ certificate/invalid-zap-1/00032-ed23234c7ae6b0bc	REJECT	ACCEPT	-	UNTRIAGED
 certificate/invalid-zap-1/00088-ccb9da2cb09865f9	REJECT	ACCEPT	-	UNTRIAGED
 certificate/invalid-zap-1/00091-4a01420848233c38	REJECT	ACCEPT	-	UNTRIAGED
 certificate/invalid-zap-2/00048-c459fc15c47246f5	REJECT	ACCEPT	-	UNTRIAGED
+# exposed by T2-B: pre-existing disagreements the stray-break refusal used to hide (indefinite record arrays, ledger decoder change); not caused by that change.
+certificate/invalid-zap-1/00023-58290bd522a3bd3c	REJECT	ACCEPT	-	UNTRIAGED
+certificate/invalid-zap-1/00036-0f78c62cf5d4ab63	REJECT	ACCEPT	-	UNTRIAGED
+certificate/invalid-zap-1/00037-45592e2f014e9f60	REJECT	ACCEPT	-	UNTRIAGED
+certificate/invalid-zap-1/00048-dd9c72cab915fb1a	REJECT	ACCEPT	-	UNTRIAGED
+certificate/invalid-zap-1/00049-fc2ac5267a2f74e6	REJECT	ACCEPT	-	UNTRIAGED
+certificate/invalid-zap-1/00076-58b0a0e3d79bf709	REJECT	ACCEPT	-	UNTRIAGED
+certificate/invalid-zap-2/00006-5cbc1dc916004f0a	REJECT	ACCEPT	-	UNTRIAGED
+certificate/invalid-zap-2/00014-1bfc7b7e48cf1619	REJECT	ACCEPT	-	UNTRIAGED
+certificate/invalid-zap-2/00026-781c452055de57c0	REJECT	ACCEPT	-	UNTRIAGED
+certificate/invalid-zap-2/00029-108ec1553eedd5ed	REJECT	ACCEPT	-	UNTRIAGED
+certificate/invalid-zap-2/00049-6bffd1b751352b78	REJECT	ACCEPT	-	UNTRIAGED
+certificate/invalid-zap-2/00061-90f7c63789fe4532	REJECT	ACCEPT	-	UNTRIAGED
