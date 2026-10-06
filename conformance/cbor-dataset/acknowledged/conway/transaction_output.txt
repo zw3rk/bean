@@ -7,10 +7,3 @@ transaction_output/invalid-zap-1/00072-dfb9e2aff7dd6c52	REJECT	ACCEPT	-	UNTRIAGE
 transaction_output/invalid-zap-1/00075-6c8d630f616ef166	REJECT	ACCEPT	-	UNTRIAGED
 transaction_output/invalid-zap-1/00083-35d2facfbf2612d2	REJECT	ACCEPT	-	UNTRIAGED
 transaction_output/invalid-zap-1/00084-4578e06184b617eb	REJECT	ACCEPT	-	UNTRIAGED
-transaction_output/valid/00002-ceb5b1c7a3c8bef5	ACCEPT	REJECT	-	UNTRIAGED
-transaction_output/valid/00005-989f3f39d68fb388	ACCEPT	REJECT	-	UNTRIAGED
-transaction_output/valid/00011-3a09f8d306348a1d	ACCEPT	REJECT	-	UNTRIAGED
-transaction_output/valid/00013-edbef4a4bf78ac59	ACCEPT	REJECT	-	UNTRIAGED
-transaction_output/valid/00016-87491ec0984ca198	ACCEPT	REJECT	-	UNTRIAGED
-transaction_output/valid/00019-8c95a86564390b7d	ACCEPT	REJECT	-	UNTRIAGED
-transaction_output/valid/00024-e8063bebb125d557	ACCEPT	REJECT	-	UNTRIAGED

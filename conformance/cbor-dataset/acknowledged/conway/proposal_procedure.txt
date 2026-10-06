@@ -3,6 +3,3 @@
 proposal_procedure/invalid-zap-1/00053-340973d8ebe154e6	REJECT	ACCEPT	-	UNTRIAGED
 proposal_procedure/invalid-zap-1/00070-90660cc268b188f6	REJECT	ACCEPT	-	UNTRIAGED
 proposal_procedure/invalid-zap-2/00032-879e71d38c82c28b	REJECT	ACCEPT	-	UNTRIAGED
-proposal_procedure/valid/00001-69af1f2d1f177098	ACCEPT	REJECT	-	UNTRIAGED
-proposal_procedure/valid/00002-be01f2844ba62655	ACCEPT	REJECT	-	UNTRIAGED
-proposal_procedure/valid/00003-324bed419ff4cae5	ACCEPT	REJECT	-	UNTRIAGED

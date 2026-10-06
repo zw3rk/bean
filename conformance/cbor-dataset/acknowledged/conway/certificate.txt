@@ -1,22 +1,2 @@
 # Acknowledged divergences of conway/certificate.
 # sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
-certificate/valid/00001-3c454b125be2e776	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00002-34a7087d15921f98	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00004-9ed2d9abb95e25ac	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00005-66cf5cffec17f775	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00006-13c313c1fca8221c	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00009-26e96b6dfb57af53	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00011-95a043d8899e5d62	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00013-1994fd1dc2e62d21	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00016-89f3bd1e77413dd5	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00017-24aa5fd1149a047b	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00020-4786e7386189a5b9	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00021-199383b0edb93fb9	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00024-ef2aaecfb7005401	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00025-4b0466b5859ed261	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00027-d28ba3695eae43f9	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00029-6f14346b74770884	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00030-0ad358fa6bc325a8	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00032-41ea4047c0895365	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00033-fa155b69cd5ebf9e	ACCEPT	REJECT	-	UNTRIAGED
-certificate/valid/00035-6da4ea62924cd116	ACCEPT	REJECT	-	UNTRIAGED

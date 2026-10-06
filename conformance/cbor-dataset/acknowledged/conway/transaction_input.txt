@@ -2,22 +2,3 @@
 # sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
 transaction_input/invalid-zap-1/00073-90e26c5d7c411683	REJECT	ACCEPT	-	UNTRIAGED
 transaction_input/invalid-zap-1/00078-3ecced88511071cc	REJECT	ACCEPT	-	UNTRIAGED
-transaction_input/valid/00004-9de5383c16eeb192	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00010-8225459211778719	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00011-26d604ff3956c04e	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00012-ce7f76c9bfe8813d	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00017-9b699bbf1ac19611	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00019-cd11d6b97b8b93e6	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00023-347308ea407a4f4c	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00025-43091a1889d93294	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00026-0c17a0e17c5ddaaf	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00028-c518e102582c34fc	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00030-7086730309f85a52	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00035-a3cecf881a9286f8	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00037-683b3efea72c82b9	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00039-627aae747f2eb1ff	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00043-e1cfdea79e69c4ad	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00044-8fbbdc21b32082aa	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00045-26bc6421409ce46d	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00046-2b72d470819e5fde	ACCEPT	REJECT	-	UNTRIAGED
-transaction_input/valid/00048-747a335c57aedefa	ACCEPT	REJECT	-	UNTRIAGED

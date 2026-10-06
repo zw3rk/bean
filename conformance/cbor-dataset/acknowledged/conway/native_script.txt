@@ -34,8 +34,3 @@ native_script/invalid-zap-3/00025-5ff442a879b41026	REJECT	ACCEPT	-	UNTRIAGED
 native_script/invalid-zap-3/00031-0f82a4d10a637b3b	REJECT	ACCEPT	-	UNTRIAGED
 native_script/invalid-zap-3/00077-e2d26453c1fb00d3	REJECT	ACCEPT	-	UNTRIAGED
 native_script/invalid-zap-3/00080-09179b1c7b663f82	REJECT	ACCEPT	-	UNTRIAGED
-native_script/valid/00001-9428e221849f44be	ACCEPT	REJECT	-	UNTRIAGED
-native_script/valid/00014-09b82ddeac68b014	ACCEPT	REJECT	-	UNTRIAGED
-native_script/valid/00025-9b346fccc6907f40	ACCEPT	REJECT	-	UNTRIAGED
-native_script/valid/00027-d448e3841c9ac5c1	ACCEPT	REJECT	-	UNTRIAGED
-native_script/valid/00034-8f2fcde64982dd8a	ACCEPT	REJECT	-	UNTRIAGED
