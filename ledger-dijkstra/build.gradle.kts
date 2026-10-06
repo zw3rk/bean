@@ -20,3 +20,9 @@ dependencies {
 
 // CBOR dataset conformance (tag `cbor-dataset`): a separate task, excluded from `test`.
 registerCborDatasetTest()
+
+// The CBOR dataset mappings reach the header and block decoders the follower uses.
+dependencies {
+    testImplementation(project(":network-protocols"))
+    testImplementation(project(":consensus"))
+}

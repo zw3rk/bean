@@ -1,0 +1,263 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.dijkstra;
+
+import static com.zw3rk.bean.ledger.dijkstra.DijkstraDatasetWrappers.*;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.testkit.cbordataset.EraContext;
+import com.zw3rk.bean.testkit.cbordataset.RuleMapping;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The Dijkstra mappings of the CBOR dataset on hand-built bytes (no dataset byte is used): every
+ * rule is mapped, each mapping accepts a minimal well-formed item of its rule and rejects a
+ * malformed one with a declared rejection (never a crash), so a mapping whose wrapper rejects
+ * everything or accepts everything is caught here and not recorded as a bean divergence. The
+ * hand-built items are written from the CDDL ({@code dijkstra.cddl} at ledger {@code 6176e413}),
+ * not from a corpus sample.
+ */
+class DijkstraCborDatasetMappingsTest {
+
+  private static final Set<String> CORPUS_RULES =
+      Set.of(
+          "account_balance_interval",
+          "account_balance_intervals",
+          "auxiliary_data",
+          "block",
+          "block_body",
+          "certificate",
+          "certificates",
+          "cost_models",
+          "credential",
+          "datum_option",
+          "drep",
+          "gov_action",
+          "header",
+          "header_body",
+          "native_script",
+          "plutus_data",
+          "proposal_procedure",
+          "proposal_procedures",
+          "protocol_param_update",
+          "redeemers",
+          "relay",
+          "script",
+          "sub_transaction_body",
+          "transaction",
+          "transaction_body",
+          "transaction_input",
+          "transaction_output",
+          "transaction_witness_set",
+          "value",
+          "voting_procedure",
+          "voting_procedures");
+
+  private static final Map<String, RuleMapping> RULES = new TreeMap<>();
+
+  static {
+    for (RuleMapping m :
+        DijkstraCborDatasetMappings.rules(new EraContext("dijkstra", "12.0", "hand-built"))) {
+      assertEquals(null, RULES.put(m.rule(), m), "one mapping per rule: " + m.rule());
+    }
+  }
+
+  // ---- hand-built items ----------------------------------------------------------------------
+
+  private static byte[] headerBody() {
+    return arr(
+        uint(1), // block_number
+        uint(2), // slot
+        NIL, // prev_hash
+        bstr(fill(32, 0x41)), // issuer_vkey
+        bstr(fill(32, 0x42)), // vrf_vkey
+        arr(bstr(fill(64, 0x43)), bstr(fill(80, 0x44))), // vrf_cert
+        uint(1), // block_body_size
+        bstr(fill(32, 0x45)), // block_body_hash
+        arr(bstr(fill(32, 0x46)), uint(0), uint(0), bstr(fill(64, 0x47))), // operational_cert
+        arr(uint(12), uint(0)), // protocol_version
+        new byte[] {(byte) 0xf4}, // block_body_contains_leios_cert = false
+        NIL); // eb_announcement
+  }
+
+  private static byte[] header() {
+    return arr(headerBody(), bstr(fill(448, 0x48)));
+  }
+
+  private static byte[] blockBody() {
+    return arr(NIL, EMPTY_ARRAY, NIL, NIL); // invalid_transactions, transactions, leios, peras
+  }
+
+  private static byte[] cert() {
+    return arr(uint(2), keyHashCredential(), bstr(H28)); // delegation_to_stake_pool_cert
+  }
+
+  private static byte[] proposal() {
+    return arr(uint(0), bstr(H29), arr(uint(6)), anchor()); // info_action
+  }
+
+  private static byte[] vote() {
+    return arr(uint(0), NIL);
+  }
+
+  /** The two items of each rule: a well-formed one and a malformed one. */
+  private static byte[][] items(String rule) {
+    byte[] unknownTag = arr(uint(9));
+    return switch (rule) {
+      case "account_balance_interval" -> new byte[][] {arr(uint(1), NIL), arr(NIL, NIL)};
+      case "account_balance_intervals" ->
+          new byte[][] {map(bstr(H29), arr(uint(1), NIL)), EMPTY_MAP};
+      case "auxiliary_data" -> new byte[][] {EMPTY_MAP, uint(1)};
+      case "block" -> new byte[][] {arr(header(), blockBody()), uint(1)};
+      case "block_body" -> new byte[][] {blockBody(), uint(1)};
+      case "certificate" -> new byte[][] {cert(), arr(uint(0), keyHashCredential())};
+      case "certificates" -> new byte[][] {arr(cert()), uint(1)};
+      case "cost_models" -> new byte[][] {map(uint(0), arr(uint(1))), EMPTY_ARRAY};
+      case "credential" -> new byte[][] {keyHashCredential(), arr(uint(2), bstr(H28))};
+      case "datum_option" -> new byte[][] {arr(uint(0), bstr(H32)), arr(uint(2), bstr(H32))};
+      case "drep" -> new byte[][] {arr(uint(2)), unknownTag};
+      case "gov_action" -> new byte[][] {arr(uint(6)), arr(uint(7))};
+      case "header" -> new byte[][] {header(), uint(1)};
+      case "header_body" -> new byte[][] {headerBody(), uint(1)};
+      case "native_script" -> new byte[][] {arr(uint(0), bstr(H28)), unknownTag};
+      case "plutus_data" -> new byte[][] {uint(1), concat(uint(1), uint(2))};
+      case "proposal_procedure" ->
+          new byte[][] {proposal(), arr(uint(0), bstr(H29), arr(uint(7)), anchor())};
+      case "proposal_procedures" -> new byte[][] {arr(proposal()), uint(1)};
+      case "protocol_param_update" -> new byte[][] {map(uint(0), uint(1)), EMPTY_ARRAY};
+      case "redeemers" ->
+          new byte[][] {
+            map(arr(uint(0), uint(0)), arr(uint(1), arr(uint(0), uint(0)))), EMPTY_ARRAY
+          };
+      case "relay" -> new byte[][] {arr(uint(2), text("a")), arr(uint(2), uint(1))};
+      case "script" ->
+          // bean keeps a reference script as bytes and decodes none of it: only framing can fail
+          new byte[][] {
+            arr(uint(0), arr(uint(0), bstr(H28))),
+            concat(arr(uint(0), arr(uint(0), bstr(H28))), uint(0))
+          };
+      case "sub_transaction_body" ->
+          new byte[][] {
+            map(uint(0), EMPTY_ARRAY, uint(1), EMPTY_ARRAY),
+            map(uint(0), EMPTY_ARRAY, uint(1), EMPTY_ARRAY, uint(2), uint(0)) // fee is forbidden
+          };
+      case "transaction" -> new byte[][] {txWithBody(body()), arr(body())};
+      case "transaction_body" -> new byte[][] {body(), EMPTY_MAP};
+      case "transaction_input" -> new byte[][] {arr(bstr(H32), uint(0)), arr(bstr(H28), uint(0))};
+      case "transaction_output" -> new byte[][] {arr(bstr(H29), uint(0)), arr(uint(0))};
+      case "transaction_witness_set" -> new byte[][] {EMPTY_MAP, map(uint(99), EMPTY_ARRAY)};
+      case "value" -> new byte[][] {uint(5), text("a")};
+      case "voting_procedure" -> new byte[][] {vote(), arr(uint(3), NIL)};
+      case "voting_procedures" ->
+          new byte[][] {
+            map(arr(uint(0), bstr(H28)), map(arr(bstr(H32), uint(0)), vote())), uint(1)
+          };
+      default -> throw new AssertionError("no hand-built items for " + rule);
+    };
+  }
+
+  // ---- tests ---------------------------------------------------------------------------------
+
+  @Test
+  void everyCorpusRuleHasExactlyOneMappingAndNoneIsUnmapped() {
+    assertEquals(CORPUS_RULES, RULES.keySet());
+    List<String> unmapped =
+        RULES.values().stream()
+            .filter(m -> m.state() == RuleMapping.State.UNMAPPED)
+            .map(RuleMapping::rule)
+            .toList();
+    assertTrue(unmapped.isEmpty(), "CBD-D maps all 31 rules; still unmapped: " + unmapped);
+  }
+
+  @Test
+  void everyMappedRuleCitesAFileAndLineAndADecodeOnlyOneStatesItsReason() {
+    for (RuleMapping m : RULES.values()) {
+      assertTrue(m.entryPoint().matches("(?s).*\\.java:\\d+.*"), m.rule() + ": " + m.entryPoint());
+      if (m.state() == RuleMapping.State.DECODE_ONLY) {
+        assertTrue(m.reason().length() > 20, m.rule() + ": reason");
+      }
+    }
+  }
+
+  @Test
+  void aWellFormedItemOfEveryRuleIsAcceptedAndReEncodedWhereTheRuleRoundTrips() throws Throwable {
+    for (RuleMapping m : RULES.values()) {
+      byte[] good = items(m.rule())[0];
+      byte[] again;
+      try {
+        again = m.codec().run(good);
+      } catch (Throwable t) {
+        throw new AssertionError(m.rule() + ": a well-formed item was refused: " + t, t);
+      }
+      if (m.state() == RuleMapping.State.ROUND_TRIP) {
+        assertNotNull(again, m.rule() + ": a ROUND_TRIP codec returns bytes");
+      } else {
+        assertEquals(null, again, m.rule() + ": a DECODE_ONLY codec returns null");
+      }
+      if (m.hashed() && m.state() == RuleMapping.State.ROUND_TRIP) {
+        assertArrayEquals(good, again, m.rule() + ": a hashed rule keeps the exact bytes");
+      }
+    }
+  }
+
+  @Test
+  void aMalformedItemOfEveryRuleIsRefusedWithADeclaredRejectionNeverACrash() {
+    for (RuleMapping m : RULES.values()) {
+      byte[] bad = items(m.rule())[1];
+      Throwable t = assertThrows(Throwable.class, () -> m.codec().run(bad), m.rule());
+      assertTrue(m.isDeclaredRejection(t), m.rule() + ": a declared rejection, got " + t);
+    }
+  }
+
+  @Test
+  void aSampleWithBytesAfterTheItemIsRefused() {
+    for (RuleMapping m : RULES.values()) {
+      byte[] good = items(m.rule())[0];
+      byte[] trailing = concat(good, uint(0));
+      Throwable t = assertThrows(Throwable.class, () -> m.codec().run(trailing), m.rule());
+      assertTrue(m.isDeclaredRejection(t), m.rule() + ": a declared rejection, got " + t);
+    }
+  }
+
+  @Test
+  void theMappingsAreNotOneMappingRunTwice() {
+    // A mapping that ignored its wrapper (say, always decoding the same transaction) would accept
+    // the malformed item of every rule; the test above proves it does not, and this one proves the
+    // codecs differ: an item of one rule is refused by another rule's mapping.
+    Set<String> refused = new HashSet<>();
+    byte[] certificate = items("certificate")[0];
+    for (RuleMapping m : RULES.values()) {
+      try {
+        m.codec().run(certificate);
+      } catch (Throwable t) {
+        refused.add(m.rule());
+      }
+    }
+    assertNotEquals(0, refused.size());
+    assertTrue(refused.size() < RULES.size(), "a certificate is accepted by its own rule");
+  }
+}
