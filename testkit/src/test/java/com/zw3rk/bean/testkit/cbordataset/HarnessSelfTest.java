@@ -158,14 +158,14 @@ class HarnessSelfTest {
   @Test
   void aNonHashedRuleIsComparedAfterNormalisationOnBothSidesOfTheFormOnly() {
     // The reference file is normal; bean may emit the indefinite form and still agree.
-    TinyCorpus c = tiny().valid("r", "9f 01 02 ff", "82 01 02").finish();
-    Codec indefinite = in -> hex("9f 01 02 ff");
+    TinyCorpus c = tiny().valid("r", "9f 05 06 ff", "82 05 06").finish();
+    Codec indefinite = in -> hex("9f 05 06 ff");
     assertTrue(
         run(c, RuleMapping.roundTrip("r", EP, indefinite, IllegalArgumentException.class))
             .divergences()
             .isEmpty());
     // but a different CONTENT still fails
-    Codec wrong = in -> hex("9f 01 03 ff");
+    Codec wrong = in -> hex("9f 05 07 ff");
     assertEquals(
         1,
         run(c, RuleMapping.roundTrip("r", EP, wrong, IllegalArgumentException.class))
@@ -206,7 +206,8 @@ class HarnessSelfTest {
   void aStackOverflowIsACrashAndNotARejection() {
     TinyCorpus c = tiny().valid("r", "01", "01").zap("r", 1, "02").finish();
     Codec overflow = in -> new byte[recurse(0)];
-    // even when the mapping declares Throwable-ish rejection types, an Error is never a rejection
+    // an Error is never a rejection: it is outside the declared type, and a mapping cannot declare
+    // one that covers it (see aMappingCannotDeclareARejectionTypeThatCoversProgrammingErrors)
     EraResult r =
         run(c, RuleMapping.decodeOnly("r", EP, "toy", overflow, IllegalArgumentException.class));
     assertEquals(2, r.divergences().size());
@@ -358,6 +359,31 @@ class HarnessSelfTest {
         () ->
             RuleMapping.roundTrip("r", "no citation", ACCEPT_ALL, IllegalArgumentException.class));
     assertThrows(IllegalArgumentException.class, () -> RuleMapping.roundTrip("r", EP, ACCEPT_ALL));
+  }
+
+  @Test
+  void aMappingCannotDeclareARejectionTypeThatCoversProgrammingErrors() {
+    // A NullPointerException, IndexOutOfBoundsException or ClassCastException from a decoder is a
+    // CRASH (CBD rule 5); a declared type that would fold them into REJECT is refused up front.
+    for (Class<? extends Throwable> broad :
+        List.of(
+            Throwable.class,
+            Exception.class,
+            RuntimeException.class,
+            Error.class,
+            IndexOutOfBoundsException.class)) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> RuleMapping.roundTrip("r", EP, ACCEPT_ALL, broad),
+          broad.getName());
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> RuleMapping.decodeOnly("r", EP, "toy", ACCEPT_ALL, broad),
+          broad.getName());
+    }
+    // the narrow types the era mappings declare stay legal
+    RuleMapping.roundTrip(
+        "r", EP, ACCEPT_ALL, IllegalStateException.class, IllegalArgumentException.class);
   }
 
   // ----------------------------------------------------------------------------------- the ratchet

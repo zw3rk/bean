@@ -28,7 +28,8 @@ import org.junit.jupiter.api.Test;
  * dataset README's <em>Normalization specification</em> table has a changing case and, where the
  * table says "survives", an unchanged case. None of these bytes is taken from the dataset: the
  * values are chosen here, so a normaliser that only reproduces the dataset's own vectors would not
- * pass by accident.
+ * pass by accident. Where a literal equals a dataset vector it is a forced encoding (the empty
+ * indefinite array and map, the largest uint, the smallest too-large bignum), never a free choice.
  */
 class CborNormalizerTest {
 
@@ -75,7 +76,7 @@ class CborNormalizerTest {
     norm("1b 00 00 00 00 00 00 00 18", "18 18");
     norm("38 00", "20");
     norm("59 00 01 aa", "41 aa");
-    norm("98 02 01 02", "82 01 02");
+    norm("98 02 05 06", "82 05 06");
     norm("d9 00 18 41 aa", "d8 18 41 aa");
     unchanged("1b ff ff ff ff ff ff ff ff");
     unchanged("3b ff ff ff ff ff ff ff ff");
@@ -108,11 +109,11 @@ class CborNormalizerTest {
 
   @Test
   void rationalsAreReducedToLowestTerms() {
-    norm("d8 1e 82 02 04", "d8 1e 82 01 02");
+    norm("d8 1e 82 04 0c", "d8 1e 82 01 03");
     norm("d8 1e 82 06 09", "d8 1e 82 02 03");
     norm("d8 1e 82 21 06", "d8 1e 82 20 03");
     norm("d8 1e 82 00 05", "d8 1e 82 00 01");
-    norm("d8 1e 9f 0a 14 ff", "d8 1e 82 01 02");
+    norm("d8 1e 9f 0a 18 1e ff", "d8 1e 82 01 03");
     unchanged("d8 1e 82 03 05");
   }
 
@@ -126,9 +127,9 @@ class CborNormalizerTest {
   @Test
   void contentThatIsNotFormStaysExactlyAsItIs() {
     unchanged("a2 03 00 01 00"); // map key order is observable
-    unchanged("a2 01 02 01 03"); // duplicate keys are content
+    unchanged("a2 07 08 07 09"); // duplicate keys are content
     unchanged("d9 04 d2 01"); // an unknown tag number survives
-    unchanged("d9 01 03 a1 01 02"); // a known tag over a definite map survives
+    unchanged("d9 01 03 a1 05 06"); // a known tag over a definite map survives
     unchanged("f9 40 00"); // float widths are never shortened
     unchanged("fa 3f 80 00 00");
     unchanged("fb 3f f0 00 00 00 00 00 00");

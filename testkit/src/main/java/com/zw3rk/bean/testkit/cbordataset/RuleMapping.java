@@ -58,6 +58,17 @@ public record RuleMapping(
     byte[] run(byte[] input) throws Throwable;
   }
 
+  /** What a decoder must never be allowed to fold into REJECT: bugs and resource exhaustion. */
+  private static final List<Class<? extends Throwable>> PROGRAMMING_ERRORS =
+      List.of(
+          NullPointerException.class,
+          IndexOutOfBoundsException.class,
+          ClassCastException.class,
+          ArithmeticException.class,
+          NegativeArraySizeException.class,
+          StackOverflowError.class,
+          OutOfMemoryError.class);
+
   private static final Pattern FILE_LINE = Pattern.compile(".*\\.java:\\d+.*");
 
   /** The reason may not be empty where it is required, and the entry point must cite file:line. */
@@ -79,6 +90,20 @@ public record RuleMapping(
       if (codec == null || rejections == null || rejections.isEmpty()) {
         throw new IllegalArgumentException(
             rule + ": a mapped rule needs a codec and its declared rejection types");
+      }
+      for (Class<? extends Throwable> type : rejections) {
+        for (Class<? extends Throwable> bug : PROGRAMMING_ERRORS) {
+          if (type.isAssignableFrom(bug)) {
+            throw new IllegalArgumentException(
+                rule
+                    + ": the rejection type "
+                    + type.getName()
+                    + " also covers "
+                    + bug.getName()
+                    + ", which is a CRASH and never a rejection (CBD rule 5); declare the"
+                    + " decoder's own narrow types");
+          }
+        }
       }
       if (state == State.DECODE_ONLY) {
         require(reason, rule + ": DECODE_ONLY needs a stated reason");
