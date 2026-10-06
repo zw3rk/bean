@@ -21,23 +21,26 @@ import static com.zw3rk.bean.ledger.dijkstra.DijkstraDatasetWrappers.*;
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.TxEnvelope;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.CostModels;
-import com.zw3rk.bean.ledger.conway.EnactedParamUpdate;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.MaryValueEncoder;
-import com.zw3rk.bean.ledger.conway.PParamGroups;
+import com.zw3rk.bean.ledger.conway.StockCbor;
+import com.zw3rk.bean.ledger.conway.StockShapes;
+import com.zw3rk.bean.ledger.conway.StockTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.testkit.cbordataset.EraContext;
 import com.zw3rk.bean.testkit.cbordataset.RuleMapping;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
 /**
@@ -57,7 +60,7 @@ import java.util.function.UnaryOperator;
  * Dijkstra transaction from the wire: it applies the production framing gate ({@code
  * TxEnvelope.read} at decoder version 12), the level-aware Dijkstra body decoder, the reused Conway
  * body and witness-set decoders, and the Dijkstra witness-set novelties. {@link #decodeAll} then
- * forces the typed views the Dijkstra-owned body keys (14, 23, 24, 25, 26, 27) only preserve raw at
+ * forces the typed views the Dijkstra-owned body keys (14, 23, 24, 25, 26) only preserve raw at
  * decode time, since the validator reads them lazily and a malformed one is a rejection of the
  * transaction. The block path decodes a transaction body with the Conway body decoder instead
  * ({@code ConwayBlockBody.java:241}, {@code pairAtMajor}) and contains a refusal to the one
@@ -66,7 +69,7 @@ import java.util.function.UnaryOperator;
  * <p><b>Prototype generation.</b> The Dijkstra decoders read the armed Leios prototype generation,
  * {@code LeiosPrototype.active()}, which is {@code W35} unless configured. The dataset was
  * generated at ledger {@code 6176e413}, bean's pins are {@code a8202cd7f3} and {@code d93c6546};
- * the CDDL at the three revisions is compared in {@code conformance/cbor-dataset/ README.md}.
+ * the CDDL at the two revisions is compared in {@code conformance/cbor-dataset/README.md}.
  *
  * <p><b>Whole input.</b> The dataset's sample is one complete CBOR item; {@link
  * DijkstraDatasetWrappers#oneItem} rejects a sample with bytes after the item before it is
@@ -99,9 +102,21 @@ final class DijkstraCborDatasetMappings {
       "bean keeps this value only as the verbatim bytes of its enclosing transaction part and has"
           + " no encoder for the decoded type";
 
-  /** One mapping per corpus rule. */
+  /**
+   * One mapping per corpus rule. Production fixes the Dijkstra decoder version at 12 ({@code
+   * TxEnvelope.DIJKSTRA_DECODER_VERSION}, {@code LeiosSpecPin.ERA_PROTOCOL_MAJOR}) and 28 of the
+   * rules run at it whatever the report says, so a report of another major is refused here rather
+   * than silently measured at 12.
+   */
   static List<RuleMapping> rules(EraContext ctx) {
     int pv = ctx.protocolMajor();
+    if (pv != TxEnvelope.DIJKSTRA_DECODER_VERSION) {
+      throw new IllegalArgumentException(
+          "the Dijkstra mappings run at decoder version "
+              + TxEnvelope.DIJKSTRA_DECODER_VERSION
+              + ", the report says protocol major "
+              + pv);
+    }
     List<RuleMapping> m = new ArrayList<>();
     m.add(accountBalanceInterval());
     m.add(accountBalanceIntervals());
@@ -154,7 +169,6 @@ final class DijkstraCborDatasetMappings {
     t.requiredTopLevelGuardsDecoded();
     t.directDepositsDecoded();
     t.accountBalanceIntervalsDecoded();
-    t.startingAccountBalanceIntervalsDecoded();
     t.subTransactionsDecoded().ifPresent(subs -> subs.forEach(s -> force(s.body())));
   }
 
@@ -181,6 +195,41 @@ final class DijkstraCborDatasetMappings {
   private static RuleMapping decodeOnlyViaTx(
       String rule, String entry, String reason, UnaryOperator<byte[]> wrap) {
     return viaTx(rule, entry, reason, wrap, d -> null);
+  }
+
+  /**
+   * The re-encoding step of a ROUND_TRIP rule. The verdict (ACCEPT/REJECT) belongs to the wire
+   * decoder that ran before it. When the encoder itself refuses a sample the decoder accepted it
+   * returns no bytes, which the harness reports as a re-encoding divergence of a valid sample,
+   * instead of throwing: a throw would count as a REJECT and hide that the decoder accepted a
+   * mutated sample. Only the encoders' declared refusals are contained; anything else is a CRASH.
+   */
+  private static byte[] encoded(Supplier<byte[]> encoder) {
+    try {
+      return encoder.get();
+    } catch (CborException | IllegalStateException | IllegalArgumentException refusedByEncoder) {
+      return new byte[0];
+    }
+  }
+
+  /**
+   * A rule decoded inside a transaction, ROUND_TRIP: the verdict is the wire path ({@link
+   * #decodeAll} of the sample in the position {@code wrap} gives it), then the re-encoding is
+   * {@code StockCbor.reencode(shape, sample)} ({@code StockCbor.java:81}), bean's production
+   * encoder of the stock node's {@code EncCBOR} for that type ({@code StockShapes}; the N2C reply
+   * path, e.g. {@code StakingQueryCodec.java:759}). It reads the sample bytes itself and is not the
+   * acceptance verdict, see {@link #encoded}.
+   */
+  private static RuleMapping viaTxStock(
+      String rule, String entry, StockCbor.Shape shape, UnaryOperator<byte[]> wrap) {
+    return RuleMapping.roundTrip(
+        rule,
+        entry + "; encoder StockCbor.reencode (ledger-conway StockCbor.java:81)",
+        input -> {
+          decodeAll(wrap.apply(oneItem(input)));
+          return encoded(() -> StockCbor.reencode(shape, input));
+        },
+        REJECTS);
   }
 
   // ---- the Dijkstra body keys ----------------------------------------------------------------
@@ -291,13 +340,33 @@ final class DijkstraCborDatasetMappings {
         in -> txWithBody(bodyWithInput(in)));
   }
 
-  /** {@code transaction_output}: DECODE_ONLY, the one output of the body's key 1. */
+  /**
+   * {@code transaction_output}: ROUND_TRIP, the one output of the body's key 1. The verdict is the
+   * wire path; the re-encoding is {@code StockTxOut.encode} ({@code StockTxOut.java:76}), bean's
+   * encoder of the reference's {@code EncCBOR BabbageTxOut}, applied to the output bytes taken from
+   * the body as bean normalizes it. It re-reads those bytes itself.
+   */
   private static RuleMapping transactionOutput() {
-    return decodeOnlyViaTx(
+    return RuleMapping.roundTrip(
         "transaction_output",
-        TX_ENTRY + ", ConwayTx.decodeOutputs (ledger-conway ConwayTx.java:1719)",
-        NO_ENCODER + " (the typed Transaction.Output has no encoder; the body keeps its bytes)",
-        in -> txWithBody(bodyWithOutput(in)));
+        TX_ENTRY
+            + ", ConwayTx.decodeOutputs (ledger-conway ConwayTx.java:1719); encoder"
+            + " StockTxOut.encode (ledger-conway StockTxOut.java:76)",
+        input -> {
+          DijkstraTx.DecodedTransaction d = decodeAll(txWithBody(bodyWithOutput(oneItem(input))));
+          CborReader r =
+              new CborReader(
+                  MemorySegment.ofArray(
+                      TxPartGrammar.normalize(d.rawBody(), TxPartGrammar.Part.BODY)));
+          r.readMapHeader();
+          r.readUInt();
+          r.readArrayHeader();
+          r.readUInt();
+          r.readArrayHeader();
+          byte[] raw = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+          return encoded(() -> StockTxOut.encode(raw));
+        },
+        REJECTS);
   }
 
   /**
@@ -330,11 +399,19 @@ final class DijkstraCborDatasetMappings {
         in -> txWithBody(bodyWithOutput(outputWith(2, in))));
   }
 
-  /** {@code script}: DECODE_ONLY, the reference script of a babbage-form output ({@code 3}). */
+  /**
+   * {@code script}: DECODE_ONLY, the reference script of a babbage-form output ({@code 3}).
+   * Production decodes it in {@code ConwayOutputCodec.decodeReferenceScript} (:207): it reads
+   * {@code [type, script]}, decodes a native script, and returns {@code RefScript.NONE} on any
+   * {@code RuntimeException}. That catch is why the wire path accepts every zapped script sample.
+   * bean keeps the script as raw bytes and hashes them, and has no encoder for the typed script.
+   */
   private static RuleMapping script() {
     return decodeOnlyViaTx(
         "script",
-        TX_ENTRY + ", script_ref arm (ledger-conway ConwayOutputCodec.java:196)",
+        TX_ENTRY
+            + ", script_ref arm (ledger-conway ConwayOutputCodec.java:207, decodeReferenceScript;"
+            + " a RuntimeException there yields RefScript.NONE)",
         NO_ENCODER + " (a reference script is kept as raw bytes and hashed)",
         in -> txWithBody(bodyWithOutput(outputWith(3, cborInCbor(in)))));
   }
@@ -387,9 +464,11 @@ final class DijkstraCborDatasetMappings {
     return decodeOnlyViaTx(
         "redeemers",
         TX_ENTRY + ", witness set key 5 (ConwayTx.decodeRedeemers, ledger-conway :1919)",
-        "bean retains each redeemer's own bytes (WitnessSet.Redeemer.redeemerCbor), not the"
-            + " container's; the guarding tag 6 is a Dijkstra novelty deferred by"
-            + " DijkstraWitnessSet.recognise",
+        "the container's bytes are cut from the raw witness set by ScriptIntegrity.witnessPieces"
+            + " (ledger-conway ScriptIntegrity.java:216), which is package-private so"
+            + " ledger-dijkstra cannot call it; bean otherwise retains each redeemer's own bytes"
+            + " (WitnessSet.Redeemer.redeemerCbor); the guarding tag 6 is a Dijkstra novelty"
+            + " deferred by DijkstraWitnessSet.recognise",
         in -> txWithWitnessSet(map(uint(5), in)));
   }
 
@@ -424,13 +503,14 @@ final class DijkstraCborDatasetMappings {
         in -> txWithBody(bodyWith(4, arr(arr(uint(9), keyHashCredential(), in)))));
   }
 
-  /** {@code relay}: DECODE_ONLY, the relay of a pool registration certificate (tag 3). */
+  /** {@code relay}: ROUND_TRIP, the relay of a pool registration certificate (tag 3). */
   private static RuleMapping relay() {
-    return decodeOnlyViaTx(
+    return viaTxStock(
         "relay",
         TX_ENTRY
-            + ", ConwayTx.decodeRelay (ledger-conway ConwayTx.java:1236) in decodeCertificates",
-        NO_ENCODER + " (the pool registration keeps a decoded summary of its relays)",
+            + ", ConwayTx.decodeRelay (ledger-conway ConwayTx.java:1236) in decodeCertificates;"
+            + " encoder StockShapes.java:275 (RELAY)",
+        StockShapes.RELAY,
         in -> txWithBody(bodyWith(4, arr(poolRegistrationWithRelay(in)))));
   }
 
@@ -484,101 +564,92 @@ final class DijkstraCborDatasetMappings {
         in -> txWithBody(bodyWith(20, in)));
   }
 
-  /** {@code proposal_procedure}: DECODE_ONLY, the one proposal of body key 20. */
+  /**
+   * {@code proposal_procedure}: ROUND_TRIP, the one proposal of body key 20. The verdict is the
+   * wire path, which runs {@code Governance.fromTxBody}, then the re-encoding is {@code
+   * StockShapes.PROPOSAL_PROCEDURE} ({@code StockShapes.java:174}).
+   */
   private static RuleMapping proposalProcedure() {
-    return governance(
+    return viaTxStock(
         "proposal_procedure",
         GOV_ENTRY + " -> decodeProposalProcedure (:417)",
-        NO_ENCODER + " (Governance.ProposalProcedure is a decoded summary)",
+        StockShapes.PROPOSAL_PROCEDURE,
         in -> txWithBody(bodyWith(20, arr(in))));
   }
 
-  /** {@code gov_action}: DECODE_ONLY, the action of the one proposal of body key 20. */
+  /**
+   * {@code gov_action}: ROUND_TRIP, the action of the one proposal of body key 20, re-encoded by
+   * {@code StockShapes.GOV_ACTION} ({@code StockShapes.java:155}).
+   */
   private static RuleMapping govAction() {
-    return governance(
+    return viaTxStock(
         "gov_action",
         GOV_ENTRY + " -> decodeGovAction (:470)",
-        NO_ENCODER + " (Governance.GovAction is a decoded summary)",
+        StockShapes.GOV_ACTION,
         in -> txWithBody(bodyWith(20, arr(DijkstraDatasetWrappers.proposalProcedure(in)))));
   }
 
   /**
-   * {@code protocol_param_update}: DECODE_ONLY, the update of a parameter-change action. bean keeps
-   * the update as raw bytes ({@code Governance.java:481}) and reads only what it needs from them
-   * when an action is ratified: {@code EnactedParamUpdate.decode} (the reward-formula fields) and
-   * {@code PParamGroups.modifiedGroups} (the DRep and security group of each key), each skipping
-   * the values it does not read. Neither is a validating decoder of the map, which is the finding.
+   * {@code protocol_param_update}: ROUND_TRIP, the update of a parameter-change action. The verdict
+   * is the wire path only: {@code DijkstraTx.decodeTransaction} runs {@code Governance.fromTxBody}
+   * ({@code ConwayTx.java:668}), which keeps the update as raw bytes ({@code Governance.java:481}).
+   * The re-encoding is {@code StockShapes.PPARAMS_UPDATE} ({@code StockShapes.java:142}).
+   *
+   * <p>{@code EnactedParamUpdate.decode} ({@code EnactedParamUpdate.java:77}) is NOT the verdict:
+   * the node calls it only at enactment, inside {@code catch (RuntimeException)} that logs and
+   * skips ({@code LedgerState.java:2453-2462}), so it cannot refuse a transaction or a block. Its
+   * results on the corpus are a separate finding in the README.
    */
   private static RuleMapping protocolParamUpdate() {
-    return viaTx(
+    return viaTxStock(
         "protocol_param_update",
-        GOV_ENTRY
-            + " -> decodeGovAction (:481, the update stays raw), then the ratification readers"
-            + " ledger-conway EnactedParamUpdate.java:77 and PParamGroups.java:135",
-        "bean has no validating decoder of the update map: it keeps the bytes and reads only the"
-            + " reward-formula fields and the key groups at ratification; "
-            + NO_ENCODER,
+        GOV_ENTRY + " -> decodeGovAction (:481, the update stays raw)",
+        StockShapes.PPARAMS_UPDATE,
         in ->
             txWithBody(
-                bodyWith(20, arr(DijkstraDatasetWrappers.proposalProcedure(parameterChange(in))))),
-        d -> {
-          var proposals = Governance.fromTxBody(d.rawBody()).proposals();
-          for (var p : proposals) {
-            if (p.action() instanceof Governance.GovAction.ParameterChange pc) {
-              EnactedParamUpdate.decode(pc.protocolParamUpdate());
-              PParamGroups.modifiedGroups(pc.protocolParamUpdate());
-            }
-          }
-          return null;
-        });
+                bodyWith(20, arr(DijkstraDatasetWrappers.proposalProcedure(parameterChange(in))))));
   }
 
   /**
-   * {@code cost_models}: ROUND_TRIP through {@code CostModels.decode} and {@code encodeCbor}. This
-   * is bean's one typed decoder of the rule; a transaction carries cost models only inside a
-   * parameter-change update, which bean keeps raw, so the wire path never calls it. The sample is
-   * read at the cursor of a reader and must consume the whole input.
+   * {@code cost_models}: ROUND_TRIP. A Dijkstra transaction carries cost models only as key 18 of a
+   * parameter-change update, which bean keeps raw, so the sample is embedded there and the verdict
+   * is the wire path. The re-encoding is {@code StockShapes.COST_MODELS} ({@code
+   * StockShapes.java:89}). {@code CostModels.decode} ({@code CostModels.java:82}), which no
+   * transaction reaches (the node's {@code SnapshotLoader.java:271} and {@code
+   * PreConwayPParamUpdate.java:187} do), is not the verdict; its results are a separate finding.
    */
   private static RuleMapping costModels() {
-    return RuleMapping.roundTrip(
+    return viaTxStock(
         "cost_models",
-        "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/CostModels.java:82"
-            + " (decode, encodeCbor :148); reached by SnapshotLoader.java:271 and node-app"
-            + " PreConwayPParamUpdate.java:187, never by a transaction (the update stays raw)",
-        input -> {
-          CborReader r = new CborReader(MemorySegment.ofArray(input));
-          CostModels decoded = CostModels.decode(r);
-          if (r.hasRemaining()) {
-            throw new IllegalStateException("bytes after the cost_models item");
-          }
-          return decoded.encodeCbor();
-        },
-        REJECTS);
+        GOV_ENTRY + " -> decodeGovAction (:481), as key 18 of the raw update",
+        StockShapes.COST_MODELS,
+        in ->
+            txWithBody(
+                bodyWith(
+                    20,
+                    arr(
+                        DijkstraDatasetWrappers.proposalProcedure(
+                            parameterChange(map(uint(18), in)))))));
   }
 
   /**
-   * {@code credential}: DECODE_ONLY, the one decoder the three Dijkstra credential-keyed body
-   * fields share. ledger-dijkstra and ledger-conway have no credential encoder; the only ones are
-   * node-app's {@code StakingQueryCodec.writeCredential} and {@code
-   * PulserFreezeSidecarCodec.writeCred}, which a ledger-dijkstra test cannot reach, and an encoder
-   * written inside this mapping would measure test code (CBD rule 6). So the decode verdict is the
-   * whole check.
+   * {@code credential}: ROUND_TRIP, the one decoder the three Dijkstra credential-keyed body fields
+   * share ({@code DijkstraCredentials.decode}), re-encoded by {@code StockShapes.CREDENTIAL}
+   * ({@code StockShapes.java:67}). The sample is read at the cursor of a reader and must consume
+   * the whole input.
    */
   private static RuleMapping credential() {
-    return RuleMapping.decodeOnly(
+    return RuleMapping.roundTrip(
         "credential",
         "ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraCredentials.java:59"
-            + " (decode)",
-        "neither ledger-dijkstra nor ledger-conway has a credential encoder (the only ones are in"
-            + " node-app: StakingQueryCodec.writeCredential, PulserFreezeSidecarCodec.writeCred,"
-            + " unreachable from this module)",
+            + " (decode); encoder StockCbor.reencode (ledger-conway StockCbor.java:81)",
         input -> {
           CborReader r = new CborReader(MemorySegment.ofArray(input));
           DijkstraCredentials.decode(r);
           if (r.hasRemaining()) {
             throw new IllegalStateException("bytes after the credential item");
           }
-          return null;
+          return encoded(() -> StockCbor.reencode(StockShapes.CREDENTIAL, input));
         },
         REJECTS);
   }
@@ -586,17 +657,18 @@ final class DijkstraCborDatasetMappings {
   // ---- blocks --------------------------------------------------------------------------------
 
   /**
-   * A contained refusal is a rejection: the block-body decoder keeps a transaction it cannot decode
-   * as an entry with {@code decoded() == false} instead of throwing ({@code
-   * ConwayBlockBody.java:271}, {@code undecodable}); the node cannot apply it, so a sample whose
-   * transaction is contained is not decoded.
+   * A contained refusal is treated as a rejection: the block-body decoder keeps a transaction it
+   * cannot decode as an entry with {@code decoded() == false} instead of throwing ({@code
+   * ConwayBlockBody.java:241-250}, {@code undecodable}) and returns normally, so the node ADOPTS
+   * such a block. Whether the harness counts that as REJECT (this choice) or ACCEPT is an open
+   * owner decision; both sets of numbers are in the README. The contained exception itself is
+   * rethrown, so the harness classifies its real type: a contained {@code NullPointerException} is
+   * a CRASH, not a REJECT.
    */
-  private static ConwayBlockBody requireDecoded(ConwayBlockBody body) {
-    for (int i = 0; i < body.transactions().size(); i++) {
-      var tx = body.transactions().get(i);
+  static ConwayBlockBody requireDecoded(ConwayBlockBody body) {
+    for (var tx : body.transactions()) {
       if (!tx.decoded()) {
-        throw new IllegalStateException(
-            "transaction " + i + " was contained as undecodable: " + tx.decodeFailure());
+        throw tx.decodeFailure();
       }
     }
     return body;

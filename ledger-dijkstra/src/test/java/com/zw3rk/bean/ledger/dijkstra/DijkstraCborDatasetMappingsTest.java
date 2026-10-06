@@ -88,6 +88,9 @@ class DijkstraCborDatasetMappingsTest {
 
   // ---- hand-built items ----------------------------------------------------------------------
 
+  /** A map header promising one entry, then the key and no value: not one CBOR item. */
+  private static final byte[] TRUNCATED = {(byte) 0xa1, 0x00};
+
   private static byte[] headerBody() {
     return arr(
         uint(1), // block_number
@@ -136,7 +139,9 @@ class DijkstraCborDatasetMappingsTest {
       case "block_body" -> new byte[][] {blockBody(), uint(1)};
       case "certificate" -> new byte[][] {cert(), arr(uint(0), keyHashCredential())};
       case "certificates" -> new byte[][] {arr(cert()), uint(1)};
-      case "cost_models" -> new byte[][] {map(uint(0), arr(uint(1))), EMPTY_ARRAY};
+      case "cost_models" ->
+          // a transaction carries cost models only raw, as key 18 of an update: only framing fails
+          new byte[][] {map(uint(0), arr(uint(1))), TRUNCATED};
       case "credential" -> new byte[][] {keyHashCredential(), arr(uint(2), bstr(H28))};
       case "datum_option" -> new byte[][] {arr(uint(0), bstr(H32)), arr(uint(2), bstr(H32))};
       case "drep" -> new byte[][] {arr(uint(2)), unknownTag};
@@ -148,7 +153,9 @@ class DijkstraCborDatasetMappingsTest {
       case "proposal_procedure" ->
           new byte[][] {proposal(), arr(uint(0), bstr(H29), arr(uint(7)), anchor())};
       case "proposal_procedures" -> new byte[][] {arr(proposal()), uint(1)};
-      case "protocol_param_update" -> new byte[][] {map(uint(0), uint(1)), EMPTY_ARRAY};
+      case "protocol_param_update" ->
+          // the wire path keeps the update raw: only framing can fail
+          new byte[][] {map(uint(0), uint(1)), TRUNCATED};
       case "redeemers" ->
           new byte[][] {
             map(arr(uint(0), uint(0)), arr(uint(1), arr(uint(0), uint(0)))), EMPTY_ARRAY
@@ -259,5 +266,74 @@ class DijkstraCborDatasetMappingsTest {
     }
     assertNotEquals(0, refused.size());
     assertTrue(refused.size() < RULES.size(), "a certificate is accepted by its own rule");
+  }
+
+  // ---- CBD-D round 2: verdict from the wire path, production re-encoders, rethrown failures ----
+
+  private static final byte[] ZERO_DENOMINATOR_RATIONAL =
+      concat(new byte[] {(byte) 0xd8, 0x1e}, arr(uint(1), uint(0)));
+
+  @Test
+  void protocolParamUpdateTakesItsVerdictFromTheWirePathNotFromTheEnactmentReader()
+      throws Throwable {
+    // Key 10 (rho) with a zero denominator: EnactedParamUpdate.readRational throws
+    // ArithmeticException,
+    // but the node reads it only at enactment, inside catch (RuntimeException)
+    // (ledger-conway LedgerState.java:2453-2462); the wire path keeps the update raw and accepts.
+    byte[] update = map(uint(10), ZERO_DENOMINATOR_RATIONAL);
+    byte[] again = RULES.get("protocol_param_update").codec().run(update);
+    assertNotNull(again, "ROUND_TRIP returns bytes, the encoder refusing is not a rejection");
+  }
+
+  @Test
+  void protocolParamUpdateAndCostModelsRoundTripThroughAProductionEncoder() {
+    assertEquals(
+        RuleMapping.State.ROUND_TRIP, RULES.get("protocol_param_update").state(), "ppu state");
+    assertEquals(RuleMapping.State.ROUND_TRIP, RULES.get("cost_models").state(), "cost_models");
+  }
+
+  @Test
+  void costModelsAreEmbeddedAsKey18OfAParameterChangeAndTheVerdictIsTheWirePath() throws Throwable {
+    // CostModels.decode refuses a map keyed 0 whose value is a one-element list of a non-int; the
+    // wire path keeps key 18 raw and accepts it, so the mapping must not refuse it.
+    byte[] notIntegers = map(uint(0), arr(text("a")));
+    RuleMapping m = RULES.get("cost_models");
+    byte[] again = m.codec().run(notIntegers);
+    assertNotNull(again, "the wire path accepts it; the encoder refusing is not a rejection");
+    assertThrows(Throwable.class, () -> m.codec().run(TRUNCATED));
+  }
+
+  @Test
+  void theFiveRulesWithAProductionStockEncoderRoundTrip() throws Throwable {
+    for (String rule :
+        List.of("credential", "gov_action", "proposal_procedure", "relay", "transaction_output")) {
+      RuleMapping m = RULES.get(rule);
+      assertEquals(RuleMapping.State.ROUND_TRIP, m.state(), rule);
+      assertNotNull(m.codec().run(items(rule)[0]), rule);
+    }
+    assertArrayEquals(
+        keyHashCredential(), RULES.get("credential").codec().run(keyHashCredential()));
+  }
+
+  @Test
+  void aContainedFailureIsRethrownAsItsOwnTypeSoAProgrammingErrorIsACrash() {
+    var contained =
+        new com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction(
+            null, null, null, null, null, true, new NullPointerException("contained"));
+    var body = new com.zw3rk.bean.ledger.conway.ConwayBlockBody(List.of(contained));
+    Throwable t =
+        assertThrows(
+            Throwable.class, () -> DijkstraCborDatasetMappings.requireDecoded(body), "contained");
+    assertTrue(t instanceof NullPointerException, "the real type, got " + t);
+    assertTrue(
+        !RULES.get("block_body").isDeclaredRejection(t),
+        "a contained NPE is a CRASH, not a REJECT");
+  }
+
+  @Test
+  void theMappingsRefuseAProtocolMajorOtherThanTwelve() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> DijkstraCborDatasetMappings.rules(new EraContext("dijkstra", "11.0", "hand-built")));
   }
 }
