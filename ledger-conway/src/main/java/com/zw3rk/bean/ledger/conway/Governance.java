@@ -22,6 +22,7 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
@@ -415,11 +416,15 @@ public final class Governance {
    * gasProposalProcedure} field of a snapshot {@code GovActionState}.
    */
   public static ProposalProcedure decodeProposalProcedure(CborReader r) {
-    r.readArrayHeader(); // [deposit, reward_account, gov_action, anchor]
+    // decodeRecordNamed "ProposalProcedure" (const 4) (Procedures.hs:559-571, a8202cd7f3), either
+    // spelling.
+    StrictCborReader sr = new StrictCborReader(r);
+    boolean indef = sr.readRecordHeader(4); // [deposit, reward_account, gov_action, anchor]
     long deposit = r.readUInt();
     byte[] rewardAccount = CborSegments.bytes(r.readByteString());
     GovAction action = decodeGovAction(r);
     Cert.Anchor anchor = readAnchorOrNil(r); // [url, data_hash] / nil — the proposal's rationale
+    sr.readRecordEnd(indef);
     return new ProposalProcedure(deposit, rewardAccount, action, Optional.ofNullable(anchor));
   }
 
@@ -441,6 +446,7 @@ public final class Governance {
   public static VotingProcedures decodeVotingProceduresWithAnchors(CborReader r) {
     Map<Voter, Map<GovActionId, Vote>> out = new LinkedHashMap<>();
     Map<Voter, Map<GovActionId, Cert.Anchor>> anchors = new LinkedHashMap<>();
+    StrictCborReader sr = new StrictCborReader(r);
     forEachMapEntry(
         r,
         () -> {
@@ -451,9 +457,12 @@ public final class Governance {
               r,
               () -> {
                 GovActionId id = decodeGovActionId(r);
-                r.readArrayHeader(); // voting_procedure = [vote, anchor/nil]
+                // decodeRecordNamed "VotingProcedure" (const 2) (Procedures.hs:487-497), either
+                // spelling.
+                boolean indef = sr.readRecordHeader(2); // voting_procedure = [vote, anchor/nil]
                 Vote vote = Vote.of(r.readUInt());
                 Cert.Anchor anchor = readAnchorOrNil(r);
+                sr.readRecordEnd(indef);
                 votes.put(id, vote);
                 if (anchor != null) {
                   voterAnchors.put(id, anchor);
@@ -485,8 +494,12 @@ public final class Governance {
       }
       case 1 -> {
         Optional<GovActionId> prev = readOptGovActionId(r);
-        r.readArrayHeader(); // protocol_version = [major, minor]
+        // ProtVer is a CBORGroup: decodeRecordNamed "CBORGroup" (BaseTypes.hs:244-264,
+        // Group.hs:33-35).
+        StrictCborReader sr = new StrictCborReader(r);
+        boolean indef = sr.readRecordHeader(2); // protocol_version = [major, minor]
         ProtocolVersion pv = new ProtocolVersion(r.readUInt(), r.readUInt());
+        sr.readRecordEnd(indef);
         read += 2;
         action = new GovAction.HardForkInitiation(prev, pv);
       }
@@ -528,19 +541,21 @@ public final class Governance {
       }
       case 5 -> {
         Optional<GovActionId> prev = readOptGovActionId(r);
-        r.readArrayHeader(); // constitution = [anchor, scripthash/nil]
+        StrictCborReader sr = new StrictCborReader(r);
+        boolean indef = sr.readRecordHeader(2); // constitution = [anchor, scripthash/nil]
         Cert.Anchor anchor = readAnchorOrNil(r); // the constitution document (Plutus drops it)
         Optional<byte[]> scriptHash = readOptBytes(r);
+        sr.readRecordEnd(indef);
         read += 2;
         action = new GovAction.NewConstitution(prev, scriptHash, Optional.ofNullable(anchor));
       }
       case 6 -> action = new GovAction.InfoAction();
       default -> throw new AssertionError("checked governance action discriminant " + tag);
     }
-    // Consume any fields of this variant we didn't model, to leave the reader correctly positioned.
-    for (long i = read; i < n; i++) {
-      r.skipValue();
-    }
+    // decodeRecordSum "GovAction" / Summands "GovAction" (Procedures.hs:927-976): the break right
+    // after the fields of an indefinite array; a definite one has its unmodelled fields skipped, to
+    // leave the reader correctly positioned.
+    RecordFraming.end(r, n, read);
     return action;
   }
 
@@ -690,5 +705,4 @@ public final class Governance {
   private static Cert.Anchor readAnchorOrNil(CborReader r) {
     return ConwayCbor.readAnchorOrNil(r, ConwayCbor.AnchorUrl.TEXT_OR_BYTES);
   }
-
 }

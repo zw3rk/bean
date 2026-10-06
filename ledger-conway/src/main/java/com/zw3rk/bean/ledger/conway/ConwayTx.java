@@ -757,12 +757,15 @@ public final class ConwayTx {
    */
   private static void collectVotingScriptNeeds(byte[] raw, List<byte[]> scriptWitnesses) {
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
+    StrictCborReader sr = new StrictCborReader(r);
     long n = r.readMapHeader();
     Runnable entry =
         () -> {
-          r.readArrayHeader(); // voter = [type, hash]
+          // decodeRecordSum "Voter" (Procedures.hs:384-392, a8202cd7f3), either spelling.
+          boolean indef = sr.readRecordHeader(2); // voter = [type, hash]
           long type = r.readUInt();
           byte[] hash = bytes(r.readByteString());
+          sr.readRecordEnd(indef);
           if (type == 1 || type == 3) {
             scriptWitnesses.add(hash); // committee-hot script / DRep script
           } else if (type != 0 && type != 2 && type != 4) {
@@ -792,13 +795,14 @@ public final class ConwayTx {
    */
   private static void collectProposalScriptNeeds(byte[] raw, List<byte[]> scriptWitnesses) {
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
+    StrictCborReader sr = new StrictCborReader(r);
     forEachSetItem(
         r,
         () -> {
-          r.readArrayHeader(); // [deposit, reward_account, gov_action, anchor]
+          boolean indef = sr.readRecordHeader(4); // [deposit, reward_account, gov_action, anchor]
           r.skipValue(); // deposit
           r.skipValue(); // reward_account
-          long len = r.readArrayHeader(); // gov_action = [type, ...]
+          long len = r.readArrayHeader(); // gov_action = [type, ...]; -1 => indefinite
           // Full 64-bit range check (mirrors Governance.decodeGovAction): the raw (int) cast let
           // 0x1_0000_0005 alias to 5. Harmless for accept/reject (the structured decode via
           // Governance.fromTxBody already rejects an aliased type), but keep the gate consistent.
@@ -806,16 +810,33 @@ public final class ConwayTx {
           if (type < 0 || type > 6) {
             throw new IllegalStateException("unknown gov_action type " + type);
           }
-          long rest = len - 1;
-          for (long i = 0; i < rest; i++) {
-            boolean trailingPolicy = i == rest - 1 && (type == 0 || type == 2);
-            if (trailingPolicy && r.peekMajorType() == 2) {
-              scriptWitnesses.add(bytes(r.readByteString())); // guardrails_script_hash
-            } else {
-              r.skipValue(); // gov_action_id / pparam_update / withdrawals / nil policy
+          if (len < 0) {
+            // Indefinite: the guardrail is the LAST element, so keep the latest byte string seen.
+            byte[] last = null;
+            while (!r.tryReadBreak()) {
+              if (r.peekMajorType() == 2) {
+                last = bytes(r.readByteString());
+              } else {
+                last = null;
+                r.skipValue(); // gov_action_id / pparam_update / withdrawals / nil policy
+              }
+            }
+            if (last != null && (type == 0 || type == 2)) {
+              scriptWitnesses.add(last); // guardrails_script_hash
+            }
+          } else {
+            long rest = len - 1;
+            for (long i = 0; i < rest; i++) {
+              boolean trailingPolicy = i == rest - 1 && (type == 0 || type == 2);
+              if (trailingPolicy && r.peekMajorType() == 2) {
+                scriptWitnesses.add(bytes(r.readByteString())); // guardrails_script_hash
+              } else {
+                r.skipValue(); // gov_action_id / pparam_update / withdrawals / nil policy
+              }
             }
           }
           r.skipValue(); // anchor
+          sr.readRecordEnd(indef);
         });
   }
 
