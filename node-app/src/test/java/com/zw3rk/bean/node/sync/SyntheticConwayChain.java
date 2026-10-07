@@ -53,7 +53,7 @@ public final class SyntheticConwayChain {
         .writeArrayHeader(10)
         .writeUInt(blockNo) // 0 block number
         .writeUInt(slot) // 1 slot
-        .writeBytes(prevHash) // 2 prev hash
+        .writeEncoded(prevHash.length == 0 ? new byte[] {(byte) 0xf6} : new CborWriter().writeBytes(prevHash).toByteArray()) // 2 prev hash
         .writeBytes(issuer) // 3 issuer vkey (32)
         .writeBytes(filled(32, 0x22)) // 4 vrf vkey (32)
         .writeArrayHeader(2) // 5 vrf cert = [output(64), proof(80)]

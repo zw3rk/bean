@@ -299,7 +299,7 @@ final class Regression_rm1_cannot_fetch_fallthrough {
         .writeArrayHeader(10)
         .writeUInt(blockNo)
         .writeUInt(slot)
-        .writeBytes(prevHash)
+        .writeEncoded(prevHash.length == 0 ? new byte[] {(byte) 0xf6} : new CborWriter().writeBytes(prevHash).toByteArray())
         .writeBytes(ISSUER)
         .writeBytes(filled(32, 0x22))
         .writeArrayHeader(2)
