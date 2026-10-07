@@ -101,8 +101,8 @@ final class MultiPeerFollowBoot {
   /**
    * The per-peer header validator exactly as a follow validator is built: {@link
    * PeerHeaderValidator#forSnapshot} over the seed, with the live distribution and, when the N2C
-   * query state is bound, the enacted protocol major. One construction site for the follower and for
-   * the settled catch-up stage (review R7).
+   * query state is bound, the enacted protocol major. One construction site for the follower and
+   * for the settled catch-up stage (review R7).
    */
   static java.util.function.Supplier<PeerHeaderValidator> validatorFactory(
       PraosNonces seedNonces,
@@ -135,8 +135,8 @@ final class MultiPeerFollowBoot {
   /**
    * The ledger gate exactly as the follower installs it: the configured mode, the strict-wire
    * posture, the ancestor reconstruction, and the network's own k read back off the store. One
-   * construction site for the follower and for the settled catch-up stage (review R7). Null when the
-   * gate is off or there is no validator.
+   * construction site for the follower and for the settled catch-up stage (review R7). Null when
+   * the gate is off or there is no validator.
    */
   static MultiPeerBranchLedgerGate configuredGate(
       BlockValidator branchBlockValidator,
@@ -172,67 +172,68 @@ final class MultiPeerFollowBoot {
 
   static SnapshotSeed snapshotSeed(
       byte[] snapshotStateBytes, Point snapshotPoint, ChainDb chainDb, Path dbDir) {
-      PraosNonces snapNonces = SnapshotLoader.loadNonces(snapshotStateBytes);
-      long snapshotEpoch = SnapshotLoader.loadEpoch(snapshotStateBytes);
-      Map<String, Long> snapOcert = SnapshotLoader.loadOcertCounters(snapshotStateBytes);
-      PoolDistribution snapDistr = SnapshotLoader.loadPoolDistr(snapshotStateBytes);
-      // #78: on a resume, prefer a persisted Praos nonce checkpoint at a SETTLED tip over the
-      // snapshot seed. Re-deriving η by fast-forwarding the on-disk chain from the snapshot is only
-      // correct when the store is contiguous with the snapshot; a stale db (its earliest block
-      // above
-      // the snapshot — a multi-epoch gap) makes the fast-forward SKIP the gap's blocks and evolve a
-      // wrong η that VRF-false-rejects the canonical tip and wedges the follow. Seeding from the
-      // checkpoint's actual η removes the re-derivation entirely. Only honour a checkpoint on our
-      // chain and not ahead of our tip (a stale checkpoint for a wiped/rolled-back store must not
-      // seed a phantom point) — see resumableCheckpoint.
-      // FX4: honor --db-dir — the checkpoint lives under this instance's state dir, not
-      // db/<network>,
-      // so co-located same-network instances don't share (and corrupt) one η checkpoint.
-      Path nonceCheckpointFile = PraosNonceCheckpoint.defaultPath(dbDir);
-      Optional<PraosNonceCheckpoint> onDiskCk =
-          PraosNonceCheckpoint.readForResume(nonceCheckpointFile);
-      Optional<PraosNonceCheckpoint> resumeCk =
-          onDiskCk.flatMap(c -> resumableCheckpoint(chainDb, c));
-      if (onDiskCk.isPresent() && resumeCk.isEmpty()) {
-        // A checkpoint FILE exists but was filtered out: log the miss reason so a future
-        // filter-miss
-        // (which re-arms the #78 re-derivation wedge) is diagnosable rather than silent.
-        PraosNonceCheckpoint c = onDiskCk.get();
-        LOG.log(
-            System.Logger.Level.WARNING,
-            String.format(
-                "↻ #78 resume: nonce checkpoint at slot %d (epoch %d) NOT honoured — tip slot %s,"
-                    + " settled slot %s, get()=%b. Falling back to the snapshot seed (a multi-epoch"
-                    + " η re-derivation may follow).",
-                c.slot(),
-                c.epoch(),
-                chainDb.tip().map(t -> Long.toString(t.slotNo())).orElse("<empty>"),
-                chainDb.settledTip().map(t -> Long.toString(t.slotNo())).orElse("<empty>"),
-                chainDb.get(c.hash()).isPresent()));
-      }
-      PraosNonces seedNonces = resumeCk.map(PraosNonceCheckpoint::nonces).orElse(snapNonces);
-      long seedEpoch = resumeCk.map(PraosNonceCheckpoint::epoch).orElse(snapshotEpoch);
-      Map<String, Long> seedOcert = resumeCk.map(PraosNonceCheckpoint::opcertCounters).orElse(snapOcert);
-      Point seedPoint = resumeCk.map(c -> Point.at(c.slot(), c.hash())).orElse(snapshotPoint);
-      long seedBlockNo =
-          resumeCk.flatMap(c -> chainDb.get(c.hash())).map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
-      if (resumeCk.isPresent()) {
-        LOG.log(
-            System.Logger.Level.INFO,
-            String.format(
-                "↻ #78 resume: seeding per-peer Praos validators from the nonce checkpoint at slot"
-                    + " %d (epoch %d) — no snapshot re-derivation",
-                resumeCk.get().slot(), resumeCk.get().epoch()));
-      }
-      return new SnapshotSeed(
-          seedNonces,
-          seedEpoch,
-          seedOcert,
-          snapshotEpoch, // the static-stake gate stays keyed to the snapshot epoch
-          snapDistr,
-          seedPoint,
-          seedBlockNo,
-          nonceCheckpointFile);
+    PraosNonces snapNonces = SnapshotLoader.loadNonces(snapshotStateBytes);
+    long snapshotEpoch = SnapshotLoader.loadEpoch(snapshotStateBytes);
+    Map<String, Long> snapOcert = SnapshotLoader.loadOcertCounters(snapshotStateBytes);
+    PoolDistribution snapDistr = SnapshotLoader.loadPoolDistr(snapshotStateBytes);
+    // #78: on a resume, prefer a persisted Praos nonce checkpoint at a SETTLED tip over the
+    // snapshot seed. Re-deriving η by fast-forwarding the on-disk chain from the snapshot is only
+    // correct when the store is contiguous with the snapshot; a stale db (its earliest block
+    // above
+    // the snapshot — a multi-epoch gap) makes the fast-forward SKIP the gap's blocks and evolve a
+    // wrong η that VRF-false-rejects the canonical tip and wedges the follow. Seeding from the
+    // checkpoint's actual η removes the re-derivation entirely. Only honour a checkpoint on our
+    // chain and not ahead of our tip (a stale checkpoint for a wiped/rolled-back store must not
+    // seed a phantom point) — see resumableCheckpoint.
+    // FX4: honor --db-dir — the checkpoint lives under this instance's state dir, not
+    // db/<network>,
+    // so co-located same-network instances don't share (and corrupt) one η checkpoint.
+    Path nonceCheckpointFile = PraosNonceCheckpoint.defaultPath(dbDir);
+    Optional<PraosNonceCheckpoint> onDiskCk =
+        PraosNonceCheckpoint.readForResume(nonceCheckpointFile);
+    Optional<PraosNonceCheckpoint> resumeCk =
+        onDiskCk.flatMap(c -> resumableCheckpoint(chainDb, c));
+    if (onDiskCk.isPresent() && resumeCk.isEmpty()) {
+      // A checkpoint FILE exists but was filtered out: log the miss reason so a future
+      // filter-miss
+      // (which re-arms the #78 re-derivation wedge) is diagnosable rather than silent.
+      PraosNonceCheckpoint c = onDiskCk.get();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "↻ #78 resume: nonce checkpoint at slot %d (epoch %d) NOT honoured — tip slot %s,"
+                  + " settled slot %s, get()=%b. Falling back to the snapshot seed (a multi-epoch"
+                  + " η re-derivation may follow).",
+              c.slot(),
+              c.epoch(),
+              chainDb.tip().map(t -> Long.toString(t.slotNo())).orElse("<empty>"),
+              chainDb.settledTip().map(t -> Long.toString(t.slotNo())).orElse("<empty>"),
+              chainDb.get(c.hash()).isPresent()));
+    }
+    PraosNonces seedNonces = resumeCk.map(PraosNonceCheckpoint::nonces).orElse(snapNonces);
+    long seedEpoch = resumeCk.map(PraosNonceCheckpoint::epoch).orElse(snapshotEpoch);
+    Map<String, Long> seedOcert =
+        resumeCk.map(PraosNonceCheckpoint::opcertCounters).orElse(snapOcert);
+    Point seedPoint = resumeCk.map(c -> Point.at(c.slot(), c.hash())).orElse(snapshotPoint);
+    long seedBlockNo =
+        resumeCk.flatMap(c -> chainDb.get(c.hash())).map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
+    if (resumeCk.isPresent()) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "↻ #78 resume: seeding per-peer Praos validators from the nonce checkpoint at slot"
+                  + " %d (epoch %d) — no snapshot re-derivation",
+              resumeCk.get().slot(), resumeCk.get().epoch()));
+    }
+    return new SnapshotSeed(
+        seedNonces,
+        seedEpoch,
+        seedOcert,
+        snapshotEpoch, // the static-stake gate stays keyed to the snapshot epoch
+        snapDistr,
+        seedPoint,
+        seedBlockNo,
+        nonceCheckpointFile);
   }
 
   /**

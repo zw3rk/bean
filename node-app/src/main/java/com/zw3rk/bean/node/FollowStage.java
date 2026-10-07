@@ -128,7 +128,8 @@ final class FollowStage {
     // residue, and the follower's own checks and composed core sink apply it. BEAN_TURBO_RESIDUE is
     // a deprecated alias that changes nothing. The Deps are built only when the switch is on.
     // L-A1: the exact-ancestor reconstruction the follower's gate judges below-tip branches with
-    // (null without the off-heap UTxO sink or a validator). One object for the stage and the follow.
+    // (null without the off-heap UTxO sink or a validator). One object for the stage and the
+    // follow.
     final AnchoredBranchLedger branchAncestorLedger =
         multiForkSink != null && blockValidator != null
             ? new AnchoredBranchLedger(
@@ -145,7 +146,8 @@ final class FollowStage {
                   snapshotPoint,
                   praos, // K-KPARAM / KGP-RESIDUE: the genesis k and ⌈4k/f⌉
                   chainDb,
-                  dbDir, // FX4: the praos-nonce checkpoint honors --db-dir (the path followMultiPeer
+                  dbDir, // FX4: the praos-nonce checkpoint honors --db-dir (the path
+                         // followMultiPeer
                   // reads)
                   settledReplayCoreSink,
                   blockValidator,

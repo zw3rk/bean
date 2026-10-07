@@ -19,7 +19,6 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
-import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -47,9 +46,9 @@ import java.util.function.LongSupplier;
  *
  * <ul>
  *   <li>the body check is {@link MultiPeerFollower#verifyFetchedForkBlock} with the strict-wire
- *       posture {@code StrictWireValidation.enforcementConfigured()} read as {@code checkOnFetchTask}
- *       reads it, the body-size ceiling of {@link MultiPeerFollowBoot#maxBlockBodySizeSource} and
- *       the validator's block-body-size judge;
+ *       posture {@code StrictWireValidation.enforcementConfigured()} read as {@code
+ *       checkOnFetchTask} reads it, the body-size ceiling of {@link
+ *       MultiPeerFollowBoot#maxBlockBodySizeSource} and the validator's block-body-size judge;
  *   <li>the header check is a {@link PeerHeaderValidator} built by {@link
  *       MultiPeerFollowBoot#validatorFactory} from {@link MultiPeerFollowBoot#snapshotSeed} (the
  *       resumable checkpoint, else the snapshot), over the epoch schedule of {@link
@@ -70,7 +69,8 @@ public final class SettledCatchUpWiring {
 
   /** The follower's own store-then-fold into {@code sink}, with its rollback of the store. */
   public static SettledCatchUpStore.Applier applier(ChainDb chainDb, BlockSink sink) {
-    return (block, point, raw) -> NodeFollower.persistFollowedBlock(chainDb, sink, point, block, raw);
+    return (block, point, raw) ->
+        NodeFollower.persistFollowedBlock(chainDb, sink, point, block, raw);
   }
 
   /** The body check of the follower's fetch boundary. */
@@ -147,7 +147,8 @@ public final class SettledCatchUpWiring {
                 "the header validator refused slot " + header.slot());
           }
         };
-    SettledCatchUpStore.Checks checks = checks(headerCheck, blockValidator, ancestors, chainDb, coreSink, snapshotQueryState);
+    SettledCatchUpStore.Checks checks =
+        checks(headerCheck, blockValidator, ancestors, chainDb, coreSink, snapshotQueryState);
     SettledCatchUpBoot.Handoff handoff =
         tip ->
             com.zw3rk.bean.node.TurboResidueNonceCheckpoint.writeAtHandoff(
@@ -242,9 +243,9 @@ public final class SettledCatchUpWiring {
 
   /**
    * Bring a freshly seeded validator to the ChainDb tip, as the follower does for a resume: the
-   * blocks stored by an earlier, interrupted stage were validated when they were stored, so they are
-   * folded without crypto. Fails (and the stage does not run) when the stored chain does not descend
-   * from the seed, which the follower also refuses (the #78 seed-gap guard).
+   * blocks stored by an earlier, interrupted stage were validated when they were stored, so they
+   * are folded without crypto. Fails (and the stage does not run) when the stored chain does not
+   * descend from the seed, which the follower also refuses (the #78 seed-gap guard).
    */
   static void foldStoredChain(
       PeerHeaderValidator validator, ChainDb chainDb, Point seedPoint, Point snapshotPoint) {
