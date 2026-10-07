@@ -123,13 +123,10 @@ final class FollowStage {
     // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
     // we catch up from its chain point rather than re-syncing the whole chain from genesis.
     //
-    // TURBO snapshot-residue catch-up (opt-in, BEAN_TURBO_RESIDUE=1; default-OFF ⇒ this is a
-    // no-op and the boot below is unchanged): before the follower starts, bulk-fetch +
-    // batch-verify the SETTLED residue [S, T−k] and advance the ChainDb + LSM UTxO + Praos nonce,
-    // so the follower resumes at T−k with only the volatile tail to do serially. Each follow path
-    // takes its own nonce handoff — single-peer folds the HeaderMonitor; multi-peer writes a
-    // PraosNonceCheckpoint at T−k the followMultiPeer boot reads (#78) — experimental +
-    // owner-gated (lode/plan/turbo-snapshot-residue.md).
+    // BEAN_TURBO_RESIDUE (FS-W2): the old bulk catch-up bypassed the composed follow sink and
+    // checked less than the follower, so a set flag now only logs one WARNING and the follower
+    // catches up alone. The re-founded stage replaces these two calls (W4;
+    // lode/plan/2026-10-07-fast-sync-node-default.md).
     if (!peers.isEmpty()) {
       com.zw3rk.bean.node.sync.TurboResidueBoot.maybeRunMultiPeer(
           peers,
@@ -231,8 +228,7 @@ final class FollowStage {
         peerCandidates.set(started.registry());
       }
     } else {
-      // Single-peer (--target) turbo residue: the HeaderMonitor folds the nonce as turbo stores,
-      // so the follower's leader election resumes at T−k with the correct epoch nonce.
+      // Single-peer (--target): a set BEAN_TURBO_RESIDUE only logs a WARNING (FS-W2).
       com.zw3rk.bean.node.sync.TurboResidueBoot.maybeRunSinglePeer(
           true,
           target.host(),
