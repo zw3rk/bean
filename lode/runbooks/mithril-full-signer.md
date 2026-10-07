@@ -275,15 +275,19 @@ What it decodes, per block (`HistoryBlockDecode`), with containment OFF for coun
 | Byron (0 EBB, 1 main) | `ByronBlock.decode` (header) and `ByronTx.decodeBlockTxs`. Counted as `byron`, apart from the others. |
 | Conway (7), Dijkstra (8) | The follow path's own calls: `BlockView.decode` (envelope, header, transaction-part grammar at the era's decoder version) and `ConwayShapedBody.of` (typed decode of every transaction). A transaction the block decoder keeps as undecoded (`BlockTransaction.decoded()` false) is a finding. |
 | Shelley to Babbage (2 to 6) | `BlockView` does not parse these. The follow-path decoder set is run: the same envelope split at `TxPartGrammar.decoderVersionOfBlockArm` (segment index clamped as the node does), then `ConwayBlockBody.decode(segments, true, version)`. This is stricter than the from-genesis fold (`MultiEraReplay.decodeOne`): it also runs the strict block-vector check and the auxiliary-data grammar, so a pre-Conway finding may be one the fold would not raise (a false finding, never a false clean). |
-| Shelley to Dijkstra (2 to 8), header | After the body, `HeaderFacts.decodeBlockArm` runs the consensus-side header decoder the follow path and the sinks run (`TPraosHeader` for 2 to 5, `PraosHeader` for 6 to 8). `HeaderValidator.verify` (VRF and KES, which need ledger state) and the package-private `HeaderValidator.readHeaderFields` are NOT covered: a header-decoder fix still needs its own section 7.3 guard (`reports/cbd-triage/header-decoder-skips-fields.md`) before merge. |
+| Shelley to Dijkstra (2 to 8), header | After the body, `HeaderFacts.decodeBlockArm` runs the consensus-side header decoder the follow path and the sinks run (`TPraosHeader` for 2 to 5, `PraosHeader` for 6 to 8). `HeaderValidator.verify` (VRF and KES, which need ledger state) and the package-private `HeaderValidator.readHeaderFields` are NOT covered: a header-decoder fix that changes which header fields are read or checked still needs its own guard before merge (the triage finding: the typed header reader skips fields the upstream decoder reads). |
 | Shelley to Dijkstra (2 to 8), the fold's readers | On every transaction that decoded and is valid (the node folds only those), the typed re-readers of the body: `StakeDelegationCerts.fromTxBody` (arms 2 to 8; consensus `LedgerStateTracker.applyTxBody`, from-genesis `MultiEraStakingReplay`) and `DelegationCerts.fromTxBody` (arms 7 and 8; `GovernanceTracker`). A throw is a finding on that transaction: on the node it is a sigma fold failure that vetoes leadership. `Governance.fromTxBody` already runs inside `ConwayTx.decodeBody`. A Dijkstra `sub_transactions` hierarchy is refused by the block decoder and so is already a finding; its levels are NOT read one by one as `LedgerStateTracker` does. |
-| Conway, Dijkstra (7, 8), body hash | `BlockView.bodyHashMatches` against the header's body hash, as the fetch verifier does; a mismatch is a block finding. The hash depends on where the grammar ends each segment, so a decoder change that moves a segment end shows here. NOT covered for arms 2 to 6 (`BlockView` does not parse them). |
+| Conway, Dijkstra (7, 8), body hash | `BlockView.bodyHashMatches` against the header's body hash, as the fetch verifier does; a mismatch is a block finding. The hash depends on where the grammar ends each segment, so a decoder change that moves a segment end shows here. For arms 2 to 6 the same check runs through `SegwitBlock.computedBodyHash` against `HeaderFacts.blockBodyHash`. |
 | Arm above 8 | A block finding "unparsed era", as the node refuses an unparsed era. |
 
-The pre-Conway split (`splitPreConway`) is a private copy of `SegwitBlock.decode`'s envelope split. When
-a change teaches `SegwitBlock.decode` to read an indefinite-length era block (`fix/cbd-block-outer-array-arity`),
-the copy does not follow: such a block becomes a block finding (a false finding, never a false clean).
-Re-check the copy after that change merges.
+The pre-Conway envelope split is `SegwitBlock.decode`, the node's own call (no private copy), so the
+segment index clamp and an indefinite-length era block behave as on the node.
+
+Coverage limit: the scan is a decode gate, not a fold replay. It does not run the other typed body
+re-readers the node runs: `UpdateProposals.fromTxBody` (pre-Conway; `LedgerAccountingProvider`),
+`LedgerTransactionProjection.fromBody` and `LedgerStateEventProjection.fromBody`
+(`LedgerAccountingProvider`), and `Governance.fromTxBodyWithRaw` (`GovernanceTracker`). A change to
+the protocol-parameter-update or governance readers needs a fold replay as well.
 
 A block the decoder refuses is a finding on the block (`txIndex` = `block`); the scan goes on with
 the next block. A chunk whose framing the grammar refuses is re-framed item by item so that the

@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.mithril.history;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.consensus.HeaderFacts;
+import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.ledger.byron.ByronBlock;
 import com.zw3rk.bean.ledger.byron.ByronTx;
@@ -49,12 +50,12 @@ import java.util.List;
  *       ConwayShapedBody#of} (typed transaction decode), with the strict-wire posture the follow
  *       path reads from {@link StrictWireValidation#enforcementConfigured()}.
  *   <li><b>Shelley to Babbage</b> (2..6): {@link BlockView} does not parse these, so the
- *       follow-path decoder set is run: the same envelope split at {@link
- *       TxPartGrammar#decoderVersionOfBlockArm}, then {@link ConwayBlockBody#decode(List, boolean,
- *       int)} with {@code preConway = true}. This is STRICTER than the from-genesis fold ({@code
- *       MultiEraReplay.decodeOne}): it also runs the strict block-vector check and the auxiliary
- *       data grammar, so a pre-Conway finding may be one the fold would not raise (never a false
- *       clean).
+ *       follow-path decoder set is run: the same envelope split by {@link SegwitBlock#decode} (the
+ *       node's own, segment index clamped as the node does), then {@link
+ *       ConwayBlockBody#decode(List, boolean, int)} with {@code preConway = true}. This is STRICTER
+ *       than the from-genesis fold ({@code MultiEraReplay.decodeOne}): it also runs the strict
+ *       block-vector check and the auxiliary data grammar, so a pre-Conway finding may be one the
+ *       fold would not raise (never a false clean).
  *   <li><b>Every Praos-family era</b> (2..8): after the body, {@link HeaderFacts#decodeBlockArm}
  *       runs the consensus-side header decoder ({@code TPraosHeader} for arms 2..5, {@code
  *       PraosHeader} for 6..8) that the follow path, the sinks and the replays run. {@code
@@ -67,7 +68,13 @@ import java.util.List;
  *       sub_transactions hierarchy is refused by the block decoder and so is already a finding; its
  *       levels are NOT read one by one.
  *   <li><b>Body hash</b> (arms 7..8): {@link BlockView#bodyHashMatches} against the header, as the
- *       fetch verifier. NOT covered for arms 2..6 ({@link BlockView} does not parse them).
+ *       fetch verifier. For arms 2..6 the same check runs through {@link
+ *       SegwitBlock#computedBodyHash} against {@link HeaderFacts#blockBodyHash}.
+ *   <li><b>Not covered</b>: the scan is a decode gate, not a fold replay. It does not run the other
+ *       typed body re-readers the node runs: {@code UpdateProposals.fromTxBody} (pre-Conway),
+ *       {@code LedgerTransactionProjection.fromBody} and {@code
+ *       LedgerStateEventProjection.fromBody} (LedgerAccountingProvider), and {@code
+ *       Governance.fromTxBodyWithRaw} (GovernanceTracker).
  *   <li><b>An arm above 8</b> is a block finding ("unparsed era"), as the node refuses it.
  * </ul>
  */
@@ -160,6 +167,7 @@ public final class HistoryBlockDecode {
     byte[] headerCbor = null;
     EraHeaderPoint point = null;
     ConwayBlockBody body;
+    byte[] preConwayBodyHash = null;
     try {
       if (tag == BlockView.CONWAY_BLOCK || tag == BlockView.DIJKSTRA_BLOCK) {
         BlockView view = BlockView.decode(raw);
@@ -173,15 +181,21 @@ public final class HistoryBlockDecode {
           throw new IllegalStateException("body hash does not match the header's body hash");
         }
       } else {
-        List<byte[]> segments = new ArrayList<>();
-        headerCbor = splitPreConway(raw, tag, segments);
+        // The node's own envelope split (the same call the sinks and replays make).
+        SegwitBlock split = SegwitBlock.decode(raw);
+        headerCbor = split.header();
         point = EraHeaderPoint.fromSegwitHeader(tag, headerCbor);
-        body = ConwayBlockBody.decode(segments, true, decoderVersion(tag));
+        body = ConwayBlockBody.decode(split.segments(), true, decoderVersion(tag));
+        preConwayBodyHash = split.computedBodyHash();
       }
       // The consensus-side header decode the follow path runs on every header (TPraosHeader for
       // arms 2..5, PraosHeader for 6..8). HeaderValidator.verify (VRF, KES) needs ledger state
       // and is NOT run here.
-      HeaderFacts.decodeBlockArm(tag, headerCbor);
+      HeaderFacts facts = HeaderFacts.decodeBlockArm(tag, headerCbor);
+      if (preConwayBodyHash != null
+          && !java.util.Arrays.equals(preConwayBodyHash, facts.blockBodyHash())) {
+        throw new IllegalStateException("body hash does not match the header's body hash");
+      }
     } catch (RuntimeException | StackOverflowError e) {
       return failed(raw, tag, headerCbor, point, e);
     }
@@ -221,23 +235,6 @@ public final class HistoryBlockDecode {
     } catch (RuntimeException | StackOverflowError e) {
       return e;
     }
-  }
-
-  /** Split a Shelley..Babbage {@code [eraIdx, [header, segment...]]} as the node's grammar does. */
-  private static byte[] splitPreConway(byte[] raw, int tag, List<byte[]> segments) {
-    CborReader r = new CborReader(MemorySegment.ofArray(raw));
-    r.readArrayHeader();
-    r.readUInt();
-    long elements = r.readArrayHeader();
-    long headerStart = r.position();
-    r.skipValue();
-    byte[] header = r.copyBytes(headerStart, r.position());
-    for (long i = 1; i < elements; i++) {
-      long start = r.position();
-      TxPartGrammar.skipBodySegment(r, (int) Math.min(i - 1, 3), decoderVersion(tag));
-      segments.add(r.copyBytes(start, r.position()));
-    }
-    return header;
   }
 
   private static Outcome failed(

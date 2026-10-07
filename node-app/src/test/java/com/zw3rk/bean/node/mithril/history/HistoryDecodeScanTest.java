@@ -137,10 +137,27 @@ class HistoryDecodeScanTest {
   private static final String[] GRAMMAR = {"81a1005f40ff", "81a0"};
 
   /**
-   * One transaction body {4: [[0, 0]]}: a deprecated stake registration whose credential is not a
-   * [kind, hash] pair. The block decoder keeps the body, the fold's certificate reader refuses it.
+   * One transaction body {0: [], 1: [], 2: 0, 4: [pool_registration]} whose reward account is 28
+   * bytes, not the 29-byte stake address. {@code ConwayTx.decodeBody} keeps this body (the block
+   * decoder does not read the reward account); {@code StakeDelegationCerts.readRewardAccount},
+   * which the fold runs, throws ArrayIndexOutOfBoundsException on it. So the finding comes from the
+   * fold's reader, not from containment.
    */
-  private static final String[] FOLD_REFUSED = {"81a104818200" + "00", "81a0"};
+  private static final String[] FOLD_REFUSED = {
+    "81a4008001800200"
+        + "0481"
+        + "8a03581c"
+        + "11".repeat(28)
+        + "5820"
+        + "22".repeat(32)
+        + "0000d81e8201025"
+        + "81c"
+        + "33".repeat(28)
+        + "80"
+        + "80"
+        + "f6",
+    "81a0"
+  };
 
   /** A chain of Conway blocks, each linking to the previous block's header hash. */
   private static byte[] chunkOf(byte[] prev, String[]... shapes) {
@@ -249,6 +266,7 @@ class HistoryDecodeScanTest {
     String[] f = findings().get(0).split("\t");
     assertEquals("101", f[1]);
     assertEquals("0", f[3], "the transaction index, not the block");
+    assertTrue(f[6].contains("StakeDelegationCerts"), "first bean frame: " + f[6]);
   }
 
   @Test
@@ -286,6 +304,7 @@ class HistoryDecodeScanTest {
         "fromChunk=0\nlastChunk=0\nlastBlockHash=00\nchunksLen=0\nfindingsLen=0\n");
     Files.writeString(work.resolve("digests.json"), "[]");
     ByteArrayOutputStream err = new ByteArrayOutputStream();
+    ByteArrayOutputStream startup = new ByteArrayOutputStream();
     int code =
         MithrilHistoryDecodeScanMain.run(
             new String[] {
@@ -297,25 +316,86 @@ class HistoryDecodeScanTest {
               work.resolve("digests.json").toString()
             },
             digestsJson -> {},
-            new PrintStream(new ByteArrayOutputStream()),
+            new PrintStream(startup, true, StandardCharsets.UTF_8),
             new PrintStream(err, true, StandardCharsets.UTF_8));
     assertEquals(2, code, err.toString(StandardCharsets.UTF_8));
+    assertTrue(
+        startup.toString(StandardCharsets.UTF_8).contains("strictWireEnforce="),
+        "the startup line names the strict-wire posture");
   }
 
   // ── the consensus-side header decoders ─────────────────────────────────────────────────────
 
-  /** A Conway header whose protocol minor {@code PraosHeader} narrows with Math.toIntExact. */
+  /**
+   * A Conway header whose protocol minor is 2^32. Upstream {@code pvMinor} is a Word32
+   * (cardano-ledger {@code libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:212} at
+   * a8202cd7 and d93c6546), so 2^32 is refused there too; 2^31 would be valid and must not be
+   * pinned here.
+   */
   @Test
-  void aHeaderThePraosHeaderDecoderRefusesIsABlockFindingEvenWhenTheBlockViewAcceptsIt()
-      throws Exception {
-    byte[] chunk = block(sealedHeader(100, null, 1L << 31, CLEAN[0], CLEAN[1]), CLEAN[0], CLEAN[1]);
+  void aHeaderWhoseProtocolMinorIsAboveWord32IsABlockFinding() throws Exception {
+    byte[] chunk = block(sealedHeader(100, null, 1L << 32, CLEAN[0], CLEAN[1]), CLEAN[0], CLEAN[1]);
     Chunks c = new Chunks().put(0, chunk);
     var r = runner(c, null).run(0, 0);
     assertEquals(1, r.findings(), findings().toString());
     assertEquals(1, r.exitCode());
     String[] f = findings().get(0).split("\t");
     assertEquals("block", f[3]);
-    assertTrue(f[6].contains("PraosHeader"), "first bean frame: " + f[6]);
+  }
+
+  /**
+   * A Babbage-arm block {@code [6, [header, bodies, witnesses, aux, invalid]]}, no transactions.
+   */
+  private static byte[] babbageBlock(byte[] bodyHash) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(6)
+        .writeArrayHeader(5)
+        .writeEncoded(header(100, null, 0, bodyHash))
+        .writeEncoded(hex("80"))
+        .writeEncoded(hex("80"))
+        .writeEncoded(hex("a0"))
+        .writeEncoded(hex("80"))
+        .toByteArray();
+  }
+
+  @Test
+  void aPreConwayBodyThatHashesToTheHeaderIsClean() throws Exception {
+    byte[] hash =
+        com.zw3rk.bean.consensus.SegwitBlock.decode(babbageBlock(new byte[32]))
+            .computedBodyHash();
+    Chunks c = new Chunks().put(0, babbageBlock(hash));
+    var r = runner(c, null).run(0, 0);
+    assertEquals(0, r.findings(), findings().toString());
+  }
+
+  @Test
+  void aPreConwayBodyThatDoesNotHashToTheHeaderIsABlockFinding() throws Exception {
+    Chunks c =
+        new Chunks().put(0, babbageBlock(new byte[32])); // the header carries the zero body hash
+    var r = runner(c, null).run(0, 0);
+    assertEquals(1, r.findings(), findings().toString());
+    assertTrue(findings().get(0).contains("body hash"), findings().get(0));
+  }
+
+  @Test
+  void theScanPrintsItsPhaseTimes() throws Exception {
+    Chunks c = new Chunks().put(0, chunkOf(null, CLEAN));
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    MithrilHistoryDecodeScanMain.scan(
+        c,
+        c.digests,
+        work,
+        "mainnet",
+        null,
+        HistoryFixtures.MAINNET,
+        0,
+        0,
+        Duration.ZERO,
+        new PrintStream(buf, true, StandardCharsets.UTF_8));
+    String text = buf.toString(StandardCharsets.UTF_8);
+    assertTrue(text.contains("phases this run: fetch+verify wait="), text);
+    assertTrue(text.contains("framing+decode="), text);
   }
 
   @Test

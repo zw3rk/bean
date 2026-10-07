@@ -59,9 +59,13 @@ java -Xmx3g --enable-native-access=ALL-UNNAMED -Djava.io.tmpdir=<dir not cleaned
 ```
 
 Output in `<dir>`: `scan-findings.tsv`, `scan-chunks.tsv`, `scan-summary.json`, `scan.cursor`; run the
-same command again to resume. Run it with the same `-Dcardano.bean.strict-wire.enforce` as the deployed producer (the startup line
-prints `strictWireEnforce=`). It runs the consensus header decoders (`HeaderFacts.decodeBlockArm`)
-and the fold's typed readers (`StakeDelegationCerts.fromTxBody`, `DelegationCerts.fromTxBody`) on every valid decoded transaction, and the body-hash check (Conway, Dijkstra), but NOT `HeaderValidator.verify` (VRF, KES). Any unexpected crash exits 2, never 1. Both history tools lock `<dir>/work.lock`: one process per directory.
+same command again to resume. Run it with the same `-Dcardano.bean.strict-wire.enforce` as the
+deployed producer (the startup line prints `strictWireEnforce=`). It runs the consensus header
+decoders (`HeaderFacts.decodeBlockArm`), the fold's typed readers (`StakeDelegationCerts.fromTxBody`,
+`DelegationCerts.fromTxBody`) on every valid decoded transaction, and the body-hash check, but NOT
+`HeaderValidator.verify` (VRF, KES) and not the other fold readers: it is a decode gate, not a fold
+replay. Any unexpected crash exits 2, never 1. Both history tools lock `<dir>/work.lock`: one
+process per directory.
 Details: `lode/runbooks/mithril-full-signer.md` section 3.1.
 
 The backfill refuses a digest list whose Merkle root is not the `cardano_database_merkle_root` of a
