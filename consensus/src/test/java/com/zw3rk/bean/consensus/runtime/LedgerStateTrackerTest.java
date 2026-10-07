@@ -193,7 +193,7 @@ final class LedgerStateTrackerTest {
             .writeBytes(issuerVkey) // 3 issuer_vkey (issuerPoolId = Blake2b224 of this)
             .writeBytes(filled(32, 0x22)) // 4 vrf_vkey
             .writeArrayHeader(2)
-            .writeBytes(filled(32, 0x33)) // 5 vrf_cert = [output, proof]
+            .writeBytes(filled(64, 0x33)) // 5 vrf_cert = [output, proof]
             .writeBytes(filled(80, 0x44))
             .writeUInt(0) // 6 block_body_size
             .writeBytes(filled(32, 0x00)) // 7 block_body_hash
@@ -316,7 +316,7 @@ final class LedgerStateTrackerTest {
             .writeBytes(issuerVkey) // 3 issuer_vkey
             .writeBytes(filled(32, 0x22)) // 4 vrf_vkey
             .writeArrayHeader(2)
-            .writeBytes(filled(32, 0x33)) // 5 vrf_cert = [output, proof]
+            .writeBytes(filled(64, 0x33)) // 5 vrf_cert = [output, proof]
             .writeBytes(filled(80, 0x44))
             .writeUInt(0) // 6 block_body_size
             .writeBytes(filled(32, 0x00)) // 7 block_body_hash

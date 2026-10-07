@@ -166,7 +166,7 @@ final class Regression_lgov_governance_follows_dijkstra_and_certified_ebs {
         .writeBytes(filled(32, 0xC0)) // issuer_vkey
         .writeBytes(filled(32, 0x22)) // vrf_vkey
         .writeArrayHeader(2)
-        .writeBytes(filled(32, 0x33))
+        .writeBytes(filled(64, 0x33))
         .writeBytes(filled(80, 0x44)) // vrf_cert
         .writeUInt(0) // block_body_size
         .writeBytes(filled(32, 0x00)) // block_body_hash

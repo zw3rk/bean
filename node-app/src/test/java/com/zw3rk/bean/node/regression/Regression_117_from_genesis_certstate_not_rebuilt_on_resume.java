@@ -110,7 +110,7 @@ final class Regression_117_from_genesis_certstate_not_rebuilt_on_resume {
             .writeBytes(filled(32, 0xC0))
             .writeBytes(filled(32, 0x22))
             .writeArrayHeader(2)
-            .writeBytes(filled(32, 0x33))
+            .writeBytes(filled(64, 0x33))
             .writeBytes(filled(80, 0x44))
             .writeUInt(0)
             .writeBytes(filled(32, 0x00))

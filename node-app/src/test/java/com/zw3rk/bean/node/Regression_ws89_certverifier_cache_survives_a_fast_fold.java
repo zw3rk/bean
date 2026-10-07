@@ -183,7 +183,7 @@ final class Regression_ws89_certverifier_cache_survives_a_fast_fold {
             .writeBytes(issuerVkey)
             .writeBytes(filled(32, 0x22))
             .writeArrayHeader(2)
-            .writeBytes(filled(32, 0x33))
+            .writeBytes(filled(64, 0x33))
             .writeBytes(filled(80, 0x44))
             .writeUInt(0)
             .writeBytes(filled(32, 0x00))

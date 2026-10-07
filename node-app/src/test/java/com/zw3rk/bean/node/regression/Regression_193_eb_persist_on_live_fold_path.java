@@ -165,7 +165,7 @@ final class Regression_193_eb_persist_on_live_fold_path {
             .writeBytes(issuerVkey)
             .writeBytes(filled(32, 0x22))
             .writeArrayHeader(2)
-            .writeBytes(filled(32, 0x33))
+            .writeBytes(filled(64, 0x33))
             .writeBytes(filled(80, 0x44))
             .writeUInt(0)
             .writeBytes(filled(32, 0x00))
