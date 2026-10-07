@@ -413,12 +413,14 @@ public record NodeConfig(
     ForgeVetoMode aheadForkVetoMode =
         ForgeVetoMode.parse(System.getenv("BEAN_FORGE_VETO_AHEAD_FORK"));
     // --follow-pipeline-depth <N> (env BEAN_FOLLOW_PIPELINE_DEPTH): the multi-peer follow's
-    // pipelined-ChainSync window depth per peer (adoption-latency.md). 1 (default) ⇒ the legacy
-    // synchronous consume loop — byte-identical, no behaviour change; >1 ⇒ keep up to N
+    // pipelined-ChainSync window depth per peer (adoption-latency.md). 16 (default, the fast path;
+    // owner directive 2026-10-07, lode/plan/2026-10-07-fast-sync-node-default.md W1) keeps up to 16
     // MsgRequestNext in flight per peer so a header backlog drains in ~one RTT per window, cutting
-    // the recovery lag that makes the producer forge on a stale (orphaned) tip. Deploy value ~16.
+    // the recovery lag that makes the producer forge on a stale (orphaned) tip. 1 is the BACKUP:
+    // the legacy synchronous consume loop, byte-identical to the pre-pipelining follow. The library
+    // default of MultiPeerConfig.Builder stays 1 (unit-test fixtures stay synchronous).
     int followPipelineDepth =
-        parseIntEnv("BEAN_FOLLOW_PIPELINE_DEPTH", System.getenv("BEAN_FOLLOW_PIPELINE_DEPTH"), 1);
+        parseIntEnv("BEAN_FOLLOW_PIPELINE_DEPTH", System.getenv("BEAN_FOLLOW_PIPELINE_DEPTH"), 16);
     // --peer-governor <off|shadow> (peer-selection-governor rollout, SHADOW stage): OFF (default,
     // no behaviour change) ⇒ the live curation path is the sole peer-selection authority; SHADOW ⇒
     // the PeerSelectionGovernor's would-be decision is computed + LOGGED each reconcile cycle but
