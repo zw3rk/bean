@@ -275,12 +275,20 @@ What it decodes, per block (`HistoryBlockDecode`), with containment OFF for coun
 | Byron (0 EBB, 1 main) | `ByronBlock.decode` (header) and `ByronTx.decodeBlockTxs`. Counted as `byron`, apart from the others. |
 | Conway (7), Dijkstra (8) | The follow path's own calls: `BlockView.decode` (envelope, header, transaction-part grammar at the era's decoder version) and `ConwayShapedBody.of` (typed decode of every transaction). A transaction the block decoder keeps as undecoded (`BlockTransaction.decoded()` false) is a finding. |
 | Shelley to Babbage (2 to 6) | `BlockView` does not parse these. The follow-path decoder set is run: the same envelope split at `TxPartGrammar.decoderVersionOfBlockArm` (segment index clamped as the node does), then `ConwayBlockBody.decode(segments, true, version)`. This is stricter than the from-genesis fold (`MultiEraReplay.decodeOne`): it also runs the strict block-vector check and the auxiliary-data grammar, so a pre-Conway finding may be one the fold would not raise (a false finding, never a false clean). |
-| Shelley to Dijkstra (2 to 8), header | After the body, `HeaderFacts.decodeBlockArm` runs the consensus-side header decoder the follow path and the sinks run (`TPraosHeader` for 2 to 6, `PraosHeader` for 7 and 8). `HeaderValidator.verify` (VRF and KES, which need ledger state) is NOT covered: a header-decoder fix still needs its own section 7.3 guard (`reports/cbd-triage/header-decoder-skips-fields.md`) before merge. |
+| Shelley to Dijkstra (2 to 8), header | After the body, `HeaderFacts.decodeBlockArm` runs the consensus-side header decoder the follow path and the sinks run (`TPraosHeader` for 2 to 5, `PraosHeader` for 6 to 8). `HeaderValidator.verify` (VRF and KES, which need ledger state) and the package-private `HeaderValidator.readHeaderFields` are NOT covered: a header-decoder fix still needs its own section 7.3 guard (`reports/cbd-triage/header-decoder-skips-fields.md`) before merge. |
+| Shelley to Dijkstra (2 to 8), the fold's readers | On every transaction that decoded and is valid (the node folds only those), the typed re-readers of the body: `StakeDelegationCerts.fromTxBody` (arms 2 to 8; consensus `LedgerStateTracker.applyTxBody`, from-genesis `MultiEraStakingReplay`) and `DelegationCerts.fromTxBody` (arms 7 and 8; `GovernanceTracker`). A throw is a finding on that transaction: on the node it is a sigma fold failure that vetoes leadership. `Governance.fromTxBody` already runs inside `ConwayTx.decodeBody`. A Dijkstra `sub_transactions` hierarchy is refused by the block decoder and so is already a finding; its levels are NOT read one by one as `LedgerStateTracker` does. |
+| Conway, Dijkstra (7, 8), body hash | `BlockView.bodyHashMatches` against the header's body hash, as the fetch verifier does; a mismatch is a block finding. The hash depends on where the grammar ends each segment, so a decoder change that moves a segment end shows here. NOT covered for arms 2 to 6 (`BlockView` does not parse them). |
 | Arm above 8 | A block finding "unparsed era", as the node refuses an unparsed era. |
+
+The pre-Conway split (`splitPreConway`) is a private copy of `SegwitBlock.decode`'s envelope split. When
+a change teaches `SegwitBlock.decode` to read an indefinite-length era block (`fix/cbd-block-outer-array-arity`),
+the copy does not follow: such a block becomes a block finding (a false finding, never a false clean).
+Re-check the copy after that change merges.
 
 A block the decoder refuses is a finding on the block (`txIndex` = `block`); the scan goes on with
 the next block. A chunk whose framing the grammar refuses is re-framed item by item so that the
-refused block is named. After the first refused item in a chunk the structural re-framing can end
+refused block is named; a remainder that cannot be framed even structurally is one finding that
+carries the framing refusal ("chunk remainder cannot be framed ... the grammar refused it"). After the first refused item in a chunk the structural re-framing can end
 an item at a different place than the grammar does, so findings after the first one in the same
 chunk may be framing fallout. Fix and re-run the first one before trusting the rest.
 
@@ -300,11 +308,16 @@ marginal blocks per second since the previous line (every 30 s). The last lines 
 `TOTAL blocks=... transactions=... findings=...`.
 
 Exit code: 0 only if the scan finished with zero findings; 1 if it finished with findings; 2 if it
-stopped on a trust or I/O failure (digest mismatch, hash-chain break, CDN error, directory in use).
+stopped on a trust or I/O failure (digest mismatch, hash-chain break, CDN error, directory in use) or
+on any unexpected crash (the stack trace goes to stderr). Exit 1 is only ever "finished with findings".
 Resume: run the same command again. The cursor holds the last finished chunk, its last block hash and
 the lengths of the two `.tsv` files; a resumed run cuts both files back to those lengths first, so a
 crash cannot duplicate or lose a chunk's lines. A cursor of another network or another
 `--from-chunk` is refused: use a fresh work directory for a different span.
+
+Pre-flight before a long scan: run chunks 207 to 208 (the Byron-to-Shelley boundary) and one chunk at
+each era start (768, 1068, 1848, 3348, 6188) with a fresh `--work-dir` each; every one must exit 0.
+The span's first block link is unchecked unless `--genesis-hash` is given.
 
 ## 4. Copy the two stores to a producer
 
