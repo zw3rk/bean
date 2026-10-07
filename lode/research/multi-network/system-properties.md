@@ -414,3 +414,12 @@ executors "for symmetry" with the rest of this plan's de-static work. A
 per-network `RESOLVE_POOL` multiplies platform threads for a resource (DNS)
 that has no per-network identity; a per-mux write watchdog thread is precisely
 what the shared timer's whole design exists to avoid re-introducing.
+
+## CLI flag and environment defaults (not `-D` properties)
+
+This registry covers `-D` properties. A default that flips a fast path on is
+recorded here too, so the fast/slow pairing stays in one place.
+
+| Flag / env | Read site | Default | Backup | Notes |
+|---|---|---|---|---|
+| `--follow-pipeline-depth <N>` / `BEAN_FOLLOW_PIPELINE_DEPTH` | `NodeConfig.java` (`followPipelineDepth`, bounds 1 to 1024) | **16** (was 1; fast sync plan W1, owner directive 2026-10-07) | `1`, the synchronous consume loop | The boot banner prints `follow pipeline depth: N`. `MultiPeerConfig.Builder` keeps 1 (library default for unit fixtures). |

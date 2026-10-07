@@ -273,6 +273,19 @@ public record NodeConfig(
     return producerMode && (relays.isEmpty() || abandonEqualHeightFork);
   }
 
+  private static final System.Logger LOG = System.getLogger(NodeConfig.class.getName());
+
+  /**
+   * The boot banner line for the multi-peer header pipeline depth in force. The default (16) is the
+   * fast path; depth 1 is the synchronous backup, reachable by {@code --follow-pipeline-depth 1} or
+   * {@code BEAN_FOLLOW_PIPELINE_DEPTH=1}.
+   */
+  static String followPipelineDepthBanner(int depth) {
+    return depth == 1
+        ? "follow pipeline depth: 1 (synchronous backup; the default is 16)"
+        : "follow pipeline depth: " + depth;
+  }
+
   /** Parse the command-line arguments into a {@link NodeConfig}. */
   public static NodeConfig parse(String[] args) {
     String network = "preview";
@@ -627,6 +640,7 @@ public record NodeConfig(
         relayHealthTimeoutSeconds,
         1L,
         86_400L);
+    LOG.log(System.Logger.Level.INFO, followPipelineDepthBanner(followPipelineDepth));
     return new NodeConfig(
         network,
         socket,
