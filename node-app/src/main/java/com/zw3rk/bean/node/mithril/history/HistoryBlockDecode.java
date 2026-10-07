@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.mithril.history;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.TxPartGrammar;
+import com.zw3rk.bean.consensus.HeaderFacts;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.ledger.byron.ByronBlock;
 import com.zw3rk.bean.ledger.byron.ByronTx;
@@ -46,9 +47,17 @@ import java.util.List;
  *       ConwayShapedBody#of} (typed transaction decode), with the strict-wire posture the follow
  *       path reads from {@link StrictWireValidation#enforcementConfigured()}.
  *   <li><b>Shelley to Babbage</b> (2..6): {@link BlockView} does not parse these, so the
- *       from-genesis fold's decode is run: the same envelope split at {@link
+ *       follow-path decoder set is run: the same envelope split at {@link
  *       TxPartGrammar#decoderVersionOfBlockArm}, then {@link ConwayBlockBody#decode(List, boolean,
- *       int)} with {@code preConway = true}.
+ *       int)} with {@code preConway = true}. This is STRICTER than the from-genesis fold ({@code
+ *       MultiEraReplay.decodeOne}): it also runs the strict block-vector check and the auxiliary
+ *       data grammar, so a pre-Conway finding may be one the fold would not raise (never a false
+ *       clean).
+ *   <li><b>Every Praos-family era</b> (2..8): after the body, {@link HeaderFacts#decodeBlockArm}
+ *       runs the consensus-side header decoder ({@code TPraosHeader} / {@code PraosHeader}) that
+ *       the follow path, the sinks and the replays run. {@code HeaderValidator.verify} (VRF, KES;
+ *       needs ledger state) is NOT covered.
+ *   <li><b>An arm above 8</b> is a block finding ("unparsed era"), as the node refuses it.
  * </ul>
  */
 public final class HistoryBlockDecode {
@@ -105,6 +114,17 @@ public final class HistoryBlockDecode {
     } catch (RuntimeException | StackOverflowError e) {
       return new Outcome(-1, false, -1, NO_HASH, NO_HASH, 0, List.of(blockFinding(e)));
     }
+    if (eraTag > BlockView.DIJKSTRA_BLOCK) {
+      // The node refuses an era it does not parse (NodeFollower: "unparsed-era block").
+      return new Outcome(
+          eraTag,
+          false,
+          -1,
+          NO_HASH,
+          NO_HASH,
+          0,
+          List.of(blockFinding(new IllegalArgumentException("unparsed era: block arm " + eraTag))));
+    }
     return eraTag < 2 ? decodeByron(rawItem, eraTag, info) : decodeSegwit(rawItem, eraTag);
   }
 
@@ -141,6 +161,10 @@ public final class HistoryBlockDecode {
         point = EraHeaderPoint.fromSegwitHeader(tag, headerCbor);
         body = ConwayBlockBody.decode(segments, true, decoderVersion(tag));
       }
+      // The consensus-side header decode the follow path runs on every header (TPraosHeader for
+      // arms 2..6, PraosHeader for 7..8). HeaderValidator.verify (VRF, KES) needs ledger state
+      // and is NOT run here.
+      HeaderFacts.decodeBlockArm(tag, headerCbor);
     } catch (RuntimeException | StackOverflowError e) {
       return failed(raw, tag, headerCbor, point, e);
     }
@@ -166,7 +190,7 @@ public final class HistoryBlockDecode {
     byte[] header = r.copyBytes(headerStart, r.position());
     for (long i = 1; i < elements; i++) {
       long start = r.position();
-      TxPartGrammar.skipBodySegment(r, (int) (i - 1), decoderVersion(tag));
+      TxPartGrammar.skipBodySegment(r, (int) Math.min(i - 1, 3), decoderVersion(tag));
       segments.add(r.copyBytes(start, r.position()));
     }
     return header;

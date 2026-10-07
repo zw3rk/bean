@@ -126,7 +126,8 @@ public final class MithrilHistoryDecodeScanMain {
             + a.workDir()
             + " digests="
             + digests.size()
-            + " entries"
+            + " entries strictWireEnforce="
+            + com.zw3rk.bean.ledger.conway.StrictWireValidation.enforcementConfigured()
             + (firstPrev == null ? " (first block's link not checked: no anchor)" : ""));
 
     BackfillTimers timers = BackfillTimers.disabled();

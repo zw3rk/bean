@@ -59,7 +59,9 @@ java -Xmx3g --enable-native-access=ALL-UNNAMED -Djava.io.tmpdir=<dir not cleaned
 ```
 
 Output in `<dir>`: `scan-findings.tsv`, `scan-chunks.tsv`, `scan-summary.json`, `scan.cursor`; run the
-same command again to resume. Both history tools lock `<dir>/work.lock`: one process per directory.
+same command again to resume. Run it with the same `-Dcardano.bean.strict-wire.enforce` as the deployed producer (the startup line
+prints `strictWireEnforce=`). It runs the consensus header decoders (`HeaderFacts.decodeBlockArm`)
+but NOT `HeaderValidator.verify` (VRF, KES). Both history tools lock `<dir>/work.lock`: one process per directory.
 Details: `lode/runbooks/mithril-full-signer.md` section 3.1.
 
 The backfill refuses a digest list whose Merkle root is not the `cardano_database_merkle_root` of a

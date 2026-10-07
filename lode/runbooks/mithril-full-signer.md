@@ -274,11 +274,23 @@ What it decodes, per block (`HistoryBlockDecode`), with containment OFF for coun
 |---|---|
 | Byron (0 EBB, 1 main) | `ByronBlock.decode` (header) and `ByronTx.decodeBlockTxs`. Counted as `byron`, apart from the others. |
 | Conway (7), Dijkstra (8) | The follow path's own calls: `BlockView.decode` (envelope, header, transaction-part grammar at the era's decoder version) and `ConwayShapedBody.of` (typed decode of every transaction). A transaction the block decoder keeps as undecoded (`BlockTransaction.decoded()` false) is a finding. |
-| Shelley to Babbage (2 to 6) | `BlockView` does not parse these. The from-genesis fold's decode is run: the same envelope split at `TxPartGrammar.decoderVersionOfBlockArm`, then `ConwayBlockBody.decode(segments, true, version)`. |
+| Shelley to Babbage (2 to 6) | `BlockView` does not parse these. The follow-path decoder set is run: the same envelope split at `TxPartGrammar.decoderVersionOfBlockArm` (segment index clamped as the node does), then `ConwayBlockBody.decode(segments, true, version)`. This is stricter than the from-genesis fold (`MultiEraReplay.decodeOne`): it also runs the strict block-vector check and the auxiliary-data grammar, so a pre-Conway finding may be one the fold would not raise (a false finding, never a false clean). |
+| Shelley to Dijkstra (2 to 8), header | After the body, `HeaderFacts.decodeBlockArm` runs the consensus-side header decoder the follow path and the sinks run (`TPraosHeader` for 2 to 6, `PraosHeader` for 7 and 8). `HeaderValidator.verify` (VRF and KES, which need ledger state) is NOT covered: a header-decoder fix still needs its own section 7.3 guard (`reports/cbd-triage/header-decoder-skips-fields.md`) before merge. |
+| Arm above 8 | A block finding "unparsed era", as the node refuses an unparsed era. |
 
 A block the decoder refuses is a finding on the block (`txIndex` = `block`); the scan goes on with
 the next block. A chunk whose framing the grammar refuses is re-framed item by item so that the
-refused block is named.
+refused block is named. After the first refused item in a chunk the structural re-framing can end
+an item at a different place than the grammar does, so findings after the first one in the same
+chunk may be framing fallout. Fix and re-run the first one before trusting the rest.
+
+Strict-wire posture: the scan reads `-Dcardano.bean.strict-wire.enforce` from its own JVM and
+prints it in the startup line (`strictWireEnforce=...`). Run the scan with the same
+`-Dcardano.bean.strict-wire.enforce` value as the deployed producer, or it under-reports.
+
+If a full scan from chunk 0 stops at the Byron-to-Shelley boundary with a hash-chain break (exit
+2), compare `ByronBlock.hash()` of the last Byron block with the `prev_hash` of the first Shelley
+block first.
 
 Output in `--work-dir`: `scan-chunks.tsv` (chunk, era, blocks, transactions, findings),
 `scan-findings.tsv` (one line per finding: chunk, slot, block hash, transaction index, exception

@@ -57,6 +57,10 @@ class HistoryDecodeScanTest {
 
   /** A Conway header linking to {@code prev} (null = chain start); the scan never checks sizes. */
   private static byte[] header(long slot, byte[] prev) {
+    return header(slot, prev, 0);
+  }
+
+  private static byte[] header(long slot, byte[] prev, long protocolMinor) {
     CborWriter w =
         new CborWriter()
             .writeArrayHeader(2)
@@ -82,7 +86,7 @@ class HistoryDecodeScanTest {
         .writeBytes(filled(64, 0x66))
         .writeArrayHeader(2)
         .writeUInt(9)
-        .writeUInt(0)
+        .writeUInt(protocolMinor)
         .writeBytes(filled(448, 0x77))
         .toByteArray();
   }
@@ -210,6 +214,39 @@ class HistoryDecodeScanTest {
     String[] f = findings().get(0).split("\t");
     assertEquals("101", f[1]);
     assertEquals("0", f[3]); // transaction index inside the block
+  }
+
+  // ── the consensus-side header decoders ─────────────────────────────────────────────────────
+
+  /** A Conway header whose protocol minor {@code PraosHeader} narrows with Math.toIntExact. */
+  @Test
+  void aHeaderThePraosHeaderDecoderRefusesIsABlockFindingEvenWhenTheBlockViewAcceptsIt()
+      throws Exception {
+    byte[] h = header(100, null, 1L << 31);
+    byte[] chunk = block(h, CLEAN[0], CLEAN[1]);
+    Chunks c = new Chunks().put(0, chunk);
+    var r = runner(c, null).run(0, 0);
+    assertEquals(1, r.findings(), findings().toString());
+    assertEquals(1, r.exitCode());
+    String[] f = findings().get(0).split("\t");
+    assertEquals("block", f[3]);
+    assertTrue(f[6].contains("PraosHeader"), "first bean frame: " + f[6]);
+  }
+
+  @Test
+  void anArmAboveDijkstraIsABlockFindingNotDecodedAsPreConway() throws Exception {
+    byte[] chunk =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(9)
+            .writeArrayHeader(2)
+            .writeEncoded(header(100, null))
+            .writeEncoded(hex("80"))
+            .toByteArray();
+    Chunks c = new Chunks().put(0, chunk);
+    var r = runner(c, null).run(0, 0);
+    assertEquals(1, r.findings(), findings().toString());
+    assertTrue(findings().get(0).contains("unparsed era"), findings().get(0));
   }
 
   // ── counts on real chain bytes ─────────────────────────────────────────────────────────────
