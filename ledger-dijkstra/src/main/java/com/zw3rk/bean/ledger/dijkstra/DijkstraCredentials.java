@@ -33,13 +33,12 @@ import java.lang.foreign.ValueLayout;
  * ignored (A-MED-15) and each is an accept-what-the-network-rejects hole on its own:
  *
  * <ul>
- *   <li>the arity was read and <em>discarded</em>, so {@code [0, hash, junk]} left the reader
- *       inside the element and desynchronised every element after it (silently mis-decoding, or
- *       aborting, the rest of the field);
- *   <li>any tag other than 1 was treated as a <em>key-hash</em>, so {@code [2, <28-byte hash>]} —
- *       which upstream's {@code credential} {@code DecCBOR} rejects outright — became a key-hash
- *       guard, and with a matching signature bean validated a transaction the network drops at
- *       decode.
+ *   <li>the arity was read and <em>discarded</em>, so {@code [0, hash, junk]} left the reader inside
+ *       the element and desynchronised every element after it (silently mis-decoding, or aborting,
+ *       the rest of the field);
+ *   <li>any tag other than 1 was treated as a <em>key-hash</em>, so {@code [2, <28-byte hash>]} — which
+ *       upstream's {@code credential} {@code DecCBOR} rejects outright — became a key-hash guard, and
+ *       with a matching signature bean validated a transaction the network drops at decode.
  * </ul>
  *
  * <p>There is deliberately one implementation rather than three: the grammar is one rule in the

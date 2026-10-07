@@ -97,11 +97,10 @@ public final class StakeDelegationCerts {
           MirMove {}
 
   /**
-   * A DRep registration ({@code reg_drep_cert}, tag 16) and the deposit it recorded.
-   * L-REFUND-DREPSEED: upstream stores {@code drepDeposit = ppDRepDeposit} in the new {@code
-   * DRepState}, and a chain-valid tag 16 declares exactly that parameter ({@code
-   * ConwayDRepIncorrectDeposit} otherwise — {@code Conway/Rules/GovCert.hs:210-232}), so the
-   * declared coin IS the recorded one.
+   * A DRep registration ({@code reg_drep_cert}, tag 16) and the deposit it recorded. L-REFUND-DREPSEED:
+   * upstream stores {@code drepDeposit = ppDRepDeposit} in the new {@code DRepState}, and a
+   * chain-valid tag 16 declares exactly that parameter ({@code ConwayDRepIncorrectDeposit}
+   * otherwise — {@code Conway/Rules/GovCert.hs:210-232}), so the declared coin IS the recorded one.
    */
   public record DRepRegistration(Credential drep, long deposit) implements StakeCert {
     public DRepRegistration {
@@ -309,8 +308,7 @@ public final class StakeDelegationCerts {
       java.util.Map<Credential, Long> registrationDeposits,
       List<MirMove> mirMoves,
       List<StakeCert> ordered,
-      // L-REFUND-DREPSEED: the DRep registrations (16) and deregistrations (17), in wire order.
-      // Kept
+      // L-REFUND-DREPSEED: the DRep registrations (16) and deregistrations (17), in wire order. Kept
       // out of `ordered` and of isEmpty(): they bind no stake, pool or pot — they touch only the
       // recorded-DRep-deposit map, which no stake certificate touches, so folding them after
       // `ordered` is order-equivalent to upstream's single in-order CERTS fold.
@@ -354,9 +352,8 @@ public final class StakeDelegationCerts {
 
     /**
      * Whether folding this transaction changes {@link LedgerState} at all: a stake/pool/pot effect
-     * ({@code !isEmpty()}), a DRep deposit record, or a {@code drepDelegs} edit. The gate every
-     * fold site must use — {@link #isEmpty()} alone would skip a vote-only or DRep-only
-     * certificate.
+     * ({@code !isEmpty()}), a DRep deposit record, or a {@code drepDelegs} edit. The gate every fold
+     * site must use — {@link #isEmpty()} alone would skip a vote-only or DRep-only certificate.
      */
     public boolean hasLedgerEffect() {
       return !isEmpty() || !drepCerts.isEmpty() || !delegatorChanges.isEmpty();
@@ -503,8 +500,7 @@ public final class StakeDelegationCerts {
         });
     // A reader that stops early loses certificates silently (an indefinite record whose break was
     // never consumed ends the map one level too soon). The body is one item; anything left over is
-    // a
-    // malformed body, as ConwayTx.decodeBody refuses it.
+    // a malformed body, as ConwayTx.decodeBody refuses it.
     if (r.hasRemaining()) {
       throw new IllegalStateException("trailing bytes after transaction_body");
     }
@@ -574,7 +570,8 @@ public final class StakeDelegationCerts {
             }
             case 9 -> { // (9, stake_credential, drep) — vote delegation only
               Credential staker = readCredential(r);
-              delegatorChanges.add(new DRepDelegatorChange.Move(staker, readCredentialedDRep(r)));
+              delegatorChanges.add(
+                  new DRepDelegatorChange.Move(staker, readCredentialedDRep(r)));
               read += 2;
             }
             case 10 -> { // (10, stake_credential, pool_keyhash, drep) — delegate (+vote)
@@ -583,7 +580,8 @@ public final class StakeDelegationCerts {
               PoolDelegation d = new PoolDelegation(staker, pool);
               poolDelegations.add(d);
               ordered.add(d);
-              delegatorChanges.add(new DRepDelegatorChange.Move(staker, readCredentialedDRep(r)));
+              delegatorChanges.add(
+                  new DRepDelegatorChange.Move(staker, readCredentialedDRep(r)));
               read += 3;
             }
             case 11 -> { // (11, stake_credential, pool_keyhash, coin) — register + delegate
@@ -604,7 +602,8 @@ public final class StakeDelegationCerts {
               PoolDelegation d = new PoolDelegation(staker, pool);
               registrations.add(staker);
               poolDelegations.add(d);
-              delegatorChanges.add(new DRepDelegatorChange.Move(staker, readCredentialedDRep(r)));
+              delegatorChanges.add(
+                  new DRepDelegatorChange.Move(staker, readCredentialedDRep(r)));
               long deposit = r.readUInt(); // coin = field 4
               registrationDeposits.put(staker, deposit);
               ordered.add(new StakeRegistration(staker, java.util.OptionalLong.of(deposit)));

@@ -78,8 +78,8 @@ public record SubTransaction(
    * one {@code sub_transaction}. An empty set is rejected so a malformed body cannot slip through
    * as "no sub-transactions", and — since this is an <b>ordered set</b>, not a list — a repeated
    * element is rejected too: upstream's {@code OSet} decoding enforces distinctness, so a duplicate
-   * would otherwise let bean validate (and double-count in the aggregate balance) a body the
-   * network drops at decode.
+   * would otherwise let bean validate (and double-count in the aggregate balance) a body the network
+   * drops at decode.
    */
   public static List<SubTransaction> decodeOrderedSet(byte[] rawSubTransactions) {
     return decodeOrderedSet(rawSubTransactions, LeiosPrototype.active());
@@ -101,10 +101,8 @@ public record SubTransaction(
     long n = r.readArrayHeader();
     boolean indef = n < 0;
     List<SubTransaction> subs = new ArrayList<>();
-    // Distinctness is decided on the verbatim element bytes — the same identity upstream's OSet
-    // uses
-    // (two elements are equal iff their serialisations are, the sub-tx id being a hash of the
-    // body).
+    // Distinctness is decided on the verbatim element bytes — the same identity upstream's OSet uses
+    // (two elements are equal iff their serialisations are, the sub-tx id being a hash of the body).
     Set<String> seen = new HashSet<>();
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
@@ -173,10 +171,10 @@ public record SubTransaction(
   /**
    * Type the witness set through the reused Conway decoder, returning {@link Optional#empty()} when
    * it carries a Dijkstra-only novelty Conway rejects (a {@code script_require_guard} native arm, a
-   * guarding redeemer). The raw bytes are always preserved separately. (Mirrors {@link
-   * DijkstraTx}'s top-level witness typing, including its narrowing: a decode failure with <em>no
-   * recognised novelty</em> is a genuinely malformed witness set and is re-thrown, not silently
-   * turned into an empty typed witness set with a "Dijkstra novelty" deferral reason.)
+   * guarding redeemer). The raw bytes are always preserved separately. (Mirrors {@link DijkstraTx}'s
+   * top-level witness typing, including its narrowing: a decode failure with <em>no recognised
+   * novelty</em> is a genuinely malformed witness set and is re-thrown, not silently turned into an
+   * empty typed witness set with a "Dijkstra novelty" deferral reason.)
    */
   private static Optional<WitnessSet> typeWitnessSet(byte[] rawWitnessSet) {
     // Same PV12 list refusal as the top-level Dijkstra transaction, outside the novelty catch.

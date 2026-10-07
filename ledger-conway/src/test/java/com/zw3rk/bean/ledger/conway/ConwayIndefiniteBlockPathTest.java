@@ -26,13 +26,12 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * CBD T2-B, the block path. A block that carries a transaction whose records are spelled as
- * indefinite-length arrays is adopted by the node, so the transaction must decode: the block
- * decoder keeps a transaction it cannot decode as {@code decoded() == false} and the node then
- * leaves its inputs unspent and its outputs uncreated (a silent ledger-state divergence, with the
- * forge gate closed while the transaction is in the replayed chain). cardano-ledger decodes both
- * spellings at every decoder version; see {@link ConwayIndefiniteInputsTest} and {@link
- * ConwayIndefiniteWitnessesTest} for the rules. Mirrors the shape of the dataset's {@code
+ * CBD T2-B, the block path. A transaction whose records are spelled as indefinite-length arrays is
+ * valid for the Haskell decoder, so the block decoder must return it as decoded ({@code decoded()
+ * == true}) with its inputs, outputs and witnesses intact, not contain it as undecodable. See
+ * {@link ConwayIndefiniteInputsTest} and {@link ConwayIndefiniteWitnessesTest} for the rules (the
+ * records read by {@code decodeRecordNamed} take either spelling; the redeemer map value is gated
+ * by the transaction-part walk). Mirrors the shape of the dataset's {@code
  * conway:transaction_input/valid/00004-9de5383c16eeb192} (hand-built bytes).
  */
 class ConwayIndefiniteBlockPathTest {

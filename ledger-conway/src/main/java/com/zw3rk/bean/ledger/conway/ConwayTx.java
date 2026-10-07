@@ -2043,7 +2043,12 @@ public final class ConwayTx {
     out.addAll(byPtr.values());
   }
 
-  /** {@code ex_units = [mem, steps]}: {@code decodeRecordNamed "ExUnits"}, either spelling. */
+  /**
+   * {@code ex_units = [mem, steps]}: {@code decodeRecordNamed "ExUnits" (const 2)} ({@code
+   * Plutus/ExUnits.hs:208-230}, a8202cd7f3). Below decoder version 12 upstream reads it as RecD, so
+   * only the definite and the header-first form are valid there; {@code TxPartGrammar} gates that,
+   * and this reader, which sees only admitted parts, reads both spellings.
+   */
   private static long[] readExUnits(CborReader r, StrictCborReader sr) {
     boolean indef = sr.readRecordHeader(2);
     long mem = readExecutionUnit(r, "memory");

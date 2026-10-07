@@ -110,6 +110,8 @@ public sealed interface Relay permits Relay.Address, Relay.Host, Relay.Srv {
    * unchanged here, only the aliasing is removed.
    */
   private static void decodeOne(CborReader r, List<Relay> out) {
+    // decodeRecordSum "StakePoolRelay" (StakePool.hs:435-450, a8202cd7f3). This reader serves
+    // topology and stored pool parameters, so an unknown tag is tolerated, either spelling.
     long len = r.readArrayHeader();
     int read = 1;
     int tag = new StrictCborReader(r).readWord32();
@@ -152,10 +154,10 @@ public sealed interface Relay permits Relay.Address, Relay.Host, Relay.Srv {
    *
    * <p>{@code port} is genuinely {@code uint .size 2}: cardano-ledger's {@code Port} is a {@code
    * Word16} whose derived {@code DecCBOR} fails above 65535, so a wider value cannot reach the
-   * chain. Read it as a checked {@code uint16} rather than a narrowing cast (review finding L-W35):
-   * {@code (int) readUInt()} turned {@code 0x1_0000_0000} into port 0 and {@code 0xFFFF_FFFF} into
-   * {@code -1} — the <em>nil</em> sentinel this method returns — so a malformed port silently
-   * became "not dialable" instead of a reject.
+   * chain. Read it as a checked {@code uint16} rather than a narrowing cast (review finding
+   * L-W35): {@code (int) readUInt()} turned {@code 0x1_0000_0000} into port 0 and {@code
+   * 0xFFFF_FFFF} into {@code -1} — the <em>nil</em> sentinel this method returns — so a malformed
+   * port silently became "not dialable" instead of a reject.
    */
   private static int readOptPort(CborReader r) {
     if (r.peekMajorType() == 7) {

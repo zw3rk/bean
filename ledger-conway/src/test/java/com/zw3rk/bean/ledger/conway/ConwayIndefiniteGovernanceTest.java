@@ -40,8 +40,10 @@ import org.junit.jupiter.api.Test;
  * "Voter"} ({@code :384-392}), {@code VotingProcedure} ({@code :487-497}), {@code Constitution}
  * ({@code :1036-1046}), and {@code ProtVer} as a {@code CBORGroup} ({@code
  * libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:244-264}), all at {@code a8202cd7f3},
- * all accepting both spellings at every decoder version. Mirrors dataset samples {@code
- * conway:gov_action/valid}, {@code conway:proposal_procedure/valid}, {@code
+ * all read by the typed readers in either spelling. Below decoder version 12 the proposal
+ * procedure, the voting procedure and the constitution are RecD upstream (only the definite and the
+ * header-first form are valid), which the transaction-part walk enforces. Mirrors dataset samples
+ * {@code conway:gov_action/valid}, {@code conway:proposal_procedure/valid}, {@code
  * conway:voting_procedure/valid} (hand-built bytes).
  */
 class ConwayIndefiniteGovernanceTest {

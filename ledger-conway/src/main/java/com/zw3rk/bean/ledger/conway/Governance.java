@@ -416,8 +416,11 @@ public final class Governance {
    * gasProposalProcedure} field of a snapshot {@code GovActionState}.
    */
   public static ProposalProcedure decodeProposalProcedure(CborReader r) {
-    // decodeRecordNamed "ProposalProcedure" (const 4) (Procedures.hs:559-571, a8202cd7f3), either
-    // spelling.
+    // decodeRecordNamed "ProposalProcedure" (const 4) (Procedures.hs:559-571, a8202cd7f3). Below
+    // decoder version 12 upstream reads this record as RecD (header, break, then the fields), so
+    // only the definite and the header-first form are valid there; TxPartGrammar refuses the
+    // ordinary indefinite spelling and normalizes the header-first one. This reader, which sees
+    // only parts the walk has admitted and stored data, reads both spellings.
     StrictCborReader sr = new StrictCborReader(r);
     boolean indef = sr.readRecordHeader(4); // [deposit, reward_account, gov_action, anchor]
     long deposit = r.readUInt();
@@ -457,8 +460,8 @@ public final class Governance {
               r,
               () -> {
                 GovActionId id = decodeGovActionId(r);
-                // decodeRecordNamed "VotingProcedure" (const 2) (Procedures.hs:487-497), either
-                // spelling.
+                // decodeRecordNamed "VotingProcedure" (const 2) (Procedures.hs:487-497): RecD below
+                // decoder version 12, like the proposal procedure above (the walk gates it).
                 boolean indef = sr.readRecordHeader(2); // voting_procedure = [vote, anchor/nil]
                 Vote vote = Vote.of(r.readUInt());
                 Cert.Anchor anchor = readAnchorOrNil(r);
@@ -541,6 +544,8 @@ public final class Governance {
       }
       case 5 -> {
         Optional<GovActionId> prev = readOptGovActionId(r);
+        // decodeRecordNamed "Constitution" (const 2) (Procedures.hs:1036-1046): RecD below decoder
+        // version 12 (the walk gates it), so this reader sees only admitted parts.
         StrictCborReader sr = new StrictCborReader(r);
         boolean indef = sr.readRecordHeader(2); // constitution = [anchor, scripthash/nil]
         Cert.Anchor anchor = readAnchorOrNil(r); // the constitution document (Plutus drops it)

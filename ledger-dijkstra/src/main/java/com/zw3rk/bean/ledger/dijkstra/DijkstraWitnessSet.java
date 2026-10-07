@@ -70,8 +70,7 @@ public final class DijkstraWitnessSet {
   }
 
   // The keys/tags are compared as `long`, exactly as `readUInt` returns them: a `(int)` narrowing
-  // truncated the high half, so a huge wire value congruent to a Dijkstra tag mod 2^32 (e.g.
-  // 2^32+6)
+  // truncated the high half, so a huge wire value congruent to a Dijkstra tag mod 2^32 (e.g. 2^32+6)
   // was misclassified as the guard arm / guarding redeemer — a malformed witness set reported as a
   // recognised novelty, which would let it borrow that novelty's deferral wording.
   private static final long KEY_NATIVE_SCRIPTS = 1;
@@ -177,10 +176,8 @@ public final class DijkstraWitnessSet {
       } else if (tag == 4 || tag == 5) {
         r.readUInt(); // invalid_before / invalid_hereafter = [t, slot]
       }
-      // Any other tag (including a huge uint that is NOT the guard arm) is malformed; let the
-      // Conway
-      // decode report it. Not consuming it here keeps the scan total — recognition never throws on
-      // a
+      // Any other tag (including a huge uint that is NOT the guard arm) is malformed; let the Conway
+      // decode report it. Not consuming it here keeps the scan total — recognition never throws on a
       // shape it does not own, it just reports NONE.
       if (!container && headIndef) {
         requireBreak(r); // a leaf's own break follows its fields at once

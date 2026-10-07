@@ -112,8 +112,7 @@ final class NativeScriptDecoder {
       // C-CRIT-01: reject only a tag that cannot be narrowed FAITHFULLY — a uint whose low 32 bits
       // would alias a valid tag (e.g. 0x1_0000_0004 -> 4). An alias-only guard (not readSmallTag,
       // which would over-reject a legit small out-of-range tag with the wrong exception): any value
-      // that fits a non-negative int narrows exactly and reaches the switch unchanged, so a
-      // Dijkstra
+      // that fits a non-negative int narrows exactly and reaches the switch unchanged, so a Dijkstra
       // script_require_guard (tag 6) still hits the switch default -> IllegalStateException, the
       // form the Dijkstra witness-set path relies on to recognise/defer that novelty.
       long rawTag = r.readUInt();
@@ -138,8 +137,7 @@ final class NativeScriptDecoder {
           // C-CRIT-01-adjacent). readInt matches decodeInt exactly: it accepts the whole
           // [-2^63, 2^63-1] range across CBOR major 0/1 and rejects a magnitude outside it (as
           // decodeInt overflows the Int). The value is carried verbatim — no range check against
-          // the sub-script count — so a huge threshold is unsatisfiable and a negative one
-          // trivially
+          // the sub-script count — so a huge threshold is unsatisfiable and a negative one trivially
           // satisfied at evaluation, exactly as evalTimelock (`m <= satisfiedCount`) computes.
           long required = r.readInt();
           stack.push(new Frame(MOF, required, listHeader(r), headIndef));
