@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node.sync;
 
-
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
@@ -63,6 +62,12 @@ import java.util.List;
  * handoff is crash-robust rather than coupled to the store apply).
  *
  * <p>Not thread-safe — driven from the single {@link FromGenesisSync} store thread.
+ *
+ * <p><b>Not on the node path any more.</b> The node's settled catch-up uses {@link
+ * SettledCatchUpStore}, which runs the follower's checks and folds through the composed core sink.
+ * This class advances the UTxO directly, checks only witnesses and decodes with {@code
+ * MultiEraReplay}; the fast-sync plan (section 2, V1 to V10) records why that is unsound for a
+ * node. It remains only as the fixture of the engine tests that predate the stage.
  */
 public final class ResidueLedgerStore implements SyncStore {
 
@@ -79,8 +84,8 @@ public final class ResidueLedgerStore implements SyncStore {
 
   /**
    * Verify a whole settled batch's vkey witnesses, returning the number that failed (0 = all
-   * valid). Production wraps a {@link MultiEraReplay} via {@link #batchVerifier(MultiEraReplay)};
-   * a test supplies a lambda.
+   * valid). Production wraps a {@link MultiEraReplay} via {@link #batchVerifier(MultiEraReplay)}; a
+   * test supplies a lambda.
    */
   @FunctionalInterface
   public interface WitnessBatchVerifier {
@@ -89,9 +94,9 @@ public final class ResidueLedgerStore implements SyncStore {
 
   /**
    * A {@link WitnessBatchVerifier} over a {@link MultiEraReplay} (per-signature libsodium, across
-   * cores). Reuses the proven whole-batch witness pass; its
-   * coin-only fold over an unseeded map is harmless (every input dangles, so no conservation check
-   * runs) and drives the same verified path.
+   * cores). Reuses the proven whole-batch witness pass; its coin-only fold over an unseeded map is
+   * harmless (every input dangles, so no conservation check runs) and drives the same verified
+   * path.
    */
   public static WitnessBatchVerifier batchVerifier(MultiEraReplay replay) {
     return blocks -> {
@@ -246,9 +251,9 @@ public final class ResidueLedgerStore implements SyncStore {
    * MultiPeerFollower.ns8Wrap}) rather than the bare {@code eraBlock[0]} Praos header, so every
    * ChainDb reader — the ChainSync re-serve, {@code chainDbTipView}, and the settled-nonce /
    * multi-peer #78 checkpoint folds — can {@link
-   * com.zw3rk.bean.network.protocols.chainsync.BlockHeader#decode} it uniformly (a bare
-   * header throws on the era {@code readUInt}). The {@code cardanoBlock} arm (Conway 7) is one
-   * above the ns8 telescope index (Conway 6), so it is converted via {@link Era#forBlockArm}.
+   * com.zw3rk.bean.network.protocols.chainsync.BlockHeader#decode} it uniformly (a bare header
+   * throws on the era {@code readUInt}). The {@code cardanoBlock} arm (Conway 7) is one above the
+   * ns8 telescope index (Conway 6), so it is converted via {@link Era#forBlockArm}.
    */
   private static Meta decodeMeta(byte[] eraTaggedBlock) {
     CborReader r = new CborReader(MemorySegment.ofArray(eraTaggedBlock));

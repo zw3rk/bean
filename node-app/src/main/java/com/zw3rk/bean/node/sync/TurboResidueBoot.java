@@ -35,10 +35,11 @@ import java.util.function.UnaryOperator;
  * 2026-10-07-fast-sync-node-default.md, section 2, V6 and V7, and workstream W2). A node with a
  * wrong stake state or UTxO view forges on the wrong state.
  *
- * <p>Until the re-founded stage lands (W4), a set flag only logs one WARNING per follow path that
- * it is ignored. The fetch engine ({@link TurboResidueCatchUp}, {@link SettledResidueSpan}, {@link
- * FromGenesisSync}, {@link SyncStore}, the nonce checkpoint) stays in the tree for W4. This class
- * does not call it.
+ * <p><b>Superseded by {@link SettledCatchUpBoot}</b> (workstream W4), which the boot calls instead.
+ * Nothing on the node path calls this class any more. It stays only because the workstream W2 tests
+ * ({@code Regression_fs_w2_turbo_residue_*}, {@code Regression_ws79_*}) pin it, and a test of an
+ * earlier workstream is not edited without the owner's approval. Delete it together with those
+ * tests (owner decision recorded in reports/FS-W4.md).
  */
 public final class TurboResidueBoot {
 
