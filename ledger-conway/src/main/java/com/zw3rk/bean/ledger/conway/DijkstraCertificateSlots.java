@@ -17,6 +17,8 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The two trailing certificate slots of a Dijkstra {@code block_body}, decoded the way the Haskell
@@ -47,16 +49,44 @@ import com.zw3rk.bean.cbor.CborReader;
  *       definite or indefinite at version 12 ({@code Decoder.hs:1379-1385}).
  * </ul>
  *
- * <p><b>Not checked here:</b> upstream's signature decoder also refuses a 48-byte string that is
- * not a valid compressed G1 point in the prime-order subgroup ({@code rawDecodeFixedSized}, {@code
- * blsUncompress}). That needs the BLS backend, which this module does not depend on; it is a
- * recorded follow-up, so a certificate with the right size and an invalid point is still admitted.
+ * <p><b>The signature point check is injected.</b> Upstream's signature decoder also refuses a
+ * 48-byte string that is not a compressed point of the prime-order subgroup G1, and it fails in the
+ * decoder monad: {@code rawDecodeFixedSized} calls {@code blsUncompress} ({@code
+ * cardano-crypto-class/src/Cardano/Crypto/DSIGN/BLS12381/Internal.hs:467-480}, {@code
+ * cardano-crypto-class/src/Cardano/Crypto/EllipticCurve/BLS12_381/Internal.hs:949-963},
+ * cardano-base {@code fbfb3f05d}, the revision consensus {@code 7db3f7c0} pins; the ledger pin's
+ * own {@code 2b6a7721} was not readable offline). The identity point is admitted. The check needs
+ * the BLS backend, which {@code ledger-conway} must not depend on ({@code
+ * LedgerConwayDependencyBoundaryTest}), so {@code node-app} installs it once at boot ({@link
+ * #install}), as it does the proof-of-possession verifier of {@link LeiosKeyRegistrationRule}
+ * (D-POP).
+ *
+ * <p><b>With no check installed the point is not verified, and that is logged once</b> — fail-open,
+ * deliberately and for the D-POP reason: a fail-closed default would turn one unwired process into
+ * a refusal of every certificate on chain, which stops the follow. Only the size and the shape are
+ * enforced there.
  *
  * <p>Both readers throw {@link IllegalStateException} naming the slot, the same refusal a bad
  * transaction-array shape gets in {@link ConwayBlockBody#decodeNonSegregated(byte[], int)}. The
  * decoded certificate is not kept: observers take the certificate from the raw body bytes.
  */
-final class DijkstraCertificateSlots {
+public final class DijkstraCertificateSlots {
+
+  private static final System.Logger LOG =
+      System.getLogger(DijkstraCertificateSlots.class.getName());
+
+  /** Whether 48 bytes are a compressed BLS12-381 G1 point (encoding, curve and subgroup). */
+  @FunctionalInterface
+  public interface SignaturePointCheck {
+    /** Whether {@code compressed48} decodes as a point of G1. */
+    boolean isG1Point(byte[] compressed48);
+  }
+
+  /** The process-wide check {@code node-app} installs at boot, or {@code null}. */
+  private static final AtomicReference<SignaturePointCheck> INSTALLED = new AtomicReference<>();
+
+  /** One warning per process when a certificate meets no check. */
+  private static final AtomicBoolean WARNED_UNWIRED = new AtomicBoolean();
 
   /** {@code (maxLeiosCommitteeSize + 7) / 8} with {@code maxLeiosCommitteeSize = 65536}. */
   static final int MAX_SIGNER_BYTES = (65_536 + 7) / 8;
@@ -67,6 +97,21 @@ final class DijkstraCertificateSlots {
   private static final int NULL_MAJOR = 7;
 
   private DijkstraCertificateSlots() {}
+
+  /** Install the process-wide signature point check. {@code node-app} calls this once at boot. */
+  public static void install(SignaturePointCheck check) {
+    INSTALLED.set(check);
+  }
+
+  /** The installed process-wide check, or {@code null} when none is installed. */
+  public static SignaturePointCheck installed() {
+    return INSTALLED.get();
+  }
+
+  /** Drop the installed check. <b>Tests only.</b> */
+  public static void resetForTesting() {
+    INSTALLED.set(null);
+  }
 
   /**
    * Consume the {@code leios_certificate / nil} slot, refusing what the Haskell decoder refuses.
@@ -80,7 +125,7 @@ final class DijkstraCertificateSlots {
       throw new IllegalStateException(
           "Dijkstra leios_certificate must be a 2-element array, got " + fields + " elements");
     }
-    int signers = byteString(r, "leios_certificate signers").length;
+    long signers = byteSize(r, "leios_certificate signers");
     if (signers > MAX_SIGNER_BYTES) {
       throw new IllegalStateException(
           "Dijkstra leios_certificate signers of "
@@ -88,16 +133,37 @@ final class DijkstraCertificateSlots {
               + " bytes exceeds the maximum of "
               + MAX_SIGNER_BYTES);
     }
-    int signature = byteString(r, "leios_certificate signature").length;
-    if (signature != SIGNATURE_BYTES) {
+    byte[] signature = byteString(r, "leios_certificate signature");
+    if (signature.length != SIGNATURE_BYTES) {
       throw new IllegalStateException(
           "Dijkstra leios_certificate signature must be "
               + SIGNATURE_BYTES
               + " bytes, got "
-              + signature);
+              + signature.length);
     }
+    requireG1Point(signature);
     if (fields < 0 && !r.tryReadBreak()) {
       throw new IllegalStateException("Dijkstra leios_certificate carries more than 2 elements");
+    }
+  }
+
+  /** Refuse a signature the installed check says is not a G1 point; log once when none is. */
+  private static void requireG1Point(byte[] signature) {
+    SignaturePointCheck check = INSTALLED.get();
+    if (check == null) {
+      if (WARNED_UNWIRED.compareAndSet(false, true)) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "a Dijkstra leios_certificate was admitted WITHOUT checking that its signature is a"
+                + " BLS12-381 G1 point: no check is wired. bean may therefore accept a block the"
+                + " network refuses. node-app installs one at boot via"
+                + " DijkstraCertificateSlots.install");
+      }
+      return;
+    }
+    if (!check.isG1Point(signature)) {
+      throw new IllegalStateException(
+          "Dijkstra leios_certificate signature is not a compressed BLS12-381 G1 point");
     }
   }
 
@@ -106,7 +172,7 @@ final class DijkstraCertificateSlots {
    */
   static void readPeras(CborReader r) {
     if (!readNullIfPresent(r, "peras_certificate")) {
-      byteString(r, "peras_certificate");
+      byteSize(r, "peras_certificate");
     }
   }
 
@@ -128,6 +194,15 @@ final class DijkstraCertificateSlots {
     } catch (RuntimeException e) {
       throw new IllegalStateException(
           "Dijkstra " + slot + " must be an array: " + e.getMessage(), e);
+    }
+  }
+
+  private static long byteSize(CborReader r, String what) {
+    try {
+      return r.readByteString().byteSize();
+    } catch (RuntimeException e) {
+      throw new IllegalStateException(
+          "Dijkstra " + what + " must be a byte string: " + e.getMessage(), e);
     }
   }
 

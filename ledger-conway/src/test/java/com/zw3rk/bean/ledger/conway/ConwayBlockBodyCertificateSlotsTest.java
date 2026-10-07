@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -71,12 +72,29 @@ final class ConwayBlockBodyCertificateSlotsTest {
     return new CborWriter().writeBytes(filled(n)).toByteArray();
   }
 
+  /** The compressed point at infinity of G1: {@code 0xc0} then 47 zero bytes, 48 in all. */
+  private static byte[] infinity() {
+    byte[] a = new byte[48];
+    a[0] = (byte) 0xc0;
+    return a;
+  }
+
+  /** The point at infinity as a CBOR byte string: a signature upstream decodes and admits. */
+  private static byte[] point() {
+    return new CborWriter().writeBytes(infinity()).toByteArray();
+  }
+
+  /** A 48-byte signature that is not a point; only a stub check tells it apart. */
+  private static byte[] marker() {
+    return bytes(48);
+  }
+
   private static byte[] nil() {
     return new CborWriter().writeNull().toByteArray();
   }
 
   private static byte[] goodCert() {
-    return cert(bytes(4), bytes(48));
+    return cert(bytes(4), point());
   }
 
   /** A prototype-2026w36 body {@code [[], leios, peras]} with no transaction. */
@@ -122,13 +140,13 @@ final class ConwayBlockBodyCertificateSlotsTest {
 
   @Test
   void signersAboveTheCommitteeCeilingAreRefused() {
-    refused(cert(bytes(8193), bytes(48)), nil(), "8,193 signer bytes, definite");
+    refused(cert(bytes(8193), point()), nil(), "8,193 signer bytes, definite");
   }
 
   @Test
   void indefiniteSignersAboveTheCeilingAreRefusedByTheirChunkTotal() {
     refused(
-        cert(chunked(filled(4096), filled(4097)), bytes(48)),
+        cert(chunked(filled(4096), filled(4097)), point()),
         nil(),
         "indefinite signers, chunks total 8,193");
   }
@@ -150,7 +168,7 @@ final class ConwayBlockBodyCertificateSlotsTest {
     refused(text, nil(), "text");
     refused(undefined, nil(), "undefined is not null");
     refused(half, nil(), "float");
-    refused(bytes(48), nil(), "a bare byte string");
+    refused(point(), nil(), "a bare byte string");
   }
 
   @Test
@@ -160,7 +178,7 @@ final class ConwayBlockBodyCertificateSlotsTest {
         new CborWriter()
             .writeArrayHeader(3)
             .writeEncoded(bytes(4))
-            .writeEncoded(bytes(48))
+            .writeEncoded(point())
             .writeEncoded(bytes(1))
             .toByteArray();
     byte[] empty = new CborWriter().writeArrayHeader(0).toByteArray();
@@ -168,7 +186,7 @@ final class ConwayBlockBodyCertificateSlotsTest {
         new CborWriter()
             .beginIndefiniteArray()
             .writeEncoded(bytes(4))
-            .writeEncoded(bytes(48))
+            .writeEncoded(point())
             .writeEncoded(bytes(1))
             .writeBreak()
             .toByteArray();
@@ -184,7 +202,7 @@ final class ConwayBlockBodyCertificateSlotsTest {
   @Test
   void aLeiosFieldThatIsNotAByteStringIsRefused() {
     byte[] uint = new CborWriter().writeUInt(1).toByteArray();
-    refused(cert(uint, bytes(48)), nil(), "signers is a uint");
+    refused(cert(uint, point()), nil(), "signers is a uint");
     refused(cert(bytes(4), uint), nil(), "signature is a uint");
   }
 
@@ -203,6 +221,35 @@ final class ConwayBlockBodyCertificateSlotsTest {
     assertThrows(RuntimeException.class, () -> ConwayBlockBody.decodeNonSegregated(truncated, PV));
   }
 
+  // ---- the injected G1 point check (cardano-base blsUncompress, run by the decoder) ----
+
+  private static final DijkstraCertificateSlots.SignaturePointCheck REJECTS_MARKER =
+      sig -> sig[0] != (byte) 0x5a;
+
+  @AfterEach
+  void unwire() {
+    DijkstraCertificateSlots.resetForTesting();
+  }
+
+  @Test
+  void aSignatureTheInstalledCheckRejectsIsRefused() {
+    DijkstraCertificateSlots.install(REJECTS_MARKER);
+    refused(cert(bytes(4), marker()), nil(), "48 bytes that are not a G1 point");
+    refused(cert(bytes(4), chunked(filled(20), filled(28))), nil(), "the same, indefinite");
+  }
+
+  @Test
+  void aSignatureTheInstalledCheckAcceptsDecodes() {
+    DijkstraCertificateSlots.install(REJECTS_MARKER);
+    accepted(goodCert(), nil(), "a point the check accepts");
+  }
+
+  @Test
+  void withNoCheckInstalledThePointIsNotVerifiedAndTheBodyIsAdmitted() {
+    DijkstraCertificateSlots.resetForTesting();
+    accepted(cert(bytes(4), marker()), nil(), "unwired: fail-open, size and shape only");
+  }
+
   // ---- plus: the neighbouring valid forms still decode ----
 
   @Test
@@ -219,23 +266,27 @@ final class ConwayBlockBodyCertificateSlotsTest {
 
   @Test
   void theSignersCeilingItselfAndAnEmptyBitfieldDecode() {
-    accepted(cert(bytes(8192), bytes(48)), nil(), "8,192 signer bytes is the ceiling");
-    accepted(cert(bytes(0), bytes(48)), nil(), "an empty signers bitfield");
+    accepted(cert(bytes(8192), point()), nil(), "8,192 signer bytes is the ceiling");
+    accepted(cert(bytes(0), point()), nil(), "an empty signers bitfield");
   }
 
   @Test
   void indefiniteForms_theHaskellDecoderAcceptsAtVersion12_decode() {
     accepted(
-        cert(chunked(filled(4096), filled(4096)), bytes(48)),
+        cert(chunked(filled(4096), filled(4096)), point()),
         nil(),
         "indefinite signers, chunks total 8,192");
     accepted(
-        cert(bytes(4), chunked(filled(20), filled(28))), nil(), "indefinite 48-byte signature");
+        cert(
+            bytes(4),
+            chunked(Arrays.copyOfRange(infinity(), 0, 20), Arrays.copyOfRange(infinity(), 20, 48))),
+        nil(),
+        "indefinite 48-byte signature");
     byte[] indefiniteRecord =
         new CborWriter()
             .beginIndefiniteArray()
             .writeEncoded(bytes(4))
-            .writeEncoded(bytes(48))
+            .writeEncoded(point())
             .writeBreak()
             .toByteArray();
     accepted(indefiniteRecord, nil(), "indefinite 2-array");

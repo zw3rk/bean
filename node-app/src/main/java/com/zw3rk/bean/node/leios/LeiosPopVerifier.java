@@ -18,6 +18,8 @@ package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.consensus.leios.LeiosPopDst;
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.crypto.sodium.Bls12381;
+import com.zw3rk.bean.ledger.conway.DijkstraCertificateSlots;
 import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 
@@ -25,7 +27,9 @@ import com.zw3rk.bean.ledger.conway.LeiosPrototype;
  * The one tag-19 proof-of-possession predicate every ledger path in this process binds: Gate B
  * ({@code LedgerHandleTxApplier}'s {@code DijkstraLedgerValidator}) and, through {@link
  * #installProcessWide()}, every {@code LedgerValidator} — mempool admission, block apply, forge
- * retention, dry-run. One method, so the paths cannot disagree about which proofs verify.
+ * retention, dry-run. One method, so the paths cannot disagree about which proofs verify. {@link
+ * #installProcessWide()} also installs the {@code leios_certificate} signature point check of the
+ * block-body decoder ({@link DijkstraCertificateSlots}).
  */
 public final class LeiosPopVerifier {
 
@@ -44,6 +48,20 @@ public final class LeiosPopVerifier {
    */
   public static boolean verifies(byte[] blsPubKey, byte[] blsPop) {
     return BlsVote.verifyPossessionProof(blsPubKey, blsPop, activePopDst());
+  }
+
+  /**
+   * Whether {@code compressed48} is a compressed BLS12-381 G1 point: encoding, curve and subgroup,
+   * as cardano-base {@code blsUncompress} checks it. The identity is a point, as upstream admits it
+   * ({@code SodiumBlsVote.validG1} would refuse it, so it is not used here).
+   */
+  static boolean isG1Point(byte[] compressed48) {
+    try {
+      Bls12381.g1Uncompress(compressed48);
+      return true;
+    } catch (RuntimeException e) {
+      return false;
+    }
   }
 
   /** The proof-of-possession tag of the armed generation, with the operator override honoured. */
@@ -76,6 +94,11 @@ public final class LeiosPopVerifier {
     LeiosKeyRegistrationRule.install(LeiosPopVerifier::verifies);
     if (LeiosKeyRegistrationRule.installed() == null) {
       throw new IllegalStateException("the tag-19 proof-of-possession verifier did not install");
+    }
+    DijkstraCertificateSlots.install(LeiosPopVerifier::isG1Point);
+    if (DijkstraCertificateSlots.installed() == null) {
+      throw new IllegalStateException(
+          "the leios_certificate signature point check did not install");
     }
     return dst;
   }

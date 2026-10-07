@@ -56,8 +56,15 @@ final class Regression_dijkstra_certificate_slots_refused_at_admission {
     return new CborWriter()
         .writeArrayHeader(2)
         .writeBytes(filled)
-        .writeBytes(new byte[48])
+        .writeBytes(infinity())
         .toByteArray();
+  }
+
+  /** The compressed point at infinity of G1, a signature the Haskell decoder admits. */
+  private static byte[] infinity() {
+    byte[] point = new byte[48];
+    point[0] = (byte) 0xc0;
+    return point;
   }
 
   private static byte[] nil() {
