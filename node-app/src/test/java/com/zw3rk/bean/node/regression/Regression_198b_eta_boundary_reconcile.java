@@ -54,6 +54,14 @@ import org.junit.jupiter.api.io.TempDir;
  */
 final class Regression_198b_eta_boundary_reconcile {
 
+  /** A 64-byte VRF output (OutputVRF is exactly 64 bytes from decoder version 12). */
+  private static byte[] vrf64(int b) {
+    byte[] a = new byte[64];
+    java.util.Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+
   // Mirrors FromGenesisEpochNonceTest: epoch = [0,100), ceil(4k/f) = 16 ⇒ epoch-0's candidate
   // freezes at slot >= 84, so a slot-60 contribution still lands in the epoch-1 η.
   private static final long EPOCH_LENGTH = 100;
@@ -61,10 +69,10 @@ final class Regression_198b_eta_boundary_reconcile {
   private static final double F = 0.5;
   private static final byte[] ETA0 = filled(0xE0);
 
-  private static final byte[] OUT_A = filled(0x01); // canonical, epoch 0
-  private static final byte[] OUT_B = filled(0x02); // canonical, epoch 0
-  private static final byte[] OUT_PHANTOM = filled(0x77); // folded live, never on the canonical chain
-  private static final byte[] OUT_D = filled(0x31); // canonical, first epoch-1 block (ticks over)
+  private static final byte[] OUT_A = vrf64(0x01); // canonical, epoch 0
+  private static final byte[] OUT_B = vrf64(0x02); // canonical, epoch 0
+  private static final byte[] OUT_PHANTOM = vrf64(0x77); // folded live, never on the canonical chain
+  private static final byte[] OUT_D = vrf64(0x31); // canonical, first epoch-1 block (ticks over)
 
   @Test
   void aBoundaryRollingOverRefoldsEtaFromTheCanonicalChain(@TempDir Path dir) {

@@ -53,6 +53,14 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_198_leios_ep17_eta_reorg_candidate_window {
 
+  /** A 64-byte VRF output (OutputVRF is exactly 64 bytes from decoder version 12). */
+  private static byte[] vrf64(int b) {
+    byte[] a = new byte[64];
+    java.util.Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+
   // Small synthetic consensus params (mirrors SyntheticLeiosEtaReorgFoldTest): epoch = [0,100),
   // 4k/f window = 16 ⇒ the epoch-0 candidate freezes at slot 84. All folded slots stay < 84, so
   // every contribution below lands in the epoch-1 η.
@@ -61,14 +69,14 @@ final class Regression_198_leios_ep17_eta_reorg_candidate_window {
   private static final double F = 0.5;
   private static final byte[] ETA0 = filled(0xE0);
 
-  private static final byte[] OUT_A = filled(0x01);
-  private static final byte[] OUT_B = filled(0x02);
-  private static final byte[] OUT_X1 = filled(0x11); // losing branch (folded live, then reorged out)
-  private static final byte[] OUT_X2 = filled(0x12);
-  private static final byte[] OUT_C1 = filled(0x21); // winning branch — overlapping (lower) slots
-  private static final byte[] OUT_C2 = filled(0x22);
-  private static final byte[] OUT_C3 = filled(0x23);
-  private static final byte[] OUT_D = filled(0x31); // first epoch-1 block (ticks the boundary)
+  private static final byte[] OUT_A = vrf64(0x01);
+  private static final byte[] OUT_B = vrf64(0x02);
+  private static final byte[] OUT_X1 = vrf64(0x11); // losing branch (folded live, then reorged out)
+  private static final byte[] OUT_X2 = vrf64(0x12);
+  private static final byte[] OUT_C1 = vrf64(0x21); // winning branch — overlapping (lower) slots
+  private static final byte[] OUT_C2 = vrf64(0x22);
+  private static final byte[] OUT_C3 = vrf64(0x23);
+  private static final byte[] OUT_D = vrf64(0x31); // first epoch-1 block (ticks the boundary)
 
   private static byte[] filled(int b) {
     byte[] a = new byte[32];

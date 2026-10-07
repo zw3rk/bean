@@ -47,6 +47,14 @@ import org.junit.jupiter.api.io.TempDir;
  */
 final class FromGenesisEpochNonceTest {
 
+  /** A 64-byte VRF output (OutputVRF is exactly 64 bytes from decoder version 12). */
+  private static byte[] vrf64(int b) {
+    byte[] a = new byte[64];
+    java.util.Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+
   // Small synthetic consensus params so the 4k/f freeze window is hand-checkable.
   private static final long EPOCH_LENGTH = 100; // epoch 0 = [0,100), epoch 1 = [100,200)
   private static final long K = 2; // security param
@@ -166,10 +174,10 @@ final class FromGenesisEpochNonceTest {
     return a.combine(Nonce.fromVrfOutput(vrfOutput));
   }
 
-  private final byte[] outA = filled(0x01);
-  private final byte[] outB = filled(0x02);
-  private final byte[] outC = filled(0x03);
-  private final byte[] outD = filled(0x04);
+  private final byte[] outA = vrf64(0x01);
+  private final byte[] outB = vrf64(0x02);
+  private final byte[] outC = vrf64(0x03);
+  private final byte[] outD = vrf64(0x04);
 
   @Test
   void genesisEpochNonceIsEta0() {

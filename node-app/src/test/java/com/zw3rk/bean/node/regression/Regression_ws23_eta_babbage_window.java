@@ -128,7 +128,7 @@ final class Regression_ws23_eta_babbage_window {
     hb.writeBytes(fill(32, 0xC0))
         .writeBytes(fill(32, 0x22))
         .writeArrayHeader(2)
-        .writeBytes(vrfOutput)
+        .writeBytes(java.util.Arrays.copyOf(vrfOutput, 64)) // OutputVRF is 64 bytes
         .writeBytes(fill(80, 0x44))
         .writeUInt(0)
         .writeBytes(fill(32, 0x00))

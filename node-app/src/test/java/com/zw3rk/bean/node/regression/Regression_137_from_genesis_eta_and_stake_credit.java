@@ -78,6 +78,14 @@ import org.junit.jupiter.api.io.TempDir;
  */
 final class Regression_137_from_genesis_eta_and_stake_credit {
 
+  /** A 64-byte VRF output (OutputVRF is exactly 64 bytes from decoder version 12). */
+  private static byte[] vrf64(int b) {
+    byte[] a = new byte[64];
+    java.util.Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+
   private static final HexFormat HEX = HexFormat.of();
 
   private static byte[] filled(int n, int b) {
@@ -98,8 +106,8 @@ final class Regression_137_from_genesis_eta_and_stake_credit {
   private static final double F = 0.5;
   private static final byte[] ETA0 = filled(32, 0xE0); // synthetic η₀ (non-neutral)
 
-  private final byte[] outA = filled(32, 0x01);
-  private final byte[] outB = filled(32, 0x02);
+  private final byte[] outA = vrf64(0x01);
+  private final byte[] outB = vrf64(0x02);
 
   private static FromGenesisEpochNonce nonceEngine() {
     return new FromGenesisEpochNonce(
@@ -336,7 +344,7 @@ final class Regression_137_from_genesis_eta_and_stake_credit {
             .writeBytes(filled(32, 0xC0))
             .writeBytes(filled(32, 0x22))
             .writeArrayHeader(2)
-            .writeBytes(filled(32, 0x33))
+            .writeBytes(filled(64, 0x33))
             .writeBytes(filled(80, 0x44))
             .writeUInt(0)
             .writeBytes(filled(32, 0x00))

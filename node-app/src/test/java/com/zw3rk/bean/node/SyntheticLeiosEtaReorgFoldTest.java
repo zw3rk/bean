@@ -51,6 +51,14 @@ import org.junit.jupiter.api.Test;
  */
 final class SyntheticLeiosEtaReorgFoldTest {
 
+  /** A 64-byte VRF output (OutputVRF is exactly 64 bytes from decoder version 12). */
+  private static byte[] vrf64(int b) {
+    byte[] a = new byte[64];
+    java.util.Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+
   // Small synthetic consensus params so the 4k/f freeze window (=16) is hand-checkable (mirrors
   // FromGenesisEpochNonceTest): epoch 0 = [0,100), freeze at slot >= 100-16 = 84.
   private static final long EPOCH_LENGTH = 100;
@@ -58,11 +66,11 @@ final class SyntheticLeiosEtaReorgFoldTest {
   private static final double F = 0.5;
   private static final byte[] ETA0 = filled(0xE0);
 
-  private final byte[] outA = filled(0x01);
-  private final byte[] outB = filled(0x02);
-  private final byte[] outC = filled(0x03);
-  private final byte[] outD = filled(0x04);
-  private final byte[] outE = filled(0x05);
+  private final byte[] outA = vrf64(0x01);
+  private final byte[] outB = vrf64(0x02);
+  private final byte[] outC = vrf64(0x03);
+  private final byte[] outD = vrf64(0x04);
+  private final byte[] outE = vrf64(0x05);
 
   private static byte[] filled(int b) {
     byte[] a = new byte[32];

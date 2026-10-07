@@ -49,14 +49,22 @@ import org.junit.jupiter.api.io.TempDir;
  */
 final class Regression_119_leios_announcing_rb_header_nonce_fold {
 
+  /** A 64-byte VRF output (OutputVRF is exactly 64 bytes from decoder version 12). */
+  private static byte[] vrf64(int b) {
+    byte[] a = new byte[64];
+    java.util.Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+
   private static final long EPOCH_LENGTH = 100;
   private static final long K = 2;
   private static final double F = 0.5; // window = ceil(4k/f) = 16
 
   private static final byte[] ETA0 = eta(0xE0);
-  private static final byte[] OUT0 = eta(0x01);
-  private static final byte[] OUT1 = eta(0x02);
-  private static final byte[] OUTTAIL = eta(0x09);
+  private static final byte[] OUT0 = vrf64(0x01);
+  private static final byte[] OUT1 = vrf64(0x02);
+  private static final byte[] OUTTAIL = vrf64(0x09);
 
   private static byte[] eta(int b) {
     byte[] a = new byte[32];

@@ -210,7 +210,7 @@ final class Regression_k_etaswallow_unfolded_block_vetoes_the_tainted_eta {
     hb.writeBytes(fill(32, 0xC0)) // 3 issuer_vkey
         .writeBytes(fill(32, 0x22)) // 4 vrf_vkey
         .writeArrayHeader(2)
-        .writeBytes(vrfOutput) // 5 vrf_cert = [output(32), proof(80)]
+        .writeBytes(java.util.Arrays.copyOf(vrfOutput, 64)) // OutputVRF is 64 bytes // 5 vrf_cert = [output(32), proof(80)]
         .writeBytes(fill(80, 0x44))
         .writeUInt(0) // 6 block_body_size
         .writeBytes(fill(32, 0x00)) // 7 block_body_hash

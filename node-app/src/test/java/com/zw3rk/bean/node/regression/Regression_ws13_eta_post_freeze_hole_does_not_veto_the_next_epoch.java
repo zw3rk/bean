@@ -121,7 +121,7 @@ final class Regression_ws13_eta_post_freeze_hole_does_not_veto_the_next_epoch {
     hb.writeBytes(fill(32, 0xC0))
         .writeBytes(fill(32, 0x22))
         .writeArrayHeader(2)
-        .writeBytes(vrfOutput)
+        .writeBytes(java.util.Arrays.copyOf(vrfOutput, 64)) // OutputVRF is 64 bytes
         .writeBytes(fill(80, 0x44))
         .writeUInt(0)
         .writeBytes(fill(32, 0x00))
