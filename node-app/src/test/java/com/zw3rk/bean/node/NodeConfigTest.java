@@ -59,11 +59,16 @@ final class NodeConfigTest {
   }
 
   @Test
-  void followPipelineDepthDefaultsToOne() {
-    // adoption-latency.md: depth 1 is the legacy synchronous follow (byte-identical) — a deploy is
-    // an explicit operator opt-in, so the default must never pipeline on its own.
+  void followPipelineDepthDefaultsToSixteen() {
+    // Owner directive 2026-10-07: "the fast path is always the default, the slow path only a
+    // backup" (lode/plan/2026-10-07-fast-sync-node-default.md, W1). Reverses the earlier rule
+    // "a deploy is an explicit operator opt-in, so the default must never pipeline on its own"
+    // (adoption-latency.md): every live unit already passes --follow-pipeline-depth 16. Depth 1
+    // (the legacy synchronous follow) stays reachable by the flag as the backup.
     NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
-    assertEquals(1, c.followPipelineDepth(), "omitted ⇒ synchronous follow (depth 1)");
+    assertEquals(16, c.followPipelineDepth(), "omitted => pipelined follow (depth 16)");
+    NodeConfig backup = NodeConfig.parse(new String[] {"--follow-pipeline-depth", "1"});
+    assertEquals(1, backup.followPipelineDepth(), "flag 1 => synchronous backup");
   }
 
   @Test
