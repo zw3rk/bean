@@ -46,7 +46,10 @@ import java.util.Map;
  *   --genesis-hash &lt;hex&gt;     the hash the span's first block must link to (default: the network's
  *                            genesis hash for a span starting at chunk 0, else none: the first
  *                            block's link is then not checked)
- *   --fetch-threads &lt;n&gt;     archives fetched in parallel (default 8)
+ *   --fetch-threads &lt;n&gt;     archives fetched in parallel (default 8; 1 = BACKUP, for diagnosis)
+ *   --fetch-retry-minutes &lt;n&gt;  keep retrying one chunk's network-class fetch failure for up to n
+ *                            minutes of wall-clock time (default 30; 0 = off); a verification
+ *                            failure is never retried
  *   --aggregator &lt;url&gt;       the Mithril aggregator that certifies the digest list (default: the
  *                            network's public aggregator)
  * </pre>
@@ -139,7 +142,7 @@ public final class MithrilHistoryDecodeScanMain {
     try (MithrilCdnClient cdn = new MithrilCdnClient(cdnTemplate)) {
       ImmutableChunkSource gated =
           new CertifiedDigestsSource(
-              cdn,
+              RetryingChunkSource.wrap(cdn, a.fetchRetryWindow(), out::println),
               digestsJson,
               certifierOverride != null
                   ? certifierOverride

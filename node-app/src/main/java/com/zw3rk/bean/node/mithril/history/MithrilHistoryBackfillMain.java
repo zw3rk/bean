@@ -53,9 +53,12 @@ import java.util.Map;
  *   --cdn-template &lt;url&gt;     the immutable-archive URL template, {immutable_file_number} placeholder
  *                            (default: MithrilCdnClient.MAINNET_URL_TEMPLATE, mainnet only)
  *   --genesis-hash &lt;hex&gt;     the configured genesis hash (default: GenesisAnchors, mainnet only)
- *   --fetch-threads &lt;n&gt;     archives fetched in parallel (default 8; 1 = one at a time)
- *   --per-range-fsync        make every 15-block range durable on its own (the pre-S3a
- *                            behaviour; default: one durable commit per chunk)
+ *   --fetch-threads &lt;n&gt;     archives fetched in parallel (default 8; 1 = one at a time, a BACKUP for diagnosis)
+ *   --per-range-fsync        BACKUP, for diagnosis only: make every 15-block range durable on its
+ *                            own (the pre-S3a behaviour; default: one durable commit per chunk)
+ *   --fetch-retry-minutes &lt;n&gt;  keep retrying one chunk's network-class fetch failure for up to n
+ *                            minutes of wall-clock time (default 30; 0 = off); a verification
+ *                            failure is never retried
  *   --aggregator &lt;url&gt;       the Mithril aggregator that certifies the digest list (default: the
  *                            network's public aggregator)
  * </pre>
@@ -88,7 +91,11 @@ public final class MithrilHistoryBackfillMain {
       String genesisHashHex,
       String aggregator,
       int fetchThreads,
-      boolean perRangeFsync) {}
+      boolean perRangeFsync,
+      Duration fetchRetryWindow) {}
+
+  /** Default of {@code --fetch-retry-minutes}: how long one chunk's fetch keeps being retried. */
+  static final Duration DEFAULT_FETCH_RETRY_WINDOW = Duration.ofMinutes(30);
 
   /** Default and upper bound of {@code --fetch-threads}. */
   static final int DEFAULT_FETCH_THREADS = 8;
@@ -117,6 +124,7 @@ public final class MithrilHistoryBackfillMain {
     String aggregator = null;
     int fetchThreads = DEFAULT_FETCH_THREADS;
     boolean perRangeFsync = false;
+    Duration fetchRetryWindow = DEFAULT_FETCH_RETRY_WINDOW;
 
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
@@ -131,6 +139,7 @@ public final class MithrilHistoryBackfillMain {
         case "--aggregator" -> aggregator = value(args, ++i);
         case "--per-range-fsync" -> perRangeFsync = true;
         case "--fetch-threads" -> fetchThreads = parseFetchThreads(value(args, ++i));
+        case "--fetch-retry-minutes" -> fetchRetryWindow = parseRetryMinutes(value(args, ++i));
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -154,7 +163,21 @@ public final class MithrilHistoryBackfillMain {
         genesisHashHex,
         aggregator,
         fetchThreads,
-        perRangeFsync);
+        perRangeFsync,
+        fetchRetryWindow);
+  }
+
+  private static Duration parseRetryMinutes(String text) {
+    try {
+      long n = Long.parseLong(text);
+      if (n >= 0 && n <= 24 * 60) {
+        return Duration.ofMinutes(n);
+      }
+    } catch (NumberFormatException e) {
+      // falls through to the message below
+    }
+    throw new IllegalArgumentException(
+        "--fetch-retry-minutes must be a number from 0 (off) to 1440: " + text);
   }
 
   private static int parseFetchThreads(String text) {
@@ -246,7 +269,8 @@ public final class MithrilHistoryBackfillMain {
       // requests an archive before the list is certified.
       ImmutableChunkSource gated =
           new CertifiedDigestsSource(
-              timers.timed(cdn),
+              RetryingChunkSource.wrap(
+                  timers.timed(cdn), a.fetchRetryWindow(), System.err::println),
               digestsJson,
               certifierOverride != null
                   ? certifierOverride
