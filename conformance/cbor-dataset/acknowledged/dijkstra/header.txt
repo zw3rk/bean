@@ -1,12 +1,12 @@
 # Acknowledged divergences of dijkstra/header.
 # sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
-header/invalid-zap-0/00021-7214b138f88ec5c2	REJECT	ACCEPT	dataset decodes this rule with TPraos BHeader/BHBody (app/LedgerRules.hs:190-191); the node's header is Praos/Leios (consensus 7db3f7c0 Protocol/Praos/Header.hs:249-298), which accepts it	ACCEPTED
-header/invalid-zap-0/00023-45dac4ab4a24d7bc	REJECT	ACCEPT	dataset decodes this rule with TPraos BHeader/BHBody (app/LedgerRules.hs:190-191); the node's header is Praos/Leios (consensus 7db3f7c0 Protocol/Praos/Header.hs:249-298), which accepts it	ACCEPTED
-header/invalid-zap-0/00028-1c75543018445eee	REJECT	ACCEPT	dataset decodes this rule with TPraos BHeader/BHBody (app/LedgerRules.hs:190-191); the node's header is Praos/Leios (consensus 7db3f7c0 Protocol/Praos/Header.hs:249-298), which accepts it	ACCEPTED
-header/invalid-zap-0/00030-30e8c35188761bee	REJECT	ACCEPT	dataset decodes this rule with TPraos BHeader/BHBody (app/LedgerRules.hs:190-191); the node's header is Praos/Leios (consensus 7db3f7c0 Protocol/Praos/Header.hs:249-298), which accepts it	ACCEPTED
-header/invalid-zap-0/00032-c8200b1735537999	REJECT	ACCEPT	dataset decodes this rule with TPraos BHeader/BHBody (app/LedgerRules.hs:190-191); the node's header is Praos/Leios (consensus 7db3f7c0 Protocol/Praos/Header.hs:249-298), which accepts it	ACCEPTED
-header/invalid-zap-0/00040-289c5704685d0203	REJECT	ACCEPT	dataset decodes this rule with TPraos BHeader/BHBody (app/LedgerRules.hs:190-191); the node's header is Praos/Leios (consensus 7db3f7c0 Protocol/Praos/Header.hs:249-298), which accepts it	ACCEPTED
-header/invalid-zap-0/00050-53052a77e07a6e66	REJECT	ACCEPT	dataset decodes this rule with TPraos BHeader/BHBody (app/LedgerRules.hs:190-191); the node's header is Praos/Leios (consensus 7db3f7c0 Protocol/Praos/Header.hs:249-298), which accepts it	ACCEPTED
-header/invalid-zap-0/00065-baa1811ea6c92ab1	REJECT	ACCEPT	dataset decodes this rule with TPraos BHeader/BHBody (app/LedgerRules.hs:190-191); the node's header is Praos/Leios (consensus 7db3f7c0 Protocol/Praos/Header.hs:249-298), which accepts it	ACCEPTED
-header/invalid-zap-0/00070-f0cc615aea36d8bb	REJECT	ACCEPT	dataset decodes this rule with TPraos BHeader/BHBody (app/LedgerRules.hs:190-191); the node's header is Praos/Leios (consensus 7db3f7c0 Protocol/Praos/Header.hs:249-298), which accepts it	ACCEPTED
-header/invalid-zap-0/00087-18beebf7923904b3	REJECT	ACCEPT	dataset decodes this rule with TPraos BHeader/BHBody (app/LedgerRules.hs:190-191); the node's header is Praos/Leios (consensus 7db3f7c0 Protocol/Praos/Header.hs:249-298), which accepts it	ACCEPTED
+header/invalid-zap-0/00021-7214b138f88ec5c2	REJECT	ACCEPT	-	ACCEPTED
+header/invalid-zap-0/00023-45dac4ab4a24d7bc	REJECT	ACCEPT	-	ACCEPTED
+header/invalid-zap-0/00028-1c75543018445eee	REJECT	ACCEPT	-	ACCEPTED
+header/invalid-zap-0/00030-30e8c35188761bee	REJECT	ACCEPT	-	ACCEPTED
+header/invalid-zap-0/00032-c8200b1735537999	REJECT	ACCEPT	-	ACCEPTED
+header/invalid-zap-0/00040-289c5704685d0203	REJECT	ACCEPT	-	ACCEPTED
+header/invalid-zap-0/00050-53052a77e07a6e66	REJECT	ACCEPT	-	ACCEPTED
+header/invalid-zap-0/00065-baa1811ea6c92ab1	REJECT	ACCEPT	-	ACCEPTED
+header/invalid-zap-0/00070-f0cc615aea36d8bb	REJECT	ACCEPT	-	ACCEPTED
+header/invalid-zap-0/00087-18beebf7923904b3	REJECT	ACCEPT	-	ACCEPTED
