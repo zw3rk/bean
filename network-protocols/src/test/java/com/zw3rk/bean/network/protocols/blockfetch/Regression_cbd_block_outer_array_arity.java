@@ -172,8 +172,7 @@ final class Regression_cbd_block_outer_array_arity {
     assertThrows(
         CborException.class,
         () -> BlockView.decode(block(def, true, true, plus(def.bodySegments(), NULL_ITEM))));
-    assertThrows(
-        RuntimeException.class, () -> BlockView.decode(block(def, true, true, List.of())));
+    assertThrows(RuntimeException.class, () -> BlockView.decode(block(def, true, true, List.of())));
   }
 
   @Test
@@ -183,6 +182,35 @@ final class Regression_cbd_block_outer_array_arity {
     assertThrows(CborException.class, () -> BlockView.decode(block(def, false, false, List.of())));
     List<byte[]> three = List.of(NULL_ITEM, NULL_ITEM, NULL_ITEM);
     assertThrows(CborException.class, () -> BlockView.decode(block(def, false, false, three)));
+  }
+
+  /** Conway-shaped empty segments: bodies, witness sets, auxiliary data, invalid transactions. */
+  private static final List<byte[]> EMPTY_CONWAY_SEGMENTS =
+      List.of(
+          new byte[] {(byte) 0x80},
+          new byte[] {(byte) 0x80},
+          new byte[] {(byte) 0xa0},
+          new byte[] {(byte) 0x80});
+
+  @Test
+  @DisplayName("- Dijkstra: a definite five-element record (header and four segments) is refused")
+  void dijkstraDefiniteFiveElementRecordIsRefused() throws Exception {
+    BlockView def = real("rb-67555-dijkstra-nonseg-330tx.cbor");
+    // The Leios pin takes exactly two elements (Dijkstra/Block.hs:39); five is not a form it knows.
+    assertThrows(
+        CborException.class,
+        () -> BlockView.decode(block(def, false, false, EMPTY_CONWAY_SEGMENTS)));
+  }
+
+  @Test
+  @DisplayName(
+      "+ Dijkstra: bean's legacy definite seven-element record still decodes, six segments")
+  void dijkstraLegacySevenElementRecordDecodes() throws Exception {
+    BlockView def = real("rb-67555-dijkstra-nonseg-330tx.cbor");
+    List<byte[]> six = plus(plus(EMPTY_CONWAY_SEGMENTS, NULL_ITEM), NULL_ITEM);
+    BlockView legacy = BlockView.decode(block(def, false, false, six));
+    assertEquals(6, legacy.bodySegments().size());
+    assertEquals(false, legacy.isNonSegregatedDijkstra());
   }
 
   @Test

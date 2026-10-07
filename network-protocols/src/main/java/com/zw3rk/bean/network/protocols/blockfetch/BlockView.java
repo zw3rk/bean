@@ -181,7 +181,7 @@ public record BlockView(
         DijkstraNonSegregatedBody.bodyMatchingCommitment(body, view.header().bodyHash());
     if (Arrays.equals(body, matchingBody)) {
       return bareBlock; // already the committed framing (or unreconcilable) — no re-encode, no
-                        // alloc
+      // alloc
     }
     return new CborWriter()
         .writeArrayHeader(2)
@@ -236,7 +236,8 @@ public record BlockView(
     // the record's items and, for an indefinite array, then REQUIRES the break (cardano-ledger
     // a8202cd7f3 Binary/Decoding/Decoder.hs:690-699: definite -> matchSize, indefinite ->
     // decodeBreakOr else "Excess terms in array"; Conway BlockBody.hs:47-55 const 5, Dijkstra
-    // Block.hs:34-42 const 2). So an indefinite block reads exactly its items then the break, and a
+    // Block.hs:34-42 const 2, at the Leios pin d93c6546 and at a8202cd7f3 alike). So an indefinite
+    // block reads exactly its items then the break, and a
     // definite one must have an arity the era knows: a short view can never be built.
     boolean indefinite = elements < 0;
     int segmentCount;
@@ -249,11 +250,10 @@ public record BlockView(
       segmentCount = 1; // CIP-176 block_body, read whole
       segregated = false;
     } else {
-      // bean's legacy segregated Dijkstra forms: four Conway segments, or those plus two Leios.
-      requireArity(
-          elements == CONWAY_SEGMENTS + 1 || elements == LEGACY_DIJKSTRA_SEGMENTS + 1,
-          elements,
-          "Dijkstra block");
+      // The Leios pin takes exactly 2 (Dijkstra/Block.hs:39 const 2). The only other definite form
+      // is bean's own legacy segregated record (DijkstraBlock.encode: four Conway segments plus the
+      // announced EB and certificate), kept for the blocks bean's legacy forge wrote.
+      requireArity(elements == LEGACY_DIJKSTRA_SEGMENTS + 1, elements, "Dijkstra block");
       segmentCount = (int) elements - 1;
       segregated = true;
     }
