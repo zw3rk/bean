@@ -306,3 +306,31 @@ live MSD signer on node-1 was not affected. The existing regression test was edi
 **S3 step 1 (owner-approved 2026-10-05: development machine, then the offline shadow, then ask):** the mainnet history
 backfill runs from the distribution built at `3ed1a8468` into a work directory outside the repository. The digest list
 is certified against a chain of 122 certificates down to the bundled genesis key before any archive is trusted.
+
+## 13. S3 backfill complete and verified (2026-10-07)
+
+The full mainnet history backfill ran on the development machine with the distribution built at `b0fb3e193` (S3a:
+8 fetch threads, one range-store commit per chunk), chunks 0..9242, into a work directory outside the repository.
+
+- **Result:** `rangeStore.settledEnd()=14029575`, `digestCache.contiguousFrom0()=9243`; exit 0.
+- **Verified against certified roots** (`MithrilStoreVerifyMain`, chain of 122 certificates to the bundled genesis key):
+  - CardanoDatabase VERIFIED at immutable file 9242 (epoch 659): root `d82baefd…96c4c8` = certificate `f54cf3c6…98dce2`.
+  - CardanoTransactions VERIFIED at block 14023799: root `f17d3ded…25fddd` = certificate `13e5ac75…3a0c50`; and at
+    block 14022599: root `7ce8997a…63cd77` = certificate `1e3042d4…93394e`.
+  The CTx root is the bagged MMR over every 15-block range root from genesis and the CDB root covers all 9,243
+  immutable trios, so one match each proves the whole store.
+- **Measured time, whole of mainnet:** about 2 h 21 min of running time (99 min for chunks 0..5378, 42 min for
+  5379..9242), not counting two stops. Last leg: 1,613 blocks/s, 24.7 MB/s uncompressed; download + unpack is the bound
+  (15,985 s summed over 8 threads against 915 s of block decode and 99 s of fsync).
+- **Measured heap:** live set after GC up to 2.9 GB, peaks at the 6 GB limit that was set. The runbook's `-Xmx3g` is
+  too low for chunks 2,500 to 4,500; use `-Xmx6g` (runbook correction pending, after the scan-tool workstream merges).
+- **Two stops, both operational:** (1) a second writer was started on the same work directory by mistake; the
+  directory was retired and the run restarted from zero (the retired stores were later found byte-identical on the
+  common prefix); (2) a `Connection reset` that the wrapper's retry loop did not classify as a network failure left the
+  run stopped for 5.5 h. The tool needs its own work-directory lock and its own bounded retry of a fetch failure
+  that outlasts `MithrilCdnClient.sendWithRetry` (follow-ups).
+- A CTx certificate for the check must be saved when the backfill starts (the aggregator lists only the newest 20,
+  always above a settled store); this run used hashes saved on 2026-10-05.
+
+This completes plan section 5, S3 item 2. Next: S3 item 1 (offline shadow against saved and public certificates), then
+the owner decides on preprod (item 3).
