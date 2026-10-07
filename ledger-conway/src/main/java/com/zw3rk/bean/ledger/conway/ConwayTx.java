@@ -719,10 +719,11 @@ public final class ConwayTx {
             return;
           }
           // A Dijkstra guard credential: decodeRecordSum "Credential", either spelling
-          // (Credential.hs:
-          // 327-343, d93c6546). Only the Dijkstra body reaches this arm upstream; Conway refuses
-          // any
-          // array in required_signers, a pre-existing leniency this does not widen in kind.
+          // (Credential.hs:327-343, d93c6546). Only the Dijkstra body reaches this arm upstream;
+          // Conway reads Set (KeyHash Guard) and refuses any array in required_signers
+          // (Conway/TxBody.hs:134, a8202cd7f3). This arm has no era signal, so a Conway body is
+          // over-accepted in both spellings: the definite one is older, the indefinite one is new
+          // here. Listed as a follow-up (needs the era at this site).
           long items = r.readArrayHeader();
           if (items >= 0 && items != 2) {
             throw new IllegalStateException(
@@ -988,7 +989,9 @@ public final class ConwayTx {
               deposits[0] += deposit;
               // Capture the off-chain metadata anchor ([url, hash] / nil) for the metadata archive
               // (Workstream E) — script-invisible, but of interest to an observing consumer.
-              boolean hasAnchor = fields < 0 ? !r.atBreak() : rest - 2 >= 1;
+              // Upstream reads size 4 with decodeNullStrictMaybe (Conway/TxCert.hs:752-756): the
+              // indefinite spelling always carries the anchor slot, then breaks.
+              boolean hasAnchor = fields < 0 || rest - 2 >= 1;
               Cert.Anchor anchor = null;
               if (hasAnchor) {
                 anchor = readAnchor(r);
@@ -1229,7 +1232,14 @@ public final class ConwayTx {
           case 3 -> new Cert.DRep.AlwaysNoConfidence();
           default -> throw new IllegalStateException("unknown drep type " + type);
         };
-    RecordFraming.end(r, fields, type < 2 ? 2 : 1);
+    // A definite header must declare exactly the variant's arity (matchSize in decodeRecordSum:
+    // [0, hash] / [1, hash] are 2, [2] / [3] are 1); an indefinite one must break right after.
+    int arity = type < 2 ? 2 : 1;
+    if (fields >= 0 && fields != arity) {
+      throw new IllegalStateException(
+          "drep type " + type + " must declare " + arity + " items but declares " + fields);
+    }
+    RecordFraming.end(r, fields, arity);
     return drep;
   }
 
@@ -1289,6 +1299,10 @@ public final class ConwayTx {
     }
     if (known) {
       RecordFraming.end(r, n, read); // decodeRecordSum "StakePoolRelay" (StakePool.hs:435-450)
+    } else if (n < 0) {
+      // upstream refuses an unknown tag (invalidKey, StakePool.hs:450); the definite spelling of an
+      // unknown tag stays tolerated (an earlier, separate leniency), the indefinite one is new
+      throw new IllegalStateException("unknown relay tag " + tag + " in an indefinite record");
     } else {
       RecordFraming.skipRest(r, n, read); // unknown variant: tolerated, stays aligned
     }
