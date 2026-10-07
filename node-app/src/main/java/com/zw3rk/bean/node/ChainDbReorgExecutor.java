@@ -693,6 +693,8 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     // of the branch is then rejected it is put back, so a rejected candidate never costs us our own
     // chain. Empty for a forward extension. References only: these blocks are in the volatile
     // fragment already.
+    // On a trusted deep re-anchor the displaced suffix can be the whole volatile backlog, so this
+    // list is as long as that backlog.
     List<StoredBlock> displaced = bootstrap ? List.of() : chainAbove(ancestorHash);
     ReorgCoordinator.SwitchResult result =
         coordinator.reorgReporting(ancestorHash, ancestorPoint, built.get(), allowDeepRollback);

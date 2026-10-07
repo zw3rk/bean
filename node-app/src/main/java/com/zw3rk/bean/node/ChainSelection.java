@@ -61,7 +61,7 @@ public final class ChainSelection {
      * {@code ExecReport.rejected()} names the block. Our own chain is then put back above the
      * common ancestor; only a forward extension keeps the valid blocks before the rejected one
      * (upstream adopts a valid prefix that extends the chain, ouroboros-consensus {@code
-     * Storage/ChainDB/Impl/ChainSel.hs:1313-1344}).
+     * Storage/ChainDB/Impl/ChainSel.hs:1313-1344} at {@code release-ouroboros-consensus-4.2.0.0}).
      */
     REJECTED_INVALID
   }

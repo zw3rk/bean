@@ -153,6 +153,10 @@ public final class ReorgCoordinator {
    * that is node-wide wherever it occurs (a storage failure), a refused chain rollback ({@link
    * ChainRollbackRefusedException}), and a failure of the heal, of the sink rollback or of the
    * batch close — none of those says anything about the candidate's block.
+   *
+   * <p>Upstream: a block that fails validation ends its candidate and chain selection goes on with
+   * the others ({@code ouroboros-consensus Storage/ChainDB/Impl/ChainSel.hs:1160-1183, :1313-1344}
+   * at {@code release-ouroboros-consensus-4.2.0.0}); only storage failures are node-wide.
    */
   public synchronized SwitchResult reorgReporting(
       byte[] commonAncestorHash,
