@@ -5281,20 +5281,28 @@ public final class MultiPeerFollower {
   /**
    * The first of {@code headers} this node refused at adoption less than {@link
    * #REFUSED_AT_ADOPT_TTL_MILLIS} ago, or {@code null}. An older entry is evicted: the block may be
-   * fetched and applied once more.
+   * fetched and applied once more. An entry whose block is on our chain is forgotten and does not
+   * count: every sink applied that block, so it is not refused (the stale-own-fork re-anchor can
+   * apply a remembered block with success, and it must not then drop every honest candidate that
+   * carries it). Called under {@code selectionMonitor}.
    */
   private BlockHeader firstRefusedAtAdopt(List<BlockHeader> headers) {
     if (refusedAtAdopt.isEmpty()) {
       return null;
     }
     long now = refusedAtAdoptClock.getAsLong();
+    // The map is in recording order: expired entries are all at the head.
+    var oldest = refusedAtAdopt.values().iterator();
+    while (oldest.hasNext()
+        && now - oldest.next().recordedAtMillis() >= REFUSED_AT_ADOPT_TTL_MILLIS) {
+      oldest.remove();
+    }
     for (BlockHeader h : headers) {
       String key = HEX.formatHex(h.headerHash());
-      Refusal refusal = refusedAtAdopt.get(key);
-      if (refusal == null) {
+      if (!refusedAtAdopt.containsKey(key)) {
         continue;
       }
-      if (now - refusal.recordedAtMillis() >= REFUSED_AT_ADOPT_TTL_MILLIS) {
+      if (chainDb.get(h.headerHash()).isPresent()) {
         refusedAtAdopt.remove(key);
         continue;
       }

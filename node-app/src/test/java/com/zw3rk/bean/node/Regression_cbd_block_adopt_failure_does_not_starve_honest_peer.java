@@ -24,6 +24,7 @@ import static com.zw3rk.bean.node.AdoptFailureSupport.register;
 import static com.zw3rk.bean.node.AdoptFailureSupport.seedChain;
 import static com.zw3rk.bean.node.AdoptFailureSupport.start;
 import static com.zw3rk.bean.node.FollowRegressionSupport.hashOf;
+import static com.zw3rk.bean.node.FollowRegressionSupport.toBlock;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -60,12 +61,10 @@ import org.junit.jupiter.api.io.TempDir;
  *
  * <p>Before the fix the exception left the selection loop: the honest candidate was never
  * considered while the failing, longer one was connected, every tick threw, and a peer whose thread
- * ran the selection was disconnected. The decoder case is hand-built: one transaction body against
- * zero witness sets, with a header committing the merkle hash of exactly those segments; the fetch
- * check binds only the body hash, and {@code ConwayBlockBody} refuses the vector at adoption
- * (cardano-ledger {@code a8202cd7f3}, {@code Alonzo/BlockBody/Internal.hs:220-244}). It mirrors the
- * "short or mismatched body that passes the body-hash gate" shape of dataset {@code conway:block}
- * samples such as {@code invalid-zap-0/00001-7827cd9ca87acb0a}, without their bytes.
+ * ran the selection was disconnected. The decoder case is hand-built: a block body the block-body
+ * decoder refuses (one transaction body against zero witness sets; cardano-ledger {@code
+ * a8202cd7f3}, {@code Alonzo/BlockBody/Internal.hs:220-244}) under a header that commits to its
+ * segments.
  */
 final class Regression_cbd_block_adopt_failure_does_not_starve_honest_peer {
 
@@ -110,13 +109,13 @@ final class Regression_cbd_block_adopt_failure_does_not_starve_honest_peer {
               CertState.EMPTY, () -> new ProtocolParams(0, 0, 2_000_000, 500_000_000), 10);
       AdoptFailureSupport.FetchSession honest =
           new AdoptFailureSupport.FetchSession(List.of(honest4));
-      AdoptFailureSupport.FetchSession attacker =
+      AdoptFailureSupport.FetchSession failing =
           new AdoptFailureSupport.FetchSession(
               List.of(bad4, bad5), h -> definite(7, h.rawHeader(), BAD_BODY));
       MultiPeerFollower f =
-          follower(db, sink, Map.of("honest", honest, "attacker", attacker), 5_000L);
+          follower(db, sink, Map.of("honest", honest, "failing", failing), 5_000L);
       register(f, "honest", tip3, List.of(honest4), honest);
-      register(f, "attacker", tip3, List.of(bad4, bad5), attacker);
+      register(f, "failing", tip3, List.of(bad4, bad5), failing);
       long failuresBefore = branchAdoptFailures();
 
       boolean threw = f.runSelectionTick(f::selectAndMaybeSwitch);
@@ -126,8 +125,8 @@ final class Regression_cbd_block_adopt_failure_does_not_starve_honest_peer {
       assertArrayEquals(
           hashOf(honest4), db.tip().orElseThrow().hash(), "the honest block is the tip");
       assertFalse(
-          f.registry().candidateTips().containsKey("attacker"), "the failing candidate is gone");
-      assertEquals(List.of("Test worker"), attacker.closers.stream().distinct().toList());
+          f.registry().candidateTips().containsKey("failing"), "the failing candidate is gone");
+      assertEquals(List.of("Test worker"), failing.closers.stream().distinct().toList());
       assertTrue(honest.closers.isEmpty(), "the honest connection is not ended");
       assertEquals(failuresBefore + 1, branchAdoptFailures());
       assertTrue(halts.halts.isEmpty());
@@ -149,17 +148,17 @@ final class Regression_cbd_block_adopt_failure_does_not_starve_honest_peer {
               .failing(bad.get(0), () -> new IllegalStateException("synthetic adopt failure"));
       AdoptFailureSupport.FetchSession honest =
           new AdoptFailureSupport.FetchSession(List.of(honest4));
-      AdoptFailureSupport.FetchSession attacker = new AdoptFailureSupport.FetchSession(bad);
+      AdoptFailureSupport.FetchSession failing = new AdoptFailureSupport.FetchSession(bad);
       MultiPeerFollower f =
-          follower(db, sink, Map.of("honest", honest, "attacker", attacker), 5_000L);
+          follower(db, sink, Map.of("honest", honest, "failing", failing), 5_000L);
       register(f, "honest", tip3, List.of(honest4), honest);
-      register(f, "attacker", tip3, bad, attacker);
+      register(f, "failing", tip3, bad, failing);
       long failuresBefore = branchAdoptFailures();
 
       assertFalse(f.runSelectionTick(f::selectAndMaybeSwitch));
 
       assertArrayEquals(hashOf(honest4), db.tip().orElseThrow().hash());
-      assertFalse(f.registry().candidateTips().containsKey("attacker"));
+      assertFalse(f.registry().candidateTips().containsKey("failing"));
       assertEquals(failuresBefore + 1, branchAdoptFailures());
       assertTrue(halts.halts.isEmpty());
     }
@@ -178,22 +177,22 @@ final class Regression_cbd_block_adopt_failure_does_not_starve_honest_peer {
       AdoptFailureSupport.Sink sink =
           new AdoptFailureSupport.Sink()
               .failing(bad.get(0), () -> new IllegalStateException("synthetic adopt failure"));
-      AdoptFailureSupport.FetchSession attacker = new AdoptFailureSupport.FetchSession(bad);
-      MultiPeerFollower f = follower(db, sink, Map.of("attacker", attacker), 5_000L);
-      register(f, "attacker", tip3, bad, attacker);
+      AdoptFailureSupport.FetchSession failing = new AdoptFailureSupport.FetchSession(bad);
+      MultiPeerFollower f = follower(db, sink, Map.of("failing", failing), 5_000L);
+      register(f, "failing", tip3, bad, failing);
       f.runSelectionTick(f::selectAndMaybeSwitch);
-      assertEquals(1, attacker.fetches.get());
+      assertEquals(1, failing.fetches.get());
       long appliesAfterFirst = sink.applies();
       long failuresAfterFirst = branchAdoptFailures();
 
       // The peer reconnects and offers the same chain again.
-      register(f, "attacker", tip3, bad, attacker);
+      register(f, "failing", tip3, bad, failing);
       assertFalse(f.runSelectionTick(f::selectAndMaybeSwitch));
 
-      assertEquals(1, attacker.fetches.get(), "not fetched again");
+      assertEquals(1, failing.fetches.get(), "not fetched again");
       assertEquals(appliesAfterFirst, sink.applies(), "not applied again");
-      assertFalse(f.registry().candidateTips().containsKey("attacker"), "dropped again");
-      assertEquals(2, attacker.closers.size(), "its connection is ended again");
+      assertFalse(f.registry().candidateTips().containsKey("failing"), "dropped again");
+      assertEquals(2, failing.closers.size(), "its connection is ended again");
       assertEquals(failuresAfterFirst + 1, branchAdoptFailures());
     }
   }
@@ -209,22 +208,103 @@ final class Regression_cbd_block_adopt_failure_does_not_starve_honest_peer {
       AdoptFailureSupport.Sink sink =
           new AdoptFailureSupport.Sink()
               .failing(bad.get(0), () -> new IllegalStateException("synthetic adopt failure"));
-      AdoptFailureSupport.FetchSession attacker = new AdoptFailureSupport.FetchSession(bad);
-      MultiPeerFollower f = follower(db, sink, Map.of("attacker", attacker), 5_000L);
+      AdoptFailureSupport.FetchSession failing = new AdoptFailureSupport.FetchSession(bad);
+      MultiPeerFollower f = follower(db, sink, Map.of("failing", failing), 5_000L);
       AtomicLong now = new AtomicLong(1_000_000L);
       f.refusedAtAdoptClock = now::get;
-      register(f, "attacker", tip3, bad, attacker);
+      register(f, "failing", tip3, bad, failing);
       f.runSelectionTick(f::selectAndMaybeSwitch);
       long appliesAfterFirst = sink.applies();
 
       now.addAndGet(MultiPeerFollower.REFUSED_AT_ADOPT_TTL_MILLIS + 1);
-      register(f, "attacker", tip3, bad, attacker);
+      register(f, "failing", tip3, bad, failing);
       f.runSelectionTick(f::selectAndMaybeSwitch);
 
-      assertEquals(2, attacker.fetches.get(), "fetched once more after the entry expired");
+      assertEquals(2, failing.fetches.get(), "fetched once more after the entry expired");
       assertTrue(sink.applies() > appliesAfterFirst, "applied once more");
-      assertFalse(f.registry().candidateTips().containsKey("attacker"), "and refused again");
+      assertFalse(f.registry().candidateTips().containsKey("failing"), "and refused again");
       assertEquals(1, f.refusedAtAdoptCount(), "the block is remembered afresh");
+    }
+  }
+
+  // ------------------------------------------------- no refresh, and a block on our chain
+
+  @Test
+  @Timeout(120)
+  void aRefusalIsNeverRefreshedByARepeatedOffer(@TempDir Path dir) {
+    try (Halts halts = new Halts();
+        ChainDb db = openDb(dir, 2160)) {
+      List<byte[]> ours = seedChain(db, 3);
+      byte[] tip3 = hashOf(ours.get(3));
+      List<byte[]> bad = branch(tip3, 4, 410, 2, 0x42);
+      AdoptFailureSupport.Sink sink =
+          new AdoptFailureSupport.Sink()
+              .failing(bad.get(0), () -> new IllegalStateException("synthetic adopt failure"));
+      AdoptFailureSupport.FetchSession failing = new AdoptFailureSupport.FetchSession(bad);
+      MultiPeerFollower f = follower(db, sink, Map.of("failing", failing), 5_000L);
+      AtomicLong now = new AtomicLong(1_000_000L);
+      f.refusedAtAdoptClock = now::get;
+      register(f, "failing", tip3, bad, failing);
+      f.runSelectionTick(f::selectAndMaybeSwitch);
+      assertEquals(1, failing.fetches.get());
+
+      now.addAndGet(MultiPeerFollower.REFUSED_AT_ADOPT_TTL_MILLIS / 2);
+      register(f, "failing", tip3, bad, failing);
+      f.runSelectionTick(f::selectAndMaybeSwitch);
+      assertEquals(1, failing.fetches.get(), "half a lifetime: dropped, not fetched");
+      assertFalse(f.registry().candidateTips().containsKey("failing"));
+
+      now.addAndGet(MultiPeerFollower.REFUSED_AT_ADOPT_TTL_MILLIS / 2);
+      register(f, "failing", tip3, bad, failing);
+      f.runSelectionTick(f::selectAndMaybeSwitch);
+      assertEquals(
+          2,
+          failing.fetches.get(),
+          "a full lifetime after the FIRST refusal: fetched again (the dropped offer did not"
+              + " refresh the entry)");
+    }
+  }
+
+  @Test
+  @Timeout(120)
+  void aRememberedBlockThatIsOnOurChainIsForgottenAndDropsNoCandidate(@TempDir Path dir) {
+    try (Halts halts = new Halts();
+        ChainDb db = openDb(dir, 2160)) {
+      List<byte[]> ours = seedChain(db, 3);
+      byte[] tip3 = hashOf(ours.get(3));
+      // B is refused once, by a candidate that extends our tip with B and a second block.
+      List<byte[]> withB = branch(tip3, 4, 410, 2, 0x42);
+      byte[] b = withB.get(0);
+      AdoptFailureSupport.Sink sink =
+          new AdoptFailureSupport.Sink()
+              .failing(b, () -> new IllegalStateException("synthetic adopt failure"));
+      AdoptFailureSupport.FetchSession first = new AdoptFailureSupport.FetchSession(withB);
+      MultiPeerFollower f = follower(db, sink, Map.of("first", first), 5_000L);
+      register(f, "first", tip3, withB, first);
+      f.runSelectionTick(f::selectAndMaybeSwitch);
+      assertEquals(1, f.refusedAtAdoptCount());
+      assertFalse(f.registry().candidateTips().containsKey("first"));
+
+      // B is then on our chain (the stale-own-fork re-anchor does this in production; the test
+      // seeds the store, because the main-loop scan would drop a candidate and so no tick is
+      // used for it).
+      db.addBlock(toBlock(b));
+      sink.failApply.clear(); // B was applied with success by whatever put it on our chain
+      assertTrue(db.get(hashOf(b)).isPresent());
+
+      // An honest candidate carries B plus one valid block.
+      byte[] next = FollowRegressionSupport.hdr(5, 520, hashOf(b), 0x43);
+      AdoptFailureSupport.FetchSession honest = new AdoptFailureSupport.FetchSession(List.of(next));
+      register(f, "honest", tip3, List.of(b, next), honest);
+      long failuresBefore = branchAdoptFailures();
+
+      assertFalse(f.runSelectionTick(f::selectAndMaybeSwitch));
+
+      assertTrue(f.registry().candidateTips().containsKey("honest"), "the candidate is kept");
+      assertTrue(honest.closers.isEmpty(), "its session is not closed");
+      assertEquals(failuresBefore, branchAdoptFailures(), "no branch-adopt failure counted");
+      assertArrayEquals(hashOf(next), db.tip().orElseThrow().hash(), "the extension is adopted");
+      assertEquals(0, f.refusedAtAdoptCount(), "the entry is gone");
     }
   }
 
@@ -248,15 +328,14 @@ final class Regression_cbd_block_adopt_failure_does_not_starve_honest_peer {
       AdoptFailureSupport.ParkedPeer honest =
           new AdoptFailureSupport.ParkedPeer(
               Point.at(300, tip3), List.of(honestChain.get(0)), honestChain.get(1));
-      AdoptFailureSupport.ParkedPeer attacker =
+      AdoptFailureSupport.ParkedPeer failing =
           new AdoptFailureSupport.ParkedPeer(Point.at(300, tip3), bad, null);
-      MultiPeerFollower f =
-          follower(db, sink, Map.of("honest", honest, "attacker", attacker), 300L);
+      MultiPeerFollower f = follower(db, sink, Map.of("honest", honest, "failing", failing), 300L);
       AtomicBoolean stop = new AtomicBoolean();
-      Thread a = start(f, "attacker", stop);
+      Thread a = start(f, "failing", stop);
       Thread h = start(f, "honest", stop);
       try {
-        awaitTrue(() -> honest.parks.get() >= 1 && attacker.parks.get() >= 1, 20_000);
+        awaitTrue(() -> honest.parks.get() >= 1 && failing.parks.get() >= 1, 20_000);
         awaitTrue(() -> f.registry().candidateTips().size() == 2, 20_000);
 
         honest.releaseTipHeader();
@@ -267,7 +346,7 @@ final class Regression_cbd_block_adopt_failure_does_not_starve_honest_peer {
         assertTrue(honest.closers.isEmpty(), "its session is open");
         assertEquals(
             "peer-thread-honest",
-            attacker.closers.get(0),
+            failing.closers.get(0),
             "the failing candidate's session was first closed by the thread that ran the"
                 + " selection");
         assertTrue(halts.halts.isEmpty());
