@@ -18,10 +18,11 @@ package com.zw3rk.bean.node.sync;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Turbo adaptive peer pool (turbo-p2p #5, {@code lode/plan/turbo-p2p-sync.md}): the mutable set of
@@ -46,13 +47,16 @@ public final class AdaptivePeerPool<P> {
    * candidate set — and the memory + curation work behind it — without limit ({@link #curate} only
    * drops peers AFTER they accumulate {@code minSamples} scores, so unscored flooding outruns it).
    * Once the pool is full, {@link #add} rejects further newcomers instead of evicting: every peer
-   * already in the pool (scored or mid-audition) is retained, and curation stays the only path
-   * that removes candidates and frees slots. 512 comfortably exceeds the fetch fan-out and the
-   * {@code POOL_REFILL_TARGET}-sized refills while bounding a hostile flood.
+   * already in the pool (scored or mid-audition) is retained, and curation stays the only path that
+   * removes candidates and frees slots. 512 comfortably exceeds the fetch fan-out and the {@code
+   * POOL_REFILL_TARGET}-sized refills while bounding a hostile flood.
    */
   public static final int MAX_CANDIDATES = 512;
 
-  private final Set<P> pool = ConcurrentHashMap.newKeySet();
+  // Insertion-ordered, so the peer the operator lists first is the first the cold-start header
+  // stream tries (a hash-ordered set made that choice arbitrary, and a test of "the header peer is
+  // on a fork" impossible to pin). Guarded by itself; every operation is a short critical section.
+  private final Set<P> pool = Collections.synchronizedSet(new LinkedHashSet<>());
 
   public AdaptivePeerPool(Collection<P> initial) {
     pool.addAll(initial);
@@ -60,7 +64,9 @@ public final class AdaptivePeerPool<P> {
 
   /** A snapshot of the current candidate peers. */
   public List<P> candidates() {
-    return List.copyOf(pool);
+    synchronized (pool) {
+      return List.copyOf(pool);
+    }
   }
 
   public int size() {

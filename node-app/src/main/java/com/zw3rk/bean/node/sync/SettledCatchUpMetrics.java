@@ -31,7 +31,10 @@ public final class SettledCatchUpMetrics {
 
   private SettledCatchUpMetrics() {}
 
-  /** Every reason the stage can end early or not run. A bounded set keeps the label cardinality fixed. */
+  /**
+   * Every reason the stage can end early or not run. A bounded set keeps the label cardinality
+   * fixed.
+   */
   public static final class Reason {
     private Reason() {}
 

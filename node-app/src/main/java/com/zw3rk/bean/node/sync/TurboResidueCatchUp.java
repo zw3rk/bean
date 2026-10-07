@@ -42,8 +42,8 @@ import java.util.stream.Collectors;
  * <b>T</b> otherwise hands the whole {@code (S, T]} gap to the serial live follower (one core,
  * per-block libsodium verify). This runs the from-genesis bulk pipeline over the <b>settled</b>
  * span {@code [S, T−k]} instead — parallel range fetch from the configured peers, reorder buffer,
- * sharded in-order fold, and parallel per-signature libsodium witness verification — then hands
- * the volatile tail {@code (T−k, T]} back to the follower, which fetches it serially with full
+ * sharded in-order fold, and parallel per-signature libsodium witness verification — then hands the
+ * volatile tail {@code (T−k, T]} back to the follower, which fetches it serially with full
  * per-header VRF/KES + libsodium verify (turbo <b>never</b> bulk-fetches the tail).
  *
  * <p>Because T advances while turbo runs, the catch-up {@linkplain #catchUpLoop iterates}: after a
@@ -55,8 +55,7 @@ import java.util.stream.Collectors;
  */
 public final class TurboResidueCatchUp {
 
-  private static final System.Logger LOG =
-      System.getLogger(TurboResidueCatchUp.class.getName());
+  private static final System.Logger LOG = System.getLogger(TurboResidueCatchUp.class.getName());
 
   /**
    * What bounds and observes a run (review R1, R5, R6 of the fast-sync plan). {@link #NONE} is the
@@ -158,6 +157,16 @@ public final class TurboResidueCatchUp {
   // never shared across threads, so a plain field is safe (no turbo pass runs concurrently).
   private List<PeerTip> lastProbe = List.of();
 
+  // Why the run ended early, if it did (a SettledCatchUpMetrics.Reason); null while it is fine.
+  // Same confinement as lastProbe: written and read on run()'s thread only.
+  private String endReason;
+
+  // Every probe and every boundary confirmation runs under a deadline on this pool (review R5). The
+  // bearer is closed on an overrun, which is what releases the abandoned read.
+  private final java.util.concurrent.ExecutorService deadlinePool =
+      java.util.concurrent.Executors.newThreadPerTaskExecutor(
+          Thread.ofVirtual().name("settled-probe-", 0).factory());
+
   public TurboResidueCatchUp(Config config) {
     this.config = config;
   }
@@ -170,16 +179,17 @@ public final class TurboResidueCatchUp {
    * follower does the whole gap) — never a failure.
    */
   public Result run(SyncStore store, Point snapshotPoint) {
+    endReason = null;
     if (config.peers().isEmpty() || snapshotPoint == null || snapshotPoint.isOrigin()) {
       return new Result(false, 0, 0, 0);
     }
     OptionalLong sHeight = discoverSnapshotHeight(snapshotPoint);
     if (sHeight.isEmpty()) {
       LOG.log(
-          System.Logger.Level.INFO,
+          System.Logger.Level.WARNING,
           "[turbo-residue] could not discover the snapshot height from any peer — the follower will"
               + " catch up the whole residue serially");
-      return new Result(false, 0, 0, 0);
+      return new Result(false, 0, 0, 0, stopOr(SettledCatchUpMetrics.Reason.NO_SNAPSHOT_HEIGHT));
     }
     long snapshotBlockNo = sHeight.getAsLong();
     long handoff =
@@ -191,8 +201,32 @@ public final class TurboResidueCatchUp {
             () -> {
               // Probe each peer's tip, remember it per-peer (for the fresh-peer filter below), and
               // hand the loop the tip list it plans the quorum boundary from.
-              lastProbe = probeTipsByPeer(config.peers(), config.networkMagic());
-              return lastProbe.stream().map(PeerTip::tip).collect(Collectors.toList());
+              lastProbe =
+                  probeTipsByPeer(
+                      config.peers(),
+                      config.networkMagic(),
+                      config.guards().probeDeadlineMillis(),
+                      deadlinePool);
+              if (lastProbe.size() < config.guards().minPeers()) {
+                // D9: too few distinct peers answered for a majority to mean anything. Plan
+                // nothing.
+                if (endReason == null) {
+                  endReason = SettledCatchUpMetrics.Reason.TOO_FEW_PEERS;
+                }
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    "[turbo-residue] only "
+                        + lastProbe.size()
+                        + " peer(s) answered the tip probe; the stage needs "
+                        + config.guards().minPeers()
+                        + " — the follower catches up normally");
+                return List.<Tip>of();
+              }
+              List<Tip> tips = lastProbe.stream().map(PeerTip::tip).collect(Collectors.toList());
+              // R1: tell the forge gate where the network is before any block of the pass is
+              // stored.
+              SettledResidueSpan.quorumTip(tips).ifPresent(config.guards().quorumTipSink());
+              return tips;
             },
             // Run each pass over ONLY the peers that actually hold the target boundary (#200 Defect
             // 2): a laggard that passed the quorum vote but sits below the boundary would otherwise
@@ -201,15 +235,26 @@ public final class TurboResidueCatchUp {
             target -> runPass(store, snapshotBlockNo, target, freshPeersFor(target)));
     long stored = handoff - snapshotBlockNo;
     if (stored <= 0) {
-      return new Result(false, snapshotBlockNo, snapshotBlockNo, 0);
+      return new Result(false, snapshotBlockNo, snapshotBlockNo, 0, endReason);
     }
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
-            "[turbo-residue] settled catch-up done: snapshot block %d → handoff block %d (%d blocks,"
-                + " chainLinkViol=%d witnessViol=%d) — the follower takes the volatile tail",
-            snapshotBlockNo, handoff, stored, store.chainLinkViolations(), store.witnessViolations()));
-    return new Result(true, snapshotBlockNo, handoff, stored);
+            "[turbo-residue] settled catch-up done: snapshot block %d → handoff block %d (%d"
+                + " blocks, chainLinkViol=%d witnessViol=%d) — the follower takes the volatile"
+                + " tail",
+            snapshotBlockNo,
+            handoff,
+            stored,
+            store.chainLinkViolations(),
+            store.witnessViolations()));
+    return new Result(true, snapshotBlockNo, handoff, stored, endReason);
+  }
+
+  /** {@code reason}, unless a stop request (shutdown, budget) is the better explanation. */
+  private String stopOr(String reason) {
+    String stop = config.guards().stopReason().get();
+    return stop != null ? stop : reason;
   }
 
   /**
@@ -283,8 +328,8 @@ public final class TurboResidueCatchUp {
   /**
    * Run one bulk pass, advancing {@code store} up to {@code targetBlockNo} over {@code passPeers}
    * (the peers that hold the boundary). Reuses the full {@link FromGenesisSync} pipeline bounded to
-   * the settled block count (its header stream stops after that many points, so the volatile tail is
-   * never enumerated). Returns the block height reached.
+   * the settled block count (its header stream stops after that many points, so the volatile tail
+   * is never enumerated). Returns the block height reached.
    */
   private long runPass(
       SyncStore store,
@@ -296,52 +341,86 @@ public final class TurboResidueCatchUp {
     if (maxBlocks <= 0 || passPeers.isEmpty()) {
       return current;
     }
+    String stop = config.guards().stopReason().get();
+    if (stop != null) {
+      endReason = stop;
+      return current;
+    }
     FromGenesisSync sync =
         new FromGenesisSync(
-            passPeers,
-            config.networkMagic(),
-            config.byronSlotsPerEpoch(),
-            store,
-            config.unitSize(),
-            config.fetchConnections());
+                passPeers,
+                config.networkMagic(),
+                config.byronSlotsPerEpoch(),
+                store,
+                config.unitSize(),
+                config.fetchConnections())
+            .withControl(
+                () -> config.guards().stopReason().get() != null,
+                config.guards().probeDeadlineMillis());
     try {
       sync.run(maxBlocks);
     } catch (RuntimeException ended) {
-      // A pass that halts (peers stopped serving, or a batch failed witness verify and the store
-      // halted before advancing live state) hands off what it validated — the follower does the
-      // rest serially. Never propagate: turbo is an optimisation, not a boot dependency.
+      // An Error on the store thread is wrapped by FromGenesisSync; it is not a fallback. It ends
+      // the boot, loudly (review R6).
+      for (Throwable c = ended; c != null; c = c.getCause()) {
+        if (c instanceof Error error) {
+          throw error;
+        }
+      }
+      // A pass that halts (peers stopped serving, a check refused a block before it was stored)
+      // hands off what it validated — the follower does the rest. Never propagate: the stage is an
+      // optimisation, not a boot dependency. The early end is a WARNING (review R6).
+      endReason = reasonOf(ended);
       LOG.log(
-          System.Logger.Level.INFO,
-          "[turbo-residue] bulk pass ended early: "
+          System.Logger.Level.WARNING,
+          "[turbo-residue] bulk pass ended early ("
+              + endReason
+              + "): "
               + ended.getMessage()
               + " — handing off the "
               + store.storedBlocks()
               + " blocks validated so far");
     }
+    if (endReason == null && storeHeight(store, snapshotBlockNo) < targetBlockNo) {
+      endReason = stopOr(SettledCatchUpMetrics.Reason.SHORT_PASS);
+    }
     return storeHeight(store, snapshotBlockNo);
   }
 
   /**
-   * A-HIGH-08: the block height the store is actually at — its DURABLE tip height when it can report
-   * one, else the snapshot anchor plus what this run stored.
+   * The reason a pass ended: the store's own refusal if it was one, else the stop, else the peers.
+   */
+  private String reasonOf(RuntimeException ended) {
+    for (Throwable c = ended; c != null; c = c.getCause()) {
+      if (c instanceof SettledCatchUpStore.Refusal refusal) {
+        return refusal.reason();
+      }
+    }
+    return stopOr(SettledCatchUpMetrics.Reason.PEER_ERROR);
+  }
+
+  /**
+   * A-HIGH-08: the block height the store is actually at — its DURABLE tip height when it can
+   * report one, else the snapshot anchor plus what this run stored.
    *
    * <p>The pass budget used {@code snapshotBlockNo + store.storedBlocks()} unconditionally. {@code
-   * storedBlocks()} counts only THIS run, so on a <b>restart-resume</b> (residue already stored by an
-   * earlier run, this run's counter 0) it evaluated to the snapshot height S while {@link
+   * storedBlocks()} counts only THIS run, so on a <b>restart-resume</b> (residue already stored by
+   * an earlier run, this run's counter 0) it evaluated to the snapshot height S while {@link
    * FromGenesisSync} resumes the header stream at the store's tip H — so the pass enumerated {@code
    * target − S} points starting at H and ran {@code H − S} blocks PAST the settled boundary {@code
-   * T−k}. That folds reorgable volatile blocks through the settled/turbo path (batch witness verify,
-   * no per-header VRF/KES) and seeds the follower's validators with η derived from volatile headers —
-   * exactly what turbo is defined never to touch. It also mis-reported the height reached, so the loop
-   * concluded the pass fell short and handed off early.
+   * T−k}. That folds reorgable volatile blocks through the settled/turbo path (batch witness
+   * verify, no per-header VRF/KES) and seeds the follower's validators with η derived from volatile
+   * headers — exactly what turbo is defined never to touch. It also mis-reported the height
+   * reached, so the loop concluded the pass fell short and handed off early.
    */
   static long storeHeight(SyncStore store, long snapshotBlockNo) {
     return store.storedTipBlockNo().orElse(snapshotBlockNo + store.storedBlocks());
   }
 
   /**
-   * A-HIGH-08: how many blocks one pass may enumerate — the distance from where the store actually is
-   * to the settled boundary, never negative (a store already at/past the boundary asks for nothing).
+   * A-HIGH-08: how many blocks one pass may enumerate — the distance from where the store actually
+   * is to the settled boundary, never negative (a store already at/past the boundary asks for
+   * nothing).
    */
   static long passBudget(long storeHeight, long targetBlockNo) {
     return Math.max(0L, targetBlockNo - storeHeight);
@@ -356,26 +435,81 @@ public final class TurboResidueCatchUp {
    * that hold it (the fresh-peer filter, #200 Defect 2).
    */
   static List<PeerTip> probeTipsByPeer(List<FromGenesisSync.Peer> peers, long networkMagic) {
+    java.util.concurrent.ExecutorService pool =
+        java.util.concurrent.Executors.newThreadPerTaskExecutor(Thread.ofVirtual().factory());
+    try {
+      return probeTipsByPeer(peers, networkMagic, Guards.NONE.probeDeadlineMillis(), pool);
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  /** As above, each peer's whole probe (connect, handshake, intersect) bounded by a deadline. */
+  static List<PeerTip> probeTipsByPeer(
+      List<FromGenesisSync.Peer> peers,
+      long networkMagic,
+      long deadlineMillis,
+      java.util.concurrent.ExecutorService pool) {
     List<PeerTip> tips = new ArrayList<>();
     for (FromGenesisSync.Peer peer : peers) {
-      Mux mux = null;
       try {
-        mux = connect(peer, networkMagic, 8_000);
-        ChainSyncClient cs = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
-        // Intersecting at origin is always found; the reply carries the peer's tip either way.
-        ChainSyncMessage m = cs.findIntersect(List.of(Point.ORIGIN));
-        if (m instanceof ChainSyncMessage.IntersectFound f) {
-          tips.add(new PeerTip(peer, f.tip()));
-        } else if (m instanceof ChainSyncMessage.IntersectNotFound nf) {
-          tips.add(new PeerTip(peer, nf.tip()));
+        Tip tip =
+            withPeer(
+                peer,
+                networkMagic,
+                deadlineMillis,
+                pool,
+                "tip probe",
+                mux -> {
+                  ChainSyncClient cs = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
+                  // Intersecting at origin is always found; the reply carries the peer's tip either
+                  // way.
+                  ChainSyncMessage m = cs.findIntersect(List.of(Point.ORIGIN));
+                  if (m instanceof ChainSyncMessage.IntersectFound f) {
+                    return f.tip();
+                  } else if (m instanceof ChainSyncMessage.IntersectNotFound nf) {
+                    return nf.tip();
+                  }
+                  return null;
+                });
+        if (tip != null) {
+          tips.add(new PeerTip(peer, tip));
         }
       } catch (RuntimeException skip) {
         // a peer that won't answer a tip probe is simply omitted from the quorum
-      } finally {
-        closeQuietly(mux);
       }
     }
     return tips;
+  }
+
+  /**
+   * Run {@code body} on a fresh connection to {@code peer} under one wall-clock deadline for the
+   * whole of connect, handshake and body (review R5: {@code findIntersect} has no deadline of its
+   * own, and a peer can handshake and never answer). The bearer is closed on every exit, and on an
+   * overrun that close is what ends the abandoned read.
+   */
+  private static <T> T withPeer(
+      FromGenesisSync.Peer peer,
+      long networkMagic,
+      long deadlineMillis,
+      java.util.concurrent.ExecutorService pool,
+      String what,
+      java.util.function.Function<Mux, T> body) {
+    java.util.concurrent.atomic.AtomicReference<Mux> opened =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    try {
+      return FromGenesisSync.withDeadline(
+          pool,
+          () -> {
+            Mux mux = connect(peer, networkMagic, (int) Math.min(deadlineMillis, 8_000L));
+            opened.set(mux);
+            return body.apply(mux);
+          },
+          deadlineMillis,
+          what + " of " + peer);
+    } finally {
+      closeQuietly(opened.get());
+    }
   }
 
   /**
@@ -387,30 +521,42 @@ public final class TurboResidueCatchUp {
    */
   OptionalLong discoverSnapshotHeight(Point snapshotPoint) {
     for (FromGenesisSync.Peer peer : config.peers()) {
-      Mux mux = null;
+      if (config.guards().stopReason().get() != null) {
+        return OptionalLong.empty();
+      }
       try {
-        mux = connect(peer, config.networkMagic(), 12_000);
-        ChainSyncClient cs = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
-        if (!(cs.findIntersect(List.of(snapshotPoint))
-            instanceof ChainSyncMessage.IntersectFound found)) {
-          continue; // this peer does not hold S — try another
+        OptionalLong height =
+            withPeer(
+                peer,
+                config.networkMagic(),
+                config.guards().probeDeadlineMillis(),
+                deadlinePool,
+                "snapshot height probe",
+                mux -> {
+                  ChainSyncClient cs = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
+                  if (!(cs.findIntersect(List.of(snapshotPoint))
+                      instanceof ChainSyncMessage.IntersectFound found)) {
+                    return OptionalLong.empty(); // this peer does not hold S — try another
+                  }
+                  Tip tip = found.tip();
+                  if (tip.point().equals(snapshotPoint)) {
+                    return OptionalLong.of(tip.blockNo()); // S is the tip — nothing settled
+                  }
+                  cs.requestNext(); // the cursor's initial RollBackward to S
+                  if (cs.requestNext() instanceof ChainSyncMessage.RollForward rf) {
+                    long nextHeight =
+                        EraHeaderPoint.fromNs8Header(rf.header(), config.byronSlotsPerEpoch())
+                            .blockNo();
+                    return OptionalLong.of(nextHeight - 1);
+                  }
+                  // No following block was streamed (S at tip / peer went quiet) — use the tip.
+                  return OptionalLong.of(tip.blockNo());
+                });
+        if (height.isPresent()) {
+          return height;
         }
-        Tip tip = found.tip();
-        if (tip.point().equals(snapshotPoint)) {
-          return OptionalLong.of(tip.blockNo()); // S is the tip — nothing settled to catch up
-        }
-        cs.requestNext(); // the cursor's initial RollBackward to S
-        if (cs.requestNext() instanceof ChainSyncMessage.RollForward rf) {
-          long nextHeight =
-              EraHeaderPoint.fromNs8Header(rf.header(), config.byronSlotsPerEpoch()).blockNo();
-          return OptionalLong.of(nextHeight - 1);
-        }
-        // No following block was streamed (S at tip / peer went quiet) — fall back to the tip.
-        return OptionalLong.of(tip.blockNo());
       } catch (RuntimeException skip) {
         // try the next peer
-      } finally {
-        closeQuietly(mux);
       }
     }
     return OptionalLong.empty();
@@ -435,11 +581,42 @@ public final class TurboResidueCatchUp {
   }
 
   /**
-   * Whether a strict majority of the peers that answered the last tip probe hold the block at {@code
-   * boundary} (review R2). Seam version: always true.
+   * Whether a strict majority of the peers that answered the last tip probe hold the block at
+   * {@code boundary} (review R2): one {@code findIntersect} at its (slot, hash) per peer, under the
+   * probe deadline. {@code IntersectFound} counts for the peer; a refusal, a failure and a stall do
+   * not. The denominator is the number of peers that answered the probe, not the number that answer
+   * now, so a peer that goes silent cannot lower the bar.
    */
   public boolean confirmBoundary(Point boundary) {
-    return true;
+    List<PeerTip> probed = lastProbe;
+    if (probed.isEmpty()) {
+      return false;
+    }
+    int held = 0;
+    for (PeerTip pt : probed) {
+      try {
+        Boolean found =
+            withPeer(
+                pt.peer(),
+                config.networkMagic(),
+                config.guards().probeDeadlineMillis(),
+                deadlinePool,
+                "boundary confirmation",
+                mux ->
+                    new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC))
+                            .findIntersect(List.of(boundary))
+                        instanceof ChainSyncMessage.IntersectFound);
+        if (found) {
+          held++;
+        }
+      } catch (RuntimeException silent) {
+        // counts as not held
+      }
+      if (held * 2 > probed.size()) {
+        return true;
+      }
+    }
+    return held * 2 > probed.size();
   }
 
   /** The peer set this catch-up will use (for logging / callers). */

@@ -66,6 +66,27 @@ import java.util.function.UnaryOperator;
  * block. An {@link Error} is not caught: it ends the boot loudly, as it does anywhere else in the
  * node. "The follower takes over" does not cover it.
  *
+ * <p><b>Findings this stage closes</b> (lode/plan/2026-10-07-fast-sync-node-default.md section 2,
+ * and the untracked {@code DEFECTS.md} of the repository root; the stage is off by default until
+ * W7):
+ *
+ * <ul>
+ *   <li>V1, V2 (second decoder, no body commitment): the body check is the follower's {@code
+ *       FetchedBlockVerifier} path; {@code MultiEraReplay} is not on this path.
+ *   <li>V3 and DEFECTS D1 (no header validation, nonce folded before the store refuses): every
+ *       header goes through the follower's validator before its block is stored, and no nonce is
+ *       folded by the store.
+ *   <li>V4, V5 and DEFECTS C5 (the default gate drops a catch-up chunk above its queue budget): the
+ *       ledger judge runs synchronously over every chunk and is never dropped (review R3).
+ *   <li>V6 to V9: the only state writer is the composed core sink, in the follower's order.
+ *   <li>Review R1 (forging during the stage), R2 (boundary by hash), R5 (stalls, shutdown, budget)
+ *       and R6 (visible fallback), R7 (the follower's instances).
+ * </ul>
+ *
+ * Not closed here: DEFECTS C6 ({@code HeaderMonitor} in enforce admits an issuer with no stake)
+ * applies to the single-peer path, which keeps {@code HeaderMonitor#check} as the follower does. C7
+ * and C20 belong to the separate tools' {@code ChainStore}, which this stage does not use.
+ *
  * <p>The minimum number of distinct responding peers is {@link #MIN_RESPONDING_PEERS} (the review's
  * recommendation D9, pending the owner). Below it the multi-peer stage does not run and says so.
  */
@@ -295,28 +316,43 @@ public final class SettledCatchUpBoot {
       return fallback(path, SettledCatchUpMetrics.Reason.ERROR, "the stage threw: " + e);
     }
     SettledCatchUpMetrics.blocks(store.storedBlocks());
-    if (result.fallbackReason() != null) {
+    String ended = result.fallbackReason();
+    if (ended != null) {
+      // R6: every early end is one WARNING and one count, whatever ended it.
+      SettledCatchUpMetrics.fallback(ended);
       LOG.log(
           System.Logger.Level.WARNING,
           "[settled-catch-up] "
               + path
               + " stage ended early ("
-              + result.fallbackReason()
+              + ended
               + "): "
               + store.storedBlocks()
-              + " blocks stored; the follower takes over from the last stored block");
+              + " blocks stored; no nonce checkpoint is written and the follower takes over from"
+              + " the last stored block");
+      return new Report(store.storedBlocks() > 0, store.storedBlocks(), ended);
     }
     if (store.storedBlocks() == 0 || d.chainDb().tip().isEmpty()) {
-      return new Report(false, 0, result.fallbackReason());
+      return new Report(false, 0, null);
     }
     Point tip = d.chainDb().tip().map(b -> Point.at(b.slotNo(), b.hash())).orElseThrow();
+    // R2: the handoff block is confirmed again, by (slot, hash), right before the checkpoint that
+    // seeds the follower is written.
+    if (!engine.confirm(tip)) {
+      return fallback(
+          path,
+          SettledCatchUpMetrics.Reason.BOUNDARY_UNCONFIRMED,
+          "a majority of the probed peers does not hold the handoff block at slot "
+              + tip.slotNo()
+              + "; writing no nonce checkpoint");
+    }
     if (d.handoff() != null && !d.handoff().write(tip)) {
       return fallback(
           path,
           SettledCatchUpMetrics.Reason.CHECKPOINT_REFUSED,
           "the nonce checkpoint was refused; the follower re-derives η from the snapshot");
     }
-    return new Report(true, store.storedBlocks(), result.fallbackReason());
+    return new Report(true, store.storedBlocks(), null);
   }
 
   private static void publish(Deps d, Tip tip) {

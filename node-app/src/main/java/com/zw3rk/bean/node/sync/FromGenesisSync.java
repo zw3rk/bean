@@ -139,14 +139,14 @@ public final class FromGenesisSync {
   /**
    * A-HIGH-06: wall-clock deadline for ONE unit's BlockFetch range, and for one header {@code
    * collectUnit} round. Every mini-protocol receive is untimed ({@code MuxChannel} parks in {@code
-   * awaitUninterruptibly}) and this sync runs its own 20 s KeepAlive prober on each bearer, so bytes
-   * keep flowing and the mux's own {@code DEFAULT_READ_TIMEOUT_MILLIS} (135 s) never fires: a peer
-   * that answers KeepAlive but stops serving BlockFetch/ChainSync used to hold its fetch slot (or the
-   * single header stream) <b>forever</b>, wedging the whole sync. The deadline is deliberately just
-   * under the mux read timeout — a peer serving anything at all beats it comfortably, while a
-   * keepalive-masked stall forfeits the slot and the unit is re-queued for another peer. Overridable
-   * per-process via {@code -Dcardano.bean.sync.fetch.deadline.millis} / {@code
-   * -Dcardano.bean.sync.header.deadline.millis}.
+   * awaitUninterruptibly}) and this sync runs its own 20 s KeepAlive prober on each bearer, so
+   * bytes keep flowing and the mux's own {@code DEFAULT_READ_TIMEOUT_MILLIS} (135 s) never fires: a
+   * peer that answers KeepAlive but stops serving BlockFetch/ChainSync used to hold its fetch slot
+   * (or the single header stream) <b>forever</b>, wedging the whole sync. The deadline is
+   * deliberately just under the mux read timeout — a peer serving anything at all beats it
+   * comfortably, while a keepalive-masked stall forfeits the slot and the unit is re-queued for
+   * another peer. Overridable per-process via {@code -Dcardano.bean.sync.fetch.deadline.millis} /
+   * {@code -Dcardano.bean.sync.header.deadline.millis}.
    */
   static final long DEFAULT_STAGE_DEADLINE_MILLIS = 120_000L;
 
@@ -170,6 +170,25 @@ public final class FromGenesisSync {
   // threads spawned afterwards observe it. No-op until run() wires it, so connect() stays usable
   // (e.g. probing) without a board.
   private volatile java.util.function.ObjLongConsumer<Peer> connectLatencySink = (p, ns) -> {};
+
+  // Settled catch-up stage (review R5): an external stop request, polled by the store stage once a
+  // second, and a deadline on the header intersection (findIntersect and the first requestNext
+  // have no deadline of their own). Defaults keep every other caller exactly as before.
+  private volatile java.util.function.BooleanSupplier stopRequested = () -> false;
+  private volatile long openDeadlineMillis = 0L;
+  private volatile ExecutorService openDeadlinePool;
+
+  /**
+   * Bound the run from outside: {@code stopRequested} ends it at the next once-a-second poll of the
+   * store stage, and {@code openDeadlineMillis} (0: none) bounds every header intersection. Returns
+   * this.
+   */
+  public FromGenesisSync withControl(
+      java.util.function.BooleanSupplier stopRequested, long openDeadlineMillis) {
+    this.stopRequested = stopRequested;
+    this.openDeadlineMillis = openDeadlineMillis;
+    return this;
+  }
 
   public FromGenesisSync(
       List<Peer> peers,
@@ -219,17 +238,21 @@ public final class FromGenesisSync {
 
   public Result run(long maxBlocks) {
     // A-HIGH-06: every LIVE bearer, so the finally below closes them all. Previously only the FIRST
-    // header mux was tracked: every worker connection (and every header reconnect/migration) escaped
-    // the registry, so on an abnormal exit their sockets stayed open and a worker abandoned inside an
-    // untimed receive was never unblocked — shutdown could hang on the join. Concurrent (the vthread
+    // header mux was tracked: every worker connection (and every header reconnect/migration)
+    // escaped
+    // the registry, so on an abnormal exit their sockets stayed open and a worker abandoned inside
+    // an
+    // untimed receive was never unblocked — shutdown could hang on the join. Concurrent (the
+    // vthread
     // workers register/deregister their own) and self-pruning, so a multi-hour sync's reconnects
     // cannot accumulate dead muxes.
     Set<Mux> muxes = ConcurrentHashMap.newKeySet();
     // A-HIGH-06: the stage-deadline executor (see withDeadline). Virtual threads: an abandoned read
-    // costs one parked vthread until its bearer is closed, which the caller's error path does at once.
+    // costs one parked vthread until its bearer is closed, which the caller's error path does at
+    // once.
     ExecutorService deadlinePool =
-        Executors.newThreadPerTaskExecutor(
-            Thread.ofVirtual().name("sync-deadline-", 0).factory());
+        Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("sync-deadline-", 0).factory());
+    this.openDeadlinePool = deadlinePool;
     List<Thread> threads = new ArrayList<>();
     AtomicReference<Throwable> failure = new AtomicReference<>();
     AtomicBoolean stop = new AtomicBoolean(false);
@@ -295,7 +318,8 @@ public final class FromGenesisSync {
                     // partial unit), not seq*unitSize, so the room/target maths stay exact across
                     // header migrations. `seq` still counts UNITS (the reorder-buffer key).
                     long collected = 0;
-                    // Consecutive EMPTY rounds (no peer served anything past lastPoint) — bounds tip
+                    // Consecutive EMPTY rounds (no peer served anything past lastPoint) — bounds
+                    // tip
                     // detection so a migrating header terminates at the true network tip (#19).
                     int emptyTipProbes = 0;
                     try {
@@ -316,7 +340,8 @@ public final class FromGenesisSync {
                                   headerDeadlineMillis(),
                                   "header collectUnit from " + hc[0].peer());
                         } catch (RuntimeException headerDropped) {
-                          // The header peer reset or overran its deadline — reconnect to another pool
+                          // The header peer reset or overran its deadline — reconnect to another
+                          // pool
                           // peer, re-intersecting at the last point we produced so the stream
                           // continues with no gap. Closing the mux is also what makes an abandoned
                           // (deadline-overrun) read throw and release its vthread.
@@ -347,7 +372,8 @@ public final class FromGenesisSync {
                           // Header-peer upgrade (M8-net #31): every HEADER_UPGRADE_INTERVAL_UNITS,
                           // migrate the header to a decisively-faster known peer (the single header
                           // connection paces the sync — a slow peer measured 21 vs 38 MB/s). Re-
-                          // intersect at lastPoint (zero-gap, the drop-reconnect mechanism), swapping
+                          // intersect at lastPoint (zero-gap, the drop-reconnect mechanism),
+                          // swapping
                           // only once the new connection is open so a failed open leaves the header
                           // on its current peer.
                           if (seq % HEADER_UPGRADE_INTERVAL_UNITS == 0) {
@@ -382,12 +408,15 @@ public final class FromGenesisSync {
                         }
                         // The connected peer served fewer points than asked (an MsgAwaitReply) — it
                         // is at ITS served tip. If that tip is still BELOW maxBlocks (a lagging /
-                        // anycast-stale / partial header source, NOT the real chain tip), MIGRATE the
+                        // anycast-stale / partial header source, NOT the real chain tip), MIGRATE
+                        // the
                         // single header stream to another pool peer and CONTINUE from lastPoint —
                         // re-intersecting there, zero-gap, exactly the drop/upgrade mechanism — so
                         // the pass reaches the requested boundary instead of ending at this peer's
-                        // tip and stranding the settled tail for the serial follower (#19: the single
-                        // header stream paced how much of [S, T−k] each pass enumerated; a laggard or
+                        // tip and stranding the settled tail for the serial follower (#19: the
+                        // single
+                        // header stream paced how much of [S, T−k] each pass enumerated; a laggard
+                        // or
                         // anycast-stale relay capped it ~45k slots short of the freshest T−k). The
                         // true network tip is concluded — and the stream stops — only after
                         // MAX_HEADER_TIP_CONFIRMATIONS consecutive EMPTY rounds prove no reachable
@@ -618,6 +647,9 @@ public final class FromGenesisSync {
             while (!ready.containsKey(nextSeq)
                 && failure.get() == null
                 && !(totalUnits[0] >= 0 && nextSeq >= totalUnits[0])) {
+              if (stopRequested.getAsBoolean()) {
+                throw new ProtocolException("stopped from outside (shutdown or time budget)");
+              }
               // Fix B (head-of-line hedge): if a straggler is stalling the in-order store while
               // later units pile up, re-issue the stuck nextSeq unit to a second (fast) worker —
               // first finish wins (the worker's putIfAbsent dedups). Each straggler is hedged once.
@@ -716,7 +748,8 @@ public final class FromGenesisSync {
           // closing on the way out
         }
       }
-      // A-HIGH-06: the bearers are closed above, so any abandoned (deadline-overrun) read now throws
+      // A-HIGH-06: the bearers are closed above, so any abandoned (deadline-overrun) read now
+      // throws
       // and its vthread exits; shutdownNow also interrupts anything still parked interruptibly.
       deadlinePool.shutdownNow();
     }
@@ -922,7 +955,8 @@ public final class FromGenesisSync {
           // This connection died/stalled (A-HIGH-06: including a deadline overrun): penalize the
           // peer, hand the unit back for any slot, drop the connection, and reconnect to the
           // next-best pool peer next iteration. Stop-aware offer (not a blocking put) so a full
-          // queue under a mass reset can't wedge it. The unit MUST be re-queued even on an overrun —
+          // queue under a mass reset can't wedge it. The unit MUST be re-queued even on an overrun
+          // —
           // that is what makes the stalled peer surrender its work rather than swallow it — and the
           // unit stays in `assigned` until re-polled, so the store's wedge diagnostic still reads
           // it as in-flight rather than lost.
@@ -1052,6 +1086,15 @@ public final class FromGenesisSync {
     return null;
   }
 
+  /** Intersect, then consume the cursor's initial RollBackward (to the intersect point). */
+  private static boolean openIntersect(ChainSyncClient c, List<Point> intersect) {
+    if (c.findIntersect(intersect) instanceof ChainSyncMessage.IntersectFound) {
+      c.requestNext();
+      return true;
+    }
+    return false;
+  }
+
   /**
    * Open a header connection on a SPECIFIC peer that accepts {@code intersect} (the header-peer
    * upgrade path, M8-net #31), {@code null} if it doesn't connect or refuses the intersection.
@@ -1063,8 +1106,13 @@ public final class FromGenesisSync {
     }
     ChainSyncClient c = new ChainSyncClient(m.channel(MiniProtocolId.CHAIN_SYNC));
     try {
-      if (c.findIntersect(intersect) instanceof ChainSyncMessage.IntersectFound) {
-        c.requestNext(); // consume the cursor's initial RollBackward (to the intersect point)
+      ExecutorService bound = openDeadlinePool;
+      long deadline = openDeadlineMillis;
+      boolean found =
+          bound != null && deadline > 0
+              ? withDeadline(bound, () -> openIntersect(c, intersect), deadline, "header intersect")
+              : openIntersect(c, intersect);
+      if (found) {
         return new HeaderConn(peer, m, c);
       }
     } catch (RuntimeException dropped) {
@@ -1290,14 +1338,15 @@ public final class FromGenesisSync {
 
   /**
    * Whether the header stream, having collected {@code got} of the {@code asked} points for a unit
-   * from its current peer, has reached that peer's served tip while still BELOW the requested {@code
-   * maxBlocks} — so the stream must MIGRATE to another pool peer and continue from its last point,
-   * rather than end the pass here (turbo coverage, #19). {@code got < asked} is the tap-out signal
-   * ({@link #collectUnit} returns early on the peer's {@code MsgAwaitReply}); {@code collected <
-   * maxBlocks} confirms the requested settled boundary — the quorum {@code T−k} for a turbo residue
-   * pass, {@code Long.MAX_VALUE} for a to-tip from-genesis run — is not yet reached. When true but no
-   * reachable peer serves anything past the last point (a bounded run of empty rounds), that IS the
-   * network tip and the stream stops; otherwise it migrates and continues. Pure for unit testing.
+   * from its current peer, has reached that peer's served tip while still BELOW the requested
+   * {@code maxBlocks} — so the stream must MIGRATE to another pool peer and continue from its last
+   * point, rather than end the pass here (turbo coverage, #19). {@code got < asked} is the tap-out
+   * signal ({@link #collectUnit} returns early on the peer's {@code MsgAwaitReply}); {@code
+   * collected < maxBlocks} confirms the requested settled boundary — the quorum {@code T−k} for a
+   * turbo residue pass, {@code Long.MAX_VALUE} for a to-tip from-genesis run — is not yet reached.
+   * When true but no reachable peer serves anything past the last point (a bounded run of empty
+   * rounds), that IS the network tip and the stream stops; otherwise it migrates and continues.
+   * Pure for unit testing.
    */
   static boolean headerReachedPeerTipBelowTarget(
       int got, int asked, long collected, long maxBlocks) {
@@ -1368,18 +1417,19 @@ public final class FromGenesisSync {
   }
 
   /**
-   * A-HIGH-06: run {@code call} with a wall-clock deadline, on {@code pool}'s own thread, and throw a
-   * {@link ProtocolException} when it overruns — the bounded receive the untimed mini-protocol reads
-   * lack. The overrunning read is <b>abandoned, not cancelled</b>: {@code MuxChannel.receive} parks in
-   * {@code awaitUninterruptibly}, so an interrupt cannot break it; the caller's error path closes that
-   * bearer, which is what finally makes the abandoned reader throw and die. So the caller MUST close
-   * the mux on this exception (both call sites do) — that is also what surrenders the fetch slot.
+   * A-HIGH-06: run {@code call} with a wall-clock deadline, on {@code pool}'s own thread, and throw
+   * a {@link ProtocolException} when it overruns — the bounded receive the untimed mini-protocol
+   * reads lack. The overrunning read is <b>abandoned, not cancelled</b>: {@code MuxChannel.receive}
+   * parks in {@code awaitUninterruptibly}, so an interrupt cannot break it; the caller's error path
+   * closes that bearer, which is what finally makes the abandoned reader throw and die. So the
+   * caller MUST close the mux on this exception (both call sites do) — that is also what surrenders
+   * the fetch slot.
    *
    * <p>A {@link RuntimeException} the call itself threw is rethrown unchanged, so the existing
    * penalize-peer / re-queue-unit / reconnect path sees a normal connection failure.
    *
-   * <p>Package-visible + executor-injected so the deadline behaviour is unit-testable without a live
-   * peer.
+   * <p>Package-visible + executor-injected so the deadline behaviour is unit-testable without a
+   * live peer.
    */
   static <T> T withDeadline(
       ExecutorService pool, Callable<T> call, long deadlineMillis, String what) {
@@ -1406,12 +1456,13 @@ public final class FromGenesisSync {
   }
 
   /**
-   * A-HIGH-07: bind a served BlockFetch range to the points we actually asked for. The store's
-   * (now fail-closed) chain-link check proves the batch is internally continuous; anchoring the FIRST
-   * and LAST block to the requested endpoints proves it is the requested run of OUR chain rather than
-   * a same-length run a peer substituted from a fork. Two hashes per unit, so it costs nothing on the
-   * bulk path. Throws {@link ProtocolException} — the worker's normal penalize + re-queue + reconnect
-   * path — on a mismatch. {@code bare} must be the unwrapped era-tagged blocks, in served order.
+   * A-HIGH-07: bind a served BlockFetch range to the points we actually asked for. The store's (now
+   * fail-closed) chain-link check proves the batch is internally continuous; anchoring the FIRST
+   * and LAST block to the requested endpoints proves it is the requested run of OUR chain rather
+   * than a same-length run a peer substituted from a fork. Two hashes per unit, so it costs nothing
+   * on the bulk path. Throws {@link ProtocolException} — the worker's normal penalize + re-queue +
+   * reconnect path — on a mismatch. {@code bare} must be the unwrapped era-tagged blocks, in served
+   * order.
    */
   static void verifyServedRange(List<byte[]> bare, List<Point> requested, Object peer) {
     checkServedEndpoint(bare.get(0), requested.get(0), "first", peer);

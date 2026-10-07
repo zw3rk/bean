@@ -190,9 +190,9 @@ public final class TurboResidueNonceCheckpoint {
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(
-              "[turbo-residue] REFUSING the multi-peer nonce checkpoint: the settled fold reached slot"
-                  + " %d (block %d), not the handoff tip slot %d (block %d) — writing nothing, the"
-                  + " follower re-derives η from the snapshot.",
+              "[turbo-residue] REFUSING the multi-peer nonce checkpoint: the settled fold reached"
+                  + " slot %d (block %d), not the handoff tip slot %d (block %d) — writing nothing,"
+                  + " the follower re-derives η from the snapshot.",
               cursorSlot, cursorBlockNo, tip.slotNo(), tip.blockNo()));
       return Optional.empty();
     }
@@ -233,8 +233,8 @@ public final class TurboResidueNonceCheckpoint {
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
-            "[turbo-residue] wrote the multi-peer nonce checkpoint at the handoff tip slot %d (epoch"
-                + " %d) — a --peers boot seeds every per-peer validator here, no snapshot"
+            "[turbo-residue] wrote the multi-peer nonce checkpoint at the handoff tip slot %d"
+                + " (epoch %d) — a --peers boot seeds every per-peer validator here, no snapshot"
                 + " re-derivation",
             checkpoint.slot(), checkpoint.epoch()));
     return Optional.of(checkpoint);
