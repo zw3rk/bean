@@ -334,3 +334,21 @@ The full mainnet history backfill ran on the development machine with the distri
 
 This completes plan section 5, S3 item 2. Next: S3 item 1 (offline shadow against saved and public certificates), then
 the owner decides on preprod (item 3).
+
+## 14. S3 offline shadow of the stores over a range of certificates (2026-10-07)
+
+Plan section 5, S3 item 1, for the two store-backed entities. One `MithrilStoreVerifyMain` run per certificate, each
+with its chain verified to the bundled genesis key:
+
+- **CardanoTransactions:** 23 of 23 certificates VERIFIED, blocks 14,022,029 to 14,023,799 (hashes saved on
+  2026-10-05). One run first ended `NOT VERIFIED: request timed out` (the aggregator); its re-run verified.
+- **CardanoDatabase:** 16 of 16 listed certificates VERIFIED, immutable files 9227 to 9242.
+- 0 MISMATCH.
+
+Not covered here: the CardanoStakeDistribution entity beyond epoch 658 (the H1 gate compared bean's mark entering 659
+with the published CSD 658, pool for pool; a second epoch needs another replay and is folded into the preprod shadow,
+whose gate is two epochs byte-exact), and the full signed MESSAGE of each entity on a live beacon (root equality is
+what is proven offline; the message and the seed parts are exercised by the committed vectors and by shadow mode on a
+node). MSD is signed live on node-1.
+
+Next is S3 item 3 (preprod shadow, then preprod signing): a deploy, owner-gated — not started.
