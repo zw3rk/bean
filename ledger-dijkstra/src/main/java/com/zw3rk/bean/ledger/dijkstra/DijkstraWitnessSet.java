@@ -222,6 +222,7 @@ public final class DijkstraWitnessSet {
       while (indef ? !r.tryReadBreak() : i < n) {
         i++;
         StrictCborReader sr = new StrictCborReader(r);
+        // the key is a CBORGroup, decodeRecordNamed (Group.hs:33-35, Conway/Scripts.hs:292, d93c6546)
         boolean keyIndef = sr.readRecordHeader(2); // key: [tag, index], either spelling
         long tag = r.readUInt();
         r.readUInt(); // index
@@ -243,6 +244,7 @@ public final class DijkstraWitnessSet {
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
       StrictCborReader sr = new StrictCborReader(r);
+      // list form: decodeRecordNamed "Redeemer" (const 4) (Alonzo/TxWits.hs:591-599, d93c6546)
       boolean indefRedeemer = sr.readRecordHeader(4); // [tag, index, data, ex_units]
       long tag = r.readUInt();
       r.readUInt(); // index

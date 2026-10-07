@@ -789,7 +789,9 @@ public final class StakeDelegationCerts {
 
   private static MirMove decodeMir(CborReader r) {
     StrictCborReader sr = new StrictCborReader(r);
-    boolean indef = sr.readRecordHeader(2); // [pot, distribution / coin], either spelling
+    // decodeRecordNamed "MIRCert" (const 2) (Shelley/TxCert.hs:376-378, a8202cd7f3): a definite
+    // header must declare 2 elements, an indefinite one must break right after them.
+    boolean indef = sr.readRecordHeader(2); // [pot, distribution / coin]
     boolean fromReserves = r.readUInt() == 0; // 0 = reserves, 1 = treasury
     if (r.peekMajorType() == 5) { // major 5 = map ⇒ per-credential distribution
       java.util.Map<Credential, Long> deltas = new java.util.LinkedHashMap<>();
