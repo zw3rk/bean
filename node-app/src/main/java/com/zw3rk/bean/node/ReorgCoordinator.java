@@ -87,12 +87,12 @@ public final class ReorgCoordinator {
   }
 
   /**
-   * Coordinated-switch variant for speculative consensus state. {@code beforeReadinessPublish}
-   * runs after every branch block has reached the sinks but before {@link BlockSink#endReorgBatch}
-   * may republish exact-tip forge readiness. If that commit itself fails, {@code
-   * restoreConsensusState} restores the prior speculative state before the failure escapes. Once
-   * the commit succeeds, a later close failure keeps the new state: the store and sinks have
-   * already switched, and restoring only consensus state would split the exact tip.
+   * Coordinated-switch variant for speculative consensus state. {@code beforeReadinessPublish} runs
+   * after every branch block has reached the sinks but before {@link BlockSink#endReorgBatch} may
+   * republish exact-tip forge readiness. If that commit itself fails, {@code restoreConsensusState}
+   * restores the prior speculative state before the failure escapes. Once the commit succeeds, a
+   * later close failure keeps the new state: the store and sinks have already switched, and
+   * restoring only consensus state would split the exact tip.
    */
   public synchronized boolean reorg(
       byte[] commonAncestorHash,
@@ -124,12 +124,55 @@ public final class ReorgCoordinator {
       List<ForkBlock> newBranch,
       boolean allowDeepRollback) {
     return reorg(
-        commonAncestorHash,
-        commonAncestorPoint,
-        newBranch,
-        allowDeepRollback,
-        () -> {},
-        () -> {});
+        commonAncestorHash, commonAncestorPoint, newBranch, allowDeepRollback, () -> {}, () -> {});
+  }
+
+  /**
+   * A block of the new branch whose sink apply threw. The chain store and the sinks are already
+   * back at the block before it ({@code index == 0}: the common ancestor).
+   */
+  public record RejectedBlock(int index, LedgerPoint point, RuntimeException cause) {}
+
+  /** What {@link #reorgReporting} did: switched, refused by the store, or one block rejected. */
+  public record SwitchResult(boolean switched, RejectedBlock rejected) {}
+
+  /** Carries a {@link RejectedBlock} out of the apply loop; never leaves this class. */
+  private static final class BranchBlockRejected extends RuntimeException {
+    private final transient RejectedBlock block;
+
+    BranchBlockRejected(RejectedBlock block) {
+      super(null, block.cause(), false, false);
+      this.block = block;
+    }
+  }
+
+  /**
+   * As {@link #reorg(byte[], LedgerPoint, List, boolean)}, but a branch block whose sink apply
+   * throws is REPORTED instead of thrown, after the same per-block rollback of the store and the
+   * sinks. Everything else still throws exactly as {@code reorg} does: an {@link Error}, a failure
+   * that is node-wide wherever it occurs (a storage failure), a refused chain rollback ({@link
+   * ChainRollbackRefusedException}), and a failure of the heal, of the sink rollback or of the
+   * batch close — none of those says anything about the candidate's block.
+   */
+  public synchronized SwitchResult reorgReporting(
+      byte[] commonAncestorHash,
+      LedgerPoint commonAncestorPoint,
+      List<ForkBlock> newBranch,
+      boolean allowDeepRollback) {
+    try {
+      return new SwitchResult(
+          reorg(
+              commonAncestorHash,
+              commonAncestorPoint,
+              newBranch,
+              allowDeepRollback,
+              () -> {},
+              () -> {},
+              true),
+          null);
+    } catch (BranchBlockRejected rejected) {
+      return new SwitchResult(false, rejected.block);
+    }
   }
 
   /**
@@ -145,6 +188,24 @@ public final class ReorgCoordinator {
       boolean allowDeepRollback,
       Runnable beforeReadinessPublish,
       Runnable restoreConsensusState) {
+    return reorg(
+        commonAncestorHash,
+        commonAncestorPoint,
+        newBranch,
+        allowDeepRollback,
+        beforeReadinessPublish,
+        restoreConsensusState,
+        false);
+  }
+
+  private boolean reorg(
+      byte[] commonAncestorHash,
+      LedgerPoint commonAncestorPoint,
+      List<ForkBlock> newBranch,
+      boolean allowDeepRollback,
+      Runnable beforeReadinessPublish,
+      Runnable restoreConsensusState,
+      boolean reportRejectedBlock) {
     try {
       return reorgUnguarded(
           commonAncestorHash,
@@ -152,7 +213,8 @@ public final class ReorgCoordinator {
           newBranch,
           allowDeepRollback,
           beforeReadinessPublish,
-          restoreConsensusState);
+          restoreConsensusState,
+          reportRejectedBlock);
     } catch (Error fatal) {
       NodeFatal.fail(Thread.currentThread().getName() + " (reorg sink apply)", fatal);
       throw fatal;
@@ -165,7 +227,8 @@ public final class ReorgCoordinator {
       List<ForkBlock> newBranch,
       boolean allowDeepRollback,
       Runnable beforeReadinessPublish,
-      Runnable restoreConsensusState) {
+      Runnable restoreConsensusState,
+      boolean reportRejectedBlock) {
     // σ-drift instrumentation (#35): a real rollback (the prior tip leads the common ancestor) is
     // the only follow-path event that can drop derived state. Log its depth so a watched-pool stake
     // drop can be correlated with the exact reorg that caused it. Extensions (depth 0) are silent.
@@ -275,6 +338,9 @@ public final class ReorgCoordinator {
             // deeper than k — ChainDb.rollbackToLocked). Ignoring that boolean is what turned a
             // real inconsistency into a log line claiming a rollback that never happened.
             rollChainBackOrFail(backHash, backPoint, applyFailed);
+            if (reportRejectedBlock && !NodeFatal.isNodeWide(applyFailed)) {
+              throw new BranchBlockRejected(new RejectedBlock(i, fb.point(), applyFailed));
+            }
             throw applyFailed;
           }
         }
@@ -328,7 +394,8 @@ public final class ReorgCoordinator {
    * {@code k}; the store is then left LEADING the derived sinks, which a later adoption turns into
    * a silent gap-skip (σ-drift #35). That is never something to log as done.
    */
-  private void rollChainBackOrFail(byte[] targetHash, LedgerPoint targetPoint, RuntimeException cause) {
+  private void rollChainBackOrFail(
+      byte[] targetHash, LedgerPoint targetPoint, RuntimeException cause) {
     if (chainDb.rollbackTo(targetHash)) {
       return;
     }
