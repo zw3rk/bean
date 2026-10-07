@@ -209,6 +209,13 @@ typed position of a transaction part (`TxPartGrammar`, as cardano-ledger-binary'
 `decodeByteArray` and `decodeString`), except in Plutus Data and metadata. This cleared 515 Conway
 entries (`conway-chunked-strings-accepted`); the rest of the zap columns are other causes.
 
+Plutus Data is refused wherever the ledger decodes it (`TxPartGrammar`, `PlutusDataGrammar`): witness-set
+key 4, a redeemer's data and the content of an inline datum, which must also be `#6.24` over a byte string
+holding exactly one value. The rule has no decoder-version gate (`fromPlainDecoder`, cardano-ledger
+`Plutus/Data.hs:99-103`; plutus-core `PlutusCore/Data.hs:208-307`). It cleared 192 Conway and 1,014 Dijkstra
+entries (`plutus-data-kept-raw`); the 300 Conway `plutus_data` entries stay acknowledged until the mapping
+runs the gate before the typed decoder.
+
 | Rule | State | valid | zap-0 | zap-1..3 | CRASH | Notes |
 |---|---|---|---|---|---|---|
 | `auxiliary_data` | `ROUND_TRIP` (hashed: stored `rawAuxiliaryData`) | 47/49 | 51/51 | 300/300 | 0 | the 2 refused valid samples use the ordinary indefinite `[metadata, scripts]` record, refused below decoder version 12 (`TxAuxDataGrammar`) |
@@ -216,23 +223,23 @@ entries (`conway-chunked-strings-accepted`); the rest of the zap columns are oth
 | `certificate` | `DECODE_ONLY` (no encoder) | 15/35 | 65/65 | 300/300 | 0 | the 20 refused valid samples are indefinite-length certificates: the break is never consumed (`trailing bytes after transaction_body`) |
 | `cost_models` | `ROUND_TRIP` (`CostModels.encodeCbor`) | 100/100 | 0/0 | 0/0 | 0 | not the wire entry point: a transaction keeps cost_models raw inside `protocol_param_update`; `CostModels.decode` is the typed reader of `SnapshotLoader.java:271` and node-app `PreConwayPParamUpdate.java:187`. Through the wire (`{18: sample}` in a parameter change) all 100 are accepted and `StockShapes.COST_MODELS` re-encodes all 100 equal, so the baseline does not depend on the choice. No rejected sample exists |
 | `credential` | `ROUND_TRIP` (`StockShapes.CREDENTIAL`) | 50/50 | 50/50 | 100/100 | 0 | the 50 unmutated generator credentials the reference rejects hold a chunked string, refused below decoder version 12 (`TxPartGrammar`, `CborReader.skipValueDefiniteStrings`) |
-| `datum_option` | `DECODE_ONLY` (only encoder is inside `StockTxOut.encode`, exercised by `transaction_output`) | 30/55 | 45/45 | 257/300 | 0 | the 25 refused valid samples are indefinite-length (`must be a 2-element array, got -1`) |
+| `datum_option` | `DECODE_ONLY` (only encoder is inside `StockTxOut.encode`, exercised by `transaction_output`) | 55/55 | 45/45 | 300/300 | 0 | the inline datum must be `#6.24` over bytes holding exactly one Plutus Data value (`TxPartGrammar`, T2-G) |
 | `drep` | `DECODE_ONLY` (encoder is node-app `StakingQueryCodec.writeDRep`, unreachable from ledger-conway tests) | 29/60 | 40/40 | 100/100 | 0 | the 31 refused valid samples are indefinite-length |
 | `gov_action` | `ROUND_TRIP` (`StockShapes.GOV_ACTION`) | 10/33 | 67/67 | 298/300 | 0 | the 23 refused valid samples are indefinite-length |
 | `header` | `ROUND_TRIP` (hashed: `rawHeader`) | 0/0 | 0/100 | 139/300 | 0 | bean accepts all 100 generator headers the reference rejects |
 | `header_body` | `DECODE_ONLY` (no valid sample) | 0/0 | 0/100 | 143/300 | 0 | as `header`. `BlockHeader.decodeConway` skips vrf_vkey, the VRF proof, hot_vkey, kes_period and sigma; consensus `PraosHeader.decode` reads them but is unreachable from ledger-conway tests: triage must check `PraosHeader.decode` before treating these 518 divergences (`header`, `header_body`) as fork risks |
 | `native_script` | `ROUND_TRIP` (hashed: `rawScript`) | 41/46 | 54/54 | 266/300 | 0 | the 5 refused valid samples are indefinite-length |
-| `plutus_data` | `ROUND_TRIP` (hashed, stored bytes) | 100/100 | - | 0/300 | 0 | CBD0 |
+| `plutus_data` | `ROUND_TRIP` (hashed, stored bytes) | 100/100 | - | 0/300 | 0 | production refuses all 300 (`TxPartGrammar` Plutus Data gate, T2-G); the mapping calls the typed witness-set decoder below that gate, so they stay acknowledged until the mapping edit of T2-G is approved |
 | `proposal_procedure` | `ROUND_TRIP` (`StockShapes.PROPOSAL_PROCEDURE`) | 0/3 | 97/97 | 297/300 | 0 | the 3 valid samples hold an indefinite-length `gov_action` |
 | `protocol_param_update` | `ROUND_TRIP` (`StockShapes.PPARAMS_UPDATE`) | 14/14 | 86/86 | 255/300 | 0 | the update is kept raw; its typed read is `EnactedParamUpdate` at enactment, which cannot refuse a block |
-| `redeemer` | `DECODE_ONLY` (no encoder) | 47/47 | 53/53 | 219/300 | 0 | |
-| `redeemers` | `ROUND_TRIP` (hashed: `ScriptIntegrity.witnessPieces`) | 2/2 | 97/98 | 292/300 | 0 | |
+| `redeemer` | `DECODE_ONLY` (no encoder) | 47/47 | 53/53 | 300/300 | 0 | the redeemer's data must be one Plutus Data value (`TxPartGrammar`, T2-G) |
+| `redeemers` | `ROUND_TRIP` (hashed: `ScriptIntegrity.witnessPieces`) | 2/2 | 98/98 | 300/300 | 0 | |
 | `relay` | `ROUND_TRIP` (`StockShapes.RELAY`) | 26/47 | 53/53 | 276/300 | 0 | the 21 refused valid samples are indefinite-length |
 | `script` | `DECODE_ONLY` (only encoder is inside `StockTxOut.encode`, exercised by `transaction_output`) | 89/89 | 0/11 | 0/300 | 0 | `decodeReferenceScript` accepts anything (`RefScript.NONE` on a malformed script) |
 | `transaction` | `DECODE_ONLY` (no valid sample) | 0/0 | 100/100 | 300/300 | 0 | |
 | `transaction_body` | `ROUND_TRIP` (hashed: `rawBody`; no valid sample today) | 0/0 | 100/100 | 300/300 | 0 | |
 | `transaction_input` | `DECODE_ONLY` (no encoder) | 31/50 | 50/50 | 198/200 | 0 | the 19 refused valid samples are indefinite-length |
-| `transaction_output` | `ROUND_TRIP` (`StockTxOut.encode`) | 19/26 | 74/74 | 293/300 | 0 | the 7 refused valid samples hold an indefinite-length `datum_option` |
+| `transaction_output` | `ROUND_TRIP` (`StockTxOut.encode`) | 26/26 | 74/74 | 294/300 | 0 | |
 | `transaction_witness_set` | `ROUND_TRIP` (hashed: `rawWitnessSet`; no valid sample today) | 0/0 | 100/100 | 300/300 | 0 | |
 | `value` | `ROUND_TRIP` (`MaryValueEncoder`) | 31/53 | 47/47 | 300/300 | 0 | CBD0: a coin of 2^63 or more re-encodes wrong (signed `long`) |
 | `voting_procedure` | `DECODE_ONLY` (no encoder) | 7/7 | 93/93 | 295/300 | 0 | |
@@ -254,31 +261,31 @@ and `HANG` are listed separately: 0 `CRASH`, 0 `HANG`.
 | `account_balance_interval` | `DECODE_ONLY` | 60/100 | - | 100/100 | 100/100 | 100/100 | 0 | `account_balance_interval must be a 2-element [lower, upper], got -1` (40): an indefinite-length array |
 | `account_balance_intervals` | `DECODE_ONLY` | 0/100 | - | 100/100 | 100/100 | 100/100 | 0 | 6176 keys are `credential`; W36 wants `reward_account` (d93c6546) so all 100 valid are refused; W35 flips this rule and the one above |
 | `auxiliary_data` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample |
-| `block` | `DECODE_ONLY` | 0/0 | 62/100 | 63/100 | 61/100 | 68/100 | 0 | the 162 `CRASH` entries cleared (T2-E, outer block array read as the era's record): 96 now REJECT as the reference does; 66 invalid samples (16 zap-0, 17 zap-1, 21 zap-2, 12 zap-3) now reach the body decoder and are ACCEPTED, a pre-existing leniency the crash hid (cause not triaged; recorded `UNTRIAGED`, each marked `exposed by T2-E` in `acknowledged/dijkstra/block.txt`). Reachability through BlockFetch of the old crash was never proven; a block the arity check refuses is reported as an undecodable block by `FetchedBlockVerifier` |
-| `block_body` | `DECODE_ONLY` | 53/100 | - | 72/100 | 69/100 | 58/100 | 0 | 47 valid refused for the outer array arity (`must be a definite 3- or 4-element array`); a transaction bean contains (`decoded() == false`) is production-ACCEPT: 32 valid samples read as agreement although the transaction was not decoded (ids in `reports/CBD-D-contained-valid-block-body.txt`) |
+| `block` | `DECODE_ONLY` | 0/0 | 62/100 | 68/100 | 69/100 | 73/100 | 0 | the 162 `CRASH` entries cleared (T2-E, outer block array read as the era's record): 96 now REJECT as the reference does; 66 invalid samples (16 zap-0, 17 zap-1, 21 zap-2, 12 zap-3) now reach the body decoder and are ACCEPTED, a pre-existing leniency the crash hid (cause not triaged; recorded `UNTRIAGED`, each marked `exposed by T2-E` in `acknowledged/dijkstra/block.txt`). Reachability through BlockFetch of the old crash was never proven; a block the arity check refuses is reported as an undecodable block by `FetchedBlockVerifier` |
+| `block_body` | `DECODE_ONLY` | 53/100 | - | 75/100 | 79/100 | 66/100 | 0 | 47 valid refused for the outer array arity (`must be a definite 3- or 4-element array`); a transaction bean contains (`decoded() == false`) is production-ACCEPT: 32 valid samples read as agreement although the transaction was not decoded (ids in `reports/CBD-D-contained-valid-block-body.txt`) |
 | `certificate` | `DECODE_ONLY` | 39/100 | - | 97/100 | 99/100 | 100/100 | 0 | refused inside `decodeCertificates`: `trailing bytes after transaction_body` (45), uint/text/null reads in pool metadata and relays |
 | `certificates` | `DECODE_ONLY` | 2/100 | - | 100/100 | 100/100 | 100/100 | 0 | same sites; `expected major type 4 but found major type 7` (37) |
 | `cost_models` | `ROUND_TRIP` | 100/100 | - | 0/100 | 0/100 | 0/100 | 0 | embedded as key 18 of a parameter-change update, verdict the wire path (which keeps it raw, so it accepts every zap sample); re-encoding `StockShapes.COST_MODELS`. `CostModels.decode` alone: valid 100/100, zap 300/300 (finding below) |
 | `credential` | `ROUND_TRIP` | 55/100 | - | 100/100 | - | - | 0 | `credential must be a 2-element [type, hash] ... got -1` (45): an indefinite-length array; re-encoding `StockShapes.CREDENTIAL` agrees on all 55 accepted |
-| `datum_option` | `DECODE_ONLY` | 50/100 | - | 87/100 | 54/100 | 58/100 | 0 | `datum_option must be a 2-element array, got -1` (50); 101 zap samples accepted |
+| `datum_option` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | the inline datum must be `#6.24` over bytes holding exactly one Plutus Data value (`TxPartGrammar`, T2-G) |
 | `drep` | `DECODE_ONLY` | 48/100 | - | 100/100 | - | - | 0 | `trailing bytes after transaction_body` (52) |
 | `gov_action` | `ROUND_TRIP` | 34/100 | - | 84/100 | 85/100 | 84/100 | 0 | `expected null (0xF6) but found 0xff` in the anchor/guardrail slot (65); re-encoding `StockShapes.GOV_ACTION` |
 | `header` | `ROUND_TRIP` | 0/0 | 0/100 | 23/100 | 38/100 | 59/100 | 0 | reject-only; bean accepts 280 of 400 samples the Haskell decoder rejects (no field size checks) |
 | `header_body` | `DECODE_ONLY` | 0/0 | 0/100 | 22/100 | 41/100 | 63/100 | 0 | reject-only; as `header` |
 | `native_script` | `DECODE_ONLY` | 73/100 | - | 45/100 | 69/100 | 75/100 | 0 | 27 valid refused through a witness set (16 array-item reads, 11 `unknown native_script tag 6`); 111 zap samples accepted |
-| `plutus_data` | `ROUND_TRIP` | 100/100 | - | 0/100 | 0/100 | 0/100 | 0 | bean keeps the datum bytes and validates nothing: every zap accepted |
+| `plutus_data` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample: the mapping goes through the envelope, so the Plutus Data gate of `TxPartGrammar` runs (T2-G) |
 | `proposal_procedure` | `ROUND_TRIP` | 41/100 | - | 75/100 | 74/100 | 88/100 | 0 | `expected null but found 0xff` in the anchor slot (52), unexpected break (7); re-encoding `StockShapes.PROPOSAL_PROCEDURE` |
 | `proposal_procedures` | `DECODE_ONLY` | 4/100 | - | 99/100 | 100/100 | 98/100 | 0 | `expected major type 4 but found major type 7` in `collectProposalScriptNeeds` (50) and the anchor slot |
 | `protocol_param_update` | `ROUND_TRIP` | 100/100 | - | 0/100 | 0/100 | 0/100 | 0 | verdict the wire path (`DijkstraTx.decodeTransaction` -> `Governance.fromTxBody`, `ConwayTx.java:668`), which keeps the update raw and accepts all 400; re-encoding `StockShapes.PPARAMS_UPDATE`. The enactment readers are a separate finding below |
-| `redeemers` | `DECODE_ONLY` | 75/100 | - | 28/100 | 22/100 | 24/100 | 0 | 226 zap samples accepted; 25 valid refused (`expected major type 4 but found major type 7` in `decodeRedeemers`); not `ROUND_TRIP` because `ScriptIntegrity.witnessPieces` (`ScriptIntegrity.java:216`), which cuts the container bytes from the raw witness set, is package-private to `ledger-conway` |
+| `redeemers` | `DECODE_ONLY` | 100/100 | - | 92/100 | 95/100 | 100/100 | 0 | the 13 zap samples accepted hold a redeemer index outside `Word32` or an indefinite redeemer tuple (not Plutus Data); not `ROUND_TRIP` because `ScriptIntegrity.witnessPieces` (`ScriptIntegrity.java:216`), which cuts the container bytes from the raw witness set, is package-private to `ledger-conway` |
 | `relay` | `ROUND_TRIP` | 56/100 | - | 53/100 | 90/100 | 100/100 | 0 | `expected null (0xF6) but found 0xff` in `readPoolMetadata` (44); also accepts an unknown relay tag (`decodeRelay` default arm, `ConwayTx.java:1260`); re-encoding `StockShapes.RELAY` |
 | `script` | `DECODE_ONLY` | 100/100 | - | 0/100 | 0/100 | 0/100 | 0 | `decodeReferenceScript` (`ConwayOutputCodec.java:207`) reads `[type, script]`, decodes a native script and returns `RefScript.NONE` on any `RuntimeException`; that catch is why all 300 zap samples are accepted |
 | `sub_transaction_body` | `DECODE_ONLY` | 0/100 | - | 100/100 | 100/100 | 100/100 | 0 | every valid refused, at the sub-body's input set (45), map key read (43), 2^63 validity-start slot (2), others |
 | `transaction` | `ROUND_TRIP` | 0/100 | - | 100/100 | 100/100 | 100/100 | 0 | every valid refused: at the input set decode (40), a map-key read (41+8), certificates (5), 2^63 fee (2), others |
 | `transaction_body` | `ROUND_TRIP` | 0/100 | - | 100/100 | 100/100 | 100/100 | 0 | as `transaction` |
 | `transaction_input` | `DECODE_ONLY` | 53/100 | - | 95/100 | 100/100 | - | 0 | `expected unsigned integer but found major type 7` at the key read after the input set (47) |
-| `transaction_output` | `ROUND_TRIP` | 69/100 | - | 82/100 | 98/100 | 96/100 | 0 | `datum_option must be a 2-element array, got -1` (31); re-encoding `StockTxOut.encode`, which agrees on all 69 accepted |
-| `transaction_witness_set` | `ROUND_TRIP` | 8/100 | - | 91/100 | 96/100 | 93/100 | 0 | refused at map-key (47+4) and array-item (34+1) reads; `unknown native_script tag 6` (5) |
+| `transaction_output` | `ROUND_TRIP` | 100/100 | - | 85/100 | 100/100 | 100/100 | 0 | `datum_option must be a 2-element array, got -1` (31); re-encoding `StockTxOut.encode`, which agrees on all 69 accepted |
+| `transaction_witness_set` | `ROUND_TRIP` | 100/100 | - | 50/100 | 65/100 | 71/100 | 0 | refused at map-key (47+4) and array-item (34+1) reads; `unknown native_script tag 6` (5) |
 | `value` | `ROUND_TRIP` | 54/100 | - | 100/100 | 100/100 | 100/100 | 0 | a coin of 2^63 or more re-encodes wrong (signed `long`) |
 | `voting_procedure` | `DECODE_ONLY` | 100/100 | - | 58/100 | 84/100 | 100/100 | 0 | agrees on every valid sample; 58 zap samples accepted |
 | `voting_procedures` | `DECODE_ONLY` | 3/100 | - | 100/100 | 100/100 | 100/100 | 0 | `unexpected break (0xFF) outside an indefinite-length item` in `collectVotingScriptNeeds` (97) |
