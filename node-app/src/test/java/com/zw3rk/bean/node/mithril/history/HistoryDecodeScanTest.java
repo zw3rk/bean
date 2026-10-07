@@ -341,6 +341,9 @@ class HistoryDecodeScanTest {
     assertEquals(1, r.exitCode());
     String[] f = findings().get(0).split("\t");
     assertEquals("block", f[3]);
+    assertTrue(
+        !f[5].equals("malformed Praos header") && !f[5].equals("malformed era block"),
+        "the message column carries more than the wrapper text: " + f[5]);
   }
 
   /**
@@ -357,6 +360,70 @@ class HistoryDecodeScanTest {
         .writeEncoded(hex("a0"))
         .writeEncoded(hex("80"))
         .toByteArray();
+  }
+
+  /** A chain of Babbage-arm blocks sealed with their real body hash, linked by header hash. */
+  private static byte[] babbageChunkOf(String[]... shapes) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    byte[] prev = null;
+    long slot = 100;
+    for (String[] shape : shapes) {
+      byte[] hash = new byte[32];
+      try {
+        hash =
+            com.zw3rk.bean.consensus.SegwitBlock.decode(
+                    babbageBlockOf(header(slot, prev, 0, hash), shape))
+                .computedBodyHash();
+      } catch (RuntimeException refused) {
+        // a body the grammar refuses keeps the zero hash: the refusal comes first
+      }
+      byte[] h = header(slot++, prev, 0, hash);
+      out.writeBytes(babbageBlockOf(h, shape));
+      prev = Blake2b.hash256(h);
+    }
+    return out.toByteArray();
+  }
+
+  private static byte[] babbageBlockOf(byte[] header, String[] shape) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(6)
+        .writeArrayHeader(5)
+        .writeEncoded(header)
+        .writeEncoded(hex(shape[0]))
+        .writeEncoded(hex(shape[1]))
+        .writeEncoded(hex("a0"))
+        .writeEncoded(hex("80"))
+        .toByteArray();
+  }
+
+  @Test
+  void aPreConwayTransactionTheGrammarRefusesIsExactlyOneFindingWithTheRealRefusal()
+      throws Exception {
+    Chunks c = new Chunks().put(0, babbageChunkOf(CLEAN, GRAMMAR, CLEAN));
+    var r = runner(c, null).run(0, 0);
+    assertEquals(1, r.findings(), findings().toString());
+    assertEquals(1, r.exitCode());
+    List<String> lines = findings();
+    assertEquals(1, lines.size(), lines.toString());
+    String[] f = lines.get(0).split("\t");
+    assertEquals("101", f[1]);
+    assertEquals("block", f[3]);
+    assertEquals("com.zw3rk.bean.cbor.CborException", f[4], lines.get(0));
+    assertTrue(f[6].startsWith("com.zw3rk.bean.cbor."), "first bean frame: " + f[6]);
+  }
+
+  @Test
+  void aPreConwayTransactionTheTypedDecodeRefusesIsOneFindingAndTheBlockIsCounted()
+      throws Exception {
+    Chunks c = new Chunks().put(0, babbageChunkOf(CLEAN, CONTAINED));
+    var r = runner(c, null).run(0, 0);
+    assertEquals(1, r.findings(), findings().toString());
+    String[] f = findings().get(0).split("\t");
+    assertEquals("101", f[1]);
+    assertEquals("0", f[3]);
+    assertEquals(2, r.byEra().get("babbage").blocks());
+    assertEquals(1, r.byEra().get("babbage").txs());
   }
 
   @Test

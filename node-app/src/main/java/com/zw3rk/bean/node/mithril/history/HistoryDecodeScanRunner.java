@@ -367,8 +367,18 @@ public final class HistoryDecodeScanRunner {
 
   private static String findingLine(
       long chunkNo, HistoryBlockDecode.Outcome o, HistoryBlockDecode.Finding f) {
-    Throwable t = f.cause();
-    String message = String.valueOf(t.getMessage()).replaceAll("[\\t\\r\\n]+", " ");
+    Throwable wrapper = f.cause();
+    // The decoders wrap the refusal (SegwitBlock, PraosHeader): report the root cause so findings
+    // from different rules stay distinguishable.
+    Throwable t = wrapper;
+    for (int depth = 0; t.getCause() != null && t.getCause() != t && depth < 16; depth++) {
+      t = t.getCause();
+    }
+    String message = String.valueOf(wrapper.getMessage());
+    if (t != wrapper) {
+      message += " <- " + t.getMessage();
+    }
+    message = message.replaceAll("[\\t\\r\\n]+", " ");
     if (message.length() > MAX_MESSAGE_CHARS) {
       message = message.substring(0, MAX_MESSAGE_CHARS) + "...";
     }

@@ -247,13 +247,15 @@ and from the same distribution. It keeps no block data and changes no decoder.
 
 ```
 nix develop -c gradle :node-app:installDist -PbeanCutSha=<40-hex commit>
-nix develop -c java -Xmx3g --enable-native-access=ALL-UNNAMED -Djava.io.tmpdir=<dir not cleaned> \
-  -cp 'node-app/build/install/node-app/lib/*' \
+nix develop -c java -Xmx3g -XX:-OmitStackTraceInFastThrow --enable-native-access=ALL-UNNAMED \
+  -Djava.io.tmpdir=<dir not cleaned> -cp 'node-app/build/install/node-app/lib/*' \
   com.zw3rk.bean.node.mithril.history.MithrilHistoryDecodeScanMain \
   --network mainnet --from-chunk 0 --to-chunk <N> --work-dir <dir> \
   --digests-url https://aggregator.release-mainnet.api.mithril.network/aggregator/artifact/cardano-database/digests
 ```
 
+Keep `-XX:-OmitStackTraceInFastThrow`: HotSpot otherwise drops the message and stack trace of a
+repeated implicit exception (an `ArrayIndexOutOfBoundsException` finding then shows frame `-`).
 Run it inside the Nix dev shell: the certificate check needs `libblst` (section 3). The arguments are
 the backfill's (`--network`, `--from-chunk`, `--to-chunk`, `--work-dir`, `--digests-file` /
 `--digests-url`, `--cdn-template`, `--fetch-threads`, `--aggregator`, `--genesis-hash`) except
@@ -292,9 +294,15 @@ the protocol-parameter-update or governance readers needs a fold replay as well.
 A block the decoder refuses is a finding on the block (`txIndex` = `block`); the scan goes on with
 the next block. A chunk whose framing the grammar refuses is re-framed item by item so that the
 refused block is named; a remainder that cannot be framed even structurally is one finding that
-carries the framing refusal ("chunk remainder cannot be framed ... the grammar refused it"). After the first refused item in a chunk the structural re-framing can end
-an item at a different place than the grammar does, so findings after the first one in the same
-chunk may be framing fallout. Fix and re-run the first one before trusting the rest.
+carries the framing refusal ("chunk remainder cannot be framed ... the grammar refused it").
+After the first refused item in a chunk the structural re-framing can end an item at a different
+place than the grammar does, so findings after the first one in the same chunk may be framing
+fallout. Fix and re-run the first one before trusting the rest.
+
+A finding line reports the ROOT cause: the decoders wrap a refusal (`SegwitBlock.decode` as
+"malformed era block", `PraosHeader`/`TPraosHeader` decode as "malformed ... header"), so the
+exception column is the class of the deepest cause, the message column is the wrapper message,
+then ` <- `, then the root message, and the frame column is the first bean frame of the root.
 
 Strict-wire posture: the scan reads `-Dcardano.bean.strict-wire.enforce` from its own JVM and
 prints it in the startup line (`strictWireEnforce=...`). Run the scan with the same
