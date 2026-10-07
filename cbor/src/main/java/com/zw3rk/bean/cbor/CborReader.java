@@ -430,6 +430,24 @@ public final class CborReader {
     skipValue0(false);
   }
 
+  /** Whether the next byte opens an indefinite-length string (0x5F or 0x7F); consumes nothing. */
+  boolean atIndefiniteStringHead() {
+    if (pos >= limit) {
+      return false;
+    }
+    int b = src.get(ValueLayout.JAVA_BYTE, pos) & 0xFF;
+    return b == 0x5F || b == 0x7F;
+  }
+
+  /**
+   * Consume exactly one Plutus {@code Data} value as upstream's decoder reads it ({@link
+   * PlutusDataGrammar}), in place, refusing a violation with a {@link CborException}. Package
+   * private: {@link TxPartGrammar} is the one caller.
+   */
+  void skipPlutusData() {
+    pos = PlutusDataGrammar.end(src, pos, limit);
+  }
+
   /**
    * {@link #skipValue()}, refusing an indefinite-length byte or text string anywhere in the item
    * with a {@link CborException}. This is what cardano-ledger-binary's {@code decodeBytes}, {@code

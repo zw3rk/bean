@@ -103,11 +103,20 @@ import java.util.Map;
  * decodeByteArray} / {@code decodeString} are definite-only there ({@code
  * Decoding/Decoder.hs:358-363, :1379-1384, :1555-1560} at {@code a8202cd7f3}). The decoder version
  * is the era's {@code eraProtVerLow} (9 for Conway), so the rule holds at protocol 9, 10 and 11
- * alike. Two positions are exempt and walked leniently: Plutus {@code Data} (witness-set key 4, a
- * redeemer's data), which takes the chunked form by plutus-core's own rules (each chunk at most 64
- * bytes; {@code data()} does not apply that bound, the plutus_data cluster owns it), and metadata
- * (the Shelley map form, element 0 of the list form, key 0 of the tag-259 map). The content of a
- * {@code #6.24} wrapper is not walked. {@link #normalize} never refuses.
+ * alike. Two kinds of position are exempt and walked leniently as to strings: Plutus {@code Data}
+ * (witness-set key 4, a redeemer's data, the content of an inline datum), which takes the chunked
+ * form by plutus-core's own rules, and metadata (the Shelley map form, element 0 of the list form,
+ * key 0 of the tag-259 map). {@link #normalize} never refuses.
+ *
+ * <h2>Plutus Data</h2>
+ *
+ * <p>At every decoder version, every element of witness-set key 4, every redeemer's data and the
+ * content of every inline datum must be one {@code Data} value as plutus-core's {@code decodeData}
+ * reads it ({@link PlutusDataGrammar}: no version gate, {@code fromPlainDecoder} drops the decoder
+ * version, {@code Plutus/Data.hs:99-103}), and an inline datum must be {@code #6.24} over a byte
+ * string holding exactly one such value ({@code Plutus/Data.hs:220-239}). The gate sits in the
+ * walk, so a wire transaction, a fetched or followed block, stored history and the forge all agree:
+ * a block holding such a part is refused as a block, as {@code decodeShelleyBlock} refuses it.
  */
 public final class TxPartGrammar {
 
@@ -523,8 +532,11 @@ public final class TxPartGrammar {
         case 5 -> {
           long n = r.readMapHeader();
           for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
-            if (key() == 1) {
+            long key = key();
+            if (key == 1) {
               value();
+            } else if (key == 2) {
+              datumOption();
             } else {
               typed();
             }
@@ -532,6 +544,47 @@ public final class TxPartGrammar {
         }
         default -> typed();
       }
+    }
+
+    /**
+     * {@code datum_option = [0, hash32 // 1, data]} of a post-Alonzo output (key 2). The inline arm
+     * is {@code decodeNestedCborBytes} then {@code decodeFull'} ({@code Plutus/Data.hs:220-239} at
+     * {@code a8202cd7f3}, {@code Binary/Decoding.hs:213-217, :238-240}): the item must be tag 24
+     * over a byte string, and the string's content exactly one Plutus {@code Data} value. The
+     * wrapper string is a typed string: definite only below decoder version 12 ({@code
+     * Decoding/Decoder.hs:358-363}), either form from 12. Every other shape is skipped as an item,
+     * the typed decoder refuses it. {@link #normalize} never refuses.
+     */
+    private void datumOption() {
+      if (any() || r.peekMajorType() != 4) {
+        typed();
+        return;
+      }
+      long n = r.readArrayHeader();
+      if ((n >= 0 && n < 2) || (n < 0 && r.atBreak()) || r.peekMajorType() != 0) {
+        rest(n, 0); // not [tag, x]: the typed decoder refuses it
+        return;
+      }
+      long tag = r.readUInt();
+      if (tag != 1 || (n < 0 && r.atBreak())) {
+        rest(n, 1); // [0, hash] or another arm
+        return;
+      }
+      if (r.peekMajorType() != 6) {
+        throw new Refused("inline datum is not #6.24(bytes): decodeNestedCborTag needs a tag");
+      }
+      if (r.readTag() != 24) {
+        throw new Refused("inline datum is not #6.24(bytes): decodeNestedCborTag needs tag 24");
+      }
+      if (r.peekMajorType() != 2) {
+        throw new Refused("inline datum is #6.24 over something that is not a byte string");
+      }
+      if (version < RECORD_FIELDS_INSIDE_VERSION && r.atIndefiniteStringHead()) {
+        throw new CborException(
+            "indefinite-length byte string must be a definite byte string (the #6.24 wrapper)");
+      }
+      PlutusDataGrammar.checkWhole(r.readByteString());
+      rest(n, 2);
     }
 
     /** {@code value = coin / [coin, multiasset]}: the pair is a record (Mary/Value.hs:306-318). */
@@ -758,7 +811,12 @@ public final class TxPartGrammar {
         if (key == 5) {
           redeemers();
         } else if (key == 4) {
-          data(); // [* plutus_data]: plutus-core's own decoder, chunked bytes at every version
+          // [* plutus_data]: plutus-core's own decoder at every version (TxDats, TxWits.hs:337-356)
+          if (any()) {
+            r.skipValue();
+          } else {
+            sequence(this::plutusData);
+          }
         } else {
           typed();
         }
@@ -799,8 +857,8 @@ public final class TxPartGrammar {
      * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:289-295} at {@code
      * a8202cd7f3}, {@code :296-302} at {@code d93c6546}). The gate lives in the walk, which runs at
      * the true decoder version of every boundary, so a block that carries the form below 12 is
-     * refused as a block. {@link #normalize} never refuses. The list-form redeemer is a record of
-     * 4 read by {@code decodeRecordNamed} at every version.
+     * refused as a block. {@link #normalize} never refuses. The list-form redeemer is a record of 4
+     * read by {@code decodeRecordNamed} at every version.
      */
     private void fieldsThenRest(int exUnitsAt, boolean tupleOfTwo) {
       if (r.peekMajorType() != 4) {
@@ -817,7 +875,7 @@ public final class TxPartGrammar {
         if (i == exUnitsAt) {
           record(2, this::skip, this::skip);
         } else if (i == exUnitsAt - 1) {
-          data(); // the redeemer's plutus_data
+          plutusData(); // the redeemer's data (TxWits.hs:574-600)
         } else {
           typed();
         }
@@ -830,9 +888,9 @@ public final class TxPartGrammar {
     private void auxiliaryData() {
       int major = r.peekMajorType();
       if (major == 4) {
-        record(2, this::data, this::skip); // [metadata, native scripts]
+        record(2, this::metadatum, this::skip); // [metadata, native scripts]
       } else if (major == 5) {
-        data(); // Shelley metadata: decodeMetadatum reads chunked strings at every version
+        metadatum(); // Shelley metadata: decodeMetadatum reads chunked strings at every version
       } else if (major == 6) {
         long tag = r.readTag();
         if (tag != 259 || r.peekMajorType() != 5) {
@@ -842,7 +900,7 @@ public final class TxPartGrammar {
         long n = r.readMapHeader();
         for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
           if (key() == 0) {
-            data(); // metadata
+            metadatum(); // metadata
           } else {
             typed(); // native scripts, Plutus script bytes
           }
@@ -853,13 +911,24 @@ public final class TxPartGrammar {
     }
 
     /**
-     * Skip one item whose strings upstream does not read with {@code decodeBytes} / {@code
-     * decodeString}: Plutus {@code Data} ({@code Plutus/Data.hs:99-103}), which follows
-     * plutus-core's own rules (each chunk at most 64 bytes; this skip does not apply that bound,
-     * the plutus_data cluster owns it), and a metadatum ({@code Metadata.hs:154-185}).
+     * Skip one metadatum ({@code Metadata.hs:154-185}), which takes the chunked string form at
+     * every version.
      */
-    private void data() {
+    private void metadatum() {
       r.skipValue();
+    }
+
+    /**
+     * One Plutus {@code Data} value ({@code Plutus/Data.hs:99-103}): plutus-core's own decoder,
+     * {@link PlutusDataGrammar}, at every version (no gate; {@code fromPlainDecoder} drops the
+     * decoder version). Read in place. {@link #normalize} skips it as an item, never refusing.
+     */
+    private void plutusData() {
+      if (any()) {
+        r.skipValue();
+      } else {
+        r.skipPlutusData();
+      }
     }
 
     /**
