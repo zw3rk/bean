@@ -17,11 +17,14 @@
 package com.zw3rk.bean.node.leios;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
+import com.zw3rk.bean.crypto.sodium.Bls12381;
 import com.zw3rk.bean.ledger.conway.DijkstraCertificateSlots;
 import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
@@ -99,6 +102,62 @@ final class Regression_dijkstra_certificate_signature_point_checked_at_boot {
     Arrays.fill(notAPoint, (byte) 0x5a);
     assertThrows(IllegalStateException.class, () -> decode(notAPoint));
     assertThrows(IllegalStateException.class, () -> decode(new byte[48]));
+  }
+
+  /** Compressed x = 4: {@code x^3 + 4 = 68} is a square, so the point is on the curve E(Fp). */
+  private static final byte[] ON_CURVE_NOT_IN_SUBGROUP = compressedSmallX(4);
+
+  /** Compressed x = 1: {@code x^3 + 4 = 5} is not a square mod p, so no point has this x. */
+  private static final byte[] NOT_ON_CURVE = compressedSmallX(1);
+
+  private static byte[] compressedSmallX(int x) {
+    byte[] point = new byte[48];
+    point[0] = (byte) 0x80; // compressed, finite, y sign clear
+    point[47] = (byte) x;
+    return point;
+  }
+
+  /**
+   * (-) A point on the curve but outside the prime-order subgroup, and an x that is on no curve
+   * point: both are refused through the admission decoder, each for its own backend reason (the
+   * cofactor point passes {@code blst}'s uncompress and fails the subgroup test).
+   */
+  @Test
+  void anOffSubgroupPointAndAnOffCurveXAreRefusedForTheirOwnReason() {
+    var subgroup =
+        assertThrows(
+            IllegalArgumentException.class, () -> Bls12381.g1Uncompress(ON_CURVE_NOT_IN_SUBGROUP));
+    assertTrue(subgroup.getMessage().contains("not in subgroup"), subgroup.getMessage());
+    var offCurve =
+        assertThrows(IllegalArgumentException.class, () -> Bls12381.g1Uncompress(NOT_ON_CURVE));
+    assertTrue(offCurve.getMessage().contains("uncompress failed"), offCurve.getMessage());
+    assertThrows(IllegalStateException.class, () -> decode(ON_CURVE_NOT_IN_SUBGROUP));
+    assertThrows(IllegalStateException.class, () -> decode(NOT_ON_CURVE));
+  }
+
+  /** (-) A bad point is {@code false}: the backend's {@code IllegalArgumentException}. */
+  @Test
+  void aBadPointIsNotAG1Point() {
+    assertFalse(
+        LeiosPopVerifier.isG1Point(
+            new byte[48],
+            b -> {
+              throw new IllegalArgumentException("bad point");
+            }));
+  }
+
+  /** (+) A backend fault is not a verdict on the point: it propagates and is not "not G1". */
+  @Test
+  void aBackendFaultPropagatesAndIsNotReportedAsABadPoint() {
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            LeiosPopVerifier.isG1Point(
+                GENERATOR,
+                b -> {
+                  throw new IllegalStateException("backend fault");
+                }));
+    assertTrue(LeiosPopVerifier.isG1Point(GENERATOR));
   }
 
   /** (+) The point at infinity and the generator decode: upstream admits both. */

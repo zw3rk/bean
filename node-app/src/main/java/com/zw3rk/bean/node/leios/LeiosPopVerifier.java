@@ -56,10 +56,22 @@ public final class LeiosPopVerifier {
    * ({@code SodiumBlsVote.validG1} would refuse it, so it is not used here).
    */
   static boolean isG1Point(byte[] compressed48) {
+    return isG1Point(compressed48, Bls12381::g1Uncompress);
+  }
+
+  /**
+   * As {@link #isG1Point(byte[])} over an injected backend call. Only the backend's verdict on the
+   * bytes, {@link IllegalArgumentException}, means "not a point". Anything else is a backend fault
+   * ({@code Bls12381}'s {@code rethrow} wraps a non-runtime {@code Throwable} in {@link
+   * IllegalStateException}), so it propagates: a fault must not refuse a valid block as "not a G1
+   * point".
+   */
+  static boolean isG1Point(
+      byte[] compressed48, java.util.function.Function<byte[], byte[]> uncompress) {
     try {
-      Bls12381.g1Uncompress(compressed48);
+      uncompress.apply(compressed48);
       return true;
-    } catch (RuntimeException e) {
+    } catch (IllegalArgumentException e) {
       return false;
     }
   }
