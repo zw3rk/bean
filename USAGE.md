@@ -32,17 +32,20 @@ Off-box history backfill (never on a producer; about 56 GB download on mainnet):
 
 ```
 nix develop -c gradle :node-app:installDist -PbeanCutSha=<40-hex commit>
-java -Xmx3g -cp 'node-app/build/install/node-app/lib/*' \
+java -Xmx6g -cp 'node-app/build/install/node-app/lib/*' \
   com.zw3rk.bean.node.mithril.history.MithrilHistoryBackfillMain \
   --network mainnet --from-chunk 0 --to-chunk <N> --work-dir <dir> \
   --digests-file <certified digests list JSON>      # or --digests-url <url>
   [--aggregator <url>]   # certifies the list; default: the network's public aggregator
-  [--fetch-threads 8]    # archives fetched in parallel (1 = one at a time); needs -Xmx3g (see runbook)
-  [--per-range-fsync]    # old behaviour: every 15-block range durable on its own (slow in Byron)
+  [--fetch-threads 8]    # default and fast path; 1 = one at a time, a BACKUP for diagnosis
+  [--per-range-fsync]    # BACKUP for diagnosis: every 15-block range durable on its own (slow)
+  [--fetch-retry-minutes 30]  # retry a network-class fetch failure up to n minutes (0 = off)
 ```
 
 The tool fetches up to `--fetch-threads` archives ahead of the chunk it is processing and commits
-the range store once per chunk. Add `-Dcardano.bean.mithril.metrics.timers.enabled=true` for a
+the range store once per chunk. The fast path is the default for both tools (8 fetch threads, one commit per
+chunk); the whole of mainnet took about 2 h 21 min with `-Xmx6g` (the live set reached 2.9 GB; `-Xmx3g` is too
+low). Add `-Dcardano.bean.mithril.metrics.timers.enabled=true` for a
 per-phase timer table at the end and a progress line (marginal chunks/s) every 60 s. Measured
 numbers and the memory bound: `lode/runbooks/mithril-full-signer.md` section 3.
 
@@ -50,7 +53,7 @@ History decode scan (off-box; the deploy gate that replays stored history agains
 decoders; keeps no block data; same trust and flags as the backfill, minus `--per-range-fsync`):
 
 ```
-java -Xmx3g -XX:-OmitStackTraceInFastThrow --enable-native-access=ALL-UNNAMED \
+java -Xmx6g -XX:-OmitStackTraceInFastThrow --enable-native-access=ALL-UNNAMED \
   -Djava.io.tmpdir=<dir not cleaned> -cp 'node-app/build/install/node-app/lib/*' \
   com.zw3rk.bean.node.mithril.history.MithrilHistoryDecodeScanMain \
   --network mainnet --from-chunk <A> --to-chunk <B> --work-dir <dir> \

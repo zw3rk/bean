@@ -89,7 +89,7 @@ distribution):
 
 ```
 nix develop -c gradle :node-app:installDist -PbeanCutSha=<40-hex commit>   # see root build.gradle.kts
-java -Xmx3g -cp 'node-app/build/install/node-app/lib/*' \
+java -Xmx6g -cp 'node-app/build/install/node-app/lib/*' \
   com.zw3rk.bean.node.mithril.history.MithrilHistoryBackfillMain \
   --network mainnet --from-chunk 0 --to-chunk <N> --work-dir /path/to/work \
   --digests-file /path/to/digests.json
@@ -129,8 +129,10 @@ chunks 225-253 (11 of 14 samples in the download), so 8 threads are about 7 time
 (a plain `curl` of 8 Shelley archives in parallel took 5 s against 4.2 s each one at a time:
 `logs/s3a-shelley-download-scaling.txt`). Later chunks are larger; the remaining cost is the
 download volume (about 56 GB) over the link, which this tool no longer serialises. The full-mainnet
-time is therefore a projection, not a measurement: expect it to be bounded by the link and the CDN
-(order of 2 hours at the rate above, instead of 11+ hours), and read the progress line, whose rate is
+time is measured (plan `2026-10-04-mithril-full-signer-implementation.md` section 13): about 2 h 21 min
+of running time for chunks 0..9242 (99 min for 0..5378, 42 min for 5379..9242), instead of 11+ hours; the
+last leg ran at 1,613 blocks/s and 24.7 MB/s uncompressed and is bound by download and unpack (15,985 s
+summed over 8 threads against 915 s of block decode and 99 s of fsync). Read the progress line, whose rate is
 the MARGINAL chunks/s over the last 60 s. If the progress line shows `fetch wait` dominating, raise
 `--fetch-threads`; if the table shows decode or append dominating, the CDN is no longer the limit.
 
@@ -140,12 +142,27 @@ next one is not started while 512 MiB of completed chunks wait (`PREFETCH_BUFFER
 bound is soft: the size of a chunk is known only when it completes, so up to `threads - 1` fetches
 already running can add to it. Heap use, typical mainnet chunk (25 MB unpacked): the buffer plus 8
 fetches that each hold their three files twice for a moment, plus the consumer's copies, about 1.2
-GiB. Worst case, every running fetch at the documented 128 MiB chunk bound: about 4.5 GiB. Run with
-`-Xmx3g` (the default 8 threads) and lower `--fetch-threads` if the heap is smaller; the peak heap was
-not measured, these figures come from the code. Temporary disk: each running fetch unpacks its
+GiB. Worst case, every running fetch at the documented 128 MiB chunk bound: about 4.5 GiB. MEASURED on the full
+mainnet backfill (plan section 13): the live set after GC reached 2.9 GB and the heap peaked at the 6 GB limit
+that was set, so `-Xmx3g` is too low for chunks 2,500 to 4,500. Run BOTH tools (backfill and decode scan) with
+`-Xmx6g` at the default 8 threads, and lower `--fetch-threads` only if the heap must be smaller. Temporary disk: each running fetch unpacks its
 archive under `java.io.tmpdir` and removes it at once, so the pre-flight asks for `--fetch-threads`
 times 128 MiB (1 GiB at the default). Every temporary directory is removed on success, on failure and
 on close (`PrefetchingChunkSourceTest.everyTempDirIsRemovedOnSuccessFailureAndClose`).
+
+Fast path is the default (owner directive, 2026-10-07: "the fast path is always the default, the slow path only a
+backup"). Both tools start with 8 fetch threads and, in the backfill, one range-store commit per chunk
+(`MithrilHistoryBackfillMain.DEFAULT_FETCH_THREADS`; `perRangeFsync` is false unless `--per-range-fsync` is given;
+`RetryingChunkSourceTest.bothToolsDefaultToTheFastPathAndTheRetryIsOnByDefault`). `--fetch-threads 1` and
+`--per-range-fsync` are a BACKUP for diagnosis: use them only to isolate a fault, never for a real run.
+
+Bounded retry of a fetch failure: `MithrilCdnClient` retries a few times with a short backoff. A failure that
+outlasts that (the live run stopped for 5.5 h on one `Connection reset`) is retried by `RetryingChunkSource`, in
+both tools, for up to `--fetch-retry-minutes` of wall-clock time per chunk (default 30; 0 turns it off), with a
+doubling backoff from 5 s to 60 s and a `WARNING` line on every attempt. Only network-class failures are retried:
+socket errors (reset, refused, timeout), HTTP timeouts, name resolution, a stream cut short, a TLS transport error
+that is not a certificate rejection, and an HTTP 5xx. A 4xx, a corrupt archive, a digest mismatch and a
+verification failure of the digest list are never retried (the retry sits below the certified-digests gate).
 
 Crash safety of the batch commit (default; `--per-range-fsync` turns it off): the range store is
 made durable once per chunk, after that chunk's appends and digest append and before the cursor is
@@ -169,8 +186,9 @@ Arguments (`MithrilHistoryBackfillMain.parseArgs`):
 | `--digests-file` / `--digests-url` | The certified digests list (JSON). Fetched with a 2 min timeout and a 64 MiB cap, no redirects. About 3.2 MB on mainnet. |
 | `--cdn-template` | Archive URL with `{immutable_file_number}`. Default is built in for mainnet only (`MithrilCdnClient.MAINNET_URL_TEMPLATE`). Other networks need it explicitly. |
 | `--genesis-hash` | Hex of the configured genesis hash. Default built in for mainnet only (`GenesisAnchors`). Other networks need it explicitly. |
-| `--fetch-threads` | Archives fetched in parallel, 1 to 64, default 8. 1 is the old one-at-a-time behaviour. Needs `-Xmx3g` at 8 (see the bound above). |
-| `--per-range-fsync` | Make every 15-block range durable on its own (the behaviour before S3a). Default: one durable commit per chunk. |
+| `--fetch-threads` | Archives fetched in parallel, 1 to 64, default 8 (the fast path). 1 is the old one-at-a-time behaviour, a BACKUP for diagnosis. Use `-Xmx6g` at 8 (see the bound above). |
+| `--per-range-fsync` | BACKUP, for diagnosis: make every 15-block range durable on its own (the behaviour before S3a). Default: one durable commit per chunk. |
+| `--fetch-retry-minutes` | Wall-clock window for retrying one chunk's network-class fetch failure, 0 to 1440, default 30; 0 = off. A verification failure is never retried. |
 | `--aggregator` | The Mithril aggregator that certifies the digest list. Default: the public aggregator of `--network` (`CertifiedRoots.defaultAggregator`: `release-mainnet`, `release-preprod`, `pre-release-preview`). |
 
 Inputs and trust: the digests list must be the certified one, and the tool now checks it
@@ -247,7 +265,7 @@ and from the same distribution. It keeps no block data and changes no decoder.
 
 ```
 nix develop -c gradle :node-app:installDist -PbeanCutSha=<40-hex commit>
-nix develop -c java -Xmx3g -XX:-OmitStackTraceInFastThrow --enable-native-access=ALL-UNNAMED \
+nix develop -c java -Xmx6g -XX:-OmitStackTraceInFastThrow --enable-native-access=ALL-UNNAMED \
   -Djava.io.tmpdir=<dir not cleaned> -cp 'node-app/build/install/node-app/lib/*' \
   com.zw3rk.bean.node.mithril.history.MithrilHistoryDecodeScanMain \
   --network mainnet --from-chunk 0 --to-chunk <N> --work-dir <dir> \
