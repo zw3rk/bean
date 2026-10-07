@@ -35,14 +35,16 @@ import java.util.concurrent.atomic.AtomicReference;
  *       libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:710-734}). The
  *       record is a definite 2-array, or an indefinite array closed after two items ({@code
  *       Decoder.hs:690-699}). The signers are a byte string, definite or indefinite with the chunks
- *       concatenated ({@code decodeBytes} at version 12, {@code Decoder.hs:358-363}), of at most
- *       {@value #MAX_SIGNER_BYTES} bytes: {@code maxLeiosCertSignersBytes = (maxLeiosCommitteeSize
- *       + 7) / 8} with {@code maxLeiosCommitteeSize = 2^16} (cardano-base {@code
- *       cardano-crypto-leios/src/Cardano/Crypto/Leios.hs:176-179}). The signature is {@code
- *       SigDSIGN LeiosDSIGN}, {@code decodeFixedSized} ({@code Decoder.hs:365-366}) of a byte
- *       string, again definite or indefinite; {@code LeiosDSIGN = BLS12381MinSigDSIGN}, whose
- *       signature is a compressed G1 point of {@value #SIGNATURE_BYTES} bytes ({@code
- *       cardano-crypto-class/src/Cardano/Crypto/DSIGN/BLS12381/Internal.hs}, {@code
+ *       concatenated: the {@code BitField} decoder is {@code BitField <$> decCBOR} ({@code
+ *       DecCBOR.hs:715-716}) over {@code DecCBOR Prim.ByteArray} ({@code DecCBOR.hs:437-438}),
+ *       which is {@code decodeByteArray} ({@code Decoder.hs:1379-1385}); at most {@value
+ *       #MAX_SIGNER_BYTES} bytes: {@code maxLeiosCertSignersBytes = (maxLeiosCommitteeSize + 7) /
+ *       8} with {@code maxLeiosCommitteeSize = 2^16} (cardano-base {@code
+ *       cardano-crypto-leios/src/Cardano/Crypto/Leios.hs:176-177} at {@code fbfb3f05d}). The
+ *       signature is {@code SigDSIGN LeiosDSIGN}, {@code decodeFixedSized} ({@code
+ *       Decoder.hs:365-366}) of a byte string, again definite or indefinite; {@code LeiosDSIGN =
+ *       BLS12381MinSigDSIGN}, whose signature is a compressed G1 point of {@value #SIGNATURE_BYTES}
+ *       bytes ({@code cardano-crypto-class/src/Cardano/Crypto/DSIGN/BLS12381/Internal.hs}, {@code
  *       FixedSizeCodec}, {@code FixedSize = CompressedPointSize (DualCurve curve)}).
  *   <li><b>Peras slot</b> — {@code null} or a {@code PerasCert}, a {@code newtype} over {@code
  *       ByteArray} with a derived {@code DecCBOR} ({@code Internal.hs:222-224}): a byte string,
@@ -64,7 +66,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p><b>With no check installed the point is not verified, and that is logged once</b> — fail-open,
  * deliberately and for the D-POP reason: a fail-closed default would turn one unwired process into
  * a refusal of every certificate on chain, which stops the follow. Only the size and the shape are
- * enforced there.
+ * enforced there. Only {@code BootConfigStage} installs it: the replay and bench mains ({@code
+ * MultiEraStakingReplay}, {@code ParallelSettledReplay}) and the dataset test JVM run without it,
+ * as they read blocks the live path has already admitted or a corpus whose certificates are all
+ * valid G1 points.
  *
  * <p>Both readers throw {@link IllegalStateException} naming the slot, the same refusal a bad
  * transaction-array shape gets in {@link ConwayBlockBody#decodeNonSegregated(byte[], int)}. The
