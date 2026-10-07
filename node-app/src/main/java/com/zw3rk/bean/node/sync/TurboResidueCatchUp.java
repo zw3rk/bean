@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.function.Consumer;
 import java.util.function.LongUnaryOperator;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -57,6 +58,24 @@ public final class TurboResidueCatchUp {
   private static final System.Logger LOG =
       System.getLogger(TurboResidueCatchUp.class.getName());
 
+  /**
+   * What bounds and observes a run (review R1, R5, R6 of the fast-sync plan). {@link #NONE} is the
+   * old behaviour, kept for the tests that drive the engine alone.
+   *
+   * @param stopReason returns a reason (shutdown, budget) once the run must stop, else null
+   * @param minPeers the number of distinct peers that must answer the tip probe; below it the run
+   *     does not start
+   * @param probeDeadlineMillis the deadline of every probe and every boundary confirmation
+   * @param quorumTipSink told each quorum tip before any block of the pass is stored (R1)
+   */
+  public record Guards(
+      Supplier<String> stopReason,
+      int minPeers,
+      long probeDeadlineMillis,
+      Consumer<Tip> quorumTipSink) {
+    public static final Guards NONE = new Guards(() -> null, 1, 15_000L, tip -> {});
+  }
+
   /** Configuration for one snapshot-residue catch-up. */
   public record Config(
       List<FromGenesisSync.Peer> peers,
@@ -65,7 +84,41 @@ public final class TurboResidueCatchUp {
       int unitSize,
       int fetchConnections,
       long securityParam,
-      int maxPasses) {
+      int maxPasses,
+      Guards guards) {
+
+    /** The engine alone, without guards (the form the engine tests use). */
+    public Config(
+        List<FromGenesisSync.Peer> peers,
+        long networkMagic,
+        long byronSlotsPerEpoch,
+        int unitSize,
+        int fetchConnections,
+        long securityParam,
+        int maxPasses) {
+      this(
+          peers,
+          networkMagic,
+          byronSlotsPerEpoch,
+          unitSize,
+          fetchConnections,
+          securityParam,
+          maxPasses,
+          Guards.NONE);
+    }
+
+    /** The same configuration with {@code guards}. */
+    public Config withGuards(Guards g) {
+      return new Config(
+          peers,
+          networkMagic,
+          byronSlotsPerEpoch,
+          unitSize,
+          fetchConnections,
+          securityParam,
+          maxPasses,
+          g);
+    }
 
     /** Sensible defaults keyed off the network's security parameter and the caller's peer set. */
     public static Config forNetwork(
@@ -80,8 +133,20 @@ public final class TurboResidueCatchUp {
     }
   }
 
-  /** The outcome of a catch-up: whether turbo ran, and the block height it handed off at. */
-  public record Result(boolean ran, long snapshotBlockNo, long handoffBlockNo, long blocksStored) {}
+  /**
+   * The outcome of a catch-up: whether turbo ran, the block height it handed off at, and, when the
+   * run ended early or did not start, the reason ({@link SettledCatchUpMetrics.Reason}) or null.
+   */
+  public record Result(
+      boolean ran,
+      long snapshotBlockNo,
+      long handoffBlockNo,
+      long blocksStored,
+      String fallbackReason) {
+    public Result(boolean ran, long snapshotBlockNo, long handoffBlockNo, long blocksStored) {
+      this(ran, snapshotBlockNo, handoffBlockNo, blocksStored, null);
+    }
+  }
 
   /** A peer paired with the tip it reported on the last probe (for the fresh-peer filter). */
   private record PeerTip(FromGenesisSync.Peer peer, Tip tip) {}
@@ -367,6 +432,14 @@ public final class TurboResidueCatchUp {
         // closing on the way out
       }
     }
+  }
+
+  /**
+   * Whether a strict majority of the peers that answered the last tip probe hold the block at {@code
+   * boundary} (review R2). Seam version: always true.
+   */
+  public boolean confirmBoundary(Point boundary) {
+    return true;
   }
 
   /** The peer set this catch-up will use (for logging / callers). */

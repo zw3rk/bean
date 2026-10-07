@@ -102,6 +102,37 @@ public final class TurboResidueNonceCheckpoint {
       EpochSchedule epochs,
       long stabilityWindow,
       Path checkpointFile) {
+    return writeAtHandoff(
+        chainDb,
+        seedNonces,
+        seedEpoch,
+        seedOcert,
+        seedPointHash,
+        seedBlockNo,
+        epochs,
+        stabilityWindow,
+        checkpointFile,
+        folded -> true);
+  }
+
+  /**
+   * As above, and nothing is written unless {@code confirm} accepts the folded checkpoint. The
+   * settled catch-up stage passes a comparison with the state of its validating validator (the one
+   * that verified every header with real crypto): the two folds must agree on η, the epoch and the
+   * op-cert counters, else a checkpoint that differs from the validated state would seed the
+   * follower.
+   */
+  public static Optional<PraosNonceCheckpoint> writeAtHandoff(
+      ChainDb chainDb,
+      PraosNonces seedNonces,
+      long seedEpoch,
+      Map<String, Long> seedOcert,
+      byte[] seedPointHash,
+      long seedBlockNo,
+      EpochSchedule epochs,
+      long stabilityWindow,
+      Path checkpointFile,
+      java.util.function.Predicate<PraosNonceCheckpoint> confirm) {
     Optional<StoredBlock> tipOpt = chainDb.tip();
     if (tipOpt.isEmpty()) {
       return Optional.empty(); // nothing stored — the follower catches up the whole gap serially
@@ -173,6 +204,16 @@ public final class TurboResidueNonceCheckpoint {
             folder.currentEpoch(),
             folder.praosNonces(),
             folder.opcertCountersSnapshot());
+    if (!confirm.test(checkpoint)) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[turbo-residue] REFUSING the multi-peer nonce checkpoint at slot %d: it differs from"
+                  + " the state of the validating validator — writing nothing, the follower"
+                  + " re-derives η from the snapshot.",
+              tip.slotNo()));
+      return Optional.empty();
+    }
     checkpoint.writeTo(checkpointFile); // atomic temp + ATOMIC_MOVE
 
     // Durability self-verify: re-read and confirm the checkpoint landed at the handoff. A torn

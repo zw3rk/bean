@@ -1,0 +1,278 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.sync;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
+import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.node.ReorgCoordinator;
+import com.zw3rk.bean.storage.ChainDb;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.function.Supplier;
+
+/**
+ * The {@link SyncStore} of the settled catch-up stage (lode/plan/2026-10-07-fast-sync-node-default.md,
+ * sections 3.3 and 3.4). It replaces {@link ResidueLedgerStore} on the node path.
+ *
+ * <p><b>One path, one set of checks.</b> The stage changes only how blocks arrive: the fetch engine
+ * ({@link TurboResidueCatchUp}) delivers them in order and in parallel. This store then does what the
+ * follower does, with the follower's own instances (they come in through {@link Checks}), per
+ * in-order batch:
+ *
+ * <ol>
+ *   <li>the chain link of every block onto the previous one (nothing is stored out of order);
+ *   <li>the body check against the header of the same block ({@link Checks#body});
+ *   <li>the header check in order ({@link Checks#header}), so η is evolved by a validating validator;
+ *   <li>the boundary of the batch is confirmed by (slot, hash) with a strict majority of the probed
+ *       peers ({@link BoundaryConfirmer}, review R2);
+ *   <li>the ledger judge over the whole batch, synchronously, in every posture the gate has ({@link
+ *       Checks#ledger}; review R3: judged blocks equal stored blocks, nothing is dropped);
+ *   <li>store then fold, block by block, through the follower's own store-then-apply ({@link
+ *       Checks#applier}), which rolls the store back to the parent when the fold throws.
+ * </ol>
+ *
+ * A failed check ends the stage <em>before</em> the block is stored; the follower then continues from
+ * the last stored block, in its own posture. The stage never writes ledger state through any path but
+ * {@link Checks#applier}. A refusal is a {@link Refusal} with a reason from {@link
+ * SettledCatchUpMetrics.Reason}. An {@link Error} is not a refusal: it ends the boot loudly.
+ *
+ * <p>Closes the findings named in {@code DEFECTS.md} (D1: no nonce is folded before a refusal, the
+ * store holds no nonce) and the plan's V1 to V9: no second decoder, a body commitment, header
+ * validation, phase-1 and phase-2 through the follower's gate, one fold path.
+ *
+ * <p>Not thread-safe: driven from the single {@link FromGenesisSync} store thread.
+ */
+public final class SettledCatchUpStore implements SyncStore {
+
+  /** Verify a fetched block against the header of the same block. Throws on refusal. */
+  @FunctionalInterface
+  public interface BodyCheck {
+    void verify(byte[] eraTaggedBlock, BlockHeader header);
+  }
+
+  /** Verify one header in chain order, evolving the validator it belongs to. Throws on refusal. */
+  @FunctionalInterface
+  public interface HeaderCheck {
+    void verify(BlockHeader header);
+  }
+
+  /** Judge a whole batch synchronously. Throws on refusal. A gate that is off is {@code null}. */
+  @FunctionalInterface
+  public interface LedgerJudge {
+    void judge(List<ReorgCoordinator.ForkBlock> batch);
+  }
+
+  /** Store a block and fold it into the composed sink, rolling the store back if the fold throws. */
+  @FunctionalInterface
+  public interface Applier {
+    void apply(ChainDb.Block block, LedgerPoint point, byte[] raw);
+  }
+
+  /** Whether a strict majority of the probed peers hold the block at this point. */
+  @FunctionalInterface
+  public interface BoundaryConfirmer {
+    boolean confirm(Point boundary);
+  }
+
+  /** The follower's checks and fold, as the stage runs them. {@code body}, {@code header} and {@code ledger} may be null where a posture has none. */
+  public record Checks(BodyCheck body, HeaderCheck header, LedgerJudge ledger, Applier applier) {}
+
+  /** A refusal that ends the stage. {@link #reason()} is a {@link SettledCatchUpMetrics.Reason}. */
+  public static final class Refusal extends ProtocolException {
+    private final String reason;
+
+    public Refusal(String reason, String message) {
+      super(message);
+      this.reason = reason;
+    }
+
+    public Refusal(String reason, String message, Throwable cause) {
+      super(message, cause);
+      this.reason = reason;
+    }
+
+    public String reason() {
+      return reason;
+    }
+  }
+
+  private final ChainDb chainDb;
+  private final Point snapshotPoint;
+  private final Checks checks;
+  private final BoundaryConfirmer confirmer;
+  private final Supplier<String> stopReason;
+  private final Runnable heartbeat;
+
+  // The header hash of the last block stored: the continuity anchor. Seeded from the ChainDb tip on a
+  // resume, else the snapshot hash, so the first block must link onto S.
+  private byte[] lastHash;
+  private long storedBlocks;
+  private long judgedBlocks;
+  private long chainLinkViolations;
+  private long bodyRefusals;
+  private long headerRefusals;
+  private long ledgerRefusals;
+
+  /**
+   * @param stopReason returns a reason (for example {@code shutdown} or {@code budget}) once the
+   *     stage must stop, else {@code null}; read once per batch
+   * @param heartbeat runs once per batch before it is checked (the stage uses it to keep the
+   *     network-tip observation fresh, review R1)
+   */
+  public SettledCatchUpStore(
+      ChainDb chainDb,
+      Point snapshotPoint,
+      Checks checks,
+      BoundaryConfirmer confirmer,
+      Supplier<String> stopReason,
+      Runnable heartbeat) {
+    this.chainDb = chainDb;
+    this.snapshotPoint = snapshotPoint;
+    this.checks = checks;
+    this.confirmer = confirmer;
+    this.stopReason = stopReason;
+    this.heartbeat = heartbeat;
+    byte[] anchor = snapshotPoint == null || snapshotPoint.isOrigin() ? null : snapshotPoint.hash();
+    this.lastHash = chainDb.tip().map(b -> b.hash()).orElse(anchor);
+  }
+
+  @Override
+  public Optional<Point> resumePoint() {
+    return chainDb
+        .tip()
+        .map(b -> Point.at(b.slotNo(), b.hash()))
+        .or(() -> Optional.ofNullable(snapshotPoint));
+  }
+
+  @Override
+  public void applyAndStore(List<byte[]> eraTaggedBlocks) {
+    List<Meta> metas = new ArrayList<>(eraTaggedBlocks.size());
+    for (byte[] block : eraTaggedBlocks) {
+      metas.add(decodeMeta(block));
+    }
+    // The chain link of the whole batch first: nothing of it is stored if it does not link.
+    byte[] expectedParent = lastHash;
+    for (Meta m : metas) {
+      if (expectedParent != null
+          && m.prevHash.length > 0
+          && !Arrays.equals(m.prevHash, expectedParent)) {
+        chainLinkViolations++;
+        throw new Refusal(
+            SettledCatchUpMetrics.Reason.CHAIN_LINK,
+            "settled catch-up chain-link break at block "
+                + m.blockNo
+                + ": its prev_hash does not link onto the previous block");
+      }
+      expectedParent = m.hash;
+    }
+    for (int i = 0; i < metas.size(); i++) {
+      Meta m = metas.get(i);
+      byte[] block = eraTaggedBlocks.get(i);
+      ChainDb.Block stored =
+          new ChainDb.Block(m.blockNo, m.slot, m.hash, m.prevHash, m.ns8Header, block);
+      checks.applier().apply(stored, new LedgerPoint(m.slot, m.hash), block);
+      if (chainDb.get(m.hash).isEmpty()) {
+        chainLinkViolations++;
+        throw new Refusal(
+            SettledCatchUpMetrics.Reason.CHAIN_LINK,
+            "settled catch-up block " + m.blockNo + " did not extend the ChainDb");
+      }
+      lastHash = m.hash;
+      storedBlocks++;
+    }
+  }
+
+  @Override
+  public long storedBlocks() {
+    return storedBlocks;
+  }
+
+  @Override
+  public OptionalLong storedTipBlockNo() {
+    return chainDb
+        .tip()
+        .map(b -> OptionalLong.of(b.blockNo()))
+        .orElseGet(OptionalLong::empty);
+  }
+
+  @Override
+  public long chainLinkViolations() {
+    return chainLinkViolations;
+  }
+
+  /** The stage has no witness pass of its own: the follower's ledger judge checks witnesses. */
+  @Override
+  public long witnessViolations() {
+    return 0;
+  }
+
+  /** Blocks the ledger judge saw. Equals {@link #storedBlocks()} when the judge is wired (R3). */
+  public long judgedBlocks() {
+    return judgedBlocks;
+  }
+
+  public long bodyRefusals() {
+    return bodyRefusals;
+  }
+
+  public long headerRefusals() {
+    return headerRefusals;
+  }
+
+  public long ledgerRefusals() {
+    return ledgerRefusals;
+  }
+
+  /** One block's chain metadata and its ns8 era-tagged header, the form the ChainDb stores. */
+  private record Meta(long blockNo, long slot, byte[] hash, byte[] prevHash, byte[] ns8Header) {}
+
+  /**
+   * Extract the metadata of an era-tagged segwit block. The residue is post-Conway (arm 2 or
+   * higher) by construction, so an earlier arm is a hard error.
+   */
+  private static Meta decodeMeta(byte[] eraTaggedBlock) {
+    CborReader r = new CborReader(MemorySegment.ofArray(eraTaggedBlock));
+    r.readArrayHeader(); // [arm, eraBlock]
+    int arm = (int) r.readUInt();
+    if (arm < 2) {
+      throw new ProtocolException(
+          "unexpected pre-segwit (Byron) block arm " + arm + " in a Conway-snapshot residue");
+    }
+    r.readArrayHeader(); // eraBlock = [header, bodies, witnessSets, aux, invalid?]
+    byte[] bareHeader = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    EraHeaderPoint p = EraHeaderPoint.fromSegwitHeader(arm, bareHeader);
+    int telescopeIndex = Era.forBlockArm(arm).map(Era::telescopeIndex).orElse(arm);
+    byte[] ns8Header =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(telescopeIndex)
+            .writeCborInCbor(bareHeader)
+            .toByteArray();
+    return new Meta(p.blockNo(), p.slot(), p.headerHash(), p.prevHash(), ns8Header);
+  }
+}

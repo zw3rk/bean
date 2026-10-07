@@ -123,22 +123,39 @@ final class FollowStage {
     // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
     // we catch up from its chain point rather than re-syncing the whole chain from genesis.
     //
-    // BEAN_TURBO_RESIDUE (FS-W2): the old bulk catch-up bypassed the composed follow sink and
-    // checked less than the follower, so a set flag now only logs one WARNING and the follower
-    // catches up alone. The re-founded stage replaces these two calls (W4;
-    // lode/plan/2026-10-07-fast-sync-node-default.md).
+    // The settled catch-up stage (-Dcardano.bean.sync.fastCatchUp, default off; workstream W4 of
+    // lode/plan/2026-10-07-fast-sync-node-default.md): the turbo fetch engine delivers the settled
+    // residue, and the follower's own checks and composed core sink apply it. BEAN_TURBO_RESIDUE is
+    // a deprecated alias that changes nothing. The Deps are built only when the switch is on.
+    // L-A1: the exact-ancestor reconstruction the follower's gate judges below-tip branches with
+    // (null without the off-heap UTxO sink or a validator). One object for the stage and the follow.
+    final AnchoredBranchLedger branchAncestorLedger =
+        multiForkSink != null && blockValidator != null
+            ? new AnchoredBranchLedger(
+                multiForkSink, blockValidator, ledgerStateTracker, governanceTracker)
+            : null;
     if (!peers.isEmpty()) {
-      com.zw3rk.bean.node.sync.TurboResidueBoot.maybeRunMultiPeer(
-          peers,
-          target.magic(),
-          network,
-          snapshotStateBytes,
-          snapshotPoint,
-          praos, // K-KPARAM / KGP-RESIDUE: the genesis k and ⌈4k/f⌉
-          chainDb,
-          dbDir, // FX4: the praos-nonce checkpoint honors --db-dir (the path followMultiPeer
-          // reads)
-          snapshotUtxo);
+      com.zw3rk.bean.node.sync.SettledCatchUpBoot.maybeRunMultiPeer(
+          () ->
+              SettledCatchUpWiring.multiPeer(
+                  peers,
+                  target,
+                  network,
+                  snapshotStateBytes,
+                  snapshotPoint,
+                  praos, // K-KPARAM / KGP-RESIDUE: the genesis k and ⌈4k/f⌉
+                  chainDb,
+                  dbDir, // FX4: the praos-nonce checkpoint honors --db-dir (the path followMultiPeer
+                  // reads)
+                  settledReplayCoreSink,
+                  blockValidator,
+                  branchAncestorLedger,
+                  bootConfig.producerMode(),
+                  running::get,
+                  liveEpochNonce, // R1: the forge gate's network-tip seam
+                  ledgerStateTracker,
+                  snapshotQueryState,
+                  shelleyGenesis));
       // RCA option 3 (lode/research/storage/utxo-reorg-view-corruption.md): the deep-re-anchor
       // UTxO self-heal, active ONLY on the off-heap LSM path (the sole live path whose settled
       // runs can hold orphaned folded state a rollback cannot value-undo). When a trusted deep
@@ -217,10 +234,7 @@ final class FollowStage {
           // judges a fork below the tip (and the bootstrap branch) instead of reporting it
           // unjudgeable. Null without the off-heap UTxO sink or a validator: those branches then
           // stay STATE_UNAVAILABLE, exactly as before.
-          multiForkSink != null && blockValidator != null
-              ? new AnchoredBranchLedger(
-                  multiForkSink, blockValidator, ledgerStateTracker, governanceTracker)
-              : null,
+          branchAncestorLedger,
           // WS57 L2d: publish the gate for /metrics.
           localServices.ledgerGateRef());
       MultiPeerFollower started = followerRef.get();
@@ -228,18 +242,22 @@ final class FollowStage {
         peerCandidates.set(started.registry());
       }
     } else {
-      // Single-peer (--target): a set BEAN_TURBO_RESIDUE only logs a WARNING (FS-W2).
-      com.zw3rk.bean.node.sync.TurboResidueBoot.maybeRunSinglePeer(
-          true,
-          target.host(),
-          target.port(),
-          target.magic(),
-          snapshotStateBytes,
-          snapshotPoint,
-          praos.securityParam(), // K-KPARAM: the genesis k, not the per-magic table
-          chainDb,
-          snapshotUtxo,
-          headerMonitor);
+      // Single-peer (--target): the same stage over the one target, with the header monitor.
+      com.zw3rk.bean.node.sync.SettledCatchUpBoot.maybeRunSinglePeer(
+          () ->
+              SettledCatchUpWiring.singlePeer(
+                  target,
+                  snapshotPoint,
+                  snapshotStateBytes,
+                  praos, // K-KPARAM: the genesis k, not the per-magic table
+                  chainDb,
+                  settledReplayCoreSink,
+                  blockValidator,
+                  branchAncestorLedger,
+                  headerMonitor,
+                  bootConfig.producerMode(),
+                  running::get,
+                  snapshotQueryState));
       NodeFollower.follow(
           FollowParams.builder(
                   target.host(), target.port(), target.magic(), chainDb, running::get, 5_000)
