@@ -90,6 +90,11 @@ public final class MithrilHistoryDecodeScanMain {
       Thread.currentThread().interrupt();
       err.println("decode scan interrupted");
       return 2;
+    } catch (RuntimeException | Error e) {
+      // Exit 1 means "finished with findings"; an unexpected crash must never look like it.
+      e.printStackTrace(err);
+      err.println("decode scan crashed: " + e);
+      return 2;
     }
   }
 

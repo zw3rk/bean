@@ -211,9 +211,16 @@ public final class HistoryDecodeScanRunner {
       Map<String, long[]> counts = new TreeMap<>(); // era -> blocks, txs, findings
       StringBuilder findingLines = new StringBuilder();
       for (RawBlock raw : frame(chunkBytes)) {
-        HistoryBlockDecode.Outcome o = HistoryBlockDecode.decode(raw.bytes(), chunkInfo);
+        boolean unframeable = raw.bytes().length == 0 && raw.framingRefusal() != null;
+        // An item that could not be framed at all has nothing to decode: report the framing
+        // refusal itself, not the decoder's "unexpected end of input" on an empty item.
+        HistoryBlockDecode.Outcome o =
+            unframeable
+                ? new HistoryBlockDecode.Outcome(
+                    -1, false, -1, new byte[0], new byte[0], 0, List.of())
+                : HistoryBlockDecode.decode(raw.bytes(), chunkInfo);
         List<HistoryBlockDecode.Finding> findings = new ArrayList<>(o.findings());
-        if (findings.isEmpty() && raw.framingRefusal() != null) {
+        if ((findings.isEmpty() || unframeable) && raw.framingRefusal() != null) {
           findings.add(
               new HistoryBlockDecode.Finding(
                   HistoryBlockDecode.Finding.BLOCK, raw.framingRefusal()));
@@ -336,8 +343,16 @@ public final class HistoryDecodeScanRunner {
           r.skipValue();
           length = r.position();
         } catch (RuntimeException unframeable) {
-          unframeable.addSuppressed(e);
-          out.add(new RawBlock(new byte[0], unframeable));
+          IllegalStateException cannotFrame =
+              new IllegalStateException(
+                  "chunk remainder cannot be framed at byte "
+                      + offset
+                      + " (the grammar refused it: "
+                      + e
+                      + ")",
+                  e);
+          cannotFrame.addSuppressed(unframeable);
+          out.add(new RawBlock(new byte[0], cannotFrame));
           return out;
         }
       }

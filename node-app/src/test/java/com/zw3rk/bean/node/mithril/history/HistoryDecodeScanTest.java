@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.mithril.ImmutableFileReconstructor;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -57,10 +58,10 @@ class HistoryDecodeScanTest {
 
   /** A Conway header linking to {@code prev} (null = chain start); the scan never checks sizes. */
   private static byte[] header(long slot, byte[] prev) {
-    return header(slot, prev, 0);
+    return header(slot, prev, 0, new byte[32]);
   }
 
-  private static byte[] header(long slot, byte[] prev, long protocolMinor) {
+  private static byte[] header(long slot, byte[] prev, long protocolMinor, byte[] bodyHash) {
     CborWriter w =
         new CborWriter()
             .writeArrayHeader(2)
@@ -78,7 +79,7 @@ class HistoryDecodeScanTest {
         .writeBytes(filled(64, 0x33))
         .writeBytes(filled(80, 0x44))
         .writeUInt(4)
-        .writeBytes(filled(32, 0x00))
+        .writeBytes(bodyHash)
         .writeArrayHeader(4)
         .writeBytes(filled(32, 0x55))
         .writeUInt(0)
@@ -109,6 +110,23 @@ class HistoryDecodeScanTest {
         .toByteArray();
   }
 
+  /**
+   * A Conway header committing to the body's real hash, so the fetch verifier's and the follow
+   * path's body-hash check passes. A body the grammar refuses keeps the zero hash: the refusal
+   * comes first.
+   */
+  private static byte[] sealedHeader(
+      long slot, byte[] prev, long protocolMinor, String bodies, String witnesses) {
+    byte[] hash = new byte[32];
+    try {
+      byte[] unsealed = block(header(slot, prev, protocolMinor, hash), bodies, witnesses);
+      hash = BlockView.decode(unsealed).computedBodyHash();
+    } catch (RuntimeException refused) {
+      // keep the zero hash
+    }
+    return header(slot, prev, protocolMinor, hash);
+  }
+
   /** Bodies and witnesses that decode: no transactions. */
   private static final String[] CLEAN = {"80", "80"};
 
@@ -118,12 +136,18 @@ class HistoryDecodeScanTest {
   /** One transaction body holding an indefinite-length byte string, which the grammar refuses. */
   private static final String[] GRAMMAR = {"81a1005f40ff", "81a0"};
 
+  /**
+   * One transaction body {4: [[0, 0]]}: a deprecated stake registration whose credential is not a
+   * [kind, hash] pair. The block decoder keeps the body, the fold's certificate reader refuses it.
+   */
+  private static final String[] FOLD_REFUSED = {"81a104818200" + "00", "81a0"};
+
   /** A chain of Conway blocks, each linking to the previous block's header hash. */
   private static byte[] chunkOf(byte[] prev, String[]... shapes) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     long slot = 100;
     for (String[] shape : shapes) {
-      byte[] h = header(slot++, prev);
+      byte[] h = sealedHeader(slot++, prev, 0, shape[0], shape[1]);
       out.writeBytes(block(h, shape[0], shape[1]));
       prev = Blake2b.hash256(h);
     }
@@ -132,7 +156,7 @@ class HistoryDecodeScanTest {
 
   private static byte[] lastHash(byte[] prev, int blocks) {
     for (int i = 0; i < blocks; i++) {
-      prev = Blake2b.hash256(header(100 + i, prev));
+      prev = Blake2b.hash256(sealedHeader(100 + i, prev, 0, CLEAN[0], CLEAN[1]));
     }
     return prev;
   }
@@ -216,14 +240,75 @@ class HistoryDecodeScanTest {
     assertEquals("0", f[3]); // transaction index inside the block
   }
 
+  @Test
+  void aTransactionTheFoldsCertificateReaderRefusesIsExactlyOneFinding() throws Exception {
+    Chunks c = new Chunks().put(0, chunkOf(null, CLEAN, FOLD_REFUSED, CLEAN));
+    var r = runner(c, null).run(0, 0);
+    assertEquals(1, r.findings(), findings().toString());
+    assertEquals(1, r.exitCode());
+    String[] f = findings().get(0).split("\t");
+    assertEquals("101", f[1]);
+    assertEquals("0", f[3], "the transaction index, not the block");
+  }
+
+  @Test
+  void aChunkRemainderThatCannotBeFramedReportsTheFramingRefusal() throws Exception {
+    byte[] good = chunkOf(null, CLEAN);
+    byte[] torn = new byte[good.length + 2];
+    System.arraycopy(good, 0, torn, 0, good.length);
+    torn[good.length] = (byte) 0x82; // an array of two ...
+    torn[good.length + 1] = 0x07; // ... with one element: no framing is possible
+    Chunks c = new Chunks().put(0, torn);
+    var r = runner(c, null).run(0, 0);
+    assertEquals(1, r.findings(), findings().toString());
+    String[] f = findings().get(0).split("\t");
+    assertTrue(f[5].contains("cannot be framed"), f[5]);
+    assertTrue(f[5].contains("grammar refused"), f[5]);
+  }
+
+  @Test
+  void aBodyThatDoesNotHashToTheHeaderIsABlockFinding() throws Exception {
+    byte[] unsealed = block(header(100, null), CLEAN[0], CLEAN[1]); // zero body hash
+    Chunks c = new Chunks().put(0, unsealed);
+    var r = runner(c, null).run(0, 0);
+    assertEquals(1, r.findings(), findings().toString());
+    assertEquals(1, r.exitCode());
+    String[] f = findings().get(0).split("\t");
+    assertEquals("block", f[3]);
+    assertTrue(f[5].contains("body hash"), findings().get(0));
+  }
+
+  @Test
+  void anUncaughtRuntimeExceptionIsExitTwoNotExitOne() throws Exception {
+    // A cursor without its "network" line: the runner dereferences it, a NullPointerException.
+    Files.writeString(
+        work.resolve("scan.cursor"),
+        "fromChunk=0\nlastChunk=0\nlastBlockHash=00\nchunksLen=0\nfindingsLen=0\n");
+    Files.writeString(work.resolve("digests.json"), "[]");
+    ByteArrayOutputStream err = new ByteArrayOutputStream();
+    int code =
+        MithrilHistoryDecodeScanMain.run(
+            new String[] {
+              "--to-chunk",
+              "0",
+              "--work-dir",
+              work.toString(),
+              "--digests-file",
+              work.resolve("digests.json").toString()
+            },
+            digestsJson -> {},
+            new PrintStream(new ByteArrayOutputStream()),
+            new PrintStream(err, true, StandardCharsets.UTF_8));
+    assertEquals(2, code, err.toString(StandardCharsets.UTF_8));
+  }
+
   // ── the consensus-side header decoders ─────────────────────────────────────────────────────
 
   /** A Conway header whose protocol minor {@code PraosHeader} narrows with Math.toIntExact. */
   @Test
   void aHeaderThePraosHeaderDecoderRefusesIsABlockFindingEvenWhenTheBlockViewAcceptsIt()
       throws Exception {
-    byte[] h = header(100, null, 1L << 31);
-    byte[] chunk = block(h, CLEAN[0], CLEAN[1]);
+    byte[] chunk = block(sealedHeader(100, null, 1L << 31, CLEAN[0], CLEAN[1]), CLEAN[0], CLEAN[1]);
     Chunks c = new Chunks().put(0, chunk);
     var r = runner(c, null).run(0, 0);
     assertEquals(1, r.findings(), findings().toString());

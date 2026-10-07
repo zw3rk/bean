@@ -23,6 +23,8 @@ import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.ledger.byron.ByronBlock;
 import com.zw3rk.bean.ledger.byron.ByronTx;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.DelegationCerts;
+import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
@@ -54,9 +56,18 @@ import java.util.List;
  *       data grammar, so a pre-Conway finding may be one the fold would not raise (never a false
  *       clean).
  *   <li><b>Every Praos-family era</b> (2..8): after the body, {@link HeaderFacts#decodeBlockArm}
- *       runs the consensus-side header decoder ({@code TPraosHeader} / {@code PraosHeader}) that
- *       the follow path, the sinks and the replays run. {@code HeaderValidator.verify} (VRF, KES;
- *       needs ledger state) is NOT covered.
+ *       runs the consensus-side header decoder ({@code TPraosHeader} for arms 2..5, {@code
+ *       PraosHeader} for 6..8) that the follow path, the sinks and the replays run. {@code
+ *       HeaderValidator.verify} (VRF, KES; needs ledger state) and {@code
+ *       HeaderValidator.readHeaderFields} (package-private) are NOT covered.
+ *   <li><b>The fold's typed re-readers</b>, on every transaction that decoded and is valid (as
+ *       {@code LedgerStateTracker} folds only those): {@link StakeDelegationCerts#fromTxBody} for
+ *       arms 2..8 and {@link DelegationCerts#fromTxBody} for arms 7..8. A throw is a finding on
+ *       that transaction (on the node: a σ fold failure that vetoes leadership). A Dijkstra
+ *       sub_transactions hierarchy is refused by the block decoder and so is already a finding; its
+ *       levels are NOT read one by one.
+ *   <li><b>Body hash</b> (arms 7..8): {@link BlockView#bodyHashMatches} against the header, as the
+ *       fetch verifier. NOT covered for arms 2..6 ({@link BlockView} does not parse them).
  *   <li><b>An arm above 8</b> is a block finding ("unparsed era"), as the node refuses it.
  * </ul>
  */
@@ -155,6 +166,12 @@ public final class HistoryBlockDecode {
         headerCbor = view.headerCbor();
         point = EraHeaderPoint.fromSegwitHeader(tag, headerCbor);
         body = ConwayShapedBody.of(view, StrictWireValidation.enforcementConfigured());
+        // The fetch verifier's and the follow path's check: the body must hash to the header.
+        // The hash depends on where the grammar ends each segment, so a decoder change that moves
+        // a segment end shows up here even when the typed decode still succeeds.
+        if (!view.bodyHashMatches(view.header().bodyHash())) {
+          throw new IllegalStateException("body hash does not match the header's body hash");
+        }
       } else {
         List<byte[]> segments = new ArrayList<>();
         headerCbor = splitPreConway(raw, tag, segments);
@@ -162,7 +179,7 @@ public final class HistoryBlockDecode {
         body = ConwayBlockBody.decode(segments, true, decoderVersion(tag));
       }
       // The consensus-side header decode the follow path runs on every header (TPraosHeader for
-      // arms 2..6, PraosHeader for 7..8). HeaderValidator.verify (VRF, KES) needs ledger state
+      // arms 2..5, PraosHeader for 6..8). HeaderValidator.verify (VRF, KES) needs ledger state
       // and is NOT run here.
       HeaderFacts.decodeBlockArm(tag, headerCbor);
     } catch (RuntimeException | StackOverflowError e) {
@@ -171,12 +188,39 @@ public final class HistoryBlockDecode {
     List<Finding> findings = new ArrayList<>();
     List<ConwayBlockBody.BlockTransaction> txs = body.transactions();
     for (int i = 0; i < txs.size(); i++) {
-      if (!txs.get(i).decoded()) {
-        findings.add(new Finding(i, txs.get(i).decodeFailure()));
+      ConwayBlockBody.BlockTransaction t = txs.get(i);
+      if (!t.decoded()) {
+        findings.add(new Finding(i, t.decodeFailure()));
+      } else if (t.valid()) {
+        Throwable refused = foldReaders(tag, t.bodyBytes());
+        if (refused != null) {
+          findings.add(new Finding(i, refused));
+        }
       }
     }
     return new Outcome(
         tag, true, point.slot(), point.headerHash(), point.prevHash(), txs.size(), findings);
+  }
+
+  /**
+   * The typed re-readers of the transaction body that the fold runs on every valid decoded
+   * transaction: {@link StakeDelegationCerts#fromTxBody} (stake certificates; consensus {@code
+   * LedgerStateTracker.applyTxBody}, from-genesis {@code MultiEraStakingReplay}) for arms 2..8 and
+   * {@link DelegationCerts#fromTxBody} (vote delegation; {@code GovernanceTracker}) for arms 7..8.
+   * A throw there is a σ fold failure on the node, which vetoes leadership. {@code
+   * Governance.fromTxBody} already ran inside {@code ConwayTx.decodeBody}. Returns the refusal or
+   * null.
+   */
+  private static Throwable foldReaders(int tag, byte[] bodyBytes) {
+    try {
+      StakeDelegationCerts.fromTxBody(bodyBytes);
+      if (tag >= BlockView.CONWAY_BLOCK) {
+        DelegationCerts.fromTxBody(bodyBytes);
+      }
+      return null;
+    } catch (RuntimeException | StackOverflowError e) {
+      return e;
+    }
   }
 
   /** Split a Shelley..Babbage {@code [eraIdx, [header, segment...]]} as the node's grammar does. */
