@@ -162,7 +162,10 @@ final class Regression_cbd_block_short_indefinite_two_peer {
         .writeArrayHeader(10)
         .writeUInt(blockNo)
         .writeUInt(slot)
-        .writeBytes(prevHash)
+        .writeEncoded(
+            prevHash.length == 0
+                ? new byte[] {(byte) 0xf6}
+                : new CborWriter().writeBytes(prevHash).toByteArray())
         .writeBytes(filled(32, 0xA0))
         .writeBytes(filled(32, 0x22))
         .writeArrayHeader(2)
