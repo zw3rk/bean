@@ -200,7 +200,7 @@ final class Regression_ws94_boundary_closure_proposal_epoch {
             announce.headerHash(),
             null,
             true,
-            Ws39SettledFixtures.filled(50, 0x77),
+            SyntheticLeiosBlocks.wellFormedCertificate(),
             List.of());
     sink.applyBlock(new LedgerPoint(certSlot, cert.headerHash()), cert.block());
 

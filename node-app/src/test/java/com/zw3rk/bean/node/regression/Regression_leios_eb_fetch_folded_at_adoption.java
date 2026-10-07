@@ -164,7 +164,7 @@ final class Regression_leios_eb_fetch_folded_at_adoption {
         "WP7: the ANNOUNCING RB must not fold the (uncertified) EB spend");
     var certRb =
         com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
-            3, RB_SLOT + 11, announcer.headerHash(), null, true, new byte[50], java.util.List.of());
+            3, RB_SLOT + 11, announcer.headerHash(), null, true, com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(), java.util.List.of());
     followSink.applyBlock(new LedgerPoint(RB_SLOT + 11, certRb.headerHash()), certRb.block());
 
     assertEquals(RB_SLOT + 11, utxo.currentPoint().slot(), "the cert block was applied");

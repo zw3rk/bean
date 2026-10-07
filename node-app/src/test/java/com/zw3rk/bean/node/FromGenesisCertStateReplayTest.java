@@ -295,7 +295,7 @@ final class FromGenesisCertStateReplayTest {
               announcer.block()));
       var certRb =
           SyntheticLeiosBlocks.v2Block(
-              2, 300L, announcer.headerHash(), null, true, new byte[50], List.of());
+              2, 300L, announcer.headerHash(), null, true, SyntheticLeiosBlocks.wellFormedCertificate(), List.of());
       db.addBlock(
           new ChainDb.Block(
               2, 300L, certRb.headerHash(), announcer.headerHash(), new byte[] {2},

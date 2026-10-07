@@ -782,7 +782,7 @@ final class Regression_certified_eb_closure_wins_over_local_verdict {
   private static SyntheticLeiosBlocks.Built certRb(
       byte[] announcerHash, long certSlot, long blockNo) {
     return SyntheticLeiosBlocks.v2Block(
-        blockNo, certSlot, announcerHash, null, true, filled(50, 0x77), List.of());
+        blockNo, certSlot, announcerHash, null, true, com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(), List.of());
   }
 
   /** The 12-hex-char prefix {@link LeiosClosureDivergence} records (its own short form). */

@@ -280,7 +280,7 @@ final class Regression_167_certstate_eb_cert_fold {
         "the ANNOUNCING RB itself must not fold the EB (cert-gated, WP7)");
     com.zw3rk.bean.node.SyntheticLeiosBlocks.Built certRb =
         com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
-            3, SLOT + 21, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            3, SLOT + 21, announcer.headerHash(), null, true, com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(), List.of());
     certGated.applyBlock(new LedgerPoint(SLOT + 21, certRb.headerHash()), certRb.block());
     assertEbCertsFolded(tracker);
   }

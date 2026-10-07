@@ -197,7 +197,7 @@ final class MempoolPruneBlockSinkTest {
             List.of());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, certSlot, announcer.headerHash(), null, true, new byte[50], List.of());
+            2, certSlot, announcer.headerHash(), null, true, SyntheticLeiosBlocks.wellFormedCertificate(), List.of());
     java.util.function.Function<byte[], Optional<EbFoldingBlockSink.Announced>> parentAnnounceSlot =
         prevHash ->
             java.util.Arrays.equals(prevHash, announcer.headerHash())
@@ -251,7 +251,7 @@ final class MempoolPruneBlockSinkTest {
             List.of());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, certSlot, announcer.headerHash(), null, true, new byte[50], List.of());
+            2, certSlot, announcer.headerHash(), null, true, SyntheticLeiosBlocks.wellFormedCertificate(), List.of());
     java.util.function.Function<byte[], Optional<EbFoldingBlockSink.Announced>> parentAnnounceSlot =
         prevHash ->
             java.util.Arrays.equals(prevHash, announcer.headerHash())

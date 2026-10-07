@@ -125,7 +125,7 @@ final class Regression_certified_eb_mempool_drain_at_certrb {
             List.of());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, certSlot, announcer.headerHash(), null, true, new byte[50], List.of());
+            2, certSlot, announcer.headerHash(), null, true, com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(), List.of());
 
     // Parent-announce resolver: the CertRB's parent (the announcer) announced its EB at announceSlot.
     java.util.function.Function<byte[], Optional<EbFoldingBlockSink.Announced>> parentAnnounceSlot =

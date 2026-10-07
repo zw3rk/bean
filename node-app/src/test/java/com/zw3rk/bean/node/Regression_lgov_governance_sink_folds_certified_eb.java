@@ -110,7 +110,7 @@ final class Regression_lgov_governance_sink_folds_certified_eb {
   }
 
   private static SyntheticLeiosBlocks.Built certRb(byte[] prevHash) {
-    return SyntheticLeiosBlocks.v2Block(2, 111, prevHash, null, true, filled(50, 0x77), List.of());
+    return SyntheticLeiosBlocks.v2Block(2, 111, prevHash, null, true, SyntheticLeiosBlocks.wellFormedCertificate(), List.of());
   }
 
   /** (+) The composition FullNodeMain builds: the EB's proposal reaches the governance view. */

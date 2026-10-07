@@ -37,6 +37,21 @@ public final class SyntheticLeiosBlocks {
   /** A built block: the bare cardanoBlock arm bytes and the header hash (the block id). */
   public record Built(byte[] block, byte[] headerHash) {}
 
+  /**
+   * A {@code leios_certificate} the block-body decoder admits: {@code [signers, signature]} with a
+   * 4-byte signers bitfield and a 48-byte signature. The bytes are structure only, not a valid BLS
+   * signature. Use it where a test needs a certifying block and does not care about the
+   * certificate's content (cardano-ledger {@code d93c654699c8f10c883a625168f65dd387abc695}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/BlockBody/Internal.hs:198-206}).
+   */
+  public static byte[] wellFormedCertificate() {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeBytes(new byte[4])
+        .writeBytes(new byte[48])
+        .toByteArray();
+  }
+
   /** The raw CBOR {@code leios_announcement = [announced_eb(32), announced_eb_size]}. */
   public static byte[] announcement(byte[] ebHash, long ebSize) {
     return new CborWriter().writeArrayHeader(2).writeBytes(ebHash).writeUInt(ebSize).toByteArray();
