@@ -207,7 +207,10 @@ final class Regression_fs_w4_settled_catch_up_wiring {
   }
 
   private static Optional<PraosNonceCheckpoint> writeAt(
-      ChainDb db, byte[] baseHash, Path file, java.util.function.Predicate<PraosNonceCheckpoint> ok) {
+      ChainDb db,
+      byte[] baseHash,
+      Path file,
+      java.util.function.Predicate<PraosNonceCheckpoint> ok) {
     return TurboResidueNonceCheckpoint.writeAtHandoff(
         db, seed(), 0L, new HashMap<>(), baseHash, Long.MIN_VALUE, TEN_SLOT_EPOCHS, 2L, file, ok);
   }
@@ -218,7 +221,8 @@ final class Regression_fs_w4_settled_catch_up_wiring {
     for (int i = 0; i < slots.length; i++) {
       byte[] ns8 =
           SyntheticConwayChain.ns8Header(i, slots[i], prev, 0x30 + i, filled(32, 0xA0), 7 + i);
-      byte[] hash = com.zw3rk.bean.network.protocols.chainsync.BlockHeader.decode(ns8).headerHash();
+      byte[] hash =
+          com.zw3rk.bean.network.protocols.chainsync.BlockHeader.decode(ns8).headerHash();
       assertTrue(db.addBlock(new ChainDb.Block(i, slots[i], hash, prev, ns8, new byte[] {1})));
       prev = hash;
     }
@@ -232,7 +236,8 @@ final class Regression_fs_w4_settled_catch_up_wiring {
       fill(db, base);
       Path file = dir.resolve("praos-nonce");
       Optional<PraosNonceCheckpoint> refused = writeAt(db, base, file, folded -> false);
-      assertTrue(refused.isEmpty(), "a checkpoint that differs from the validated state is refused");
+      assertTrue(
+          refused.isEmpty(), "a checkpoint that differs from the validated state is refused");
       assertTrue(Files.notExists(file), "and nothing is written");
 
       Optional<PraosNonceCheckpoint> written = writeAt(db, base, file, folded -> true);

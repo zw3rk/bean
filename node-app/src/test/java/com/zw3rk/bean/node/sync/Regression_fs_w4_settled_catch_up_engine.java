@@ -50,11 +50,12 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Workstream W4 of lode/plan/2026-10-07-fast-sync-node-default.md, the review's red tests: the real
- * fetch engine and the real {@link SettledCatchUpStore} driven by {@link SettledCatchUpBoot} against
- * in-process peers (real handshakes, ChainSync and BlockFetch over loopback).
+ * fetch engine and the real {@link SettledCatchUpStore} driven by {@link SettledCatchUpBoot}
+ * against in-process peers (real handshakes, ChainSync and BlockFetch over loopback).
  *
  * <ul>
- *   <li>R1: the producer cannot forge during the stage (live posture, {@code --forge-veto monitor}).
+ *   <li>R1: the producer cannot forge during the stage (live posture, {@code --forge-veto
+ *       monitor}).
  *   <li>R2: a header peer on a fork the other peers do not hold.
  *   <li>R3: judged blocks equal stored blocks.
  *   <li>R5: a peer that handshakes and never answers; {@code running=false} mid-pass; the budget.
@@ -105,10 +106,7 @@ final class Regression_fs_w4_settled_catch_up_engine {
           };
       SettledCatchUpStore.Checks checks =
           new SettledCatchUpStore.Checks(
-              null,
-              null,
-              batch -> judged.addAndGet(batch.size()),
-              counting);
+              null, null, batch -> judged.addAndGet(batch.size()), counting);
       SettledCatchUpBoot.Deps deps =
           new SettledCatchUpBoot.Deps(
               peers,
@@ -187,8 +185,7 @@ final class Regression_fs_w4_settled_catch_up_engine {
         assertEquals(HEIGHT - K, report.blocksStored(), "every settled block up to tip minus k");
         assertEquals(HEIGHT - K, stage.tip().map(StoredBlock::blockNo).orElse(-1L));
         assertEquals(1, s.handoffs.size(), "one handoff, at the last stored block");
-        assertEquals(
-            s.sink.applied.size(), HEIGHT - K, "every stored block went through the sink");
+        assertEquals(s.sink.applied.size(), HEIGHT - K, "every stored block went through the sink");
         // R3: nothing is dropped between the judge and the store.
         assertEquals(HEIGHT - K, s.judged.get(), "judged blocks equal stored blocks");
       }
@@ -282,7 +279,8 @@ final class Regression_fs_w4_settled_catch_up_engine {
             "the store ends at the last block every peer holds");
         for (int i = forkFrom; i <= HEIGHT; i++) {
           assertTrue(
-              stage.get(f.points().get(i).hash()).isEmpty(), "fork block " + i + " must not be stored");
+              stage.get(f.points().get(i).hash()).isEmpty(),
+              "fork block " + i + " must not be stored");
         }
         assertTrue(s.handoffs.isEmpty(), "no nonce checkpoint is written");
         assertEquals(forkFrom - 1, s.sink.applied.size(), "the sink holds the agreed prefix only");
@@ -357,7 +355,10 @@ final class Regression_fs_w4_settled_catch_up_engine {
             stored < HEIGHT - K,
             "the stage stopped before the boundary, it stored " + stored + " of " + (HEIGHT - K));
         assertTrue(s.handoffs.isEmpty(), "no checkpoint after an early end");
-        assertTrue(log.contains("WARNING"), "an early end is a WARNING: " + log);
+        // The node logger sends WARNING and ERROR to stderr and INFO to stdout, so a line captured
+        // from stderr is at least a WARNING.
+        assertTrue(
+            log.contains("stage ended early (shutdown)"), "an early end is a WARNING: " + log);
         assertEquals(
             before + 1,
             SettledCatchUpMetrics.fallbackCount(SettledCatchUpMetrics.Reason.SHUTDOWN),

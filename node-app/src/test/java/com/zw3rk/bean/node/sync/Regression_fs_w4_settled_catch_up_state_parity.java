@@ -130,7 +130,8 @@ final class Regression_fs_w4_settled_catch_up_state_parity {
       prev = SyntheticConwayChain.hashOf(b1);
       Transaction.Input cursor = funding;
       for (int i = 0; i < spends; i++) {
-        byte[] body = txBody(List.of(cursor), List.of(conwayTxOut(enterpriseAddr(10 + i), 1_000_000 - i)));
+        byte[] body =
+            txBody(List.of(cursor), List.of(conwayTxOut(enterpriseAddr(10 + i), 1_000_000 - i)));
         Transaction.Input out = new Transaction.Input(ConwayTx.txId(body), 0);
         outputs.add(out);
         byte[] b = block(i + 1, 102 + i, prev, body);
@@ -151,12 +152,12 @@ final class Regression_fs_w4_settled_catch_up_state_parity {
     return state;
   }
 
-  private static SettledCatchUpStore storeOver(
-      ChainDb chainDb, BlockSink sink, Point snapshot) {
+  private static SettledCatchUpStore storeOver(ChainDb chainDb, BlockSink sink, Point snapshot) {
     return new SettledCatchUpStore(
         chainDb,
         snapshot,
-        new SettledCatchUpStore.Checks(null, null, null, SettledCatchUpWiring.applier(chainDb, sink)),
+        new SettledCatchUpStore.Checks(
+            null, null, null, SettledCatchUpWiring.applier(chainDb, sink)),
         p -> true,
         () -> null,
         () -> {});
@@ -183,7 +184,9 @@ final class Regression_fs_w4_settled_catch_up_state_parity {
           HEX.formatHex(db.tip().orElseThrow().hash()),
           "the ChainDb tip is the handoff block");
       assertEquals(
-          pointOf(span.get(2)).slot(), c.sink().appliedPoint().orElseThrow().slot(), "sink at the handoff");
+          pointOf(span.get(2)).slot(),
+          c.sink().appliedPoint().orElseThrow().slot(),
+          "sink at the handoff");
       byte[] next = s.blocks.get(3);
       c.sink().applyBlock(pointOf(next), next);
       assertEquals(expected, c.observe(s.outputs, s.poolId));

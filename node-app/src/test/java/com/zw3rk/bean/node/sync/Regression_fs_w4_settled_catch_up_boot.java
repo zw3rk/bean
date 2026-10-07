@@ -47,8 +47,7 @@ final class Regression_fs_w4_settled_catch_up_boot {
   private static final Point SNAPSHOT = Point.at(100, SNAPSHOT_HASH);
   private static final UnaryOperator<String> NO_ENV = name -> null;
 
-  private static SettledCatchUpBoot.Settings settings(
-      String property, UnaryOperator<String> env) {
+  private static SettledCatchUpBoot.Settings settings(String property, UnaryOperator<String> env) {
     return new SettledCatchUpBoot.Settings(
         name -> SettledCatchUpBoot.PROPERTY.equals(name) ? property : null, env, 1_000L);
   }
@@ -84,7 +83,11 @@ final class Regression_fs_w4_settled_catch_up_boot {
     final RuntimeException fails;
     final AtomicInteger runs = new AtomicInteger();
 
-    Engine(List<byte[]> batch, String fallbackReason, BooleanSupplier confirms, RuntimeException fails) {
+    Engine(
+        List<byte[]> batch,
+        String fallbackReason,
+        BooleanSupplier confirms,
+        RuntimeException fails) {
       this.batch = batch;
       this.fallbackReason = fallbackReason;
       this.confirms = confirms;
@@ -153,7 +156,8 @@ final class Regression_fs_w4_settled_catch_up_boot {
               return null;
             });
     assertFalse(report.ran());
-    assertEquals(0, built.get(), "neither the deps nor the engine are built while the switch is off");
+    assertEquals(
+        0, built.get(), "neither the deps nor the engine are built while the switch is off");
   }
 
   @Test
@@ -214,7 +218,8 @@ final class Regression_fs_w4_settled_catch_up_boot {
     Rig r = rig(dir, true, false, true);
     Engine engine = new Engine(blocks(3), null, () -> true, null);
     SettledCatchUpBoot.Report report =
-        SettledCatchUpBoot.run("single-peer", () -> r.deps, settings("true", NO_ENV), cfg -> engine);
+        SettledCatchUpBoot.run(
+            "single-peer", () -> r.deps, settings("true", NO_ENV), cfg -> engine);
     assertFalse(report.ran());
     assertEquals(SettledCatchUpMetrics.Reason.UNWIRED, report.fallbackReason());
     assertEquals(0, engine.runs.get());
@@ -237,7 +242,8 @@ final class Regression_fs_w4_settled_catch_up_boot {
   @Test
   void aStageThatEndedEarlyWritesNoCheckpoint(@TempDir Path dir) {
     Rig r = rig(dir, false, false, true);
-    Engine engine = new Engine(blocks(3), SettledCatchUpMetrics.Reason.SHORT_PASS, () -> true, null);
+    Engine engine =
+        new Engine(blocks(3), SettledCatchUpMetrics.Reason.SHORT_PASS, () -> true, null);
     String log =
         stderrOf(
             () ->
@@ -266,7 +272,8 @@ final class Regression_fs_w4_settled_catch_up_boot {
   @Test
   void aRuntimeExceptionFromTheEngineIsAWarningAndAFallback(@TempDir Path dir) {
     Rig r = rig(dir, false, false, true);
-    Engine engine = new Engine(List.of(), null, () -> true, new IllegalStateException("peer reset"));
+    Engine engine =
+        new Engine(List.of(), null, () -> true, new IllegalStateException("peer reset"));
     String[] log = new String[1];
     SettledCatchUpBoot.Report[] report = new SettledCatchUpBoot.Report[1];
     log[0] =

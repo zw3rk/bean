@@ -43,8 +43,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * In-process peers and chains for the settled catch-up stage tests (workstream W4 of
- * lode/plan/2026-10-07-fast-sync-node-default.md): real N2N handshakes, ChainSync and BlockFetch over
- * loopback sockets, served from a synthetic linked Conway chain. No connection leaves the machine.
+ * lode/plan/2026-10-07-fast-sync-node-default.md): real N2N handshakes, ChainSync and BlockFetch
+ * over loopback sockets, served from a synthetic linked Conway chain. No connection leaves the
+ * machine.
  */
 final class FastSyncTestSupport {
 
@@ -102,7 +103,10 @@ final class FastSyncTestSupport {
     }
   }
 
-  /** An in-process N2N peer over one ChainDb. {@code stall} accepts the handshake and then never answers. */
+  /**
+   * An in-process N2N peer over one ChainDb. {@code stall} accepts the handshake and then never
+   * answers.
+   */
   static final class Peer implements AutoCloseable {
     private final ServerSocket serverSocket;
     private final ChainDb chain;

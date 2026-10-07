@@ -174,12 +174,13 @@ final class Regression_fs_w4_settled_catch_up_checks {
       List<byte[]> all = blocks(7);
       s.applyAndStore(all.subList(0, 4));
       SettledCatchUpStore.Refusal r =
-          assertThrows(
-              SettledCatchUpStore.Refusal.class, () -> s.applyAndStore(all.subList(4, 7)));
+          assertThrows(SettledCatchUpStore.Refusal.class, () -> s.applyAndStore(all.subList(4, 7)));
       assertEquals(SettledCatchUpMetrics.Reason.LEDGER_REFUSED, r.reason());
       assertEquals(List.of(4, 3), sizes, "the judge sees each whole batch");
-      assertEquals(List.of(true, false), storeEmptyAtJudge, "the judge runs before the batch is stored");
-      assertEquals(4, db.tip().map(StoredBlock::blockNo).orElse(0L), "the refused batch is not stored");
+      assertEquals(
+          List.of(true, false), storeEmptyAtJudge, "the judge runs before the batch is stored");
+      assertEquals(
+          4, db.tip().map(StoredBlock::blockNo).orElse(0L), "the refused batch is not stored");
       assertEquals(4, s.storedBlocks());
       assertEquals(1, s.ledgerRefusals());
     }
@@ -191,12 +192,7 @@ final class Regression_fs_w4_settled_catch_up_checks {
     try (ChainDb db = open(dir)) {
       RecordingSink sink = new RecordingSink();
       SettledCatchUpStore s =
-          store(
-              db,
-              checks(db, sink, null, null, batch -> {}),
-              CONFIRMED,
-              () -> null,
-              () -> {});
+          store(db, checks(db, sink, null, null, batch -> {}), CONFIRMED, () -> null, () -> {});
       List<byte[]> all = blocks(20);
       s.applyAndStore(all.subList(0, 7));
       s.applyAndStore(all.subList(7, 20));
@@ -224,7 +220,8 @@ final class Regression_fs_w4_settled_catch_up_checks {
       SettledCatchUpStore.Refusal r =
           assertThrows(SettledCatchUpStore.Refusal.class, () -> s.applyAndStore(blocks(5)));
       assertEquals(SettledCatchUpMetrics.Reason.APPLY_FAILED, r.reason());
-      assertEquals(2, db.tip().map(StoredBlock::blockNo).orElse(0L), "the store ends at the parent");
+      assertEquals(
+          2, db.tip().map(StoredBlock::blockNo).orElse(0L), "the store ends at the parent");
       assertEquals(2, sink.applied.size());
       assertEquals(2, s.storedBlocks());
     }
