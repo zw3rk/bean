@@ -35,6 +35,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 /**
  * Boot glue: opt-in TURBO catch-up over the settled residue of a snapshot boot, run once before the
@@ -71,9 +72,24 @@ public final class TurboResidueBoot {
 
   /** Whether the opt-in flag is set ({@code BEAN_TURBO_RESIDUE=1}/{@code true}). */
   public static boolean enabled() {
-    String v = System.getenv("BEAN_TURBO_RESIDUE");
+    return enabled(System::getenv);
+  }
+
+  /** {@link #enabled()} over an injectable environment lookup (the test seam). */
+  static boolean enabled(UnaryOperator<String> env) {
+    String v = env.apply("BEAN_TURBO_RESIDUE");
     return v != null && (v.equals("1") || v.equalsIgnoreCase("true"));
   }
+
+  /** Runs the bulk fetch engine over a store. The seam lets a test supply an in-process span. */
+  @FunctionalInterface
+  interface CatchUpEngine {
+    TurboResidueCatchUp.Result run(
+        TurboResidueCatchUp.Config config, SyncStore store, Point snapshotPoint);
+  }
+
+  private static final CatchUpEngine FETCH_ENGINE =
+      (config, store, snapshotPoint) -> new TurboResidueCatchUp(config).run(store, snapshotPoint);
 
   /**
    * Run the settled-residue catch-up for the SINGLE-PEER follow path, if opted in and applicable.
@@ -103,7 +119,35 @@ public final class TurboResidueBoot {
       ChainDb chainDb,
       LiveUtxo snapshotUtxo,
       HeaderMonitor headerMonitor) {
-    if (!enabled()) {
+    maybeRunSinglePeer(
+        singlePeerFollow,
+        targetHost,
+        targetPort,
+        networkMagic,
+        snapshotStateBytes,
+        snapshotPoint,
+        securityParam,
+        chainDb,
+        snapshotUtxo,
+        headerMonitor,
+        System::getenv,
+        FETCH_ENGINE);
+  }
+
+  static void maybeRunSinglePeer(
+      boolean singlePeerFollow,
+      String targetHost,
+      int targetPort,
+      long networkMagic,
+      byte[] snapshotStateBytes,
+      Point snapshotPoint,
+      long securityParam,
+      ChainDb chainDb,
+      LiveUtxo snapshotUtxo,
+      HeaderMonitor headerMonitor,
+      UnaryOperator<String> env,
+      CatchUpEngine engine) {
+    if (!enabled(env)) {
       return; // default-OFF: the live boot path is unchanged
     }
     if (snapshotStateBytes == null || snapshotPoint == null || snapshotPoint.isOrigin()) {
@@ -139,10 +183,10 @@ public final class TurboResidueBoot {
       LOG.log(
           System.Logger.Level.INFO,
           String.format(
-              "[turbo-residue] EXPERIMENTAL bulk catch-up over the settled residue from snapshot slot"
-                  + " %d via %s:%d (k=%d)",
+              "[turbo-residue] EXPERIMENTAL bulk catch-up over the settled residue from snapshot"
+                  + " slot %d via %s:%d (k=%d)",
               snapshotPoint.slotNo(), targetHost, targetPort, securityParam));
-      new TurboResidueCatchUp(cfg).run(store, snapshotPoint);
+      engine.run(cfg, store, snapshotPoint);
     } catch (RuntimeException e) {
       logAbort("", e);
     }
@@ -185,7 +229,33 @@ public final class TurboResidueBoot {
       ChainDb chainDb,
       Path dbDir,
       LiveUtxo snapshotUtxo) {
-    if (!enabled()) {
+    maybeRunMultiPeer(
+        peers,
+        networkMagic,
+        network,
+        snapshotStateBytes,
+        snapshotPoint,
+        praos,
+        chainDb,
+        dbDir,
+        snapshotUtxo,
+        System::getenv,
+        FETCH_ENGINE);
+  }
+
+  static void maybeRunMultiPeer(
+      List<String> peers,
+      long networkMagic,
+      String network,
+      byte[] snapshotStateBytes,
+      Point snapshotPoint,
+      PraosParams praos,
+      ChainDb chainDb,
+      Path dbDir,
+      LiveUtxo snapshotUtxo,
+      UnaryOperator<String> env,
+      CatchUpEngine engine) {
+    if (!enabled(env)) {
       return; // default-OFF: the live boot path is unchanged
     }
     if (snapshotStateBytes == null || snapshotPoint == null || snapshotPoint.isOrigin()) {
@@ -204,7 +274,8 @@ public final class TurboResidueBoot {
     List<FromGenesisSync.Peer> fetchPeers = parsePeers(peers);
     if (fetchPeers.isEmpty()) {
       LOG.log(
-          System.Logger.Level.INFO, "[turbo-residue] no parseable peers for the bulk fetch — skipping");
+          System.Logger.Level.INFO,
+          "[turbo-residue] no parseable peers for the bulk fetch — skipping");
       return;
     }
     try {
@@ -226,7 +297,7 @@ public final class TurboResidueBoot {
               "[turbo-residue] EXPERIMENTAL multi-peer bulk catch-up over the settled residue from"
                   + " snapshot slot %d via %d peer(s) (k=%d)",
               snapshotPoint.slotNo(), fetchPeers.size(), praos.securityParam()));
-      TurboResidueCatchUp.Result result = new TurboResidueCatchUp(cfg).run(store, snapshotPoint);
+      TurboResidueCatchUp.Result result = engine.run(cfg, store, snapshotPoint);
       if (!result.ran() || store.storedBlocks() == 0) {
         return; // nothing settled to hand off — the follower does the whole gap + its own seed
       }
