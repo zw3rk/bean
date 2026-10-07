@@ -485,10 +485,20 @@ final class Regression_137_from_genesis_eta_and_stake_credit {
               1, announceSlot, announcer.headerHash(), hash, new byte[] {1}, announcer.block()));
       var certRb =
           com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
-              2, 300L, announcer.headerHash(), null, true, com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(), java.util.List.of());
+              2,
+              300L,
+              announcer.headerHash(),
+              null,
+              true,
+              com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(),
+              java.util.List.of());
       db.addBlock(
           new ChainDb.Block(
-              2, 300L, certRb.headerHash(), announcer.headerHash(), new byte[] {2},
+              2,
+              300L,
+              certRb.headerHash(),
+              announcer.headerHash(),
+              new byte[] {2},
               certRb.block()));
 
       LedgerStateTracker tracker = new LedgerStateTracker();

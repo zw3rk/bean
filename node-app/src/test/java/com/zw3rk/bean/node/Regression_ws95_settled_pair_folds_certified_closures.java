@@ -112,7 +112,13 @@ final class Regression_ws95_settled_pair_folds_certified_closures {
       boolean certified = i == 2 || i == 4;
       SyntheticLeiosBlocks.Built b =
           SyntheticLeiosBlocks.v2Block(
-              i, slots[i], prev, announce, certified, certified ? SyntheticLeiosBlocks.wellFormedCertificate() : null, txs);
+              i,
+              slots[i],
+              prev,
+              announce,
+              certified,
+              certified ? SyntheticLeiosBlocks.wellFormedCertificate() : null,
+              txs);
       db.addBlock(
           new ChainDb.Block(
               i, slots[i], b.headerHash(), prev, new byte[] {(byte) 0x80}, b.block()));

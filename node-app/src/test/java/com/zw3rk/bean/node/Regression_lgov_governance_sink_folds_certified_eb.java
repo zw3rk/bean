@@ -44,8 +44,8 @@ import org.junit.jupiter.api.Test;
  * wraps the σ tracker, at its existing position in the fan-out order.
  *
  * <p>{@link #aBareGovernanceTrackerNeverSeesTheCertifiedClosure} is the (−) twin: it drives the
- * identical blocks straight into the tracker and shows the closure is simply not there. That is
- * the shape of the bug, and the reason the wrapper — not just the tracker — is the fix.
+ * identical blocks straight into the tracker and shows the closure is simply not there. That is the
+ * shape of the bug, and the reason the wrapper — not just the tracker — is the fix.
  */
 final class Regression_lgov_governance_sink_folds_certified_eb {
 
@@ -110,7 +110,8 @@ final class Regression_lgov_governance_sink_folds_certified_eb {
   }
 
   private static SyntheticLeiosBlocks.Built certRb(byte[] prevHash) {
-    return SyntheticLeiosBlocks.v2Block(2, 111, prevHash, null, true, SyntheticLeiosBlocks.wellFormedCertificate(), List.of());
+    return SyntheticLeiosBlocks.v2Block(
+        2, 111, prevHash, null, true, SyntheticLeiosBlocks.wellFormedCertificate(), List.of());
   }
 
   /** (+) The composition FullNodeMain builds: the EB's proposal reaches the governance view. */

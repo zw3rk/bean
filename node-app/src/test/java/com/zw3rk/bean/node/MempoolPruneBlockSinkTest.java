@@ -17,14 +17,12 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -161,7 +159,8 @@ final class MempoolPruneBlockSinkTest {
     // Q1 rework (approved): the former `adoptingABlockDrainsItsEbConfirmedTxs` fed an EB closure at
     // the adopted block's OWN slot and asserted it drained — which encoded the BUGGY announce-time
     // drain (MW4), because an EB's closure is keyed by its announce slot == its announcing RB's own
-    // slot. This test instead pins the CORRECT certification-gated semantics: an EB's txs stay in the
+    // slot. This test instead pins the CORRECT certification-gated semantics: an EB's txs stay in
+    // the
     // mempool at the ANNOUNCING RB and drain only at the direct-child CERT RB (upstream Dijkstra
     // Leios.hs applyLeiosClosure — the closure is confirmed exactly at the CertRB, never at
     // announcement).
@@ -197,7 +196,13 @@ final class MempoolPruneBlockSinkTest {
             List.of());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, certSlot, announcer.headerHash(), null, true, SyntheticLeiosBlocks.wellFormedCertificate(), List.of());
+            2,
+            certSlot,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     java.util.function.Function<byte[], Optional<EbFoldingBlockSink.Announced>> parentAnnounceSlot =
         prevHash ->
             java.util.Arrays.equals(prevHash, announcer.headerHash())
@@ -207,10 +212,13 @@ final class MempoolPruneBlockSinkTest {
     MempoolPruneBlockSink sink =
         new MempoolPruneBlockSink(mempool, ebTxsForSlot, parentAnnounceSlot);
 
-    // (a) The announcing RB must NOT drain the EB's txs — the EB is only announced, not yet certified.
+    // (a) The announcing RB must NOT drain the EB's txs — the EB is only announced, not yet
+    // certified.
     sink.applyBlock(new LedgerPoint(announceSlot, announcer.headerHash()), announcer.block());
     assertEquals(
-        1, mempool.snapshot().size(), "an announcing RB leaves its announced (uncertified) EB's txs");
+        1,
+        mempool.snapshot().size(),
+        "an announcing RB leaves its announced (uncertified) EB's txs");
 
     // (b) The direct-child CertRB certifies the EB → its txs drain now (MW7, cert-gated).
     sink.applyBlock(new LedgerPoint(certSlot, certRb.headerHash()), certRb.block());
@@ -251,7 +259,13 @@ final class MempoolPruneBlockSinkTest {
             List.of());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, certSlot, announcer.headerHash(), null, true, SyntheticLeiosBlocks.wellFormedCertificate(), List.of());
+            2,
+            certSlot,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     java.util.function.Function<byte[], Optional<EbFoldingBlockSink.Announced>> parentAnnounceSlot =
         prevHash ->
             java.util.Arrays.equals(prevHash, announcer.headerHash())
@@ -263,7 +277,9 @@ final class MempoolPruneBlockSinkTest {
     LedgerPoint certPoint = new LedgerPoint(certSlot, certRb.headerHash());
     assertDoesNotThrow(() -> sink.applyBlock(certPoint, certRb.block()));
     assertEquals(
-        1, mempool.snapshot().size(), "a synthetic/undecodable EB payload drains nothing (skipped)");
+        1,
+        mempool.snapshot().size(),
+        "a synthetic/undecodable EB payload drains nothing (skipped)");
   }
 
   /**

@@ -36,15 +36,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * B3.4b regression (lode/plan/leios-block-adoption-milestone.md) — the <b>fold-at-adoption</b> path:
- * when the follow loop adopts a ranking block by the ordinary 2-arg {@link BlockSink#applyBlock}, the
- * {@link EbFoldingBlockSink} resolves the fetched Endorser-Block tx bodies for that block's slot and
- * folds their spends into the UTxO — so an EB-only spend is applied even though the follow loop never
- * calls the EB-aware apply directly.
+ * B3.4b regression (lode/plan/leios-block-adoption-milestone.md) — the <b>fold-at-adoption</b>
+ * path: when the follow loop adopts a ranking block by the ordinary 2-arg {@link
+ * BlockSink#applyBlock}, the {@link EbFoldingBlockSink} resolves the fetched Endorser-Block tx
+ * bodies for that block's slot and folds their spends into the UTxO — so an EB-only spend is
+ * applied even though the follow loop never calls the EB-aware apply directly.
  *
  * <p>This closes the deployment residue of #129: {@code Regression_129} proved {@code
- * SnapshotUtxoLsm.applyBlock(point, rb, ebTxBodies)} tombstones the input when called directly; here
- * the fetched EB txs reach that apply <em>through the follow loop's plain apply</em> via the
+ * SnapshotUtxoLsm.applyBlock(point, rb, ebTxBodies)} tombstones the input when called directly;
+ * here the fetched EB txs reach that apply <em>through the follow loop's plain apply</em> via the
  * decorator, and an empty source leaves the RB-only behaviour intact (inert off the Leios path).
  * Reuses the exact magic-164 double-spend shape from {@code Regression_129}.
  */
@@ -132,17 +132,23 @@ final class Regression_leios_eb_fetch_folded_at_adoption {
     byte[] rb = loadDijkstraRb();
     byte[] ebSpend =
         spendBody(
-            TARGET_TXID, TARGET_IX, conwayTxOut(enterpriseAddr(0x2a), 9_800_000_000L), 200_000_000L);
+            TARGET_TXID,
+            TARGET_IX,
+            conwayTxOut(enterpriseAddr(0x2a), 9_800_000_000L),
+            200_000_000L);
     SnapshotUtxoLsm utxo = withTargetPresent(dir);
 
     // The producer fetched the EB announced at RB_SLOT and retained its tx body (the capture
     // half); WP7: the decorator folds it ONLY when the direct-child CertRB is adopted.
     BlockSink followSink =
         new EbFoldingBlockSink(
-            utxo, (slot, ebHash) -> slot == RB_SLOT ? Optional.of(List.of(ebSpend)) : Optional.empty());
+            utxo,
+            (slot, ebHash) -> slot == RB_SLOT ? Optional.of(List.of(ebSpend)) : Optional.empty());
 
     assertEquals(
-        1, mapSize(utxo.byTxIn(txInQuery(TARGET_TXID, TARGET_IX))), "target present before adoption");
+        1,
+        mapSize(utxo.byTxIn(txInQuery(TARGET_TXID, TARGET_IX))),
+        "target present before adoption");
 
     // The historical RB (a plain body) applies body-only; then the announcing v2 RB at RB_SLOT
     // and its certifying child — the EB spend folds at the CERT block (the upstream rule), still
@@ -164,7 +170,13 @@ final class Regression_leios_eb_fetch_folded_at_adoption {
         "WP7: the ANNOUNCING RB must not fold the (uncertified) EB spend");
     var certRb =
         com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
-            3, RB_SLOT + 11, announcer.headerHash(), null, true, com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(), java.util.List.of());
+            3,
+            RB_SLOT + 11,
+            announcer.headerHash(),
+            null,
+            true,
+            com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(),
+            java.util.List.of());
     followSink.applyBlock(new LedgerPoint(RB_SLOT + 11, certRb.headerHash()), certRb.block());
 
     assertEquals(RB_SLOT + 11, utxo.currentPoint().slot(), "the cert block was applied");
@@ -188,6 +200,7 @@ final class Regression_leios_eb_fetch_folded_at_adoption {
     assertEquals(
         1,
         mapSize(utxo.byTxIn(txInQuery(TARGET_TXID, TARGET_IX))),
-        "no EB txs ⇒ RB-only apply ⇒ the input is untouched (decorator is inert off the Leios path)");
+        "no EB txs ⇒ RB-only apply ⇒ the input is untouched (decorator is inert off the Leios"
+            + " path)");
   }
 }

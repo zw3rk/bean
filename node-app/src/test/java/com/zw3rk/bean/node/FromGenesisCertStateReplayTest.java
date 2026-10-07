@@ -291,14 +291,28 @@ final class FromGenesisCertStateReplayTest {
               List.of());
       db.addBlock(
           new ChainDb.Block(
-              1, 200L, announcer.headerHash(), db.tip().orElseThrow().hash(), new byte[] {1},
+              1,
+              200L,
+              announcer.headerHash(),
+              db.tip().orElseThrow().hash(),
+              new byte[] {1},
               announcer.block()));
       var certRb =
           SyntheticLeiosBlocks.v2Block(
-              2, 300L, announcer.headerHash(), null, true, SyntheticLeiosBlocks.wellFormedCertificate(), List.of());
+              2,
+              300L,
+              announcer.headerHash(),
+              null,
+              true,
+              SyntheticLeiosBlocks.wellFormedCertificate(),
+              List.of());
       db.addBlock(
           new ChainDb.Block(
-              2, 300L, certRb.headerHash(), announcer.headerHash(), new byte[] {2},
+              2,
+              300L,
+              certRb.headerHash(),
+              announcer.headerHash(),
+              new byte[] {2},
               certRb.block()));
 
       // RB-only (2-arg): the delegation is invisible — the #189 drop.
@@ -313,8 +327,7 @@ final class FromGenesisCertStateReplayTest {
       FromGenesisCertStateReplay.rebuild(
           db,
           ebAware,
-          (slot, ebHash) ->
-              slot == 200L ? Optional.of(List.of(delegation)) : Optional.empty());
+          (slot, ebHash) -> slot == 200L ? Optional.of(List.of(delegation)) : Optional.empty());
       assertEquals(
           Optional.of(poolHex),
           ebAware.ledgerState().delegatedPool(Credential.keyHash(cred)),

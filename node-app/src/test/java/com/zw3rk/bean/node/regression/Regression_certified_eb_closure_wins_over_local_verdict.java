@@ -227,7 +227,8 @@ final class Regression_certified_eb_closure_wins_over_local_verdict {
   }
 
   @Test
-  @DisplayName("(-) the reuse set records a certificate-authority fold, so EB k+1 does not re-apply")
+  @DisplayName(
+      "(-) the reuse set records a certificate-authority fold, so EB k+1 does not re-apply")
   void aCertificateAuthorityFoldMarksTheReuseSet(@TempDir Path dir) throws Exception {
     // The transactions DID land, so the CIP-0164 work-reuse set must say so. Leaving it untouched
     // (as the drop path did — nothing had landed) makes the next EB re-reference X and apply it a
@@ -285,8 +286,7 @@ final class Regression_certified_eb_closure_wins_over_local_verdict {
       byte[] x = spend(MISSING_TXID, 0, START, FEE);
       LiveFold fold = new LiveFold(LedgerHandle.base(store));
       EbFoldingBlockSink sink =
-          enforceSink(
-              fold, List.of(x), new LeiosParkFallbackTracker(600_000, 8, System::nanoTime));
+          enforceSink(fold, List.of(x), new LeiosParkFallbackTracker(600_000, 8, System::nanoTime));
 
       var announcer = announcer(EB_K_ANNOUNCE, EB_K_HASH, 1);
       sink.applyBlock(new LedgerPoint(EB_K_ANNOUNCE, announcer.headerHash()), announcer.block());
@@ -444,7 +444,8 @@ final class Regression_certified_eb_closure_wins_over_local_verdict {
    * the soak posture still does what it exists for off this seam.
    */
   @Test
-  @DisplayName("(+) σ-fold ENFORCE still refuses an ordinary block — only the certificate is exempt")
+  @DisplayName(
+      "(+) σ-fold ENFORCE still refuses an ordinary block — only the certificate is exempt")
   void sigmaFoldEnforceStillRefusesAnOrdinaryBlock() {
     LedgerStateTracker sigma = new LedgerStateTracker();
     sigma.setFoldFailureEnforce(true);
@@ -463,8 +464,8 @@ final class Regression_certified_eb_closure_wins_over_local_verdict {
    * (−) <b>Gate B's agreement does not transfer certificate authority to the σ fold.</b> The two
    * are INDEPENDENT validators over the same bytes: Gate B's synthetic DEMO profile deliberately
    * skips defined non-ledger entries and still returns FOLD, while {@link LedgerStateTracker}
-   * attempts to decode that same entry as a Conway transaction — and under ENFORCE rethrows. A
-   * FOLD verdict therefore says only "Gate B accepted it", never "σ can apply it".
+   * attempts to decode that same entry as a Conway transaction — and under ENFORCE rethrows. A FOLD
+   * verdict therefore says only "Gate B accepted it", never "σ can apply it".
    *
    * <p>The closure is CERTIFIED either way, so the authority follows the certificate, not Gate B's
    * opinion. Routing agreement through the plain local apply left the whole crash/reconnect loop in
@@ -646,8 +647,7 @@ final class Regression_certified_eb_closure_wins_over_local_verdict {
             0L,
             com.zw3rk.bean.node.leios.LeiosTestStake.DEVNET_EPOCHS,
             com.zw3rk.bean.node.leios.LeiosTestStake.keyed(
-                List.of(
-                    new com.zw3rk.bean.consensus.leios.PoolStake(filled(28, 0xA1), 1000))),
+                List.of(new com.zw3rk.bean.consensus.leios.PoolStake(filled(28, 0xA1), 1000))),
             com.zw3rk.bean.node.leios.LeiosTestStake.operators(List.of(filled(28, 0xA1))),
             List.of(filled(28, 0xA1)),
             new com.zw3rk.bean.consensus.leios.LeiosParams(
@@ -738,8 +738,7 @@ final class Regression_certified_eb_closure_wins_over_local_verdict {
         parkFallback);
   }
 
-  private static EbFoldingBlockSink.ClosureResolver resolver(
-      List<byte[]> ebK, List<byte[]> ebK1) {
+  private static EbFoldingBlockSink.ClosureResolver resolver(List<byte[]> ebK, List<byte[]> ebK1) {
     return (slot, ebHash) -> {
       if (slot == EB_K_ANNOUNCE && !ebK.isEmpty()) {
         return Optional.of(ebK);
@@ -782,7 +781,13 @@ final class Regression_certified_eb_closure_wins_over_local_verdict {
   private static SyntheticLeiosBlocks.Built certRb(
       byte[] announcerHash, long certSlot, long blockNo) {
     return SyntheticLeiosBlocks.v2Block(
-        blockNo, certSlot, announcerHash, null, true, com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(), List.of());
+        blockNo,
+        certSlot,
+        announcerHash,
+        null,
+        true,
+        com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(),
+        List.of());
   }
 
   /** The 12-hex-char prefix {@link LeiosClosureDivergence} records (its own short form). */

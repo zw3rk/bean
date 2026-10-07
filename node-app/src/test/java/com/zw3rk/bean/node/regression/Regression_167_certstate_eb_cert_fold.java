@@ -28,7 +28,6 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
-import java.util.function.LongFunction;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -143,7 +142,8 @@ final class Regression_167_certstate_eb_cert_fold {
   /**
    * A Dijkstra (Leios) ranking block — HFC block arm 8 — wrapping the given raw RB tx bodies: a
    * 10-field Praos {@code header_body} plus the four Conway body segments and two Leios {@code
-   * StrictMaybe} (null) cert segments (mirrors {@code FromGenesisCertStateReplayTest#dijkstraBlock}).
+   * StrictMaybe} (null) cert segments (mirrors {@code
+   * FromGenesisCertStateReplayTest#dijkstraBlock}).
    */
   private static byte[] dijkstraBlock(long slot, byte[] issuerVkey, byte[]... txBodies) {
     byte[] header =
@@ -261,7 +261,8 @@ final class Regression_167_certstate_eb_cert_fold {
     // by the plain RB — announce keyed the same source slot via a same-slot announcer is not
     // possible on one chain, so re-key the source through the announcer's own slot.)
     EbFoldingBlockSink.ClosureResolver ebForAnnounceSlot =
-        (slot, ebHash) -> slot == SLOT + 10 ? Optional.of(endorserBlockTxBodies()) : Optional.empty();
+        (slot, ebHash) ->
+            slot == SLOT + 10 ? Optional.of(endorserBlockTxBodies()) : Optional.empty();
     BlockSink certGated = new EbFoldingBlockSink(tracker, ebForAnnounceSlot);
     com.zw3rk.bean.node.SyntheticLeiosBlocks.Built announcer =
         com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
@@ -272,15 +273,20 @@ final class Regression_167_certstate_eb_cert_fold {
             false,
             null,
             List.of());
-    certGated.applyBlock(
-        new LedgerPoint(SLOT + 10, announcer.headerHash()), announcer.block());
+    certGated.applyBlock(new LedgerPoint(SLOT + 10, announcer.headerHash()), announcer.block());
     assertEquals(
         0,
         tracker.liveDelegatorCount(POOL_HEX),
         "the ANNOUNCING RB itself must not fold the EB (cert-gated, WP7)");
     com.zw3rk.bean.node.SyntheticLeiosBlocks.Built certRb =
         com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
-            3, SLOT + 21, announcer.headerHash(), null, true, com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(), List.of());
+            3,
+            SLOT + 21,
+            announcer.headerHash(),
+            null,
+            true,
+            com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     certGated.applyBlock(new LedgerPoint(SLOT + 21, certRb.headerHash()), certRb.block());
     assertEbCertsFolded(tracker);
   }
@@ -289,7 +295,8 @@ final class Regression_167_certstate_eb_cert_fold {
   void noEbTxsLeavesTheFoldRbOnly() {
     // NEGATIVE / behaviour-preserving off the Leios path: with an empty by-slot EB source (leios
     // wire NONE, or an RB anchoring no EB) the decorator delegates the plain 2-arg apply — the RB's
-    // pool-reg folds, but no delegation exists, so σ stays 0 and the pool has no delegators. This is
+    // pool-reg folds, but no delegation exists, so σ stays 0 and the pool has no delegators. This
+    // is
     // the inert case the fix must not disturb (identical before and after).
     LedgerStateTracker tracker = new LedgerStateTracker();
     BlockSink folding = new EbFoldingBlockSink(tracker, (slot, ebHash) -> Optional.empty());

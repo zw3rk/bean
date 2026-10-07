@@ -38,14 +38,14 @@ import org.junit.jupiter.api.Test;
  * Block's transactions were not drained from the mempool at the certification event.
  *
  * <p><b>The bug.</b> On the Linear-Leios (magic-164) wire an EB is <em>announced</em> by a ranking
- * block RB_a (at slot S_a) and <em>certified</em> by its direct child CertRB (at a later slot
- * S_c &gt; S_a). Upstream applies the EB's closure to the ledger exactly at the CertRB (Dijkstra
- * {@code Leios.hs} {@code applyLeiosClosure}, {@code ValidateNone}). bean's {@link
- * MempoolPruneBlockSink} only drained EB txs via {@code ebTxsForSlot(point.slot())} — the adopted
- * block's OWN slot. The EB's closure is keyed by the <em>announce</em> slot S_a, so that lookup
- * matches only at the announcing RB (S_a), and only if the EB was already fetched by then. The EB
- * layer is fetched on a separate connection, so it commonly arrives AFTER RB_a is adopted — and at
- * the CertRB {@code point.slot() == S_c != S_a}, so nothing drained the certified txs.
+ * block RB_a (at slot S_a) and <em>certified</em> by its direct child CertRB (at a later slot S_c
+ * &gt; S_a). Upstream applies the EB's closure to the ledger exactly at the CertRB (Dijkstra {@code
+ * Leios.hs} {@code applyLeiosClosure}, {@code ValidateNone}). bean's {@link MempoolPruneBlockSink}
+ * only drained EB txs via {@code ebTxsForSlot(point.slot())} — the adopted block's OWN slot. The
+ * EB's closure is keyed by the <em>announce</em> slot S_a, so that lookup matches only at the
+ * announcing RB (S_a), and only if the EB was already fetched by then. The EB layer is fetched on a
+ * separate connection, so it commonly arrives AFTER RB_a is adopted — and at the CertRB {@code
+ * point.slot() == S_c != S_a}, so nothing drained the certified txs.
  *
  * <p><b>The consequence.</b> The from-genesis leios producer runs a <em>relaxed</em> (witness-only)
  * mempool, whose {@code revalidate()} cannot drop inputs-spent txs. With no drain at the cert event
@@ -91,7 +91,8 @@ final class Regression_certified_eb_mempool_drain_at_certrb {
   void certifiedEbTxsAreDrainedAtTheCertRbEvenWhenTheEbArrivedAfterTheAnnouncingRb()
       throws IOException {
     // A real Conway tx T: admitted to the mempool as a standalone tx, but carried by the EB as its
-    // body (an EB references tx bodies; ConwayTx.txId = Blake2b(body) — the same key the mempool and
+    // body (an EB references tx bodies; ConwayTx.txId = Blake2b(body) — the same key the mempool
+    // and
     // the drain use).
     ConwayBlockBody ebSource =
         ConwayBlockBody.decode(
@@ -125,9 +126,16 @@ final class Regression_certified_eb_mempool_drain_at_certrb {
             List.of());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, certSlot, announcer.headerHash(), null, true, com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(), List.of());
+            2,
+            certSlot,
+            announcer.headerHash(),
+            null,
+            true,
+            com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
 
-    // Parent-announce resolver: the CertRB's parent (the announcer) announced its EB at announceSlot.
+    // Parent-announce resolver: the CertRB's parent (the announcer) announced its EB at
+    // announceSlot.
     java.util.function.Function<byte[], Optional<EbFoldingBlockSink.Announced>> parentAnnounceSlot =
         prevHash ->
             java.util.Arrays.equals(prevHash, announcer.headerHash())
@@ -182,8 +190,7 @@ final class Regression_certified_eb_mempool_drain_at_certrb {
             List.of());
     // A plain (non-certifying) direct child — certified bit false.
     SyntheticLeiosBlocks.Built plainChild =
-        SyntheticLeiosBlocks.v2Block(
-            2, 215, announcer.headerHash(), null, false, null, List.of());
+        SyntheticLeiosBlocks.v2Block(2, 215, announcer.headerHash(), null, false, null, List.of());
 
     java.util.function.Function<byte[], Optional<EbFoldingBlockSink.Announced>> parentAnnounceSlot =
         prevHash ->

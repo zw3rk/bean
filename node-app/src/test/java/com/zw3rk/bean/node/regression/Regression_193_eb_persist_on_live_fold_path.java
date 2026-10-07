@@ -40,7 +40,6 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
-import java.util.function.LongFunction;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -300,7 +299,13 @@ final class Regression_193_eb_persist_on_live_fold_path {
           "the announcing RB applies BODY-ONLY — its EB folds nothing yet (WP7)");
       var certRb =
           com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
-              2, ebSlot + 11, announcer.headerHash(), null, true, com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(), List.of());
+              2,
+              ebSlot + 11,
+              announcer.headerHash(),
+              null,
+              true,
+              com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(),
+              List.of());
       fold.applyBlock(new LedgerPoint(ebSlot + 11, certRb.headerHash()), certRb.block());
       assertEquals(2, recorder.foldedEbTxs.size(), "announcer + cert block applied");
       assertEquals(
@@ -346,10 +351,20 @@ final class Regression_193_eb_persist_on_live_fold_path {
               bootAnnouncer.block()));
       var bootCert =
           com.zw3rk.bean.node.SyntheticLeiosBlocks.v2Block(
-              2, 200L, bootAnnouncer.headerHash(), null, true, com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(), List.of());
+              2,
+              200L,
+              bootAnnouncer.headerHash(),
+              null,
+              true,
+              com.zw3rk.bean.node.SyntheticLeiosBlocks.wellFormedCertificate(),
+              List.of());
       db.addBlock(
           new ChainDb.Block(
-              2, 200L, bootCert.headerHash(), bootAnnouncer.headerHash(), new byte[] {2},
+              2,
+              200L,
+              bootCert.headerHash(),
+              bootAnnouncer.headerHash(),
+              new byte[] {2},
               bootCert.block()));
 
       assertEquals(1L, reopened.size(), "the EB tx bodies survived the restart");

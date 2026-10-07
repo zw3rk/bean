@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.ledger.conway.DijkstraCertificateSlots;
 import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import org.junit.jupiter.api.AfterEach;
@@ -54,6 +55,7 @@ final class Regression_lpopdst_boot_fails_fast {
     }
     LeiosPrototype.resetForTesting();
     LeiosKeyRegistrationRule.resetForTesting();
+    DijkstraCertificateSlots.resetForTesting();
   }
 
   @Test

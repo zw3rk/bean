@@ -29,6 +29,7 @@ import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.crypto.BlsVote.PopDst;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DijkstraCertificateSlots;
 import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -90,6 +91,7 @@ final class Regression_lpopdst_ledger_paths_use_generation_pop_dst {
   void reset() {
     LeiosPrototype.resetForTesting();
     LeiosKeyRegistrationRule.resetForTesting();
+    DijkstraCertificateSlots.resetForTesting();
   }
 
   @Test

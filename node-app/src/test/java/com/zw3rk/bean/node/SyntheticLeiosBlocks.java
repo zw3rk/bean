@@ -39,16 +39,20 @@ public final class SyntheticLeiosBlocks {
 
   /**
    * A {@code leios_certificate} the block-body decoder admits: {@code [signers, signature]} with a
-   * 4-byte signers bitfield and a 48-byte signature. The bytes are structure only, not a valid BLS
-   * signature. Use it where a test needs a certifying block and does not care about the
+   * 4-byte signers bitfield and, as signature, the compressed point at infinity of BLS12-381 G1
+   * ({@code 0xc0} then 47 zero bytes), which the Haskell decoder admits and the installed point
+   * check ({@code DijkstraCertificateSlots}) accepts. It is not a valid BLS signature over
+   * anything. Use it where a test needs a certifying block and does not care about the
    * certificate's content (cardano-ledger {@code d93c654699c8f10c883a625168f65dd387abc695}, {@code
    * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/BlockBody/Internal.hs:198-206}).
    */
   public static byte[] wellFormedCertificate() {
+    byte[] infinity = new byte[48];
+    infinity[0] = (byte) 0xc0;
     return new CborWriter()
         .writeArrayHeader(2)
         .writeBytes(new byte[4])
-        .writeBytes(new byte[48])
+        .writeBytes(infinity)
         .toByteArray();
   }
 
@@ -59,9 +63,8 @@ public final class SyntheticLeiosBlocks {
 
   /**
    * A v2 Dijkstra block {@code [8, [header, block_body]]}: 12-field header (dummy VRF/KES/opcert
-   * bytes) + the non-segwit 4-element body. {@code announcementCbor}/{@code leiosCert} may be
-   * null; {@code bodyTxs} are 3-element {@code [body, wits, aux/nil]} transactions (usually
-   * empty).
+   * bytes) + the non-segwit 4-element body. {@code announcementCbor}/{@code leiosCert} may be null;
+   * {@code bodyTxs} are 3-element {@code [body, wits, aux/nil]} transactions (usually empty).
    */
   public static Built v2Block(
       long blockNo,
@@ -73,10 +76,7 @@ public final class SyntheticLeiosBlocks {
       List<byte[]> bodyTxs) {
     byte[] body =
         NonSegregatedBlockBody.assemble(
-            Optional.empty(),
-            bodyTxs,
-            Optional.ofNullable(leiosCert),
-            Optional.empty());
+            Optional.empty(), bodyTxs, Optional.ofNullable(leiosCert), Optional.empty());
     byte[] headerBody =
         BlockForge.headerBodyV2(
             blockNo,
