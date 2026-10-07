@@ -38,6 +38,18 @@ class WorkDirLockTest {
     }
   }
 
+  /** The OS lock itself, not only the in-JVM guard: a second channel on the file cannot lock it. */
+  @Test
+  void theHolderTakesAnOsFileLockOnTheLockFile() throws Exception {
+    try (WorkDirLock first = WorkDirLock.acquire(dir);
+        java.nio.channels.FileChannel other =
+            java.nio.channels.FileChannel.open(
+                dir.toRealPath().resolve(WorkDirLock.LOCK_FILE_NAME),
+                java.nio.file.StandardOpenOption.WRITE)) {
+      assertThrows(java.nio.channels.OverlappingFileLockException.class, other::tryLock);
+    }
+  }
+
   @Test
   void theLockIsFreeAgainAfterClose() throws Exception {
     WorkDirLock.acquire(dir).close();
