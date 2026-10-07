@@ -271,7 +271,14 @@ public record BlockHeader(
    * bound, record arities). Review findings D-HDRARITY and CBD header-decoder-skips-fields.
    */
   private static BlockHeader readPraosFields(CborReader source, int eraIndex) {
-    PraosHeaderCodec.Header h = PraosHeaderCodec.read(source, eraIndex);
+    return of(PraosHeaderCodec.read(source, eraIndex), eraIndex);
+  }
+
+  /**
+   * The header record for an already-read typed header, so a caller that reads the header off a
+   * larger reader (a block) parses the bytes once and keeps the cursor after the header.
+   */
+  public static BlockHeader of(PraosHeaderCodec.Header h, int eraIndex) {
     return new BlockHeader(
         eraIndex,
         h.blockNo(),

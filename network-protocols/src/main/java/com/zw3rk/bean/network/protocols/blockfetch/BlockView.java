@@ -23,6 +23,7 @@ import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -223,7 +224,12 @@ public record BlockView(
       return new BlockView(era, null, new byte[0], List.of(), blockBytes);
     }
     long elements = r.readArrayHeader(); // [header, ...body segments]; -1 when indefinite
-    byte[] headerCbor = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    // The header is read through the typed codec on the block reader itself, not sliced by a
+    // structural skip first: the codec ends the header where the node's decoder does, including the
+    // consensus form `9f ff body sig` that a skip would cut after two bytes.
+    int headerEra = era == CONWAY_BLOCK ? BlockHeader.CONWAY_ERA : BlockHeader.DIJKSTRA_ERA;
+    PraosHeaderCodec.Header typedHeader = PraosHeaderCodec.read(r, headerEra);
+    byte[] headerCbor = typedHeader.headerBytes();
     // WS75 (D-ENV-RECD-QUIRK): a segregated segment ends where the node's decoder ends it, which is
     // not where a structural skip does once a transaction part holds a record framed header-first
     // (`9f ff f1 … fk`, accepted below decoder version 12 — TxPartGrammar). The node decodes a
@@ -274,10 +280,7 @@ public record BlockView(
     // extra Dijkstra body segments (announced_eb, certificate) are kept verbatim so
     // computedBodyHash
     // — Blake2b256(‖ Blake2b256(segᵢ)) over ALL segments — matches the header's committed hash.
-    BlockHeader header =
-        era == CONWAY_BLOCK
-            ? BlockHeader.decodeConway(headerCbor)
-            : BlockHeader.decodeDijkstra(headerCbor);
+    BlockHeader header = BlockHeader.of(typedHeader, headerEra);
     return new BlockView(era, header, headerCbor, segments, blockBytes);
   }
 

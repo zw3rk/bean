@@ -345,6 +345,17 @@ final class Regression_cbd_header_decoder_matches_upstream {
   }
 
   @Test
+  void aDefiniteTwelveFieldBodyDecodesAtTheConwayVersion() {
+    // Magic-164 history guard, not a mainnet rule: the Conway-era blocks of the Leios testnet carry
+    // a 12-field header_body (the Leios node decodes them with its consensus header type), so the
+    // Conway reader keeps admitting a definite 12-field body. The mainnet Praos.Header
+    // (Praos/BlockHeader.hs:204-217 at a8202cd7) refuses it; a per-network header profile is the
+    // owner decision recorded in the T2-D report (8.2).
+    byte[] twelve = conway(leios(fields(64), bool(false), NIL));
+    acceptedConway(twelve, "a definite 12-field body at the Conway version");
+  }
+
+  @Test
   void aProtocolMinorUpToWord32MaxIsAcceptedInADijkstraHeader() {
     List<byte[]> f = leios(fields(64), bool(false), NIL);
     f.set(9, array(false, uint(12), uint(1L << 31)));
