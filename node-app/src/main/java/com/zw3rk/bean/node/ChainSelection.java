@@ -56,6 +56,12 @@ public final class ChainSelection {
      * ordered blocks diverge from bean's phase-1 rules, or the state needed to judge them was not
      * available and enforcement will not adopt what it cannot check. Nothing was committed — the
      * chain store and every derived sink are untouched.
+     *
+     * <p>It also covers a branch block rejected when it was applied to the ledger sinks, where
+     * {@code ExecReport.rejected()} names the block. Our own chain is then put back above the
+     * common ancestor; only a forward extension keeps the valid blocks before the rejected one
+     * (upstream adopts a valid prefix that extends the chain, ouroboros-consensus {@code
+     * Storage/ChainDB/Impl/ChainSel.hs:1313-1344}).
      */
     REJECTED_INVALID
   }

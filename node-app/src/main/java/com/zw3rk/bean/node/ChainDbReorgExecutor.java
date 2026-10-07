@@ -253,7 +253,32 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       int suffixBlocks,
       int chunkBlocks,
       long chunkBytes,
-      boolean bodiesFetched) {
+      boolean bodiesFetched,
+      ReorgCoordinator.RejectedBlock rejected) {
+
+    /** A report with no rejected block (every outcome but an adopt-time rejection). */
+    public ExecReport(
+        ChainSelection.Outcome outcome,
+        long tipBlockNo,
+        long ancestorBlockNo,
+        boolean ancestorStored,
+        long rollbackDepth,
+        int suffixBlocks,
+        int chunkBlocks,
+        long chunkBytes,
+        boolean bodiesFetched) {
+      this(
+          outcome,
+          tipBlockNo,
+          ancestorBlockNo,
+          ancestorStored,
+          rollbackDepth,
+          suffixBlocks,
+          chunkBlocks,
+          chunkBytes,
+          bodiesFetched,
+          null);
+    }
 
     /** A forward extension (no rollback): the common ancestor is our current tip. */
     public boolean isForwardExtend() {
@@ -664,8 +689,35 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
         (allowDeepRollback && deepReanchorGuard != null && ancestorPoint != null)
             ? deepReanchorGuard.settledFrontierSlot()
             : Long.MIN_VALUE;
-    boolean switched =
-        coordinator.reorg(ancestorHash, ancestorPoint, built.get(), allowDeepRollback);
+    // What sits above the common ancestor on OUR chain now: a switch displaces it, and if a block
+    // of the branch is then rejected it is put back, so a rejected candidate never costs us our own
+    // chain. Empty for a forward extension. References only: these blocks are in the volatile
+    // fragment already.
+    List<StoredBlock> displaced = bootstrap ? List.of() : chainAbove(ancestorHash);
+    ReorgCoordinator.SwitchResult result =
+        coordinator.reorgReporting(ancestorHash, ancestorPoint, built.get(), allowDeepRollback);
+    if (result.rejected() != null) {
+      restoreDisplaced(ancestorHash, ancestorPoint, displaced, result.rejected());
+      if (allowDeepRollback && deepReanchorGuard != null && ancestorPoint != null) {
+        // The switch DID happen before the block was rejected, so a deep rollback below the settled
+        // overlay frontier has occurred and our own blocks were re-applied on top of it: run the
+        // same self-heal as after a successful deep switch (idempotent; a no-op at or above the
+        // frontier).
+        deepReanchorGuard.rederiveIfBelowFrontier(ancestorPoint, frontierBefore);
+      }
+      return new ExecReport(
+          ChainSelection.Outcome.REJECTED_INVALID,
+          tipBlockNo,
+          ancestorBlockNo,
+          !bootstrap,
+          rollbackDepth,
+          suffixBlocks,
+          chunkBlocks,
+          chunkBytes,
+          true,
+          result.rejected());
+    }
+    boolean switched = result.switched();
     if (switched && allowDeepRollback && deepReanchorGuard != null && ancestorPoint != null) {
       // ChainDb.rollbackToLocked never rolls the durable ImmutableDb below its settled tip, so
       // after
@@ -690,5 +742,49 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
         chunkBlocks,
         chunkBytes,
         true);
+  }
+
+  /** Our chain's blocks strictly above {@code ancestorHash}, oldest first. */
+  private List<StoredBlock> chainAbove(byte[] ancestorHash) {
+    List<StoredBlock> above = new java.util.ArrayList<>();
+    Optional<StoredBlock> next = chainDb.next(ancestorHash);
+    while (next.isPresent()) {
+      above.add(next.get());
+      next = chainDb.next(next.get().hash());
+    }
+    return above;
+  }
+
+  /**
+   * Put our own chain back above the common ancestor after a branch block was rejected: the
+   * ordinary reorg, from the same ancestor, onto the blocks the switch displaced. Nothing to do for
+   * a forward extension (the valid prefix of the branch stays, as it extends our chain).
+   */
+  private void restoreDisplaced(
+      byte[] ancestorHash,
+      LedgerPoint ancestorPoint,
+      List<StoredBlock> displaced,
+      ReorgCoordinator.RejectedBlock rejected) {
+    if (displaced.isEmpty()) {
+      return;
+    }
+    List<ReorgCoordinator.ForkBlock> ours = new java.util.ArrayList<>(displaced.size());
+    byte[] prev = ancestorHash;
+    for (StoredBlock b : displaced) {
+      ours.add(
+          new ReorgCoordinator.ForkBlock(
+              new ChainDb.Block(b.blockNo(), b.slotNo(), b.hash(), prev, b.header(), b.body()),
+              new LedgerPoint(b.slotNo(), b.hash()),
+              b.body()));
+      prev = b.hash();
+    }
+    if (!coordinator.reorg(ancestorHash, ancestorPoint, ours, allowDeepRollback)) {
+      throw new ReorgCoordinator.ChainRollbackRefusedException(
+          "our own chain could not be put back above the common ancestor (slot "
+              + (ancestorPoint != null ? ancestorPoint.slot() : -1L)
+              + ") after a block of a candidate branch was rejected at slot "
+              + rejected.point().slot(),
+          rejected.cause());
+    }
   }
 }

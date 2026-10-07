@@ -1152,6 +1152,49 @@ public final class MultiPeerFollower {
    */
   private long lastStaleForkReanchorFireMillis;
 
+  /** The per-connection role a branch block that fails at adoption is counted under. */
+  static final String BRANCH_ADOPT_ROLE = "branch-adopt";
+
+  /** Bound on {@link #refusedAtAdopt}: a peer can offer any number of distinct refused blocks. */
+  private static final int MAX_REFUSED_AT_ADOPT = 4096;
+
+  /**
+   * How long a block that failed at adoption stays refused. Bean cannot tell a verdict on the block
+   * from a transient fault by the exception type (the sinks throw the same kinds for both), so the
+   * memory expires: a permanently invalid block costs one fetch and apply per peer per lifetime,
+   * and a transient fault costs at most one lifetime. The same order as the Leios park fallback
+   * window and many times the reconnect backoff. Not a system property.
+   */
+  static final long REFUSED_AT_ADOPT_TTL_MILLIS = 120_000L;
+
+  /** A block refused at adoption: its slot and when it was recorded. */
+  private record Refusal(long slot, long recordedAtMillis) {}
+
+  /**
+   * Blocks whose sink apply failed at adoption (header hash, hex), oldest first and bounded. A
+   * candidate that still carries one is not fetched or applied again until the entry is older than
+   * {@link #REFUSED_AT_ADOPT_TTL_MILLIS}. In memory only: a restart forgets it. Guarded by {@code
+   * selectionMonitor}.
+   */
+  private final java.util.LinkedHashMap<String, Refusal> refusedAtAdopt =
+      new java.util.LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Refusal> eldest) {
+          return size() > MAX_REFUSED_AT_ADOPT;
+        }
+      };
+
+  /** Clock for {@link #refusedAtAdopt} expiry; package-private so a test can drive it. */
+  volatile java.util.function.LongSupplier refusedAtAdoptClock =
+      MultiPeerFollower::watchdogNowMillis;
+
+  /** The number of blocks currently remembered as refused at adoption (for tests). */
+  int refusedAtAdoptCount() {
+    synchronized (selectionMonitor) {
+      return refusedAtAdopt.size();
+    }
+  }
+
   /**
    * Adopt-stuck watch (opt-in, default OFF): when the adopt-stuck alarm fires, ALSO take a one-shot
    * {@link #forceReconnectAll()} — for the case it is a single genuinely-bad-serving peer rather
@@ -4620,6 +4663,12 @@ public final class MultiPeerFollower {
    * reorg rolls the store and the sinks back first ({@link ReorgCoordinator}). A peer's fetched
    * body is checked on the per-connection fetch task (WS81, {@link #checkOnFetchTask}), so a body
    * that fails its check ends that peer's connection and never reaches this guard.
+   *
+   * <p>One exception is turned into an outcome: a branch block that fails when it is applied to the
+   * ledger sinks ends only its own candidate, and selection goes on with the others ({@link
+   * #onBranchBlockRejected}), as upstream does ({@code ouroboros-consensus}, {@code
+   * release-ouroboros-consensus-4.2.0.0}, {@code Storage/ChainDB/Impl/ChainSel.hs:1160-1183} and
+   * {@code :1313-1344}).
    */
   void selectAndMaybeSwitch() {
     try {
@@ -4708,6 +4757,18 @@ public final class MultiPeerFollower {
         // Reused
         // below for the header-format observation + fetch metric so the whole pass sees one view.
         CandidateFragment.Snapshot fragSnap = fragment.snapshot();
+        BlockHeader alreadyRefused = firstRefusedAtAdopt(fragSnap.headers());
+        if (alreadyRefused != null) {
+          dropRefusedCandidate(
+              peer,
+              session,
+              new ProtocolException(
+                  "candidate carries the block at slot "
+                      + alreadyRefused.slot()
+                      + " that this node already refused at adoption"));
+          remainingTips.remove(peer);
+          continue;
+        }
         ChainDbReorgExecutor executor =
             gated(new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(session)));
         // FOLLOW-5 (2026-07-13 review §A): the candidate tip this switch adopts. The reorg
@@ -4730,6 +4791,12 @@ public final class MultiPeerFollower {
                 () -> stillPreferredAtCommit(peer, candidateTip));
         ChainSelection.Outcome outcome = report.outcome();
         boolean trustedSeedReanchorHeld = false;
+        if (report.rejected() != null) {
+          onBranchBlockRejected(peer, session, report.rejected());
+          // A forward extension keeps the valid blocks before the rejected one: compare the
+          // remaining candidates with the tip as it is now.
+          ourTip = chainDbTipView().orElse(GENESIS_FLOOR);
+        }
         if (outcome == ChainSelection.Outcome.REJECTED_TOO_DEEP) {
           // #183 (LF-2): a candidate whose preferred chain forks DEEPER THAN k below our tip. The
           // ban
@@ -4979,6 +5046,9 @@ public final class MultiPeerFollower {
         gated(new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(session)));
     ChainDbReorgExecutor.ExecReport report =
         executor.executeReport(fragSnap.anchorHash(), fragSnap.headers());
+    if (report.rejected() != null) {
+      onBranchBlockRejected(peer, session, report.rejected());
+    }
     if (report.outcome() != ChainSelection.Outcome.SWITCHED) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -5153,6 +5223,10 @@ public final class MultiPeerFollower {
     CandidateFragment.Snapshot fragSnap = fragment.snapshot();
     ChainDbReorgExecutor.ExecReport report =
         deepExecutor.executeReport(fragSnap.anchorHash(), fragSnap.headers());
+    if (report.rejected() != null) {
+      onBranchBlockRejected(peer, session, report.rejected());
+      return ChainSelection.Outcome.REJECTED_TOO_DEEP; // held: nothing adopted, never banned
+    }
     ChainSelection.Outcome outcome = report.outcome();
     if (outcome == ChainSelection.Outcome.SWITCHED) {
       lastReanchorAttemptMillis.remove(peer); // converged (a chunk landed) — clear the backoff
@@ -5202,6 +5276,77 @@ public final class MultiPeerFollower {
       outcome = ChainSelection.Outcome.REJECTED_TOO_DEEP;
     }
     return outcome;
+  }
+
+  /**
+   * The first of {@code headers} this node refused at adoption less than {@link
+   * #REFUSED_AT_ADOPT_TTL_MILLIS} ago, or {@code null}. An older entry is evicted: the block may be
+   * fetched and applied once more.
+   */
+  private BlockHeader firstRefusedAtAdopt(List<BlockHeader> headers) {
+    if (refusedAtAdopt.isEmpty()) {
+      return null;
+    }
+    long now = refusedAtAdoptClock.getAsLong();
+    for (BlockHeader h : headers) {
+      String key = HEX.formatHex(h.headerHash());
+      Refusal refusal = refusedAtAdopt.get(key);
+      if (refusal == null) {
+        continue;
+      }
+      if (now - refusal.recordedAtMillis() >= REFUSED_AT_ADOPT_TTL_MILLIS) {
+        refusedAtAdopt.remove(key);
+        continue;
+      }
+      return h;
+    }
+    return null;
+  }
+
+  /**
+   * A block of {@code peer}'s branch failed when applied. The reorg has already put the store and
+   * the sinks back. Remember the block, drop the candidate and end the connection that supplied it;
+   * the caller goes on to the next candidate. Called under {@code selectionMonitor}.
+   *
+   * <p>The one exception is the Leios enforce park ({@link
+   * com.zw3rk.bean.node.leios.LeiosCertRbParkedException}): its fallback guard needs the same
+   * block presented again for a whole window, so it keeps its existing handling and is rethrown.
+   *
+   * <p>Upstream: an invalid block ends its candidate, goes into the invalid set, and chain
+   * selection continues with the other candidates ({@code ChainSel.hs:1160-1183}, {@code
+   * :1313-1344}); the ChainSync client disconnects every peer whose candidate carries it ({@code
+   * MiniProtocol/ChainSync/Client.hs:2097-2156}), and the BlockFetch client disconnects the sender
+   * ({@code MiniProtocol/BlockFetch/ClientInterface.hs:192-228}), all at {@code
+   * release-ouroboros-consensus-4.2.0.0}.
+   */
+  private void onBranchBlockRejected(
+      String peer, PeerSession session, ReorgCoordinator.RejectedBlock rejected) {
+    if (rejected.cause()
+        instanceof com.zw3rk.bean.node.leios.LeiosCertRbParkedException park) {
+      throw park;
+    }
+    String key = HEX.formatHex(rejected.point().hash());
+    refusedAtAdopt.remove(key); // a re-recorded block moves to the young end
+    refusedAtAdopt.put(key, new Refusal(rejected.point().slot(), refusedAtAdoptClock.getAsLong()));
+    dropRefusedCandidate(peer, session, rejected.cause());
+  }
+
+  /**
+   * Drop {@code peer}'s candidate and end its connection, as a peer that sent an invalid body is
+   * handled ({@link #checkOnFetchTask}): counted under {@link #BRANCH_ADOPT_ROLE}, logged with the
+   * peer and the cause, not banned (its follow thread reconnects after the usual backoff). Called
+   * under {@code selectionMonitor}. The forge gate's candidate-height caches are recomputed so they
+   * stop advertising the dropped candidate.
+   */
+  private void dropRefusedCandidate(String peer, PeerSession session, Throwable cause) {
+    PeerThreadFailures.connectionFailed(BRANCH_ADOPT_ROLE, peer, cause, session);
+    registry.remove(peer);
+    nonceByPeer.remove(peer);
+    peerMetrics.recordFailure(ShadowGovernor.addressFor(peer));
+    // The forge gate reads these: they must stop advertising the candidate just dropped.
+    Map<String, SelectView> live = registry.candidateTips();
+    bestCandidateBlockNoCache = maxBlockNo(live);
+    bestCandidateViewCache = bestCandidateSnapshot(live);
   }
 
   /** #184b (LF-4): throttle for {@link #logStuckAdopt} (once per this window). */
