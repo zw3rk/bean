@@ -129,20 +129,35 @@ final class Regression_cbd_executor_reports_and_restores {
     return db;
   }
 
-  /** Records what the deep re-anchor guard was asked. */
+  /**
+   * Records what the deep re-anchor guard was asked, and the state of the sinks and the store at
+   * the moment of each call. The frontier it reports differs on every read.
+   */
   private static final class Guard implements ChainDbReorgExecutor.DeepReanchorGuard {
+    final Sink sink;
+    final ChainDb db;
     final List<Long> askedAncestorSlots = new ArrayList<>();
     final List<Long> askedFrontiers = new ArrayList<>();
+    final List<List<Long>> sinkAtCall = new ArrayList<>();
+    final List<byte[]> tipAtCall = new ArrayList<>();
+    int frontierReads;
+
+    Guard(Sink sink, ChainDb db) {
+      this.sink = sink;
+      this.db = db;
+    }
 
     @Override
     public long settledFrontierSlot() {
-      return 777L;
+      return 777L + frontierReads++;
     }
 
     @Override
     public boolean rederiveIfBelowFrontier(LedgerPoint ancestor, long frontierBefore) {
       askedAncestorSlots.add(ancestor.slot());
       askedFrontiers.add(frontierBefore);
+      sinkAtCall.add(new ArrayList<>(sink.applied));
+      tipAtCall.add(db.tip().orElseThrow().hash());
       return false;
     }
   }
@@ -223,8 +238,8 @@ final class Regression_cbd_executor_reports_and_restores {
   @Test
   void theDeepReanchorGuardRunsAfterOurBlocksArePutBack(@TempDir java.nio.file.Path dir) {
     Sink sink = new Sink();
-    Guard guard = new Guard();
     try (ChainDb db = chainOfFour(dir, sink)) {
+      Guard guard = new Guard(sink, db);
       List<BlockHeader> fork = branch(1, hash(1), 2, 3, 4);
       sink.failOn = fork.get(0).headerHash();
 
@@ -234,6 +249,12 @@ final class Regression_cbd_executor_reports_and_restores {
       assertEquals(ChainSelection.Outcome.REJECTED_INVALID, r.outcome());
       assertEquals(List.of(100L), guard.askedAncestorSlots, "asked about the common ancestor");
       assertEquals(List.of(777L), guard.askedFrontiers, "with the frontier read before the switch");
+      assertEquals(1, guard.frontierReads, "and the frontier was read once, before the switch");
+      assertEquals(
+          List.of(List.of(0L, 100L, 200L, 300L)),
+          guard.sinkAtCall,
+          "our blocks were already applied again when the guard ran");
+      assertArrayEquals(hash(3), guard.tipAtCall.get(0), "and our tip was already back");
       assertEquals(List.of(0L, 100L, 200L, 300L), sink.applied);
     }
   }
@@ -241,14 +262,34 @@ final class Regression_cbd_executor_reports_and_restores {
   @Test
   void withoutDeepRollbackTheGuardIsNotCalled(@TempDir java.nio.file.Path dir) {
     Sink sink = new Sink();
-    Guard guard = new Guard();
     try (ChainDb db = chainOfFour(dir, sink)) {
+      Guard guard = new Guard(sink, db);
       List<BlockHeader> fork = branch(1, hash(1), 2, 3, 4);
       sink.failOn = fork.get(0).headerHash();
 
       executor(db, sink, false, guard).executeReport(hash(1), fork);
 
       assertTrue(guard.askedAncestorSlots.isEmpty());
+    }
+  }
+
+  @Test
+  void theLedgerGateRefusalHasNoRejectedBlockAndTouchesNothing(@TempDir java.nio.file.Path dir) {
+    Sink sink = new Sink();
+    try (ChainDb db = chainOfFour(dir, sink)) {
+      List<BlockHeader> fork = branch(1, hash(1), 2, 3, 4);
+      ChainDbReorgExecutor executor = executor(db, sink, false, null);
+      executor.setBranchLedgerValidator(
+          (forwardExtend, branch) ->
+              new ChainDbReorgExecutor.BranchLedgerValidator.Verdict(
+                  ChainDbReorgExecutor.BranchLedgerValidator.Decision.INVALID, true, "fixture"));
+
+      ChainDbReorgExecutor.ExecReport r = executor.executeReport(hash(1), fork);
+
+      assertEquals(ChainSelection.Outcome.REJECTED_INVALID, r.outcome());
+      assertNull(r.rejected(), "a ledger-gate refusal is not a block rejected at adoption");
+      assertArrayEquals(hash(3), db.tip().orElseThrow().hash(), "the store is untouched");
+      assertEquals(List.of(0L, 100L, 200L, 300L), sink.applied, "and so are the sinks");
     }
   }
 }

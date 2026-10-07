@@ -59,9 +59,9 @@ final class Regression_cbd_rejected_fork_does_not_cost_our_own_chain {
       AdoptFailureSupport.Sink sink =
           new AdoptFailureSupport.Sink()
               .failing(fork.get(failIndex), () -> new IllegalStateException("synthetic failure"));
-      AdoptFailureSupport.FetchSession attacker = new AdoptFailureSupport.FetchSession(fork);
-      MultiPeerFollower f = follower(db, sink, Map.of("attacker", attacker), 5_000L);
-      register(f, "attacker", hash3, fork, attacker);
+      AdoptFailureSupport.FetchSession failingPeer = new AdoptFailureSupport.FetchSession(fork);
+      MultiPeerFollower f = follower(db, sink, Map.of("failingPeer", failingPeer), 5_000L);
+      register(f, "failingPeer", hash3, fork, failingPeer);
       long before = failures();
 
       assertFalse(f.runSelectionTick(f::selectAndMaybeSwitch), "no exception leaves the pass");
@@ -77,7 +77,7 @@ final class Regression_cbd_rejected_fork_does_not_cost_our_own_chain {
           events.subList(events.size() - 2, events.size()),
           "and then our own blocks were applied again");
       assertEquals(before + 1, failures());
-      assertFalse(f.registry().candidateTips().containsKey("attacker"));
+      assertFalse(f.registry().candidateTips().containsKey("failingPeer"));
       assertEquals(1, f.refusedAtAdoptCount());
     }
   }
@@ -137,6 +137,34 @@ final class Regression_cbd_rejected_fork_does_not_cost_our_own_chain {
           hashOf(ext.get(0)), db.tip().orElseThrow().hash(), "the valid first block stays adopted");
       assertFalse(db.get(hashOf(ext.get(1))).isPresent());
       assertFalse(f.registry().candidateTips().containsKey("peer"), "the peer is dropped");
+      assertEquals(before + 1, failures());
+    }
+  }
+
+  @Test
+  @Timeout(120)
+  void aValidCandidateLongerThanTheKeptPrefixIsAdoptedInTheSamePass(@TempDir Path dir) {
+    try (ChainDb db = openDb(dir, 2160)) {
+      List<byte[]> ours = seedChain(db, 3);
+      byte[] hash3 = hashOf(ours.get(3));
+      List<byte[]> p1 = branch(hash3, 4, 410, 4, 0x42); // blocks 4..7, the second one fails
+      List<byte[]> p2 = branch(hash3, 4, 450, 3, 0x43); // blocks 4'..6', valid
+      AdoptFailureSupport.Sink sink =
+          new AdoptFailureSupport.Sink()
+              .failing(p1.get(1), () -> new IllegalStateException("synthetic failure"));
+      AdoptFailureSupport.FetchSession s1 = new AdoptFailureSupport.FetchSession(p1);
+      AdoptFailureSupport.FetchSession s2 = new AdoptFailureSupport.FetchSession(p2);
+      MultiPeerFollower f = follower(db, sink, Map.of("p1", s1, "p2", s2), 5_000L);
+      register(f, "p1", hash3, p1, s1);
+      register(f, "p2", hash3, p2, s2);
+      long before = failures();
+
+      assertFalse(f.runSelectionTick(f::selectAndMaybeSwitch));
+
+      assertArrayEquals(
+          hashOf(p2.get(2)), db.tip().orElseThrow().hash(), "the valid candidate is the tip");
+      assertFalse(f.registry().candidateTips().containsKey("p1"), "the failing peer is dropped");
+      assertTrue(s2.closers.isEmpty(), "the valid candidate's session is open");
       assertEquals(before + 1, failures());
     }
   }

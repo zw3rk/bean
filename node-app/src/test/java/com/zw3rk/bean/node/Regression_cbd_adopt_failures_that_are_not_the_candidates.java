@@ -210,9 +210,9 @@ final class Regression_cbd_adopt_failures_that_are_not_the_candidates {
               .failing(fork.get(0), () -> new IllegalStateException("synthetic failure"));
       // The sink never saw our blocks, so the first apply of slot 500 is the put-back.
       sink.failApplyOfSlotFromNth.put(500L, 1);
-      AdoptFailureSupport.FetchSession attacker = new AdoptFailureSupport.FetchSession(fork);
-      MultiPeerFollower f = follower(db, sink, Map.of("attacker", attacker), 5_000L);
-      register(f, "attacker", hash3, fork, attacker);
+      AdoptFailureSupport.FetchSession failingPeer = new AdoptFailureSupport.FetchSession(fork);
+      MultiPeerFollower f = follower(db, sink, Map.of("failingPeer", failingPeer), 5_000L);
+      register(f, "failingPeer", hash3, fork, failingPeer);
       long before = failures();
 
       assertTrue(f.runSelectionTick(f::selectAndMaybeSwitch), "the failure is loud");
@@ -220,8 +220,8 @@ final class Regression_cbd_adopt_failures_that_are_not_the_candidates {
       assertArrayEquals(
           hashOf(ours.get(4)), db.tip().orElseThrow().hash(), "a prefix of our own chain");
       assertEquals(0, f.refusedAtAdoptCount());
-      assertTrue(f.registry().candidateTips().containsKey("attacker"));
-      assertTrue(attacker.closers.isEmpty());
+      assertTrue(f.registry().candidateTips().containsKey("failingPeer"));
+      assertTrue(failingPeer.closers.isEmpty());
       assertEquals(before, failures());
     }
   }
