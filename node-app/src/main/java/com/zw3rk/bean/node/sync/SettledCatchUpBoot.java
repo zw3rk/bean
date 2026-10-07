@@ -47,13 +47,13 @@ import java.util.function.UnaryOperator;
  * <p><b>What it guarantees</b> (each is a red-first test of workstream W4):
  *
  * <ul>
- *   <li>R1: before the first block is stored, the stage publishes its quorum tip and the time it saw
- *       it through {@link Deps#tipPublisher()}, the seam the follower uses for the network tip, so the
- *       forge gate reports "behind the network" and the producer cannot forge during the stage. A
- *       producer with no such seam does not run the stage.
- *   <li>R2: the boundary of every batch, and the handoff block, are confirmed by (slot, hash) with a
- *       strict majority of the probed peers before the batch is stored and before any nonce checkpoint
- *       is written.
+ *   <li>R1: before the first block is stored, the stage publishes its quorum tip and the time it
+ *       saw it through {@link Deps#tipPublisher()}, the seam the follower uses for the network tip,
+ *       so the forge gate reports "behind the network" and the producer cannot forge during the
+ *       stage. A producer with no such seam does not run the stage.
+ *   <li>R2: the boundary of every batch, and the handoff block, are confirmed by (slot, hash) with
+ *       a strict majority of the probed peers before the batch is stored and before any nonce
+ *       checkpoint is written.
  *   <li>R3: the ledger judge is synchronous and never dropped.
  *   <li>R5: every probe has a deadline, the stage reads {@link Deps#running()} per batch and per
  *       pass, and a wall-clock budget bounds it.
@@ -62,9 +62,9 @@ import java.util.function.UnaryOperator;
  * </ul>
  *
  * <p><b>Failure model.</b> A {@link RuntimeException} (a refusal, a peer fault, a failed fold, a
- * refused handoff) ends the stage at WARNING and the follower takes over from the last stored block.
- * An {@link Error} is not caught: it ends the boot loudly, as it does anywhere else in the node. "The
- * follower takes over" does not cover it.
+ * refused handoff) ends the stage at WARNING and the follower takes over from the last stored
+ * block. An {@link Error} is not caught: it ends the boot loudly, as it does anywhere else in the
+ * node. "The follower takes over" does not cover it.
  *
  * <p>The minimum number of distinct responding peers is {@link #MIN_RESPONDING_PEERS} (the review's
  * recommendation D9, pending the owner). Below it the multi-peer stage does not run and says so.
@@ -120,8 +120,8 @@ public final class SettledCatchUpBoot {
    *     the node has none
    * @param minPeers the minimum number of distinct peers that must answer the probe
    * @param checks the follower's checks and fold
-   * @param handoff the nonce checkpoint writer (multi-peer), or null (single-peer: the header monitor
-   *     stands at the handoff)
+   * @param handoff the nonce checkpoint writer (multi-peer), or null (single-peer: the header
+   *     monitor stands at the handoff)
    * @param budgetMillis the wall-clock budget of the whole stage
    */
   public record Deps(
@@ -139,15 +139,18 @@ public final class SettledCatchUpBoot {
       Handoff handoff,
       long budgetMillis) {}
 
-  /** What a call did. {@code fallbackReason} is null when the stage ran to its handoff or was off. */
+  /**
+   * What a call did. {@code fallbackReason} is null when the stage ran to its handoff or was off.
+   */
   public record Report(boolean ran, long blocksStored, String fallbackReason) {
     static final Report OFF = new Report(false, 0, null);
   }
 
   /** Where the switches are read from. The test seam. */
-  record Settings(UnaryOperator<String> property, UnaryOperator<String> env) {
+  record Settings(
+      UnaryOperator<String> property, UnaryOperator<String> env, long probeDeadlineMillis) {
     static Settings system() {
-      return new Settings(System::getProperty, System::getenv);
+      return new Settings(System::getProperty, System::getenv, PROBE_DEADLINE_MILLIS);
     }
   }
 
@@ -196,7 +199,7 @@ public final class SettledCatchUpBoot {
     return run("single-peer", deps, Settings.system(), SettledCatchUpBoot::realEngine);
   }
 
-  private static CatchUpEngine realEngine(TurboResidueCatchUp.Config config) {
+  static CatchUpEngine realEngine(TurboResidueCatchUp.Config config) {
     TurboResidueCatchUp engine = new TurboResidueCatchUp(config);
     return new CatchUpEngine() {
       @Override
@@ -217,7 +220,8 @@ public final class SettledCatchUpBoot {
     CatchUpEngine create(TurboResidueCatchUp.Config config);
   }
 
-  static Report run(String path, Supplier<Deps> depsSupplier, Settings settings, EngineFactory engines) {
+  static Report run(
+      String path, Supplier<Deps> depsSupplier, Settings settings, EngineFactory engines) {
     if (METRICS_REGISTERED.compareAndSet(false, true)) {
       MetricsSections.shared().register("settled-catch-up", SettledCatchUpMetrics::render);
     }
@@ -259,7 +263,7 @@ public final class SettledCatchUpBoot {
                 new TurboResidueCatchUp.Guards(
                     stopReason,
                     d.minPeers(),
-                    PROBE_DEADLINE_MILLIS,
+                    settings.probeDeadlineMillis(),
                     tip -> {
                       lastQuorumTip.set(tip);
                       publish(d, tip);
@@ -305,8 +309,7 @@ public final class SettledCatchUpBoot {
     if (store.storedBlocks() == 0 || d.chainDb().tip().isEmpty()) {
       return new Report(false, 0, result.fallbackReason());
     }
-    Point tip =
-        d.chainDb().tip().map(b -> Point.at(b.slotNo(), b.hash())).orElseThrow();
+    Point tip = d.chainDb().tip().map(b -> Point.at(b.slotNo(), b.hash())).orElseThrow();
     if (d.handoff() != null && !d.handoff().write(tip)) {
       return fallback(
           path,
