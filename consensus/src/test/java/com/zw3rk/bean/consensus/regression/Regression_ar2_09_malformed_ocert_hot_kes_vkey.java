@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -220,9 +221,10 @@ final class Regression_ar2_09_malformed_ocert_hot_kes_vkey {
     byte[] hotVkeyAsUint = f.headerWithHotVkeyAsUint();
     byte[] vrfVkeyAsUint = f.headerWithVrfVkeyAsUint();
 
-    // Both really do survive the network decode — that is what makes them reachable.
-    assertEquals(SLOT, BlockHeader.decodeConway(hotVkeyAsUint).slot());
-    assertEquals(SLOT, BlockHeader.decodeConway(vrfVkeyAsUint).slot());
+    // The network decode now types every field (PraosHeaderCodec), so it refuses these two itself;
+    // the validator must still answer false on its own, for any caller that reaches it.
+    assertThrows(RuntimeException.class, () -> BlockHeader.decodeConway(hotVkeyAsUint));
+    assertThrows(RuntimeException.class, () -> BlockHeader.decodeConway(vrfVkeyAsUint));
 
     assertFalse(verify(hotVkeyAsUint, f.nonce), "a uint where hot_vkey belongs must be rejected");
     assertFalse(verify(vrfVkeyAsUint, f.nonce), "a uint where vrf_vkey belongs must be rejected");
@@ -238,7 +240,9 @@ final class Regression_ar2_09_malformed_ocert_hot_kes_vkey {
   @Test
   void theFragmentReturnsAnAdmissionVerdictSoTheCallerCanBanOrFailOpen() {
     Fixture f = new Fixture();
-    byte[] malformed = f.headerWithHotVkeyOfSize(31);
+    // A well-sized but unauthorized hot key: the network decode admits it, the crypto chain refuses
+    // it. (A 31-byte key is refused by the network decode now, so it never reaches the fragment.)
+    byte[] malformed = f.headerWithHotVkeyOfSize(32);
     BlockHeader header = BlockHeader.decodeConway(malformed);
     assertTrue(
         header.isParsed(), "the network layer parses it — the validator is genuinely reached");

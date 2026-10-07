@@ -111,7 +111,7 @@ final class Regression_66035_dijkstra_nonseg_bodyhash_indefinite_committed {
             .writeBytes(filler32)
             .writeUInt(0)
             .writeUInt(0)
-            .writeBytes(new byte[448]) // 8 operational_cert
+            .writeBytes(new byte[64]) // 8 operational_cert (sigma is 64 bytes)
             .writeArrayHeader(2)
             .writeUInt(12)
             .writeUInt(0) // 9 protocol_version (pv-12 Dijkstra)

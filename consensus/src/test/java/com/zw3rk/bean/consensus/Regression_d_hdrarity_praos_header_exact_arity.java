@@ -295,19 +295,34 @@ final class Regression_d_hdrarity_praos_header_exact_arity {
 
   @Test
   void indefiniteLengthRecordsWithTheRightCountAreAccepted() {
-    // decodeRecordNamed (cardano-ledger's HeaderRaw / HeaderBody / CBORGroup / CertifiedVRF)
-    // accepts the indefinite form with exactly N items; refusing it would be stricter than the
-    // mainline decoder.
+    // decodeRecordNamed (cardano-ledger's HeaderRaw / HeaderBody / CBORGroup) accepts the indefinite
+    // form with exactly N items. vrf_result is the exception: below decoder version 12 it is
+    // `enforceSize "CertifiedVRF" 2`, a definite array only (DecCBOR.hs:632-644), so it stays
+    // definite here; the indefinite record and the indefinite 12-field body are refused (the Leios
+    // node's header_body decoder is definite-only, Protocol/Praos/Header.hs:250-266).
     byte[] body =
+        array(
+            INDEFINITE,
+            fields(
+                array(2, vrfCertItems()),
+                array(INDEFINITE, ocertItems()),
+                array(INDEFINITE, PROTOCOL_VERSION)));
+    // An indefinite outer header is `decodeRecordNamed` for the ledger's Conway Praos.Header; the
+    // Leios node's RecD form for Dijkstra takes only `82 body sig` or `9f ff body sig`.
+    byte[] indefiniteOuter = signed(body, INDEFINITE);
+    assertTrue(verifies(indefiniteOuter), "indefinite records of the right arity");
+    assertEquals(SLOT, assertDoesNotThrow(() -> BlockHeader.decodeConway(indefiniteOuter)).slot());
+    assertThrows(RuntimeException.class, () -> BlockHeader.decodeDijkstra(indefiniteOuter));
+    byte[] indefiniteVrf =
         array(
             INDEFINITE,
             fields(
                 array(INDEFINITE, vrfCertItems()),
                 array(INDEFINITE, ocertItems()),
                 array(INDEFINITE, PROTOCOL_VERSION)));
-    assertAccepted(signed(body, INDEFINITE), "indefinite records of the right arity");
+    assertRefused(signed(indefiniteVrf, INDEFINITE), "an indefinite vrf_result at version 9");
     byte[] twelve = array(INDEFINITE, with(tenFields(), LEIOS_EXTENSION.toArray(byte[][]::new)));
-    assertAccepted(signed(twelve, 2), "an indefinite 12-field header_body");
+    assertRefused(signed(twelve, 2), "an indefinite 12-field header_body");
   }
 
   // ─────────────────────────── (+) every real header still decodes ───────────────────────────
