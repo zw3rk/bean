@@ -36,18 +36,20 @@ import java.util.OptionalLong;
 import java.util.function.Supplier;
 
 /**
- * The {@link SyncStore} of the settled catch-up stage (lode/plan/2026-10-07-fast-sync-node-default.md,
- * sections 3.3 and 3.4). It replaces {@link ResidueLedgerStore} on the node path.
+ * The {@link SyncStore} of the settled catch-up stage
+ * (lode/plan/2026-10-07-fast-sync-node-default.md, sections 3.3 and 3.4). It replaces {@link
+ * ResidueLedgerStore} on the node path.
  *
  * <p><b>One path, one set of checks.</b> The stage changes only how blocks arrive: the fetch engine
- * ({@link TurboResidueCatchUp}) delivers them in order and in parallel. This store then does what the
- * follower does, with the follower's own instances (they come in through {@link Checks}), per
+ * ({@link TurboResidueCatchUp}) delivers them in order and in parallel. This store then does what
+ * the follower does, with the follower's own instances (they come in through {@link Checks}), per
  * in-order batch:
  *
  * <ol>
  *   <li>the chain link of every block onto the previous one (nothing is stored out of order);
  *   <li>the body check against the header of the same block ({@link Checks#body});
- *   <li>the header check in order ({@link Checks#header}), so η is evolved by a validating validator;
+ *   <li>the header check in order ({@link Checks#header}), so η is evolved by a validating
+ *       validator;
  *   <li>the boundary of the batch is confirmed by (slot, hash) with a strict majority of the probed
  *       peers ({@link BoundaryConfirmer}, review R2);
  *   <li>the ledger judge over the whole batch, synchronously, in every posture the gate has ({@link
@@ -56,9 +58,9 @@ import java.util.function.Supplier;
  *       Checks#applier}), which rolls the store back to the parent when the fold throws.
  * </ol>
  *
- * A failed check ends the stage <em>before</em> the block is stored; the follower then continues from
- * the last stored block, in its own posture. The stage never writes ledger state through any path but
- * {@link Checks#applier}. A refusal is a {@link Refusal} with a reason from {@link
+ * A failed check ends the stage <em>before</em> the block is stored; the follower then continues
+ * from the last stored block, in its own posture. The stage never writes ledger state through any
+ * path but {@link Checks#applier}. A refusal is a {@link Refusal} with a reason from {@link
  * SettledCatchUpMetrics.Reason}. An {@link Error} is not a refusal: it ends the boot loudly.
  *
  * <p>Closes the findings named in {@code DEFECTS.md} (D1: no nonce is folded before a refusal, the
@@ -87,7 +89,9 @@ public final class SettledCatchUpStore implements SyncStore {
     void judge(List<ReorgCoordinator.ForkBlock> batch);
   }
 
-  /** Store a block and fold it into the composed sink, rolling the store back if the fold throws. */
+  /**
+   * Store a block and fold it into the composed sink, rolling the store back if the fold throws.
+   */
   @FunctionalInterface
   public interface Applier {
     void apply(ChainDb.Block block, LedgerPoint point, byte[] raw);
@@ -99,7 +103,10 @@ public final class SettledCatchUpStore implements SyncStore {
     boolean confirm(Point boundary);
   }
 
-  /** The follower's checks and fold, as the stage runs them. {@code body}, {@code header} and {@code ledger} may be null where a posture has none. */
+  /**
+   * The follower's checks and fold, as the stage runs them. {@code body}, {@code header} and {@code
+   * ledger} may be null where a posture has none.
+   */
   public record Checks(BodyCheck body, HeaderCheck header, LedgerJudge ledger, Applier applier) {}
 
   /** A refusal that ends the stage. {@link #reason()} is a {@link SettledCatchUpMetrics.Reason}. */
@@ -128,7 +135,8 @@ public final class SettledCatchUpStore implements SyncStore {
   private final Supplier<String> stopReason;
   private final Runnable heartbeat;
 
-  // The header hash of the last block stored: the continuity anchor. Seeded from the ChainDb tip on a
+  // The header hash of the last block stored: the continuity anchor. Seeded from the ChainDb tip on
+  // a
   // resume, else the snapshot hash, so the first block must link onto S.
   private byte[] lastHash;
   private long storedBlocks;
@@ -169,8 +177,17 @@ public final class SettledCatchUpStore implements SyncStore {
         .or(() -> Optional.ofNullable(snapshotPoint));
   }
 
+  /**
+   * The most blocks judged and stored as one unit: the follower's own per-adoption cap ({@code
+   * ChainDbReorgExecutor.DEFAULT_MAX_ADOPT_CHUNK}). The judge starts from the live tip, so a chunk
+   * is judged, stored and folded before the next chunk is judged.
+   */
+  static final int MAX_CHUNK = 512;
+
   @Override
   public void applyAndStore(List<byte[]> eraTaggedBlocks) {
+    heartbeat.run();
+    stopIfRequested();
     List<Meta> metas = new ArrayList<>(eraTaggedBlocks.size());
     for (byte[] block : eraTaggedBlocks) {
       metas.add(decodeMeta(block));
@@ -190,19 +207,143 @@ public final class SettledCatchUpStore implements SyncStore {
       }
       expectedParent = m.hash;
     }
+    // R2: only the prefix of the batch that a strict majority of the probed peers hold, by (slot,
+    // hash), is checked, stored and folded. The checks below therefore never evolve a validator
+    // over a block the majority does not hold.
+    int confirmed = confirmedPrefix(metas);
+    for (int from = 0; from < confirmed; from += MAX_CHUNK) {
+      int to = Math.min(confirmed, from + MAX_CHUNK);
+      if (from > 0) {
+        stopIfRequested();
+      }
+      storeChunk(metas.subList(from, to), eraTaggedBlocks.subList(from, to));
+    }
+    if (confirmed < metas.size()) {
+      throw new Refusal(
+          SettledCatchUpMetrics.Reason.BOUNDARY_UNCONFIRMED,
+          "settled catch-up: a strict majority of the probed peers does not hold block "
+              + metas.get(confirmed).blockNo
+              + " (slot "
+              + metas.get(confirmed).slot
+              + "); stored the "
+              + confirmed
+              + " confirmed block(s) of this batch");
+    }
+  }
+
+  private void stopIfRequested() {
+    String reason = stopReason.get();
+    if (reason != null) {
+      throw new Refusal(reason, "settled catch-up stopped: " + reason);
+    }
+  }
+
+  /**
+   * How many leading blocks of the batch the majority holds. One probe round when the whole batch
+   * is held (the normal case); else a binary search, which assumes what Praos gives: peers share
+   * every block below their fork point.
+   */
+  private int confirmedPrefix(List<Meta> metas) {
+    int n = metas.size();
+    if (n == 0 || confirmer.confirm(point(metas.get(n - 1)))) {
+      return n;
+    }
+    int lo = 0; // blocks [0, lo) are confirmed
+    int hi = n - 1; // block hi is not
+    while (lo < hi) {
+      int mid = (lo + hi) >>> 1;
+      if (confirmer.confirm(point(metas.get(mid)))) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+  private static Point point(Meta m) {
+    return Point.at(m.slot, m.hash);
+  }
+
+  /** Check, judge, then store and fold one chunk. A failed check stores nothing of the chunk. */
+  private void storeChunk(List<Meta> metas, List<byte[]> blocks) {
+    List<ChainDb.Block> stored = new ArrayList<>(metas.size());
     for (int i = 0; i < metas.size(); i++) {
       Meta m = metas.get(i);
-      byte[] block = eraTaggedBlocks.get(i);
-      ChainDb.Block stored =
-          new ChainDb.Block(m.blockNo, m.slot, m.hash, m.prevHash, m.ns8Header, block);
-      checks.applier().apply(stored, new LedgerPoint(m.slot, m.hash), block);
-      if (chainDb.get(m.hash).isEmpty()) {
+      byte[] block = blocks.get(i);
+      BlockHeader header = BlockHeader.decode(m.ns8Header);
+      if (checks.body() != null) {
+        try {
+          checks.body().verify(block, header);
+        } catch (RuntimeException failed) {
+          bodyRefusals++;
+          throw new Refusal(
+              SettledCatchUpMetrics.Reason.BODY_REFUSED,
+              "the body of block " + m.blockNo + " failed the follower's fetch check: " + failed,
+              failed);
+        }
+      }
+      if (checks.header() != null) {
+        try {
+          checks.header().verify(header);
+        } catch (RuntimeException failed) {
+          headerRefusals++;
+          throw new Refusal(
+              SettledCatchUpMetrics.Reason.HEADER_REFUSED,
+              "the header of block " + m.blockNo + " failed validation: " + failed,
+              failed);
+        }
+      }
+      stored.add(new ChainDb.Block(m.blockNo, m.slot, m.hash, m.prevHash, m.ns8Header, block));
+    }
+    // R3: the same judge as the follower's gate, synchronous, over the whole chunk, before any of
+    // it is stored. Never dropped: judged blocks equal stored blocks.
+    if (checks.ledger() != null) {
+      List<ReorgCoordinator.ForkBlock> branch = new ArrayList<>(stored.size());
+      for (int i = 0; i < stored.size(); i++) {
+        ChainDb.Block b = stored.get(i);
+        branch.add(
+            new ReorgCoordinator.ForkBlock(
+                b, new LedgerPoint(b.slotNo(), b.hash()), blocks.get(i)));
+      }
+      try {
+        checks.ledger().judge(branch);
+      } catch (RuntimeException failed) {
+        ledgerRefusals++;
+        if (failed instanceof Refusal refusal) {
+          throw refusal;
+        }
+        throw new Refusal(
+            SettledCatchUpMetrics.Reason.LEDGER_REFUSED,
+            "the ledger judge refused the chunk starting at block "
+                + metas.get(0).blockNo
+                + ": "
+                + failed,
+            failed);
+      }
+      judgedBlocks += stored.size();
+    }
+    for (int i = 0; i < stored.size(); i++) {
+      ChainDb.Block b = stored.get(i);
+      try {
+        checks.applier().apply(b, new LedgerPoint(b.slotNo(), b.hash()), blocks.get(i));
+      } catch (RuntimeException failed) {
+        // The applier has rolled the store back to the parent (NodeFollower#persistFollowedBlock).
+        throw new Refusal(
+            SettledCatchUpMetrics.Reason.APPLY_FAILED,
+            "folding block "
+                + b.blockNo()
+                + " failed; the store was rolled back to its parent: "
+                + failed,
+            failed);
+      }
+      if (chainDb.get(b.hash()).isEmpty()) {
         chainLinkViolations++;
         throw new Refusal(
             SettledCatchUpMetrics.Reason.CHAIN_LINK,
-            "settled catch-up block " + m.blockNo + " did not extend the ChainDb");
+            "settled catch-up block " + b.blockNo() + " did not extend the ChainDb");
       }
-      lastHash = m.hash;
+      lastHash = b.hash();
       storedBlocks++;
     }
   }
@@ -214,10 +355,7 @@ public final class SettledCatchUpStore implements SyncStore {
 
   @Override
   public OptionalLong storedTipBlockNo() {
-    return chainDb
-        .tip()
-        .map(b -> OptionalLong.of(b.blockNo()))
-        .orElseGet(OptionalLong::empty);
+    return chainDb.tip().map(b -> OptionalLong.of(b.blockNo())).orElseGet(OptionalLong::empty);
   }
 
   @Override
