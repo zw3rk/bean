@@ -244,6 +244,10 @@ final class Regression_fs_w2_turbo_residue_flag_is_inert {
     Outcome o = bootThenFollow(dir, new Scenario(), FLAG_ON);
     assertEquals(0, o.engineCalls(), "the fetch engine must not run");
     assertTrue(o.chainDbEmpty(), "the ChainDb must stay untouched");
+    // Structural, not a witness: the boot passes unloadable snapshot state, so the old path
+    // aborted before any write. The property holds because no production caller of
+    // TurboResidueNonceCheckpoint.writeAtHandoff remains; the engine-not-run assertion above
+    // covers the multi-peer path.
     assertFalse(o.checkpoint(), "no nonce checkpoint may be written");
   }
 
@@ -257,10 +261,14 @@ final class Regression_fs_w2_turbo_residue_flag_is_inert {
   }
 
   @Test
-  void flagOnLogsOneWarningPerPathAndSaysItIsIgnored(@TempDir Path dir) {
+  void flagOnLogsOneWarningOnTheMultiPeerPathAndSaysItIsIgnored(@TempDir Path dir) {
     String multi = stderrOf(() -> bootOnly(dir, FLAG_ON));
     assertEquals(1, count(multi, "BEAN_TURBO_RESIDUE"), "one warning, multi-peer path:\n" + multi);
     assertTrue(multi.contains("ignored"), multi);
+  }
+
+  @Test
+  void flagOnLogsOneWarningOnTheSinglePeerPathAndSaysItIsIgnored() {
     String single = stderrOf(() -> bootOnlySingle(FLAG_ON));
     assertEquals(
         1, count(single, "BEAN_TURBO_RESIDUE"), "one warning, single-peer path:\n" + single);
