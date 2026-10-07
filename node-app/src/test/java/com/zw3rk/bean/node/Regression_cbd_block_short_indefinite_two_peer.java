@@ -48,16 +48,15 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * CBD cluster {@code block-indef-outer-array-crash}, two-peer regression. An attacker peer serves
- * two blocks framed as {@code [7, [_ header]]} (an indefinite block record holding only the header)
- * whose headers commit Blake2b-256 of the empty string, the body hash of a block with no segments.
- * Before the arity fix the fetch gate accepted that body hash and the adopt path crashed with an
- * index error, so the longer attacker chain stopped selection and the honest block one shorter was
- * never adopted. Now {@code BlockView.decode} refuses the record at fetch ("undecodable block"),
- * and the honest peer's block is the tip. The Conway rule: cardano-ledger {@code a8202cd7f3},
- * {@code eras/conway/impl/src/Cardano/Ledger/Conway/BlockBody.hs:47-55} ({@code const 5}); it
+ * CBD cluster {@code block-indef-outer-array-crash}, two-peer regression. A block record whose
+ * array is shorter than its era's arity must be refused where a fetched block is first decoded, so
+ * a later decode failure cannot keep selection from adopting an honest peer's block. The Conway
+ * rule: cardano-ledger {@code a8202cd7f3}, {@code
+ * eras/conway/impl/src/Cardano/Ledger/Conway/BlockBody.hs:47-55} ({@code const 5}); the input
  * mirrors dataset {@code conway:block/invalid-zap-0/00001-7827cd9ca87acb0a} without its bytes. The
- * variant whose body decodes at fetch but fails at adopt belongs to the chain-selection work.
+ * variant whose body decodes at fetch but fails later belongs to the chain-selection work.
+ *
+ * <p>The scenario in detail is kept in the T2-E report outside this repository.
  */
 final class Regression_cbd_block_short_indefinite_two_peer {
 

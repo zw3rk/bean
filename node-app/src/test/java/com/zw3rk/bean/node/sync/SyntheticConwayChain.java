@@ -75,7 +75,7 @@ public final class SyntheticConwayChain {
 
   /**
    * A whole era-tagged Conway {@code cardanoBlock}: {@code [blockArm(7), [header, txBodies=[],
-   * txWits=[], aux={}]]}. The header sits at {@code eraBlock[0]} as the raw bare Praos header (not
+   * txWits=[], aux={}, invalid=[]]]}. The header sits at {@code eraBlock[0]} as the raw bare Praos header (not
    * tag-24-wrapped), exactly as on the wire — {@link
    * com.zw3rk.bean.node.replay.MultiEraReplay}/{@code BlockView} read it there.
    */

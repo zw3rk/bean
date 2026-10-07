@@ -106,8 +106,11 @@ public record SegwitBlock(int blockArm, byte[] header, List<byte[]> segments) {
       long elements = r.readArrayHeader(); // [header, segment₀, …]; -1 when indefinite
       // The record arity is the era's, as upstream decodeListLikeT: an indefinite array reads
       // exactly the record's items and then REQUIRES the break (cardano-ledger a8202cd7f3
-      // Binary/Decoding/Decoder.hs:690-699; Conway BlockBody.hs:47-55 const 5; Dijkstra Block.hs
-      // const 2; Shelley-Mary blocks carry three body segments, Alonzo-Conway four).
+      // Binary/Decoding/Decoder.hs:690-699). Era arities (record items, header included): Shelley
+      // eras/shelley/impl/src/Cardano/Ledger/Shelley/Block.hs:42, Allegra Allegra/BlockBody.hs:58 and
+      // Mary Mary/BlockBody.hs:58 const 4; Alonzo Alonzo/Block.hs:42, Babbage Babbage/BlockBody.hs:52
+      // and Conway Conway/BlockBody.hs:52 const 5; Dijkstra (Leios pin d93c6546) Dijkstra/Block.hs:39
+      // const 2.
       boolean indefinite = elements < 0;
       if (!indefinite && elements < 1) {
         throw new IllegalArgumentException("eraBlock must start with a header");
