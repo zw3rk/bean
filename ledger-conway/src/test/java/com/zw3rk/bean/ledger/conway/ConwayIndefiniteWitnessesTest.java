@@ -22,6 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
+import java.lang.foreign.MemorySegment;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -33,11 +36,13 @@ import org.junit.jupiter.api.Test;
  * "BootstrapWitness" (const 4)} ({@code Keys/Bootstrap.hs:111-116}), {@code Summands "TimelockRaw"}
  * ({@code eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs:235-245}), the redeemer key as a
  * {@code CBORGroup} ({@code Group.hs:33-35}), {@code decodeRecordNamed "Redeemer"} ({@code
- * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:591-599}) — both spellings at every decoder
- * version — and the redeemer map value, the pair instance {@code decodeTuple 2}, which refuses the
- * indefinite spelling below decoder version 12 ({@code
+ * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:591-599}) — read by the typed readers in
+ * either spelling — and the redeemer map value, the pair instance {@code decodeTuple 2}, which
+ * refuses the indefinite spelling below decoder version 12 ({@code
  * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:289-295}), all at {@code
- * a8202cd7f3}. Mirrors the dataset's {@code dijkstra:transaction_witness_set}, {@code
+ * a8202cd7f3}. {@code ex_units} is RecD below decoder version 12 ({@code
+ * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ExUnits.hs:208-230}): only the definite and
+ * the header-first form are valid there, which the walk enforces. Mirrors the dataset's {@code dijkstra:transaction_witness_set}, {@code
  * dijkstra:redeemers} and {@code conway:native_script} samples (hand-built bytes).
  */
 class ConwayIndefiniteWitnessesTest {
@@ -132,8 +137,15 @@ class ConwayIndefiniteWitnessesTest {
   private static final String KEY = "82 00 00"; // [spend, 0]
   private static final String EX = "82 01 02"; // [mem, steps]
 
+  /**
+   * The typed reader reads both spellings of the key and of {@code ex_units}; the version gate on
+   * the map value is the walk's ({@code TxPartGrammar}), tested in {@link
+   * ConwayRedeemerValueVersionGateTest}. At the grammar level the key and {@code ex_units} are
+   * {@code RecD} records: below decoder version 12 only the definite form and the header-first
+   * form are valid, so the indefinite spelling is a Dijkstra (12) one.
+   */
   @Test
-  void indefiniteRedeemerKeyAndExUnitsAreAcceptedAtEveryVersion() {
+  void typedReaderReadsIndefiniteRedeemerKeyAndExUnits() {
     for (int pm : new int[] {9, 10, 11, 12}) {
       WitnessSet w = ConwayTx.decodeWitnessSet(hex("a1 05 a1 9f 00 00 ff 82 00 9f 01 02 ff"), pm);
       assertEquals(1, w.redeemers().size(), "protocol " + pm);
@@ -141,12 +153,23 @@ class ConwayIndefiniteWitnessesTest {
   }
 
   @Test
-  void indefiniteRedeemerMapValueIsRefusedBelowDecoderVersion12AndAcceptedFrom12() {
+  void indefiniteRedeemerMapValueIsGatedByTheWalkAtTheDecoderVersion() {
     // inside a definite map, so nothing but the tuple spelling decides (decodeTuple, DecCBOR.hs).
     byte[] ws = hex("a1 05 a1 " + KEY + " 9f 00 " + EX + " ff");
-    assertThrows(RuntimeException.class, () -> ConwayTx.decodeWitnessSet(ws, 9));
-    assertThrows(RuntimeException.class, () -> ConwayTx.decodeWitnessSet(ws, 11));
-    assertEquals(1, ConwayTx.decodeWitnessSet(ws, 12).redeemers().size());
+    for (int v : new int[] {9, 11}) {
+      assertThrows(
+          RuntimeException.class,
+          () -> walked(ws, v),
+          "decoder version " + v);
+    }
+    assertEquals(
+        1,
+        ConwayTx.decodeWitnessSet(walked(ws, 12), 12).redeemers().size());
+  }
+
+  private static byte[] walked(byte[] part, int decoderVersion) {
+    return TxPartGrammar.readPart(
+        new CborReader(MemorySegment.ofArray(part)), TxPartGrammar.Part.WITNESS_SET, decoderVersion);
   }
 
   @Test

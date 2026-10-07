@@ -1836,8 +1836,7 @@ public final class ConwayTx {
                 throw new IllegalStateException(
                     "List encoding of redeemers not supported starting with PV 12");
               }
-              decodeRedeemers(
-                  r, redeemers, protocolMajor >= 9, TxEnvelope.decoderVersionFor(protocolMajor));
+              decodeRedeemers(r, redeemers, protocolMajor >= 9);
             }
             case 6 -> { // plutus_v2_script (set)
               forEachSetItem(
@@ -1967,7 +1966,7 @@ public final class ConwayTx {
    * where it expects an array header does exactly that, with no special-cased rejection needed.
    */
   private static void decodeRedeemers(
-      CborReader r, List<WitnessSet.Redeemer> out, boolean requireNonEmpty, int decoderVersion) {
+      CborReader r, List<WitnessSet.Redeemer> out, boolean requireNonEmpty) {
     // (tag<<32 | index) -> redeemer, last-wins, preserving first-seen iteration position (the
     // downstream ScriptContext + eval re-sort by RdmrPtr Ord anyway). A LinkedHashMap keeps the
     // result deterministic; replacing the value on a duplicate key is exactly Map.fromList
@@ -1993,14 +1992,10 @@ public final class ConwayTx {
         int index = sr.readWord32();
         sr.readRecordEnd(keyIndef);
         // value: [data, ex_units] is the pair instance, decodeTuple 2 (Alonzo/TxWits.hs:574-578).
-        // decodeTuple is decodeRecordNamed from decoder version 12 and decodeListLenOf 2 — definite
-        // only — below it (DecCBOR.hs:289-295 at a8202cd7f3, :296-302 at d93c6546).
+        // Its indefinite spelling is refused below decoder version 12 by TxPartGrammar, which
+        // judges the part at the decoder version of the decode (DecCBOR.hs:289-302); this typed
+        // reader sees only parts the walk has admitted, so it reads both spellings.
         boolean valueIndef = sr.readRecordHeader(2);
-        if (valueIndef && decoderVersion < TxPartGrammar.RECORD_FIELDS_INSIDE_VERSION) {
-          throw new IllegalStateException(
-              "an indefinite-length redeemer [data, ex_units] is refused below decoder version 12,"
-                  + " as cardano-ledger's decodeTuple refuses it");
-        }
         byte[] data = bytes(r.readRawItem());
         long[] units = readExUnits(r, sr);
         sr.readRecordEnd(valueIndef);

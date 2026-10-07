@@ -776,13 +776,13 @@ public final class TxPartGrammar {
           long n = r.readMapHeader();
           for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
             typed(); // [tag, index]
-            fieldsThenRest(1); // [data, ex_units]
+            fieldsThenRest(1, true); // [data, ex_units]
           }
         }
         case 4 -> {
           long n = r.readArrayHeader();
           for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
-            fieldsThenRest(3); // [tag, index, data, ex_units]
+            fieldsThenRest(3, false); // [tag, index, data, ex_units]
           }
         }
         default -> typed();
@@ -793,13 +793,26 @@ public final class TxPartGrammar {
      * An array whose element {@code exUnitsAt} is {@code ex_units} and every other element an item:
      * a redeemer (record of 4) or a redeemer-map value (tuple of 2). Their own framing is not a
      * {@code RecD} one, so it is read as items.
+     *
+     * <p>The map value {@code [data, ex_units]} ({@code tupleOfTwo}) is the pair instance, {@code
+     * decodeTuple 2}: definite only below decoder version 12, either spelling from 12 ({@code
+     * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:289-295} at {@code
+     * a8202cd7f3}, {@code :296-302} at {@code d93c6546}). The gate lives in the walk, which runs at
+     * the true decoder version of every boundary, so a block that carries the form below 12 is
+     * refused as a block. {@link #normalize} never refuses. The list-form redeemer is a record of
+     * 4 read by {@code decodeRecordNamed} at every version.
      */
-    private void fieldsThenRest(int exUnitsAt) {
+    private void fieldsThenRest(int exUnitsAt, boolean tupleOfTwo) {
       if (r.peekMajorType() != 4) {
         typed();
         return;
       }
       long n = r.readArrayHeader();
+      if (tupleOfTwo && n < 0 && !any() && version < RECORD_FIELDS_INSIDE_VERSION) {
+        throw new Refused(
+            "an indefinite-length redeemer [data, ex_units] is refused below decoder version 12,"
+                + " as decodeTuple refuses it");
+      }
       for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
         if (i == exUnitsAt) {
           record(2, this::skip, this::skip);
