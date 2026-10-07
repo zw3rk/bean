@@ -691,11 +691,10 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
             : Long.MIN_VALUE;
     // What sits above the common ancestor on OUR chain now: a switch displaces it, and if a block
     // of the branch is then rejected it is put back, so a rejected candidate never costs us our own
-    // chain. Empty for a forward extension. References only: these blocks are in the volatile
-    // fragment already.
-    // On a trusted deep re-anchor the displaced suffix can be the whole volatile backlog, so this
-    // list is as long as that backlog.
-    List<StoredBlock> displaced = bootstrap ? List.of() : chainAbove(ancestorHash);
+    // chain. Empty for a forward extension and for an ancestor below the settled tip, which the
+    // store refuses (see displacedAbove). On a trusted deep re-anchor the displaced suffix can be
+    // the whole volatile backlog, so this list is as long as that backlog.
+    List<StoredBlock> displaced = displacedAbove(ancestorHash, ancestorBlockNo, bootstrap);
     ReorgCoordinator.SwitchResult result =
         coordinator.reorgReporting(ancestorHash, ancestorPoint, built.get(), allowDeepRollback);
     if (result.rejected() != null) {
@@ -744,6 +743,22 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
         chunkBlocks,
         chunkBytes,
         true);
+  }
+
+  /**
+   * The blocks a switch from this ancestor would displace, oldest first. The store accepts a switch
+   * only from an ancestor in its volatile fragment or at its settled tip
+   * (ChainDb.switchToForkBody); the settler appends a block to the immutable store and then removes
+   * it from the fragment, so a block below the immutable tip is never in the fragment, and the tip
+   * only grows. Below the settled tip the switch is refused and nothing is displaced, so nothing is
+   * read from the settled store (that read would materialise every block above the ancestor from
+   * disk). Empty also for a bootstrap (no chain to displace).
+   */
+  List<StoredBlock> displacedAbove(byte[] ancestorHash, long ancestorBlockNo, boolean bootstrap) {
+    if (bootstrap || ancestorBlockNo < chainDb.immutable().tipNumber().orElse(Long.MIN_VALUE)) {
+      return List.of();
+    }
+    return chainAbove(ancestorHash);
   }
 
   /** Our chain's blocks strictly above {@code ancestorHash}, oldest first. */
