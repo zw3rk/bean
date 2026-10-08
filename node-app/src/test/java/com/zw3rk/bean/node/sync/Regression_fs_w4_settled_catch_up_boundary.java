@@ -159,7 +159,8 @@ final class Regression_fs_w4_settled_catch_up_boundary {
     };
   }
 
-  private static SettledCatchUpBoot.Deps deps(ChainDb db, List<Point> handoffs, List<String> peers) {
+  private static SettledCatchUpBoot.Deps deps(
+      ChainDb db, List<Point> handoffs, List<String> peers) {
     return new SettledCatchUpBoot.Deps(
         peers,
         FastSyncTestSupport.MAGIC,
@@ -206,7 +207,8 @@ final class Regression_fs_w4_settled_catch_up_boundary {
       assertEquals(
           before + 1,
           SettledCatchUpMetrics.fallbackCount(SettledCatchUpMetrics.Reason.ABOVE_SETTLED_BOUNDARY));
-      assertTrue(log.contains("WARNING"), log);
+      // The node logger sends WARNING to stderr without the level name.
+      assertTrue(log.contains("above the settled boundary"), log);
     }
   }
 

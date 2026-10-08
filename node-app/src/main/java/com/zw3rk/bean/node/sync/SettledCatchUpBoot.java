@@ -44,9 +44,13 @@ import java.util.function.UnaryOperator;
  * runs the follower's own checks and the follower's own store-then-fold on each batch. One path
  * advances ledger state (the composed core sink) and one set of checks applies (the follower's).
  *
- * <p><b>The stage opens no connection the operator did not configure.</b> It fetches from {@code
- * --peers} only: the engine runs with a closed pool (see {@link TurboResidueCatchUp}), so there is
- * no PeerSharing refill and no harvested ledger relay joins the fetch set.
+ * <p><b>The stage opens no connection the operator did not configure.</b> It fetches from the
+ * follow set the operator configured: {@code --peers}, and, when {@code --ledger-peers N} is set,
+ * the governor set that replaces it (the roots first, then public ledger-pool relays; {@code
+ * PeerSelectionStage}). The engine runs with a closed pool (see {@link TurboResidueCatchUp}), so
+ * there is no PeerSharing refill and no harvested ledger relay joins that set. With {@code
+ * --ledger-peers} the minimum of {@link #MIN_RESPONDING_PEERS} and the strict majority are counted
+ * over public relays, not over one configured root (owner decision D9).
  *
  * <p><b>What it guarantees</b> (each is a red-first test of workstream W4):
  *
@@ -58,6 +62,10 @@ import java.util.function.UnaryOperator;
  *   <li>R2: the boundary of every batch, and the handoff block, are confirmed by (slot, hash) with
  *       a strict majority of the probed peers before the batch is stored and before any nonce
  *       checkpoint is written.
+ *   <li>The settled boundary is a block number: per pass the store takes {@code quorum tip − k} and
+ *       stores no block above it; the handoff is refused above it; the snapshot height is asked of
+ *       {@link #MIN_RESPONDING_PEERS} distinct peers, which must agree, and the first validated
+ *       block off S must follow it.
  *   <li>R3: the ledger judge is synchronous and never dropped.
  *   <li>R5: every probe has a deadline, the stage reads {@link Deps#running()} per batch and per
  *       pass, and a wall-clock budget bounds it.
@@ -124,6 +132,9 @@ public final class SettledCatchUpBoot {
 
     /** Whether a strict majority of the probed peers hold the block at {@code boundary}. */
     boolean confirm(Point boundary);
+
+    /** Release what the engine holds. Called once, after the handoff confirmation. */
+    default void close() {}
   }
 
   /** Writes the handoff state after the last stored block. Returns false when it refused. */
@@ -255,6 +266,11 @@ public final class SettledCatchUpBoot {
       public boolean confirm(Point boundary) {
         return engine.confirmBoundary(boundary);
       }
+
+      @Override
+      public void close() {
+        engine.close();
+      }
     };
   }
 
@@ -322,6 +338,20 @@ public final class SettledCatchUpBoot {
                       publish(d, tip);
                     }));
     CatchUpEngine engine = engines.create(cfg);
+    try {
+      return runStage(path, d, peers.size(), engine, stopReason, lastQuorumTip);
+    } finally {
+      engine.close();
+    }
+  }
+
+  private static Report runStage(
+      String path,
+      Deps d,
+      int peerCount,
+      CatchUpEngine engine,
+      Supplier<String> stopReason,
+      AtomicReference<Tip> lastQuorumTip) {
     SettledCatchUpStore store =
         new SettledCatchUpStore(
             d.chainDb(),
@@ -340,7 +370,7 @@ public final class SettledCatchUpBoot {
         String.format(
             "[settled-catch-up] %s stage over the settled residue from snapshot slot %d via %d"
                 + " peer(s) (k=%d)",
-            path, d.snapshotPoint().slotNo(), peers.size(), d.securityParam()));
+            path, d.snapshotPoint().slotNo(), peerCount, d.securityParam()));
     TurboResidueCatchUp.Result result;
     try {
       result = engine.run(store, d.snapshotPoint());
@@ -380,6 +410,23 @@ public final class SettledCatchUpBoot {
           "the composed sink does not stand at the handoff block at slot "
               + tip.slotNo()
               + "; writing no nonce checkpoint");
+    }
+    // The settled boundary, by block number: the handoff block is at or below the last quorum tip
+    // minus k. A nonce checkpoint at a volatile block would seed the follower with a state a
+    // reorg can undo.
+    Tip quorum = lastQuorumTip.get();
+    long tipBlockNo = d.chainDb().tip().map(b -> b.blockNo()).orElseThrow();
+    if (quorum != null && tipBlockNo > quorum.blockNo() - d.securityParam()) {
+      return fallback(
+          path,
+          SettledCatchUpMetrics.Reason.ABOVE_SETTLED_BOUNDARY,
+          "the handoff block "
+              + tipBlockNo
+              + " is above the settled boundary (quorum tip "
+              + quorum.blockNo()
+              + " - k "
+              + d.securityParam()
+              + "); writing no nonce checkpoint");
     }
     // R2: the handoff block is confirmed again, by (slot, hash), right before the checkpoint that
     // seeds the follower is written.
@@ -422,7 +469,7 @@ public final class SettledCatchUpBoot {
 
   /** Parse {@code host:port} follow strings into fetch peers (unparseable ones dropped). */
   static List<FromGenesisSync.Peer> parsePeers(List<String> hostPorts) {
-    List<FromGenesisSync.Peer> out = new ArrayList<>();
+    java.util.Set<FromGenesisSync.Peer> out = new java.util.LinkedHashSet<>();
     for (String hp : hostPorts) {
       int c = hp.lastIndexOf(':');
       if (c <= 0) {
@@ -438,6 +485,6 @@ public final class SettledCatchUpBoot {
         // a non-numeric port: drop this peer
       }
     }
-    return out;
+    return new ArrayList<>(out); // one entry per host:port, in the operator's order
   }
 }

@@ -53,11 +53,12 @@ import java.util.stream.Collectors;
  * mid-run is retried and a short pass hands off what it fetched rather than spinning.
  *
  * <p><b>The fetch set is closed.</b> Every pass runs {@link FromGenesisSync} with {@link
- * FromGenesisSync#withClosedPool()}: headers and bodies come only from the configured peers ({@code
- * --peers}), as for the follower. The engine's pool curator does not ask PeerSharing for newcomers
- * and the harvested ledger relays are ignored. (Without this the curator, every 45 s, would dial
- * public peers returned by PeerSharing.) If discovery in the stage is wanted later, tie it to
- * {@code --ledger-peers}.
+ * FromGenesisSync#withClosedPool()}: headers and bodies come only from the follow set the operator
+ * configured. That is {@code --peers}, or, when {@code --ledger-peers N} is set, the governor set
+ * that replaces it (roots first, then public ledger-pool relays). The engine's pool curator does
+ * not ask PeerSharing for newcomers and the harvested ledger relays are ignored. (Without this the
+ * curator, every 45 s, would dial public peers returned by PeerSharing.) If discovery in the stage
+ * is wanted later, tie it to {@code --ledger-peers}.
  */
 public final class TurboResidueCatchUp {
 
@@ -158,13 +159,17 @@ public final class TurboResidueCatchUp {
 
   private final Config config;
 
-  // The most recent per-peer tip probe. Written by the probe seam and read by the fresh-peer filter
-  // in the SAME catchUpLoop iteration — confined to run()'s single (platform) orchestration thread,
-  // never shared across threads, so a plain field is safe (no turbo pass runs concurrently).
-  private List<PeerTip> lastProbe = List.of();
+  // The most recent per-peer tip probe. Written by the probe seam on run()'s orchestration thread
+  // before each pass starts its threads, and read by the fresh-peer filter there. The store thread
+  // also reads it, through confirmBoundary, while a pass runs; it is volatile for that reason.
+  private volatile List<PeerTip> lastProbe = List.of();
+
+  // The settled boundary of the current pass, quorum tip block number minus k, written by the probe
+  // seam and read by runPass on the same orchestration thread.
+  private long quorumBoundary = Long.MIN_VALUE;
 
   // Why the run ended early, if it did (a SettledCatchUpMetrics.Reason); null while it is fine.
-  // Same confinement as lastProbe: written and read on run()'s thread only.
+  // Written and read on run()'s orchestration thread only.
   private String endReason;
 
   // Every probe and every boundary confirmation runs under a deadline on this pool (review R5). The
@@ -175,6 +180,11 @@ public final class TurboResidueCatchUp {
 
   public TurboResidueCatchUp(Config config) {
     this.config = config;
+  }
+
+  /** Release the deadline pool. The engine is not used after this. */
+  public void close() {
+    deadlinePool.shutdownNow();
   }
 
   /**
@@ -189,15 +199,29 @@ public final class TurboResidueCatchUp {
     if (config.peers().isEmpty() || snapshotPoint == null || snapshotPoint.isOrigin()) {
       return new Result(false, 0, 0, 0);
     }
-    OptionalLong sHeight = discoverSnapshotHeight(snapshotPoint);
+    SnapshotHeight discovered = discoverSnapshotHeight(snapshotPoint);
+    if (discovered.disagree()) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "[turbo-residue] the peers disagree about the height of the snapshot block ("
+              + discovered.answers()
+              + "); the settled boundary cannot be trusted, so the stage does not run and the"
+              + " follower catches up normally");
+      return new Result(
+          false, 0, 0, 0, stopOr(SettledCatchUpMetrics.Reason.SNAPSHOT_HEIGHT_MISMATCH));
+    }
+    OptionalLong sHeight = discovered.height();
     if (sHeight.isEmpty()) {
       LOG.log(
           System.Logger.Level.WARNING,
-          "[turbo-residue] could not discover the snapshot height from any peer — the follower will"
-              + " catch up the whole residue serially");
+          "[turbo-residue] could not discover the snapshot height from "
+              + Math.max(1, config.guards().minPeers())
+              + " peer(s) — the follower will catch up the whole residue serially");
       return new Result(false, 0, 0, 0, stopOr(SettledCatchUpMetrics.Reason.NO_SNAPSHOT_HEIGHT));
     }
     long snapshotBlockNo = sHeight.getAsLong();
+    // The height is the peers' word until the first block off S is validated: the store compares.
+    store.snapshotHeight(snapshotBlockNo);
     long handoff =
         catchUpLoop(
             snapshotBlockNo,
@@ -231,7 +255,14 @@ public final class TurboResidueCatchUp {
               List<Tip> tips = lastProbe.stream().map(PeerTip::tip).collect(Collectors.toList());
               // R1: tell the forge gate where the network is before any block of the pass is
               // stored.
-              SettledResidueSpan.quorumTip(tips).ifPresent(config.guards().quorumTipSink());
+              Optional<Tip> quorum = SettledResidueSpan.quorumTip(tips);
+              quorum.ifPresent(config.guards().quorumTipSink());
+              // The settled boundary of this pass, by block number: the store stores nothing above.
+              quorum.ifPresent(
+                  t ->
+                      quorumBoundary =
+                          SettledResidueSpan.settledBoundaryHeight(
+                              t.blockNo(), config.securityParam()));
               return tips;
             },
             // Run each pass over ONLY the peers that actually hold the target boundary (#200 Defect
@@ -241,14 +272,28 @@ public final class TurboResidueCatchUp {
             target -> runPass(store, snapshotBlockNo, target, freshPeersFor(target)));
     long stored = handoff - snapshotBlockNo;
     if (stored <= 0) {
+      if (endReason == null) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            "[turbo-residue] the settled residue is below one fetch unit ("
+                + config.unitSize()
+                + " blocks) — the follower catches up normally");
+      }
       return new Result(false, snapshotBlockNo, snapshotBlockNo, 0, endReason);
     }
-    LOG.log(System.Logger.Level.INFO, doneLine(snapshotBlockNo, handoff, stored, store));
+    LOG.log(
+        System.Logger.Level.INFO, doneLine(snapshotBlockNo, handoff, store.storedBlocks(), store));
     return new Result(true, snapshotBlockNo, handoff, stored, endReason);
   }
 
   /** The one INFO line that ends a successful run. */
   static String doneLine(long snapshotBlockNo, long handoff, long stored, SyncStore store) {
+    if (stored == 0) {
+      return String.format(
+          "[turbo-residue] settled catch-up done: no new block stored (snapshot block %d, the store"
+              + " is at block %d) — the follower takes the volatile tail",
+          snapshotBlockNo, handoff);
+    }
     return String.format(
         "[turbo-residue] settled catch-up done: snapshot block %d → handoff block %d (%d blocks,"
             + " chainLinkViol=%d headerRefused=%d bodyRefused=%d ledgerRefused=%d) — the follower"
@@ -357,6 +402,7 @@ public final class TurboResidueCatchUp {
       endReason = stop;
       return current;
     }
+    store.settledBoundary(quorumBoundary);
     FromGenesisSync sync = newSync(store, passPeers);
     try {
       sync.run(maxBlocks);
@@ -470,7 +516,7 @@ public final class TurboResidueCatchUp {
       long deadlineMillis,
       java.util.concurrent.ExecutorService pool) {
     List<PeerTip> tips = new ArrayList<>();
-    for (FromGenesisSync.Peer peer : peers) {
+    for (FromGenesisSync.Peer peer : peers.stream().distinct().toList()) {
       try {
         Tip tip =
             withPeer(
@@ -539,16 +585,30 @@ public final class TurboResidueCatchUp {
   }
 
   /**
+   * The snapshot height as the peers answered it. {@code disagree} is true when two answers differ,
+   * in which case there is no height.
+   */
+  record SnapshotHeight(OptionalLong height, boolean disagree, List<Long> answers) {}
+
+  /**
    * Discover the network block height of the snapshot point S — needed to bound the bulk pass to
    * the settled block count. Intersects at S on a peer (S is a settled point, so any peer holds
    * it), consumes the cursor's RollBackward, and reads the first following header: its {@code
    * block_no} minus one is S's height. If S is already the peer's tip (no following block), S's
-   * height is the tip's block number. Tries each peer until one answers; empty if none does.
+   * height is the tip's block number. A peer that holds S but streams nothing after it gives no
+   * answer.
+   *
+   * <p>One peer's reply is not trusted: the engine asks distinct peers until {@link
+   * Guards#minPeers()} of them answered (at least one) and the answers must be equal. Two different
+   * answers end the stage. The first validated block off S is compared with the answer again by the
+   * store ({@link SyncStore#snapshotHeight}).
    */
-  OptionalLong discoverSnapshotHeight(Point snapshotPoint) {
-    for (FromGenesisSync.Peer peer : config.peers()) {
+  SnapshotHeight discoverSnapshotHeight(Point snapshotPoint) {
+    int needed = Math.max(1, config.guards().minPeers());
+    List<Long> answers = new ArrayList<>();
+    for (FromGenesisSync.Peer peer : config.peers().stream().distinct().toList()) {
       if (config.guards().stopReason().get() != null) {
-        return OptionalLong.empty();
+        break;
       }
       try {
         OptionalLong height =
@@ -575,17 +635,24 @@ public final class TurboResidueCatchUp {
                             .blockNo();
                     return OptionalLong.of(nextHeight - 1);
                   }
-                  // No following block was streamed (S at tip / peer went quiet) — use the tip.
-                  return OptionalLong.of(tip.blockNo());
+                  return OptionalLong.empty(); // no following block was streamed: no answer
                 });
         if (height.isPresent()) {
-          return height;
+          answers.add(height.getAsLong());
+          if (answers.size() >= needed) {
+            break;
+          }
         }
       } catch (RuntimeException skip) {
         // try the next peer
       }
     }
-    return OptionalLong.empty();
+    if (answers.isEmpty()) {
+      return new SnapshotHeight(OptionalLong.empty(), false, answers);
+    }
+    boolean disagree = answers.stream().distinct().count() > 1;
+    return new SnapshotHeight(
+        disagree ? OptionalLong.empty() : OptionalLong.of(answers.get(0)), disagree, answers);
   }
 
   private static Mux connect(FromGenesisSync.Peer peer, long networkMagic, int timeoutMs) {

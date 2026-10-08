@@ -28,25 +28,25 @@ import com.zw3rk.bean.node.sync.FastSyncTestSupport.RecordingSink;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Workstream W4, supervisor round 3 finding 1 (the probe became this regression). Plan 3.4: the handoff block H is "at or below
- * quorum tip − k". The pass budget is {@code (quorum tip − k) − snapshot height}, and the snapshot
- * height comes from ONE peer's unvalidated reply ({@code
+ * Workstream W4, supervisor round 3 finding 1 (the probe became this regression). Plan 3.4: the
+ * handoff block H is "at or below quorum tip − k". The pass budget is {@code (quorum tip − k) −
+ * snapshot height}, and the snapshot height comes from ONE peer's unvalidated reply ({@code
  * TurboResidueCatchUp#discoverSnapshotHeight}: the block number of the first header that peer
  * serves after S, minus one). The first listed peer here answers with a header that carries a low
- * block number. Two honest peers hold the plain chain. If the stage stores a block above quorum
- * tip − k, or hands off above it, this probe fails.
+ * block number. Two honest peers hold the plain chain. If the stage stores a block above quorum tip
+ * − k, or hands off above it, this probe fails.
  */
 final class Regression_fs_w4_snapshot_height_boundary {
 
@@ -62,7 +62,11 @@ final class Regression_fs_w4_snapshot_height_boundary {
 
   /** What one run with a lying first peer left behind. */
   private record Observed(
-      SettledCatchUpBoot.Report report, long storedTip, List<Point> handoffs, String log) {}
+      SettledCatchUpBoot.Report report,
+      long storedTip,
+      List<Point> handoffs,
+      String log,
+      String info) {}
 
   private static Observed runWithLiar(Path dir, int minPeers) throws Exception {
     return run(dir, minPeers, true, SNAPSHOT_AT);
@@ -71,7 +75,9 @@ final class Regression_fs_w4_snapshot_height_boundary {
   private static Observed run(Path dir, int minPeers, boolean withLiar, int snapshotAt)
       throws Exception {
     ByteArrayOutputStream err = new ByteArrayOutputStream();
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
     PrintStream saved = System.err;
+    PrintStream savedOut = System.out;
     try (ChainDb dbA = open(dir, "A");
         ChainDb dbB = open(dir, "B");
         ChainDb dbLiar = open(dir, "liar");
@@ -148,6 +154,7 @@ final class Regression_fs_w4_snapshot_height_boundary {
         SettledCatchUpBoot.Report report;
         try {
           System.setErr(new PrintStream(err, true));
+          System.setOut(new PrintStream(out, true));
           report =
               SettledCatchUpBoot.run(
                   "multi-peer",
@@ -166,17 +173,17 @@ final class Regression_fs_w4_snapshot_height_boundary {
                               cfg.guards())));
         } finally {
           System.setErr(saved);
+          System.setOut(savedOut);
         }
         long storedTip = stage.tip().map(StoredBlock::blockNo).orElse(-1L);
-        return new Observed(report, storedTip, handoffs, err.toString());
+        return new Observed(report, storedTip, handoffs, err.toString(), out.toString());
       }
     }
   }
 
   private static void assertWithinBoundary(Observed o) {
     long boundary = HEIGHT - K; // quorum tip (60, held by two of three) minus k
-    String seen =
-        "report=" + o.report() + " storedTip=" + o.storedTip() + " boundary=" + boundary;
+    String seen = "report=" + o.report() + " storedTip=" + o.storedTip() + " boundary=" + boundary;
     assertTrue(
         o.storedTip() <= boundary,
         "the stage stored a block above quorum tip - k (the volatile window): " + seen);
@@ -192,11 +199,13 @@ final class Regression_fs_w4_snapshot_height_boundary {
     Observed o = runWithLiar(dir, 2);
     assertWithinBoundary(o);
     // Two peers disagree about the height of S: that is a WARNING and a count, not silence.
-    assertEquals(SettledCatchUpMetrics.Reason.SNAPSHOT_HEIGHT_MISMATCH, o.report().fallbackReason());
+    assertEquals(
+        SettledCatchUpMetrics.Reason.SNAPSHOT_HEIGHT_MISMATCH, o.report().fallbackReason());
     assertEquals(
         before + 1,
         SettledCatchUpMetrics.fallbackCount(SettledCatchUpMetrics.Reason.SNAPSHOT_HEIGHT_MISMATCH));
-    assertTrue(o.log().contains("WARNING"), o.log());
+    // The node logger sends WARNING to stderr and INFO to stdout, without the level name.
+    assertTrue(o.log().contains("disagree about the height"), o.log());
   }
 
   @Test
@@ -206,18 +215,19 @@ final class Regression_fs_w4_snapshot_height_boundary {
     // because block 21 does not follow the claimed height 4.
     Observed o = runWithLiar(dir, 1);
     assertWithinBoundary(o);
-    assertEquals(SettledCatchUpMetrics.Reason.SNAPSHOT_HEIGHT_MISMATCH, o.report().fallbackReason());
+    assertEquals(
+        SettledCatchUpMetrics.Reason.SNAPSHOT_HEIGHT_MISMATCH, o.report().fallbackReason());
   }
 
   @Test
   @Timeout(180)
-  void aSettledResidueBelowOneFetchUnitIsOneInfoLineNotSilence(@TempDir Path dir)
-      throws Exception {
+  void aSettledResidueBelowOneFetchUnitIsOneInfoLineNotSilence(@TempDir Path dir) throws Exception {
     // Snapshot at block 55 of 60 with k = 8: the settled residue is empty. The stage does not run
     // and says so once, at INFO. It is not a fallback and not a warning.
     Observed o = run(dir, 2, false, 55);
     assertEquals(-1L, o.storedTip());
-    assertTrue(o.log().contains("below one fetch unit"), o.log());
-    assertFalse(o.log().contains("WARNING"), o.log());
+    assertTrue(o.info().contains("below one fetch unit"), o.info());
+    assertFalse(o.log().contains("[turbo-residue]"), "no warning: " + o.log());
+    assertFalse(o.log().contains("[settled-catch-up]"), "no warning: " + o.log());
   }
 }

@@ -149,6 +149,10 @@ public final class SettledCatchUpStore implements SyncStore {
   // resume, else the snapshot hash, so the first block must link onto S.
   private byte[] lastHash;
   private long storedBlocks;
+  // The highest block number this pass may store (quorum tip - k), set by the engine per pass.
+  private long boundary = Long.MAX_VALUE;
+  // The height of the snapshot point as the peers answered it; -1 until the engine sets it.
+  private long snapshotHeight = -1;
   private long judgedBlocks;
   private long chainLinkViolations;
   private long bodyRefusals;
@@ -176,6 +180,16 @@ public final class SettledCatchUpStore implements SyncStore {
     this.heartbeat = heartbeat;
     byte[] anchor = snapshotPoint == null || snapshotPoint.isOrigin() ? null : snapshotPoint.hash();
     this.lastHash = chainDb.tip().map(b -> b.hash()).orElse(anchor);
+  }
+
+  @Override
+  public void settledBoundary(long blockNo) {
+    this.boundary = blockNo;
+  }
+
+  @Override
+  public void snapshotHeight(long blockNo) {
+    this.snapshotHeight = blockNo;
   }
 
   @Override
@@ -211,6 +225,21 @@ public final class SettledCatchUpStore implements SyncStore {
     for (byte[] block : eraTaggedBlocks) {
       metas.add(decodeMeta(block));
     }
+    // The first block off the snapshot anchor must be block snapshotHeight + 1. The height came
+    // from the peers' headers, which nothing had checked; a majority holds this block by (slot,
+    // hash), so its number is the authenticated one. A mismatch stores nothing.
+    if (snapshotHeight >= 0 && chainDb.tip().isEmpty() && !metas.isEmpty()) {
+      long first = metas.get(0).blockNo;
+      if (first != snapshotHeight + 1) {
+        throw new Refusal(
+            SettledCatchUpMetrics.Reason.SNAPSHOT_HEIGHT_MISMATCH,
+            "settled catch-up: the peers placed the snapshot at height "
+                + snapshotHeight
+                + " but the first block after it is block "
+                + first
+                + "; the settled boundary cannot be trusted, so the stage stores nothing");
+      }
+    }
     // The follower's own extension rule for the whole batch first (A-HIGH-03): hash link, and,
     // where the parent's position is authoritative, exact block-number succession (and a later
     // slot where the store enforces exact extensions). Nothing of the batch is stored otherwise.
@@ -241,7 +270,13 @@ public final class SettledCatchUpStore implements SyncStore {
     // R2: only the prefix of the batch that a strict majority of the probed peers hold, by (slot,
     // hash), is checked, stored and folded. The checks below therefore never evolve a validator
     // over a block the majority does not hold.
-    int confirmed = confirmedPrefix(metas);
+    // The settled boundary is a block number: no block above it is checked, stored or folded.
+    int allowed = 0;
+    while (allowed < metas.size() && metas.get(allowed).blockNo <= boundary) {
+      allowed++;
+    }
+    List<Meta> eligible = metas.subList(0, allowed);
+    int confirmed = confirmedPrefix(eligible);
     for (int from = 0; from < confirmed; from += MAX_CHUNK) {
       int to = Math.min(confirmed, from + MAX_CHUNK);
       if (from > 0) {
@@ -249,7 +284,7 @@ public final class SettledCatchUpStore implements SyncStore {
       }
       storeChunk(metas.subList(from, to), eraTaggedBlocks.subList(from, to));
     }
-    if (confirmed < metas.size()) {
+    if (confirmed < eligible.size()) {
       throw new Refusal(
           SettledCatchUpMetrics.Reason.BOUNDARY_UNCONFIRMED,
           "settled catch-up: a strict majority of the probed peers does not hold block "
@@ -259,6 +294,17 @@ public final class SettledCatchUpStore implements SyncStore {
               + "); stored the "
               + confirmed
               + " confirmed block(s) of this batch");
+    }
+    if (allowed < metas.size()) {
+      throw new Refusal(
+          SettledCatchUpMetrics.Reason.ABOVE_SETTLED_BOUNDARY,
+          "settled catch-up: block "
+              + metas.get(allowed).blockNo
+              + " is above the settled boundary (block "
+              + boundary
+              + " = quorum tip - k); stored the "
+              + allowed
+              + " block(s) of this batch up to it");
     }
   }
 
