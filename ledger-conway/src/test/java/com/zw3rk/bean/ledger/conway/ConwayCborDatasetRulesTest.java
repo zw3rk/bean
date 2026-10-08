@@ -140,9 +140,8 @@ class ConwayCborDatasetRulesTest {
     c.put("redeemer", new byte[][] {hex("84010207820304"), hex("84090207820304")});
     c.put("redeemers", new byte[][] {hex("a18201028205820304"), hex("a18209008200820000")});
     c.put("relay", new byte[][] {hex("82026b" + "6578616d706c652e6f7267"), hex("820200")});
-    // No (-) sample: at the default posture decodeReferenceScript returns RefScript.NONE for a
-    // malformed script instead of refusing it, so no well-formed item is rejected.
-    c.put("script", new byte[][] {hex("8201410a"), null});
+    // (-) sample: an unknown script type; the transaction-part walk refuses the script_ref.
+    c.put("script", new byte[][] {hex("8201410a"), hex("8209410a")});
     c.put("transaction", new byte[][] {tx(), hex("8100")});
     c.put("transaction_body", new byte[][] {ConwayCborDatasetWrappers.MIN_BODY, hex("a10080")});
     c.put(
