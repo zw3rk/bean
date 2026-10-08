@@ -137,14 +137,15 @@ final class StrictRefScriptCheckIT {
         result.divergences().size(),
         result.divergences());
 
-    // Every malformed body was lenient-accepted (bean swallowed the bad script_ref) ...
-    assertEquals(MALFORMED.size(), result.bodiesSeen(), "the lenient decoder accepts every body");
-    assertEquals(0, result.lenientRejectedBodies());
-    // ... and the monitor flagged each one — so the gate is real, not an all-pass.
+    // The typed decoder refuses a malformed script_ref (4 of the 5), so those bodies are
+    // lenient-rejected; the unknown type 4 is Plutus V4 in Dijkstra and keeps its hash, so that
+    // body is still accepted and the check (at the Conway decoder version) flags it.
+    assertEquals(1, result.bodiesSeen(), "only the type-4 body is accepted by the typed decoder");
+    assertEquals(MALFORMED.size() - 1, result.lenientRejectedBodies());
     assertEquals(
-        MALFORMED.size(),
+        1,
         result.divergenceCount(StrictRefScriptCheck.ID),
-        "the monitor must record every malformed script_ref as a divergence");
+        "the monitor flags the one body the typed decoder accepts");
   }
 
   @Test

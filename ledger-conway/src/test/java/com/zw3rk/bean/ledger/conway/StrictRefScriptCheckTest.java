@@ -111,23 +111,23 @@ final class StrictRefScriptCheckTest {
   }
 
   @Test
-  void wrongArityFiresButLenientAccepts() {
-    assertFiresWhereLenientAccepts(BAD_ARITY3);
+  void wrongArityFiresAndTheDecoderRefuses() {
+    assertFiresAndTheDecoderRefuses(BAD_ARITY3);
   }
 
   @Test
-  void truncatedInnerFiresButLenientAccepts() {
-    assertFiresWhereLenientAccepts(BAD_TRUNCATED);
+  void truncatedInnerFiresAndTheDecoderRefuses() {
+    assertFiresAndTheDecoderRefuses(BAD_TRUNCATED);
   }
 
   @Test
-  void unparsableNativeFiresButLenientAccepts() {
-    assertFiresWhereLenientAccepts(BAD_UNPARSABLE_NATIVE);
+  void unparsableNativeFiresAndTheDecoderRefuses() {
+    assertFiresAndTheDecoderRefuses(BAD_UNPARSABLE_NATIVE);
   }
 
   @Test
-  void trailingBytesFireButLenientAccepts() {
-    assertFiresWhereLenientAccepts(BAD_TRAILING);
+  void trailingBytesFireAndTheDecoderRefuses() {
+    assertFiresAndTheDecoderRefuses(BAD_TRAILING);
   }
 
   // ────────────────────────── helpers ──────────────────────────
@@ -146,6 +146,16 @@ final class StrictRefScriptCheckTest {
         RuntimeException.class,
         () -> StrictRefScriptCheck.inspect(body),
         "the strict check must reject the script_ref the node would reject");
+  }
+
+  /**
+   * The typed decoder no longer swallows a malformed {@code script_ref} to "no script": it refuses
+   * the body, as does the check (which now delegates to the transaction-part grammar).
+   */
+  private static void assertFiresAndTheDecoderRefuses(String scriptRefHex) {
+    byte[] body = bodyWithOutputRef(scriptRefHex);
+    assertThrows(RuntimeException.class, () -> ConwayTx.decodeBody(body, false));
+    assertThrows(RuntimeException.class, () -> StrictRefScriptCheck.inspect(body));
   }
 
   /** {0:inputs}: one input [tx-id, 0]. */
