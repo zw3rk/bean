@@ -31,7 +31,6 @@ import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HexFormat;
@@ -662,8 +661,9 @@ public final class LedgerStateTracker
       // Count this block toward its producer's per-epoch tally (nesBcur), after any boundary tick
       // so
       // it lands in the epoch it belongs to. The producer's pool id is hash224(issuer cold vkey).
-      ledgerState.recordBlock(
-          HexFormat.of().formatHex(BlockHeader.issuerPoolId(block.headerCbor())));
+      // The issuer comes from the typed header the block was decoded with, so the fold agrees with
+      // the ChainSync and BlockFetch paths on every header form they admit.
+      ledgerState.recordBlock(HexFormat.of().formatHex(block.header().issuerVkeyHash()));
       // Conway, a legacy segregated Dijkstra ranking block, or a CIP-176 non-segregated Dijkstra
       // body (a single block_body element) — ConwayShapedBody dispatches on the shape. A raw
       // bodySegments() decode indexed segment [1] on the one-element non-segregated body and threw

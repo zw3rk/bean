@@ -107,4 +107,17 @@ final class Regression_cbd_header_blockview_reads_the_typed_header {
     byte[] breakFirst = concat(new byte[] {(byte) 0x9f, (byte) 0xff}, headerBody(), bstr(448));
     assertAligned(breakFirst);
   }
+
+  @Test
+  void theIssuerPoolIdReadsTheBreakFirstOuterHeaderToo() {
+    byte[] breakFirst = concat(new byte[] {(byte) 0x9f, (byte) 0xff}, headerBody(), bstr(448));
+    byte[] definite = arrayOf(headerBody(), bstr(448));
+    byte[] expected = BlockView.decode(block(definite)).header().issuerVkeyHash();
+    assertArrayEquals(
+        expected,
+        com.zw3rk.bean.network.protocols.chainsync.BlockHeader.issuerPoolId(breakFirst));
+    assertArrayEquals(
+        expected,
+        com.zw3rk.bean.network.protocols.chainsync.BlockHeader.issuerPoolId(definite));
+  }
 }

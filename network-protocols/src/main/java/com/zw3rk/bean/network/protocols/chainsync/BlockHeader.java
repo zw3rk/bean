@@ -17,7 +17,6 @@
 package com.zw3rk.bean.network.protocols.chainsync;
 
 import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.era.Era;
@@ -248,20 +247,24 @@ public record BlockHeader(
   }
 
   /**
-   * The block producer's pool id — Blake2b-224 of the issuer cold verification key (header_body
-   * field 3) of a Conway header. This is the key used to count the blocks a pool made in an epoch
-   * ({@code nesBcur}/{@code nesBprev}) for the reward calculation, and the same id the stake-pool
-   * distribution is keyed by. Reads only up to field 3.
+   * The block producer's pool id of a raw Praos header, read through {@link PraosHeaderCodec}, the
+   * one typed header reader, so it takes every header form the ChainSync and BlockFetch paths take
+   * (including the Leios outer form {@code 9f ff body sig}). It is Blake2b-224 of the issuer cold
+   * verification key (header_body field 3). The era is not known here: the Conway reader is tried
+   * first, then the Dijkstra one. A caller that holds a decoded {@link BlockView} or {@link
+   * BlockHeader} reads {@link #issuerVkeyHash} instead.
    */
-  public static byte[] issuerPoolId(byte[] conwayHeaderBytes) {
-    CborReader h = new CborReader(MemorySegment.ofArray(conwayHeaderBytes));
-    h.readArrayHeader(); // header = [header_body, body_signature]
-    h.readArrayHeader(); // header_body
-    h.readUInt(); // 0 block_number
-    h.readUInt(); // 1 slot
-    readPrevHash(h); // 2 prev_hash
-    byte[] issuerVkey = CborSegments.bytes(h.readByteString()); // 3 issuer cold vkey
-    return Blake2b.hash224(issuerVkey);
+  public static byte[] issuerPoolId(byte[] headerBytes) {
+    try {
+      return decodeConway(headerBytes).issuerVkeyHash();
+    } catch (RuntimeException conwayRefused) {
+      try {
+        return decodeDijkstra(headerBytes).issuerVkeyHash();
+      } catch (RuntimeException dijkstraRefused) {
+        conwayRefused.addSuppressed(dijkstraRefused);
+        throw conwayRefused;
+      }
+    }
   }
 
   /**
@@ -294,14 +297,5 @@ public record BlockHeader(
         h.protocolMajor(),
         h.protocolMinor(),
         h.headerBytes());
-  }
-
-  /** prev_hash is a 32-byte hash, or null for the genesis successor (then an empty array). */
-  private static byte[] readPrevHash(CborReader h) {
-    if (h.peekMajorType() == 7) {
-      h.readNull();
-      return EMPTY_HASH;
-    }
-    return CborSegments.bytes(h.readByteString());
   }
 }
