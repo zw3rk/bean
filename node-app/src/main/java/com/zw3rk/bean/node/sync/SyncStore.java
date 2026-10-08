@@ -70,6 +70,20 @@ public interface SyncStore {
   }
 
   /**
+   * The highest block number the store may store in this pass: {@code quorum tip − k}, the settled
+   * boundary the engine authenticated by block number (not by a count). A store that enforces it
+   * stores no block above it. The default imposes none.
+   */
+  default void settledBoundary(long blockNo) {}
+
+  /**
+   * The block height of the snapshot point as the engine learned it from its peers. A store that
+   * checks it compares it with the block number of the first block it validates. The default does
+   * nothing.
+   */
+  default void snapshotHeight(long blockNo) {}
+
+  /**
    * Blocks whose {@code prev_hash} did not link to the previously stored block (0 on a clean run).
    */
   long chainLinkViolations();

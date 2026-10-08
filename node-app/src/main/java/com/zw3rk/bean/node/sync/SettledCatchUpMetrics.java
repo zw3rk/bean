@@ -51,6 +51,8 @@ public final class SettledCatchUpMetrics {
     public static final String BOUNDARY_UNCONFIRMED = "boundary_unconfirmed";
     public static final String CHECKPOINT_REFUSED = "checkpoint_refused";
     public static final String SINK_NOT_AT_STORE = "sink_not_at_store";
+    public static final String ABOVE_SETTLED_BOUNDARY = "above_settled_boundary";
+    public static final String SNAPSHOT_HEIGHT_MISMATCH = "snapshot_height_mismatch";
     public static final String SHUTDOWN = "shutdown";
     public static final String BUDGET = "budget";
     public static final String UNWIRED = "unwired";
