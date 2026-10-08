@@ -76,6 +76,18 @@ public final class SettledCatchUpMetrics {
     return c == null ? 0 : c.get();
   }
 
+  // The outcomes of the stage's ledger gate, cumulative: validated, divergent, phase-2 divergent,
+  // unavailable, refused. The stage's gate object is on no follower line, so the stage publishes
+  // them here (plan 3.3 item 3: a MONITOR divergence inside the stage is logged and counted).
+  private static final java.util.concurrent.atomic.AtomicReference<long[]> GATE =
+      new java.util.concurrent.atomic.AtomicReference<>(new long[5]);
+
+  /** Publish the cumulative outcome counters of the stage's ledger gate. */
+  public static void gate(
+      long validated, long divergent, long phase2Divergent, long unavailable, long refused) {
+    GATE.set(new long[] {validated, divergent, phase2Divergent, unavailable, refused});
+  }
+
   /** The block count (for tests). */
   public static long blockCount() {
     return BLOCKS.get();
@@ -92,6 +104,16 @@ public final class SettledCatchUpMetrics {
           .append(e.getKey())
           .append("\"} ")
           .append(e.getValue().get())
+          .append('\n');
+    }
+    out.append("# TYPE bean_sync_fast_catchup_ledger_gate_total counter\n");
+    String[] outcomes = {"validated", "divergent", "phase2_divergent", "unavailable", "refused"};
+    long[] gate = GATE.get();
+    for (int i = 0; i < outcomes.length; i++) {
+      out.append("bean_sync_fast_catchup_ledger_gate_total{outcome=\"")
+          .append(outcomes[i])
+          .append("\"} ")
+          .append(gate[i])
           .append('\n');
     }
     return out.toString();

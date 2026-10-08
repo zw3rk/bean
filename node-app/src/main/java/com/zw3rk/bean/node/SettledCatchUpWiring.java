@@ -23,7 +23,6 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.node.sync.SettledCatchUpBoot;
@@ -32,8 +31,6 @@ import com.zw3rk.bean.node.sync.SettledCatchUpStore;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.BiConsumer;
@@ -102,6 +99,12 @@ public final class SettledCatchUpWiring {
     }
     return batch -> {
       ChainDbReorgExecutor.BranchLedgerValidator.Verdict v = gate.validate(true, batch);
+      SettledCatchUpMetrics.gate(
+          gate.validatedBranches(),
+          gate.divergentBranches(),
+          gate.phase2DivergentBranches(),
+          gate.unavailableBranches(),
+          gate.refusedBranches());
       if (v.refuse()) {
         throw new SettledCatchUpStore.Refusal(
             SettledCatchUpMetrics.Reason.LEDGER_REFUSED,
@@ -213,40 +216,29 @@ public final class SettledCatchUpWiring {
   }
 
   /**
-   * Bring a freshly seeded validator to the ChainDb tip, as the follower does for a resume: the
-   * blocks stored by an earlier, interrupted stage were validated when they were stored, so they
-   * are folded without crypto. Fails (and the stage does not run) when the stored chain does not
-   * descend from the seed, which the follower also refuses (the #78 seed-gap guard).
+   * Bring a freshly seeded validator to the ChainDb tip, as the follower does for a resume: with
+   * {@link MultiPeerFollower#fastForwardToAnchor}, the follower's own code. The blocks stored by an
+   * earlier, interrupted stage were validated when they were stored, so they are folded without
+   * crypto, streamed one header at a time. Fails (and the stage does not run) when the stored chain
+   * does not descend from the seed or the fold does not reach the tip, which the follower refuses
+   * too (the #78 seed-gap guard and fold-truncation check).
    */
   static void foldStoredChain(
       PeerHeaderValidator validator, ChainDb chainDb, Point seedPoint, Point snapshotPoint) {
-    Optional<StoredBlock> seedStored =
-        seedPoint != null && seedPoint.hash() != null
-            ? chainDb.get(seedPoint.hash())
-            : Optional.empty();
-    Optional<StoredBlock> cur =
-        seedStored.isPresent() ? chainDb.next(seedStored.get().hash()) : chainDb.next(null);
-    if (cur.isEmpty()) {
-      return; // nothing stored past the seed
+    Optional<StoredBlock> tip = chainDb.tip();
+    if (tip.isEmpty()) {
+      return; // nothing stored: the seed state is already right
     }
-    if (seedStored.isEmpty()) {
-      byte[] firstParent = BlockHeader.decode(cur.get().header()).prevHash();
-      if (snapshotPoint != null && !Arrays.equals(firstParent, snapshotPoint.hash())) {
-        throw new IllegalStateException(
-            "the chain store's earliest block does not descend from the snapshot point: a stale"
-                + " store, so the stage does not run (the follower refuses it too)");
-      }
+    Point seed = seedPoint != null && seedPoint.hash() != null ? seedPoint : snapshotPoint;
+    if (!MultiPeerFollower.fastForwardToAnchor(validator, chainDb, seed, tip.get().hash())) {
+      throw new IllegalStateException(
+          "the chain store does not descend from the seed point or has a gap before its tip: a"
+              + " stale store, so the stage does not run (the follower refuses it too)");
     }
-    List<BlockHeader> headers = new ArrayList<>();
-    while (cur.isPresent()) {
-      headers.add(BlockHeader.decode(cur.get().header()));
-      cur = chainDb.next(cur.get().hash());
-    }
-    validator.fastForwardThrough(headers);
   }
 
   /** Whether the validating validator's state is the state of the checkpoint folded from disk. */
-  private static boolean validatorAgrees(
+  static boolean validatorAgrees(
       PeerHeaderValidator validator, PraosNonceCheckpoint folded, Point tip) {
     return validator.lastFoldedSlot() == tip.slotNo()
         && validator.currentEpoch() == folded.epoch()

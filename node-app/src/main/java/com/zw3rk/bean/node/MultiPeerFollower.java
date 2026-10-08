@@ -4249,6 +4249,16 @@ public final class MultiPeerFollower {
    * optimisation.
    */
   private boolean fastForwardToAnchor(PeerHeaderValidator validator, byte[] anchorHash) {
+    return fastForwardToAnchor(validator, chainDb, fallbackStart, anchorHash);
+  }
+
+  /**
+   * The body of {@link #fastForwardToAnchor(PeerHeaderValidator, byte[])} with its inputs explicit,
+   * so the settled catch-up stage seeds its validating validator over a stored chain with this very
+   * code (review R7) instead of a copy of it.
+   */
+  static boolean fastForwardToAnchor(
+      PeerHeaderValidator validator, ChainDb chainDb, Point fallbackStart, byte[] anchorHash) {
     if (anchorHash.length == 0
         || (fallbackStart != null && Arrays.equals(anchorHash, fallbackStart.hash()))) {
       return true; // bootstrap from the empty / seed-point anchor: the seed state is already right
@@ -4315,7 +4325,7 @@ public final class MultiPeerFollower {
    * truncated fold (the wedge class). Only asserted for a Conway anchor (the follow is Conway-only;
    * a pre-Conway anchor is never on this path — the guard stays silent rather than false-fail).
    */
-  private boolean foldReachedAnchor(
+  private static boolean foldReachedAnchor(
       PeerHeaderValidator validator, StoredBlock anchor, byte[] seedHash) {
     if (!BlockHeader.decode(anchor.header()).isParsed()) {
       return true; // an unparsed (pre-Conway) anchor: not foldable into η here — nothing to assert
