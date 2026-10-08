@@ -23,10 +23,13 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.cbor.StrictCborReader.DuplicateKeyPolicy;
+import com.zw3rk.bean.cbor.TxEnvelope;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Decodes the Conway transaction-output wire format: the post-Alonzo {@code TxOut} map (and the
@@ -47,7 +50,8 @@ final class ConwayOutputCodec {
    */
   static UtxoEntry decodeTxOutEntry(byte[] conwayTxOut) {
     // The off-heap UTxO holds Conway-normalized outputs (no zero-amount assets) — strict domain.
-    Transaction.Output o = decodeOutput(new CborReader(MemorySegment.ofArray(conwayTxOut)), false);
+    Transaction.Output o =
+        decodeOutput(new CborReader(MemorySegment.ofArray(conwayTxOut)), false, true);
     return new UtxoEntry(
         o.value().coin(),
         Addresses.paymentCredentialOf(o.address()),
@@ -109,7 +113,8 @@ final class ConwayOutputCodec {
               // BEAN-AR-20260818-12: charge the WHOLE inner payload rather than zero. Falling back
               // to 0 was a fee bypass — the TX-3 reference-script surcharge is levied on real bytes
               // the transaction carries, so a peer that made the inner structure unparseable paid
-              // nothing for them. Over-charging on an unparseable body is the safe direction (it can
+              // nothing for them. Over-charging on an unparseable body is the safe direction (it
+              // can
               // only refuse an underpaying tx, never admit one), and it is unreachable in practice
               // now that decodeReferenceScript rejects a malformed outer shape outright.
               size[0] = (int) inner.byteSize();
@@ -124,7 +129,8 @@ final class ConwayOutputCodec {
   /** Decode an output and record its serialized CBOR size (used by the min-UTxO check). */
   static Transaction.Output decodeSizedOutput(CborReader r, boolean preConway) {
     byte[] raw = bytes(r.readRawItem());
-    Transaction.Output o = decodeOutput(new CborReader(MemorySegment.ofArray(raw)), preConway);
+    Transaction.Output o =
+        decodeOutput(new CborReader(MemorySegment.ofArray(raw)), preConway, false);
     // Keep the value's own size (TX-8) alongside the whole-output size + the phase-2 fields (B1),
     // and the reference script's originalBytes size (TX-3) — measured from the raw bytes so it is
     // present for native ref scripts too (referenceScript() is null for those). A block-created
@@ -165,7 +171,8 @@ final class ConwayOutputCodec {
     }
     long tag = r.readUInt();
     if (tag != 0 && tag != 1) {
-      throw new IllegalStateException("datum_option tag must be 0 (hash) or 1 (inline), got " + tag);
+      throw new IllegalStateException(
+          "datum_option tag must be 0 (hash) or 1 (inline), got " + tag);
     }
     if (tag == 0) {
       byte[] datumHash = bytes(r.readByteString());
@@ -198,66 +205,137 @@ final class ConwayOutputCodec {
 
   /**
    * Decode a Conway TxOut reference script (key 3): {@code script_ref = #6.24(bytes .cbor script)}
-   * where {@code script = [0, native_script] / [1, plutus_v1] / [2, plutus_v2] / [3, plutus_v3]}.
-   * Note the second element differs by type: a native script (0) is an inline CBOR <b>array</b>
-   * (its serialization IS the {@code native_script}), whereas Plutus (1-3) is a {@code bytes}
-   * holding the {@code plutus_vN} value. Returns the Plutus script (hashed/decoded exactly like a
-   * witness script) — {@code null} for a native (timelock) reference script — alongside the script
-   * hash for any type. The hash is {@code Blake2b-224(byte(type) ‖ scriptBytes)}: the {@code type}
-   * field doubles as the language/native tag, so the one formula covers native (0, over the native
-   * script's CBOR) and Plutus (1-3, over the {@code plutus_vN} bytes), matching {@link
-   * WitnessSet.PlutusScript#scriptHash()} and {@link NativeScript#scriptHash()}.
+   * where {@code script = [0, native_script] / [1, plutus_v1] / [2, plutus_v2] / [3, plutus_v3]}
+   * (and {@code [4, plutus_v4]} in Dijkstra). Note the second element differs by type: a native
+   * script (0) is an inline CBOR <b>array</b> (its serialization IS the {@code native_script}),
+   * whereas Plutus (1-4) is a {@code bytes} holding the {@code plutus_vN} value. Returns the Plutus
+   * script (hashed/decoded exactly like a witness script) — {@code null} for a native (timelock)
+   * reference script — alongside the script hash for any type. The hash is {@code Blake2b-224(byte
+   * (type) ‖ scriptBytes)}: the {@code type} field doubles as the language/native tag, so the one
+   * formula covers native (0, over the native script's CBOR) and Plutus (1-4, over the {@code
+   * plutus_vN} bytes), matching {@link WitnessSet.PlutusScript#scriptHash()} and {@link
+   * NativeScript#scriptHash()}.
+   *
+   * <p>The content is read as {@code decodeCIC "Script"} reads it (cardano-ledger {@code
+   * a8202cd7f3}, {@code Babbage/TxOut.hs:640, :657-660, :769-776}; {@code Binary/Decoding.hs:
+   * 120-126}; {@code Alonzo/Scripts.hs:695-702, :728-759}): a record of exactly two fields, a type
+   * of 0..4, and no byte after the script. A script that does not read throws (the transaction-part
+   * walk has already refused it on every wire, block and forge path, so this is the typed read's
+   * own check). The typed reader does not model the Dijkstra guard script (native tag 6) nor Plutus
+   * V4: for those it carries the hash and no script, which is the {@code type 4} behaviour of old.
+   * {@code atRest} is the stored-output read ({@link #decodeTxOutEntry}): it never throws, it
+   * returns {@link RefScript#NONE}, and it counts and logs the script it cannot read (the bytes
+   * were accepted earlier, by this or by another node).
    */
-  private static RefScript decodeReferenceScript(CborReader r) {
+  private static RefScript decodeReferenceScript(CborReader r, boolean atRest) {
     // Peel tag 24 + the byte string off the reader (always consumed, so the caller stays aligned).
-    CborReader sr = new CborReader(r.readCborInCbor());
+    MemorySegment inner = r.readCborInCbor();
     try {
-      sr.readArrayHeader(); // [type, script]
-      // D-REFTYPE: validate the full argument before narrowing. `(int) readUInt()` read
-      // 0x1_0000_0000 as 0, a full NativeScriptWitness that ScriptPurposePlan registers as an
-      // active reference provider. Upstream (Summands "AlonzoScript") fails anything but 0..3;
-      // bean keeps its monitored leniency (RefScript.NONE on a throw, StrictRefScriptCheck) and
-      // bounds by 255, the byte `type` becomes in the script-hash preimage below.
-      int type = new StrictCborReader(sr).readSmallTag(255);
-      // Native (0): the script element is the native_script CBOR array itself — hash over its raw
-      // bytes. Plutus (1-3): the element is a bytestring holding the plutus_vN value.
-      byte[] scriptBytes = type == 0 ? bytes(sr.readRawItem()) : bytes(sr.readByteString());
-      byte[] tagged = new byte[scriptBytes.length + 1];
-      tagged[0] = (byte) type; // 0=native, 1/2/3=PlutusV1/V2/V3 — the script-hash language tag
-      System.arraycopy(scriptBytes, 0, tagged, 1, scriptBytes.length);
-      byte[] hash = com.zw3rk.bean.crypto.Blake2b.hash224(tagged);
-      WitnessSet.PlutusScript.Language lang =
-          switch (type) {
-            case 1 -> WitnessSet.PlutusScript.Language.V1;
-            case 2 -> WitnessSet.PlutusScript.Language.V2;
-            case 3 -> WitnessSet.PlutusScript.Language.V3;
-            default -> null; // 0 = native (timelock): hash carried, no phase-2 script
-          };
-      WitnessSet.NativeScriptWitness nativeScript =
-          type == 0
-              ? new WitnessSet.NativeScriptWitness(
-                  hash, NativeScript.decode(scriptBytes), scriptBytes)
-              : null;
-      return new RefScript(
-          lang == null ? null : new WitnessSet.PlutusScript(lang, scriptBytes), nativeScript, hash);
-    } catch (RuntimeException malformed) {
-      // A script_ref we cannot structurally parse as [type, script] (e.g. a non-array inner value):
-      // leave it unresolved for phase-2 rather than wedge the whole tx decode. Its byte size for
-      // the
-      // TX-3 reference-script min-fee surcharge is computed separately (referenceScriptSize).
-      //
-      // BEAN-AR-20260818-12 proposed making this strict. It is deliberately NOT strict: this
-      // leniency is load-bearing for the strict/lenient split the repository already ships.
-      // StrictRefScriptCheck is a MONITOR calibrated to fire exactly here, and
-      // StrictRefScriptCheckTest asserts BOTH halves ("...FiresButLenientAccepts") so that a zero
-      // count over settled history proves the leniency never mattered on real chain data. Making
-      // the decoder reject would destroy that calibration and risk refusing a block the network
-      // accepted. The real question is the strict facade's DEFAULT POSTURE, which is
-      // BEAN-AR-20260818-13 and an owner decision. The fee-bypass half of -12 is independent of
-      // accept/reject and IS fixed, in referenceScriptSize.
+      return readReferenceScript(inner, atRest);
+    } catch (RuntimeException unreadable) {
+      if (!atRest) {
+        throw unreadable;
+      }
+      noteUnreadableStoredScript(unreadable.toString());
       return RefScript.NONE;
     }
   }
+
+  /** Count a stored script that does not read, and log it (the 1st, 2nd, 4th, 8th ...). */
+  private static void noteUnreadableStoredScript(String why) {
+    long n = UNREADABLE_STORED_SCRIPTS.incrementAndGet();
+    if (Long.bitCount(n) == 1) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "stored output holds a script_ref that does not read ({0} so far): {1}",
+          n,
+          why);
+    }
+  }
+
+  private static RefScript readReferenceScript(MemorySegment inner, boolean atRest) {
+    CborReader sr = new CborReader(inner);
+    long head = sr.readArrayHeader(); // [type, script]
+    if (sr.peekMajorType() != 0) {
+      throw new IllegalStateException("script_ref type is not an unsigned integer");
+    }
+    // D-REFTYPE: validate the full argument before narrowing (`(int) readUInt()` read 0x1_0000_0000
+    // as 0). Upstream (decodeRecordSum) fails anything but 0..3 (4 in Dijkstra: the typed reader
+    // has no version, the walk gates it) as `Invalid n`. A stored output keeps its old reading of
+    // an unknown type up to 255, the byte the script hash takes: hash carried, no script.
+    long rawType = sr.readUInt();
+    if (rawType < 0 || rawType > (atRest ? 255 : MAX_SCRIPT_TYPE)) {
+      throw new IllegalStateException("unknown script_ref type " + Long.toUnsignedString(rawType));
+    }
+    if (rawType > MAX_SCRIPT_TYPE) {
+      noteUnreadableStoredScript("unknown script_ref type " + rawType);
+    }
+    int type = (int) rawType;
+    // Native (0): the script element is the native_script CBOR array itself — hash over its raw
+    // bytes. Plutus (1-4): the element is a bytestring holding the plutus_vN value.
+    byte[] scriptBytes = type == 0 ? bytes(sr.readRawItem()) : bytes(sr.readByteString());
+    if (head >= 0 ? head != 2 : !sr.tryReadBreak()) {
+      throw new IllegalStateException("script_ref is not a record of exactly two fields");
+    }
+    if (sr.hasRemaining()) {
+      throw new IllegalStateException("script_ref has bytes after the script (leftover bytes)");
+    }
+    byte[] tagged = new byte[scriptBytes.length + 1];
+    tagged[0] = (byte) type; // 0=native, 1..4=PlutusV1..V4 — the script-hash language tag
+    System.arraycopy(scriptBytes, 0, tagged, 1, scriptBytes.length);
+    byte[] hash = com.zw3rk.bean.crypto.Blake2b.hash224(tagged);
+    WitnessSet.PlutusScript.Language lang =
+        switch (type) {
+          case 1 -> WitnessSet.PlutusScript.Language.V1;
+          case 2 -> WitnessSet.PlutusScript.Language.V2;
+          case 3 -> WitnessSet.PlutusScript.Language.V3;
+          default -> null; // 0 = native (timelock), 4 = V4: hash carried, no phase-2 script
+        };
+    WitnessSet.NativeScriptWitness nativeScript = null;
+    if (type == 0) {
+      NativeScript tree = nativeTreeOrNullForDijkstraOnly(scriptBytes);
+      nativeScript =
+          tree == null ? null : new WitnessSet.NativeScriptWitness(hash, tree, scriptBytes);
+    }
+    return new RefScript(
+        lang == null ? null : new WitnessSet.PlutusScript(lang, scriptBytes), nativeScript, hash);
+  }
+
+  /**
+   * The tree of a native reference script. A script the tree decoder cannot build but that the
+   * script grammar accepts at the Dijkstra decoder version (the guard script, native tag 6) is
+   * valid on the Leios network: it keeps its hash and has no tree. Anything else is malformed and
+   * throws.
+   */
+  private static NativeScript nativeTreeOrNullForDijkstraOnly(byte[] scriptBytes) {
+    try {
+      return NativeScript.decode(scriptBytes);
+    } catch (RuntimeException notATree) {
+      byte[] asReference = new byte[scriptBytes.length + 2];
+      asReference[0] = (byte) 0x82; // [0, script]
+      asReference[1] = 0x00;
+      System.arraycopy(scriptBytes, 0, asReference, 2, scriptBytes.length);
+      try {
+        TxPartGrammar.checkScriptRefContent(asReference, TxEnvelope.DIJKSTRA_DECODER_VERSION);
+      } catch (RuntimeException malformed) {
+        throw notATree;
+      }
+      return null;
+    }
+  }
+
+  private static final System.Logger LOG = System.getLogger(ConwayOutputCodec.class.getName());
+
+  /** Stored outputs whose {@code script_ref} did not read (see {@link #decodeTxOutEntry}). */
+  private static final AtomicLong UNREADABLE_STORED_SCRIPTS = new AtomicLong();
+
+  /** The number of stored-output {@code script_ref}s that could not be read since start-up. */
+  static long unreadableStoredScripts() {
+    return UNREADABLE_STORED_SCRIPTS.get();
+  }
+
+  /** The largest script type the typed reader takes: 0 native, 1..3 Plutus V1..V3, 4 Plutus V4. */
+  private static final int MAX_SCRIPT_TYPE = 4;
 
   /**
    * D-TXOUT: the Babbage+ map {@code transaction_output} is a <b>closed</b> sparse map with two
@@ -269,12 +347,12 @@ final class ConwayOutputCodec {
    * <p>The rule is the decoder's, not the CDDL's. Conway and Dijkstra both reuse {@code
    * BabbageTxOut} ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxOut.hs:29}), and {@code
    * decodeTxOut} (cardano-ledger {@code a8202cd7f3}, {@code
-   * eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:610-665}) selects between two engines that
-   * agree on both points: {@code bodyFields n = invalidField n} / {@code decoderByKey … _ ->
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:610-665}) selects between two engines
+   * that agree on both points: {@code bodyFields n = invalidField n} / {@code decoderByKey … _ ->
    * Nothing} reject an unknown key, and {@code requiredFields = [(0, "addr"), (1, "val")]} fails a
    * body missing either. The table has been 0..3 since Babbage and no later era widens it.
    */
-  private static Transaction.Output decodeOutput(CborReader r, boolean preConway) {
+  private static Transaction.Output decodeOutput(CborReader r, boolean preConway, boolean atRest) {
     if (r.peekMajorType() == 5) { // post-alonzo map form
       byte[][] address = {null};
       Transaction.Value[] value = {null};
@@ -293,15 +371,16 @@ final class ConwayOutputCodec {
                 valueSize[0] = rawValue.length;
               }
               case 2 -> datum[0] = decodeDatumOption(r); // datum hash or inline datum
-              case 3 -> refScript[0] = decodeReferenceScript(r); // script_ref (the on-chain script)
+              case 3 ->
+                  refScript[0] =
+                      decodeReferenceScript(r, atRest); // script_ref (the on-chain script)
               default ->
                   throw new IllegalStateException(
                       "unknown transaction_output key " + key + " (the TxOut table is 0..3)");
             }
           });
       if (address[0] == null) {
-        throw new IllegalStateException(
-            "transaction_output is missing the required key 0 (addr)");
+        throw new IllegalStateException("transaction_output is missing the required key 0 (addr)");
       }
       if (value[0] == null) {
         throw new IllegalStateException("transaction_output is missing the required key 1 (val)");
@@ -346,8 +425,8 @@ final class ConwayOutputCodec {
    * D-TXOUT: the {@code [coin, multiasset]} pair's arity is exactly 2 upstream and was unchecked
    * here. {@code decodeValuePair} ({@code eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:306-318})
    * is {@code decodeRecordNamed "MaryValue" (const 2)} at decoder version 12 and {@code decode $
-   * RecD MaryValue <! From <! D (decodeMultiAsset …)} below it, and {@code decodeCount (RecD cn) n =
-   * decodeRecordNamed "RecD" (const n) …} — so both paths run {@code matchSize} against 2.
+   * RecD MaryValue <! From <! D (decodeMultiAsset …)} below it, and {@code decodeCount (RecD cn) n
+   * = decodeRecordNamed "RecD" (const n) …} — so both paths run {@code matchSize} against 2.
    *
    * <p>{@code decodeRecordNamed} reads {@code decodeListLenOrIndef}: a definite length must equal
    * 2, and an <b>indefinite</b> array must break immediately after the second element ("Excess

@@ -108,11 +108,13 @@ final class NativeScriptDecoder {
       // "DijkstraNativeScriptRaw" (Dijkstra/Scripts.hs:292-315, d93c6546). An indefinite head is
       // closed by its break after the fields — right away for a leaf, after the sub-script list for
       // a container.
-      boolean headIndef = r.readArrayHeader() < 0;
+      long declared = r.readArrayHeader();
+      boolean headIndef = declared < 0;
       // C-CRIT-01: reject only a tag that cannot be narrowed FAITHFULLY — a uint whose low 32 bits
       // would alias a valid tag (e.g. 0x1_0000_0004 -> 4). An alias-only guard (not readSmallTag,
       // which would over-reject a legit small out-of-range tag with the wrong exception): any value
-      // that fits a non-negative int narrows exactly and reaches the switch unchanged, so a Dijkstra
+      // that fits a non-negative int narrows exactly and reaches the switch unchanged, so a
+      // Dijkstra
       // script_require_guard (tag 6) still hits the switch default -> IllegalStateException, the
       // form the Dijkstra witness-set path relies on to recognise/defer that novelty.
       long rawTag = r.readUInt();
@@ -120,6 +122,12 @@ final class NativeScriptDecoder {
         throw new CborException("native_script tag out of range: " + Long.toUnsignedString(rawTag));
       }
       int tag = (int) rawTag;
+      // decodeRecordSum: a definite header must equal the record's size (matchSize,
+      // Decoding/Decoder.hs:690-698 at a8202cd7f3): 3 for [3, n, scripts], else 2.
+      if (declared >= 0 && tag >= 0 && tag <= 5 && declared != (tag == 3 ? 3 : 2)) {
+        throw new CborException(
+            "native_script tag " + tag + " has " + declared + " fields (record size mismatch)");
+      }
       switch (tag) {
         case 0 -> {
           justBuilt = new NativeScript.Signature(CborSegments.bytes(r.readByteString()));
@@ -137,7 +145,8 @@ final class NativeScriptDecoder {
           // C-CRIT-01-adjacent). readInt matches decodeInt exactly: it accepts the whole
           // [-2^63, 2^63-1] range across CBOR major 0/1 and rejects a magnitude outside it (as
           // decodeInt overflows the Int). The value is carried verbatim — no range check against
-          // the sub-script count — so a huge threshold is unsatisfiable and a negative one trivially
+          // the sub-script count — so a huge threshold is unsatisfiable and a negative one
+          // trivially
           // satisfied at evaluation, exactly as evalTimelock (`m <= satisfiedCount`) computes.
           long required = r.readInt();
           stack.push(new Frame(MOF, required, listHeader(r), headIndef));

@@ -20,92 +20,30 @@ import static com.zw3rk.bean.cbor.StrictCborReader.forEachItem;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
 
 import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 
 /**
- * A strict-decode check for a Conway {@code TxOut} {@code script_ref} (review workstream B4 /
- * CBOR-04). The reject-differential harness runs it in monitor mode; {@link StrictWireValidation}
- * composes the same check at live admission/follow only behind its explicit default-off owner gate.
- * The ordinary {@link ConwayOutputCodec} remains unchanged.
+ * A strict-decode check for a Conway {@code TxOut} {@code script_ref}: it fires on exactly the
+ * reference scripts that cardano-ledger's {@code decodeCIC "Script"} refuses (review workstream B4
+ * / CBOR-04). {@link StrictWireValidation} composes it at live admission/follow behind its explicit
+ * default-off owner gate.
  *
- * <h2>The gap this observes — a fail-<em>open</em>, not just over-acceptance</h2>
+ * <p>The rule is the transaction-part grammar's. Since the reference-script gate ({@link
+ * TxPartGrammar}, {@code script_ref} of every output and collateral return) every wire, block and
+ * forge path refuses such a body before any typed decoder runs, and {@link ConwayOutputCodec}
+ * itself throws on a script it cannot read, so this check no longer observes a fail-open: it
+ * re-asserts the grammar. It delegates to {@link TxPartGrammar#checkScriptRefContent} at the Conway
+ * decoder version, so it cannot disagree with the gate. It replaces an earlier hand-written strict
+ * reader that refused valid scripts (an indefinite {@code [type, script]} record, Plutus V4) and
+ * passed malformed ones (a key hash that is not 28 bytes, a chunked key hash).
  *
- * Unlike the other B-checks (which observe an over-<em>lenient</em> integer domain), this one
- * observes bean <b>silently discarding</b> a malformed / unknown-type reference script. {@link
- * ConwayOutputCodec#decodeReferenceScript} wraps the {@code [type, content]} decode in {@code catch
- * (RuntimeException) -> RefScript.NONE}, and treats a {@code type} outside {@code {1,2,3}} as
- * {@code lang = null} (no phase-2 script); {@link ConwayOutputCodec#referenceScriptSize} likewise
- * catches and returns {@code 0}. So a {@code script_ref} bean cannot parse is turned into
- *
- * <ul>
- *   <li>a <b>dropped phase-2 script</b> (the reference script is invisible to script resolution),
- *       and
- *   <li>a <b>zero contribution</b> to the CIP-0069 reference-script min-fee surcharge (TX-3) — a
- *       fee <em>under</em>-count.
- * </ul>
- *
- * <p><b>The node does the opposite — it rejects the whole transaction.</b> Verified against the
- * primary source (cardano-ledger):
- *
- * <ul>
- *   <li>{@code Cardano.Ledger.Babbage.TxOut.decodeTxOut} decodes the {@code script_ref} field
- *       (key&nbsp;3) <b>eagerly</b> via {@code bodyFields 3 = ofield ... (D $ decodeCIC "Script")}
- *       ({@code TxOut.hs:582-585});
- *   <li>{@code decodeCIC} ({@code TxOut.hs:711-718}) unwraps the tag-24 nested CBOR ({@code
- *       decodeNestedCborBytes}) and runs {@code decodeFullAnnotator ... decCBOR} over it — which
- *       <b>fails</b> ({@code Left e -> fail}) on any inner decode error <em>or on trailing
- *       bytes</em>;
- *   <li>{@code DecCBOR (Annotator (AlonzoScript era))} = {@code Summands "Alonzo Script"
- *       decodeScript} ({@code Alonzo/Scripts.hs:734-747}) dispatches {@code 0 -> Timelock}, {@code
- *       1/2/3 -> Plutus V1/V2/V3}, and {@code n -> Invalid n} — an <b>unknown tag is a decoder
- *       error</b>; {@code Summands} reads the {@code [tag, content]} sum-encoding as a fixed-arity
- *       list, so a <b>wrong arity</b> fails too. The {@code 0} arm runs {@code From} = {@code
- *       decCBOR @(Timelock era)} (a full native-script parse); the {@code 1/2/3} arms decode a
- *       {@code BinaryPlutus} byte string;
- *   <li>{@code SafeToHash (AlonzoScript era)} ({@code Alonzo/Scripts.hs:198-200}) takes the fee
- *       size from the <b>decoded</b> script's {@code originalBytes}, and the surcharge ({@code
- *       Conway getMinFeeTx = alonzoMinFeeTx}) sums those — so a malformed script, which never
- *       decodes, can never reduce the fee: the transaction is rejected first.
- * </ul>
- *
- * Because a node-rejected transaction can never appear on settled history, a strict {@code
- * script_ref} reader must fire <b>zero</b> times over the settled chain (any firing is a
- * false-reject) while catching every shape bean swallows on a crafted vector. That makes a strict
- * reject <b>sound</b> here — the node genuinely does not fail-open (contrast the input-index {@code
- * uint16} case, where the node tolerated the wider domain and a strict reject would have been
- * unsound).
- *
- * <h2>What the strict decode rejects (the shapes bean's lenient path accepts)</h2>
- *
- * <ul>
- *   <li><b>arity &ne; 2</b> — {@link StrictCborReader#readArrayHeaderExact(long)} requires exactly
- *       {@code [type, content]} (bean reads the header but ignores the count, so it accepts a 3-arm
- *       array by dropping the extra element);
- *   <li><b>type &notin; 0..3</b> — {@link StrictCborReader#readSmallTag(int)} rejects an unknown
- *       tag (bean maps it to {@code lang=null} and still returns a hash-carrying ref script);
- *   <li><b>truncated inner</b> — a Plutus byte string / native item that claims more bytes than
- *       present throws (bean catches it &rarr; {@code NONE});
- *   <li><b>unparsable native</b> — {@link NativeScript#decode(CborReader)} validates the real
- *       {@code native_script} grammar, where bean's {@code readRawItem} accepts <em>any</em> CBOR
- *       item as the "native script" and hashes its bytes;
- *   <li><b>trailing bytes</b> — {@link StrictCborReader#requireFullyConsumed()} mirrors {@code
- *       decodeFullAnnotator}: any byte after {@code [type, content]} inside the tag-24 wrapper is a
- *       reject (bean discards the inner reader, so trailing bytes are ignored).
- * </ul>
- *
- * <h2>Faithful navigation</h2>
- *
- * The check walks the {@code transaction_body} map and its outputs with the very same combinators
- * the production decoder uses ({@link ConwayCbor#forEachMapEntry}, {@link
- * StrictCborReader#forEachItem(com.zw3rk.bean.cbor.CborReader, Runnable)}), inspecting the
- * {@code script_ref} at the two places the production
- * decoder reaches {@link ConwayOutputCodec#decodeReferenceScript}: every {@code outputs}
- * (key&nbsp;1) entry and the single {@code collateral_return} (key&nbsp;16) output. Every other
- * byte is navigated identically, so a body the lenient decoder accepts is navigated here without
- * incident — the sole point at which this check can throw is a {@code script_ref} the node would
- * reject.
+ * <p>Upstream (cardano-ledger {@code a8202cd7f3}): {@code Babbage/TxOut.hs:640, :657-660, :769-776}
+ * ({@code decodeCIC}), {@code Binary/Decoding.hs:120-126} (leftover bytes), {@code
+ * Alonzo/Scripts.hs:695-702, :728-759} (the script record-sum), {@code Allegra/Scripts.hs:235-245}
+ * (the native script).
  */
 public final class StrictRefScriptCheck {
 
@@ -122,11 +60,6 @@ public final class StrictRefScriptCheck {
 
   /** post-alonzo {@code TxOut} key for {@code script_ref = #6.24(bstr .cbor script)}. */
   private static final int SCRIPT_REF_KEY = 3;
-
-  /**
-   * The largest valid script {@code type}: 0 native, 1/2/3 = PlutusV1/V2/V3 (Alonzo/Scripts.hs).
-   */
-  private static final int MAX_SCRIPT_TYPE = 3;
 
   /**
    * Inspect a raw Conway {@code transaction_body} for a strict {@code script_ref} grammar. Returns
@@ -180,28 +113,11 @@ public final class StrictRefScriptCheck {
   }
 
   /**
-   * Strictly re-decode a {@code script_ref = #6.24(bstr .cbor script)}, throwing where the node's
-   * {@code decodeCIC "Script"} would. Peels the tag-24 wrapper (always consumed, so the enclosing
-   * output map stays aligned — exactly as {@link ConwayOutputCodec#decodeReferenceScript} does),
-   * then requires {@code script = [type, content]} with arity exactly 2, {@code type} in 0..3, a
-   * fully-parsed native script (type 0) or a byte string (type 1/2/3), and no trailing bytes inside
-   * the wrapper.
+   * Re-check a {@code script_ref = #6.24(bstr .cbor script)}. The wrapper is peeled (always
+   * consumed, so the enclosing output map stays aligned) and its content is handed to the grammar.
    */
   private static void inspectReferenceScript(CborReader r) {
-    StrictCborReader inner = new StrictCborReader(r.readCborInCbor());
-    inner.readArrayHeaderExact(2); // script = [type, content] — Summands sum-encoding, arity 2
-    int type = inner.readSmallTag(MAX_SCRIPT_TYPE); // 0..3; an unknown tag is `Invalid n` (reject)
-    if (type == 0) {
-      // native (timelock): the content IS the native_script CBOR — parse the full grammar. bean's
-      // lenient path only reads it as a raw item, accepting any CBOR value as the "native script".
-      NativeScript.decode(inner.reader());
-    } else {
-      // plutus_vN: the content is a BinaryPlutus byte string. Reading it requires a byte string of
-      // the declared length to be present (a truncated one throws).
-      inner.readByteString();
-    }
-    // decodeFullAnnotator consumes the whole nested-CBOR byte string; any trailing byte is a
-    // reject.
-    inner.requireFullyConsumed();
+    byte[] content = r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
+    TxPartGrammar.checkScriptRefContent(content, TxEnvelope.CONWAY_DECODER_VERSION);
   }
 }
