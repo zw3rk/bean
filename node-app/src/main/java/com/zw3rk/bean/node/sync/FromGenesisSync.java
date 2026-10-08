@@ -190,6 +190,37 @@ public final class FromGenesisSync {
     return this;
   }
 
+  // Closed pool: the fetch set is exactly the peers given to the constructor. The curator still
+  // drops a slow tail, but it never asks PeerSharing for newcomers and the ledger-relay harvest is
+  // ignored, so the engine opens no connection the caller did not name. The default (open) is the
+  // from-genesis behaviour and stays as it was.
+  private volatile boolean closedPool = false;
+  private volatile long curateIntervalMillis = POOL_CURATE_INTERVAL_MILLIS;
+  private volatile Function<List<PeerEndpoint>, List<PeerEndpoint>> poolRefill;
+
+  /**
+   * Keep the fetch set to the peers given at construction: no PeerSharing refill, no harvested
+   * ledger relays. The settled catch-up stage always sets this, because a block producer must open
+   * only the connections its operator configured ({@code --peers}). Returns this.
+   */
+  public FromGenesisSync withClosedPool() {
+    this.closedPool = true;
+    return this;
+  }
+
+  /** Test seam: the curator's period and the PeerSharing refill it calls. */
+  FromGenesisSync withPoolRefill(
+      long curateIntervalMillis, Function<List<PeerEndpoint>, List<PeerEndpoint>> refill) {
+    this.curateIntervalMillis = curateIntervalMillis;
+    this.poolRefill = refill;
+    return this;
+  }
+
+  /** The number of peers currently candidates for the fetch workers and the header stream. */
+  int poolSize() {
+    return pool.size();
+  }
+
   public FromGenesisSync(
       List<Peer> peers,
       long networkMagic,
@@ -202,6 +233,9 @@ public final class FromGenesisSync {
     }
     this.pool = new AdaptivePeerPool<>(peers);
     this.networkMagic = networkMagic;
+    this.poolRefill =
+        seeds ->
+            PeerDiscovery.discoverTransitive(seeds, networkMagic, 1, POOL_REFILL_TARGET, 5_000);
     this.byronSlotsPerEpoch = byronSlotsPerEpoch;
     this.store = store;
     this.unitSize = unitSize;
@@ -216,6 +250,9 @@ public final class FromGenesisSync {
         new java.util.concurrent.atomic.AtomicInteger();
     store.onPoolRelays(
         relays -> {
+          if (closedPool) {
+            return;
+          }
           int added = pool.add(LedgerPeerHarvest.dialable(relays));
           if (added > 0) {
             int total = ledgerPeers.addAndGet(added);
@@ -586,7 +623,7 @@ public final class FromGenesisSync {
                   () -> {
                     while (!stop.get()) {
                       try {
-                        Thread.sleep(POOL_CURATE_INTERVAL_MILLIS);
+                        Thread.sleep(curateIntervalMillis);
                       } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         return;
@@ -603,18 +640,18 @@ public final class FromGenesisSync {
                               Math.max(fetchConnections, POOL_MIN_KEEP));
                       int added = 0;
                       try {
-                        List<Peer> seeds = pool.candidates();
-                        List<PeerEndpoint> seedEndpoints =
-                            seeds.subList(0, Math.min(seeds.size(), POOL_REFILL_SEEDS)).stream()
-                                .map(FromGenesisSync::endpoint)
-                                .toList();
-                        List<Peer> fresh =
-                            PeerDiscovery.discoverTransitive(
-                                    seedEndpoints, networkMagic, 1, POOL_REFILL_TARGET, 5_000)
-                                .stream()
-                                .map(FromGenesisSync::peer)
-                                .toList();
-                        added = pool.add(fresh);
+                        if (!closedPool) {
+                          List<Peer> seeds = pool.candidates();
+                          List<PeerEndpoint> seedEndpoints =
+                              seeds.subList(0, Math.min(seeds.size(), POOL_REFILL_SEEDS)).stream()
+                                  .map(FromGenesisSync::endpoint)
+                                  .toList();
+                          List<Peer> fresh =
+                              poolRefill.apply(seedEndpoints).stream()
+                                  .map(FromGenesisSync::peer)
+                                  .toList();
+                          added = pool.add(fresh);
+                        }
                       } catch (RuntimeException refillFailed) {
                         // best-effort: a transient PeerSharing failure must not affect the sync
                       }

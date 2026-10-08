@@ -51,6 +51,13 @@ import java.util.stream.Collectors;
  * newly-settled residue is below a unit it hands off. It reuses {@link FromGenesisSync}'s per-peer
  * connection cap and its hedge/reconnect machinery, so a peer that dies or does not serve the span
  * mid-run is retried and a short pass hands off what it fetched rather than spinning.
+ *
+ * <p><b>The fetch set is closed.</b> Every pass runs {@link FromGenesisSync} with {@link
+ * FromGenesisSync#withClosedPool()}: headers and bodies come only from the configured peers ({@code
+ * --peers}), as for the follower. The engine's pool curator does not ask PeerSharing for newcomers
+ * and the harvested ledger relays are ignored. (Without this the curator, every 45 s, would dial
+ * public peers returned by PeerSharing.) If discovery in the stage is wanted later, tie it to
+ * {@code --ledger-peers}.
  */
 public final class TurboResidueCatchUp {
 
@@ -350,17 +357,7 @@ public final class TurboResidueCatchUp {
       endReason = stop;
       return current;
     }
-    FromGenesisSync sync =
-        new FromGenesisSync(
-                passPeers,
-                config.networkMagic(),
-                config.byronSlotsPerEpoch(),
-                store,
-                config.unitSize(),
-                config.fetchConnections())
-            .withControl(
-                () -> config.guards().stopReason().get() != null,
-                config.guards().probeDeadlineMillis());
+    FromGenesisSync sync = newSync(store, passPeers);
     try {
       sync.run(maxBlocks);
     } catch (RuntimeException ended) {
@@ -389,6 +386,24 @@ public final class TurboResidueCatchUp {
       endReason = stopOr(SettledCatchUpMetrics.Reason.SHORT_PASS);
     }
     return storeHeight(store, snapshotBlockNo);
+  }
+
+  /**
+   * The engine of one pass. The fetch set is exactly {@code passPeers}: the pass never asks
+   * PeerSharing for more and never adds harvested ledger relays, so a block producer opens only the
+   * connections its operator configured.
+   */
+  FromGenesisSync newSync(SyncStore store, List<FromGenesisSync.Peer> passPeers) {
+    return new FromGenesisSync(
+            passPeers,
+            config.networkMagic(),
+            config.byronSlotsPerEpoch(),
+            store,
+            config.unitSize(),
+            config.fetchConnections())
+        .withControl(
+            () -> config.guards().stopReason().get() != null, config.guards().probeDeadlineMillis())
+        .withClosedPool();
   }
 
   /**

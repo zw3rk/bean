@@ -44,6 +44,10 @@ import java.util.function.UnaryOperator;
  * runs the follower's own checks and the follower's own store-then-fold on each batch. One path
  * advances ledger state (the composed core sink) and one set of checks applies (the follower's).
  *
+ * <p><b>The stage opens no connection the operator did not configure.</b> It fetches from {@code
+ * --peers} only: the engine runs with a closed pool (see {@link TurboResidueCatchUp}), so there is
+ * no PeerSharing refill and no harvested ledger relay joins the fetch set.
+ *
  * <p><b>What it guarantees</b> (each is a red-first test of workstream W4):
  *
  * <ul>
