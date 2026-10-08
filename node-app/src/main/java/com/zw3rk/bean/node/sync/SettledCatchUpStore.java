@@ -420,14 +420,17 @@ public final class SettledCatchUpStore implements SyncStore {
     return judgedBlocks;
   }
 
+  @Override
   public long bodyRefusals() {
     return bodyRefusals;
   }
 
+  @Override
   public long headerRefusals() {
     return headerRefusals;
   }
 
+  @Override
   public long ledgerRefusals() {
     return ledgerRefusals;
   }

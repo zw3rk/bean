@@ -238,6 +238,9 @@ final class Regression_fs_w4_settled_catch_up_state_parity {
     c.close();
   }
 
+  // Limit: the in-memory sink survives the simulated crash, so this is not a restart through the
+  // boot replay. Workstream W3 (review R4) owns the parity run that restarts on the production
+  // composition; the stage's own guard (sink point equals store tip) covers the gap in between.
   @Test
   void crashAndResumeEqualsTheUninterruptedRun(@TempDir Path dir) throws Exception {
     Scenario s = new Scenario(9);

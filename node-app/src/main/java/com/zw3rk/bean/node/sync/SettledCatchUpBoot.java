@@ -275,7 +275,13 @@ public final class SettledCatchUpBoot {
       return fallback(path, SettledCatchUpMetrics.Reason.UNWIRED, "cannot build the stage: " + e);
     }
     if (d == null || d.snapshotPoint() == null || d.snapshotPoint().isOrigin()) {
-      return fallback(path, SettledCatchUpMetrics.Reason.UNWIRED, "not a snapshot boot");
+      // Nothing went wrong (a Leios or from-genesis boot has no snapshot): one INFO line, no count.
+      LOG.log(
+          System.Logger.Level.INFO,
+          "[settled-catch-up] "
+              + path
+              + " stage not run: not a snapshot boot — the follower catches up normally");
+      return new Report(false, 0, SettledCatchUpMetrics.Reason.UNWIRED);
     }
     List<FromGenesisSync.Peer> peers = parsePeers(d.peers());
     if (peers.size() < Math.max(1, d.minPeers())) {
@@ -335,7 +341,10 @@ public final class SettledCatchUpBoot {
     try {
       result = engine.run(store, d.snapshotPoint());
     } catch (RuntimeException e) {
-      return fallback(path, SettledCatchUpMetrics.Reason.ERROR, "the stage threw: " + e);
+      // The blocks stored before the fault stay stored, so they are reported and counted.
+      SettledCatchUpMetrics.blocks(store.storedBlocks());
+      Report r = fallback(path, SettledCatchUpMetrics.Reason.ERROR, "the stage threw: " + e);
+      return new Report(store.storedBlocks() > 0, store.storedBlocks(), r.fallbackReason());
     }
     SettledCatchUpMetrics.blocks(store.storedBlocks());
     String ended = result.fallbackReason();

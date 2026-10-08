@@ -35,23 +35,22 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
- * TURBO catch-up over the settled residue of a Mithril-snapshot boot
- * (lode/plan/turbo-snapshot-residue.md).
+ * The fetch engine of the settled catch-up stage ({@link SettledCatchUpBoot}; see
+ * lode/plan/2026-10-07-fast-sync-node-default.md).
  *
  * <p>A node that boots from a {@code --snapshot} at point <b>S</b> when the network is at tip
- * <b>T</b> otherwise hands the whole {@code (S, T]} gap to the serial live follower (one core,
- * per-block libsodium verify). This runs the from-genesis bulk pipeline over the <b>settled</b>
- * span {@code [S, T−k]} instead — parallel range fetch from the configured peers, reorder buffer,
- * sharded in-order fold, and parallel per-signature libsodium witness verification — then hands the
- * volatile tail {@code (T−k, T]} back to the follower, which fetches it serially with full
- * per-header VRF/KES + libsodium verify (turbo <b>never</b> bulk-fetches the tail).
+ * <b>T</b> otherwise hands the whole {@code (S, T]} gap to the serial live follower. This engine
+ * fetches the <b>settled</b> span {@code [S, T−k]} instead: it probes the peers for a quorum tip,
+ * streams headers from one peer, fetches the bodies from all peers in parallel ranges, restores
+ * chain order, and hands each in-order batch to a {@link SyncStore}. It checks and applies nothing
+ * itself: the store ({@link SettledCatchUpStore}) runs the follower's own checks and the composed
+ * core sink. The volatile tail {@code (T−k, T]} is never fetched here; the follower takes it.
  *
- * <p>Because T advances while turbo runs, the catch-up {@linkplain #catchUpLoop iterates}: after a
- * pass it re-probes and, if a further unit of blocks has settled, runs again; once the
- * newly-settled residue is below a unit it hands off. Degrades gracefully to the producer's few
- * (≥3) relays: it reuses {@link FromGenesisSync}'s per-peer connection cap (2, the turbo A/B
- * optimum) and its hedge/reconnect machinery, so a peer that dies or does not serve the span
- * mid-turbo is retried and a short pass hands off what it fetched rather than spinning.
+ * <p>Because T advances while the engine runs, the catch-up {@linkplain #catchUpLoop iterates}:
+ * after a pass it re-probes and, if a further unit of blocks has settled, runs again; once the
+ * newly-settled residue is below a unit it hands off. It reuses {@link FromGenesisSync}'s per-peer
+ * connection cap and its hedge/reconnect machinery, so a peer that dies or does not serve the span
+ * mid-run is retried and a short pass hands off what it fetched rather than spinning.
  */
 public final class TurboResidueCatchUp {
 
@@ -237,18 +236,23 @@ public final class TurboResidueCatchUp {
     if (stored <= 0) {
       return new Result(false, snapshotBlockNo, snapshotBlockNo, 0, endReason);
     }
-    LOG.log(
-        System.Logger.Level.INFO,
-        String.format(
-            "[turbo-residue] settled catch-up done: snapshot block %d → handoff block %d (%d"
-                + " blocks, chainLinkViol=%d witnessViol=%d) — the follower takes the volatile"
-                + " tail",
-            snapshotBlockNo,
-            handoff,
-            stored,
-            store.chainLinkViolations(),
-            store.witnessViolations()));
+    LOG.log(System.Logger.Level.INFO, doneLine(snapshotBlockNo, handoff, stored, store));
     return new Result(true, snapshotBlockNo, handoff, stored, endReason);
+  }
+
+  /** The one INFO line that ends a successful run. */
+  static String doneLine(long snapshotBlockNo, long handoff, long stored, SyncStore store) {
+    return String.format(
+        "[turbo-residue] settled catch-up done: snapshot block %d → handoff block %d (%d blocks,"
+            + " chainLinkViol=%d headerRefused=%d bodyRefused=%d ledgerRefused=%d) — the follower"
+            + " takes the volatile tail",
+        snapshotBlockNo,
+        handoff,
+        stored,
+        store.chainLinkViolations(),
+        store.headerRefusals(),
+        store.bodyRefusals(),
+        store.ledgerRefusals());
   }
 
   /** {@code reason}, unless a stop request (shutdown, budget) is the better explanation. */
@@ -497,17 +501,24 @@ public final class TurboResidueCatchUp {
       java.util.function.Function<Mux, T> body) {
     java.util.concurrent.atomic.AtomicReference<Mux> opened =
         new java.util.concurrent.atomic.AtomicReference<>();
+    java.util.concurrent.atomic.AtomicBoolean abandoned =
+        new java.util.concurrent.atomic.AtomicBoolean();
     try {
       return FromGenesisSync.withDeadline(
           pool,
           () -> {
             Mux mux = connect(peer, networkMagic, (int) Math.min(deadlineMillis, 8_000L));
             opened.set(mux);
+            if (abandoned.get()) {
+              // The deadline passed while the connect was still running: nobody will close this.
+              closeQuietly(mux);
+            }
             return body.apply(mux);
           },
           deadlineMillis,
           what + " of " + peer);
     } finally {
+      abandoned.set(true);
       closeQuietly(opened.get());
     }
   }

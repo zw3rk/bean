@@ -56,14 +56,14 @@ public interface SyncStore {
 
   /**
    * A-HIGH-08: the <b>network</b> block height of the store's current (durable) tip, or empty when
-   * the store cannot answer it — an empty store, or one whose block numbering is its own rather than
-   * the network's.
+   * the store cannot answer it — an empty store, or one whose block numbering is its own rather
+   * than the network's.
    *
    * <p>Load-bearing for a <b>restart-resume</b>: {@link #storedBlocks()} counts only THIS run, so a
-   * caller that budgets a pass as {@code anchorHeight + storedBlocks()} computes the anchor itself on
-   * a resume (0 stored so far) while {@link #resumePoint()} already resumes the header stream at the
-   * stored tip — over-running the requested boundary by exactly the blocks a previous run stored (see
-   * {@link TurboResidueCatchUp#storeHeight}).
+   * caller that budgets a pass as {@code anchorHeight + storedBlocks()} computes the anchor itself
+   * on a resume (0 stored so far) while {@link #resumePoint()} already resumes the header stream at
+   * the stored tip — over-running the requested boundary by exactly the blocks a previous run
+   * stored (see {@link TurboResidueCatchUp#storeHeight}).
    */
   default java.util.OptionalLong storedTipBlockNo() {
     return java.util.OptionalLong.empty();
@@ -76,6 +76,21 @@ public interface SyncStore {
 
   /** Blocks that carried an invalid vkey witness (0 for a valid chain). */
   long witnessViolations();
+
+  /** Blocks whose header the stage's validator refused (0 for a store with no header check). */
+  default long headerRefusals() {
+    return 0;
+  }
+
+  /** Blocks whose body check refused them (0 for a store with no body check). */
+  default long bodyRefusals() {
+    return 0;
+  }
+
+  /** Blocks the ledger judge refused (0 for a store with no ledger judge). */
+  default long ledgerRefusals() {
+    return 0;
+  }
 
   /**
    * Register a sink for the pool-registration relays ({@code host:port}) the validating fold sees —
