@@ -2,7 +2,6 @@
 # sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
 transaction_output/invalid-zap-1/00003-3a25e230b54bbb90	REJECT	ACCEPT	-	UNTRIAGED
 transaction_output/invalid-zap-1/00049-2771f790f658c782	REJECT	ACCEPT	-	UNTRIAGED
-transaction_output/invalid-zap-1/00072-dfb9e2aff7dd6c52	REJECT	ACCEPT	-	UNTRIAGED
 transaction_output/invalid-zap-1/00075-6c8d630f616ef166	REJECT	ACCEPT	-	UNTRIAGED
 transaction_output/invalid-zap-1/00083-35d2facfbf2612d2	REJECT	ACCEPT	-	UNTRIAGED
 transaction_output/invalid-zap-1/00084-4578e06184b617eb	REJECT	ACCEPT	-	UNTRIAGED

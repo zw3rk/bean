@@ -9,7 +9,6 @@ transaction_output/invalid-zap-1/00049-2771f790f658c782	REJECT	ACCEPT	-	UNTRIAGE
 transaction_output/invalid-zap-1/00051-94fb736fb0c105ed	REJECT	ACCEPT	-	UNTRIAGED
 transaction_output/invalid-zap-1/00069-a23277ea03dd85d6	REJECT	ACCEPT	-	UNTRIAGED
 transaction_output/invalid-zap-1/00070-612ae103d7ef1037	REJECT	ACCEPT	-	UNTRIAGED
-transaction_output/invalid-zap-1/00072-a3c13eb452c1c272	REJECT	ACCEPT	-	UNTRIAGED
 transaction_output/invalid-zap-1/00075-6c8d630f616ef166	REJECT	ACCEPT	-	UNTRIAGED
 transaction_output/invalid-zap-1/00082-a8942ce0e64a9226	REJECT	ACCEPT	-	UNTRIAGED
 transaction_output/invalid-zap-1/00083-35d2facfbf2612d2	REJECT	ACCEPT	-	UNTRIAGED

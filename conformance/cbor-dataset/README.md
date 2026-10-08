@@ -216,6 +216,18 @@ holding exactly one value. The rule has no decoder-version gate (`fromPlainDecod
 entries (`plutus-data-kept-raw`); the 300 Conway `plutus_data` entries stay acknowledged until the mapping
 runs the gate before the typed decoder.
 
+A `script_ref` (output key 3, in an output list, a collateral return and a Dijkstra sub-transaction) is
+read as cardano-ledger's `decodeCIC "Script"` reads it (`TxPartGrammar`, `TxAuxDataGrammar.scriptRefPayload`;
+`Babbage/TxOut.hs:640, :657-660, :769-776`, `Alonzo/Scripts.hs:728-759`, `Allegra/Scripts.hs:235-245`): `#6.24`
+over a byte string (definite below 12) holding one `[type, script]` record and nothing after it; a key or
+script hash of exactly 28 bytes, a slot that is an unsigned integer; chunked strings, native tag 6 and Plutus V4
+from decoder version 12 only. A block that holds a malformed `script_ref` is refused as a block. It cleared
+all 311 Conway and 300 Dijkstra `script` entries and one `transaction_output` entry per era
+(`ref-script-errors-swallowed`). `ConwayOutputCodec.decodeReferenceScript` throws on a script it cannot
+read; the stored-output read (`decodeTxOutEntry`) never throws and counts what it cannot read
+(`ConwayOutputCodec.unreadableStoredScripts`). The reference-script hash of the guard script and of Plutus V4
+is carried, not checked against a Haskell hash: that is open.
+
 | Rule | State | valid | zap-0 | zap-1..3 | CRASH | Notes |
 |---|---|---|---|---|---|---|
 | `auxiliary_data` | `ROUND_TRIP` (hashed: stored `rawAuxiliaryData`) | 47/49 | 51/51 | 300/300 | 0 | the 2 refused valid samples use the ordinary indefinite `[metadata, scripts]` record, refused below decoder version 12 (`TxAuxDataGrammar`) |
@@ -235,11 +247,11 @@ runs the gate before the typed decoder.
 | `redeemer` | `DECODE_ONLY` (no encoder) | 47/47 | 53/53 | 300/300 | 0 | the redeemer's data must be one Plutus Data value (`TxPartGrammar`, T2-G) |
 | `redeemers` | `ROUND_TRIP` (hashed: `ScriptIntegrity.witnessPieces`) | 2/2 | 98/98 | 300/300 | 0 | |
 | `relay` | `ROUND_TRIP` (`StockShapes.RELAY`) | 26/47 | 53/53 | 276/300 | 0 | the 21 refused valid samples are indefinite-length |
-| `script` | `DECODE_ONLY` (only encoder is inside `StockTxOut.encode`, exercised by `transaction_output`) | 89/89 | 0/11 | 0/300 | 0 | `decodeReferenceScript` accepts anything (`RefScript.NONE` on a malformed script) |
+| `script` | `DECODE_ONLY` (only encoder is inside `StockTxOut.encode`, exercised by `transaction_output`) | 89/89 | 11/11 | 300/300 | 0 | agrees on every sample: the `script_ref` of an output is read by the `TxPartGrammar` reference-script gate at the era's decoder version (`TxAuxDataGrammar.scriptRefPayload`, T2-H): hash exactly 28 bytes, slot an unsigned integer, chunked strings from 12, native tag 6 and Plutus V4 from 12, no byte after the script |
 | `transaction` | `DECODE_ONLY` (no valid sample) | 0/0 | 100/100 | 300/300 | 0 | |
 | `transaction_body` | `ROUND_TRIP` (hashed: `rawBody`; no valid sample today) | 0/0 | 100/100 | 300/300 | 0 | |
 | `transaction_input` | `DECODE_ONLY` (no encoder) | 31/50 | 50/50 | 198/200 | 0 | the 19 refused valid samples are indefinite-length |
-| `transaction_output` | `ROUND_TRIP` (`StockTxOut.encode`) | 26/26 | 74/74 | 294/300 | 0 | |
+| `transaction_output` | `ROUND_TRIP` (`StockTxOut.encode`) | 26/26 | 74/74 | 295/300 | 0 | |
 | `transaction_witness_set` | `ROUND_TRIP` (hashed: `rawWitnessSet`; no valid sample today) | 0/0 | 100/100 | 300/300 | 0 | |
 | `value` | `ROUND_TRIP` (`MaryValueEncoder`) | 31/53 | 47/47 | 300/300 | 0 | CBD0: a coin of 2^63 or more re-encodes wrong (signed `long`) |
 | `voting_procedure` | `DECODE_ONLY` (no encoder) | 7/7 | 93/93 | 295/300 | 0 | |
@@ -279,12 +291,12 @@ and `HANG` are listed separately: 0 `CRASH`, 0 `HANG`.
 | `protocol_param_update` | `ROUND_TRIP` | 100/100 | - | 0/100 | 0/100 | 0/100 | 0 | verdict the wire path (`DijkstraTx.decodeTransaction` -> `Governance.fromTxBody`, `ConwayTx.java:668`), which keeps the update raw and accepts all 400; re-encoding `StockShapes.PPARAMS_UPDATE`. The enactment readers are a separate finding below |
 | `redeemers` | `DECODE_ONLY` | 100/100 | - | 92/100 | 95/100 | 100/100 | 0 | the 13 zap samples accepted hold a redeemer index outside `Word32` or an indefinite redeemer tuple (not Plutus Data); not `ROUND_TRIP` because `ScriptIntegrity.witnessPieces` (`ScriptIntegrity.java:216`), which cuts the container bytes from the raw witness set, is package-private to `ledger-conway` |
 | `relay` | `ROUND_TRIP` | 56/100 | - | 53/100 | 90/100 | 100/100 | 0 | `expected null (0xF6) but found 0xff` in `readPoolMetadata` (44); also accepts an unknown relay tag (`decodeRelay` default arm, `ConwayTx.java:1260`); re-encoding `StockShapes.RELAY` |
-| `script` | `DECODE_ONLY` | 100/100 | - | 0/100 | 0/100 | 0/100 | 0 | `decodeReferenceScript` (`ConwayOutputCodec.java:207`) reads `[type, script]`, decodes a native script and returns `RefScript.NONE` on any `RuntimeException`; that catch is why all 300 zap samples are accepted |
+| `script` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample: the `TxPartGrammar` reference-script gate (T2-H); `ConwayOutputCodec.decodeReferenceScript` throws on a script it cannot read (the stored-output read counts and logs), and carries the hash alone for the guard script and Plutus V4 |
 | `sub_transaction_body` | `DECODE_ONLY` | 0/100 | - | 100/100 | 100/100 | 100/100 | 0 | every valid refused, at the sub-body's input set (45), map key read (43), 2^63 validity-start slot (2), others |
 | `transaction` | `ROUND_TRIP` | 0/100 | - | 100/100 | 100/100 | 100/100 | 0 | every valid refused: at the input set decode (40), a map-key read (41+8), certificates (5), 2^63 fee (2), others |
 | `transaction_body` | `ROUND_TRIP` | 0/100 | - | 100/100 | 100/100 | 100/100 | 0 | as `transaction` |
 | `transaction_input` | `DECODE_ONLY` | 53/100 | - | 95/100 | 100/100 | - | 0 | `expected unsigned integer but found major type 7` at the key read after the input set (47) |
-| `transaction_output` | `ROUND_TRIP` | 100/100 | - | 85/100 | 100/100 | 100/100 | 0 | `datum_option must be a 2-element array, got -1` (31); re-encoding `StockTxOut.encode`, which agrees on all 69 accepted |
+| `transaction_output` | `ROUND_TRIP` | 100/100 | - | 86/100 | 100/100 | 100/100 | 0 | `datum_option must be a 2-element array, got -1` (31); re-encoding `StockTxOut.encode`, which agrees on all 69 accepted |
 | `transaction_witness_set` | `ROUND_TRIP` | 100/100 | - | 50/100 | 65/100 | 71/100 | 0 | refused at map-key (47+4) and array-item (34+1) reads; `unknown native_script tag 6` (5) |
 | `value` | `ROUND_TRIP` | 54/100 | - | 100/100 | 100/100 | 100/100 | 0 | a coin of 2^63 or more re-encodes wrong (signed `long`) |
 | `voting_procedure` | `DECODE_ONLY` | 100/100 | - | 58/100 | 84/100 | 100/100 | 0 | agrees on every valid sample; 58 zap samples accepted |
