@@ -152,7 +152,8 @@ final class TxPartGrammarChunkedStringsTest {
                       + "0101"
                       + "03"
                       + "d818"
-                      + bs("8200" + "40", c)),
+                      // content: [0, [0, h28]], a native script (decodeCIC "Script" reads it whole)
+                      + bs("8200" + "8200" + h28(false), c)),
           // Shelley-to-Babbage update (body key 6): the genesis key hash is a typed string
           new Pos(
               "update genesis key hash",
