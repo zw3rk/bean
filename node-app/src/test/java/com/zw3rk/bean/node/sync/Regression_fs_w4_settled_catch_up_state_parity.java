@@ -287,6 +287,43 @@ final class Regression_fs_w4_settled_catch_up_state_parity {
     c.close();
   }
 
+  @Test
+  void aBlockNumberThatIsNotTheParentsPlusOneIsRefusedAndNothingOfTheBatchIsStored(
+      @TempDir Path dir) throws Exception {
+    // A-HIGH-03: the follower's header intake (CandidateFragment.extend) refuses a header whose
+    // block number is not parent + 1 (ChainExtension.isExtension with requireExactBlockNo, as the
+    // parent is positioned). The stage applies the same rule, not a hash-link comparison alone.
+    Scenario s = new Scenario(1);
+    byte[] b1 = s.blocks.get(0); // block number 0, slot 101
+    byte[] jump = block(1_000_000, 150, SyntheticConwayChain.hashOf(b1));
+    Composed c = Composed.open(dir.resolve("stage"), s.funding, s.fundingOut);
+    try (ChainDb db = chainDb(dir)) {
+      SettledCatchUpStore store = storeOver(db, c.sink(), Point.at(100, SNAPSHOT_HASH));
+      SettledCatchUpStore.Refusal refused =
+          org.junit.jupiter.api.Assertions.assertThrows(
+              SettledCatchUpStore.Refusal.class, () -> store.applyAndStore(List.of(b1, jump)));
+      assertEquals(SettledCatchUpMetrics.Reason.CHAIN_LINK, refused.reason());
+      assertTrue(db.tip().isEmpty(), "nothing of the batch was stored");
+      assertEquals(1, store.chainLinkViolations());
+    }
+    c.close();
+  }
+
+  @Test
+  void aBlockNumberJumpOntoTheSnapshotPointIsNotJudgedAndTheNextOneIsExact(@TempDir Path dir)
+      throws Exception {
+    // The snapshot point has no authoritative block number here (hash only), so the first block
+    // links by hash; every later block must be exactly parent + 1.
+    Scenario s = new Scenario(2);
+    Composed c = Composed.open(dir.resolve("stage"), s.funding, s.fundingOut);
+    try (ChainDb db = chainDb(dir)) {
+      SettledCatchUpStore store = storeOver(db, c.sink(), Point.at(100, SNAPSHOT_HASH));
+      store.applyAndStore(s.blocks);
+      assertEquals(3, store.storedBlocks());
+    }
+    c.close();
+  }
+
   private static ChainDb.Block chainBlock(byte[] eraTaggedBlock) {
     com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint p = headerPoint(eraTaggedBlock);
     byte[] ns8 =

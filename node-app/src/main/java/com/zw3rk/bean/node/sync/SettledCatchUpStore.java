@@ -26,6 +26,7 @@ import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.ReorgCoordinator;
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ChainExtension;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
@@ -210,20 +211,32 @@ public final class SettledCatchUpStore implements SyncStore {
     for (byte[] block : eraTaggedBlocks) {
       metas.add(decodeMeta(block));
     }
-    // The chain link of the whole batch first: nothing of it is stored if it does not link.
-    byte[] expectedParent = lastHash;
+    // The follower's own extension rule for the whole batch first (A-HIGH-03): hash link, and,
+    // where the parent's position is authoritative, exact block-number succession (and a later
+    // slot where the store enforces exact extensions). Nothing of the batch is stored otherwise.
+    ChainExtension.Parent parent =
+        lastHash == null
+            ? null
+            : chainDb
+                .extensionParent(lastHash)
+                .orElseGet(() -> ChainExtension.Parent.hashOnly(lastHash));
     for (Meta m : metas) {
-      if (expectedParent != null
-          && m.prevHash.length > 0
-          && !Arrays.equals(m.prevHash, expectedParent)) {
+      if (parent != null
+          && !ChainExtension.isExtension(
+              parent,
+              m.blockNo,
+              m.slot,
+              m.prevHash,
+              chainDb.enforcesExactChainExtensions(),
+              parent.positioned())) {
         chainLinkViolations++;
         throw new Refusal(
             SettledCatchUpMetrics.Reason.CHAIN_LINK,
             "settled catch-up chain-link break at block "
                 + m.blockNo
-                + ": its prev_hash does not link onto the previous block");
+                + ": it does not extend the previous block (hash link or block number)");
       }
-      expectedParent = m.hash;
+      parent = new ChainExtension.Parent(m.blockNo, m.slot, m.hash);
     }
     // R2: only the prefix of the batch that a strict majority of the probed peers hold, by (slot,
     // hash), is checked, stored and folded. The checks below therefore never evolve a validator
