@@ -2,66 +2,9 @@
 # sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
 # exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
 block/invalid-zap-0/00003-f3244b7306dd0cb1	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00005-07d82e2a7b3a4149	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-0/00011-d779f63621d064eb	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-0/00012-0dadc70003f94f26	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-0/00013-8cb0a750fe2beeaa	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-0/00014-ccc7657b327c893d	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00015-84e14edbc3b2eccb	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-0/00017-1c0f65a04ca2dc9a	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-0/00020-bba47c97acd16014	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-0/00022-60e26544355aefc9	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00027-1ec97081ae971ddd	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00029-755aae72cdfe2cc0	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-0/00030-f9f26b1f5f96bd5f	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-0/00035-ee35476cb978af86	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-0/00038-1f2e05f39b1071bc	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00042-5878307c3f58225e	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00045-80648b2b8cf1e855	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00047-849e3f5b08f028de	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00050-214aed3e654ba451	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00051-8593501165ee273b	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00052-7396af6723939301	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-0/00053-7e36232f1ec03e22	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-0/00055-08b252e715e43c09	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-0/00060-d479a384df75508c	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00063-9f5fcd533cd710f5	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00064-1595e91fe11bb673	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00067-23d4aff9864924b2	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00069-9c82f0020e124785	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00070-3602eb640a645b99	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00071-f83a8d52b2528bd8	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00073-0b9cb67a3106b9af	REJECT	ACCEPT	-	UNTRIAGED
 block/invalid-zap-0/00075-c1e5baef52b4e1ef	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00083-5bc97fc6cdbbffa6	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-0/00085-257fbc379fb65cbc	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-0/00086-6a68646da7ea3a6a	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-0/00087-8a8ca5ba9258a17e	REJECT	ACCEPT	-	UNTRIAGED
 block/invalid-zap-0/00094-f6596d51b6209c0c	REJECT	ACCEPT	-	UNTRIAGED
 block/invalid-zap-0/00100-9160b431ba582e48	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-1/00006-03701de6338e54d2	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-1/00007-9d3977ce81a0dfa4	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-1/00011-57cc255f8f03747d	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-1/00013-90f7c5113f478366	REJECT	ACCEPT	-	UNTRIAGED
-block/invalid-zap-1/00021-3541d72247cea7c9	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-1/00023-c4d873b116f590a8	REJECT	ACCEPT	-	UNTRIAGED
 block/invalid-zap-1/00035-e41ca13f7bed7df5	REJECT	ACCEPT	-	UNTRIAGED
 # exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
 block/invalid-zap-1/00040-50216e0e523bd8f6	REJECT	ACCEPT	-	UNTRIAGED
@@ -128,14 +71,11 @@ block/invalid-zap-2/00031-1b36469cfb68d7d3	REJECT	ACCEPT	-	UNTRIAGED
 # exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
 block/invalid-zap-2/00032-01ec5cff9c76ff10	REJECT	ACCEPT	-	UNTRIAGED
 # exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
 block/invalid-zap-2/00046-b94db540d38bb1cc	REJECT	ACCEPT	-	UNTRIAGED
 # exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
 block/invalid-zap-2/00048-502204633bd104d0	REJECT	ACCEPT	-	UNTRIAGED
 # exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
 block/invalid-zap-2/00056-214c283e8c2c49be	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
 # exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
 block/invalid-zap-2/00062-60eacc579ff3771b	REJECT	ACCEPT	-	UNTRIAGED
 # exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
@@ -156,7 +96,6 @@ block/invalid-zap-2/00089-4c71b1a3d61ba4dd	REJECT	ACCEPT	-	UNTRIAGED
 block/invalid-zap-2/00091-fd995738a9e2b460	REJECT	ACCEPT	-	UNTRIAGED
 block/invalid-zap-2/00096-795188c3e2a28db0	REJECT	ACCEPT	-	UNTRIAGED
 # exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
 block/invalid-zap-3/00004-1dbfded35197d76a	REJECT	ACCEPT	-	UNTRIAGED
 # exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
 block/invalid-zap-3/00005-c084033b62b860cb	REJECT	ACCEPT	-	UNTRIAGED
@@ -168,7 +107,6 @@ block/invalid-zap-3/00014-f85d70183093da78	REJECT	ACCEPT	-	UNTRIAGED
 block/invalid-zap-3/00015-4467240c3a65d7db	REJECT	ACCEPT	-	UNTRIAGED
 # exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
 block/invalid-zap-3/00016-bcf6ac6aa0218f93	REJECT	ACCEPT	-	UNTRIAGED
-# exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
 # exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
 block/invalid-zap-3/00023-13cff8077ec8af02	REJECT	ACCEPT	-	UNTRIAGED
 block/invalid-zap-3/00024-8f62bf3b5c0f7e3a	REJECT	ACCEPT	-	UNTRIAGED
