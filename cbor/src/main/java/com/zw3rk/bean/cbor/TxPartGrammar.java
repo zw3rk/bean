@@ -17,6 +17,7 @@
 package com.zw3rk.bean.cbor;
 
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -117,6 +118,16 @@ import java.util.Map;
  * string holding exactly one such value ({@code Plutus/Data.hs:220-239}). The gate sits in the
  * walk, so a wire transaction, a fetched or followed block, stored history and the forge all agree:
  * a block holding such a part is refused as a block, as {@code decodeShelleyBlock} refuses it.
+ *
+ * <h2>Reference scripts</h2>
+ *
+ * <p>The {@code script_ref} of every post-Alonzo output (key 3, in an output list, a collateral
+ * return and a Dijkstra sub-transaction) is {@code #6.24} over a byte string whose content is one
+ * {@code [type, script]} record, read at the part's decoder version and with no byte after it
+ * ({@link TxAuxDataGrammar#scriptRefPayload}; {@code decodeCIC "Script"}, {@code Babbage/TxOut.hs:
+ * 769-776} at {@code a8202cd7f3}). A key or script hash must be 28 bytes, a time-lock slot an
+ * unsigned integer, a chunked string is refused below version 12, and native tag 6 and Plutus type
+ * 4 exist from 12. A block holding a malformed reference script is refused as a block.
  */
 public final class TxPartGrammar {
 
@@ -422,6 +433,16 @@ public final class TxPartGrammar {
   }
 
   /**
+   * Check the content of a {@code script_ref} (the bytes inside its {@code #6.24} wrapper) as the
+   * walk does, at {@code decoderVersion}: one {@code [type, script]} record, nothing after it.
+   * Throws {@link CborException} when {@code decodeCIC "Script"} would fail (see {@link
+   * TxAuxDataGrammar#scriptRefPayload}).
+   */
+  public static void checkScriptRefContent(byte[] content, int decoderVersion) {
+    TxAuxDataGrammar.scriptRefPayload(content, decoderVersion);
+  }
+
+  /**
    * One walk over one part.
    *
    * <p>No input can overflow the stack (WS77). No method of the walk reaches itself: the one edge
@@ -537,6 +558,8 @@ public final class TxPartGrammar {
               value();
             } else if (key == 2) {
               datumOption();
+            } else if (key == 3) {
+              scriptRef();
             } else {
               typed();
             }
@@ -570,21 +593,46 @@ public final class TxPartGrammar {
         rest(n, 1); // [0, hash] or another arm
         return;
       }
+      PlutusDataGrammar.checkWhole(nestedCborBytes("inline datum"));
+      rest(n, 2);
+    }
+
+    /**
+     * {@code decodeNestedCborBytes} ({@code Binary/Decoding.hs:213-217, :238-240}): the item must
+     * be tag 24 over a byte string, which is itself a typed string (definite only below decoder
+     * version 12). {@code what} names the position in the refusal.
+     */
+    private MemorySegment nestedCborBytes(String what) {
       if (r.peekMajorType() != 6) {
-        throw new Refused("inline datum is not #6.24(bytes): decodeNestedCborTag needs a tag");
+        throw new Refused(what + " is not #6.24(bytes): decodeNestedCborTag needs a tag");
       }
       if (r.readTag() != 24) {
-        throw new Refused("inline datum is not #6.24(bytes): decodeNestedCborTag needs tag 24");
+        throw new Refused(what + " is not #6.24(bytes): decodeNestedCborTag needs tag 24");
       }
       if (r.peekMajorType() != 2) {
-        throw new Refused("inline datum is #6.24 over something that is not a byte string");
+        throw new Refused(what + " is #6.24 over something that is not a byte string");
       }
       if (version < RECORD_FIELDS_INSIDE_VERSION && r.atIndefiniteStringHead()) {
         throw new CborException(
             "indefinite-length byte string must be a definite byte string (the #6.24 wrapper)");
       }
-      PlutusDataGrammar.checkWhole(r.readByteString());
-      rest(n, 2);
+      return r.readByteString();
+    }
+
+    /**
+     * {@code script_ref = #6.24(bytes .cbor script)} (output key 3 of a post-Alonzo output). The
+     * content is read as {@code decodeCIC "Script"} reads it, at this walk's decoder version, by
+     * {@link TxAuxDataGrammar#scriptRefPayload}: a native script or Plutus script of the record-sum
+     * {@code [type, script]}, nothing after it ({@code Babbage/TxOut.hs:640, :657-660, :769-776} at
+     * {@code a8202cd7f3}). {@link #normalize} never refuses.
+     */
+    private void scriptRef() {
+      if (any()) {
+        typed();
+        return;
+      }
+      TxAuxDataGrammar.scriptRefPayload(
+          nestedCborBytes("script_ref").toArray(ValueLayout.JAVA_BYTE), version);
     }
 
     /** {@code value = coin / [coin, multiasset]}: the pair is a record (Mary/Value.hs:306-318). */

@@ -297,10 +297,47 @@ final class TxAuxDataGrammar {
    * header must equal the record size, an indefinite one must end on the break).
    */
   private static void nativeScripts(CborReader r, byte[] src, int version) {
+    scripts(r, src, version, r.readArrayHeader());
+  }
+
+  /**
+   * The content of a {@code script_ref} ({@code #6.24} already peeled): one {@code [type, script]}
+   * record-sum of exactly two fields, nothing after it, read at decoder {@code version} as {@code
+   * decodeCIC "Script"} reads it (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:640, :657-660, :769-776}; leftover bytes
+   * are {@code DecoderErrorLeftover}, {@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/
+   * Decoding.hs:120-126, :177-178}; {@code eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Scripts.hs:
+   * 695-702, :728-759}). Type 0 is one native script; types 1..3 are a Plutus byte string (definite
+   * below 12); type 4 (Plutus V4) exists from 12 only ({@code Conway/Scripts.hs:100-105}, {@code
+   * Dijkstra/Scripts.hs:471-476} at {@code d93c6546}); any other type fails ({@code Invalid n}).
+   * Throws {@link CborException} when upstream's decoder would fail.
+   */
+  static void scriptRefPayload(byte[] payload, int version) {
+    CborReader r = new CborReader(MemorySegment.ofArray(payload));
+    if (!r.hasRemaining() || r.peekMajorType() != 4) {
+      throw new CborException("script_ref content is not a [type, script] record");
+    }
+    long declared = r.readArrayHeader();
+    long type = word(r, "script type");
+    if (type == 0) {
+      scripts(r, payload, version, 1);
+    } else if ((type >= 1 && type <= 3)
+        || (type == 4 && version >= TxEnvelope.DIJKSTRA_DECODER_VERSION)) {
+      bytes(r, payload, version, "a Plutus script");
+    } else {
+      throw new CborException("unknown script type " + Long.toUnsignedString(type));
+    }
+    closeRecord(r, declared, 2);
+    if (r.hasRemaining()) {
+      throw new CborException("script_ref content has bytes after the script (leftover bytes)");
+    }
+  }
+
+  private static void scripts(CborReader r, byte[] src, int version, long count) {
     final long list = 0;
     final long close = 1;
     Deque<long[]> frames = new ArrayDeque<>();
-    frames.push(new long[] {list, r.readArrayHeader()});
+    frames.push(new long[] {list, count});
     while (!frames.isEmpty()) {
       long[] f = frames.peek();
       if (f[0] == close) {
