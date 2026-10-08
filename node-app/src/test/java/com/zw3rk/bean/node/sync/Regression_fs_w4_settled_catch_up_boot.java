@@ -255,6 +255,56 @@ final class Regression_fs_w4_settled_catch_up_boot {
   }
 
   @Test
+  void aSinkThatIsNotAtTheHandoffBlockWritesNoCheckpoint(@TempDir Path dir) {
+    // Plan 3.4: before the handoff confirmation the composed sink must stand at the store tip.
+    ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("chain")), 2160);
+    List<Point> handoffs = new ArrayList<>();
+    SettledCatchUpStore.Applier real = SettledCatchUpWiring.applier(db, new RecordingSink());
+    SettledCatchUpStore.Applier lagging =
+        new SettledCatchUpStore.Applier() {
+          @Override
+          public void apply(
+              com.zw3rk.bean.storage.ChainDb.Block block,
+              com.zw3rk.bean.ledger.conway.LedgerPoint point,
+              byte[] raw) {
+            real.apply(block, point, raw);
+          }
+
+          @Override
+          public java.util.Optional<com.zw3rk.bean.ledger.conway.LedgerPoint> appliedPoint() {
+            // The sink stays at the snapshot: truthful at the start, behind the store after a fold.
+            return java.util.Optional.of(
+                new com.zw3rk.bean.ledger.conway.LedgerPoint(
+                    SNAPSHOT.slotNo(), SNAPSHOT.hash()));
+          }
+        };
+    SettledCatchUpBoot.Deps deps =
+        new SettledCatchUpBoot.Deps(
+            List.of("127.0.0.1:1", "127.0.0.1:2"),
+            FastSyncTestSupport.MAGIC,
+            21600,
+            8,
+            SNAPSHOT,
+            db,
+            false,
+            () -> true,
+            null,
+            2,
+            new SettledCatchUpStore.Checks(null, null, null, lagging),
+            tip -> {
+              handoffs.add(tip);
+              return true;
+            },
+            600_000L);
+    Engine engine = new Engine(blocks(3), null, () -> true, null);
+    SettledCatchUpBoot.Report report =
+        SettledCatchUpBoot.run("multi-peer", () -> deps, settings("true", NO_ENV), cfg -> engine);
+    assertEquals("sink_not_at_store", report.fallbackReason());
+    assertTrue(handoffs.isEmpty(), "no checkpoint is written");
+    db.close();
+  }
+
+  @Test
   void aRefusedCheckpointIsAFallbackWithItsReason(@TempDir Path dir) {
     Rig r = rig(dir, false, false, false);
     Engine engine = new Engine(blocks(3), null, () -> true, null);

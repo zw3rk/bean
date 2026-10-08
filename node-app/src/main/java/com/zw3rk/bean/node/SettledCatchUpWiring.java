@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -69,8 +70,17 @@ public final class SettledCatchUpWiring {
 
   /** The follower's own store-then-fold into {@code sink}, with its rollback of the store. */
   public static SettledCatchUpStore.Applier applier(ChainDb chainDb, BlockSink sink) {
-    return (block, point, raw) ->
+    return new SettledCatchUpStore.Applier() {
+      @Override
+      public void apply(ChainDb.Block block, LedgerPoint point, byte[] raw) {
         NodeFollower.persistFollowedBlock(chainDb, sink, point, block, raw);
+      }
+
+      @Override
+      public Optional<LedgerPoint> appliedPoint() {
+        return sink.appliedPoint();
+      }
+    };
   }
 
   /** The body check of the follower's fetch boundary. */

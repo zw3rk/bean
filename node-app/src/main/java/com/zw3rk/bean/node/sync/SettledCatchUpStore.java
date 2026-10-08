@@ -92,9 +92,17 @@ public final class SettledCatchUpStore implements SyncStore {
   /**
    * Store a block and fold it into the composed sink, rolling the store back if the fold throws.
    */
-  @FunctionalInterface
   public interface Applier {
     void apply(ChainDb.Block block, LedgerPoint point, byte[] raw);
+
+    /**
+     * The point the composed sink has applied up to ({@link
+     * com.zw3rk.bean.consensus.runtime.BlockSink#appliedPoint}). Empty means the sink imposes
+     * no resume constraint, as in the follower. The default is empty.
+     */
+    default Optional<LedgerPoint> appliedPoint() {
+      return Optional.empty();
+    }
   }
 
   /** Whether a strict majority of the probed peers hold the block at this point. */
@@ -188,6 +196,16 @@ public final class SettledCatchUpStore implements SyncStore {
   public void applyAndStore(List<byte[]> eraTaggedBlocks) {
     heartbeat.run();
     stopIfRequested();
+    if (!sinkAtStoreTip()) {
+      throw new Refusal(
+          SettledCatchUpMetrics.Reason.SINK_NOT_AT_STORE,
+          "settled catch-up: the composed sink stands at "
+              + checks.applier().appliedPoint().orElseThrow()
+              + " but the store resumes at "
+              + resumePoint().orElseThrow()
+              + "; folding over the difference would leave a wrong state, so the stage stores"
+              + " nothing and the follower heals it");
+    }
     List<Meta> metas = new ArrayList<>(eraTaggedBlocks.size());
     for (byte[] block : eraTaggedBlocks) {
       metas.add(decodeMeta(block));
@@ -229,6 +247,21 @@ public final class SettledCatchUpStore implements SyncStore {
               + confirmed
               + " confirmed block(s) of this batch");
     }
+  }
+
+  /**
+   * Plan 3.4, row "Composed sink": the composed sink stands exactly at the store's resume point
+   * (the ChainDb tip, else the snapshot point). A sink that is behind it (a stop-on-failure boot
+   * replay) or ahead of it would make the fold skip or repeat blocks; the follower heals that case
+   * itself. A sink with no applied point imposes no constraint, as in the follower.
+   */
+  public boolean sinkAtStoreTip() {
+    Optional<LedgerPoint> sink = checks.applier().appliedPoint();
+    Optional<Point> store = resumePoint();
+    return sink.isEmpty()
+        || store.isEmpty()
+        || (sink.get().slot() == store.get().slotNo()
+            && Arrays.equals(sink.get().hash(), store.get().hash()));
   }
 
   private void stopIfRequested() {

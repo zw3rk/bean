@@ -257,6 +257,36 @@ final class Regression_fs_w4_settled_catch_up_state_parity {
     c.close();
   }
 
+  @Test
+  void aSinkBehindTheStoreAtStageStartIsRefusedAndNothingIsStored(@TempDir Path dir)
+      throws Exception {
+    // Plan 3.4, row "Composed sink": appliedPoint() must equal the store's resume point before the
+    // first store. The boot replay is stop-on-failure, so the sink can trail the ChainDb tip (the
+    // multi-peer follower heals that; the stage folds over the gap and a spent output is live
+    // again, the V6 class). The store holds b1..b4; the sink folded b1..b2 only.
+    Scenario s = new Scenario(9);
+    Composed c = Composed.open(dir.resolve("stage"), s.funding, s.fundingOut);
+    try (ChainDb db = chainDb(dir)) {
+      for (int i = 0; i < 4; i++) {
+        assertTrue(db.addBlock(chainBlock(s.blocks.get(i))), "store b" + (i + 1));
+      }
+      for (int i = 0; i < 2; i++) {
+        c.sink().applyBlock(pointOf(s.blocks.get(i)), s.blocks.get(i));
+      }
+      String before = c.observe(s.outputs, s.poolId);
+      SettledCatchUpStore store = storeOver(db, c.sink(), Point.at(100, SNAPSHOT_HASH));
+      SettledCatchUpStore.Refusal refused =
+          org.junit.jupiter.api.Assertions.assertThrows(
+              SettledCatchUpStore.Refusal.class,
+              () -> store.applyAndStore(s.blocks.subList(4, s.blocks.size())));
+      assertEquals("sink_not_at_store", refused.reason());
+      assertEquals(0, store.storedBlocks(), "nothing was stored or folded");
+      assertEquals(3L, db.tip().orElseThrow().blockNo(), "the store tip did not move");
+      assertEquals(before, c.observe(s.outputs, s.poolId), "the sink did not move");
+    }
+    c.close();
+  }
+
   private static ChainDb.Block chainBlock(byte[] eraTaggedBlock) {
     com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint p = headerPoint(eraTaggedBlock);
     byte[] ns8 =

@@ -358,6 +358,16 @@ public final class SettledCatchUpBoot {
       return new Report(false, 0, null);
     }
     Point tip = d.chainDb().tip().map(b -> Point.at(b.slotNo(), b.hash())).orElseThrow();
+    // Plan 3.4: the composed sink must stand at the handoff block H before a checkpoint seeds the
+    // follower with the state at H.
+    if (!store.sinkAtStoreTip()) {
+      return fallback(
+          path,
+          SettledCatchUpMetrics.Reason.SINK_NOT_AT_STORE,
+          "the composed sink does not stand at the handoff block at slot "
+              + tip.slotNo()
+              + "; writing no nonce checkpoint");
+    }
     // R2: the handoff block is confirmed again, by (slot, hash), right before the checkpoint that
     // seeds the follower is written.
     if (!engine.confirm(tip)) {

@@ -50,6 +50,7 @@ public final class SettledCatchUpMetrics {
     public static final String CHAIN_LINK = "chain_link";
     public static final String BOUNDARY_UNCONFIRMED = "boundary_unconfirmed";
     public static final String CHECKPOINT_REFUSED = "checkpoint_refused";
+    public static final String SINK_NOT_AT_STORE = "sink_not_at_store";
     public static final String SHUTDOWN = "shutdown";
     public static final String BUDGET = "budget";
     public static final String UNWIRED = "unwired";
