@@ -215,9 +215,28 @@ public final class SettledCatchUpBoot {
     return run("multi-peer", deps, Settings.system(), SettledCatchUpBoot::realEngine);
   }
 
-  /** The SINGLE-PEER ({@code --target}) boot call. */
-  public static Report maybeRunSinglePeer(Supplier<Deps> deps) {
-    return run("single-peer", deps, Settings.system(), SettledCatchUpBoot::realEngine);
+  /**
+   * The SINGLE-PEER ({@code --target}) boot call. The stage does not run on this path in this
+   * workstream: the single-peer follower judges each block with {@code BlockValidator#check} (which
+   * throws in the default enforce posture), validates its context before the header state, folds
+   * headers through {@code HeaderMonitor} and prunes the mempool, and the stage drives none of
+   * that. One peer is also below {@link #MIN_RESPONDING_PEERS}. With the switch on this logs one
+   * WARNING and counts one fallback, so the operator sees that the switch did nothing here.
+   */
+  public static Report maybeRunSinglePeer() {
+    return runSinglePeer(Settings.system());
+  }
+
+  static Report runSinglePeer(Settings settings) {
+    if (!enabled(settings, "single-peer")) {
+      return Report.OFF;
+    }
+    return fallback(
+        "single-peer",
+        SettledCatchUpMetrics.Reason.TOO_FEW_PEERS,
+        "--target names one peer and the stage needs at least "
+            + MIN_RESPONDING_PEERS
+            + "; the single-peer follower's own per-block checks are not driven by the stage");
   }
 
   static CatchUpEngine realEngine(TurboResidueCatchUp.Config config) {
@@ -259,8 +278,11 @@ public final class SettledCatchUpBoot {
       return fallback(path, SettledCatchUpMetrics.Reason.UNWIRED, "not a snapshot boot");
     }
     List<FromGenesisSync.Peer> peers = parsePeers(d.peers());
-    if (peers.isEmpty()) {
-      return fallback(path, SettledCatchUpMetrics.Reason.TOO_FEW_PEERS, "no usable peer");
+    if (peers.size() < Math.max(1, d.minPeers())) {
+      return fallback(
+          path,
+          SettledCatchUpMetrics.Reason.TOO_FEW_PEERS,
+          peers.size() + " usable peer(s) configured; the stage needs at least " + d.minPeers());
     }
     if (d.producing() && d.tipPublisher() == null) {
       // R1: a producer must be told "behind the network" before the first store. Without the seam

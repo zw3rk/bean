@@ -147,7 +147,7 @@ final class FollowStage {
                   praos, // K-KPARAM / KGP-RESIDUE: the genesis k and ⌈4k/f⌉
                   chainDb,
                   dbDir, // FX4: the praos-nonce checkpoint honors --db-dir (the path
-                         // followMultiPeer
+                  // followMultiPeer
                   // reads)
                   settledReplayCoreSink,
                   blockValidator,
@@ -244,22 +244,8 @@ final class FollowStage {
         peerCandidates.set(started.registry());
       }
     } else {
-      // Single-peer (--target): the same stage over the one target, with the header monitor.
-      com.zw3rk.bean.node.sync.SettledCatchUpBoot.maybeRunSinglePeer(
-          () ->
-              SettledCatchUpWiring.singlePeer(
-                  target,
-                  snapshotPoint,
-                  snapshotStateBytes,
-                  praos, // K-KPARAM: the genesis k, not the per-magic table
-                  chainDb,
-                  settledReplayCoreSink,
-                  blockValidator,
-                  branchAncestorLedger,
-                  headerMonitor,
-                  bootConfig.producerMode(),
-                  running::get,
-                  snapshotQueryState));
+      // Single-peer (--target): the stage does not run here (one WARNING when the switch is on).
+      com.zw3rk.bean.node.sync.SettledCatchUpBoot.maybeRunSinglePeer();
       NodeFollower.follow(
           FollowParams.builder(
                   target.host(), target.port(), target.magic(), chainDb, running::get, 5_000)

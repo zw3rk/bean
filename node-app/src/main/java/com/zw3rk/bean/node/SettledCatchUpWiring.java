@@ -52,8 +52,8 @@ import java.util.function.LongSupplier;
  *   <li>the header check is a {@link PeerHeaderValidator} built by {@link
  *       MultiPeerFollowBoot#validatorFactory} from {@link MultiPeerFollowBoot#snapshotSeed} (the
  *       resumable checkpoint, else the snapshot), over the epoch schedule of {@link
- *       FullNodeMain#followEpochSchedule} and the stability window of {@link PraosParams}; on the
- *       single-peer path it is {@link HeaderMonitor#check};
+ *       FullNodeMain#followEpochSchedule} and the stability window of {@link PraosParams}. The
+ *       stage is multi-peer only: the single-peer ({@code --target}) path does not run it;
  *   <li>the ledger judge is {@link MultiPeerBranchLedgerGate} from {@link
  *       MultiPeerFollowBoot#configuredGate}, with the network's k, called synchronously;
  *   <li>the store and fold is {@link NodeFollower#persistFollowedBlock}, with its rollback of the
@@ -176,45 +176,6 @@ public final class SettledCatchUpWiring {
         SettledCatchUpBoot.MIN_RESPONDING_PEERS,
         checks,
         handoff,
-        SettledCatchUpBoot.budgetMillis());
-  }
-
-  /**
-   * The single-peer stage. Its one peer is the operator's trust anchor, which the single-peer
-   * follower already trusts entirely, so the stage asks for one responding peer. The header monitor
-   * stands at the handoff, so no checkpoint is written. A single-peer producer has no network-tip
-   * signal ({@code liveEpochNonce} is null on this path), so the stage does not run there.
-   */
-  public static SettledCatchUpBoot.Deps singlePeer(
-      NetworkTarget target,
-      Point snapshotPoint,
-      byte[] snapshotStateBytes,
-      PraosParams praos,
-      ChainDb chainDb,
-      BlockSink coreSink,
-      BlockValidator blockValidator,
-      AnchoredBranchLedger ancestors,
-      HeaderMonitor headerMonitor,
-      boolean producing,
-      BooleanSupplier running,
-      SnapshotNodeQueryState snapshotQueryState) {
-    if (snapshotStateBytes == null || coreSink == null || headerMonitor == null) {
-      return null;
-    }
-    SettledCatchUpStore.HeaderCheck headerCheck = headerMonitor::check; // as the follower does
-    return new SettledCatchUpBoot.Deps(
-        List.of(target.host() + ":" + target.port()),
-        target.magic(),
-        21600,
-        praos.securityParam(),
-        snapshotPoint,
-        chainDb,
-        producing,
-        running,
-        null,
-        1,
-        checks(headerCheck, blockValidator, ancestors, chainDb, coreSink, snapshotQueryState),
-        null,
         SettledCatchUpBoot.budgetMillis());
   }
 
