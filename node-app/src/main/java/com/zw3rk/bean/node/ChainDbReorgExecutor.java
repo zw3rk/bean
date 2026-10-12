@@ -16,9 +16,9 @@
  */
 package com.zw3rk.bean.node;
 
-import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.List;

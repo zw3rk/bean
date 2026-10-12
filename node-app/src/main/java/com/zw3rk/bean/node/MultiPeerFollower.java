@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node;
 
-import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.consensus.CandidateFragment;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SelectView;
@@ -55,6 +54,7 @@ import com.zw3rk.bean.node.p2p.PeerHealth;
 import com.zw3rk.bean.node.p2p.PeerHealthMonitor;
 import com.zw3rk.bean.node.p2p.ShadowGovernor;
 import com.zw3rk.bean.node.p2p.TipDeliveryTracker;
+import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
@@ -5708,6 +5708,15 @@ public final class MultiPeerFollower {
     record Verified(List<FetchedBlockVerifier.VerifiedBlock> blocks) implements CheckedFetch {}
   }
 
+  /** {@code session.fetchRange}, attributed to {@link SyncTimers.Phase#FOLLOW_BODY_FETCH}. */
+  private List<byte[]> timedFetchRange(PeerSession session, Point from, Point to, int blocks) {
+    SyncTimers timers = syncTimers;
+    SyncTimers.Span span = timers.start();
+    List<byte[]> bodies = session.fetchRange(from, to);
+    timers.stop(SyncTimers.Phase.FOLLOW_BODY_FETCH, span, blocks);
+    return bodies;
+  }
+
   /**
    * WS81 item 1 (owner decision 2026-10-01): check each fetched body against the header that named
    * it ({@link #verifyFetchedForkBlock}) on the per-connection fetch task, right after the read.
@@ -5732,15 +5741,6 @@ public final class MultiPeerFollower {
    *
    * @param bodies what {@link PeerSession#fetchRange} returned ({@code null} ⇒ a failed fetch)
    */
-  /** {@code session.fetchRange}, attributed to {@link SyncTimers.Phase#FOLLOW_BODY_FETCH}. */
-  private List<byte[]> timedFetchRange(PeerSession session, Point from, Point to, int blocks) {
-    SyncTimers timers = syncTimers;
-    SyncTimers.Span span = timers.start();
-    List<byte[]> bodies = session.fetchRange(from, to);
-    timers.stop(SyncTimers.Phase.FOLLOW_BODY_FETCH, span, blocks);
-    return bodies;
-  }
-
   private Optional<CheckedFetch> checkOnFetchTask(
       PeerSession session, List<BlockHeader> headers, List<byte[]> bodies) {
     if (bodies == null) {
