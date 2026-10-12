@@ -569,7 +569,9 @@ public final class ConwayTx {
               }
               r.skipValue();
             }
-            case 7 -> ConwayCbor.readHash(r, 32, "auxiliary_data_hash"); // SafeHash (32 bytes)
+            // TxAuxDataHash is a SafeHash, 32 bytes (Conway/TxBody.hs:137, a8202cd7f3; decoded as
+            // a fixed-size hash by packByteString, DecCBOR.hs:547-553).
+            case 7 -> ConwayCbor.readHash(r, 32, "auxiliary_data_hash");
             case 8 -> { // invalid_before
               long invalidBefore = r.readUInt();
               if (invalidBefore < 0) {
@@ -587,10 +589,13 @@ public final class ConwayTx {
               validityStart[0] = invalidBefore;
             }
             case 9 -> mint[0] = ConwayOutputCodec.decodeMultiAsset(r, true, preConway); // mint/burn
-            case 11 ->
-                ConwayCbor.readHash(r, 32, "script_data_hash"); // 32 bytes; UTXOW checks it (L-SDH)
+            // ScriptIntegrityHash = SafeHash, 32 bytes (Alonzo/TxBody.hs:125, Conway/TxBody.hs:136,
+            // a8202cd7f3); UTXOW checks it against the computed one (L-SDH).
+            case 11 -> ConwayCbor.readHash(r, 32, "script_data_hash");
             case 13 -> collateralInputs.addAll(decodeInputs(r, preConway)); // collateral inputs
-            case 14 -> requiredSigners.addAll(decodeKeyHashes(r)); // required_signers
+            // required_signers: Set (KeyHash Guard), each a 28-byte hash (Conway/TxBody.hs:134,
+            // a8202cd7f3; DecCBOR.hs:547-553).
+            case 14 -> requiredSigners.addAll(decodeKeyHashes(r));
             case 15 -> { // network_id (0 testnet / 1 mainnet)
               long declaredNetwork = r.readUInt();
               if (declaredNetwork != 0 && declaredNetwork != 1) {

@@ -328,6 +328,12 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    * part holding a header-first record ({@code 9f ff f1 … fk}, valid below 12) in the wrong place.
    * The parts stay verbatim (transaction id, sizes, hashes); each is decoded through {@link
    * TxPartGrammar#normalize}.
+   *
+   * <p>{@code decoderVersion} frames the parts only. The typed field rules ({@code pair}) read at
+   * major 8 or 9, so the hard-fork bound there is the Conway one (12). That is not a divergence at
+   * the Leios pin: a segregated Dijkstra ranking block is not a block shape the pin decodes ({@code
+   * block = [header, block_body]}, {@code dijkstra.cddl:3, :109-113}); a Dijkstra block body goes
+   * through {@link #decodeNonSegregated(byte[], int)}, which passes its major.
    */
   public static ConwayBlockBody decode(
       List<byte[]> segments, boolean preConway, int decoderVersion) {
