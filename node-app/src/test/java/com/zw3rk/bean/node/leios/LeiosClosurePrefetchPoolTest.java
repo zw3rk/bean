@@ -51,11 +51,16 @@ final class LeiosClosurePrefetchPoolTest {
   void dedupSchedulesOnlyOnceForTheSameAnnouncement() throws InterruptedException {
     AtomicInteger dials = new AtomicInteger();
     CountDownLatch dialed = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
     LeiosClosurePrefetchPool pool =
         new LeiosClosurePrefetchPool(
             (slot, ebHash) -> {
               dials.incrementAndGet();
               dialed.countDown();
+              // The pool frees a hash when its dial returns, so the dedup holds only while a dial
+              // is
+              // in flight: keep it in flight until all three announcements have been made.
+              awaitUninterruptibly(release);
               return true;
             },
             EbFoldingBlockSink.ClosureResolver.NONE,
@@ -72,6 +77,8 @@ final class LeiosClosurePrefetchPoolTest {
     Thread.sleep(100); // give a wrongly-scheduled extra dial a chance to land
     assertEquals(1, dials.get(), "one EB hash, one dial, however many times it is announced");
     assertEquals(1, pool.scheduled());
+    release.countDown();
+    awaitCondition(() -> pool.succeeded() == 1);
   }
 
   @Test
