@@ -28,7 +28,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -117,6 +116,16 @@ public final class LedgerCheckpointStore {
    * prior checkpoint in {@code dir}.
    */
   public static void write(Path dir, LedgerCheckpoint checkpoint) throws IOException {
+    write(dir, checkpoint, offset -> {});
+  }
+
+  /** Test seam: called before every chunk is written, with the file offset reached so far. */
+  @FunctionalInterface
+  interface ChunkHook {
+    void beforeChunk(long offset) throws IOException;
+  }
+
+  static void write(Path dir, LedgerCheckpoint checkpoint, ChunkHook hook) throws IOException {
     Objects.requireNonNull(dir, "dir");
     Objects.requireNonNull(checkpoint, "checkpoint");
     Files.createDirectories(dir);
@@ -126,19 +135,25 @@ public final class LedgerCheckpointStore {
     // same directory is unpredictable and created fresh (Files.createTempFile refuses to follow an
     // existing symlink), so the write always lands on our own new file before the atomic rename.
     Path tmp = Files.createTempFile(dir, FILE_NAME + ".", ".tmp");
-    byte[] body = encodeBody(checkpoint);
-    byte[] digest = sha256(body);
-    byte[] out = new byte[body.length + digest.length];
-    System.arraycopy(body, 0, out, 0, body.length);
-    System.arraycopy(digest, 0, out, body.length, digest.length);
     // The temp payload must be durable before the atomic rename, and the directory entry durable
     // after — a plain Files.write leaves the bytes buffered, so a power loss between the write and
     // the rename discards the checkpoint the class javadoc above promises is crash-safe. Mirrors
     // PraosNonceCheckpoint (AR4-08).
-    try (java.nio.channels.FileChannel ch =
-        java.nio.channels.FileChannel.open(tmp, java.nio.file.StandardOpenOption.WRITE)) {
-      ch.write(java.nio.ByteBuffer.wrap(out));
-      ch.force(true); // data + metadata durable before the publish
+    try {
+      try (java.nio.channels.FileChannel ch =
+          java.nio.channels.FileChannel.open(tmp, java.nio.file.StandardOpenOption.WRITE)) {
+        writeStreaming(ch, checkpoint, hook);
+        ch.force(true); // data + metadata durable before the publish
+      }
+    } catch (IOException | RuntimeException | Error failed) {
+      // A failed write must leave the previous checkpoint untouched (the rename was never reached)
+      // and no half-written temp behind.
+      try {
+        Files.deleteIfExists(tmp);
+      } catch (IOException ignored) {
+        // best-effort; load() never reads a *.tmp file, and the next successful write sweeps it
+      }
+      throw failed;
     }
     try {
       Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
@@ -202,14 +217,15 @@ public final class LedgerCheckpointStore {
       return Optional.empty(); // too short to even hold the trailer — truncated
     }
     int bodyLen = bytes.length - SHA256_LEN;
-    byte[] body = Arrays.copyOfRange(bytes, 0, bodyLen);
-    byte[] trailer = Arrays.copyOfRange(bytes, bodyLen, bytes.length);
-    byte[] actual = sha256(body);
-    if (!MessageDigest.isEqual(actual, trailer)) {
+    // Digest and decode in place over the one file array: no body or trailer copy.
+    MessageDigest md = newSha256();
+    md.update(bytes, 0, bodyLen);
+    byte[] actual = md.digest();
+    if (!java.util.Arrays.equals(actual, 0,SHA256_LEN, bytes, bodyLen, bytes.length)) {
       return Optional.empty(); // sha256 mismatch: a flipped byte, truncation, or foreign content
     }
     try {
-      return Optional.of(decodeBody(body));
+      return Optional.of(decodeBody(bytes, bodyLen));
     } catch (RuntimeException corrupt) {
       // The sha256 check passed (so `body` is exactly what was last written under that checksum),
       // but a deliberately-malformed test fixture — or, in principle, a checksum coincidence — can
@@ -222,23 +238,84 @@ public final class LedgerCheckpointStore {
     }
   }
 
-  // ---- deterministic body encode/decode -------------------------------------------------------
+  // ---- streaming writer ------------------------------------------------------------------------
 
-  private static byte[] encodeBody(LedgerCheckpoint checkpoint) {
+  /**
+   * Largest slice handed to the channel at once. A heap buffer written to a FileChannel is copied
+   * through a temporary direct buffer of the same size, so one huge write would need a
+   * payload-sized off-heap copy; 1 MiB slices keep that copy small and reusable.
+   */
+  private static final int CHUNK = 1 << 20;
+
+  /**
+   * Write exactly {@code body ++ SHA-256(body)} (the layout in the class Javadoc) without building
+   * the body in memory: a small header buffer, then each payload straight from its own array, every
+   * byte also fed to the digest, then the digest.
+   */
+  private static void writeStreaming(
+      java.nio.channels.FileChannel ch, LedgerCheckpoint checkpoint, ChunkHook hook)
+      throws IOException {
     Point p = checkpoint.settledPoint();
-    CborWriter w = new CborWriter();
-    w.writeArrayHeader(ARITY)
+    MessageDigest md = newSha256();
+    long[] offset = {0};
+    CborWriter head = new CborWriter(128);
+    head.writeArrayHeader(ARITY)
         .writeText(MAGIC)
         .writeUInt(FORMAT_VERSION)
         .writeInt(p.slotNo())
-        .writeBytes(p.hash())
-        .writeBytes(checkpoint.sigma())
-        .writeBytes(checkpoint.governance());
-    return w.toByteArray();
+        .writeBytes(p.hash());
+    emit(ch, md, head.toByteArray(), 0, head.size(), offset, hook);
+    for (byte[] payload : new byte[][] {checkpoint.sigma(), checkpoint.governance()}) {
+      byte[] h = byteStringHeader(payload.length);
+      emit(ch, md, h, 0, h.length, offset, hook);
+      for (int off = 0; off < payload.length; off += CHUNK) {
+        emit(ch, md, payload, off, Math.min(CHUNK, payload.length - off), offset, hook);
+      }
+    }
+    byte[] digest = md.digest();
+    hook.beforeChunk(offset[0]);
+    java.nio.ByteBuffer tail = java.nio.ByteBuffer.wrap(digest);
+    while (tail.hasRemaining()) {
+      ch.write(tail);
+    }
   }
 
-  private static LedgerCheckpoint decodeBody(byte[] body) {
-    CborReader r = new CborReader(MemorySegment.ofArray(body));
+  private static void emit(
+      java.nio.channels.FileChannel ch,
+      MessageDigest md,
+      byte[] src,
+      int off,
+      int len,
+      long[] offset,
+      ChunkHook hook)
+      throws IOException {
+    hook.beforeChunk(offset[0]);
+    md.update(src, off, len);
+    java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(src, off, len);
+    while (bb.hasRemaining()) {
+      ch.write(bb);
+    }
+    offset[0] += len;
+  }
+
+  /** The canonical (shortest-form) CBOR byte-string header, as {@code CborWriter.writeBytes}. */
+  static byte[] byteStringHeader(int len) {
+    if (len < 24) {
+      return new byte[] {(byte) (0x40 | len)};
+    } else if (len < 0x100) {
+      return new byte[] {0x58, (byte) len};
+    } else if (len < 0x10000) {
+      return new byte[] {0x59, (byte) (len >>> 8), (byte) len};
+    }
+    return new byte[] {
+      0x5a, (byte) (len >>> 24), (byte) (len >>> 16), (byte) (len >>> 8), (byte) len
+    };
+  }
+
+  // ---- deterministic body encode/decode -------------------------------------------------------
+
+  private static LedgerCheckpoint decodeBody(byte[] file, int bodyLen) {
+    CborReader r = new CborReader(MemorySegment.ofArray(file).asSlice(0, bodyLen));
     long arity = r.readArrayHeader();
     if (arity != ARITY) {
       throw new IllegalStateException(
@@ -262,9 +339,9 @@ public final class LedgerCheckpointStore {
     return new LedgerCheckpoint(Point.at(slotNo, hash), sigma, governance);
   }
 
-  private static byte[] sha256(byte[] data) {
+  private static MessageDigest newSha256() {
     try {
-      return MessageDigest.getInstance("SHA-256").digest(data);
+      return MessageDigest.getInstance("SHA-256");
     } catch (NoSuchAlgorithmException e) {
       throw new IllegalStateException("SHA-256 unavailable", e);
     }
