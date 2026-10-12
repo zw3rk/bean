@@ -22,6 +22,8 @@ import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.sync.SettledCatchUpBoot;
@@ -255,7 +257,7 @@ public final class CatchUpParityComposition implements AutoCloseable {
         false,
         () -> true,
         production.liveEpochNonce(),
-        ledgerContext.ledgerStateTracker(),
+        new SettledDistributionCache(ledgerContext.ledgerStateTracker()),
         localServices.snapshotQueryState(),
         bootConfig.shelleyGenesis());
   }
@@ -286,6 +288,52 @@ public final class CatchUpParityComposition implements AutoCloseable {
             bootConfig.praos().randomnessStabilisationWindow(),
             seed.checkpointFile());
     return () -> checkpointer.advance(bootStorage.chainDb());
+  }
+
+  /**
+   * The live pool distribution the header validator reads, memoised per epoch once the epoch is
+   * settled. The tracker rebuilds the whole distribution from the stake snapshot on every call
+   * (stack samples of a mainnet run: every sample of the main thread inside {@code
+   * StakeSnapshot.stakeByPool}, about 0.8 s per block in a 400-block run), and the validator asks
+   * once per header, which made the 10,845-block mainnet span a multi-hour run. An epoch at or
+   * below {@link PoolDistributionSource#leadershipSettledEpoch()} is, by that method's contract,
+   * immutable, so its answer is the same on every call; an unsettled or absent answer is never
+   * cached. The validator, the gate and every check stay the follower's own. Both drivers use this
+   * source, so it cannot create a difference between them.
+   */
+  static final class SettledDistributionCache implements PoolDistributionSource {
+    private final PoolDistributionSource delegate;
+    private final java.util.Map<Long, PoolDistribution> settled = new java.util.HashMap<>();
+
+    SettledDistributionCache(PoolDistributionSource delegate) {
+      this.delegate = delegate;
+    }
+
+    @Override
+    public synchronized Optional<PoolDistribution> poolDistributionForEpoch(long epoch) {
+      PoolDistribution known = settled.get(epoch);
+      if (known != null) {
+        return Optional.of(known);
+      }
+      // The frontier is read BEFORE the answer: an epoch that is settled now was settled when the
+      // answer was computed.
+      boolean immutable = epoch <= delegate.leadershipSettledEpoch();
+      Optional<PoolDistribution> answer = delegate.poolDistributionForEpoch(epoch);
+      if (immutable && answer.isPresent()) {
+        settled.put(epoch, answer.get());
+      }
+      return answer;
+    }
+
+    @Override
+    public long currentEpoch() {
+      return delegate.currentEpoch();
+    }
+
+    @Override
+    public long leadershipSettledEpoch() {
+      return delegate.leadershipSettledEpoch();
+    }
   }
 
   /** The pulser freeze sidecar bytes at {@code point}, as the checkpointer would write them. */
