@@ -4,6 +4,7 @@ transaction_witness_set/invalid-zap-1/00044-14db9108c2f6cbd2	REJECT	ACCEPT	-	UNT
 transaction_witness_set/invalid-zap-1/00098-47268483903f9437	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-2/00077-edd69643b72e58e8	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-2/00093-b4dfa0a1378cfceb	REJECT	ACCEPT	-	UNTRIAGED
+# exposed by T2-B: pre-existing disagreements the stray-break refusal used to hide (indefinite record arrays, ledger decoder change); not caused by that change.
 transaction_witness_set/invalid-zap-1/00002-7241b9e1c669dfaf	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-1/00005-76cdd96f591e31f7	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-1/00011-fbeef46153f798a9	REJECT	ACCEPT	-	UNTRIAGED

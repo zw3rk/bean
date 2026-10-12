@@ -23,6 +23,7 @@ gov_action/invalid-zap-3/00049-a4e0357951b7cf54	REJECT	ACCEPT	-	UNTRIAGED
 gov_action/invalid-zap-3/00051-f40aaf43f51690f1	REJECT	ACCEPT	-	UNTRIAGED
 gov_action/invalid-zap-3/00085-5ef8521ff08b0622	REJECT	ACCEPT	-	UNTRIAGED
 gov_action/invalid-zap-3/00090-53d0eb9b3e3ea0fd	REJECT	ACCEPT	-	UNTRIAGED
+# exposed by T2-B: pre-existing disagreements the stray-break refusal used to hide (indefinite record arrays, ledger decoder change); not caused by that change.
 gov_action/invalid-zap-1/00019-ed753116b99f3686	REJECT	ACCEPT	-	UNTRIAGED
 gov_action/invalid-zap-1/00029-7f9e90292cf86444	REJECT	ACCEPT	-	UNTRIAGED
 gov_action/invalid-zap-1/00037-12c4cbcb67c650fb	REJECT	ACCEPT	-	UNTRIAGED

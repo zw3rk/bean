@@ -23,6 +23,7 @@ proposal_procedure/invalid-zap-3/00071-b6b84ee33810a94c	REJECT	ACCEPT	-	UNTRIAGE
 proposal_procedure/invalid-zap-3/00073-b1194f4565b81efb	REJECT	ACCEPT	-	UNTRIAGED
 proposal_procedure/invalid-zap-3/00080-140456f7a6dc573f	REJECT	ACCEPT	-	UNTRIAGED
 proposal_procedure/invalid-zap-3/00081-d6e94b3867c2aea8	REJECT	ACCEPT	-	UNTRIAGED
+# exposed by T2-B: pre-existing disagreements the stray-break refusal used to hide (indefinite record arrays, ledger decoder change); not caused by that change.
 proposal_procedure/invalid-zap-1/00018-3be5fb1d2f640da2	REJECT	ACCEPT	-	UNTRIAGED
 proposal_procedure/invalid-zap-1/00019-72b746447fe02258	REJECT	ACCEPT	-	UNTRIAGED
 proposal_procedure/invalid-zap-1/00037-afa9c7851aadc5b6	REJECT	ACCEPT	-	UNTRIAGED

@@ -295,13 +295,13 @@ and `HANG` are listed separately: 0 `CRASH`, 0 `HANG`.
 | `credential` | `ROUND_TRIP` | 55/100 | - | 100/100 | - | - | 0 | `credential must be a 2-element [type, hash] ... got -1` (45): an indefinite-length array; re-encoding `StockShapes.CREDENTIAL` agrees on all 55 accepted |
 | `datum_option` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | the inline datum must be `#6.24` over bytes holding exactly one Plutus Data value (`TxPartGrammar`, T2-G) |
 | `drep` | `DECODE_ONLY` | 48/100 | - | 100/100 | - | - | 0 | `trailing bytes after transaction_body` (52) |
-| `gov_action` | `ROUND_TRIP` | 100/100 | - | 86/100 | 82/100 | 85/100 | 0 | `expected null (0xF6) but found 0xff` in the anchor/guardrail slot (65); re-encoding `StockShapes.GOV_ACTION` |
+| `gov_action` | `ROUND_TRIP` | 100/100 | - | 86/100 | 82/100 | 85/100 | 0 | bean accepts 47 zap samples the dataset rejects (all `UNTRIAGED`, see the acknowledged file; causes not classified here); the anchor/guardrail-slot refusals this row used to list no longer happen |
 | `header` | `ROUND_TRIP` | 0/0 | 90/100 | 100/100 | 100/100 | 100/100 | 0 | reject-only; 10 `ACCEPTED` entries remain: the dataset decodes the rule with the TPraos `BHeader` (`app/LedgerRules.hs:190-191`), and the header type the Leios testnet node runs (consensus `7db3f7c0`, `Protocol/Praos/Header.hs:249-298`) accepts them. The reference header type is that one: 153 zap-0 samples (90 `header`, 63 `header_body`) that the ledger's own `Leios.Header` would accept are refused, as the node refuses them |
 | `header_body` | `DECODE_ONLY` | 0/0 | 63/100 | 100/100 | 100/100 | 100/100 | 0 | as `header`; 37 `ACCEPTED` entries remain |
 | `native_script` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 | `plutus_data` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample: the mapping goes through the envelope, so the Plutus Data gate of `TxPartGrammar` runs (T2-G) |
-| `proposal_procedure` | `ROUND_TRIP` | 100/100 | - | 89/100 | 83/100 | 85/100 | 0 | `expected null but found 0xff` in the anchor slot (52), unexpected break (7); re-encoding `StockShapes.PROPOSAL_PROCEDURE` |
-| `proposal_procedures` | `DECODE_ONLY` | 100/100 | - | 78/100 | 90/100 | 92/100 | 0 | `expected major type 4 but found major type 7` in `collectProposalScriptNeeds` (50) and the anchor slot |
+| `proposal_procedure` | `ROUND_TRIP` | 100/100 | - | 89/100 | 83/100 | 85/100 | 0 | bean accepts 43 zap samples the dataset rejects (all `UNTRIAGED`); the anchor-slot and break refusals this row used to list no longer happen |
+| `proposal_procedures` | `DECODE_ONLY` | 100/100 | - | 78/100 | 90/100 | 92/100 | 0 | bean accepts 40 zap samples the dataset rejects (all `UNTRIAGED`); the `collectProposalScriptNeeds` and anchor-slot refusals this row used to list no longer happen |
 | `protocol_param_update` | `ROUND_TRIP` | 100/100 | - | 0/100 | 0/100 | 0/100 | 0 | verdict the wire path (`DijkstraTx.decodeTransaction` -> `Governance.fromTxBody`, `ConwayTx.java:668`), which keeps the update raw and accepts all 400; re-encoding `StockShapes.PPARAMS_UPDATE`. The enactment readers are a separate finding below |
 | `redeemers` | `DECODE_ONLY` | 100/100 | - | 92/100 | 95/100 | 100/100 | 0 | the 13 zap samples accepted hold a redeemer index outside `Word32` or an indefinite redeemer tuple (not Plutus Data); not `ROUND_TRIP` because `ScriptIntegrity.witnessPieces` (`ScriptIntegrity.java:216`), which cuts the container bytes from the raw witness set, is package-private to `ledger-conway` |
 | `relay` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
@@ -311,14 +311,14 @@ and `HANG` are listed separately: 0 `CRASH`, 0 `HANG`.
 | `transaction_body` | `ROUND_TRIP` | 0/100 | - | 100/100 | 100/100 | 100/100 | 0 | as `transaction` |
 | `transaction_input` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | - | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 | `transaction_output` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
-| `transaction_witness_set` | `ROUND_TRIP` | 100/100 | - | 76/100 | 84/100 | 89/100 | 0 | refused at map-key (47+4) and array-item (34+1) reads; `unknown native_script tag 6` (5) |
+| `transaction_witness_set` | `ROUND_TRIP` | 100/100 | - | 76/100 | 84/100 | 89/100 | 0 | bean accepts 51 zap samples the dataset rejects (all `UNTRIAGED`); the map-key, array-item and `unknown native_script tag 6` refusals this row used to list no longer happen |
 | `value` | `ROUND_TRIP` | 54/100 | - | 100/100 | 100/100 | 100/100 | 0 | a coin of 2^63 or more re-encodes wrong (signed `long`) |
 | `voting_procedure` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 | `voting_procedures` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 
-Totals: 11,900 samples, ACCEPT 4,191, REJECT 7,709, CRASH 0, HANG 0, divergences 4,191 in 30
-acknowledged files (`auxiliary_data` has no divergence, so the harness writes no file for it). 1,423 of
-the 2,800 valid samples are refused (1,377) or re-encode differently (46, all `value`). Most refusals are a `CborException`
+Totals: 11,900 samples, ACCEPT 3,274, REJECT 8,626, CRASH 0, HANG 0, divergences 1,408 in 16
+acknowledged files (a rule with no divergence has no file). 490 of
+the 2,800 valid samples are refused (444) or re-encode differently (46, all `value`). Most refusals are a `CborException`
 from a definite-length read (`expected major type 4 but found major type 7` is a break byte where
 an array item was expected); the dataset's generator emits indefinite-length containers (`9f .. ff`,
 `bf .. ff`) widely, and a throwaway probe (not kept) with a hand-built indefinite `transaction_input` record in an
