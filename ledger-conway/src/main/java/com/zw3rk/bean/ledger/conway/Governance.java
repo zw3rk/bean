@@ -545,7 +545,8 @@ public final class Governance {
     switch ((int) tag) {
       case 0 -> {
         Optional<GovActionId> prev = readOptGovActionId(r);
-        byte[] ppUpdate = CborSegments.bytes(r.readRawItem()); // protocol_param_update (raw map)
+        // Raw here; TxPartGrammar types it on every wire and block path (PParamUpdateGrammar).
+        byte[] ppUpdate = CborSegments.bytes(r.readRawItem());
         Optional<byte[]> guardrail = readOptScriptHash(r, rules);
         read += 3;
         action = new GovAction.ParameterChange(prev, ppUpdate, guardrail);
