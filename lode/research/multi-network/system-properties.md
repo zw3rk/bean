@@ -145,6 +145,7 @@ column records this audit's call, not an unappealable ruling.
 | `cardano.bean.header.diag` | `PeerHeaderValidator.java:107` (`DIAG`) | FROZEN | (iii) | independent copy of the consensus-module flag above |
 | `cardano.bean.peer.leadership` | `PeerHeaderValidator.java:167` (`LEADERSHIP_MODE`) | FROZEN | (ii) | leader-stake threshold rollout mode (off/monitor/enforce) |
 | `cardano.bean.peer.leadership.off` | `PeerHeaderValidator.java:169` (same `LEADERSHIP_MODE`) | FROZEN | (ii) | legacy kill-switch, folded into the same resolution |
+| `cardano.bean.peer.vrfKeyBinding` | `BootConfigStage.java:269` (via `VrfKeyBinding.PROPERTY`) | LIVE (boot) | (ii) | header VRF-key binding (K-VRFBIND) posture: `enforce` (default) / `monitor` / `off`; any other value aborts the boot; the parsed `VrfKeyBinding` is threaded to the validators, not re-read |
 | `cardano.bean.chain-extension.enforce` | `FullNodeMain.java:438` | LIVE (boot) | (ii) | enforcement posture override |
 | `cardano.bean.snapshot-roots.enforce` | `FullNodeMain.java:441` | LIVE (boot) | (ii) | " |
 | `cardano.bean.bootstrap-witness.enforce` | `FullNodeMain.java:444` | LIVE (boot) | (ii) | " |

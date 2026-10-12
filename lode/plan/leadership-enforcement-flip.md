@@ -210,6 +210,26 @@ pinned `ouroboros-consensus` `Ouroboros/Consensus/Protocol/Praos.hs:579-595`
 (1) is a rejection-policy change carrying exactly #156's wedge risk and needs its own
 `off|monitor|enforce` rollout.
 
+### The VRF-key binding switch (`-Dcardano.bean.peer.vrfKeyBinding`)
+
+The binding (2) above shipped as K-VRFBIND (fa5481c24) and is **enforced by default**. Because it
+depends on bean's own pool distribution (a registered hash that is stale, or takes effect at the
+wrong epoch after a pool re-registers a new VRF key, would make bean refuse a canonical header), it
+has its own switch, independent of the leadership switch and of `peer.leadership.off`:
+
+| Value | Effect |
+|---|---|
+| `enforce` (default, also unset or blank) | A header whose VRF key does not hash to the registered one is refused before the proof check, as before. |
+| `monitor` | The comparison runs. A mismatch writes one `[hdr-diag] MONITOR-ONLY slot N VRF-KEY-BINDING ...` line (WARNING, written even without `header.diag`; at most 60 lines per minute), raises `bean_header_vrf_key_binding_monitor_mismatches_total`, and validation continues; the VRF proof is still verified against the key in the header. |
+| `off` | The comparison does not run. |
+| anything else | The boot aborts (`IllegalArgumentException`). |
+
+The boot banner `peer-header posture: leadership=... vrfKeyBinding=...` states the active mode. A
+null registered hash (issuer not in the distribution in force) still means "do not bind" in every
+mode (upstream `VRFKeyUnknown` stays unimplemented). Recommended first deploy: `monitor`; if the
+counter stays 0 across at least one epoch boundary with a pool re-registration window, move to the
+default `enforce`.
+
 ## Non-goals
 
 - Flipping the compiled default. The default already is enforce; the production change is removing
