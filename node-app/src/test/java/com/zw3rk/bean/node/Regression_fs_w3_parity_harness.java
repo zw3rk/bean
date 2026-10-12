@@ -98,6 +98,9 @@ final class Regression_fs_w3_parity_harness {
     assertTrue(labels.stream().anyMatch(l -> l.startsWith("boundary")), "a boundary: " + labels);
     assertEquals("1", a.compared().items().get("end.utxo.count"), a.compared().toString());
     assertEquals("true", a.compared().items().get("end.forge.sigmaDependentStateReady"));
+    assertTrue(
+        a.compared().items().containsKey("end.pulser.freeze.sha256"),
+        "the pulser freeze is part of the digest");
     assertNotEquals(
         a.compared().items().get("H.ledger.sigma.sha256"),
         a.compared().items().get("end.ledger.sigma.sha256"),

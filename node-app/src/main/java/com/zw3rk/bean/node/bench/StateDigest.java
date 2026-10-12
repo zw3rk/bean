@@ -208,10 +208,29 @@ public final class StateDigest {
       utxo(d, c.snapshotUtxo());
     }
     praosCheckpoint(d, c.dbDir());
+    pulserFreeze(d, c);
     if (settled) {
       settledCheckpoint(d, c);
     }
     return d;
+  }
+
+  /**
+   * The pulser freeze the RATIFY monitor holds for the epoch of the chain tip, in the bytes the
+   * sidecar of the ledger checkpoint carries. Taken from the live monitor, so it needs no settled
+   * tip; "none" before the monitor has frozen the epoch.
+   */
+  private static void pulserFreeze(StateDigest d, CatchUpParityComposition c) {
+    Optional<StoredBlock> tip = c.chainDb().tip();
+    if (tip.isEmpty()) {
+      d.put("pulser.freeze.sha256", "none");
+      return;
+    }
+    d.put(
+        "pulser.freeze.sha256",
+        c.pulserSidecar(Point.at(tip.get().slotNo(), tip.get().hash()))
+            .map(b -> hex(sha256(b)))
+            .orElse("none"));
   }
 
   private static void utxoTouched(
