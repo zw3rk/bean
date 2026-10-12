@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.StrictCborReader;
@@ -160,8 +161,8 @@ final class ConwayCbor {
 
   /**
    * Read a {@code unit_interval}/{@code nonnegative_interval} — {@code #6.30([num, den])} — as an
-   * exact {@link Ratio}, with Conway's rules from cardano-ledger's {@code decodeRational}
-   * ({@code Binary/Decoding/Decoder.hs}), which at decoder version ≥ 9 is {@code allowTag 30 >>
+   * exact {@link Ratio}, with Conway's rules from cardano-ledger's {@code decodeRational} ({@code
+   * Binary/Decoding/Decoder.hs}), which at decoder version ≥ 9 is {@code allowTag 30 >>
    * decodeRationalWithoutTag}:
    *
    * <ul>
@@ -249,17 +250,21 @@ final class ConwayCbor {
   }
 
   /**
-   * Read a {@code Word16}: a port or an input index. A value above 65535 is refused with {@link
-   * TxFieldRefused}, whole 64-bit argument compared (a large uint never aliases a small one). The
-   * sigma fold's relay reader ({@code Relay}) applies the same domain.
+   * Read a {@code Word16}: a port or an input index. The domain is {@link
+   * StrictCborReader#readUInt16Exact()}, the one reader the sigma fold's relay port ({@code Relay})
+   * also uses, so what the verdict accepts the fold cannot drop; a value above 65535 (the whole
+   * 64-bit argument compared) is re-thrown as {@link TxFieldRefused}, the block-refusing type.
    */
   static int readWord16(CborReader r, String what) {
-    long v = r.readUInt();
-    if (Long.compareUnsigned(v, 0xFFFFL) > 0) {
-      throw new TxFieldRefused(
-          what + " must be at most 65535 (got " + Long.toUnsignedString(v) + ")");
+    StrictCborReader strict = new StrictCborReader(r);
+    if (r.peekMajorType() != 0) {
+      return strict.readUInt16Exact(); // not an unsigned integer: the reader's own CborException
     }
-    return (int) v;
+    try {
+      return strict.readUInt16Exact();
+    } catch (CborException outOfDomain) {
+      throw new TxFieldRefused(what + " must be at most 65535: " + outOfDomain.getMessage());
+    }
   }
 
   /** The {@code Url} / {@code DnsName} bound: 128 bytes from decoder version 9, 64 below. */
@@ -269,8 +274,8 @@ final class ConwayCbor {
 
   /**
    * Read a governance/DRep {@code anchor = [anchor_url, anchor_data_hash]} — the pointer at the
-   * off-chain metadata document, shared by {@code ConwayTx}'s certificates and {@code
-   * Governance}'s proposals, votes and constitution.
+   * off-chain metadata document, shared by {@code ConwayTx}'s certificates and {@code Governance}'s
+   * proposals, votes and constitution.
    *
    * <p><b>The url encoding is a parameter because the two former copies genuinely disagreed.</b>
    * Canonical acceptance is {@link AnchorUrl#TEXT}: upstream's {@code Anchor} decodes its url as a
