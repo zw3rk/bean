@@ -454,7 +454,7 @@ tasks.register<JavaExec>("catchUpParity") {
     description = "Run one driver of the catch-up parity gate, or compare two digests."
     mainClass.set("com.zw3rk.bean.node.bench.CatchUpParityMain")
     classpath = sourceSets["main"].runtimeClasspath
-    maxHeapSize = project.findProperty("parityHeap")?.toString() ?: "14g"
+    maxHeapSize = project.findProperty("parityHeap")?.toString() ?: "12g"
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     (System.getProperty("cardano.bean.libsodium.path") ?: resolveLibsodiumPath())?.let {
         systemProperty("cardano.bean.libsodium.path", it)
