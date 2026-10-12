@@ -153,9 +153,18 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
    * Prometheus-free counter name. Blocks of a forward chunk that lie past the first epoch boundary
    * of the chunk and were therefore NOT judged by a caller that had already adopted them (MONITOR,
    * async or direct). Their state needs the epoch transition (reward payout, snapshot rotation,
-   * enactment), which only the fold of the blocks before them supplies. Counted in blocks. An
-   * enforcing caller never produces this: it judges the chunk in legs ({@link #judgeablePrefix})
-   * and a direct ENFORCE {@link #validate} of a chunk that crosses refuses it instead.
+   * enactment) applied to the state the blocks before them leave, which only the fold of those
+   * blocks supplies. Counted in blocks. An enforcing caller never produces this: it judges the
+   * chunk in legs ({@link #judgeablePrefix}) and a direct ENFORCE {@link #validate} of a chunk that
+   * crosses refuses it instead.
+   *
+   * <p>FS-J2: a chunk that STARTS with the first block of an epoch is not this case. Its parent
+   * state is the state the ledger holds, and the judge is shown that state after the transition
+   * ({@link BlockValidator#setTickedLedger}); see {@link #boundaryAbstained()} for what stays
+   * unjudged there. One exception is counted here, in blocks: a first leg of an epoch for which no
+   * verdict can be formed at all (a judge without a view of the state after the transition, on a
+   * leg that registers a pool whose registration the transition changes; see {@link
+   * BlockValidator.BranchJudgement#unjudgeable}).
    */
   public static final String BOUNDARY_UNJUDGED = "multipeer_gate_boundary_unjudged";
 
@@ -191,6 +200,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   private final AtomicLong dropped = new AtomicLong();
   private final AtomicLong stale = new AtomicLong();
   private final AtomicLong boundaryUnjudged = new AtomicLong();
+  private final AtomicLong boundaryAbstained = new AtomicLong();
 
   /** Blocks the worker actually judged. Not incremented for a stale pin or a drop. */
   private final AtomicLong judged = new AtomicLong();
@@ -456,6 +466,19 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   }
 
   /**
+   * FS-J2: rule judgements left out, in the chunks this gate judged, because they read state an
+   * epoch transition changes and that state was not known after the transition (see {@link
+   * BlockValidator#boundaryAbstained()}, whose log line names them; the counter name is {@link
+   * BlockValidator#BOUNDARY_ABSTAINED}). A synchronous judge leaves out only what the boundary's
+   * governance outcome can still move. The async MONITOR worker judges after the tip has moved and
+   * cannot be shown the state after the transition, so for the first leg of an epoch it leaves out
+   * every withdrawal amount too.
+   */
+  public long boundaryAbstained() {
+    return boundaryAbstained.get();
+  }
+
+  /**
    * The leading blocks of a forward chunk that can be judged in one piece: those in the epoch of
    * the first block (see {@link BlockValidator#epochLegLength}). The executor and the settled
    * catch-up stage cut a chunk here when the gate enforces, fold the leg, and judge the rest
@@ -699,8 +722,9 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     }
     int judgedCount = result.blocksJudged();
     int pastBoundary = result.judgement().pastBoundary();
+    boundaryAbstained.addAndGet(result.judgement().boundaryAbstained());
     if (pastBoundary > 0) {
-      noteBoundaryUnjudged(pastBoundary, blocks.size());
+      noteBoundaryUnjudged(pastBoundary, blocks.size(), result.judgement().unjudgeable());
     }
     int staleCount = blocks.size() - judgedCount - pastBoundary;
     if (staleCount > 0) {
@@ -786,6 +810,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       // inability to judge, so it maps to INVALID rather than STATE_UNAVAILABLE.
       return invalidVerdict("validation threw: " + thrown, true, async);
     }
+    boundaryAbstained.addAndGet(judgement.boundaryAbstained());
     if (judgement.pastBoundary() > 0) {
       // The leading leg is judged. The rest of the chunk lies past an epoch boundary and was not.
       // A caller that enforces must not take a block it has not judged: the executor and the stage
@@ -794,24 +819,29 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       // unjudgeable, never passed.
       if (mode == Mode.ENFORCE && judgement.phase1().isEmpty()) {
         return unavailableVerdict(
-            "the chunk crosses an epoch boundary after "
-                + (blocks.size() - judgement.pastBoundary())
-                + " of "
-                + blocks.size()
-                + " block(s); the blocks past it need the state after the boundary and cannot be"
-                + " judged before the blocks before them are folded (judge the leading leg, fold"
-                + " it, then judge the rest)",
+            judgement.unjudgeable() != null
+                ? judgement.unjudgeable()
+                : "the chunk crosses an epoch boundary after "
+                    + (blocks.size() - judgement.pastBoundary())
+                    + " of "
+                    + blocks.size()
+                    + " block(s); the blocks past it need the state after the boundary and cannot"
+                    + " be judged before the blocks before them are folded (judge the leading leg,"
+                    + " fold it, then judge the rest)",
             async);
       }
-      noteBoundaryUnjudged(judgement.pastBoundary(), blocks.size());
+      noteBoundaryUnjudged(judgement.pastBoundary(), blocks.size(), judgement.unjudgeable());
     }
     return verdictOf(judgement, use, async);
   }
 
   /**
-   * Count and log, once per chunk, the blocks past the first epoch boundary that were not judged.
+   * Count and log, once per chunk, the blocks an epoch boundary kept from being judged: those past
+   * the first boundary inside the chunk, or (FS-J2, {@code unjudgeable} non-null) the whole first
+   * leg of an epoch when no verdict could be formed for it (see {@link
+   * BlockValidator.BranchJudgement#unjudgeable}).
    */
-  private void noteBoundaryUnjudged(int pastBoundary, int chunkSize) {
+  private void noteBoundaryUnjudged(int pastBoundary, int chunkSize, String unjudgeable) {
     boundaryUnjudged.addAndGet(pastBoundary);
     LOG.log(
         System.Logger.Level.WARNING,
@@ -820,10 +850,14 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
             + pastBoundary
             + " of "
             + chunkSize
-            + " block(s): they lie past an epoch boundary inside the chunk, and their state (reward"
-            + " payout, snapshot rotation, enactment) exists only once the blocks before them are"
-            + " folded; judging them against the chunk's parent state would report false"
-            + " divergences. Not judged, not a divergence.");
+            + " block(s): "
+            + (unjudgeable != null
+                ? unjudgeable
+                : "they lie past an epoch boundary inside the chunk, and their state (reward"
+                    + " payout, snapshot rotation, enactment) exists only once the blocks before"
+                    + " them are folded; judging them against the chunk's parent state would report"
+                    + " false divergences")
+            + ". Not judged, not a divergence.");
   }
 
   /** Signals a branch block this gate could not shape-decode — {@link #decodeBranch}. */

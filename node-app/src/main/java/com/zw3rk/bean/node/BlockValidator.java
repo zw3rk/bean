@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.ledger.conway.Addresses;
+import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.CertStateSource;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
@@ -34,6 +36,7 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.ledger.conway.TickedLedgerView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
@@ -47,14 +50,20 @@ import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.LongFunction;
@@ -276,6 +285,66 @@ public final class BlockValidator {
   /** Wire the live DRep delegations (see {@link #drepDelegations}). */
   public void setDRepDelegations(LedgerValidator.DRepDelegationView drepDelegations) {
     this.drepDelegations = drepDelegations;
+  }
+
+  /**
+   * FS-J2: the ledger state that can show itself after an epoch transition it has not folded yet
+   * (production: the {@code LedgerStateTracker}). Null leaves every leg judged against the wired
+   * views as they are, whatever its epoch, as before FS-J2.
+   *
+   * <p>The state crosses an epoch boundary only while it folds the first block of the new epoch, so
+   * a leg that starts in an epoch the state has not entered is judged before the reward payout, the
+   * pool reaping and the deposit refunds its transactions already see on chain. With this source
+   * wired, {@link #openLeg} asks it for the state after that transition and judges the leg against
+   * it (see {@link #boundaryViews}).
+   */
+  private TickedLedgerView.Source tickedLedger;
+
+  /** Wire the tickable ledger state (see {@link #tickedLedger}). */
+  public void setTickedLedger(TickedLedgerView.Source tickedLedger) {
+    this.tickedLedger = tickedLedger;
+  }
+
+  /**
+   * FS-J2, on a validator pinned at MONITOR hand-off ({@link #captureParentFork}) only: the epoch
+   * of the pinned parent, which is the epoch its pinned views hold. Empty on every other validator.
+   */
+  private OptionalLong pinnedEpoch = OptionalLong.empty();
+
+  /**
+   * FS-J2, beside {@link #pinnedEpoch}: the pools whose registration the boundary after that epoch
+   * changes (retired, or a staged re-registration activated), read when the parent was pinned.
+   */
+  private Set<String> pinnedChangedPools = Set.of();
+
+  /** Counter name for {@link #boundaryAbstained()}. */
+  public static final String BOUNDARY_ABSTAINED = "ledger_judge_boundary_abstained";
+
+  /** FS-J2: see {@link #boundaryAbstained()}. */
+  private final AtomicLong boundaryAbstained = new AtomicLong();
+
+  /**
+   * FS-J2: rule judgements this validator did NOT make, for the first leg of an epoch, because they
+   * read state the epoch transition changes and that state was not available after the transition
+   * (see {@link #boundaryViews} for each):
+   *
+   * <ul>
+   *   <li>the amount of a withdrawal from an account the boundary's governance outcome can still
+   *       credit (counted per account), and the declared treasury value while that outcome is open;
+   *   <li>a transaction with votes: it is judged against the governance state from before the
+   *       boundary, in which an action the boundary removed still reads as tabled, so a vote the
+   *       chain refuses can be accepted (never the other way round);
+   *   <li>the withdrawals-delegated rule when the boundary changes the protocol major;
+   *   <li>where no view of the state after the transition exists at all (a validator pinned at
+   *       MONITOR hand-off, or a transition that could not be run): every withdrawal amount, every
+   *       declared treasury value, and the pool VRF key ownership rule.
+   * </ul>
+   *
+   * Each is counted here and named in one log line per leg; none is a verdict. A leg that cannot be
+   * judged at all is not counted here but in blocks ({@link BranchJudgement#unjudgeable}).
+   */
+  public long boundaryAbstained() {
+    return boundaryAbstained.get();
   }
 
   // Accumulated across check() calls. Each block builds a fresh LedgerValidator, so the per-block
@@ -1087,6 +1156,18 @@ public final class BlockValidator {
               rulesForEpoch(parentEpoch),
               parentEpoch + 1,
               rulesForEpoch(parentEpoch + 1));
+      // FS-J2: the pinned views hold the parent's epoch. A leg in the next epoch reads state the
+      // transition changes, and by the time the worker judges it the live state has moved past the
+      // parent, so the state after the transition cannot be asked for then. Record what is needed
+      // to know which judgements to leave out (see boundaryViews): the epoch, and the pools whose
+      // registration the boundary changes. Reading them is a walk over the pending retirements and
+      // the staged re-registrations, a few hundred entries; it does not run the transition, which
+      // a MONITOR hand-off must not wait for.
+      TickedLedgerView.Source ledger = tickedLedger;
+      if (ledger != null) {
+        fork.pinnedEpoch = OptionalLong.of(parentEpoch);
+        fork.pinnedChangedPools = Set.copyOf(ledger.poolsChangedAtBoundary(parentEpoch + 1));
+      }
     }
     return fork;
   }
@@ -1178,11 +1259,16 @@ public final class BlockValidator {
   List<String> divergencesOver(
       Map<Transaction.Input, UtxoEntry> view, long slot, ConwayBlockBody body) {
     // A leg of one block: exactly the state the live follower judges a single block against.
-    LedgerValidator validator = openLeg(view, slot, List.of(body));
+    Leg leg = openLeg(view, slot, List.of(body));
+    if (leg.unjudgeable() != null) {
+      // No verdict can be formed. Reported as a divergence so an enforcing caller does not take a
+      // block it could not check; the text says it is not a rule failure.
+      return List.of("block: NOT JUDGED: " + leg.unjudgeable());
+    }
     try {
-      return divergencesInAccountsPass(validator, body, slot);
+      return divergencesInAccountsPass(leg.validator(), body, slot);
     } finally {
-      closeLeg(validator);
+      closeLeg(leg.validator());
     }
   }
 
@@ -1207,10 +1293,15 @@ public final class BlockValidator {
    * payout, the snapshot rotation, enactment and pool reaping (see {@link #epochLegLength}). The
    * treasury and the protocol parameters are those of the leg's epoch.
    *
+   * <p>FS-J2: a leg can START past a transition, though: its first block is the first block of an
+   * epoch the ledger state has not entered, because the state crosses the boundary only while it
+   * folds that block. The leg's parent state is then the state after the transition, and {@link
+   * #boundaryViews} supplies it.
+   *
    * @param bodies every block of the leg, so the account and certificate snapshots are resolved
    *     once for the union of what the leg touches
    */
-  private LedgerValidator openLeg(
+  private Leg openLeg(
       Map<Transaction.Input, UtxoEntry> view, long firstSlot, List<ConwayBlockBody> bodies) {
     // GOV DisallowedVoters: snapshot the live governance state once for the leg (immutable; the
     // tracker only advances after the block is persisted, so this is the parent state the leg's
@@ -1224,6 +1315,16 @@ public final class BlockValidator {
     // WS74: the parameters and major of the leg's epoch (see rulesForSlot); every block of a leg is
     // in that one epoch.
     Rules rules = rulesForSlot(firstSlot);
+    List<Transaction> transactions = new ArrayList<>();
+    for (ConwayBlockBody body : bodies) {
+      transactions.addAll(decodedTransactions(body));
+    }
+    // FS-J2: null unless the leg starts in an epoch the state behind the wired views has not
+    // entered. Then the views below are the state AFTER the transition into that epoch.
+    BoundaryViews boundary = boundaryViews(firstSlot, bodies, transactions, rules, gov);
+    if (boundary != null && boundary.unjudgeable != null) {
+      return new Leg(null, 0, boundary.unjudgeable);
+    }
     LedgerValidator validator =
         new LedgerValidator(view, rules.params(), networkId, govResolver, slotTime);
     validator.setBootstrapWitnessEnforce(bootstrapWitnessEnforce);
@@ -1234,9 +1335,12 @@ public final class BlockValidator {
     validator.setProtocolMajor(rules.major());
     // L-PRET: the POOL retirement-epoch bound resolves the current epoch from the block's own slot.
     validator.setEpochOfSlot(epochOfSlot);
-    validator.setTreasury(treasury); // ISVALID-GAPS item 1 (monitor-only on this path)
-    validator.setPoolVrfKeyHashSource(poolVrfKeyHashSource); // WS47 (monitor-only on this path)
-    validator.setDRepDelegations(drepDelegations); // ISVALID-GAPS item 2 (monitor-only)
+    // ISVALID-GAPS item 1 (monitor-only on this path)
+    validator.setTreasury(boundary != null ? boundary.treasury : treasury);
+    // WS47 (monitor-only on this path)
+    validator.setPoolVrfKeyHashSource(boundary != null ? boundary.vrf : poolVrfKeyHashSource);
+    // ISVALID-GAPS item 2 (monitor-only)
+    validator.setDRepDelegations(boundary != null ? boundary.drep : drepDelegations);
     validator.setDRepDelegatorIndex(drepDelegatorIndex); // WS11: unreg_drep clears drepDelegs
     // Finding 2: the phase-1 follow monitor validates Dijkstra RB transactions through a BARE
     // Conway validator — it has the decoded Conway projection, not the Dijkstra body, so there is
@@ -1256,17 +1360,16 @@ public final class BlockValidator {
     if (gov != null) {
       validator.setGovState(gov);
     }
-    List<Transaction> transactions = new ArrayList<>();
-    for (ConwayBlockBody body : bodies) {
-      transactions.addAll(decodedTransactions(body));
-    }
-    if (validationCertStateSource != null) {
+    if (boundary != null && boundary.certState != null) {
+      validator.setCertState(boundary.certState);
+    } else if (validationCertStateSource != null) {
       validator.setCertState(
           validationCertStateSource.snapshot(
               CertStateSource.credentialsFor(transactions),
               CertStateSource.poolIdsFor(transactions)));
     }
-    validator.setRewardAccounts(rewardAccounts); // #204 — see setRewardAccounts
+    // #204 — see setRewardAccounts
+    validator.setRewardAccounts(boundary != null ? boundary.accounts : rewardAccounts);
     // #204: one reward-account instant for the whole leg, overlaid so each transaction is judged
     // against what the earlier ones did, in this block and in the blocks before it. The validator
     // folds a transaction's drains and registrations in as it accepts it, so a transaction bean
@@ -1274,7 +1377,419 @@ public final class BlockValidator {
     // transaction, exactly as the UTxO side already cascades when a rejected transaction produces
     // no outputs.
     validator.beginAccountsPass(transactions);
-    return validator;
+    return new Leg(validator, boundary == null ? 0 : boundary.abstained, null);
+  }
+
+  /**
+   * An opened leg: its validator, or why it cannot be judged.
+   *
+   * @param validator the leg's validator; null when {@code unjudgeable} is set
+   * @param abstained rule judgements the epoch boundary before the leg kept from being made (see
+   *     {@link #boundaryAbstained()})
+   * @param unjudgeable non-null when no verdict can be formed for the leg at all
+   */
+  private record Leg(LedgerValidator validator, int abstained, String unjudgeable) {}
+
+  /** The views a leg past an unfolded epoch transition is judged against (see {@link #openLeg}). */
+  private static final class BoundaryViews {
+    RewardAccountView accounts;
+
+    /** Null: resolve the certificate state from the wired source, as for any leg. */
+    CertState certState;
+
+    LedgerValidator.TreasuryView treasury;
+    LedgerValidator.PoolVrfKeyHashSource vrf;
+    LedgerValidator.DRepDelegationView drep;
+    int abstained;
+    String unjudgeable;
+  }
+
+  /** The epoch the state behind the wired views has folded into, when that is known. */
+  private OptionalLong stateEpoch() {
+    if (pinnedEpoch.isPresent()) {
+      return pinnedEpoch;
+    }
+    TickedLedgerView.Source ledger = tickedLedger;
+    return ledger == null ? OptionalLong.empty() : OptionalLong.of(ledger.currentEpoch());
+  }
+
+  /** The protocol major of {@code epoch}, from the pinned rules on a pinned validator. */
+  private int majorOfEpoch(long epoch) {
+    Map<Long, Rules> captured = capturedRules;
+    if (captured != null) {
+      Rules pinned = captured.get(epoch);
+      return pinned != null ? pinned.major() : liveRules().major();
+    }
+    return rulesForEpoch(epoch).major();
+  }
+
+  /**
+   * FS-J2: the base views for a leg that starts in an epoch the state has not entered, or null when
+   * the leg is in the state's epoch (or nothing says which epoch the state is in: no slot → epoch
+   * map, or no {@link #tickedLedger}).
+   *
+   * <p>Upstream ticks the ledger to the block's slot before it judges the block. bean's ledger
+   * state crosses the boundary inside the fold of the first block of the new epoch, so before that
+   * fold it still holds the old epoch: the reward balances before the payout, the pools the
+   * boundary retires, the old treasury. A withdrawal, in the first block of an epoch, of a reward
+   * paid at the boundary was reported as {@code IncompleteWithdrawals} although the chain accepts
+   * it; under an enforcing judge that refuses a canonical block.
+   *
+   * <p><b>With a view of the state after the transition</b> (a synchronous judge on the live state:
+   * {@link TickedLedgerView.Source#tickedView} runs the fold's own transition and undoes it), the
+   * leg is judged against:
+   *
+   * <ul>
+   *   <li>the reward accounts after the payout, the pool-deposit refunds and the expired
+   *       proposal-deposit returns;
+   *   <li>the certificate state after the pool reaping and the activation of staged
+   *       re-registrations (so a pool the boundary retired registers as a new pool, with a
+   *       deposit), and the VRF ownership after them;
+   *   <li>the treasury of the new epoch.
+   * </ul>
+   *
+   * It abstains, counted and logged, on what the view does not settle: the transition is run
+   * without the boundary's governance outcome (see {@link TickedLedgerView}). So the amount of a
+   * withdrawal from an account that outcome can still credit (the deposit-return account of a
+   * pending proposal, the target of a tabled treasury withdrawal) is not judged, and neither is a
+   * declared treasury value while any proposal is pending. The amount is left out by handing the
+   * validator, as that account's balance, the sum of what the leg's chain-valid transactions
+   * withdraw from it (see {@link #saturatingSum}): every withdrawal the chain can hold then passes
+   * the amount test, whichever of the two withdrawal rules it is judged under, and the account's
+   * registration is still judged.
+   *
+   * <p><b>Without one</b> (a validator pinned at MONITOR hand-off: the worker judges after the tip
+   * has moved; or the transition could not be run), nothing after the transition is known, and the
+   * judge abstains on everything that reads it: every withdrawal amount (registration is still
+   * judged; the transition creates and removes no account), the treasury value, the VRF ownership
+   * rule. A leg that registers a pool whose registration the boundary changes (it retires, or its
+   * staged re-registration becomes the active one) is not judged at all: whether that registration
+   * pays a deposit, and which VRF key the pool holds, depend on the transition, and the validator
+   * cannot leave out one transaction's value conservation.
+   *
+   * <p><b>In both cases</b> two things stay as the old epoch holds them, because the transition
+   * that changes them is not this ledger state's: the governance state (a vote in the leg on an
+   * action the boundary removed is accepted; counted) and the DRep delegations, which a boundary
+   * changes only when it changes the protocol major (then the withdrawals-delegated rule is left
+   * out for the leg; counted).
+   */
+  private BoundaryViews boundaryViews(
+      long firstSlot,
+      List<ConwayBlockBody> bodies,
+      List<Transaction> transactions,
+      Rules rules,
+      GovState gov) {
+    java.util.function.LongUnaryOperator epochs = epochOfSlot;
+    OptionalLong held = stateEpoch();
+    if (epochs == null || held.isEmpty() || held.getAsLong() < 0) {
+      return null;
+    }
+    long stateEpoch = held.getAsLong();
+    long legEpoch = epochs.applyAsLong(firstSlot);
+    if (legEpoch <= stateEpoch) {
+      return null;
+    }
+    // What the leg touches. The withdrawal union is over every decoded transaction, as the account
+    // pass builds it; the declared amounts, the votes and the declared treasury values are of the
+    // chain-valid transactions only, the ones those rules run on.
+    Set<Credential> withdrawing = new LinkedHashSet<>();
+    Map<Credential, Long> declaredTotals = new LinkedHashMap<>();
+    List<TickedLedgerView.VrfQuery> vrfQueries = new ArrayList<>();
+    int votes = 0;
+    int treasuryDeclared = 0;
+    int keyWithdrawals = 0;
+    for (ConwayBlockBody body : bodies) {
+      for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+        if (!bt.decoded()) {
+          continue;
+        }
+        Transaction tx = bt.tx();
+        boolean keyWithdrawal = false;
+        for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
+          Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
+          if (c == null) {
+            continue;
+          }
+          withdrawing.add(c);
+          if (bt.valid()) {
+            declaredTotals.merge(c, Math.max(0L, w.coin()), BlockValidator::saturatingSum);
+            keyWithdrawal |= !c.isScript();
+          }
+        }
+        for (Cert cert : tx.certificates().certs()) {
+          if (cert instanceof Cert.PoolRegister registration) {
+            vrfQueries.add(
+                new TickedLedgerView.VrfQuery(
+                    HEX.formatHex(registration.vrfKeyHash()),
+                    HEX.formatHex(registration.poolId())));
+          }
+        }
+        if (bt.valid()) {
+          votes += tx.governance().votes().isEmpty() ? 0 : 1;
+          treasuryDeclared += tx.currentTreasuryValuePresent() ? 1 : 0;
+          keyWithdrawals += keyWithdrawal ? 1 : 0;
+        }
+      }
+    }
+    Set<Credential> certCredentials = CertStateSource.credentialsFor(transactions);
+    Set<String> poolIds = CertStateSource.poolIdsFor(transactions);
+
+    BoundaryViews b = new BoundaryViews();
+    List<String> notJudged = new ArrayList<>();
+    TickedLedgerView.Source ledger = pinnedEpoch.isPresent() ? null : tickedLedger;
+    long tickStarted = System.nanoTime();
+    TickedLedgerView ticked =
+        ledger == null
+            ? null
+            : ledger
+                .tickedView(
+                    new TickedLedgerView.Request(
+                        firstSlot,
+                        Era.forProtocolMajor(rules.major())
+                            .filter(e -> e == Era.DIJKSTRA)
+                            .isPresent(),
+                        withdrawing,
+                        certCredentials,
+                        poolIds,
+                        vrfQueries))
+                .filter(t -> t.epoch() == legEpoch)
+                .orElse(null);
+    if (ledger != null) {
+      // Once per boundary a synchronous judge crosses: says which state the leg was judged
+      // against, and what the second run of the transition cost.
+      LOG.log(
+          System.Logger.Level.INFO,
+          "ledger judge: the leg at slot "
+              + firstSlot
+              + " starts epoch "
+              + legEpoch
+              + " and the ledger state is in epoch "
+              + stateEpoch
+              + ": "
+              + (ticked != null
+                  ? "judged against the state after the epoch transition (the fold's own"
+                      + " transition, run and undone in "
+                      + (System.nanoTime() - tickStarted) / 1_000_000
+                      + " ms; "
+                      + withdrawing.size()
+                      + " reward account(s) and "
+                      + poolIds.size()
+                      + " pool(s) read from it)"
+                  : "the state after the epoch transition could not be shown; what reads it is"
+                      + " not judged"));
+    }
+    Map<Credential, Long> balances;
+    RewardAccountView.Accounts base;
+    Set<Credential> amountUnknown;
+    if (ticked != null) {
+      base = ticked.accounts();
+      amountUnknown = new LinkedHashSet<>();
+      boolean treasurySettled = true;
+      if (ticked.governanceInputs()) {
+        amountUnknown.addAll(ticked.governancePendingAccounts());
+        if (gov == null) {
+          // The targets of the tabled treasury withdrawals cannot be read: any account may be one.
+          amountUnknown.addAll(withdrawing);
+          treasurySettled = false;
+        } else {
+          for (Governance.ProposalProcedure proposal : gov.tabledProposals().values()) {
+            addCredential(amountUnknown, proposal.rewardAccount());
+            if (proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals paid) {
+              for (byte[] target : paid.rewardAccounts()) {
+                addCredential(amountUnknown, target);
+              }
+            }
+          }
+          treasurySettled =
+              ticked.governancePendingAccounts().isEmpty() && gov.tabledProposals().isEmpty();
+        }
+      }
+      b.certState = ticked.certState();
+      long epoch = ticked.epoch();
+      OptionalLong settled = treasurySettled ? ticked.treasury() : OptionalLong.empty();
+      b.treasury =
+          treasury == null ? null : asked -> asked == epoch ? settled : OptionalLong.empty();
+      if (treasury != null && !treasurySettled && treasuryDeclared > 0) {
+        b.abstained += treasuryDeclared;
+        notJudged.add(
+            treasuryDeclared
+                + " declared treasury value(s) (a proposal is pending, and what the boundary enacts"
+                + " moves the treasury)");
+      }
+      Map<TickedLedgerView.VrfQuery, Optional<String>> owners = ticked.vrfOwners();
+      b.vrf =
+          poolVrfKeyHashSource == null
+              ? null
+              : (vrfHex, poolIdHex) ->
+                  owners.getOrDefault(
+                      new TickedLedgerView.VrfQuery(vrfHex, poolIdHex), Optional.empty());
+    } else {
+      Set<String> changed =
+          pinnedEpoch.isPresent()
+              ? (legEpoch == stateEpoch + 1 ? pinnedChangedPools : null)
+              : ledger != null ? ledger.poolsChangedAtBoundary(legEpoch) : null;
+      if (!poolIds.isEmpty() && (changed == null || !Collections.disjoint(changed, poolIds))) {
+        b.unjudgeable =
+            "the leg at slot "
+                + firstSlot
+                + " starts in epoch "
+                + legEpoch
+                + ", the state it would be judged against is in epoch "
+                + stateEpoch
+                + " and cannot be shown after the transition, and the leg registers a pool whose"
+                + " registration that transition changes (it retires, or its staged re-registration"
+                + " becomes the active one): whether the registration pays a deposit, and which VRF"
+                + " key the pool holds, are not known";
+        noteUnjudgeable(b.unjudgeable);
+        return b;
+      }
+      base =
+          rewardAccounts == null || withdrawing.isEmpty()
+              ? null
+              : rewardAccounts.lookup(withdrawing);
+      amountUnknown = withdrawing;
+      // The wired treasury holds another epoch and answers empty for this one on its own; said
+      // here so that this does not rest on the wired view's manners.
+      b.treasury = treasury == null ? null : asked -> OptionalLong.empty();
+      if (treasury != null && treasuryDeclared > 0) {
+        b.abstained += treasuryDeclared;
+        notJudged.add(treasuryDeclared + " declared treasury value(s)");
+      }
+      b.vrf = null;
+      if (poolVrfKeyHashSource != null && !vrfQueries.isEmpty()) {
+        b.abstained += vrfQueries.size();
+        notJudged.add(vrfQueries.size() + " pool VRF key ownership check(s)");
+      }
+    }
+    if (base == null) {
+      b.accounts = rewardAccounts;
+    } else {
+      balances = new HashMap<>(base.registeredBalances());
+      int amounts = 0;
+      for (Map.Entry<Credential, Long> declared : declaredTotals.entrySet()) {
+        Credential c = declared.getKey();
+        if (amountUnknown.contains(c) && balances.containsKey(c)) {
+          balances.put(c, declared.getValue());
+          amounts++;
+        }
+      }
+      b.accounts =
+          fixedAccounts(new RewardAccountView.Accounts(base.queried(), balances, base.version()));
+      if (amounts > 0) {
+        b.abstained += amounts;
+        notJudged.add(
+            amounts
+                + " withdrawal amount(s)"
+                + (ticked != null
+                    ? " (the account can still be credited by what the boundary enacts: a returned"
+                        + " proposal deposit or a treasury withdrawal)"
+                    : " (the reward payout of the boundary is not in the state judged against)"));
+      }
+    }
+    b.drep = drepDelegations;
+    if (drepDelegations != null && majorOfEpoch(stateEpoch) != rules.major()) {
+      b.drep = null;
+      if (keyWithdrawals > 0) {
+        b.abstained += keyWithdrawals;
+        notJudged.add(
+            keyWithdrawals
+                + " withdrawals-delegated check(s) (the boundary changes the protocol major, and"
+                + " with it the DRep delegations)");
+      }
+    }
+    if (gov != null && votes > 0) {
+      b.abstained += votes;
+      notJudged.add(
+          votes
+              + " transaction(s) with votes (an action the boundary removed still reads as"
+              + " tabled)");
+    }
+    if (b.abstained > 0) {
+      boundaryAbstained.addAndGet(b.abstained);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          BOUNDARY_ABSTAINED
+              + " "
+              + b.abstained
+              + " in the leg at slot "
+              + firstSlot
+              + ", the first leg of epoch "
+              + legEpoch
+              + " judged before the fold has crossed into it (state in epoch "
+              + stateEpoch
+              + (ticked != null ? ", judged against the state after the transition" : "")
+              + "): "
+              + String.join("; ", notJudged)
+              + ". Not judged, not a divergence.");
+    }
+    return b;
+  }
+
+  /**
+   * FS-J2: the balance that stands in for one a judge cannot know (see {@link #boundaryViews}): the
+   * sum of what the leg's chain-valid transactions withdraw from the account, built with this as
+   * the merge function.
+   *
+   * <p>Why the sum and not the first amount. In the account overlay this judge runs on ({@code
+   * RewardAccountView.Overlay}) no transaction credits a reward account, so along a chain the
+   * network accepted the true balance only falls, and each withdrawal either takes all of what is
+   * left (the drain rule) or at most what is left (Dijkstra's rule for a transaction outside the
+   * legacy Plutus mode, {@code LedgerValidator.withdrawalRule}). After a drain every later
+   * withdrawal from the account is zero, so the sum from any point on is exactly what a drain at
+   * that point must take; and a withdrawal under the other rule never exceeds the sum from its own
+   * point on. Standing in the sum therefore passes every sequence the chain can hold, under either
+   * rule and under either overlay arithmetic (emptied, or reduced by the amount). The first amount
+   * alone does not: two partial withdrawals from one account in one leg would leave the second
+   * judged against zero.
+   *
+   * <p>Saturates instead of wrapping, and ignores an amount of 2^63 or more (it reads negative): no
+   * balance can hold it, and the transaction that declares it fails value conservation.
+   */
+  private static long saturatingSum(long total, long coin) {
+    if (coin <= 0) {
+      return total;
+    }
+    long sum = total + coin;
+    return sum < total ? Long.MAX_VALUE : sum;
+  }
+
+  private static void addCredential(Set<Credential> into, byte[] rewardAccount) {
+    Credential c = Addresses.rewardAccountCredential(rewardAccount);
+    if (c != null) {
+      into.add(c);
+    }
+  }
+
+  private void noteUnjudgeable(String why) {
+    LOG.log(System.Logger.Level.WARNING, "⚠ ledger judge: NOT JUDGED: " + why);
+  }
+
+  /**
+   * A reward-account view that answers from one resolved batch. A credential outside the batch is
+   * not covered, which the withdrawal rule reports loudly rather than reading as unregistered.
+   */
+  private static RewardAccountView fixedAccounts(RewardAccountView.Accounts resolved) {
+    return new RewardAccountView() {
+      @Override
+      public Accounts lookup(Collection<Credential> credentials) {
+        Set<Credential> queried = new LinkedHashSet<>();
+        Map<Credential, Long> registered = new HashMap<>();
+        for (Credential c : credentials) {
+          if (c != null && resolved.covers(c)) {
+            queried.add(c);
+            if (resolved.isRegistered(c)) {
+              registered.put(c, resolved.balanceOf(c));
+            }
+          }
+        }
+        return new Accounts(queried, registered, resolved.version());
+      }
+
+      @Override
+      public long accountsVersion() {
+        return resolved.version();
+      }
+    };
   }
 
   /** Close a leg opened by {@link #openLeg}: end its account pass and fold its monitor counters. */
@@ -1367,8 +1882,11 @@ public final class BlockValidator {
     if (branch.isEmpty()) {
       return all;
     }
-    LedgerValidator validator =
-        openLeg(threaded, branch.get(0).slot(), bodiesOf(branch, legLength));
+    Leg leg = openLeg(threaded, branch.get(0).slot(), bodiesOf(branch, legLength));
+    if (leg.unjudgeable() != null) {
+      throw new IllegalStateException("branch cannot be judged: " + leg.unjudgeable());
+    }
+    LedgerValidator validator = leg.validator();
     try {
       for (BranchBlock b : branch) {
         for (String d : divergencesInAccountsPass(validator, b.body(), b.slot())) {
@@ -1401,8 +1919,23 @@ public final class BlockValidator {
   /**
    * A branch's phase-1 AND phase-2 divergences, kept apart because their postures differ ({@code
    * enforce} vs {@link #phase2Enforce}). Each entry is prefixed with its block's slot.
+   *
+   * @param pastBoundary trailing blocks not judged: those past the first epoch boundary inside the
+   *     branch (FS-J1), or the whole branch when {@code unjudgeable} is set
+   * @param boundaryAbstained FS-J2: rule judgements left out for the leg because it is the first
+   *     leg of an epoch the judged-against state has not entered ({@link
+   *     BlockValidator#boundaryAbstained()})
+   * @param unjudgeable FS-J2: non-null when no verdict could be formed for the leg at all (a judge
+   *     without a view of the state after the transition, on a leg that registers a pool whose
+   *     registration the transition changes); the text says why. The lists are then empty and are
+   *     not a verdict
    */
-  public record BranchJudgement(List<String> phase1, List<String> phase2, int pastBoundary) {
+  public record BranchJudgement(
+      List<String> phase1,
+      List<String> phase2,
+      int pastBoundary,
+      int boundaryAbstained,
+      String unjudgeable) {
     public BranchJudgement {
       phase1 = List.copyOf(phase1);
       phase2 = List.copyOf(phase2);
@@ -1411,6 +1944,15 @@ public final class BlockValidator {
     /** A judgement that left no block unjudged for lying past an epoch boundary. */
     public BranchJudgement(List<String> phase1, List<String> phase2) {
       this(phase1, phase2, 0);
+    }
+
+    /**
+     * A judgement with {@code pastBoundary} trailing blocks unjudged, no rule judgement left out
+     * for an epoch boundary before its leg (FS-J2, {@link BlockValidator#boundaryAbstained()}), and
+     * a leg that could be judged.
+     */
+    public BranchJudgement(List<String> phase1, List<String> phase2, int pastBoundary) {
+      this(phase1, phase2, pastBoundary, 0, null);
     }
 
     public boolean clean() {
@@ -1501,6 +2043,8 @@ public final class BlockValidator {
     List<String> phase2 = new ArrayList<>();
     int legLength = epochLegLength(branch);
     int judgedCount = 0;
+    int abstained = 0;
+    String unjudgeable = null;
     LedgerValidator validator = null;
     try {
       for (int i = 0; i < legLength; i++) {
@@ -1518,7 +2062,16 @@ public final class BlockValidator {
         if (validator == null) {
           // Opened at the first block actually judged, after the staleness check above, so a pin
           // that has gone stale is never read to build the leg.
-          validator = openLeg(threaded, b.slot(), bodiesOf(branch, legLength));
+          Leg leg = openLeg(threaded, b.slot(), bodiesOf(branch, legLength));
+          if (leg.unjudgeable() != null) {
+            // FS-J2: no verdict can be formed for this leg. Nothing of it counts as judged,
+            // the phase-2 result of its first block included.
+            unjudgeable = leg.unjudgeable();
+            phase2.clear();
+            break;
+          }
+          validator = leg.validator();
+          abstained = leg.abstained();
         }
         for (String d : divergencesInAccountsPass(validator, b.body(), b.slot())) {
           phase1.add(where(b) + ": " + d);
@@ -1534,8 +2087,13 @@ public final class BlockValidator {
         closeLeg(validator);
       }
     }
+    if (unjudgeable != null) {
+      return new StaleAwareJudgement(
+          new BranchJudgement(phase1, phase2, branch.size(), 0, unjudgeable), 0);
+    }
     return new StaleAwareJudgement(
-        new BranchJudgement(phase1, phase2, branch.size() - legLength), judgedCount);
+        new BranchJudgement(phase1, phase2, branch.size() - legLength, abstained, null),
+        judgedCount);
   }
 
   private static int redeemerCount(ConwayBlockBody body) {

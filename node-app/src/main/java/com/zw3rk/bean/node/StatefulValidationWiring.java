@@ -145,6 +145,9 @@ public final class StatefulValidationWiring {
         blockValidator.setCertHistory(ledgerStateTracker::certStateAt);
         blockValidator.requireValidationCertState();
         blockValidator.setPoolVrfKeyHashSource(ledgerStateTracker::poolVrfKeyHashOwner);
+        // FS-J2: the first block of an epoch is judged against the state after the transition into
+        // that epoch, which this tracker applies only while it folds that block.
+        blockValidator.setTickedLedger(ledgerStateTracker);
       }
     } else {
       LOG.log(
