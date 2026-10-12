@@ -87,6 +87,11 @@ final class ParityFixtures {
    * transaction is left out (the removed-transaction variants).
    */
   static List<byte[]> chain(int n, Set<Integer> omitSpend) {
+    return chain(n, omitSpend, SLOT_STEP);
+  }
+
+  /** As above, {@code step} slots apart. */
+  static List<byte[]> chain(int n, Set<Integer> omitSpend, long step) {
     byte[] poolId = SyntheticConwayChain.filled(28, 0xAA);
     byte[] cred = SyntheticConwayChain.filled(28, 0x55);
     byte[] funding = bodyWithOutput(baseAddress(0x55), 100L);
@@ -95,7 +100,7 @@ final class ParityFixtures {
     List<byte[]> blocks = new ArrayList<>();
     for (int i = 0; i < n; i++) {
       long blockNo = SnapshotBootFixture.BLOCK_NO + 1 + i;
-      long slot = SnapshotBootFixture.SLOT + SLOT_STEP * (i + 1);
+      long slot = SnapshotBootFixture.SLOT + step * (i + 1);
       byte[] block;
       if (i == 0) {
         block =
@@ -122,15 +127,33 @@ final class ParityFixtures {
     return blocks;
   }
 
+  /**
+   * A block whose header commits to its real body: the declared body hash and size are the ones
+   * {@code FetchedBlockVerifier} recomputes, so the chain store accepts the block when it settles
+   * it into the immutable store (a chain longer than k). The signatures stay fake.
+   */
   private static byte[] block(long blockNo, long slot, byte[] prevHash, byte[]... txBodies) {
+    byte[] draft =
+        blockWith(blockNo, slot, prevHash, SyntheticConwayChain.filled(32, 0xEE), 1, txBodies);
+    BlockView view = BlockView.decode(draft);
+    return blockWith(
+        blockNo, slot, prevHash, view.computedBodyHash(), view.committedBodySize(), txBodies);
+  }
+
+  private static byte[] blockWith(
+      long blockNo,
+      long slot,
+      byte[] prevHash,
+      byte[] bodyHash,
+      long bodySize,
+      byte[]... txBodies) {
     CborWriter b =
         new CborWriter()
             .writeArrayHeader(2)
             .writeUInt(BlockView.CONWAY_BLOCK)
             .writeArrayHeader(5)
             .writeEncoded(
-                SyntheticConwayChain.header(
-                    blockNo, slot, prevHash, 0x30 + (int) (blockNo % 200), ISSUER, 3))
+                header(blockNo, slot, prevHash, 0x30 + (int) (blockNo % 200), bodyHash, bodySize))
             .writeArrayHeader(txBodies.length);
     for (byte[] body : txBodies) {
       b.writeEncoded(body);
@@ -140,6 +163,34 @@ final class ParityFixtures {
       b.writeMapHeader(0);
     }
     return b.writeMapHeader(0).writeArrayHeader(0).toByteArray();
+  }
+
+  /** {@code SyntheticConwayChain.header} with the body commitment filled in. */
+  private static byte[] header(
+      long blockNo, long slot, byte[] prevHash, int vrf, byte[] bodyHash, long bodySize) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeArrayHeader(10)
+        .writeUInt(blockNo)
+        .writeUInt(slot)
+        .writeBytes(prevHash)
+        .writeBytes(ISSUER)
+        .writeBytes(SyntheticConwayChain.filled(32, 0x22))
+        .writeArrayHeader(2)
+        .writeBytes(SyntheticConwayChain.filled(64, vrf))
+        .writeBytes(SyntheticConwayChain.filled(80, 0x44))
+        .writeUInt(bodySize)
+        .writeBytes(bodyHash)
+        .writeArrayHeader(4)
+        .writeBytes(SyntheticConwayChain.filled(32, 0x55))
+        .writeUInt(3)
+        .writeUInt(0)
+        .writeBytes(SyntheticConwayChain.filled(64, 0x66))
+        .writeArrayHeader(2)
+        .writeUInt(9)
+        .writeUInt(0)
+        .writeBytes(SyntheticConwayChain.filled(448, 0x77))
+        .toByteArray();
   }
 
   private static byte[] delegationBody(byte[] staker, byte[] poolId) {

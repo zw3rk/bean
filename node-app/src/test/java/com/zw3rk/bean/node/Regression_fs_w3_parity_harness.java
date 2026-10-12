@@ -161,6 +161,37 @@ final class Regression_fs_w3_parity_harness {
     assertEquals(List.of(), diff(conventional, stage));
   }
 
+  // ── the settled ledger checkpoint and the pulser sidecar (R4, digest item 4) ──
+
+  @Test
+  void theSettledLedgerCheckpointIsEqualOverAChainLongerThanK(@TempDir Path dir) throws Exception {
+    // The settled checkpoint sits at the tip minus k (preview: 432), so the chain must be longer
+    // than k, and the tail deeper than k for the settled tip to be past the handoff block.
+    List<byte[]> blocks = ParityFixtures.chain(520, Set.of(), 100);
+    String saved = System.getProperty("cardano.bean.ledger.checkpoint");
+    System.setProperty("cardano.bean.ledger.checkpoint", "true");
+    try {
+      Plan conventional = Plan.of(Driver.CONVENTIONAL, false, 480, 400).withSettledDigest(true);
+      Plan stage = Plan.of(Driver.STAGE, false, 480, 400).withSettledDigest(true);
+      Outcome a = run(sub(dir, "a"), blocks, conventional);
+      Outcome b = run(sub(dir, "b"), blocks, stage);
+      assertEquals(List.of(), diff(a, b));
+      var items = b.compared().items();
+      assertEquals("true", items.get("end.settled.written"), items.toString());
+      assertTrue(
+          items.get("end.settled.sigma.sha256").length() == 64, "the settled sigma is hashed");
+      assertTrue(
+          items.get("end.settled.gov.sha256").length() == 64, "the settled governance is hashed");
+      assertTrue(items.containsKey("end.settled.pulser.sha256"));
+    } finally {
+      if (saved == null) {
+        System.clearProperty("cardano.bean.ledger.checkpoint");
+      } else {
+        System.setProperty("cardano.bean.ledger.checkpoint", saved);
+      }
+    }
+  }
+
   // ── fault variants: the stage stops before the bad block and equals the conventional state ──
 
   /**
