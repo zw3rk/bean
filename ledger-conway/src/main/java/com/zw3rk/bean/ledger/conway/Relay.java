@@ -159,7 +159,7 @@ public sealed interface Relay permits Relay.Address, Relay.Host, Relay.Srv {
    * 0xFFFF_FFFF} into {@code -1} — the <em>nil</em> sentinel this method returns — so a malformed
    * port silently became "not dialable" instead of a reject.
    */
-  private static int readOptPort(CborReader r) {
+  static int readOptPort(CborReader r) {
     if (r.peekMajorType() == 7) {
       r.readNull();
       return -1;

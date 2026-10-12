@@ -179,7 +179,7 @@ final class ConwayOutputCodec {
       // The datum hash is hash32 (exactly 32 bytes); cardano-node's Hash decoder rejects any other
       // length (never truncates — the Poison-Piggy class). Found by the tx-fuzzer.
       if (datumHash.length != 32) {
-        throw new IllegalStateException(
+        throw new TxFieldRefused(
             "output datum hash must be 32 bytes (hash32), got " + datumHash.length);
       }
       RecordFraming.end(r, arity, 2);
@@ -399,26 +399,44 @@ final class ConwayOutputCodec {
           0);
     }
     // legacy array form: [address, value, ?datum_hash] — the optional 3rd element is a datum hash.
+    // oldTxOut (Babbage/TxOut.hs:559-582 at a8202cd7f3, :568 at d93c6546) reads 2 or 3 terms,
+    // definite or indefinite, the third a DataHash of 32 bytes; "Wrong number of terms in TxOut"
+    // and "Excess terms in TxOut" fail the decode of the block. A stored output (atRest) is read
+    // as it stands: nothing here throws on data bean already holds.
     long len = r.readArrayHeader();
+    if (!atRest && len >= 0 && (len < 2 || len > 3)) {
+      throw new TxFieldRefused("legacy output has " + len + " terms, expected 2 or 3");
+    }
     byte[] address = bytes(r.readByteString());
     byte[] rawValue = bytes(r.readRawItem());
     Transaction.Value value =
         decodeValue(new CborReader(MemorySegment.ofArray(rawValue)), preConway);
     Transaction.Output.OutputDatum datum = null;
     if (len < 0) {
-      // Indefinite: upstream's oldTxOut (Babbage/TxOut.hs:546-583, a8202cd7f3) reads the datum hash
-      // iff decodeBreakOr finds no break after the value, then needs the break to close the array.
+      // Indefinite: upstream reads the datum hash iff decodeBreakOr finds no break after the
+      // value, then needs the break to close the array.
       if (!r.tryReadBreak()) {
-        datum = new Transaction.Output.OutputDatum(bytes(r.readByteString()), null);
-        RecordFraming.end(r, len, 3);
+        datum = new Transaction.Output.OutputDatum(legacyDatumHash(r, atRest), null);
+        if (atRest) {
+          RecordFraming.end(r, len, 3);
+        } else if (!r.tryReadBreak()) {
+          throw new TxFieldRefused("legacy output has more than 3 terms");
+        }
       }
     } else if (len > 2) {
-      datum = new Transaction.Output.OutputDatum(bytes(r.readByteString()), null);
+      datum = new Transaction.Output.OutputDatum(legacyDatumHash(r, atRest), null);
       for (long i = 3; i < len; i++) {
-        r.skipValue();
+        r.skipValue(); // only a stored output reaches here with more than 3 terms
       }
     }
     return new Transaction.Output(address, value, 0, rawValue.length, null, null, null, datum, 0);
+  }
+
+  /** The third term of a legacy output: a 32-byte {@code DataHash}; any size for a stored one. */
+  private static byte[] legacyDatumHash(CborReader r, boolean atRest) {
+    return atRest
+        ? bytes(r.readByteString())
+        : ConwayCbor.readHash(r, 32, "legacy output datum hash");
   }
 
   /**
@@ -488,7 +506,7 @@ final class ConwayOutputCodec {
           // rejects at decode (the wrong-length-hash / Poison-Piggy class). Era-invariant, so it
           // also holds for the multi-era replay path.
           if (policyId.length != 28) {
-            throw new IllegalStateException(
+            throw new TxFieldRefused(
                 "multiasset policy_id must be 28 bytes (hash28), got " + policyId.length);
           }
           long[] assetCount = {0};
@@ -499,7 +517,7 @@ final class ConwayOutputCodec {
                 // asset_name = bytes .size (0..32); a longer name is off-grammar (the ledger
                 // rejects it). Found by the tx-fuzzer (lode/research/fuzzing/).
                 if (assetName.length > 32) {
-                  throw new IllegalStateException(
+                  throw new TxFieldRefused(
                       "multiasset asset_name must be at most 32 bytes, got " + assetName.length);
                 }
                 BigInteger amount = r.readBigInteger();

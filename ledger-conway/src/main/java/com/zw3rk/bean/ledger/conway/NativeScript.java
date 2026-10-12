@@ -145,6 +145,14 @@ public sealed interface NativeScript {
   }
 
   /**
+   * Decode a witness-set native script, refusing a key hash that is not 28 bytes. See {@link
+   * NativeScriptDecoder#decodeChecked}.
+   */
+  static NativeScript decodeChecked(byte[] scriptCbor) {
+    return NativeScriptDecoder.decodeChecked(new CborReader(MemorySegment.ofArray(scriptCbor)));
+  }
+
+  /**
    * Decode a native script from a reader positioned at its {@code [tag, ...]} array. Delegates to
    * the iterative {@link NativeScriptDecoder} so a deeply-nested {@code script_all}/{@code
    * script_any} cannot StackOverflow the decoder (CBOR-DEPTH) — the recursive form blew the stack

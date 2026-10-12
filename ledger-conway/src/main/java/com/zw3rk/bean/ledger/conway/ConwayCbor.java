@@ -214,6 +214,60 @@ final class ConwayCbor {
   }
 
   /**
+   * Read a fixed-size hash byte string, refusing any other length with {@link TxFieldRefused}.
+   * cardano-ledger decodes every hash through {@code PackedBytes n} ({@code decCBOR >>=
+   * packByteString}), which fails unless the size is exactly {@code n} ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:547-553} at {@code
+   * a8202cd7f3}); it never truncates (the over-length pool-id class). {@code size} is 28 for key,
+   * script and pool hashes, 32 for transaction ids, data hashes and anchor data hashes, 4 and 16
+   * for IP addresses.
+   */
+  static byte[] readHash(CborReader r, int size, String what) {
+    byte[] h = CborSegments.bytes(r.readByteString());
+    if (h.length != size) {
+      throw new TxFieldRefused(what + " must be " + size + " bytes (got " + h.length + ")");
+    }
+    return h;
+  }
+
+  /**
+   * Read a text string of at most {@code maxBytes} UTF-8 bytes ({@code textSizeN} counts bytes).
+   * The {@code Url} and {@code DnsName} types are bounded at 128 from decoder version 9 and at 64
+   * below ({@code Cardano/Ledger/BaseTypes.hs:645-661, :679-698} at {@code a8202cd7f3}).
+   */
+  static String readBoundedText(CborReader r, int maxBytes, String what) {
+    if (r.peekMajorType() != 3) {
+      throw new TxFieldRefused(what + " must be a text string");
+    }
+    String text = r.readTextString();
+    int bytes = text.getBytes(StandardCharsets.UTF_8).length;
+    if (bytes > maxBytes) {
+      throw new TxFieldRefused(
+          what + " must be at most " + maxBytes + " bytes (got " + bytes + ")");
+    }
+    return text;
+  }
+
+  /**
+   * Read a {@code Word16}: a port or an input index. A value above 65535 is refused with {@link
+   * TxFieldRefused}, whole 64-bit argument compared (a large uint never aliases a small one). The
+   * sigma fold's relay reader ({@code Relay}) applies the same domain.
+   */
+  static int readWord16(CborReader r, String what) {
+    long v = r.readUInt();
+    if (Long.compareUnsigned(v, 0xFFFFL) > 0) {
+      throw new TxFieldRefused(
+          what + " must be at most 65535 (got " + Long.toUnsignedString(v) + ")");
+    }
+    return (int) v;
+  }
+
+  /** The {@code Url} / {@code DnsName} bound: 128 bytes from decoder version 9, 64 below. */
+  static int textBound(boolean preConway) {
+    return preConway ? 64 : 128;
+  }
+
+  /**
    * Read a governance/DRep {@code anchor = [anchor_url, anchor_data_hash]} — the pointer at the
    * off-chain metadata document, shared by {@code ConwayTx}'s certificates and {@code
    * Governance}'s proposals, votes and constitution.
@@ -227,13 +281,27 @@ final class ConwayCbor {
    * by committed fixtures. Keeping the axis explicit preserves both behaviours exactly while the
    * array read, the url decode and the hash copy stop being written twice.
    *
-   * <p>Neither copy checked the array arity (upstream's {@code decodeRecordNamed "Anchor"} does),
-   * and this one does not either: de-duplicating is not the place to change what bean accepts.
+   * <p>{@link AnchorUrl#TEXT} is the verdict reader: it applies every rule of the Haskell type
+   * ({@code Anchor <$> decCBOR <*> decCBOR}, {@code BaseTypes.hs:991-1012} at {@code a8202cd7f3}) —
+   * a record of exactly two fields, a {@code Url} of text with at most 128 bytes ({@code
+   * :679-686}), a 32-byte {@code SafeHash}. {@link AnchorUrl#TEXT_OR_BYTES} is the archive reader
+   * and stays as lenient as it was: stored governance metadata is read, never gated.
    */
   static Cert.Anchor readAnchor(CborReader r, AnchorUrl urlEncoding) {
+    if (urlEncoding == AnchorUrl.TEXT) {
+      if (r.peekMajorType() != 4) {
+        throw new TxFieldRefused("anchor must be a [url, data_hash] record");
+      }
+      StrictCborReader sr = new StrictCborReader(r);
+      boolean indef = sr.readRecordHeader(2); // [anchor_url, anchor_data_hash]
+      String url = readBoundedText(r, textBound(false), "anchor url");
+      byte[] hash = readHash(r, 32, "anchor data hash");
+      sr.readRecordEnd(indef);
+      return new Cert.Anchor(url, hash);
+    }
     r.readArrayHeader(); // [anchor_url, anchor_data_hash]
     String url =
-        urlEncoding == AnchorUrl.TEXT_OR_BYTES && r.peekMajorType() != 3
+        r.peekMajorType() != 3
             ? new String(CborSegments.bytes(r.readByteString()), StandardCharsets.UTF_8)
             : r.readTextString();
     return new Cert.Anchor(url, CborSegments.bytes(r.readByteString()));

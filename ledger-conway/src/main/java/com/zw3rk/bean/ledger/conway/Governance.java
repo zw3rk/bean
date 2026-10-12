@@ -311,11 +311,51 @@ public final class Governance {
   // ---- decoders ------------------------------------------------------------------------------
 
   /**
+   * How strictly a reader applies the rules of the Haskell types. {@link #VERDICT} is the verdict
+   * of {@code ConwayTx.decodeBody}: wire transactions, mempool admission and block bodies. It reads
+   * an anchor as {@link ConwayCbor.AnchorUrl#TEXT} (a {@code Url} is text of at most 128 bytes, a
+   * 32-byte data hash, an exact record), refuses a {@code nil} proposal or constitution anchor
+   * ({@code Procedures.hs:559-571, :1036-1046} at {@code a8202cd7f3}), reads the guardrail and
+   * constitution script hashes as 28-byte {@code ScriptHash}es ({@code :932-946}) and bounds the
+   * hard-fork protocol version by the era's decoder version. {@link #LENIENT} is every other reader
+   * (the sigma and governance folds, the metadata archive, the ledger snapshot): it re-reads what
+   * the verdict has admitted, or stored data, so it takes the widest form of each field and never
+   * throws on a value the verdict reader or a stock node could have stored.
+   *
+   * @param verdict true for the verdict reader
+   * @param maxHardForkMajor the largest major version of a {@code hard_fork_initiation}: Conway 12,
+   *     Dijkstra 13 ({@code BaseTypes.hs:212, :253-263}; {@code Binary/Version.hs:63, :111-115});
+   *     ignored when not {@code verdict}
+   */
+  record Rules(boolean verdict, long maxHardForkMajor) {
+
+    /** Archive, fold and snapshot readers. */
+    static final Rules LENIENT = new Rules(false, 0);
+
+    /**
+     * The verdict reader of a transaction decoded at {@code decoderVersion} (9 Conway, 12
+     * Dijkstra).
+     */
+    static Rules verdict(int decoderVersion) {
+      return new Rules(true, decoderVersion >= 12 ? 13 : 12);
+    }
+
+    ConwayCbor.AnchorUrl urlEncoding() {
+      return verdict ? ConwayCbor.AnchorUrl.TEXT : ConwayCbor.AnchorUrl.TEXT_OR_BYTES;
+    }
+  }
+
+  /**
    * Extract the governance (proposal_procedures key 20 + voting_procedures key 19) from a raw
    * Conway {@code transaction_body}, ignoring all other keys. The wire is preserved for hashing
    * elsewhere; this only reads the two governance keys.
    */
   public static TxGovernance fromTxBody(byte[] rawTxBody) {
+    return fromTxBody(rawTxBody, Rules.LENIENT);
+  }
+
+  /** As {@link #fromTxBody(byte[])}, under {@code rules}. */
+  static TxGovernance fromTxBody(byte[] rawTxBody, Rules rules) {
     CborReader r =
         new CborReader(
             MemorySegment.ofArray(TxPartGrammar.normalize(rawTxBody, TxPartGrammar.Part.BODY)));
@@ -331,11 +371,11 @@ public final class Governance {
           long key = r.readUInt();
           switch ((int) key) {
             case 19 -> {
-              VotingProcedures vp = decodeVotingProceduresWithAnchors(r);
+              VotingProcedures vp = decodeVotingProceduresWithAnchors(r, rules);
               acc.votes = vp.votes();
               acc.voteAnchors = vp.anchors();
             }
-            case 20 -> acc.proposals = decodeProposalProcedures(r);
+            case 20 -> acc.proposals = decodeProposalProcedures(r, rules);
             default -> r.skipValue();
           }
         });
@@ -344,8 +384,12 @@ public final class Governance {
 
   /** Decode {@code proposal_procedures = nonempty_oset<proposal_procedure>} (tx body key 20). */
   public static List<ProposalProcedure> decodeProposalProcedures(CborReader r) {
+    return decodeProposalProcedures(r, Rules.LENIENT);
+  }
+
+  private static List<ProposalProcedure> decodeProposalProcedures(CborReader r, Rules rules) {
     List<ProposalProcedure> out = new ArrayList<>();
-    forEachSetItem(r, () -> out.add(decodeProposalProcedure(r)));
+    forEachSetItem(r, () -> out.add(decodeProposalProcedure(r, rules)));
     return out;
   }
 
@@ -367,6 +411,7 @@ public final class Governance {
    * when the tx tables no proposals.
    */
   public static TxGovernanceWithRaw fromTxBodyWithRaw(byte[] rawTxBody) {
+    Rules rules = Rules.LENIENT;
     CborReader r =
         new CborReader(
             MemorySegment.ofArray(TxPartGrammar.normalize(rawTxBody, TxPartGrammar.Part.BODY)));
@@ -383,7 +428,7 @@ public final class Governance {
           long key = r.readUInt();
           switch ((int) key) {
             case 19 -> {
-              VotingProcedures vp = decodeVotingProceduresWithAnchors(r);
+              VotingProcedures vp = decodeVotingProceduresWithAnchors(r, rules);
               acc.votes = vp.votes();
               acc.voteAnchors = vp.anchors();
             }
@@ -398,7 +443,7 @@ public final class Governance {
                     raw.add(CborSegments.bytes(item));
                     typed.add(
                         decodeProposalProcedure(
-                            new CborReader(item))); // re-read the captured bytes
+                            new CborReader(item), rules)); // re-read the captured bytes
                   });
               acc.proposals = typed;
               acc.rawProcedures = raw;
@@ -416,6 +461,10 @@ public final class Governance {
    * gasProposalProcedure} field of a snapshot {@code GovActionState}.
    */
   public static ProposalProcedure decodeProposalProcedure(CborReader r) {
+    return decodeProposalProcedure(r, Rules.LENIENT);
+  }
+
+  private static ProposalProcedure decodeProposalProcedure(CborReader r, Rules rules) {
     // decodeRecordNamed "ProposalProcedure" (const 4) (Procedures.hs:559-571, a8202cd7f3). Below
     // decoder version 12 upstream reads this record as RecD (header, break, then the fields), so
     // only the definite and the header-first form are valid there; TxPartGrammar refuses the
@@ -425,8 +474,9 @@ public final class Governance {
     boolean indef = sr.readRecordHeader(4); // [deposit, reward_account, gov_action, anchor]
     long deposit = r.readUInt();
     byte[] rewardAccount = CborSegments.bytes(r.readByteString());
-    GovAction action = decodeGovAction(r);
-    Cert.Anchor anchor = readAnchorOrNil(r); // [url, data_hash] / nil — the proposal's rationale
+    GovAction action = decodeGovAction(r, rules);
+    // The proposal's rationale: [url, data_hash], not optional upstream (Procedures.hs:559-571)
+    Cert.Anchor anchor = rules.verdict() ? readAnchor(r, rules) : readAnchorOrNil(r, rules);
     sr.readRecordEnd(indef);
     return new ProposalProcedure(deposit, rewardAccount, action, Optional.ofNullable(anchor));
   }
@@ -447,6 +497,10 @@ public final class Governance {
 
   /** As {@link #decodeVotingProcedures}, also capturing each vote's optional metadata anchor. */
   public static VotingProcedures decodeVotingProceduresWithAnchors(CborReader r) {
+    return decodeVotingProceduresWithAnchors(r, Rules.LENIENT);
+  }
+
+  private static VotingProcedures decodeVotingProceduresWithAnchors(CborReader r, Rules rules) {
     Map<Voter, Map<GovActionId, Vote>> out = new LinkedHashMap<>();
     Map<Voter, Map<GovActionId, Cert.Anchor>> anchors = new LinkedHashMap<>();
     StrictCborReader sr = new StrictCborReader(r);
@@ -464,7 +518,8 @@ public final class Governance {
                 // decoder version 12, like the proposal procedure above (the walk gates it).
                 boolean indef = sr.readRecordHeader(2); // voting_procedure = [vote, anchor/nil]
                 Vote vote = Vote.of(r.readUInt());
-                Cert.Anchor anchor = readAnchorOrNil(r);
+                Cert.Anchor anchor =
+                    readAnchorOrNil(r, rules); // anchor / nil (Procedures.hs:487-497)
                 sr.readRecordEnd(indef);
                 votes.put(id, vote);
                 if (anchor != null) {
@@ -479,7 +534,7 @@ public final class Governance {
     return new VotingProcedures(out, anchors);
   }
 
-  private static GovAction decodeGovAction(CborReader r) {
+  private static GovAction decodeGovAction(CborReader r, Rules rules) {
     long n = r.readArrayHeader(); // [discriminant, ...fields]
     long tag = r.readUInt();
     if (tag < 0 || tag > 6) {
@@ -491,7 +546,7 @@ public final class Governance {
       case 0 -> {
         Optional<GovActionId> prev = readOptGovActionId(r);
         byte[] ppUpdate = CborSegments.bytes(r.readRawItem()); // protocol_param_update (raw map)
-        Optional<byte[]> guardrail = readOptBytes(r);
+        Optional<byte[]> guardrail = readOptScriptHash(r, rules);
         read += 3;
         action = new GovAction.ParameterChange(prev, ppUpdate, guardrail);
       }
@@ -501,13 +556,14 @@ public final class Governance {
         // Group.hs:33-35).
         StrictCborReader sr = new StrictCborReader(r);
         boolean indef = sr.readRecordHeader(2); // protocol_version = [major, minor]
-        ProtocolVersion pv = new ProtocolVersion(r.readUInt(), r.readUInt());
+        ProtocolVersion pv = readProtocolVersion(r, rules);
         sr.readRecordEnd(indef);
         read += 2;
         action = new GovAction.HardForkInitiation(prev, pv);
       }
       case 2 -> {
-        action = decodeTreasuryWithdrawals(r); // {* reward_account => coin}, then guardrail/nil
+        action =
+            decodeTreasuryWithdrawals(r, rules); // {* reward_account => coin}, then guardrail/nil
         read += 2;
       }
       case 3 -> {
@@ -548,8 +604,9 @@ public final class Governance {
         // version 12 (the walk gates it), so this reader sees only admitted parts.
         StrictCborReader sr = new StrictCborReader(r);
         boolean indef = sr.readRecordHeader(2); // constitution = [anchor, scripthash/nil]
-        Cert.Anchor anchor = readAnchorOrNil(r); // the constitution document (Plutus drops it)
-        Optional<byte[]> scriptHash = readOptBytes(r);
+        // the constitution document (Plutus drops it); not optional upstream
+        Cert.Anchor anchor = rules.verdict() ? readAnchor(r, rules) : readAnchorOrNil(r, rules);
+        Optional<byte[]> scriptHash = readOptScriptHash(r, rules);
         sr.readRecordEnd(indef);
         read += 2;
         action = new GovAction.NewConstitution(prev, scriptHash, Optional.ofNullable(anchor));
@@ -569,7 +626,8 @@ public final class Governance {
    * (keeping per-account coins for the B5b Plutus encoding) followed by the {@code
    * guardrails_script_hash/nil}.
    */
-  private static GovAction.TreasuryWithdrawals decodeTreasuryWithdrawals(CborReader r) {
+  private static GovAction.TreasuryWithdrawals decodeTreasuryWithdrawals(
+      CborReader r, Rules rules) {
     List<byte[]> accounts = new ArrayList<>();
     List<Long> coins = new ArrayList<>();
     // Unsigned, unbounded accumulation (A-HIGH-13): a coin is a uint64 and upstream's Coin is an
@@ -581,11 +639,8 @@ public final class Governance {
     forEachMapEntry(
         r,
         () -> {
-          byte[] acct = CborSegments.bytes(r.readByteString()); // reward_account (key)
-          if (acct.length != 29) {
-            throw new IllegalStateException(
-                "treasury withdrawal reward_account must be 29 bytes, got " + acct.length);
-          }
+          byte[] acct =
+              ConwayCbor.readHash(r, 29, "treasury withdrawal reward_account"); // reward_account
           if (!seen.add(HexFormat.of().formatHex(acct))) {
             throw new IllegalStateException(
                 "duplicate reward account in treasury withdrawals map (Conway maps enforce no"
@@ -596,7 +651,7 @@ public final class Governance {
           coins.add(coin);
           total[0] = total[0].add(ValueConservation.u64(coin));
         });
-    Optional<byte[]> guardrail = readOptBytes(r);
+    Optional<byte[]> guardrail = readOptScriptHash(r, rules);
     return new GovAction.TreasuryWithdrawals(accounts, coins, total[0], guardrail);
   }
 
@@ -606,10 +661,7 @@ public final class Governance {
       throw new IllegalStateException("voter must be a 2-element array, got " + n);
     }
     Role role = Role.of(r.readUInt());
-    byte[] hash = CborSegments.bytes(r.readByteString());
-    if (hash.length != 28) {
-      throw new IllegalStateException("voter hash must be 28 bytes, got " + hash.length);
-    }
+    byte[] hash = ConwayCbor.readHash(r, 28, "voter hash");
     if (n < 0 && !r.tryReadBreak()) {
       throw new IllegalStateException("voter array carries excess terms");
     }
@@ -665,19 +717,12 @@ public final class Governance {
     if (n >= 0 && n != 2) {
       throw new IllegalStateException("gov_action_id must be a 2-element array, got " + n);
     }
-    byte[] txId = CborSegments.bytes(r.readByteString());
-    if (txId.length != 32) {
-      throw new IllegalStateException(
-          "governance action transaction id must be 32 bytes, got " + txId.length);
-    }
-    long index = r.readUInt();
-    if (index < 0 || index > 0xffff) {
-      throw new IllegalStateException("governance action index exceeds uint16: " + index);
-    }
+    byte[] txId = ConwayCbor.readHash(r, 32, "governance action transaction id");
+    int index = ConwayCbor.readWord16(r, "governance action index"); // GovActionIx = Word16
     if (n < 0 && !r.tryReadBreak()) {
       throw new IllegalStateException("gov_action_id array carries excess terms");
     }
-    return new GovActionId(txId, (int) index);
+    return new GovActionId(txId, index);
   }
 
   /** {@code gov_action_id / nil}. */
@@ -689,25 +734,61 @@ public final class Governance {
     return Optional.of(decodeGovActionId(r));
   }
 
-  /** A {@code bytes / nil} field (e.g. guardrails_script_hash). */
-  private static Optional<byte[]> readOptBytes(CborReader r) {
+  /**
+   * A {@code script_hash / nil} field (the guardrails script, the constitution script): a {@code
+   * ScriptHash} is 28 bytes ({@code Procedures.hs:932-946, :1036-1046}; {@code DecCBOR.hs:547-553}
+   * at {@code a8202cd7f3}). Read as it stands by the lenient readers.
+   */
+  private static Optional<byte[]> readOptScriptHash(CborReader r, Rules rules) {
     if (r.peekMajorType() == 7) {
       r.readNull();
       return Optional.empty();
     }
-    return Optional.of(CborSegments.bytes(r.readByteString()));
+    return Optional.of(
+        rules.verdict()
+            ? ConwayCbor.readHash(r, 28, "guardrails/constitution script hash")
+            : CborSegments.bytes(r.readByteString()));
+  }
+
+  /**
+   * A {@code hard_fork_initiation} protocol version {@code [major, minor]}: the major is at most
+   * {@link Rules#maxHardForkMajor()} and the minor a {@code Word32} (verdict reader only).
+   */
+  private static ProtocolVersion readProtocolVersion(CborReader r, Rules rules) {
+    long major = r.readUInt();
+    long minor = r.readUInt();
+    if (rules.verdict()) {
+      if (Long.compareUnsigned(major, rules.maxHardForkMajor()) > 0) {
+        throw new TxFieldRefused(
+            "hard fork major version must be at most "
+                + rules.maxHardForkMajor()
+                + " (got "
+                + Long.toUnsignedString(major)
+                + ")");
+      }
+      if (Long.compareUnsigned(minor, 0xFFFF_FFFFL) > 0) {
+        throw new TxFieldRefused(
+            "hard fork minor version must be a Word32 (got " + Long.toUnsignedString(minor) + ")");
+      }
+    }
+    return new ProtocolVersion(major, minor);
+  }
+
+  /** {@code anchor} that is not optional. @see ConwayCbor#readAnchor */
+  private static Cert.Anchor readAnchor(CborReader r, Rules rules) {
+    return ConwayCbor.readAnchor(r, rules.urlEncoding());
   }
 
   /**
    * {@code anchor / nil} — {@code null} when nil — captured for the metadata archive.
    *
-   * <p>{@link ConwayCbor.AnchorUrl#TEXT_OR_BYTES}: the url is a {@code tstr} on-chain, but this
-   * decoder tolerates a byte-string encoding (decoded as UTF-8) rather than crash the fold, because
-   * a governance anchor is archive metadata rather than consensus state (bean's decode-leniency
-   * policy). The certificate path in {@code ConwayTx} uses the canonical {@link
-   * ConwayCbor.AnchorUrl#TEXT} instead — see {@link ConwayCbor#readAnchor} for why the two differ.
+   * <p>The archive reader takes {@link ConwayCbor.AnchorUrl#TEXT_OR_BYTES}: the url is a {@code
+   * tstr} on-chain, but this decoder tolerates a byte-string encoding (decoded as UTF-8) rather
+   * than crash the fold, because a governance anchor is archive metadata rather than consensus
+   * state (bean's decode-leniency policy). The verdict reader is {@link ConwayCbor.AnchorUrl#TEXT}
+   * — see {@link ConwayCbor#readAnchor} and {@link Rules}.
    */
-  private static Cert.Anchor readAnchorOrNil(CborReader r) {
-    return ConwayCbor.readAnchorOrNil(r, ConwayCbor.AnchorUrl.TEXT_OR_BYTES);
+  private static Cert.Anchor readAnchorOrNil(CborReader r, Rules rules) {
+    return ConwayCbor.readAnchorOrNil(r, rules.urlEncoding());
   }
 }

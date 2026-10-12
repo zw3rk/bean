@@ -241,9 +241,18 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
   private static BlockTransaction pairAtMajor(
       byte[] bodyBytes, byte[] witnessBytes, byte[] auxBytes, boolean valid, int protocolMajor) {
     try {
-      Transaction tx = ConwayTx.decodeBody(bodyBytes, protocolMajor < 9);
+      Transaction tx =
+          ConwayTx.decodeBody(
+              bodyBytes,
+              protocolMajor < 9,
+              ConwayTx.BodyLevel.TOP_LEVEL,
+              com.zw3rk.bean.cbor.TxEnvelope.decoderVersionFor(protocolMajor));
       WitnessSet witnessSet = ConwayTx.decodeWitnessSet(witnessBytes, protocolMajor);
       return new BlockTransaction(tx, bodyBytes, witnessSet, witnessBytes, auxBytes, valid);
+    } catch (TxFieldRefused refused) {
+      // A field outside the size or range its Haskell type admits fails the decode of the whole
+      // block there (DecCBOR.hs:547-553), so it is not contained: the block is refused.
+      throw refused;
     } catch (RuntimeException refused) {
       return undecodable(bodyBytes, witnessBytes, auxBytes, valid, refused);
     }

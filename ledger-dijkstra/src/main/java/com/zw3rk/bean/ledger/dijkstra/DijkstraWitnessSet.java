@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.dijkstra;
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.ledger.conway.TxFieldRefused;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -97,7 +98,7 @@ public final class DijkstraWitnessSet {
         i++;
         long key = r.readUInt();
         if (key == KEY_NATIVE_SCRIPTS) {
-          requireGuard |= scanNativeScripts(r);
+          requireGuard |= scanNativeScripts(r, false);
         } else if (key == KEY_REDEEMERS) {
           if (scanRedeemers(r)) {
             return Novelty.GUARDING_REDEEMER; // Plutus guard — the stronger (phase-2) deferral
@@ -118,7 +119,7 @@ public final class DijkstraWitnessSet {
    * ({@code 1}/{@code 2}) and {@code script_n_of_k} ({@code 3}) with an explicit work-stack
    * (CBOR-DEPTH: no recursion), skips leaf payloads, and reports tag 6.
    */
-  private static boolean scanNativeScripts(CborReader r) {
+  private static boolean scanNativeScripts(CborReader r, boolean checkSizes) {
     if (r.peekMajorType() == 6) {
       r.readTag(); // optional 258 set tag
     }
@@ -130,7 +131,7 @@ public final class DijkstraWitnessSet {
     // set's remaining keys (e.g. a following redeemers key 5). We only OR the per-script result.
     while (indef ? !r.tryReadBreak() : i < count) {
       i++;
-      found |= scanOneNativeScript(r);
+      found |= scanOneNativeScript(r, checkSizes);
     }
     return found;
   }
@@ -146,7 +147,7 @@ public final class DijkstraWitnessSet {
    * work stack is one open container: {@code {sub-scripts still to read (-1: indefinite), head
    * indefinite}}.
    */
-  private static boolean scanOneNativeScript(CborReader r) {
+  private static boolean scanOneNativeScript(CborReader r, boolean checkSizes) {
     boolean found = false;
     Deque<long[]> open = new ArrayDeque<>();
     boolean readHead = true;
@@ -158,10 +159,18 @@ public final class DijkstraWitnessSet {
       long tag = r.readUInt();
       boolean container = false;
       if (tag == NATIVE_SCRIPT_REQUIRE_GUARD_TAG) {
-        r.skipValue(); // script_require_guard = [6, credential] — consume the credential
+        if (checkSizes) {
+          readCredential(r);
+        } else {
+          r.skipValue(); // script_require_guard = [6, credential] — consume the credential
+        }
         found = true;
       } else if (tag == 0) {
-        r.skipValue(); // script_pubkey = [0, addr_keyhash]
+        if (checkSizes) {
+          requireSize(r, 28, "native script key hash");
+        } else {
+          r.skipValue(); // script_pubkey = [0, addr_keyhash]
+        }
       } else if (tag == 1 || tag == 2 || tag == 3) {
         if (tag == 3) {
           r.readInt(); // threshold n is int64 (script_n_of_k CDDL); readUInt would reject a legal
@@ -201,6 +210,62 @@ public final class DijkstraWitnessSet {
       }
     }
     return found;
+  }
+
+  /**
+   * The fixed sizes of a witness set that carries a Dijkstra novelty, which the typed Conway decode
+   * cannot read and the validator defers: a vkey witness key of 32 bytes and signature of 64
+   * ({@code WitVKey.hs:106-109}), a native script key hash of 28 ({@code Allegra/Scripts.hs:
+   * 236-245}) and a guard credential {@code [0 / 1, hash28]} ({@code Dijkstra/Scripts.hs:291-315},
+   * {@code Credential.hs:327-339}); the sizes are those of {@code PackedBytes n}, {@code
+   * DecCBOR.hs:547-553}, at {@code d93c6546}. Throws {@link TxFieldRefused} on the first wrong
+   * size, so the deferral cannot hide a witness set the Haskell decoder fails.
+   */
+  public static void requireFixedSizes(byte[] rawWitnessSet) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawWitnessSet));
+    long n = r.readMapHeader();
+    boolean indef = n < 0;
+    long i = 0;
+    while (indef ? !r.tryReadBreak() : i < n) {
+      i++;
+      long key = r.readUInt();
+      if (key == 0) {
+        if (r.peekMajorType() == 6) {
+          r.readTag(); // optional 258 set tag
+        }
+        long count = r.readArrayHeader();
+        for (long j = 0; count < 0 ? !r.tryReadBreak() : j < count; j++) {
+          StrictCborReader sr = new StrictCborReader(r);
+          boolean witnessIndef = sr.readRecordHeader(2); // [vkey, signature]
+          requireSize(r, 32, "vkey witness key");
+          requireSize(r, 64, "vkey witness signature");
+          sr.readRecordEnd(witnessIndef);
+        }
+      } else if (key == KEY_NATIVE_SCRIPTS) {
+        scanNativeScripts(r, true);
+      } else {
+        r.skipValue();
+      }
+    }
+  }
+
+  /** {@code credential = [0 / 1, hash28]}, either spelling. */
+  private static void readCredential(CborReader r) {
+    StrictCborReader sr = new StrictCborReader(r);
+    boolean indef = sr.readRecordHeader(2);
+    long kind = r.readUInt();
+    if (kind != 0 && kind != 1) {
+      throw new TxFieldRefused("guard credential type must be 0 or 1 (got " + kind + ")");
+    }
+    requireSize(r, 28, "guard credential hash");
+    sr.readRecordEnd(indef);
+  }
+
+  private static void requireSize(CborReader r, int size, String what) {
+    int got = (int) r.readByteString().byteSize();
+    if (got != size) {
+      throw new TxFieldRefused(what + " must be " + size + " bytes (got " + got + ")");
+    }
   }
 
   private static void requireBreak(CborReader r) {

@@ -138,7 +138,11 @@ public final class ConwayTx {
 
   private static DecodedTransaction decode(int protocolMajor, TxEnvelope.Parts envelope) {
     return new DecodedTransaction(
-        decodeBody(envelope.body()),
+        decodeBody(
+            envelope.body(),
+            false,
+            BodyLevel.TOP_LEVEL,
+            TxEnvelope.decoderVersionFor(protocolMajor)),
         decodeWitnessSet(envelope.witnessSet(), protocolMajor),
         envelope.body(),
         envelope.witnessSet(),
@@ -351,7 +355,9 @@ public final class ConwayTx {
             txs.add(
                 decodeBody(
                     TxPartGrammar.readPart(r, TxPartGrammar.Part.BODY, decoderVersion),
-                    preConway)));
+                    preConway,
+                    BodyLevel.TOP_LEVEL,
+                    decoderVersion)));
     return txs;
   }
 
@@ -392,9 +398,22 @@ public final class ConwayTx {
 
   /** {@link #decodeBody(byte[], boolean)} against an explicit required-field list (D-BODYREQ). */
   public static Transaction decodeBody(byte[] body, boolean preConway, BodyLevel level) {
+    return decodeBody(body, preConway, level, ConwayBlockBody.CONWAY_DECODER_VERSION);
+  }
+
+  /**
+   * As {@link #decodeBody(byte[], boolean, BodyLevel)}, for a transaction decoded at {@code
+   * decoderVersion}: 9 for every era up to Conway, 12 for Dijkstra ({@code eraProtVerLow}). It
+   * decides the one era-dependent bound of the typed fields, the largest major version of a {@code
+   * hard_fork_initiation} (Conway 12, Dijkstra 13; {@link Governance.Rules}). {@code preConway}
+   * decides the {@code Url} and {@code DnsName} bound (64 bytes before decoder version 9, else
+   * 128).
+   */
+  public static Transaction decodeBody(
+      byte[] body, boolean preConway, BodyLevel level, int decoderVersion) {
     if (BODY_DUMP_ON_FAILURE) {
       try {
-        return decodeBody0(body, preConway, level);
+        return decodeBody0(body, preConway, level, decoderVersion);
       } catch (RuntimeException failed) {
         // MEASUREMENT ONLY, failure path only. A wire shape we cannot decode stops the follow
         // dead, and the exception alone names the field but not the BYTES -- which is exactly what
@@ -416,7 +435,7 @@ public final class ConwayTx {
         throw failed;
       }
     }
-    return decodeBody0(body, preConway, level);
+    return decodeBody0(body, preConway, level, decoderVersion);
   }
 
   /** The {@code unusedRequiredKeys} verdict for one missing {@code transaction_body} field. */
@@ -439,7 +458,8 @@ public final class ConwayTx {
   private static final int BODY_DUMP_MAX_BYTES =
       Integer.getInteger("cardano.bean.ledger.bodyDumpMaxBytes", 512);
 
-  private static Transaction decodeBody0(byte[] body, boolean preConway, BodyLevel level) {
+  private static Transaction decodeBody0(
+      byte[] body, boolean preConway, BodyLevel level, int decoderVersion) {
     // WS75: read the body through TxPartGrammar.normalize (a record framed header-first, valid
     // below decoder version 12, becomes a definite one); the transaction id stays Blake2b-256 of
     // the verbatim body below.
@@ -532,7 +552,7 @@ public final class ConwayTx {
               }
               r.skipValue();
             }
-            case 7 -> r.skipValue(); // auxiliary_data_hash (validated elsewhere)
+            case 7 -> ConwayCbor.readHash(r, 32, "auxiliary_data_hash"); // SafeHash (32 bytes)
             case 8 -> { // invalid_before
               long invalidBefore = r.readUInt();
               if (invalidBefore < 0) {
@@ -550,7 +570,8 @@ public final class ConwayTx {
               validityStart[0] = invalidBefore;
             }
             case 9 -> mint[0] = ConwayOutputCodec.decodeMultiAsset(r, true, preConway); // mint/burn
-            case 11 -> r.skipValue(); // script_data_hash: checked by the UTXOW rule (L-SDH)
+            case 11 ->
+                ConwayCbor.readHash(r, 32, "script_data_hash"); // 32 bytes; UTXOW checks it (L-SDH)
             case 13 -> collateralInputs.addAll(decodeInputs(r, preConway)); // collateral inputs
             case 14 -> requiredSigners.addAll(decodeKeyHashes(r)); // required_signers
             case 15 -> { // network_id (0 testnet / 1 mainnet)
@@ -665,7 +686,9 @@ public final class ConwayTx {
     // per-tx GOV validation. Reuses Governance.fromTxBody — the same decoder GovState applies to
     // followed blocks — so it is exercised only for governance txs.
     Governance.TxGovernance governance =
-        hasGovernanceActions[0] ? Governance.fromTxBody(body) : Governance.TxGovernance.EMPTY;
+        hasGovernanceActions[0]
+            ? Governance.fromTxBody(body, Governance.Rules.verdict(decoderVersion))
+            : Governance.TxGovernance.EMPTY;
     return new Transaction(
         Blake2b.hash256(body),
         inputs,
@@ -715,7 +738,8 @@ public final class ConwayTx {
         r,
         () -> {
           if (r.peekMajorType() != 4) {
-            hashes.add(bytes(r.readByteString())); // bare addr_keyhash
+            hashes.add(
+                ConwayCbor.readHash(r, 28, "required_signers key hash")); // bare addr_keyhash
             return;
           }
           // A Dijkstra guard credential: decodeRecordSum "Credential", either spelling
@@ -732,7 +756,7 @@ public final class ConwayTx {
                     + " items");
           }
           long kind = r.readUInt();
-          byte[] hash = bytes(r.readByteString());
+          byte[] hash = ConwayCbor.readHash(r, 28, "required_signers credential hash");
           RecordFraming.end(r, items, 2);
           if (kind == 0) {
             hashes.add(hash); // key credential — a real vkey-witness need
@@ -883,7 +907,7 @@ public final class ConwayTx {
             case 2 -> { // stake_delegation (to a pool): the credential authorizes
               Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
-              byte[] pool = hashOfSize(r, 28, "pool key-hash");
+              byte[] pool = ConwayCbor.readHash(r, 28, "pool key-hash");
               certs.add(new Cert.DelegStaking(c, new Cert.Delegatee.Stake(pool)));
               RecordFraming.end(r, fields, 3);
             }
@@ -897,16 +921,16 @@ public final class ConwayTx {
             case 10 -> { // stake_vote_deleg: the credential authorizes
               Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
-              byte[] pool = hashOfSize(r, 28, "pool key-hash");
+              byte[] pool = ConwayCbor.readHash(r, 28, "pool key-hash");
               Cert.DRep drep = readDRep(r);
               certs.add(new Cert.DelegStaking(c, new Cert.Delegatee.StakeVote(pool, drep)));
               RecordFraming.end(r, fields, 4);
             }
             case 3 -> { // pool_registration: the operator (cold) key and every owner authorize
               poolReg[0] = true; // poolDeposit is conditional on untracked state (see conservation)
-              byte[] operator = hashOfSize(r, 28, "pool operator key-hash");
+              byte[] operator = ConwayCbor.readHash(r, 28, "pool operator key-hash");
               witnesses.add(operator);
-              byte[] vrf = hashOfSize(r, 32, "pool vrf key-hash");
+              byte[] vrf = ConwayCbor.readHash(r, 32, "pool vrf key-hash");
               // OPTIONAL leios_key (Leios prototype-2026w30, protocol version >= 12 => Dijkstra):
               // consume it before pledge, else every later field shifts by one. This pass collects
               // witnesses only, so the captured key bytes are discarded here — the fold reader in
@@ -922,17 +946,17 @@ public final class ConwayTx {
               forEachSetItem(
                   r,
                   () -> {
-                    byte[] owner = hashOfSize(r, 28, "pool owner key-hash");
+                    byte[] owner = ConwayCbor.readHash(r, 28, "pool owner key-hash");
                     witnesses.add(owner);
                     owners.add(owner);
                   });
               List<String> relays = new ArrayList<>();
-              forEachItem(r, () -> relays.add(decodeRelay(r)));
+              forEachItem(r, () -> relays.add(decodeRelay(r, preConway)));
               certs.add(
                   new Cert.PoolRegister(
                       operator,
                       vrf,
-                      readPoolMetadata(r),
+                      readPoolMetadata(r, preConway),
                       pledge,
                       cost,
                       margin,
@@ -947,7 +971,7 @@ public final class ConwayTx {
               RecordFraming.end(r, fields, 10 + leiosKeyFields);
             }
             case 4 -> { // pool_retirement: the pool (cold) key authorizes
-              byte[] pool = hashOfSize(r, 28, "pool cold key-hash");
+              byte[] pool = ConwayCbor.readHash(r, 28, "pool cold key-hash");
               witnesses.add(pool);
               long epoch = r.readUInt();
               certs.add(new Cert.PoolRetire(pool, epoch));
@@ -1003,7 +1027,13 @@ public final class ConwayTx {
               Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
               certs.add(new Cert.UpdateDRep(c));
-              RecordFraming.endAfterSkipping(r, fields, 2, 1); // anchor (dropped)
+              // The anchor slot is anchor / nil (Conway/TxCert.hs:747-763); it is read, so its
+              // size and range are checked, and then dropped.
+              boolean hasAnchor = fields < 0 || fields - 2 >= 1;
+              if (hasAnchor) {
+                readAnchor(r);
+              }
+              RecordFraming.end(r, fields, hasAnchor ? 3 : 2);
             }
             case 14 -> { // auth_committee_hot: the cold credential authorizes
               Credential cold = readCredential(r);
@@ -1016,12 +1046,16 @@ public final class ConwayTx {
               Credential cold = readCredential(r);
               addCredWitness(cold, witnesses, scriptWitnesses);
               certs.add(new Cert.ResignColdCommittee(cold));
-              RecordFraming.endAfterSkipping(r, fields, 2, 1); // anchor (dropped)
+              boolean hasAnchor = fields < 0 || fields - 2 >= 1; // anchor / nil, read then dropped
+              if (hasAnchor) {
+                readAnchor(r);
+              }
+              RecordFraming.end(r, fields, hasAnchor ? 3 : 2);
             }
             case 11 -> { // stake_reg_deleg (to a pool): credential authorizes, then deposit
               Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
-              byte[] pool = hashOfSize(r, 28, "pool key-hash");
+              byte[] pool = ConwayCbor.readHash(r, 28, "pool key-hash");
               long deposit = r.readUInt();
               deposits[0] += deposit;
               certs.add(new Cert.RegDeleg(c, new Cert.Delegatee.Stake(pool), deposit));
@@ -1039,7 +1073,7 @@ public final class ConwayTx {
             case 13 -> { // stake_vote_reg_deleg: credential authorizes, pool, drep, then deposit
               Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
-              byte[] pool = hashOfSize(r, 28, "pool key-hash");
+              byte[] pool = ConwayCbor.readHash(r, 28, "pool key-hash");
               Cert.DRep drep = readDRep(r);
               long deposit = r.readUInt();
               deposits[0] += deposit;
@@ -1263,81 +1297,70 @@ public final class ConwayTx {
   }
 
   /**
-   * Decode one {@code relay} to a best-effort string for pool_dim's topology column — tolerating
-   * all three CDDL variants (single_host_addr / single_host_name / multi_host_name) and nil fields,
-   * and skipping any unexpected trailing shape rather than crashing the fold (decode-leniency).
+   * Decode one {@code relay} to a display string for pool_dim's topology column, with the checks
+   * the Haskell type makes. The sigma fold's reader ({@link Relay}) takes a superset of what this
+   * accepts and shares the port reader, so a relay the verdict accepts is never dropped by the
+   * fold.
    */
-  private static String decodeRelay(CborReader r) {
+  private static String decodeRelay(CborReader r, boolean preConway) {
+    // decodeRecordSum "StakePoolRelay" (State/StakePool.hs:435-449, a8202cd7f3): tags 0, 1 and 2
+    // only, of exactly 4, 3 and 2 elements. A port is a Word16, an IPv4 address 4 bytes, an IPv6
+    // address 16, a DnsName at most 128 bytes (64 before decoder version 9).
     long n = r.readArrayHeader();
     long tag = r.readUInt();
-    int read = 1;
-    boolean known = true;
+    int read;
     String relay;
+    int dnsBound = ConwayCbor.textBound(preConway);
     switch ((int) tag) {
       case 0 -> { // single_host_addr = [0, port/nil, ipv4/nil, ipv6/nil]
-        String port = readOptUintStr(r);
-        String ipv4 = readOptIpv4(r);
-        String ipv6 = readOptHexStr(r);
+        String port = readOptPort(r);
+        String ipv4 = readOptAddress(r, 4, "relay ipv4 address");
+        String ipv6 = readOptAddress(r, 16, "relay ipv6 address");
         read = 4;
         String host = ipv4 != null ? ipv4 : (ipv6 != null ? ipv6 : "");
         relay = (port == null || host.isEmpty()) ? host : host + ":" + port;
       }
       case 1 -> { // single_host_name = [1, port/nil, dns_name]
-        String port = readOptUintStr(r);
-        String dns = r.readTextString();
+        String port = readOptPort(r);
+        String dns = ConwayCbor.readBoundedText(r, dnsBound, "relay dns_name");
         read = 3;
         relay = port == null ? dns : dns + ":" + port;
       }
       case 2 -> { // multi_host_name = [2, dns_name]
-        relay = r.readTextString();
+        relay = ConwayCbor.readBoundedText(r, dnsBound, "relay dns_name");
         read = 2;
       }
-      default -> {
-        relay = "relay#" + tag;
-        known = false;
-      }
+      default -> throw new TxFieldRefused("unknown relay tag " + tag);
     }
-    if (known) {
-      RecordFraming.end(r, n, read); // decodeRecordSum "StakePoolRelay" (StakePool.hs:435-450)
-    } else if (n < 0) {
-      // upstream refuses an unknown tag (invalidKey, StakePool.hs:450); the definite spelling of an
-      // unknown tag stays tolerated (an earlier, separate leniency), the indefinite one is new
-      throw new IllegalStateException("unknown relay tag " + tag + " in an indefinite record");
-    } else {
-      RecordFraming.skipRest(r, n, read); // unknown variant: tolerated, stays aligned
+    if (n >= 0 ? n != read : !r.tryReadBreak()) {
+      throw new TxFieldRefused(
+          n >= 0
+              ? "relay " + tag + " has " + n + " elements, expected " + read
+              : "excess terms in an indefinite relay " + tag);
     }
     return relay;
   }
 
-  /** A {@code uint / nil} as a decimal string, or {@code null} when nil. */
-  private static String readOptUintStr(CborReader r) {
+  /** A {@code port / nil} as a decimal string, or {@code null} when nil. */
+  private static String readOptPort(CborReader r) {
     if (r.peekMajorType() == 7) {
       r.readNull();
       return null;
     }
-    return Long.toString(r.readUInt());
+    return Integer.toString(ConwayCbor.readWord16(r, "relay port"));
   }
 
-  /** A {@code bytes(4) / nil} IPv4 as dotted-decimal (hex if not 4 bytes), {@code null} on nil. */
-  private static String readOptIpv4(CborReader r) {
+  /** A {@code bytes(size) / nil} IP address as dotted decimal or hex, {@code null} on nil. */
+  private static String readOptAddress(CborReader r, int size, String what) {
     if (r.peekMajorType() == 7) {
       r.readNull();
       return null;
     }
-    byte[] b = bytes(r.readByteString());
-    if (b.length != 4) {
-      return HexFormat.of().formatHex(b);
+    byte[] b = ConwayCbor.readHash(r, size, what);
+    if (size == 4) {
+      return (b[0] & 0xff) + "." + (b[1] & 0xff) + "." + (b[2] & 0xff) + "." + (b[3] & 0xff);
     }
-    return (b[0] & 0xff) + "." + (b[1] & 0xff) + "." + (b[2] & 0xff) + "." + (b[3] & 0xff);
-  }
-
-  /** A {@code bytes / nil} as lower-case hex (IPv6), {@code null} on nil. */
-  private static String readOptHexStr(CborReader r) {
-    if (r.peekMajorType() == 7) {
-      r.readNull();
-      return null;
-    }
-    return HexFormat.of().formatHex(bytes(r.readByteString()));
+    return HexFormat.of().formatHex(b);
   }
 
   /**
@@ -1345,7 +1368,7 @@ public final class ConwayTx {
    * metadata pointer SMASH resolves. {@code null} (the pool registered without metadata) returns
    * {@code null}; otherwise the URL + its Blake2b-256 hash.
    */
-  private static Cert.PoolRegister.MetadataRef readPoolMetadata(CborReader r) {
+  private static Cert.PoolRegister.MetadataRef readPoolMetadata(CborReader r, boolean preConway) {
     if (r.peekMajorType() == 7) { // null (major type 7 simple value)
       r.readNull();
       return null;
@@ -1354,7 +1377,10 @@ public final class ConwayTx {
     // spelling.
     StrictCborReader sr = new StrictCborReader(r);
     boolean indef = sr.readRecordHeader(2); // [url, metadata_hash]
-    String url = r.readTextString();
+    // Url: text of at most 128 bytes (64 before decoder version 9); the hash is a ByteArray with no
+    // size bound at decode (State/StakePool.hs:322-325, :631-633; BaseTypes.hs:679-686).
+    String url =
+        ConwayCbor.readBoundedText(r, ConwayCbor.textBound(preConway), "pool metadata url");
     byte[] hash = bytes(r.readByteString());
     sr.readRecordEnd(indef);
     return new Cert.PoolRegister.MetadataRef(url, hash);
@@ -1715,22 +1741,6 @@ public final class ConwayTx {
 
   // ----- internals -----
 
-  /**
-   * Read a fixed-size hash byte string, rejecting any other length. cardano-node's {@code Hash}
-   * decoder fails on a wrong-length hash (it never truncates — the Nov-2025 "Poison-Piggy" mainnet
-   * partition was an over-length pool-id hash mishandled), so bean must too or it would admit and
-   * diffuse a transaction the network rejects at deserialization. {@code size} is 28 ({@code
-   * hash28}: key/script/pool hashes) or 32 ({@code hash32}: vrf key hash, ids). Found by the
-   * tx-fuzzer (lode/research/fuzzing/).
-   */
-  private static byte[] hashOfSize(CborReader r, int size, String what) {
-    byte[] h = bytes(r.readByteString());
-    if (h.length != size) {
-      throw new IllegalStateException(what + " must be " + size + " bytes (got " + h.length + ")");
-    }
-    return h;
-  }
-
   private static List<Transaction.Input> decodeInputs(CborReader r, boolean preConway) {
     List<Transaction.Input> inputs = new ArrayList<>();
     // Conway (decoder version 9+) decodes these `set<transaction_input>` fields with
@@ -1751,18 +1761,16 @@ public final class ConwayTx {
         () -> {
           // decodeRecordNamed "TxIn" (const 2), either spelling (TxIn.hs:126-131, a8202cd7f3).
           boolean indef = sr.readRecordHeader(2); // [tx_id, index]
-          byte[] txId = bytes(r.readByteString());
           // transaction_id is hash32 — exactly 32 bytes. cardano-node's Hash decoder rejects any
           // other length (it does NOT truncate); a wrong-length id is off-grammar and would never
           // resolve to a real UTxO, so reject it here rather than admit/diffuse a tx the network
           // drops at deserialization. This is the Poison-Piggy class (over-length hash mishandled);
           // found by the tx-fuzzer (lode/research/fuzzing/), regression
           // Regression_input_txid_length.
-          if (txId.length != 32) {
-            throw new IllegalStateException(
-                "transaction_id must be 32 bytes (hash32), got " + txId.length);
-          }
-          long index = r.readUInt();
+          byte[] txId = ConwayCbor.readHash(r, 32, "transaction_id");
+          // The index is a TxIx = Word16 at every decoder version at the pin (BaseTypes.hs:925-928,
+          // TxIn.hs:126-131; cardano-ledger f25728ecfd).
+          long index = ConwayCbor.readWord16(r, "transaction input index");
           sr.readRecordEnd(indef);
           if (!seen.add(HexFormat.of().formatHex(txId) + ':' + index)) {
             if (preConway) {
@@ -1813,8 +1821,10 @@ public final class ConwayTx {
                   r,
                   () -> {
                     boolean indef = sr.readRecordHeader(2);
-                    byte[] vkey = bytes(r.readByteString());
-                    byte[] signature = bytes(r.readByteString());
+                    // key and signature through decodeFixedSized: Ed25519 sizes 32 and 64
+                    // (Keys/WitVKey.hs:106-109; DecCBOR.hs:527-541)
+                    byte[] vkey = ConwayCbor.readHash(r, 32, "vkey witness key");
+                    byte[] signature = ConwayCbor.readHash(r, 64, "vkey witness signature");
                     sr.readRecordEnd(indef);
                     vkeyWitnesses.add(new WitnessSet.VkeyWitness(vkey, signature));
                   });
@@ -1826,7 +1836,7 @@ public final class ConwayTx {
                     byte[] raw = bytes(r.readRawItem());
                     nativeScripts.add(
                         new WitnessSet.NativeScriptWitness(
-                            NativeScript.hashOf(raw), NativeScript.decode(raw), raw));
+                            NativeScript.hashOf(raw), NativeScript.decodeChecked(raw), raw));
                   });
             }
             case 2 -> { // bootstrap_witness (set) — preserve every typed/malformed key-2 item.

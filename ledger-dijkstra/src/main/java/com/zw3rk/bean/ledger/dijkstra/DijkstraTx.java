@@ -26,6 +26,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxFieldRefused;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
@@ -230,9 +231,13 @@ public final class DijkstraTx {
       return Optional.of(
           ConwayTx.decodeWitnessSet(rawWitnessSet, TxEnvelope.DIJKSTRA_DECODER_VERSION));
     } catch (IllegalStateException | CborException malformedOrNovel) {
-      if (DijkstraWitnessSet.recognise(rawWitnessSet) == DijkstraWitnessSet.Novelty.NONE) {
+      if (malformedOrNovel instanceof TxFieldRefused
+          || DijkstraWitnessSet.recognise(rawWitnessSet) == DijkstraWitnessSet.Novelty.NONE) {
         throw malformedOrNovel; // genuinely malformed — not a Dijkstra novelty
       }
+      // The deferral must not hide a field the Haskell type bounds: a vkey, a signature or a key or
+      // guard credential hash of the wrong size fails the decode, novelty or not.
+      DijkstraWitnessSet.requireFixedSizes(rawWitnessSet);
       return Optional.empty(); // a recognised Dijkstra witness novelty (deferred by the validator)
     }
   }
@@ -483,7 +488,10 @@ public final class DijkstraTx {
         ConwayTx.decodeBody(
             conwayBody.toByteArray(),
             false,
-            isSubTransactionBody ? ConwayTx.BodyLevel.SUB_TRANSACTION : ConwayTx.BodyLevel.TOP_LEVEL);
+            isSubTransactionBody
+                ? ConwayTx.BodyLevel.SUB_TRANSACTION
+                : ConwayTx.BodyLevel.TOP_LEVEL,
+            TxEnvelope.DIJKSTRA_DECODER_VERSION);
 
     return new DijkstraTransaction(
         txId,

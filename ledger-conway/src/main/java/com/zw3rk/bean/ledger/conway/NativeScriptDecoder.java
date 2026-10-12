@@ -71,8 +71,27 @@ final class NativeScriptDecoder {
     }
   }
 
-  /** Decode one native script from a reader positioned at its {@code [tag, ...]} array. */
+  /**
+   * Decode one native script from a reader positioned at its {@code [tag, ...]} array. A key hash
+   * of any length is read as it stands: this is the reader for stored scripts, which are read
+   * without gating, and for reference scripts, whose content the transaction-part walk has already
+   * checked.
+   */
   static NativeScript decode(CborReader r) {
+    return decode(r, false);
+  }
+
+  /**
+   * As {@link #decode(CborReader)}, for a script that arrives on the wire in a witness set: every
+   * {@code script_pubkey} key hash must be exactly 28 bytes ({@code Allegra/Scripts.hs:236-245}
+   * reads a {@code KeyHash}, a {@code PackedBytes 28}: {@code DecCBOR.hs:547-553} at {@code
+   * a8202cd7f3}; the same at {@code d93c6546}), else {@link TxFieldRefused}.
+   */
+  static NativeScript decodeChecked(CborReader r) {
+    return decode(r, true);
+  }
+
+  private static NativeScript decode(CborReader r, boolean checkKeyHashSize) {
     Deque<Frame> stack = new ArrayDeque<>();
     stack.push(new Frame(ROOT, 0, 1, false)); // the root frame captures exactly one script
     NativeScript justBuilt = null; // a completed sub-script awaiting attachment to its parent
@@ -130,7 +149,11 @@ final class NativeScriptDecoder {
       }
       switch (tag) {
         case 0 -> {
-          justBuilt = new NativeScript.Signature(CborSegments.bytes(r.readByteString()));
+          justBuilt =
+              new NativeScript.Signature(
+                  checkKeyHashSize
+                      ? ConwayCbor.readHash(r, 28, "native script key hash")
+                      : CborSegments.bytes(r.readByteString()));
           if (headIndef) {
             requireBreak(r);
           }

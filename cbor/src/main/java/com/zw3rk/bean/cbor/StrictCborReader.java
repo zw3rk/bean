@@ -89,9 +89,11 @@ public final class StrictCborReader {
    * argument exceeds 65535 — including a large uint whose low 16 bits would alias an in-range
    * value. Throws {@link CborException} on a wrong major type or an out-of-domain value.
    *
-   * <p>Use it only where a CDDL rule genuinely says {@code .size 2}. In particular it is <b>not</b>
-   * the reader for a transaction-input index: upstream's {@code TxIn} index is far wider than 16
-   * bits, so enforcing this domain there would reject transactions cardano-node accepts.
+   * <p>Use it only where a CDDL rule genuinely says {@code .size 2}: a relay port, and also a
+   * transaction-input index. At bean's pin {@code newtype TxIx = TxIx Word16} at every decoder
+   * version ({@code BaseTypes.hs:925-928}, {@code TxIn.hs:126-131}, cardano-ledger {@code
+   * a8202cd7f3}; the {@code Word16} switch is upstream commit {@code f25728ecfd}). An earlier
+   * record that the index is a {@code Word64} matches only code from before that commit.
    */
   public int readUInt16Exact() {
     long v = reader.readUInt();
