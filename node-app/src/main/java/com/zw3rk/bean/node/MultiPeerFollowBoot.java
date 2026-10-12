@@ -352,7 +352,10 @@ final class MultiPeerFollowBoot {
       // metrics surface passes null and nothing here changes.
       java.util.concurrent.atomic.AtomicReference<MultiPeerBranchLedgerGate> ledgerGateRef,
       // #202: the header VRF-key binding posture, resolved once at boot (null ⇒ enforce).
-      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding) {
+      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding,
+      // Fast-sync plan W0: the per-phase timers of the catch-up path (off unless
+      // -Dcardano.bean.sync.timers=true).
+      com.zw3rk.bean.node.sync.SyncTimers syncTimers) {
     // The per-peer validator seed — from the snapshot (the common case) or, on a snapshot-less net
     // (magic-164/leios), from the producer's own from-genesis nonce fold + live distribution.
     final PraosNonces seedNonces;
@@ -746,6 +749,7 @@ final class MultiPeerFollowBoot {
     if (gate != null) {
       follower.setBranchLedgerValidator(gate);
     }
+    follower.setSyncTimers(syncTimers);
     // D-BSIZE: every verified fork block's declared block_body_size is judged by the same validator
     // (count-only unless -Dcardano.bean.blockBodySize.blockEnforce=true). No validator ⇒ no judge.
     if (branchBlockValidator != null) {

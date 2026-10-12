@@ -35,9 +35,13 @@ import java.util.function.Function;
  * (fast-sync plan, workstream W0, {@code lode/plan/2026-10-07-fast-sync-node-default.md}). This
  * class is the plan's timer facility. It covers the apply side: the boot replay ({@code
  * ParallelSettledReplay}, {@code SettledSinkReplay}) and the fold of one block through the composed
- * core sink, on the replay and on the follow. The follow side of W0 (header intake, body fetch, the
- * judge) adds its phases here; {@code bench/StageTimer} stays the single-peer follower's six coarse
- * stages and {@code MultiPeerGateTiming} the judge's own split.
+ * core sink, on the replay and on the follow. The catch-up side of W0 adds its phases here: the
+ * multi-peer follow ({@code follow.*}: header intake, header check, body fetch, body check, gate,
+ * reorg) and the settled catch-up stage ({@code stage.*}: fetch wait, decode, body and header
+ * check, confirm, judge, store and fold, handoff). Their call sites open a span with {@link #start}
+ * (null when off, so a site pays one test) and close it with {@link #stop}. {@code
+ * bench/StageTimer} stays the single-peer follower's six coarse stages and {@code
+ * MultiPeerGateTiming} the judge's own split.
  *
  * <p><b>What a line says.</b> One line per {@value #SAMPLE_EVERY_BLOCKS} applied blocks and one at
  * the end of a replay. Every number is a <em>marginal</em> rate: the difference of two samples of
@@ -109,7 +113,39 @@ public final class SyncTimers {
     /** The checkpoint loop: the UTxO overlay fold and checkpoint. */
     CHECKPOINT_UTXO("off.checkpoint-utxo"),
     /** The checkpoint loop: the settled σ and governance fold and the ledger checkpoint. */
-    CHECKPOINT_LEDGER("off.checkpoint-ledger");
+    CHECKPOINT_LEDGER("off.checkpoint-ledger"),
+
+    // ---- the multi-peer catch-up path (MultiPeerFollower, ChainDbReorgExecutor) ----
+    /** A ChainSync roll-forward: the header decode and the bookkeeping before the check. */
+    FOLLOW_HEADER_INTAKE("follow.header-intake"),
+    /** The fragment extend: the peer validator's header check (VRF, KES, opcert, nonce fold). */
+    FOLLOW_HEADER_CHECK("follow.header-check"),
+    /** The BlockFetch of a run of bodies, up to the last byte read (per block fetched). */
+    FOLLOW_BODY_FETCH("follow.body-fetch"),
+    /** The fetched-block check: body hash, size, strict wire (per block, on the fetch task). */
+    FOLLOW_BODY_CHECK("follow.body-check"),
+    /**
+     * The ledger gate on the chunk: the synchronous judge, or the monitor's capture of the state.
+     */
+    FOLLOW_GATE("follow.gate"),
+    /** The reorg coordinator: store and fold of the chunk. Its fold is {@link #APPLY}, inside. */
+    FOLLOW_REORG("follow.reorg"),
+
+    // ---- the settled catch-up stage (SettledCatchUpStore, SettledCatchUpBoot) ----
+    /** What the store thread waited, between two batches, for the fetch engine to hand one over. */
+    STAGE_FETCH_WAIT("stage.fetch-wait"),
+    /** The light header read, the typed header decode and the chain-link check. */
+    STAGE_DECODE("stage.decode"),
+    STAGE_BODY_CHECK("stage.body-check"),
+    STAGE_HEADER_CHECK("stage.header-check"),
+    /** The majority confirmation of the batch boundary (review R2). */
+    STAGE_CONFIRM("stage.confirm"),
+    /** The synchronous ledger judge, in legs (review R3). */
+    STAGE_JUDGE("stage.judge"),
+    /** The follower's store-then-fold. Its fold is {@link #APPLY}, inside. */
+    STAGE_STORE_FOLD("stage.store-fold"),
+    /** The handoff: the nonce checkpoint writer. Once per run. */
+    STAGE_HANDOFF("stage.handoff");
 
     private final String token;
 
@@ -137,6 +173,28 @@ public final class SyncTimers {
   /** The children of {@link Phase#GOVERNANCE}. */
   private static final Phase[] GOVERNANCE_PARTS = {
     Phase.GOV_UNDO_CAPTURE, Phase.GOV_STATE_APPLY, Phase.VOTE_DELEGATION_APPLY
+  };
+
+  /** The follow-path phases, in the order a block meets them. */
+  private static final Phase[] FOLLOW_PARTS = {
+    Phase.FOLLOW_HEADER_INTAKE,
+    Phase.FOLLOW_HEADER_CHECK,
+    Phase.FOLLOW_BODY_FETCH,
+    Phase.FOLLOW_BODY_CHECK,
+    Phase.FOLLOW_GATE,
+    Phase.FOLLOW_REORG
+  };
+
+  /** The stage phases, in the order a block meets them. */
+  private static final Phase[] STAGE_PARTS = {
+    Phase.STAGE_FETCH_WAIT,
+    Phase.STAGE_DECODE,
+    Phase.STAGE_BODY_CHECK,
+    Phase.STAGE_HEADER_CHECK,
+    Phase.STAGE_CONFIRM,
+    Phase.STAGE_JUDGE,
+    Phase.STAGE_STORE_FOLD,
+    Phase.STAGE_HANDOFF
   };
 
   private static final Phase[] OFF_THREAD = {Phase.CHECKPOINT_UTXO, Phase.CHECKPOINT_LEDGER};
@@ -171,12 +229,18 @@ public final class SyncTimers {
   /** Measurements of a phase whose thread could not report CPU time and allocation. */
   private final AtomicLongArray clockless;
 
+  /** How many blocks each phase was recorded for (a per-block phase once per block). */
+  private final AtomicLongArray units;
+
   private final AtomicLong applied = new AtomicLong();
   private final AtomicLong decoded = new AtomicLong();
   private volatile long lastSlot = -1;
 
   // ---- sampling state, written under this monitor ----
   private Sample previous;
+
+  /** The start of the open run ({@link #runStarted}), or null. */
+  private Sample runStart;
 
   /** The open replay, or null. Volatile: the replay thread reads it outside the monitor. */
   private volatile Replay replay;
@@ -190,6 +254,7 @@ public final class SyncTimers {
     this.cpu = new AtomicLongArray(n);
     this.alloc = new AtomicLongArray(n);
     this.clockless = new AtomicLongArray(n);
+    this.units = new AtomicLongArray(n);
     if (enabled) {
       this.previous = sample();
     }
@@ -332,6 +397,73 @@ public final class SyncTimers {
   /** Start a measurement on the calling thread. Only when {@link #enabled()}. */
   public Span begin() {
     return new Span();
+  }
+
+  /**
+   * Start a measurement of a catch-up phase, or return {@code null} when the timers are off: the
+   * hot path pays this one test and nothing else. Pair with {@link #stop}.
+   */
+  public Span start() {
+    return enabled ? new Span() : null;
+  }
+
+  /**
+   * End the measurement {@code span} (from {@link #start}, same thread) and attribute it to {@code
+   * phase} for {@code blocks} blocks. A {@code null} span (timers off) is ignored.
+   */
+  public void stop(Phase phase, Span span, int blocks) {
+    if (span == null) {
+      return;
+    }
+    record(phase, span.w0, span.c0, span.a0);
+    units.addAndGet(phase.ordinal(), blocks);
+  }
+
+  /**
+   * Attribute {@code wallNanos} of waiting to {@code phase} for {@code blocks} blocks. Wall time
+   * only: a wait has no CPU or allocation. No-op when off.
+   */
+  public void recordWait(Phase phase, long wallNanos, int blocks) {
+    if (!enabled) {
+      return;
+    }
+    wall.addAndGet(phase.ordinal(), wallNanos);
+    cpu.addAndGet(phase.ordinal(), 0);
+    units.addAndGet(phase.ordinal(), blocks);
+  }
+
+  /** How many blocks {@code phase} has been recorded for since the timers were created. */
+  public long recordedBlocks(Phase phase) {
+    return units.get(phase.ordinal());
+  }
+
+  /**
+   * A run of the catch-up path (a parity driver, or the stage) starts: the lines up to {@link
+   * #runEnded} cover this run alone. No-op when off.
+   */
+  public synchronized void runStarted() {
+    if (!enabled) {
+      return;
+    }
+    runStart = sample();
+    previous = runStart;
+  }
+
+  /**
+   * The run of {@link #runStarted} ended: prints the line for the blocks since the last summary
+   * line, then one line {@code label total} over the whole run. No-op when off or not started.
+   */
+  public synchronized void runEnded(String label) {
+    if (!enabled || runStart == null) {
+      return;
+    }
+    Sample end = sample();
+    if (end.applied > previous.applied) {
+      emit(line(label, previous, end));
+    }
+    emit(line(label + " total", runStart, end));
+    previous = end;
+    runStart = null;
   }
 
   /**
@@ -570,6 +702,26 @@ public final class SyncTimers {
         }
       }
       remainder(s, "apply.other", from, to, Phase.APPLY, APPLY_PARTS, blocks);
+      for (Phase p : FOLLOW_PARTS) {
+        token(s, p.token, from, to, p, blocks);
+        if (p == Phase.FOLLOW_REORG) {
+          remainder(
+              s, "follow.store", from, to, Phase.FOLLOW_REORG, new Phase[] {Phase.APPLY}, blocks);
+        }
+      }
+      for (Phase p : STAGE_PARTS) {
+        token(s, p.token, from, to, p, blocks);
+        if (p == Phase.STAGE_STORE_FOLD) {
+          remainder(
+              s,
+              "stage.store",
+              from,
+              to,
+              Phase.STAGE_STORE_FOLD,
+              new Phase[] {Phase.APPLY},
+              blocks);
+        }
+      }
       for (Phase off : OFF_THREAD) {
         long w = to.wall[off.ordinal()] - from.wall[off.ordinal()];
         if (w > 0) {
@@ -675,6 +827,9 @@ public final class SyncTimers {
         done = true;
       } finally {
         record(phase, w0, c0, a0);
+        if (done) {
+          units.incrementAndGet(phase.ordinal());
+        }
         if (done && countsBlocks) {
           blockApplied(point);
         }

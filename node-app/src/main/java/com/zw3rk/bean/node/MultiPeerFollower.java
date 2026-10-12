@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.consensus.CandidateFragment;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SelectView;
@@ -118,9 +119,22 @@ public final class MultiPeerFollower {
     this.branchLedgerValidator = gate;
   }
 
-  /** Build a reorg executor with the A1 gate already installed. */
+  /**
+   * Fast-sync plan W0: the per-phase timers of the catch-up path ({@code
+   * -Dcardano.bean.sync.timers}). {@link SyncTimers#OFF} unless the boot installs live ones; every
+   * call site then pays one boolean test.
+   */
+  private volatile SyncTimers syncTimers = SyncTimers.OFF;
+
+  /** Install the per-phase timers (see {@link #syncTimers}); null means off. */
+  public void setSyncTimers(SyncTimers timers) {
+    this.syncTimers = timers == null ? SyncTimers.OFF : timers;
+  }
+
+  /** Build a reorg executor with the A1 gate and the timers already installed. */
   private ChainDbReorgExecutor gated(ChainDbReorgExecutor executor) {
     executor.setBranchLedgerValidator(branchLedgerValidator);
+    executor.setSyncTimers(syncTimers);
     return executor;
   }
 
@@ -4434,7 +4448,10 @@ public final class MultiPeerFollower {
         return false; // re-open from origin on reconnect
       }
       case ChainSyncMessage.RollForward rollForward -> {
+        SyncTimers timers = syncTimers;
+        SyncTimers.Span intake = timers.start();
         BlockHeader header = BlockHeader.decode(rollForward.header());
+        timers.stop(SyncTimers.Phase.FOLLOW_HEADER_INTAKE, intake, 1);
         if (!header.isParsed()) {
           // Skip only eras bean does not parse (pre-Conway legacy). Conway AND Dijkstra (the
           // Leios/magic-164 ranking blocks) ARE parsed and must be adopted — gating on isConway()
@@ -4447,7 +4464,10 @@ public final class MultiPeerFollower {
         // The fragment's verifier IS this peer's validator, so a successful extend has already
         // enforce-validated the header and evolved the validator's nonce/opcert state. Bodies are
         // NOT fetched here — we buffer a run of validated headers and fetch them in one batch.
-        if (!state.fragment.extend(header)) {
+        SyncTimers.Span headerCheck = timers.start();
+        boolean extended = state.fragment.extend(header);
+        timers.stop(SyncTimers.Phase.FOLLOW_HEADER_CHECK, headerCheck, 1);
+        if (!extended) {
           // #77 follow-path fail-open: a failed extend does NOT unconditionally ban the peer. A
           // false-reject of a CANONICAL header (a bean σ/nonce bug — the tonight-outage class) is
           // served by EVERY honest peer incl. the configured seed; banning them all leaves the node
@@ -5608,9 +5628,11 @@ public final class MultiPeerFollower {
                   checkOnFetchTask(
                       session,
                       headers,
-                      session.fetchRange(
+                      timedFetchRange(
+                          session,
                           Point.at(first.slot(), first.headerHash()),
-                          Point.at(last.slot(), last.headerHash()))));
+                          Point.at(last.slot(), last.headerHash()),
+                          headers.size())));
       if (fetched.isEmpty()) {
         // #184b: no bodies at all in the budget window — a TIMEOUT/abandoned or a null fetch. This
         // is
@@ -5710,6 +5732,15 @@ public final class MultiPeerFollower {
    *
    * @param bodies what {@link PeerSession#fetchRange} returned ({@code null} ⇒ a failed fetch)
    */
+  /** {@code session.fetchRange}, attributed to {@link SyncTimers.Phase#FOLLOW_BODY_FETCH}. */
+  private List<byte[]> timedFetchRange(PeerSession session, Point from, Point to, int blocks) {
+    SyncTimers timers = syncTimers;
+    SyncTimers.Span span = timers.start();
+    List<byte[]> bodies = session.fetchRange(from, to);
+    timers.stop(SyncTimers.Phase.FOLLOW_BODY_FETCH, span, blocks);
+    return bodies;
+  }
+
   private Optional<CheckedFetch> checkOnFetchTask(
       PeerSession session, List<BlockHeader> headers, List<byte[]> bodies) {
     if (bodies == null) {
@@ -5721,6 +5752,8 @@ public final class MultiPeerFollower {
     List<FetchedBlockVerifier.VerifiedBlock> verified = new ArrayList<>(headers.size());
     for (int i = 0; i < headers.size(); i++) {
       BlockHeader h = headers.get(i);
+      SyncTimers timers = syncTimers;
+      SyncTimers.Span bodyCheck = timers.start();
       try {
         verified.add(
             verifyFetchedForkBlock(
@@ -5729,6 +5762,7 @@ public final class MultiPeerFollower {
                 maxBlockBodySize.getAsLong(), // AR4-02: receive-side body-size ceiling
                 blockBodySizeJudge,
                 StrictWireValidation.enforcementConfigured()));
+        timers.stop(SyncTimers.Phase.FOLLOW_BODY_CHECK, bodyCheck, 1);
       } catch (Throwable failed) {
         PeerThreadFailures.connectionFailed(
             FETCHED_BODY_CHECK_ROLE, peerLabelOf(session), failed, session);

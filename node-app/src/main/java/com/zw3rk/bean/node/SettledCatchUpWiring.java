@@ -207,6 +207,50 @@ public final class SettledCatchUpWiring {
         v -> {});
   }
 
+  /** As the VRF-key-binding overload, with the per-phase timers of fast-sync plan W0. */
+  public static SettledCatchUpBoot.Deps multiPeer(
+      List<String> peers,
+      NetworkTarget target,
+      String network,
+      byte[] snapshotStateBytes,
+      Point snapshotPoint,
+      PraosParams praos,
+      ChainDb chainDb,
+      Path dbDir,
+      BlockSink coreSink,
+      BlockValidator blockValidator,
+      AnchoredBranchLedger ancestors,
+      boolean producing,
+      BooleanSupplier running,
+      LiveEpochNonce liveEpochNonce,
+      PoolDistributionSource liveDistribution,
+      SnapshotNodeQueryState snapshotQueryState,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding,
+      com.zw3rk.bean.node.sync.SyncTimers timers) {
+    return multiPeer(
+        peers,
+        target,
+        network,
+        snapshotStateBytes,
+        snapshotPoint,
+        praos,
+        chainDb,
+        dbDir,
+        coreSink,
+        blockValidator,
+        ancestors,
+        producing,
+        running,
+        liveEpochNonce,
+        liveDistribution,
+        snapshotQueryState,
+        shelleyGenesis,
+        vrfKeyBinding,
+        v -> {},
+        timers);
+  }
+
   /**
    * As above, and {@code validatorObserver} is handed the header validator the stage's checks use:
    * the parity harness digests its nonce tuple. The node passes none.
@@ -231,6 +275,54 @@ public final class SettledCatchUpWiring {
       Optional<ShelleyGenesis> shelleyGenesis,
       com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding,
       java.util.function.Consumer<PeerHeaderValidator> validatorObserver) {
+    return multiPeer(
+        peers,
+        target,
+        network,
+        snapshotStateBytes,
+        snapshotPoint,
+        praos,
+        chainDb,
+        dbDir,
+        coreSink,
+        blockValidator,
+        ancestors,
+        producing,
+        running,
+        liveEpochNonce,
+        liveDistribution,
+        snapshotQueryState,
+        shelleyGenesis,
+        vrfKeyBinding,
+        validatorObserver,
+        com.zw3rk.bean.node.sync.SyncTimers.OFF);
+  }
+
+  /**
+   * As above, with the per-phase timers of fast-sync plan W0 ({@code -Dcardano.bean.sync.timers});
+   * {@code SyncTimers.OFF} installs nothing.
+   */
+  static SettledCatchUpBoot.Deps multiPeer(
+      List<String> peers,
+      NetworkTarget target,
+      String network,
+      byte[] snapshotStateBytes,
+      Point snapshotPoint,
+      PraosParams praos,
+      ChainDb chainDb,
+      Path dbDir,
+      BlockSink coreSink,
+      BlockValidator blockValidator,
+      AnchoredBranchLedger ancestors,
+      boolean producing,
+      BooleanSupplier running,
+      LiveEpochNonce liveEpochNonce,
+      PoolDistributionSource liveDistribution,
+      SnapshotNodeQueryState snapshotQueryState,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding,
+      java.util.function.Consumer<PeerHeaderValidator> validatorObserver,
+      com.zw3rk.bean.node.sync.SyncTimers timers) {
     if (snapshotStateBytes == null || coreSink == null) {
       return null; // not a snapshot boot, or no composed core sink to fold through
     }
@@ -290,7 +382,8 @@ public final class SettledCatchUpWiring {
         SettledCatchUpBoot.MIN_RESPONDING_PEERS,
         checks,
         handoff,
-        SettledCatchUpBoot.budgetMillis());
+        SettledCatchUpBoot.budgetMillis(),
+        timers);
   }
 
   private static SettledCatchUpStore.Checks checks(

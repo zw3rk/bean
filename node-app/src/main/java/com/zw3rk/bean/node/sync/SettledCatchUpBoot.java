@@ -174,7 +174,41 @@ public final class SettledCatchUpBoot {
       int minPeers,
       SettledCatchUpStore.Checks checks,
       Handoff handoff,
-      long budgetMillis) {}
+      long budgetMillis,
+      SyncTimers timers) {
+
+    /** Deps with no per-phase timers ({@link SyncTimers#OFF}). */
+    public Deps(
+        List<String> peers,
+        long networkMagic,
+        long byronSlotsPerEpoch,
+        long securityParam,
+        Point snapshotPoint,
+        ChainDb chainDb,
+        boolean producing,
+        BooleanSupplier running,
+        LongConsumer tipPublisher,
+        int minPeers,
+        SettledCatchUpStore.Checks checks,
+        Handoff handoff,
+        long budgetMillis) {
+      this(
+          peers,
+          networkMagic,
+          byronSlotsPerEpoch,
+          securityParam,
+          snapshotPoint,
+          chainDb,
+          producing,
+          running,
+          tipPublisher,
+          minPeers,
+          checks,
+          handoff,
+          budgetMillis,
+          SyncTimers.OFF);
+    }
+  }
 
   /**
    * What a call did. {@code fallbackReason} is null when the stage ran to its handoff or was off.
@@ -370,7 +404,8 @@ public final class SettledCatchUpBoot {
               if (t != null) {
                 publish(d, t);
               }
-            });
+            },
+            d.timers());
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
@@ -477,7 +512,10 @@ public final class SettledCatchUpBoot {
               + "; writing no nonce checkpoint",
           store.storedBlocks());
     }
-    if (d.handoff() != null && !d.handoff().write(tip)) {
+    SyncTimers.Span handoffSpan = d.timers().start();
+    boolean handoffWritten = d.handoff() == null || d.handoff().write(tip);
+    d.timers().stop(SyncTimers.Phase.STAGE_HANDOFF, handoffSpan, 1);
+    if (!handoffWritten) {
       return fallback(
           path,
           SettledCatchUpMetrics.Reason.CHECKPOINT_REFUSED,

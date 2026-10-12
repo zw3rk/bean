@@ -184,6 +184,31 @@ each block through the composed core sink, on the replay and on the follow (plan
 - `gc-pause` is collector pause time of the JVM per block; `load` is the 1-minute load average.
 - `x/-/-` means the thread could not report CPU time and allocation (a virtual thread).
 
+The catch-up path has its own phases, on the same line (per block, same three numbers; they appear when
+the path ran in the interval):
+
+- Multi-peer follow: `follow.header-intake` (the ChainSync header decode), `follow.header-check` (the
+  fragment extend: the peer validator's VRF, KES, opcert and nonce fold), `follow.body-fetch` (the
+  BlockFetch of the run, wall time of the fetch task), `follow.body-check` (the fetched-block check:
+  body hash, size, strict wire), `follow.gate` (the ledger gate: the synchronous judge, or under
+  `monitor` the capture of the parent state; the monitor's own work runs on its worker and is not
+  here), `follow.reorg` (the coordinator: store and fold of the chunk) and `follow.store` (the part of
+  `follow.reorg` that is not `apply`: the ChainDb add and the switch).
+- Settled catch-up stage: `stage.fetch-wait` (what the store thread waited between two batches for
+  the fetch engine), `stage.decode` (light header read, typed header decode, chain-link check),
+  `stage.body-check`, `stage.header-check`, `stage.confirm` (the majority confirmation of the batch
+  boundary), `stage.judge` (the synchronous ledger judge), `stage.store-fold`, `stage.store` (the
+  part of it that is not `apply`) and `stage.handoff` (the nonce checkpoint, once per run, so a small
+  number per block).
+- The fold of a block is `apply` in both. A phase that covers a batch (`follow.body-fetch`,
+  `follow.gate`, `follow.reorg`, `stage.confirm`, `stage.judge`, `stage.fetch-wait`) is divided by the
+  blocks of the batch, so it is still a per-block rate. A line is printed from inside the fold of its
+  last block, so the store of that one block lands in the next interval; over 1,000 blocks that is
+  noise.
+- The parity drivers (`catchUpParity`) print `settled-span <driver> total` and `tail <driver> total`
+  lines with these phases when the flag is set. The harness has no network: there is no
+  `follow.body-fetch`, and `follow.header-intake` is the decode alone.
+
 The example is the cold-boot replay of 10,845 mainnet blocks by the build before the
 vote-delegation state was held in persistent maps: `gov.vote-delegation` was 84 % of the loop.
 Unset, nothing is installed and no clock is read. The timers change no state.

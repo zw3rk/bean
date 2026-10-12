@@ -30,6 +30,7 @@ import com.zw3rk.bean.node.ReorgCoordinator;
 import com.zw3rk.bean.node.sync.ResidueLedgerStore;
 import com.zw3rk.bean.node.sync.SettledCatchUpBoot;
 import com.zw3rk.bean.node.sync.SettledCatchUpStore;
+import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.storage.ChainDb;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -367,6 +368,9 @@ public final class CatchUpParityRun {
     Phase phase = Phase.SETTLED;
     try {
       long settledStart = System.nanoTime();
+      SyncTimers timers = comp.syncTimers();
+      timers
+          .runStarted(); // W0: the per-phase lines of the settled span, off unless the flag is set
       refusal = driveSettled(blocks, h);
       out.put("time.phase.settledSpan", (System.nanoTime() - settledStart) / 1_000_000L);
       stored = resumeIndex(blocks);
@@ -378,8 +382,11 @@ public final class CatchUpParityRun {
           handoffOverride != null ? handoffOverride : deps != null ? deps.handoff() : null;
       if (complete && h > 0 && plan.handoff() && plan.driver() == Driver.STAGE && writer != null) {
         out.put("run.handoffRequired", true);
+        SyncTimers.Span handoffSpan = timers.start();
         out.put("run.handoffWritten", writer.write(tipPoint()));
+        timers.stop(SyncTimers.Phase.STAGE_HANDOFF, handoffSpan, 1);
       }
+      timers.runEnded("settled-span " + plan.driver().name().toLowerCase(java.util.Locale.ROOT));
       take("H", blocks, (int) stored);
       if (!complete) {
         take("end", blocks, (int) stored);
@@ -389,6 +396,7 @@ public final class CatchUpParityRun {
       phase = Phase.TAIL;
       long tailStart = System.nanoTime();
       long tailDigests = 0;
+      timers.runStarted();
       if (tail > 0) {
         followApply(blocks.subList(h, h + 1), true);
         take("adopt", blocks, h + 1);
@@ -398,6 +406,7 @@ public final class CatchUpParityRun {
         }
       }
       out.put("time.phase.tail", (System.nanoTime() - tailStart) / 1_000_000L - tailDigests);
+      timers.runEnded("tail " + plan.driver().name().toLowerCase(java.util.Locale.ROOT));
       take("end", blocks, n);
       if (plan.rollback() > 0 && n > plan.rollback()) {
         rollbackAndReapply(blocks, plan.rollback());
@@ -492,7 +501,8 @@ public final class CatchUpParityRun {
             checks,
             p -> true, // offline: the boundary is confirmed by the harness, which holds the chain
             () -> null,
-            () -> {});
+            () -> {},
+            comp.syncTimers());
     if (h > 0) {
       store.settledBoundary(ParityBlocks.meta(blocks.get(h - 1)).blockNo());
     }
@@ -546,18 +556,27 @@ public final class CatchUpParityRun {
   private void followApply(List<byte[]> run, boolean verify) {
     SettledCatchUpStore.Checks checks = checks(followWrapped);
     SettledCatchUpStore.Applier applier = comp.applier(followWrapped);
+    // W0: the same phases, with the same names, as the multi-peer follower records them. The
+    // harness has no network, so header intake is the decode alone and there is no body fetch.
+    SyncTimers timers = comp.syncTimers();
     for (int from = 0; from < run.size(); from += ADOPT_CHUNK) {
       List<byte[]> chunk = run.subList(from, Math.min(run.size(), from + ADOPT_CHUNK));
       List<ChainDb.Block> stored = new ArrayList<>(chunk.size());
       for (byte[] raw : chunk) {
         ChainDb.Block block = ParityBlocks.chainBlock(raw);
         if (verify && checks != null) {
+          SyncTimers.Span intake = timers.start();
           BlockHeader header = BlockHeader.decode(block.header());
+          timers.stop(SyncTimers.Phase.FOLLOW_HEADER_INTAKE, intake, 1);
           if (checks.body() != null) {
+            SyncTimers.Span bodySpan = timers.start();
             checks.body().verify(raw, header);
+            timers.stop(SyncTimers.Phase.FOLLOW_BODY_CHECK, bodySpan, 1);
           }
           if (checks.header() != null) {
+            SyncTimers.Span headerSpan = timers.start();
             checks.header().verify(header);
+            timers.stop(SyncTimers.Phase.FOLLOW_HEADER_CHECK, headerSpan, 1);
           }
         }
         stored.add(block);
@@ -570,11 +589,15 @@ public final class CatchUpParityRun {
               new ReorgCoordinator.ForkBlock(
                   b, new LedgerPoint(b.slotNo(), b.hash()), chunk.get(i)));
         }
+        SyncTimers.Span gateSpan = timers.start();
         checks.ledger().judge(branch);
+        timers.stop(SyncTimers.Phase.FOLLOW_GATE, gateSpan, branch.size());
       }
       for (int i = 0; i < stored.size(); i++) {
         ChainDb.Block b = stored.get(i);
+        SyncTimers.Span reorgSpan = timers.start();
         applier.apply(b, new LedgerPoint(b.slotNo(), b.hash()), chunk.get(i));
+        timers.stop(SyncTimers.Phase.FOLLOW_REORG, reorgSpan, 1);
       }
     }
   }

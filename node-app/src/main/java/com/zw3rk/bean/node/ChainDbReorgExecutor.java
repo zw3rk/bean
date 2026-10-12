@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.storage.ChainDb;
@@ -306,6 +307,17 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
    */
   public void setBranchLedgerValidator(BranchLedgerValidator validator) {
     this.branchLedgerValidator = validator;
+  }
+
+  /**
+   * Fast-sync plan W0: the per-phase timers ({@code -Dcardano.bean.sync.timers}); {@link
+   * SyncTimers#OFF} by default, so the ledger gate and the reorg each pay one boolean test.
+   */
+  private volatile SyncTimers syncTimers = SyncTimers.OFF;
+
+  /** Install the per-phase timers (see {@link #syncTimers}); null means off. */
+  public void setSyncTimers(SyncTimers timers) {
+    this.syncTimers = timers == null ? SyncTimers.OFF : timers;
   }
 
   public ChainDbReorgExecutor(
@@ -699,11 +711,16 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     BranchLedgerValidator ledgerGate = branchLedgerValidator;
     Object monitorHandoff = null;
     boolean forwardExtend = !bootstrap && rollbackDepth == 0;
+    final SyncTimers timers = syncTimers;
     if (ledgerGate != null && ledgerGate.judgesAfterAdopt()) {
+      SyncTimers.Span gateSpan = timers.start();
       monitorHandoff = ledgerGate.captureForMonitor(ancestorPoint, forwardExtend, built.get());
+      timers.stop(SyncTimers.Phase.FOLLOW_GATE, gateSpan, built.get().size());
     } else if (ledgerGate != null) {
+      SyncTimers.Span gateSpan = timers.start();
       BranchLedgerValidator.Verdict verdict =
           ledgerGate.validate(ancestorPoint, forwardExtend, built.get());
+      timers.stop(SyncTimers.Phase.FOLLOW_GATE, gateSpan, built.get().size());
       if (verdict.refuse()) {
         // Refused: return WITHOUT calling coordinator.reorg, so ChainDb and every derived sink are
         // left exactly as they were. The candidate is simply not adopted.
@@ -729,8 +746,10 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     // store refuses (see displacedAbove). On a trusted deep re-anchor the displaced suffix can be
     // the whole volatile backlog, so this list is as long as that backlog.
     List<StoredBlock> displaced = displacedAbove(ancestorHash, ancestorBlockNo, bootstrap);
+    SyncTimers.Span reorgSpan = timers.start();
     ReorgCoordinator.SwitchResult result =
         coordinator.reorgReporting(ancestorHash, ancestorPoint, built.get(), allowDeepRollback);
+    timers.stop(SyncTimers.Phase.FOLLOW_REORG, reorgSpan, built.get().size());
     if (result.rejected() != null) {
       restoreDisplaced(ancestorHash, ancestorPoint, displaced, result.rejected());
       if (allowDeepRollback && deepReanchorGuard != null && ancestorPoint != null) {

@@ -28,6 +28,7 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.sync.SettledCatchUpBoot;
 import com.zw3rk.bean.node.sync.SettledCatchUpStore;
+import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.storage.ChainDb;
 import java.nio.file.Path;
 import java.util.List;
@@ -223,6 +224,11 @@ public final class CatchUpParityComposition implements AutoCloseable {
     return bootStorage.basePoint();
   }
 
+  /** The per-phase timers this boot was started with (off unless the flag is set). */
+  public SyncTimers syncTimers() {
+    return bootConfig.syncTimers();
+  }
+
   /** The follower's store-then-fold into {@code sink}, with its rollback of the store. */
   public SettledCatchUpStore.Applier applier(BlockSink sink) {
     return SettledCatchUpWiring.applier(chainDb(), sink);
@@ -262,7 +268,8 @@ public final class CatchUpParityComposition implements AutoCloseable {
         localServices.snapshotQueryState(),
         bootConfig.shelleyGenesis(),
         bootConfig.vrfKeyBinding(),
-        v -> headerValidator = v);
+        v -> headerValidator = v,
+        bootConfig.syncTimers());
   }
 
   /**

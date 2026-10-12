@@ -153,6 +153,10 @@ public final class SettledCatchUpStore implements SyncStore {
   private final BoundaryConfirmer confirmer;
   private final Supplier<String> stopReason;
   private final Runnable heartbeat;
+  private final SyncTimers timers;
+
+  // Wall clock at the end of the previous batch, for stage.fetch-wait; 0 before the first batch.
+  private long lastBatchEndNanos;
 
   // The header hash of the last block stored: the continuity anchor. Seeded from the ChainDb tip on
   // a
@@ -182,6 +186,22 @@ public final class SettledCatchUpStore implements SyncStore {
       BoundaryConfirmer confirmer,
       Supplier<String> stopReason,
       Runnable heartbeat) {
+    this(chainDb, snapshotPoint, checks, confirmer, stopReason, heartbeat, SyncTimers.OFF);
+  }
+
+  /**
+   * As above, with the per-phase timers of fast-sync plan W0 ({@code -Dcardano.bean.sync.timers}).
+   * {@link SyncTimers#OFF} installs nothing.
+   */
+  public SettledCatchUpStore(
+      ChainDb chainDb,
+      Point snapshotPoint,
+      Checks checks,
+      BoundaryConfirmer confirmer,
+      Supplier<String> stopReason,
+      Runnable heartbeat,
+      SyncTimers timers) {
+    this.timers = timers;
     this.chainDb = chainDb;
     this.snapshotPoint = snapshotPoint;
     this.checks = checks;
@@ -219,6 +239,24 @@ public final class SettledCatchUpStore implements SyncStore {
 
   @Override
   public void applyAndStore(List<byte[]> eraTaggedBlocks) {
+    // stage.fetch-wait: the time since the previous batch ended is what this thread waited for the
+    // fetch engine (the first batch has no predecessor, so none is recorded).
+    if (timers.enabled() && lastBatchEndNanos != 0) {
+      timers.recordWait(
+          SyncTimers.Phase.STAGE_FETCH_WAIT,
+          System.nanoTime() - lastBatchEndNanos,
+          eraTaggedBlocks.size());
+    }
+    try {
+      applyAndStoreBatch(eraTaggedBlocks);
+    } finally {
+      if (timers.enabled()) {
+        lastBatchEndNanos = System.nanoTime();
+      }
+    }
+  }
+
+  private void applyAndStoreBatch(List<byte[]> eraTaggedBlocks) {
     heartbeat.run();
     stopIfRequested();
     if (!sinkAtStoreTip()) {
@@ -232,9 +270,11 @@ public final class SettledCatchUpStore implements SyncStore {
               + " nothing and the follower heals it");
     }
     List<Meta> metas = new ArrayList<>(eraTaggedBlocks.size());
+    SyncTimers.Span decodeSpan = timers.start();
     for (byte[] block : eraTaggedBlocks) {
       metas.add(decodeMeta(block));
     }
+    timers.stop(SyncTimers.Phase.STAGE_DECODE, decodeSpan, metas.size());
     // The first block off the snapshot anchor must be block snapshotHeight + 1. The height came
     // from the peers' headers, which nothing had checked; a majority holds this block by (slot,
     // hash), so its number is the authenticated one. A mismatch stores nothing.
@@ -253,6 +293,7 @@ public final class SettledCatchUpStore implements SyncStore {
     // The follower's own extension rule for the whole batch first (A-HIGH-03): hash link, and,
     // where the parent's position is authoritative, exact block-number succession (and a later
     // slot where the store enforces exact extensions). Nothing of the batch is stored otherwise.
+    SyncTimers.Span linkSpan = timers.start();
     ChainExtension.Parent parent =
         lastHash == null
             ? null
@@ -277,6 +318,7 @@ public final class SettledCatchUpStore implements SyncStore {
       }
       parent = new ChainExtension.Parent(m.blockNo, m.slot, m.hash);
     }
+    timers.stop(SyncTimers.Phase.STAGE_DECODE, linkSpan, 0);
     // R2: only the prefix of the batch that a strict majority of the probed peers hold, by (slot,
     // hash), is checked, stored and folded. The checks below therefore never evolve a validator
     // over a block the majority does not hold.
@@ -286,7 +328,9 @@ public final class SettledCatchUpStore implements SyncStore {
       allowed++;
     }
     List<Meta> eligible = metas.subList(0, allowed);
+    SyncTimers.Span confirmSpan = timers.start();
     int confirmed = confirmedPrefix(eligible);
+    timers.stop(SyncTimers.Phase.STAGE_CONFIRM, confirmSpan, eligible.size());
     for (int from = 0; from < confirmed; from += MAX_CHUNK) {
       int to = Math.min(confirmed, from + MAX_CHUNK);
       if (from > 0) {
@@ -374,6 +418,7 @@ public final class SettledCatchUpStore implements SyncStore {
       Meta m = metas.get(i);
       byte[] block = blocks.get(i);
       BlockHeader header;
+      SyncTimers.Span headerDecode = timers.start();
       try {
         header = BlockHeader.decode(m.ns8Header);
       } catch (RuntimeException failed) {
@@ -383,6 +428,7 @@ public final class SettledCatchUpStore implements SyncStore {
             "the header of block " + m.blockNo + " does not decode: " + failed,
             failed);
       }
+      timers.stop(SyncTimers.Phase.STAGE_DECODE, headerDecode, 0);
       // The block is stored under the fields of the light reader; the follower uses the typed
       // header. They must be the same block.
       if (header.blockNo() != m.blockNo
@@ -395,8 +441,10 @@ public final class SettledCatchUpStore implements SyncStore {
             "the typed header and the light reader disagree on block " + m.blockNo);
       }
       if (checks.body() != null) {
+        SyncTimers.Span bodySpan = timers.start();
         try {
           checks.body().verify(block, header);
+          timers.stop(SyncTimers.Phase.STAGE_BODY_CHECK, bodySpan, 1);
         } catch (RuntimeException failed) {
           bodyRefusals++;
           throw new Refusal(
@@ -406,8 +454,10 @@ public final class SettledCatchUpStore implements SyncStore {
         }
       }
       if (checks.header() != null) {
+        SyncTimers.Span headerSpan = timers.start();
         try {
           checks.header().verify(header);
+          timers.stop(SyncTimers.Phase.STAGE_HEADER_CHECK, headerSpan, 1);
         } catch (RuntimeException failed) {
           headerRefusals++;
           throw new Refusal(
@@ -446,8 +496,10 @@ public final class SettledCatchUpStore implements SyncStore {
 
   /** Judge one leg, counting a refusal. Throws {@link Refusal}. */
   private void judgeLeg(List<ReorgCoordinator.ForkBlock> leg, long firstBlockNo) {
+    SyncTimers.Span span = timers.start();
     try {
       checks.ledger().judge(leg);
+      timers.stop(SyncTimers.Phase.STAGE_JUDGE, span, leg.size());
     } catch (RuntimeException failed) {
       ledgerRefusals++;
       if (failed instanceof Refusal refusal) {
@@ -465,8 +517,10 @@ public final class SettledCatchUpStore implements SyncStore {
   private void applyLeg(List<ChainDb.Block> stored, List<byte[]> blocks, int from, int to) {
     for (int i = from; i < to; i++) {
       ChainDb.Block b = stored.get(i);
+      SyncTimers.Span span = timers.start();
       try {
         checks.applier().apply(b, new LedgerPoint(b.slotNo(), b.hash()), blocks.get(i));
+        timers.stop(SyncTimers.Phase.STAGE_STORE_FOLD, span, 1);
       } catch (RuntimeException failed) {
         // The applier has rolled the store back to the parent (NodeFollower#persistFollowedBlock).
         throw new Refusal(
