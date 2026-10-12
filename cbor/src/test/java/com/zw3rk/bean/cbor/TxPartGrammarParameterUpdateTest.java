@@ -163,6 +163,25 @@ final class TxPartGrammarParameterUpdateTest {
     return m;
   }
 
+  /**
+   * The shape of the cost-model update a parameter-change proposal carries on a real chain: key 18
+   * only, the three Conway languages with their usual parameter counts (166, 175 and 297), values
+   * of both signs. Built, not copied; the well-formed update must stay accepted at both versions.
+   */
+  @Test
+  void aRealisticCostModelUpdateIsAccepted() {
+    StringBuilder hex = new StringBuilder("a1 12 a3");
+    int[] counts = {166, 175, 297};
+    for (int language = 0; language < counts.length; language++) {
+      hex.append(String.format(" %02x 99%04x", language, counts[language]));
+      for (int i = 0; i < counts[language]; i++) {
+        hex.append(i % 5 == 4 ? " 3a00001f40" : String.format(" 1a%08x", 100_000 + 17 * i));
+      }
+    }
+    assertAll(Map.of("three languages", hex.toString()), CONWAY, false);
+    assertAll(Map.of("three languages", hex.toString()), DIJKSTRA, false);
+  }
+
   /** Updates upstream refuses at decoder version 12 (Dijkstra). */
   private static Map<String, String> minus12() {
     Map<String, String> m = new LinkedHashMap<>();
