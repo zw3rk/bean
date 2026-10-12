@@ -59,18 +59,21 @@ public final class CatchUpParityMain {
     System.exit(runDriver(args));
   }
 
-  /** Compare two digest files. Informational items ({@code run.*}, {@code time.*}) are left out. */
+  /**
+   * Compare two digest files: every difference of the compared items, and every way a stage's
+   * handoff checkpoint is missing or differs from the header validator's nonce tuple.
+   */
   static int compare(Path a, Path b) throws IOException {
-    StateDigest da = StateDigest.read(a).without("run.", "time.");
-    StateDigest db = StateDigest.read(b).without("run.", "time.");
-    List<String> diffs = StateDigest.diff(da, db);
-    if (diffs.isEmpty()) {
+    StateDigest da = StateDigest.read(a);
+    StateDigest db = StateDigest.read(b);
+    List<String> problems = StateDigest.gate(da, db);
+    if (problems.isEmpty()) {
       System.out.println(
-          "PARITY OK: " + da.items().size() + " items equal (" + a + " vs " + b + ")");
+          "PARITY OK: " + da.comparable().items().size() + " items equal (" + a + " vs " + b + ")");
       return 0;
     }
-    System.out.println("PARITY FAILED: " + diffs.size() + " item(s) differ");
-    diffs.forEach(d -> System.out.println("  " + d));
+    System.out.println("PARITY FAILED: " + problems.size() + " problem(s)");
+    problems.forEach(d -> System.out.println("  " + d));
     return 1;
   }
 

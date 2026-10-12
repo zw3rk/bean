@@ -244,7 +244,7 @@ public final class CatchUpParityRun {
 
     /** The digest without its informational items. */
     public StateDigest compared() {
-      return digest.without("run.", "time.");
+      return digest.comparable();
     }
   }
 
@@ -256,6 +256,7 @@ public final class CatchUpParityRun {
   private final java.util.function.BiFunction<
           CatchUpParityComposition, BlockSink, SettledCatchUpStore.Checks>
       checksOverride;
+  private final SettledCatchUpBoot.Handoff handoffOverride;
   private final StateDigest out = StateDigest.empty();
   private final java.util.Set<Transaction.Input> touched = new java.util.LinkedHashSet<>();
   private int touchedUpTo;
@@ -272,8 +273,10 @@ public final class CatchUpParityRun {
       EpochSchedule epochs,
       long startSlot,
       java.util.function.BiFunction<CatchUpParityComposition, BlockSink, SettledCatchUpStore.Checks>
-          checksOverride) {
+          checksOverride,
+      SettledCatchUpBoot.Handoff handoffOverride) {
     this.checksOverride = checksOverride;
+    this.handoffOverride = handoffOverride;
     this.boot = boot;
     this.plan = plan;
     this.input = blocks;
@@ -306,8 +309,25 @@ public final class CatchUpParityRun {
       java.util.function.BiFunction<CatchUpParityComposition, BlockSink, SettledCatchUpStore.Checks>
           checksOverride)
       throws Exception {
+    return run(boot, blocks, plan, epochs, checksOverride, null);
+  }
+
+  /**
+   * As above, with the stage's handoff writer supplied by the caller: a test seam for a writer that
+   * refuses or writes nothing, which the gate must fail on. Used by the STAGE driver only.
+   */
+  public static Outcome run(
+      Supplier<CatchUpParityComposition> boot,
+      List<byte[]> blocks,
+      Plan plan,
+      EpochSchedule epochs,
+      java.util.function.BiFunction<CatchUpParityComposition, BlockSink, SettledCatchUpStore.Checks>
+          checksOverride,
+      SettledCatchUpBoot.Handoff handoffOverride)
+      throws Exception {
     long t0 = System.nanoTime();
-    CatchUpParityRun r = new CatchUpParityRun(boot, plan, blocks, epochs, 0, checksOverride);
+    CatchUpParityRun r =
+        new CatchUpParityRun(boot, plan, blocks, epochs, 0, checksOverride, handoffOverride);
     try {
       return r.execute(t0);
     } finally {
@@ -338,6 +358,7 @@ public final class CatchUpParityRun {
       blocks.set(at, bad);
       out.put("run.faultAt", at);
     }
+    out.put("run.driver", plan.driver()).put("run.fullChecks", plan.fullChecks());
     int tail = Math.min(plan.tail(), n);
     int h = n - tail; // blocks [0, h) are the settled span, (h-1) is H
     attach();
@@ -350,12 +371,14 @@ public final class CatchUpParityRun {
       out.put("time.phase.settledSpan", (System.nanoTime() - settledStart) / 1_000_000L);
       stored = resumeIndex(blocks);
       boolean complete = refusal == null;
-      if (complete
-          && h > 0
-          && plan.handoff()
-          && plan.fullChecks()
-          && plan.driver() != Driver.RESIDUE) {
-        out.put("run.handoffWritten", deps.handoff().write(tipPoint()));
+      // Only the stage writes a handoff checkpoint: a conventional node writes none, and the gate
+      // compares what the stage leaves with the follower's own validator state, so the reference
+      // run must not run the stage's writer (review of FS-W3: the file would equal itself).
+      SettledCatchUpBoot.Handoff writer =
+          handoffOverride != null ? handoffOverride : deps != null ? deps.handoff() : null;
+      if (complete && h > 0 && plan.handoff() && plan.driver() == Driver.STAGE && writer != null) {
+        out.put("run.handoffRequired", true);
+        out.put("run.handoffWritten", writer.write(tipPoint()));
       }
       take("H", blocks, (int) stored);
       if (!complete) {

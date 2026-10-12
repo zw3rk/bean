@@ -112,6 +112,113 @@ public final class StateDigest {
     return d;
   }
 
+  /**
+   * The items the gate compares between two runs: not the informational {@code run.} and {@code
+   * time.} items, and not the {@code .file.} items (what the stage's handoff writer left on disk,
+   * which only the stage has; {@link #handoffProblems} checks them against the same run's header
+   * validator, which the other run's digest equals).
+   */
+  public StateDigest comparable() {
+    StateDigest d = without("run.", "time.");
+    d.items.keySet().removeIf(k -> k.contains(".file."));
+    return d;
+  }
+
+  /**
+   * The gate over two digest files' contents: every difference of {@link #comparable}, and every
+   * way a digest's handoff checkpoint is missing or wrong. Empty means the gate holds.
+   */
+  public static List<String> gate(StateDigest a, StateDigest b) {
+    List<String> out = new ArrayList<>(diff(a.comparable(), b.comparable()));
+    out.addAll(a.handoffProblems("A"));
+    out.addAll(b.handoffProblems("B"));
+    return out;
+  }
+
+  private static final String[] NONCE_SUFFIXES = {
+    "epoch",
+    "eta",
+    "evolving",
+    "candidate",
+    "lab",
+    "lastEpochBlock",
+    "opcert.count",
+    "opcert.sha256"
+  };
+
+  /**
+   * What is wrong with the handoff checkpoint of a run that had to write one ({@code
+   * run.handoffRequired}, set for the stage driver when it reached the handoff block with its
+   * writer): the writer refused, no file is there, or the file's nonce tuple is not the tuple of
+   * the header validator that checked every header (the follower's reference). A run that does not
+   * require a handoff has none of these problems.
+   */
+  public List<String> handoffProblems(String side) {
+    List<String> out = new ArrayList<>();
+    if (!"true".equals(items.get("run.handoffRequired"))) {
+      return out;
+    }
+    String who = side + " (stage)";
+    if (!"true".equals(items.get("run.handoffWritten"))) {
+      out.add(
+          who
+              + ": the handoff writer refused (run.handoffWritten="
+              + items.get("run.handoffWritten")
+              + ")");
+    }
+    if (!"true".equals(items.get("H.file.nonce.present"))) {
+      out.add(
+          who
+              + ": no nonce checkpoint file at H (H.file.nonce.present="
+              + items.get("H.file.nonce.present")
+              + ")");
+      return out;
+    }
+    // H.chain.tip is slot:blockNo:hash, the file's point slot:hash.
+    String[] tip = String.valueOf(items.get("H.chain.tip")).split(":");
+    String fileTip = items.get("H.file.nonce.point");
+    String[] fp = String.valueOf(fileTip).split(":");
+    if (tip.length != 3 || fp.length != 2 || !tip[0].equals(fp[0]) || !tip[2].equals(fp[1])) {
+      out.add(
+          who
+              + ": the nonce checkpoint point "
+              + fileTip
+              + " is not the chain tip "
+              + items.get("H.chain.tip"));
+    }
+    boolean reference = items.containsKey("H.nonce.eta");
+    if (!reference) {
+      if ("true".equals(items.get("run.fullChecks"))) {
+        out.add(who + ": no header validator tuple at H to hold the checkpoint file against");
+      }
+      return out;
+    }
+    for (String suffix : NONCE_SUFFIXES) {
+      String file = items.get("H.file.nonce." + suffix);
+      String validator = items.get("H.nonce." + suffix);
+      if (!java.util.Objects.equals(file, validator)) {
+        out.add(
+            who
+                + ": checkpoint file "
+                + suffix
+                + "="
+                + file
+                + " but the header validator has "
+                + validator);
+      }
+    }
+    String fileSlot = fp[0];
+    if (!java.util.Objects.equals(fileSlot, items.get("H.nonce.lastFoldedSlot"))) {
+      out.add(
+          who
+              + ": checkpoint slot "
+              + fileSlot
+              + " but the header validator folded to "
+              + items.get("H.nonce.lastFoldedSlot"));
+    }
+    return out;
+  }
+
   /** A digest from a text file written by {@link #write(Path)}. */
   public static StateDigest read(Path file) throws IOException {
     StateDigest d = new StateDigest();
@@ -207,6 +314,7 @@ public final class StateDigest {
     if (scanUtxo) {
       utxo(d, c.snapshotUtxo());
     }
+    headerNonce(d, c);
     praosCheckpoint(d, c.dbDir());
     pulserFreeze(d, c);
     if (settled) {
@@ -342,15 +450,66 @@ public final class StateDigest {
         .put("forge.sigmaDependentStateReady", c.forgeReady());
   }
 
+  /**
+   * The nonce tuple of the header validator that checked the headers (epoch, eta, evolving,
+   * candidate, lab, last-epoch-block nonce, op-cert counters), at a point where every applied block
+   * has been through it. This is the follower's own state, taken in both drivers, and the reference
+   * the stage's checkpoint file is held against. Absent when the run has no header validator.
+   */
+  private static void headerNonce(StateDigest d, CatchUpParityComposition c) {
+    Optional<CatchUpParityComposition.NonceTuple> t = c.headerNonce();
+    if (t.isEmpty()) {
+      d.put("nonce.validator", "none");
+      return;
+    }
+    putNonce(d, "nonce.", t.get().epoch(), t.get().nonces(), t.get().opcert());
+    d.put("nonce.lastFoldedSlot", t.get().lastFoldedSlot());
+  }
+
+  private static void putNonce(
+      StateDigest d,
+      String prefix,
+      long epoch,
+      com.zw3rk.bean.ledger.conway.PraosNonces n,
+      Map<String, Long> opcert) {
+    MessageDigest sha = sha256();
+    new java.util.TreeMap<>(opcert)
+        .forEach(
+            (issuer, counter) -> {
+              sha.update(issuer.getBytes(StandardCharsets.US_ASCII));
+              sha.update(ByteBuffer.allocate(8).putLong(counter).array());
+            });
+    d.put(prefix + "epoch", epoch)
+        .put(prefix + "eta", hex(n.epoch().value()))
+        .put(prefix + "evolving", hex(n.evolving().value()))
+        .put(prefix + "candidate", hex(n.candidate().value()))
+        .put(prefix + "lab", hex(n.lab().value()))
+        .put(prefix + "lastEpochBlock", hex(n.lastEpochBlock().value()))
+        .put(prefix + "opcert.count", opcert.size())
+        .put(prefix + "opcert.sha256", hex(sha.digest()));
+  }
+
+  /**
+   * What the nonce checkpoint file in the database directory holds, decoded under the keys of
+   * {@link #headerNonce} (prefix {@code file.nonce.}), and its raw hash. Not compared between runs
+   * (see {@link #comparable}); {@link #handoffProblems} holds it against the header validator.
+   */
   private static void praosCheckpoint(StateDigest d, Path dbDir) {
     Path file = com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint.defaultPath(dbDir);
     try {
       d.put(
-          "praos.checkpoint.sha256",
-          Files.exists(file) ? hex(sha256(Files.readAllBytes(file))) : "none");
+          "file.praos.sha256", Files.exists(file) ? hex(sha256(Files.readAllBytes(file))) : "none");
     } catch (IOException e) {
-      d.put("praos.checkpoint.sha256", "unreadable");
+      d.put("file.praos.sha256", "unreadable");
     }
+    Optional<com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint> cp =
+        com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint.readFrom(file);
+    d.put("file.nonce.present", cp.isPresent());
+    cp.ifPresent(
+        c -> {
+          d.put("file.nonce.point", c.slot() + ":" + hex(c.hash()));
+          putNonce(d, "file.nonce.", c.epoch(), c.nonces(), c.opcertCounters());
+        });
   }
 
   private static void settledCheckpoint(StateDigest d, CatchUpParityComposition c) {
