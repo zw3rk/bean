@@ -1,0 +1,393 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.bench;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
+import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpoint;
+import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointStore;
+import com.zw3rk.bean.diagnostics.checkpoint.PulserFreezeSidecarStore;
+import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.node.CatchUpParityComposition;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.io.IOException;
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * The state digest of the catch-up parity gate (plan {@code
+ * lode/plan/2026-10-07-fast-sync-node-default.md}, section 5.1, as changed by review R4): named
+ * items read from one {@link CatchUpParityComposition}, each a number or a SHA-256, so two runs can
+ * be compared by plain text across processes.
+ *
+ * <ol>
+ *   <li><b>chain</b>: tip (slot, block number, hash), block count and a SHA-256 over every stored
+ *       record in order (block number, slot, hash, header, body).
+ *   <li><b>utxo</b>: live count, total lovelace and a multiset hash of the live set ({@link
+ *       LiveUtxo#forEachLiveOutput}: input, address, coin). The hash is the sum, modulo 2^256, of
+ *       the SHA-256 of every live output, so it needs no sort and no memory and does not depend on
+ *       the order the store iterates. Also the LSM point and the follow-sink point.
+ *   <li><b>ledger</b>: the SHA-256 of the sigma and governance checkpoint encodings of the live
+ *       trackers (the form the #157 VERIFY mode compares byte for byte), the sigma-fold census, and
+ *       {@code sigmaDependentStateReady}.
+ *   <li><b>praos</b>: the SHA-256 and the point of the {@code PraosNonceCheckpoint} file in the
+ *       database directory, when one is there.
+ *   <li><b>settled checkpoint</b> (only when asked for): the settled sigma and governance
+ *       checkpoint the production checkpointer writes at the settled tip, and the pulser freeze
+ *       sidecar beside it.
+ * </ol>
+ *
+ * <p>Not compared, with the reason: the leader schedule of a fixed pool key (it is a function of
+ * the compared mark, the epoch nonce and the pool's VRF key, none of which this harness holds for a
+ * test pool) and the per-boundary {@code SigmaOracleCapture} rows (the production composition
+ * installs its own epoch-boundary observer; the boundary digests here take their place).
+ */
+public final class StateDigest {
+
+  private final Map<String, String> items = new LinkedHashMap<>();
+
+  private StateDigest() {}
+
+  /** The items, in the order they were taken. */
+  public Map<String, String> items() {
+    return java.util.Collections.unmodifiableMap(items);
+  }
+
+  public StateDigest put(String key, Object value) {
+    items.put(key, String.valueOf(value));
+    return this;
+  }
+
+  /** A digest with no items, for a run to collect labelled digests into. */
+  public static StateDigest empty() {
+    return new StateDigest();
+  }
+
+  /** A copy without the items whose key starts with one of {@code prefixes}. */
+  public StateDigest without(String... prefixes) {
+    StateDigest d = new StateDigest();
+    items.forEach(
+        (k, v) -> {
+          for (String p : prefixes) {
+            if (k.startsWith(p)) {
+              return;
+            }
+          }
+          d.items.put(k, v);
+        });
+    return d;
+  }
+
+  /** A digest from a text file written by {@link #write(Path)}. */
+  public static StateDigest read(Path file) throws IOException {
+    StateDigest d = new StateDigest();
+    for (String line : Files.readAllLines(file)) {
+      int eq = line.indexOf('=');
+      if (eq > 0 && !line.startsWith("#")) {
+        d.items.put(line.substring(0, eq), line.substring(eq + 1));
+      }
+    }
+    return d;
+  }
+
+  public void write(Path file) throws IOException {
+    StringBuilder sb = new StringBuilder();
+    items.forEach((k, v) -> sb.append(k).append('=').append(v).append('\n'));
+    if (file.getParent() != null) {
+      Files.createDirectories(file.getParent());
+    }
+    Files.writeString(file, sb.toString());
+  }
+
+  /** A text rendering for a report. The same text {@link #write(Path)} produces. */
+  @Override
+  public String toString() {
+    StringBuilder sb = new StringBuilder();
+    items.forEach((k, v) -> sb.append(k).append('=').append(v).append('\n'));
+    return sb.toString();
+  }
+
+  /** Merge {@code other}'s items under {@code prefix + "."}. */
+  public StateDigest absorb(String prefix, StateDigest other) {
+    other.items.forEach((k, v) -> items.put(prefix + "." + k, v));
+    return this;
+  }
+
+  /**
+   * The items that differ between two digests. An item present on one side only differs. An item
+   * that either side marks as {@code n/a} is not compared. Empty means the digests are equal.
+   */
+  public static List<String> diff(StateDigest a, StateDigest b) {
+    List<String> out = new ArrayList<>();
+    for (Map.Entry<String, String> e : a.items.entrySet()) {
+      String other = b.items.get(e.getKey());
+      if (other == null) {
+        out.add(e.getKey() + ": only in A (" + e.getValue() + ")");
+      } else if (!e.getValue().equals(other)) {
+        out.add(e.getKey() + ": A=" + e.getValue() + " B=" + other);
+      }
+    }
+    for (String key : b.items.keySet()) {
+      if (!a.items.containsKey(key)) {
+        out.add(key + ": only in B (" + b.items.get(key) + ")");
+      }
+    }
+    return out;
+  }
+
+  // ── taking a digest ──
+
+  /** The cheap items: chain tip, sink points, sigma and governance. Safe at every boundary. */
+  public static StateDigest light(CatchUpParityComposition c) {
+    StateDigest d = new StateDigest();
+    chainTip(d, c.chainDb());
+    points(d, c);
+    ledger(d, c);
+    return d;
+  }
+
+  /**
+   * The full digest: {@link #light} plus the stored-record hash, the UTxO outputs the processed
+   * blocks touched, and the Praos checkpoint file.
+   *
+   * <p>The UTxO is digested in two ways. The <b>touched set</b> is every output the processed
+   * blocks spent or created, read back from the live UTxO (the bytes of the query {@code
+   * GetUTxOByTxIn}): cheap, so it is taken at every point. Both drivers start from one snapshot, so
+   * the snapshot's untouched outputs are equal by construction and the touched set carries every
+   * difference the blocks can make. The <b>whole live set</b> ({@code scanUtxo}) reads every
+   * output; on mainnet that is several minutes of CPU, so it is taken once, at the end.
+   *
+   * @param touched the inputs and outputs of the transactions applied so far
+   * @param scanUtxo also scan the whole live UTxO set
+   * @param settled also write and hash the settled sigma and governance checkpoint and the pulser
+   *     sidecar (needs the checkpoint mode on)
+   */
+  public static StateDigest full(
+      CatchUpParityComposition c,
+      boolean settled,
+      java.util.Collection<Transaction.Input> touched,
+      boolean scanUtxo) {
+    StateDigest d = light(c);
+    chainRecords(d, c.chainDb());
+    utxoTouched(d, c.snapshotUtxo(), touched);
+    if (scanUtxo) {
+      utxo(d, c.snapshotUtxo());
+    }
+    praosCheckpoint(d, c.dbDir());
+    if (settled) {
+      settledCheckpoint(d, c);
+    }
+    return d;
+  }
+
+  private static void utxoTouched(
+      StateDigest d, LiveUtxo utxo, java.util.Collection<Transaction.Input> touched) {
+    if (!(utxo instanceof SnapshotUtxoLsm lsm)) {
+      d.put("utxo.touched", "n/a");
+      return;
+    }
+    List<Transaction.Input> sorted = new ArrayList<>(touched);
+    sorted.sort(
+        (a, b) -> {
+          int c = java.util.Arrays.compareUnsigned(a.txId(), b.txId());
+          return c != 0 ? c : Long.compare(a.index(), b.index());
+        });
+    MessageDigest sha = sha256();
+    for (int from = 0; from < sorted.size(); from += 512) {
+      List<Transaction.Input> chunk = sorted.subList(from, Math.min(sorted.size(), from + 512));
+      CborWriter w = new CborWriter().writeArrayHeader(chunk.size());
+      for (Transaction.Input in : chunk) {
+        w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());
+      }
+      sha.update(lsm.byTxIn(w.toByteArray()));
+    }
+    d.put("utxo.touched.queried", sorted.size())
+        .put("utxo.touched.sha256", hex(sha.digest()))
+        .put("utxo.flushedFrontier", lsm.highestFlushedSlot());
+  }
+
+  private static void chainTip(StateDigest d, ChainDb db) {
+    d.put(
+        "chain.tip",
+        db.tip().map(b -> b.slotNo() + ":" + b.blockNo() + ":" + hex(b.hash())).orElse("empty"));
+  }
+
+  private static void chainRecords(StateDigest d, ChainDb db) {
+    MessageDigest sha = sha256();
+    long blocks = 0;
+    Optional<StoredBlock> next = db.next(null);
+    while (next.isPresent()) {
+      StoredBlock b = next.get();
+      sha.update(ByteBuffer.allocate(16).putLong(b.blockNo()).putLong(b.slotNo()).array());
+      sha.update(b.hash());
+      sha.update(ByteBuffer.allocate(4).putInt(b.header().length).array());
+      sha.update(b.header());
+      sha.update(ByteBuffer.allocate(4).putInt(b.body().length).array());
+      sha.update(b.body());
+      blocks++;
+      next = db.next(b.hash());
+    }
+    d.put("chain.blocks", blocks).put("chain.sha256", hex(sha.digest()));
+  }
+
+  private static void utxo(StateDigest d, LiveUtxo utxo) {
+    if (utxo == null) {
+      d.put("utxo", "none");
+      return;
+    }
+    BigInteger mod = BigInteger.ONE.shiftLeft(256);
+    BigInteger[] acc = {BigInteger.ZERO};
+    long[] count = {0};
+    long[] lovelace = {0};
+    utxo.forEachLiveOutput(
+        (input, address, coin) -> {
+          MessageDigest sha = sha256();
+          sha.update(input.txId());
+          sha.update(ByteBuffer.allocate(16).putLong(input.index()).putLong(coin).array());
+          sha.update(address);
+          acc[0] = acc[0].add(new BigInteger(1, sha.digest())).mod(mod);
+          count[0]++;
+          lovelace[0] += coin;
+        });
+    d.put("utxo.count", count[0])
+        .put("utxo.lovelace", lovelace[0])
+        .put("utxo.multisetSha256", String.format("%064x", acc[0]));
+  }
+
+  private static void points(StateDigest d, CatchUpParityComposition c) {
+    d.put(
+            "utxo.lsmPoint",
+            pointText(c.snapshotUtxo() == null ? null : c.snapshotUtxo().currentPoint()))
+        .put(
+            "sink.multiForkPoint",
+            c.multiForkSink() == null
+                ? "none"
+                : pointText(c.multiForkSink().appliedPoint().orElse(null)))
+        .put(
+            "sink.followPoint",
+            c.followSink() == null
+                ? "none"
+                : pointText(c.followSink().appliedPoint().orElse(null)));
+  }
+
+  private static void ledger(StateDigest d, CatchUpParityComposition c) {
+    LedgerStateTracker sigma = c.ledgerStateTracker();
+    GovernanceTracker gov = c.governanceTracker();
+    if (sigma == null || gov == null) {
+      d.put("ledger", "none");
+      return;
+    }
+    d.put(
+            "ledger.sigma.sha256",
+            hex(sha256(LedgerStateCheckpointCodec.encode(sigma.ledgerState().snapshot()))))
+        .put(
+            "ledger.gov.sha256",
+            hex(sha256(GovStateCheckpointCodec.encode(gov.govState(), gov.delegationState()))))
+        .put("ledger.trackerPoint", pointText(sigma.trackerPoint().orElse(null)))
+        .put("census.dropped", sigma.sigmaFoldCensus().dropped())
+        .put("census.partial", sigma.sigmaFoldCensus().partial())
+        .put("forge.sigmaDependentStateReady", c.forgeReady());
+  }
+
+  private static void praosCheckpoint(StateDigest d, Path dbDir) {
+    Path file = com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint.defaultPath(dbDir);
+    try {
+      d.put(
+          "praos.checkpoint.sha256",
+          Files.exists(file) ? hex(sha256(Files.readAllBytes(file))) : "none");
+    } catch (IOException e) {
+      d.put("praos.checkpoint.sha256", "unreadable");
+    }
+  }
+
+  private static void settledCheckpoint(StateDigest d, CatchUpParityComposition c) {
+    SettledLedgerCheckpointer checkpointer = c.ledgerCheckpointer();
+    if (checkpointer == null) {
+      d.put("settled.checkpoint", "n/a (checkpoint mode off)");
+      return;
+    }
+    c.chainDb().awaitSettled();
+    c.settledNonceAdvance().run();
+    Optional<Long> written = checkpointer.advance(c.chainDb());
+    d.put("settled.written", written.isPresent());
+    Optional<LedgerCheckpoint> cp = LedgerCheckpointStore.load(c.dbDir());
+    if (cp.isEmpty()) {
+      d.put("settled.checkpoint", "none");
+      return;
+    }
+    LedgerCheckpoint ck = cp.get();
+    d.put("settled.point", ck.settledPoint().slotNo() + ":" + hex(ck.settledPoint().hash()))
+        .put("settled.sigma.sha256", hex(sha256(ck.sigma())))
+        .put("settled.gov.sha256", hex(sha256(ck.governance())));
+    d.put(
+        "settled.pulser.sha256",
+        PulserFreezeSidecarStore.load(c.dbDir(), ck.settledPoint())
+            .map(b -> hex(sha256(b)))
+            .orElse("none"));
+  }
+
+  // ── helpers ──
+
+  private static String pointText(LedgerPoint p) {
+    return p == null ? "none" : p.slot() + ":" + hex(p.hash());
+  }
+
+  static String hex(byte[] b) {
+    return HexFormat.of().formatHex(b);
+  }
+
+  private static MessageDigest sha256() {
+    try {
+      return MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private static byte[] sha256(byte[] bytes) {
+    return sha256().digest(bytes);
+  }
+
+  /** Text of a point for the report. */
+  public static String text(Point p) {
+    return p == null ? "none" : p.slotNo() + ":" + hex(p.hash());
+  }
+
+  static byte[] utf8(String s) {
+    return s.getBytes(StandardCharsets.UTF_8);
+  }
+}
