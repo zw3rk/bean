@@ -128,6 +128,11 @@ public final class LedgerCheckpointStore {
   static void write(Path dir, LedgerCheckpoint checkpoint, ChunkHook hook) throws IOException {
     Objects.requireNonNull(dir, "dir");
     Objects.requireNonNull(checkpoint, "checkpoint");
+    // Refuse an oversized body before anything touches the disk (the former buffer-everything
+    // writer refused it in CborWriter.ensure), so a refusal leaves no temp file behind.
+    byte[] head = encodeHead(checkpoint.settledPoint());
+    requireBodyFits(
+        bodyLength(head.length, checkpoint.sigma().length, checkpoint.governance().length));
     Files.createDirectories(dir);
     Path file = dir.resolve(FILE_NAME);
     // L-19: a fixed, predictable temp name written with a plain Files.write follows a pre-planted
@@ -142,7 +147,7 @@ public final class LedgerCheckpointStore {
     try {
       try (java.nio.channels.FileChannel ch =
           java.nio.channels.FileChannel.open(tmp, java.nio.file.StandardOpenOption.WRITE)) {
-        writeStreaming(ch, checkpoint, hook);
+        writeStreaming(ch, checkpoint, head, hook);
         ch.force(true); // data + metadata durable before the publish
       }
     } catch (IOException | RuntimeException | Error failed) {
@@ -209,6 +214,9 @@ public final class LedgerCheckpointStore {
       if (!Files.isRegularFile(file)) {
         return Optional.empty();
       }
+      if (Files.size(file) > Integer.MAX_VALUE - 8) {
+        return Optional.empty(); // cannot fit a byte[]; readAllBytes would throw OutOfMemoryError
+      }
       bytes = Files.readAllBytes(file);
     } catch (IOException unreadable) {
       return Optional.empty();
@@ -221,7 +229,7 @@ public final class LedgerCheckpointStore {
     MessageDigest md = newSha256();
     md.update(bytes, 0, bodyLen);
     byte[] actual = md.digest();
-    if (!java.util.Arrays.equals(actual, 0,SHA256_LEN, bytes, bodyLen, bytes.length)) {
+    if (!java.util.Arrays.equals(actual, 0, SHA256_LEN, bytes, bodyLen, bytes.length)) {
       return Optional.empty(); // sha256 mismatch: a flipped byte, truncation, or foreign content
     }
     try {
@@ -253,18 +261,11 @@ public final class LedgerCheckpointStore {
    * byte also fed to the digest, then the digest.
    */
   private static void writeStreaming(
-      java.nio.channels.FileChannel ch, LedgerCheckpoint checkpoint, ChunkHook hook)
+      java.nio.channels.FileChannel ch, LedgerCheckpoint checkpoint, byte[] head, ChunkHook hook)
       throws IOException {
-    Point p = checkpoint.settledPoint();
     MessageDigest md = newSha256();
     long[] offset = {0};
-    CborWriter head = new CborWriter(128);
-    head.writeArrayHeader(ARITY)
-        .writeText(MAGIC)
-        .writeUInt(FORMAT_VERSION)
-        .writeInt(p.slotNo())
-        .writeBytes(p.hash());
-    emit(ch, md, head.toByteArray(), 0, head.size(), offset, hook);
+    emit(ch, md, head, 0, head.length, offset, hook);
     for (byte[] payload : new byte[][] {checkpoint.sigma(), checkpoint.governance()}) {
       byte[] h = byteStringHeader(payload.length);
       emit(ch, md, h, 0, h.length, offset, hook);
@@ -296,6 +297,34 @@ public final class LedgerCheckpointStore {
       ch.write(bb);
     }
     offset[0] += len;
+  }
+
+  /** The CBOR array header, magic, version, slot and hash: everything before the two payloads. */
+  private static byte[] encodeHead(Point p) {
+    CborWriter head = new CborWriter(128);
+    head.writeArrayHeader(ARITY)
+        .writeText(MAGIC)
+        .writeUInt(FORMAT_VERSION)
+        .writeInt(p.slotNo())
+        .writeBytes(p.hash());
+    return head.toByteArray();
+  }
+
+  /** Exact length of the encoded body: head, then each payload with its byte-string header. */
+  static long bodyLength(int headBytes, int sigmaLen, int governanceLen) {
+    return (long) headBytes
+        + byteStringHeader(sigmaLen).length
+        + sigmaLen
+        + byteStringHeader(governanceLen).length
+        + governanceLen;
+  }
+
+  /** Same refusal, type and message, as the former writer's {@code CborWriter.ensure}. */
+  static void requireBodyFits(long bodyLength) {
+    if (bodyLength > Integer.MAX_VALUE) {
+      throw new com.zw3rk.bean.cbor.CborException(
+          "CBOR buffer would exceed " + Integer.MAX_VALUE + " bytes");
+    }
   }
 
   /** The canonical (shortest-form) CBOR byte-string header, as {@code CborWriter.writeBytes}. */
