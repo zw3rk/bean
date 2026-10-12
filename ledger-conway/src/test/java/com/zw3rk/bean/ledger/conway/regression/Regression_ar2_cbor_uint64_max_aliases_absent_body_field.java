@@ -229,11 +229,14 @@ final class Regression_ar2_cbor_uint64_max_aliases_absent_body_field {
   // ---- key 21: current_treasury_value ------------------------------------
 
   @Test
-  void currentTreasuryValueAtUint64MaxIsRejected() {
-    IllegalStateException e =
-        assertThrows(
-            IllegalStateException.class, () -> ConwayTx.decodeBody(bodyWith(21, UINT64_MAX)));
-    assertTrue(e.getMessage().contains("current_treasury_value"), e.getMessage());
+  void currentTreasuryValueAtUint64MaxIsPresentNotAbsent() {
+    // The Word64 is accepted by the decoder (Conway/TxBody.hs:254); the raw bits equal the old
+    // absent sentinel -1, so presence is its own flag. The ledger compares the value only on the
+    // Phase2Valid arm (Conway/Rules/Ledger.hs:377-379). See
+    // Regression_cbd_uint64_current_treasury_value for the rule-level behaviour.
+    Transaction tx = ConwayTx.decodeBody(bodyWith(21, UINT64_MAX));
+    assertTrue(tx.currentTreasuryValuePresent());
+    assertEquals(-1L, tx.currentTreasuryValue());
   }
 
   @Test
