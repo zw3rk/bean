@@ -202,6 +202,23 @@ final class AnchorBoundsTest {
     assertEquals(1, anchors.size(), "a byte-string url and a 5-byte hash are archived as given");
   }
 
+  /**
+   * The public body re-read ({@code ConwayTx.decodeBody(body, preConway)}: the folds, projections
+   * and replays) reads governance by the archive rules; the verdict readers are strict.
+   */
+  @Test
+  void theBodyReReadIsLenientWhereTheVerdictReadersAreNot() {
+    byte[] nilAnchor = proposal(INFO_ACTION, hex("f6"));
+    assertDoesNotThrow(() -> ConwayTx.decodeBody(nilAnchor, false));
+    assertDoesNotThrow(() -> ConwayTx.decodeBody(nilAnchor, false, ConwayTx.BodyLevel.TOP_LEVEL));
+    org.junit.jupiter.api.Assertions.assertThrows(
+        TxFieldRefused.class,
+        () -> ConwayTx.decodeBody(nilAnchor, false, ConwayTx.BodyLevel.TOP_LEVEL, 9));
+    org.junit.jupiter.api.Assertions.assertThrows(
+        TxFieldRefused.class,
+        () -> ConwayTx.decodeBody(nilAnchor, false, ConwayTx.BodyLevel.TOP_LEVEL, 12));
+  }
+
   private static byte[] voteMap(byte[] anchor) {
     return cat(
         hex("a1"),

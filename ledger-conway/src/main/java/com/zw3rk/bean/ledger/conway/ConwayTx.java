@@ -396,24 +396,37 @@ public final class ConwayTx {
     return decodeBody(body, preConway, BodyLevel.TOP_LEVEL);
   }
 
-  /** {@link #decodeBody(byte[], boolean)} against an explicit required-field list (D-BODYREQ). */
+  /**
+   * {@link #decodeBody(byte[], boolean)} against an explicit required-field list (D-BODYREQ).
+   *
+   * <p>This is the re-read of a body that is already admitted or stored (the folds, the
+   * projections, the replays): its governance is read by the archive rules ({@link
+   * Governance.Rules#LENIENT}), so a fold never drops a transaction the verdict reader accepted and
+   * a stored body never throws on a governance field. The verdict readers (wire, mempool, block
+   * bodies) pass the decoder version to the overload below.
+   */
   public static Transaction decodeBody(byte[] body, boolean preConway, BodyLevel level) {
-    return decodeBody(body, preConway, level, ConwayBlockBody.CONWAY_DECODER_VERSION);
+    return decodeBody(body, preConway, level, Governance.Rules.LENIENT);
   }
 
   /**
-   * As {@link #decodeBody(byte[], boolean, BodyLevel)}, for a transaction decoded at {@code
-   * decoderVersion}: 9 for every era up to Conway, 12 for Dijkstra ({@code eraProtVerLow}). It
-   * decides the one era-dependent bound of the typed fields, the largest major version of a {@code
-   * hard_fork_initiation} (Conway 12, Dijkstra 13; {@link Governance.Rules}). {@code preConway}
-   * decides the {@code Url} and {@code DnsName} bound (64 bytes before decoder version 9, else
-   * 128).
+   * As {@link #decodeBody(byte[], boolean, BodyLevel)}, the verdict reader of a transaction decoded
+   * at {@code decoderVersion}: 9 for every era up to Conway, 12 for Dijkstra ({@code
+   * eraProtVerLow}). It reads governance by the verdict rules ({@link Governance.Rules#verdict}),
+   * whose one era-dependent bound is the largest major version of a {@code hard_fork_initiation}
+   * (Conway 12, Dijkstra 13). {@code preConway} decides the {@code Url} and {@code DnsName} bound
+   * (64 bytes before decoder version 9, else 128).
    */
   public static Transaction decodeBody(
       byte[] body, boolean preConway, BodyLevel level, int decoderVersion) {
+    return decodeBody(body, preConway, level, Governance.Rules.verdict(decoderVersion));
+  }
+
+  private static Transaction decodeBody(
+      byte[] body, boolean preConway, BodyLevel level, Governance.Rules rules) {
     if (BODY_DUMP_ON_FAILURE) {
       try {
-        return decodeBody0(body, preConway, level, decoderVersion);
+        return decodeBody0(body, preConway, level, rules);
       } catch (RuntimeException failed) {
         // MEASUREMENT ONLY, failure path only. A wire shape we cannot decode stops the follow
         // dead, and the exception alone names the field but not the BYTES -- which is exactly what
@@ -435,7 +448,7 @@ public final class ConwayTx {
         throw failed;
       }
     }
-    return decodeBody0(body, preConway, level, decoderVersion);
+    return decodeBody0(body, preConway, level, rules);
   }
 
   /** The {@code unusedRequiredKeys} verdict for one missing {@code transaction_body} field. */
@@ -459,7 +472,7 @@ public final class ConwayTx {
       Integer.getInteger("cardano.bean.ledger.bodyDumpMaxBytes", 512);
 
   private static Transaction decodeBody0(
-      byte[] body, boolean preConway, BodyLevel level, int decoderVersion) {
+      byte[] body, boolean preConway, BodyLevel level, Governance.Rules rules) {
     // WS75: read the body through TxPartGrammar.normalize (a record framed header-first, valid
     // below decoder version 12, becomes a definite one); the transaction id stays Blake2b-256 of
     // the verbatim body below.
@@ -687,7 +700,7 @@ public final class ConwayTx {
     // followed blocks — so it is exercised only for governance txs.
     Governance.TxGovernance governance =
         hasGovernanceActions[0]
-            ? Governance.fromTxBody(body, Governance.Rules.verdict(decoderVersion))
+            ? Governance.fromTxBody(body, rules)
             : Governance.TxGovernance.EMPTY;
     return new Transaction(
         Blake2b.hash256(body),
