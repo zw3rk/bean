@@ -154,6 +154,8 @@ tasks.test {
         excludeTestsMatching("*BootHarnessTest")
         excludeTestsMatching("*Regression_k_kparam_*")
         excludeTestsMatching("*Regression_k_fparam_*")
+        // FS-W3: the catch-up parity harness boots the production composition (many times).
+        excludeTestsMatching("*Regression_fs_w3_parity_harness")
     }
 }
 
@@ -206,6 +208,8 @@ tasks.register<Test>("bootHarnessTest") {
         includeTestsMatching("*Regression_k_kparam_*")
         // K-FPARAM / C-KESGEN: boots the real node to read the f and KES bounds the validator uses.
         includeTestsMatching("*Regression_k_fparam_*")
+        // FS-W3: boots the production composition for the catch-up parity harness.
+        includeTestsMatching("*Regression_fs_w3_parity_harness")
     }
     // Same daemon-vs-forked-JVM gotcha as tasks.test: forward the native paths the boot needs.
     listOf(
