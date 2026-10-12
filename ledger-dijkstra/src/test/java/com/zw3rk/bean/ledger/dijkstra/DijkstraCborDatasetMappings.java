@@ -599,19 +599,18 @@ final class DijkstraCborDatasetMappings {
 
   /**
    * {@code protocol_param_update}: ROUND_TRIP, the update of a parameter-change action. The verdict
-   * is the wire path only: {@code DijkstraTx.decodeTransaction} runs {@code Governance.fromTxBody}
-   * ({@code ConwayTx.java:668}), which keeps the update as raw bytes ({@code Governance.java:481}).
+   * is the wire path only: {@code DijkstraTx.decodeTransaction} reads the body through {@code
+   * TxEnvelope.read}, whose grammar walk types the update as {@code DecCBOR (PParamsUpdate era)}
+   * does ({@code PParamUpdateGrammar}, T2-I); {@code Governance.fromTxBody} then keeps it as bytes.
    * The re-encoding is {@code StockShapes.PPARAMS_UPDATE} ({@code StockShapes.java:142}).
    *
-   * <p>{@code EnactedParamUpdate.decode} ({@code EnactedParamUpdate.java:77}) is NOT the verdict:
-   * the node calls it only at enactment, inside {@code catch (RuntimeException)} that logs and
-   * skips ({@code LedgerState.java:2453-2462}), so it cannot refuse a transaction or a block. Its
-   * results on the corpus are a separate finding in the README.
+   * <p>{@code EnactedParamUpdate.decode} reads the update with the same typed reader at enactment,
+   * inside {@code catch (RuntimeException)} that logs and skips ({@code LedgerState.java:2453-2462}).
    */
   private static RuleMapping protocolParamUpdate() {
     return viaTxStock(
         "protocol_param_update",
-        GOV_ENTRY + " -> decodeGovAction (:481, the update stays raw)",
+        GOV_ENTRY + " -> typed by TxPartGrammar (PParamUpdateGrammar), kept as bytes by decodeGovAction",
         StockShapes.PPARAMS_UPDATE,
         in ->
             txWithBody(
@@ -620,8 +619,8 @@ final class DijkstraCborDatasetMappings {
 
   /**
    * {@code cost_models}: ROUND_TRIP. A Dijkstra transaction carries cost models only as key 18 of a
-   * parameter-change update, which bean keeps raw, so the sample is embedded there and the verdict
-   * is the wire path. The re-encoding is {@code StockShapes.COST_MODELS} ({@code
+   * parameter-change update, whose grammar walk types key 18 (T2-I), so the sample is embedded
+   * there and the verdict is the wire path. The re-encoding is {@code StockShapes.COST_MODELS} ({@code
    * StockShapes.java:89}). {@code CostModels.decode} ({@code CostModels.java:82}), which no
    * transaction reaches (the node's {@code SnapshotLoader.java:271} and {@code
    * PreConwayPParamUpdate.java:187} do), is not the verdict; its results are a separate finding.
@@ -629,7 +628,7 @@ final class DijkstraCborDatasetMappings {
   private static RuleMapping costModels() {
     return viaTxStock(
         "cost_models",
-        GOV_ENTRY + " -> decodeGovAction (:481), as key 18 of the raw update",
+        GOV_ENTRY + " -> typed by TxPartGrammar (PParamUpdateGrammar) as key 18 of the update",
         StockShapes.COST_MODELS,
         in ->
             txWithBody(

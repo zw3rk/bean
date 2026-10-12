@@ -278,15 +278,13 @@ class DijkstraCborDatasetMappingsTest {
       concat(new byte[] {(byte) 0xd8, 0x1e}, arr(uint(1), uint(0)));
 
   @Test
-  void protocolParamUpdateTakesItsVerdictFromTheWirePathNotFromTheEnactmentReader()
+  void protocolParamUpdateTakesItsVerdictFromTheWirePathAndTheWirePathTypesTheUpdate()
       throws Throwable {
-    // Key 10 (rho) with a zero denominator: EnactedParamUpdate.readRational throws
-    // ArithmeticException,
-    // but the node reads it only at enactment, inside catch (RuntimeException)
-    // (ledger-conway LedgerState.java:2453-2462); the wire path keeps the update raw and accepts.
+    // Key 10 (rho) with a zero denominator: DecCBOR (PParamsUpdate era) refuses it while the body
+    // is decoded (Plain.hs:159-168 / DecCBOR.hs:263-272). The grammar walk types the update
+    // (PParamUpdateGrammar, T2-I), so the wire path refuses it, as the Haskell decoder does.
     byte[] update = map(uint(10), ZERO_DENOMINATOR_RATIONAL);
-    byte[] again = RULES.get("protocol_param_update").codec().run(update);
-    assertNotNull(again, "ROUND_TRIP returns bytes, the encoder refusing is not a rejection");
+    assertThrows(Throwable.class, () -> RULES.get("protocol_param_update").codec().run(update));
   }
 
   @Test
@@ -298,12 +296,12 @@ class DijkstraCborDatasetMappingsTest {
 
   @Test
   void costModelsAreEmbeddedAsKey18OfAParameterChangeAndTheVerdictIsTheWirePath() throws Throwable {
-    // CostModels.decode refuses a map keyed 0 whose value is a one-element list of a non-int; the
-    // wire path keeps key 18 raw and accepts it, so the mapping must not refuse it.
+    // A cost model whose parameter is not an Int64 is refused while the update is decoded
+    // (CostModels.hs:302-316, Map Word8 [Int64]); the grammar walk types key 18 (T2-I), so the wire
+    // path refuses it.
     byte[] notIntegers = map(uint(0), arr(text("a")));
     RuleMapping m = RULES.get("cost_models");
-    byte[] again = m.codec().run(notIntegers);
-    assertNotNull(again, "the wire path accepts it; the encoder refusing is not a rejection");
+    assertThrows(Throwable.class, () -> m.codec().run(notIntegers));
     assertThrows(Throwable.class, () -> m.codec().run(TRUNCATED));
   }
 

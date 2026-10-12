@@ -438,14 +438,15 @@ final class ConwayCborDatasetMappings {
 
   /**
    * {@code protocol_param_update}: the update of a {@code parameter_change_action} (body key 20).
-   * bean keeps the update as raw bytes in the proposal; {@code EnactedParamUpdate.decode} reads it
-   * only at enactment, a later stage that cannot refuse a block, so it is not the verdict here.
+   * bean keeps the update as raw bytes in the proposal and the grammar walk types it on every wire
+   * and block path ({@code PParamUpdateGrammar}, T2-I), so the wire path is the verdict;
+   * {@code EnactedParamUpdate.decode} reads it with the same typed reader at enactment.
    */
   private static RuleMapping protocolParamUpdate(int pv) {
     return inBodyStock(
         "protocol_param_update",
-        "Governance.java:470 (decodeGovAction case 0) via body key 20; the typed read is"
-            + " EnactedParamUpdate.java:77 at enactment; encoder StockShapes.java:142"
+        "Governance.java:470 (decodeGovAction case 0) via body key 20, typed by TxPartGrammar"
+            + " (PParamUpdateGrammar); encoder StockShapes.java:142"
             + " (PPARAMS_UPDATE)",
         StockShapes.PPARAMS_UPDATE,
         in -> bodyWith(20, list1(proposal(cat(hex("8400f6"), in, hex("f6"))))),
