@@ -18,8 +18,13 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Map;
 import java.util.Objects;
+import java.util.SortedMap;
+import java.util.TreeMap;
 
 /**
  * WS48: the constitutional committee the recurring monitor tallies against, as a value — upstream's
@@ -27,11 +32,28 @@ import java.util.Objects;
  * member's cold credential with its term-end epoch, and the quorum. {@code present} is false after
  * an enacted {@code NoConfidence} (no committee; no members). The gov checkpoint does not carry it,
  * so each pulser freeze does, and a TRUST resume restores it from the checkpoint's freeze.
+ *
+ * <p>{@code members} is unmodifiable and iterates in {@link #ORDER}, whatever map it was built
+ * from.
  */
 record CommitteeMembership(Map<Credential, Long> members, Ratio quorum, boolean present) {
 
+  /**
+   * The order {@link #members} iterates in: script flag first, then the hash as unsigned bytes (the
+   * gov checkpoint codec's order). The seats of a pulser freeze are built by walking the members
+   * ({@code GovernanceBoot.committeeStateFrom}), a seat does not name its cold credential, and the
+   * freeze sidecar writes the seats as it finds them. One fixed order is therefore what makes the
+   * sidecar's bytes the same on every JVM; a {@code Map.copyOf} iterates in an order the JDK salts
+   * per process.
+   */
+  static final Comparator<Credential> ORDER =
+      Comparator.comparing(Credential::isScript)
+          .thenComparing(Credential::hash, Arrays::compareUnsigned);
+
   CommitteeMembership {
-    members = Map.copyOf(members);
+    SortedMap<Credential, Long> ordered = new TreeMap<>(ORDER);
+    members.forEach((cold, term) -> ordered.put(cold, Objects.requireNonNull(term, "term")));
+    members = Collections.unmodifiableSortedMap(ordered);
     Objects.requireNonNull(quorum, "quorum");
   }
 }

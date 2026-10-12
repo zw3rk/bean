@@ -1450,6 +1450,9 @@ final class GovernanceBoot {
    * {@code RatifyMonitor.postEnact} can combine a FRESH (post-enactment) {@code membership} with a
    * PRE-BLOCK {@code hotKeys} capture, instead of one live call that reads both at the same instant
    * (see {@code RatifyMonitor.postEnact}'s javadoc for why that single read is one boundary early).
+   *
+   * <p>The seats are in the order of their cold credentials ({@link CommitteeMembership#ORDER}): a
+   * seat does not name its member, and the pulser freeze sidecar writes the seats in this order.
    */
   static com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState committeeStateFrom(
       CommitteeMembership membership,

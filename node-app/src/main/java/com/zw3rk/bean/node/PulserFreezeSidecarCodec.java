@@ -28,13 +28,12 @@ import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.SpoStake;
-import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.VoteTally.DefaultVote;
 import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
 import java.lang.foreign.MemorySegment;
-import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -139,8 +138,7 @@ final class PulserFreezeSidecarCodec {
         return null;
       }
       long epoch = r.readUInt();
-      GovState gov =
-          GovStateCheckpointCodec.decode(CborSegments.bytes(r.readByteString())).gov();
+      GovState gov = GovStateCheckpointCodec.decode(CborSegments.bytes(r.readByteString())).gov();
       byte[] pparams = CborSegments.bytes(r.readByteString());
       GovRelation relation = readRelation(r);
       Map<DRep, Long> drep = readDReps(r);
@@ -203,7 +201,8 @@ final class PulserFreezeSidecarCodec {
     return Optional.of(new GovActionId(CborSegments.bytes(r.readByteString()), (int) r.readUInt()));
   }
 
-  private static void writeDReps(CborWriter w, DRepStakeDistribution distr, java.util.function.Predicate<Credential> expired) {
+  private static void writeDReps(
+      CborWriter w, DRepStakeDistribution distr, java.util.function.Predicate<Credential> expired) {
     Map<DRep, Long> per = distr == null ? Map.of() : distr.perDRep();
     w.writeArrayHeader(per.size());
     for (Map.Entry<DRep, Long> e : per.entrySet()) {
@@ -303,11 +302,14 @@ final class PulserFreezeSidecarCodec {
     return out;
   }
 
+  /**
+   * The seats are written as the list has them. A seat does not name its cold credential, so the
+   * list's order is the only order there is: {@code GovernanceBoot.committeeStateFrom} builds it in
+   * {@link CommitteeMembership#ORDER}, which keeps these bytes the same on every JVM.
+   */
   private static void writeCommittee(CborWriter w, CommitteeState committee) {
     CommitteeState c =
-        committee == null
-            ? new CommitteeState(List.of(), Ratio.ZERO, false, false)
-            : committee;
+        committee == null ? new CommitteeState(List.of(), Ratio.ZERO, false, false) : committee;
     w.writeArrayHeader(5);
     w.writeArrayHeader(c.members().size());
     for (CommitteeMember m : c.members()) {
@@ -401,16 +403,13 @@ final class PulserFreezeSidecarCodec {
         throw new IllegalStateException("expiry");
       }
       out.put(
-          new GovActionId(CborSegments.bytes(r.readByteString()), (int) r.readUInt()),
-          r.readInt());
+          new GovActionId(CborSegments.bytes(r.readByteString()), (int) r.readUInt()), r.readInt());
     }
     return out;
   }
 
   /** Script flag first, then unsigned-lexicographic hash: the gov checkpoint codec's order. */
-  private static final java.util.Comparator<Credential> CRED_ORDER =
-      java.util.Comparator.comparing(Credential::isScript)
-          .thenComparing(Credential::hash, java.util.Arrays::compareUnsigned);
+  private static final java.util.Comparator<Credential> CRED_ORDER = CommitteeMembership.ORDER;
 
   /** {@code [[[isScript, hash, term], ...], quorumNum, quorumDen, present]}, members sorted. */
   private static void writeMembership(CborWriter w, CommitteeMembership committee) {
