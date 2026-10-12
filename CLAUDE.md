@@ -8,6 +8,10 @@ This is the materialized zw3rk bean node repository described by ADR-0040.
 - Add a project only when it is part of that family; anything else belongs in its own repository.
 - Use exact immutable publication coordinates only after their separate acceptance.
 - Never commit keys, wallets, databases, captures, raw evidence, state, build output, or secrets.
+- Preserve protocol, consensus, ledger, rollback and chain-sync/checkpoint integrity;
+  never weaken their semantic checks to accept a candidate.
+- Copyright is zw3rk pte. ltd. and Moritz Angermann <moritz@zw3rk.com>
+  under Apache-2.0 (`NOTICE`).
 
 ## Authority
 
@@ -26,6 +30,13 @@ yielding zero balances) — use `bean-wallet` (`WalletCliMain`) instead; and the
 
 ## Verification
 
-Run `make policy-check` for the static boundary policy. With the exact immutable artifact
-environment configured, run `make check` or the stricter empty-cache `make cut-cold-check`.
-Publication, release, deployment, and materialization targets remain fail-closed.
+In BUILD, deliver a coherent behavior slice and run its affected smoke/regression checks.
+Use `make policy-check` when changing the artifact boundary. Keep authors through fixes;
+use separate worktrees for concurrent writers. Harmless fixture/mock/build repairs are
+allowed when the semantic oracle is unchanged; early reviews are advisory.
+
+In HARDEN, configure the exact immutable artifact environment and run the full integrated
+`make check` gate, or `make cut-cold-check` when empty-cache qualification is required.
+Independently review consequential consensus, ledger, persistence and security changes.
+Rerun checks invalidated by later changes. Publication, release, deployment, and
+materialization targets remain fail-closed and require the authority stated above.
