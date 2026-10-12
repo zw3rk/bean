@@ -131,11 +131,19 @@ the conventional driver through the follower's checks and the follow sink, the s
 `SettledCatchUpStore` over the core sink up to the handoff block, then the stage's nonce checkpoint.
 Both then apply the last `TAIL` blocks with the follow sink, and roll back `ROLLBACK` blocks
 (deeper than `TAIL`, so into the stage's span) and re-apply them. Digests (chain, UTxO, stake and
-governance, Praos checkpoint, settled ledger checkpoint, pulser sidecar) are written to
+governance, the header validator's Praos nonce tuple, settled ledger checkpoint, pulser sidecar)
+are written to
 `$WORK/conventional.digest` and `$WORK/stage.digest` and compared. The run times are in the
 `time.*` lines of the digests. The whole live UTxO set is scanned once, at the end (minutes of CPU
 on mainnet); `--no-utxo-scan` on the Gradle task skips it. The retired residue path is reachable
 only as `--driver residue` and is expected to FAIL the comparison.
+
+Only the stage writes a nonce checkpoint at the handoff block; a conventional node writes none. The
+comparison fails unless the stage's writer reported success, the file is at the chain tip at H, and
+the file's nonce tuple (epoch, eta, evolving, candidate, lab, last-epoch-block nonce, op-cert
+counters) equals the tuple of the header validator that checked the headers, which the conventional
+digest carries too. `--no-handoff` (the stage stops before the bad block in a fault variant) and
+`--no-checks` waive that requirement.
 
 Data: a Mithril ancillary extract (`ledger/<slot>/{state,tables}`) and the immutable chunks that
 follow its slot, for example `bean-agent-work/grok/data/mw2/mainnet-e658-i9223` (epoch 658 into 659).
