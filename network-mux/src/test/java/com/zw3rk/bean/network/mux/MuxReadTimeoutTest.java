@@ -39,7 +39,7 @@ final class MuxReadTimeoutTest {
   @Test
   @Timeout(15)
   void aSilentUpstreamIsTornDownAfterTheReadTimeout() throws IOException, InterruptedException {
-    try (ServerSocket server = new ServerSocket(0)) {
+    try (ServerSocket server = LoopbackBind.serverSocket()) {
       // Accept the connection but send nothing — the silent/half-dead upstream.
       Thread.ofVirtual()
           .start(
@@ -52,7 +52,8 @@ final class MuxReadTimeoutTest {
               });
 
       Mux mux =
-          Mux.connectTcp("localhost", server.getLocalPort(), 2_000, 300); // 300 ms read timeout
+          Mux.connectTcp(
+              LoopbackBind.host(), server.getLocalPort(), 2_000, 300); // 300 ms read timeout
       MuxChannel channel = mux.channel(MiniProtocolId.HANDSHAKE);
 
       long deadline = System.currentTimeMillis() + 5_000;

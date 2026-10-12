@@ -47,9 +47,9 @@ final class MuxAggressiveKeepaliveTest {
   private record Pair(ServerSocket server, Socket client, Socket accepted)
       implements AutoCloseable {
     static Pair open() throws Exception {
-      ServerSocket server = new ServerSocket(0);
+      ServerSocket server = LoopbackBind.serverSocket();
       Socket client = new Socket();
-      client.connect(new InetSocketAddress("localhost", server.getLocalPort()), 5_000);
+      client.connect(new InetSocketAddress(LoopbackBind.address(), server.getLocalPort()), 5_000);
       Socket accepted = server.accept();
       return new Pair(server, client, accepted);
     }
