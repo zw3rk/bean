@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.RewardsCalculator;
 import com.zw3rk.bean.ledger.conway.SigmaFoldCensus;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
+import com.zw3rk.bean.ledger.conway.TickedLedgerView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -67,7 +68,8 @@ import java.util.function.LongFunction;
 public final class LedgerStateTracker
     implements BlockSink,
         PoolDistributionSource,
-        com.zw3rk.bean.ledger.conway.RewardAccountView {
+        com.zw3rk.bean.ledger.conway.RewardAccountView,
+        TickedLedgerView.Source {
 
   private static final System.Logger LOG = System.getLogger(LedgerStateTracker.class.getName());
 
@@ -148,6 +150,14 @@ public final class LedgerStateTracker
    */
   private LongFunction<Map<com.zw3rk.bean.ledger.conway.Credential, Long>>
       enactedTreasuryWithdrawalsForEpoch = e -> Map.of();
+
+  /**
+   * FS-J2: whether any of the four governance sources above was ever installed, so the boundary
+   * this tracker folds can differ from the one {@link #tickedView} runs without them. Never reset:
+   * a source that was installed and later cleared still leaves this true, which only makes a judge
+   * abstain where it could have ruled.
+   */
+  private boolean governanceInputs;
 
   /**
    * WS39: where this LIVE tracker reports what it was told beyond each block, so the settled
@@ -309,6 +319,7 @@ public final class LedgerStateTracker
   public synchronized void setEnactedIdsForEpoch(
       LongFunction<Collection<Governance.GovActionId>> source) {
     this.enactedIdsForEpoch = source;
+    this.governanceInputs |= source != null;
   }
 
   /**
@@ -319,6 +330,7 @@ public final class LedgerStateTracker
   public synchronized void setRemovedDueToEnactmentForEpoch(
       LongFunction<Collection<Governance.GovActionId>> source) {
     this.removedDueToEnactmentForEpoch = source;
+    this.governanceInputs |= source != null;
   }
 
   /**
@@ -327,6 +339,7 @@ public final class LedgerStateTracker
    */
   public synchronized void setEnactedParameterUpdatesForEpoch(LongFunction<List<byte[]>> source) {
     this.enactedParameterUpdatesForEpoch = source == null ? e -> List.of() : source;
+    this.governanceInputs |= source != null;
   }
 
   /**
@@ -336,6 +349,7 @@ public final class LedgerStateTracker
   public synchronized void setEnactedTreasuryWithdrawalsForEpoch(
       LongFunction<Map<com.zw3rk.bean.ledger.conway.Credential, Long>> source) {
     this.enactedTreasuryWithdrawalsForEpoch = source == null ? e -> Map.of() : source;
+    this.governanceInputs |= source != null;
   }
 
   /**
@@ -1221,6 +1235,145 @@ public final class LedgerStateTracker
     if (currentPoint == null || point.slot() < currentPoint.slot()) {
       currentPoint = point;
     }
+  }
+
+  /**
+   * FS-J2: the state a block judge reads, as the fold of the block at {@code request.slot()} will
+   * find it after the epoch transition and before that block's transactions, without this tracker
+   * moving.
+   *
+   * <p><b>The same transition.</b> This calls {@link #advanceEpochTo}, the method the fold calls,
+   * inside {@link LedgerState#dryRun}'s scratch undo frame: the reward update is computed and paid,
+   * the snapshots rotate, retired pools are reaped and their deposits refunded, expired proposal
+   * deposits return and the donations reach the treasury, exactly as {@link #applyBlock} will do
+   * it. The answers are copied out and the frame is undone. Nothing here computes a reward or a
+   * refund of its own.
+   *
+   * <p><b>What it leaves out, and why.</b> The fold also asks the RATIFY monitor what the boundary
+   * enacts ({@link #enactedIdsForEpoch}, {@link #removedDueToEnactmentForEpoch}, {@link
+   * #enactedTreasuryWithdrawalsForEpoch}, {@link #enactedParameterUpdatesForEpoch}), reports its
+   * answers to the settled checkpointer ({@link #decisionLog}) and calls {@link #afterEpochTick}
+   * and the boundary observer. Each of those changes state outside this tracker (the monitor stores
+   * a pulser freeze on the first question it is asked for an epoch), so the dry run asks none of
+   * them: it runs with the empty sources an unwired tracker has. The view says so ({@link
+   * TickedLedgerView#governanceInputs}) and names the accounts a returned proposal deposit can
+   * still credit; the judge abstains on those and on the treasury.
+   *
+   * <p><b>Cost.</b> One epoch transition: on mainnet the reward update over the {@code go} snapshot
+   * and a freeze of the live stake, the same work the fold then does again. Once per boundary a
+   * synchronous judge crosses.
+   *
+   * @return empty when there is no schedule, the state is not seeded, the slot is not past a
+   *     boundary this tracker has yet to cross, the journal is off, or the transition threw
+   */
+  @Override
+  public synchronized Optional<TickedLedgerView> tickedView(TickedLedgerView.Request request) {
+    long from = ledgerState.currentEpoch();
+    if (epochs == null || from < 0) {
+      return Optional.empty();
+    }
+    long target = epochs.epochOf(request.slot());
+    if (target <= from || target - from > MAX_EPOCH_ADVANCE) {
+      return Optional.empty();
+    }
+    java.util.Set<com.zw3rk.bean.ledger.conway.Credential> pending =
+        new java.util.LinkedHashSet<>();
+    for (LedgerState.ProposalDeposit deposit : ledgerState.proposalDeposits().values()) {
+      if (deposit.returnCredential() != null) {
+        pending.add(deposit.returnCredential());
+      }
+    }
+    // The sources and hooks the fold consults at a boundary, put aside for the dry run and put
+    // back in the finally below. advanceEpochTo itself is not touched.
+    LongFunction<Collection<Governance.GovActionId>> enactedIds = enactedIdsForEpoch;
+    LongFunction<Collection<Governance.GovActionId>> removed = removedDueToEnactmentForEpoch;
+    LongFunction<List<byte[]>> parameterUpdates = enactedParameterUpdatesForEpoch;
+    LongFunction<Map<com.zw3rk.bean.ledger.conway.Credential, Long>> withdrawals =
+        enactedTreasuryWithdrawalsForEpoch;
+    RatifyDecisionLog log = decisionLog;
+    java.util.function.LongConsumer afterTick = afterEpochTick;
+    EpochBoundaryObserver observer = epochBoundaryObserver;
+    enactedIdsForEpoch = e -> List.of();
+    removedDueToEnactmentForEpoch = e -> List.of();
+    enactedParameterUpdatesForEpoch = e -> List.of();
+    enactedTreasuryWithdrawalsForEpoch = e -> Map.of();
+    decisionLog = null;
+    afterEpochTick = e -> {};
+    epochBoundaryObserver = null;
+    Optional<TickedLedgerView> view;
+    try {
+      view =
+          ledgerState.dryRun(
+              () -> advanceEpochTo(request.slot(), request.dijkstraBlock()),
+              () -> {
+                Map<TickedLedgerView.VrfQuery, Optional<String>> owners =
+                    new java.util.LinkedHashMap<>();
+                for (TickedLedgerView.VrfQuery q : request.vrfQueries()) {
+                  owners.put(q, ledgerState.poolVrfKeyHashOwner(q.vrfKeyHashHex(), q.poolIdHex()));
+                }
+                return new TickedLedgerView(
+                    from,
+                    ledgerState.currentEpoch(),
+                    ledgerState.lookup(request.rewardCredentials()),
+                    validationCertState(request.certCredentials(), request.poolIds()),
+                    owners,
+                    ledgerState
+                        .pots()
+                        .map(pots -> java.util.OptionalLong.of(pots.treasury()))
+                        .orElse(java.util.OptionalLong.empty()),
+                    governanceInputs,
+                    pending);
+              });
+    } catch (RuntimeException failed) {
+      // The undo already ran (LedgerState.dryRun undoes in a finally). The fold of this block will
+      // meet the same failure and report it; the judge is told only that there is no view.
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "[tracker] no view of the state after the epoch transition into epoch "
+              + target
+              + " (slot "
+              + request.slot()
+              + "): the dry run threw and was undone: "
+              + failed);
+      view = Optional.empty();
+    } finally {
+      enactedIdsForEpoch = enactedIds;
+      removedDueToEnactmentForEpoch = removed;
+      enactedParameterUpdatesForEpoch = parameterUpdates;
+      enactedTreasuryWithdrawalsForEpoch = withdrawals;
+      decisionLog = log;
+      afterEpochTick = afterTick;
+      epochBoundaryObserver = observer;
+    }
+    if (ledgerState.currentEpoch() != from) {
+      // The undo is the journal a reorg across a boundary relies on. If it did not put the epoch
+      // back, this state is no longer the state the chain folded, and nothing may be built on it.
+      throw new IllegalStateException(
+          "the dry run of the epoch transition was not undone: the state is in epoch "
+              + ledgerState.currentEpoch()
+              + ", it was in "
+              + from);
+    }
+    return view;
+  }
+
+  /**
+   * FS-J2: the pools whose registration the boundary into {@code epoch} changes, read without
+   * running it: POOLREAP removes every pool whose retirement epoch is at or before {@code epoch},
+   * and activates every staged re-registration ({@code LedgerState.reapRetiredPools}, which starts
+   * with {@code activateFutureStakePools}). A staged re-registration is activated by the NEXT
+   * boundary whatever its epoch, so every staged pool is in the answer.
+   */
+  @Override
+  public synchronized java.util.Set<String> poolsChangedAtBoundary(long epoch) {
+    java.util.Set<String> changed = new java.util.LinkedHashSet<>();
+    for (Map.Entry<String, Long> retiring : ledgerState.pendingRetirements().entrySet()) {
+      if (retiring.getValue() <= epoch) {
+        changed.add(retiring.getKey());
+      }
+    }
+    changed.addAll(ledgerState.futureStakePools().keySet());
+    return changed;
   }
 
   @Override
