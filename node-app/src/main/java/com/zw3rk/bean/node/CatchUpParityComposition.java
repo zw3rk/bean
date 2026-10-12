@@ -1,0 +1,321 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.consensus.runtime.BlockSink;
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.node.localclient.NodeToClientServer;
+import com.zw3rk.bean.node.sync.SettledCatchUpBoot;
+import com.zw3rk.bean.node.sync.SettledCatchUpStore;
+import com.zw3rk.bean.storage.ChainDb;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * The PRODUCTION composition of a snapshot boot, up to the follow seam, handed to the catch-up
+ * parity harness ({@code bench/CatchUpParityMain}; plan {@code
+ * lode/plan/2026-10-07-fast-sync-node-default.md}, section 5, as changed by review finding R4).
+ *
+ * <p>It calls the boot stages of {@link FullNodeMain#run} in the same order with the same
+ * arguments, so the sinks, trackers, validators, the settled bracket, the ledger checkpointer and
+ * the pulser sidecar are the node's own and not a hand-built list. It stops where {@link
+ * FullNodeMain#run} would start the blocking follow; the harness then drives blocks through the
+ * follow sink or the settled catch-up stage. The stages are package-private, which is why this
+ * class lives here and not in {@code bench}.
+ *
+ * <p>Drift guard: {@code Regression_fs_w3_parity_composition} pins the stage order against {@link
+ * FullNodeMain}.
+ */
+public final class CatchUpParityComposition implements AutoCloseable {
+
+  private final BootConfigStage.BootConfig bootConfig;
+  private final StorageStage.BootStorage bootStorage;
+  private final LocalServicesStage.LocalServices localServices;
+  private final LedgerStage.LedgerContext ledgerContext;
+  private final ValidationStage.ArmedValidation armedValidation;
+  private final FoldSinkStage.FoldSinks foldSinks;
+  private final FollowSinkStage.FollowSinks followSinks;
+  private final ProductionStage.Production production;
+  private final PeerSelectionStage.PeerSelection peerSelection;
+  private final NodeToClientServer localClient;
+  private boolean closed;
+
+  private CatchUpParityComposition(
+      BootConfigStage.BootConfig bootConfig,
+      StorageStage.BootStorage bootStorage,
+      LocalServicesStage.LocalServices localServices,
+      LedgerStage.LedgerContext ledgerContext,
+      PeerSelectionStage.PeerSelection peerSelection,
+      ValidationStage.ArmedValidation armedValidation,
+      FoldSinkStage.FoldSinks foldSinks,
+      FollowSinkStage.FollowSinks followSinks,
+      ProductionStage.Production production,
+      NodeToClientServer localClient) {
+    this.bootConfig = bootConfig;
+    this.bootStorage = bootStorage;
+    this.localServices = localServices;
+    this.ledgerContext = ledgerContext;
+    this.peerSelection = peerSelection;
+    this.armedValidation = armedValidation;
+    this.foldSinks = foldSinks;
+    this.followSinks = followSinks;
+    this.production = production;
+    this.localClient = localClient;
+  }
+
+  /**
+   * Boot the node as {@link FullNodeMain#run} does, with the node's own command line, and return at
+   * the follow seam. The boot replay of an already stored chain has run when this returns. The
+   * caller closes the result.
+   */
+  public static CatchUpParityComposition boot(String[] args) throws Exception {
+    // The boot guards of FullNodeMain.run: libsodium Ed25519 required, the VRF and BLS seams armed.
+    NativeCrypto.requireLibsodiumEd25519();
+    NativeCrypto.installLibsodiumVrf();
+    NativeCrypto.installLibsodiumBls();
+    BootConfigStage.BootConfig bootConfig = BootConfigStage.resolve(args);
+    StorageStage.BootStorage bootStorage = StorageStage.open(bootConfig);
+    LocalServicesStage.LocalServices localServices =
+        LocalServicesStage.start(bootConfig, bootStorage);
+    NodeToClientServer localClient =
+        new NodeToClientServer(
+            bootConfig.socket(),
+            bootConfig.target().magic(),
+            bootStorage.mempool(),
+            localServices.queries(),
+            bootStorage.reader());
+    try {
+      ServeStage.Serving serving =
+          ServeStage.start(bootConfig, bootStorage, localServices, localClient, null);
+      LedgerStage.LedgerContext ledgerContext =
+          LedgerStage.build(bootConfig, bootStorage, localServices, serving);
+      PeerSelectionStage.PeerSelection peerSelection =
+          PeerSelectionStage.select(bootConfig, ledgerContext, null);
+      ValidationStage.ArmedValidation armedValidation =
+          ValidationStage.arm(bootConfig, bootStorage, ledgerContext, localServices);
+      FoldSinkStage.FoldSinks foldSinks =
+          FoldSinkStage.build(bootConfig, bootStorage, ledgerContext, localServices);
+      FollowSinkStage.FollowSinks followSinks =
+          FollowSinkStage.compose(
+              bootConfig, bootStorage, ledgerContext, peerSelection, armedValidation, foldSinks);
+      ProductionStage.Production production =
+          ProductionStage.start(
+              bootConfig,
+              bootStorage,
+              localServices,
+              ledgerContext,
+              peerSelection,
+              foldSinks,
+              followSinks,
+              null);
+      FinishStage.finish(
+          bootConfig,
+          bootStorage,
+          localServices,
+          ledgerContext,
+          peerSelection,
+          foldSinks,
+          followSinks,
+          production,
+          BootHooks.PRODUCTION);
+      return new CatchUpParityComposition(
+          bootConfig,
+          bootStorage,
+          localServices,
+          ledgerContext,
+          peerSelection,
+          armedValidation,
+          foldSinks,
+          followSinks,
+          production,
+          localClient);
+    } catch (Exception | Error failed) {
+      localClient.close();
+      throw failed;
+    }
+  }
+
+  // ── the handles the harness reads and drives ──
+
+  public ChainDb chainDb() {
+    return bootStorage.chainDb();
+  }
+
+  /** The follow sink: what the follower applies every adopted block to (settled bracket inside). */
+  public BlockSink followSink() {
+    return followSinks.followSink();
+  }
+
+  /** The core sink: what the boot replay and the settled catch-up stage apply to. */
+  public BlockSink coreSink() {
+    return followSinks.settledReplayCoreSink();
+  }
+
+  public LiveUtxo snapshotUtxo() {
+    return bootStorage.snapshotUtxo();
+  }
+
+  public MultiForkUtxoSink multiForkSink() {
+    return foldSinks.multiForkSink();
+  }
+
+  public LedgerStateTracker ledgerStateTracker() {
+    return ledgerContext.ledgerStateTracker();
+  }
+
+  public GovernanceTracker governanceTracker() {
+    return ledgerContext.governanceTracker();
+  }
+
+  public RatifyMonitor ratifyMonitor() {
+    return armedValidation.ratifyMonitor();
+  }
+
+  /** The settled sigma and governance checkpointer, or null when the checkpoint mode is off. */
+  public SettledLedgerCheckpointer ledgerCheckpointer() {
+    return localServices.ledgerCheckpointerRef().get();
+  }
+
+  public BlockValidator blockValidator() {
+    return bootStorage.blockValidator();
+  }
+
+  public PraosParams praos() {
+    return bootConfig.praos();
+  }
+
+  public String network() {
+    return bootConfig.network();
+  }
+
+  public Path dbDir() {
+    return bootConfig.dbDir();
+  }
+
+  public Point snapshotPoint() {
+    return bootStorage.snapshotPoint();
+  }
+
+  public LedgerPoint basePoint() {
+    return bootStorage.basePoint();
+  }
+
+  /** The follower's store-then-fold into {@code sink}, with its rollback of the store. */
+  public SettledCatchUpStore.Applier applier(BlockSink sink) {
+    return SettledCatchUpWiring.applier(chainDb(), sink);
+  }
+
+  /**
+   * The settled catch-up stage's wiring, built by {@link FollowStage} 's own call: the follower's
+   * body check, header validator, ledger gate and nonce checkpoint writer, over {@code coreSink}
+   * (the harness passes its observing wrapper of {@link #coreSink()}). Null when the boot has no
+   * snapshot or no core sink.
+   */
+  public SettledCatchUpBoot.Deps stageDeps(List<String> peers, BlockSink coreSink) {
+    AnchoredBranchLedger ancestors =
+        foldSinks.multiForkSink() != null && bootStorage.blockValidator() != null
+            ? new AnchoredBranchLedger(
+                foldSinks.multiForkSink(),
+                bootStorage.blockValidator(),
+                ledgerContext.ledgerStateTracker(),
+                ledgerContext.governanceTracker())
+            : null;
+    return SettledCatchUpWiring.multiPeer(
+        peers,
+        bootConfig.target(),
+        bootConfig.network(),
+        bootStorage.snapshotStateBytes(),
+        bootStorage.snapshotPoint(),
+        bootConfig.praos(),
+        bootStorage.chainDb(),
+        bootConfig.dbDir(),
+        coreSink,
+        bootStorage.blockValidator(),
+        ancestors,
+        false,
+        () -> true,
+        production.liveEpochNonce(),
+        ledgerContext.ledgerStateTracker(),
+        localServices.snapshotQueryState(),
+        bootConfig.shelleyGenesis());
+  }
+
+  /**
+   * The settled Praos nonce checkpointer of the multi-peer follow ({@link
+   * SettledNonceCheckpointer}, seeded as {@link MultiPeerFollowBoot#followMultiPeer} seeds it):
+   * each call to the returned task folds the settled chain and rewrites the checkpoint file at the
+   * settled tip. The ledger checkpointer keys to that file, so the parity digest runs this before
+   * it.
+   */
+  public Runnable settledNonceAdvance() {
+    MultiPeerFollowBoot.SnapshotSeed seed =
+        MultiPeerFollowBoot.snapshotSeed(
+            bootStorage.snapshotStateBytes(),
+            bootStorage.snapshotPoint(),
+            bootStorage.chainDb(),
+            bootConfig.dbDir());
+    SettledNonceCheckpointer checkpointer =
+        new SettledNonceCheckpointer(
+            seed.nonces(),
+            seed.epoch(),
+            seed.ocert(),
+            seed.seedPoint() != null ? seed.seedPoint().hash() : new byte[0],
+            seed.seedBlockNo(),
+            FullNodeMain.followEpochSchedule(
+                false, bootConfig.shelleyGenesis(), bootConfig.network()),
+            bootConfig.praos().randomnessStabilisationWindow(),
+            seed.checkpointFile());
+    return () -> checkpointer.advance(bootStorage.chainDb());
+  }
+
+  /** The pulser freeze sidecar bytes at {@code point}, as the checkpointer would write them. */
+  public Optional<byte[]> pulserSidecar(Point point) {
+    RatifyMonitor monitor = armedValidation.ratifyMonitor();
+    return monitor == null ? Optional.empty() : monitor.exportPulserSidecar(point);
+  }
+
+  /** The boot's {@code sigmaDependentStateReady()}: whether the forge would be allowed to lead. */
+  public boolean forgeReady() {
+    LedgerStateTracker tracker = ledgerContext.ledgerStateTracker();
+    return tracker != null && tracker.sigmaDependentStateReady();
+  }
+
+  /** Close what the boot opened, in the production order: the listener, the UTxO stores. */
+  @Override
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    localServices.running().set(false);
+    try {
+      localClient.close();
+    } finally {
+      try {
+        bootStorage.chainDb().close();
+      } finally {
+        bootStorage.stores().close();
+      }
+    }
+  }
+}
