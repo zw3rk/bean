@@ -128,6 +128,17 @@ import java.util.Map;
  * 769-776} at {@code a8202cd7f3}). A key or script hash must be 28 bytes, a time-lock slot an
  * unsigned integer, a chunked string is refused below version 12, and native tag 6 and Plutus type
  * 4 exist from 12. A block holding a malformed reference script is refused as a block.
+ *
+ * <h2>Protocol parameter updates</h2>
+ *
+ * <p>The {@code update} of a parameter-change action (a proposal, body key 20) is typed as {@code
+ * DecCBOR (PParamsUpdate era)} types it while the body is decoded ({@link PParamUpdateGrammar}): a
+ * map, every key known to the era (Conway {@code 0-11, 16-33} below decoder version 12, Dijkstra
+ * {@code 0-11, 16-48} from 12), no key twice, every value in its type, ratio terms any integer
+ * below 12 and a {@code Word64} from 12. The gate sits in the walk, so a wire transaction, a
+ * fetched or followed block, stored history and the forge agree: a block holding a malformed update
+ * is refused as a block, as {@code decodeShelleyBlock} refuses it. The pre-Conway {@code update}
+ * (body key 6) is not typed by this rule.
  */
 public final class TxPartGrammar {
 
@@ -719,6 +730,30 @@ public final class TxPartGrammar {
     }
 
     /**
+     * The {@code update} of a parameter-change action, typed as {@code DecCBOR (PParamsUpdate era)}
+     * types it while the body is decoded ({@link PParamUpdateGrammar}): a map, known keys of the
+     * era's list only, no key twice, every value in its type. The era is the walk's decoder
+     * version: the Conway key set and integer ratio terms below 12, the Dijkstra key set and {@code
+     * Word64} terms from 12. Keys 19, 20, 21 and 47 hold records framed {@code RecD} below 12,
+     * which {@link #record} reads and edits. {@link #normalize} never refuses.
+     */
+    private void typedParameterUpdate() {
+      if (any()) {
+        parameterUpdate();
+        return;
+      }
+      PParamUpdateGrammar.read(
+          r,
+          PParamUpdateGrammar.Rules.forDecoderVersion(version),
+          new PParamUpdateGrammar.Sink() {
+            @Override
+            public void record(CborReader reader, long key, Runnable first, Runnable second) {
+              Walk.this.record(2, first, second);
+            }
+          });
+    }
+
+    /**
      * {@code voting_procedures = {voter => {gov_action_id => voting_procedure}}} ({@code
      * Procedures.hs:439-446}): the inner key and value are records.
      */
@@ -766,7 +801,7 @@ public final class TxPartGrammar {
       switch ((int) Math.min(tag, 7)) {
         case 0 -> { // [0, gov_action_id / null, update, policy_hash / null]
           nullable(this::govActionId);
-          parameterUpdate();
+          typedParameterUpdate();
           skip();
           size = 4;
         }
