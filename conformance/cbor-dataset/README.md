@@ -247,17 +247,17 @@ witness owner gate); no valid sample is refused because of a bound.
 | `auxiliary_data` | `ROUND_TRIP` (hashed: stored `rawAuxiliaryData`) | 47/49 | 51/51 | 300/300 | 0 | the 2 refused valid samples use the ordinary indefinite `[metadata, scripts]` record, refused below decoder version 12 (`TxAuxDataGrammar`) |
 | `block` | `DECODE_ONLY` (no valid sample) | 0/0 | 100/100 | 300/300 | 0 | all 400 samples agree (REJECT). The 221 `ArrayIndexOutOfBoundsException` entries cleared: `BlockView.decode` read an indefinite-length outer block array as an element count of -1; it now reads the era's record (Conway 5 items, then the break for an indefinite array), as upstream `decodeListLikeT` (T2-E). `SegwitBlock.decode` reads an indefinite outer array the same way |
 | `certificate` | `DECODE_ONLY` (no encoder) | 35/35 | 65/65 | 300/300 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
-| `cost_models` | `ROUND_TRIP` (`CostModels.encodeCbor`) | 100/100 | 0/0 | 0/0 | 0 | not the wire entry point: a transaction keeps cost_models raw inside `protocol_param_update`; `CostModels.decode` is the typed reader of `SnapshotLoader.java:271` and node-app `PreConwayPParamUpdate.java:187`. Through the wire (`{18: sample}` in a parameter change) all 100 are accepted and `StockShapes.COST_MODELS` re-encodes all 100 equal, so the baseline does not depend on the choice. No rejected sample exists |
+| `cost_models` | `ROUND_TRIP` (`CostModels.encodeCbor`) | 100/100 | 0/0 | 0/0 | 0 | not the wire entry point: a transaction carries cost_models only as key 18 of a `protocol_param_update`, which the grammar walk types (`PParamUpdateGrammar`, T2-I); `CostModels.decode` is the typed reader of `SnapshotLoader.java:271` and node-app `PreConwayPParamUpdate.java:187`. Through the wire (`{18: sample}` in a parameter change) all 100 are accepted and `StockShapes.COST_MODELS` re-encodes all 100 equal, so the baseline does not depend on the choice. No rejected sample exists |
 | `credential` | `ROUND_TRIP` (`StockShapes.CREDENTIAL`) | 50/50 | 50/50 | 100/100 | 0 | the 50 unmutated generator credentials the reference rejects hold a chunked string, refused below decoder version 12 (`TxPartGrammar`, `CborReader.skipValueDefiniteStrings`) |
 | `datum_option` | `DECODE_ONLY` (only encoder is inside `StockTxOut.encode`, exercised by `transaction_output`) | 55/55 | 45/45 | 300/300 | 0 | the inline datum must be `#6.24` over bytes holding exactly one Plutus Data value (`TxPartGrammar`, T2-G) |
 | `drep` | `DECODE_ONLY` (encoder is node-app `StakingQueryCodec.writeDRep`, unreachable from ledger-conway tests) | 29/60 | 40/40 | 100/100 | 0 | the 31 refused valid samples are indefinite-length |
-| `gov_action` | `ROUND_TRIP` (`StockShapes.GOV_ACTION`) | 33/33 | 67/67 | 296/300 | 0 | the 4 accepted zap samples are not a tail field (`protocol_param_update` content, another cluster) |
+| `gov_action` | `ROUND_TRIP` (`StockShapes.GOV_ACTION`) | 33/33 | 67/67 | 300/300 | 0 | agrees on every sample; the `protocol_param_update` of a parameter change is typed by the grammar walk (T2-I) |
 | `header` | `ROUND_TRIP` (hashed: `rawHeader`) | 0/0 | 100/100 | 300/300 | 0 | reject-only; fixed by T2-D (cluster header-decoder-skips-fields): every header is read by `PraosHeaderCodec` at decoder version 9 (Conway) / 12 (Dijkstra), with the exact field sizes, `Word32` bounds and chunked-string gate of the Haskell decoder |
 | `header_body` | `DECODE_ONLY` (no valid sample) | 0/0 | 100/100 | 300/300 | 0 | as `header` |
 | `native_script` | `ROUND_TRIP` (hashed: `rawScript`) | 46/46 | 54/54 | 300/300 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 | `plutus_data` | `ROUND_TRIP` (hashed, stored bytes) | 100/100 | - | 0/300 | 0 | production refuses all 300 (`TxPartGrammar` Plutus Data gate, T2-G); the mapping calls the typed witness-set decoder below that gate, so they stay acknowledged until the mapping edit of T2-G is approved |
 | `proposal_procedure` | `ROUND_TRIP` (`StockShapes.PROPOSAL_PROCEDURE`) | 3/3 | 97/97 | 300/300 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
-| `protocol_param_update` | `ROUND_TRIP` (`StockShapes.PPARAMS_UPDATE`) | 14/14 | 86/86 | 255/300 | 0 | the update is kept raw; its typed read is `EnactedParamUpdate` at enactment, which cannot refuse a block |
+| `protocol_param_update` | `ROUND_TRIP` (`StockShapes.PPARAMS_UPDATE`) | 14/14 | 86/86 | 300/300 | 0 | agrees on every sample: the update is typed as `DecCBOR (PParamsUpdate era)` types it, by the grammar walk on every wire and block path (`PParamUpdateGrammar`, T2-I) and again by `EnactedParamUpdate` at enactment |
 | `redeemer` | `DECODE_ONLY` (no encoder) | 47/47 | 53/53 | 300/300 | 0 | the redeemer's data must be one Plutus Data value (`TxPartGrammar`, T2-G) |
 | `redeemers` | `ROUND_TRIP` (hashed: `ScriptIntegrity.witnessPieces`) | 2/2 | 98/98 | 300/300 | 0 | |
 | `relay` | `ROUND_TRIP` (`StockShapes.RELAY`) | 47/47 | 53/53 | 300/300 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
@@ -291,18 +291,18 @@ and `HANG` are listed separately: 0 `CRASH`, 0 `HANG`.
 | `block_body` | `DECODE_ONLY` | 53/100 | - | 79/100 | 82/100 | 73/100 | 0 | 47 valid refused for the outer array arity (`must be a definite 3- or 4-element array`); a transaction bean contains (`decoded() == false`) is production-ACCEPT: 32 valid samples read as agreement although the transaction was not decoded (ids in `reports/CBD-D-contained-valid-block-body.txt`) |
 | `certificate` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 | `certificates` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
-| `cost_models` | `ROUND_TRIP` | 100/100 | - | 0/100 | 0/100 | 0/100 | 0 | embedded as key 18 of a parameter-change update, verdict the wire path (which keeps it raw, so it accepts every zap sample); re-encoding `StockShapes.COST_MODELS`. `CostModels.decode` alone: valid 100/100, zap 300/300 (finding below) |
+| `cost_models` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | embedded as key 18 of a parameter-change update, verdict the wire path, which types the update (`PParamUpdateGrammar`, T2-I) and so the cost-model map; re-encoding `StockShapes.COST_MODELS`. `CostModels.decode` alone: valid 100/100, zap 300/300 (finding below) |
 | `credential` | `ROUND_TRIP` | 55/100 | - | 100/100 | - | - | 0 | `credential must be a 2-element [type, hash] ... got -1` (45): an indefinite-length array; re-encoding `StockShapes.CREDENTIAL` agrees on all 55 accepted |
 | `datum_option` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | the inline datum must be `#6.24` over bytes holding exactly one Plutus Data value (`TxPartGrammar`, T2-G) |
 | `drep` | `DECODE_ONLY` | 48/100 | - | 100/100 | - | - | 0 | `trailing bytes after transaction_body` (52) |
-| `gov_action` | `ROUND_TRIP` | 100/100 | - | 86/100 | 82/100 | 85/100 | 0 | bean accepts 47 zap samples the dataset rejects (all `UNTRIAGED`, see the acknowledged file; causes not classified here); the anchor/guardrail-slot refusals this row used to list no longer happen |
+| `gov_action` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the update of a parameter change is typed by the grammar walk (T2-I) |
 | `header` | `ROUND_TRIP` | 0/0 | 90/100 | 100/100 | 100/100 | 100/100 | 0 | reject-only; 10 `ACCEPTED` entries remain: the dataset decodes the rule with the TPraos `BHeader` (`app/LedgerRules.hs:190-191`), and the header type the Leios testnet node runs (consensus `7db3f7c0`, `Protocol/Praos/Header.hs:249-298`) accepts them. The reference header type is that one: 153 zap-0 samples (90 `header`, 63 `header_body`) that the ledger's own `Leios.Header` would accept are refused, as the node refuses them |
 | `header_body` | `DECODE_ONLY` | 0/0 | 63/100 | 100/100 | 100/100 | 100/100 | 0 | as `header`; 37 `ACCEPTED` entries remain |
 | `native_script` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 | `plutus_data` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample: the mapping goes through the envelope, so the Plutus Data gate of `TxPartGrammar` runs (T2-G) |
-| `proposal_procedure` | `ROUND_TRIP` | 100/100 | - | 89/100 | 83/100 | 85/100 | 0 | bean accepts 43 zap samples the dataset rejects (all `UNTRIAGED`); the anchor-slot and break refusals this row used to list no longer happen |
-| `proposal_procedures` | `DECODE_ONLY` | 100/100 | - | 78/100 | 90/100 | 92/100 | 0 | bean accepts 40 zap samples the dataset rejects (all `UNTRIAGED`); the `collectProposalScriptNeeds` and anchor-slot refusals this row used to list no longer happen |
-| `protocol_param_update` | `ROUND_TRIP` | 100/100 | - | 0/100 | 0/100 | 0/100 | 0 | verdict the wire path (`DijkstraTx.decodeTransaction` -> `Governance.fromTxBody`, `ConwayTx.java:668`), which keeps the update raw and accepts all 400; re-encoding `StockShapes.PPARAMS_UPDATE`. The enactment readers are a separate finding below |
+| `proposal_procedure` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the update of a parameter change is typed by the grammar walk (T2-I) |
+| `proposal_procedures` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the update of a parameter change is typed by the grammar walk (T2-I) |
+| `protocol_param_update` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | verdict the wire path (`DijkstraTx.decodeTransaction`, `TxEnvelope.read` at decoder version 12), which types the update (`PParamUpdateGrammar`, T2-I: Dijkstra keys 0-11 and 16-48, `Word64` ratio terms); re-encoding `StockShapes.PPARAMS_UPDATE`. `EnactedParamUpdate` reads the same typed reader |
 | `redeemers` | `DECODE_ONLY` | 100/100 | - | 92/100 | 95/100 | 100/100 | 0 | the 13 zap samples accepted hold a redeemer index outside `Word32` or an indefinite redeemer tuple (not Plutus Data); not `ROUND_TRIP` because `ScriptIntegrity.witnessPieces` (`ScriptIntegrity.java:216`), which cuts the container bytes from the raw witness set, is package-private to `ledger-conway` |
 | `relay` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 | `script` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample: the `TxPartGrammar` reference-script gate (T2-H); `ConwayOutputCodec.decodeReferenceScript` throws on a script it cannot read (the stored-output read counts and logs), and carries the hash alone for the guard script and Plutus V4 |
@@ -316,7 +316,7 @@ and `HANG` are listed separately: 0 `CRASH`, 0 `HANG`.
 | `voting_procedure` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 | `voting_procedures` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 
-Totals: 11,900 samples, ACCEPT 3,274, REJECT 8,626, CRASH 0, HANG 0, divergences 1,408 in 16
+Totals: 11,900 samples, ACCEPT 2,544, REJECT 9,356, CRASH 0, HANG 0, divergences 678 in 11
 acknowledged files (a rule with no divergence has no file). 490 of
 the 2,800 valid samples are refused (444) or re-encode differently (46, all `value`). Most refusals are a `CborException`
 from a definite-length read (`expected major type 4 but found major type 7` is a break byte where
@@ -336,7 +336,7 @@ acknowledged files.
   validator reads them (key 27, `startingAccountBalanceIntervalsDecoded`, is not forced: nothing in
   `src/main` calls that method, only its definition at `DijkstraTransaction.java:184`). Governance
   rules also run `Governance.fromTxBody`; `protocol_param_update` takes its verdict from the wire
-  path alone. The mapping file cites file:line for every entry point.
+  path alone, where the grammar walk types it. The mapping file cites file:line for every entry point.
 * **Block path**: `block_body` is `ConwayBlockBody.decodeNonSegregated` at protocol major 12 and
   `block` is `BlockView.decode` + `ConwayShapedBody.of`. That path decodes a transaction body with
   the Conway body decoder (not `DijkstraTx.decodeBody`) and **contains** a refusal to the one
@@ -360,8 +360,10 @@ acknowledged files.
   `LeiosSpecPin.ERA_PROTOCOL_MAJOR`) for 28 rules; `rules(ctx)` fails when the report's major is not
   12 instead of silently measuring at 12.
 * **`cost_models` and `protocol_param_update` take their verdict from the wire path.** A transaction
-  carries cost models only as key 18 of a parameter-change update, and bean keeps the update raw.
-  The readers of the update are not transaction or block verdicts (see the findings below).
+  carries cost models only as key 18 of a parameter-change update, and the grammar walk types the
+  update as `DecCBOR (PParamsUpdate era)` does (`PParamUpdateGrammar`, T2-I), so the wire verdict is
+  the typed one. `Governance` keeps the update as bytes and `EnactedParamUpdate` reads it with the same
+  reader at enactment.
 * **Context**: every Dijkstra decode runs under the Leios prototype generation `W36`, passed
   explicitly (`DijkstraCborDatasetMappings.PROTOTYPE`). `W36` is the generation of bean's Leios pin
   (`d93c6546` keeps its shapes) and the only one that admits the top-level body keys 24 and 27 the
@@ -374,18 +376,13 @@ acknowledged files.
 These readers are NOT the verdict of any rule above; their results are listed so the next
 workstream can triage them.
 
-* **`EnactedParamUpdate.decode`** (`EnactedParamUpdate.java:77`) reads the reward-formula fields of a
-  parameter-change update. The node calls it only at enactment, inside `catch (RuntimeException)`
-  that logs and skips (`ledger-conway` `LedgerState.java:2453-2462`), so it cannot refuse a
-  transaction or a block. On the 400 `protocol_param_update` samples it refuses 85 valid samples
-  (all 85 carry an indefinite-length tag-30 rational, which `readRational` cannot read) and 255
-  zap samples, and 6 zap samples crash it with `ArithmeticException: rational with zero
-  denominator` (`Ratio.<init>`; 3 in zap-2, 3 in zap-3). `PParamGroups.modifiedGroups`
-  (`PParamGroups.java:135`) accepts all 400. Ids: the 85 valid ones in
-  `bean-agent-work/grok/reports/CBD-D-enactment-reader-valid-refused.txt`; the 6 crashes are
-  `protocol_param_update/invalid-zap-2/` `00032-885895a0aefa19c4`, `00058-61083576bad2eb9c`,
-  `00099-fc4ee9c73167b2f6` and `invalid-zap-3/` `00030-e3da8e889b9a4278`,
-  `00075-9203bfb311e01c14`, `00082-b3904db6a291f426` (probe `logs/cbdd-r2-probe-enactment.log`).
+* **`EnactedParamUpdate.decode`** reads the reward-formula fields of a parameter-change update at
+  enactment, inside `catch (RuntimeException)` that logs and skips (`ledger-conway`
+  `LedgerState.java:2453-2462`). It was not a verdict and refused 85 valid samples (an indefinite
+  tag-30 list) and crashed on a zero denominator; since T2-I it reads the update with the typed reader
+  of the transaction gate (`PParamUpdateGrammar`), so it agrees with the gate on all 400 samples. It
+  reads at the widest rules (`Rules.STORED`: Dijkstra key set, integer ratio terms), because the era of
+  a stored proposal is not kept.
 * **`CostModels.decode`** (`CostModels.java:82`), reached by `SnapshotLoader.java:271` and
   `PreConwayPParamUpdate.java:187` and by no transaction: valid 100/100 accepted, zap 300/300
   rejected.
@@ -400,7 +397,7 @@ workstream can triage them.
 | `starting_account_balance_intervals` (:909 / :918) | keyed by `credential` | keyed by `reward_account` | no rule of its own; reached through body key 27 |
 | `block_body` (:104 / :109) | `[invalid_transactions/nil, [* transaction], leios, peras]` | `[[* block_transaction], leios, peras]` | bean reads both by arity (4 = `W35`, 3 = `W36`); the dataset is the 4-element form |
 | `transaction` (:5) vs `block_transaction` (:8) / `mempool_transaction` (:21) | `transaction = [body, ws, aux]`, `transaction_mempool` also admits `is_valid = true` | `block_transaction` adds a trailing `bool`; `mempool_transaction = [body, ws, aux]` | the dataset rule `transaction` has no namesake at `d93c6546`; mapped to the wire entry `DijkstraTx.decodeTransaction` |
-| `protocol_param_update` | keys 0-39 | adds Leios keys 40-48 | the dataset cannot exercise keys 40-48 |
+| `protocol_param_update` | keys 0-39 | adds Leios keys 40-48 | the dataset cannot exercise keys 40-48; the typed reader (T2-I) takes the key set of the Leios pin |
 
 Everything else in the CDDL is identical at the two revisions (`diff` of the two files is those five
 hunks plus the move of `nonempty_set`). Neither revision is bean's mainnet pin `a8202cd7f3`.
