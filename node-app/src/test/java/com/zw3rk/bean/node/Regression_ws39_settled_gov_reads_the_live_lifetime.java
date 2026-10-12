@@ -134,7 +134,7 @@ final class Regression_ws39_settled_gov_reads_the_live_lifetime {
         .writeArrayHeader(1)
         .writeUInt(6) // info_action
         .writeArrayHeader(2)
-        .writeBytes(filled(8, 1))
+        .writeText("u")
         .writeBytes(filled(32, 2));
     return w.toByteArray();
   }

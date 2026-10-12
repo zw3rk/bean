@@ -71,7 +71,7 @@ final class Regression_lgov_governance_sink_folds_certified_eb {
         .writeArrayHeader(1)
         .writeUInt(6) // InfoAction
         .writeArrayHeader(2)
-        .writeBytes(filled(8, 1))
+        .writeText("u")
         .writeBytes(filled(32, 2))
         .toByteArray();
   }

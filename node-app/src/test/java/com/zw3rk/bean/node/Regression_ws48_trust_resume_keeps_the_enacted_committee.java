@@ -357,7 +357,7 @@ final class Regression_ws48_trust_resume_keeps_the_enacted_committee {
     credential(w, C3);
     w.writeUInt(1000);
     w.writeTag(30).writeArrayHeader(2).writeUInt(2).writeUInt(3);
-    w.writeArrayHeader(2).writeBytes(filled(8, 3)).writeBytes(filled(32, 3));
+    w.writeArrayHeader(2).writeText("u3").writeBytes(filled(32, 3));
     return w.toByteArray();
   }
 

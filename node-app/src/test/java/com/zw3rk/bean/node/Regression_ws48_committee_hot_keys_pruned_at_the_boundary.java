@@ -339,7 +339,7 @@ final class Regression_ws48_committee_hot_keys_pruned_at_the_boundary {
       w.writeUInt(1000);
     }
     w.writeTag(30).writeArrayHeader(2).writeUInt(variant == 2 ? 2 : 1).writeUInt(3);
-    w.writeArrayHeader(2).writeBytes(filled(8, variant)).writeBytes(filled(32, variant));
+    w.writeArrayHeader(2).writeText("u" + variant).writeBytes(filled(32, variant));
     return w.toByteArray();
   }
 

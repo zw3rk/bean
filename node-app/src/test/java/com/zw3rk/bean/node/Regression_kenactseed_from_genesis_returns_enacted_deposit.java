@@ -179,7 +179,7 @@ final class Regression_kenactseed_from_genesis_returns_enacted_deposit {
         .writeUInt(50)
         .writeNull() // policy_hash
         .writeArrayHeader(2)
-        .writeBytes(filled(8, 1))
+        .writeText("u")
         .writeBytes(filled(32, 2));
     return w.toByteArray();
   }

@@ -150,7 +150,7 @@ final class Regression_expired_parent_descendant_deposit {
         .writeUInt(minFeeA)
         .writeNull()
         .writeArrayHeader(2)
-        .writeBytes(filled(8, 1))
+        .writeText("u")
         .writeBytes(filled(32, 2));
     return w.toByteArray();
   }

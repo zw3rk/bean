@@ -175,7 +175,7 @@ final class Regression_removed_due_to_enactment_deposit {
         .writeUInt(lifetime)
         .writeNull()
         .writeArrayHeader(2)
-        .writeBytes(filled(8, 1))
+        .writeText("u")
         .writeBytes(filled(32, 2));
     return w.toByteArray();
   }

@@ -190,7 +190,7 @@ final class Regression_ws59_governance_follows_sigmas_lifetime_without_the_flag 
             .writeBytes(filled(29, 0xE1))
             .writeArrayHeader(1)
             .writeUInt(6); // InfoAction
-    w.writeArrayHeader(2).writeBytes(filled(8, 1)).writeBytes(filled(32, 2)); // anchor
+    w.writeArrayHeader(2).writeText("u").writeBytes(filled(32, 2)); // anchor
     return w.toByteArray();
   }
 

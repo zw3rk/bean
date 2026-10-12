@@ -94,7 +94,7 @@ final class Regression_lgov_governance_follows_dijkstra_and_certified_ebs {
         .writeArrayHeader(1)
         .writeUInt(6) // gov_action = InfoAction
         .writeArrayHeader(2)
-        .writeBytes(filled(8, 1))
+        .writeText("u") // anchor url: Url is text (BaseTypes.hs:679-686)
         .writeBytes(filled(32, 2)) // anchor
         .toByteArray();
   }

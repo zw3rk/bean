@@ -362,7 +362,7 @@ final class Ws58ChainFixtures {
   }
 
   private static CborWriter anchor(CborWriter w) {
-    return w.writeArrayHeader(2).writeBytes(filled(8, 1)).writeBytes(filled(32, 2));
+    return w.writeArrayHeader(2).writeText("u").writeBytes(filled(32, 2));
   }
 
   // ---- blocks (as Ws39SettledFixtures builds them) ---------------------------------------------

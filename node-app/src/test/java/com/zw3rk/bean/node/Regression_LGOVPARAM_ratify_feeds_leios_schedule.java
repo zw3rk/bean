@@ -155,7 +155,7 @@ final class Regression_LGOVPARAM_ratify_feeds_leios_schedule {
         .writeUInt(5)
         .writeNull() // policy_hash
         .writeArrayHeader(2)
-        .writeBytes(filled(8, 1))
+        .writeText("u")
         .writeBytes(filled(32, 2));
     return w.toByteArray();
   }

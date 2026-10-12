@@ -78,7 +78,7 @@ final class Regression_d_env_v12_eb_folds_accept_an_indefinite_envelope {
         .writeArrayHeader(1)
         .writeUInt(6)
         .writeArrayHeader(2)
-        .writeBytes(filled(8, 1))
+        .writeText("u") // anchor url: Url is text (BaseTypes.hs:679-686)
         .writeBytes(filled(32, 2))
         .toByteArray();
   }

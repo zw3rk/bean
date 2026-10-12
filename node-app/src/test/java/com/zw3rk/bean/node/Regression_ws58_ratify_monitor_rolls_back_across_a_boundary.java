@@ -69,7 +69,7 @@ final class Regression_ws58_ratify_monitor_rolls_back_across_a_boundary {
         .writeBytes(Ws58ChainFixtures.rewardAccount())
         .writeArrayHeader(1)
         .writeUInt(6); // info_action
-    w.writeArrayHeader(2).writeBytes(filled(8, 3)).writeBytes(filled(32, 4));
+    w.writeArrayHeader(2).writeText("u3").writeBytes(filled(32, 4));
     return w.toByteArray();
   }
 

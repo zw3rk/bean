@@ -388,7 +388,7 @@ final class Regression_ws95_settled_pair_folds_certified_closures {
         .writeUInt(50)
         .writeNull()
         .writeArrayHeader(2)
-        .writeBytes(filled(8, 1))
+        .writeText("u")
         .writeBytes(filled(32, 2));
     return w.toByteArray();
   }
@@ -402,7 +402,7 @@ final class Regression_ws95_settled_pair_folds_certified_closures {
         .writeArrayHeader(1)
         .writeUInt(6)
         .writeArrayHeader(2)
-        .writeBytes(filled(8, tag))
+        .writeText("u" + tag)
         .writeBytes(filled(32, tag));
     return w.toByteArray();
   }

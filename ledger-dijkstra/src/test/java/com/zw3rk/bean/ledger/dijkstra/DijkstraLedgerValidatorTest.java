@@ -119,7 +119,9 @@ final class DijkstraLedgerValidatorTest {
         .writeBytes(rewardAccount)
         .writeArrayHeader(1)
         .writeUInt(6)
-        .writeNull()
+        .writeArrayHeader(2) // anchor: not optional (Procedures.hs:559-571)
+        .writeText("u")
+        .writeBytes(filled(32, 0x07))
         .toByteArray();
   }
 

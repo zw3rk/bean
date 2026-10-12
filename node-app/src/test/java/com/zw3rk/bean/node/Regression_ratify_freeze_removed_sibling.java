@@ -149,7 +149,7 @@ final class Regression_ratify_freeze_removed_sibling {
         .writeUInt(50)
         .writeNull()
         .writeArrayHeader(2)
-        .writeBytes(filled(8, 1))
+        .writeText("u")
         .writeBytes(filled(32, 2));
     return w.toByteArray();
   }
