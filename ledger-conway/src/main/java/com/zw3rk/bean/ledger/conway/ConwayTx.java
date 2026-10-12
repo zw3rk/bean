@@ -87,7 +87,12 @@ public final class ConwayTx {
     // The aux slot is typed era-neutrally (decoder version 12, which accepts every aux item
     // version 9 does): this entry serves era-unknown callers and the Leios EB folds, whose closure
     // transactions upstream decodes at version 12 (WS73).
-    return decode(9, TxEnvelope.read(txCbor));
+    // The governance bound is the widest era's (Dijkstra, 12 -> hard-fork major <= 13): the caller
+    // does not know the era, and the Leios EB folds decode a Dijkstra tip's closure transactions
+    // here. Upstream bounds a Dijkstra hard_fork_initiation at succ (ProtVerHigh DijkstraEra) = 13
+    // (BaseTypes.hs:253-263, Procedures.hs:940/:956, Era.hs:140-141). A caller that knows the era
+    // is Conway uses decodeConwayTransaction or decodeTransaction(tx, major), whose bound is 12.
+    return decode(9, TxEnvelope.read(txCbor), TxEnvelope.DIJKSTRA_DECODER_VERSION);
   }
 
   /**
@@ -104,7 +109,8 @@ public final class ConwayTx {
   public static DecodedTransaction decodeConwayTransaction(byte[] txCbor) {
     return decode(
         TxEnvelope.CONWAY_DECODER_VERSION,
-        TxEnvelope.read(txCbor, TxEnvelope.CONWAY_DECODER_VERSION));
+        TxEnvelope.read(txCbor, TxEnvelope.CONWAY_DECODER_VERSION),
+        TxEnvelope.CONWAY_DECODER_VERSION);
   }
 
   /**
@@ -132,17 +138,15 @@ public final class ConwayTx {
    * item the tip era's nodes cannot decode.
    */
   static DecodedTransaction decodeTransaction(byte[] txCbor, int protocolMajor) {
-    return decode(
-        protocolMajor, TxEnvelope.read(txCbor, TxEnvelope.decoderVersionFor(protocolMajor)));
+    int version = TxEnvelope.decoderVersionFor(protocolMajor);
+    return decode(protocolMajor, TxEnvelope.read(txCbor, version), version);
   }
 
-  private static DecodedTransaction decode(int protocolMajor, TxEnvelope.Parts envelope) {
+  private static DecodedTransaction decode(
+      int protocolMajor, TxEnvelope.Parts envelope, int rulesVersion) {
     return new DecodedTransaction(
         decodeBody(
-            envelope.body(),
-            false,
-            BodyLevel.TOP_LEVEL,
-            TxEnvelope.decoderVersionFor(protocolMajor)),
+            envelope.body(), false, BodyLevel.TOP_LEVEL, Governance.Rules.verdict(rulesVersion)),
         decodeWitnessSet(envelope.witnessSet(), protocolMajor),
         envelope.body(),
         envelope.witnessSet(),
