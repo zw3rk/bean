@@ -53,6 +53,14 @@ import java.util.Optional;
  * has ONE settled nonce checkpointer per boot, seeded as the node seeds it, and the gate sees the
  * node's wiring.
  *
+ * <p>One thing differs from the node on purpose: the settled ledger checkpointer is driven by the
+ * harness alone. In the node the periodic {@code overlay-checkpoint} loop calls {@link
+ * SettledLedgerCheckpointer#advance} every 60 s; the harness calls it at its digest points, and the
+ * class is not thread-safe. The boot therefore hands the stages after {@link LocalServicesStage} a
+ * holder of its own for that checkpointer (see {@link #withOwnLedgerCheckpointerHolder}); the loop
+ * keeps the holder it was started with, which stays empty, so it never reaches the checkpointer.
+ * The loop's UTxO overlay persist is unchanged.
+ *
  * <p>Drift guard: {@code Regression_fs_w3_parity_composition} pins the stage order against {@link
  * FullNodeMain}.
  */
@@ -74,6 +82,10 @@ public final class CatchUpParityComposition implements AutoCloseable {
   /** The settled nonce checkpointer of this boot, or null when the boot has no snapshot. */
   private final SettledNonceCheckpointer settledNonceCheckpointer;
 
+  /** The holder the periodic overlay-checkpoint loop of this boot reads. It stays empty. */
+  private final java.util.concurrent.atomic.AtomicReference<SettledLedgerCheckpointer>
+      periodicLoopLedgerCheckpointer;
+
   private CatchUpParityComposition(
       BootConfigStage.BootConfig bootConfig,
       StorageStage.BootStorage bootStorage,
@@ -84,7 +96,10 @@ public final class CatchUpParityComposition implements AutoCloseable {
       FoldSinkStage.FoldSinks foldSinks,
       FollowSinkStage.FollowSinks followSinks,
       ProductionStage.Production production,
-      NodeToClientServer localClient) {
+      NodeToClientServer localClient,
+      java.util.concurrent.atomic.AtomicReference<SettledLedgerCheckpointer>
+          periodicLoopLedgerCheckpointer) {
+    this.periodicLoopLedgerCheckpointer = periodicLoopLedgerCheckpointer;
     // The follow seam: what FollowStage does before the settled catch-up stage (the seed) and what
     // followMultiPeer does with it (the checkpointer).
     this.settledNonceCheckpointer =
@@ -123,8 +138,8 @@ public final class CatchUpParityComposition implements AutoCloseable {
     NativeCrypto.installLibsodiumBls();
     BootConfigStage.BootConfig bootConfig = BootConfigStage.resolve(args);
     StorageStage.BootStorage bootStorage = StorageStage.open(bootConfig);
-    LocalServicesStage.LocalServices localServices =
-        LocalServicesStage.start(bootConfig, bootStorage);
+    LocalServicesStage.LocalServices started = LocalServicesStage.start(bootConfig, bootStorage);
+    LocalServicesStage.LocalServices localServices = withOwnLedgerCheckpointerHolder(started);
     NodeToClientServer localClient =
         new NodeToClientServer(
             bootConfig.socket(),
@@ -176,7 +191,8 @@ public final class CatchUpParityComposition implements AutoCloseable {
           foldSinks,
           followSinks,
           production,
-          localClient);
+          localClient,
+          started.ledgerCheckpointerRef());
     } catch (Exception | Error failed) {
       localClient.close();
       throw failed;
@@ -184,6 +200,41 @@ public final class CatchUpParityComposition implements AutoCloseable {
   }
 
   // ── the handles the harness reads and drives ──
+
+  /**
+   * {@code started} with a holder of this harness's own for the settled ledger checkpointer. {@link
+   * LedgerStage} puts the checkpointer into the holder it is given, and the periodic {@code
+   * overlay-checkpoint} loop that {@link LocalServicesStage#start} started reads the holder of
+   * {@code started}. With two holders the loop finds none and never calls {@link
+   * SettledLedgerCheckpointer#advance}, so the harness's digest step is that checkpointer's only
+   * caller while a run is going (the class is not thread-safe). Every other service is the same
+   * object.
+   */
+  private static LocalServicesStage.LocalServices withOwnLedgerCheckpointerHolder(
+      LocalServicesStage.LocalServices started) {
+    return new LocalServicesStage.LocalServices(
+        started.certCommitteeWarmer(),
+        started.certObservationReport(),
+        started.chainQueryState(),
+        started.ingest(),
+        new java.util.concurrent.atomic.AtomicReference<>(),
+        started.ledgerGateRef(),
+        started.forensicsRef(),
+        started.multiForkSinkRef(),
+        started.queries(),
+        started.relayHealthReady(),
+        started.running(),
+        started.sigmaFoldReport(),
+        started.snapshotQueryState());
+  }
+
+  /**
+   * The settled ledger checkpointer the periodic {@code overlay-checkpoint} loop of this boot can
+   * reach: always null (see {@link #withOwnLedgerCheckpointerHolder}). For the test that pins it.
+   */
+  SettledLedgerCheckpointer periodicLoopLedgerCheckpointer() {
+    return periodicLoopLedgerCheckpointer.get();
+  }
 
   public ChainDb chainDb() {
     return bootStorage.chainDb();
