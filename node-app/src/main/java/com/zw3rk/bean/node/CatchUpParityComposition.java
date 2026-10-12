@@ -46,6 +46,13 @@ import java.util.Optional;
  * follow sink or the settled catch-up stage. The stages are package-private, which is why this
  * class lives here and not in {@code bench}.
  *
+ * <p>Two things belong to the follow stage and are taken here at the same moment, the follow seam:
+ * the seed of the settled nonce checkpointer ({@link MultiPeerFollowBoot#settledSeed}, which {@link
+ * FollowStage} takes before the settled catch-up stage runs), and the checkpointer over it ({@link
+ * MultiPeerFollowBoot#settledNonceCheckpointer}, the follower's own construction site). So a run
+ * has ONE settled nonce checkpointer per boot, seeded as the node seeds it, and the gate sees the
+ * node's wiring.
+ *
  * <p>Drift guard: {@code Regression_fs_w3_parity_composition} pins the stage order against {@link
  * FullNodeMain}.
  */
@@ -64,6 +71,9 @@ public final class CatchUpParityComposition implements AutoCloseable {
   private boolean closed;
   private volatile PeerHeaderValidator headerValidator;
 
+  /** The settled nonce checkpointer of this boot, or null when the boot has no snapshot. */
+  private final SettledNonceCheckpointer settledNonceCheckpointer;
+
   private CatchUpParityComposition(
       BootConfigStage.BootConfig bootConfig,
       StorageStage.BootStorage bootStorage,
@@ -75,6 +85,20 @@ public final class CatchUpParityComposition implements AutoCloseable {
       FollowSinkStage.FollowSinks followSinks,
       ProductionStage.Production production,
       NodeToClientServer localClient) {
+    // The follow seam: what FollowStage does before the settled catch-up stage (the seed) and what
+    // followMultiPeer does with it (the checkpointer).
+    this.settledNonceCheckpointer =
+        bootStorage.snapshotStateBytes() == null
+            ? null
+            : MultiPeerFollowBoot.settledNonceCheckpointer(
+                MultiPeerFollowBoot.settledSeed(
+                    bootStorage.snapshotStateBytes(),
+                    bootStorage.snapshotPoint(),
+                    bootStorage.chainDb(),
+                    bootConfig.dbDir()),
+                FullNodeMain.followEpochSchedule(
+                    false, bootConfig.shelleyGenesis(), bootConfig.network()),
+                bootConfig.praos().randomnessStabilisationWindow());
     this.bootConfig = bootConfig;
     this.bootStorage = bootStorage;
     this.localServices = localServices;
@@ -296,31 +320,16 @@ public final class CatchUpParityComposition implements AutoCloseable {
       java.util.Map<String, Long> opcert) {}
 
   /**
-   * The settled Praos nonce checkpointer of the multi-peer follow ({@link
-   * SettledNonceCheckpointer}, seeded as {@link MultiPeerFollowBoot#followMultiPeer} seeds it):
-   * each call to the returned task folds the settled chain and rewrites the checkpoint file at the
-   * settled tip. The ledger checkpointer keys to that file, so the parity digest runs this before
-   * it.
+   * One tick of the settled Praos nonce checkpointer of this boot ({@link
+   * SettledNonceCheckpointer}, seeded as {@link FollowStage} seeds it: from {@link
+   * MultiPeerFollowBoot#settledSeed}, taken at the follow seam before any stage ran): it folds the
+   * settled chain and rewrites the checkpoint file at the settled tip. The node runs this every 15
+   * s on its {@code nonce-checkpoint} thread; the ledger checkpointer keys to that file, so the
+   * parity digest runs this before it. Every call returns a task over the SAME checkpointer.
    */
   public Runnable settledNonceAdvance() {
-    MultiPeerFollowBoot.SnapshotSeed seed =
-        MultiPeerFollowBoot.snapshotSeed(
-            bootStorage.snapshotStateBytes(),
-            bootStorage.snapshotPoint(),
-            bootStorage.chainDb(),
-            bootConfig.dbDir());
-    SettledNonceCheckpointer checkpointer =
-        new SettledNonceCheckpointer(
-            seed.nonces(),
-            seed.epoch(),
-            seed.ocert(),
-            seed.seedPoint() != null ? seed.seedPoint().hash() : new byte[0],
-            seed.seedBlockNo(),
-            FullNodeMain.followEpochSchedule(
-                false, bootConfig.shelleyGenesis(), bootConfig.network()),
-            bootConfig.praos().randomnessStabilisationWindow(),
-            seed.checkpointFile());
-    return () -> checkpointer.advance(bootStorage.chainDb());
+    SettledNonceCheckpointer checkpointer = settledNonceCheckpointer;
+    return checkpointer == null ? () -> {} : () -> checkpointer.advance(bootStorage.chainDb());
   }
 
   /**

@@ -27,6 +27,7 @@ import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
@@ -37,6 +38,7 @@ import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
@@ -201,10 +203,6 @@ final class MultiPeerFollowBoot {
 
   static SnapshotSeed snapshotSeed(
       byte[] snapshotStateBytes, Point snapshotPoint, ChainDb chainDb, Path dbDir) {
-    PraosNonces snapNonces = SnapshotLoader.loadNonces(snapshotStateBytes);
-    long snapshotEpoch = SnapshotLoader.loadEpoch(snapshotStateBytes);
-    Map<String, Long> snapOcert = SnapshotLoader.loadOcertCounters(snapshotStateBytes);
-    PoolDistribution snapDistr = SnapshotLoader.loadPoolDistr(snapshotStateBytes);
     // #78: on a resume, prefer a persisted Praos nonce checkpoint at a SETTLED tip over the
     // snapshot seed. Re-deriving η by fast-forwarding the on-disk chain from the snapshot is only
     // correct when the store is contiguous with the snapshot; a stale db (its earliest block
@@ -239,13 +237,6 @@ final class MultiPeerFollowBoot {
               chainDb.settledTip().map(t -> Long.toString(t.slotNo())).orElse("<empty>"),
               chainDb.get(c.hash()).isPresent()));
     }
-    PraosNonces seedNonces = resumeCk.map(PraosNonceCheckpoint::nonces).orElse(snapNonces);
-    long seedEpoch = resumeCk.map(PraosNonceCheckpoint::epoch).orElse(snapshotEpoch);
-    Map<String, Long> seedOcert =
-        resumeCk.map(PraosNonceCheckpoint::opcertCounters).orElse(snapOcert);
-    Point seedPoint = resumeCk.map(c -> Point.at(c.slot(), c.hash())).orElse(snapshotPoint);
-    long seedBlockNo =
-        resumeCk.flatMap(c -> chainDb.get(c.hash())).map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
     if (resumeCk.isPresent()) {
       LOG.log(
           System.Logger.Level.INFO,
@@ -254,15 +245,176 @@ final class MultiPeerFollowBoot {
                   + " %d (epoch %d) — no snapshot re-derivation",
               resumeCk.get().slot(), resumeCk.get().epoch()));
     }
+    return seedFrom(snapshotStateBytes, snapshotPoint, chainDb, nonceCheckpointFile, resumeCk);
+  }
+
+  /**
+   * The seed that {@code checkpoint} gives, or the snapshot's own when it is empty. The pool
+   * distribution and the static-stake gate epoch are the snapshot's in both cases.
+   */
+  private static SnapshotSeed seedFrom(
+      byte[] snapshotStateBytes,
+      Point snapshotPoint,
+      ChainDb chainDb,
+      Path nonceCheckpointFile,
+      Optional<PraosNonceCheckpoint> checkpoint) {
+    // The snapshot's values are loaded whether or not a checkpoint replaces them, as before.
+    PraosNonces snapNonces = SnapshotLoader.loadNonces(snapshotStateBytes);
+    long snapshotEpoch = SnapshotLoader.loadEpoch(snapshotStateBytes);
+    Map<String, Long> snapOcert = SnapshotLoader.loadOcertCounters(snapshotStateBytes);
+    PoolDistribution snapDistr = SnapshotLoader.loadPoolDistr(snapshotStateBytes);
     return new SnapshotSeed(
-        seedNonces,
-        seedEpoch,
-        seedOcert,
+        checkpoint.map(PraosNonceCheckpoint::nonces).orElse(snapNonces),
+        checkpoint.map(PraosNonceCheckpoint::epoch).orElse(snapshotEpoch),
+        checkpoint.map(PraosNonceCheckpoint::opcertCounters).orElse(snapOcert),
         snapshotEpoch, // the static-stake gate stays keyed to the snapshot epoch
         snapDistr,
-        seedPoint,
-        seedBlockNo,
+        checkpoint.map(c -> Point.at(c.slot(), c.hash())).orElse(snapshotPoint),
+        checkpoint.flatMap(c -> chainDb.get(c.hash())).map(b -> b.blockNo()).orElse(Long.MIN_VALUE),
         nonceCheckpointFile);
+  }
+
+  /**
+   * The seed of the SETTLED nonce checkpointer ({@link SettledNonceCheckpointer}) of a snapshot
+   * boot: the state it folds the settled chain forward from. It differs from {@link #snapshotSeed},
+   * the seed of the per-peer validators, in one case.
+   *
+   * <p>The settled catch-up stage ends with a nonce checkpoint at its handoff block H, the chain
+   * tip, which is k blocks above the settled tip ({@code TurboResidueNonceCheckpoint}). The
+   * per-peer validators start there. A settled checkpointer seeded there would stand still until
+   * the chain had grown k blocks past H (about twelve hours on mainnet): its cursor is above the
+   * settled tip. For all that time the node would write no settled nonce checkpoint, so the settled
+   * ledger checkpointer, which writes only when the nonce file names its own settled point, would
+   * write no ledger checkpoint and no pulser sidecar either, and a restart would replay every
+   * stored block above the snapshot. A node that caught up conventionally has all three.
+   *
+   * <p>So this seed is one the checkpointer can fold on from at once:
+   *
+   * <ul>
+   *   <li>a resumable checkpoint at or below the settled tip: that checkpoint (what a settled
+   *       checkpointer wrote; unchanged);
+   *   <li>no resumable checkpoint: the snapshot (unchanged);
+   *   <li>a resumable checkpoint ABOVE the settled tip (a handoff checkpoint the checkpointer has
+   *       not replaced yet, read on a restart): the snapshot, when a fold from the snapshot covers
+   *       the stored chain ({@link #foldsFromSnapshot}). The first advance then writes the file at
+   *       the settled tip. Otherwise the fold cannot start at the snapshot, and the checkpoint
+   *       stays the seed, as before: the checkpointer writes again once the settled tip has passed
+   *       it.
+   * </ul>
+   *
+   * <p>{@link FollowStage} takes this seed BEFORE the stage runs. A checkpoint at or below the
+   * settled tip is then still on disk and seeds the checkpointer even where the store does not
+   * reach back to the snapshot; the stage's handoff replaces that file a moment later.
+   *
+   * <p>Every block in the store was confirmed by (slot, hash) with a strict majority of the probed
+   * peers before the stage stored it (review R2), and the settled tip is a stored block, so a
+   * checkpoint at the settled tip names a confirmed block whichever seed the fold started from.
+   */
+  static SnapshotSeed settledSeed(
+      byte[] snapshotStateBytes, Point snapshotPoint, ChainDb chainDb, Path dbDir) {
+    Path nonceCheckpointFile = PraosNonceCheckpoint.defaultPath(dbDir);
+    Optional<PraosNonceCheckpoint> resumeCk =
+        PraosNonceCheckpoint.readForResume(nonceCheckpointFile)
+            .flatMap(c -> resumableCheckpoint(chainDb, c));
+    Optional<PraosNonceCheckpoint> seedCk = resumeCk;
+    if (resumeCk.isPresent()) {
+      PraosNonceCheckpoint c = resumeCk.get();
+      String settledSlot =
+          chainDb.settledTip().map(t -> Long.toString(t.slotNo())).orElse("<none>");
+      if (atOrBelowSettledTip(chainDb, c)) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "[nonce-checkpoint] the settled checkpointer resumes from the nonce checkpoint at"
+                    + " slot %d (epoch %d); settled tip slot %s",
+                c.slot(), c.epoch(), settledSlot));
+      } else if (foldsFromSnapshot(snapshotStateBytes, snapshotPoint, chainDb)) {
+        seedCk = Optional.empty();
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "[nonce-checkpoint] the nonce checkpoint at slot %d (epoch %d) is above the settled"
+                    + " tip (slot %s): a handoff checkpoint. The settled checkpointer folds from"
+                    + " the snapshot and rewrites it at the settled tip",
+                c.slot(), c.epoch(), settledSlot));
+      } else {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[nonce-checkpoint] the nonce checkpoint at slot %d (epoch %d) is above the settled"
+                    + " tip (slot %s) and no fold from the snapshot covers the stored chain: it"
+                    + " stays the seed of the settled checkpointer, which writes no settled nonce"
+                    + " checkpoint (and so no ledger checkpoint) until the settled tip has passed"
+                    + " it",
+                c.slot(), c.epoch(), settledSlot));
+      }
+    }
+    return seedFrom(snapshotStateBytes, snapshotPoint, chainDb, nonceCheckpointFile, seedCk);
+  }
+
+  /**
+   * Whether {@code checkpoint} names a block of the durable settled chain. A checkpoint whose block
+   * is no longer individually retrievable was honoured by {@link FullNodeMain#resumableCheckpoint}
+   * because its slot is not above the settled tip's.
+   */
+  private static boolean atOrBelowSettledTip(ChainDb chainDb, PraosNonceCheckpoint checkpoint) {
+    Optional<ImmutableDb.StoredBlock> settled = chainDb.settledTip();
+    if (settled.isEmpty()) {
+      return false;
+    }
+    return chainDb
+        .get(checkpoint.hash())
+        .map(b -> b.blockNo() <= settled.get().blockNo())
+        .orElseGet(() -> checkpoint.slot() <= settled.get().slotNo());
+  }
+
+  /**
+   * Whether a settled checkpointer seeded with the snapshot's nonce state at {@code snapshotPoint}
+   * can fold the stored chain. Two things must hold. {@code snapshotPoint} is the snapshot's own
+   * chain point: a boot that resumed its UTxO overlay hands on a later point ({@code
+   * SnapshotBoot#resumeSnapshotOverlay}), and the snapshot's nonces are not the state there. And
+   * the fold has a place to start, by the rule of {@link SettledNonceCheckpointer#advance}: the
+   * store is empty, or it holds the snapshot's block (the fold starts at its successor), or its
+   * earliest block is the snapshot's successor (the contiguity test of {@link
+   * MultiPeerFollower#fastForwardToAnchor}).
+   */
+  private static boolean foldsFromSnapshot(
+      byte[] snapshotStateBytes, Point snapshotPoint, ChainDb chainDb) {
+    if (snapshotPoint == null || snapshotPoint.hash() == null) {
+      return false;
+    }
+    try {
+      LedgerPoint own = SnapshotLoader.loadChainPoint(snapshotStateBytes);
+      if (own == null
+          || own.slot() != snapshotPoint.slotNo()
+          || !java.util.Arrays.equals(own.hash(), snapshotPoint.hash())) {
+        return false;
+      }
+      Optional<ImmutableDb.StoredBlock> earliest = chainDb.next(null);
+      return earliest.isEmpty()
+          || chainDb.get(snapshotPoint.hash()).isPresent()
+          || java.util.Arrays.equals(
+              BlockHeader.decode(earliest.get().header()).prevHash(), snapshotPoint.hash());
+    } catch (RuntimeException undecodable) {
+      return false;
+    }
+  }
+
+  /**
+   * The settled nonce checkpointer over {@code seed} (from {@link #settledSeed}): one construction
+   * site for the follower and for the catch-up parity harness.
+   */
+  static SettledNonceCheckpointer settledNonceCheckpointer(
+      SnapshotSeed seed, EpochSchedule epochs, long stabilityWindow) {
+    return new SettledNonceCheckpointer(
+        seed.nonces(),
+        seed.epoch(),
+        seed.ocert(),
+        seed.seedPoint() != null ? seed.seedPoint().hash() : new byte[0],
+        seed.seedBlockNo(),
+        epochs,
+        stabilityWindow,
+        seed.checkpointFile());
   }
 
   /**
@@ -287,6 +439,10 @@ final class MultiPeerFollowBoot {
       PoolDistributionSource liveDistribution,
       byte[] snapshotStateBytes,
       Point snapshotPoint,
+      // FS-W4b: the seed of the settled nonce checkpointer, taken by FollowStage BEFORE the settled
+      // catch-up stage could write its handoff checkpoint (see settledSeed). Null on a boot without
+      // a snapshot, and for a caller that runs no stage: it is then taken here.
+      SnapshotSeed settledNonceSeed,
       Mempool mempool,
       LiveEpochNonce liveEpochNonce,
       TipEvents tipEvents,
@@ -372,7 +528,6 @@ final class MultiPeerFollowBoot {
     final Ratio activeSlotCoeff = praos.activeSlotCoeff();
     final long stabilityWindow = praos.randomnessStabilisationWindow();
     final Point seedPoint;
-    final long seedBlockNo;
     final SettledNonceCheckpointer nonceCheckpointer; // #78 (snapshot) / P4a (from-genesis) writer
 
     if (snapshotStateBytes != null) {
@@ -383,22 +538,18 @@ final class MultiPeerFollowBoot {
       leadershipGateEpoch = seed.leadershipGateEpoch(); // static-stake gate: the snapshot epoch
       poolDistr = seed.poolDistr();
       seedPoint = seed.seedPoint();
-      seedBlockNo = seed.seedBlockNo();
-      Path nonceCheckpointFile = seed.checkpointFile();
       // #78 write side: fold the settled chain forward and rewrite the checkpoint at the settled
       // tip, so the NEXT resume can seed from it. Best-effort background task; a missing checkpoint
       // only costs the fast-resume, never correctness (the resume falls back under the seed-gap
-      // guard).
+      // guard). FS-W4b: its seed is NOT the validators' seed above when that one is the handoff
+      // checkpoint of the settled catch-up stage, which is k blocks above the settled tip.
       nonceCheckpointer =
-          new SettledNonceCheckpointer(
-              seedNonces,
-              seedEpoch,
-              seedOcert,
-              seedPoint != null ? seedPoint.hash() : new byte[0],
-              seedBlockNo,
+          settledNonceCheckpointer(
+              settledNonceSeed != null
+                  ? settledNonceSeed
+                  : settledSeed(snapshotStateBytes, snapshotPoint, chainDb, dbDir),
               epochs,
-              stabilityWindow,
-              nonceCheckpointFile);
+              stabilityWindow);
     } else if (fromGenesisSeed != null && shelleyGenesis.isPresent()) {
       // From-genesis multi-peer seed. #117's CertState replay backs the live pool distribution;
       // the per-peer validators are seeded from a SETTLED Praos checkpoint built here (P4a below),
@@ -445,7 +596,6 @@ final class MultiPeerFollowBoot {
         seedEpoch = c.epoch();
         seedOcert = new HashMap<>(c.opcertCounters());
         seedPoint = Point.at(c.slot(), c.hash());
-        seedBlockNo = chainDb.get(c.hash()).map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
         LOG.log(
             System.Logger.Level.INFO,
             String.format(
@@ -462,7 +612,6 @@ final class MultiPeerFollowBoot {
         seedOcert = new HashMap<>();
         Optional<ImmutableDb.StoredBlock> tip = chainDb.tip();
         seedPoint = tip.map(t -> Point.at(t.slotNo(), t.hash())).orElse(null);
-        seedBlockNo = tip.map(ImmutableDb.StoredBlock::blockNo).orElse(Long.MIN_VALUE);
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(

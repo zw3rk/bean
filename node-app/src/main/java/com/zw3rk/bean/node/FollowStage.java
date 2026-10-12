@@ -136,6 +136,16 @@ final class FollowStage {
                 multiForkSink, blockValidator, ledgerStateTracker, governanceTracker)
             : null;
     if (!peers.isEmpty()) {
+      // FS-W4b: the seed of the settled nonce checkpointer is taken HERE, before the stage can
+      // write its handoff checkpoint at the chain tip, which is k blocks above the settled tip. A
+      // settled checkpointer seeded from that file would stand still for k blocks, and with it the
+      // settled ledger checkpoint and the pulser sidecar (MultiPeerFollowBoot#settledSeed). The
+      // per-peer validators still take their seed after the stage, inside followMultiPeer, so they
+      // start at the handoff block from the nonce state the stage verified.
+      final MultiPeerFollowBoot.SnapshotSeed settledNonceSeed =
+          snapshotStateBytes != null
+              ? MultiPeerFollowBoot.settledSeed(snapshotStateBytes, snapshotPoint, chainDb, dbDir)
+              : null;
       com.zw3rk.bean.node.sync.SettledCatchUpBoot.maybeRunMultiPeer(
           () ->
               SettledCatchUpWiring.multiPeer(
@@ -190,6 +200,7 @@ final class FollowStage {
           ledgerStateTracker, // G1b: the live per-epoch σ source for the per-peer validators
           snapshotStateBytes,
           snapshotPoint,
+          settledNonceSeed, // FS-W4b: the settled nonce checkpointer folds on from this seed
           mempool, // Stage 1: diffuse our chain + mempool over every peer connection
           liveEpochNonce, // multi-peer producer η feed (null when not producing)
           tipEvents, // #137: the follow publishes adoptions here for the producer's late-spin
