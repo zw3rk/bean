@@ -4414,6 +4414,49 @@ public final class LedgerState implements RewardAccountView {
     oldestRetainedSlot = history.isEmpty() ? Long.MAX_VALUE : history.peekFirst().point.slot();
   }
 
+  /** The point of the scratch frame {@link #dryRun} opens. It is never committed. */
+  private static final LedgerPoint DRY_RUN_POINT = new LedgerPoint(Long.MAX_VALUE, new byte[0]);
+
+  /**
+   * Run {@code transition} on this state, evaluate {@code read} on the result, and undo the
+   * transition: the state the caller gets back is the state it handed in. The transition runs
+   * inside a scratch undo frame that is never committed. That frame is the same inverse log a reorg
+   * and an aborted block use, so the code that crosses an epoch boundary during a fold can be run
+   * here to read the state <em>after</em> the boundary without the state having moved (FS-J2: the
+   * block judge needs that state for the first block of an epoch, which the fold ticks into only
+   * while it applies that block).
+   *
+   * <p>Every answer must be copied out inside {@code read}: the state it reads is gone when this
+   * method returns.
+   *
+   * <p><b>What is put back.</b> Everything the journal records, and the pool relay hints, which a
+   * boundary writes outside the journal when it activates a staged re-registration ({@code
+   * putPoolParams}; see {@link Snapshot} on why they are not rolled back elsewhere). <b>What is
+   * not:</b> {@link #accountsVersion()}, by its own contract a transition counter that also
+   * advances on the reverse transition. It is in no checkpoint, and nothing may use it as a gate.
+   *
+   * <p>A throw from {@code transition} or {@code read} is rethrown after the undo.
+   *
+   * @return the value {@code read} returned; empty, with nothing run, when journaling is off (then
+   *     nothing could be undone) or a block frame is open (then this is not between two blocks)
+   */
+  public <R> Optional<R> dryRun(Runnable transition, java.util.function.Supplier<R> read) {
+    if (journalK <= 0 || current != null) {
+      return Optional.empty();
+    }
+    Map<String, List<Relay>> priorRelays = new HashMap<>(poolRelays);
+    current = new BlockUndo(DRY_RUN_POINT);
+    try {
+      transition.run();
+      return Optional.ofNullable(read.get());
+    } finally {
+      undo(current);
+      current = null;
+      poolRelays.clear();
+      poolRelays.putAll(priorRelays);
+    }
+  }
+
   /**
    * L-TRACK: does the undo journal <em>prove</em> that {@code point} was never folded? Every block
    * folded while journaling is on leaves a committed frame, and the journal keeps the newest {@code
