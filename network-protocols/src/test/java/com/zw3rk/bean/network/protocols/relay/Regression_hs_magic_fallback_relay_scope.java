@@ -33,7 +33,6 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.VersionData;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.List;
 import java.util.Optional;
@@ -121,7 +120,7 @@ final class Regression_hs_magic_fallback_relay_scope {
   private static HandshakeResult negotiateMixedMagicProposal(
       RelayServer relay, long topMagic, long lowMagic) throws Exception {
     try (Socket socket = new Socket()) {
-      socket.connect(new InetSocketAddress("localhost", relay.port()), 5_000);
+      socket.connect(LoopbackBind.address(relay.port()), 5_000);
       Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
       mux.start();
       MuxChannel handshakeChannel = mux.channel(MiniProtocolId.HANDSHAKE);
@@ -142,7 +141,7 @@ final class Regression_hs_magic_fallback_relay_scope {
       throws Exception {
     long primaryMagic = 2L;
     long foreignMagic = 999L;
-    try (RelayServer relay = new RelayServer(0, primaryMagic, tipReader(111))) {
+    try (RelayServer relay = LoopbackBind.relay(primaryMagic, tipReader(111))) {
       relay.start(); // no addNetwork: single-network listener
       HandshakeResult hs = negotiateMixedMagicProposal(relay, foreignMagic, primaryMagic);
       assertInstanceOf(
@@ -166,7 +165,7 @@ final class Regression_hs_magic_fallback_relay_scope {
     long primaryMagic = 2L;
     long secondaryMagic = 164L;
     long trulyForeignMagic = 999L; // owned by neither the primary nor the bound secondary
-    try (RelayServer relay = new RelayServer(0, primaryMagic, tipReader(111))) {
+    try (RelayServer relay = LoopbackBind.relay(primaryMagic, tipReader(111))) {
       relay.addNetwork(binding(secondaryMagic, tipReader(222)));
       relay.start();
       HandshakeResult hs = negotiateMixedMagicProposal(relay, trulyForeignMagic, secondaryMagic);

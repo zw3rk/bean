@@ -34,6 +34,7 @@ import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.network.protocols.relay.LoopbackBind;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
@@ -46,7 +47,6 @@ import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.List;
 import java.util.Optional;
@@ -232,10 +232,10 @@ final class Regression_txsub_dijkstra_arity3_bearer_survives {
     CountDownLatch pulled = new CountDownLatch(1);
 
     try (RelayServer relay =
-        new RelayServer(0, MAGIC, EmptyReader.INSTANCE, recording(received, pulled))) {
+        LoopbackBind.relay(MAGIC, EmptyReader.INSTANCE, recording(received, pulled))) {
       relay.start();
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("localhost", relay.port()), 5000);
+        socket.connect(LoopbackBind.address(relay.port()), 5000);
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         mux.start();
         assertInstanceOf(
@@ -286,11 +286,11 @@ final class Regression_txsub_dijkstra_arity3_bearer_survives {
     List<byte[]> received = new CopyOnWriteArrayList<>();
 
     try (RelayServer relay =
-        new RelayServer(
-            0, MAGIC, EmptyReader.INSTANCE, recording(received, new CountDownLatch(1)))) {
+        LoopbackBind.relay(
+            MAGIC, EmptyReader.INSTANCE, recording(received, new CountDownLatch(1)))) {
       relay.start();
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("localhost", relay.port()), 5000);
+        socket.connect(LoopbackBind.address(relay.port()), 5000);
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         mux.start();
         assertInstanceOf(

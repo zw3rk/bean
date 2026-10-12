@@ -34,6 +34,7 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAlive;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
+import com.zw3rk.bean.network.protocols.relay.LoopbackBind;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.Duration;
@@ -204,7 +205,7 @@ final class OutboundN2nCaptureTransportTest {
   @Test
   @Timeout(10)
   void handshakeRefusalIsPublishedAsProviderTelemetry() throws Exception {
-    try (ServerSocket listener = new ServerSocket(0)) {
+    try (ServerSocket listener = LoopbackBind.serverSocket()) {
       AtomicReference<Throwable> failure = new AtomicReference<>();
       Thread server =
           Thread.ofVirtual()
@@ -249,7 +250,7 @@ final class OutboundN2nCaptureTransportTest {
     PeerAddress shared = new PeerAddress.Ipv4(0x08080808L, 3001);
     PeerDeliveryObserver.Peer expected =
         new PeerDeliveryObserver.Peer(new byte[] {8, 8, 8, 8}, 3001);
-    try (ServerSocket listener = new ServerSocket(0)) {
+    try (ServerSocket listener = LoopbackBind.serverSocket()) {
       AtomicReference<Throwable> failure = new AtomicReference<>();
       Thread server =
           Thread.ofVirtual()
@@ -327,7 +328,7 @@ final class OutboundN2nCaptureTransportTest {
   @Timeout(10)
   void handshakeRefusalOverflowIsAttributedToTheRefusingPeer() throws Exception {
     try (KeepAlivePeer accepted = KeepAlivePeer.responding();
-        ServerSocket listener = new ServerSocket(0)) {
+        ServerSocket listener = LoopbackBind.serverSocket()) {
       AtomicReference<Throwable> failure = new AtomicReference<>();
       Thread server =
           Thread.ofVirtual()
@@ -709,7 +710,7 @@ final class OutboundN2nCaptureTransportTest {
 
   private static int observedRequestedPeerSharing(OutboundN2nCaptureTransport.Settings settings)
       throws Exception {
-    try (ServerSocket listener = new ServerSocket(0)) {
+    try (ServerSocket listener = LoopbackBind.serverSocket()) {
       AtomicReference<Integer> requestedPeerSharing = new AtomicReference<>();
       AtomicReference<Throwable> failure = new AtomicReference<>();
       Thread server =
@@ -915,7 +916,7 @@ final class OutboundN2nCaptureTransportTest {
     private final Thread server;
 
     private KeepAlivePeer(boolean respond, boolean driveInboundTraffic) throws Exception {
-      this.listener = new ServerSocket(0);
+      this.listener = LoopbackBind.serverSocket();
       this.respond = respond;
       this.driveInboundTraffic = driveInboundTraffic;
       server = Thread.ofVirtual().name("keepalive-policy-peer").start(this::serve);

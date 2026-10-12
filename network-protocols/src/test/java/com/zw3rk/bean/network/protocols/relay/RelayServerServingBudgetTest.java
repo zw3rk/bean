@@ -28,7 +28,6 @@ import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.List;
 import java.util.Optional;
@@ -96,7 +95,7 @@ final class RelayServerServingBudgetTest {
     long unusedPrimaryMagic = 999L;
     long magicA = 10L;
     long magicB = 20L;
-    try (RelayServer relay = new RelayServer(0, unusedPrimaryMagic, tipReader(0))) {
+    try (RelayServer relay = LoopbackBind.relay(unusedPrimaryMagic, tipReader(0))) {
       relay.addNetwork(binding(magicA, tipReader(11), 1));
       relay.addNetwork(binding(magicB, tipReader(21), 1));
       relay.start();
@@ -105,7 +104,7 @@ final class RelayServerServingBudgetTest {
           Socket a2 = new Socket();
           Socket b1 = new Socket()) {
         // A1 holds network A's one serving slot for the rest of this test.
-        a1.connect(new InetSocketAddress("localhost", relay.port()), 5_000);
+        a1.connect(LoopbackBind.address(relay.port()), 5_000);
         Mux a1Mux = new Mux(new StreamBearer(a1.getInputStream(), a1.getOutputStream()));
         a1Mux.start();
         assertInstanceOf(
@@ -114,7 +113,7 @@ final class RelayServerServingBudgetTest {
 
         // A2: network A is at its serving cap (maxServing=1, held by A1) — refused, even though
         // its magic is perfectly valid and A1 never disconnects.
-        a2.connect(new InetSocketAddress("localhost", relay.port()), 5_000);
+        a2.connect(LoopbackBind.address(relay.port()), 5_000);
         Mux a2Mux = new Mux(new StreamBearer(a2.getInputStream(), a2.getOutputStream()));
         a2Mux.start();
         assertInstanceOf(
@@ -122,7 +121,7 @@ final class RelayServerServingBudgetTest {
             HandshakeClient.negotiate(a2Mux.channel(MiniProtocolId.HANDSHAKE), magicA));
 
         // B1: network B's own budget is untouched by A's exhaustion — accepted.
-        b1.connect(new InetSocketAddress("localhost", relay.port()), 5_000);
+        b1.connect(LoopbackBind.address(relay.port()), 5_000);
         Mux b1Mux = new Mux(new StreamBearer(b1.getInputStream(), b1.getOutputStream()));
         b1Mux.start();
         assertInstanceOf(

@@ -29,7 +29,6 @@ import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.List;
 import java.util.Optional;
@@ -81,7 +80,7 @@ final class RelayServerRefusalAttributionTest {
     long foreignMagic = 999L;
     CountDownLatch recorded = new CountDownLatch(1);
     AtomicReference<ProtocolViolation> violation = new AtomicReference<>();
-    try (RelayServer relay = new RelayServer(0, primaryMagic, tipReader(1))) {
+    try (RelayServer relay = LoopbackBind.relay(primaryMagic, tipReader(1))) {
       relay.violationLog(
           ProtocolViolationLog.counting(
               v -> {
@@ -90,7 +89,7 @@ final class RelayServerRefusalAttributionTest {
               }));
       relay.start();
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("localhost", relay.port()), 5_000);
+        socket.connect(LoopbackBind.address(relay.port()), 5_000);
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         mux.start();
         HandshakeResult hs =

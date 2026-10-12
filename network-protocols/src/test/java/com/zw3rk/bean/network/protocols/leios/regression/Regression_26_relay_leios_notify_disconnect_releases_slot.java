@@ -32,8 +32,8 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.network.protocols.relay.LoopbackBind;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.time.Duration;
 import java.util.List;
@@ -113,12 +113,12 @@ final class Regression_26_relay_leios_notify_disconnect_releases_slot {
   void aPeerThatDisconnectsMidAwaitOnAnEmptyStoreFreesItsSlot() throws Exception {
     // Change 1's exact production shape: an EMPTY store (the light relay follows no EB layer).
     try (RelayServer relay =
-        new RelayServer(0, MAGIC, emptyReader()).leiosRelay(new LeiosRelayStore())) {
+        LoopbackBind.relay(MAGIC, emptyReader()).leiosRelay(new LeiosRelayStore())) {
       relay.start();
       assertEquals(0, relay.activeConnections(), "no peer yet");
 
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("localhost", relay.port()), 5000);
+        socket.connect(LoopbackBind.address(relay.port()), 5000);
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         mux.start();
 

@@ -22,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
@@ -81,7 +80,7 @@ final class RelayServerSheddingTest {
   @Test
   @Timeout(30)
   void shedExcessClosesLiveConnectionsDownToTheTarget() throws Exception {
-    try (RelayServer relay = new RelayServer(0, 2L, emptyReader())) {
+    try (RelayServer relay = LoopbackBind.relay(2L, emptyReader())) {
       // The silent peers below must stay "active" for the whole test. By default the relay reaps a
       // silent pre-handshake peer after handshakeTimeoutMillis (10 s) — exactly as long as
       // awaitAtLeast waits — so under host load the first peer could be reaped before the 20th was
@@ -97,7 +96,7 @@ final class RelayServerSheddingTest {
         // "active".
         for (int i = 0; i < 20; i++) {
           Socket s = new Socket();
-          s.connect(new InetSocketAddress("127.0.0.1", port), 2_000);
+          s.connect(LoopbackBind.address(port), 2_000);
           socks.add(s);
         }
         awaitAtLeast(relay, 20);
@@ -127,7 +126,7 @@ final class RelayServerSheddingTest {
   @Test
   @Timeout(10)
   void effectiveCapDefaultsToTheGlobalCapAndClampsToItsBounds() throws Exception {
-    try (RelayServer relay = new RelayServer(0, 2L, emptyReader())) {
+    try (RelayServer relay = LoopbackBind.relay(2L, emptyReader())) {
       assertEquals(
           RelayServer.MAX_CONNECTIONS,
           relay.effectiveMaxConnections(),

@@ -35,7 +35,6 @@ import com.zw3rk.bean.network.protocols.handshake.Handshake;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.VersionData;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.List;
 import java.util.Optional;
@@ -125,11 +124,11 @@ final class RelayServerMagicDispatchTest {
   void peerOnTheWrongPortIsServedWhenWeOwnItsMagic() throws Exception {
     long primaryMagic = 2L; // Preview
     long secondaryMagic = 164L; // e.g. a Leios testnet magic, added dark via addNetwork
-    try (RelayServer relay = new RelayServer(0, primaryMagic, tipReader(111))) {
+    try (RelayServer relay = LoopbackBind.relay(primaryMagic, tipReader(111))) {
       relay.addNetwork(binding(secondaryMagic, tipReader(222)));
       relay.start();
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("localhost", relay.port()), 5_000);
+        socket.connect(LoopbackBind.address(relay.port()), 5_000);
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         mux.start();
         HandshakeResult hs =
@@ -153,11 +152,11 @@ final class RelayServerMagicDispatchTest {
   void foreignMagicIsRefusedIdenticallyToToday() throws Exception {
     long primaryMagic = 2L;
     long secondaryMagic = 164L;
-    try (RelayServer relay = new RelayServer(0, primaryMagic, tipReader(111))) {
+    try (RelayServer relay = LoopbackBind.relay(primaryMagic, tipReader(111))) {
       relay.addNetwork(binding(secondaryMagic, tipReader(222)));
       relay.start();
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("localhost", relay.port()), 5_000);
+        socket.connect(LoopbackBind.address(relay.port()), 5_000);
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         mux.start();
         // 42 names neither the primary (2) nor the bound secondary (164): refused exactly as a
@@ -172,11 +171,11 @@ final class RelayServerMagicDispatchTest {
   @Timeout(15)
   void singleBindingBehaviourUnchanged() throws Exception {
     long magic = 2L;
-    try (RelayServer relay = new RelayServer(0, magic, tipReader(111))) {
+    try (RelayServer relay = LoopbackBind.relay(magic, tipReader(111))) {
       // No addNetwork call: dispatch must fall through to exactly the single-binding path.
       relay.start();
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("localhost", relay.port()), 5_000);
+        socket.connect(LoopbackBind.address(relay.port()), 5_000);
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         mux.start();
         HandshakeResult hs = HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), magic);
@@ -190,11 +189,11 @@ final class RelayServerMagicDispatchTest {
   void queryProbeOnSecondaryMagicGetsThatMagicsTable() throws Exception {
     long primaryMagic = 2L;
     long secondaryMagic = 164L;
-    try (RelayServer relay = new RelayServer(0, primaryMagic, tipReader(111))) {
+    try (RelayServer relay = LoopbackBind.relay(primaryMagic, tipReader(111))) {
       relay.addNetwork(binding(secondaryMagic, tipReader(222)));
       relay.start();
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("localhost", relay.port()), 5_000);
+        socket.connect(LoopbackBind.address(relay.port()), 5_000);
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         mux.start();
         MuxChannel handshakeChannel = mux.channel(MiniProtocolId.HANDSHAKE);

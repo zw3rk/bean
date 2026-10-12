@@ -32,6 +32,7 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.relay.LoopbackBind;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
@@ -218,7 +219,7 @@ final class OutboundN2nCaptureTransportTransactionsTest {
 
     private TransactionPeer(TxProvider provider) throws Exception {
       this.provider = provider;
-      listener = new ServerSocket(0);
+      listener = LoopbackBind.serverSocket();
       server = Thread.ofVirtual().name("outbound-tx-capture-peer").start(this::serve);
     }
 

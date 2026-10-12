@@ -23,7 +23,6 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import java.io.IOException;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.List;
@@ -94,7 +93,7 @@ final class Regression_101_server_accept_runtime_exception {
     private final CountDownLatch secondAcceptReached = new CountDownLatch(1);
 
     CapPathThrowingServerSocket() throws IOException {
-      super(0); // bind an ephemeral port
+      super(0, 50, LoopbackBind.address()); // an ephemeral port, loopback only
     }
 
     @Override
@@ -147,7 +146,7 @@ final class Regression_101_server_accept_runtime_exception {
       // leaked before throwing does not matter).
       int baseline = relay.activeConnections();
       try (Socket dialIn = new Socket()) {
-        dialIn.connect(new InetSocketAddress("127.0.0.1", relay.port()), 2_000);
+        dialIn.connect(LoopbackBind.address(relay.port()), 2_000);
         // 30 s, not 5 s. The property under test is SURVIVAL — that the accept loop admits a
         // later connection at all — not that it does so within a wall-clock budget. Five seconds is
         // ample on an idle machine and not always ample under a fully parallel `make check`, where

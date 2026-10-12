@@ -35,7 +35,6 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import java.io.IOException;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.List;
 import java.util.Optional;
@@ -78,7 +77,7 @@ final class RelayHardeningTest {
 
   @Test
   void perIpCapBlocksAFloodFromOneSourceButNotOthers() throws IOException {
-    try (RelayServer relay = new RelayServer(0, MAGIC, StubReader.INSTANCE)) {
+    try (RelayServer relay = LoopbackBind.relay(MAGIC, StubReader.INSTANCE)) {
       InetAddress a = InetAddress.getByName("10.0.0.1");
       InetAddress b = InetAddress.getByName("10.0.0.2");
 
@@ -98,7 +97,7 @@ final class RelayHardeningTest {
   void perIpCapGroupsIpv6ByTheSlash64Prefix() throws IOException {
     // HS-3: an attacker routinely gets a whole /64. The per-IP cap must group IPv6 by the /64
     // routing prefix, not the exact address, or they could open MAX_CONNECTIONS_PER_IP per address.
-    try (RelayServer relay = new RelayServer(0, MAGIC, StubReader.INSTANCE)) {
+    try (RelayServer relay = LoopbackBind.relay(MAGIC, StubReader.INSTANCE)) {
       InetAddress a = InetAddress.getByName("2001:db8::1");
       InetAddress sameSixtyFour = InetAddress.getByName("2001:db8::dead:beef"); // same /64 as a
       InetAddress otherSixtyFour = InetAddress.getByName("2001:db8:0:1::1"); // a different /64
@@ -116,11 +115,11 @@ final class RelayHardeningTest {
   @Test
   @Timeout(15)
   void handshakeTimeoutDropsASilentPeer() throws IOException {
-    try (RelayServer relay = new RelayServer(0, MAGIC, StubReader.INSTANCE)) {
+    try (RelayServer relay = LoopbackBind.relay(MAGIC, StubReader.INSTANCE)) {
       relay.handshakeTimeoutMillis(300); // shorten for the test
       relay.start();
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("localhost", relay.port()), 5000);
+        socket.connect(LoopbackBind.address(relay.port()), 5000);
         // Send nothing (no handshake). The server must time out its handshake read and close us,
         // so our blocking read returns EOF (-1) rather than parking the relay's ingress thread.
         int eof = socket.getInputStream().read();
@@ -138,11 +137,11 @@ final class RelayHardeningTest {
   @Test
   @Timeout(15)
   void steadyStateTimeoutDropsASilentPostHandshakePeer() throws IOException {
-    try (RelayServer relay = new RelayServer(0, MAGIC, StubReader.INSTANCE)) {
+    try (RelayServer relay = LoopbackBind.relay(MAGIC, StubReader.INSTANCE)) {
       relay.steadyStateReadTimeoutMillis(300); // shorten for the test
       relay.start();
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("localhost", relay.port()), 5000);
+        socket.connect(LoopbackBind.address(relay.port()), 5000);
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         mux.start();
         // Complete the handshake, then send NOTHING further.
@@ -173,10 +172,10 @@ final class RelayHardeningTest {
   @Test
   @Timeout(15)
   void malformedRequestFromPeerTearsDownTheWholeConnection() throws IOException {
-    try (RelayServer relay = new RelayServer(0, MAGIC, StubReader.INSTANCE)) {
+    try (RelayServer relay = LoopbackBind.relay(MAGIC, StubReader.INSTANCE)) {
       relay.start();
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("localhost", relay.port()), 5000);
+        socket.connect(LoopbackBind.address(relay.port()), 5000);
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         mux.start();
         assertInstanceOf(

@@ -25,6 +25,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.relay.LoopbackBind;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -130,8 +131,8 @@ final class LeiosEbFollowerStandingRotationTest {
     Thread follower = null;
     Thread accepterB = null;
     try (RelayServer relayA =
-            new RelayServer(0, MAGIC, emptyReader()).leiosRelay(new LeiosRelayStore());
-        ServerSocket serverB = new ServerSocket(0)) {
+            LoopbackBind.relay(MAGIC, emptyReader()).leiosRelay(new LeiosRelayStore());
+        ServerSocket serverB = LoopbackBind.serverSocket()) {
       relayA.start();
 
       // Source B: a raw, silent listener — if the follower ever dials it, we see the accept.
@@ -150,9 +151,10 @@ final class LeiosEbFollowerStandingRotationTest {
                     }
                   });
 
-      LeiosClosureSource sourceA = new LeiosClosureSource("localhost", relayA.port(), MAGIC);
+      LeiosClosureSource sourceA =
+          new LeiosClosureSource(LoopbackBind.host(), relayA.port(), MAGIC);
       LeiosClosureSource sourceB =
-          new LeiosClosureSource("localhost", serverB.getLocalPort(), MAGIC);
+          new LeiosClosureSource(LoopbackBind.host(), serverB.getLocalPort(), MAGIC);
       LeiosEbFollower.Tuning tuning = new LeiosEbFollower.Tuning(400, 50, false);
 
       follower =
@@ -211,13 +213,15 @@ final class LeiosEbFollowerStandingRotationTest {
     AtomicBoolean running = new AtomicBoolean(true);
     Thread follower = null;
     try (RelayServer relayA =
-            new RelayServer(0, MAGIC, emptyReader()).leiosRelay(new LeiosRelayStore());
-        RelayServer relayB = new RelayServer(0, MAGIC, emptyReader()).leiosRelay(storeB)) {
+            LoopbackBind.relay(MAGIC, emptyReader()).leiosRelay(new LeiosRelayStore());
+        RelayServer relayB = LoopbackBind.relay(MAGIC, emptyReader()).leiosRelay(storeB)) {
       relayA.start();
       relayB.start();
 
-      LeiosClosureSource sourceA = new LeiosClosureSource("localhost", relayA.port(), MAGIC);
-      LeiosClosureSource sourceB = new LeiosClosureSource("localhost", relayB.port(), MAGIC);
+      LeiosClosureSource sourceA =
+          new LeiosClosureSource(LoopbackBind.host(), relayA.port(), MAGIC);
+      LeiosClosureSource sourceB =
+          new LeiosClosureSource(LoopbackBind.host(), relayB.port(), MAGIC);
       LeiosEbFollower.Tuning tuning = new LeiosEbFollower.Tuning(400, 50, true);
 
       follower =

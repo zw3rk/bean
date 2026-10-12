@@ -36,7 +36,6 @@ import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Message;
 import java.io.IOException;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.List;
@@ -107,7 +106,7 @@ final class Regression_ws78_relay_thread_errors {
 
   private static Mux dialAndHandshake(RelayServer relay) throws IOException {
     Socket socket = new Socket();
-    socket.connect(new InetSocketAddress("localhost", relay.port()), 5000);
+    socket.connect(LoopbackBind.address(relay.port()), 5000);
     Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
     mux.start();
     assertInstanceOf(
@@ -132,7 +131,7 @@ final class Regression_ws78_relay_thread_errors {
     List<Integer> halts = new CopyOnWriteArrayList<>();
     NodeFatal.Halter previous = NodeFatal.arm(halts::add);
     ServerSocket poisoned =
-        new ServerSocket(0) {
+        new ServerSocket(0, 50, LoopbackBind.address()) {
           @Override
           public Socket accept() throws IOException {
             return new Socket() {
@@ -158,7 +157,7 @@ final class Regression_ws78_relay_thread_errors {
     long before = PeerThreadFailures.shared().failures("relay-connection");
     try (RelayServer relay =
         relay(
-            new ServerSocket(0),
+            LoopbackBind.serverSocket(),
             reader(false),
             null,
             (base, peer) -> {
@@ -177,7 +176,8 @@ final class Regression_ws78_relay_thread_errors {
   @Timeout(30)
   void anErrorInTheChainSyncResponderEndsTheConnection() throws Exception {
     long before = PeerThreadFailures.shared().failures("chainsync-server");
-    try (RelayServer relay = relay(new ServerSocket(0), reader(true), null, (base, peer) -> base)) {
+    try (RelayServer relay =
+        relay(LoopbackBind.serverSocket(), reader(true), null, (base, peer) -> base)) {
       relay.start();
       Mux client = dialAndHandshake(relay);
       Thread.ofVirtual()
@@ -202,7 +202,8 @@ final class Regression_ws78_relay_thread_errors {
   void anErrorInTheTxSubmission2ResponderEndsTheConnection() throws Exception {
     long before = PeerThreadFailures.shared().failures("txsub2-server");
     try (RelayServer relay =
-        relay(new ServerSocket(0), reader(false), POISONED_CONSUMER, (base, peer) -> base)) {
+        relay(
+            LoopbackBind.serverSocket(), reader(false), POISONED_CONSUMER, (base, peer) -> base)) {
       relay.start();
       Mux client = dialAndHandshake(relay);
       var txsub = client.channel(MiniProtocolId.TX_SUBMISSION2);

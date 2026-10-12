@@ -62,9 +62,9 @@ final class RelayServerLifecycleTest {
   @Test
   @Timeout(10)
   void closeRetainsCancelsAndJoinsAnAcceptedConnectionTask() throws Exception {
-    RelayServer server = new RelayServer(0, 2, emptyChain());
+    RelayServer server = LoopbackBind.relay(2, emptyChain());
     server.start();
-    try (Socket ignored = new Socket("localhost", server.port())) {
+    try (Socket ignored = new Socket(LoopbackBind.host(), server.port())) {
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
       while (server.activeConnections() == 0 && System.nanoTime() < deadline) {
         Thread.sleep(10);

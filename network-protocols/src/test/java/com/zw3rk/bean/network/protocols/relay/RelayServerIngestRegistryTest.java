@@ -32,7 +32,6 @@ import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Message;
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.List;
 import java.util.Optional;
@@ -94,13 +93,13 @@ final class RelayServerIngestRegistryTest {
   void ingestActivitySetterRoutesTheServedSessionAwayFromShared() throws IOException {
     TxIngestActivity privateRegistry = new TxIngestActivity(System::nanoTime);
     try (RelayServer relay =
-        new RelayServer(0, MAGIC, StubReader.INSTANCE, NoopConsumer.INSTANCE)) {
+        LoopbackBind.relay(MAGIC, StubReader.INSTANCE, NoopConsumer.INSTANCE)) {
       relay.ingestActivity(privateRegistry);
       relay.start();
       long sharedLiveBefore = TxIngestActivity.shared().totals().liveSessions();
 
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("localhost", relay.port()), 5000);
+        socket.connect(LoopbackBind.address(relay.port()), 5000);
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         mux.start();
         assertInstanceOf(

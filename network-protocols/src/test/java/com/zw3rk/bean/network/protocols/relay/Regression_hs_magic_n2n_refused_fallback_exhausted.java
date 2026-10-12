@@ -30,7 +30,6 @@ import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.List;
 import java.util.Optional;
@@ -99,11 +98,11 @@ final class Regression_hs_magic_n2n_refused_fallback_exhausted {
     long primaryMagic = 2L;
     long secondaryMagic = 164L;
     long trulyForeignMagic = 999L; // owned by neither the primary nor the bound secondary
-    try (RelayServer relay = new RelayServer(0, primaryMagic, tipReader(111))) {
+    try (RelayServer relay = LoopbackBind.relay(primaryMagic, tipReader(111))) {
       relay.addNetwork(binding(secondaryMagic, tipReader(222)));
       relay.start();
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("localhost", relay.port()), 5_000);
+        socket.connect(LoopbackBind.address(relay.port()), 5_000);
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         mux.start();
         // HandshakeClient.negotiate offers ONE uniform magic across its whole version range, so

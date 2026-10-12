@@ -33,6 +33,7 @@ import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
+import com.zw3rk.bean.network.protocols.relay.LoopbackBind;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
@@ -40,7 +41,6 @@ import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Message;
 import java.io.ByteArrayOutputStream;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.HexFormat;
 import java.util.List;
@@ -136,10 +136,10 @@ final class Regression_cbd_pparam_update_txsub_bearer_survives {
             pulled.countDown();
           }
         };
-    try (RelayServer relay = new RelayServer(0, MAGIC, EmptyReader.INSTANCE, consumer)) {
+    try (RelayServer relay = LoopbackBind.relay(MAGIC, EmptyReader.INSTANCE, consumer)) {
       relay.start();
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("localhost", relay.port()), 5000);
+        socket.connect(LoopbackBind.address(relay.port()), 5000);
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         mux.start();
         assertInstanceOf(

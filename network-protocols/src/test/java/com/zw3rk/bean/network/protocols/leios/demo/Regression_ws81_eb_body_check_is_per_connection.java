@@ -26,6 +26,7 @@ import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.relay.LoopbackBind;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import java.util.List;
 import java.util.Optional;
@@ -117,7 +118,7 @@ final class Regression_ws81_eb_body_check_is_per_connection {
                   () ->
                       outcome.set(
                           LeiosEbFollower.fetchClosureOutcome(
-                              "localhost",
+                              LoopbackBind.host(),
                               relay.port(),
                               MAGIC,
                               f.point,
@@ -130,7 +131,7 @@ final class Regression_ws81_eb_body_check_is_per_connection {
       assertEquals(
           ClosureFetchOutcome.SERVED,
           LeiosEbFollower.fetchClosureOutcome(
-              "localhost",
+              LoopbackBind.host(),
               relay.port(),
               MAGIC,
               f.point,
@@ -150,7 +151,7 @@ final class Regression_ws81_eb_body_check_is_per_connection {
     try (RelayServer relay = f.relay()) {
       failFirstDecode(firstFailure);
       long before = PeerThreadFailures.shared().failures(ROLE);
-      LeiosClosureSource source = new LeiosClosureSource("localhost", relay.port(), MAGIC);
+      LeiosClosureSource source = new LeiosClosureSource(LoopbackBind.host(), relay.port(), MAGIC);
       // The production standing thread is node-wide: LeiosBootWiring starts it with
       // NodeFatal.HANDLER.
       follower =
@@ -218,7 +219,7 @@ final class Regression_ws81_eb_body_check_is_per_connection {
       LeiosRelayStore store = new LeiosRelayStore();
       store.putEb(point, eb);
       store.putTxs(point, txs);
-      RelayServer relay = new RelayServer(0, MAGIC, emptyReader()).leiosRelay(store);
+      RelayServer relay = LoopbackBind.relay(MAGIC, emptyReader()).leiosRelay(store);
       relay.start();
       return relay;
     }
