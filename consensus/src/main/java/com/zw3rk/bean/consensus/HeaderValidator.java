@@ -158,6 +158,33 @@ public final class HeaderValidator {
       int maxKesEvolutions,
       boolean checkLeadership,
       byte[] registeredVrfKeyHash) {
+    return verify(
+        header,
+        epochNonce,
+        sigma,
+        activeSlotCoeff,
+        slotsPerKesPeriod,
+        maxKesEvolutions,
+        checkLeadership,
+        registeredVrfKeyHash,
+        null);
+  }
+
+  /**
+   * As above, with the operator's {@link VrfKeyBinding} posture for step 3a. {@code null} is {@link
+   * VrfKeyBinding.Mode#ENFORCE}, which is exactly the 8-argument behaviour.
+   */
+  public static boolean verify(
+      byte[] header,
+      byte[] epochNonce,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      long slotsPerKesPeriod,
+      int maxKesEvolutions,
+      boolean checkLeadership,
+      byte[] registeredVrfKeyHash,
+      VrfKeyBinding binding) {
+    VrfKeyBinding.Mode bindingMode = binding == null ? VrfKeyBinding.Mode.ENFORCE : binding.mode();
     Optional<PraosHeaderCodec.Header> decoded = decodeHeader(header);
     if (decoded.isEmpty()) {
       if (DIAG) {
@@ -211,20 +238,41 @@ public final class HeaderValidator {
     // the proof so a ground-key header is refused on identity, not on arithmetic — and so the
     // diagnostic names the real reason. Skipped when the caller has no registered hash (see the
     // javadoc: that is upstream's VRFKeyUnknown, gated separately).
-    if (registeredVrfKeyHash != null
+    if (bindingMode != VrfKeyBinding.Mode.OFF
+        && registeredVrfKeyHash != null
         && !Arrays.equals(Blake2b.hash256(d.vrfVkey()), registeredVrfKeyHash)) {
-      if (DIAG) {
-        LOG.log(
-            System.Logger.Level.WARNING,
-            String.format(
-                "[hdr-diag] REJECT slot %d VRF-KEY-BINDING (header VRF key hashes to %s…, pool"
-                    + " registered %s…) — VRFKeyWrongVRFKey",
-                d.slot(),
-                HexFormat.of().formatHex(Blake2b.hash256(d.vrfVkey()), 0, 8),
-                HexFormat.of()
-                    .formatHex(registeredVrfKeyHash, 0, Math.min(8, registeredVrfKeyHash.length))));
+      if (bindingMode == VrfKeyBinding.Mode.MONITOR) {
+        // Monitor: same comparison, same line (marked), counted; validation goes on and the proof
+        // below is still verified against the key in the header. Written regardless of DIAG: the
+        // operator asked for this evidence.
+        if (binding.recordMonitorMismatch()) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "[hdr-diag] MONITOR-ONLY slot %d VRF-KEY-BINDING (header VRF key hashes to %s…,"
+                      + " pool registered %s…) — VRFKeyWrongVRFKey would refuse; admitting"
+                      + " (cardano.bean.peer.vrfKeyBinding=monitor)",
+                  d.slot(),
+                  HexFormat.of().formatHex(Blake2b.hash256(d.vrfVkey()), 0, 8),
+                  HexFormat.of()
+                      .formatHex(
+                          registeredVrfKeyHash, 0, Math.min(8, registeredVrfKeyHash.length))));
+        }
+      } else {
+        if (DIAG) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "[hdr-diag] REJECT slot %d VRF-KEY-BINDING (header VRF key hashes to %s…, pool"
+                      + " registered %s…) — VRFKeyWrongVRFKey",
+                  d.slot(),
+                  HexFormat.of().formatHex(Blake2b.hash256(d.vrfVkey()), 0, 8),
+                  HexFormat.of()
+                      .formatHex(
+                          registeredVrfKeyHash, 0, Math.min(8, registeredVrfKeyHash.length))));
+        }
+        return false;
       }
-      return false;
     }
     // 3. The VRF certificate is valid for this slot and yields the carried output.
     Optional<byte[]> output =
