@@ -77,30 +77,37 @@ final class PoolRegisterParamsDecodeTest {
   }
 
   @Test
-  void toleratesUnexpectedRelayShapeAndNilFields() {
+  void toleratesNilFieldsAndRefusesAnUnknownRelayVariant() {
     byte[] reward = new byte[29];
     reward[0] = (byte) 0xE1;
     byte[] relays =
         new CborWriter()
-            .writeArrayHeader(2)
+            .writeArrayHeader(1)
             // single_host_addr with everything nil → empty host string (not a crash)
             .writeArrayHeader(4)
             .writeUInt(0)
             .writeNull()
             .writeNull()
             .writeNull()
-            // an unknown relay variant with trailing junk → labelled, junk skipped
-            // (decode-leniency)
+            .toByteArray();
+
+    Cert.PoolRegister reg = decode(0L, 0L, 0, 1, reward, List.of(), relays);
+
+    assertEquals(List.of(""), reg.relays(), "nil host is the empty string");
+    assertEquals(0.0, reg.margin(), 1e-12, "den 1 num 0 → 0.0 margin");
+
+    // decodeRecordSum "StakePoolRelay" accepts the tags 0, 1 and 2 only (State/StakePool.hs:
+    // 435-449 at a8202cd7f3): an unknown variant fails the decode of the whole block.
+    byte[] unknown =
+        new CborWriter()
+            .writeArrayHeader(1)
             .writeArrayHeader(3)
             .writeUInt(9)
             .writeText("ignored")
             .writeUInt(123)
             .toByteArray();
-
-    Cert.PoolRegister reg = decode(0L, 0L, 0, 1, reward, List.of(), relays);
-
-    assertEquals(List.of("", "relay#9"), reg.relays(), "lenient: nil host empty, unknown labelled");
-    assertEquals(0.0, reg.margin(), 1e-12, "den 1 num 0 → 0.0 margin");
+    org.junit.jupiter.api.Assertions.assertThrows(
+        TxFieldRefused.class, () -> decode(0L, 0L, 0, 1, reward, List.of(), unknown));
   }
 
   @Test
