@@ -60,6 +60,10 @@ import java.util.function.Supplier;
  * above H, at the end of the tail, and, if asked, after a rollback of {@code rollback} blocks (into
  * the stage-stored span when {@code rollback > tail}) and the re-apply of those blocks. Light
  * digests are also taken at every epoch boundary and every candidate-freeze slot crossed.
+ *
+ * <p>The crash variants ({@link Stop}) stop the node at the handoff or some blocks into the tail,
+ * boot it again over the same database directory, feed it what the stop lost, and go on: the
+ * digests must be those of an uninterrupted run.
  */
 public final class CatchUpParityRun {
 
@@ -82,6 +86,31 @@ public final class CatchUpParityRun {
   }
 
   /**
+   * A stop of the node during a run, followed by its boot over the same database directory.
+   *
+   * @param atHandoff stop when the settled span is done and, in the stage driver, the handoff
+   *     checkpoint is written: before any settled checkpointer has run
+   * @param inTail stop after this many blocks of the tail were adopted (the first of them is the
+   *     {@code adopt} block); 0 skips
+   * @param kill the stop is a kill: the volatile part of the chain store is not kept, so the store
+   *     comes back at its immutable tip, k blocks down, as after a SIGKILL. The driver then feeds
+   *     the lost blocks again: through the stage up to H and its handoff (the stage driver), then
+   *     as the follower. False is a clean stop, which keeps the volatile part. Every other store is
+   *     closed cleanly in both cases
+   */
+  public record Stop(boolean atHandoff, int inTail, boolean kill) {
+
+    /** No stop. */
+    public static final Stop NONE = new Stop(false, 0, false);
+
+    public Stop {
+      if (inTail < 0) {
+        throw new IllegalArgumentException("inTail must not be negative");
+      }
+    }
+  }
+
+  /**
    * @param fullChecks the follower's body, header and ledger checks (the real-data run); false is
    *     the applier alone (synthetic fixtures, whose headers carry no real signatures)
    * @param tail blocks after H that only the follower applies; H is the last block minus the tail
@@ -96,6 +125,7 @@ public final class CatchUpParityRun {
    *     fault comparison, which models the node before the bad block, has none)
    * @param utxoScan scan the whole live UTxO set once, at the end (minutes on mainnet); the touched
    *     set is digested at every point either way
+   * @param stop the stops of the crash variants; {@link Stop#NONE} for none
    */
   public record Plan(
       Driver driver,
@@ -109,18 +139,49 @@ public final class CatchUpParityRun {
       int restartAfter,
       boolean settledDigest,
       boolean utxoScan,
-      boolean handoff) {
+      boolean handoff,
+      Stop stop) {
 
     public Plan {
       if (tail < 0 || rollback < 0 || batch < 1) {
         throw new IllegalArgumentException(
             "tail, rollback and batch must be non-negative/positive");
       }
+      stop = stop == null ? Stop.NONE : stop;
     }
 
     public static Plan of(Driver driver, boolean fullChecks, int tail, int rollback) {
       return new Plan(
-          driver, fullChecks, tail, rollback, 100, 0, Fault.NONE, 0, 0, false, true, true);
+          driver,
+          fullChecks,
+          tail,
+          rollback,
+          100,
+          0,
+          Fault.NONE,
+          0,
+          0,
+          false,
+          true,
+          true,
+          Stop.NONE);
+    }
+
+    public Plan withStop(Stop s) {
+      return new Plan(
+          driver,
+          fullChecks,
+          tail,
+          rollback,
+          batch,
+          limit,
+          fault,
+          faultAt,
+          restartAfter,
+          settledDigest,
+          utxoScan,
+          handoff,
+          s);
     }
 
     public Plan withFault(Fault f, int at) {
@@ -136,7 +197,8 @@ public final class CatchUpParityRun {
           restartAfter,
           settledDigest,
           utxoScan,
-          handoff);
+          handoff,
+          stop);
     }
 
     public Plan withLimit(int n) {
@@ -152,7 +214,8 @@ public final class CatchUpParityRun {
           restartAfter,
           settledDigest,
           utxoScan,
-          handoff);
+          handoff,
+          stop);
     }
 
     public Plan withRestartAfter(int n) {
@@ -168,7 +231,8 @@ public final class CatchUpParityRun {
           n,
           settledDigest,
           utxoScan,
-          handoff);
+          handoff,
+          stop);
     }
 
     public Plan withSettledDigest(boolean on) {
@@ -184,7 +248,8 @@ public final class CatchUpParityRun {
           restartAfter,
           on,
           utxoScan,
-          handoff);
+          handoff,
+          stop);
     }
 
     public Plan withUtxoScan(boolean on) {
@@ -200,7 +265,8 @@ public final class CatchUpParityRun {
           restartAfter,
           settledDigest,
           on,
-          handoff);
+          handoff,
+          stop);
     }
 
     public Plan withHandoff(boolean on) {
@@ -216,7 +282,8 @@ public final class CatchUpParityRun {
           restartAfter,
           settledDigest,
           utxoScan,
-          on);
+          on,
+          stop);
     }
 
     public Plan withBatch(int n) {
@@ -232,7 +299,8 @@ public final class CatchUpParityRun {
           restartAfter,
           settledDigest,
           utxoScan,
-          handoff);
+          handoff,
+          stop);
     }
   }
 
@@ -266,6 +334,9 @@ public final class CatchUpParityRun {
   private BlockSink coreWrapped;
   private BlockSink followWrapped;
   private SettledCatchUpBoot.Deps deps;
+
+  /** True while a stop's lost blocks are fed again: their crossings were already digested. */
+  private boolean refeeding;
 
   private CatchUpParityRun(
       Supplier<CatchUpParityComposition> boot,
@@ -387,6 +458,9 @@ public final class CatchUpParityRun {
         timers.stop(SyncTimers.Phase.STAGE_HANDOFF, handoffSpan, 1);
       }
       timers.runEnded("settled-span " + plan.driver().name().toLowerCase(java.util.Locale.ROOT));
+      if (complete && plan.stop().atHandoff()) {
+        stopAndResume(blocks, h, h);
+      }
       take("H", blocks, (int) stored);
       if (!complete) {
         take("end", blocks, (int) stored);
@@ -401,8 +475,15 @@ public final class CatchUpParityRun {
         followApply(blocks.subList(h, h + 1), true);
         take("adopt", blocks, h + 1);
         tailDigests = digestMillis("adopt");
-        if (tail > 1) {
-          followApply(blocks.subList(h + 1, n), true);
+        int next = h + 1;
+        if (plan.stop().inTail() > 0) {
+          int stopAt = Math.min(n, h + plan.stop().inTail());
+          followApply(blocks.subList(next, stopAt), true);
+          stopAndResume(blocks, h, stopAt);
+          next = stopAt;
+        }
+        if (next < n) {
+          followApply(blocks.subList(next, n), true);
         }
       }
       out.put("time.phase.tail", (System.nanoTime() - tailStart) / 1_000_000L - tailDigests);
@@ -437,15 +518,70 @@ public final class CatchUpParityRun {
 
   // ── the settled span ──
 
+  /**
+   * The handoff of a stage that ran again after a kill (the first one is written in {@link
+   * #execute}, under the same condition). The writer is the one of the composition booted after the
+   * stop. One refusal is a refusal: the run keeps {@code run.handoffWritten} true only when every
+   * handoff was written.
+   */
+  private void handOffAgain(int h) {
+    SettledCatchUpBoot.Handoff writer =
+        handoffOverride != null ? handoffOverride : deps != null ? deps.handoff() : null;
+    if (h > 0 && plan.handoff() && plan.driver() == Driver.STAGE && writer != null) {
+      boolean writtenBefore = "true".equals(out.items().get("run.handoffWritten"));
+      out.put("run.handoffWritten", writer.write(tipPoint()) && writtenBefore);
+    }
+  }
+
+  /**
+   * Stop the node after the first {@code applied} blocks and boot it again over the same database
+   * directory (a {@link Stop}). A kill drops the volatile part of the chain store first, so the
+   * store comes back at its immutable tip; the blocks above it are then fed again, as the network
+   * would deliver them to the restarted node: the settled span through this driver's own path (the
+   * stage runs again and hands off again), the tail as the follower. The digests taken before the
+   * stop stand, and a boundary or freeze slot crossed a second time is not digested again.
+   */
+  private void stopAndResume(List<byte[]> blocks, int h, int applied) throws Exception {
+    java.nio.file.Path volatileFragment = comp.dbDir().resolve("volatile-fragment");
+    comp.close();
+    if (plan.stop().kill()) {
+      java.nio.file.Files.deleteIfExists(volatileFragment);
+    }
+    attach();
+    int at = resumeIndex(blocks);
+    out.put("run.stop.resumedAt." + applied, at);
+    refeeding = true;
+    try {
+      if (at < h) {
+        String refusal = driveSettled(blocks, at, h);
+        if (refusal != null) {
+          throw new IllegalStateException("the settled span was refused after a stop: " + refusal);
+        }
+        handOffAgain(h);
+        at = h;
+      }
+      if (at < applied) {
+        followApply(blocks.subList(at, applied), true);
+      }
+    } finally {
+      refeeding = false;
+    }
+  }
+
   /** Drive blocks [0, h). Returns the refusal reason that ended it early, or null. */
   private String driveSettled(List<byte[]> blocks, int h) throws Exception {
+    return driveSettled(blocks, 0, h);
+  }
+
+  /** As above for blocks [from, h): the settled span again, above what a kill left stored. */
+  private String driveSettled(List<byte[]> blocks, int from, int h) throws Exception {
     switch (plan.driver()) {
       case CONVENTIONAL -> {
         try {
           // Every block through the follower's checks and the follow sink; the adoption chunk is
           // the follower's, and a refusal ends the drive like a refused fetch does.
-          for (int from = 0; from < h; from += ADOPT_CHUNK) {
-            followApply(blocks.subList(from, Math.min(h, from + ADOPT_CHUNK)), true);
+          for (int i = from; i < h; i += ADOPT_CHUNK) {
+            followApply(blocks.subList(i, Math.min(h, i + ADOPT_CHUNK)), true);
           }
           return null;
         } catch (SettledCatchUpStore.Refusal r) {
@@ -453,19 +589,20 @@ public final class CatchUpParityRun {
         }
       }
       case STAGE -> {
-        return driveStage(blocks, h);
+        return driveStage(blocks, from, h);
       }
       case RESIDUE -> {
-        return driveResidue(blocks, h);
+        return driveResidue(blocks, from, h);
       }
     }
     throw new AssertionError();
   }
 
-  private String driveStage(List<byte[]> blocks, int h) throws Exception {
+  private String driveStage(List<byte[]> blocks, int from, int h) throws Exception {
     SettledCatchUpStore store = newStore(blocks, h);
-    int i = 0;
-    boolean restarted = plan.restartAfter() <= 0;
+    int i = from;
+    // The kill-and-resume variant inside the span applies to the first drive only.
+    boolean restarted = plan.restartAfter() <= 0 || from > 0;
     while (i < h) {
       if (!restarted && i >= plan.restartAfter()) {
         // Kill and resume: the process goes away with the stored span in the ChainDb and the sinks;
@@ -533,7 +670,7 @@ public final class CatchUpParityRun {
     throw new IllegalStateException("the restarted ChainDb tip is not on the input chain");
   }
 
-  private String driveResidue(List<byte[]> blocks, int h) throws Exception {
+  private String driveResidue(List<byte[]> blocks, int from, int h) throws Exception {
     // The old path, as it was wired: the UTxO overlay applied directly, witnesses stubbed (the
     // old path's own batch verifier is not under test), no header fold.
     if (!(comp.snapshotUtxo() instanceof SnapshotUtxoLsm lsm)) {
@@ -541,7 +678,7 @@ public final class CatchUpParityRun {
     }
     ResidueLedgerStore store =
         new ResidueLedgerStore(comp.chainDb(), lsm, batch -> 0, b -> {}, comp.snapshotPoint());
-    for (int i = 0; i < h; i += plan.batch()) {
+    for (int i = from; i < h; i += plan.batch()) {
       store.applyAndStore(blocks.subList(i, Math.min(h, i + plan.batch())));
     }
     return null;
@@ -639,7 +776,9 @@ public final class CatchUpParityRun {
   }
 
   private void onCrossing(BoundarySink.Crossing crossing) {
-    out.absorb(crossing.label(), StateDigest.light(comp));
+    if (!refeeding) {
+      out.absorb(crossing.label(), StateDigest.light(comp));
+    }
   }
 
   private long digestMillis(String label) {

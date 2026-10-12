@@ -183,7 +183,8 @@ public final class CatchUpParityMain {
             restartAfter,
             settled,
             scan,
-            handoff);
+            handoff,
+            CatchUpParityRun.Stop.NONE);
     CatchUpParityRun.Outcome outcome =
         CatchUpParityRun.run(
             () -> {

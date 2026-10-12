@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
@@ -25,6 +26,7 @@ import com.zw3rk.bean.node.bench.CatchUpParityRun;
 import com.zw3rk.bean.node.bench.CatchUpParityRun.Driver;
 import com.zw3rk.bean.node.bench.CatchUpParityRun.Outcome;
 import com.zw3rk.bean.node.bench.CatchUpParityRun.Plan;
+import com.zw3rk.bean.node.bench.CatchUpParityRun.Stop;
 import com.zw3rk.bean.node.bench.StateDigest;
 import com.zw3rk.bean.node.sync.SettledCatchUpBoot;
 import com.zw3rk.bean.node.sync.SettledCatchUpStore;
@@ -179,5 +181,74 @@ final class Regression_fs_w3_parity_harness_settled_handoff {
     assertNotEquals(b.get("H.file.nonce.point"), b.get("adopt.file.nonce.point"));
     // A rollback of fewer than k blocks does not move the settled tip: the bundle of `end` stays.
     assertEquals(b.get("end.settled.point"), b.get("rollback.settled.point"));
+  }
+
+  // ── gate (b): a stop at the handoff, and one a few blocks into the follow ──
+
+  /** The stage driver, stopped as {@code stop} says, against the same driver uninterrupted. */
+  private static Outcome[] stoppedAgainstUninterrupted(Path dir, Stop stop) throws Exception {
+    Outcome whole = run(dir, "whole", plan(Driver.STAGE));
+    Outcome stopped = run(dir, "stopped", plan(Driver.STAGE).withStop(stop));
+    assertEquals(null, stopped.refusal(), stopped.digest().toString());
+    // Every compared item at H, adopt, end and rollback, the settled items among them, and the
+    // handoff checkpoint of the stopped run.
+    assertEquals(List.of(), StateDigest.gate(whole.digest(), stopped.digest()));
+    Map<String, String> items = stopped.digest().items();
+    for (String label : List.of("H", "adopt", "end")) {
+      assertEquals("true", items.get(label + ".settled.written"), "stopped run at " + label);
+    }
+    return new Outcome[] {whole, stopped};
+  }
+
+  /** The index the restarted node's chain store stood at, for the stop after {@code applied}. */
+  private static int resumedAt(Outcome stopped, int applied) {
+    return Integer.parseInt(stopped.digest().items().get("run.stop.resumedAt." + applied));
+  }
+
+  @Test
+  void aCleanStopAtTheHandoffResumesToTheDigestsOfAnUninterruptedRun(@TempDir Path dir)
+      throws Exception {
+    // The one nonce file names H when the node stops: no settled checkpointer has run yet. The
+    // restarted node has its whole chain (a clean stop keeps the volatile part), so the file is
+    // honoured for the validators; the settled checkpointer must still write at the settled tip.
+    Outcome[] runs = stoppedAgainstUninterrupted(dir, new Stop(true, 0, false));
+    assertEquals(BLOCKS - TAIL, resumedAt(runs[1], BLOCKS - TAIL), "the restart stood at H");
+    Map<String, String> items = runs[1].digest().items();
+    assertEquals(
+        items.get("H.chain.tip").split(":")[0],
+        items.get("H.file.nonce.point").split(":")[0],
+        "the file the restarted node read is the handoff checkpoint at H");
+    assertEquals(items.get("H.settled.point"), items.get("adopt.file.nonce.point"));
+  }
+
+  @Test
+  void aKillAtTheHandoffResumesToTheDigestsOfAnUninterruptedRun(@TempDir Path dir)
+      throws Exception {
+    // A kill loses the volatile part: the store comes back k blocks below H, and the nonce file,
+    // which names H, is above the recovered tip. It is not honoured; the stage runs again from the
+    // recovered tip and hands off again.
+    Outcome[] runs = stoppedAgainstUninterrupted(dir, new Stop(true, 0, true));
+    int h = BLOCKS - TAIL;
+    assertEquals(h - 432, resumedAt(runs[1], h), "the store came back at its immutable tip");
+    assertEquals("true", runs[1].digest().items().get("run.handoffWritten"));
+  }
+
+  @Test
+  void aCleanStopAFewBlocksIntoTheFollowResumesToTheDigestsOfAnUninterruptedRun(@TempDir Path dir)
+      throws Exception {
+    // By now the settled checkpointer has replaced the handoff checkpoint: the file names a block
+    // of the immutable store, and the restarted node seeds from it.
+    Outcome[] runs = stoppedAgainstUninterrupted(dir, new Stop(false, 5, false));
+    assertEquals(BLOCKS - TAIL + 5, resumedAt(runs[1], BLOCKS - TAIL + 5));
+  }
+
+  @Test
+  void aKillAFewBlocksIntoTheFollowResumesToTheDigestsOfAnUninterruptedRun(@TempDir Path dir)
+      throws Exception {
+    Outcome[] runs = stoppedAgainstUninterrupted(dir, new Stop(false, 5, true));
+    int applied = BLOCKS - TAIL + 5;
+    int recovered = resumedAt(runs[1], applied);
+    assertEquals(applied - 432, recovered, "the store came back at its immutable tip");
+    assertTrue(recovered < BLOCKS - TAIL, "below H: the stage ran again and handed off again");
   }
 }
