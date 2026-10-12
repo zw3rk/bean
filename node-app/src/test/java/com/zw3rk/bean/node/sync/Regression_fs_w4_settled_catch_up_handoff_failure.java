@@ -181,4 +181,27 @@ final class Regression_fs_w4_settled_catch_up_handoff_failure {
           () -> SettledCatchUpBoot.run("multi-peer", () -> d, on(), cfg -> engine(cfg, 11, 3)));
     }
   }
+
+  @Test
+  void aHandoffWithNoQuorumTipWritesNoCheckpoint(@TempDir Path dir) {
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("chain")), 2160)) {
+      List<Point> handoffs = new ArrayList<>();
+      SettledCatchUpBoot.Deps d =
+          deps(
+              db,
+              tip -> {
+                handoffs.add(tip);
+                return true;
+              });
+      long before = SettledCatchUpMetrics.fallbackCount(SettledCatchUpMetrics.Reason.NO_TIP_QUORUM);
+      SettledCatchUpBoot.Report report =
+          SettledCatchUpBoot.run("multi-peer", () -> d, on(), cfg -> engine(cfg, -1, 3));
+      assertEquals(SettledCatchUpMetrics.Reason.NO_TIP_QUORUM, report.fallbackReason());
+      assertEquals(3, report.blocksStored());
+      assertTrue(handoffs.isEmpty(), "no checkpoint without a quorum tip to bound it");
+      assertEquals(
+          before + 1,
+          SettledCatchUpMetrics.fallbackCount(SettledCatchUpMetrics.Reason.NO_TIP_QUORUM));
+    }
+  }
 }

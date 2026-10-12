@@ -444,7 +444,16 @@ public final class SettledCatchUpBoot {
     // reorg can undo.
     Tip quorum = lastQuorumTip.get();
     long tipBlockNo = d.chainDb().tip().map(b -> b.blockNo()).orElseThrow();
-    if (quorum != null && tipBlockNo > quorum.blockNo() - d.securityParam()) {
+    if (quorum == null) {
+      // Nothing bounds the handoff: the real engine publishes a quorum tip before every pass.
+      return fallback(
+          path,
+          SettledCatchUpMetrics.Reason.NO_TIP_QUORUM,
+          "no quorum tip was published, so the handoff block is not bounded; writing no nonce"
+              + " checkpoint",
+          store.storedBlocks());
+    }
+    if (tipBlockNo > quorum.blockNo() - d.securityParam()) {
       return fallback(
           path,
           SettledCatchUpMetrics.Reason.ABOVE_SETTLED_BOUNDARY,

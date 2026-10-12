@@ -82,6 +82,13 @@ final class Regression_fs_w4_settled_catch_up_boot {
     final BooleanSupplier confirms;
     final RuntimeException fails;
     final AtomicInteger runs = new AtomicInteger();
+    TurboResidueCatchUp.Config cfg;
+
+    /** Publishes a quorum tip through the engine's guards, as the real engine does per pass. */
+    Engine with(TurboResidueCatchUp.Config config) {
+      this.cfg = config;
+      return this;
+    }
 
     Engine(
         List<byte[]> batch,
@@ -99,6 +106,13 @@ final class Regression_fs_w4_settled_catch_up_boot {
       runs.incrementAndGet();
       if (fails != null) {
         throw fails;
+      }
+      if (cfg != null) {
+        cfg.guards()
+            .quorumTipSink()
+            .accept(
+                new com.zw3rk.bean.network.protocols.Tip(
+                    Point.at(900, SyntheticConwayChain.filled(32, 0x44)), 1_000));
       }
       if (!batch.isEmpty()) {
         store.applyAndStore(batch);
@@ -165,7 +179,8 @@ final class Regression_fs_w4_settled_catch_up_boot {
     Rig r = rig(dir, false, false, true);
     Engine engine = new Engine(blocks(3), null, () -> true, null);
     SettledCatchUpBoot.Report report =
-        SettledCatchUpBoot.run("multi-peer", () -> r.deps, settings("true", NO_ENV), cfg -> engine);
+        SettledCatchUpBoot.run(
+            "multi-peer", () -> r.deps, settings("true", NO_ENV), cfg -> engine.with(cfg));
     assertTrue(report.ran());
     assertEquals(1, engine.runs.get());
     assertEquals(3, report.blocksStored());
@@ -233,7 +248,8 @@ final class Regression_fs_w4_settled_catch_up_boot {
     AtomicInteger calls = new AtomicInteger();
     Engine engine = new Engine(blocks(3), null, () -> calls.incrementAndGet() == 1, null);
     SettledCatchUpBoot.Report report =
-        SettledCatchUpBoot.run("multi-peer", () -> r.deps, settings("true", NO_ENV), cfg -> engine);
+        SettledCatchUpBoot.run(
+            "multi-peer", () -> r.deps, settings("true", NO_ENV), cfg -> engine.with(cfg));
     assertEquals(SettledCatchUpMetrics.Reason.BOUNDARY_UNCONFIRMED, report.fallbackReason());
     assertTrue(r.handoffs.isEmpty(), "no checkpoint is written");
     r.db.close();
@@ -311,7 +327,8 @@ final class Regression_fs_w4_settled_catch_up_boot {
     long before =
         SettledCatchUpMetrics.fallbackCount(SettledCatchUpMetrics.Reason.CHECKPOINT_REFUSED);
     SettledCatchUpBoot.Report report =
-        SettledCatchUpBoot.run("multi-peer", () -> r.deps, settings("true", NO_ENV), cfg -> engine);
+        SettledCatchUpBoot.run(
+            "multi-peer", () -> r.deps, settings("true", NO_ENV), cfg -> engine.with(cfg));
     assertEquals(SettledCatchUpMetrics.Reason.CHECKPOINT_REFUSED, report.fallbackReason());
     assertEquals(
         before + 1,
