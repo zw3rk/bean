@@ -88,6 +88,16 @@ public final class SettledCatchUpStore implements SyncStore {
   @FunctionalInterface
   public interface LedgerJudge {
     void judge(List<ReorgCoordinator.ForkBlock> batch);
+
+    /**
+     * How many leading blocks of the chunk can be judged in one piece against the state the sink
+     * stands at now: those in the epoch of the first block. The stage judges that leg, stores and
+     * folds it, then asks again for the rest, which is then judged against the real state after the
+     * epoch transition. The default is the whole chunk.
+     */
+    default int judgeablePrefix(List<ReorgCoordinator.ForkBlock> chunk) {
+      return chunk.size();
+    }
   }
 
   /**
@@ -408,34 +418,52 @@ public final class SettledCatchUpStore implements SyncStore {
       }
       stored.add(new ChainDb.Block(m.blockNo, m.slot, m.hash, m.prevHash, m.ns8Header, block));
     }
-    // R3: the same judge as the follower's gate, synchronous, over the whole chunk, before any of
-    // it is stored. Never dropped: judged blocks equal stored blocks.
-    if (checks.ledger() != null) {
-      List<ReorgCoordinator.ForkBlock> branch = new ArrayList<>(stored.size());
-      for (int i = 0; i < stored.size(); i++) {
-        ChainDb.Block b = stored.get(i);
-        branch.add(
-            new ReorgCoordinator.ForkBlock(
-                b, new LedgerPoint(b.slotNo(), b.hash()), blocks.get(i)));
-      }
-      try {
-        checks.ledger().judge(branch);
-      } catch (RuntimeException failed) {
-        ledgerRefusals++;
-        if (failed instanceof Refusal refusal) {
-          throw refusal;
-        }
-        throw new Refusal(
-            SettledCatchUpMetrics.Reason.LEDGER_REFUSED,
-            "the ledger judge refused the chunk starting at block "
-                + metas.get(0).blockNo
-                + ": "
-                + failed,
-            failed);
-      }
-      judgedBlocks += stored.size();
-    }
+    // R3: the same judge as the follower's gate, synchronous, over every block, before the block is
+    // stored. Never dropped: judged blocks equal stored blocks. A chunk is judged in LEGS of one
+    // epoch: the epoch transition (reward payout, snapshot rotation, enactment) is applied by the
+    // fold of the first block of the new epoch, so the blocks past a boundary can only be judged
+    // against the real state once the blocks before them are folded. A chunk inside one epoch is a
+    // single leg, which is the whole chunk judged before any of it is stored.
+    List<ReorgCoordinator.ForkBlock> branch = new ArrayList<>(stored.size());
     for (int i = 0; i < stored.size(); i++) {
+      ChainDb.Block b = stored.get(i);
+      branch.add(
+          new ReorgCoordinator.ForkBlock(b, new LedgerPoint(b.slotNo(), b.hash()), blocks.get(i)));
+    }
+    int from = 0;
+    while (from < stored.size()) {
+      int to = stored.size();
+      if (checks.ledger() != null) {
+        List<ReorgCoordinator.ForkBlock> rest = branch.subList(from, stored.size());
+        int leg = Math.max(1, Math.min(rest.size(), checks.ledger().judgeablePrefix(rest)));
+        to = from + leg;
+        judgeLeg(branch.subList(from, to), metas.get(from).blockNo);
+      }
+      applyLeg(stored, blocks, from, to);
+      from = to;
+    }
+  }
+
+  /** Judge one leg, counting a refusal. Throws {@link Refusal}. */
+  private void judgeLeg(List<ReorgCoordinator.ForkBlock> leg, long firstBlockNo) {
+    try {
+      checks.ledger().judge(leg);
+    } catch (RuntimeException failed) {
+      ledgerRefusals++;
+      if (failed instanceof Refusal refusal) {
+        throw refusal;
+      }
+      throw new Refusal(
+          SettledCatchUpMetrics.Reason.LEDGER_REFUSED,
+          "the ledger judge refused the chunk starting at block " + firstBlockNo + ": " + failed,
+          failed);
+    }
+    judgedBlocks += leg.size();
+  }
+
+  /** Store and fold blocks {@code [from, to)} in order. */
+  private void applyLeg(List<ChainDb.Block> stored, List<byte[]> blocks, int from, int to) {
+    for (int i = from; i < to; i++) {
       ChainDb.Block b = stored.get(i);
       try {
         checks.applier().apply(b, new LedgerPoint(b.slotNo(), b.hash()), blocks.get(i));

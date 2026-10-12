@@ -1177,16 +1177,53 @@ public final class BlockValidator {
    */
   List<String> divergencesOver(
       Map<Transaction.Input, UtxoEntry> view, long slot, ConwayBlockBody body) {
-    // GOV DisallowedVoters: snapshot the live governance state once for this block (immutable; the
-    // tracker only advances after the block is persisted, so this is the parent state the block's
-    // votes reference). A vote on an action not tabled here is deferred (resolver returns empty).
+    // A leg of one block: exactly the state the live follower judges a single block against.
+    LedgerValidator validator = openLeg(view, slot, List.of(body));
+    try {
+      return divergencesInAccountsPass(validator, body, slot);
+    } finally {
+      closeLeg(validator);
+    }
+  }
+
+  /**
+   * Open the validator for one <b>leg</b>: a run of consecutive blocks of one epoch that is judged
+   * against the state at the leg's parent, and threaded block to block the way the chain applies
+   * it. ONE {@link LedgerValidator} serves the whole leg, so everything it carries from one
+   * transaction to the next carries from one block to the next as well: the reward-account overlay
+   * (drains and registrations), the certificate state (deposits, delegations, pool VRF keys), the
+   * governance state, and the DRep-delegation effects (a vote delegation, a registration, an {@code
+   * unreg_drep}). A fresh validator per block, with the same views of the leg's parent state wired
+   * into each, judged a withdrawal in block {@code i+1} against a DRep delegation or an account
+   * registration that block {@code i} had made as if neither had happened (258 false {@code
+   * ConwayWdrlNotDelegatedToDRep}, 60 {@code IncompleteWithdrawals} and 5 {@code
+   * WithdrawalsMissingAccounts} on 19 real mainnet chunks).
+   *
+   * <p>Only the effects of the transactions the validator ACCEPTED are carried (it folds them in on
+   * its apply path), so a rejected transaction leaves nothing behind, and a later block is refused
+   * for what an earlier block drained or removed as well as accepted for what it created.
+   *
+   * <p>Not carried, because a leg never contains the epoch transition that changes them: the reward
+   * payout, the snapshot rotation, enactment and pool reaping (see {@link #epochLegLength}). The
+   * treasury and the protocol parameters are those of the leg's epoch.
+   *
+   * @param bodies every block of the leg, so the account and certificate snapshots are resolved
+   *     once for the union of what the leg touches
+   */
+  private LedgerValidator openLeg(
+      Map<Transaction.Input, UtxoEntry> view, long firstSlot, List<ConwayBlockBody> bodies) {
+    // GOV DisallowedVoters: snapshot the live governance state once for the leg (immutable; the
+    // tracker only advances after the block is persisted, so this is the parent state the leg's
+    // votes reference). A vote on an action not tabled here is deferred (resolver returns empty);
+    // once wired, the validator's own evolving governance state answers instead.
     GovState gov = govStateSource == null ? null : govStateSource.get();
     Function<Governance.GovActionId, Optional<Governance.GovAction>> govResolver =
         gov == null
             ? id -> Optional.empty()
             : id -> gov.proposal(id).map(Governance.ProposalProcedure::action);
-    // WS74: the parameters and major of the block's own epoch (see rulesForSlot).
-    Rules rules = rulesForSlot(slot);
+    // WS74: the parameters and major of the leg's epoch (see rulesForSlot); every block of a leg is
+    // in that one epoch.
+    Rules rules = rulesForSlot(firstSlot);
     LedgerValidator validator =
         new LedgerValidator(view, rules.params(), networkId, govResolver, slotTime);
     validator.setBootstrapWitnessEnforce(bootstrapWitnessEnforce);
@@ -1219,29 +1256,67 @@ public final class BlockValidator {
     if (gov != null) {
       validator.setGovState(gov);
     }
+    List<Transaction> transactions = new ArrayList<>();
+    for (ConwayBlockBody body : bodies) {
+      transactions.addAll(decodedTransactions(body));
+    }
     if (validationCertStateSource != null) {
-      List<Transaction> transactions = decodedTransactions(body);
       validator.setCertState(
           validationCertStateSource.snapshot(
               CertStateSource.credentialsFor(transactions),
               CertStateSource.poolIdsFor(transactions)));
     }
     validator.setRewardAccounts(rewardAccounts); // #204 — see setRewardAccounts
-    // #204: one reward-account instant for the whole block, overlaid so each transaction is judged
-    // against what the earlier ones in this block did. The validator folds a transaction's drains
-    // and registrations in as it accepts it, so a transaction bean rejects contributes nothing —
-    // which can cascade a genuine divergence onto a later dependent transaction, exactly as the
-    // UTxO
-    // side already cascades when a rejected transaction produces no outputs.
-    validator.beginAccountsPass(decodedTransactions(body));
-    try {
-      return divergencesInAccountsPass(validator, body, slot);
-    } finally {
-      // This validator is method-local, so nothing outlives the pass today; pairing the bracket
-      // anyway keeps that a property of the code rather than of who happens to call it.
-      validator.endAccountsPass();
-      absorbMonitored(validator);
+    // #204: one reward-account instant for the whole leg, overlaid so each transaction is judged
+    // against what the earlier ones did, in this block and in the blocks before it. The validator
+    // folds a transaction's drains and registrations in as it accepts it, so a transaction bean
+    // rejects contributes nothing — which can cascade a genuine divergence onto a later dependent
+    // transaction, exactly as the UTxO side already cascades when a rejected transaction produces
+    // no outputs.
+    validator.beginAccountsPass(transactions);
+    return validator;
+  }
+
+  /** Close a leg opened by {@link #openLeg}: end its account pass and fold its monitor counters. */
+  private void closeLeg(LedgerValidator validator) {
+    // The validator is leg-local, so nothing outlives the pass; pairing the bracket anyway keeps
+    // that a property of the code rather than of who happens to call it.
+    validator.endAccountsPass();
+    absorbMonitored(validator);
+  }
+
+  /**
+   * How many leading blocks of a branch whose block slots are {@code slots} lie in the epoch of the
+   * FIRST block: the length of the leg that can be judged against the state at the branch's parent.
+   *
+   * <p>The epoch transition is applied by the fold of the first block of the new epoch (reward
+   * payout, snapshot rotation, enactment, pool reaping). A per-block overlay cannot supply it, so a
+   * block past the first epoch boundary of a branch cannot be judged until the blocks before it
+   * have been folded. A caller that enforces judges the leading leg, folds it, and judges the next
+   * leg against the real state; a monitor caller that already adopted the branch counts the rest as
+   * not judged. The first block of a leg is judged as the follower judges a single block, whatever
+   * the epoch of the tip before it.
+   *
+   * @return the whole length when no slot → epoch map is wired (nothing is known about epochs)
+   */
+  int epochLegLength(long[] slots) {
+    if (epochOfSlot == null || slots.length < 2) {
+      return slots.length;
     }
+    long epoch = epochOfSlot.applyAsLong(slots[0]);
+    int n = 1;
+    while (n < slots.length && epochOfSlot.applyAsLong(slots[n]) == epoch) {
+      n++;
+    }
+    return n;
+  }
+
+  private int epochLegLength(List<BranchBlock> branch) {
+    long[] slots = new long[branch.size()];
+    for (int i = 0; i < slots.length; i++) {
+      slots[i] = branch.get(i).slot();
+    }
+    return epochLegLength(slots);
   }
 
   /**
@@ -1272,17 +1347,46 @@ public final class BlockValidator {
    */
   public List<String> branchDivergences(
       Map<Transaction.Input, UtxoEntry> ancestorView, List<BranchBlock> branch) {
-    // ONE overlay for the whole branch: block i's accepted transactions land in it, so block i+1
+    // ONE overlay for the whole leg: block i's accepted transactions land in it, so block i+1
     // resolves inputs block i created and cannot re-spend what block i consumed. A per-block
-    // overlay would false-reject every cross-block dependency in the candidate.
+    // overlay would false-reject every cross-block dependency in the candidate. The same goes for
+    // the other state block i leaves behind: see openLeg.
     OverlayUtxoMap threaded = new OverlayUtxoMap(ancestorView);
+    int legLength = epochLegLength(branch);
+    if (legLength < branch.size()) {
+      // Never drop a check silently: a block past an epoch boundary cannot be judged against the
+      // state at the branch's parent (see epochLegLength).
+      throw new IllegalArgumentException(
+          "branch crosses an epoch boundary after "
+              + legLength
+              + " of "
+              + branch.size()
+              + " block(s); judge it leg by leg (epochLegLength)");
+    }
     List<String> all = new ArrayList<>();
-    for (BranchBlock b : branch) {
-      for (String d : divergencesOver(threaded, b.slot(), b.body())) {
-        all.add(where(b) + ": " + d);
+    if (branch.isEmpty()) {
+      return all;
+    }
+    LedgerValidator validator =
+        openLeg(threaded, branch.get(0).slot(), bodiesOf(branch, legLength));
+    try {
+      for (BranchBlock b : branch) {
+        for (String d : divergencesInAccountsPass(validator, b.body(), b.slot())) {
+          all.add(where(b) + ": " + d);
+        }
       }
+    } finally {
+      closeLeg(validator);
     }
     return all;
+  }
+
+  private static List<ConwayBlockBody> bodiesOf(List<BranchBlock> branch, int count) {
+    List<ConwayBlockBody> bodies = new ArrayList<>(count);
+    for (int i = 0; i < count; i++) {
+      bodies.add(branch.get(i).body());
+    }
+    return bodies;
   }
 
   /**
@@ -1298,10 +1402,15 @@ public final class BlockValidator {
    * A branch's phase-1 AND phase-2 divergences, kept apart because their postures differ ({@code
    * enforce} vs {@link #phase2Enforce}). Each entry is prefixed with its block's slot.
    */
-  public record BranchJudgement(List<String> phase1, List<String> phase2) {
+  public record BranchJudgement(List<String> phase1, List<String> phase2, int pastBoundary) {
     public BranchJudgement {
       phase1 = List.copyOf(phase1);
       phase2 = List.copyOf(phase2);
+    }
+
+    /** A judgement that left no block unjudged for lying past an epoch boundary. */
+    public BranchJudgement(List<String> phase1, List<String> phase2) {
+      this(phase1, phase2, 0);
     }
 
     public boolean clean() {
@@ -1337,38 +1446,7 @@ public final class BlockValidator {
       Map<Transaction.Input, UtxoEntry> ancestorView,
       List<BranchBlock> branch,
       MultiPeerGateTiming timing) {
-    if (timing == null) {
-      OverlayUtxoMap threaded = new OverlayUtxoMap(ancestorView);
-      List<String> phase1 = new ArrayList<>();
-      List<String> phase2 = new ArrayList<>();
-      for (BranchBlock b : branch) {
-        for (String d : phase2DivergencesOver(threaded, b.slot(), b.body())) {
-          phase2.add(where(b) + ": " + d);
-        }
-        for (String d : divergencesOver(threaded, b.slot(), b.body())) {
-          phase1.add(where(b) + ": " + d);
-        }
-      }
-      return new BranchJudgement(phase1, phase2);
-    }
-    OverlayUtxoMap threaded = new OverlayUtxoMap(ancestorView);
-    List<String> phase1 = new ArrayList<>();
-    List<String> phase2 = new ArrayList<>();
-    for (BranchBlock b : branch) {
-      int redeemers = redeemerCount(b.body());
-      long phase2Start = System.nanoTime();
-      for (String d : phase2DivergencesOver(threaded, b.slot(), b.body())) {
-        phase2.add(where(b) + ": " + d);
-      }
-      long phase2Nanos = System.nanoTime() - phase2Start;
-      long phase1Start = System.nanoTime();
-      for (String d : divergencesOver(threaded, b.slot(), b.body())) {
-        phase1.add(where(b) + ": " + d);
-      }
-      long phase1Nanos = System.nanoTime() - phase1Start;
-      timing.recordBlock(b.slot(), redeemers, phase1Nanos, phase2Nanos);
-    }
-    return new BranchJudgement(phase1, phase2);
+    return judgeLeg(ancestorView, branch, null, timing).judgement();
   }
 
   /** As {@link #judgeBranch}, against the live view — forward extensions only. */
@@ -1400,31 +1478,64 @@ public final class BlockValidator {
 
   StaleAwareJudgement judgeBranchFromLiveTip(
       List<BranchBlock> branch, BooleanSupplier staleBeforeBlock, MultiPeerGateTiming timing) {
-    OverlayUtxoMap threaded = new OverlayUtxoMap(liveView);
+    return judgeLeg(liveView, branch, staleBeforeBlock, timing);
+  }
+
+  /**
+   * Judge the LEADING LEG of {@code branch} (see {@link #epochLegLength}) against {@code
+   * ancestorView}, block {@code i+1} against the state block {@code i} left behind for every piece
+   * of state the validator reads (see {@link #openLeg}). The blocks after the first epoch boundary
+   * are not judged and are reported in {@link BranchJudgement#pastBoundary}: their state needs the
+   * epoch transition, which only the fold of the blocks before them can supply. Phase-2 reads the
+   * UTxO and the epoch's parameters only (Phase2Validator.evaluateScripts takes the transaction,
+   * its witnesses, the parameters, the UTxO view, the slot clock and the major), so threading the
+   * UTxO is all it needs.
+   */
+  private StaleAwareJudgement judgeLeg(
+      Map<Transaction.Input, UtxoEntry> ancestorView,
+      List<BranchBlock> branch,
+      BooleanSupplier staleBeforeBlock,
+      MultiPeerGateTiming timing) {
+    OverlayUtxoMap threaded = new OverlayUtxoMap(ancestorView);
     List<String> phase1 = new ArrayList<>();
     List<String> phase2 = new ArrayList<>();
+    int legLength = epochLegLength(branch);
     int judgedCount = 0;
-    for (BranchBlock b : branch) {
-      if (staleBeforeBlock != null && staleBeforeBlock.getAsBoolean()) {
-        break;
+    LedgerValidator validator = null;
+    try {
+      for (int i = 0; i < legLength; i++) {
+        BranchBlock b = branch.get(i);
+        if (staleBeforeBlock != null && staleBeforeBlock.getAsBoolean()) {
+          break;
+        }
+        int redeemers = timing != null ? redeemerCount(b.body()) : 0;
+        long phase2Start = timing != null ? System.nanoTime() : 0L;
+        for (String d : phase2DivergencesOver(threaded, b.slot(), b.body())) {
+          phase2.add(where(b) + ": " + d);
+        }
+        long phase2Nanos = timing != null ? System.nanoTime() - phase2Start : 0L;
+        long phase1Start = timing != null ? System.nanoTime() : 0L;
+        if (validator == null) {
+          // Opened at the first block actually judged, after the staleness check above, so a pin
+          // that has gone stale is never read to build the leg.
+          validator = openLeg(threaded, b.slot(), bodiesOf(branch, legLength));
+        }
+        for (String d : divergencesInAccountsPass(validator, b.body(), b.slot())) {
+          phase1.add(where(b) + ": " + d);
+        }
+        if (timing != null) {
+          long phase1Nanos = System.nanoTime() - phase1Start;
+          timing.recordBlock(b.slot(), redeemers, phase1Nanos, phase2Nanos);
+        }
+        judgedCount++;
       }
-      int redeemers = timing != null ? redeemerCount(b.body()) : 0;
-      long phase2Start = timing != null ? System.nanoTime() : 0L;
-      for (String d : phase2DivergencesOver(threaded, b.slot(), b.body())) {
-        phase2.add(where(b) + ": " + d);
+    } finally {
+      if (validator != null) {
+        closeLeg(validator);
       }
-      long phase2Nanos = timing != null ? System.nanoTime() - phase2Start : 0L;
-      long phase1Start = timing != null ? System.nanoTime() : 0L;
-      for (String d : divergencesOver(threaded, b.slot(), b.body())) {
-        phase1.add(where(b) + ": " + d);
-      }
-      if (timing != null) {
-        long phase1Nanos = System.nanoTime() - phase1Start;
-        timing.recordBlock(b.slot(), redeemers, phase1Nanos, phase2Nanos);
-      }
-      judgedCount++;
     }
-    return new StaleAwareJudgement(new BranchJudgement(phase1, phase2), judgedCount);
+    return new StaleAwareJudgement(
+        new BranchJudgement(phase1, phase2, branch.size() - legLength), judgedCount);
   }
 
   private static int redeemerCount(ConwayBlockBody body) {

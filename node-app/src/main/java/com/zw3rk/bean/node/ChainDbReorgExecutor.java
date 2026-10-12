@@ -47,13 +47,13 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
 
   /**
    * The ledger verdict on an ordered candidate branch, consulted immediately before canonical
-   * publication (A1). Every adoption route through this executor passes the same gate — the
-   * legacy, eager and deep-re-anchor paths all commit through {@link #executeReport}, so there is
-   * no second, unchecked way in.
+   * publication (A1). Every adoption route through this executor passes the same gate — the legacy,
+   * eager and deep-re-anchor paths all commit through {@link #executeReport}, so there is no
+   * second, unchecked way in.
    *
-   * <p>Policy lives in the implementation, not here: it decides whether it is enforcing, whether
-   * it holds the state a given branch needs, and therefore whether the commit is refused. The
-   * executor only obeys {@link Verdict#refuse()}.
+   * <p>Policy lives in the implementation, not here: it decides whether it is enforcing, whether it
+   * holds the state a given branch needs, and therefore whether the commit is refused. The executor
+   * only obeys {@link Verdict#refuse()}.
    */
   public interface BranchLedgerValidator {
 
@@ -64,30 +64,40 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       /** At least one block diverged. */
       INVALID,
       /**
-       * The exact state this branch had to be judged against was not available — most importantly
-       * a branch forking BELOW our tip, whose ancestor UTxO/accounts/certs/governance and
-       * historical protocol state we cannot reconstruct here. Judging it against the live tip
-       * instead would be the wrong state, so it is not attempted.
+       * The exact state this branch had to be judged against was not available — most importantly a
+       * branch forking BELOW our tip, whose ancestor UTxO/accounts/certs/governance and historical
+       * protocol state we cannot reconstruct here. Judging it against the live tip instead would be
+       * the wrong state, so it is not attempted.
        */
       STATE_UNAVAILABLE
     }
 
     /**
-     * @param forwardExtend the candidate extends our current tip, so the live view IS the
-     *     ancestor view; false means it forks below the tip
+     * @param forwardExtend the candidate extends our current tip, so the live view IS the ancestor
+     *     view; false means it forks below the tip
      */
     Verdict validate(boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch);
 
     /**
      * As {@link #validate(boolean, List)}, also given the exact common ancestor (L-A1), so an
      * implementation that can reconstruct ancestor state judges a fork below the tip against it
-     * rather than refusing it as unjudgeable. {@code ancestor} is null on bootstrap (an empty
-     * chain store: the branch extends the snapshot anchor). The executor calls this overload; the
-     * default ignores the ancestor.
+     * rather than refusing it as unjudgeable. {@code ancestor} is null on bootstrap (an empty chain
+     * store: the branch extends the snapshot anchor). The executor calls this overload; the default
+     * ignores the ancestor.
      */
     default Verdict validate(
         LedgerPoint ancestor, boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
       return validate(forwardExtend, branch);
+    }
+
+    /**
+     * How many leading blocks of a chunk, whose block slots are {@code slots}, can be judged in one
+     * piece against the state at the chunk's parent. A chunk that crosses an epoch boundary is
+     * judged in legs: the leading leg, then (after it is folded) the next against the real state
+     * after the boundary. The default is the whole chunk.
+     */
+    default int judgeablePrefix(boolean forwardExtend, long[] slots) {
+      return slots.length;
     }
 
     /**
@@ -609,6 +619,30 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       }
       if (end < suffix.size()) {
         suffix = suffix.subList(0, end);
+      }
+    }
+
+    // A synchronous ledger gate (ENFORCE) judges a chunk before it is adopted, against the state at
+    // the chunk's parent. A chunk that crosses an epoch boundary cannot be judged in one piece: the
+    // blocks past the boundary need the state after the epoch transition, which the fold of the
+    // blocks before them supplies. Cut the chunk at the boundary and adopt the leading leg; the
+    // next
+    // call resumes from the just-committed tip like any other chunk (see above) and judges the rest
+    // against the real state. No block is adopted that this gate has not judged. MONITOR
+    // (judgesAfterAdopt) does not cut: it judges after adoption and counts what it cannot judge.
+    BranchLedgerValidator cutGate = branchLedgerValidator;
+    if (cutGate != null
+        && !cutGate.judgesAfterAdopt()
+        && !bootstrap
+        && !rollbackReorg
+        && suffix.size() > 1) {
+      long[] slots = new long[suffix.size()];
+      for (int i = 0; i < slots.length; i++) {
+        slots[i] = suffix.get(i).slot();
+      }
+      int leg = cutGate.judgeablePrefix(true, slots);
+      if (leg >= 1 && leg < suffix.size()) {
+        suffix = suffix.subList(0, leg);
       }
     }
 

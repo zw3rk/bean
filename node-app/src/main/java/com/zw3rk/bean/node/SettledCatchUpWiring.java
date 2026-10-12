@@ -97,18 +97,30 @@ public final class SettledCatchUpWiring {
     if (gate == null) {
       return null; // mode off or no validator: the follower has no ledger stage either
     }
-    return batch -> {
-      ChainDbReorgExecutor.BranchLedgerValidator.Verdict v = gate.validate(true, batch);
-      SettledCatchUpMetrics.gate(
-          gate.validatedBranches(),
-          gate.divergentBranches(),
-          gate.phase2DivergentBranches(),
-          gate.unavailableBranches(),
-          gate.refusedBranches());
-      if (v.refuse()) {
-        throw new SettledCatchUpStore.Refusal(
-            SettledCatchUpMetrics.Reason.LEDGER_REFUSED,
-            "the ledger gate refused the batch: " + v.detail());
+    return new SettledCatchUpStore.LedgerJudge() {
+      @Override
+      public int judgeablePrefix(List<ReorgCoordinator.ForkBlock> chunk) {
+        long[] slots = new long[chunk.size()];
+        for (int i = 0; i < slots.length; i++) {
+          slots[i] = chunk.get(i).point().slot();
+        }
+        return gate.judgeablePrefix(true, slots);
+      }
+
+      @Override
+      public void judge(List<ReorgCoordinator.ForkBlock> batch) {
+        ChainDbReorgExecutor.BranchLedgerValidator.Verdict v = gate.validate(true, batch);
+        SettledCatchUpMetrics.gate(
+            gate.validatedBranches(),
+            gate.divergentBranches(),
+            gate.phase2DivergentBranches(),
+            gate.unavailableBranches(),
+            gate.refusedBranches());
+        if (v.refuse()) {
+          throw new SettledCatchUpStore.Refusal(
+              SettledCatchUpMetrics.Reason.LEDGER_REFUSED,
+              "the ledger gate refused the batch: " + v.detail());
+        }
       }
     };
   }
