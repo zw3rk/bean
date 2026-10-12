@@ -222,7 +222,7 @@ public final class DijkstraTx {
    * reads as a deferred feature rather than the decode error it is. The accept/reject verdict is
    * unchanged (both paths reject); only the diagnosis is now truthful.
    */
-  private static Optional<WitnessSet> typeWitnessSet(byte[] rawWitnessSet) {
+  static Optional<WitnessSet> typeWitnessSet(byte[] rawWitnessSet) {
     // PV12 list refusal stays outside the novelty catch, so a list container is not deferred as a
     // guarding redeemer (a8202cd7f3, Alonzo/TxWits.hs:552-583). A malformed witness set throws;
     // CborException is not swallowed. Non-empty is ConwayTx.decodeRedeemers, which this calls next.

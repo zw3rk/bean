@@ -16,11 +16,8 @@
  */
 package com.zw3rk.bean.ledger.dijkstra;
 
-import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
-import com.zw3rk.bean.cbor.TxEnvelope;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.lang.foreign.MemorySegment;
@@ -78,8 +75,8 @@ public record SubTransaction(
    * one {@code sub_transaction}. An empty set is rejected so a malformed body cannot slip through
    * as "no sub-transactions", and — since this is an <b>ordered set</b>, not a list — a repeated
    * element is rejected too: upstream's {@code OSet} decoding enforces distinctness, so a duplicate
-   * would otherwise let bean validate (and double-count in the aggregate balance) a body the network
-   * drops at decode.
+   * would otherwise let bean validate (and double-count in the aggregate balance) a body the
+   * network drops at decode.
    */
   public static List<SubTransaction> decodeOrderedSet(byte[] rawSubTransactions) {
     return decodeOrderedSet(rawSubTransactions, LeiosPrototype.active());
@@ -101,8 +98,10 @@ public record SubTransaction(
     long n = r.readArrayHeader();
     boolean indef = n < 0;
     List<SubTransaction> subs = new ArrayList<>();
-    // Distinctness is decided on the verbatim element bytes — the same identity upstream's OSet uses
-    // (two elements are equal iff their serialisations are, the sub-tx id being a hash of the body).
+    // Distinctness is decided on the verbatim element bytes — the same identity upstream's OSet
+    // uses
+    // (two elements are equal iff their serialisations are, the sub-tx id being a hash of the
+    // body).
     Set<String> seen = new HashSet<>();
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
@@ -171,22 +170,14 @@ public record SubTransaction(
   /**
    * Type the witness set through the reused Conway decoder, returning {@link Optional#empty()} when
    * it carries a Dijkstra-only novelty Conway rejects (a {@code script_require_guard} native arm, a
-   * guarding redeemer). The raw bytes are always preserved separately. (Mirrors {@link DijkstraTx}'s
-   * top-level witness typing, including its narrowing: a decode failure with <em>no recognised
-   * novelty</em> is a genuinely malformed witness set and is re-thrown, not silently turned into an
-   * empty typed witness set with a "Dijkstra novelty" deferral reason.)
+   * guarding redeemer). The raw bytes are always preserved separately. (Mirrors {@link
+   * DijkstraTx}'s top-level witness typing, including its narrowing: a decode failure with <em>no
+   * recognised novelty</em> is a genuinely malformed witness set and is re-thrown, not silently
+   * turned into an empty typed witness set with a "Dijkstra novelty" deferral reason.)
    */
   private static Optional<WitnessSet> typeWitnessSet(byte[] rawWitnessSet) {
-    // Same PV12 list refusal as the top-level Dijkstra transaction, outside the novelty catch.
-    DijkstraTx.refuseListRedeemers(rawWitnessSet);
-    try {
-      return Optional.of(
-          ConwayTx.decodeWitnessSet(rawWitnessSet, TxEnvelope.DIJKSTRA_DECODER_VERSION));
-    } catch (IllegalStateException | CborException malformedOrNovel) {
-      if (DijkstraWitnessSet.recognise(rawWitnessSet) == DijkstraWitnessSet.Novelty.NONE) {
-        throw malformedOrNovel; // genuinely malformed — not a Dijkstra novelty
-      }
-      return Optional.empty();
-    }
+    // One method for the top-level and the sub-transaction witness set: the list refusal, the
+    // rethrow of a bounded-field refusal and the fixed-size check before a deferral are shared.
+    return DijkstraTx.typeWitnessSet(rawWitnessSet);
   }
 }
