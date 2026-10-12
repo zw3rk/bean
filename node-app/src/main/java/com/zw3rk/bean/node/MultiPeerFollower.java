@@ -5624,15 +5624,15 @@ public final class MultiPeerFollower {
           budgetedSessionFetch(
               session,
               token,
-              () ->
-                  checkOnFetchTask(
-                      session,
-                      headers,
-                      timedFetchRange(
-                          session,
-                          Point.at(first.slot(), first.headerHash()),
-                          Point.at(last.slot(), last.headerHash()),
-                          headers.size())));
+              () -> {
+                SyncTimers.Span fetchSpan = syncTimers.start();
+                List<byte[]> bodies =
+                    session.fetchRange(
+                        Point.at(first.slot(), first.headerHash()),
+                        Point.at(last.slot(), last.headerHash()));
+                syncTimers.stop(SyncTimers.Phase.FOLLOW_BODY_FETCH, fetchSpan, headers.size());
+                return checkOnFetchTask(session, headers, bodies);
+              });
       if (fetched.isEmpty()) {
         // #184b: no bodies at all in the budget window — a TIMEOUT/abandoned or a null fetch. This
         // is
@@ -5706,15 +5706,6 @@ public final class MultiPeerFollower {
 
     /** Every body matched the header that named it, in order. */
     record Verified(List<FetchedBlockVerifier.VerifiedBlock> blocks) implements CheckedFetch {}
-  }
-
-  /** {@code session.fetchRange}, attributed to {@link SyncTimers.Phase#FOLLOW_BODY_FETCH}. */
-  private List<byte[]> timedFetchRange(PeerSession session, Point from, Point to, int blocks) {
-    SyncTimers timers = syncTimers;
-    SyncTimers.Span span = timers.start();
-    List<byte[]> bodies = session.fetchRange(from, to);
-    timers.stop(SyncTimers.Phase.FOLLOW_BODY_FETCH, span, blocks);
-    return bodies;
   }
 
   /**
