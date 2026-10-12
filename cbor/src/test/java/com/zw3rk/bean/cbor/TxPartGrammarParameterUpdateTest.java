@@ -240,6 +240,29 @@ final class TxPartGrammarParameterUpdateTest {
     }
   }
 
+  /** A Dijkstra sub-transaction body (body key 23 of a top-level body) types its updates too. */
+  @Test
+  void aSubTransactionBodyTypesItsUpdateToo() {
+    byte[] proposals =
+        cat(
+            hex("a1 14 81 84 00"),
+            cat(hex("581d e0"), new byte[28]),
+            cat(hex("84 00 f6"), hex("a1 04 1a00010000"), hex("f6")),
+            cat(hex("82 60 5820"), new byte[32]));
+    byte[] top = cat(hex("a1 17 81 83"), proposals, hex("a0 f6"));
+    assertThrows(CborException.class, () -> TxPartGrammar.check(top, Part.BODY, DIJKSTRA));
+    byte[] okProposals =
+        cat(
+            hex("a1 14 81 84 00"),
+            cat(hex("581d e0"), new byte[28]),
+            cat(hex("84 00 f6"), hex("a1 04 19ffff"), hex("f6")),
+            cat(hex("82 60 5820"), new byte[32]));
+    assertDoesNotThrow(
+        () ->
+            TxPartGrammar.check(
+                cat(hex("a1 17 81 83"), okProposals, hex("a0 f6")), Part.BODY, DIJKSTRA));
+  }
+
   /** {@link TxPartGrammar#normalize} never refuses, whatever the update holds. */
   @Test
   void normalizeNeverRefusesAMalformedUpdate() {
