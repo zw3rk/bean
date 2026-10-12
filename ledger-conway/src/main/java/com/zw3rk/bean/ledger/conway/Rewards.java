@@ -38,8 +38,8 @@ public final class Rewards {
    * <p>{@code pool_params.pledge} is a {@code coin = uint}, so the certificate may declare anything
    * in {@code [0, 2^64−1]}, and upstream holds it as a {@code Coin} — a Haskell {@code Integer}
    * decoded through {@code Word64}. bean's decoder ({@code StakeDelegationCerts:530}) keeps the raw
-   * 64 bits in a {@code long}, which is the right representation (the two re-encode sites,
-   * {@code StakingQueryCodec} and {@code LedgerStateCheckpointCodec}, {@code writeUInt} them back
+   * 64 bits in a {@code long}, which is the right representation (the two re-encode sites, {@code
+   * StakingQueryCodec} and {@code LedgerStateCheckpointCodec}, {@code writeUInt} them back
    * bit-for-bit), but it means every arithmetic <em>reading</em> of the value must be unsigned.
    * Read signed, {@code 2^64−1} is {@code −1}: it satisfies any pledge test and enters the
    * saturation term as a small negative relative pledge.
@@ -48,9 +48,21 @@ public final class Rewards {
    * would false-reject a canonical block (#156).
    */
   private static BigInteger pledgeExact(long pledge) {
-    return pledge >= 0
-        ? BigInteger.valueOf(pledge)
-        : BigInteger.valueOf(pledge).add(BigInteger.ONE.shiftLeft(64));
+    return ValueConservation.u64(pledge);
+  }
+
+  /**
+   * A pool's declared cost as the non-negative integer the wire actually carries: the same unsigned
+   * reading as {@link #pledgeExact}. {@code sppCost} is a {@code Coin} decoded through {@code
+   * Word64} (cardano-ledger {@code a8202cd7f3}, State/StakePool.hs:703-704) and the POOL rule
+   * bounds it only from below ({@code sppCost >= minPoolCost}, Shelley/Rules/Pool.hs: 252-259), so
+   * a registration may declare any value up to 2^64-1. Read signed, 2^63 was a large negative
+   * number: the pot was never {@code <= cost} and about 7.5e18 lovelace was credited to a pool's
+   * delegators (upstream pays the operator the whole pot and the members nothing,
+   * Shelley/Rewards.hs:122-125, :152-155).
+   */
+  private static BigInteger costExact(long cost) {
+    return ValueConservation.u64(cost);
   }
 
   /**
@@ -248,7 +260,7 @@ public final class Rewards {
       long poolStake,
       long ownerStake,
       long totalStake) {
-    BigInteger costBig = BigInteger.valueOf(cost);
+    BigInteger costBig = costExact(cost);
     if (poolPot.compareTo(costBig) <= 0) {
       return poolPot.longValueExact();
     }
@@ -268,8 +280,13 @@ public final class Rewards {
     Ratio ownerRelative = Ratio.of(ownerStake, totalStake);
     Ratio marginFactor =
         margin.add(Ratio.ONE.subtract(margin).multiply(ownerRelative).divide(sigma));
-    return cost
-        + marginFactor.multiply(new Ratio(poolPot.subtract(costBig), BigInteger.ONE)).floorToLong();
+    return costBig
+        .add(
+            BigInteger.valueOf(
+                marginFactor
+                    .multiply(new Ratio(poolPot.subtract(costBig), BigInteger.ONE))
+                    .floorToLong()))
+        .longValueExact();
   }
 
   /**
@@ -294,7 +311,7 @@ public final class Rewards {
       long memberStake,
       long poolStake,
       long totalStake) {
-    BigInteger costBig = BigInteger.valueOf(cost);
+    BigInteger costBig = costExact(cost);
     if (poolPot.compareTo(costBig) <= 0) {
       return 0;
     }
