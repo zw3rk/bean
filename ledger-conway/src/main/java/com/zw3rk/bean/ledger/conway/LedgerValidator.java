@@ -1723,15 +1723,17 @@ public final class LedgerValidator implements AdmissionRules {
               + id(tx),
           new ConwayApplyTxErr.NonAdaCollateral(0, new MultiAsset(nonAda)));
     }
-    BigInteger returnedAndTotal =
-        ExactCoinArithmetic.add(returned, collateral.total(), "declared total collateral");
     BigInteger collected =
         ExactCoinArithmetic.subtract(collateralIn, returned, "collected collateral");
     // L2: gate on PRESENCE, not on the value being nonzero. Babbage Rules/Utxo.hs skips this
     // equality only for SNothing; an explicit SJust 0 must still equal the collected balance, and
     // a positive collected balance can satisfy the minimum-collateral percentage while the
     // declared total is zero — so the percentage check below does not cover this case.
-    if (collateral.totalPresent() && !collateralIn.equals(returnedAndTotal)) {
+    // The declared total is a Coin read unsigned (Word64): a value of 2^63 or more is held as
+    // negative raw bits and must neither throw nor wrap, so it is compared as a BigInteger inside
+    // this gate -- it can only differ from the collected balance, upstream's
+    // IncorrectTotalCollateralField (Babbage/Rules/Utxo.hs:251, :310-315).
+    if (collateral.totalPresent() && !collateralIn.equals(returned.add(u64(collateral.total())))) {
       // ConwayUtxoPredFailure.IncorrectTotalCollateralField (UTXO Sum 20): the computed collateral
       // balance (Σ inputs − return) does not match the body's declared total-collateral (#102).
       throw new ValidationException(
@@ -1740,7 +1742,7 @@ public final class LedgerValidator implements AdmissionRules {
               + " != return "
               + returned
               + " + total "
-              + collateral.total()
+              + Long.toUnsignedString(collateral.total())
               + ") in tx "
               + id(tx),
           collected.bitLength() <= 63

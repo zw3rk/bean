@@ -616,13 +616,17 @@ public final class ConwayTx {
             case 16 ->
                 collateralReturn[0] =
                     ConwayOutputCodec.decodeSizedOutput(r, preConway); // collateral return
-            case 17 -> { // total collateral coin
-              long v = r.readUInt();
-              if (v < 0) {
-                throw new IllegalStateException(
-                    "total_collateral coin declares >= 2^63: " + Long.toUnsignedString(v));
-              }
-              totalCollateral[0] = v;
+            // total_collateral: a Coin, decoded through Word64 with no version gate (cardano-ledger
+            // a8202cd7f3, Conway/TxBody.hs:235; Coin.hs:108-112; Dijkstra at d93c6546,
+            // Dijkstra/TxBody.hs:406-408). A value of 2^63 or more is kept as its raw 64 bits --
+            // presence is the separate flag above -- and every reader treats it as unsigned. It is
+            // read by exactly one rule, validateCollateralEqBalance (Babbage/Rules/Utxo.hs:251),
+            // which feesOK reaches only `unless (null redeemers)` (:210-211; Dijkstra
+            // Rules/Utxo.hs:270-278 `when (hasAnyRedeemers tx)`), so a transaction without
+            // redeemers is valid with any value and refusing it here would reject a block every
+            // stock node applies. LedgerValidator.requireCollateralRules compares it unsigned.
+            case 17 -> {
+              totalCollateral[0] = r.readUInt();
               totalCollateralPresent[0] = true;
             }
             case 18 ->
