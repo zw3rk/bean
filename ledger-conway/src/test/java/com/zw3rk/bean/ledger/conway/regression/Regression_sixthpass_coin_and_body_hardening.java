@@ -132,11 +132,14 @@ final class Regression_sixthpass_coin_and_body_hardening {
   }
 
   @Test
-  void totalCollateralAtTwoPow63IsRejected() {
-    IllegalStateException e =
-        assertThrows(
-            IllegalStateException.class, () -> ConwayTx.decodeBody(bodyWithCoinKey(17, TWO_POW_63)));
-    assertTrue(e.getMessage().contains("total_collateral"), e.getMessage());
+  void totalCollateralAtTwoPow63IsKeptAsRawBits() {
+    // cardano-ledger a8202cd7f3 decodes total_collateral as a Coin (Word64) with no version gate
+    // (Conway/TxBody.hs:235) and reads it only in validateCollateralEqBalance, reached only with
+    // redeemers (Babbage/Rules/Utxo.hs:210-211, :251): the body is valid, so it is not refused at
+    // decode. See Regression_cbd_uint64_total_collateral for the rule-level behaviour.
+    var tx = ConwayTx.decodeBody(bodyWithCoinKey(17, TWO_POW_63));
+    assertEquals(Long.MIN_VALUE, tx.collateral().total());
+    assertTrue(tx.collateral().totalPresent());
   }
 
   @Test
