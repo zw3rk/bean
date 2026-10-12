@@ -78,11 +78,15 @@ public final class MaryValueEncoder {
   }
 
   /**
-   * Coin is a non-negative lovelace amount; total supply (~45e15) is far within {@code long}, so
-   * the value is always representable and non-negative.
+   * The coin as the unsigned integer the wire carries. A {@code value} coin is a {@code Word64}
+   * (cardano-ledger {@code a8202cd7f3}, eras/mary/impl/.../Mary/Value.hs:299-303: {@code
+   * decodeWord64}); bean keeps its raw 64 bits in a signed {@code long}, so a coin of 2^63 or more
+   * reads negative and must be widened before it is written, or it would come back as a negative
+   * integer. No ledger coin approaches 2^63 (supply is about 4.5e16), so this only matters for
+   * bytes a decoder accepts and a ledger rule later refuses.
    */
   private static BigInteger coin(Transaction.Value value) {
-    return BigInteger.valueOf(value.coin());
+    return ValueConservation.u64(value.coin());
   }
 
   private static void encodeMultiAsset(CborWriter w, MultiAsset ma) {
