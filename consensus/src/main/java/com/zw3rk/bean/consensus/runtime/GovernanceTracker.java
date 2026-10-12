@@ -175,6 +175,44 @@ public final class GovernanceTracker implements BlockSink {
    */
   private RatifyDecisionLog decisionLog;
 
+  /**
+   * Receives how long the parts of one fold took (fast-sync plan W0). The node installs one only
+   * under {@code -Dcardano.bean.sync.timers=true}; without one a fold pays a single reference test
+   * and reads no clock. {@link #mark} starts a measurement on the calling thread, and each {@link
+   * #lap} attributes what passed since the previous mark or lap to one part. Both are called under
+   * this tracker's monitor.
+   */
+  public interface FoldTimer {
+    /**
+     * The timed parts of a fold. Block decode, the epoch tick and the commit are not among them.
+     */
+    enum Part {
+      /** The first-touch undo delta ({@code recordPendingGovTouches}, {@code -DelTouches}). */
+      UNDO_CAPTURE,
+      /** {@link GovState#applyAll}. */
+      GOV_STATE_APPLY,
+      /** {@link VoteDelegationState#applyAll}. */
+      VOTE_DELEGATION_APPLY
+    }
+
+    void mark();
+
+    void lap(Part part);
+  }
+
+  /** Where a fold reports its parts, or null (the default): not timed. */
+  private FoldTimer foldTimer;
+
+  /** Report the parts of every later fold to {@code timer}; {@code null} stops it. */
+  public synchronized void setFoldTimer(FoldTimer timer) {
+    this.foldTimer = timer;
+  }
+
+  /** Whether a {@link FoldTimer} is installed. False unless {@link #setFoldTimer} was called. */
+  public synchronized boolean foldTimed() {
+    return foldTimer != null;
+  }
+
   /** WS39: report this tracker's non-fold inputs to {@code log} (the live tracker only). */
   public synchronized void recordDecisionsInto(RatifyDecisionLog log) {
     this.decisionLog = log;
@@ -603,16 +641,47 @@ public final class GovernanceTracker implements BlockSink {
    */
   private void foldPending(
       java.util.List<GovState.TxGov> govs, java.util.List<DelegationCerts.TxDelegations> dels) {
+    FoldTimer timer = foldTimer;
+    if (timer != null) { // -Dcardano.bean.sync.timers=true; unset, this test is all a fold pays
+      foldPendingTimed(timer, govs, dels);
+      return;
+    }
+    recordPendingTouches(govs, dels);
+    govState = govState.applyAll(govs);
+    delegationState = delegationState.applyAll(dels, protocolMajor);
+    foldCommitteeCerts(dels);
+  }
+
+  /** {@link #foldPending} with each part reported to {@code timer}; the same four steps. */
+  private void foldPendingTimed(
+      FoldTimer timer,
+      java.util.List<GovState.TxGov> govs,
+      java.util.List<DelegationCerts.TxDelegations> dels) {
+    timer.mark();
+    recordPendingTouches(govs, dels);
+    timer.lap(FoldTimer.Part.UNDO_CAPTURE);
+    govState = govState.applyAll(govs);
+    timer.lap(FoldTimer.Part.GOV_STATE_APPLY);
+    delegationState = delegationState.applyAll(dels, protocolMajor);
+    timer.lap(FoldTimer.Part.VOTE_DELEGATION_APPLY);
+    foldCommitteeCerts(dels);
+  }
+
+  /** The undo delta of one batch, captured before the batch is folded. */
+  private void recordPendingTouches(
+      java.util.List<GovState.TxGov> govs, java.util.List<DelegationCerts.TxDelegations> dels) {
     for (GovState.TxGov t : govs) {
       recordPendingGovTouches(t.txId(), t.gov());
     }
     for (DelegationCerts.TxDelegations d : dels) {
       recordPendingDelTouches(d);
     }
-    govState = govState.applyAll(govs);
-    delegationState = delegationState.applyAll(dels, protocolMajor);
+  }
+
+  /** K-ENACTSEED: the live cold → hot committee authorizations of one batch. */
+  private void foldCommitteeCerts(java.util.List<DelegationCerts.TxDelegations> dels) {
     for (DelegationCerts.TxDelegations d : dels) {
-      applyCommitteeCerts(d); // K-ENACTSEED: the live cold → hot committee authorizations
+      applyCommitteeCerts(d);
     }
   }
 

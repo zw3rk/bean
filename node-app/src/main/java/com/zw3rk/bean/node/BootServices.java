@@ -212,7 +212,8 @@ final class BootServices {
       ChainDb chainDb,
       java.util.concurrent.atomic.AtomicReference<MultiForkUtxoSink> multiForkSinkRef,
       java.util.concurrent.atomic.AtomicReference<SettledLedgerCheckpointer> ledgerCheckpointerRef,
-      AtomicBoolean running) {
+      AtomicBoolean running,
+      com.zw3rk.bean.node.sync.SyncTimers syncTimers) {
     final LiveUtxo overlayForCheckpoint = snapshotUtxo;
     if (overlayForCheckpoint != null) {
       Thread.ofVirtual()
@@ -240,18 +241,26 @@ final class BootServices {
                     // (#131).
                     long durableSlot = chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE);
                     MultiForkUtxoSink sink = multiForkSinkRef.get();
-                    if (sink != null) {
-                      sink.persistUpTo(durableSlot);
-                    } else {
-                      overlayForCheckpoint.persistUpTo(durableSlot);
-                    }
+                    // Fast-sync plan W0: the two writes of a tick are timed under
+                    // -Dcardano.bean.sync.timers; off, time() only runs the body.
+                    syncTimers.time(
+                        com.zw3rk.bean.node.sync.SyncTimers.Phase.CHECKPOINT_UTXO,
+                        () -> {
+                          if (sink != null) {
+                            sink.persistUpTo(durableSlot);
+                          } else {
+                            overlayForCheckpoint.persistUpTo(durableSlot);
+                          }
+                        });
                     // #157 WP-D: the UTxO overlay is now flushed to the settled tip — advance the
                     // settled σ+gov checkpointer and (re)write the LedgerCheckpoint at that same
                     // settled tip (it self-gates on the #78 η checkpoint keying to the same point,
                     // so the set is always consistent, never torn). Best-effort inside the sink.
                     SettledLedgerCheckpointer ledgerCk = ledgerCheckpointerRef.get();
                     if (ledgerCk != null) {
-                      ledgerCk.advance(chainDb);
+                      syncTimers.time(
+                          com.zw3rk.bean.node.sync.SyncTimers.Phase.CHECKPOINT_LEDGER,
+                          () -> ledgerCk.advance(chainDb));
                     }
                   } catch (RuntimeException e) {
                     // Defensive: a transient flush failure must never kill the follow — log + retry

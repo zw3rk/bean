@@ -145,7 +145,12 @@ final class FinishStage {
         snapshotPostureRow);
 
     replaySettledChainIntoCoreSink(
-        snapshotStateBytes, settledReplayCoreSink, snapshotUtxo, chainDb, replaySink);
+        snapshotStateBytes,
+        settledReplayCoreSink,
+        snapshotUtxo,
+        chainDb,
+        replaySink,
+        bootConfig.syncTimers());
 
     // WS44: the re-applied window records its forfeited collateral too, so a block the previous
     // run added to the chain store but never applied gets its record for the next boot's σ fold.

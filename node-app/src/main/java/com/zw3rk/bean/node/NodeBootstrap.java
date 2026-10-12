@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.utxo.CollateralFeeRecorder;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -31,6 +32,7 @@ import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.node.perf.LiveMetrics;
 import com.zw3rk.bean.node.perf.MetricsServer;
+import com.zw3rk.bean.node.sync.SyncTimers;
 import java.nio.file.Path;
 import java.util.HexFormat;
 import java.util.List;
@@ -248,6 +250,42 @@ final class NodeBootstrap {
       java.util.function.Function<byte[], java.util.Optional<EbFoldingBlockSink.Announced>>
           parentAnnouncement,
       com.zw3rk.bean.storage.CollateralFeeStore collateralFees) {
+    return composeFollowSink(
+        utxo,
+        utxoSink,
+        governance,
+        pvEnactor,
+        govEnactor,
+        ledgerState,
+        mempool,
+        ratifyMonitor,
+        ebClosure,
+        parentAnnouncement,
+        collateralFees,
+        SyncTimers.OFF);
+  }
+
+  /**
+   * As above, with each sink of the fan-out timed under {@code timers} (fast-sync plan W0, {@code
+   * -Dcardano.bean.sync.timers}). The fan-out, its order and every sink in it are the same. Timers
+   * that are on put a forwarding wrapper around each child and give the governance tracker a
+   * receiver for the parts of its fold; {@link SyncTimers#OFF} adds neither, so the composite is
+   * the one the overload above always built.
+   */
+  static BlockSink composeFollowSink(
+      LiveUtxo utxo,
+      BlockSink utxoSink,
+      BlockSink governance,
+      ProtocolVersionEnactor pvEnactor,
+      GovernanceEnactor govEnactor,
+      BlockSink ledgerState,
+      Mempool mempool,
+      RatifyMonitor ratifyMonitor,
+      EbFoldingBlockSink.ClosureResolver ebClosure,
+      java.util.function.Function<byte[], java.util.Optional<EbFoldingBlockSink.Announced>>
+          parentAnnouncement,
+      com.zw3rk.bean.storage.CollateralFeeStore collateralFees,
+      SyncTimers timers) {
     if (utxo == null) {
       return null; // persist-only: no stateful sink
     }
@@ -260,21 +298,28 @@ final class NodeBootstrap {
       utxoSlot =
           new CollateralFeeRecorder(utxoSlot, CollateralFeeRecorder.of(utxo), collateralFees);
     }
-    sinks.add(utxoSlot);
+    sinks.add(timers.timed(SyncTimers.Phase.UTXO, utxoSlot));
     if (governance != null) {
       // Freeze the pulser at this block's epoch tick, while this sink folds the block. The monitor
       // itself stays last. The tracker folds an Endorser Block closure in its parent's epoch,
       // before the tick, with or without a monitor (WS94, WS95).
-      sinks.add(new PreFoldGovernanceSink(ratifyMonitor, governance));
+      // The wrapper goes around PreFoldGovernanceSink, which must see the tracker's own class.
+      sinks.add(
+          timers.timed(
+              SyncTimers.Phase.GOVERNANCE, new PreFoldGovernanceSink(ratifyMonitor, governance)));
+      GovernanceTracker foldTracker = PreFoldGovernanceSink.trackerOf(governance);
+      if (timers.enabled() && foldTracker != null) {
+        foldTracker.setFoldTimer(timers.governanceFold());
+      }
     }
     if (govEnactor != null) {
-      sinks.add(govEnactor);
+      sinks.add(timers.timed(SyncTimers.Phase.GOV_ENACT, govEnactor));
     }
     if (pvEnactor != null) {
-      sinks.add(pvEnactor);
+      sinks.add(timers.timed(SyncTimers.Phase.PV_ENACT, pvEnactor));
     }
     if (ledgerState != null) {
-      sinks.add(ledgerState);
+      sinks.add(timers.timed(SyncTimers.Phase.SIGMA, ledgerState));
     }
     // Keep the shared mempool consistent with adopted blocks (drop confirmed/now-invalid txs).
     // Ordered AFTER both the UTxO sink and the ledger-state tracker, because revalidation reads
@@ -293,7 +338,10 @@ final class NodeBootstrap {
     // re-check on revalidation — not sink ordering. This ordering, and the forge readiness gate,
     // are secondary hardening against the same class reaching the forge by a different route.
     if (mempool != null) {
-      sinks.add(new MempoolPruneBlockSink(mempool, ebClosure, parentAnnouncement));
+      sinks.add(
+          timers.timed(
+              SyncTimers.Phase.MEMPOOL,
+              new MempoolPruneBlockSink(mempool, ebClosure, parentAnnouncement)));
     }
     // HE-B1: the recurring-RATIFY monitor LAST — its applyBlock reads the folded governance state.
     // The pulser freeze is NOT taken here. PreFoldGovernanceSink snapshots governance before the
@@ -316,7 +364,7 @@ final class NodeBootstrap {
     // mainnet epoch 537 hash d107fce1d682c3ac3cc9ad5b5acdbcfb4130098c1a7edb0cba95ec259bc622b9
     //   height 11416646 abs_slot 146620809 tx_count 56
     if (ratifyMonitor != null) {
-      sinks.add(ratifyMonitor);
+      sinks.add(timers.timed(SyncTimers.Phase.RATIFY, ratifyMonitor));
     }
     return sinks.size() == 1 ? sinks.get(0) : new CompositeBlockSink(sinks);
   }

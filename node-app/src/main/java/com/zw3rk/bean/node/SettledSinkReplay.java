@@ -20,6 +20,7 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import com.zw3rk.bean.storage.StorageException;
@@ -116,6 +117,16 @@ public final class SettledSinkReplay {
    * @param resumeFrom the sink's current applied point — the snapshot the #157 fresh-fold reset to
    */
   public static long rebuild(ChainDb chainDb, BlockSink sink, LedgerPoint resumeFrom) {
+    return rebuild(chainDb, sink, resumeFrom, SyncTimers.OFF);
+  }
+
+  /**
+   * As above, bracketed for {@code timers} (fast-sync plan W0, {@code -Dcardano.bean.sync.timers}):
+   * the end of the replay prints the per-phase summary. This serial driver decodes inside the
+   * sinks, so its lines have no {@code decode} phase. The fold is the same with timers on or off.
+   */
+  public static long rebuild(
+      ChainDb chainDb, BlockSink sink, LedgerPoint resumeFrom, SyncTimers timers) {
     if (chainDb == null || sink == null || resumeFrom == null) {
       return 0L;
     }
@@ -123,6 +134,15 @@ public final class SettledSinkReplay {
     if (total == 0) {
       return 0L; // a fresh snapshot boot with no prior settled chain; the follow fetches the residue
     }
+    timers.replayStarted();
+    try {
+      return replay(chainDb, sink, resumeFrom, total);
+    } finally {
+      timers.replayEnded();
+    }
+  }
+
+  private static long replay(ChainDb chainDb, BlockSink sink, LedgerPoint resumeFrom, long total) {
     long folded = 0L;
     boolean announced = false;
     // next(null) yields the oldest block we hold (the settled store first), then we walk forward by

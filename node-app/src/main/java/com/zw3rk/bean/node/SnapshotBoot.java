@@ -36,6 +36,7 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.CollateralFeeStore;
 import com.zw3rk.bean.storage.EbTxStore;
@@ -73,7 +74,8 @@ final class SnapshotBoot {
       BlockSink settledReplayCoreSink,
       LiveUtxo snapshotUtxo,
       ChainDb chainDb,
-      BlockSink replaySink) {
+      BlockSink replaySink,
+      SyncTimers syncTimers) {
     // Fast-restart local replay (lode/research/consensus/fast-restart-rca.md): on the snapshot
     // path a live ledger tracker forces a UTxO fresh-fold from the snapshot (#157 — σ is not
     // persisted, so resuming the overlay ahead of it desyncs σ). Without this, the follow then
@@ -99,9 +101,9 @@ final class SnapshotBoot {
       // single-threaded.
       // Escape hatch -Dcardano.bean.replay.parallel=false restores the serial driver.
       if (Boolean.parseBoolean(System.getProperty("cardano.bean.replay.parallel", "true"))) {
-        ParallelSettledReplay.rebuild(chainDb, replaySink, snapshotUtxo.currentPoint());
+        ParallelSettledReplay.rebuild(chainDb, replaySink, snapshotUtxo.currentPoint(), syncTimers);
       } else {
-        SettledSinkReplay.rebuild(chainDb, replaySink, snapshotUtxo.currentPoint());
+        SettledSinkReplay.rebuild(chainDb, replaySink, snapshotUtxo.currentPoint(), syncTimers);
       }
     }
   }

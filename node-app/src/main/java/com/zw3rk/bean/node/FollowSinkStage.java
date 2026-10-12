@@ -112,12 +112,17 @@ final class FollowSinkStage {
             // above; inert on a non-Leios chain (it short-circuits on a non-Dijkstra header).
             parentAnnouncement,
             // WS44: the UTxO slot records each block's forfeited collateral for σ.
-            bootStorage.collateralFees());
+            bootStorage.collateralFees(),
+            // Fast-sync plan W0: each sink of the fan-out timed; nothing added when off.
+            bootConfig.syncTimers());
     // WS39: every live application and rollback of the σ+gov pair goes through this composite, so
     // the settled checkpointer's decision log wraps it here, before any replay or follow uses it.
     if (followSink != null) {
       followSink = ledgerContext.settledBracket().apply(followSink);
     }
+    // Fast-sync plan W0: one block through the whole core sink, bracket included, and the count
+    // that paces the summary lines. The same sink again when the timers are off.
+    followSink = bootConfig.syncTimers().timedApply(followSink);
     // Fast-restart (lode/research/consensus/fast-restart-rca.md): capture the CORE state sink —
     // the composed UTxO/governance/σ fan-out BEFORE the observer wrappers below (forge-adoption,
     // Leios announcement) are layered on. The boot-time SettledSinkReplay folds the local settled

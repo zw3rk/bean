@@ -24,6 +24,7 @@ import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import com.zw3rk.bean.storage.UtxoKey;
@@ -34,6 +35,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
+import java.util.function.Function;
 
 /**
  * The <b>CPU-bound</b> boot-time settled-chain replay — the parallel counterpart of the serial
@@ -115,6 +117,16 @@ public final class ParallelSettledReplay {
    * @param resumeFrom the sink's current applied point — the snapshot the #157 fresh-fold reset to
    */
   public static long rebuild(ChainDb chainDb, BlockSink sink, LedgerPoint resumeFrom) {
+    return rebuild(chainDb, sink, resumeFrom, SyncTimers.OFF);
+  }
+
+  /**
+   * As above, with the replay's phases reported to {@code timers} (fast-sync plan W0, {@code
+   * -Dcardano.bean.sync.timers}): the decode of each batch, and at the end the per-phase summary.
+   * The fold is the same with timers on or off; off, a batch pays one flag test.
+   */
+  public static long rebuild(
+      ChainDb chainDb, BlockSink sink, LedgerPoint resumeFrom, SyncTimers timers) {
     if (chainDb == null || sink == null || resumeFrom == null) {
       return 0L;
     }
@@ -125,6 +137,7 @@ public final class ParallelSettledReplay {
     ForkJoinPool pool = new ForkJoinPool(decodeParallelism());
     long folded = 0L;
     boolean announced = false;
+    timers.replayStarted();
     try {
       List<StoredBlock> batch = new ArrayList<>(BATCH_BLOCKS);
       Optional<StoredBlock> cursor = SettledSinkReplay.readOrStop(() -> chainDb.next(null), -1L);
@@ -147,7 +160,7 @@ public final class ParallelSettledReplay {
           }
           batch.add(b);
           if (batch.size() >= BATCH_BLOCKS) {
-            BatchOutcome out = applyBatch(pool, sink, batch);
+            BatchOutcome out = applyBatch(pool, sink, batch, timers);
             long before = folded;
             folded += out.applied();
             batch.clear();
@@ -170,7 +183,7 @@ public final class ParallelSettledReplay {
         cursor = SettledSinkReplay.readOrStop(() -> chainDb.atNumber(next), next);
       }
       if (!batch.isEmpty()) {
-        BatchOutcome out = applyBatch(pool, sink, batch);
+        BatchOutcome out = applyBatch(pool, sink, batch, timers);
         folded += out.applied();
         if (out.stopped()) {
           return reportStop(sink, folded);
@@ -178,6 +191,7 @@ public final class ParallelSettledReplay {
       }
     } finally {
       pool.shutdown();
+      timers.replayEnded();
     }
     if (folded > 0) {
       LOG.log(
@@ -195,13 +209,17 @@ public final class ParallelSettledReplay {
   private record BatchOutcome(long applied, boolean stopped) {}
 
   /**
-   * Decode {@code batch} in parallel on {@code pool}, then apply the results serially in chain order.
-   * A block that throws during apply stops the fold (the sink is left at the last good point, like the
-   * serial driver's stop-on-failure); {@link BatchOutcome#applied} then counts only the blocks that
-   * folded cleanly before it.
+   * Decode {@code batch} in parallel on {@code pool}, then apply the results serially in chain
+   * order. A block that throws during apply stops the fold (the sink is left at the last good
+   * point, like the serial driver's stop-on-failure); {@link BatchOutcome#applied} then counts only
+   * the blocks that folded cleanly before it.
    */
-  private static BatchOutcome applyBatch(ForkJoinPool pool, BlockSink sink, List<StoredBlock> batch) {
-    List<PreDecodedBlock> decoded = decodeBatch(pool, batch);
+  private static BatchOutcome applyBatch(
+      ForkJoinPool pool, BlockSink sink, List<StoredBlock> batch, SyncTimers timers) {
+    List<PreDecodedBlock> decoded =
+        timers.enabled()
+            ? decodeBatchTimed(pool, batch, timers)
+            : decodeBatch(pool, batch, ParallelSettledReplay::predecode);
     long applied = 0;
     for (PreDecodedBlock pre : decoded) {
       try {
@@ -221,24 +239,36 @@ public final class ParallelSettledReplay {
   }
 
   /**
-   * The parallel decode pass: map each stored block to a {@link PreDecodedBlock} on {@code pool}. The
-   * stream is ordered (from a {@link List}), so the result preserves chain order for the serial apply.
-   * A block whose pure decode throws on a worker degrades to a re-decode carrier (the sink re-decodes
-   * it serially and reproduces the exact serial error handling). If the whole pool dispatch fails
-   * (interrupt / unexpected error), fall back to decoding the batch serially on this thread — always
-   * correct, just unaccelerated.
+   * The parallel decode pass: map each stored block to a {@link PreDecodedBlock} on {@code pool}.
+   * The stream is ordered (from a {@link List}), so the result preserves chain order for the serial
+   * apply. A block whose pure decode throws on a worker degrades to a re-decode carrier (the sink
+   * re-decodes it serially and reproduces the exact serial error handling). If the whole pool
+   * dispatch fails (interrupt / unexpected error), fall back to decoding the batch serially on this
+   * thread — always correct, just unaccelerated.
    */
-  private static List<PreDecodedBlock> decodeBatch(ForkJoinPool pool, List<StoredBlock> batch) {
+  private static List<PreDecodedBlock> decodeBatch(
+      ForkJoinPool pool, List<StoredBlock> batch, Function<StoredBlock, PreDecodedBlock> decode) {
     try {
-      return pool.submit(
-              () -> batch.parallelStream().map(ParallelSettledReplay::predecode).toList())
-          .get();
+      return pool.submit(() -> batch.parallelStream().map(decode).toList()).get();
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      return batch.stream().map(ParallelSettledReplay::predecode).toList();
+      return batch.stream().map(decode).toList();
     } catch (ExecutionException e) {
-      return batch.stream().map(ParallelSettledReplay::predecode).toList();
+      return batch.stream().map(decode).toList();
     }
+  }
+
+  /**
+   * {@link #decodeBatch} under the sync timers: the wall time the replay thread waited for the
+   * batch, and the CPU time and bytes of each block's decode on its worker. The same decode.
+   */
+  private static List<PreDecodedBlock> decodeBatchTimed(
+      ForkJoinPool pool, List<StoredBlock> batch, SyncTimers timers) {
+    SyncTimers.Span span = timers.begin();
+    List<PreDecodedBlock> decoded =
+        decodeBatch(pool, batch, b -> timers.decodeOnWorker(b, ParallelSettledReplay::predecode));
+    timers.decodeEnded(span, batch.size());
+    return decoded;
   }
 
   /**

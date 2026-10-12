@@ -106,7 +106,11 @@ final class BootConfigStage {
       // #202: the header VRF-key binding posture, read ONCE here
       // (-Dcardano.bean.peer.vrfKeyBinding)
       // and handed to every header validator and to /metrics; carries the monitor counter.
-      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding) {}
+      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding,
+      // Fast-sync plan W0: the per-phase sync timers, read ONCE here (-Dcardano.bean.sync.timers,
+      // default off) and handed to the boot replay, the follow composite and the checkpoint loop.
+      // SyncTimers.OFF unless the flag is set.
+      com.zw3rk.bean.node.sync.SyncTimers syncTimers) {}
 
   /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
@@ -329,6 +333,7 @@ final class BootConfigStage {
         socket,
         target,
         warmPool,
-        vrfKeyBinding);
+        vrfKeyBinding,
+        com.zw3rk.bean.node.sync.SyncTimers.fromSystemProperty());
   }
 }

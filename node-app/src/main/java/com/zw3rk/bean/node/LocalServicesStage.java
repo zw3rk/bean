@@ -165,7 +165,12 @@ final class LocalServicesStage {
     final java.util.concurrent.atomic.AtomicReference<SettledLedgerCheckpointer>
         ledgerCheckpointerRef = new java.util.concurrent.atomic.AtomicReference<>();
     startOverlayCheckpointLoop(
-        snapshotUtxo, chainDb, multiForkSinkRef, ledgerCheckpointerRef, running);
+        snapshotUtxo,
+        chainDb,
+        multiForkSinkRef,
+        ledgerCheckpointerRef,
+        running,
+        bootConfig.syncTimers());
     // WS57 L2d: empty until FollowStage/MultiPeerFollowBoot (stage 12) builds the multi-peer
     // branch ledger gate; ServeStage (stage 4, already running) reads it lazily per /metrics
     // scrape.
