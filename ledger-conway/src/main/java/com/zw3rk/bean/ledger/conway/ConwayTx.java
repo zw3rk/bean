@@ -1312,8 +1312,9 @@ public final class ConwayTx {
   /**
    * Decode one {@code relay} to a display string for pool_dim's topology column, with the checks
    * the Haskell type makes. The sigma fold's reader ({@link Relay}) takes a superset of what this
-   * accepts and shares the port reader, so a relay the verdict accepts is never dropped by the
-   * fold.
+   * accepts (it ignores an unknown tag and does not bound a DNS name) and applies the same {@code
+   * Word16} port domain, so a relay the verdict accepts is never dropped by the fold; {@code
+   * RelayAndPoolMetadataBoundsTest} pins that.
    */
   private static String decodeRelay(CborReader r, boolean preConway) {
     // decodeRecordSum "StakePoolRelay" (State/StakePool.hs:435-449, a8202cd7f3): tags 0, 1 and 2
