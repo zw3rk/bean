@@ -1300,7 +1300,9 @@ public final class GovernanceTracker implements BlockSink {
 
   /**
    * Restore the account map and the reverse sets from the undo record. The sets are not rebuilt
-   * from the account map: a major-9 staker can belong to more than one {@code drepDelegs}.
+   * from the account map: a major-9 staker can belong to more than one {@code drepDelegs}. The
+   * state puts the recorded values back onto itself ({@link VoteDelegationState#withRestored}), so
+   * a rollback costs in proportion to what the undone blocks touched, not to the whole state.
    */
   private VoteDelegationState reconstructDelegationState(
       java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> delegationOverrides,
@@ -1311,40 +1313,7 @@ public final class GovernanceTracker implements BlockSink {
         && drepSetOverrides.isEmpty()) {
       return delegationState; // nothing above the target touched delegations
     }
-    java.util.Map<Credential, DelegationCerts.DRep> delegations =
-        new java.util.LinkedHashMap<>(delegationState.delegations());
-    delegationOverrides.forEach(
-        (staker, prior) -> {
-          if (prior.isPresent()) {
-            delegations.put(staker, prior.get());
-          } else {
-            delegations.remove(staker);
-          }
-        });
-    java.util.Set<Credential> registered =
-        new java.util.LinkedHashSet<>(delegationState.registeredDReps());
-    registeredOverrides.forEach(
-        (cred, wasRegistered) -> {
-          if (wasRegistered) {
-            registered.add(cred);
-          } else {
-            registered.remove(cred);
-          }
-        });
-    java.util.Map<Credential, Set<Credential>> reverse = new java.util.LinkedHashMap<>();
-    delegationState
-        .drepDelegs()
-        .forEach((drep, members) -> reverse.put(drep, new java.util.LinkedHashSet<>(members)));
-    drepSetOverrides.forEach(
-        (drep, prior) -> {
-          if (prior == null || prior.isEmpty()) {
-            reverse.remove(drep);
-          } else {
-            reverse.put(drep, new java.util.LinkedHashSet<>(prior));
-          }
-        });
-    return VoteDelegationState.restore(
-        delegations, registered, reverse, delegationState.enactedMajor());
+    return delegationState.withRestored(delegationOverrides, registeredOverrides, drepSetOverrides);
   }
 
   /** The snapshot {@code RatifyState}, or null on a from-genesis boot. */
