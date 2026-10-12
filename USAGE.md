@@ -122,6 +122,7 @@ and review R4). It is offline: it opens no network connection and fetches nothin
 make catch-up-parity NETWORK=mainnet GENESIS=<mainnet-shelley-genesis.json> \
   SNAPSHOT=<dir>/ancillary CHUNKS=<dir>/immutable [WORK=<scratch>] [TAIL=1000] [ROLLBACK=1100] [LIMIT=0]
 make catch-up-parity-variants ...   # body fault, KES fault, kill-and-resume (same variables)
+make catch-up-parity-settled ...    # settled ledger checkpoint + pulser sidecar (TAIL deeper than k, checks off)
 ```
 
 Each driver boots the production composition from the snapshot (settled bracket, ledger

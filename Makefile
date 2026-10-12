@@ -22,7 +22,7 @@ INTEGRATION_RESULT_DIRS := \
   build check integration-check test-report test-report-selftest test-pairing-check \
   tech-debt-check secret-scan push-gate-check conformance-check conformance-index \
   conformance-upstream cbor-dataset-fetch cbor-dataset-check cbor-dataset-baseline file-size-trend println-trend-check config-key-docs-check \
-  leios-key-cert monitored-soak sigma-oracle-soak catch-up-parity catch-up-parity-variants \
+  leios-key-cert monitored-soak sigma-oracle-soak catch-up-parity catch-up-parity-variants catch-up-parity-settled \
   install-hooks publish release deploy materialize
 
 help:
@@ -53,6 +53,7 @@ help:
 	  'monitored-soak  Replay Mithril chunks through BlockValidator in count mode (SNAPSHOT= CHUNKS= OUT= [NETWORK=preview] [WORK=])' \
 	  'sigma-oracle-soak  monitored-soak plus a per-boundary sigma dump (also SIGMA=sigma.json, CSD_VECTOR=/CSD_ROOT= for the H1 check)' \
 	  'catch-up-parity  Conventional catch-up vs the settled catch-up stage on the production composition, digests compared (SNAPSHOT= CHUNKS= GENESIS= [NETWORK=] [WORK=] [TAIL=] [ROLLBACK=] [LIMIT=])' \
+	  'catch-up-parity-settled  catch-up-parity with the follower checks off and a tail deeper than k, so the settled ledger checkpoint and pulser sidecar are written and compared' \
 	  'catch-up-parity-variants  Fault and restart variants of catch-up-parity (same variables; body and KES faults, kill-and-resume)' \
 	  'install-hooks  Symlink the committed governance hooks into .git/hooks' \
 	  'publish/release/deploy/materialize  Intentionally blocked'
@@ -437,6 +438,19 @@ catch-up-parity-variants: catch-up-parity-check-vars ## fault (body, KES) and ki
 	$(PARITY_GRADLE) -PparityArgs="--driver conventional $(PARITY_COMMON) $(PARITY_VARIANT_FLAGS) --limit $$(( $(RESTART_AT) + 200 )) --tail 100 --work $(PARITY_WORK)/restart-conventional --out $(PARITY_WORK)/restart-conventional.digest"
 	$(PARITY_GRADLE) -PparityArgs="--driver stage $(PARITY_COMMON) $(PARITY_VARIANT_FLAGS) --limit $$(( $(RESTART_AT) + 200 )) --tail 100 --restart-after $(RESTART_AT) --work $(PARITY_WORK)/restart-stage --out $(PARITY_WORK)/restart-stage.digest"
 	$(PARITY_GRADLE) -PparityArgs="--compare $(PARITY_WORK)/restart-conventional.digest $(PARITY_WORK)/restart-stage.digest"
+
+# The settled ledger checkpoint (and its pulser sidecar) is written at the tip minus k, and only once the
+# settled tip is past the handoff block H, so the tail must be deeper than k (TAIL > k) for it to exist at
+# all; a rollback into the stage's span is then impossible (it must stay below k). This target is the
+# complement of catch-up-parity: the follower's checks are off (--no-checks, the applier alone, minutes
+# instead of hours on mainnet) because it compares the state the two apply paths leave, including the
+# settled checkpoint and the pulser sidecar. SETTLED_TAIL defaults to 2200 (mainnet k = 2160).
+SETTLED_TAIL ?= 2200
+catch-up-parity-settled: catch-up-parity-check-vars ## settled ledger checkpoint and pulser sidecar parity (tail deeper than k, checks off)
+	@mkdir -p "$(PARITY_WORK)"
+	$(PARITY_GRADLE) -PparityArgs="--driver conventional --snapshot $(SNAPSHOT) --chunks $(CHUNKS) --network $(NETWORK) --shelley-genesis $(GENESIS) --no-checks --tail $(SETTLED_TAIL) --rollback 2100 --limit $(or $(LIMIT),$(PARITY_LIMIT)) --work $(PARITY_WORK)/settled-conventional --out $(PARITY_WORK)/settled-conventional.digest"
+	$(PARITY_GRADLE) -PparityArgs="--driver stage --snapshot $(SNAPSHOT) --chunks $(CHUNKS) --network $(NETWORK) --shelley-genesis $(GENESIS) --no-checks --tail $(SETTLED_TAIL) --rollback 2100 --limit $(or $(LIMIT),$(PARITY_LIMIT)) --work $(PARITY_WORK)/settled-stage --out $(PARITY_WORK)/settled-stage.digest"
+	$(PARITY_GRADLE) -PparityArgs="--compare $(PARITY_WORK)/settled-conventional.digest $(PARITY_WORK)/settled-stage.digest"
 
 publish release deploy materialize:
 	@printf '%s\n' 'SEPARATE_AUTHORITY_REQUIRED' >&2
