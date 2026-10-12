@@ -64,8 +64,9 @@ import java.util.function.UnaryOperator;
  *       checkpoint is written.
  *   <li>The settled boundary is a block number: per pass the store takes {@code quorum tip − k} and
  *       stores no block above it; the handoff is refused above it; the snapshot height is asked of
- *       {@link #MIN_RESPONDING_PEERS} distinct peers, which must agree, and the first validated
- *       block off S must follow it.
+ *       {@link #MIN_RESPONDING_PEERS} distinct peers; the answers of those that reply must agree
+ *       (fewer replies are not refused by the probe), and the first validated block off S must
+ *       follow it.
  *   <li>R3: the ledger judge is synchronous and never dropped.
  *   <li>R5: every probe has a deadline, the stage reads {@link Deps#running()} per batch and per
  *       pass, and a wall-clock budget bounds it.
@@ -74,9 +75,9 @@ import java.util.function.UnaryOperator;
  * </ul>
  *
  * <p><b>Failure model.</b> A {@link RuntimeException} (a refusal, a peer fault, a failed fold, a
- * refused handoff) ends the stage at WARNING and the follower takes over from the last stored
- * block. An {@link Error} is not caught: it ends the boot loudly, as it does anywhere else in the
- * node. "The follower takes over" does not cover it.
+ * refused or throwing handoff writer) ends the stage at WARNING and the follower takes over from
+ * the last stored block. An {@link Error} is not caught: it ends the boot loudly, as it does
+ * anywhere else in the node. "The follower takes over" does not cover it.
  *
  * <p><b>Findings this stage closes</b> (lode/plan/2026-10-07-fast-sync-node-default.md section 2,
  * and the untracked {@code DEFECTS.md} of the repository root; the stage is off by default until
@@ -243,6 +244,7 @@ public final class SettledCatchUpBoot {
   }
 
   static Report runSinglePeer(Settings settings) {
+    registerMetrics();
     if (!enabled(settings, "single-peer")) {
       return Report.OFF;
     }
@@ -252,6 +254,12 @@ public final class SettledCatchUpBoot {
         "--target names one peer and the stage needs at least "
             + MIN_RESPONDING_PEERS
             + "; the single-peer follower's own per-block checks are not driven by the stage");
+  }
+
+  private static void registerMetrics() {
+    if (METRICS_REGISTERED.compareAndSet(false, true)) {
+      MetricsSections.shared().register("settled-catch-up", SettledCatchUpMetrics::render);
+    }
   }
 
   static CatchUpEngine realEngine(TurboResidueCatchUp.Config config) {
@@ -282,9 +290,7 @@ public final class SettledCatchUpBoot {
 
   static Report run(
       String path, Supplier<Deps> depsSupplier, Settings settings, EngineFactory engines) {
-    if (METRICS_REGISTERED.compareAndSet(false, true)) {
-      MetricsSections.shared().register("settled-catch-up", SettledCatchUpMetrics::render);
-    }
+    registerMetrics();
     if (!enabled(settings, path)) {
       return Report.OFF;
     }
@@ -397,6 +403,27 @@ public final class SettledCatchUpBoot {
               + " the last stored block");
       return new Report(store.storedBlocks() > 0, store.storedBlocks(), ended);
     }
+    try {
+      return handOff(path, d, engine, store, lastQuorumTip);
+    } catch (RuntimeException e) {
+      // The stage is never a boot dependency: a throw from the sink check, the confirmation or the
+      // checkpoint writer is one counted WARNING, and the follower takes over. An Error is not
+      // caught.
+      return fallback(
+          path,
+          SettledCatchUpMetrics.Reason.CHECKPOINT_REFUSED,
+          "the handoff threw: " + e + "; writing no further state",
+          store.storedBlocks());
+    }
+  }
+
+  /** The handoff: every check that must hold before the nonce checkpoint seeds the follower. */
+  private static Report handOff(
+      String path,
+      Deps d,
+      CatchUpEngine engine,
+      SettledCatchUpStore store,
+      AtomicReference<Tip> lastQuorumTip) {
     if (store.storedBlocks() == 0 || d.chainDb().tip().isEmpty()) {
       return new Report(false, 0, null);
     }
@@ -409,7 +436,8 @@ public final class SettledCatchUpBoot {
           SettledCatchUpMetrics.Reason.SINK_NOT_AT_STORE,
           "the composed sink does not stand at the handoff block at slot "
               + tip.slotNo()
-              + "; writing no nonce checkpoint");
+              + "; writing no nonce checkpoint",
+          store.storedBlocks());
     }
     // The settled boundary, by block number: the handoff block is at or below the last quorum tip
     // minus k. A nonce checkpoint at a volatile block would seed the follower with a state a
@@ -426,7 +454,8 @@ public final class SettledCatchUpBoot {
               + quorum.blockNo()
               + " - k "
               + d.securityParam()
-              + "); writing no nonce checkpoint");
+              + "); writing no nonce checkpoint",
+          store.storedBlocks());
     }
     // R2: the handoff block is confirmed again, by (slot, hash), right before the checkpoint that
     // seeds the follower is written.
@@ -436,13 +465,15 @@ public final class SettledCatchUpBoot {
           SettledCatchUpMetrics.Reason.BOUNDARY_UNCONFIRMED,
           "a majority of the probed peers does not hold the handoff block at slot "
               + tip.slotNo()
-              + "; writing no nonce checkpoint");
+              + "; writing no nonce checkpoint",
+          store.storedBlocks());
     }
     if (d.handoff() != null && !d.handoff().write(tip)) {
       return fallback(
           path,
           SettledCatchUpMetrics.Reason.CHECKPOINT_REFUSED,
-          "the nonce checkpoint was refused; the follower re-derives η from the snapshot");
+          "the nonce checkpoint was refused; the follower re-derives η from the snapshot",
+          store.storedBlocks());
     }
     return new Report(true, store.storedBlocks(), null);
   }
@@ -454,6 +485,11 @@ public final class SettledCatchUpBoot {
   }
 
   private static Report fallback(String path, String reason, String why) {
+    return fallback(path, reason, why, 0);
+  }
+
+  /** As above, after {@code stored} blocks were stored: they stay stored and are reported. */
+  private static Report fallback(String path, String reason, String why, long stored) {
     SettledCatchUpMetrics.fallback(reason);
     LOG.log(
         System.Logger.Level.WARNING,
@@ -464,7 +500,7 @@ public final class SettledCatchUpBoot {
             + "): "
             + why
             + " — the follower catches up normally");
-    return new Report(false, 0, reason);
+    return new Report(stored > 0, stored, reason);
   }
 
   /** Parse {@code host:port} follow strings into fetch peers (unparseable ones dropped). */

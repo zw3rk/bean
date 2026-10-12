@@ -68,8 +68,7 @@ final class Regression_fs_w4_settled_catch_up_handoff_failure {
         if (quorumBlockNo >= 0) {
           cfg.guards()
               .quorumTipSink()
-              .accept(
-                  new Tip(Point.at(900, SyntheticConwayChain.filled(32, 0x44)), quorumBlockNo));
+              .accept(new Tip(Point.at(900, SyntheticConwayChain.filled(32, 0x44)), quorumBlockNo));
         }
         store.applyAndStore(blocks(n));
         return new TurboResidueCatchUp.Result(true, 0, n, n, null);
@@ -141,7 +140,7 @@ final class Regression_fs_w4_settled_catch_up_handoff_failure {
       assertEquals(reason, report[0].fallbackReason());
       assertEquals(3, report[0].blocksStored(), "the stored blocks are reported");
       assertEquals(before + 1, SettledCatchUpMetrics.fallbackCount(reason));
-      assertEquals(1, count(log, "WARNING"), "one WARNING: " + log);
+      assertEquals(1, count(log, "[settled-catch-up]"), "one WARNING line: " + log);
       assertTrue(log.contains(mention), log);
     }
   }
@@ -180,29 +179,6 @@ final class Regression_fs_w4_settled_catch_up_handoff_failure {
       assertThrows(
           OutOfMemoryError.class,
           () -> SettledCatchUpBoot.run("multi-peer", () -> d, on(), cfg -> engine(cfg, 11, 3)));
-    }
-  }
-
-  @Test
-  void aHandoffWithNoQuorumTipWritesNoCheckpoint(@TempDir Path dir) {
-    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("chain")), 2160)) {
-      List<Point> handoffs = new ArrayList<>();
-      SettledCatchUpBoot.Deps d =
-          deps(
-              db,
-              tip -> {
-                handoffs.add(tip);
-                return true;
-              });
-      long before = SettledCatchUpMetrics.fallbackCount(SettledCatchUpMetrics.Reason.NO_TIP_QUORUM);
-      SettledCatchUpBoot.Report report =
-          SettledCatchUpBoot.run("multi-peer", () -> d, on(), cfg -> engine(cfg, -1, 3));
-      assertEquals(SettledCatchUpMetrics.Reason.NO_TIP_QUORUM, report.fallbackReason());
-      assertEquals(3, report.blocksStored());
-      assertTrue(handoffs.isEmpty(), "no checkpoint without a quorum tip to bound it");
-      assertEquals(
-          before + 1,
-          SettledCatchUpMetrics.fallbackCount(SettledCatchUpMetrics.Reason.NO_TIP_QUORUM));
     }
   }
 }

@@ -363,7 +363,27 @@ public final class SettledCatchUpStore implements SyncStore {
     for (int i = 0; i < metas.size(); i++) {
       Meta m = metas.get(i);
       byte[] block = blocks.get(i);
-      BlockHeader header = BlockHeader.decode(m.ns8Header);
+      BlockHeader header;
+      try {
+        header = BlockHeader.decode(m.ns8Header);
+      } catch (RuntimeException failed) {
+        headerRefusals++;
+        throw new Refusal(
+            SettledCatchUpMetrics.Reason.HEADER_REFUSED,
+            "the header of block " + m.blockNo + " does not decode: " + failed,
+            failed);
+      }
+      // The block is stored under the fields of the light reader; the follower uses the typed
+      // header. They must be the same block.
+      if (header.blockNo() != m.blockNo
+          || header.slot() != m.slot
+          || !java.util.Arrays.equals(header.prevHash(), m.prevHash)
+          || !java.util.Arrays.equals(header.headerHash(), m.hash)) {
+        headerRefusals++;
+        throw new Refusal(
+            SettledCatchUpMetrics.Reason.HEADER_REFUSED,
+            "the typed header and the light reader disagree on block " + m.blockNo);
+      }
       if (checks.body() != null) {
         try {
           checks.body().verify(block, header);

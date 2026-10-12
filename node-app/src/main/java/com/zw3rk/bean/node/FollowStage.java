@@ -41,9 +41,9 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Boot stage 12 of {@link FullNodeMain#run}: the blocking follow. With peers, the optional turbo
- * residue catch-up, the deep re-anchor guard and the multi-peer follower; with a single target, the
- * single-peer turbo residue and {@link NodeFollower#follow}. Returns only at shutdown.
+ * Boot stage 12 of {@link FullNodeMain#run}: the blocking follow. With peers, the optional settled
+ * catch-up stage, the deep re-anchor guard and the multi-peer follower; with a single target, the
+ * single-peer settled catch-up stage and {@link NodeFollower#follow}. Returns only at shutdown.
  *
  * <p>ARCH-GOD: moved verbatim out of {@code FullNodeMain.run}. The logger keeps {@code
  * FullNodeMain}'s name so the log lines are unchanged.
