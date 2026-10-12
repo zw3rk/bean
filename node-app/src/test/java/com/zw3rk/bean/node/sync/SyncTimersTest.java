@@ -502,6 +502,28 @@ final class SyncTimersTest {
     assertTrue(lines.get(0).contains(" blocks 1..1000 "), lines.get(0));
   }
 
+  @Test
+  void aLineSinkThatFailsDoesNotFailTheBlock() {
+    FakeClock clock = new FakeClock();
+    int[] lines = {0};
+    SyncTimers timers =
+        SyncTimers.enabledForTest(
+            clock,
+            line -> {
+              lines[0]++;
+              throw new IllegalStateException("the log is gone");
+            });
+    Recording sink = new Recording();
+    BlockSink core = timers.timedApply(sink);
+    timers.replayStarted();
+    for (int i = 1; i <= 2000; i++) {
+      core.applyBlock(point(i), new byte[0]); // the 1,000th and 2,000th print a line: it throws
+    }
+    timers.replayEnded();
+    assertEquals(3, lines[0], "two interval lines and the replay total were attempted");
+    assertEquals(point(2000), sink.at, "and every block was applied");
+  }
+
   // ── fixtures ────────────────────────────────────────────────────────────────────────────────
 
   /** The value of {@code name=} in a summary line, or null when the line has no such token. */

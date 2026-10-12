@@ -59,9 +59,11 @@ import java.util.function.Function;
  * only, shown per block applied in the same interval.
  *
  * <p><b>Cost when off.</b> {@link #OFF} installs nothing: {@link #timed} and {@link #timedApply}
- * return the sink they were given, {@link #governanceFold} returns {@code null}. The replay driver
- * tests {@link #enabled()} once per batch, the governance fold tests one reference per fold, the
- * checkpoint loop one flag per tick. No clock is read and nothing is allocated.
+ * return the sink they were given, {@link #governanceFold} returns {@code null}. On the path of a
+ * block that leaves two tests: the replay driver tests {@link #enabled()} once per batch of 256
+ * blocks, and the governance fold tests one reference per fold. No clock is read and nothing is
+ * allocated there. The checkpoint loop, once a minute, calls {@link #time} for each of its two
+ * writes, which tests the flag and runs the body.
  *
  * <p>Not a process-wide singleton: the boot reads the property once ({@code BootConfigStage}) and
  * hands the instance to the stages that time something, as it does for the VRF-key binding.
@@ -299,11 +301,23 @@ public final class SyncTimers {
     }
     Sample end = sample();
     if (end.applied > previous.applied) {
-      out.accept(line("replay", previous, end));
+      emit(line("replay", previous, end));
     }
-    out.accept(line("replay total", replay.start, end));
+    emit(line("replay total", replay.start, end));
     previous = end;
     replay = null;
+  }
+
+  /**
+   * Hand a summary line to the line sink. A sink that fails is ignored: these calls sit inside the
+   * apply of a block, and a diagnostic must never be the reason a block is not applied.
+   */
+  private void emit(String line) {
+    try {
+      out.accept(line);
+    } catch (RuntimeException ignored) {
+      // The line is lost; the block is not.
+    }
   }
 
   /** An open measurement on the calling thread. */
@@ -389,7 +403,7 @@ public final class SyncTimers {
 
   private synchronized void emitInterval() {
     Sample now = sample();
-    out.accept(line(replay != null ? "replay" : "apply", previous, now));
+    emit(line(replay != null ? "replay" : "apply", previous, now));
     previous = now;
   }
 
@@ -742,7 +756,10 @@ public final class SyncTimers {
     }
   }
 
-  /** The JVM's own clocks. */
+  /**
+   * The JVM's own clocks. No method throws: where the JVM refuses an answer the reading is -1 (or 0
+   * for the collectors), which the lines print as unknown. See {@link #emit} for why.
+   */
   private static final class SystemClock implements Clock {
     private final java.lang.management.ThreadMXBean threads = ManagementFactory.getThreadMXBean();
     private final com.sun.management.ThreadMXBean allocation =
@@ -763,26 +780,42 @@ public final class SyncTimers {
 
     @Override
     public long cpuNanos() {
-      return cpuSupported ? threads.getCurrentThreadCpuTime() : -1;
+      try {
+        return cpuSupported ? threads.getCurrentThreadCpuTime() : -1;
+      } catch (RuntimeException unsupported) {
+        return -1;
+      }
     }
 
     @Override
     public long allocatedBytes() {
-      return allocation != null ? allocation.getCurrentThreadAllocatedBytes() : -1;
+      try {
+        return allocation != null ? allocation.getCurrentThreadAllocatedBytes() : -1;
+      } catch (RuntimeException unsupported) {
+        return -1;
+      }
     }
 
     @Override
     public long gcMillis() {
-      long total = 0;
-      for (GarbageCollectorMXBean gc : collectors) {
-        total += Math.max(0, gc.getCollectionTime());
+      try {
+        long total = 0;
+        for (GarbageCollectorMXBean gc : collectors) {
+          total += Math.max(0, gc.getCollectionTime());
+        }
+        return total;
+      } catch (RuntimeException unsupported) {
+        return 0;
       }
-      return total;
     }
 
     @Override
     public double load() {
-      return ManagementFactory.getOperatingSystemMXBean().getSystemLoadAverage();
+      try {
+        return ManagementFactory.getOperatingSystemMXBean().getSystemLoadAverage();
+      } catch (RuntimeException unsupported) {
+        return -1;
+      }
     }
   }
 }
