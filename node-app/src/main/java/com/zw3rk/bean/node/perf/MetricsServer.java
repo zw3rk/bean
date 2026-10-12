@@ -61,6 +61,14 @@ public final class MetricsServer implements AutoCloseable {
   /** WS64 item 4: the single-peer follow's per-cause block-rejection counters, read per scrape. */
   private final Supplier<RejectionGauges> rejections;
 
+  /** #202: monitor-mode header VRF-key binding mismatches; set once before {@link #start}. */
+  private volatile java.util.function.LongSupplier vrfBindingMonitorMismatches = () -> 0L;
+
+  /** Export the monitor-mode VRF-key binding mismatch count on /metrics (default: always 0). */
+  public void vrfBindingMonitorMismatches(java.util.function.LongSupplier source) {
+    this.vrfBindingMonitorMismatches = source == null ? () -> 0L : source;
+  }
+
   private final Supplier<String> peersJson;
 
   /**
@@ -320,7 +328,8 @@ public final class MetricsServer implements AutoCloseable {
                             ingest,
                             this.mempool.get(),
                             this.gate.get(),
-                            this.rejections.get())
+                            this.rejections.get(),
+                            this.vrfBindingMonitorMismatches.getAsLong())
                         // Late-registered sections (the Mithril signer starts after this server).
                         + MetricsSections.shared().render())
                     .getBytes(StandardCharsets.UTF_8);
@@ -483,6 +492,17 @@ public final class MetricsServer implements AutoCloseable {
       MempoolGauges mempool,
       GateGauges gate,
       RejectionGauges rejections) {
+    return renderPrometheus(s, ingest, mempool, gate, rejections, 0L);
+  }
+
+  /** As above, also rendering the #202 header VRF-key binding monitor counter. */
+  static String renderPrometheus(
+      Snapshot s,
+      TxIngestActivity ingest,
+      MempoolGauges mempool,
+      GateGauges gate,
+      RejectionGauges rejections,
+      long vrfBindingMonitorMismatches) {
     StringBuilder b = new StringBuilder(1024);
     counter(b, "bean_blocks_noticed_total", "Block headers noticed (cumulative)", s.noticedCount());
     counter(b, "bean_blocks_adopted_total", "Blocks adopted (cumulative)", s.adoptedCount());
@@ -504,6 +524,12 @@ public final class MetricsServer implements AutoCloseable {
     txIngest(b, ingest);
     branchLedgerGate(b, gate == null ? GateGauges.EMPTY : gate);
     blockRejections(b, rejections == null ? RejectionGauges.EMPTY : rejections);
+    counter(
+        b,
+        "bean_header_vrf_key_binding_monitor_mismatches_total",
+        "Headers whose VRF key did not hash to the pool's registered hash, admitted because"
+            + " -Dcardano.bean.peer.vrfKeyBinding=monitor (cumulative; always 0 in enforce/off)",
+        vrfBindingMonitorMismatches);
     peerThreadFailures(b, PeerThreadFailures.shared().counts());
     return b.toString();
   }

@@ -114,6 +114,34 @@ final class MultiPeerFollowBoot {
       PraosParams praos,
       PoolDistributionSource liveDistribution,
       SnapshotNodeQueryState snapshotQueryStateForOcert) {
+    return validatorFactory(
+        seedNonces,
+        seedEpoch,
+        seedOcert,
+        leadershipGateEpoch,
+        poolDistr,
+        epochs,
+        praos,
+        liveDistribution,
+        snapshotQueryStateForOcert,
+        null);
+  }
+
+  /**
+   * As above, with the header VRF-key binding posture resolved once at boot ({@code null} is
+   * enforce).
+   */
+  static java.util.function.Supplier<PeerHeaderValidator> validatorFactory(
+      PraosNonces seedNonces,
+      long seedEpoch,
+      Map<String, Long> seedOcert,
+      long leadershipGateEpoch,
+      PoolDistribution poolDistr,
+      EpochSchedule epochs,
+      PraosParams praos,
+      PoolDistributionSource liveDistribution,
+      SnapshotNodeQueryState snapshotQueryStateForOcert,
+      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding) {
     return () -> {
       PeerHeaderValidator v =
           PeerHeaderValidator.forSnapshot(
@@ -123,7 +151,8 @@ final class MultiPeerFollowBoot {
               leadershipGateEpoch,
               poolDistr,
               epochs,
-              praos); // f, ⌈4k/f⌉, KES bounds and history depth k (KGP-RESIDUE)
+              praos, // f, ⌈4k/f⌉, KES bounds and history depth k (KGP-RESIDUE)
+              vrfKeyBinding);
       v.setLiveDistribution(liveDistribution); // G1b: leadership σ past the seed epoch
       if (snapshotQueryStateForOcert != null) { // K-OBSOLETE: upstream's ObsoleteNode check
         v.setEnactedProtocolMajor(enactedProtocolMajor(snapshotQueryStateForOcert));
@@ -321,7 +350,9 @@ final class MultiPeerFollowBoot {
       // divergent/unavailable/refused, and the async MONITOR_DROPPED/MONITOR_STALE/judged/worker-
       // fault counts) — set once below, read lazily at scrape time. Null-safe: a caller with no
       // metrics surface passes null and nothing here changes.
-      java.util.concurrent.atomic.AtomicReference<MultiPeerBranchLedgerGate> ledgerGateRef) {
+      java.util.concurrent.atomic.AtomicReference<MultiPeerBranchLedgerGate> ledgerGateRef,
+      // #202: the header VRF-key binding posture, resolved once at boot (null ⇒ enforce).
+      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding) {
     // The per-peer validator seed — from the snapshot (the common case) or, on a snapshot-less net
     // (magic-164/leios), from the producer's own from-genesis nonce fold + live distribution.
     final PraosNonces seedNonces;
@@ -479,7 +510,8 @@ final class MultiPeerFollowBoot {
             epochs,
             praos,
             liveDistribution,
-            snapshotQueryStateForOcert);
+            snapshotQueryStateForOcert,
+            vrfKeyBinding);
     if (nonceCheckpointer != null) {
       Thread.ofVirtual()
           .name("nonce-checkpoint")

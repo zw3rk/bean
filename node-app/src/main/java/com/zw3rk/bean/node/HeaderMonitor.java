@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.HeaderSlotBound;
 import com.zw3rk.bean.consensus.HeaderValidator;
+import com.zw3rk.bean.consensus.VrfKeyBinding;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -136,7 +137,7 @@ public final class HeaderMonitor {
   private final long slotsPerKesPeriod;
   private final int maxKesEvolutions;
   private final int maxHistory;
-  private final HeaderCheck headerCheck;
+  private volatile HeaderCheck headerCheck;
   private final Deque<Checkpoint> history = new ArrayDeque<>();
 
   /**
@@ -310,7 +311,45 @@ public final class HeaderMonitor {
         randomnessStabilisationWindow,
         slotsPerKesPeriod,
         maxKesEvolutions,
-        HeaderValidator::verify);
+        new ProductionCheck(null));
+  }
+
+  /**
+   * The production {@link HeaderCheck}: {@link HeaderValidator#verify} with the operator's VRF-key
+   * binding posture ({@code null} is enforce).
+   */
+  private record ProductionCheck(VrfKeyBinding binding) implements HeaderCheck {
+    @Override
+    public boolean verify(
+        byte[] raw,
+        byte[] epochNonce,
+        Ratio sigma,
+        Ratio activeSlotCoeff,
+        long slotsPerKesPeriod,
+        int maxKesEvolutions,
+        boolean checkLeadership,
+        byte[] registeredVrfKeyHash) {
+      return HeaderValidator.verify(
+          raw,
+          epochNonce,
+          sigma,
+          activeSlotCoeff,
+          slotsPerKesPeriod,
+          maxKesEvolutions,
+          checkLeadership,
+          registeredVrfKeyHash,
+          binding);
+    }
+  }
+
+  /**
+   * Set the header VRF-key binding posture of the production check (resolved once at boot, before
+   * the first header). A monitor built with an injected {@link HeaderCheck} is left unchanged.
+   */
+  public void setVrfKeyBinding(VrfKeyBinding binding) {
+    if (headerCheck instanceof ProductionCheck) {
+      this.headerCheck = new ProductionCheck(binding);
+    }
   }
 
   HeaderMonitor(

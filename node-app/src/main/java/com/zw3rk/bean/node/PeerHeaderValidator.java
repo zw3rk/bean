@@ -21,6 +21,7 @@ import com.zw3rk.bean.consensus.FixedPoint;
 import com.zw3rk.bean.consensus.HeaderSlotBound;
 import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.consensus.LeaderElection;
+import com.zw3rk.bean.consensus.VrfKeyBinding;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.Nonce;
@@ -177,6 +178,11 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       LeadershipMode.parse(
           System.getProperty("cardano.bean.peer.leadership"),
           Boolean.getBoolean("cardano.bean.peer.leadership.off"));
+
+  /** The process-wide default leadership mode, for the boot banner. */
+  static LeadershipMode defaultLeadershipMode() {
+    return LEADERSHIP_MODE;
+  }
 
   private final long snapshotEpoch;
   private final Map<String, PoolDistribution.PoolStake> stakeByPoolId;
@@ -352,6 +358,23 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       PoolDistribution poolDistr,
       EpochSchedule epochs,
       PraosParams praos) {
+    return forSnapshot(
+        seedNonces, seedEpoch, seedOcertCounters, snapshotEpoch, poolDistr, epochs, praos, null);
+  }
+
+  /**
+   * As above, with the operator's header VRF-key binding posture ({@link VrfKeyBinding}, resolved
+   * once at boot). {@code null} is enforce, the 7-argument behaviour.
+   */
+  public static PeerHeaderValidator forSnapshot(
+      PraosNonces seedNonces,
+      long seedEpoch,
+      Map<String, Long> seedOcertCounters,
+      long snapshotEpoch,
+      PoolDistribution poolDistr,
+      EpochSchedule epochs,
+      PraosParams praos,
+      VrfKeyBinding vrfKeyBinding) {
     Ratio activeSlotCoeff = praos.activeSlotCoeff();
     long slotsPerKesPeriod = praos.slotsPerKesPeriod();
     int maxKesEvolutions = praos.maxKesEvolutions();
@@ -369,7 +392,8 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
                 slotsPerKesPeriod,
                 maxKesEvolutions,
                 checkLeadership,
-                registeredVrfKeyHash);
+                registeredVrfKeyHash,
+                vrfKeyBinding);
     return new PeerHeaderValidator(
         seedNonces,
         seedEpoch,
@@ -520,8 +544,10 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // failed (cryptoOk false ⇒ a real forgery, not a leadership question).
     if (leadershipMode == LeadershipMode.MONITOR && leadershipApplicable && cryptoOk) {
       boolean wouldPass =
-          crypto.verify(
-              header.rawHeader(), nonces.epoch().value(), sigma, true, registeredVrfKeyHash);
+          // The binding already ran in the call above (cryptoOk): in enforce it passed, in monitor
+          // it was counted and logged. Passing no hash here keeps a mismatch from being logged and
+          // counted a second time; the leadership verdict (step 4) does not depend on it.
+          crypto.verify(header.rawHeader(), nonces.epoch().value(), sigma, true, null);
       if (!wouldPass) {
         long srcEpoch =
             liveDistribution.map(PoolDistributionSource::currentEpoch).orElse(Long.MIN_VALUE);

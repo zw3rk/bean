@@ -259,7 +259,8 @@ final class StorageStage {
               enforceBootstrapWitnesses,
               basePoint,
               target,
-              praos);
+              praos,
+              bootConfig.vrfKeyBinding());
       blockValidator = v.blockValidator();
       headerMonitor = v.headerMonitor();
     } else if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE

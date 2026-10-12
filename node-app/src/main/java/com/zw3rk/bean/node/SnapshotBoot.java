@@ -731,7 +731,8 @@ final class SnapshotBoot {
       boolean enforceBootstrapWitnesses,
       LedgerPoint basePoint,
       NetworkTarget target,
-      PraosParams praos) {
+      PraosParams praos,
+      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding) {
     HeaderMonitor headerMonitor = null;
     ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
     // Wire the network SlotTime so the mempool's phase-2 builds validRange in POSIX (the ledger's
@@ -836,6 +837,7 @@ final class SnapshotBoot {
         // HE-A1: in enforce mode the single-peer follow halts on a header bean rejects (a failed
         // Praos verify or an opcert-counter violation), rather than only logging the divergence.
         headerMonitor.setEnforce(enforceValidation);
+        headerMonitor.setVrfKeyBinding(vrfKeyBinding); // #202: resolved once at boot
         LOG.log(
             System.Logger.Level.INFO,
             String.format(

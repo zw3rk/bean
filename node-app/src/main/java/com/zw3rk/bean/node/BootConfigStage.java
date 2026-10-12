@@ -102,7 +102,11 @@ final class BootConfigStage {
       Path snapshotState,
       Path socket,
       NetworkTarget target,
-      boolean warmPool) {}
+      boolean warmPool,
+      // #202: the header VRF-key binding posture, read ONCE here
+      // (-Dcardano.bean.peer.vrfKeyBinding)
+      // and handed to every header validator and to /metrics; carries the monitor counter.
+      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding) {}
 
   /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
@@ -260,6 +264,17 @@ final class BootConfigStage {
     LOG.log(
         System.Logger.Level.INFO,
         "⛓️  Praos constants from the supplied shelley-genesis: " + praos.describe());
+    // #202: the one read of -Dcardano.bean.peer.vrfKeyBinding. A value other than
+    // enforce|monitor|off throws here, aborting the boot before anything is served.
+    final com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding =
+        com.zw3rk.bean.consensus.VrfKeyBinding.parse(
+            System.getProperty(com.zw3rk.bean.consensus.VrfKeyBinding.PROPERTY));
+    LOG.log(
+        System.Logger.Level.INFO,
+        "🛡 peer-header posture: leadership="
+            + PeerHeaderValidator.defaultLeadershipMode().name().toLowerCase(java.util.Locale.ROOT)
+            + " vrfKeyBinding="
+            + vrfKeyBinding.mode().name().toLowerCase(java.util.Locale.ROOT));
     ProducerWiring.validateProtocolMajorOverride(
         producerProtocolMajor,
         producerMode,
@@ -313,6 +328,7 @@ final class BootConfigStage {
         snapshotState,
         socket,
         target,
-        warmPool);
+        warmPool,
+        vrfKeyBinding);
   }
 }

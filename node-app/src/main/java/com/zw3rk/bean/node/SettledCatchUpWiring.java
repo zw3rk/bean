@@ -132,6 +132,47 @@ public final class SettledCatchUpWiring {
       PoolDistributionSource liveDistribution,
       SnapshotNodeQueryState snapshotQueryState,
       Optional<ShelleyGenesis> shelleyGenesis) {
+    return multiPeer(
+        peers,
+        target,
+        network,
+        snapshotStateBytes,
+        snapshotPoint,
+        praos,
+        chainDb,
+        dbDir,
+        coreSink,
+        blockValidator,
+        ancestors,
+        producing,
+        running,
+        liveEpochNonce,
+        liveDistribution,
+        snapshotQueryState,
+        shelleyGenesis,
+        null);
+  }
+
+  /** As above, with the header VRF-key binding posture resolved once at boot (null ⇒ enforce). */
+  public static SettledCatchUpBoot.Deps multiPeer(
+      List<String> peers,
+      NetworkTarget target,
+      String network,
+      byte[] snapshotStateBytes,
+      Point snapshotPoint,
+      PraosParams praos,
+      ChainDb chainDb,
+      Path dbDir,
+      BlockSink coreSink,
+      BlockValidator blockValidator,
+      AnchoredBranchLedger ancestors,
+      boolean producing,
+      BooleanSupplier running,
+      LiveEpochNonce liveEpochNonce,
+      PoolDistributionSource liveDistribution,
+      SnapshotNodeQueryState snapshotQueryState,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding) {
     if (snapshotStateBytes == null || coreSink == null) {
       return null; // not a snapshot boot, or no composed core sink to fold through
     }
@@ -149,7 +190,8 @@ public final class SettledCatchUpWiring {
                 epochs,
                 praos,
                 liveDistribution,
-                snapshotQueryState)
+                snapshotQueryState,
+                vrfKeyBinding)
             .get();
     foldStoredChain(validator, chainDb, seed.seedPoint(), snapshotPoint);
     SettledCatchUpStore.HeaderCheck headerCheck =

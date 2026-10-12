@@ -142,6 +142,10 @@ final class ServeStage {
                       f == null ? null : f.rejectionCountsByCause());
                 })
             : null;
+    if (metricsServer != null) {
+      // #202: the monitor-mode header VRF-key binding mismatches (0 in enforce/off).
+      metricsServer.vrfBindingMonitorMismatches(bootConfig.vrfKeyBinding()::monitorMismatches);
+    }
     if (liveMetrics != null) {
       liveMetrics.start();
       metricsServer.start();

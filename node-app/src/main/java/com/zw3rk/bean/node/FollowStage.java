@@ -157,7 +157,8 @@ final class FollowStage {
                   liveEpochNonce, // R1: the forge gate's network-tip seam
                   ledgerStateTracker,
                   snapshotQueryState,
-                  shelleyGenesis));
+                  shelleyGenesis,
+                  bootConfig.vrfKeyBinding()));
       // RCA option 3 (lode/research/storage/utxo-reorg-view-corruption.md): the deep-re-anchor
       // UTxO self-heal, active ONLY on the off-heap LSM path (the sole live path whose settled
       // runs can hold orphaned folded state a rollback cannot value-undo). When a trusted deep
@@ -238,7 +239,8 @@ final class FollowStage {
           // stay STATE_UNAVAILABLE, exactly as before.
           branchAncestorLedger,
           // WS57 L2d: publish the gate for /metrics.
-          localServices.ledgerGateRef());
+          localServices.ledgerGateRef(),
+          bootConfig.vrfKeyBinding());
       MultiPeerFollower started = followerRef.get();
       if (started != null) {
         peerCandidates.set(started.registry());
