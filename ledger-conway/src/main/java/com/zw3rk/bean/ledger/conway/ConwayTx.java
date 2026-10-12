@@ -1326,7 +1326,16 @@ public final class ConwayTx {
     // address 16, a DnsName at most 128 bytes (64 before decoder version 9).
     long n = r.readArrayHeader();
     long tag = r.readUInt();
-    int read;
+    // The declared length is compared with the tag's arity before any field is read: a short
+    // definite relay followed by another relay must be refused here, not fail on the over-read
+    // (which the block path contains, adopting a block the network refuses).
+    int read = tag == 0 ? 4 : tag == 1 ? 3 : tag == 2 ? 2 : -1;
+    if (read < 0) {
+      throw new TxFieldRefused("unknown relay tag " + tag);
+    }
+    if (n >= 0 && n != read) {
+      throw new TxFieldRefused("relay " + tag + " has " + n + " elements, expected " + read);
+    }
     String relay;
     int dnsBound = ConwayCbor.textBound(preConway);
     switch ((int) tag) {
@@ -1334,27 +1343,21 @@ public final class ConwayTx {
         String port = readOptPort(r);
         String ipv4 = readOptAddress(r, 4, "relay ipv4 address");
         String ipv6 = readOptAddress(r, 16, "relay ipv6 address");
-        read = 4;
         String host = ipv4 != null ? ipv4 : (ipv6 != null ? ipv6 : "");
         relay = (port == null || host.isEmpty()) ? host : host + ":" + port;
       }
       case 1 -> { // single_host_name = [1, port/nil, dns_name]
         String port = readOptPort(r);
         String dns = ConwayCbor.readBoundedText(r, dnsBound, "relay dns_name");
-        read = 3;
         relay = port == null ? dns : dns + ":" + port;
       }
       case 2 -> { // multi_host_name = [2, dns_name]
         relay = ConwayCbor.readBoundedText(r, dnsBound, "relay dns_name");
-        read = 2;
       }
       default -> throw new TxFieldRefused("unknown relay tag " + tag);
     }
-    if (n >= 0 ? n != read : !r.tryReadBreak()) {
-      throw new TxFieldRefused(
-          n >= 0
-              ? "relay " + tag + " has " + n + " elements, expected " + read
-              : "excess terms in an indefinite relay " + tag);
+    if (n < 0 && !r.tryReadBreak()) {
+      throw new TxFieldRefused("excess terms in an indefinite relay " + tag);
     }
     return relay;
   }
