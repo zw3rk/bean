@@ -33,6 +33,7 @@ transaction/valid/00030-71043680368fc033	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00031-5b37d16b628de48a	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00032-1422050f28ea499f	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00033-c0cefff322745142	ACCEPT	REJECT	-	UNTRIAGED
+# decode-time refusal; upstream decodes and refuses at the ledger rule (fee, invalid_before: T2-C ruling)
 transaction/valid/00034-67d8681d3f10884b	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00035-a1c5f2af7e4e1f24	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00036-a38a841aacc34a05	ACCEPT	REJECT	-	UNTRIAGED
@@ -47,6 +48,7 @@ transaction/valid/00044-bb8d5586b27c003a	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00045-39e358b6f6f967a9	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00046-ab4604b010e66214	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00047-bd4ba5b435d9600c	ACCEPT	REJECT	-	UNTRIAGED
+# decode-time refusal; upstream decodes and refuses at the ledger rule (fee, invalid_before: T2-C ruling)
 transaction/valid/00048-74b2fa34f34f9258	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00049-8b55b70af8ca9eae	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00050-84b46d1da21daaf7	ACCEPT	REJECT	-	UNTRIAGED
@@ -67,6 +69,7 @@ transaction/valid/00064-e8ab3d69741106c2	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00065-cf7ff7e54ac7742a	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00066-b35b55e4e4b101a2	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00067-2614b056cfad5be8	ACCEPT	REJECT	-	UNTRIAGED
+# decode-time refusal; upstream decodes and refuses at the ledger rule (fee, invalid_before: T2-C ruling)
 transaction/valid/00068-a9be100548458b90	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00069-1dc08f10a064733b	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00070-fec3a23dd9d55fe2	ACCEPT	REJECT	-	UNTRIAGED
@@ -74,6 +77,7 @@ transaction/valid/00071-f0e724106573661d	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00072-9aa8f91dfbcc0fda	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00073-29f392e51a48103a	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00074-b0ee475acc286839	ACCEPT	REJECT	-	UNTRIAGED
+# decode-time refusal; upstream decodes and refuses at the ledger rule (fee, invalid_before: T2-C ruling)
 transaction/valid/00075-9318ef3fb911a244	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00076-0400357e5c477a3d	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00077-6998ee377d97dbc7	ACCEPT	REJECT	-	UNTRIAGED
