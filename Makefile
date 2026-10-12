@@ -22,7 +22,7 @@ INTEGRATION_RESULT_DIRS := \
   build check integration-check test-report test-report-selftest test-pairing-check \
   tech-debt-check secret-scan push-gate-check conformance-check conformance-index \
   conformance-upstream cbor-dataset-fetch cbor-dataset-check cbor-dataset-baseline file-size-trend println-trend-check config-key-docs-check \
-  leios-key-cert monitored-soak sigma-oracle-soak \
+  leios-key-cert monitored-soak sigma-oracle-soak catch-up-parity catch-up-parity-variants \
   install-hooks publish release deploy materialize
 
 help:
@@ -52,6 +52,8 @@ help:
 	  'leios-key-cert  Emit a pool tag-19 Leios voting-key registration certificate (POOL_KEYS=DIR [PUBKEY=hex96] [DIJKSTRA_GENESIS=FILE | PROTOTYPE=w35|w36])' \
 	  'monitored-soak  Replay Mithril chunks through BlockValidator in count mode (SNAPSHOT= CHUNKS= OUT= [NETWORK=preview] [WORK=])' \
 	  'sigma-oracle-soak  monitored-soak plus a per-boundary sigma dump (also SIGMA=sigma.json, CSD_VECTOR=/CSD_ROOT= for the H1 check)' \
+	  'catch-up-parity  Conventional catch-up vs the settled catch-up stage on the production composition, digests compared (SNAPSHOT= CHUNKS= GENESIS= [NETWORK=] [WORK=] [TAIL=] [ROLLBACK=] [LIMIT=])' \
+	  'catch-up-parity-variants  Fault and restart variants of catch-up-parity (same variables; body and KES faults, kill-and-resume)' \
 	  'install-hooks  Symlink the committed governance hooks into .git/hooks' \
 	  'publish/release/deploy/materialize  Intentionally blocked'
 
@@ -385,6 +387,55 @@ sigma-oracle-soak:
 	@test -n "$(SIGMA)" || { printf 'set SIGMA=<sigma.json>\n' >&2; exit 2; }
 	nice -n 10 $(GRADLE) --no-daemon --max-workers=2 :node-app:monitoredSoak \
 	  -PsoakArgs="--snapshot $(SNAPSHOT) --chunks $(CHUNKS) --network $(NETWORK) --out $(OUT) --sigma-out $(SIGMA)$(if $(WORK), --work $(WORK),)$(if $(CSD_VECTOR), --csd-vector $(CSD_VECTOR)$(if $(CSD_ROOT), --csd-root $(CSD_ROOT),),)"
+
+# The catch-up parity gate (workstream FS-W3 of lode/plan/2026-10-07-fast-sync-node-default.md, review R4).
+# Two drivers boot the PRODUCTION composition from the same snapshot and feed it the same real blocks:
+# the conventional catch-up (the follower's checks and follow sink) and the settled catch-up stage
+# (SettledCatchUpStore over the core sink, then the stage's nonce checkpoint). Both then continue
+# through the volatile tail with the follow sink, roll back ROLLBACK blocks and re-apply them. State
+# digests (chain, UTxO, stake and governance, Praos nonce checkpoint, settled ledger checkpoint and
+# pulser sidecar) are compared at the handoff, after the first adoption, at every epoch boundary and
+# freeze slot crossed, at the end of the tail and after the rollback. Offline: no peer is dialed.
+#   make catch-up-parity SNAPSHOT=DIR/ancillary CHUNKS=DIR/immutable GENESIS=mainnet-shelley-genesis.json NETWORK=mainnet
+# Variables: NETWORK (preview unless set; the mainnet span needs NETWORK=mainnet), WORK (scratch dir; default $${TMPDIR:-/tmp}/catch-up-parity), TAIL (1000
+# blocks the follower applies after the handoff), ROLLBACK (1100, deeper than TAIL so it reaches into the
+# stage's span; must stay below k), LIMIT (use only the first LIMIT blocks; 0 = all).
+PARITY_WORK ?= $(or $(WORK),$${TMPDIR:-/tmp}/catch-up-parity)
+PARITY_TAIL ?= 1000
+PARITY_ROLLBACK ?= 1100
+PARITY_LIMIT ?= 0
+PARITY_COMMON = --snapshot $(SNAPSHOT) --chunks $(CHUNKS) --network $(NETWORK) --shelley-genesis $(GENESIS) --tail $(or $(TAIL),$(PARITY_TAIL)) --limit $(or $(LIMIT),$(PARITY_LIMIT))
+PARITY_GRADLE = nice -n 10 $(GRADLE) --no-daemon --max-workers=2 :node-app:catchUpParity
+
+catch-up-parity-check-vars:
+	@test -n "$(SNAPSHOT)" || { printf 'set SNAPSHOT=<ledger dir or ancillary dir>\n' >&2; exit 2; }
+	@test -n "$(CHUNKS)" || { printf 'set CHUNKS=<immutable chunk dir>\n' >&2; exit 2; }
+	@test -n "$(GENESIS)" || { printf 'set GENESIS=<shelley-genesis.json of the network>\n' >&2; exit 2; }
+
+catch-up-parity: catch-up-parity-check-vars ## conventional vs settled catch-up stage on a real span, digests compared
+	@mkdir -p "$(PARITY_WORK)"
+	$(PARITY_GRADLE) -PparityArgs="--driver conventional $(PARITY_COMMON) --rollback $(or $(ROLLBACK),$(PARITY_ROLLBACK)) --work $(PARITY_WORK)/conventional --out $(PARITY_WORK)/conventional.digest"
+	$(PARITY_GRADLE) -PparityArgs="--driver stage $(PARITY_COMMON) --rollback $(or $(ROLLBACK),$(PARITY_ROLLBACK)) --work $(PARITY_WORK)/stage --out $(PARITY_WORK)/stage.digest"
+	$(PARITY_GRADLE) -PparityArgs="--compare $(PARITY_WORK)/conventional.digest $(PARITY_WORK)/stage.digest"
+
+# The fault variants (plan 5.1): a changed body and a bad KES signature at block FAULT_AT, and a
+# kill-and-resume after RESTART_AT stored blocks. The stage must stop before the bad block with the
+# conventional state of the last whole batch before it (the conventional run is limited to what the
+# stage stored), and the resumed stage must equal the uninterrupted conventional run.
+FAULT_AT ?= 150
+RESTART_AT ?= 300
+catch-up-parity-variants: catch-up-parity-check-vars ## fault (body, KES) and kill-and-resume variants of catch-up-parity
+	@mkdir -p "$(PARITY_WORK)"
+	@set -e; for kind in body kes; do \
+	  $(PARITY_GRADLE) -PparityArgs="--driver stage $(PARITY_COMMON) --limit $$(( $(FAULT_AT) + 50 )) --tail 0 --fault $$kind@$(FAULT_AT) --work $(PARITY_WORK)/fault-$$kind --out $(PARITY_WORK)/fault-$$kind.digest"; \
+	  stored=$$(sed -n 's/^run.stored=//p' $(PARITY_WORK)/fault-$$kind.digest); \
+	  grep -q '^run.refusal=' $(PARITY_WORK)/fault-$$kind.digest || { echo "the stage did not refuse the $$kind fault"; exit 1; }; \
+	  $(PARITY_GRADLE) -PparityArgs="--driver conventional $(PARITY_COMMON) --limit $$stored --tail 0 --work $(PARITY_WORK)/prefix-$$kind --out $(PARITY_WORK)/prefix-$$kind.digest"; \
+	  $(PARITY_GRADLE) -PparityArgs="--compare $(PARITY_WORK)/prefix-$$kind.digest $(PARITY_WORK)/fault-$$kind.digest"; \
+	done
+	$(PARITY_GRADLE) -PparityArgs="--driver conventional $(PARITY_COMMON) --limit $$(( $(RESTART_AT) + 200 )) --tail 100 --work $(PARITY_WORK)/restart-conventional --out $(PARITY_WORK)/restart-conventional.digest"
+	$(PARITY_GRADLE) -PparityArgs="--driver stage $(PARITY_COMMON) --limit $$(( $(RESTART_AT) + 200 )) --tail 100 --restart-after $(RESTART_AT) --work $(PARITY_WORK)/restart-stage --out $(PARITY_WORK)/restart-stage.digest"
+	$(PARITY_GRADLE) -PparityArgs="--compare $(PARITY_WORK)/restart-conventional.digest $(PARITY_WORK)/restart-stage.digest"
 
 publish release deploy materialize:
 	@printf '%s\n' 'SEPARATE_AUTHORITY_REQUIRED' >&2

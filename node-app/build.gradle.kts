@@ -440,6 +440,26 @@ tasks.register<JavaExec>("monitoredSoak") {
     }
 }
 
+// The catch-up parity gate: one driver (conventional, stage or the retired residue path) over the real
+// blocks after a snapshot, on the production composition, or the comparison of two digest files.
+//   gradle :node-app:catchUpParity -PparityArgs="--driver stage --snapshot <dir> --chunks <dir> ..."
+//   gradle :node-app:catchUpParity -PparityArgs="--compare a.digest b.digest"
+// Use `make catch-up-parity`. Opens no network connection.
+tasks.register<JavaExec>("catchUpParity") {
+    group = "verification"
+    description = "Run one driver of the catch-up parity gate, or compare two digests."
+    mainClass.set("com.zw3rk.bean.node.bench.CatchUpParityMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    maxHeapSize = project.findProperty("parityHeap")?.toString() ?: "14g"
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    (System.getProperty("cardano.bean.libsodium.path") ?: resolveLibsodiumPath())?.let {
+        systemProperty("cardano.bean.libsodium.path", it)
+    }
+    if (project.hasProperty("parityArgs")) {
+        args((project.property("parityArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
+    }
+}
+
 // Adoption-latency samples for the multi-peer branch ledger gate. The timing flag is on for this
 // process only. It does not set the gate mode (the main constructs MONITOR) and it does not set
 // any *.blockEnforce or script-plan property.

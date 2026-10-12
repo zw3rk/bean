@@ -111,3 +111,30 @@ make cbor-dataset-check   # run :ledger-conway:cborDatasetTest :ledger-dijkstra:
 
 `CBOR_DATASET_DIR` moves the cache; `-Dcbor.dataset.timeoutMillis=N` sets the per-sample bound
 (default 20000); `make cbor-dataset-baseline` rewrites the acknowledged files (triage commits only).
+
+## Catch-up parity gate
+
+`make catch-up-parity` shows that the settled catch-up stage leaves the node in the state the
+conventional catch-up leaves it in (plan `lode/plan/2026-10-07-fast-sync-node-default.md`, section 5
+and review R4). It is offline: it opens no network connection and fetches nothing.
+
+```
+make catch-up-parity NETWORK=mainnet GENESIS=<mainnet-shelley-genesis.json> \
+  SNAPSHOT=<dir>/ancillary CHUNKS=<dir>/immutable [WORK=<scratch>] [TAIL=1000] [ROLLBACK=1100] [LIMIT=0]
+make catch-up-parity-variants ...   # body fault, KES fault, kill-and-resume (same variables)
+```
+
+Each driver boots the production composition from the snapshot (settled bracket, ledger
+checkpointer and pulser sidecar included) and feeds it the real blocks after the snapshot point:
+the conventional driver through the follower's checks and the follow sink, the stage driver through
+`SettledCatchUpStore` over the core sink up to the handoff block, then the stage's nonce checkpoint.
+Both then apply the last `TAIL` blocks with the follow sink, and roll back `ROLLBACK` blocks
+(deeper than `TAIL`, so into the stage's span) and re-apply them. Digests (chain, UTxO, stake and
+governance, Praos checkpoint, settled ledger checkpoint, pulser sidecar) are written to
+`$WORK/conventional.digest` and `$WORK/stage.digest` and compared. The run times are in the
+`time.*` lines of the digests. The whole live UTxO set is scanned once, at the end (minutes of CPU
+on mainnet); `--no-utxo-scan` on the Gradle task skips it. The retired residue path is reachable
+only as `--driver residue` and is expected to FAIL the comparison.
+
+Data: a Mithril ancillary extract (`ledger/<slot>/{state,tables}`) and the immutable chunks that
+follow its slot, for example `bean-agent-work/grok/data/mw2/mainnet-e658-i9223` (epoch 658 into 659).
