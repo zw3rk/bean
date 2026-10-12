@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.relay.NodeAppLoopbackBind;
 import com.zw3rk.bean.node.n2n.PeerEndpoint;
 import com.zw3rk.bean.node.sync.FastSyncTestSupport.Chain;
 import com.zw3rk.bean.node.sync.FastSyncTestSupport.Peer;
@@ -99,7 +100,7 @@ final class Regression_fs_w4_settled_catch_up_closed_pool {
       try (Peer peer = new Peer(db, chain, false)) {
         SlowStore store = new SlowStore(chain.points().get(0));
         List<FromGenesisSync.Peer> peers =
-            List.of(new FromGenesisSync.Peer("localhost", peer.port()));
+            List.of(new FromGenesisSync.Peer(NodeAppLoopbackBind.host(), peer.port()));
         FromGenesisSync sync =
             viaStageEngine
                 ? new TurboResidueCatchUp(

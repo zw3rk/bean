@@ -26,6 +26,7 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.peerselection.PeerSharingDiscovery;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
+import com.zw3rk.bean.network.protocols.relay.NodeAppLoopbackBind;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import java.io.IOException;
 import java.util.List;
@@ -91,7 +92,7 @@ final class MuxPeerSharingQuerierTest {
   @Test
   @Timeout(20)
   void queriesAServingRelayOverRealTcp() throws IOException {
-    sharing = new RelayServer(0, MAGIC, emptyReader());
+    sharing = NodeAppLoopbackBind.relay(MAGIC, emptyReader());
     sharing.servePeerSharing(n -> List.of(SERVED)); // advertise + serve one public peer
     sharing.start();
 
@@ -106,7 +107,8 @@ final class MuxPeerSharingQuerierTest {
   @Test
   @Timeout(20)
   void reportsUnwillingForARelayThatDoesNotAdvertise() throws IOException {
-    notSharing = new RelayServer(0, MAGIC, emptyReader()); // no servePeerSharing → advertises off
+    // no servePeerSharing → advertises off
+    notSharing = NodeAppLoopbackBind.relay(MAGIC, emptyReader());
     notSharing.start();
 
     PeerAddress relayAddr = new PeerAddress.Ipv4(0x7F000001L, notSharing.port());
@@ -134,7 +136,7 @@ final class MuxPeerSharingQuerierTest {
   @Test
   @Timeout(25)
   void discoveryGrowsItsPoolFromAServingRelay() throws IOException {
-    sharing = new RelayServer(0, MAGIC, emptyReader());
+    sharing = NodeAppLoopbackBind.relay(MAGIC, emptyReader());
     sharing.servePeerSharing(n -> List.of(SERVED));
     sharing.start();
 

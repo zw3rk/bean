@@ -29,6 +29,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.relay.NodeAppLoopbackBind;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.storage.ChainDb;
 import java.net.ServerSocket;
@@ -116,7 +117,7 @@ final class FastSyncTestSupport {
     private final AtomicBoolean running = new AtomicBoolean(true);
 
     Peer(ChainDb chain, Chain wire, boolean stall) throws Exception {
-      this.serverSocket = new ServerSocket(0);
+      this.serverSocket = NodeAppLoopbackBind.serverSocket();
       this.chain = chain;
       this.orderedPoints = wire.points();
       this.blockByPoint = wire.blocks();
@@ -129,7 +130,7 @@ final class FastSyncTestSupport {
     }
 
     String hostPort() {
-      return "localhost:" + port();
+      return NodeAppLoopbackBind.host() + ":" + port();
     }
 
     private void acceptLoop() {

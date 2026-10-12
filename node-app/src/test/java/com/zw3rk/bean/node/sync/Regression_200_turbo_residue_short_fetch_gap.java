@@ -34,6 +34,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.relay.NodeAppLoopbackBind;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.ChainDb;
@@ -232,7 +233,7 @@ final class Regression_200_turbo_residue_short_fetch_gap {
         // A single peer, unit=4, 2 fetch connections; it short/empty-serves the first ranges.
         TurboResidueCatchUp.Config cfg =
             new TurboResidueCatchUp.Config(
-                List.of(new FromGenesisSync.Peer("localhost", peer.port())),
+                List.of(new FromGenesisSync.Peer(NodeAppLoopbackBind.host(), peer.port())),
                 MAGIC,
                 21600,
                 unit,
@@ -287,7 +288,7 @@ final class Regression_200_turbo_residue_short_fetch_gap {
     MockResidueUpstream(
         ChainDb serverChain, List<Point> orderedPoints, Map<Point, byte[]> eraBlockByPoint)
         throws Exception {
-      this.serverSocket = new ServerSocket(0);
+      this.serverSocket = NodeAppLoopbackBind.serverSocket();
       this.reader = new ChainDbChainReader(serverChain);
       this.orderedPoints = orderedPoints;
       this.eraBlockByPoint = eraBlockByPoint;

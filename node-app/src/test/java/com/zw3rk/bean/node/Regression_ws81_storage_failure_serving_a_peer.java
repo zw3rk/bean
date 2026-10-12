@@ -39,6 +39,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQuery;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryServer;
+import com.zw3rk.bean.network.protocols.relay.NodeAppLoopbackBind;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
 import com.zw3rk.bean.storage.BloomFilter;
@@ -48,7 +49,6 @@ import com.zw3rk.bean.storage.StorageException;
 import com.zw3rk.bean.storage.StorageFailures;
 import java.io.IOException;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
@@ -145,7 +145,7 @@ final class Regression_ws81_storage_failure_serving_a_peer {
 
   private static Mux dialAndHandshake(RelayServer relay) throws IOException {
     Socket socket = new Socket();
-    socket.connect(new InetSocketAddress("localhost", relay.port()), 5000);
+    socket.connect(NodeAppLoopbackBind.address(relay.port()), 5000);
     Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
     mux.start();
     assertInstanceOf(
@@ -158,7 +158,7 @@ final class Regression_ws81_storage_failure_serving_a_peer {
   @Test
   @Timeout(30)
   void aStorageFailureServingChainSyncHaltsTheNode() throws Exception {
-    try (RelayServer relay = new RelayServer(0, MAGIC, failingStore())) {
+    try (RelayServer relay = NodeAppLoopbackBind.relay(MAGIC, failingStore())) {
       relay.start();
       Mux client = dialAndHandshake(relay);
       Thread.ofVirtual()
@@ -179,7 +179,7 @@ final class Regression_ws81_storage_failure_serving_a_peer {
   @Test
   @Timeout(30)
   void aStorageFailureServingBlockFetchHaltsTheNode() throws Exception {
-    try (RelayServer relay = new RelayServer(0, MAGIC, failingStore())) {
+    try (RelayServer relay = NodeAppLoopbackBind.relay(MAGIC, failingStore())) {
       relay.start();
       Mux client = dialAndHandshake(relay);
       Thread.ofVirtual()
@@ -273,7 +273,7 @@ final class Regression_ws81_storage_failure_serving_a_peer {
             return Optional.empty();
           }
         };
-    try (RelayServer relay = new RelayServer(0, MAGIC, buggy)) {
+    try (RelayServer relay = NodeAppLoopbackBind.relay(MAGIC, buggy)) {
       relay.start();
       Mux client = dialAndHandshake(relay);
       Thread.ofVirtual()

@@ -36,12 +36,12 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.handshake.NodeToClientHandshake;
 import com.zw3rk.bean.network.protocols.localtxsubmission.LocalTxSubmission;
+import com.zw3rk.bean.network.protocols.relay.NodeAppLoopbackBind;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.localclient.GenTx;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.StandardProtocolFamily;
@@ -197,8 +197,7 @@ final class Regression_ws81_shared_state_on_peer_threads {
   void anErrorTearingDownAnInboundConnectionStillReleasesItsSlot() throws Exception {
     long before = PeerThreadFailures.shared().failures("relay-connection");
     try (RelayServer relay =
-        new RelayServer(
-            0,
+        NodeAppLoopbackBind.relay(
             MAGIC,
             emptyReader(),
             null,
@@ -230,7 +229,7 @@ final class Regression_ws81_shared_state_on_peer_threads {
   @Timeout(30)
   void aDialThatFailsAfterRegisteringLeavesNoConsumerBehind() throws Exception {
     ConsumerRegistry consumers = new ConsumerRegistry();
-    try (ServerSocket upstream = new ServerSocket(0)) {
+    try (ServerSocket upstream = NodeAppLoopbackBind.serverSocket()) {
       Thread.ofVirtual()
           .start(
               () -> {
@@ -253,7 +252,8 @@ final class Regression_ws81_shared_state_on_peer_threads {
               DiffusionObserver.NOOP,
               consumers);
       assertThrows(
-          RuntimeException.class, () -> factory.connect("localhost:" + upstream.getLocalPort()));
+          RuntimeException.class,
+          () -> factory.connect(NodeAppLoopbackBind.host() + ":" + upstream.getLocalPort()));
       assertEquals(0, consumers.size(), "the failed dial left no consumer registered");
     }
   }
@@ -266,7 +266,7 @@ final class Regression_ws81_shared_state_on_peer_threads {
 
   private static Mux dialAndHandshake(int port) throws IOException {
     Socket socket = new Socket();
-    socket.connect(new InetSocketAddress("localhost", port), 5000);
+    socket.connect(NodeAppLoopbackBind.address(port), 5000);
     Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
     mux.start();
     assertInstanceOf(

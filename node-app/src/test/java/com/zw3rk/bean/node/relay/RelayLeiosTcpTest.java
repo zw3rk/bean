@@ -30,11 +30,11 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.network.protocols.relay.NodeAppLoopbackBind;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.file.Path;
 import java.util.List;
@@ -84,11 +84,11 @@ final class RelayLeiosTcpTest {
 
     ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2);
     try (RelayServer relay =
-        new RelayServer(0, MAGIC, new ChainDbChainReader(chainDb)).leiosRelay(store)) {
+        NodeAppLoopbackBind.relay(MAGIC, new ChainDbChainReader(chainDb)).leiosRelay(store)) {
       relay.start();
 
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("localhost", relay.port()), 5000);
+        socket.connect(NodeAppLoopbackBind.address(relay.port()), 5000);
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         mux.start();
 

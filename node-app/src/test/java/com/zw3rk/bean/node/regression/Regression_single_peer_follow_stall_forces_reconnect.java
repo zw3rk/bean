@@ -27,6 +27,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.relay.NodeAppLoopbackBind;
 import com.zw3rk.bean.node.FollowParams;
 import com.zw3rk.bean.node.NodeFollower;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
@@ -100,7 +101,7 @@ final class Regression_single_peer_follow_stall_forces_reconnect {
     private final AtomicBoolean running = new AtomicBoolean(true);
 
     KeepAliveOnlySilentUpstream(ChainDb serverChain) throws Exception {
-      this.serverSocket = new ServerSocket(0);
+      this.serverSocket = NodeAppLoopbackBind.serverSocket();
       this.reader = new ChainDbChainReader(serverChain);
       Thread.ofVirtual().name("silent-upstream-accept").start(this::acceptLoop);
     }
@@ -199,7 +200,7 @@ final class Regression_single_peer_follow_stall_forces_reconnect {
                   () ->
                       NodeFollower.follow(
                           FollowParams.builder(
-                                  "localhost",
+                                  NodeAppLoopbackBind.host(),
                                   upstream.port(),
                                   MAGIC,
                                   clientChain,

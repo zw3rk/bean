@@ -29,6 +29,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.relay.NodeAppLoopbackBind;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.ConsumerRegistry;
 import com.zw3rk.bean.node.ConsumerTrackingChainReader;
@@ -36,7 +37,6 @@ import com.zw3rk.bean.node.DiffusionObserver;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -95,8 +95,7 @@ final class ConsumerObservabilityTcpTest {
     // The relay registers/unregisters each connection by its session id and wraps the reader so the
     // per-connection activity (RequestNext / park / served) flows into the registry.
     try (RelayServer relay =
-        new RelayServer(
-            0,
+        NodeAppLoopbackBind.relay(
             MAGIC,
             new ChainDbChainReader(chainDb),
             null,
@@ -108,7 +107,7 @@ final class ConsumerObservabilityTcpTest {
       relay.start();
 
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("localhost", relay.port()), 5000);
+        socket.connect(NodeAppLoopbackBind.address(relay.port()), 5000);
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         mux.start();
         HandshakeResult handshake =

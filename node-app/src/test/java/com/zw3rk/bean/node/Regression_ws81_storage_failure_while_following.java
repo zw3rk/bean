@@ -45,6 +45,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.network.protocols.relay.NodeAppLoopbackBind;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.CollateralFeeStore;
@@ -181,7 +182,12 @@ final class Regression_ws81_storage_failure_while_following {
       try (Upstream upstream = new Upstream(serverChain)) {
         FollowParams params =
             FollowParams.builder(
-                    "localhost", upstream.port(), MAGIC, clientChain, running::get, 200)
+                    NodeAppLoopbackBind.host(),
+                    upstream.port(),
+                    MAGIC,
+                    clientChain,
+                    running::get,
+                    200)
                 .withLedger(FAILING_SINK)
                 .withDumpDir(dir.resolve("dump"))
                 .build();
@@ -432,7 +438,7 @@ final class Regression_ws81_storage_failure_while_following {
     private final AtomicBoolean running = new AtomicBoolean(true);
 
     Upstream(ChainDb chain) throws IOException {
-      this.serverSocket = new ServerSocket(0);
+      this.serverSocket = NodeAppLoopbackBind.serverSocket();
       this.reader = new ChainDbChainReader(chain);
       Thread.ofVirtual().start(this::acceptLoop);
     }

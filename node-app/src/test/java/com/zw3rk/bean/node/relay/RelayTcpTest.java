@@ -30,11 +30,11 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.relay.NodeAppLoopbackBind;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.file.Path;
 import java.util.List;
@@ -79,11 +79,11 @@ final class RelayTcpTest {
       chainDb.addBlock(new ChainDb.Block(i, 100L * i, hash(i), prev, header(i), body(i)));
     }
 
-    try (RelayServer relay = new RelayServer(0, MAGIC, new ChainDbChainReader(chainDb))) {
+    try (RelayServer relay = NodeAppLoopbackBind.relay(MAGIC, new ChainDbChainReader(chainDb))) {
       relay.start();
 
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("localhost", relay.port()), 5000);
+        socket.connect(NodeAppLoopbackBind.address(relay.port()), 5000);
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         mux.start();
 

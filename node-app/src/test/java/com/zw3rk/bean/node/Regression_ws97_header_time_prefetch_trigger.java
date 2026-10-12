@@ -31,6 +31,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.relay.NodeAppLoopbackBind;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -108,7 +109,12 @@ final class Regression_ws97_header_time_prefetch_trigger {
       try (Upstream upstream = new Upstream(serverChain)) {
         FollowParams params =
             FollowParams.builder(
-                    "localhost", upstream.port(), MAGIC, clientChain, running::get, 200)
+                    NodeAppLoopbackBind.host(),
+                    upstream.port(),
+                    MAGIC,
+                    clientChain,
+                    running::get,
+                    200)
                 .withFallbackStart(Point.ORIGIN)
                 .withDumpDir(dir.resolve("dump"))
                 .withClosurePrefetcher(
@@ -154,7 +160,7 @@ final class Regression_ws97_header_time_prefetch_trigger {
     private final AtomicBoolean running = new AtomicBoolean(true);
 
     Upstream(ChainDb chain) throws Exception {
-      this.serverSocket = new ServerSocket(0);
+      this.serverSocket = NodeAppLoopbackBind.serverSocket();
       // relayBackfill=true: this synthetic test chain does not hold genesis (it starts at block
       // 1 with a dummy prevHash), so an origin sync would be refused under the ADR-0020-strict
       // public-reader default. This is a unit-test fixture, not a public untrusted reader.

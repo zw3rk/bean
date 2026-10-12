@@ -24,6 +24,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.network.protocols.relay.NodeAppLoopbackBind;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -83,7 +84,7 @@ final class LeiosEbFetchDedicatedTcpTest {
     AtomicBoolean running = new AtomicBoolean(true);
     Thread follower = null;
     try (RelayServer relay =
-        new RelayServer(0, MAGIC, new ChainDbChainReader(chainDb)).leiosRelay(serverStore)) {
+        NodeAppLoopbackBind.relay(MAGIC, new ChainDbChainReader(chainDb)).leiosRelay(serverStore)) {
       relay.start();
 
       // The producer opens this on its own virtual thread (FullNodeMain), separate from chain-sync.
@@ -93,7 +94,11 @@ final class LeiosEbFetchDedicatedTcpTest {
               .start(
                   () ->
                       LeiosEbFollower.follow(
-                          "localhost", relay.port(), MAGIC, clientStore, running::get));
+                          NodeAppLoopbackBind.host(),
+                          relay.port(),
+                          MAGIC,
+                          clientStore,
+                          running::get));
 
       // Poll until the dedicated follow has fetched + hash-verified + stored the EB AND its full
       // tx closure (the WP4 proactive pull lands them via putTxs), bounded by the @Timeout.
@@ -144,11 +149,12 @@ final class LeiosEbFetchDedicatedTcpTest {
     ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2);
     LeiosRelayStore clientStore = new LeiosRelayStore();
     try (RelayServer relay =
-        new RelayServer(0, MAGIC, new ChainDbChainReader(chainDb)).leiosRelay(serverStore)) {
+        NodeAppLoopbackBind.relay(MAGIC, new ChainDbChainReader(chainDb)).leiosRelay(serverStore)) {
       relay.start();
 
       assertTrue(
-          LeiosEbFollower.fetchClosure("localhost", relay.port(), MAGIC, point, clientStore),
+          LeiosEbFollower.fetchClosure(
+              NodeAppLoopbackBind.host(), relay.port(), MAGIC, point, clientStore),
           "the targeted fetch pulls the EB + closure on demand");
       assertTrue(clientStore.hasTxs(point), "deposited at the standard populate point");
       assertArrayEquals(
@@ -157,7 +163,8 @@ final class LeiosEbFetchDedicatedTcpTest {
       // A point the peer does not serve fails CLEANLY (false — the caller banners + continues).
       DemoPoint unknown = new DemoPoint(999_999, h(9));
       assertTrue(
-          !LeiosEbFollower.fetchClosure("localhost", relay.port(), MAGIC, unknown, clientStore),
+          !LeiosEbFollower.fetchClosure(
+              NodeAppLoopbackBind.host(), relay.port(), MAGIC, unknown, clientStore),
           "an unserved EB fails the fetch without throwing");
     } finally {
       chainDb.close();

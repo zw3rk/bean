@@ -35,6 +35,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.relay.NodeAppLoopbackBind;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -160,7 +161,12 @@ final class Regression_ws81_single_peer_body_check_is_per_connection {
       try (Upstream upstream = new Upstream(serverChain)) {
         FollowParams params =
             FollowParams.builder(
-                    "localhost", upstream.port(), MAGIC, clientChain, running::get, 200)
+                    NodeAppLoopbackBind.host(),
+                    upstream.port(),
+                    MAGIC,
+                    clientChain,
+                    running::get,
+                    200)
                 .withFallbackStart(Point.ORIGIN)
                 .withDumpDir(dir.resolve("dump"))
                 .build();
@@ -211,7 +217,7 @@ final class Regression_ws81_single_peer_body_check_is_per_connection {
     private final AtomicBoolean running = new AtomicBoolean(true);
 
     Upstream(ChainDb chain) throws Exception {
-      this.serverSocket = new ServerSocket(0);
+      this.serverSocket = NodeAppLoopbackBind.serverSocket();
       this.reader = new ChainDbChainReader(chain);
       Thread.ofVirtual().name("ws81-upstream-accept").start(this::acceptLoop);
     }

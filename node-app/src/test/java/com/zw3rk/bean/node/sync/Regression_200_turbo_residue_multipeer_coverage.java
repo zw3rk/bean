@@ -34,6 +34,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.relay.NodeAppLoopbackBind;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.ChainDb;
@@ -144,9 +145,9 @@ final class Regression_200_turbo_residue_multipeer_coverage {
         TurboResidueCatchUp.Config cfg =
             new TurboResidueCatchUp.Config(
                 List.of(
-                    new FromGenesisSync.Peer("localhost", peerA.port()),
-                    new FromGenesisSync.Peer("localhost", peerB.port()),
-                    new FromGenesisSync.Peer("localhost", peerC.port())),
+                    new FromGenesisSync.Peer(NodeAppLoopbackBind.host(), peerA.port()),
+                    new FromGenesisSync.Peer(NodeAppLoopbackBind.host(), peerB.port()),
+                    new FromGenesisSync.Peer(NodeAppLoopbackBind.host(), peerC.port())),
                 MAGIC, 21600, unit, 6, k, 8);
         TurboResidueCatchUp.Result result = new TurboResidueCatchUp(cfg).run(store, snapshotPoint);
 
@@ -201,7 +202,7 @@ final class Regression_200_turbo_residue_multipeer_coverage {
     private final AtomicInteger dropsForced = new AtomicInteger();
 
     Peer(ChainDb chain, Chain wire, int dropEvery) throws Exception {
-      this.serverSocket = new ServerSocket(0);
+      this.serverSocket = NodeAppLoopbackBind.serverSocket();
       this.chain = chain;
       this.orderedPoints = wire.points();
       this.blockByPoint = wire.blocks();
