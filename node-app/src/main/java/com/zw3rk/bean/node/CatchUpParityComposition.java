@@ -61,6 +61,7 @@ public final class CatchUpParityComposition implements AutoCloseable {
   private final PeerSelectionStage.PeerSelection peerSelection;
   private final NodeToClientServer localClient;
   private boolean closed;
+  private volatile PeerHeaderValidator headerValidator;
 
   private CatchUpParityComposition(
       BootConfigStage.BootConfig bootConfig,
@@ -259,8 +260,33 @@ public final class CatchUpParityComposition implements AutoCloseable {
         production.liveEpochNonce(),
         new SettledDistributionCache(ledgerContext.ledgerStateTracker()),
         localServices.snapshotQueryState(),
-        bootConfig.shelleyGenesis());
+        bootConfig.shelleyGenesis(),
+        bootConfig.vrfKeyBinding(),
+        v -> headerValidator = v);
   }
+
+  /**
+   * The Praos nonce state of the header validator the checks of {@link #stageDeps} use: the
+   * follower's own reference for the nonce handoff. Empty before {@code stageDeps} was called.
+   */
+  public Optional<NonceTuple> headerNonce() {
+    PeerHeaderValidator v = headerValidator;
+    return v == null
+        ? Optional.empty()
+        : Optional.of(
+            new NonceTuple(
+                v.currentEpoch(), v.lastFoldedSlot(), v.praosNonces(), v.opcertCountersSnapshot()));
+  }
+
+  /**
+   * A header validator's nonce state: epoch, slot of the last folded header, the five nonces and
+   * the op-cert counters.
+   */
+  public record NonceTuple(
+      long epoch,
+      long lastFoldedSlot,
+      com.zw3rk.bean.ledger.conway.PraosNonces nonces,
+      java.util.Map<String, Long> opcert) {}
 
   /**
    * The settled Praos nonce checkpointer of the multi-peer follow ({@link

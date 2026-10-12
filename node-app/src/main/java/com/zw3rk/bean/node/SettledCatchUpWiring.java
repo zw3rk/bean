@@ -173,6 +173,52 @@ public final class SettledCatchUpWiring {
       SnapshotNodeQueryState snapshotQueryState,
       Optional<ShelleyGenesis> shelleyGenesis,
       com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding) {
+    return multiPeer(
+        peers,
+        target,
+        network,
+        snapshotStateBytes,
+        snapshotPoint,
+        praos,
+        chainDb,
+        dbDir,
+        coreSink,
+        blockValidator,
+        ancestors,
+        producing,
+        running,
+        liveEpochNonce,
+        liveDistribution,
+        snapshotQueryState,
+        shelleyGenesis,
+        vrfKeyBinding,
+        v -> {});
+  }
+
+  /**
+   * As above, and {@code validatorObserver} is handed the header validator the stage's checks use:
+   * the parity harness digests its nonce tuple. The node passes none.
+   */
+  static SettledCatchUpBoot.Deps multiPeer(
+      List<String> peers,
+      NetworkTarget target,
+      String network,
+      byte[] snapshotStateBytes,
+      Point snapshotPoint,
+      PraosParams praos,
+      ChainDb chainDb,
+      Path dbDir,
+      BlockSink coreSink,
+      BlockValidator blockValidator,
+      AnchoredBranchLedger ancestors,
+      boolean producing,
+      BooleanSupplier running,
+      LiveEpochNonce liveEpochNonce,
+      PoolDistributionSource liveDistribution,
+      SnapshotNodeQueryState snapshotQueryState,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding,
+      java.util.function.Consumer<PeerHeaderValidator> validatorObserver) {
     if (snapshotStateBytes == null || coreSink == null) {
       return null; // not a snapshot boot, or no composed core sink to fold through
     }
@@ -194,6 +240,7 @@ public final class SettledCatchUpWiring {
                 vrfKeyBinding)
             .get();
     foldStoredChain(validator, chainDb, seed.seedPoint(), snapshotPoint);
+    validatorObserver.accept(validator);
     SettledCatchUpStore.HeaderCheck headerCheck =
         header -> {
           if (!validator.verify(header)) {
