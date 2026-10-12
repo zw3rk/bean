@@ -211,9 +211,9 @@ At the handoff block H (the last stored block, at or below quorum tip − k):
 | Composed sink | `appliedPoint()` = H for every sub-sink | store and apply move together per block; the stage asserts it and aborts loudly otherwise |
 | UTxO | the multi-fork sink holds the span; the periodic `persistUpTo(durable slot)` folds it as during any follow (`N/BootServices.java:244-246`, `N/ServeStage.java:225-228`) | same sink |
 | Stake snapshots mark / set / go, rewards, pots, governance, enactors, pulser freeze, collateral records | equal to a conventional fold | same sink; proven by the parity gate (section 5) |
-| Nonce, multi-peer | a `PraosNonceCheckpoint` at H with the nonce tuple, the epoch and the opcert counters; the candidate freezes at ⌈4k/f⌉ from genesis (`N/sync/TurboResidueBoot.java:278`) | `TurboResidueNonceCheckpoint.writeAtHandoff` re-folds from disk; the stage also compares it with its validating validator and refuses the write on a difference. `followMultiPeer` seeds every validator from it (`N/MultiPeerFollowBoot.java:191-225`). |
+| Nonce, multi-peer | a `PraosNonceCheckpoint` at H with the nonce tuple, the epoch and the opcert counters; the candidate freezes at ⌈4k/f⌉ from genesis (`N/sync/TurboResidueBoot.java:278`). It seeds the per-peer validators and nothing else: H is k blocks above the settled tip, so it is not the seed of the settled nonce checkpointer (corrected 2026-10-13, FS-W4b; see "The nonce file and a restart" below) | `TurboResidueNonceCheckpoint.writeAtHandoff` re-folds from disk; the stage also compares it with its validating validator and refuses the write on a difference. `followMultiPeer` seeds every validator from it (`MultiPeerFollowBoot.snapshotSeed`). The settled nonce checkpointer gets its own seed, taken by `FollowStage` before the stage runs (`MultiPeerFollowBoot.settledSeed`: a checkpoint at or below the settled tip, else the snapshot); its first tick after the handoff rewrites the file at the settled tip. |
 | Nonce, single-peer | the `HeaderMonitor` stands at H | folded per header; idempotent per slot (`N/HeaderMonitor.java:160`) |
-| Checkpoints | UTxO overlay checkpoint and ledger checkpoint follow the sink | the settled bracket is inside the core sink (`N/FollowSinkStage.java:118-126`) |
+| Checkpoints | the UTxO overlay checkpoint follows the sink. The settled nonce checkpoint, the settled ledger checkpoint and the pulser sidecar stand at the settled tip (H − k at the handoff) from the first checkpointer ticks after the handoff (nonce 15 s, ledger 60 s), as on a node that caught up conventionally. During the stage itself none of the three is written (corrected 2026-10-13, FS-W4b: this row said "follow the sink", which was true for the fold and false for the write for k blocks after H) | the settled bracket is inside the core sink (`N/FollowSinkStage.java:118-126`), so the settled pair folds the stage's blocks; the ledger checkpointer writes only when the nonce file names its own settled point (`SettledLedgerCheckpointer.advanceBounded`), which the row above now provides. Proven by the parity gate with the settled digest on and the stage's real handoff writer (`Regression_fs_w3_parity_harness_settled_handoff`; the real mainnet span). |
 | Census | counts every drop of the span | the tracker folds the span |
 | Forge readiness | no forge during the stage | the tip is more than 45 slots behind wall clock (`N/ForgeSyncGate.java:93`, `--forge-max-slots-behind 45`); the producer starts before the follow stage (`N/FullNodeMain.java:471-493`) |
 
@@ -222,6 +222,28 @@ At the handoff block H (the last stored block, at or below quorum tip − k):
   (`ResidueLedgerStore.java:139-147`; pass budget from the durable tip,
   `N/sync/TurboResidueCatchUp.java` `storeHeight` / `passBudget`). No own recovery code. A crash
   before the checkpoint write leaves the older checkpoint or the snapshot seed, as after any crash.
+- **The nonce file and a restart (FS-W4b, 2026-10-13).** There is one `praos-nonce` file. What it
+  names, and what a restart does with it:
+
+  | Moment | The file names | A restart seeds the per-peer validators from |
+  |---|---|---|
+  | before and during the stage | what the last run left: nothing, or a checkpoint at a settled tip (a block of the immutable store). The stage writes only at the handoff, and the settled checkpointer's thread starts after it | the snapshot, or that checkpoint. A kill leaves the store at its immutable tip, which is at or above a settled checkpoint |
+  | at the handoff, until the first tick of the settled checkpointer (it runs as soon as `followMultiPeer` has taken the validators' seed) | H, the chain tip, k blocks above the settled tip, with the state the stage compared with its validating validator | clean stop: the volatile part of the store is kept, the tip is H, the file is honoured (on the chain, not above the tip). Kill: the store comes back k blocks below H, the file is above the tip and is NOT honoured (`FullNodeMain.resumableCheckpoint`, one WARNING); the validators seed from the snapshot and fast-forward over the stored chain, and the stage runs again |
+  | after the first tick | the settled tip, and from then on always a block of the immutable store | that block: on the stored chain and at or below the recovered tip after a clean stop and after a kill. The headers above it were checked with the follower's validator before they were stored |
+
+  In the running node the validators keep the seed at H they took after the stage; the rewrite of
+  the file does not touch them. The settled checkpointer never takes a checkpoint above the settled
+  tip as its seed when a fold from the snapshot covers the stored chain (the boot stands at the
+  snapshot's own point, and the store is empty, holds the snapshot's block, or starts right after
+  it): it folds from the snapshot and writes at the settled tip on its first tick, also on the
+  restart of the second row. Otherwise that checkpoint stays its seed and one WARNING says so. R2 holds
+  for that write: every stored block was confirmed by (slot, hash) with a strict majority before
+  the stage stored it, and the settled tip is a stored block. R1 is not touched: the forge gate's
+  network-tip seam is as before. Not closed: a store that does not reach back to the snapshot
+  (seeded from an older checkpoint) loses that checkpoint's file at the handoff; a kill between
+  the handoff and the first tick then leaves a file above the recovered tip and no state to fold
+  from, and the follower refuses to start (the #78 seed-gap guard, loud). Before FS-W4b that
+  window was k blocks long; it is now the moment between the handoff and the first tick.
 - **Rollback near the handoff.** The stage stops k blocks below the quorum tip. The last k stored
   blocks stay in the ChainDb's volatile part and in the sinks' volatile layers and undo frames, so
   a follower rollback up to k deep into the stored span runs normally (read, not probed; W4 has
