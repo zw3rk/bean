@@ -37,7 +37,7 @@ import java.util.List;
  *   run:      --driver conventional|stage|residue --snapshot DIR --chunks DIR --network NAME
  *             --work DIR --out FILE [--tail N] [--rollback N] [--limit N] [--batch N]
  *             [--fault body@I|kes@I] [--restart-after N] [--no-checks] [--no-settled]
- *             [--no-utxo-scan] [--shelley-genesis FILE]
+ *             [--no-utxo-scan] [--no-handoff] [--shelley-genesis FILE]
  *   compare:  --compare FILE_A FILE_B     (exit 0 when every compared item is equal)
  * </pre>
  *
@@ -90,6 +90,7 @@ public final class CatchUpParityMain {
     boolean checks = true;
     boolean settled = true;
     boolean scan = true;
+    boolean handoff = true;
     CatchUpParityRun.Fault fault = CatchUpParityRun.Fault.NONE;
     int faultAt = 0;
     for (int i = 0; i < args.length; i++) {
@@ -110,6 +111,7 @@ public final class CatchUpParityMain {
         case "--no-checks" -> checks = false;
         case "--no-settled" -> settled = false;
         case "--no-utxo-scan" -> scan = false;
+        case "--no-handoff" -> handoff = false;
         case "--fault" -> {
           String[] spec = args[++i].split("@");
           fault = CatchUpParityRun.Fault.valueOf(spec[0].toUpperCase(java.util.Locale.ROOT));
@@ -177,7 +179,8 @@ public final class CatchUpParityMain {
             faultAt,
             restartAfter,
             settled,
-            scan);
+            scan,
+            handoff);
     CatchUpParityRun.Outcome outcome =
         CatchUpParityRun.run(
             () -> {

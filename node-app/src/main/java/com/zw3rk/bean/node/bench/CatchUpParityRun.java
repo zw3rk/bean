@@ -91,6 +91,8 @@ public final class CatchUpParityRun {
    * @param restartAfter stage only: close and re-boot the composition after this many stored blocks
    *     (the kill-and-resume variant), then continue; 0 skips the variant
    * @param settledDigest take the settled checkpoint and pulser sidecar items at H and at the end
+   * @param handoff write the stage's nonce checkpoint at the handoff block (the expected side of a
+   *     fault comparison, which models the node before the bad block, has none)
    * @param utxoScan scan the whole live UTxO set once, at the end (minutes on mainnet); the touched
    *     set is digested at every point either way
    */
@@ -105,7 +107,8 @@ public final class CatchUpParityRun {
       int faultAt,
       int restartAfter,
       boolean settledDigest,
-      boolean utxoScan) {
+      boolean utxoScan,
+      boolean handoff) {
 
     public Plan {
       if (tail < 0 || rollback < 0 || batch < 1) {
@@ -115,7 +118,8 @@ public final class CatchUpParityRun {
     }
 
     public static Plan of(Driver driver, boolean fullChecks, int tail, int rollback) {
-      return new Plan(driver, fullChecks, tail, rollback, 100, 0, Fault.NONE, 0, 0, false, true);
+      return new Plan(
+          driver, fullChecks, tail, rollback, 100, 0, Fault.NONE, 0, 0, false, true, true);
     }
 
     public Plan withFault(Fault f, int at) {
@@ -130,7 +134,8 @@ public final class CatchUpParityRun {
           at,
           restartAfter,
           settledDigest,
-          utxoScan);
+          utxoScan,
+          handoff);
     }
 
     public Plan withLimit(int n) {
@@ -145,7 +150,8 @@ public final class CatchUpParityRun {
           faultAt,
           restartAfter,
           settledDigest,
-          utxoScan);
+          utxoScan,
+          handoff);
     }
 
     public Plan withRestartAfter(int n) {
@@ -160,7 +166,8 @@ public final class CatchUpParityRun {
           faultAt,
           n,
           settledDigest,
-          utxoScan);
+          utxoScan,
+          handoff);
     }
 
     public Plan withSettledDigest(boolean on) {
@@ -175,7 +182,8 @@ public final class CatchUpParityRun {
           faultAt,
           restartAfter,
           on,
-          utxoScan);
+          utxoScan,
+          handoff);
     }
 
     public Plan withUtxoScan(boolean on) {
@@ -190,6 +198,23 @@ public final class CatchUpParityRun {
           faultAt,
           restartAfter,
           settledDigest,
+          on,
+          handoff);
+    }
+
+    public Plan withHandoff(boolean on) {
+      return new Plan(
+          driver,
+          fullChecks,
+          tail,
+          rollback,
+          batch,
+          limit,
+          fault,
+          faultAt,
+          restartAfter,
+          settledDigest,
+          utxoScan,
           on);
     }
 
@@ -205,7 +230,8 @@ public final class CatchUpParityRun {
           faultAt,
           restartAfter,
           settledDigest,
-          utxoScan);
+          utxoScan,
+          handoff);
     }
   }
 
@@ -299,7 +325,18 @@ public final class CatchUpParityRun {
                 : input);
     int n = blocks.size();
     if (plan.fault() != Fault.NONE) {
-      blocks.set(plan.faultAt(), tampered(blocks.get(plan.faultAt())));
+      // The first block at or after faultAt that can carry the fault (an empty block has no body
+      // bytes to change).
+      int at = plan.faultAt();
+      byte[] bad;
+      while ((bad = tamper(blocks.get(at))) == null) {
+        if (++at >= n) {
+          throw new IllegalArgumentException(
+              "no block from " + plan.faultAt() + " can carry a fault");
+        }
+      }
+      blocks.set(at, bad);
+      out.put("run.faultAt", at);
     }
     int tail = Math.min(plan.tail(), n);
     int h = n - tail; // blocks [0, h) are the settled span, (h-1) is H
@@ -308,10 +345,16 @@ public final class CatchUpParityRun {
     long stored = 0;
     Phase phase = Phase.SETTLED;
     try {
+      long settledStart = System.nanoTime();
       refusal = driveSettled(blocks, h);
+      out.put("time.phase.settledSpan", (System.nanoTime() - settledStart) / 1_000_000L);
       stored = resumeIndex(blocks);
       boolean complete = refusal == null;
-      if (complete && h > 0 && plan.fullChecks() && plan.driver() != Driver.RESIDUE) {
+      if (complete
+          && h > 0
+          && plan.handoff()
+          && plan.fullChecks()
+          && plan.driver() != Driver.RESIDUE) {
         out.put("run.handoffWritten", deps.handoff().write(tipPoint()));
       }
       take("H", blocks, (int) stored);
@@ -321,13 +364,17 @@ public final class CatchUpParityRun {
         return done(t0, n, stored, refusal);
       }
       phase = Phase.TAIL;
+      long tailStart = System.nanoTime();
+      long tailDigests = 0;
       if (tail > 0) {
         followApply(blocks.subList(h, h + 1), true);
         take("adopt", blocks, h + 1);
+        tailDigests = digestMillis("adopt");
         if (tail > 1) {
           followApply(blocks.subList(h + 1, n), true);
         }
       }
+      out.put("time.phase.tail", (System.nanoTime() - tailStart) / 1_000_000L - tailDigests);
       take("end", blocks, n);
       if (plan.rollback() > 0 && n > plan.rollback()) {
         rollbackAndReapply(blocks, plan.rollback());
@@ -549,6 +596,11 @@ public final class CatchUpParityRun {
     out.absorb(crossing.label(), StateDigest.light(comp));
   }
 
+  private long digestMillis(String label) {
+    String v = out.items().get("time.digest." + label);
+    return v == null ? 0 : Long.parseLong(v);
+  }
+
   /** Digest the state after the first {@code applied} blocks of the input. */
   private void take(String label, List<byte[]> blocks, int applied) {
     touch(blocks, applied);
@@ -589,15 +641,9 @@ public final class CatchUpParityRun {
     return comp.chainDb().tip().map(b -> Point.at(b.slotNo(), b.hash())).orElseThrow();
   }
 
-  private byte[] tampered(byte[] raw) {
-    byte[] t =
-        plan.fault() == Fault.BODY
-            ? ParityBlocks.tamperBody(raw)
-            : ParityBlocks.tamperKesSignature(raw);
-    if (t == null) {
-      throw new IllegalArgumentException(
-          "block " + plan.faultAt() + " cannot carry a " + plan.fault() + " fault (no such bytes)");
-    }
-    return t;
+  private byte[] tamper(byte[] raw) {
+    return plan.fault() == Fault.BODY
+        ? ParityBlocks.tamperBody(raw)
+        : ParityBlocks.tamperKesSignature(raw);
   }
 }

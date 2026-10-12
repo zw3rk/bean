@@ -405,6 +405,7 @@ PARITY_TAIL ?= 1000
 PARITY_ROLLBACK ?= 1100
 PARITY_LIMIT ?= 0
 PARITY_COMMON = --snapshot $(SNAPSHOT) --chunks $(CHUNKS) --network $(NETWORK) --shelley-genesis $(GENESIS) --tail $(or $(TAIL),$(PARITY_TAIL)) --limit $(or $(LIMIT),$(PARITY_LIMIT))
+PARITY_VARIANT_FLAGS = --no-utxo-scan --no-settled
 PARITY_GRADLE = nice -n 10 $(GRADLE) --no-daemon --max-workers=2 :node-app:catchUpParity
 
 catch-up-parity-check-vars:
@@ -427,14 +428,14 @@ RESTART_AT ?= 300
 catch-up-parity-variants: catch-up-parity-check-vars ## fault (body, KES) and kill-and-resume variants of catch-up-parity
 	@mkdir -p "$(PARITY_WORK)"
 	@set -e; for kind in body kes; do \
-	  $(PARITY_GRADLE) -PparityArgs="--driver stage $(PARITY_COMMON) --limit $$(( $(FAULT_AT) + 50 )) --tail 0 --fault $$kind@$(FAULT_AT) --work $(PARITY_WORK)/fault-$$kind --out $(PARITY_WORK)/fault-$$kind.digest"; \
+	  $(PARITY_GRADLE) -PparityArgs="--driver stage $(PARITY_COMMON) $(PARITY_VARIANT_FLAGS) --limit $$(( $(FAULT_AT) + 50 )) --tail 0 --fault $$kind@$(FAULT_AT) --work $(PARITY_WORK)/fault-$$kind --out $(PARITY_WORK)/fault-$$kind.digest"; \
 	  stored=$$(sed -n 's/^run.stored=//p' $(PARITY_WORK)/fault-$$kind.digest); \
 	  grep -q '^run.refusal=' $(PARITY_WORK)/fault-$$kind.digest || { echo "the stage did not refuse the $$kind fault"; exit 1; }; \
-	  $(PARITY_GRADLE) -PparityArgs="--driver conventional $(PARITY_COMMON) --limit $$stored --tail 0 --work $(PARITY_WORK)/prefix-$$kind --out $(PARITY_WORK)/prefix-$$kind.digest"; \
+	  $(PARITY_GRADLE) -PparityArgs="--driver conventional $(PARITY_COMMON) $(PARITY_VARIANT_FLAGS) --limit $$stored --tail 0 --no-handoff --work $(PARITY_WORK)/prefix-$$kind --out $(PARITY_WORK)/prefix-$$kind.digest"; \
 	  $(PARITY_GRADLE) -PparityArgs="--compare $(PARITY_WORK)/prefix-$$kind.digest $(PARITY_WORK)/fault-$$kind.digest"; \
 	done
-	$(PARITY_GRADLE) -PparityArgs="--driver conventional $(PARITY_COMMON) --limit $$(( $(RESTART_AT) + 200 )) --tail 100 --work $(PARITY_WORK)/restart-conventional --out $(PARITY_WORK)/restart-conventional.digest"
-	$(PARITY_GRADLE) -PparityArgs="--driver stage $(PARITY_COMMON) --limit $$(( $(RESTART_AT) + 200 )) --tail 100 --restart-after $(RESTART_AT) --work $(PARITY_WORK)/restart-stage --out $(PARITY_WORK)/restart-stage.digest"
+	$(PARITY_GRADLE) -PparityArgs="--driver conventional $(PARITY_COMMON) $(PARITY_VARIANT_FLAGS) --limit $$(( $(RESTART_AT) + 200 )) --tail 100 --work $(PARITY_WORK)/restart-conventional --out $(PARITY_WORK)/restart-conventional.digest"
+	$(PARITY_GRADLE) -PparityArgs="--driver stage $(PARITY_COMMON) $(PARITY_VARIANT_FLAGS) --limit $$(( $(RESTART_AT) + 200 )) --tail 100 --restart-after $(RESTART_AT) --work $(PARITY_WORK)/restart-stage --out $(PARITY_WORK)/restart-stage.digest"
 	$(PARITY_GRADLE) -PparityArgs="--compare $(PARITY_WORK)/restart-conventional.digest $(PARITY_WORK)/restart-stage.digest"
 
 publish release deploy materialize:
