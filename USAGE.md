@@ -147,3 +147,43 @@ digest carries too. `--no-handoff` (the stage stops before the bad block in a fa
 
 Data: a Mithril ancillary extract (`ledger/<slot>/{state,tables}`) and the immutable chunks that
 follow its slot, for example `bean-agent-work/grok/data/mw2/mainnet-e658-i9223` (epoch 658 into 659).
+
+## Sync timers
+
+`-Dcardano.bean.sync.timers=true` (default off; only the value `true` arms it) makes the node log
+where the apply side of a sync spends its time: the boot replay of the local chain and the fold of
+each block through the composed core sink, on the replay and on the follow (plan
+`lode/plan/2026-10-07-fast-sync-node-default.md`, workstream W0). One `[sync-timers]` line per
+1,000 applied blocks and one `replay total` line at the end of the boot replay:
+
+```
+[sync-timers] replay total blocks 1..10845 slot 199367999 in 687.0 s (15.8 blocks/s), per block wall ms/cpu ms/alloc KB:
+  read=0.253/0.138/114.4 decode=0.643/0.988/514.5 apply=62.454/33.908/8444.9 utxo=0.268/0.111/92.9
+  governance=54.770/30.014/6243.4 gov.undo=0.021/0.009/0.2 gov.gov-state=0.009/0.003/0.0
+  gov.vote-delegation=53.454/29.311/5663.3 gov.rest=1.286/0.691/579.8 gov-enact=0.006/0.003/0.0
+  pv-enact=0.154/0.081/95.5 sigma=5.197/2.636/1055.7 mempool=2.026/1.024/957.3 ratify=0.010/0.005/0.0
+  apply.other=0.023/0.033/0.1 off.checkpoint-utxo=0.028 off.checkpoint-ledger=54.414 gc-pause=2.709 load=17.3
+```
+
+(one line in the log; wrapped here). How to read it:
+
+- Every number is a marginal rate: the difference of two samples divided by the blocks between
+  them. A phase prints wall milliseconds, CPU milliseconds of its thread and kilobytes allocated,
+  per block. On a loaded host compare the allocated kilobytes: wall and CPU time vary by a factor of
+  two between identical runs, the bytes do not.
+- `read + decode + apply` is the whole replay loop. `read` is what the replay thread spent outside
+  decode and apply. `decode` runs on the decode pool: its wall time is what the replay thread
+  waited, its CPU and bytes are summed over the workers.
+- The names after `apply` are its parts, the sinks in fan-out order; `apply.other` is the rest
+  (the fan-out and the settled bracket). `governance` splits into the undo capture, `gov.gov-state`
+  (`GovState.applyAll`), `gov.vote-delegation` (`VoteDelegationState.applyAll`) and `gov.rest`
+  (block and certificate decode, the epoch tick, the commit).
+- `off.checkpoint-utxo` and `off.checkpoint-ledger` are the two writes of the 60 s checkpoint loop,
+  which runs beside the apply thread: wall milliseconds per block applied in the same interval. A
+  call is counted when it returns, so a long one shows in the interval in which it ended.
+- `gc-pause` is collector pause time of the JVM per block; `load` is the 1-minute load average.
+- `x/-/-` means the thread could not report CPU time and allocation (a virtual thread).
+
+The example is the cold-boot replay of 10,845 mainnet blocks by the build before the
+vote-delegation state was held in persistent maps: `gov.vote-delegation` was 84 % of the loop.
+Unset, nothing is installed and no clock is read. The timers change no state.
