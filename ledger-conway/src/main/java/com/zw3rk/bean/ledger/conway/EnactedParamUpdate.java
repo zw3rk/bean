@@ -17,7 +17,9 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.PParamUpdateGrammar;
 import java.lang.foreign.MemorySegment;
+import java.math.BigInteger;
 import java.util.Optional;
 import java.util.OptionalLong;
 
@@ -29,9 +31,9 @@ import java.util.OptionalLong;
  * eras/conway/impl/cddl/data/conway.cddl:661-696}): {@code 8} {@code n_opt} ({@code uint}), {@code
  * 9} pool pledge influence ({@code nonnegative_interval}), {@code 10} expansion rate and {@code 11}
  * treasury growth rate ({@code unit_interval}), all tag-30 rationals; {@code 29} is {@code
- * govActionLifetime}, an {@code epoch_interval}. Every other key is skipped. An enacted update has
- * already passed the proposal decoder and RATIFY, so a map this cannot read is reported to the
- * caller, which keeps the values it has.
+ * govActionLifetime}, an {@code epoch_interval}. Every other key is typed and ignored. An enacted
+ * update has already passed the proposal decoder and RATIFY, so a map this cannot read is reported
+ * to the caller, which keeps the values it has.
  *
  * @param nOpt update key 8
  * @param a0 update key 9
@@ -72,47 +74,53 @@ public record EnactedParamUpdate(
   /**
    * Read the σ fields of {@code protocolParamUpdate}.
    *
+   * <p>The update is read by the one typed reader the transaction gate uses ({@link
+   * PParamUpdateGrammar}, {@code DecCBOR (PParamsUpdate era)}, {@code Core/PParams.hs:262-298} at
+   * {@code a8202cd7f3}), so a tag-30 rational in either list form decodes (the indefinite form is
+   * valid; the earlier reader refused it) and a malformed field is reported rather than half
+   * applied. The era of the proposal is not kept with the bytes, so it reads at {@link
+   * PParamUpdateGrammar.Rules#STORED}: the widest key set and ratio terms, nothing a verdict
+   * accepted is refused here. A ratio is read reduced; a term beyond {@code Long} is refused (σ's
+   * {@link Ratio} for these four keys never exceeds it on a real chain).
+   *
    * @throws RuntimeException when the map does not decode
    */
   public static EnactedParamUpdate decode(byte[] protocolParamUpdate) {
     CborReader r = new CborReader(MemorySegment.ofArray(protocolParamUpdate));
+    Collector fields = new Collector();
+    PParamUpdateGrammar.read(r, PParamUpdateGrammar.Rules.STORED, fields);
+    return new EnactedParamUpdate(fields.nOpt, fields.a0, fields.rho, fields.tau, fields.lifetime);
+  }
+
+  /** Keeps the σ keys the typed reader reports. */
+  private static final class Collector implements PParamUpdateGrammar.Sink {
     OptionalLong nOpt = OptionalLong.empty();
     Optional<Ratio> a0 = Optional.empty();
     Optional<Ratio> rho = Optional.empty();
     Optional<Ratio> tau = Optional.empty();
     OptionalLong lifetime = OptionalLong.empty();
-    long n = r.readMapHeader();
-    boolean indefinite = n < 0;
-    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
-      long key = r.readUInt();
+
+    @Override
+    public void word(long key, long value) {
       if (key == N_OPT_KEY) {
-        nOpt = OptionalLong.of(r.readUInt());
-      } else if (key == A0_KEY) {
-        a0 = Optional.of(readRational(r));
-      } else if (key == RHO_KEY) {
-        rho = Optional.of(readRational(r));
-      } else if (key == TAU_KEY) {
-        tau = Optional.of(readRational(r));
+        nOpt = OptionalLong.of(value);
       } else if (key == GOV_ACTION_LIFETIME_KEY) {
-        lifetime = OptionalLong.of(r.readUInt());
-      } else {
-        r.skipValue();
+        lifetime = OptionalLong.of(value);
       }
     }
-    return new EnactedParamUpdate(nOpt, a0, rho, tau, lifetime);
-  }
 
-  /** {@code #6.30([uint, positive_int])} or {@code #6.30([uint, uint])} (conway.cddl:696, :472). */
-  private static Ratio readRational(CborReader r) {
-    long tag = r.readTag();
-    if (tag != 30) {
-      throw new IllegalArgumentException("expected a tag-30 rational, found tag " + tag);
+    @Override
+    public void ratio(long key, BigInteger numerator, BigInteger denominator) {
+      if (key == A0_KEY || key == RHO_KEY || key == TAU_KEY) {
+        Ratio value = Ratio.of(numerator.longValueExact(), denominator.longValueExact());
+        if (key == A0_KEY) {
+          a0 = Optional.of(value);
+        } else if (key == RHO_KEY) {
+          rho = Optional.of(value);
+        } else {
+          tau = Optional.of(value);
+        }
+      }
     }
-    if (r.readArrayHeader() != 2) {
-      throw new IllegalArgumentException("a tag-30 rational is a two-element array");
-    }
-    long numerator = r.readUInt();
-    long denominator = r.readUInt();
-    return Ratio.of(numerator, denominator);
   }
 }
