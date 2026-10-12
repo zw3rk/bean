@@ -2099,10 +2099,12 @@ public final class LedgerValidator implements AdmissionRules {
    * @param slot the block's slot, or empty at admission (then the current treasury is used)
    */
   private void requireTreasuryValue(Transaction tx, OptionalLong slot) {
-    long declared = tx.currentTreasuryValue();
-    if (declared < 0 || treasury == null) {
-      return; // SNothing (the decoder refuses a declared value >= 2^63), or no treasury wired
+    if (!tx.currentTreasuryValuePresent() || treasury == null) {
+      return; // SNothing, or no treasury wired
     }
+    // The declared value is the raw bits of a Word64 (2^63 or more reads negative): equality with
+    // the actual treasury (always far below 2^63) is a bit comparison, and it is printed unsigned.
+    long declared = tx.currentTreasuryValue();
     long epoch = -1;
     if (slot.isPresent()) {
       if (epochOfSlot == null) {
@@ -2117,7 +2119,7 @@ public final class LedgerValidator implements AdmissionRules {
     if (actual.isPresent() && actual.getAsLong() != declared) {
       throw new ValidationException(
           "current_treasury_value "
-              + declared
+              + Long.toUnsignedString(declared)
               + " != the ledger treasury "
               + actual.getAsLong()
               + " (ConwayTreasuryValueMismatch) in tx "

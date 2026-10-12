@@ -510,7 +510,8 @@ public final class ConwayTx {
     MultiAsset[] mint = {MultiAsset.EMPTY};
     List<Transaction.Input> referenceInputs = new ArrayList<>();
     int[] networkId = {-1}; // network_id (key 15); -1 => not declared
-    long[] currentTreasuryValue = {-1}; // current_treasury_value (key 21); -1 => not declared
+    long[] currentTreasuryValue = {-1}; // current_treasury_value (key 21): raw bits when declared
+    boolean[] currentTreasuryPresent = {false}; // whether key 21 appeared (SJust vs SNothing)
     // Key-credential witnesses authorized by withdrawals/certs/pool-owners (H-2).
     List<byte[]> requiredKeyWitnesses = new ArrayList<>();
     // Script-credential needs from certificates (certifying) plus governance voting/proposing
@@ -641,24 +642,19 @@ public final class ConwayTx {
               hasGovernanceActions[0] = true;
               collectProposalScriptNeeds(bytes(r.readRawItem()), requiredScriptWitnesses);
             }
-            case 21 -> { // current_treasury_value
-              long declaredTreasury = r.readUInt();
-              if (declaredTreasury < 0) {
-                // Raw value >= 2^63. Upstream decodes it fine (`Coin` is `Word64 -> Integer`,
-                // cardano-ledger 9edd1c66 libs/cardano-ledger-core/.../Coin.hs:107-112) and then
-                // fails the LEDGER rule, because the declared value must EQUAL the actual
-                // treasury: `SJust submitted -> failureUnless (submitted == actual)
-                // ConwayTreasuryValueMismatch` (.../Conway/Rules/Ledger.hs:442-454). The real
-                // treasury is bounded by the 45e15-lovelace ada supply, far under 2^63, so every
-                // such transaction is rejected upstream. bean read it as "not declared" and
-                // admitted it — and handed the Plutus script context `Nothing` where upstream
-                // hands `Just 18446744073709551615` (ScriptContextBuilder:842), a phase-2 verdict
-                // divergence on top of the admission one.
-                throw new IllegalStateException(
-                    "transaction_body key 21 (current_treasury_value) declares >= 2^63, which no"
-                        + " treasury can match");
-              }
-              currentTreasuryValue[0] = declaredTreasury;
+            // current_treasury_value: a Coin, decoded through Word64 with no version gate
+            // (cardano-ledger a8202cd7f3, Conway/TxBody.hs:254; Coin.hs:108-112; Dijkstra at
+            // d93c6546, Dijkstra/TxBody.hs:430). A value of 2^63 or more is kept as its raw 64
+            // bits; presence is the separate flag, because the raw bits of 2^64-1 equal the
+            // absent sentinel -1. The ledger compares it with the actual treasury only on the
+            // Phase2Valid arm (Conway/Rules/Ledger.hs:377-379; Dijkstra Rules/Ledger.hs:419-422,
+            // SubLedger.hs:261-263), so an is_valid=false transaction is valid with any value
+            // and refusing it here would reject a block every stock node applies. Every reader
+            // treats the value as unsigned (LedgerValidator.requireTreasuryValue,
+            // ScriptContextBuilder).
+            case 21 -> {
+              currentTreasuryValue[0] = r.readUInt();
+              currentTreasuryPresent[0] = true;
             }
             case 22 -> { // treasury donation
               // HIGH-02 (accept-invalid): donation is on the PRODUCED side of value conservation
@@ -734,7 +730,8 @@ public final class ConwayTx {
         withdrawalEntries,
         requiredScriptWitnesses,
         hasGovernanceActions[0],
-        governance);
+        governance,
+        currentTreasuryPresent[0]);
   }
 
   /**

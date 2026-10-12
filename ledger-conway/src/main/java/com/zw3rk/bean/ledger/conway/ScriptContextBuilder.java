@@ -156,7 +156,9 @@ public final class ScriptContextBuilder {
     return "TxOutFromInput " + HexFormat.of().formatHex(in.txId()) + "#" + in.index();
   }
 
-  /** Upstream's {@code TxOutSource}: the created-output index a translated {@code TxOut} came from. */
+  /**
+   * Upstream's {@code TxOutSource}: the created-output index a translated {@code TxOut} came from.
+   */
   private static String fromOutput(int index) {
     return "TxOutFromOutput " + index;
   }
@@ -966,7 +968,11 @@ public final class ScriptContextBuilder {
             b(tx.txId()),
             map(votesV3(tx)), // votes: Map Voter (Map GovActionId Vote)
             list(proposalsV3(tx)), // proposalProcedures (B5b)
-            tx.currentTreasuryValue() < 0 ? nothing() : just(i(tx.currentTreasuryValue())),
+            // Maybe Coin: upstream hands the script the unsigned Word64 value, so 2^63 or more is
+            // `Just 9223372036854775808`, never Nothing and never a negative integer.
+            tx.currentTreasuryValuePresent()
+                ? just(iBig(ValueConservation.u64(tx.currentTreasuryValue())))
+                : nothing(),
             tx.donation() == 0 ? nothing() : just(i(tx.donation()))));
   }
 

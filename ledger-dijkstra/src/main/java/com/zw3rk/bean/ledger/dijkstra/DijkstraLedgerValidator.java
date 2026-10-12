@@ -1340,7 +1340,7 @@ public final class DijkstraLedgerValidator {
               requiredScriptWitnesses.addAll(
                   guards.scriptHashes()); // script-hash → guarding script
             });
-    // Rebuild via the canonical 19-arg constructor: copy every Conway field verbatim, swap in the
+    // Rebuild via the canonical constructor: copy every Conway field verbatim, swap in the
     // real Dijkstra id and the guard-augmented witness obligations. (No mutation of the original.)
     return new Transaction(
         body.txId(),
@@ -1361,7 +1361,8 @@ public final class DijkstraLedgerValidator {
         conway.withdrawalEntries(),
         requiredScriptWitnesses,
         conway.hasGovernanceActions(),
-        conway.governance());
+        conway.governance(),
+        conway.currentTreasuryValuePresent());
   }
 
   /**

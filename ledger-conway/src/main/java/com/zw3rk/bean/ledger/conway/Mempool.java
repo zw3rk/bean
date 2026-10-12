@@ -6154,14 +6154,15 @@ public final class Mempool {
   /**
    * R1: whether {@code incrementalDropReason} judges this tx against live state that is not an
    * input and not a validity interval. That is the withdrawal drain, a declared {@code
-   * current_treasury_value} (absent is {@code -1}), the DRep-delegation check on a withdrawal, and
-   * everything {@link LedgerValidator#requireParentStateRules} re-checks (pool registrations,
-   * governance proposals, votes). {@code governance()} over-approximates votes, which only costs an
-   * extra full pass. TTL and the validity interval have their own buckets.
+   * current_treasury_value} (a presence flag: any 64-bit value, including 2^63 and above, counts),
+   * the DRep-delegation check on a withdrawal, and everything {@link
+   * LedgerValidator#requireParentStateRules} re-checks (pool registrations, governance proposals,
+   * votes). {@code governance()} over-approximates votes, which only costs an extra full pass. TTL
+   * and the validity interval have their own buckets.
    */
   private static boolean isAccountRelevant(Transaction t) {
     return !t.withdrawalEntries().isEmpty()
-        || t.currentTreasuryValue() >= 0
+        || t.currentTreasuryValuePresent()
         || t.certificates().poolRegistration()
         || !t.governanceProposals().isEmpty()
         || !t.governance().isEmpty();

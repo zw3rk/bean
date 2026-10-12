@@ -29,10 +29,11 @@ import java.util.OptionalLong;
  * the explicit required signers (key-hashes that must witness), the validity interval (against
  * which timelock scripts are evaluated), the mint/burn bundle, the reference inputs (tx_body key 18
  * — inputs read but not spent), the optional declared {@code networkId} (key 15, {@code -1} when
- * absent), the optional declared {@code currentTreasuryValue} (key 21, {@code -1} when absent), and
- * the <em>key-credential</em> hashes that must witness the tx beyond its spent inputs and explicit
- * required_signers — the reward-account, certificate and pool-owner authorizers (script credentials
- * are script-authorized and excluded here). Datums are not yet modelled.
+ * absent), the optional declared {@code currentTreasuryValue} (key 21: the raw 64 bits of the
+ * unsigned wire value, {@code -1} when absent, with {@link #currentTreasuryValuePresent()} telling
+ * the two apart), and the <em>key-credential</em> hashes that must witness the tx beyond its spent
+ * inputs and explicit required_signers — the reward-account, certificate and pool-owner authorizers
+ * (script credentials are script-authorized and excluded here). Datums are not yet modelled.
  */
 public record Transaction(
     byte[] txId,
@@ -53,10 +54,62 @@ public record Transaction(
     List<Withdrawal> withdrawalEntries,
     List<byte[]> requiredScriptWitnesses,
     boolean hasGovernanceActions,
-    Governance.TxGovernance governance) {
+    Governance.TxGovernance governance,
+    boolean currentTreasuryValuePresent) {
   /** Defensive copy: the caller's txId array is not shared. */
   public Transaction {
     txId = txId.clone();
+  }
+
+  /**
+   * The 19-field form without an explicit presence flag for {@code current_treasury_value}: the
+   * value is declared exactly when it is non-negative, {@code -1} (any negative) meaning "not
+   * declared". This is the pre-existing meaning, kept for callers that do not decode from the wire;
+   * it cannot represent a declared value of 2^63 or more (raw negative bits). The decoder ({@link
+   * ConwayTx}) and every rebuild of a decoded transaction use the canonical constructor with the
+   * explicit flag.
+   */
+  public Transaction(
+      byte[] txId,
+      List<Input> inputs,
+      List<Output> outputs,
+      long fee,
+      long withdrawals,
+      long donation,
+      Certificates certificates,
+      Collateral collateral,
+      List<byte[]> requiredSigners,
+      ValidityInterval validityInterval,
+      MultiAsset mint,
+      List<Input> referenceInputs,
+      int networkId,
+      long currentTreasuryValue,
+      List<byte[]> requiredKeyWitnesses,
+      List<Withdrawal> withdrawalEntries,
+      List<byte[]> requiredScriptWitnesses,
+      boolean hasGovernanceActions,
+      Governance.TxGovernance governance) {
+    this(
+        txId,
+        inputs,
+        outputs,
+        fee,
+        withdrawals,
+        donation,
+        certificates,
+        collateral,
+        requiredSigners,
+        validityInterval,
+        mint,
+        referenceInputs,
+        networkId,
+        currentTreasuryValue,
+        requiredKeyWitnesses,
+        withdrawalEntries,
+        requiredScriptWitnesses,
+        hasGovernanceActions,
+        governance,
+        currentTreasuryValue >= 0);
   }
 
   /** The decoded governance proposals this tx tables (convenience over {@link #governance()}). */
@@ -77,7 +130,7 @@ public record Transaction(
 
   /**
    * The 18-field form without the decoded governance (GOV) — defaults it to empty. The full decode
-   * ({@link ConwayTx}) uses the 19-arg canonical constructor.
+   * ({@link ConwayTx}) uses the canonical constructor.
    */
   public Transaction(
       byte[] txId,
@@ -471,8 +524,8 @@ public record Transaction(
 
     /**
      * As the canonical constructor, inferring presence from {@code total != 0} — today's meaning,
-     * kept for every caller that does not decode from the wire and so cannot know any better.
-     * Only the decoder, which sees whether key 17 appeared, supplies presence explicitly.
+     * kept for every caller that does not decode from the wire and so cannot know any better. Only
+     * the decoder, which sees whether key 17 appeared, supplies presence explicitly.
      */
     public Collateral(List<Input> inputs, Output returnOutput, long total) {
       this(inputs, returnOutput, total, total != 0);
