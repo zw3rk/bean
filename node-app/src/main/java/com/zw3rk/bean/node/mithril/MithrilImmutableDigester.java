@@ -38,8 +38,8 @@ import java.util.TreeMap;
  * <h2>What it computes (upstream {@code cardano_immutable_digester::compute_merkle_tree})</h2>
  *
  * For every immutable file {@code ≤ beacon.immutable_file_number} — {@code NNNNN.chunk}, {@code
- * NNNNN.primary}, {@code NNNNN.secondary} — the leaf is {@code hex(SHA-256(file_bytes))}; leaves are
- * ordered by {@code (number, .chunk < .primary < .secondary)} and combined by the MMR into the
+ * NNNNN.primary}, {@code NNNNN.secondary} — the leaf is {@code hex(SHA-256(file_bytes))}; leaves
+ * are ordered by {@code (number, .chunk < .primary < .secondary)} and combined by the MMR into the
  * signed root. bean reconstructs the file bytes from its store ({@link ImmutableFileReconstructor})
  * rather than reading a cardano-node directory, so it needs no second on-disk copy.
  *
@@ -62,22 +62,26 @@ public final class MithrilImmutableDigester {
     this.info = info;
   }
 
-  /** The result of a range digest: the per-file digests and the {@code CardanoDatabaseMerkleRoot}. */
+  /**
+   * The result of a range digest: the per-file digests and the {@code CardanoDatabaseMerkleRoot}.
+   */
   public record Result(Map<String, String> digests, String rootHex) {
     public Result {
       digests = Map.copyOf(digests);
     }
   }
 
-  /** The immutable file name {@code NNNNN.<ext>} (at least 5 zero-padded digits, upstream's format). */
+  /**
+   * The immutable file name {@code NNNNN.<ext>} (at least 5 zero-padded digits, upstream's format).
+   */
   public static String fileName(long chunkNo, String ext) {
     return String.format("%05d", chunkNo) + "." + ext;
   }
 
   /**
    * Reconstruct one chunk's trio from an explicit block list (chain order). Every block must belong
-   * to {@code chunkNo}; a block from another chunk is a programming error (a mis-bucketed block would
-   * silently corrupt the file).
+   * to {@code chunkNo}; a block from another chunk is a programming error (a mis-bucketed block
+   * would silently corrupt the file).
    *
    * @param sealed whether the chunk is complete (below the tip) — a Mithril beacon only digests
    *     sealed chunks, so this is {@code true} for the digest path; the open tip chunk uses {@code
@@ -98,8 +102,9 @@ public final class MithrilImmutableDigester {
   /**
    * Reconstruct one chunk's trio directly from bean's settled store: collect every block whose slot
    * lands in {@code chunkNo} (in chain order) and frame the three files. Completeness of a single
-   * chunk is the caller's concern (an open tip chunk must pass {@code sealed = false}; a front-pruned
-   * partial chunk would hash wrong) — {@link #digest} is the guarded, range-oriented entry point.
+   * chunk is the caller's concern (an open tip chunk must pass {@code sealed = false}; a
+   * front-pruned partial chunk would hash wrong) — {@link #digest} is the guarded, range-oriented
+   * entry point.
    *
    * @throws IllegalArgumentException if the store holds no block for {@code chunkNo}
    */
@@ -121,7 +126,7 @@ public final class MithrilImmutableDigester {
       if (owner > chunkNo) {
         break; // slots are ascending — past the chunk
       }
-      blocks.add(ImmutableBlock.regular(block));
+      blocks.add(IncrementalTrioDigester.classify(block));
     }
     if (blocks.isEmpty()) {
       throw new IllegalArgumentException("no blocks for chunk " + chunkNo + " in the store");
@@ -143,14 +148,15 @@ public final class MithrilImmutableDigester {
   /**
    * Digest a contiguous chunk range {@code [fromChunk, toChunk]} of bean's settled store into a
    * {@link Result}: reconstruct every chunk, SHA-256 its three files, and fold the digests into the
-   * root. {@code toChunk} is the Mithril beacon's {@code immutable_file_number}. All chunks in range
-   * are treated as sealed.
+   * root. {@code toChunk} is the Mithril beacon's {@code immutable_file_number}. All chunks in
+   * range are treated as sealed.
    *
    * <p><b>Completeness is checked, not assumed.</b> bean's {@link ImmutableDb} is append-only and
    * contiguous by block number (an {@code append} of anything but {@code tip+1} throws) and prunes
-   * only whole segments off the <em>front</em>, so the only way a chunk in range can be partial is a
-   * front-prune/snapshot-bootstrap that dropped its earlier blocks, or a settled frontier that has
-   * not yet reached the end of {@code toChunk}. Both are rejected up front from the store's frontier.
+   * only whole segments off the <em>front</em>, so the only way a chunk in range can be partial is
+   * a front-prune/snapshot-bootstrap that dropped its earlier blocks, or a settled frontier that
+   * has not yet reached the end of {@code toChunk}. Both are rejected up front from the store's
+   * frontier.
    *
    * @throws IllegalStateException if the store does not fully cover the requested range
    */
@@ -189,17 +195,26 @@ public final class MithrilImmutableDigester {
       if (!db.holdsGenesis()) {
         throw new IllegalStateException(
             "cannot digest from chunk 0: the store does not hold genesis (front-pruned/snapshot"
-                + " bootstrap) — its first retained block is in chunk " + firstChunk);
+                + " bootstrap) — its first retained block is in chunk "
+                + firstChunk);
       }
     } else if (firstChunk >= fromChunk) {
       throw new IllegalStateException(
-          "chunk " + fromChunk + " is partial: the store's earliest block is in chunk " + firstChunk
+          "chunk "
+              + fromChunk
+              + " is partial: the store's earliest block is in chunk "
+              + firstChunk
               + " (need an earlier block to guarantee the opening chunk is complete)");
     }
     if (tipChunk <= toChunk) {
       throw new IllegalStateException(
-          "chunk " + toChunk + " is not fully settled: the store's settled tip is in chunk "
-              + tipChunk + " (need the tip beyond " + toChunk + " so the closing chunk is complete)");
+          "chunk "
+              + toChunk
+              + " is not fully settled: the store's settled tip is in chunk "
+              + tipChunk
+              + " (need the tip beyond "
+              + toChunk
+              + " so the closing chunk is complete)");
     }
   }
 
@@ -225,7 +240,9 @@ public final class MithrilImmutableDigester {
       if (chunkNo > toChunk) {
         break; // past the range — done (blocks are slot-ascending)
       }
-      byChunk.computeIfAbsent(chunkNo, k -> new ArrayList<>()).add(ImmutableBlock.regular(block));
+      byChunk
+          .computeIfAbsent(chunkNo, k -> new ArrayList<>())
+          .add(IncrementalTrioDigester.classify(block));
     }
     return byChunk;
   }

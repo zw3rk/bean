@@ -338,7 +338,7 @@ public final class IncrementalTrioDigester {
    * decodes via {@link ByronBlock} so a real epoch-boundary block lands at relative slot 0 under
    * its own epoch (== chunk) number; every later-era block is a regular block.
    */
-  private static ImmutableBlock classify(ImmutableDb.StoredBlock block) {
+  static ImmutableBlock classify(ImmutableDb.StoredBlock block) {
     if (leadingArm(block.body()) < 2) {
       ByronBlock b = ByronBlock.decode(block.body());
       return ImmutableBlock.fromStored(block, b.ebb(), b.epoch());
