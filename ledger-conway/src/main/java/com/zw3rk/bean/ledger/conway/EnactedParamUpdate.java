@@ -80,8 +80,11 @@ public record EnactedParamUpdate(
    * valid; the earlier reader refused it) and a malformed field is reported rather than half
    * applied. The era of the proposal is not kept with the bytes, so it reads at {@link
    * PParamUpdateGrammar.Rules#STORED}: the widest key set and ratio terms, nothing a verdict
-   * accepted is refused here. A ratio is read reduced; a term beyond {@code Long} is refused (σ's
-   * {@link Ratio} for these four keys never exceeds it on a real chain).
+   * accepted is refused here. A ratio is read reduced and kept with the terms the reader reports: a
+   * bounded ratio is a {@code Ratio Word64} whose reduced terms are each at most {@code 2^64 - 1}
+   * ({@code fromRationalBoundedRatio}, {@code libs/cardano-ledger-core/src/Cardano/Ledger/
+   * BaseTypes.hs:349-361}), so a term past {@code Long} is a value the ledger applies and σ's
+   * {@link Ratio} holds it exactly.
    *
    * @throws RuntimeException when the map does not decode
    */
@@ -112,7 +115,8 @@ public record EnactedParamUpdate(
     @Override
     public void ratio(long key, BigInteger numerator, BigInteger denominator) {
       if (key == A0_KEY || key == RHO_KEY || key == TAU_KEY) {
-        Ratio value = Ratio.of(numerator.longValueExact(), denominator.longValueExact());
+        // The reduced terms as read, each up to 2^64 - 1 (a Ratio Word64): never narrowed to long.
+        Ratio value = new Ratio(numerator, denominator);
         if (key == A0_KEY) {
           a0 = Optional.of(value);
         } else if (key == RHO_KEY) {
