@@ -39,7 +39,8 @@ import java.util.Optional;
  *       MultiEraReplay} (the 37.5-min from-genesis engine);
  *   <li><b>chain-linked</b> — each block's {@code prev_hash} must equal the previously stored
  *       block's header hash (continuity; a break is counted and HALTS the batch — never silently
- *       accepted into the permanent store, A-HIGH-07);
+ *       accepted into the permanent store, A-HIGH-07), and its slot must advance past that block's
+ *       (P22; a slot-order break halts the batch the same way);
  *   <li><b>stored</b> — appended to the {@link ImmutableDb} in chain order, keyed by header hash,
  *       so the settled chain is rebuilt from the network and survives a restart.
  * </ol>
@@ -67,6 +68,8 @@ public final class ChainStore implements SyncStore {
 
   private long nextBlockNo;
   private byte[] lastHash; // header hash of the last stored block; null when the store is empty
+  private long lastSlot; // slot of the last stored block; unread while the store is empty
+  private boolean lastIsBoundary; // the last stored block is a Byron epoch boundary block
   private long storedBlocks;
   private long chainLinkViolations;
 
@@ -84,8 +87,11 @@ public final class ChainStore implements SyncStore {
     // re-appended already-stored blocks, their duplicate hashes leave size() frozen below the tip,
     // so size() would mis-number the next append and crash with an out-of-order append (M8-net
     // #28).
-    this.nextBlockNo = db.tip().map(b -> b.blockNo() + 1).orElse(0L);
-    this.lastHash = db.tip().map(ImmutableDb.StoredBlock::hash).orElse(null);
+    Optional<ImmutableDb.StoredBlock> tip = db.tip();
+    this.nextBlockNo = tip.map(b -> b.blockNo() + 1).orElse(0L);
+    this.lastHash = tip.map(ImmutableDb.StoredBlock::hash).orElse(null);
+    this.lastSlot = tip.map(ImmutableDb.StoredBlock::slotNo).orElse(0L);
+    this.lastIsBoundary = tip.map(b -> isByronBoundary(b.body())).orElse(false);
   }
 
   /**
@@ -103,8 +109,14 @@ public final class ChainStore implements SyncStore {
     return nextBlockNo;
   }
 
-  /** One block's chain-point metadata + its verbatim header bytes (for re-serving). */
-  private record Meta(long slot, byte[] hash, byte[] prevHash, byte[] header) {}
+  /** The {@code cardanoBlock} arm of a Byron epoch boundary block. */
+  private static final int BYRON_BOUNDARY_ARM = 0;
+
+  /** The {@code cardanoBlock} arm of a Byron main block. */
+  private static final int BYRON_MAIN_ARM = 1;
+
+  /** One block's arm, chain-point metadata + its verbatim header bytes (for re-serving). */
+  private record Meta(int arm, long slot, byte[] hash, byte[] prevHash, byte[] header) {}
 
   /**
    * Validate a batch of era-tagged blocks (in chain order) and append them to the store. The batch's
@@ -137,6 +149,8 @@ public final class ChainStore implements SyncStore {
     // cardano-ledger prtlSeqChecks (TPraos/Rules/Prtcl.hs): after a block, the expected previous
     // hash is lastAppliedHash = BlockHash, never GenesisHash.
     byte[] expectedPrev = lastHash;
+    long prevSlot = lastSlot;
+    boolean prevIsBoundary = lastIsBoundary;
     for (Meta m : metas) {
       if (expectedPrev != null && !Arrays.equals(m.prevHash(), expectedPrev)) {
         chainLinkViolations++;
@@ -152,7 +166,10 @@ public final class ChainStore implements SyncStore {
                 HexFormat.of().formatHex(expectedPrev, 0, Math.min(8, expectedPrev.length)),
                 storedBlocks));
       }
+      requireSlotAdvances(m, expectedPrev != null, prevSlot, prevIsBoundary);
       expectedPrev = m.hash();
+      prevSlot = m.slot();
+      prevIsBoundary = m.arm() == BYRON_BOUNDARY_ARM;
     }
     // Phase 3 — ledger validation (UTXOW + conservation + UTxO fold) over the whole batch. An
     // invalid witness HALTS before anything is persisted (the residue path's phase-1 posture): the
@@ -177,8 +194,64 @@ public final class ChainStore implements SyncStore {
       nextBlockNo++;
       storedBlocks++;
       lastHash = m.hash();
+      lastSlot = m.slot();
+      lastIsBoundary = m.arm() == BYRON_BOUNDARY_ARM;
     }
     db.sync();
+  }
+
+  /**
+   * P22: a block's slot must advance past its predecessor's, checked with the chain link and before
+   * any fold or append. cardano-ledger {@code prtlSeqChecks} (TPraos/Rules/Prtcl.hs): {@code unless
+   * (sL < slot)} fails with {@code WrongSlotIntervalPrtclSeq}. One pair shares a slot: a Byron
+   * epoch boundary block and the main block after it (ouroboros-consensus
+   * Byron/Ledger/HeaderValidation.hs, {@code minimumNextSlotNo}: only the {@code (IsEBB, IsNotEBB)}
+   * transition keeps the slot).
+   *
+   * <p>A slot above the signed 64-bit range is refused for every block, the first of an empty store
+   * included: the settled store indexes slots as non-negative longs and its open refuses a record
+   * that carries any other.
+   */
+  private void requireSlotAdvances(
+      Meta m, boolean hasPredecessor, long prevSlot, boolean prevIsBoundary) {
+    if (m.slot() < 0) {
+      throw new ProtocolException(
+          String.format(
+              "[SLOT] from-genesis block %s carries slot %s, above the range the settled store"
+                  + " indexes (storedBlocks=%d) — refusing the batch",
+              HexFormat.of().formatHex(m.hash(), 0, Math.min(8, m.hash().length)),
+              Long.toUnsignedString(m.slot()),
+              storedBlocks));
+    }
+    if (!hasPredecessor) {
+      return;
+    }
+    boolean mayShareTheSlot = prevIsBoundary && m.arm() == BYRON_MAIN_ARM;
+    if (mayShareTheSlot ? m.slot() < prevSlot : m.slot() <= prevSlot) {
+      throw new ProtocolException(
+          String.format(
+              "[SLOT] from-genesis slot order break: block %s at slot %d does not advance past"
+                  + " its predecessor's slot %d (storedBlocks=%d) — refusing the batch rather than"
+                  + " appending it to the permanent store",
+              HexFormat.of().formatHex(m.hash(), 0, Math.min(8, m.hash().length)),
+              m.slot(),
+              prevSlot,
+              storedBlocks));
+    }
+  }
+
+  /**
+   * Whether a stored body is a Byron epoch boundary block, {@code [0, block]}. A body that is not
+   * an era-tagged block (one this store did not write) is not: no block may share its slot.
+   */
+  private static boolean isByronBoundary(byte[] storedBody) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(storedBody));
+      r.readArrayHeader(); // [arm, eraBlock]
+      return r.readUInt() == BYRON_BOUNDARY_ARM;
+    } catch (RuntimeException notAnEraTaggedBlock) {
+      return false;
+    }
   }
 
   /**
@@ -207,12 +280,12 @@ public final class ChainStore implements SyncStore {
       // Byron (0 EBB / 1 main): the proven full-block decode gives slot/hash/prev_hash.
       ByronBlock b = ByronBlock.decode(eraTaggedBlock);
       return new Meta(
-          b.absoluteSlot(byronSlotsPerEpoch), b.hash(), b.prevHash(), byronHeaderBytes(r));
+          arm, b.absoluteSlot(byronSlotsPerEpoch), b.hash(), b.prevHash(), byronHeaderBytes(r));
     }
     r.readArrayHeader(); // eraBlock = [header, bodies, witnessSets, aux, invalid?]
     byte[] header = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     EraHeaderPoint p = EraHeaderPoint.fromSegwitHeader(arm, header);
-    return new Meta(p.slot(), p.headerHash(), p.prevHash(), header);
+    return new Meta(arm, p.slot(), p.headerHash(), p.prevHash(), header);
   }
 
   /**

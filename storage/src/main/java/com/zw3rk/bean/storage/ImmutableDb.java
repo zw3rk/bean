@@ -55,7 +55,9 @@ import java.util.concurrent.ConcurrentSkipListMap;
  * <p><b>Checked fast open.</b> A writable open verifies every sidecar entry against the segment's
  * sequential record identity stream. One mmap cursor per segment compares the identity and length
  * fields, then skips header and body payloads without materialising them. A mismatch falls back to
- * the bounded recovery scan, including same-size sidecar or segment identity changes.
+ * the bounded recovery scan, including same-size sidecar or segment identity changes. So does a
+ * sidecar whose entries break the scan's slot-order rule (P22): the fast open accepts no record run
+ * the scan refuses.
  *
  * <p><b>Batched fsync.</b> {@link #append(long, long, byte[], byte[], byte[], boolean)} with {@code
  * fsync=false} lets a bulk loader (the from-genesis sync) write a whole batch and {@link #sync()}
@@ -1270,6 +1272,8 @@ public final class ImmutableDb implements AutoCloseable {
       long largestBlockNo = Long.MIN_VALUE;
       int previousSegmentId = -1;
       long previousEntryBlockNo = -1;
+      long previousEntrySlot = -1; // none yet: every entry's slot is checked non-negative below
+      boolean previousEntrySlotWasRepeat = false;
       for (int i = 0; i < entryCount; i++) {
         long blockNo = in.readLong();
         long slotNo = in.readLong();
@@ -1307,6 +1311,16 @@ public final class ImmutableDb implements AutoCloseable {
         }
         previousSegmentId = segmentId;
         previousEntryBlockNo = blockNo;
+        // P22: the slot rule of the segment scan (openAndScanSegments): a slot never goes
+        // backwards, and at most two adjacent records share one. This open exists to skip that
+        // scan, so a sidecar that carries such a run is handed back to it, and the scan refuses
+        // the store. Entries are in segment record order (checked just above), the scan's order.
+        boolean slotRepeats = slotNo == previousEntrySlot;
+        if (slotNo < previousEntrySlot || (slotRepeats && previousEntrySlotWasRepeat)) {
+          throw new IOException("immutable index entries break the settled slot order");
+        }
+        previousEntrySlotWasRepeat = slotRepeats;
+        previousEntrySlot = slotNo;
         long parsedForSegment = parsedPerSegment.merge(segmentId, 1L, Long::sum);
         if (parsedForSegment > segmentMeta.count()) {
           throw new IOException("corrupt immutable index per-segment entry count");
