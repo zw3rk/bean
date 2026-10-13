@@ -181,6 +181,26 @@ final class Regression_b002_registration_refusals_are_counted {
     assertEquals(2, mempool.registrationRefusals().total());
   }
 
+  /** DELEG {@code StakeKeyHasNonZeroAccountBalanceDELEG} (Deleg.hs:269-271). */
+  @Test
+  void aNonZeroBalanceRefusalIsCounted() {
+    Transaction.Input in = input(7);
+    TipAccounts tip = new TipAccounts();
+    tip.registered.put(STAKE, 700L);
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(in, UtxoEntry.ofCoin(INPUT));
+    Mempool mempool = new Mempool(utxo, PP, -1, 1 << 20);
+    mempool.setRewardAccounts(tip);
+    Certificates certs =
+        new Certificates(
+            0, 0, false, 0, 0, List.of(new Cert.UnRegStaking(STAKE, OptionalLong.of(0))));
+
+    assertFalse(mempool.add(held(tx(7, in, INPUT - FEE, certs))));
+
+    assertEquals(1, mempool.registrationRefusals().count(RegistrationRule.STAKE_NONZERO_BALANCE));
+    assertEquals(1, mempool.registrationRefusals().total());
+  }
+
   /** A refusal by any other rule is not a registration refusal. */
   @Test
   void anotherRulesRefusalIsNotCounted() {

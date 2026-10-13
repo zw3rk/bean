@@ -768,7 +768,12 @@ public final class LedgerValidator implements AdmissionRules {
     /** DELEG {@code StakeKeyRegisteredDELEG}: a registration of an existing stake account. */
     STAKE_ALREADY_REGISTERED,
     /** GOVCERT {@code ConwayDRepAlreadyRegistered}: {@code reg_drep_cert} of a registered DRep. */
-    DREP_ALREADY_REGISTERED;
+    DREP_ALREADY_REGISTERED,
+    /**
+     * DELEG {@code StakeKeyHasNonZeroAccountBalanceDELEG}: a deregistration of an account that
+     * still holds a reward balance.
+     */
+    STAKE_NONZERO_BALANCE;
 
     /** The registration rule {@code refusal} came from, or empty for any other rule. */
     public static Optional<RegistrationRule> of(ValidationException refusal) {
@@ -785,6 +790,8 @@ public final class LedgerValidator implements AdmissionRules {
                         Optional.of(STAKE_ALREADY_REGISTERED);
                     case ConwayApplyTxErr.DRepAlreadyRegistered ignored ->
                         Optional.of(DREP_ALREADY_REGISTERED);
+                    case ConwayApplyTxErr.StakeKeyNonZeroBalance ignored ->
+                        Optional.of(STAKE_NONZERO_BALANCE);
                     default -> Optional.empty();
                   });
     }
@@ -3907,6 +3914,13 @@ public final class LedgerValidator implements AdmissionRules {
    *   Shelley.checkAccountAlreadyRegistered accounts stakeCred      -- :238, :298
    * ConwayUnRegCert stakeCred sMayRefund -> do                      -- :243
    *   let (mAccountState, newAccounts) = unregisterConwayAccount stakeCred accounts
+   *       checkStakeKeyHasZeroRewardBalance = do                    -- :263
+   *         accountState <- mAccountState
+   *         let balanceCompact = accountState ^. balanceAccountStateL
+   *         guard (balanceCompact /= mempty)
+   *         Just $ fromCompact balanceCompact
+   *   failOnJust checkStakeKeyHasZeroRewardBalance
+   *     (injectFailure . StakeKeyHasNonZeroAccountBalanceDELEG)     -- :269-271
    *   case mAccountState of
    *     Nothing -> failBecause $ injectFailure (StakeKeyNotRegisteredDELEG stakeCred)
    * }</pre>
@@ -3923,6 +3937,17 @@ public final class LedgerValidator implements AdmissionRules {
    * eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:633-660}). And it locks a deposit per
    * registration certificate, while the account keeps one deposit: a second registration of one
    * credential would lose the first.
+   *
+   * <p><b>The balance a deregistration is judged on</b> is the one this transaction's own
+   * withdrawals leave. LEDGER drains the accounts before it runs CERTS ({@code
+   * Rules/Ledger.hs:399-410}; up to protocol version 10 the same drain is the base case of CERTS,
+   * {@code Rules/Certs.hs:232-250}), so withdrawing the whole balance and deregistering in one
+   * transaction is valid, and a deregistration that withdraws nothing from a funded account is not.
+   * {@code accounts} carries the balance before this transaction: the snapshot's, less what the
+   * pass's earlier transactions withdrew. The declared withdrawals are subtracted here, which is
+   * exact under both amount tests of {@link WithdrawalRule} once that rule has passed (a drain
+   * declares the whole balance). An account an earlier certificate of this transaction created is
+   * empty.
    *
    * <p>The accounts are the ones the withdrawal rule already reads ({@link #requireWithdrawals}):
    * upstream's {@code accounts} map, where a credential is registered exactly when its account
@@ -3952,12 +3977,38 @@ public final class LedgerValidator implements AdmissionRules {
                     + id(tx),
                 new ConwayApplyTxErr.StakeKeyNotRegistered(wireCredential(u.stake())));
           }
+          long balance = inTx != null ? 0L : balanceAfterWithdrawals(tx, accounts, u.stake());
+          if (balance != 0) {
+            throw new ValidationException(
+                "deregistration of "
+                    + u.stake()
+                    + ", whose reward account still holds "
+                    + Long.toUnsignedString(balance)
+                    + " (StakeKeyHasNonZeroAccountBalanceDELEG) in tx "
+                    + id(tx),
+                new ConwayApplyTxErr.StakeKeyNonZeroBalance(balance));
+          }
         }
         default -> {
           // No other certificate is judged against the registered accounts here.
         }
       }
     }
+  }
+
+  /**
+   * The reward balance of {@code stake}'s account once {@code tx}'s own withdrawals from it are
+   * taken out. Unsigned, as a coin is: a withdrawal of the balance or more leaves nothing.
+   */
+  private static long balanceAfterWithdrawals(
+      Transaction tx, RewardAccountView.AccountFacts accounts, Credential stake) {
+    long balance = accounts.balanceOf(stake);
+    for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
+      if (stake.equals(Addresses.rewardAccountCredential(w.rewardAccount()))) {
+        balance = Long.compareUnsigned(w.coin(), balance) >= 0 ? 0L : balance - w.coin();
+      }
+    }
+    return balance;
   }
 
   /** Judge and record one registration certificate of {@code tx} for {@code stake}. */
