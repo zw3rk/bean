@@ -24,12 +24,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepActivity;
+import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -103,6 +105,36 @@ final class Regression_b003_gov_checkpoint_format4_carries_drep_expiry {
     assertFalse(decoded.gov().drepActivity().tracked());
     assertArrayEquals(
         cbor, GovStateCheckpointCodec.encode(decoded.gov(), decoded.voteDelegation()));
+  }
+
+  /**
+   * For a state that tracks no expiry, format 4 moved three bytes and nothing else: the array
+   * header (11 fields to 12), the version (3 to 4) and one trailing CBOR null. Undoing the three
+   * gives a blob the decoder reads as format 3 of the same state. Every pinned hash of an untracked
+   * governance checkpoint changed for this reason alone.
+   */
+  @Test
+  void anUntrackedFormatFourBlobIsItsFormatThreeBytesWithANewHeaderAndATrailingNull() {
+    VoteDelegationState delegation =
+        VoteDelegationState.restore(
+            Map.of(key(0x11), new DRep.Credentialed(key(0x21)), key(0x12), new DRep.Abstain()),
+            Set.of(key(0x21), key(0x22)));
+    byte[] four = GovStateCheckpointCodec.encode(GovState.EMPTY, delegation);
+    int version = 1 + 1 + "bean-gov-checkpoint".length(); // array header, text header, the text
+    assertEquals((byte) 0x8c, four[0], "a definite array of 12");
+    assertEquals(0x04, four[version]);
+    assertEquals((byte) 0xf6, four[four.length - 1], "null: no DRep activity");
+
+    byte[] three = Arrays.copyOf(four, four.length - 1);
+    three[0] = (byte) 0x8b;
+    three[version] = 0x03;
+    GovStateCheckpointCodec.GovStateCheckpoint decoded = GovStateCheckpointCodec.decode(three);
+    assertTrue(decoded.legacyWithoutDRepActivity(), "read as format 3");
+    assertEquals(delegation.delegations(), decoded.voteDelegation().delegations());
+    assertArrayEquals(
+        four,
+        GovStateCheckpointCodec.encode(decoded.gov(), decoded.voteDelegation()),
+        "the same state, written again, is the format-4 blob");
   }
 
   @Test
