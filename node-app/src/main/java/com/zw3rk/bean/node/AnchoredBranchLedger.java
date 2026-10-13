@@ -22,6 +22,7 @@ import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.CertState;
+import com.zw3rk.bean.ledger.conway.CertStateSource;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -182,11 +183,17 @@ public final class AnchoredBranchLedger {
       return Outcome.STATE_UNAVAILABLE;
     }
 
-    boolean touchesCertState = !touchedPools.isEmpty() || !touchedAccounts.isEmpty();
+    // P9: every fork below reads its certificate state from this ONE snapshot (BlockValidator
+    // wires it as CertStateSource.fixed, which answers every request with the same value), so it
+    // must already hold what a block asks a live source for. That is more than the reward
+    // accounts: it is also the DRep of each reg_drep and unreg_drep, whose recorded deposit an
+    // unreg_drep must refund exactly (Conway GovCert.hs:234-242).
+    Set<Credential> certCredentials = collectCertCredentials(bodies, touchedAccounts);
+    boolean touchesCertState = !touchedPools.isEmpty() || !certCredentials.isEmpty();
     Optional<CertState> candidateCerts =
         accounts == null
             ? Optional.empty()
-            : accounts.certStateAt(anchor, touchedAccounts, touchedPools);
+            : accounts.certStateAt(anchor, certCredentials, touchedPools);
     if (touchesCertState && candidateCerts.isEmpty()) {
       return Outcome.STATE_UNAVAILABLE;
     }
@@ -273,6 +280,28 @@ public final class AnchoredBranchLedger {
             credentials.add(credential);
           }
         }
+      }
+    }
+    return credentials;
+  }
+
+  /**
+   * The credentials whose certificate state at the anchor the branch can read: the reward accounts
+   * of {@link #collectAccounts}, and what {@link CertStateSource#credentialsFor} names for the
+   * branch's transactions. The second set is the one a block asks a live certificate source for.
+   * Using it here keeps the fixed snapshot from covering less than that request: it adds the DRep
+   * credential of every {@code reg_drep} and {@code unreg_drep}, which is not a reward account and
+   * so stays out of the reward-account lookup.
+   */
+  private static Set<Credential> collectCertCredentials(
+      List<ConwayBlockBody> bodies, Set<Credential> touchedAccounts) {
+    Set<Credential> credentials = new LinkedHashSet<>(touchedAccounts);
+    for (ConwayBlockBody body : bodies) {
+      for (ConwayBlockBody.BlockTransaction blockTransaction : body.transactions()) {
+        if (!blockTransaction.valid() || !blockTransaction.decoded()) {
+          continue; // as in collectAccounts: its certificates are neither read nor applied
+        }
+        credentials.addAll(CertStateSource.credentialsFor(List.of(blockTransaction.tx())));
       }
     }
     return credentials;
