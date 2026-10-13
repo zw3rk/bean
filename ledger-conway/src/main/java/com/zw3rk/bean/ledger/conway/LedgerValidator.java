@@ -452,6 +452,54 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * Q10 — what GOV compares a {@code HardForkInitiation}'s version with ({@link
+   * #requireHardForkSuccessor}), as of the state the validator's transactions are judged against:
+   * the enacted protocol version (upstream {@code pp ^. ppProtocolVersionL}) and the enacted
+   * hard-fork root (upstream {@code st ^. pRootsL}, its {@code grHardForkL}).
+   *
+   * <p>The version is handed over whole, beside {@link #protocolMajor}, because the major alone
+   * cannot tell a repeated or skipped minor from its successor. The two must name the same instant:
+   * a base whose major is not the major this validator judges under is not used.
+   *
+   * @param enacted the enacted protocol version, major and minor
+   * @param root the id of the last hard-fork action governance enacted; empty when there is none
+   * @param boundaryPending the state this was read from has not crossed an epoch boundary the
+   *     judged transactions are past (the first block of an epoch, judged before the fold enters
+   *     that epoch): the boundary may have enacted a hard fork this value does not show
+   */
+  public record HardForkBase(
+      Governance.ProtocolVersion enacted,
+      Optional<Governance.GovActionId> root,
+      boolean boundaryPending) {
+
+    public HardForkBase {
+      java.util.Objects.requireNonNull(enacted, "enacted");
+      java.util.Objects.requireNonNull(root, "root");
+    }
+
+    /** A base read from the state the judged transactions follow directly. */
+    public HardForkBase(Governance.ProtocolVersion enacted, Optional<Governance.GovActionId> root) {
+      this(enacted, root, false);
+    }
+
+    /** This base, marked as read before an epoch boundary the judged transactions are past. */
+    public HardForkBase beforeBoundary() {
+      return boundaryPending ? this : new HardForkBase(enacted, root, true);
+    }
+  }
+
+  /** Null: nobody supplied one, and {@link #requireHardForkSuccessor} refuses nothing. */
+  private HardForkBase hardForkBase;
+
+  /**
+   * Supply the enacted protocol version and hard-fork root (see {@link HardForkBase}), or {@code
+   * null} when they are not known. Unset, a {@code HardForkInitiation} is accepted as before.
+   */
+  public void setHardForkBase(HardForkBase base) {
+    this.hardForkBase = base;
+  }
+
+  /**
    * L-PRET — the network's absolute-slot → epoch map, or {@code null} when the composition root has
    * not wired one.
    *
@@ -2876,6 +2924,9 @@ public final class LedgerValidator implements AdmissionRules {
    * GOV (stateless subset of the Conway GOV rule): for each governance proposal the tx submits,
    *
    * <ul>
+   *   <li>a {@code HardForkInitiation} must propose the successor of the version it follows ({@code
+   *       ProposalCantFollow}) — judged when the enacted version and hard-fork root are known, see
+   *       {@link #requireHardForkSuccessor};
    *   <li>the deposit must equal the {@code govActionDeposit} parameter (cardano-ledger {@code
    *       ProposalDepositIncorrect}) — checked when the parameter is known (full validation);
    *   <li>the deposit-return reward account must be on the expected network ({@code
@@ -2903,6 +2954,14 @@ public final class LedgerValidator implements AdmissionRules {
           "certificate state unavailable: ProposalReturnAccountDoesNotExist cannot be checked in tx"
               + " "
               + id(tx));
+    }
+    // Q10: ProposalCantFollow, for every proposal before any other proposal test.
+    // conwayGovTransition tests it first and reports every failure of a transaction; this method
+    // reports one, and the follower treats ProposalDepositIncorrect as monitor-only while the
+    // served govActionDeposit can be stale (BlockValidator.check), so a deposit report raised
+    // first, for this proposal or an earlier one, would hide a version that cannot follow.
+    for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
+      requireHardForkSuccessor(tx, proposal);
     }
     for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
       if (pparams != null
@@ -2973,6 +3032,140 @@ public final class LedgerValidator implements AdmissionRules {
         }
       }
     }
+  }
+
+  /**
+   * GOV {@code ProposalCantFollow} (Q10): a {@code HardForkInitiation} must propose the version
+   * that follows the one it builds on. Upstream ({@code conwayGovTransition}, cardano-ledger {@code
+   * a8202cd7f3}, {@code Conway/Rules/Gov.hs:488-499}; {@code cardano-ledger-conway-1.22.1.0},
+   * {@code :499-510}) asks {@code preceedingHardFork} ({@code :673-695}; {@code :685-707}) which
+   * version that is, and refuses unless {@code pvCanFollow} ({@code Shelley/PParams.hs:301-309};
+   * {@code :298-306}) holds:
+   *
+   * <ul>
+   *   <li>the <b>enacted</b> version, when the proposal's previous action is the enacted hard-fork
+   *       root (both may be absent), or when the proposed major is more than one above the enacted
+   *       major, whatever the previous action is;
+   *   <li>otherwise the version of the {@code HardForkInitiation} the previous action names, when
+   *       one is tabled;
+   *   <li>otherwise none: the proposal is not judged by this rule ({@code InvalidPrevGovActionId}
+   *       is another test).
+   * </ul>
+   *
+   * <p><b>Which state "tabled" reads.</b> The two revisions differ: the pin looks the previous
+   * action up in the fold's accumulator (the state plus this transaction's earlier proposals,
+   * {@code Gov.hs:491}), the relays' revision in the state before the transaction ({@code
+   * Gov.hs:502}). They disagree only on a proposal chained on one the same transaction tables. This
+   * validator reads the state before the transaction (owner ruling, 2026-10-13: accept what either
+   * revision accepts), so it refuses only what both refuse: {@link #govState} is folded after a
+   * transaction is judged ({@link #recordGovernanceEffects}).
+   *
+   * <p><b>When it is silent.</b> Without a {@link HardForkBase}, and with one whose major is not
+   * {@link #protocolMajor}: the version and the rules are then of two instants, and a version one
+   * hard fork behind would refuse the proposal that follows the hard fork.
+   *
+   * <p><b>A base marked {@link HardForkBase#boundaryPending}</b> keeps the two comparisons and
+   * leaves out the major bound. A proposal that names this state's root, or a parent tabled in it,
+   * and does not follow that version, upstream refuses whatever the unseen boundary enacted: with
+   * this predicate when the root or the parent is still what it was or the parent is the action the
+   * boundary enacted (the enacted version is then the parent's), with {@code
+   * InvalidPrevGovActionId} when the boundary replaced the root or removed the parent. The major
+   * bound does not hold across it: after a boundary that enacted the next major, a major two above
+   * the old one is the next.
+   */
+  private void requireHardForkSuccessor(Transaction tx, Governance.ProposalProcedure proposal) {
+    HardForkBase base = hardForkBase;
+    if (base == null
+        || base.enacted().major() != protocolMajor
+        || !(proposal.action() instanceof Governance.GovAction.HardForkInitiation hardFork)) {
+      return;
+    }
+    Governance.ProtocolVersion proposed = hardFork.protocolVersion();
+    Optional<Governance.GovActionId> previous = hardFork.prevActionId();
+    Governance.ProtocolVersion followed;
+    if (previous.equals(base.root())
+        || (!base.boundaryPending() && majorBeyondNext(base.enacted(), proposed))) {
+      followed = base.enacted();
+    } else {
+      followed =
+          previous
+              .flatMap(this::tabledBefore)
+              .filter(Governance.GovAction.HardForkInitiation.class::isInstance)
+              .map(parent -> ((Governance.GovAction.HardForkInitiation) parent).protocolVersion())
+              .orElse(null);
+    }
+    if (followed == null || pvCanFollow(followed, proposed)) {
+      return;
+    }
+    // ConwayGovPredFailure.ProposalCantFollow (GOV Sum 10): the previous action as proposed, then
+    // Mismatch {supplied = the proposed version, expected = the version it had to follow}.
+    throw new ValidationException(
+        "hard-fork initiation proposes protocol version "
+            + Long.toUnsignedString(proposed.major())
+            + "."
+            + Long.toUnsignedString(proposed.minor())
+            + ", which cannot follow "
+            + Long.toUnsignedString(followed.major())
+            + "."
+            + Long.toUnsignedString(followed.minor())
+            + " (ProposalCantFollow) in tx "
+            + id(tx),
+        new ConwayApplyTxErr.ProposalCantFollow(
+            previous.map(p -> new Transaction.Input(p.txId(), p.index())).orElse(null),
+            proposed.major(),
+            proposed.minor(),
+            followed.major(),
+            followed.minor()));
+  }
+
+  /**
+   * The action tabled under {@code id} in the state before the transaction being judged: the parent
+   * or pass-local governance state when one is pinned, else the resolver this validator was built
+   * with (which answers "unknown" unless a caller supplied one).
+   */
+  private Optional<Governance.GovAction> tabledBefore(Governance.GovActionId id) {
+    return govState == null
+        ? govActionResolver.apply(id)
+        : govState.proposal(id).map(Governance.ProposalProcedure::action);
+  }
+
+  /**
+   * Upstream {@code pvCanFollow} ({@code Shelley/PParams.hs:301-309} at {@code a8202cd7f3}; {@code
+   * :298-306} at {@code cardano-ledger-conway-1.22.1.0}): {@code proposed} is the next major with
+   * minor 0, or the same major with the next minor. Both fields are unsigned.
+   *
+   * <p>The next minor is counted as each revision counts it and accepted if either does: the
+   * relays' minor is a {@code Natural} ({@code BaseTypes.hs:209}), the pin's a {@code Word32}
+   * ({@code BaseTypes.hs:212}) whose {@code + 1} wraps, so after minor {@code 2^32 - 1} the pin's
+   * successor is 0 and the relays' is {@code 2^32}. The next major has no upper bound here:
+   * upstream's {@code succVersion} stops at the highest version its build knows ({@code
+   * MaxVersion}, 13 in both), which is a property of the build and not of the chain, and upstream's
+   * own comment at {@code Gov.hs:687-688} holds that the enacted major is always below it.
+   */
+  private static boolean pvCanFollow(
+      Governance.ProtocolVersion followed, Governance.ProtocolVersion proposed) {
+    if (followed.major() != -1L
+        && proposed.major() == followed.major() + 1
+        && proposed.minor() == 0) {
+      return true;
+    }
+    if (proposed.major() != followed.major()) {
+      return false;
+    }
+    boolean nextNatural = followed.minor() != -1L && proposed.minor() == followed.minor() + 1;
+    boolean nextWord32 = followed.minor() == 0xFFFF_FFFFL && proposed.minor() == 0;
+    return nextNatural || nextWord32;
+  }
+
+  /**
+   * Upstream's {@code Just (pvMajor newProtVer) > succVersion (pvMajor current)} in {@code
+   * preceedingHardFork}: the proposed major is more than one above the enacted one. Such a proposal
+   * is compared with the enacted version, which it can never follow.
+   */
+  private static boolean majorBeyondNext(
+      Governance.ProtocolVersion enacted, Governance.ProtocolVersion proposed) {
+    return enacted.major() != -1L
+        && Long.compareUnsigned(proposed.major(), enacted.major() + 1) > 0;
   }
 
   /**

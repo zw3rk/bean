@@ -593,6 +593,16 @@ public final class Mempool {
   private boolean govStateRequired;
 
   /**
+   * Q10: the enacted protocol version and hard-fork root a {@code HardForkInitiation} is judged
+   * against (see {@link LedgerValidator.HardForkBase}). Null until wired, and a null answer is
+   * "unknown": the successor test then refuses nothing. Read with {@link #govStateSource}, once for
+   * a pass, so the two are of one instant.
+   */
+  private Supplier<LedgerValidator.HardForkBase> hardForkBaseSource;
+
+  private LedgerValidator.HardForkBase hardForkBasePass;
+
+  /**
    * One lock-free publication of every input needed to re-check mutable parent-state rules at forge
    * time. The suppliers themselves remain live: {@link #forgeValidationState()} resolves them after
    * reading this single volatile configuration, so the forge never takes the mempool monitor and
@@ -621,7 +631,8 @@ public final class Mempool {
       Supplier<GovState> govState,
       boolean govStateRequired,
       int networkId,
-      int protocolMajor) {}
+      int protocolMajor,
+      Supplier<LedgerValidator.HardForkBase> hardForkBase) {}
 
   /**
    * Parent state pinned for one final forge-subset validation pass. {@code networkId} is the
@@ -639,12 +650,14 @@ public final class Mempool {
       LedgerValidator.DRepDelegationView drepDelegations,
       int protocolMajor,
       LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
-      RegistrationRefusals registrationRefusals) {
+      RegistrationRefusals registrationRefusals,
+      LedgerValidator.HardForkBase hardForkBase) {
 
     /**
      * Callers that predate the treasury, DRep, and major fields. A null view skips that re-check.
      * The major is the validator default: forge used to leave the validator's own major alone, and
-     * {@code 0} would turn off the PV11 rules those callers still rely on.
+     * {@code 0} would turn off the PV11 rules those callers still rely on. No hard-fork base either
+     * (Q10): the successor test of a {@code HardForkInitiation} is then not re-checked.
      */
     public ForgeValidationState(
         Map<Transaction.Input, UtxoEntry> base,
@@ -666,7 +679,8 @@ public final class Mempool {
           null,
           Phase2Validator.DEFAULT_PROTOCOL_MAJOR,
           null,
-          null); // no mempool to count a registration refusal on
+          null, // no mempool to count a registration refusal on
+          null);
     }
 
     /**
@@ -686,7 +700,10 @@ public final class Mempool {
           drepDelegations,
           protocolMajor,
           poolVrfKeyHashSource,
-          registrationRefusals);
+          registrationRefusals,
+          // Q10: the base stays the parent state's. Under a new major it no longer names the
+          // version the validator judges under, and the successor test is silent.
+          hardForkBase);
     }
   }
 
@@ -1484,7 +1501,8 @@ public final class Mempool {
             govStateSource,
             govStateRequired,
             networkId,
-            effectiveProtocolMajor());
+            effectiveProtocolMajor(),
+            hardForkBaseSource);
   }
 
   /**
@@ -1948,6 +1966,18 @@ public final class Mempool {
     updateForgeValidationSources();
   }
 
+  /**
+   * Q10: wire the enacted protocol version and hard-fork root that the GOV successor test of a
+   * {@code HardForkInitiation} needs (see {@link LedgerValidator.HardForkBase}); the block path
+   * reads the same source. The supplier is called under this monitor and must not block on a lock
+   * whose holder calls into this mempool. Null, or a null answer, leaves the test silent.
+   */
+  public synchronized void setHardForkBaseSource(
+      Supplier<LedgerValidator.HardForkBase> hardForkBaseSource) {
+    this.hardForkBaseSource = hardForkBaseSource;
+    updateForgeValidationSources();
+  }
+
   /** Wire the live σ-fold quarantine predicate; null restores the standalone/test default. */
   public synchronized void setSigmaDependentStateReady(
       java.util.function.BooleanSupplier stateReady) {
@@ -2030,6 +2060,7 @@ public final class Mempool {
     certStateRequired = sources.certStateRequired();
     govStateSource = sources.govState();
     govStateRequired = sources.govStateRequired();
+    hardForkBaseSource = sources.hardForkBase(); // Q10: silent when its major is not `major`
     protocolMajor = major;
     // The Dijkstra era is exactly protocol 12, and a Dijkstra block carries Dijkstra-shaped txs.
     dijkstraTip = major >= DIJKSTRA_PROTOCOL_MAJOR ? () -> true : () -> false;
@@ -2096,7 +2127,8 @@ public final class Mempool {
         drepDelegations,
         sources.protocolMajor(),
         poolVrfKeyHashSource,
-        registrationRefusals);
+        registrationRefusals,
+        sources.hardForkBase() == null ? null : sources.hardForkBase().get());
   }
 
   /**
@@ -2224,6 +2256,7 @@ public final class Mempool {
     if (govStatePass != null) {
       v.setGovState(govStatePass);
     }
+    v.setHardForkBase(hardForkBasePass); // Q10: the pass's; null outside one
     if (certStatePass != null) {
       v.setCertState(certStatePass);
     }
@@ -2454,6 +2487,10 @@ public final class Mempool {
     boolean needsGovState =
         parentStateViews && (hasGovernance(replay) || hasGovernance(candidates));
     govStatePass = needsGovState && govStateSource != null ? govStateSource.get() : null;
+    // Q10: the version and the root a HardForkInitiation is judged against, read with the
+    // governance state they belong to.
+    hardForkBasePass =
+        needsGovState && hardForkBaseSource != null ? hardForkBaseSource.get() : null;
     if (govStatePass != null) {
       for (Tx tx : replay) {
         govStatePass = govStatePass.applyTx(tx.transaction().txId(), tx.transaction().governance());
@@ -2465,6 +2502,7 @@ public final class Mempool {
       if (parentStateViews) {
         validator.setCertState(certStatePass);
         validator.setGovState(govStatePass);
+        validator.setHardForkBase(hardForkBasePass);
       }
     }
     return overlay;
@@ -2477,6 +2515,7 @@ public final class Mempool {
     accountsPass = null;
     certStatePass = null;
     govStatePass = null;
+    hardForkBasePass = null;
     drepPass = null;
     if (validator != null) {
       validator.pinAccounts(null);

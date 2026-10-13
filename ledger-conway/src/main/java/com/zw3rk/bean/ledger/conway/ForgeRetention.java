@@ -134,6 +134,8 @@ final class ForgeRetention {
       parentStateValidator.pinDRepRegistrations(dreps);
       parentStateValidator.enforceRegistrationRules();
       parentStateValidator.setGovState(parentState.govState());
+      // Q10: the successor test of a HardForkInitiation, against the base of that same state.
+      parentStateValidator.setHardForkBase(parentState.hardForkBase());
       if (parentState.certStateRequired()) {
         parentStateValidator.requireCertState();
       }

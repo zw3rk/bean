@@ -1,0 +1,501 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.Certificates;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
+import com.zw3rk.bean.ledger.conway.Enact;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.Governance.GovAction.HardForkInitiation;
+import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
+import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
+import com.zw3rk.bean.ledger.conway.Governance.ProtocolVersion;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RatifyLoop;
+import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.TickedLedgerView;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * Q10 at an epoch boundary that <b>enacts</b> a hard fork, through the production wiring ({@link
+ * GovernanceBoot#buildRatifyMonitor} and {@link StatefulValidationWiring#wireGovernanceValidation})
+ * and a real RATIFY boundary.
+ *
+ * <p>GOV judges a {@code HardForkInitiation} against a pair: the enacted protocol version and the
+ * enacted hard-fork root (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Gov.hs:488-499}
+ * and {@code preceedingHardFork}, {@code :673-695}; {@code cardano-ledger-conway-1.22.1.0}, {@code
+ * :499-510} and {@code :685-707}). Upstream reads both from one ledger state. bean keeps the root
+ * in the RATIFY monitor and the version in the served parameters, and the monitor advances its
+ * chain at a boundary <em>before</em> its enact sinks serve the version, while it holds its lock. A
+ * reader in between (the mempool admits on other threads, and the sink itself rebuilds the held
+ * set) must not pair the new root with the old version: the valid proposal chained on the action
+ * the boundary just enacted would be compared with the version before it and refused.
+ *
+ * <p>Fixture (the {@code Regression_ws76_served_major_follows_ratify} shape): version 10.0 is
+ * enacted, no hard-fork root; one {@code HardForkInitiation} {@link #PARENT} is tabled with every
+ * voting threshold zero, so the boundary into {@code E + 1} enacts it. Each case runs for a
+ * next-major hard fork (11.0) and for a same-major one (10.1), where the validator's protocol major
+ * does not move and so cannot tell the two instants apart.
+ */
+final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
+
+  private static final String PROPERTY = "cardano.bean.ratify.enact";
+  private static final EpochSchedule EPOCHS = new EpochSchedule(100, 0, 0, 100);
+  private static final long BOOTSTRAP = 4;
+  private static final long E = BOOTSTRAP + 1;
+  private static final ProtocolVersion OLD = new ProtocolVersion(10, 0);
+
+  /** The tabled hard-fork initiation the boundary into {@code E + 1} enacts. */
+  private static final GovActionId PARENT = new GovActionId(id(0xA7), 0);
+
+  /** The two hard forks every case runs for: the next major, and the next minor. */
+  private static final List<ProtocolVersion> ENACTED =
+      List.of(new ProtocolVersion(11, 0), new ProtocolVersion(10, 1));
+
+  private String previous;
+
+  @BeforeEach
+  void unsetTheFlag() {
+    previous = System.getProperty(PROPERTY);
+    System.clearProperty(PROPERTY); // the shipped default: only the version follows the monitor
+  }
+
+  @AfterEach
+  void restoreTheFlag() {
+    if (previous != null) {
+      System.setProperty(PROPERTY, previous);
+    }
+  }
+
+  private record Boot(
+      SnapshotNodeQueryState served,
+      BlockValidator blocks,
+      Mempool mempool,
+      GovernanceTracker governance,
+      RatifyMonitor monitor,
+      AtomicLong stateEpoch) {
+
+    ProtocolVersion servedVersion() {
+      return Enact.protocolVersionOf(served.protocolParametersCbor());
+    }
+
+    /** The first block of {@code E + 1} is applied: the boundary is crossed. */
+    void crossTheBoundary() {
+      monitor.applyBlock(point(E + 1), new byte[0]);
+      stateEpoch.set(E + 1);
+      mempool.revalidate(); // as the follower does after every adopted block
+    }
+  }
+
+  /** A node at version 10.0 in epoch {@link #E} with {@code PARENT} (to {@code next}) tabled. */
+  private static Boot boot(Path dir, ProtocolVersion next) throws IOException {
+    Path state = dir.resolve("state-" + next.major() + "-" + next.minor());
+    SnapshotBootFixture.writeState(state);
+    SnapshotNodeQueryState served = new SnapshotNodeQueryState(Files.readAllBytes(state), null);
+    served.enact(pparams(OLD));
+    Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
+    for (int tag = 1; tag <= 40; tag++) {
+      tip.put(input(tag), UtxoEntry.ofCoin(1_000));
+    }
+    BlockValidator blocks = new BlockValidator(new HashMap<>(tip), new ProtocolParams(0, 0), -1);
+    blocks.setEpochOfSlot(EPOCHS::epochOf);
+    AtomicLong stateEpoch = new AtomicLong(E);
+    blocks.setTickedLedger(stateIn(stateEpoch));
+    Mempool mempool = new Mempool(new HashMap<>(tip), new ProtocolParams(0, 0), -1, 1 << 20);
+    GovernanceTracker governance =
+        new GovernanceTracker(
+            GovState.seeded(
+                Map.of(
+                    PARENT,
+                    new ProposalProcedure(
+                        0, new byte[0], new HardForkInitiation(Optional.empty(), next))),
+                Map.of()),
+            VoteDelegationState.EMPTY);
+    GovernanceBoot.RatifySeed seed =
+        new GovernanceBoot.RatifySeed(
+            EPOCHS,
+            BOOTSTRAP,
+            GovRelation.ROOT,
+            served::protocolParametersCbor,
+            bestEffortInputs(),
+            pp -> {
+              /* the snapshot arm discards the candidate */
+            },
+            "snapshot",
+            (g, o) -> {
+              /* nothing else consumes the outcome in this fixture */
+            });
+    StatefulValidationWiring.wireGovernanceValidation(mempool, blocks, governance, served);
+    RatifyMonitor monitor =
+        GovernanceBoot.buildRatifyMonitor(
+            seed, governance, new LedgerStateTracker(), served, blocks, mempool);
+    // As the snapshot arm does: the first boundary takes the snapshot's own outcome (nothing
+    // enacted), and the pulser frozen on entering E decides the hard fork for E + 1.
+    monitor.seedSnapshotOutcome(
+        E, new RatifyLoop.Outcome(pparams(OLD), GovRelation.ROOT, List.of(), List.of()));
+    monitor.applyBlock(point(E), new byte[0]);
+    return new Boot(served, blocks, mempool, governance, monitor, stateEpoch);
+  }
+
+  /**
+   * Before the boundary both readers judge against (10.0, no root): (−) a repeat of 10.0 from the
+   * root is refused; (+) the tabled parent's successor, chained on it, is accepted.
+   */
+  @Test
+  void beforeTheBoundaryTheBaseIsTheOldVersionAndRoot(@TempDir Path dir) throws IOException {
+    for (ProtocolVersion next : ENACTED) {
+      Boot b = boot(dir, next);
+      ProtocolVersion afterNext = new ProtocolVersion(next.major(), next.minor() + 1);
+      long slot = slot(E) + 1;
+
+      assertFalse(b.mempool().add(wrap(hardFork(1, Optional.empty(), OLD))), "repeat: " + next);
+      assertRefused(
+          b.blocks().divergences(slot, block(hardFork(2, Optional.empty(), OLD))), "10.0");
+      assertTrue(b.mempool().add(wrap(hardFork(3, Optional.of(PARENT), afterNext))), "" + next);
+      assertEquals(
+          List.of(),
+          b.blocks().divergences(slot, block(hardFork(4, Optional.of(PARENT), afterNext))));
+    }
+  }
+
+  /**
+   * (+) Inside the boundary's fan-out. The probe runs in the monitor's enact sink, under the
+   * monitor's lock, after the monitor's chain has advanced to {@code PARENT} and before the sink
+   * has served the new version (it asserts that this is where it runs). A proposal chained on
+   * {@code PARENT} that follows its version is valid in the state the boundary leaves; the mempool
+   * admits it and the block path reports nothing. With the root read apart from its version it was
+   * compared with 10.0 here and refused.
+   */
+  @Test
+  void whileTheBoundaryIsBeingEnactedNothingIsJudgedOnARootAheadOfItsVersion(@TempDir Path dir)
+      throws IOException {
+    for (ProtocolVersion next : ENACTED) {
+      Boot b = boot(dir, next);
+      ProtocolVersion afterNext = new ProtocolVersion(next.major(), next.minor() + 1);
+      List<String> seen = new ArrayList<>();
+      b.governance()
+          .onDRepProtocolMajor(
+              major -> {
+                // Where this runs: the chain is ahead of what is served.
+                assertEquals(Optional.of(PARENT), b.monitor().enactedChain().relation().hardFork());
+                assertEquals(Optional.of(next), b.monitor().enactedChain().version());
+                assertEquals(OLD, b.servedVersion(), "the new version is not served yet");
+                assertTrue(Thread.holdsLock(b.monitor()), "under the monitor's lock");
+
+                seen.add(
+                    "admitted="
+                        + b.mempool().add(wrap(hardFork(5, Optional.of(PARENT), afterNext))));
+                b.stateEpoch().set(E + 1);
+                seen.add(
+                    "divergences="
+                        + b.blocks()
+                            .divergences(
+                                slot(E + 1) + 1,
+                                block(hardFork(6, Optional.of(PARENT), afterNext))));
+              });
+
+      b.monitor().applyBlock(point(E + 1), new byte[0]);
+
+      assertEquals(List.of("admitted=true", "divergences=[]"), seen, "hard fork to " + next);
+      assertEquals(next, b.servedVersion(), "and the boundary completed");
+    }
+  }
+
+  /**
+   * After the boundary both readers judge against (the enacted version, {@code PARENT}): (+) a
+   * proposal held across the boundary, chained on {@code PARENT}, is still held, and its sibling is
+   * admitted; (−) a repeat of the enacted version chained on {@code PARENT} is refused.
+   */
+  @Test
+  void afterTheBoundaryTheBaseIsTheEnactedVersionAndItsAction(@TempDir Path dir)
+      throws IOException {
+    for (ProtocolVersion next : ENACTED) {
+      Boot b = boot(dir, next);
+      ProtocolVersion afterNext = new ProtocolVersion(next.major(), next.minor() + 1);
+      Mempool.Tx held = wrap(hardFork(7, Optional.of(PARENT), afterNext));
+      assertTrue(b.mempool().add(held), "chained on the tabled parent, before the boundary");
+
+      b.crossTheBoundary();
+      long slot = slot(E + 1) + 1;
+
+      assertEquals(
+          List.of(HexFormat.of().formatHex(held.transaction().txId())),
+          b.mempool().snapshot().stream()
+              .map(tx -> HexFormat.of().formatHex(tx.transaction().txId()))
+              .toList(),
+          "held across the boundary: " + next);
+      assertEquals(
+          List.of(),
+          b.blocks().divergences(slot, block(hardFork(8, Optional.of(PARENT), afterNext))));
+      assertFalse(b.mempool().add(wrap(hardFork(9, Optional.of(PARENT), next))), "repeat " + next);
+      assertRefused(
+          b.blocks().divergences(slot, block(hardFork(10, Optional.of(PARENT), next))),
+          next.major() + "." + next.minor());
+    }
+  }
+
+  /**
+   * A rollback across the boundary puts the chain and the served version back together: (−) a
+   * repeat of 10.0 from the (again absent) root is refused as before the boundary; (+) its
+   * successor is accepted. While the two are apart, nothing is judged (the chain's version must be
+   * the served one).
+   */
+  @Test
+  void aRollbackAcrossTheBoundaryRestoresTheOldBase(@TempDir Path dir) throws IOException {
+    for (ProtocolVersion next : ENACTED) {
+      Boot b = boot(dir, next);
+      b.crossTheBoundary();
+
+      b.monitor().rollbackTo(new LedgerPoint(slot(E) + 1, new byte[32]));
+      b.stateEpoch().set(E);
+      b.mempool().revalidate();
+      long slot = slot(E) + 2;
+
+      assertEquals(OLD, b.servedVersion());
+      assertEquals(Optional.empty(), b.monitor().enactedChain().relation().hardFork());
+      assertEquals(Optional.of(OLD), b.monitor().enactedChain().version());
+      assertFalse(b.mempool().add(wrap(hardFork(11, Optional.empty(), OLD))), "repeat: " + next);
+      assertRefused(
+          b.blocks().divergences(slot, block(hardFork(12, Optional.empty(), OLD))), "10.0");
+      assertTrue(b.mempool().add(wrap(hardFork(13, Optional.empty(), new ProtocolVersion(10, 1)))));
+      assertEquals(
+          List.of(),
+          b.blocks()
+              .divergences(
+                  slot, block(hardFork(14, Optional.empty(), new ProtocolVersion(11, 0)))));
+    }
+  }
+
+  /**
+   * (+) Without served parameters (a from-genesis boot) nothing is wired and nothing is refused.
+   */
+  @Test
+  void withoutServedParametersNothingIsWired() {
+    BlockValidator blocks =
+        new BlockValidator(
+            new HashMap<>(Map.of(input(1), UtxoEntry.ofCoin(1_000))), new ProtocolParams(0, 0), -1);
+    blocks.setGovStateSource(() -> GovState.EMPTY);
+    blocks.setEnactedProtocolMajor(() -> 10);
+    GovernanceTracker governance = new GovernanceTracker();
+    GovernanceBoot.RatifySeed seed =
+        new GovernanceBoot.RatifySeed(
+            EPOCHS,
+            BOOTSTRAP,
+            GovRelation.ROOT,
+            () -> pparams(OLD),
+            bestEffortInputs(),
+            pp -> {},
+            "conway-genesis",
+            (g, o) -> {});
+
+    RatifyMonitor monitor =
+        GovernanceBoot.buildRatifyMonitor(
+            seed, governance, new LedgerStateTracker(), null, blocks, null);
+
+    assertTrue(monitor.enactedChain().asBuilt());
+    assertEquals(
+        List.of(), blocks.divergences(slot(E) + 1, block(hardFork(1, Optional.empty(), OLD))));
+  }
+
+  // ── fixture ─────────────────────────────────────────────────────────────────────────────────
+
+  private static void assertRefused(List<String> divergences, String followed) {
+    assertEquals(1, divergences.size(), divergences.toString());
+    assertTrue(divergences.get(0).contains("ProposalCantFollow"), divergences.get(0));
+    assertTrue(divergences.get(0).contains("cannot follow " + followed), divergences.get(0));
+  }
+
+  /** A ledger state that says which epoch it has folded into and cannot show a transition. */
+  private static TickedLedgerView.Source stateIn(AtomicLong epoch) {
+    return new TickedLedgerView.Source() {
+      @Override
+      public long currentEpoch() {
+        return epoch.get();
+      }
+
+      @Override
+      public Optional<TickedLedgerView> tickedView(TickedLedgerView.Request request) {
+        return Optional.empty();
+      }
+
+      @Override
+      public Set<String> poolsChangedAtBoundary(long boundaryEpoch) {
+        return Set.of();
+      }
+    };
+  }
+
+  private static java.util.function.LongFunction<Inputs> bestEffortInputs() {
+    return epoch ->
+        new Inputs(
+            new DRepStakeDistribution(Map.of()),
+            cred -> false,
+            List.of(),
+            0L,
+            // healthy: committeeGate auto-rejects an unhealthy, non-bootstrap committee.
+            new CommitteeState(List.of(), Ratio.ZERO, false, true),
+            id -> 1_000_000L,
+            GovernanceEnactment.UNBOUNDED_TREASURY);
+  }
+
+  private static ProposalProcedure hardForkProposal(
+      Optional<GovActionId> previousAction, ProtocolVersion version) {
+    return new ProposalProcedure(
+        0, filled(29, 0xE0), new HardForkInitiation(previousAction, version));
+  }
+
+  /** The transaction {@code id(tag)}, spending {@code input(tag)}, with one hard-fork proposal. */
+  private static Transaction hardFork(
+      int tag, Optional<GovActionId> previousAction, ProtocolVersion version) {
+    return new Transaction(
+        id(tag),
+        List.of(input(tag)),
+        List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1_000))),
+        0,
+        0,
+        0,
+        Certificates.NONE,
+        Transaction.Collateral.NONE,
+        List.of(),
+        Transaction.ValidityInterval.ALWAYS,
+        MultiAsset.EMPTY,
+        List.of(),
+        -1,
+        -1,
+        List.of(),
+        List.of(),
+        List.of(),
+        true,
+        new Governance.TxGovernance(List.of(hardForkProposal(previousAction, version)), Map.of()));
+  }
+
+  private static ConwayBlockBody block(Transaction tx) {
+    return new ConwayBlockBody(
+        List.of(
+            new ConwayBlockBody.BlockTransaction(
+                tx, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true)));
+  }
+
+  private static Mempool.Tx wrap(Transaction tx) {
+    return new Mempool.Tx(tx, new WitnessSet(List.of()), 100);
+  }
+
+  private static Transaction.Input input(int tag) {
+    return new Transaction.Input(filled(32, tag), 0);
+  }
+
+  private static byte[] id(int tag) {
+    return Blake2b.hash256(new byte[] {(byte) tag});
+  }
+
+  private static byte[] filled(int n, int value) {
+    byte[] out = new byte[n];
+    Arrays.fill(out, (byte) value);
+    return out;
+  }
+
+  private static long slot(long epoch) {
+    return EPOCHS.shelleyFirstSlot()
+        + (epoch - EPOCHS.shelleyFirstEpoch()) * EPOCHS.shelleyEpochLength();
+  }
+
+  private static LedgerPoint point(long epoch) {
+    return new LedgerPoint(slot(epoch), new byte[32]);
+  }
+
+  /** Conway PParams, 31 fields, every voting threshold zero (the ws41 fixture's array). */
+  private static byte[] pparams(ProtocolVersion version) {
+    CborWriter w = new CborWriter().writeArrayHeader(31);
+    for (int i = 0; i <= 8; i++) {
+      w.writeUInt(0); // 0..8 minFeeA .. nOpt
+    }
+    zeroRational(w); // 9 a0
+    zeroRational(w); // 10 rho
+    zeroRational(w); // 11 tau
+    w.writeArrayHeader(2).writeUInt(version.major()).writeUInt(version.minor()); // 12
+    w.writeUInt(0); // 13 minPoolCost
+    w.writeUInt(0); // 14 coinsPerUTxOByte
+    w.writeMapHeader(0); // 15 costModels
+    w.writeArrayHeader(2); // 16 prices
+    zeroRational(w);
+    zeroRational(w);
+    w.writeArrayHeader(2).writeUInt(0).writeUInt(0); // 17 maxTxExUnits
+    w.writeArrayHeader(2).writeUInt(0).writeUInt(0); // 18 maxBlockExUnits
+    w.writeUInt(0); // 19 maxValSize
+    w.writeUInt(0); // 20 collateralPercentage
+    w.writeUInt(0); // 21 maxCollateralInputs
+    zeroThresholds(w, 5); // 22 poolVotingThresholds
+    zeroThresholds(w, 10); // 23 dRepVotingThresholds
+    w.writeUInt(0); // 24 committeeMinSize
+    w.writeUInt(0); // 25 committeeMaxTermLength
+    w.writeUInt(0); // 26 govActionLifetime
+    w.writeUInt(0); // 27 govActionDeposit
+    w.writeUInt(0); // 28 dRepDeposit
+    w.writeUInt(0); // 29 dRepActivity
+    zeroRational(w); // 30 minFeeRefScriptCostPerByte
+    return w.toByteArray();
+  }
+
+  private static void zeroThresholds(CborWriter w, int n) {
+    w.writeArrayHeader(n);
+    for (int i = 0; i < n; i++) {
+      zeroRational(w);
+    }
+  }
+
+  private static void zeroRational(CborWriter w) {
+    w.writeTag(30).writeArrayHeader(2).writeUInt(0).writeUInt(1);
+  }
+}

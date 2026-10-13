@@ -812,6 +812,13 @@ public final class BlockValidator {
     BlockValidator fork = forkFor(utxo, accounts, govState, certState, params.orElseThrow());
     int major = enactedProtocolMajorForEpoch(epoch);
     fork.enactedProtocolMajor = () -> major;
+    // Q10: the candidate's governance state is the caller's, anchored up to k blocks back, and no
+    // epoch transition is run on it; the base is the live tip's. An epoch boundary can lie between
+    // the two on either side, so the base is marked: the tests that hold across one are kept.
+    LedgerValidator.HardForkBase liveBase = fork.hardForkBaseNow();
+    LedgerValidator.HardForkBase candidateBase =
+        liveBase == null ? null : liveBase.beforeBoundary();
+    fork.hardForkBaseSource = candidateBase == null ? null : () -> candidateBase;
     return Optional.of(fork);
   }
 
@@ -944,6 +951,32 @@ public final class BlockValidator {
   /** Arm fail-closed live governance validation after construction-site wiring. */
   public void requireGovState() {
     this.govStateRequired = true;
+  }
+
+  /**
+   * Q10: the enacted protocol version and hard-fork root of the state {@link #govStateSource}
+   * answers for (see {@link LedgerValidator.HardForkBase}); the mempool reads the same source. Null
+   * until wired, and a null answer is "unknown": the GOV successor test of a {@code
+   * HardForkInitiation} then refuses nothing, as before this source existed.
+   */
+  private Supplier<LedgerValidator.HardForkBase> hardForkBaseSource;
+
+  /** Wire {@link #hardForkBaseSource}. Null clears it. */
+  public void setHardForkBaseSource(Supplier<LedgerValidator.HardForkBase> source) {
+    this.hardForkBaseSource = source;
+  }
+
+  /** The base right now, or null when none is wired or it cannot be read. */
+  private LedgerValidator.HardForkBase hardForkBaseNow() {
+    Supplier<LedgerValidator.HardForkBase> source = hardForkBaseSource;
+    if (source == null) {
+      return null;
+    }
+    try {
+      return source.get();
+    } catch (RuntimeException unreadable) {
+      return null; // unknown, never a guess: the successor test stays silent
+    }
   }
 
   /**
@@ -1122,6 +1155,11 @@ public final class BlockValidator {
     // candidate protocol parameters.
     int forkMajor = enactedProtocolMajorOrDefault();
     fork.enactedProtocolMajor = () -> forkMajor;
+    // Q10: the hard-fork base is carried the same way, as a value. Where the fork is then judged
+    // under another epoch's major (forkForEpoch), the base no longer names that major and the
+    // successor test is silent.
+    LedgerValidator.HardForkBase forkBase = hardForkBaseNow();
+    fork.hardForkBaseSource = forkBase == null ? null : () -> forkBase;
     return fork;
   }
 
@@ -1325,6 +1363,8 @@ public final class BlockValidator {
     // votes reference). A vote on an action not tabled here is deferred (resolver returns empty);
     // once wired, the validator's own evolving governance state answers instead.
     GovState gov = govStateSource == null ? null : govStateSource.get();
+    // Q10: with it, the enacted protocol version and hard-fork root of that same state.
+    LedgerValidator.HardForkBase hardForkBase = hardForkBaseNow();
     Function<Governance.GovActionId, Optional<Governance.GovAction>> govResolver =
         gov == null
             ? id -> Optional.empty()
@@ -1378,6 +1418,15 @@ public final class BlockValidator {
     if (gov != null) {
       validator.setGovState(gov);
     }
+    // Q10: a HardForkInitiation must propose the successor of the version it follows. Unless the
+    // leg is known to be in the epoch the governance state, the version and the root are of, an
+    // epoch transition may lie between them (the first leg of an epoch is judged before the fold
+    // crosses into it, see boundaryViews): the base says so, and the validator then keeps only the
+    // tests that hold whatever that transition enacted.
+    validator.setHardForkBase(
+        hardForkBase == null || legInStateEpoch(firstSlot)
+            ? hardForkBase
+            : hardForkBase.beforeBoundary());
     if (boundary != null && boundary.certState != null) {
       validator.setCertState(boundary.certState);
     } else if (validationCertStateSource != null) {
@@ -1429,6 +1478,17 @@ public final class BlockValidator {
     }
     TickedLedgerView.Source ledger = tickedLedger;
     return ledger == null ? OptionalLong.empty() : OptionalLong.of(ledger.currentEpoch());
+  }
+
+  /**
+   * Q10: whether the leg starting at {@code firstSlot} is known to be in the epoch the state behind
+   * the wired views has folded into. False when nothing says which epoch that is (no slot → epoch
+   * map, or no {@link #tickedLedger} and no pinned epoch).
+   */
+  private boolean legInStateEpoch(long firstSlot) {
+    java.util.function.LongUnaryOperator epochs = epochOfSlot;
+    OptionalLong held = stateEpoch();
+    return epochs != null && held.isPresent() && epochs.applyAsLong(firstSlot) == held.getAsLong();
   }
 
   /** The protocol major of {@code epoch}, from the pinned rules on a pinned validator. */

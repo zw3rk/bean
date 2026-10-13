@@ -105,6 +105,52 @@ public final class RatifyMonitor implements BlockSink {
   private GovRelation relation;
 
   /**
+   * Q10: the enacted chain with the protocol version it was enacted under, as one immutable value.
+   * The monitor publishes it in a single volatile write wherever it writes {@link #relation}, so a
+   * reader that does not hold this monitor's lock ({@link #enactedChain()}) never pairs the root of
+   * one boundary with the version of another.
+   *
+   * @param relation the enacted-action relation (upstream {@code ensPrevGovActionIds}); its {@code
+   *     hardFork} is the root GOV compares a {@code HardForkInitiation} with
+   * @param version the protocol version of the parameter array {@code relation} was enacted or
+   *     restored with; empty when that array is missing or unreadable, and while {@code asBuilt}
+   * @param asBuilt {@code relation} is still the one the monitor was built with: it has not
+   *     enacted, undone or restored a boundary, and the parameters it belongs to are the ones the
+   *     node booted with
+   */
+  record EnactedChain(
+      GovRelation relation, Optional<Governance.ProtocolVersion> version, boolean asBuilt) {
+
+    /**
+     * Whether a node that serves {@code served} as its enacted protocol version stands where this
+     * chain stands. False from the moment the monitor enacts a boundary until that boundary's
+     * version is served (for good, if it never is), and when the version here is not known.
+     */
+    boolean standsAt(Governance.ProtocolVersion served) {
+      return asBuilt || version.filter(served::equals).isPresent();
+    }
+  }
+
+  private volatile EnactedChain enactedChain;
+
+  /**
+   * Write {@link #relation} and publish it with the version of {@code pparams}, the parameter array
+   * it belongs to ({@code null} or unreadable: version unknown). Caller holds this monitor's lock.
+   */
+  private void threadRelation(GovRelation enacted, byte[] pparams) {
+    Optional<Governance.ProtocolVersion> version = Optional.empty();
+    try {
+      if (pparams != null) {
+        version = Optional.of(Enact.protocolVersionOf(pparams));
+      }
+    } catch (RuntimeException unreadable) {
+      // unknown: a reader then answers nothing from this chain
+    }
+    relation = enacted;
+    enactedChain = new EnactedChain(enacted, version, false);
+  }
+
+  /**
    * L-GOVPARAM: receives, per entering epoch, the {@code protocol_param_update} maps of the
    * ParameterChange actions the candidate enacts there (in enactment order). Default: nobody.
    */
@@ -484,7 +530,7 @@ public final class RatifyMonitor implements BlockSink {
   private void undoBoundariesAfter(LedgerPoint point) {
     while (!boundaryUndos.isEmpty() && boundaryUndos.peekLast().slot() > point.slot()) {
       BoundaryUndo u = boundaryUndos.removeLast();
-      relation = u.relation();
+      threadRelation(u.relation(), u.pparams());
       if (u.committee() != null) {
         restoreCommittee.accept(u.committee());
       }
@@ -741,7 +787,7 @@ public final class RatifyMonitor implements BlockSink {
       // WS57 L1: this install is forward progress for the monitor (the only production call —
       // ValidationStage's TRUST resume — always satisfies this on a fresh monitor); thread the
       // restored root into the field a capture taken later reads, not just the freeze.
-      this.relation = rel;
+      threadRelation(rel, pp);
       lastMonitoredEpoch = epoch;
       // The freeze's parameter array is this monitor's enacted chain at that epoch, so its
       // dRepActivity is the one in force at the resume point; the boot seeded the snapshot's.
@@ -850,6 +896,18 @@ public final class RatifyMonitor implements BlockSink {
    */
   synchronized GovRelation relation() {
     return relation;
+  }
+
+  /**
+   * Q10: {@link #relation()} with the protocol version it belongs to, read <b>without</b> this
+   * monitor's lock (one volatile read of an immutable value).
+   *
+   * <p>Unlocked because the mempool reads it under its own monitor, and {@link #applyBlock} holds
+   * this lock while the enact sink calls into the mempool: a locked read from there would be a
+   * lock-order inversion.
+   */
+  EnactedChain enactedChain() {
+    return enactedChain;
   }
 
   public synchronized long skippedEnactments() {
@@ -1101,6 +1159,7 @@ public final class RatifyMonitor implements BlockSink {
     this.epochs = epochs;
     this.firstEpoch = bootstrapEpoch + 1;
     this.relation = initialRelation;
+    this.enactedChain = new EnactedChain(initialRelation, Optional.empty(), true);
     this.liveGovState = liveGovState;
     this.liveDelegation = liveDelegation;
     this.stakeOf = stakeOf;
@@ -1811,7 +1870,8 @@ public final class RatifyMonitor implements BlockSink {
       outcome = candidateForEpoch(epoch);
       // Which DRep tally that was, before the prune below rewrites this epoch's own capture.
       nameDRepTally(epoch);
-      relation = outcome.enacted(); // thread the monitor's own enacted chain forward
+      // thread the monitor's own enacted chain forward
+      threadRelation(outcome.enacted(), outcome.pparams());
       // L-GOVPRUNE: and remove from the live proposal set exactly what this outcome removes — in
       // step with `relation`, so an action the chain now counts as enacted cannot be ratified
       // again (a TreasuryWithdrawals or InfoAction has no prev-action chain to stop it).

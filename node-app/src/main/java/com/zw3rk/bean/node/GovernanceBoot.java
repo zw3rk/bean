@@ -31,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
@@ -430,7 +431,68 @@ final class GovernanceBoot {
       snapshotQueryState.bindPulserProposals(
           ratifyMonitor::pulserProposals, seed.epochs()::epochOf);
     }
+    // Q10: the block path, the mempool and (through it) the forge re-check judge a
+    // HardForkInitiation's version against one source: the served protocol version, which every
+    // enact sink above keeps current with and without -Dcardano.bean.ratify.enact and which the
+    // block path's major is read from, and this monitor's enacted hard-fork root.
+    if (sqs != null) {
+      wireHardForkBase(
+          blockValidatorForEnact,
+          mempoolForEnact,
+          sqs::protocolParametersCbor,
+          ratifyMonitor::enactedChain);
+    }
     return ratifyMonitor;
+  }
+
+  /**
+   * Q10: hand {@code blockValidator} and {@code mempool} one source of what a {@code
+   * HardForkInitiation}'s version is compared with (see {@link LedgerValidator.HardForkBase}): the
+   * protocol version of {@code servedPParams} (index 12 of the served array, major and minor) and
+   * the hard-fork root of {@code enactedChain}. The same source for both, so that admission, the
+   * forge re-check and the block path cannot disagree about a proposal.
+   *
+   * <p>The source answers {@code null}, "unknown", and the GOV successor test then refuses nothing,
+   * unless the two are of one instant ({@link RatifyMonitor.EnactedChain#standsAt}). The monitor
+   * advances its chain at a boundary before the enact sinks serve that boundary's version, and a
+   * root one boundary ahead of the version would refuse the valid proposal chained on the action
+   * just enacted. Unknown, too, when either supplier has nothing or the array is unreadable.
+   *
+   * <p>It is read under the mempool's monitor, so neither supplier may take a lock whose holder
+   * calls into the mempool (see {@link RatifyMonitor#enactedChain()}). Either consumer may be
+   * {@code null}.
+   */
+  static void wireHardForkBase(
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.Supplier<byte[]> servedPParams,
+      java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain) {
+    java.util.function.Supplier<LedgerValidator.HardForkBase> base =
+        () -> {
+          try {
+            // One volatile read each. Whatever happened between the two, a pair is answered only
+            // when the served version is the chain's own (standsAt). A chain still as built holds
+            // the boot root: beside a version served since, it refuses only a proposal naming a
+            // root that is no longer the root, which upstream refuses as InvalidPrevGovActionId.
+            RatifyMonitor.EnactedChain chain = enactedChain.get();
+            byte[] served = servedPParams.get();
+            if (chain == null || served == null) {
+              return null;
+            }
+            Governance.ProtocolVersion version = Enact.protocolVersionOf(served);
+            return chain.standsAt(version)
+                ? new LedgerValidator.HardForkBase(version, chain.relation().hardFork())
+                : null;
+          } catch (RuntimeException unreadable) {
+            return null; // unknown rather than a guess: nothing is refused on it
+          }
+        };
+    if (blockValidator != null) {
+      blockValidator.setHardForkBaseSource(base);
+    }
+    if (mempool != null) {
+      mempool.setHardForkBaseSource(base);
+    }
   }
 
   /**
