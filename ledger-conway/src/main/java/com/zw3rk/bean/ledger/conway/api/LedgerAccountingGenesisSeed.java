@@ -142,7 +142,7 @@ final class LedgerAccountingGenesisSeed {
             exactRatio(doubleField(protocol, "tau")),
             pledgeInfluence(protocol),
             longField(protocol, "nOpt"),
-            exactRatio(doubleField(protocol, "decentralisationParam")));
+            decentralisation(protocol));
     return new ShelleyParams(
         longField(genesis, "maxLovelaceSupply"),
         longField(genesis, "epochLength"),
@@ -178,7 +178,7 @@ final class LedgerAccountingGenesisSeed {
     writeRational(writer, pledgeInfluence(protocol));
     writeRational(writer, exactRatio(doubleField(protocol, "rho")));
     writeRational(writer, exactRatio(doubleField(protocol, "tau")));
-    writeRational(writer, exactRatio(doubleField(protocol, "decentralisationParam")));
+    writeRational(writer, decentralisation(protocol));
     writer.writeArrayHeader(1).writeUInt(0);
     writer.writeUInt(longField(version, "major"));
     writer.writeUInt(longField(version, "minor"));
@@ -792,6 +792,19 @@ final class LedgerAccountingGenesisSeed {
       throw new IllegalArgumentException("shelley-genesis: a0 must be non-negative: " + a0);
     }
     return a0;
+  }
+
+  /**
+   * The decentralisation parameter {@code d} of the Shelley genesis protocol parameters.
+   * cardano-ledger types it as a {@code UnitInterval} ({@code Shelley/Genesis.hs:420}; {@code
+   * Shelley/PParams.hs:123} at {@code a8202cd7f3}), so a value outside {@code [0, 1]} fails closed
+   * here: the reward calculation expects {@code floor((1 - d) * f * epochLength)} blocks from the
+   * pools.
+   */
+  private static Ratio decentralisation(Map<String, Object> protocol) {
+    return requireUnitInterval(
+        exactRatio(doubleField(protocol, "decentralisationParam")),
+        "shelley-genesis: decentralisationParam");
   }
 
   private static double doubleField(Map<String, Object> object, String key) {
