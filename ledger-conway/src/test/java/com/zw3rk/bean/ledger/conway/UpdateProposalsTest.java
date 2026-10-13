@@ -152,14 +152,12 @@ final class UpdateProposalsTest {
     p.writeUInt(13).writeArrayHeader(2).writeUInt(1).writeBytes(nonce); // extra_entropy hash
     p.writeUInt(14).writeArrayHeader(2).writeUInt(7).writeUInt(0); // protocol_version [7,0]
     p.writeUInt(17).writeUInt(34482L); // coinsPerUTxOWord (coin)
-    // cost_models = { 0: [1, 2, 3] }
-    p.writeUInt(18)
-        .writeMapHeader(1)
-        .writeUInt(0)
-        .writeArrayHeader(3)
-        .writeInt(1)
-        .writeInt(2)
-        .writeInt(3);
+    // cost_models = { 0: [1, 2, …, 166] }: below decoder version 9 a PlutusV1 cost model has
+    // exactly 166 entries (decodeCostModelLegacy, Plutus/CostModels.hs:319-337 at a8202cd7f3).
+    p.writeUInt(18).writeMapHeader(1).writeUInt(0).writeArrayHeader(166);
+    for (int i = 1; i <= 166; i++) {
+      p.writeInt(i);
+    }
     // ex_unit_prices = [ 577/10000, 721/10000000 ]
     p.writeUInt(19).writeArrayHeader(2);
     ratio(p, 577, 10000);
