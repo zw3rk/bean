@@ -762,7 +762,9 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public enum RegistrationRule {
     /** GOVCERT {@code ConwayDRepNotRegistered}: {@code unreg_drep_cert} of an absent DRep. */
-    DREP_NOT_REGISTERED;
+    DREP_NOT_REGISTERED,
+    /** DELEG {@code StakeKeyNotRegisteredDELEG}: a deregistration of an absent stake account. */
+    STAKE_NOT_REGISTERED;
 
     /** The registration rule {@code refusal} came from, or empty for any other rule. */
     public static Optional<RegistrationRule> of(ValidationException refusal) {
@@ -773,6 +775,8 @@ public final class LedgerValidator implements AdmissionRules {
                   switch (error) {
                     case ConwayApplyTxErr.DRepNotRegistered ignored ->
                         Optional.of(DREP_NOT_REGISTERED);
+                    case ConwayApplyTxErr.StakeKeyNotRegistered ignored ->
+                        Optional.of(STAKE_NOT_REGISTERED);
                     default -> Optional.empty();
                   });
     }
@@ -844,6 +848,35 @@ public final class LedgerValidator implements AdmissionRules {
       }
     }
     return dreps;
+  }
+
+  /**
+   * Whether a {@link RegistrationRule} reads the registered stake accounts for {@code tx}. A pass
+   * over such a transaction needs {@link #collectStakeCredentials} resolved at the tip.
+   */
+  public static boolean readsStakeRegistrations(Transaction tx) {
+    // Indexed, no iterator: asked of every held transaction on every pass.
+    List<Cert> certs = tx.certificates().certs();
+    for (int i = 0; i < certs.size(); i++) {
+      if (certs.get(i) instanceof Cert.UnRegStaking) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Add to {@code into} the stake credentials the {@link RegistrationRule}s look up at the tip for
+   * {@code tx}: the union a pass resolves before {@link #requireStakeRegistrations(Transaction,
+   * RewardAccountView.AccountFacts)} can judge it.
+   */
+  public static void collectStakeCredentials(Transaction tx, Set<Credential> into) {
+    List<Cert> certs = tx.certificates().certs();
+    for (int i = 0; i < certs.size(); i++) {
+      if (certs.get(i) instanceof Cert.UnRegStaking deregistration) {
+        into.add(deregistration.stake());
+      }
+    }
   }
 
   /** Pin the exact parent/pass-local governance state used for vote validation. */
@@ -3002,6 +3035,7 @@ public final class LedgerValidator implements AdmissionRules {
     // Ahead of conservation: it is what makes conservation's declared deposit/refund inputs
     // trustworthy (BEAN-AR-20260818-04).
     requireCertificateDeposits(tx);
+    requireStakeRegistrations(tx); // DELEG membership at the tip; armed validators only
     requireDRepRegistrations(tx); // GOVCERT membership at the tip; armed validators only
     requirePoolVrfKeyNotDuplicated(tx); // WS47: POOL Sum 6 VRFKeyHashAlreadyRegistered
     requireLeiosKeyRegistrations(tx, true); // D-POP: CERT tag-19 rule (both halves)
@@ -3810,6 +3844,113 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private OptionalLong recordedStakeDeposit(Credential cred) {
     return certState == null ? OptionalLong.empty() : certState.stakeDeposit(cred);
+  }
+
+  /**
+   * The DELEG half of the {@link RegistrationRule}s at admission, on an armed validator ({@link
+   * #enforceRegistrationRules}): resolve the accounts the transaction's stake certificates name, in
+   * the pass's pinned overlay or in one fresh batch, and judge it against them.
+   *
+   * <p>With no reward-account view to read, the rule cannot be evaluated. That fails closed where
+   * {@link #requireCertState} made missing parent state do so (every production mempool, which
+   * wires both together) and is inert otherwise.
+   */
+  private void requireStakeRegistrations(Transaction tx) {
+    if (!registrationRules || !readsStakeRegistrations(tx)) {
+      return;
+    }
+    RewardAccountView.AccountFacts accounts = pinnedAccounts;
+    if (accounts == null && rewardAccounts != null) {
+      Set<Credential> named = new LinkedHashSet<>();
+      collectStakeCredentials(tx, named);
+      accounts = rewardAccounts.lookup(named);
+    }
+    if (accounts == null) {
+      if (certStateRequired) {
+        throw new ValidationException(
+            "reward-account state unavailable: the stake registration rules cannot be checked in"
+                + " tx "
+                + id(tx));
+      }
+      return;
+    }
+    requireStakeRegistrations(tx, accounts);
+  }
+
+  /**
+   * The DELEG half of the {@link RegistrationRule}s: every stake certificate of {@code tx} judged
+   * against the registered accounts in {@code accounts} — a frozen snapshot, or a pass overlay
+   * carrying what the pass already accepted.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs:243-275} (the relays' {@code
+   * cardano-ledger-conway-1.22.1.0}: the same lines, the same text):
+   *
+   * <pre>{@code
+   * ConwayUnRegCert stakeCred sMayRefund -> do
+   *   let (mAccountState, newAccounts) = unregisterConwayAccount stakeCred accounts
+   *   case mAccountState of
+   *     Nothing -> failBecause $ injectFailure (StakeKeyNotRegisteredDELEG stakeCred)
+   * }</pre>
+   *
+   * <p>{@link #requireValueConservation} cannot stand in for it: it credits {@code keyDeposit} for
+   * every tag-1 deregistration and the declared refund for every tag-8 one, where upstream credits
+   * a refund only for an account that exists ({@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:633-660}).
+   *
+   * <p>The accounts are the ones the withdrawal rule already reads ({@link #requireWithdrawals}):
+   * upstream's {@code accounts} map, where a credential is registered exactly when its account
+   * exists. CERTS applies certificates in order, so each one is judged against what the earlier
+   * ones of the same transaction left; that working state is local to this call.
+   *
+   * <p>Static for the reason {@link #requireWithdrawals(Transaction,
+   * RewardAccountView.AccountFacts, WithdrawalRule)} is: the verdict is a function of the
+   * transaction and the account facts, so the mempool's re-check after a block and the forge's
+   * before signing run it on the overlay they already hold.
+   */
+  public static void requireStakeRegistrations(
+      Transaction tx, RewardAccountView.AccountFacts accounts) {
+    Map<Credential, Boolean> registeredInTx = new HashMap<>();
+    for (Cert c : tx.certificates().certs()) {
+      switch (c) {
+        case Cert.RegStaking r -> registeredInTx.put(r.stake(), true);
+        case Cert.RegDeleg r -> registeredInTx.put(r.stake(), true);
+        case Cert.UnRegStaking u -> {
+          Boolean inTx = registeredInTx.put(u.stake(), false);
+          if (!(inTx != null ? inTx : registeredAccount(tx, accounts, u.stake()))) {
+            throw new ValidationException(
+                "deregistration of "
+                    + u.stake()
+                    + ", which is not a registered stake credential (StakeKeyNotRegisteredDELEG)"
+                    + " in tx "
+                    + id(tx),
+                new ConwayApplyTxErr.StakeKeyNotRegistered(wireCredential(u.stake())));
+          }
+        }
+        default -> {
+          // No other certificate is judged against the registered accounts here.
+        }
+      }
+    }
+  }
+
+  /**
+   * Whether {@code stake} has an account in {@code accounts}. A snapshot that was never asked about
+   * it cannot say, and reading that as "not registered" would be a verdict made of a caller's
+   * omission. It refuses the transaction rather than throw past the pass: a pass that stops on one
+   * transaction judges none of the others.
+   */
+  private static boolean registeredAccount(
+      Transaction tx, RewardAccountView.AccountFacts accounts, Credential stake) {
+    if (!accounts.covers(stake)) {
+      throw new ValidationException(
+          "reward-account snapshot does not cover "
+              + stake
+              + ", which a stake certificate of tx "
+              + id(tx)
+              + " is judged against (the pass's credential union is incomplete)");
+    }
+    return accounts.isRegistered(stake);
   }
 
   /**

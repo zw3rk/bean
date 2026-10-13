@@ -30,13 +30,18 @@ import com.zw3rk.bean.ledger.conway.LedgerValidator.RegistrationRule;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
@@ -79,6 +84,7 @@ final class Regression_b002_registration_refusals_are_counted {
           DREP_DEPOSIT);
 
   private static final Credential DREP = Credential.keyHash(filled(28, 0x44));
+  private static final Credential STAKE = Credential.keyHash(filled(28, 0x33));
   private static final CertState REGISTERED = CertState.EMPTY.registerDRep(DREP, DREP_DEPOSIT);
 
   /** GOVCERT {@code ConwayDRepNotRegistered} (GovCert.hs:241), at each of the three sites. */
@@ -106,6 +112,36 @@ final class Regression_b002_registration_refusals_are_counted {
     assertEquals(3, mempool.registrationRefusals().total());
   }
 
+  /** DELEG {@code StakeKeyNotRegisteredDELEG} (Deleg.hs:274), at each of the three sites. */
+  @Test
+  void aStakeNotRegisteredRefusalIsCountedAtAdmissionRevalidationAndForge() {
+    Transaction.Input in = input(4);
+    TipAccounts tip = new TipAccounts();
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(in, UtxoEntry.ofCoin(INPUT));
+    Mempool mempool = new Mempool(utxo, PP, -1, 1 << 20);
+    mempool.setRewardAccounts(tip);
+    Certificates certs =
+        new Certificates(
+            0, 0, false, 0, 0, List.of(new Cert.UnRegStaking(STAKE, OptionalLong.of(0))));
+    Mempool.Tx deregistration = held(tx(4, in, INPUT - FEE, certs));
+
+    assertFalse(mempool.add(deregistration));
+    assertEquals(1, mempool.registrationRefusals().count(RegistrationRule.STAKE_NOT_REGISTERED));
+
+    tip.registered.put(STAKE, 0L);
+    assertTrue(mempool.add(deregistration));
+    List<Mempool.Tx> held = mempool.snapshot();
+    tip.registered.remove(STAKE);
+    assertTrue(Mempool.retainForgeable(held, held, tip, mempool.forgeValidationState()).isEmpty());
+    assertEquals(2, mempool.registrationRefusals().count(RegistrationRule.STAKE_NOT_REGISTERED));
+
+    mempool.revalidate();
+    assertTrue(mempool.snapshot().isEmpty());
+    assertEquals(3, mempool.registrationRefusals().count(RegistrationRule.STAKE_NOT_REGISTERED));
+    assertEquals(0, mempool.registrationRefusals().count(RegistrationRule.DREP_NOT_REGISTERED));
+  }
+
   /** A refusal by any other rule is not a registration refusal. */
   @Test
   void anotherRulesRefusalIsNotCounted() {
@@ -119,6 +155,28 @@ final class Regression_b002_registration_refusals_are_counted {
         mempool.add(held(tx(3, in, INPUT + DREP_DEPOSIT, certs))),
         "pays out the fee as well: value is not conserved");
     assertEquals(0, mempool.registrationRefusals().total());
+  }
+
+  /** The registered accounts at the tip, as the test moves them: credential to reward balance. */
+  private static final class TipAccounts implements RewardAccountView {
+    private final Map<Credential, Long> registered = new HashMap<>();
+
+    @Override
+    public Accounts lookup(Collection<Credential> credentials) {
+      Set<Credential> queried = new LinkedHashSet<>(credentials);
+      Map<Credential, Long> resolved = new HashMap<>();
+      for (Credential credential : queried) {
+        if (registered.containsKey(credential)) {
+          resolved.put(credential, registered.get(credential));
+        }
+      }
+      return new Accounts(queried, resolved, 0);
+    }
+
+    @Override
+    public long accountsVersion() {
+      return 0;
+    }
   }
 
   private static Mempool mempool(AtomicReference<CertState> tip, Transaction.Input... inputs) {

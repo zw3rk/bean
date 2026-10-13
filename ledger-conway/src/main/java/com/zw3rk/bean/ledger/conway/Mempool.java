@@ -2325,7 +2325,8 @@ public final class Mempool {
   /**
    * One {@link RewardAccountView.Accounts} snapshot covering the union of every reward account
    * named by {@code replay} (transactions whose effects the pass inherits) and {@code candidates}
-   * (the ones it will judge), or {@code null} when no view is wired or nothing withdraws.
+   * (the ones it will judge), and every account a stake certificate of a candidate is judged
+   * against, or {@code null} when no view is wired or the union is empty.
    *
    * <p>Pass-level rather than per-transaction by necessity: a pass that snapshotted per transaction
    * could straddle a followed block, judging early transactions against the old state and later
@@ -2342,6 +2343,11 @@ public final class Mempool {
     Set<Credential> union = new LinkedHashSet<>();
     collectWithdrawalCredentials(replay, union);
     collectWithdrawalCredentials(candidates, union);
+    // The accounts a candidate's stake certificates are judged against. A replayed transaction's
+    // own certificates need no lookup: the overlay records what they did.
+    for (Tx tx : candidates) {
+      LedgerValidator.collectStakeCredentials(tx.transaction(), union);
+    }
     return union.isEmpty() ? null : rewardAccounts.lookup(union);
   }
 
@@ -4274,6 +4280,23 @@ public final class Mempool {
         return nolongerDrains.getMessage();
       }
     }
+    // A held stake certificate is judged against the accounts as they are now, like a withdrawal:
+    // another transaction may have landed first, or a held predecessor may have dropped.
+    if (LedgerValidator.readsStakeRegistrations(tx.transaction())) {
+      if (accountsForPass == null) {
+        if (certStateRequired) {
+          return "stake certificate present but no reward-account state is wired, so its"
+              + " registration rules cannot be enforced";
+        }
+      } else {
+        try {
+          LedgerValidator.requireStakeRegistrations(tx.transaction(), accountsForPass);
+        } catch (ValidationException noLongerRegistered) {
+          registrationRefusals.note(noLongerRegistered);
+          return noLongerRegistered.getMessage();
+        }
+      }
+    }
     // WS11: treasury and DRep-delegation move without a pparams change, so the incremental path
     // must re-judge them. A dropped predecessor has not replayed its delegation, so a withdrawal
     // that needed it fails here and cascades.
@@ -5835,7 +5858,9 @@ public final class Mempool {
     stateful = stateful || !tx.transaction().governance().isEmpty();
     // A registration rule reads the tip and the held set, so its transaction is sequenced as well.
     // Nothing else about it is stateful, so its pass opens the views those rules read and no more.
-    boolean registrations = LedgerValidator.readsDRepRegistrations(tx.transaction());
+    boolean registrations =
+        LedgerValidator.readsDRepRegistrations(tx.transaction())
+            || LedgerValidator.readsStakeRegistrations(tx.transaction());
     if (accountsPass != null || !(stateful || registrations)) {
       return validateInAccountsPass(tx); // already inside a pass, or nothing to sequence
     }
@@ -6281,7 +6306,8 @@ public final class Mempool {
         || t.certificates().poolRegistration()
         || !t.governanceProposals().isEmpty()
         || !t.governance().isEmpty()
-        || LedgerValidator.readsDRepRegistrations(t);
+        || LedgerValidator.readsDRepRegistrations(t)
+        || LedgerValidator.readsStakeRegistrations(t);
   }
 
   private static void bump(java.util.TreeMap<Long, Integer> buckets, long key) {

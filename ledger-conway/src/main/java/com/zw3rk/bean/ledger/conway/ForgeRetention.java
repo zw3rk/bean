@@ -83,6 +83,9 @@ final class ForgeRetention {
       Mempool.ForgeValidationState parentState) {
     Set<Credential> union = new LinkedHashSet<>();
     Mempool.collectWithdrawalCredentials(packed, union);
+    for (Tx tx : packed) {
+      LedgerValidator.collectStakeCredentials(tx.transaction(), union);
+    }
     RewardAccountView.Overlay overlay =
         union.isEmpty() || accounts == null
             ? null
@@ -167,6 +170,38 @@ final class ForgeRetention {
                   + doesNotDrain.getMessage()
                   + " (#204 — the packed subset is not the held set)");
           continue;
+        }
+      }
+      if (LedgerValidator.readsStakeRegistrations(tx.transaction())) {
+        // The registration rules of the stake certificates, against the accounts as the kept
+        // predecessors leave them: a second deregistration of one account, or one whose account
+        // the tip lost since the last revalidation, is StakeKeyNotRegisteredDELEG in the block.
+        if (overlay == null) {
+          if (parentState != null && parentState.certStateRequired()) {
+            LOG.log(
+                System.Logger.Level.WARNING,
+                "⚒️  dropping packed tx "
+                    + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                    + " before signing: no reward-account state to check its stake certificates"
+                    + " against (fail-closed)");
+            continue;
+          }
+        } else {
+          try {
+            LedgerValidator.requireStakeRegistrations(tx.transaction(), overlay);
+          } catch (ValidationException notRegistered) {
+            if (parentState != null && parentState.registrationRefusals() != null) {
+              parentState.registrationRefusals().note(notRegistered);
+            }
+            LOG.log(
+                System.Logger.Level.WARNING,
+                "⚒️  dropping packed tx "
+                    + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                    + " before signing: "
+                    + notRegistered.getMessage()
+                    + " (the packed subset is not the held set)");
+            continue;
+          }
         }
       }
       if (parentStateValidator != null) {
