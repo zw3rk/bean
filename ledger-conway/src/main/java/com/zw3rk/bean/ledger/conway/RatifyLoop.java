@@ -234,6 +234,12 @@ public final class RatifyLoop {
    * ensCurPParams}), so a same-epoch {@code ParameterChange} to the max term is honoured. True for
    * every other action and for an update that adds nobody ({@code all} over an empty map).
    *
+   * <p>N7: a term is an {@code EpochNo}, a {@code Word64}, and {@link Governance.CommitteeMember}
+   * carries its 64 bits in a {@code long}, so a term at or above 2<sup>63</sup> is a negative
+   * {@code long} here. Upstream's {@code <=} is the derived {@code Ord} of that {@code Word64}
+   * ({@code Ratify.hs:381}, cardano-slotting {@code Slot.hs:117}): the comparison is unsigned, and
+   * such a term is past the bound.
+   *
    * <p>If the max term cannot be read the update is <b>not</b> enacted: refusing it only delays a
    * committee change, while enacting it could seat a member the network never seated.
    */
@@ -255,10 +261,14 @@ public final class RatifyLoop {
     if (maxTerm < 0) {
       return false; // a uint64 past Long.MAX_VALUE: no real parameter, refuse rather than wrap
     }
-    // addEpochInterval saturating at Long.MAX_VALUE: a bound past it admits every long term.
+    // addEpochInterval saturating at Long.MAX_VALUE: a bound past it admits every term a long
+    // holds. Upstream's sum is a Word64 and its max term a Word32 (cardano-slotting
+    // Slot.hs:127-140), so its bound stays below 2^63 at any epoch a chain can reach.
     long bound = currentEpoch > Long.MAX_VALUE - maxTerm ? Long.MAX_VALUE : currentEpoch + maxTerm;
     for (Governance.CommitteeMember m : uc.added()) {
-      if (m.epoch() > bound) {
+      // N7: a term at or above 2^63 reads negative. It is past every bound above, so it is
+      // refused before the signed comparison, which would otherwise find it below any bound.
+      if (m.epoch() < 0 || m.epoch() > bound) {
         return false;
       }
     }
