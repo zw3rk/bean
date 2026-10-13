@@ -205,12 +205,14 @@ final class Regression_adversarial_h05_governance_state {
     assertTrue(mempool.add(proposal));
     List<Mempool.Tx> held = mempool.snapshot();
 
+    // The forge hands the re-check the mempool's own reward accounts, as ProducerWiring does.
+    RewardAccountView accounts = mempool.rewardAccountsView();
     assertTrue(
-        Mempool.retainForgeable(held, List.of(proposal), null, mempool.forgeValidationState())
+        Mempool.retainForgeable(held, List.of(proposal), accounts, mempool.forgeValidationState())
             .isEmpty(),
         "a packed proposal cannot inherit a registration omitted from the body");
     assertTrue(
-        Mempool.retainForgeable(held, held, null, mempool.forgeValidationState()).size() == 2,
+        Mempool.retainForgeable(held, held, accounts, mempool.forgeValidationState()).size() == 2,
         "the complete registration/proposal sequence remains forgeable");
   }
 
