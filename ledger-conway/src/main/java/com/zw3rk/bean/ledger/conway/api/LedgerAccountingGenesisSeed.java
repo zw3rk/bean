@@ -138,8 +138,8 @@ final class LedgerAccountingGenesisSeed {
     Map<String, Object> protocol = obj(genesis, "protocolParams");
     RewardParams rewardParams =
         new RewardParams(
-            exactRatio(doubleField(protocol, "rho")),
-            exactRatio(doubleField(protocol, "tau")),
+            expansionShare(protocol, "rho"),
+            expansionShare(protocol, "tau"),
             pledgeInfluence(protocol),
             longField(protocol, "nOpt"),
             decentralisation(protocol));
@@ -176,8 +176,8 @@ final class LedgerAccountingGenesisSeed {
     writer.writeUInt(longField(protocol, "eMax"));
     writer.writeUInt(longField(protocol, "nOpt"));
     writeRational(writer, pledgeInfluence(protocol));
-    writeRational(writer, exactRatio(doubleField(protocol, "rho")));
-    writeRational(writer, exactRatio(doubleField(protocol, "tau")));
+    writeRational(writer, expansionShare(protocol, "rho"));
+    writeRational(writer, expansionShare(protocol, "tau"));
     writeRational(writer, decentralisation(protocol));
     writer.writeArrayHeader(1).writeUInt(0);
     writer.writeUInt(longField(version, "major"));
@@ -792,6 +792,18 @@ final class LedgerAccountingGenesisSeed {
       throw new IllegalArgumentException("shelley-genesis: a0 must be non-negative: " + a0);
     }
     return a0;
+  }
+
+  /**
+   * The monetary expansion {@code rho} or the treasury cut {@code tau} of the Shelley genesis
+   * protocol parameters, by its JSON name. cardano-ledger types both as a {@code UnitInterval}
+   * ({@code Shelley/Genesis.hs:418-419}; {@code Shelley/PParams.hs:119, :121} at {@code
+   * a8202cd7f3}), so a value outside {@code [0, 1]} fails closed here: {@code rho} is the share of
+   * the reserves an epoch moves into the reward pot, and {@code tau} the share of that pot the
+   * treasury takes.
+   */
+  private static Ratio expansionShare(Map<String, Object> protocol, String name) {
+    return requireUnitInterval(exactRatio(doubleField(protocol, name)), "shelley-genesis: " + name);
   }
 
   /**
