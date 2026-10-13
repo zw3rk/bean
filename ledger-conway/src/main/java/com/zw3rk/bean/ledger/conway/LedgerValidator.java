@@ -673,6 +673,25 @@ public final class LedgerValidator implements AdmissionRules {
         : WithdrawalRule.UP_TO_BALANCE;
   }
 
+  /**
+   * Whether {@code tx} is in Dijkstra's <b>Plutus legacy mode</b>: a script it needs resolves, in
+   * its own provided scripts or in a sub-transaction's ({@code subLevels}), to a Plutus script of
+   * language V1, V2 or V3. See {@link WitnessValidator#plutusLegacyMode} for the definition and its
+   * upstream source.
+   *
+   * <p>Public, and independent of the withdrawals, for the hierarchical caller (Q6): legacy mode
+   * also decides whether the top transaction must conserve value on its own ({@code
+   * ValueNotConservedInLegacyMode}), and {@link #withdrawalRuleFor} answers without computing the
+   * mode when the transaction withdraws nothing.
+   */
+  public static boolean plutusLegacyMode(
+      Transaction tx,
+      WitnessSet witnessSet,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      List<ProvidedScripts> subLevels) {
+    return WitnessValidator.plutusLegacyMode(tx, witnessSet, utxo, subLevels);
+  }
+
   public void setScriptPlanEnforce(boolean enforce) {
     this.scriptPlanEnforce = enforce;
   }
