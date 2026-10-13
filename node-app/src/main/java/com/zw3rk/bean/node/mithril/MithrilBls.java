@@ -114,6 +114,13 @@ final class MithrilBls {
   }
 
   /**
+   * Upper bound on the aggregator-supplied lottery index count {@code m}. Mainnet runs m in the
+   * tens of thousands; the bound keeps a hostile value from making the winner list (every index
+   * wins at phi_f = 1) exhaust the heap.
+   */
+  static final long MAX_LOTTERY_INDICES = 1_000_000L;
+
+  /**
    * The STM concatenation single-signature builder (mithril-stm {@code
    * ConcatenationProofSigner::create_single_signature}). Signs {@code msg ‖ avkRoot} — the exact
    * {@code concatenate_with_message} preimage {@link MithrilStmVerifier} rebuilds on verify ({@code
@@ -124,6 +131,10 @@ final class MithrilBls {
    */
   static java.util.Optional<SingleSignature> createSingleSignature(
       byte[] sk32, byte[] msg, byte[] avkRoot, long m, double phiF, long stake, long totalStake) {
+    if (m < 0 || m > MAX_LOTTERY_INDICES) {
+      throw new IllegalArgumentException(
+          "lottery index count m=" + m + " is outside [0, " + MAX_LOTTERY_INDICES + "]");
+    }
     byte[] msgp = concat(msg, avkRoot);
     byte[] sigma = sign(sk32, msgp);
     java.util.List<Long> won = new java.util.ArrayList<>();

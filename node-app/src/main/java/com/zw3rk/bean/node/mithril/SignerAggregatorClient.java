@@ -362,7 +362,20 @@ interface SignerAggregatorClient {
   }
 
   /** The STM protocol parameters an epoch registers under. */
-  record ProtocolParams(long k, long m, double phiF) {}
+  record ProtocolParams(long k, long m, double phiF) {
+    public ProtocolParams {
+      // m is aggregator-supplied and sizes the signer's lottery loop: refuse an absurd value here
+      // so a hostile epoch setting fails the tick (an Exception) instead of exhausting the heap.
+      if (m < 0 || m > MithrilBls.MAX_LOTTERY_INDICES) {
+        throw new IllegalArgumentException(
+            "protocol parameter m="
+                + m
+                + " is outside [0, "
+                + MithrilBls.MAX_LOTTERY_INDICES
+                + "]");
+      }
+    }
+  }
 
   /**
    * A registered signer as {@code epoch-settings} carries it (no stake — the signer supplies σ).
