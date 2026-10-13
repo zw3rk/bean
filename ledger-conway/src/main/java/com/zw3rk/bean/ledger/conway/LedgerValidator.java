@@ -2928,6 +2928,9 @@ public final class LedgerValidator implements AdmissionRules {
    *   <li>a {@code HardForkInitiation} must propose the successor of the version it follows ({@code
    *       ProposalCantFollow}) — judged when the enacted version and hard-fork root are known, see
    *       {@link #requireHardForkSuccessor};
+   *   <li>a {@code ParameterChange} must not set {@code govActionLifetime} to 0, nor {@code nOpt}
+   *       to 0 from protocol major 11 ({@code MalformedProposal}), see {@link
+   *       GovStateChecks#malformedParameterChange};
    *   <li>the deposit must equal the {@code govActionDeposit} parameter (cardano-ledger {@code
    *       ProposalDepositIncorrect}) — checked when the parameter is known (full validation);
    *   <li>the deposit-return reward account must be on the expected network ({@code
@@ -2963,6 +2966,24 @@ public final class LedgerValidator implements AdmissionRules {
     // first, for this proposal or an earlier one, would hide a version that cannot follow.
     for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
       requireHardForkSuccessor(tx, proposal);
+    }
+    // A10: MalformedProposal, the test conwayGovTransition runs next (Gov.hs:501-502). For every
+    // proposal ahead of the deposit test, for the reason given above: a deposit report must not
+    // hide it.
+    for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
+      Optional<String> malformed =
+          GovStateChecks.malformedParameterChange(proposal.action(), protocolMajor);
+      if (malformed.isPresent()) {
+        // ConwayGovPredFailure.MalformedProposal (GOV Sum 1) carries the whole GovAction, which
+        // has no structured form here, so the reject carries the text reason.
+        throw new ValidationException(
+            "parameter change sets "
+                + malformed.get()
+                + " at protocol major "
+                + protocolMajor
+                + " (MalformedProposal) in tx "
+                + id(tx));
+      }
     }
     for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
       if (pparams != null

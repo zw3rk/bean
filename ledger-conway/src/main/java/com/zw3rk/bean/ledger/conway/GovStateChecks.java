@@ -198,6 +198,66 @@ public final class GovStateChecks {
     return out;
   }
 
+  /**
+   * {@code pvMajor pv < natVersion @11 || isValid (/= 0) ppuNOptL}: the first protocol major at
+   * which a parameter change may not set {@code nOpt} to 0.
+   */
+  static final int N_OPT_NONZERO_MAJOR = 11;
+
+  /**
+   * {@code MalformedProposal} (GOV Sum 1), for the two fields of a {@code protocol_param_update}
+   * that σ keeps itself (A10): why {@code action} is not well formed at {@code protocolMajor}, or
+   * empty.
+   *
+   * <p>GOV runs {@code actionWellFormed} on every proposal (cardano-ledger {@code a8202cd7f3},
+   * {@code eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:393-399}, called at {@code
+   * :501-502}); for a {@code ParameterChange} it is {@code ppuWellFormed pv ppd} ({@code
+   * Conway/PParams.hs:936-956}). Of its tests this judges two:
+   *
+   * <ul>
+   *   <li>{@code isValid (/= EpochInterval 0) ppuGovActionLifetimeL}, at every version. A lifetime
+   *       of 0 expires a proposal in the epoch after it is tabled and returns its deposit one
+   *       boundary later.
+   *   <li>{@code pvMajor pv < natVersion @11 || isValid (/= 0) ppuNOptL}. With {@code nOpt} 0 the
+   *       reward formula pays every pool nothing. Dijkstra's instance has the test without the
+   *       version guard ({@code
+   *       eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:895-913}), and Dijkstra is
+   *       major 12, so one bound serves both eras.
+   * </ul>
+   *
+   * A field the update does not set passes ({@code isValid}'s {@code SNothing}). The relays' {@code
+   * cardano-ledger-conway-1.22.1.0} has the same two tests ({@code Conway/PParams.hs:934-954},
+   * {@code Conway/Rules/Gov.hs:404-410}, called at {@code :512-513}).
+   *
+   * <p>The other tests of {@code ppuWellFormed} (the zero sizes, deposits and collateral
+   * percentage, the empty update) are not judged here.
+   *
+   * <p>An update that does not decode is not judged either. The decoder is the verdict on its
+   * shape, and every wire, block and replay path has typed the update with the reader used here
+   * ({@code PParamUpdateGrammar}) before a rule sees the transaction; only a hand-built action can
+   * carry bytes it refuses.
+   */
+  public static Optional<String> malformedParameterChange(GovAction action, int protocolMajor) {
+    if (!(action instanceof GovAction.ParameterChange change)) {
+      return Optional.empty();
+    }
+    EnactedParamUpdate update;
+    try {
+      update = EnactedParamUpdate.decode(change.protocolParamUpdate());
+    } catch (RuntimeException unreadable) {
+      return Optional.empty();
+    }
+    if (update.govActionLifetime().isPresent() && update.govActionLifetime().getAsLong() == 0) {
+      return Optional.of("govActionLifetime to 0");
+    }
+    if (protocolMajor >= N_OPT_NONZERO_MAJOR
+        && update.nOpt().isPresent()
+        && update.nOpt().getAsLong() == 0) {
+      return Optional.of("nOpt to 0");
+    }
+    return Optional.empty();
+  }
+
   // ---- helpers ------------------------------------------------------------------------------
 
   /**
