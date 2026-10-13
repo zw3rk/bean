@@ -2945,11 +2945,18 @@ public final class LedgerValidator implements AdmissionRules {
   /**
    * GOV {@code DisallowedVoters}: a voter may vote only on a gov action its role is permitted to
    * vote on (cardano-ledger {@code checkVotersAreValid} / {@code voting*ThresholdInternal}). The
-   * role×action matrix is static given the action's type, so this is enforced only for votes on
-   * actions bean can <em>resolve</em> to their type via the live GovState ({@link
-   * #govActionResolver}); a vote on an unresolved action is deferred (bean does not yet make the
-   * {@code GovActionsDoNotExist} / completeness judgement), so an incomplete governance view can
-   * never cause a false reject. A no-op when the tx casts no votes or no resolver is configured.
+   * role×action matrix is a function of the action alone, so this is enforced only for votes on
+   * actions bean can <em>resolve</em> via the live GovState ({@link #govActionResolver}); a vote on
+   * an unresolved action is deferred (bean does not yet make the {@code GovActionsDoNotExist} /
+   * completeness judgement), so an incomplete governance view can never cause a false reject. A
+   * no-op when the tx casts no votes or no resolver is configured.
+   *
+   * <p>GOV {@code DisallowedVotesDuringBootstrap} is judged here too, on the same resolved action
+   * and ahead of {@code DisallowedVoters}, as {@code conwayGovTransition} orders the two tests
+   * (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Gov.hs:606-608}): see {@link
+   * #voterMayVoteDuringBootstrap}. It binds only while {@link #protocolMajor} is the bootstrap
+   * major, so a validator no enacted major was wired into (the compiled-in default) never judges
+   * it.
    */
   private void requireDisallowedVoters(Transaction tx) {
     for (Map.Entry<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> entry :
@@ -2962,6 +2969,19 @@ public final class LedgerValidator implements AdmissionRules {
               "governance action does not exist (GovActionsDoNotExist) in tx " + id(tx),
               new ConwayApplyTxErr.GovActionsDoNotExist(
                   List.of(new Transaction.Input(actionId.txId(), actionId.index()))));
+        }
+        if (action.isPresent()
+            && protocolMajor == CONWAY_BOOTSTRAP_MAJOR
+            && !voterMayVoteDuringBootstrap(voter.role(), action.get())) {
+          // ConwayGovPredFailure.DisallowedVotesDuringBootstrap (GOV Sum 13). No structured form
+          // is modelled for it yet, so the reject carries the text reason.
+          throw new ValidationException(
+              "voter "
+                  + voter.role()
+                  + " not allowed to vote on "
+                  + action.get().getClass().getSimpleName()
+                  + " during the bootstrap phase (DisallowedVotesDuringBootstrap) in tx "
+                  + id(tx));
         }
         if (action.isPresent() && !voterMayVoteOn(voter.role(), action.get())) {
           // ConwayGovPredFailure.DisallowedVoters (GOV Sum 5): NonEmpty (Voter, GovActionId). The
@@ -3007,12 +3027,17 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
-   * The static GOV role×action voting matrix — the cases cardano-ledger marks {@code
-   * NoVotingAllowed} (post-bootstrap): the constitutional committee may not vote on
-   * NoConfidence/UpdateCommittee, and stake pools may not vote on
-   * NewConstitution/TreasuryWithdrawals. DReps may vote on every action. (SPO ParameterChange is
-   * allowed only for security-group params; classifying that is deferred, so it is treated as
-   * allowed to avoid a false reject.)
+   * The GOV role×action voting matrix — the cases cardano-ledger marks {@code NoVotingAllowed}
+   * ({@code a8202cd7f3}, {@code Conway/Governance/Internal.hs}): the constitutional committee may
+   * not vote on NoConfidence/UpdateCommittee ({@code votingCommitteeThresholdInternal}, {@code
+   * :452-454}), and stake pools may not vote on NewConstitution/TreasuryWithdrawals, nor on a
+   * ParameterChange whose update touches no {@code SecurityGroup} parameter ({@code
+   * votingStakePoolThresholdInternal} and its {@code paramChangeThreshold}, {@code :387-406}).
+   * DReps may vote on every action ({@code votingDRepThresholdInternal}, {@code :521-532}).
+   *
+   * <p>The groups of an update are {@link PParamGroups#modifiedGroups}, the classification
+   * ratification already uses for the same action ({@link RatifyThresholds#spoThreshold}), so a
+   * vote is refused exactly when ratification would not count it.
    */
   private static boolean voterMayVoteOn(Governance.Role role, Governance.GovAction action) {
     return switch (role) {
@@ -3020,9 +3045,32 @@ public final class LedgerValidator implements AdmissionRules {
           !(action instanceof Governance.GovAction.NoConfidence
               || action instanceof Governance.GovAction.UpdateCommittee);
       case POOL_KEY ->
-          !(action instanceof Governance.GovAction.NewConstitution
-              || action instanceof Governance.GovAction.TreasuryWithdrawals);
+          switch (action) {
+            case Governance.GovAction.NewConstitution ignored -> false;
+            case Governance.GovAction.TreasuryWithdrawals ignored -> false;
+            case Governance.GovAction.ParameterChange change ->
+                PParamGroups.modifiedGroups(change.protocolParamUpdate()).touchesSecurity();
+            default -> true;
+          };
       case DREP_KEY, DREP_SCRIPT -> true;
+    };
+  }
+
+  /**
+   * GOV {@code checkBootstrapVotes} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Conway/Rules/Gov.hs:378-391}): while {@code hardforkConwayBootstrapPhase} holds (protocol major
+   * 9, {@code Conway/Era.hs:257-258}) a DRep may vote on an InfoAction only, and a committee member
+   * or a stake pool only on a bootstrap action — ParameterChange, HardForkInitiation, InfoAction
+   * ({@code isBootstrapAction}, {@code Gov.hs:633-639}).
+   */
+  private static boolean voterMayVoteDuringBootstrap(
+      Governance.Role role, Governance.GovAction action) {
+    return switch (role) {
+      case DREP_KEY, DREP_SCRIPT -> action instanceof Governance.GovAction.InfoAction;
+      case CC_HOT_KEY, CC_HOT_SCRIPT, POOL_KEY ->
+          action instanceof Governance.GovAction.ParameterChange
+              || action instanceof Governance.GovAction.HardForkInitiation
+              || action instanceof Governance.GovAction.InfoAction;
     };
   }
 
