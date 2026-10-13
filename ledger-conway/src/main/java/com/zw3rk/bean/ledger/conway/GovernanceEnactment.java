@@ -61,7 +61,12 @@ public final class GovernanceEnactment {
    */
   public record CommitteeMember(Optional<Credential> hotCredential, boolean active) {}
 
-  /** The committee's membership + quorum + status for the epoch. */
+  /**
+   * The committee's membership + quorum + status for the epoch. {@code healthy} is the builder's
+   * verdict against the {@code committeeMinSize} entering the boundary; RATIFY re-derives it from
+   * {@code members} once an enacted {@code ParameterChange} moves that minimum (T18, {@link
+   * RatifyLoop#committeeHealthy}).
+   */
   public record CommitteeState(
       List<CommitteeMember> members, Ratio quorum, boolean elected, boolean healthy) {}
 
@@ -207,7 +212,8 @@ public final class GovernanceEnactment {
         new RatifyLoop.CommitteeStatus(
             inputs.committee().quorum(),
             inputs.committee().elected(),
-            inputs.committee().healthy());
+            inputs.committee().healthy(),
+            activeCommitteeSize(inputs.committee()));
     return RatifyLoop.ratify(
         proposals,
         pparams,
@@ -229,6 +235,22 @@ public final class GovernanceEnactment {
         pp -> RatifyThresholds.decode(pp).pool(),
         GovernanceEnactment::isBootstrap,
         inputs.treasury());
+  }
+
+  /**
+   * T18: upstream {@code activeCommitteeSize} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Conway/Governance/Internal.hs:472-479}) — the members with a hot key that has not resigned and
+   * a term that has not expired. The same predicate {@link #committeeVotes} tallies by; RATIFY
+   * measures it against the {@code committeeMinSize} an enacted {@code ParameterChange} leaves.
+   */
+  private static long activeCommitteeSize(CommitteeState committee) {
+    long active = 0;
+    for (CommitteeMember m : committee.members()) {
+      if (m.active() && m.hotCredential().isPresent()) {
+        active++;
+      }
+    }
+    return active;
   }
 
   /** Whether the served pparams is in the Conway bootstrap phase (protocol major 9). */

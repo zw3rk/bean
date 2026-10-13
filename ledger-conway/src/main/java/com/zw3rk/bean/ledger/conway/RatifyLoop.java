@@ -28,6 +28,7 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -45,9 +46,12 @@ import java.util.function.Predicate;
  * <p>The thresholds are re-derived from the <em>current</em> (evolving) pparams via {@code dvtOf} /
  * {@code pvtOf} so that an enacted {@code ParameterChange} which changes the voting thresholds
  * (update keys 25/26) is reflected for later same-epoch proposals — faithful to upstream, which
- * judges each proposal against the in-flight enact-state's pparams. The committee status is taken
- * as constant across the epoch: the only actions that change it ({@code UpdateCommittee}, {@code
- * NoConfidence}) are <em>delaying</em>, so once one enacts nothing further is processed.
+ * judges each proposal against the in-flight enact-state's pparams. The committee's
+ * <em>membership</em> is constant across the pass: the only actions that change it ({@code
+ * UpdateCommittee}, {@code NoConfidence}) are <em>delaying</em>, so once one enacts nothing further
+ * is processed. Its <em>health</em> is not: it is the active member count against {@code
+ * committeeMinSize}, a protocol parameter a non-delaying {@code ParameterChange} can move (T18,
+ * {@link #committeeHealthy}).
  *
  * <p><b>Scope:</b> the accept conjunction is upstream's in full — {@code prevActionAsExpected},
  * {@code validCommitteeTerm} ({@link #validCommitteeTerm}, L-TERM), not delayed, {@code
@@ -66,8 +70,32 @@ public final class RatifyLoop {
 
   private RatifyLoop() {}
 
-  /** The constitutional-committee status for the epoch: its quorum, and whether it is healthy. */
-  public record CommitteeStatus(Ratio quorum, boolean elected, boolean healthy) {}
+  /**
+   * The constitutional-committee status for the epoch: its quorum, whether one is elected, whether
+   * it is healthy at the pparams <em>entering</em> the boundary, and how many of its members are
+   * active (upstream {@code activeCommitteeSize}: a hot key that has not resigned, a term that has
+   * not expired).
+   *
+   * <p>{@code healthy} is the caller's verdict against the entering {@code committeeMinSize}. The
+   * count travels with it because the minimum can move within a pass: {@link #committeeHealthy}.
+   */
+  public record CommitteeStatus(Ratio quorum, boolean elected, boolean healthy, long activeSize) {
+
+    public CommitteeStatus {
+      if (activeSize < 0) {
+        throw new IllegalArgumentException("a committee has no negative member count");
+      }
+    }
+
+    /**
+     * A status without a member count, for callers that do not exercise the size gate. Nobody is
+     * counted, so once an enacted {@code ParameterChange} has moved {@code committeeMinSize} this
+     * committee is healthy only at a minimum of zero.
+     */
+    public CommitteeStatus(Ratio quorum, boolean elected, boolean healthy) {
+      this(quorum, elected, healthy, 0L);
+    }
+  }
 
   /**
    * A tabled proposal at the epoch boundary: its id, the epoch after which it expires, the action,
@@ -185,7 +213,7 @@ public final class RatifyLoop {
                   pvtOf.apply(pp),
                   committee.quorum(),
                   committee.elected(),
-                  committee.healthy(),
+                  committeeHealthy(committee, pparams, pp),
                   bootstrapOf.test(pp));
       if (accept) {
         pp = enactInto(pp, action);
@@ -222,6 +250,52 @@ public final class RatifyLoop {
       return total.compareTo(BigInteger.valueOf(treasury)) <= 0;
     }
     return true;
+  }
+
+  /** The Conway PParams positional index of {@code committeeMinSize} (update key 27). */
+  static final int COMMITTEE_MIN_SIZE_INDEX = 24;
+
+  /**
+   * T18: whether the committee meets {@code committeeMinSize} for the proposal about to be judged.
+   * Upstream reads the minimum from the <em>evolving</em> pparams and measures the active members
+   * against it (cardano-ledger {@code a8202cd7f3}, {@code Conway/Governance/Internal.hs:433-442,
+   * 461-479}): {@code votingCommitteeThreshold} binds {@code pp = ensCurPParams}, and the threshold
+   * is {@code SJust t | bootstrap || activeCommitteeSize >= minSize -> VotingThreshold t; _ ->
+   * NoVotingThreshold} with {@code minSize = pp ^. ppCommitteeMinSizeL}. The bootstrap bypass is
+   * {@link RatifyThresholds#committeeThreshold}'s.
+   *
+   * <p>While {@code committeeMinSize} is the value that entered the pass, the caller's verdict
+   * stands ({@link CommitteeStatus#healthy}). Once an enacted {@code ParameterChange} has moved it,
+   * health is {@code elected && activeSize >= committeeMinSize} at the new minimum. A moved minimum
+   * that cannot be read leaves the committee <b>not</b> healthy: that keeps an action tabled, while
+   * the other direction enacts one the network did not.
+   *
+   * @param entering the pparams the pass started from, which {@code committee.healthy()} is for
+   * @param current the pparams as the enactments so far in this pass have left them
+   */
+  static boolean committeeHealthy(CommitteeStatus committee, byte[] entering, byte[] current) {
+    OptionalLong minSize = committeeMinSize(current);
+    if (minSize.equals(committeeMinSize(entering))) {
+      return committee.healthy();
+    }
+    // Unsigned: a uint past Long.MAX_VALUE reads negative, and no member count meets it.
+    return minSize.isPresent()
+        && committee.elected()
+        && Long.compareUnsigned(committee.activeSize(), minSize.getAsLong()) >= 0;
+  }
+
+  /** {@code committeeMinSize} of a PParams positional array, or empty if it holds none. */
+  private static OptionalLong committeeMinSize(byte[] pparams) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(pparams));
+      r.readArrayHeader();
+      for (int i = 0; i < COMMITTEE_MIN_SIZE_INDEX; i++) {
+        r.skipValue();
+      }
+      return OptionalLong.of(r.readUInt());
+    } catch (RuntimeException unreadable) {
+      return OptionalLong.empty();
+    }
   }
 
   /** The Conway PParams positional index of {@code committeeMaxTermLength} (update key 28). */
