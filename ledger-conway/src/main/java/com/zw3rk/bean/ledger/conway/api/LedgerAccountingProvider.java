@@ -668,6 +668,14 @@ public final class LedgerAccountingProvider {
           rawProtocol = governanceBoundary.candidateProtocol();
           protocolComplete = true;
           ledger.seedPoolDeposit(SnapshotLoader.protocolParamsFromArray(rawProtocol).poolDeposit());
+          // C24: the ledger half schedules each tabled action's deposit return from its own
+          // govActionLifetime, and tracks no deposit at all while that is unseeded. A from-genesis
+          // fold first learns the lifetime here, at the boundary that installs the Conway array;
+          // every later boundary keeps it equal to the installed array's index 26, the same value
+          // governanceState.apply stamps on the action (cardano-ledger a8202cd7f3,
+          // Conway/Rules/Gov.hs:562-563: the expiry is read from the pparams in force). Not
+          // journaled by the ledger: LocalUndo carries the prior value.
+          ledger.seedGovActionLifetime(requireProtocolUInt(26, "govActionLifetime"));
           // L-RWPP: the enacted rho/tau/a0/nOpt, in force from the epoch just entered.
           ledger.stageRewardParams(
               completedEpoch + 1, SnapshotLoader.rewardParamsFromArray(rawProtocol));
@@ -1190,6 +1198,7 @@ public final class LedgerAccountingProvider {
         ledger.pots(),
         ledger.rewardFeeSnapshot(),
         ledger.poolDeposit(),
+        ledger.govActionLifetime(),
         preConwayState == null ? null : preConwayState.snapshot(),
         Map.copyOf(priorOutputCoins),
         Set.copyOf(absentOutputCoins));
@@ -1215,6 +1224,7 @@ public final class LedgerAccountingProvider {
     // fee pot and a rollback would silently move it (L-CKPT).
     undo.pots().ifPresent(p -> ledger.restorePots(p, undo.rewardFeeSnapshot()));
     ledger.seedPoolDeposit(undo.poolDeposit());
+    ledger.seedGovActionLifetime(undo.govActionLifetime());
     if (preConwayState != null && undo.preConwaySnapshot() != null) {
       preConwayState.restore(undo.preConwaySnapshot());
     } else if (undo.preConwaySnapshot() == null) {
@@ -1713,6 +1723,7 @@ public final class LedgerAccountingProvider {
       Optional<Pots> pots,
       long rewardFeeSnapshot,
       long poolDeposit,
+      long govActionLifetime,
       LedgerAccountingPreConwayState.Snapshot preConwaySnapshot,
       Map<Transaction.Input, Long> priorOutputCoins,
       Set<Transaction.Input> absentOutputCoins) {
