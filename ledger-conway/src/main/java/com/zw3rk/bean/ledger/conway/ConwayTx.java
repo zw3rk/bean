@@ -1341,12 +1341,13 @@ public final class ConwayTx {
   /**
    * {@code unit_interval = #6.30([num, den])} → the pool {@code margin}.
    *
-   * <p>Decoded <b>exactly</b> ({@link ConwayCbor#readUnitInterval}, the same reader {@code
-   * StakeDelegationCerts} uses), so a missing or non-30 tag, a zero denominator and a wrong arity
-   * are rejected as cardano-ledger's {@code BoundedRatio} decoder rejects them. Mapping {@code den
-   * == 0} to {@code 0.0} — the most operator-favourable margin — used to admit a pool registration
-   * the node drops at deserialization. {@code word64Terms} is the term domain of the decoder
-   * version the body is read at ({@link #word64RatioTerms(int)}): below 12 a term may be a bignum.
+   * <p>Decoded <b>exactly</b> ({@link StakeDelegationCerts#readUnitInterval(CborReader, boolean)},
+   * the same reader the stake fold uses), so a missing or non-30 tag, a zero denominator, a wrong
+   * arity and a value above one are rejected as cardano-ledger's {@code BoundedRatio} decoder
+   * rejects them. Mapping {@code den == 0} to {@code 0.0} — the most operator-favourable margin —
+   * used to admit a pool registration the node drops at deserialization. {@code word64Terms} is the
+   * term domain of the decoder version the body is read at ({@link #word64RatioTerms(int)}): below
+   * 12 a term may be a bignum.
    *
    * <p>The {@code double} is only this pass's projection view ({@code Cert.PoolRegister.margin},
    * consumed by the event projection / pool_dim). The reward calculation reads the exact {@link
@@ -1354,7 +1355,7 @@ public final class ConwayTx {
    * IEEE-754 here.
    */
   private static double readUnitIntervalAsDouble(CborReader r, boolean word64Terms) {
-    Ratio margin = ConwayCbor.readUnitInterval(r, word64Terms);
+    Ratio margin = StakeDelegationCerts.readUnitInterval(r, word64Terms);
     return margin.numerator().doubleValue() / margin.denominator().doubleValue();
   }
 

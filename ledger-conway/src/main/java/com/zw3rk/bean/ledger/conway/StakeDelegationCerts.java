@@ -817,13 +817,39 @@ public final class StakeDelegationCerts {
 
   /**
    * {@code unit_interval = #6.30([uint, uint])} (the pool margin) → an exact {@link Ratio}, through
-   * the one reader of a transaction's {@code UnitInterval} ({@link ConwayCbor#readUnitInterval}:
-   * tag 30 required, arity exactly 2, no zero denominator). The fold has no decoder version, so it
-   * takes the wider term domain of the versions below 12 and never drops a margin a verdict reader
-   * accepted.
+   * the one reader of a transaction's {@code UnitInterval} ({@link #readUnitInterval(CborReader,
+   * boolean)}: tag 30 required, arity exactly 2, no zero denominator, at most one). The fold has no
+   * decoder version, so it takes the wider term domain of the versions below 12 and never drops a
+   * margin a verdict reader accepted.
    */
   private static Ratio readUnitInterval(CborReader r) {
-    return ConwayCbor.readUnitInterval(r, false);
+    return readUnitInterval(r, false);
+  }
+
+  /**
+   * The pool margin as both of its readers take it, this fold and the verdict ({@code ConwayTx}):
+   * {@link ConwayCbor#readUnitInterval}, then the upper bound of the type.
+   *
+   * <p>The margin is a {@code UnitInterval} ({@code sppMargin}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:459, :705} at cardano-ledger
+   * {@code a8202cd7f3}), whose upper bound is one ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:559-561}). Its decoder fails where
+   * {@code boundRational} is {@code Nothing} ({@code BaseTypes.hs:396-403}, {@code :419-428}), and
+   * that is the case for a value above the bound ({@code fromRatioBoundedRatio}, {@code
+   * BaseTypes.hs:366-378}), at every decoder version and in every era. {@code
+   * cardano-ledger-conway-1.22.1.0} has the same rule ({@code StakePool.hs:426, :558}, {@code
+   * BaseTypes.hs:524-526, :380-387, :350-362}). The value is compared, so {@code 2/2} is one.
+   *
+   * <p>A margin above one that reached the pool parameters paid the operator more than the pool's
+   * reward pot (C4).
+   */
+  static Ratio readUnitInterval(CborReader r, boolean word64Terms) {
+    Ratio margin = ConwayCbor.readUnitInterval(r, word64Terms);
+    if (margin.compareTo(Ratio.ONE) > 0) {
+      throw new IllegalStateException(
+          "unit interval is above one: " + margin.numerator() + "/" + margin.denominator());
+    }
+    return margin;
   }
 
   /**
