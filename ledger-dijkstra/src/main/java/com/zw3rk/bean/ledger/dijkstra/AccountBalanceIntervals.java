@@ -251,6 +251,12 @@ public record AccountBalanceIntervals(List<Entry> entries) {
         throw new IllegalStateException(
             "account_balance_intervals reward_account key must be 29 bytes, got " + address.length);
       }
+      // headerIsAccountAddress: h .&. 0b11101110 == 0b11100000, i.e. E0/E1/F0/F1.
+      if ((address[0] & 0xEE) != 0xE0) {
+        throw new IllegalStateException(
+            "account_balance_intervals reward_account key has a non-account header byte 0x"
+                + Integer.toHexString(address[0] & 0xFF));
+      }
       return new RewardAccountKey(address);
     }
     if (rewardAccountOnTheWire) {

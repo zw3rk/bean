@@ -63,6 +63,14 @@ class Regression_b054_w36_account_key_is_an_account_address {
     assertThrows(IllegalStateException.class, () -> decode(filled(0, 0xE0)));
   }
 
+  /** T13: a 29-byte key whose header is not an account-address header is refused. */
+  @Test
+  void aKeyWithANonAccountHeaderIsRefused() {
+    assertThrows(IllegalStateException.class, () -> decode(filled(29, 0x60)));
+    assertThrows(IllegalStateException.class, () -> decode(filled(29, 0x61)));
+    assertThrows(IllegalStateException.class, () -> decode(filled(29, 0x00)));
+  }
+
   /** Neighbour: all four account-address headers with a 28-byte hash still decode. */
   @Test
   void everyAccountAddressHeaderStillDecodes() {
