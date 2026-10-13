@@ -2351,11 +2351,10 @@ public final class LeiosProducerService {
   /**
    * P1 ({@code lode/plan/leios-fork-recovery.md}) — the closure of EXACTLY the EB {@code ebHash}
    * announced at {@code announceSlot}, the {@code EbFoldingBlockSink.ClosureResolver} the fold
-   * consults. Resolution is by <b>hash</b> (the identity); the announce slot is cross-checked
-   * against the announcement we recorded, so a closure retained under a different announce slot is
-   * never served for this CertRB. The announce slot alone is not an identity — two EBs can share it
-   * — and serving the wrong one made Gate B validate, and the fold apply, transactions the CertRB
-   * never certified.
+   * consults. Resolution is by <b>hash</b> (the identity); the announce slot is NOT cross-checked,
+   * because the recorded slot is overwritable peer input. The announce slot alone is not an
+   * identity — two EBs can share it — and serving the wrong one made Gate B validate, and the fold
+   * apply, transactions the CertRB never certified.
    */
   public Optional<List<byte[]>> ebTxsFor(long announceSlot, byte[] ebHash) {
     if (ebHash == null) {
@@ -2366,10 +2365,9 @@ public final class LeiosProducerService {
     if (txs == null) {
       return Optional.empty();
     }
-    Long known = announceSlotByEbHash.get(key);
-    if (known != null && known != announceSlot) {
-      return Optional.empty(); // retained for a different announcement — not this CertRB's EB
-    }
+    // The hash is the identity: identical hash means identical EB content. The recorded announce
+    // slot is mutable peer input (a later announcement overwrites it), so it must not veto a held
+    // closure — doing so made the fold apply the certifying block body-only.
     return Optional.of(txs);
   }
 
