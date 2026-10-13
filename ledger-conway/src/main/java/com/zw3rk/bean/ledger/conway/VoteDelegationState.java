@@ -38,10 +38,14 @@ import java.util.Set;
  * that delegation to nothing for every staker still in the DRep's {@code drepDelegs}
  * (cardano-ledger {@code a8202cd7f3}, {@code GovCert.hs:233-254}), at every protocol version.
  * Re-delegation of an existing account only inserts into the new DRep's set during the bootstrap
- * phase (major &lt; 10, {@code Deleg.hs:350-375}, issue #4772); from major 10 it moves. Entering
- * major 10 rebuilds the sets ({@code HardFork.hs:75-105}). The gov checkpoint stores the account
- * map ({@link #delegations()}); the reverse sets are rebuilt from it on restore, which is the
- * post-migration shape. PV9 multi-membership lives only until that restore or the migration.
+ * phase (major &lt; 10, {@code Deleg.hs:350-375}, issue #4772); from major 10 it moves. The
+ * bootstrap phase also admits a delegation to a DRep that is not registered ({@code
+ * Deleg.hs:223-229}): the account points at it and it joins no set, because a set belongs to a
+ * registered DRep and starts empty at its registration ({@code Deleg.hs:366-368}, {@code
+ * GovCert.hs:229}). Entering major 10 rebuilds the sets ({@code HardFork.hs:75-105}). The gov
+ * checkpoint stores the account map ({@link #delegations()}); the reverse sets are rebuilt from it
+ * on restore, which is the post-migration shape. PV9 multi-membership lives only until that restore
+ * or the migration.
  *
  * <p>Weighting these delegations by actual stake (from the UTxO/rewards at the epoch snapshot) to
  * produce the DRep stake distribution, and the vote tally against thresholds, are later increments
@@ -58,10 +62,15 @@ import java.util.Set;
  */
 public final class VoteDelegationState {
 
-  /** Conway genesis protocol major. Bootstrap delegation rules apply below {@link #POST_BOOTSTRAP_MAJOR}. */
+  /**
+   * Conway genesis protocol major. Bootstrap delegation rules apply below {@link
+   * #POST_BOOTSTRAP_MAJOR}.
+   */
   public static final int CONWAY_GENESIS_MAJOR = 9;
 
-  /** Conway bootstrap ends at the transition into major 10 ({@code Deleg.hs} / {@code HardFork.hs}). */
+  /**
+   * Conway bootstrap ends at the transition into major 10 ({@code Deleg.hs} / {@code HardFork.hs}).
+   */
   public static final int POST_BOOTSTRAP_MAJOR = 10;
 
   /**
@@ -187,8 +196,9 @@ public final class VoteDelegationState {
    * Fold a whole block, one certificate at a time, in {@link TxDelegations#certificateOrder()}.
    * Major &lt; 10 keeps a re-delegated staker in the old credentialed DRep's set ({@code
    * preserveIncorrectDelegation}). Unregistering that DRep then clears the account even if it has
-   * since moved. Empty input returns {@code this}. The result shares with this state everything the
-   * certificates did not touch; this state is not changed.
+   * since moved. Major &lt; 10 adds a staker only to the set of a DRep that is registered when the
+   * certificate is applied. Empty input returns {@code this}. The result shares with this state
+   * everything the certificates did not touch; this state is not changed.
    */
   public VoteDelegationState applyAll(java.util.List<TxDelegations> ds, int protocolMajor) {
     boolean any = false;
@@ -263,7 +273,13 @@ public final class VoteDelegationState {
       forward = forward.with(vd.staker(), vd.target());
       boolean insertOnly = neu != null && (!existed || bootstrap);
       if (insertOnly) {
-        addMember(neu, vd.staker());
+        // Deleg.hs:366-368 inserts with Map.adjust on vsDReps: drepDelegs is a field of a
+        // registered DRep's state, so a target that is not registered has no set to join. The
+        // account pointer above is set all the same (:377-379). Only the bootstrap phase can meet
+        // such a target: from major 10 the rule refuses the delegation (:223-229).
+        if (!bootstrap || registered.contains(neu)) {
+          addMember(neu, vd.staker());
+        }
       } else if (existed) {
         if (old != null && (neu == null || !old.equals(neu))) {
           removeMember(old, vd.staker());
@@ -301,9 +317,9 @@ public final class VoteDelegationState {
   }
 
   /**
-   * Transition into protocol major 10 ({@code HardFork.hs:82-105}). Resets every {@code drepDelegs},
-   * drops an account delegation to a DRep that is not registered, and rebuilds the sets from what
-   * remains. Abstain and no-confidence delegations stay.
+   * Transition into protocol major 10 ({@code HardFork.hs:82-105}). Resets every {@code
+   * drepDelegs}, drops an account delegation to a DRep that is not registered, and rebuilds the
+   * sets from what remains. Abstain and no-confidence delegations stay.
    */
   public VoteDelegationState migrateIntoProtocolVersion10() {
     PersistentMap<Credential, DRep> kept = delegations;

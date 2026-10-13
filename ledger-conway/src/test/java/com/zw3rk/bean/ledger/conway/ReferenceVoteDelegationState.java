@@ -34,6 +34,13 @@ import java.util.Set;
  * production {@link VoteDelegationState} reaches the same state after every step. It copies the
  * whole state on every fold, which is why it is not the production code. Do not "improve" it: its
  * value is that it does not change.
+ *
+ * <p>One rule differs from that commit, where it was wrong; the production fold was corrected in
+ * the same change (N4). In the bootstrap phase {@code applyVote} adds a staker only to the set of a
+ * DRep that is registered when the certificate is applied (cardano-ledger {@code a8202cd7f3},
+ * {@code Conway/Rules/Deleg.hs:366-368}, {@code Map.adjust} on {@code vsDReps}). {@code
+ * regression/Regression_n4_bootstrap_delegation_to_an_unregistered_drep_joins_no_set} pins that
+ * rule with hand-built sequences; the parity test only requires that both folds agree.
  */
 final class ReferenceVoteDelegationState {
 
@@ -202,7 +209,7 @@ final class ReferenceVoteDelegationState {
         }
       }
       case CertificateStep.Delegate vote ->
-          applyVote(vote.delegation(), bootstrap, forward, reverse);
+          applyVote(vote.delegation(), bootstrap, forward, registered, reverse);
     }
   }
 
@@ -210,6 +217,7 @@ final class ReferenceVoteDelegationState {
       VoteDelegation vd,
       boolean bootstrap,
       Map<Credential, DRep> forward,
+      Set<Credential> registered,
       Map<Credential, Set<Credential>> reverse) {
     boolean existed = forward.containsKey(vd.staker());
     DRep prior = forward.get(vd.staker());
@@ -218,7 +226,11 @@ final class ReferenceVoteDelegationState {
     forward.put(vd.staker(), vd.target());
     boolean insertOnly = neu != null && (!existed || bootstrap);
     if (insertOnly) {
-      addMember(reverse, neu, vd.staker());
+      // N4: Map.adjust on vsDReps (Deleg.hs:366-368) leaves a DRep that is not registered without
+      // a set. Only the bootstrap phase admits such a target (Deleg.hs:223-229).
+      if (!bootstrap || registered.contains(neu)) {
+        addMember(reverse, neu, vd.staker());
+      }
     } else if (existed) {
       if (old != null && (neu == null || !old.equals(neu))) {
         removeMember(reverse, old, vd.staker());
