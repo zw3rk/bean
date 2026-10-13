@@ -49,11 +49,12 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
   /**
    * One transaction within a block, with its raw parts and validity flag.
    *
-   * <p>{@code decodeFailure} is {@code null} for every transaction bean could decode — the only
-   * shape a well-formed block produces. It is non-null for a transaction whose {@code
-   * transaction_body} or {@code transaction_witness_set} this era's decoder refused, which the
-   * block-body decoders <b>contain</b> rather than propagate (see {@link #undecodable}). Test it
-   * through {@link #decoded()}.
+   * <p>{@code decodeFailure} is {@code null} for every transaction the Conway decoder read. It is
+   * non-null only for a transaction of a <b>Dijkstra</b> block that the Conway decoder refused and
+   * the Dijkstra decoder reads ({@link TxLevelProjection#requireEraDecodes}): a shape this
+   * Conway-shaped record cannot hold, kept as raw parts (see {@link #undecodable}). A transaction
+   * no era decoder reads is never in this list: it refuses the whole block (see {@link #pair}).
+   * Test it through {@link #decoded()}.
    */
   public record BlockTransaction(
       Transaction tx,
@@ -193,53 +194,72 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
   }
 
   /**
-   * Decode one transaction's body and witness set into a {@link BlockTransaction} —
-   * <b>containing</b> a decoder refusal to that one transaction instead of failing the block.
+   * Decode one transaction's body and witness set into a {@link BlockTransaction}. <b>A transaction
+   * that fails to decode refuses the whole block</b>: the decoder's exception propagates, whatever
+   * its type, exactly as a {@link TxFieldRefused} always did.
    *
-   * <p><b>Why this is not "swallowing".</b> Both eager block-body decoders used to call {@link
-   * ConwayTx#decodeBody(byte[], boolean)} bare, so one transaction bean cannot read tore the whole
-   * block down. On the live follow path that throw escapes to the reorg coordinator, which rolls
-   * the chain and every sink back to the parent and refetches the same block — forever. magic-164
-   * went out of consensus that way on 2026-09-16 at 21:06:45Z: a ranking block at slot 853600
-   * carried a {@code transaction_body} declaring the Dijkstra {@code sub_transactions} key (23),
-   * which Conway's strict decoder refuses, and the tip froze at 853590 behind 490+ {@code [reorg]
-   * sink apply FAILED} retries. The identical payload had arrived two hours earlier inside an
-   * Endorser Block and cost nothing, because {@code LedgerStateTracker.applyTxBody} has a
-   * per-transaction catch: the transaction was dropped, counted in the {@code SigmaFoldCensus}, and
-   * forging was quarantined while the node kept following. This gives the block-body decoders the
-   * same posture — <b>one undecodable transaction must never wedge chain adoption</b>.
+   * <p><b>The rule.</b> The Haskell node decodes a block body whole, so one transaction body or
+   * witness set its decoder fails fails the block (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs:221-230}: {@code (bodies,
+   * bodiesAnn) <- withSlice decCBOR}, {@code (wits, witsAnn) <- withSlice decCBOR}; the same at
+   * {@code cardano-ledger-conway-1.22.1.0}, {@code :218-227}). The owner ruled on 2026-10-13 that
+   * bean does the same for every decode failure (full parity).
    *
-   * <p>It is containment, not tolerance. Nothing here decodes, folds or approves the refused shape:
-   * {@link ConwayTx} still rejects it, the entry is marked {@code !decoded()} carrying the
-   * decoder's own exception, and the σ fold records a σ divergence from that stored exception —
-   * which keeps leadership vetoed for as long as the node runs. It does NOT re-attempt the body: a
-   * witness-only refusal would decode successfully on a second try and silently mask the gap. A
-   * block-level shape error (a bad arity, an impossible transaction count, a malformed {@code
-   * invalid_transactions} set) is <b>not</b> contained: that is not one poisoned transaction, it is
-   * a block bean cannot read at all, and it still fails loudly.
+   * <p><b>What this replaced.</b> From 2026-09-16 every refusal other than a {@link TxFieldRefused}
+   * was <em>contained</em>: the transaction was kept as an inert placeholder, the block adopted and
+   * forging vetoed until a refold. That posture answered a wedge on magic-164 (a ranking block at
+   * slot 853600 carried a Dijkstra {@code sub_transactions} body the Conway decoder refuses, and
+   * the follower retried the same block for ever). It also kept, on bean's chain, any block one of
+   * whose transactions no node decodes, which the network refuses. The wedge is answered by the era
+   * decoder now (next paragraph), not by keeping what cannot be read.
+   *
+   * <p><b>A Dijkstra block</b> ({@code dijkstra != null}). The Conway decoder is not that era's
+   * decoder, so its refusal alone is not the verdict there: {@link
+   * TxLevelProjection#requireEraDecodes} asks the Dijkstra decoder. If it reads the transaction,
+   * the entry is kept as raw parts and marked {@code !decoded()} ({@link #undecodable}), carrying
+   * the Conway refusal: a {@code sub_transactions} hierarchy the fold sites project level by level,
+   * or another Dijkstra novelty they count (the σ census, which keeps forging vetoed). If the
+   * Dijkstra decoder refuses it too, the block is refused. A {@link TxFieldRefused} is never
+   * re-judged: the bounded field it names has the same bound in both eras.
+   *
+   * <p>A consequence to keep in mind: a gap in bean's own decoders now stops the follower at the
+   * block that shows it, where it used to cost one transaction and the forge.
+   *
+   * @param dijkstra the era judge of a Dijkstra block, or {@code null} for a block of any earlier
+   *     era, whose decoder is the Conway one at {@code preConway}
    */
   private static BlockTransaction pair(
-      byte[] bodyBytes, byte[] witnessBytes, byte[] auxBytes, boolean valid, boolean preConway) {
+      byte[] bodyBytes,
+      byte[] witnessBytes,
+      byte[] auxBytes,
+      boolean valid,
+      boolean preConway,
+      TxLevelProjection dijkstra) {
     // Below PV 9 an empty redeemer list is legal. Conway (PV 9–11) requires a present container
     // to be non-empty and still accepts the list form. Only the segregated Conway/pre-Conway body
     // reaches here with a boolean era flag; the Dijkstra non-segregated body has its own major-
     // aware overload below (WS51 L1) since a fixed major, unlike this pre/post-Conway split, was
     // wrong there — a non-segregated body only ever exists on a Dijkstra tip.
-    return pairAtMajor(bodyBytes, witnessBytes, auxBytes, valid, preConway ? 8 : 9);
+    return pairAtMajor(bodyBytes, witnessBytes, auxBytes, valid, preConway ? 8 : 9, dijkstra);
   }
 
   /**
-   * As {@link #pair(byte[], byte[], byte[], boolean, boolean)}, but decoding the witness set at an
-   * explicit {@code protocolMajor} rather than deriving it from a pre/post-Conway split — for
-   * {@link #decodeNonSegregated(byte[], int)} (WS51 L1): a non-segregated {@code block_body} only
-   * exists on a Dijkstra tip, which is enacted major 12 by era regardless of what a caller might
-   * otherwise seed (upstream pins each era's range, {@code
+   * As {@link #pair(byte[], byte[], byte[], boolean, boolean, TxLevelProjection)}, but decoding the
+   * witness set at an explicit {@code protocolMajor} rather than deriving it from a pre/post-Conway
+   * split — for {@link #decodeNonSegregated(byte[], int)} (WS51 L1): a non-segregated {@code
+   * block_body} only exists on a Dijkstra tip, which is enacted major 12 by era regardless of what
+   * a caller might otherwise seed (upstream pins each era's range, {@code
    * Cardano/Ledger/Internal/Definition/Era.hs}: {@code ProtVerLow DijkstraEra = 12 = ProtVerHigh}),
    * so the PV 12 list-redeemer refusal must apply here too. {@link ConwayTx#decodeBody} is never
    * pre-Conway on this path.
    */
   private static BlockTransaction pairAtMajor(
-      byte[] bodyBytes, byte[] witnessBytes, byte[] auxBytes, boolean valid, int protocolMajor) {
+      byte[] bodyBytes,
+      byte[] witnessBytes,
+      byte[] auxBytes,
+      boolean valid,
+      int protocolMajor,
+      TxLevelProjection dijkstra) {
     try {
       Transaction tx =
           ConwayTx.decodeBody(
@@ -249,19 +269,24 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
               com.zw3rk.bean.cbor.TxEnvelope.decoderVersionFor(protocolMajor));
       WitnessSet witnessSet = ConwayTx.decodeWitnessSet(witnessBytes, protocolMajor);
       return new BlockTransaction(tx, bodyBytes, witnessSet, witnessBytes, auxBytes, valid);
-    } catch (TxFieldRefused refused) {
-      // A field outside the size or range its Haskell type admits fails the decode of the whole
-      // block there (DecCBOR.hs:547-553), so it is not contained: the block is refused.
-      throw refused;
     } catch (RuntimeException refused) {
+      if (dijkstra == null || refused instanceof TxFieldRefused) {
+        // The era's decoder refused the transaction, or a field outside the size or range its
+        // Haskell type admits in every era (DecCBOR.hs:547-553): the block is refused.
+        throw refused;
+      }
+      // A Dijkstra block: the Dijkstra decoder decides. It throws, and the block is refused, when
+      // it cannot read the transaction either.
+      dijkstra.requireEraDecodes(bodyBytes, witnessBytes, refused);
       return undecodable(bodyBytes, witnessBytes, auxBytes, valid, refused);
     }
   }
 
   /**
-   * The contained form of a transaction this era's decoder refused: every <b>raw</b> part verbatim
-   * (so {@link BlockTransaction#size()} and any re-serialisation stay byte-exact, and the σ fold
-   * can retry the real bytes), the refusal itself retained, and <b>inert placeholders</b> where the
+   * The raw-parts form of a Dijkstra-block transaction the Conway decoder refused and the Dijkstra
+   * decoder reads (see {@link #pair}): every <b>raw</b> part verbatim (so {@link
+   * BlockTransaction#size()} and any re-serialisation stay byte-exact, and the fold sites can
+   * project the real bytes), the Conway refusal retained, and <b>inert placeholders</b> where the
    * decoded value would be.
    *
    * <p><b>Why a placeholder and not {@code null}.</b> {@code tx()} is dereferenced at ~25 call
@@ -337,6 +362,19 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    */
   public static ConwayBlockBody decode(
       List<byte[]> segments, boolean preConway, int decoderVersion) {
+    return decode(segments, preConway, decoderVersion, TxLevelProjection.active());
+  }
+
+  /**
+   * As {@link #decode(List, boolean, int)}, under an explicit Dijkstra era judge instead of the
+   * process's armed one. {@code dijkstra} is consulted only for a Dijkstra block ({@code
+   * decoderVersion} 12 or later), and only for a transaction the Conway decoder refused (see {@link
+   * #pair}); a block of an earlier era is judged by the Conway decoder alone.
+   */
+  public static ConwayBlockBody decode(
+      List<byte[]> segments, boolean preConway, int decoderVersion, TxLevelProjection dijkstra) {
+    Objects.requireNonNull(dijkstra, "dijkstra");
+    TxLevelProjection eraJudge = decoderVersion >= DIJKSTRA_DECODER_VERSION ? dijkstra : null;
     // D-BVEC: the three cross-segment invariants, unconditionally. This used to run only behind the
     // default-off `cardano.bean.strict-wire.enforce` gate, so bean padded a short witness vector
     // with an EMPTY witness set, truncated a long one, and never looked at an auxiliary-data or
@@ -371,11 +409,18 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
       // tail to substitute for. The old `i < witnessBytes.size() ? … : EMPTY_WITNESS_SET_BYTES`
       // fallback WAS the padding D-BVEC describes.
       byte[] rawWitness = witnessBytes.get(i);
-      // One refused transaction is contained here, keeping its POSITION: invalid_transactions is a
-      // set of block-relative indices, so an entry dropped from this list would slide every later
-      // transaction's validity flag onto the wrong transaction. See #pair.
+      // A transaction no era decoder reads refuses the block here (see #pair). A Dijkstra shape
+      // the Conway decoder cannot hold keeps its POSITION: invalid_transactions is a set of
+      // block-relative indices, so an entry dropped from this list would slide every later
+      // transaction's validity flag onto the wrong transaction.
       transactions.add(
-          pair(bodies.get(i), rawWitness, auxByIndex.get(i), !invalid.contains(i), preConway));
+          pair(
+              bodies.get(i),
+              rawWitness,
+              auxByIndex.get(i),
+              !invalid.contains(i),
+              preConway,
+              eraJudge));
     }
     return new ConwayBlockBody(transactions);
   }
@@ -463,6 +508,17 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    * follow path too; {@code consensus.runtime.ConwayShapedBody} wires the pin.
    */
   public static ConwayBlockBody decodeNonSegregated(byte[] blockBody, int protocolMajor) {
+    return decodeNonSegregated(blockBody, protocolMajor, TxLevelProjection.active());
+  }
+
+  /**
+   * As {@link #decodeNonSegregated(byte[], int)}, under an explicit Dijkstra era judge instead of
+   * the process's armed one. A non-segregated body is always a Dijkstra block, so {@code dijkstra}
+   * judges every transaction the Conway decoder refuses (see {@link #pair}).
+   */
+  public static ConwayBlockBody decodeNonSegregated(
+      byte[] blockBody, int protocolMajor, TxLevelProjection dijkstra) {
+    Objects.requireNonNull(dijkstra, "dijkstra");
     CborReader r = new CborReader(MemorySegment.ofArray(blockBody));
     long fields = r.readArrayHeader();
     // An indefinite outer array carries no arity, and the two grammars differ ONLY in their arity:
@@ -571,10 +627,12 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
                 + (w36 ? "w36" : "w35")
                 + " defines");
       }
-      // One refused transaction is contained here rather than tearing the block down — and it keeps
-      // its POSITION, which w35 needs (its invalid_transactions indices are block-relative) and w36
-      // callers that index transactions by block position need just as much. See #pair.
-      transactions.add(pairAtMajor(bodyBytes, witnessBytes, auxBytes, valid, protocolMajor));
+      // A transaction the Dijkstra decoder cannot read refuses the block here (see #pair). One it
+      // reads and the Conway decoder does not keeps its POSITION, which w35 needs (its
+      // invalid_transactions indices are block-relative) and w36 callers that index transactions by
+      // block position need just as much.
+      transactions.add(
+          pairAtMajor(bodyBytes, witnessBytes, auxBytes, valid, protocolMajor, dijkstra));
     }
     requireInvalidIndicesInRange(invalid, transactions.size());
     // Both certificate slots are decoded, not skipped: a block the Haskell decoder cannot decode is

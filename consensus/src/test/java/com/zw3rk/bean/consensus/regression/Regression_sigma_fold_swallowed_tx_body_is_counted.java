@@ -86,10 +86,11 @@ import org.junit.jupiter.api.Test;
  * because that path had this catch. A bean-side decoder gap does not stop being a bean-side decoder
  * gap because the transaction arrived in a ranking block: refusing the block refuses a chain the
  * whole network accepted, and no amount of retrying changes bean's decoder. So {@code
- * ConwayBlockBody} now CONTAINS a refused transaction to that one transaction, the fold counts it
- * here, and {@link #anUndecodableRankingBlockBodyIsContainedAndCounted} pins the new posture. The
- * swallow is additionally reached by every <b>Endorser-Block</b> body, whose raw bytes are not
- * pre-decoded (the #173 defect above, live on magic-164), and on the RB path by a failure in {@code
+ * ConwayBlockBody} CONTAINED a refused transaction to that one transaction and the fold counted it
+ * here, until the owner ruled on 2026-10-13 that a transaction no era decoder reads refuses the
+ * whole block ({@link #aRankingBlockThatCarriesAnUndecodableBodyIsRefused} pins that). The swallow
+ * is additionally reached by every <b>Endorser-Block</b> body, whose raw bytes are not pre-decoded
+ * (the #173 defect above, live on magic-164), and on the RB path by a failure in {@code
  * StakeDelegationCerts.fromTxBody} (a σ-only certificate decoder, independent of the transaction
  * decoder) or in the mutation itself — the σ-6 class: a divergence only the stake pipeline can
  * produce, and previously the only one nothing could see.
@@ -197,23 +198,20 @@ final class Regression_sigma_fold_swallowed_tx_body_is_counted {
    * stays quarantined until a clean refold.
    */
   @Test
-  void anUndecodableRankingBlockBodyIsContainedAndCounted() {
+  void aRankingBlockThatCarriesAnUndecodableBodyIsRefused() {
     LedgerStateTracker t = new LedgerStateTracker();
 
-    t.applyBlock(point(100L), dijkstraBlock(100L, filled(32, 0xC0), undecodableBody()));
+    // Owner's ruling, 2026-10-13: a transaction no era decoder reads refuses the whole block, as
+    // the Haskell node refuses it (a block body is decoded whole). Until then the block was
+    // adopted, the transaction counted and forging vetoed.
+    assertThrows(
+        RuntimeException.class,
+        () -> t.applyBlock(point(100L), dijkstraBlock(100L, filled(32, 0xC0), undecodableBody())));
 
-    assertEquals(
-        Optional.of(100L),
-        t.trackerPoint().map(LedgerPoint::slot),
-        "the block must ADOPT — wedging the follow on one transaction is the outcome we refuse");
+    assertTrue(t.trackerPoint().isEmpty(), "a refused block is not adopted");
     SigmaFoldCensus census = t.sigmaFoldCensus();
-    assertEquals(1, census.total(), "the transaction bean cannot read must be counted");
-    assertEquals(1, census.dropped(), "a decode-phase failure mutated nothing — a clean drop");
-    assertEquals(0, census.partial(), "nothing was half-applied");
-    assertTrue(census.lastReason().startsWith("RB tx"), census.lastReason());
-    assertFalse(
-        t.sigmaDependentStateReady(),
-        "σ is missing this transaction, so leadership must stay vetoed");
+    assertEquals(0, census.total(), "nothing was folded, so there is no σ hole to count");
+    assertTrue(t.sigmaDependentStateReady(), "σ is exact at the parent");
   }
 
   /**
@@ -230,7 +228,10 @@ final class Regression_sigma_fold_swallowed_tx_body_is_counted {
         RuntimeException.class,
         () -> t.applyBlock(point(100L), dijkstraBlock(100L, filled(32, 0xC0), undecodableBody())));
 
-    assertEquals(1, t.sigmaFoldCensus().total(), "enforce must count before it throws");
+    assertEquals(
+        0,
+        t.sigmaFoldCensus().total(),
+        "the block is refused at its decode, before the fold: there is nothing to count");
     assertTrue(t.trackerPoint().isEmpty(), "an enforced block must not commit");
   }
 

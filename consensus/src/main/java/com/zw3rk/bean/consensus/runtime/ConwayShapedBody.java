@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.consensus.leios.LeiosSpecPin;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.util.List;
 
@@ -45,6 +46,11 @@ import java.util.List;
  *
  * <p>Caller contract: only invoke for a parsed (Conway or Dijkstra) block; a pre-Conway / unknown
  * era carries no Conway-shaped body here and must be filtered by the caller first.
+ *
+ * <p><b>A block one of whose transactions does not decode is refused here</b>: the decoder's
+ * exception propagates to the caller ({@code ConwayBlockBody#pair}). In a Conway block the Conway
+ * decoder decides; in a Dijkstra block the armed {@link TxLevelProjection} decides for a
+ * transaction the Conway decoder refuses.
  */
 public final class ConwayShapedBody {
 
@@ -64,9 +70,23 @@ public final class ConwayShapedBody {
    * rules.
    */
   public static ConwayBlockBody of(BlockView view, boolean strictWireEnforce) {
+    return of(view, strictWireEnforce, TxLevelProjection.active());
+  }
+
+  /**
+   * As {@link #of(BlockView, boolean)}, under an explicit Dijkstra era judge instead of the
+   * process's armed one: {@code dijkstra} decides, for a Dijkstra block, whether a transaction the
+   * Conway decoder refuses decodes at all, and the block is refused when it does not ({@link
+   * ConwayBlockBody#decodeNonSegregated(byte[], int, TxLevelProjection)}). A fold that holds an
+   * explicit projection decodes under the same one, so the projection that judges a hierarchy is
+   * the one that folds it.
+   */
+  public static ConwayBlockBody of(
+      BlockView view, boolean strictWireEnforce, TxLevelProjection dijkstra) {
     List<byte[]> segments = view.bodySegments();
     if (view.isNonSegregatedDijkstra()) {
-      return ConwayBlockBody.decodeNonSegregated(segments.get(0), LeiosSpecPin.ERA_PROTOCOL_MAJOR);
+      return ConwayBlockBody.decodeNonSegregated(
+          segments.get(0), LeiosSpecPin.ERA_PROTOCOL_MAJOR, dijkstra);
     }
     // Conway keeps exactly four segments; a legacy segregated ranking block has six — take the
     // Conway-shaped prefix in that case, and the whole list otherwise.
@@ -78,6 +98,7 @@ public final class ConwayShapedBody {
         false,
         view.isDijkstra()
             ? TxPartGrammar.RECORD_FIELDS_INSIDE_VERSION
-            : ConwayBlockBody.CONWAY_DECODER_VERSION);
+            : ConwayBlockBody.CONWAY_DECODER_VERSION,
+        dijkstra);
   }
 }

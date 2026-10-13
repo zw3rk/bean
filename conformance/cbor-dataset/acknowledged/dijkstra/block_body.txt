@@ -1,115 +1,112 @@
 # Acknowledged divergences of dijkstra/block_body.
 # sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
-block_body/invalid-zap-1/00005-a51adb27623b2dcf	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00006-7d604eef9aaab855	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00009-6a77aa5904eb0b57	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00011-6eb43712fac014cc	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00017-5e6df2cbd7192b9b	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00032-796d1f3bcacf1e08	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00034-7fc16346b642e097	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00036-047da43313d73cdd	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00052-903bfc3162ff8ca0	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00054-21fd4e71bc121014	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00062-40635e0d8e48d6d9	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00066-2476b38375328730	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00069-509ed06896f066cf	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00071-54ee66bc457f9510	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00074-acebeaca6340b076	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00075-73255e6511a54c97	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00078-3c88a8f73ca94deb	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00079-7e30b9ed3bb82d12	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00082-ea62951b18538dae	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00085-d5dce8296e8cad56	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-1/00093-d38f25c6358cda0d	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-2/00005-1d8c593d3edbd096	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-2/00011-7773246ca8256d65	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-2/00014-7c1a86b7b662500e	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-2/00027-fa0e5e990b5acfbd	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-2/00028-3f33e5e3c108f227	REJECT	ACCEPT	-	UNTRIAGED
 block_body/invalid-zap-2/00034-98709672e96b1bf9	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-2/00037-e57ed5e5fe00b496	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-2/00043-a184946b8435af90	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-2/00044-904555dbd56be013	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-2/00046-add91a117e0775bd	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-2/00051-55090f4be35f0be6	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-2/00057-055a867536e41144	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-2/00060-2634219e83fb1fad	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-2/00067-6a9227214d9e5aeb	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-2/00075-c67f07858bd67a1b	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-2/00076-ae1e39f4458eac84	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-2/00081-99ce37011f1f74c1	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-2/00087-745183afd5969429	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00006-98ddc2a00ae69a03	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00010-b54aa36828dd2c43	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00013-35fd31e6caa163a4	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00014-af722b0dcd07e2b6	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00015-061412e363e20f2c	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00017-a72cc2d7a808764d	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00032-a9d716ace29775d0	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00034-b46de80d01c3a8cd	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00043-3e735bc9db3fb2af	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00044-836ca9e030bf8381	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00052-c915df2399dd5a35	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00055-5eeb3789154754c7	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00058-1f0a69946b7d4f00	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00066-06f2530bbceb1b96	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00068-360811fa2fd0f31f	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00073-12d896c8efbbb3e8	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00075-62778340acdeef23	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00079-46339f2803943446	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00080-1135f2dd62ddd48a	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00082-e58e1080ea2457e5	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00083-1087600bfe8889d4	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00087-a4b2a5575126e6f4	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00091-290e683e97d4c844	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00093-2a23370a99f747b3	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00094-f67e14c010a60f4f	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00097-c7f3903708566eaa	REJECT	ACCEPT	-	UNTRIAGED
-block_body/invalid-zap-3/00099-26a9309e43f8d655	REJECT	ACCEPT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): a fee of 2^63 or more
+block_body/valid/00001-9e4313626b12d020	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00002-957a6f8391ed4d55	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00003-82970197365619d6	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00004-0a836d3f00d64b93	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): a fee of 2^63 or more
+block_body/valid/00005-1589166af48be057	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00006-854c70772a978573	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 24 under W35 (the harness), an invalid_before of 2^63 or more under W36
+block_body/valid/00007-7f30092253b405b7	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00008-031d3bef6b403f2e	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 24 under W35 (the harness), account_balance_intervals keyed by credential under W36
+block_body/valid/00009-2e365e3898e79d78	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00010-829eba57f3e2cfa8	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00011-64a1257150fd8637	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00014-c9006a837d3a5579	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00015-69f3ae57b6d905e6	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00016-881417afdb8cc516	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): a fee of 2^63 or more
+block_body/valid/00018-c842d3b2a1a6de4f	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 24 under W35 (the harness), account_balance_intervals keyed by credential under W36
+block_body/valid/00019-c254c2d97dc6edb3	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00021-ed1a186bd39fb424	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 24 under W35 (the harness), a fee of 2^63 or more under W36
+block_body/valid/00022-e04d0cb43eadaf93	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): an invalid_before of 2^63 or more
+block_body/valid/00024-bdfc1d202a718113	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00025-a70c6293efadbb5d	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): a fee of 2^63 or more
+block_body/valid/00027-ea5d4e186e20c638	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): a fee of 2^63 or more
+block_body/valid/00028-ffbf27ccd29db9bb	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 24 under W35 (the harness), account_balance_intervals keyed by credential under W36
+block_body/valid/00029-6e7e40a6a3116992	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00030-775937b86b218b02	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00031-c574a70c518d2b69	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 24 under W35 (the harness), a fee of 2^63 or more under W36
+block_body/valid/00032-c0169ba3230b364e	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00033-44f8bebbd4f10bfa	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 27 under W35 (the harness), a fee of 2^63 or more under W36
+block_body/valid/00034-9748bb75d52451d6	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00035-d611c99b03848a88	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00038-feabc7b7424912cf	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 24 under W35 (the harness), account_balance_intervals keyed by credential under W36
+block_body/valid/00039-ed5a68311586705b	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00040-a233e60f26af814b	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00041-c22e081745abcead	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00042-911a93ca758a31c9	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00045-078ebf614d120bcc	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): an invalid_before of 2^63 or more
+block_body/valid/00046-34ff12b1f0abfbce	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00048-c878bca4d0e2b5c2	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00049-37817ed1ed8f6b6b	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): a fee of 2^63 or more
+block_body/valid/00050-504c5c9ce85430b2	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00051-902b2dd2337a9f35	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00052-2afb9cf641486a37	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 24 under W35 (the harness), a fee of 2^63 or more under W36
+block_body/valid/00053-bacab961a38a2522	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00054-b4f9bc4cb903e512	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00056-c16fc380520accdf	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): a fee of 2^63 or more
+block_body/valid/00057-0f2cf9ccf6fa939f	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 27 under W35 (the harness), a fee of 2^63 or more under W36
+block_body/valid/00059-9e9a03379aae55af	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 24 under W35 (the harness), account_balance_intervals keyed by credential under W36
+block_body/valid/00061-e08110c1ab2dc7c7	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 24 under W35 (the harness), an invalid_before of 2^63 or more under W36
+block_body/valid/00062-0b19f64184bb28ab	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00063-69ce4e738127bdcb	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00064-04ddae0288b4dc43	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 24 under W35 (the harness), account_balance_intervals keyed by credential under W36
+block_body/valid/00065-6bec81acd28aa0c3	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00069-15ae204fb452741a	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00070-093d0d10078ddd8b	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00072-747b14e504f90aa1	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00073-1da4858f5f061c64	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 27 under W35 (the harness), a fee of 2^63 or more under W36
+block_body/valid/00074-e4c2408e131a2732	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00075-0d8b17af3de6915d	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): a fee of 2^63 or more
+block_body/valid/00076-66ee08ed6893e032	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00077-937dd0a2aeced200	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 24 under W35 (the harness), a fee of 2^63 or more under W36
+block_body/valid/00078-ec0027faa75cec3d	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00079-29159aa4e43ec682	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): a fee of 2^63 or more
+block_body/valid/00080-4b5108d9ba23fd7a	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00081-961f19bca9c57050	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00084-ab9dc7e87968688c	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): a fee of 2^63 or more
+block_body/valid/00085-d7b2f6a647147e04	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00086-e76304d8414aac42	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): a fee of 2^63 or more
+block_body/valid/00088-9bac8dee7c8e8891	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 24 under W35 (the harness), a fee of 2^63 or more under W36
+block_body/valid/00089-45c4e82aeba5557d	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 24 under W35 (the harness), a fee of 2^63 or more under W36
+block_body/valid/00090-2d352b5ed52ac138	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00091-e1b3090b17c64f45	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00092-272b1c68ea690bd1	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00093-9ce273ede87dc76b	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00094-ebb0a3131bfac223	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00095-293d583ec7062b5a	ACCEPT	REJECT	-	UNTRIAGED
+# the block is refused for a transaction no bean decoder reads (it was contained and the block kept): top-level key 24 under W35 (the harness), a fee of 2^63 or more under W36
+block_body/valid/00096-68ec8b2131db8371	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00098-d512965850e6917c	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00099-e8f557a55ba220de	ACCEPT	REJECT	-	UNTRIAGED
 block_body/valid/00100-b44480214ec6f1e9	ACCEPT	REJECT	-	UNTRIAGED

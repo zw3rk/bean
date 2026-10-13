@@ -605,12 +605,14 @@ final class DijkstraCborDatasetMappings {
    * The re-encoding is {@code StockShapes.PPARAMS_UPDATE} ({@code StockShapes.java:142}).
    *
    * <p>{@code EnactedParamUpdate.decode} reads the update with the same typed reader at enactment,
-   * inside {@code catch (RuntimeException)} that logs and skips ({@code LedgerState.java:2453-2462}).
+   * inside {@code catch (RuntimeException)} that logs and skips ({@code
+   * LedgerState.java:2453-2462}).
    */
   private static RuleMapping protocolParamUpdate() {
     return viaTxStock(
         "protocol_param_update",
-        GOV_ENTRY + " -> typed by TxPartGrammar (PParamUpdateGrammar), kept as bytes by decodeGovAction",
+        GOV_ENTRY
+            + " -> typed by TxPartGrammar (PParamUpdateGrammar), kept as bytes by decodeGovAction",
         StockShapes.PPARAMS_UPDATE,
         in ->
             txWithBody(
@@ -620,8 +622,8 @@ final class DijkstraCborDatasetMappings {
   /**
    * {@code cost_models}: ROUND_TRIP. A Dijkstra transaction carries cost models only as key 18 of a
    * parameter-change update, whose grammar walk types key 18 (T2-I), so the sample is embedded
-   * there and the verdict is the wire path. The re-encoding is {@code StockShapes.COST_MODELS} ({@code
-   * StockShapes.java:89}). {@code CostModels.decode} ({@code CostModels.java:82}), which no
+   * there and the verdict is the wire path. The re-encoding is {@code StockShapes.COST_MODELS}
+   * ({@code StockShapes.java:89}). {@code CostModels.decode} ({@code CostModels.java:82}), which no
    * transaction reaches (the node's {@code SnapshotLoader.java:271} and {@code
    * PreConwayPParamUpdate.java:187} do), is not the verdict; its results are a separate finding.
    */
@@ -668,23 +670,38 @@ final class DijkstraCborDatasetMappings {
    * {@code ConwayBlockBody.decodeNonSegregated} at the report's protocol major, the entry the
    * follower uses ({@code ConwayShapedBody.of}).
    *
-   * <p><b>A contained transaction is production-ACCEPT.</b> The body decoder keeps a transaction it
-   * cannot decode as an entry with {@code decoded() == false} and returns normally ({@code
-   * ConwayBlockBody.java:241-250}); the node adopts such a block ({@code
-   * LedgerStateTracker.java:672-692} records the fold failure and continues). The mapping takes
-   * that production verdict, so a block whose transaction is contained is ACCEPT, which for a valid
-   * sample reads as agreement although bean did not decode the transaction (named in the README and
-   * {@code reports/CBD-D-contained-valid-block-body.txt}).
+   * <p><b>A transaction no decoder reads refuses the block.</b> The body decoder asks the Conway
+   * decoder first and, when that refuses a transaction, the Dijkstra one ({@code
+   * ConwayBlockBody.pairAtMajor}, {@code TxLevelProjection.requireEraDecodes}): a refusal of both
+   * fails the body, as the Haskell decoder fails it ({@code decodeSeq decodeDijkstraTopTxInBlock},
+   * cardano-ledger {@code a8202cd7f3} {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/BlockBody/Internal.hs:198-201}). A transaction
+   * only the Dijkstra decoder reads is kept as raw parts ({@code decoded() == false}) and the body
+   * decodes: the node adopts that block and its fold sites project or count the transaction, so the
+   * mapping reports ACCEPT for it.
+   *
+   * <p><b>The judge is passed explicitly.</b> {@link DijkstraTxLevels#INSTANCE} is what the node
+   * arms at boot ({@code BootConfigStage}). This harness arms nothing, and the default of such a
+   * process ({@code TxLevelProjection.CONWAY}) lets the Conway refusal stand, which would refuse
+   * every sample that carries a {@code sub_transactions} hierarchy where the node keeps it. The
+   * judge decodes under the process's armed {@code LeiosPrototype}, here the default {@code W35},
+   * not under {@link #PROTOTYPE}: the one Dijkstra decode of this harness that is not passed its
+   * generation. Measured under {@code W36} as well, every verdict of both block rules is the same
+   * and only the first refusal of a sample differs (README, <em>Context</em>).
    */
   private static RuleMapping blockBody(int protocolMajor) {
     return RuleMapping.decodeOnly(
         "block_body",
-        "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayBlockBody.java:448"
-            + " (decodeNonSegregated), as consensus ConwayShapedBody.java:69",
+        "ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayBlockBody.java:519"
+            + " (decodeNonSegregated under an explicit era judge), as consensus"
+            + " ConwayShapedBody.java:88; the judge is"
+            + " ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraTxLevels.java:88"
+            + " (requireEraDecodes)",
         "DijkstraNonSegregatedBody serialises a body from bean's own transaction parts at forge"
             + " time; there is no path from a decoded ConwayBlockBody back to bytes",
         input -> {
-          ConwayBlockBody.decodeNonSegregated(oneItem(input), protocolMajor);
+          ConwayBlockBody.decodeNonSegregated(
+              oneItem(input), protocolMajor, DijkstraTxLevels.INSTANCE);
           return null;
         },
         REJECTS);
@@ -693,25 +710,25 @@ final class DijkstraCborDatasetMappings {
   /**
    * {@code block}: DECODE_ONLY, reject-only in the dataset. The sample is wrapped as the Dijkstra
    * arm of a {@code cardanoBlock} ({@code [8, block]}) and decoded as a fetched block is: {@code
-   * BlockView.decode} (header, body segments) then {@code ConwayShapedBody.of} (the transactions).
-   * A contained transaction is production-ACCEPT, as for {@code block_body}. The one-argument
-   * {@code ConwayShapedBody.of(view)} used here delegates with {@code strictWireEnforce = false}
-   * (the strict wire checks apply only to a Conway block, not to a Dijkstra one).
+   * BlockView.decode} (header, body segments) then {@code ConwayShapedBody.of} (the transactions),
+   * under the same explicit judge as {@code block_body} and with {@code strictWireEnforce = false},
+   * as the one-argument {@code ConwayShapedBody.of(view)} has it (the strict wire checks apply only
+   * to a Conway block, not to a Dijkstra one). A transaction no decoder reads refuses the block.
    */
   private static RuleMapping block() {
     return RuleMapping.decodeOnly(
         "block",
-        "network-protocols/src/main/java/com/zw3rk/bean/network/protocols/blockfetch/BlockView.java:195"
+        "network-protocols/src/main/java/com/zw3rk/bean/network/protocols/blockfetch/BlockView.java:209"
             + " (decode), then"
-            + " consensus/src/main/java/com/zw3rk/bean/consensus/runtime/ConwayShapedBody.java:66"
-            + " (of)",
+            + " consensus/src/main/java/com/zw3rk/bean/consensus/runtime/ConwayShapedBody.java:84"
+            + " (of, under an explicit era judge)",
         "bean has no block encoder on this path and the dataset has no valid block sample",
         input -> {
           byte[] bare =
               concat(new byte[] {(byte) 0x82}, uint(BlockView.DIJKSTRA_BLOCK), oneItem(input));
           BlockView view = BlockView.decode(bare);
           view.requireParsed();
-          ConwayShapedBody.of(view);
+          ConwayShapedBody.of(view, false, DijkstraTxLevels.INSTANCE);
           return null;
         },
         REJECTS);

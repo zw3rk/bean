@@ -84,6 +84,18 @@ public final class FixtureTxLevels implements TxLevelProjection {
     return List.copyOf(levels);
   }
 
+  /**
+   * The era judge of this fixture: a declared hierarchy is a transaction its era reads, so the
+   * block that carries it stands; any other body the Conway decoder refused stays refused.
+   */
+  @Override
+  public void requireEraDecodes(
+      byte[] rawBody, byte[] rawWitnessSet, RuntimeException conwayRefusal) {
+    if (!isHierarchy(rawBody)) {
+      throw conwayRefusal;
+    }
+  }
+
   @Override
   public String toString() {
     return "FixtureTxLevels" + byParentBody.keySet();

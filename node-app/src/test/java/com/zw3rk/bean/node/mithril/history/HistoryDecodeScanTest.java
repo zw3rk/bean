@@ -251,10 +251,13 @@ class HistoryDecodeScanTest {
     Chunks c = new Chunks().put(0, chunkOf(null, CLEAN, CONTAINED));
     var r = runner(c, null).run(0, 0);
     assertEquals(1, r.findings());
-    assertEquals(1, r.byEra().get("conway").txs(), "the undecoded transaction is still counted");
+    // Owner's ruling, 2026-10-13: a transaction the typed decode refuses refuses the whole block,
+    // so the scan reports the block (it used to report the transaction's index in a kept block).
+    assertEquals(
+        0, r.byEra().get("conway").txs(), "a refused block's transactions are not counted");
     String[] f = findings().get(0).split("\t");
     assertEquals("101", f[1]);
-    assertEquals("0", f[3]); // transaction index inside the block
+    assertEquals("block", f[3], "the block is the finding: its decode fails as a whole");
   }
 
   @Test
@@ -265,7 +268,7 @@ class HistoryDecodeScanTest {
     assertEquals(1, r.exitCode());
     String[] f = findings().get(0).split("\t");
     assertEquals("101", f[1]);
-    assertEquals("0", f[3], "the transaction index, not the block");
+    assertEquals("block", f[3], "the block: one refused transaction refuses its decode");
     assertTrue(f[6].contains("ConwayTx"), "first bean frame: " + f[6]);
   }
 
@@ -421,9 +424,12 @@ class HistoryDecodeScanTest {
     assertEquals(1, r.findings(), findings().toString());
     String[] f = findings().get(0).split("\t");
     assertEquals("101", f[1]);
-    assertEquals("0", f[3]);
+    assertEquals("block", f[3], "the block: one refused transaction refuses its decode");
     assertEquals(2, r.byEra().get("babbage").blocks());
-    assertEquals(1, r.byEra().get("babbage").txs());
+    assertEquals(
+        0,
+        r.byEra().get("babbage").txs(),
+        "a refused block's transactions are not counted, the clean one beside it included");
   }
 
   @Test

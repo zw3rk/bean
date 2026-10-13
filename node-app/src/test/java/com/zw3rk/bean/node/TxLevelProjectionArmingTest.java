@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -77,7 +76,7 @@ final class TxLevelProjectionArmingTest {
 
   /** (−) Unarmed, the process-wide projection is the inert Conway identity. */
   @Test
-  void withoutTheArmingAHierarchyIsContainedAndCounted() {
+  void withoutTheArmingABlockThatCarriesAHierarchyIsRefused() {
     assertSame(
         TxLevelProjection.CONWAY,
         TxLevelProjection.active(),
@@ -85,10 +84,18 @@ final class TxLevelProjectionArmingTest {
 
     LedgerState state = seeded();
     // No setTxLevelProjection: this is the production shape, which reads the armed value.
-    new LedgerStateTracker(state).applyBlock(point(), block());
+    // Owner's ruling, 2026-10-13: with no Dijkstra decoder armed nothing reads the hierarchy, so
+    // the block that carries it is refused (until then it was adopted, the transaction counted).
+    LedgerStateTracker tracker = new LedgerStateTracker(state);
+    IllegalStateException refused =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            IllegalStateException.class, () -> tracker.applyBlock(point(), block()));
 
-    assertEquals(1, state.sigmaFoldCensus().total(), "the hierarchy is dropped and counted");
-    assertFalse(state.sigmaFoldCensus().clean());
+    org.junit.jupiter.api.Assertions.assertTrue(
+        refused.getMessage().contains("key 23"), refused.getMessage());
+    org.junit.jupiter.api.Assertions.assertTrue(
+        tracker.trackerPoint().isEmpty(), "the block is not adopted");
+    assertEquals(0, state.sigmaFoldCensus().total(), "nothing was folded, nothing is counted");
     assertEquals(0L, state.utxoStakeOf(SUB_STAKE), "no level reached σ");
   }
 

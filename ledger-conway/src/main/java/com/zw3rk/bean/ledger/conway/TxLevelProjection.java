@@ -92,6 +92,42 @@ public interface TxLevelProjection {
   List<TxLevel> levelsOf(byte[] rawBody);
 
   /**
+   * Judge one transaction of a <b>Dijkstra</b> block that the Conway decoder refused: does this
+   * projection's era decoder read its body and its witness set?
+   *
+   * <p><b>Why the block-body decoder needs this.</b> A transaction that fails to decode refuses the
+   * whole block, as the Haskell node refuses it: a block body is decoded whole, and one part that
+   * fails fails the body (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs:221-230}: {@code (bodies,
+   * bodiesAnn) <- withSlice decCBOR}, {@code (wits, witsAnn) <- withSlice decCBOR}; Dijkstra {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/BlockBody/Internal.hs:198-201}, {@code decodeSeq
+   * decodeDijkstraTopTxInBlock}, {@code Dijkstra/Tx.hs:167-173}). {@link ConwayBlockBody} decodes
+   * with the Conway decoder, which is not the decoder of a Dijkstra block: it refuses a {@code
+   * sub_transactions} body (key 23) and every other Dijkstra novelty that the era admits. So in a
+   * Dijkstra block a Conway refusal is not yet a verdict, and {@code ledger-conway} cannot reach
+   * the Dijkstra decoder (ADR-0009). This method is that reach.
+   *
+   * <p><b>Contract.</b> Return normally when the era decoder reads both parts: the transaction is
+   * then one bean's Conway-shaped pipeline cannot represent, and the block stands (a hierarchy is
+   * folded through {@link #levelsOf}; any other novelty is counted by the fold sites, which keep
+   * forging vetoed). Throw when the era decoder refuses either part: the caller refuses the block.
+   * <b>Decode only</b>: a transaction this projection reads but will not fold ({@link #levelsOf}'s
+   * fail-closed refusals) is not a decode failure and must return normally.
+   *
+   * <p>The default is the answer of a process with no other era decoder: the Conway refusal stands,
+   * so the block is refused. {@link #CONWAY} inherits it. An implementation that claims hierarchies
+   * must override it, or every hierarchy in a block is refused.
+   *
+   * @param rawBody the verbatim {@code transaction_body}
+   * @param rawWitnessSet the verbatim {@code transaction_witness_set}
+   * @param conwayRefusal what the Conway decoder threw for this transaction
+   */
+  default void requireEraDecodes(
+      byte[] rawBody, byte[] rawWitnessSet, RuntimeException conwayRefusal) {
+    throw conwayRefusal;
+  }
+
+  /**
    * One level of a transaction.
    *
    * @param txId the canonical Blake2b-256 over <b>that level's own original body bytes</b> — for a

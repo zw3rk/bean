@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -57,8 +58,35 @@ import org.junit.jupiter.api.Test;
  * body) so leadership stays vetoed.
  *
  * <p>This is containment only. Actually <em>folding</em> sub-transactions is a separate change.
+ *
+ * <p><b>Owner's ruling, 2026-10-13: a transaction that fails to decode refuses the whole block.</b>
+ * What this regression protects is unchanged: a Dijkstra block that carries a {@code
+ * sub_transactions} body the Dijkstra decoder reads must be adopted, the entry in place. What
+ * changed is who decides. The block decoder now asks the era's decoder ({@link
+ * TxLevelProjection#requireEraDecodes}) about a transaction the Conway decoder refuses, and keeps
+ * it only on its yes; these tests give it a judge that says yes. With no Dijkstra decoder in the
+ * process, and in a Conway block, the same body refuses the block ({@link
+ * #withoutADijkstraDecoderTheBlockIsRefused}, {@link #aConwayBlockCarryingTheKeyIsRefused}).
  */
 final class Regression_undecodable_tx_body_contained_not_wedging {
+
+  /** A Dijkstra era judge that reads every transaction it is asked about. */
+  private static final TxLevelProjection DIJKSTRA_READS_IT =
+      new TxLevelProjection() {
+        @Override
+        public boolean isHierarchy(byte[] rawBody) {
+          return false;
+        }
+
+        @Override
+        public List<TxLevel> levelsOf(byte[] rawBody) {
+          throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void requireEraDecodes(
+            byte[] rawBody, byte[] rawWitnessSet, RuntimeException conwayRefusal) {}
+      };
 
   private static byte[] filled(int n, int b) {
     byte[] a = new byte[n];
@@ -212,7 +240,8 @@ final class Regression_undecodable_tx_body_contained_not_wedging {
     writeTransaction3(w, good2, witnessSet(0x13));
     w.writeNull().writeNull(); // leios_certificate, peras_certificate
 
-    ConwayBlockBody body = ConwayBlockBody.decodeNonSegregated(w.toByteArray());
+    ConwayBlockBody body =
+        ConwayBlockBody.decodeNonSegregated(w.toByteArray(), 9, DIJKSTRA_READS_IT);
 
     assertEquals(3, body.transactions().size(), "the poisoned entry is KEPT, never dropped");
     assertPositionalValidity(body, poison);
@@ -237,7 +266,8 @@ final class Regression_undecodable_tx_body_contained_not_wedging {
     writeBlockTransaction4(w, good2, witnessSet(0x13), false);
     w.writeNull().writeNull();
 
-    ConwayBlockBody body = ConwayBlockBody.decodeNonSegregated(w.toByteArray());
+    ConwayBlockBody body =
+        ConwayBlockBody.decodeNonSegregated(w.toByteArray(), 9, DIJKSTRA_READS_IT);
 
     assertEquals(3, body.transactions().size(), "the poisoned entry is KEPT, never dropped");
     assertPositionalValidity(body, poison);
@@ -245,9 +275,9 @@ final class Regression_undecodable_tx_body_contained_not_wedging {
   }
 
   /**
-   * The Conway <b>segregated</b> four-segment body takes the same posture — {@code
-   * ConwayBlockBody.decode:185} called {@code ConwayTx.decodeBody} just as bare as the
-   * non-segregated loop did, and {@code invalid_transactions} there is positional too.
+   * The <b>segregated</b> four-segment body of a legacy Dijkstra ranking block (decoder version 12)
+   * takes the same posture, and {@code invalid_transactions} there is positional too. The same
+   * segments as a Conway block are refused: see {@link #aConwayBlockCarryingTheKeyIsRefused}.
    */
   @Test
   void segregatedBlockWithAnUndecodableTransactionAdoptsWithIndicesIntact() {
@@ -272,11 +302,64 @@ final class Regression_undecodable_tx_body_contained_not_wedging {
     byte[] auxSet = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] invalid = new CborWriter().writeArrayHeader(1).writeUInt(2).toByteArray();
 
-    ConwayBlockBody body = ConwayBlockBody.decode(List.of(bodies, witnesses, auxSet, invalid));
+    List<byte[]> segments = List.of(bodies, witnesses, auxSet, invalid);
+    ConwayBlockBody body = ConwayBlockBody.decode(segments, false, 12, DIJKSTRA_READS_IT);
 
     assertEquals(3, body.transactions().size(), "the poisoned entry is KEPT, never dropped");
     assertPositionalValidity(body, poison);
     assertContained(body.transactions().get(1), poison);
+  }
+
+  /**
+   * In a Conway block the Conway decoder is the era's decoder, and it refuses body key 23: the
+   * block is refused, whatever a Dijkstra judge would say (cardano-ledger {@code a8202cd7f3},
+   * {@code eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs:221-222}: {@code
+   * (bodies, bodiesAnn) <- withSlice decCBOR}).
+   */
+  @Test
+  void aConwayBlockCarryingTheKeyIsRefused() {
+    byte[] bodies =
+        new CborWriter().writeArrayHeader(1).writeEncoded(bodyWithSubTransactions()).toByteArray();
+    byte[] witnesses =
+        new CborWriter().writeArrayHeader(1).writeEncoded(witnessSet(0x12)).toByteArray();
+    List<byte[]> segments =
+        List.of(
+            bodies,
+            witnesses,
+            new CborWriter().writeMapHeader(0).toByteArray(),
+            new CborWriter().writeArrayHeader(0).toByteArray());
+
+    IllegalStateException refused =
+        assertThrows(IllegalStateException.class, () -> ConwayBlockBody.decode(segments));
+    assertTrue(
+        refused.getMessage().contains("unknown transaction_body key 23"), refused.getMessage());
+    assertThrows(
+        IllegalStateException.class,
+        () -> ConwayBlockBody.decode(segments, false, 9, DIJKSTRA_READS_IT),
+        "a Dijkstra judge has no say in a Conway block");
+  }
+
+  /**
+   * A process with no Dijkstra decoder ({@link TxLevelProjection#CONWAY}) cannot read the
+   * transaction at all, so the Dijkstra block that carries it is refused with the Conway refusal.
+   */
+  @Test
+  void withoutADijkstraDecoderTheBlockIsRefused() {
+    CborWriter w35 = new CborWriter().writeArrayHeader(4).writeNull().writeArrayHeader(1);
+    writeTransaction3(w35, bodyWithSubTransactions(), witnessSet(0x12));
+    w35.writeNull().writeNull();
+    CborWriter w36 = new CborWriter().writeArrayHeader(3).writeArrayHeader(1);
+    writeBlockTransaction4(w36, bodyWithSubTransactions(), witnessSet(0x12), true);
+    w36.writeNull().writeNull();
+
+    for (byte[] blockBody : List.of(w35.toByteArray(), w36.toByteArray())) {
+      IllegalStateException refused =
+          assertThrows(
+              IllegalStateException.class,
+              () -> ConwayBlockBody.decodeNonSegregated(blockBody, 12, TxLevelProjection.CONWAY));
+      assertTrue(
+          refused.getMessage().contains("unknown transaction_body key 23"), refused.getMessage());
+    }
   }
 
   /**
@@ -295,8 +378,10 @@ final class Regression_undecodable_tx_body_contained_not_wedging {
     w.writeNull().writeNull();
 
     ConwayBlockBody.BlockTransaction bt =
-        ConwayBlockBody.decodeNonSegregated(w.toByteArray()).transactions().get(0);
-    assertFalse(bt.decoded(), "the follow path contained it");
+        ConwayBlockBody.decodeNonSegregated(w.toByteArray(), 9, DIJKSTRA_READS_IT)
+            .transactions()
+            .get(0);
+    assertFalse(bt.decoded(), "the follow path kept it as raw parts");
 
     IllegalStateException refused = assertThrows(IllegalStateException.class, bt::indexingView);
     assertTrue(

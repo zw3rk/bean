@@ -33,12 +33,12 @@ import org.junit.jupiter.api.Test;
 /**
  * A field outside the size or range its Haskell type admits refuses the BLOCK, not only the
  * transaction (cluster {@code tail}, ruling R2). The typed readers throw {@link TxFieldRefused};
- * {@link ConwayBlockBody} contains every other refusal of one transaction but rethrows this one,
- * because cardano-ledger fails the whole block decode on it ({@code DecCBOR.hs:547-553} {@code
- * packByteString} at {@code a8202cd7f3}). The hash sizes the certificate reader already checked
- * ({@code pool key-hash} of 28 bytes) are the first sites; the rest are in the sibling tests of
- * this cluster. Hand-built; mirrors {@code conway:certificate/invalid-zap-1} (a key hash of the
- * wrong size).
+ * {@link ConwayBlockBody} lets it propagate, because cardano-ledger fails the whole block decode on
+ * it ({@code DecCBOR.hs:547-553} {@code packByteString} at {@code a8202cd7f3}). Since the owner's
+ * ruling of 2026-10-13 it lets every other refusal of a transaction propagate as well. The hash
+ * sizes the certificate reader already checked ({@code pool key-hash} of 28 bytes) are the first
+ * sites; the rest are in the sibling tests of this cluster. Hand-built; mirrors {@code
+ * conway:certificate/invalid-zap-1} (a key hash of the wrong size).
  */
 final class TypedFieldRefusalBlockPathTest {
 
@@ -69,14 +69,19 @@ final class TypedFieldRefusalBlockPathTest {
     assertTrue(ConwayBlockBody.decode(segments(ok)).transactions().get(0).decoded());
   }
 
-  /** Every other refusal of a transaction stays contained: only the dedicated type is rethrown. */
+  /**
+   * Every other refusal of a transaction refuses the block too (owner's ruling, 2026-10-13), with
+   * the decoder's own exception: the dedicated type is no longer the only one that propagates.
+   */
   @Test
-  void aTransactionRefusedForAnotherReasonIsStillContained() {
+  void aTransactionRefusedForAnotherReasonRefusesTheBlockToo() {
     // transaction_body key 10 is not assigned: IllegalStateException, not TxFieldRefused.
     Case unknownKey = new Case("unknown body key", "-", bodyWith(10, hex("00")), hex("a0"));
-    var tx = ConwayBlockBody.decode(segments(unknownKey)).transactions().get(0);
-    assertFalse(tx.decoded());
-    assertFalse(tx.decodeFailure() instanceof TxFieldRefused);
+    IllegalStateException refused =
+        assertThrows(
+            IllegalStateException.class, () -> ConwayBlockBody.decode(segments(unknownKey)));
+    assertFalse(refused instanceof TxFieldRefused);
+    assertTrue(refused.getMessage().contains("key 10"), refused.getMessage());
   }
 
   @Test

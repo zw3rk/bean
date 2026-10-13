@@ -287,8 +287,8 @@ and `HANG` are listed separately: 0 `CRASH`, 0 `HANG`.
 | `account_balance_interval` | `DECODE_ONLY` | 60/100 | - | 100/100 | 100/100 | 100/100 | 0 | `account_balance_interval must be a 2-element [lower, upper], got -1` (40): an indefinite-length array |
 | `account_balance_intervals` | `DECODE_ONLY` | 0/100 | - | 100/100 | 100/100 | 100/100 | 0 | 6176 keys are `credential`; W36 wants `reward_account` (d93c6546) so all 100 valid are refused; W35 flips this rule and the one above |
 | `auxiliary_data` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample |
-| `block` | `DECODE_ONLY` | 0/0 | 96/100 | 100/100 | 94/100 | 99/100 | 0 | the 162 `CRASH` entries cleared (T2-E, outer block array read as the era's record): 96 now REJECT as the reference does. Of the 66 invalid samples that then reached the body decoder and were ACCEPTED (a leniency the crash hid), the typed header reader (T2-D) refuses most behind the header the Haskell decoder refuses and the Plutus Data gate clears three more (`invalid-zap-1/00003-376e5f0c165bac0c`, `invalid-zap-1/00069-c6c6fac6490e7cbe`, `invalid-zap-2/00026-f331b937296b0edc`); 15 remain (4 zap-0, 0 zap-1, 6 zap-2, 5 zap-3; cause not triaged; recorded `UNTRIAGED` in `acknowledged/dijkstra/block.txt`, the 7 first exposed by T2-E marked `exposed by T2-E`). Reachability through BlockFetch of the old crash was never proven; a block the arity check refuses is reported as an undecodable block by `FetchedBlockVerifier` |
-| `block_body` | `DECODE_ONLY` | 53/100 | - | 79/100 | 82/100 | 73/100 | 0 | 47 valid refused for the outer array arity (`must be a definite 3- or 4-element array`); a transaction bean contains (`decoded() == false`) is production-ACCEPT: 32 valid samples read as agreement although the transaction was not decoded (ids in `reports/CBD-D-contained-valid-block-body.txt`) |
+| `block` | `DECODE_ONLY` | 0/0 | 99/100 | 100/100 | 100/100 | 100/100 | 0 | the 162 `CRASH` entries cleared (T2-E, outer block array read as the era's record): 96 now REJECT as the reference does. Of the 66 invalid samples that then reached the body decoder and were ACCEPTED (a leniency the crash hid), the typed header reader (T2-D) refuses most behind the header the Haskell decoder refuses and the Plutus Data gate clears three more (`invalid-zap-1/00003-376e5f0c165bac0c`, `invalid-zap-1/00069-c6c6fac6490e7cbe`, `invalid-zap-2/00026-f331b937296b0edc`); 11 remained while a transaction no decoder reads was contained (4 zap-0, 6 zap-2, 1 zap-3). The block decoder now refuses a Dijkstra block when neither the Conway nor the Dijkstra decoder reads one of its transactions, which clears 10 of them (first refusal: a fee of 2^63 or more 5, top-level key 24 under `W35` 4, a wrong major type 1); one remains (`invalid-zap-0/00003-f3244b7306dd0cb1`, whose body carries no transaction; cause not triaged; `UNTRIAGED` in `acknowledged/dijkstra/block.txt`, marked `exposed by T2-E`). Reachability through BlockFetch of the old crash was never proven; a block the arity check refuses is reported as an undecodable block by `FetchedBlockVerifier` |
+| `block_body` | `DECODE_ONLY` | 22/100 | - | 100/100 | 99/100 | 100/100 | 0 | 47 valid refused for the outer array arity (`must be a definite 3- or 4-element array`). 31 valid refused because no bean decoder reads one of their transactions, which now refuses the block as the Haskell decoder fails the body (`Dijkstra/BlockBody/Internal.hs:198-201`); the transaction used to be contained and the block read as agreement (the ids of `reports/CBD-D-contained-valid-block-body.txt` less `00013-37edf8d89c3378ea`). They are refusals the transaction rules already carry, not new ones: under `W36` a fee of 2^63 or more (21), an `invalid_before` of 2^63 or more (4) and `account_balance_intervals` keyed by `credential` (6); under `W35`, which the block path's judge runs under here, 18 of them are refused first for top-level key 24 or 27 (each entry of `acknowledged/dijkstra/block_body.txt` names its refusal). Of the 22 that agree, 21 carry no transaction and `00013` carries one the Conway decoder refuses (`unknown native_script tag 6`) and the Dijkstra decoder reads, so the block is kept with that transaction as raw parts (`decoded() == false`). 65 of the 66 zap samples accepted behind a contained transaction are now refused; one remains (`invalid-zap-2/00034-98709672e96b1bf9`, kept for the same guard-arm witness set; what the Haskell decoder refuses in it is not triaged) |
 | `certificate` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 | `certificates` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 | `cost_models` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | embedded as key 18 of a parameter-change update, verdict the wire path, which types the update (`PParamUpdateGrammar`, T2-I) and so the cost-model map; re-encoding `StockShapes.COST_MODELS`. `CostModels.decode` alone: valid 100/100, zap 300/300 (finding below) |
@@ -316,9 +316,9 @@ and `HANG` are listed separately: 0 `CRASH`, 0 `HANG`.
 | `voting_procedure` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 | `voting_procedures` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 
-Totals: 11,900 samples, ACCEPT 2,545, REJECT 9,355, CRASH 0, HANG 0, divergences 629 in 10
-acknowledged files (a rule with no divergence has no file). 442 of
-the 2,800 valid samples are refused (T2-C: the 46 `value` re-encodings and two samples whose only remaining refusal was a key-21 `current_treasury_value` of 2^63 or more now agree). Most refusals are a `CborException`
+Totals: 11,900 samples, ACCEPT 2,439, REJECT 9,461, CRASH 0, HANG 0, divergences 585 in 10
+acknowledged files (a rule with no divergence has no file). 473 of
+the 2,800 valid samples are refused (31 of them `block_body` samples whose transaction was contained before the block decoder refused a block for it; T2-C: the 46 `value` re-encodings and two samples whose only remaining refusal was a key-21 `current_treasury_value` of 2^63 or more now agree). Most refusals are a `CborException`
 from a definite-length read (`expected major type 4 but found major type 7` is a break byte where
 an array item was expected); the dataset's generator emits indefinite-length containers (`9f .. ff`,
 `bf .. ff`) widely, and a throwaway probe (not kept) with a hand-built indefinite `transaction_input` record in an
@@ -338,16 +338,34 @@ acknowledged files.
   rules also run `Governance.fromTxBody`; `protocol_param_update` takes its verdict from the wire
   path alone, where the grammar walk types it. The mapping file cites file:line for every entry point.
 * **Block path**: `block_body` is `ConwayBlockBody.decodeNonSegregated` at protocol major 12 and
-  `block` is `BlockView.decode` + `ConwayShapedBody.of`. That path decodes a transaction body with
-  the Conway body decoder (not `DijkstraTx.decodeBody`) and **contains** a refusal to the one
-  transaction (`decoded() == false`, `ConwayBlockBody.java:241-250`); the mapping treats a contained
-  transaction as ACCEPT, because the production decoder returns normally and the node adopts the block
-  (`LedgerStateTracker.java:672-692` records a fold failure and continues). Consequences, both ways:
-  166 zap samples (103 `block_body`, 63 `block`) that the Haskell decoder rejects and the node accepts
-  are divergences in the ratchet; and 32 valid `block_body` samples whose transaction bean contains
-  read as agreement although bean did not decode the transaction (named in
-  `reports/CBD-D-contained-valid-block-body.txt`). Earlier rounds counted a contained transaction
-  as REJECT (21/100 valid, 4,153 divergences in total); that undercounted by those 166.
+  `block` is `BlockView.decode` + `ConwayShapedBody.of`, both under the era judge the node arms,
+  passed explicitly (`DijkstraTxLevels.INSTANCE`; a process that arms none refuses every
+  `sub_transactions` hierarchy, which the node keeps). That path decodes a transaction with the
+  Conway body and witness decoders first. When they refuse it, the Dijkstra decoder judges it
+  (`ConwayBlockBody.pairAtMajor`, `DijkstraTxLevels.requireEraDecodes`: the body at the top level,
+  every field kept raw, every sub-transaction, the witness set). A transaction it reads is kept as
+  raw parts (`decoded() == false`) and the body decodes, so the mapping reports ACCEPT; a
+  transaction neither decoder reads refuses the block, as the Haskell decoder fails the whole body
+  (`decodeSeq decodeDijkstraTopTxInBlock`, `Dijkstra/BlockBody/Internal.hs:198-201` at the pin).
+  Until that refusal the body decoder **contained** such a transaction and the node adopted the
+  block, so the mapping reported ACCEPT for it. What moved when containment ended:
+  * 75 zap samples (65 `block_body`, 10 `block`) the Haskell decoder rejects and the node accepted
+    are now refused and left the ratchet. This is agreement of the verdict only. 69 of them are
+    refused first by a refusal that also refuses valid samples (a fee, an `invalid_before` or a
+    treasury donation of 2^63 or more: 35; top-level key 24 or 27 under `W35`: 34), which does not
+    show that bean reaches the mutated byte; the other 6 are a wrong major type (5) and an asset
+    amount of 0 (1).
+  * 31 valid `block_body` samples that read as agreement are now `ACCEPT`/`REJECT` divergences in
+    the ratchet. Bean never decoded their transaction (`reports/CBD-D-contained-valid-block-body.txt`
+    named them); the refusals are the ones the `transaction`, `transaction_body` and
+    `account_balance_intervals` rows carry. They are bean refusing what the Haskell decoder reads,
+    so on a chain that carried such a transaction bean would stop following at that block.
+  * One valid sample (`00013-37edf8d89c3378ea`) and one zap sample
+    (`invalid-zap-2/00034-98709672e96b1bf9`) hold a transaction only the Dijkstra decoder reads (a
+    guard-arm native script in the witness set) and stay ACCEPT.
+
+  Earlier rounds counted a contained transaction as REJECT (21/100 valid, 4,153 divergences in
+  total), then as ACCEPT (53/100 valid).
 * `ROUND_TRIP` is used where a production encoder or a stored verbatim part exists: `transaction`
   (`TxEnvelope.dijkstra`), the hashed `transaction_body`, `transaction_witness_set`,
   `auxiliary_data`, `plutus_data`, `header` (bytes bean keeps), `value` (`MaryValueEncoder`), and,
@@ -370,6 +388,17 @@ acknowledged files.
   dataset's bodies carry. The armed default `W35` differs only for `account_balance_interval(s)`
   (measured: 0/100 and 1/100 valid agree, versus 60/100 and 0/100 under `W36`); the other 29 rules
   are identical under both (`logs/cbdd-sensitivity-w35.log`).
+  One decode is not passed its generation: the era judge of the block path
+  (`DijkstraTxLevels.INSTANCE`) decodes under the process's armed generation, which is the default
+  `W35` in this harness. Measured with `W36` armed as well, every verdict of `block` and
+  `block_body` is the same (the same 80 divergences). What differs is the first refusal of the
+  samples refused under `W35` for top-level key 24 or 27: the 18 valid ones are refused under `W36`
+  by a fee or an `invalid_before` of 2^63 or more or by the `credential` key of
+  `account_balance_intervals`; the 34 zap ones are refused under `W36` too, first by a fee, an
+  `invalid_before` or a treasury donation of 2^63 or more (27), a wrong major type (3), a set tag
+  other than 258, a 1-byte anchor data hash, a 1-byte credential hash and a mint amount of 0 (one
+  each). Both generations, every sample of the two rules, each refused transaction with the Conway
+  and the Dijkstra refusal: `logs/b090-containment-r2-probe.tsv`.
 
 #### Separate findings: readers that are not a transaction or block verdict
 

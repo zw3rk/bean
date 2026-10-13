@@ -307,21 +307,17 @@ final class NativeScriptSubListTagTest {
   // ---- the block path ------------------------------------------------------------------------
 
   /**
-   * A block body that carries the tagged script does not type it. The refusal is one of the
-   * decoder's own ({@link CborException}), so {@link ConwayBlockBody} contains the transaction as
-   * undecodable, as it contains every refusal other than {@link TxFieldRefused}: nothing of the
-   * transaction is applied and no script is there to satisfy.
+   * A block body that carries the tagged script is refused as a block. The refusal is the decoder's
+   * own ({@link CborException}), and {@link ConwayBlockBody} lets every refusal of a transaction
+   * propagate (owner's ruling, 2026-10-13), not only a {@link TxFieldRefused}.
    */
   @Test
-  void aBlockBodyDoesNotTypeAScriptWithATaggedSubList() {
+  void aBlockBodyThatCarriesAScriptWithATaggedSubListIsRefused() {
     for (var s : taggedScripts().entrySet()) {
-      ConwayBlockBody body =
-          assertDoesNotThrow(
-              () -> ConwayBlockBody.decode(segments(caseOf(s.getKey(), s.getValue()))), s.getKey());
-      ConwayBlockBody.BlockTransaction transaction = body.transactions().get(0);
-      assertFalse(transaction.decoded(), s.getKey());
-      assertInstanceOf(CborException.class, transaction.decodeFailure(), s.getKey());
-      assertTrue(transaction.witnessSet().nativeScripts().isEmpty(), s.getKey());
+      assertThrows(
+          CborException.class,
+          () -> ConwayBlockBody.decode(segments(caseOf(s.getKey(), s.getValue()))),
+          s.getKey());
     }
   }
 

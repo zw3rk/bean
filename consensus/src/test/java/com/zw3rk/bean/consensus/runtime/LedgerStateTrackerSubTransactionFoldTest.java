@@ -78,21 +78,30 @@ final class LedgerStateTrackerSubTransactionFoldTest {
   // RED
   // ---------------------------------------------------------------------------------------------
 
+  /**
+   * Owner's ruling, 2026-10-13: a transaction that fails to decode refuses the whole block. With no
+   * Dijkstra decoder in the process ({@link TxLevelProjection#CONWAY}) nothing reads the hierarchy,
+   * so the block that carries it is refused and the state is left at its parent. (Until that ruling
+   * the block was adopted, the transaction counted and forging vetoed.)
+   */
   @Test
-  void withoutALevelProjectionTheHierarchyIsContainedAndCounted() {
+  void withoutALevelProjectionTheBlockThatCarriesAHierarchyIsRefused() {
     Fixture f = hierarchy();
     LedgerState state = seeded();
     LedgerStateTracker tracker = new LedgerStateTracker(state);
     tracker.setTxLevelProjection(TxLevelProjection.CONWAY);
 
-    tracker.applyBlock(point(100L), f.block());
+    IllegalStateException refused =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            IllegalStateException.class, () -> tracker.applyBlock(point(100L), f.block()));
 
+    assertTrue(refused.getMessage().contains("key 23"), refused.getMessage());
     assertEquals(
-        Optional.of(100L),
+        Optional.empty(),
         tracker.trackerPoint().map(LedgerPoint::slot),
-        "containment keeps the follow alive — the block still adopts");
-    assertEquals(1, tracker.sigmaFoldCensus().total(), "the transaction is counted, not silent");
-    assertFalse(tracker.sigmaDependentStateReady(), "and forging stays quarantined");
+        "a refused block is not adopted — the tracker stays at its parent");
+    assertEquals(0, tracker.sigmaFoldCensus().total(), "nothing was folded, so nothing is counted");
+    assertTrue(tracker.sigmaDependentStateReady(), "σ is exact at the parent");
     assertEquals(
         2_000_000L,
         state.utxoStakeOf(SPENT_STAKE),
@@ -233,6 +242,11 @@ final class LedgerStateTrackerSubTransactionFoldTest {
           public List<TxLevel> levelsOf(byte[] rawBody) {
             throw new IllegalStateException("withdrawal on a Dijkstra sub-transaction (#204)");
           }
+
+          /** This era reads the hierarchy (it decodes); it only will not fold it. */
+          @Override
+          public void requireEraDecodes(
+              byte[] rawBody, byte[] rawWitnessSet, RuntimeException conwayRefusal) {}
         });
 
     tracker.applyBlock(point(100L), f.block());

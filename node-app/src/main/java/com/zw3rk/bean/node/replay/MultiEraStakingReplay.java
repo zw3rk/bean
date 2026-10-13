@@ -196,8 +196,12 @@ public final class MultiEraStakingReplay {
       // reader the live follow path uses for this shape (ConwayShapedBody.of ->
       // ConwayBlockBody#decodeNonSegregated, Dijkstra decoder version 12 — WS75 + WS84) so this
       // offline replay and production can never disagree on what a Dijkstra body contains.
+      // Decoded under the projection this replay folds with: it is the Dijkstra era judge of a
+      // transaction the Conway decoder refuses (a block one of whose transactions no era decoder
+      // reads is refused, ConwayBlockBody#pair), and then the projection that folds a hierarchy.
       ConwayBlockBody nonSegregated =
-          ConwayBlockBody.decodeNonSegregated(segments.get(0), LeiosSpecPin.ERA_PROTOCOL_MAJOR);
+          ConwayBlockBody.decodeNonSegregated(
+              segments.get(0), LeiosSpecPin.ERA_PROTOCOL_MAJOR, levels);
       List<ConwayBlockBody.BlockTransaction> txs = nonSegregated.transactions();
       bodies = new ArrayList<>(txs.size());
       invalid = new HashSet<>();

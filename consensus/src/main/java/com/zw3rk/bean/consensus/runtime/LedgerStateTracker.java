@@ -683,22 +683,26 @@ public final class LedgerStateTracker
       // bodySegments() decode indexed segment [1] on the one-element non-segregated body and threw
       // AIOOBE, re-wedging catch-up at the Conway→Dijkstra fork (#184). Part 3: reuse the body the
       // parallel replay already decoded off the fold thread, else derive it here (byte-identical).
-      ConwayBlockBody body = providedBody != null ? providedBody : ConwayShapedBody.of(block);
+      // The body is decoded under this tracker's own projection: the Dijkstra decoder that judges
+      // whether a transaction decodes at all is then the one that folds it below. A transaction
+      // no era decoder reads refuses the block here (ConwayBlockBody#pair), and the catch below
+      // rolls the frame back.
+      ConwayBlockBody body =
+          providedBody != null ? providedBody : ConwayShapedBody.of(block, false, txLevels());
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
         if (!bt.decoded() && !txLevels().isHierarchy(bt.bodyBytes())) {
-          // The block carried a transaction this era's decoder refused, and it is NOT a transaction
-          // the level projection can read either (a Dijkstra sub_transactions hierarchy is refused
-          // by the Conway decoder but folded, level by level, by applyTxBody below).
-          // ConwayBlockBody CONTAINS
-          // that refusal so chain adoption does not wedge on it (magic-164, 2026-09-16: a Dijkstra
-          // sub_transactions body in a ranking block froze the tip behind 490+ reorg retries), and
-          // the containment deliberately stops short of hiding it. σ must know: nothing of this
-          // transaction — its certificates, registrations, pool params, withdrawals, fee or
-          // input/output flow — is in the stake state, and the fold never revisits it. Count it
-          // here, with mutated=false (nothing was touched: the refusal happened during decode, and
-          // this fold has not run a single mutation for this transaction). The census is monotone,
-          // so sigmaDependentStateReady() stays false and leadership stays vetoed until a clean
-          // refold — which is the correct posture, because σ really is wrong.
+          // A transaction of a Dijkstra block that the Dijkstra decoder reads and bean's
+          // Conway-shaped fold cannot hold, and that is NOT a hierarchy either (a sub_transactions
+          // hierarchy is folded, level by level, by applyTxBody below): a Dijkstra novelty such as
+          // a guard-script witness set or a direct-deposit body. It is not a decode failure — a
+          // transaction no era decoder reads refuses the block in ConwayBlockBody#pair and never
+          // reaches this loop — so the block stands, and σ must know what it is missing: nothing
+          // of this transaction — its certificates, registrations, pool params, withdrawals, fee
+          // or input/output flow — is in the stake state, and the fold never revisits it. Count it
+          // here, with mutated=false (nothing was touched: this fold has not run a single mutation
+          // for this transaction). The census is monotone, so sigmaDependentStateReady() stays
+          // false and leadership stays vetoed until a clean refold — which is the correct posture,
+          // because σ really is wrong.
           recordFoldFailure(
               "RB tx (body bean cannot decode)",
               ledgerState.undoMark(),

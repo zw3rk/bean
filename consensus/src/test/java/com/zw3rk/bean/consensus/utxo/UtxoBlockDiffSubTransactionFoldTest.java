@@ -172,7 +172,9 @@ final class UtxoBlockDiffSubTransactionFoldTest {
                     DijkstraSubTxWire.dijkstraRankingBlock(
                         7L, DijkstraSubTxWire.ISSUER_VKEY, List.of(f.parentBody()), List.of(0)))
                 .segments(),
-            false);
+            false,
+            DIJKSTRA_DECODER_VERSION,
+            f.levels());
     Map<UtxoKey, UtxoLookup> diff = UtxoBlockDiff.of(body, f.levels());
 
     assertFalse(body.transactions().get(0).valid(), "the fixture must really be phase-2-invalid");
@@ -260,7 +262,7 @@ final class UtxoBlockDiffSubTransactionFoldTest {
   @Test
   void aBlockWithNoHierarchyFoldsIdenticallyWithAndWithoutAProjection() {
     byte[] plain = DijkstraSubTxWire.conwayShapedBody(PARENT_INPUT, 0, ADDRESS, 2_000_000, 200_000);
-    ConwayBlockBody body = blockBodyOf(plain);
+    ConwayBlockBody body = blockBodyOf(TxLevelProjection.CONWAY, plain);
     Fixture f = oneSubLevel(); // a projection that knows about a DIFFERENT body
 
     assertEquals(
@@ -336,23 +338,31 @@ final class UtxoBlockDiffSubTransactionFoldTest {
             subBodies.stream().map(DijkstraSubTxWire::subTransaction).toList()));
     byte[] parentBody = DijkstraSubTxWire.body(withSubs);
     byte[] twin = DijkstraSubTxWire.body(conwayKeys);
-    return new Fixture(
-        parentBody,
-        subBodies,
-        new FixtureTxLevels(new FixtureTxLevels.Hierarchy(parentBody, twin, subBodies)),
-        blockBodyOf(parentBody));
+    FixtureTxLevels levels =
+        new FixtureTxLevels(new FixtureTxLevels.Hierarchy(parentBody, twin, subBodies));
+    return new Fixture(parentBody, subBodies, levels, blockBodyOf(levels, parentBody));
   }
 
-  private static ConwayBlockBody blockBodyOf(byte[]... txBodies) {
+  /** The decoder version of a Dijkstra block ({@code eraProtVerLow @DijkstraEra}). */
+  private static final int DIJKSTRA_DECODER_VERSION = 12;
+
+  /**
+   * The body of a Dijkstra ranking block, decoded as the Dijkstra block it is: {@code levels} is
+   * the era judge of a transaction the Conway decoder refuses (a block one of whose transactions no
+   * era decoder reads is refused, {@code ConwayBlockBody#pair}).
+   */
+  private static ConwayBlockBody blockBodyOf(TxLevelProjection levels, byte[]... txBodies) {
     return ConwayBlockBody.decode(
         com.zw3rk.bean.consensus.SegwitBlock.decode(
                 DijkstraSubTxWire.dijkstraRankingBlock(7L, List.of(txBodies)))
             .segments(),
-        false);
+        false,
+        DIJKSTRA_DECODER_VERSION,
+        levels);
   }
 
   private static ConwayBlockBody emptyBlockBody() {
-    return blockBodyOf();
+    return blockBodyOf(TxLevelProjection.CONWAY);
   }
 
   private static byte[] uint(long v) {

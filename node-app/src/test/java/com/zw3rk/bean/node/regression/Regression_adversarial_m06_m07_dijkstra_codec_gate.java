@@ -103,8 +103,10 @@ final class Regression_adversarial_m06_m07_dijkstra_codec_gate {
     }
 
     boolean hasConwayBlockDecode() {
-      return blockBody.contains(
-          "ConwayBlockBody.decodeNonSegregated(segments.get(0), LeiosSpecPin.ERA_PROTOCOL_MAJOR)");
+      // The call gained the Dijkstra era judge as a third argument (a transaction no era decoder
+      // reads refuses the block); the body is still decoded by the Conway-shaped decoder.
+      return blockBody.contains("ConwayBlockBody.decodeNonSegregated(")
+          && blockBody.contains("segments.get(0), LeiosSpecPin.ERA_PROTOCOL_MAJOR, dijkstra)");
     }
 
     boolean hasOverwriteParser() {

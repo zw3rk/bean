@@ -272,6 +272,67 @@ class DijkstraCborDatasetMappingsTest {
     assertTrue(refused.size() < RULES.size(), "a certificate is accepted by its own rule");
   }
 
+  // ---- the block rules: the Dijkstra decoder judges what the Conway decoder refuses ------------
+
+  /** {@code {0: [input], 1: [output]}}: a {@code sub_transaction_body}. */
+  private static byte[] subBody() {
+    return map(
+        uint(0),
+        arr(arr(bstr(H32), uint(0))),
+        uint(1),
+        arr(map(uint(0), bstr(concat(new byte[] {0x00}, fill(56, 0))), uint(1), uint(1))));
+  }
+
+  /** A top-level body with {@code 23: [[sub_body, {}, nil]]}, which only the Dijkstra era has. */
+  private static byte[] hierarchyBody() {
+    return map(
+        uint(0),
+        EMPTY_ARRAY,
+        uint(1),
+        EMPTY_ARRAY,
+        uint(2),
+        uint(0),
+        uint(23),
+        arr(arr(subBody(), EMPTY_MAP, NIL)));
+  }
+
+  /** A prototype-2026w35 body of one {@code [body, {}, nil]}. */
+  private static byte[] blockBodyOf(byte[] transactionBody) {
+    return arr(NIL, arr(arr(transactionBody, EMPTY_MAP, NIL)), NIL, NIL);
+  }
+
+  /**
+   * A block whose transaction the Conway decoder refuses and the Dijkstra decoder reads is one the
+   * node keeps, so both block rules ACCEPT it. The mappings pass the judge the node arms ({@code
+   * DijkstraTxLevels.INSTANCE}); under the default of a process that armed none ({@code
+   * TxLevelProjection.CONWAY}) the Conway refusal would stand and every valid sample with a {@code
+   * sub_transactions} hierarchy would read as a refusal the node does not make.
+   */
+  @Test
+  void aBlockWhoseHierarchyTheDijkstraDecoderReadsIsAcceptedByBothBlockRules() throws Throwable {
+    byte[] body = blockBodyOf(hierarchyBody());
+    assertEquals(null, RULES.get("block_body").codec().run(body), "block_body");
+    assertEquals(null, RULES.get("block").codec().run(arr(header(), body)), "block");
+  }
+
+  /**
+   * A transaction neither decoder reads refuses the block, as the Haskell decoder fails the whole
+   * body (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/BlockBody/Internal.hs:198-201}): the mapping
+   * reports a declared rejection, not an accepted block with a transaction left undecoded.
+   */
+  @Test
+  void aBlockWithATransactionNoDecoderReadsIsRefusedByBothBlockRules() {
+    // body key 99: no era assigns it
+    byte[] body = blockBodyOf(bodyWith(99, uint(0)));
+    for (String rule : List.of("block_body", "block")) {
+      RuleMapping m = RULES.get(rule);
+      byte[] sample = rule.equals("block") ? arr(header(), body) : body;
+      Throwable t = assertThrows(Throwable.class, () -> m.codec().run(sample), rule);
+      assertTrue(m.isDeclaredRejection(t), rule + ": a declared rejection, got " + t);
+    }
+  }
+
   // ---- CBD-D round 2: verdict from the wire path, production re-encoders, rethrown failures ----
 
   private static final byte[] ZERO_DENOMINATOR_RATIONAL =

@@ -64,6 +64,47 @@ public final class DijkstraTxLevels implements TxLevelProjection {
     return DijkstraLedgerValidator.conwayLevels(rawBody, DijkstraTx.decodeBody(rawBody));
   }
 
+  /**
+   * The Dijkstra decoder's verdict on a block transaction the Conway decoder refused: the whole
+   * transaction as {@code decodeDijkstraTopTxInBlock} reads it (cardano-ledger {@code a8202cd7f3},
+   * {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Tx.hs:167-173}, each transaction of a
+   * block body through it, {@code Dijkstra/BlockBody/Internal.hs:198-201}), as far as bean's
+   * Dijkstra decoder goes.
+   *
+   * <p>The body is decoded at the top level under this process's armed {@code LeiosPrototype}, and
+   * every field {@link DijkstraTransaction} keeps raw is decoded too: the guards (key 14), the
+   * sub-transactions (key 23: each sub body at the sub level, each sub witness set), and keys 24 to
+   * 27. Then the witness set is typed ({@link DijkstraTx#typeWitnessSet}); a witness set that
+   * carries a Dijkstra novelty the typed decoder defers is read by {@link
+   * DijkstraWitnessSet#requireFixedSizes}. The first refusal propagates, and {@code
+   * ConwayBlockBody} refuses the block with it.
+   *
+   * <p>Decode only. A hierarchy {@link #levelsOf} will not fold (a sub-level withdrawal, sub-level
+   * certificates or governance) decodes, so it returns normally here and the fold sites count it.
+   * The auxiliary data is not read here: the transaction-part walk has typed it by the time a body
+   * reaches this method ({@code TxPartGrammar}).
+   */
+  @Override
+  public void requireEraDecodes(
+      byte[] rawBody, byte[] rawWitnessSet, RuntimeException conwayRefusal) {
+    DijkstraTransaction body = DijkstraTx.decodeBody(rawBody);
+    decodeRawFields(body);
+    // Each sub-transaction: its body at the sub level and its witness set (SubTransaction), then
+    // the fields its body keeps raw.
+    body.subTransactionsDecoded()
+        .ifPresent(subs -> subs.forEach(sub -> decodeRawFields(sub.body())));
+    DijkstraTx.typeWitnessSet(rawWitnessSet);
+  }
+
+  /** Decode the Dijkstra-only fields a {@link DijkstraTransaction} keeps as raw CBOR. */
+  private static void decodeRawFields(DijkstraTransaction body) {
+    body.guardsDecoded();
+    body.requiredTopLevelGuardsDecoded();
+    body.directDepositsDecoded();
+    body.accountBalanceIntervalsDecoded();
+    body.startingAccountBalanceIntervalsDecoded();
+  }
+
   @Override
   public String toString() {
     return "DijkstraTxLevels";

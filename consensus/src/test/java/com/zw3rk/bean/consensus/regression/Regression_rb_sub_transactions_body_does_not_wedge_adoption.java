@@ -30,11 +30,13 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.SigmaFoldCensus;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.UtxoKey;
 import com.zw3rk.bean.storage.UtxoLookup;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -65,6 +67,30 @@ import org.junit.jupiter.api.Test;
  * </ol>
  */
 final class Regression_rb_sub_transactions_body_does_not_wedge_adoption {
+
+  /**
+   * A Dijkstra era judge that reads every transaction it is asked about and claims no hierarchy:
+   * the stand-in for a Dijkstra decoder that reads the {@code sub_transactions} body while bean's
+   * fold cannot hold it. Since the owner's ruling of 2026-10-13 a ranking block is adopted with
+   * such a transaction only on the era decoder's yes ({@code ConwayBlockBody#pair}); with no
+   * Dijkstra decoder the block is refused ({@link #withoutADijkstraDecoderTheBlockIsRefused}).
+   */
+  private static final TxLevelProjection DIJKSTRA_READS_IT =
+      new TxLevelProjection() {
+        @Override
+        public boolean isHierarchy(byte[] rawBody) {
+          return false;
+        }
+
+        @Override
+        public List<TxLevel> levelsOf(byte[] rawBody) {
+          return TxLevelProjection.CONWAY.levelsOf(rawBody);
+        }
+
+        @Override
+        public void requireEraDecodes(
+            byte[] rawBody, byte[] rawWitnessSet, RuntimeException conwayRefusal) {}
+      };
 
   private static byte[] filled(int n, int b) {
     byte[] a = new byte[n];
@@ -233,6 +259,7 @@ final class Regression_rb_sub_transactions_body_does_not_wedge_adoption {
     byte[] staker = filled(28, 0xB1);
     byte[] poolId = filled(28, 0xAA);
     LedgerStateTracker t = new LedgerStateTracker();
+    t.setTxLevelProjection(DIJKSTRA_READS_IT);
     assertTrue(t.sigmaDependentStateReady(), "a fresh tracker may drive leadership");
 
     t.applyBlock(
@@ -282,7 +309,9 @@ final class Regression_rb_sub_transactions_body_does_not_wedge_adoption {
 
     ConwayBlockBody body =
         ConwayShapedBody.of(
-            BlockView.decode(dijkstraBlock(853_600L, filled(32, 0xC0), poison, spend)));
+            BlockView.decode(dijkstraBlock(853_600L, filled(32, 0xC0), poison, spend)),
+            false,
+            DIJKSTRA_READS_IT);
     assertEquals(2, body.transactions().size(), "both entries survive the decode");
     assertFalse(body.transactions().get(0).decoded(), "the sub_transactions body is contained");
     assertTrue(body.transactions().get(1).decoded(), "its neighbour is untouched");
@@ -304,5 +333,31 @@ final class Regression_rb_sub_transactions_body_does_not_wedge_adoption {
         diff.get(new UtxoKey(ConwayTx.txId(poison), 0)),
         "…and creates nothing: half-applying it (its raw outputs are readable without a decode)"
             + " would drift this sink away from σ, which drops the transaction whole");
+  }
+
+  /**
+   * The other half of the ruling: with no Dijkstra decoder in the process nothing reads the
+   * transaction, so the ranking block is refused and the tracker stays at its parent, with a clean
+   * census. A block body is decoded whole upstream (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs:221-222}; Dijkstra {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/BlockBody/Internal.hs:198-201}).
+   */
+  @Test
+  void withoutADijkstraDecoderTheBlockIsRefused() {
+    LedgerStateTracker t = new LedgerStateTracker();
+    t.setTxLevelProjection(TxLevelProjection.CONWAY);
+
+    IllegalStateException refused =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            IllegalStateException.class,
+            () ->
+                t.applyBlock(
+                    new LedgerPoint(853_600L, filled(32, 0xD0)),
+                    dijkstraBlock(853_600L, filled(32, 0xC0), subTransactionsBody())));
+
+    assertTrue(refused.getMessage().contains("key 23"), refused.getMessage());
+    assertTrue(t.trackerPoint().isEmpty(), "a refused block is not adopted");
+    assertEquals(0, t.sigmaFoldCensus().total(), "nothing was folded, so nothing is counted");
+    assertTrue(t.sigmaDependentStateReady(), "σ is exact at the parent");
   }
 }

@@ -24,7 +24,6 @@ import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.h;
 import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.segments;
 import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.txOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -109,9 +108,10 @@ final class PoolMarginTagTest {
         RuntimeException.class,
         () -> StakeDelegationCerts.fromTxBody(c.body()),
         "the certificate reader of the stake fold");
-    assertFalse(
-        ConwayBlockBody.decode(segments(c)).transactions().get(0).decoded(),
-        "a fetched block does not keep the transaction decoded, so the fold registers no pool");
+    assertThrows(
+        RuntimeException.class,
+        () -> ConwayBlockBody.decode(segments(c)),
+        "a fetched block that carries the certificate is refused as a block");
   }
 
   @Test

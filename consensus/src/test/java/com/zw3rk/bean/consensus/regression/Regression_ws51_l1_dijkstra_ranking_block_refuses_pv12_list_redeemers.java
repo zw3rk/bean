@@ -17,7 +17,6 @@
 package com.zw3rk.bean.consensus.regression;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -49,13 +48,16 @@ final class Regression_ws51_l1_dijkstra_ranking_block_refuses_pv12_list_redeemer
 
   @Test
   void nonSegregatedFollowPathRefusesAListFormRedeemerTransaction() {
-    ConwayBlockBody decoded = ConwayShapedBody.of(dijkstraView(listRedeemerWitnessSet()));
-    assertEquals(1, decoded.transactions().size());
-    ConwayBlockBody.BlockTransaction bt = decoded.transactions().get(0);
-    assertFalse(
-        bt.decoded(),
-        "a non-segregated Dijkstra block carrying a list-form redeemer must be refused — it is"
-            + " enacted major 12 by era, and upstream cannot even deserialise the block");
+    // Owner's ruling, 2026-10-13: the block is refused as a block, not kept with the transaction
+    // undecoded. No Dijkstra decoder is armed in this module, so the Conway refusal stands.
+    IllegalStateException refused =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            IllegalStateException.class,
+            () -> ConwayShapedBody.of(dijkstraView(listRedeemerWitnessSet())),
+            "a non-segregated Dijkstra block carrying a list-form redeemer must be refused — it is"
+                + " enacted major 12 by era, and upstream cannot even deserialise the block");
+    org.junit.jupiter.api.Assertions.assertTrue(
+        refused.getMessage().contains("List encoding of redeemers"), refused.getMessage());
   }
 
   @Test

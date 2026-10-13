@@ -269,7 +269,10 @@ final class UtxoProjectionLedgerDifferentialTest {
     assertFalse(Arrays.equals(parentTxId, subBodyId), "the fixture must distinguish the two ids");
 
     SegwitBlock block = SegwitBlock.decode(dijkstraBlock(List.of(parentBody)));
-    ConwayBlockBody body = ConwayBlockBody.decode(block.segments(), false);
+    // A Dijkstra ranking block, decoded as one (decoder version 12) under the Dijkstra era judge:
+    // in a Conway block the body's key 23 refuses the block.
+    ConwayBlockBody body =
+        ConwayBlockBody.decode(block.segments(), false, 12, DijkstraTxLevels.INSTANCE);
     Map<UtxoKey, UtxoLookup> diff = UtxoBlockDiff.of(body, DijkstraTxLevels.INSTANCE);
 
     assertEquals(

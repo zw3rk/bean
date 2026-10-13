@@ -17,8 +17,6 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -142,15 +140,9 @@ final class Regression_ws77_txpart_walker_depth {
         refused(
             "ImmutableChunk.blockSlices",
             () -> ImmutableChunk.blockSlices(MemorySegment.ofArray(DIJKSTRA_BLOCK))),
-        // Block-body decode: a Conway body (version 9) contains the transaction it refuses.
-        returns(
-            "ConwayBlockBody.decode at 9",
-            () -> ConwayBlockBody.decode(SEGMENTS),
-            body -> {
-              List<ConwayBlockBody.BlockTransaction> txs = ((ConwayBlockBody) body).transactions();
-              assertEquals(1, txs.size());
-              assertFalse(txs.get(0).decoded(), "contained as refused");
-            }),
+        // Block-body decode: a Conway body (version 9) refuses the block whose transaction it
+        // refuses (owner's ruling, 2026-10-13; until then the transaction was contained).
+        refused("ConwayBlockBody.decode at 9", () -> ConwayBlockBody.decode(SEGMENTS)),
         refused("ConwayBlockBody.decode at 12", () -> ConwayBlockBody.decode(SEGMENTS, false, 12)),
         // Mempool admission (N2N and N2C), at the tip era's major.
         refused("Mempool.Tx.decode, Conway tx at major 10", () -> Mempool.Tx.decode(CONWAY_TX, 10)),
