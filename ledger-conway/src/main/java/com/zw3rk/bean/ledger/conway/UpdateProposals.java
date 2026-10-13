@@ -355,10 +355,9 @@ public final class UpdateProposals {
         yield new ParamValue.Rational(ratio, r.copyBytes(start, r.position()));
       }
       case PROTOCOL_VERSION -> {
-        r.readArrayHeader(); // [major, minor]
-        long major = r.readUInt();
-        long minor = r.readUInt();
-        yield new ParamValue.ProtocolVersion(major, minor, r.copyBytes(start, r.position()));
+        long[] version = readProtocolVersion(r);
+        yield new ParamValue.ProtocolVersion(
+            version[0], version[1], r.copyBytes(start, r.position()));
       }
       case NONCE -> {
         Optional<byte[]> hash = readNonce(r);
@@ -369,6 +368,35 @@ public final class UpdateProposals {
         yield new ParamValue.Structured(r.copyBytes(start, r.position()));
       }
     };
+  }
+
+  /**
+   * A {@code ProtVer}: {@code [major, minor]}, the list in either length form, returned as {@code
+   * {major, minor}}. Key 14 is read by {@code decCBOR} of {@code ProtVer} ({@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/PParams.hs:474-481} and {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:254-264} at {@code a8202cd7f3}), which
+   * is {@code deriving via (CBORGroup ProtVer)}, a group of two ({@code BaseTypes.hs:212-215,
+   * :242-245}): {@code decodeRecordNamed "CBORGroup"} ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Group.hs:27-35}), a list header, the two
+   * terms, then a definite length equal to two ({@code matchSize}) or the break of an indefinite
+   * list ({@code Decoding/Decoder.hs:644-658, :690-699}). Any other length, and a third term before
+   * the break, fails the decode of the transaction. The break is part of the value, so it is read
+   * here and is in the bytes kept for enactment. The fields are inside the list at every decoder
+   * version: this is not a {@code RecD} record.
+   *
+   * <p>The two terms are read as unsigned integers, as before. Their bounds are not this rule and
+   * are not checked here: the major is a {@code Version} that {@code decodeProtVer} caps by the era
+   * and the minor a {@code Word32} at {@code a8202cd7f3}; at {@code cardano-ledger-conway-1.22.1.0}
+   * there is no cap and the minor is a {@code Natural} below decoder version 12 ({@code
+   * BaseTypes.hs:241-248}).
+   */
+  private static long[] readProtocolVersion(CborReader r) {
+    StrictCborReader strict = new StrictCborReader(r);
+    boolean indefinite = strict.readRecordHeader(2);
+    long major = r.readUInt();
+    long minor = r.readUInt();
+    strict.readRecordEnd(indefinite);
+    return new long[] {major, minor};
   }
 
   /** The size of the hash of a {@code Nonce}: a {@code Hash Blake2b_256}. */
