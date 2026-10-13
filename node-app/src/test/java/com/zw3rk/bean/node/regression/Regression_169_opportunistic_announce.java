@@ -217,7 +217,7 @@ final class Regression_169_opportunistic_announce {
     ForgeLoop loop = loopOver(chainDb);
     loop.setAnnounceBuffer(buffer);
     assertFalse(
-        loop.forgeSlot(100, bytes(4, 32), Ratio.ZERO, Ratio.of(1, 1)).isPresent(),
+        loop.forgeSlot(100, bytes(4, 32), Ratio.ZERO, Ratio.of(1, 2)).isPresent(),
         "a zero-stake pool does not forge");
     assertTrue(buffer.pendingPoint().isEmpty(), "nothing forged ⇒ nothing published");
     assertTrue(

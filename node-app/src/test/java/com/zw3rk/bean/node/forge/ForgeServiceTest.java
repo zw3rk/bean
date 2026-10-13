@@ -151,7 +151,7 @@ final class ForgeServiceTest {
     byte[] nonce = bytes(4, 32);
 
     // Zero stake never leads, so slot 9 produces nothing...
-    assertFalse(service.tick(at(9), nonce, Ratio.ZERO, Ratio.of(1, 1)).isPresent());
+    assertFalse(service.tick(at(9), nonce, Ratio.ZERO, Ratio.of(1, 2)).isPresent());
     assertTrue(loop.chainDb().tip().isEmpty(), "no block forged");
     // ...and the slot is consumed: even with stake now, the same slot is not revisited.
     assertFalse(

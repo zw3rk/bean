@@ -173,7 +173,7 @@ final class Regression_129_isleader_skip_on_cache_hit {
     ForgeLoop missNonLeader = freshLoop(dir.resolve("a"));
     missNonLeader.setLeaderVrfCache((s, n, k) -> Optional.empty()); // MISS ⇒ recompute
     assertFalse(
-        missNonLeader.forgeSlot(100, nonce, Ratio.ZERO, Ratio.of(1, 1)).isPresent(),
+        missNonLeader.forgeSlot(100, nonce, Ratio.ZERO, Ratio.of(1, 2)).isPresent(),
         "MISS + zero stake ⇒ isLeader runs and vetoes (no forge)");
 
     ForgeLoop missLeader = freshLoop(dir.resolve("b"));

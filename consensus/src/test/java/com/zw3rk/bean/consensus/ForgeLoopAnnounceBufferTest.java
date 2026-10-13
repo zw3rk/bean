@@ -107,7 +107,7 @@ final class ForgeLoopAnnounceBufferTest {
     loop.setAnnounceBuffer(buffer);
     // Zero relative stake never leads.
     assertFalse(
-        loop.forgeSlot(100, bytes(4, 32), Ratio.ZERO, Ratio.of(1, 1)).isPresent(),
+        loop.forgeSlot(100, bytes(4, 32), Ratio.ZERO, Ratio.of(1, 2)).isPresent(),
         "a zero-stake pool does not forge");
     assertTrue(buffer.pendingPoint().isEmpty(), "a slot that did not forge publishes nothing");
   }

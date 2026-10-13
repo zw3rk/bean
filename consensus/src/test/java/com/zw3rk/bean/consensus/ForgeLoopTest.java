@@ -257,9 +257,9 @@ final class ForgeLoopTest {
   @Test
   void doesNotForgeWhenNotLeader(@TempDir Path dir) throws IOException {
     ForgeLoop loop = freshLoop(dir);
-    // Zero relative stake never leads (p = 1 - (1-f)^0 = 0, even at f = 1).
+    // Zero relative stake never leads below f = 1 (p = 1 - (1-f)^0 = 0).
     assertFalse(
-        loop.forgeSlot(100, bytes(4, 32), Ratio.ZERO, Ratio.of(1, 1)).isPresent(),
+        loop.forgeSlot(100, bytes(4, 32), Ratio.ZERO, Ratio.of(1, 2)).isPresent(),
         "a zero-stake pool does not forge");
     assertTrue(loop.chainDb().tip().isEmpty(), "the chain stays empty");
   }

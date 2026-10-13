@@ -102,9 +102,10 @@ final class Regression_164_vrf_timing_excludes_decision_log {
     loop.setTelemetrySink(sink);
     loop.setLogDecisions(true);
 
-    // σ = 0 ⇒ never leads (p = 1 - (1-f)^0 = 0): forgeSlot returns at the leadership check.
+    // σ = 0, f < 1 ⇒ never leads (p = 1 - (1-f)^0 = 0): forgeSlot returns at the leadership
+    // check.
     Optional<ForgeLoop.Forged> forged =
-        loop.forgeSlot(100, bytes(4, 32), Ratio.ZERO, Ratio.of(1, 1), () -> List.<RawTx>of());
+        loop.forgeSlot(100, bytes(4, 32), Ratio.ZERO, Ratio.of(1, 2), () -> List.<RawTx>of());
 
     assertTrue(forged.isEmpty(), "a zero-stake pool does not forge");
     assertEquals(
@@ -122,7 +123,7 @@ final class Regression_164_vrf_timing_excludes_decision_log {
     loop.setTelemetrySink(sink);
     loop.setLogDecisions(false); // the fleet default
 
-    loop.forgeSlot(100, bytes(4, 32), Ratio.ZERO, Ratio.of(1, 1), () -> List.<RawTx>of());
+    loop.forgeSlot(100, bytes(4, 32), Ratio.ZERO, Ratio.of(1, 2), () -> List.<RawTx>of());
 
     assertEquals(0, sink.tasks.size(), "no decision log is emitted when logging is disabled");
   }

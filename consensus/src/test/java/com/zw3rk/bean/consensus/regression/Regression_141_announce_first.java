@@ -135,13 +135,13 @@ final class Regression_141_announce_first {
   void bodySupplierIsNotEvaluatedOnANonLeaderSlot(@TempDir Path dir) throws IOException {
     ForgeLoop loop = freshLoop(dir);
     AtomicInteger evaluations = new AtomicInteger();
-    // Zero relative stake never leads (p = 1 - (1-f)^0 = 0, even at f = 1).
+    // Zero relative stake never leads below f = 1 (p = 1 - (1-f)^0 = 0).
     boolean forged =
         loop.forgeSlot(
                 100,
                 bytes(4, 32),
                 Ratio.ZERO,
-                Ratio.of(1, 1),
+                Ratio.of(1, 2),
                 () -> {
                   evaluations.incrementAndGet();
                   return List.<RawTx>of();

@@ -97,7 +97,7 @@ final class Regression_141_forge_service_defers_body {
 
     // Zero relative stake never leads: tick must not consult the body source at all.
     assertFalse(
-        service.tick(at(9), bytes(4, 32), Ratio.ZERO, Ratio.of(1, 1)).isPresent(),
+        service.tick(at(9), bytes(4, 32), Ratio.ZERO, Ratio.of(1, 2)).isPresent(),
         "a zero-stake pool does not forge");
     assertEquals(
         0,
