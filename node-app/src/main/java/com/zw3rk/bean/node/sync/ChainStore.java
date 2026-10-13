@@ -131,11 +131,14 @@ public final class ChainStore implements SyncStore {
     List<Meta> metas = eraTaggedBlocks.parallelStream().map(this::decodeMeta).toList();
     // Phase 2 — continuity, BEFORE any ledger fold or append (A-HIGH-07). Each block must link onto
     // its predecessor in this batch, and the first onto the stored tip.
+    //
+    // C20: a prev_hash that is the genesis marker (CBOR null, read as an empty array) names no
+    // block, so it links onto no predecessor either. It used to be exempt from the comparison.
+    // cardano-ledger prtlSeqChecks (TPraos/Rules/Prtcl.hs): after a block, the expected previous
+    // hash is lastAppliedHash = BlockHash, never GenesisHash.
     byte[] expectedPrev = lastHash;
     for (Meta m : metas) {
-      if (expectedPrev != null
-          && m.prevHash().length > 0
-          && !Arrays.equals(m.prevHash(), expectedPrev)) {
+      if (expectedPrev != null && !Arrays.equals(m.prevHash(), expectedPrev)) {
         chainLinkViolations++;
         throw new ProtocolException(
             String.format(
@@ -143,7 +146,9 @@ public final class ChainStore implements SyncStore {
                     + " %s (storedBlocks=%d) — refusing the batch rather than appending a gap into"
                     + " the permanent store; the next pass re-fetches from the stored tip",
                 m.slot(),
-                HexFormat.of().formatHex(m.prevHash(), 0, Math.min(8, m.prevHash().length)),
+                m.prevHash().length == 0
+                    ? "nil (the genesis marker)"
+                    : HexFormat.of().formatHex(m.prevHash(), 0, Math.min(8, m.prevHash().length)),
                 HexFormat.of().formatHex(expectedPrev, 0, Math.min(8, expectedPrev.length)),
                 storedBlocks));
       }

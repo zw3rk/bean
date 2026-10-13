@@ -174,9 +174,14 @@ public final class ResidueLedgerStore implements SyncStore {
     // expected path: the follower then re-validates from the last linking tip, exactly as it does
     // after a witness halt. The linking prefix already folded is consistent (each block linked when
     // folded), so lastHash / ChainDb.tip stay in lock-step and the resume is clean.
+    //
+    // C20: a prev_hash that is the genesis marker (CBOR null, read as an empty array) names no
+    // block. It used to be exempt from the comparison, so such a block had its header folded into
+    // the nonce before the ChainDb refused it. It now links only where the anchor itself is the
+    // empty hash (cardano-ledger prtlSeqChecks, TPraos/Rules/Prtcl.hs).
     for (byte[] block : eraTaggedBlocks) {
       Meta m = decodeMeta(block);
-      if (lastHash != null && m.prevHash.length > 0 && !Arrays.equals(m.prevHash, lastHash)) {
+      if (lastHash != null && !Arrays.equals(m.prevHash, lastHash)) {
         chainLinkViolations++;
         throw new ProtocolException(
             "settled-residue chain-link break at block "
