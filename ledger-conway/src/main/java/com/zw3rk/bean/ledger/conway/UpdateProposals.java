@@ -608,8 +608,24 @@ public final class UpdateProposals {
   private static final BigInteger WORD64_MAX =
       BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
 
+  /** The tag of a rational number, which every bounded ratio carries. */
+  private static final long RATIONAL_TAG = 30;
+
   /**
-   * {@code #6.30([num, den])} (optional tag 30) → an exact {@link Ratio}.
+   * {@code #6.30([num, den])} → an exact {@link Ratio}.
+   *
+   * <p>Tag 30 is required. Below decoder version 12 a bounded ratio is {@code
+   * Plain.decodeRationalWithTag} ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:387-403, :407-428} at {@code
+   * a8202cd7f3}), and its first step is {@code assertTag 30} ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Plain.hs:159-161}): an item that is not a
+   * tag fails with "Expected tag", and a tag of another value fails too ({@code :180-197}). So a
+   * list of two terms under no tag, or under another tag, fails the decode of the transaction and
+   * is refused here; it is not a ratio whose bytes could be kept for enactment. The tag is compared
+   * by its value, in a head of any width ({@code tryConsumeTag}, {@code
+   * Codec/CBOR/Read.hs:2115-2152} at cborg 0.2.10.0). The same at {@code
+   * cardano-ledger-conway-1.22.1.0} ({@code BaseTypes.hs:371-387, :391-393}, {@code
+   * Plain.hs:159-161, :180-197}).
    *
    * <p>The terms are integers, not unsigned integers: below decoder version 12 a bounded ratio is
    * {@code Plain.decodeRationalWithTag}, whose terms are {@code decodeInteger} and whose value is
@@ -629,8 +645,13 @@ public final class UpdateProposals {
    * value, so it is read here and is in the bytes kept for enactment.
    */
   private static Ratio readRational(CborReader r) {
-    if (r.peekMajorType() == 6) {
-      r.readTag(); // 30 (rational)
+    if (r.peekMajorType() != 6) {
+      throw new CborException("ratio carries no tag; expected tag " + RATIONAL_TAG);
+    }
+    long tag = r.readTag();
+    if (tag != RATIONAL_TAG) {
+      throw new CborException(
+          "ratio carries tag " + Long.toUnsignedString(tag) + "; expected tag " + RATIONAL_TAG);
     }
     long terms = r.readArrayHeader(); // [numerator, denominator], or [_ numerator, denominator]
     if (terms >= 0 && terms != 2) {
