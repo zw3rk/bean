@@ -131,7 +131,11 @@ final class LeiosDriverLoopbackTest {
   void fetchDriverPullsBlocksAndTxs() throws IOException, InterruptedException {
     EndorserBlock eb =
         new EndorserBlock(
-            List.of(new EndorserBlock.TxRef(h(4), 10), new EndorserBlock.TxRef(h(5), 20)));
+            List.of(
+                new EndorserBlock.TxRef(
+                    com.zw3rk.bean.crypto.Blake2b.hash256(new byte[] {1, 1}), 2),
+                new EndorserBlock.TxRef(
+                    com.zw3rk.bean.crypto.Blake2b.hash256(new byte[] {2, 2}), 2)));
     byte[] ebHash = eb.id(); // served under its real id (N-W3 rejects unrequested blocks)
     LeiosFetch.Block block =
         new LeiosFetch.Block(eb, List.of(new byte[] {1, 1}, new byte[] {2, 2}));

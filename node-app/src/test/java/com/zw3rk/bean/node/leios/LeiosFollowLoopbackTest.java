@@ -111,11 +111,17 @@ final class LeiosFollowLoopbackTest {
   @Test
   @Timeout(20)
   void followsAnnouncedEbAndVotes() throws IOException, InterruptedException {
+    List<byte[]> ebTxs = List.of(new byte[] {1, 1}, new byte[] {2, 2});
+    // References bound to the served bytes (C28: hash and length of each tx).
     EndorserBlock eb =
         new EndorserBlock(
-            List.of(new EndorserBlock.TxRef(h(1), 10), new EndorserBlock.TxRef(h(2), 20)));
+            ebTxs.stream()
+                .map(
+                    t ->
+                        new EndorserBlock.TxRef(
+                            com.zw3rk.bean.crypto.Blake2b.hash256(t), t.length))
+                .toList());
     byte[] ebHash = eb.id(); // served under its real id (N-W3 rejects unrequested blocks)
-    List<byte[]> ebTxs = List.of(new byte[] {1, 1}, new byte[] {2, 2});
 
     LeiosAnnounceServer.Source announceSource =
         onceAnnounce(List.of(new LeiosAnnounce.BlockAnnouncement(100, ebHash, 1)));

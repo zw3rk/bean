@@ -16,10 +16,12 @@
  */
 package com.zw3rk.bean.network.protocols.leios;
 
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -35,8 +37,8 @@ import java.util.Set;
 public final class LeiosFetchClient {
 
   /**
-   * CRITICAL-01: LeiosFetch is request-response (I request specific EBs/txs; the producer owes
-   * the reply promptly), so every receive is bounded — mirroring {@code
+   * CRITICAL-01: LeiosFetch is request-response (I request specific EBs/txs; the producer owes the
+   * reply promptly), so every receive is bounded — mirroring {@code
    * BlockFetchClient.DEFAULT_MESSAGE_TIMEOUT_NANOS}. A producer that answers a MultiBlockRequest/
    * BlockTxsRequest with silence can no longer park the consumer vthread forever. (Contrast
    * LeiosAnnounce, a blocking subscription that legitimately waits indefinitely between blocks.)
@@ -58,12 +60,13 @@ public final class LeiosFetchClient {
   /**
    * Request the given EBs (with their referenced transactions); collect the {@code Block} replies.
    *
-   * <p>N-W3: the collect is bounded by the request. The producer owes at most one {@code Block}
-   * per requested hash ({@link LeiosFetchServer} skips hashes it does not hold, so fewer is
-   * honest), so a reply beyond {@code ebHashes.size()}, a block whose EB id matches no requested
-   * hash, a repeated EB, or a block carrying more transactions than its EB references is a
-   * protocol violation and fails the fetch before it is appended. Together with the mux per-message bound this caps the decoded result at {@code
-   * ebHashes.size()} messages and the whole exchange at {@code ebHashes.size() + 1} receives.
+   * <p>N-W3: the collect is bounded by the request. The producer owes at most one {@code Block} per
+   * requested hash ({@link LeiosFetchServer} skips hashes it does not hold, so fewer is honest), so
+   * a reply beyond {@code ebHashes.size()}, a block whose EB id matches no requested hash, a
+   * repeated EB, or a block carrying more transactions than its EB references is a protocol
+   * violation and fails the fetch before it is appended. Together with the mux per-message bound
+   * this caps the decoded result at {@code ebHashes.size()} messages and the whole exchange at
+   * {@code ebHashes.size() + 1} receives.
    */
   public List<LeiosFetch.Block> fetchBlocks(List<byte[]> ebHashes) {
     channel.send(new LeiosFetch.MultiBlockRequest(ebHashes).encode());
@@ -95,12 +98,39 @@ public final class LeiosFetchClient {
           if (!seen.add(id)) {
             throw new ProtocolException("LeiosFetch: duplicate Block reply");
           }
+          bindTxsToReferences(b);
           blocks.add(b);
         }
         case LeiosFetch.NoMoreBlocks ignored -> {
           return blocks;
         }
         default -> throw new ProtocolException("unexpected LeiosFetch reply to MultiBlockRequest");
+      }
+    }
+  }
+
+  /**
+   * C28: the EB id commits only to the reference map, so each served entry is held to its
+   * reference: Blake2b-256 of the served bytes is {@code txHash} and their length is {@code txSize}
+   * (ouroboros-consensus {@code 7db3f7c0}, {@code LeiosDemoLogic.hs:1217-1248}). A reply may carry
+   * fewer entries than references; the entries it does carry are checked in order.
+   */
+  private static void bindTxsToReferences(LeiosFetch.Block b) {
+    List<EndorserBlock.TxRef> refs = b.eb().references();
+    for (int i = 0; i < b.txs().size(); i++) {
+      byte[] tx = b.txs().get(i);
+      EndorserBlock.TxRef ref = refs.get(i);
+      if (tx.length != ref.txSize()) {
+        throw new ProtocolException(
+            "LeiosFetch: tx "
+                + i
+                + " has "
+                + tx.length
+                + " bytes, its EB reference says "
+                + ref.txSize());
+      }
+      if (!Arrays.equals(Blake2b.hash256(tx), ref.txHash())) {
+        throw new ProtocolException("LeiosFetch: tx " + i + " does not hash to its EB reference");
       }
     }
   }

@@ -39,9 +39,10 @@ import org.junit.jupiter.api.Timeout;
 final class Regression_NW3_leios_fetch_bounded_collect {
 
   private static EndorserBlock eb(int seed) {
-    byte[] h = new byte[32];
-    h[0] = (byte) seed;
-    return new EndorserBlock(List.of(new EndorserBlock.TxRef(h, 10)));
+    // The reference is bound to the served tx bytes (C28): hash and length of {seed}.
+    byte[] tx = new byte[] {(byte) seed};
+    return new EndorserBlock(
+        List.of(new EndorserBlock.TxRef(com.zw3rk.bean.crypto.Blake2b.hash256(tx), 1)));
   }
 
   private static LeiosFetch.Block block(int seed) {
