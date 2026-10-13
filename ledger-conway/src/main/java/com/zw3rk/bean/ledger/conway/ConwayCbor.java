@@ -181,7 +181,9 @@ final class ConwayCbor {
    * <p>Both components are read as exact integers, because a {@code positive_int} denominator spans
    * the full uint64 range a signed {@code long} cannot hold; a <b>negative</b> component is
    * rejected, as the CDDL says {@code [uint, uint]} and upstream's {@code boundRational} rejects a
-   * rational below the {@code UnitInterval}/{@code NonNegativeInterval} lower bound of 0.
+   * rational below the {@code UnitInterval}/{@code NonNegativeInterval} lower bound of 0. (Upstream
+   * judges the sign of the reduced value, so it takes a pair of two negative terms, which this
+   * reader refuses; {@link #readRationalOfSignedTerms} is the reader with that rule.)
    *
    * <p>A term is what {@code decodeInteger} reads, a bignum included ({@link #readInteger}), and
    * the <em>reduced</em> terms must fit {@code Word64}: every caller reads a {@code BoundedRatio b
@@ -206,6 +208,31 @@ final class ConwayCbor {
    * decodeInteger} ({@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Plain.hs:159-167}).
    */
   static Ratio readRational(CborReader r, boolean word64Terms) {
+    return readRational(r, word64Terms, false);
+  }
+
+  /**
+   * As {@link #readRational(CborReader)}, with the sign rule of the Haskell value in place of the
+   * CDDL's {@code [uint, uint]}: a term may be negative, and it is the <em>reduced</em> ratio that
+   * must not be. Below decoder version 12 a {@code BoundedRatio} is {@code
+   * Plain.decodeRationalWithTag} then {@code boundRational} ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:396-403} at {@code a8202cd7f3}): the
+   * terms are {@code decodeInteger} and the value is {@code n % d} ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Plain.hs:159-168}), which reduces and puts
+   * the sign on the numerator, so {@code 30([-1, -2])} is {@code 1 % 2}; {@code boundRational} then
+   * refuses a reduced term below {@code minBound :: Word64} or above {@code maxBound} ({@code
+   * fromRationalBoundedRatio}, {@code BaseTypes.hs:349-361}). The same text at {@code
+   * cardano-ledger-conway-1.22.1.0} ({@code BaseTypes.hs:380-387, :333-345}).
+   *
+   * <p>For a re-reader of a value a verdict has already taken, which reads a superset: from decoder
+   * version 12 the pin reads {@code Word64} terms ({@code BaseTypes.hs:419-428}) and this reader
+   * does not narrow to them.
+   */
+  static Ratio readRationalOfSignedTerms(CborReader r) {
+    return readRational(r, false, true);
+  }
+
+  private static Ratio readRational(CborReader r, boolean word64Terms, boolean signedTerms) {
     if (r.peekMajorType() == 6) {
       long tag = r.readTag();
       if (tag != 30) {
@@ -213,8 +240,10 @@ final class ConwayCbor {
       }
     }
     long n = r.readArrayHeader(); // [numerator, denominator]
-    BigInteger numerator = requireNonNegative(r, "numerator", word64Terms);
-    BigInteger denominator = requireNonNegative(r, "denominator", word64Terms);
+    BigInteger numerator =
+        signedTerms ? readInteger(r) : requireNonNegative(r, "numerator", word64Terms);
+    BigInteger denominator =
+        signedTerms ? readInteger(r) : requireNonNegative(r, "denominator", word64Terms);
     if (n < 0) {
       if (!r.tryReadBreak()) {
         throw new IllegalStateException("rational array carries excess terms");
@@ -225,7 +254,11 @@ final class ConwayCbor {
     if (denominator.signum() == 0) {
       throw new IllegalStateException("rational denominator cannot be zero");
     }
-    Ratio ratio = new Ratio(numerator, denominator); // reduced, as Haskell's (%) reduces
+    // Reduced, and the sign on the numerator, as Haskell's (%) leaves it.
+    Ratio ratio = new Ratio(numerator, denominator);
+    if (ratio.numerator().signum() < 0) { // only signed terms reach this
+      throw new IllegalStateException("rational is below zero: " + numerator + "/" + denominator);
+    }
     if (ratio.numerator().compareTo(WORD64_MAX) > 0
         || ratio.denominator().compareTo(WORD64_MAX) > 0) {
       throw new IllegalStateException("rational does not fit Word64 after reduction");

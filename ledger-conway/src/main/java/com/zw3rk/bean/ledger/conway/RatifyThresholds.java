@@ -143,10 +143,16 @@ public final class RatifyThresholds {
    * decodeRationalWithoutTag} at decoder version ≥ 9, which consumes the tag only when present.
    * Requiring it (an unconditional {@code readTag}) rejected a tag-less threshold the node accepts
    * — reachable here because these thresholds arrive in a {@code ParameterChange} proposal off the
-   * wire, not only from bean's own snapshot bytes. Shared with every other Conway rational site.
+   * wire, not only from bean's own snapshot bytes.
+   *
+   * <p>A term may be negative; the reduced value may not (Q3). An enacted update's group is in the
+   * served array byte for byte ({@link Enact#applyParameterChange}), and below decoder version 12
+   * the node reads {@code 30([-1, -2])} as the unit interval {@code 1 % 2} ({@link
+   * ConwayCbor#readRationalOfSignedTerms}). Refusing the negative term failed the read of every
+   * threshold from the boundary that enacted such an update on.
    */
   private static Ratio readUnitInterval(CborReader r) {
-    return ConwayCbor.readRational(r);
+    return ConwayCbor.readRationalOfSignedTerms(r);
   }
 
   /** Whether a body with the given threshold accepts an action at the given accepted-ratio. */
