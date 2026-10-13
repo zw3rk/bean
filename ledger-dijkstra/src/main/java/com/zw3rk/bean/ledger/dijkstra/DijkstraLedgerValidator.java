@@ -1415,8 +1415,9 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
-   * Validate the two Dijkstra-only body keys this increment lifts — 25 {@code direct_deposits} and
-   * 26 {@code account_balance_intervals} — applying every phase-1 check bean can enforce and
+   * Validate the Dijkstra-only body keys 25 {@code direct_deposits}, 26 {@code
+   * account_balance_intervals} and (top level, {@code prototype-2026w36}) 27 {@code
+   * starting_account_balance_intervals} — applying every phase-1 check bean can enforce and
    * gracefully deferring the parts that are state-dependent (or not yet wired even in the reference
    * ledger). Called per level (top-level body AND each sub-transaction body), mirroring
    * cardano-ledger, which applies these rules at every level.
@@ -1454,6 +1455,18 @@ public final class DijkstraLedgerValidator {
    * under a PlutusV1-V3 script context. bean therefore decodes + structurally-validates it and
    * defers the bound check (graceful skip, not a false-reject), to be wired when account state
    * lands.
+   *
+   * <h2>starting_account_balance_intervals (key 27) — structural check enforced</h2>
+   *
+   * The {@code prototype-2026w36} top-level key 27 has key 26's type, {@code
+   * AccountBalanceIntervals}, and the reference decodes it with the body and fails on an empty map
+   * (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:454-461}; the type is {@code
+   * Scripts.hs:654-703}). {@link DijkstraTx#decodeBody} keeps the value as one raw item, so it is
+   * decoded here like key 26: a value that is no non-empty map of reward account to interval, with
+   * no repeated account, is refused. Its state-dependent rule ({@code
+   * validateStartingAccountBalanceIntervals}, {@code Rules/Entities.hs:445-458}) is deferred with
+   * key 26's.
    */
   private void validateDirectDepositsAndIntervals(DijkstraTransaction body) {
     body.directDepositsDecoded()
@@ -1475,6 +1488,9 @@ public final class DijkstraLedgerValidator {
     // bounds not both nil); the balance-bound check itself is state-dependent and deferred (see the
     // Javadoc). We decode here so a malformed interval is rejected as part of phase-1.
     body.accountBalanceIntervalsDecoded();
+    // C13: key 27 is the same type and is kept by decodeBody as one raw item, so it is decoded
+    // here for the same reason (TxBody.hs:454-461 at a8202cd7f3). A sub level never carries it.
+    body.startingAccountBalanceIntervalsDecoded();
     // CLAUDE: adapt on CDDL freeze — the DEFERRED (state-dependent) halves of 25/26 are
     // assert-absent, NOT enforced, at PinnedCddl.COMMIT: (a) direct_deposits' account-state debit
     // (bean tracks no account/reward state), and (b) account_balance_intervals' balance-bound
