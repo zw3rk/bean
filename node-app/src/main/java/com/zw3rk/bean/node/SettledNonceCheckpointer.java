@@ -126,11 +126,11 @@ final class SettledNonceCheckpointer {
 
   /**
    * P4a — the <b>from-genesis</b> checkpointer: fold the settled chain from η₀ (there is no
-   * snapshot and no prior checkpoint to seed from) and persist a {@link PraosNonceCheckpoint} at the
-   * settled tip. That checkpoint is the object the per-peer validators must be seeded from: point +
-   * Praos nonce state + epoch + op-cert counters <b>at that exact point</b>, anchored at the settled
-   * tip which is never rolled back. Seeding them from {@code chainDb.tip()} instead pairs
-   * fold-cursor state with a volatile, rollback-able, possibly self-forged point — and {@code
+   * snapshot and no prior checkpoint to seed from) and persist a {@link PraosNonceCheckpoint} at
+   * the settled tip. That checkpoint is the object the per-peer validators must be seeded from:
+   * point + Praos nonce state + epoch + op-cert counters <b>at that exact point</b>, anchored at
+   * the settled tip which is never rolled back. Seeding them from {@code chainDb.tip()} instead
+   * pairs fold-cursor state with a volatile, rollback-able, possibly self-forged point — and {@code
    * PeerHeaderValidator.fastForwardThrough} assumes its state corresponds exactly to its seed point
    * (see {@code lode/plan/leios-fork-recovery.md} §P4).
    *
@@ -185,15 +185,33 @@ final class SettledNonceCheckpointer {
         // block off the seed is the seed gap (stale db vs snapshot) — refuse and write nothing.
         if (awaitingGenesisRoot) {
           // From genesis the earliest retained block IS the root of everything we can fold; there
-          // is no seed below it to chain from. Adopt it and arm the guard for every block after.
+          // is no seed below it to chain from. But eta evolves from EVERY block since genesis
+          // (TPraos Updn.hs:60), so the root is only valid if it is block 0: a front-pruned store
+          // (history retention) would fold a suffix from eta-zero into a wrong eta and replace a
+          // correct file. Refuse and write nothing, so any prior checkpoint stays the seed.
+          if (b.blockNo() != 0 || !chainDb.holdsGenesis()) {
+            if (!gapReported) {
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  String.format(
+                      "[nonce-checkpoint] from-genesis fold refused: the oldest retained block %s"
+                          + " (block %d) is not block 0 — a front-pruned store cannot rebuild eta"
+                          + " from eta-zero; keeping any existing checkpoint.",
+                      HEX.formatHex(b.hash()), b.blockNo()));
+              gapReported = true;
+            }
+            break;
+          }
+          // Adopt it and arm the guard for every block after.
           awaitingGenesisRoot = false;
         } else if (!Arrays.equals(h.prevHash(), cursorHash)) {
           if (!gapReported) {
             LOG.log(
                 System.Logger.Level.WARNING,
                 String.format(
-                    "[nonce-checkpoint] #78 SEED GAP: settled block %s (slot %d) does not descend from"
-                        + " the seed point %s — not writing a checkpoint (a stale db vs snapshot).",
+                    "[nonce-checkpoint] #78 SEED GAP: settled block %s (slot %d) does not descend"
+                        + " from the seed point %s — not writing a checkpoint (a stale db vs"
+                        + " snapshot).",
                     HEX.formatHex(b.hash()), b.slotNo(), HEX.formatHex(cursorHash)));
             gapReported = true;
           }
@@ -217,8 +235,8 @@ final class SettledNonceCheckpointer {
               System.Logger.Level.WARNING,
               String.format(
                   "[nonce-checkpoint] STATE/POINT SKEW: settled block %s (slot %d, era %s) was not"
-                      + " folded (η is still at slot %d) — not writing a checkpoint whose state does"
-                      + " not correspond to its point.",
+                      + " folded (η is still at slot %d) — not writing a checkpoint whose state"
+                      + " does not correspond to its point.",
                   HEX.formatHex(b.hash()),
                   b.slotNo(),
                   h.era().map(Object::toString).orElse("?"),
@@ -254,9 +272,8 @@ final class SettledNonceCheckpointer {
   /**
    * A snapshot of the per-issuer op-cert counters folded so far — bean's real, current {@code
    * ocertCounters} for the SETTLED (never-rolled-back) chain, the same map {@link #advance}
-   * persists into the {@link PraosNonceCheckpoint}. The source {@code
-   * FullNodeMain#followMultiPeer} binds into the N2C query surface (see class doc for the
-   * synchronization note).
+   * persists into the {@link PraosNonceCheckpoint}. The source {@code FullNodeMain#followMultiPeer}
+   * binds into the N2C query surface (see class doc for the synchronization note).
    */
   synchronized Map<String, Long> opcertCountersSnapshot() {
     return folder.opcertCountersSnapshot();
