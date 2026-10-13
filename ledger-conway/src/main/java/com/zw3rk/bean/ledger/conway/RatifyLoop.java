@@ -204,6 +204,7 @@ public final class RatifyLoop {
               && RatifyRules.prevActionAsExpected(action, rel)
               && validCommitteeTerm(action, pp, currentEpoch)
               && withdrawalCanWithdraw(action, treasury)
+              && updateReadable(action)
               && Ratify.acceptedByEveryone(
                   action,
                   p.dRepRatio(),
@@ -250,6 +251,36 @@ public final class RatifyLoop {
       return total.compareTo(BigInteger.valueOf(treasury)) <= 0;
     }
     return true;
+  }
+
+  /**
+   * T11: whether the tally can read the groups of {@code action}'s update. True for every action
+   * but a {@code ParameterChange} whose update {@link PParamGroups#modifiedGroups} cannot read: an
+   * item that is not a map, or a map whose key is not an unsigned integer.
+   *
+   * <p>Upstream has no such action. The update of a tabled action is a decoded {@code
+   * PParamsUpdate}, whose decoder reads a map (cardano-ledger {@code a8202cd7f3}, {@code
+   * Core/PParams.hs:262-267}; {@code Decoding/Coders.hs:552-553}); {@code modifiedPPGroups} is a
+   * total function of it ({@code Conway/PParams.hs:174-182}), and RATIFY cannot fail ({@code
+   * PredicateFailure (RATIFY era) = Void}, {@code Conway/Rules/Ratify.hs:101}): every action of the
+   * signal is judged, and one that is not ratified is kept until it expires ({@code :333-360}).
+   *
+   * <p>{@link Governance} refuses such an update when it reads a body, so this is the second line,
+   * for an action that reached the state another way. Unguarded, the group lookup threw out of
+   * {@link #ratify}, and no proposal of that boundary was enacted or expired. The action is
+   * <b>not</b> ratified: no stock node holds it, so none enacts it, and refusing it only keeps it
+   * tabled until it expires, while the proposals around it are judged as before.
+   */
+  static boolean updateReadable(GovAction action) {
+    if (!(action instanceof GovAction.ParameterChange change)) {
+      return true;
+    }
+    try {
+      PParamGroups.modifiedGroups(change.protocolParamUpdate());
+      return true;
+    } catch (RuntimeException unreadable) {
+      return false;
+    }
   }
 
   /** The Conway PParams positional index of {@code committeeMinSize} (update key 27). */

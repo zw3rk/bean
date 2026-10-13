@@ -636,7 +636,19 @@ public final class Governance {
     switch ((int) tag) {
       case 0 -> {
         Optional<GovActionId> prev = readOptGovActionId(r);
-        // Raw here; TxPartGrammar types it on every wire and block path (PParamUpdateGrammar).
+        // A PParamsUpdate is a map at every decoder version: both arms of its DecCBOR open with
+        // decodeMapLenOrIndef (Core/PParams.hs:262-267; Decoding/Coders.hs:552-553, and
+        // Decoding/Decoder.hs:1234-1237 from decoder version 12, at a8202cd7f3), and its EncCBOR
+        // writes one (Core/PParams.hs:249-250). So no transaction a node admits and no action a
+        // node stores holds another item here, and every reader refuses it, the lenient ones too:
+        // they also read a bare body (a fold, a replay, an Endorser-Block closure entry) that the
+        // grammar walk has not typed, and an update tabled from one is read as a map by the tally
+        // (PParamGroups) and by enactment (Enact). The fields of the map stay raw here;
+        // TxPartGrammar types them on every wire and block path (PParamUpdateGrammar).
+        if (r.peekMajorType() != 5) {
+          throw new TxFieldRefused(
+              "protocol_param_update is not a map (major type " + r.peekMajorType() + ")");
+        }
         byte[] ppUpdate = CborSegments.bytes(r.readRawItem());
         Optional<byte[]> guardrail = readOptScriptHash(r, rules);
         read += 3;
