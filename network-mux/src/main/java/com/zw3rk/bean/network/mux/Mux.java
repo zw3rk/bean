@@ -138,10 +138,10 @@ public final class Mux implements AutoCloseable {
    * ouroboros-network's {@code sduTimeout} (30 s, {@code Ouroboros.Network.ConnectionHandler}),
    * applied the same way as its socket bearer ({@code Network.Mux.Bearer.Socket.readSocket}). The
    * wait for the <em>first</em> header byte has no deadline — an idle bearer is bounded by the
-   * socket read timeout and the protocols' own time limits instead. One deadline covers the rest
-   * of the header and the whole payload, and it interrupts a read that is blocked: when it expires
-   * a watchdog closes the bearer, so the blocked read throws. A per-read {@code SO_TIMEOUT} cannot
-   * do this — it resets on every byte, and N2C Unix-socket streams ignore it altogether.
+   * socket read timeout and the protocols' own time limits instead. One deadline covers the rest of
+   * the header and the whole payload, and it interrupts a read that is blocked: when it expires a
+   * watchdog closes the bearer, so the blocked read throws. A per-read {@code SO_TIMEOUT} cannot do
+   * this — it resets on every byte, and N2C Unix-socket streams ignore it altogether.
    *
    * <p>A full 65 535-byte SDU in 30 s is about 17 kbit/s, so no conforming peer reaches it.
    */
@@ -294,8 +294,8 @@ public final class Mux implements AutoCloseable {
   /**
    * N-SINK — declare which channel direction(s) this side of the bearer drains, so the demuxer can
    * refuse an SDU whose M-bit names a direction nothing here will ever read (see {@link
-   * ServedRole}). Set it before {@link #start()}. The default, {@link ServedRole#BOTH}, is the prior
-   * behaviour.
+   * ServedRole}). Set it before {@link #start()}. The default, {@link ServedRole#BOTH}, is the
+   * prior behaviour.
    */
   public Mux servedRole(ServedRole role) {
     this.servedRole = role == null ? ServedRole.BOTH : role;
@@ -304,9 +304,9 @@ public final class Mux implements AutoCloseable {
 
   /**
    * N-SINK — override the bearer-wide un-decoded-byte ceiling (see {@link
-   * #DEFAULT_MAX_INGRESS_BUFFERED_BYTES}). A non-positive value disables the aggregate, leaving only
-   * the per-channel caps — the pre-fix behaviour, kept for a trusted local bearer that legitimately
-   * parks more.
+   * #DEFAULT_MAX_INGRESS_BUFFERED_BYTES}). A non-positive value disables the aggregate, leaving
+   * only the per-channel caps — the pre-fix behaviour, kept for a trusted local bearer that
+   * legitimately parks more.
    */
   public Mux maxIngressBufferedBytes(long bytes) {
     this.maxIngressBufferedBytes = bytes;
@@ -329,9 +329,9 @@ public final class Mux implements AutoCloseable {
   }
 
   /**
-   * The un-decoded bytes every channel on this bearer is holding, totalled (N-SINK). Lock-free: each
-   * channel publishes its own backlog volatile, so this costs one read per open channel and never
-   * contends with a reader draining one.
+   * The un-decoded bytes every channel on this bearer is holding, totalled (N-SINK). Lock-free:
+   * each channel publishes its own backlog volatile, so this costs one read per open channel and
+   * never contends with a reader draining one.
    */
   long bufferedIngressBytes() {
     long total = 0;
@@ -428,8 +428,8 @@ public final class Mux implements AutoCloseable {
    * {@code removeOnCancelPolicy} keeps the queue from accumulating the cancelled timeouts of the
    * overwhelming majority of writes that complete in microseconds. The reference is final and the
    * service holds no per-connection state — each write closes over its own bearer. Safe to share
-   * across co-resident networks: holds no per-network state; sizing is process-wide by design.
-   * The per-SDU read deadline (N-SDU) arms its watchdog on the same scheduler, for the same reason.
+   * across co-resident networks: holds no per-network state; sizing is process-wide by design. The
+   * per-SDU read deadline (N-SDU) arms its watchdog on the same scheduler, for the same reason.
    */
   private static final ScheduledThreadPoolExecutor WRITE_WATCHDOG = newWriteWatchdog();
 
@@ -792,8 +792,7 @@ public final class Mux implements AutoCloseable {
               : protocolId <= MAX_KNOWN_PROTOCOL
                   || (protocolId >= LEIOS_PROTOCOL_MIN && protocolId <= LEIOS_PROTOCOL_MAX);
       if (!valid) {
-        throw new MuxException(
-            "SDU for mini-protocol " + protocolId + " not valid on this bearer");
+        throw new MuxException("SDU for mini-protocol " + protocolId + " not valid on this bearer");
       }
       // N-SINK / MUX-A3: refuse an SDU whose M-bit names a direction this bearer does not serve.
       // The M-bit is the SENDER's role, so we route it to our OPPOSITE-direction channel; on a
@@ -968,6 +967,26 @@ public final class Mux implements AutoCloseable {
   private void writeChunksAtomic(
       int protocolId, boolean responder, byte[] payload, int off, int len) {
     egress.begin(EgressPriority.HIGH);
+    // One deadline spans the whole multi-chunk message: the per-chunk watchdog alone lets a peer
+    // that drains one frame per window hold the HIGH egress slot for chunks x window.
+    ScheduledFuture<?> messageWatchdog = null;
+    AtomicBoolean messageSettled = new AtomicBoolean(false);
+    int chunks = (len + MAX_SDU_PAYLOAD - 1) / MAX_SDU_PAYLOAD;
+    if (writeTimeoutMillis > 0 && chunks > 1) {
+      long budget =
+          writeTimeoutMillis
+              + (long) chunks * Math.max(1L, writeTimeoutMillis / DRAIN_ALLOWANCE_DIV);
+      messageWatchdog =
+          WRITE_WATCHDOG.schedule(
+              () -> {
+                if (messageSettled.compareAndSet(false, true)) {
+                  closedLocally = true;
+                  bearer.close(); // message exceeded its drain budget: peer dribbling
+                }
+              },
+              budget,
+              TimeUnit.MILLISECONDS);
+    }
     try {
       int pos = off;
       int remaining = len;
@@ -978,9 +997,18 @@ public final class Mux implements AutoCloseable {
         remaining -= chunk;
       } while (remaining > 0);
     } finally {
+      if (messageWatchdog != null && messageSettled.compareAndSet(false, true)) {
+        messageWatchdog.cancel(false);
+      }
       egress.end();
     }
   }
+
+  /**
+   * A multi-chunk HIGH message may take the write timeout plus this fraction of it per chunk (1/60:
+   * one second per 12 KiB chunk at the 60 s default, a minimum drain rate of about 12 KiB/s).
+   */
+  private static final int DRAIN_ALLOWANCE_DIV = 60;
 
   /** LOW path (Track A.2): a fresh egress hold per chunk, so a waiting HIGH can jump in between. */
   private void writeChunksYielding(
