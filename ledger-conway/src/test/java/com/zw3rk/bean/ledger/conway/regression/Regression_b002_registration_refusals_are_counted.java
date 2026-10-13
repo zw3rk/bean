@@ -26,8 +26,10 @@ import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator.RegistrationRule;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
@@ -198,6 +200,42 @@ final class Regression_b002_registration_refusals_are_counted {
     assertFalse(mempool.add(held(tx(7, in, INPUT - FEE, certs))));
 
     assertEquals(1, mempool.registrationRefusals().count(RegistrationRule.STAKE_NONZERO_BALANCE));
+    assertEquals(1, mempool.registrationRefusals().total());
+  }
+
+  /** GOV {@code VotersDoNotExist} (Gov.hs:604). */
+  @Test
+  void aVoterNotRegisteredRefusalIsCounted() {
+    Transaction.Input in = input(8);
+    Mempool mempool = mempool(new AtomicReference<>(CertState.EMPTY), in);
+    Governance.GovActionId action = new Governance.GovActionId(filled(32, 0x70), 0);
+    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, DREP.hash());
+    Transaction vote =
+        new Transaction(
+            Blake2b.hash256(new byte[] {0x50, 0x00, 8}),
+            List.of(in),
+            List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(INPUT - FEE))),
+            FEE,
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            Transaction.ValidityInterval.ALWAYS,
+            MultiAsset.EMPTY,
+            List.of(),
+            -1,
+            -1,
+            List.of(),
+            List.of(),
+            List.of(),
+            true,
+            new Governance.TxGovernance(
+                List.of(), Map.of(drep, Map.of(action, Governance.Vote.YES))));
+
+    assertFalse(mempool.add(held(vote)));
+
+    assertEquals(1, mempool.registrationRefusals().count(RegistrationRule.VOTER_NOT_REGISTERED));
     assertEquals(1, mempool.registrationRefusals().total());
   }
 

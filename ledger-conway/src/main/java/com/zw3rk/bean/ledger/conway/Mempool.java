@@ -2427,13 +2427,16 @@ public final class Mempool {
     }
     List<Transaction> judged = needsDReps ? transactions(List.of(), candidates) : List.of();
     CertState tipCertState = null;
-    if (certStateSource != null && needsCertState) {
-      tipCertState =
-          certStateSource.snapshot(
-              CertStateSource.credentialsFor(certificateTransactions),
-              CertStateSource.poolIdsFor(certificateTransactions));
-    } else if (certStateSource != null && needsDReps) {
-      tipCertState = certStateSource.snapshot(LedgerValidator.drepCredentials(judged), Set.of());
+    if (certStateSource != null && (needsCertState || needsDReps)) {
+      // The source answers only for what it is asked about. A voting DRep is named by no
+      // certificate, so the DRep credentials are requested on top of the certificate ones.
+      Set<Credential> credentials = new LinkedHashSet<>(LedgerValidator.drepCredentials(judged));
+      Set<String> poolIds = Set.of();
+      if (needsCertState) {
+        credentials.addAll(CertStateSource.credentialsFor(certificateTransactions));
+        poolIds = CertStateSource.poolIdsFor(certificateTransactions);
+      }
+      tipCertState = certStateSource.snapshot(credentials, poolIds);
     }
     certStatePass = needsCertState ? tipCertState : null;
     if (certStatePass != null) {

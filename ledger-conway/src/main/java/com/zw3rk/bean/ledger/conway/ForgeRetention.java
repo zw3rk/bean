@@ -117,15 +117,19 @@ final class ForgeRetention {
       parentStateValidator.setProtocolMajor(parentState.protocolMajor());
       parentStateValidator.setPoolVrfKeyHashSource(parentState.poolVrfKeyHashSource()); // WS47
       CertStateSource certStateSource = parentState.certState();
+      List<Transaction> packedTransactions = Mempool.transactions(List.of(), packed);
+      // The source answers only for what it is asked about. A voting DRep is named by no
+      // certificate, so the DRep credentials are requested on top of the certificate ones.
+      Set<Credential> credentials =
+          new LinkedHashSet<>(CertStateSource.credentialsFor(packedTransactions));
+      credentials.addAll(LedgerValidator.drepCredentials(packedTransactions));
       CertState certState =
           certStateSource == null
               ? null
               : certStateSource.snapshot(
-                  CertStateSource.credentialsFor(Mempool.transactions(List.of(), packed)),
-                  CertStateSource.poolIdsFor(Mempool.transactions(List.of(), packed)));
+                  credentials, CertStateSource.poolIdsFor(packedTransactions));
       parentStateValidator.setCertState(certState);
-      // The registration rules, as at admission. credentialsFor already names every DRep a
-      // certificate of the packed subset registers or deregisters.
+      // The registration rules, as at admission.
       dreps = certState == null ? null : new CertState.DRepRegistrations(certState);
       parentStateValidator.pinDRepRegistrations(dreps);
       parentStateValidator.enforceRegistrationRules();

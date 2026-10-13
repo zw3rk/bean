@@ -24,6 +24,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -773,7 +774,9 @@ public final class LedgerValidator implements AdmissionRules {
      * DELEG {@code StakeKeyHasNonZeroAccountBalanceDELEG}: a deregistration of an account that
      * still holds a reward balance.
      */
-    STAKE_NONZERO_BALANCE;
+    STAKE_NONZERO_BALANCE,
+    /** GOV {@code VotersDoNotExist}: a vote by a DRep that is not registered. */
+    VOTER_NOT_REGISTERED;
 
     /** The registration rule {@code refusal} came from, or empty for any other rule. */
     public static Optional<RegistrationRule> of(ValidationException refusal) {
@@ -792,6 +795,8 @@ public final class LedgerValidator implements AdmissionRules {
                         Optional.of(DREP_ALREADY_REGISTERED);
                     case ConwayApplyTxErr.StakeKeyNonZeroBalance ignored ->
                         Optional.of(STAKE_NONZERO_BALANCE);
+                    case ConwayApplyTxErr.VotersDoNotExist ignored ->
+                        Optional.of(VOTER_NOT_REGISTERED);
                     default -> Optional.empty();
                   });
     }
@@ -845,7 +850,30 @@ public final class LedgerValidator implements AdmissionRules {
         return true;
       }
     }
+    if (!tx.governance().votes().isEmpty()) {
+      for (Governance.Voter voter : tx.governance().votes().keySet()) {
+        if (drepOf(voter) != null) {
+          return true;
+        }
+      }
+    }
     return false;
+  }
+
+  /**
+   * The DRep credential {@code voter} votes as, or null when it is a committee member, a stake
+   * pool, or a hash no credential can carry.
+   */
+  private static Credential drepOf(Governance.Voter voter) {
+    byte[] hash = voter.hash();
+    if (hash.length != 28) {
+      return null;
+    }
+    return switch (voter.role()) {
+      case DREP_KEY -> Credential.keyHash(hash);
+      case DREP_SCRIPT -> Credential.scriptHash(hash);
+      case CC_HOT_KEY, CC_HOT_SCRIPT, POOL_KEY -> null;
+    };
   }
 
   /** The DRep credentials the {@link RegistrationRule}s look up at the tip for {@code txs}. */
@@ -859,6 +887,12 @@ public final class LedgerValidator implements AdmissionRules {
           default -> {
             // No other certificate is judged against the DRep registrations.
           }
+        }
+      }
+      for (Governance.Voter voter : tx.governance().votes().keySet()) {
+        Credential drep = drepOf(voter);
+        if (drep != null) {
+          dreps.add(drep);
         }
       }
     }
@@ -956,6 +990,7 @@ public final class LedgerValidator implements AdmissionRules {
       requireGovernanceProposals(tx);
     }
     if (!tx.governance().votes().isEmpty()) {
+      requireVotersRegistered(tx);
       requireDisallowedVoters(tx);
     }
   }
@@ -3100,6 +3135,7 @@ public final class LedgerValidator implements AdmissionRules {
     requireOutputAddresses(tx, false);
     requireBodyNetworkId(tx);
     requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
+    requireVotersRegistered(tx); // GOV: a DRep voter exists; armed validators only
     requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.APPLY);
     spendAndProduce(tx);
@@ -4119,6 +4155,80 @@ public final class LedgerValidator implements AdmissionRules {
           // No other certificate is judged against the DRep registrations.
         }
       }
+    }
+  }
+
+  /**
+   * GOV {@code VotersDoNotExist} for DRep voters, the third of the {@link RegistrationRule}s that
+   * read the DRep registrations: judged only on an armed validator ({@link
+   * #enforceRegistrationRules}) against the pinned {@link CertState.DRepRegistrations}.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:472} and {@code :593-604} (the relays'
+   * {@code cardano-ledger-conway-1.22.1.0}: {@code :483} and {@code :605-616}, the same text):
+   *
+   * <pre>{@code
+   * knownDReps = vsDReps certVState
+   * internVoter = \case
+   *   DRepVoter cred -> DRepVoter <$> internMap cred knownDReps
+   *   ...
+   * failOnNonEmpty unknownVoters (injectFailure . VotersDoNotExist)
+   * }</pre>
+   *
+   * <p>GOV reads the certificate state CERTS left ({@code Rules/Ledger.hs:410-433}, {@code
+   * certStateAfterCERTS}), so this transaction's own DRep certificates count: a DRep it registers
+   * may vote in it, and one it deregisters may not.
+   *
+   * <p>Only DRep voters are judged. The same upstream partition also drops an unknown stake pool
+   * and an unauthorised committee hot credential; those need the pool set and the committee state,
+   * which this validator does not read here.
+   */
+  private void requireVotersRegistered(Transaction tx) {
+    if (!registrationRules || tx.governance().votes().isEmpty()) {
+      return;
+    }
+    Map<Governance.Voter, Credential> drepVoters = new LinkedHashMap<>();
+    for (Governance.Voter voter : tx.governance().votes().keySet()) {
+      Credential drep = drepOf(voter);
+      if (drep != null) {
+        drepVoters.put(voter, drep);
+      }
+    }
+    if (drepVoters.isEmpty()) {
+      return;
+    }
+    if (drepRegistrations == null) {
+      if (certStateRequired) {
+        throw new ValidationException(
+            "certificate state unavailable: VotersDoNotExist cannot be checked in tx " + id(tx));
+      }
+      return;
+    }
+    Map<Credential, Boolean> afterCertificates = new HashMap<>();
+    for (Cert c : tx.certificates().certs()) {
+      switch (c) {
+        case Cert.RegDRep r -> afterCertificates.put(r.drep(), true);
+        case Cert.UnRegDRep u -> afterCertificates.put(u.drep(), false);
+        default -> {
+          // No other certificate changes which DReps are registered.
+        }
+      }
+    }
+    List<ConwayApplyTxErr.Voter> unknown = new ArrayList<>();
+    for (Map.Entry<Governance.Voter, Credential> voter : drepVoters.entrySet()) {
+      Boolean inTx = afterCertificates.get(voter.getValue());
+      if (!(inTx != null ? inTx : drepRegistrations.isRegistered(voter.getValue()))) {
+        // The Governance.Role ordinal is the wire Voter tag (2 DRep key, 3 DRep script).
+        unknown.add(
+            new ConwayApplyTxErr.Voter(voter.getKey().role().ordinal(), voter.getKey().hash()));
+      }
+    }
+    if (!unknown.isEmpty()) {
+      throw new ValidationException(
+          unknown.size()
+              + " vote(s) by a DRep that is not registered (VotersDoNotExist) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.VotersDoNotExist(unknown));
     }
   }
 
