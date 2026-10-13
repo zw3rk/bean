@@ -60,13 +60,14 @@ public record ByronTx(
   /**
    * Decode all transactions in a Byron block (the body's {@code txPayload}). An EBB (tag 0) or a
    * main block with no txs yields an empty list. Each tx's id is {@code Blake2b256} of its verbatim
-   * bytes; only the common {@code [0, #6.24(...)]} regular-input form is decoded (other input tags,
-   * unused on the real chain, are skipped).
+   * bytes. An input is the regular form {@code [0, #6.24(...)]}; Byron has no other, and an input
+   * of any other tag is refused, as the node refuses it.
    *
    * @throws com.zw3rk.bean.cbor.CborException if the bytes are not a Byron block. Only the
    *     boundary (tag 0) and main (tag 1) arms exist, so any other tag is corruption — returning an
    *     empty list for it would make a corrupted block a silent no-op in the UTxO fold, i.e. a
-   *     block whose transactions are dropped rather than rejected.
+   *     block whose transactions are dropped rather than rejected. Also thrown for a transaction
+   *     input whose tag is not 0.
    */
   public static List<ByronTx> decodeBlockTxs(byte[] rawBlock) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawBlock));
@@ -111,7 +112,8 @@ public record ByronTx(
           if (tag == 0 || tag == 2) {
             // readCborInCbor enforces the #6.24 tag; reading the tag and discarding its value would
             // accept any tag at all on the witness envelope.
-            CborReader ir = new CborReader(MemorySegment.ofArray(CborSegments.bytes(wr.readCborInCbor())));
+            CborReader ir =
+                new CborReader(MemorySegment.ofArray(CborSegments.bytes(wr.readCborInCbor())));
             ir.readArrayHeader(); // [key, sig]
             byte[] key = CborSegments.bytes(ir.readByteString());
             byte[] sig = CborSegments.bytes(ir.readByteString());
@@ -138,7 +140,8 @@ public record ByronTx(
           if (tag == 0) {
             // readCborInCbor enforces the #6.24 tag on the input envelope (it was previously read
             // and discarded, so any tag passed).
-            CborReader er = new CborReader(MemorySegment.ofArray(CborSegments.bytes(tr.readCborInCbor())));
+            CborReader er =
+                new CborReader(MemorySegment.ofArray(CborSegments.bytes(tr.readCborInCbor())));
             er.readArrayHeader(); // [txid, index]
             byte[] inputTxId = CborSegments.bytes(er.readByteString());
             // Byron's txin index is a u32 (see the CDDL above); an unbounded read would accept an
@@ -146,7 +149,12 @@ public record ByronTx(
             long index = new StrictCborReader(er).readUInt32Exact();
             inputs.add(new Input(inputTxId, index));
           } else {
-            tr.readRawItem(); // other input forms (not on the real chain) — skip the payload
+            // C9: TxIn has the one constructor, tag 0. The node fails every other tag as
+            // DecoderErrorUnknownTag "TxIn" (cardano-ledger a8202cd7f3,
+            // eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Tx.hs:171-177). Skipping the input
+            // returned the transaction without it, and the UTxO fold then applied a transaction
+            // the node never decodes, on the inputs that were left.
+            throw new CborException("Byron TxIn: unknown tag " + Long.toUnsignedString(tag));
           }
         });
 

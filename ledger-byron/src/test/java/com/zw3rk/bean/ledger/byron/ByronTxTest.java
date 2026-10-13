@@ -241,4 +241,116 @@ final class ByronTxTest {
     List<ByronTx> txs = ByronTx.decodeBlockTxs(blockWithTx(txSpending(24, 0xFFFFFFFFL)));
     assertEquals(0xFFFFFFFFL, txs.get(0).inputs().get(0).index());
   }
+
+  // ── the txin grammar: tag 0 and nothing else ──────────────────────────────
+
+  /**
+   * A regular input {@code [0, #6.24(bstr .cbor [txid, index])]} spending {@code (txId, index)}.
+   */
+  private static byte[] regularInput(byte[] txId, long index) {
+    byte[] outRef =
+        new CborWriter().writeArrayHeader(2).writeBytes(txId).writeUInt(index).toByteArray();
+    return new CborWriter().writeArrayHeader(2).writeUInt(0).writeCborInCbor(outRef).toByteArray();
+  }
+
+  /** An input of a form the Byron grammar does not have: {@code [tag, #6.24(bstr)]}. */
+  private static byte[] inputWithTag(long tag) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(tag)
+        .writeCborInCbor(new byte[] {0x00})
+        .toByteArray();
+  }
+
+  /**
+   * A {@code tx = [[* txin], [txout], attributes]} over already-encoded inputs, in a definite or an
+   * indefinite input list (real mainnet Byron uses the indefinite one), with one 7-lovelace output.
+   */
+  private static byte[] txWithInputs(boolean indefiniteList, byte[]... txIns) {
+    CborWriter w = new CborWriter().writeArrayHeader(3);
+    if (indefiniteList) {
+      w.beginIndefiniteArray();
+    } else {
+      w.writeArrayHeader(txIns.length);
+    }
+    for (byte[] txIn : txIns) {
+      w.writeEncoded(txIn);
+    }
+    if (indefiniteList) {
+      w.writeBreak();
+    }
+    return w.writeArrayHeader(1) // outputs
+        .writeArrayHeader(2)
+        .writeBytes(new byte[] {0x01}) // stand-in address
+        .writeUInt(7)
+        .writeMapHeader(0) // attributes
+        .toByteArray();
+  }
+
+  private static byte[] filled(int length, int value) {
+    byte[] bytes = new byte[length];
+    java.util.Arrays.fill(bytes, (byte) value);
+    return bytes;
+  }
+
+  /**
+   * C9. A Byron input is {@code [0, #6.24(...)]} and nothing else. The node's decoder reads the tag
+   * and fails every value but 0 as {@code DecoderErrorUnknownTag "TxIn"}: cardano-ledger {@code
+   * a8202cd7f3}, {@code eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Tx.hs:171-177} (the same
+   * lines at {@code cardano-ledger-conway-1.22.1.0}). This decoder skipped such an input and
+   * returned the transaction without it, so the UTxO fold applied a transaction that the node never
+   * decodes, on the inputs that were left.
+   */
+  @Test
+  void rejectsAnInputWhoseTagIsNotZero() {
+    // The transaction of the report: one regular input, and an input of another tag beside it.
+    assertThrows(
+        CborException.class,
+        () ->
+            ByronTx.decodeBlockTxs(
+                blockWithTx(
+                    txWithInputs(false, regularInput(filled(32, 0x11), 0), inputWithTag(1)))));
+    // The same in the indefinite list form, and for the other input alone.
+    assertThrows(
+        CborException.class,
+        () ->
+            ByronTx.decodeBlockTxs(
+                blockWithTx(
+                    txWithInputs(true, regularInput(filled(32, 0x11), 0), inputWithTag(1)))));
+    assertThrows(
+        CborException.class,
+        () -> ByronTx.decodeBlockTxs(blockWithTx(txWithInputs(false, inputWithTag(1)))));
+    // Any tag but 0: 2 is the redeem tag of a WITNESS, not of an input; 256 is above the node's
+    // Word8.
+    assertThrows(
+        CborException.class,
+        () -> ByronTx.decodeBlockTxs(blockWithTx(txWithInputs(false, inputWithTag(2)))));
+    assertThrows(
+        CborException.class,
+        () -> ByronTx.decodeBlockTxs(blockWithTx(txWithInputs(false, inputWithTag(256)))));
+  }
+
+  /**
+   * The valid neighbour of C9: regular inputs ({@code Tx.hs:176}, tag 0) decode as before, every
+   * one of them and in order, in a definite and in an indefinite input list.
+   */
+  @Test
+  void decodesEveryRegularInputOfADefiniteAndAnIndefiniteList() {
+    byte[] first = filled(32, 0x11);
+    byte[] second = filled(32, 0x22);
+    for (boolean indefiniteList : new boolean[] {false, true}) {
+      List<ByronTx> txs =
+          ByronTx.decodeBlockTxs(
+              blockWithTx(
+                  txWithInputs(indefiniteList, regularInput(first, 0), regularInput(second, 5))));
+      assertEquals(1, txs.size());
+      List<ByronTx.Input> inputs = txs.get(0).inputs();
+      assertEquals(2, inputs.size(), "both inputs are kept");
+      assertArrayEquals(first, inputs.get(0).txId());
+      assertEquals(0, inputs.get(0).index());
+      assertArrayEquals(second, inputs.get(1).txId());
+      assertEquals(5, inputs.get(1).index());
+      assertEquals(7, txs.get(0).outputs().get(0).coin());
+    }
+  }
 }
