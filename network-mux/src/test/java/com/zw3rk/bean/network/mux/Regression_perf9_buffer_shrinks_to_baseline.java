@@ -29,8 +29,8 @@ import org.junit.jupiter.api.Test;
  * largest-ever message and never shrank, so a single catch-up burst left a multi-MB backing array
  * pinned for the connection's lifetime — G1 humongous allocations (old-gen fragmentation, mixed-GC
  * pressure) on the shared -Xmx3g box. {@link MuxChannel#compact()} now releases the oversized array
- * back to the baseline capacity once the buffer has fully drained — but never while a partial
- * message is still buffered (that would move bytes of an in-flight message).
+ * back to the baseline capacity once the buffer has fully drained; since C27 a remaining partial
+ * tail is copied into a right-sized array rather than pinning the grown one.
  *
  * <p>Uses the package-private {@code MuxChannel(mux, id, responder, cap)} constructor and {@code
  * reassemblyCapacityForTest()} seam; {@code deliver}/{@code receive} only touch the reassembly
@@ -69,7 +69,7 @@ final class Regression_perf9_buffer_shrinks_to_baseline {
   }
 
   @Test
-  void bufferDoesNotShrinkWhileAPartialMessageIsBuffered() {
+  void bufferReleasesGrownArrayWhileAPartialMessageIsBuffered() {
     MuxChannel ch = new MuxChannel(null, 3, true, MuxChannel.ingressCapFor(3));
     byte[] big = largeMessage();
     // A small trailing message (102 bytes) delivered only partially after the large one.
@@ -81,13 +81,12 @@ final class Regression_perf9_buffer_shrinks_to_baseline {
     int grown = ch.reassemblyCapacityForTest();
     assertTrue(grown > SHRINK_THRESHOLD, "buffer grew past the threshold on the large message");
 
-    // Draining the large message leaves the partial trailing message buffered: MUST NOT shrink.
+    // Draining the large message leaves a partial tail: the grown array is released (C27).
     byte[] got = ch.receive(r -> r.readByteString().toArray(ValueLayout.JAVA_BYTE));
     assertEquals(2 * 1024 * 1024, got.length);
-    assertEquals(
-        grown,
-        ch.reassemblyCapacityForTest(),
-        "the buffer must not shrink while a partial message is still buffered (PERF-9)");
+    assertTrue(
+        ch.reassemblyCapacityForTest() <= SHRINK_THRESHOLD,
+        "C27: a buffered tail must not retain the grown array; it is copied to a right-sized one");
 
     // Deliver the remainder, drain it: now empty, so the buffer shrinks to baseline.
     ch.deliver(small, split, small.length - split);

@@ -785,6 +785,16 @@ public final class MuxChannel {
       if (buf.length > SHRINK_THRESHOLD) {
         buf = new byte[BASELINE_BUF_BYTES];
       }
+    } else if (buf.length > SHRINK_THRESHOLD) {
+      // C27: a tail remains but the array is over-grown. Sliding in place would keep the whole
+      // high-water array alive while bufferedBytes (all the bearer's aggregate budget sums) reads
+      // only the tail. Copy the tail into a right-sized array instead; append regrows on demand.
+      int tail = writePos - readPos;
+      byte[] fresh = new byte[Math.max(tail, BASELINE_BUF_BYTES)];
+      System.arraycopy(buf, readPos, fresh, 0, tail);
+      buf = fresh;
+      writePos = tail;
+      readPos = 0;
     } else if (readPos >= COMPACT_THRESHOLD) {
       System.arraycopy(buf, readPos, buf, 0, writePos - readPos);
       writePos -= readPos;
