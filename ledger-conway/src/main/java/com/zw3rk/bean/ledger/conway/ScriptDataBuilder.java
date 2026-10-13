@@ -116,23 +116,34 @@ public final class ScriptDataBuilder {
     return c.isScript() ? constr(1, List.of(b(c.hash()))) : constr(0, List.of(b(c.hash())));
   }
 
-  /**
-   * {@code StakingCredential}: StakingHash=Constr 0 [Credential]. (StakingPtr unhandled — rare.)
-   */
+  /** {@code StakingCredential}: StakingHash=Constr 0 [Credential]. */
   static byte[] stakingHash(Credential c) {
     return constr(0, List.of(credential(c)));
   }
 
+  /** {@code StakingCredential}: StakingPtr=Constr 1 [slot, txIx, certIx], three integers. */
+  static byte[] stakingPtr(Addresses.StakePointer pointer) {
+    return constr(1, List.of(i(pointer.slot()), i(pointer.txIx()), i(pointer.certIx())));
+  }
+
   /**
-   * {@code Maybe StakingCredential} for an address's optional stake part ({@code null} ⇒ Nothing).
+   * {@code Maybe StakingCredential} for an address's stake reference, as cardano-ledger's {@code
+   * transStakeReference} translates it ({@code a8202cd7f3}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/TxInfo.hs:133-137}): a base address's {@code
+   * stake} credential is {@code Just (StakingHash ..)}, a pointer address's {@code pointer} is
+   * {@code Just (StakingPtr ..)}, and an enterprise address (both {@code null}) is {@code Nothing}.
+   * An address has at most one of the two.
    */
-  static byte[] maybeStaking(Credential stake) {
-    return stake == null ? nothing() : just(stakingHash(stake));
+  static byte[] maybeStaking(Credential stake, Addresses.StakePointer pointer) {
+    if (stake != null) {
+      return just(stakingHash(stake));
+    }
+    return pointer == null ? nothing() : just(stakingPtr(pointer));
   }
 
   /** {@code Address} = Constr 0 [Credential, Maybe StakingCredential]. */
-  static byte[] address(Credential payment, Credential stake) {
-    return constr(0, List.of(credential(payment), maybeStaking(stake)));
+  static byte[] address(Credential payment, Credential stake, Addresses.StakePointer pointer) {
+    return constr(0, List.of(credential(payment), maybeStaking(stake, pointer)));
   }
 
   // ---- Value ---------------------------------------------------------------

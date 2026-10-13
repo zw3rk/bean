@@ -66,8 +66,17 @@ public final class Addresses {
           PaymentAddress.Malformed,
           PaymentAddress.Unknown {
 
-    /** A valid Shelley output address and its payment credential. */
-    record Shelley(Credential credential) implements PaymentAddress {}
+    /**
+     * A valid Shelley output address: its payment credential and, for a pointer address, the {@code
+     * stakePointer} its stake reference names ({@code null} for a base or an enterprise address,
+     * and for an entry rebuilt from a credential alone).
+     */
+    record Shelley(Credential credential, StakePointer stakePointer) implements PaymentAddress {
+      /** A Shelley address known by its payment credential only: no stake pointer. */
+      public Shelley(Credential credential) {
+        this(credential, null);
+      }
+    }
 
     /** A CRC-valid Byron address with its exact root, attributes, type, and Shelley network id. */
     record Bootstrap(byte[] root, byte[] attributesCbor, int addressType, int networkId)
@@ -130,13 +139,13 @@ public final class Addresses {
     if (!validLength) {
       return malformed(address, "invalid Shelley output address shape");
     }
-    return new PaymentAddress.Shelley(paymentCredentialOf(address));
+    return new PaymentAddress.Shelley(paymentCredentialOf(address), stakePointerOf(address));
   }
 
   /**
-   * L-NET-POINTER: the reason upstream's transaction-output address decoder refuses {@code
-   * address} in the era whose lowest protocol major is at most {@code protocolMajor}, or {@code
-   * null} when it accepts it.
+   * L-NET-POINTER: the reason upstream's transaction-output address decoder refuses {@code address}
+   * in the era whose lowest protocol major is at most {@code protocolMajor}, or {@code null} when
+   * it accepts it.
    *
    * <p>cardano-ledger {@code a8202cd7f3}, {@code libs/cardano-ledger-core/src/Cardano/Ledger/
    * Address.hs}: {@code fromCborBothAddr} picks one of three modes from the decoder version, which
@@ -377,6 +386,61 @@ public final class Addresses {
   }
 
   /**
+   * The certificate pointer a pointer address names as its stake reference: slot, transaction index
+   * and certificate index, as the Haskell ledger holds them ({@code Ptr SlotNo32 TxIx CertIx}).
+   */
+  public record StakePointer(long slot, int txIx, int certIx) {
+    /** What a pointer with a field outside its width is read as ({@code mkPtrNormalized}). */
+    public static final StakePointer ZERO = new StakePointer(0, 0, 0);
+  }
+
+  /**
+   * The stake pointer of a CIP-19 <b>pointer</b> address (header bit 6 set, bit 5 clear: types 4
+   * and 5), or {@code null} for any other address shape and for a pointer that does not read. A
+   * Plutus script sees it as {@code StakingPtr slot txIx certIx} ({@code transStakeReference},
+   * cardano-ledger {@code a8202cd7f3}, {@code libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/
+   * TxInfo.hs:133-137}).
+   *
+   * <p>This is the read of an address the ledger already holds, {@code decompactAddr} ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:431-433}), not the refusing read of a
+   * new output ({@link #outputAddressViolation}): bytes after the pointer are ignored, and the
+   * three fields are {@code decodePtrLenient} ({@code Address.hs:780-788}), each a run of seven-bit
+   * groups of any length accumulated in 64 bits (earlier bits fall off the top, as {@code shiftL}
+   * on a {@code Word64} does, {@code Address.hs:808-826, 876-882}). {@code mkPtrNormalized} then
+   * keeps the pointer only when the slot fits 32 bits and both indices fit 16 bits, and otherwise
+   * answers the zero pointer ({@code libs/cardano-ledger-core/src/Cardano/Ledger/
+   * Credential.hs:279-285}). A new Conway output must already fit ({@code decodePtr}), so both
+   * reads agree on it.
+   */
+  public static StakePointer stakePointerOf(byte[] address) {
+    if (address == null
+        || address.length < 1
+        || (address[0] & (BYRON_HEADER_BIT | NOT_BASE_BIT | STAKE_SCRIPT_BIT)) != NOT_BASE_BIT) {
+      return null; // Byron, base or enterprise: the stake reference is not a pointer
+    }
+    long[] fields = new long[3];
+    int offset = 1 + 28; // header + payment credential hash
+    for (int field = 0; field < fields.length; field++) {
+      long word = 0;
+      int group;
+      do {
+        if (offset >= address.length) {
+          return null; // "Not enough bytes for decoding": never a held address
+        }
+        group = address[offset++] & 0xff;
+        word = (word << 7) | (group & 0x7f);
+      } while ((group & 0x80) != 0);
+      fields[field] = word;
+    }
+    if (Long.compareUnsigned(fields[0], 0xffff_ffffL) > 0
+        || Long.compareUnsigned(fields[1], 0xffffL) > 0
+        || Long.compareUnsigned(fields[2], 0xffffL) > 0) {
+      return StakePointer.ZERO;
+    }
+    return new StakePointer(fields[0], (int) fields[1], (int) fields[2]);
+  }
+
+  /**
    * The staking credential of a CIP-19 <b>reward (stake) account</b> — the 29-byte {@code header ‖
    * 28-byte hash} a withdrawal names (tx_body key 5). The header type nibble is {@code 14} (key) or
    * {@code 15} (script); any other shape (base/enterprise/pointer/Byron) returns {@code null}.
@@ -414,8 +478,9 @@ public final class Addresses {
 
   /**
    * The payment credential packed in a MemPack {@code Addr28Extra} (a 32-byte segment of four
-   * little-endian {@code Word64}). The hash is rendered big-endian from {@code w0,w1,w2} and the high
-   * 32 bits of {@code w3}; {@code w3} bit 0 set selects a key hash, clear selects a script hash.
+   * little-endian {@code Word64}). The hash is rendered big-endian from {@code w0,w1,w2} and the
+   * high 32 bits of {@code w3}; {@code w3} bit 0 set selects a key hash, clear selects a script
+   * hash.
    */
   public static Credential fromAddr28Extra(MemorySegment seg, long offset) {
     long w0 = seg.get(LONG_NATIVE, offset);

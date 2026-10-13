@@ -1252,7 +1252,7 @@ public final class ScriptContextBuilder {
       throw contextError(ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT, fromInput(in));
     }
     return txOutV1(
-        address(pay, e.stakingCredential()),
+        address(pay, e.stakingCredential(), e.stakingPointer()),
         value(e.coin(), e.assets(), true),
         maybeDatumHashV1(e.datum()));
   }
@@ -1273,7 +1273,7 @@ public final class ScriptContextBuilder {
       throw contextError(ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT, fromInput(in));
     }
     return txOutV2(
-        address(pay, e.stakingCredential()),
+        address(pay, e.stakingCredential(), e.stakingPointer()),
         value(e.coin(), e.assets(), true),
         outputDatumFor(e.datum()),
         refScriptHashMaybe(e.referenceScriptHash()));
@@ -1306,7 +1306,10 @@ public final class ScriptContextBuilder {
       }
       out.add(
           txOutV1(
-              address(pay, Addresses.stakeCredentialOf(o.address())),
+              address(
+                  pay,
+                  Addresses.stakeCredentialOf(o.address()),
+                  Addresses.stakePointerOf(o.address())),
               value(o.value().coin(), o.value().multiAsset(), true),
               maybeDatumHashV1(o.datum())));
     }
@@ -1377,7 +1380,8 @@ public final class ScriptContextBuilder {
     if (pay == null) {
       throw contextError(ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT, fromOutput(index));
     }
-    return address(pay, Addresses.stakeCredentialOf(o.address()));
+    return address(
+        pay, Addresses.stakeCredentialOf(o.address()), Addresses.stakePointerOf(o.address()));
   }
 
   /** Required-signer key hashes, ascending — {@code txInfoSignatories}. */

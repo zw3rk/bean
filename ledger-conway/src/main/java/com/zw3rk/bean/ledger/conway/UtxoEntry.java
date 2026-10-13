@@ -30,11 +30,12 @@ package com.zw3rk.bean.ledger.conway;
  * <p>{@code stakingCredential}, {@code referenceScript} and {@code datum} are the resolved output's
  * phase-2 fields — the address's optional stake part ({@code null} for enterprise/pointer/reward
  * addresses) and the Conway TxOut keys 3/2 (a reference validator / a spending datum) — that the
- * Plutus {@code ScriptContext} needs. {@code refScriptSize} is the {@code originalBytes} size of
- * the output's reference script (key 3 {@code script_ref}), or 0 when it carries none — the
- * per-input contribution to the Conway reference-script min-fee surcharge (TX-3, cardano-ledger
- * {@code txNonDistinctRefScriptsSize}); it tracks the on-chain size of {@code referenceScript} when
- * present.
+ * Plutus {@code ScriptContext} needs. A pointer address's stake part is not a credential: it is
+ * {@link #stakingPointer()}, held on {@code paymentAddress}. {@code refScriptSize} is the {@code
+ * originalBytes} size of the output's reference script (key 3 {@code script_ref}), or 0 when it
+ * carries none — the per-input contribution to the Conway reference-script min-fee surcharge (TX-3,
+ * cardano-ledger {@code txNonDistinctRefScriptsSize}); it tracks the on-chain size of {@code
+ * referenceScript} when present.
  */
 public record UtxoEntry(
     long coin,
@@ -171,6 +172,20 @@ public record UtxoEntry(
     // canonical constructor protects every delegating constructor.
     referenceScriptHash = referenceScriptHash == null ? null : referenceScriptHash.clone();
     paymentAddress = paymentAddress == null ? Addresses.UNKNOWN_PAYMENT_ADDRESS : paymentAddress;
+  }
+
+  /**
+   * The stake pointer of an output at a pointer address, which a Plutus script sees as {@code Just
+   * (StakingPtr slot txIx certIx)} (cardano-ledger {@code transStakeReference}); {@code null} for
+   * every other address and for an entry whose constructor was given no raw address. It is read
+   * from the address bytes with the rest of {@link #paymentAddress()} ({@link
+   * Addresses#decodePaymentAddress}). An address has a stake credential, a stake pointer, or
+   * neither, never both.
+   */
+  public Addresses.StakePointer stakingPointer() {
+    return paymentAddress instanceof Addresses.PaymentAddress.Shelley shelley
+        ? shelley.stakePointer()
+        : null;
   }
 
   /** An entry with a coin but no resolved credential or assets (e.g. a synthetic test input). */
