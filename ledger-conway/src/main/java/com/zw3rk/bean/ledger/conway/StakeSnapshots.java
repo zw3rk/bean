@@ -109,6 +109,15 @@ public final class StakeSnapshots {
   }
 
   /**
+   * The snapshot's total active stake, defaulted to 1 when the sum is 0 (cardano-ledger {@code
+   * sumAllActiveStake}, {@code State/Stake.hs:156-159}: a {@code NonZero Coin}, used as the
+   * denominator of every pool's ratio, {@code State/SnapShots.hs:207, 298-301}).
+   */
+  private static long totalActiveStake(Map<String, Long> byPool) {
+    return Math.max(1L, byPool.values().stream().mapToLong(Long::longValue).sum());
+  }
+
+  /**
    * Aggregate a stake snapshot into the per-pool {@link PoolDistribution} — cardano-ledger's
    * {@code calculatePoolDistr} over the snapshot, the {@code nesPd} the VRF leader check AND the
    * Leios committee consume: sum each pool's delegated stake, and attach the pool's VRF key hash.
@@ -132,7 +141,7 @@ public final class StakeSnapshots {
       StakeSnapshot snapshot, Map<String, byte[]> vrfByPool) {
     Map<String, byte[]> poolSet = snapshot.poolVrfs() != null ? snapshot.poolVrfs() : vrfByPool;
     Map<String, Long> byPool = snapshot.stakeByPool();
-    long totalActiveStake = byPool.values().stream().mapToLong(Long::longValue).sum();
+    long totalActiveStake = totalActiveStake(byPool);
     List<PoolDistribution.PoolStake> pools = new ArrayList<>();
     HexFormat hex = HexFormat.of();
     for (Map.Entry<String, Long> e : byPool.entrySet()) {
@@ -179,7 +188,7 @@ public final class StakeSnapshots {
       StakeSnapshot snapshot, Map<String, byte[]> vrfByPool) {
     Map<String, byte[]> poolSet = snapshot.poolVrfs() != null ? snapshot.poolVrfs() : vrfByPool;
     Map<String, Long> byPool = snapshot.stakeByPool();
-    long totalActiveStake = byPool.values().stream().mapToLong(Long::longValue).sum();
+    long totalActiveStake = totalActiveStake(byPool);
     List<PoolDistribution.PoolStake> pools = new ArrayList<>();
     HexFormat hex = HexFormat.of();
     for (Map.Entry<String, byte[]> e : poolSet.entrySet()) {

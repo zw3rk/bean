@@ -145,7 +145,7 @@ final class Regression_w36_tracker_enacted_ids_pre_tick {
         "evaluated AFTER the tick, exactly as deployed — this timing must not be 'fixed'");
     assertEquals(DEPOSIT, ls.rewardBalanceOf(RETURN_CRED), "the deposit was still returned");
     assertEquals(
-        0L,
+        1L,
         ls.poolDistributionForEpoch(2L).orElseThrow().totalActiveStake(),
         "but it missed this boundary's mark, which is Conway's documented behaviour");
   }

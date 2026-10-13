@@ -406,7 +406,7 @@ final class Regression_removed_due_to_enactment_deposit {
     Case crossed = cross(LeiosPrototype.W35);
 
     assertEquals(
-        0L,
+        1L, // an empty mark's total is defaulted to 1 (State/Stake.hs:157-159), not 0
         crossed.markAtRemoval(),
         "Conway order: SNAP at Epoch.hs:289 runs before the return, so this boundary's mark"
             + " excludes the deposits");
