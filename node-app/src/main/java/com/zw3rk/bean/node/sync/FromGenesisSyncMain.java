@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.sync;
 
 import com.zw3rk.bean.node.NativeCrypto;
+import com.zw3rk.bean.node.mithril.history.GenesisAnchors;
 import com.zw3rk.bean.node.n2n.PeerDiscovery;
 import com.zw3rk.bean.node.n2n.PeerEndpoint;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
@@ -26,6 +27,7 @@ import com.zw3rk.bean.storage.RetentionPolicy;
 import com.zw3rk.bean.storage.SealPolicy;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 
 /**
@@ -38,52 +40,127 @@ import java.util.List;
  *   --max &lt;n&gt;                          stop after n blocks (default: all, to the peer's tip)
  *   --window &lt;w&gt;                       ChainSync pipeline / BlockFetch range size (default 1000)
  *   --byron-slots-per-epoch &lt;n&gt;        default 21600 (mainnet/Preprod)
+ *   --genesis-hash &lt;hex&gt;               the network's Byron genesis hash (ByronGenesisHash of
+ *                                      the node config); mainnet's is the default on mainnet
  * </pre>
+ *
+ * <p><b>An empty {@code --db} takes only the chain's first block as its first block (P23), and a
+ * Byron chain start must name the configured genesis hash (X9).</b> See {@link #byronGenesisHash}.
  */
 public final class FromGenesisSyncMain {
 
-  private static final System.Logger LOG =
-      System.getLogger(FromGenesisSyncMain.class.getName());
+  private static final System.Logger LOG = System.getLogger(FromGenesisSyncMain.class.getName());
 
   private FromGenesisSyncMain() {}
 
-  public static void main(String[] args) throws Exception {
-    String peersArg =
-        "backbone.cardano.iog.io:3001,backbone.mainnet.cardanofoundation.org:3001,"
-            + "backbone.mainnet.emurgornd.com:3001";
-    long magic = 764824073L; // mainnet
-    long byronSlotsPerEpoch = 21600;
-    long max = Long.MAX_VALUE;
-    int unit = 1000; // BlockFetch range per unit (built from ChainSync pipeline rounds)
-    int fetchConns = 4; // parallel BlockFetch connections
-    int discover = 0; // if >0, PeerShare this many relays per seed before syncing (fan-out)
-    Path dbPath = Path.of("from-genesis.immutabledb");
-    // ADR-0020: bound the on-disk store as we catch up. --history-retention <spec> GCs settled
-    // segments older than the window (null ⇒ archival, the full history). --immutable-chunk sets
-    // the
-    // segment size (null ⇒ 512MB byte budget; the store spans eras with different epoch lengths so
-    // we
-    // do not epoch-align by default). The engine builds its ledger forward from the live stream and
-    // never re-reads stored blocks, and the tip (active segment) is never pruned, so pruning behind
-    // the frontier is safe — bean reaches the tip in near-constant disk instead of storing all of
-    // history.
-    String historyRetention = null;
-    String immutableChunk = null;
-    for (int i = 0; i < args.length; i++) {
-      switch (args[i]) {
-        case "--peers" -> peersArg = args[++i]; // comma-separated host:port[,host:port...]
-        case "--magic" -> magic = Long.parseLong(args[++i]);
-        case "--db" -> dbPath = Path.of(args[++i]);
-        case "--max" -> max = Long.parseLong(args[++i]);
-        case "--unit" -> unit = Integer.parseInt(args[++i]);
-        case "--fetch-conns" -> fetchConns = Integer.parseInt(args[++i]);
-        case "--discover" -> discover = Integer.parseInt(args[++i]);
-        case "--byron-slots-per-epoch" -> byronSlotsPerEpoch = Long.parseLong(args[++i]);
-        case "--history-retention" -> historyRetention = args[++i];
-        case "--immutable-chunk" -> immutableChunk = args[++i];
-        default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
+  /**
+   * The parsed command line. {@code historyRetention} and {@code immutableChunk} are {@code null}
+   * when not given (archival store, byte-budget segments).
+   */
+  record Options(
+      String peers,
+      long magic,
+      long byronSlotsPerEpoch,
+      long max,
+      int unit,
+      int fetchConns,
+      int discover,
+      Path db,
+      String historyRetention,
+      String immutableChunk,
+      byte[] genesisHash) {
+
+    static Options parse(String[] args) {
+      String peersArg =
+          "backbone.cardano.iog.io:3001,backbone.mainnet.cardanofoundation.org:3001,"
+              + "backbone.mainnet.emurgornd.com:3001";
+      long magic = MAINNET_MAGIC;
+      long byronSlotsPerEpoch = 21600;
+      long max = Long.MAX_VALUE;
+      int unit = 1000; // BlockFetch range per unit (built from ChainSync pipeline rounds)
+      int fetchConns = 4; // parallel BlockFetch connections
+      int discover = 0; // if >0, PeerShare this many relays per seed before syncing (fan-out)
+      Path dbPath = Path.of("from-genesis.immutabledb");
+      // ADR-0020: bound the on-disk store as we catch up. --history-retention <spec> GCs settled
+      // segments older than the window (null ⇒ archival, the full history). --immutable-chunk
+      // sets the segment size (null ⇒ 512MB byte budget; the store spans eras with different
+      // epoch lengths so we do not epoch-align by default).
+      String historyRetention = null;
+      String immutableChunk = null;
+      byte[] genesisHash = null;
+      for (int i = 0; i < args.length; i++) {
+        switch (args[i]) {
+          case "--peers" -> peersArg = args[++i]; // comma-separated host:port[,host:port...]
+          case "--magic" -> magic = Long.parseLong(args[++i]);
+          case "--db" -> dbPath = Path.of(args[++i]);
+          case "--max" -> max = Long.parseLong(args[++i]);
+          case "--unit" -> unit = Integer.parseInt(args[++i]);
+          case "--fetch-conns" -> fetchConns = Integer.parseInt(args[++i]);
+          case "--discover" -> discover = Integer.parseInt(args[++i]);
+          case "--byron-slots-per-epoch" -> byronSlotsPerEpoch = Long.parseLong(args[++i]);
+          case "--history-retention" -> historyRetention = args[++i];
+          case "--immutable-chunk" -> immutableChunk = args[++i];
+          case "--genesis-hash" -> genesisHash = HexFormat.of().parseHex(args[++i]);
+          default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
+        }
       }
+      if (genesisHash != null && genesisHash.length != 32) {
+        throw new IllegalArgumentException("--genesis-hash is 32 bytes (64 hex characters)");
+      }
+      return new Options(
+          peersArg,
+          magic,
+          byronSlotsPerEpoch,
+          max,
+          unit,
+          fetchConns,
+          discover,
+          dbPath,
+          historyRetention,
+          immutableChunk,
+          genesisHash);
     }
+  }
+
+  private static final long MAINNET_MAGIC = 764824073L;
+
+  /**
+   * X9: the Byron genesis hash the store checks a Byron chain start against: {@code --genesis-hash}
+   * when given, else mainnet's pinned hash on mainnet ({@link GenesisAnchors#MAINNET_HEX}), else
+   * {@code null}. It is the operator's configuration ({@code ByronGenesisHash} of the node
+   * configuration), never a value read from a served block: cardano-ledger starts the Byron
+   * validation state at {@code Left (configGenesisHash config)} (a8202cd7f3 {@code
+   * eras/byron/ledger/impl/src/Cardano/Chain/Block/Validation.hs:189}) and refuses another one with
+   * {@code ChainValidationGenesisHashMismatch} ({@code :277-287}).
+   *
+   * <p>{@code null} leaves the chain start checked by shape only (the boundary block of epoch 0).
+   * That is still the case for a network other than mainnet without {@code --genesis-hash}: no
+   * other hash is pinned in the tree, and a network without a Byron prefix has none to check.
+   */
+  static byte[] byronGenesisHash(Options o) {
+    if (o.genesisHash() != null) {
+      return o.genesisHash();
+    }
+    return o.magic() == MAINNET_MAGIC ? HexFormat.of().parseHex(GenesisAnchors.MAINNET_HEX) : null;
+  }
+
+  /** The validating store this tool builds {@code db} through. */
+  static ChainStore openStore(Options o, ImmutableDb db) {
+    MultiEraReplay replay = new MultiEraReplay(2_000_000L, 16_000_000);
+    return new ChainStore(replay, db, o.byronSlotsPerEpoch(), byronGenesisHash(o));
+  }
+
+  public static void main(String[] args) throws Exception {
+    Options o = Options.parse(args);
+    long magic = o.magic();
+    long byronSlotsPerEpoch = o.byronSlotsPerEpoch();
+    long max = o.max();
+    int unit = o.unit();
+    int fetchConns = o.fetchConns();
+    int discover = o.discover();
+    Path dbPath = o.db();
+    String historyRetention = o.historyRetention();
+    String immutableChunk = o.immutableChunk();
     SealPolicy sealPolicy =
         immutableChunk == null
             ? new SealPolicy(
@@ -91,14 +168,14 @@ public final class FromGenesisSyncMain {
             : SealPolicy.parse(immutableChunk, byronSlotsPerEpoch);
     // Retention resolves epochs/time via the network's Shelley-era epoch length + 1 s slots (recent
     // history is Shelley-onward; the Byron tail is far below any sane horizon).
-    long retentionEpochLen = (magic == 764824073L || magic == 1L) ? 432_000L : 86_400L;
+    long retentionEpochLen = (magic == MAINNET_MAGIC || magic == 1L) ? 432_000L : 86_400L;
     RetentionPolicy retention =
         historyRetention == null
             ? RetentionPolicy.none()
             : RetentionPolicy.parse(
                 historyRetention, retentionEpochLen, java.time.Duration.ofSeconds(1));
     List<FromGenesisSync.Peer> peers = new ArrayList<>();
-    for (String p : peersArg.split(",")) {
+    for (String p : o.peers().split(",")) {
       String[] hp = p.trim().split(":");
       peers.add(new FromGenesisSync.Peer(hp[0], Integer.parseInt(hp[1])));
     }
@@ -126,9 +203,18 @@ public final class FromGenesisSyncMain {
     NativeCrypto.requireLibsodiumEd25519();
     NativeCrypto.installLibsodiumBlake2b();
 
+    byte[] genesisHash = byronGenesisHash(o);
     System.out.printf(
-        "[from-genesis] peers=%s magic=%d unit=%d fetchConns=%d db=%s max=%s%n",
-        peers, magic, unit, fetchConns, dbPath, max == Long.MAX_VALUE ? "all" : max);
+        "[from-genesis] peers=%s magic=%d unit=%d fetchConns=%d db=%s max=%s genesisHash=%s%n",
+        peers,
+        magic,
+        unit,
+        fetchConns,
+        dbPath,
+        max == Long.MAX_VALUE ? "all" : max,
+        genesisHash != null
+            ? HexFormat.of().formatHex(genesisHash)
+            : "not configured (a Byron chain start is checked by shape only)");
     long start = System.nanoTime();
     try (ImmutableDb db = new ImmutableDb(dbPath, sealPolicy)) {
       // Prune behind the frontier as we catch up (ADR-0020): a background thread GCs settled
@@ -151,8 +237,7 @@ public final class FromGenesisSyncMain {
                 + " frontier%n",
             retention.windowSlots().getAsLong());
       }
-      MultiEraReplay replay = new MultiEraReplay(2_000_000L, 16_000_000);
-      ChainStore store = new ChainStore(replay, db, byronSlotsPerEpoch);
+      ChainStore store = openStore(o, db);
       FromGenesisSync sync =
           new FromGenesisSync(peers, magic, byronSlotsPerEpoch, store, unit, fetchConns);
       FromGenesisSync.Result r;
