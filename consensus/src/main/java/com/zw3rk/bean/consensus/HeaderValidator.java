@@ -48,7 +48,11 @@ import java.util.Optional;
  *
  * <p>This validates the header's internal cryptographic consistency and leadership. The external
  * bindings (the issuer is a registered pool, its registered VRF key equals the header's) are a
- * ledger-state lookup layered on top. (Placed with the Praos pieces; a consensus module is the
+ * ledger-state lookup layered on top: the caller does the lookup and hands in what it found, the
+ * issuer's {@code σ} and registered VRF key hash, or the fact that the issuer has no entry at all
+ * ({@code issuerAbsent}, upstream's {@code VRFKeyUnknown}). A stake of zero is <em>not</em> a way
+ * to say "no entry": a pool can be in the distribution with a stake of zero, and the leader value
+ * is not what refuses an absent issuer. (Placed with the Praos pieces; a consensus module is the
  * eventual home.)
  */
 public final class HeaderValidator {
@@ -145,9 +149,10 @@ public final class HeaderValidator {
    *
    * <p>{@code null} means "no registered hash known" and preserves the pre-#202 behaviour exactly.
    * That is <em>not</em> an oversight: turning an issuer's absence from the stake distribution into
-   * a rejection is upstream's separate {@code VRFKeyUnknown} check, and that one is a follow-path
-   * rejection policy change gated behind {@code lode/plan/leadership-enforcement-flip.md} (the #156
-   * rollout, which wedged mainnet for 9.5 days when related σ strictness was last enabled).
+   * a rejection is upstream's separate {@code VRFKeyUnknown} check, which the caller asks for with
+   * {@code issuerAbsent} (the widest overload below). Whether a path asserts it is that path's
+   * rejection policy, gated by {@code lode/plan/leadership-enforcement-flip.md} (the #156 rollout,
+   * which wedged mainnet for 9.5 days when related σ strictness was last enabled).
    */
   public static boolean verify(
       byte[] header,
@@ -184,6 +189,54 @@ public final class HeaderValidator {
       boolean checkLeadership,
       byte[] registeredVrfKeyHash,
       VrfKeyBinding binding) {
+    return verify(
+        header,
+        epochNonce,
+        sigma,
+        activeSlotCoeff,
+        slotsPerKesPeriod,
+        maxKesEvolutions,
+        checkLeadership,
+        registeredVrfKeyHash,
+        binding,
+        false);
+  }
+
+  /**
+   * As above, with the outcome of the caller's lookup of the issuer in the stake distribution in
+   * force. {@code issuerAbsent} says the lookup found <b>no entry</b>; such a header is refused,
+   * whatever {@code sigma}, {@code activeSlotCoeff} and {@code checkLeadership} are (defect C26).
+   *
+   * <p>The rule is upstream's {@code VRFKeyUnknown}, and it is not the leader threshold: {@code
+   * case Map.lookup hk pd of Nothing -> throwError $ VRFKeyUnknown hk} comes first, and the
+   * registered VRF key, the VRF proof and the leader value are looked at in the {@code Just} branch
+   * only (cardano-ledger {@code a8202cd7f3}, {@code
+   * libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Overlay.hs:203-214}, {@code
+   * praosVrfChecks}; the Praos form is {@code doValidateVRFSignature}, ouroboros-consensus 3.0.1.0
+   * {@code Protocol/Praos.hs:579-595}, run after the KES check).
+   *
+   * <p>It has to be a check of its own. Handing an absent issuer to step 4 as {@code σ = 0} is a
+   * refusal only while the leader value refuses a stake of zero, and the ledger's does not at
+   * {@code f = 1}: {@code checkLeaderNatValue} succeeds there without reading the stake ({@code
+   * libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:381-388}). So {@code sigma} is
+   * the stake of an issuer that <em>is</em> in the distribution, zero included, and a caller whose
+   * lookup found nothing says so here.
+   *
+   * <p>The caller decides whether to assert it: one that has no distribution to judge against, or
+   * whose posture is not to refuse on stake, passes {@code false} and gets the 9-argument
+   * behaviour. Passed {@code true}, the refusal is unconditional.
+   */
+  public static boolean verify(
+      byte[] header,
+      byte[] epochNonce,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      long slotsPerKesPeriod,
+      int maxKesEvolutions,
+      boolean checkLeadership,
+      byte[] registeredVrfKeyHash,
+      VrfKeyBinding binding,
+      boolean issuerAbsent) {
     VrfKeyBinding.Mode bindingMode = binding == null ? VrfKeyBinding.Mode.ENFORCE : binding.mode();
     Optional<PraosHeaderCodec.Header> decoded = decodeHeader(header);
     if (decoded.isEmpty()) {
@@ -234,10 +287,26 @@ public final class HeaderValidator {
       }
       return false;
     }
+    // 3-pre. VRFKeyUnknown (C26): the caller's lookup found no entry for the issuer in the stake
+    // distribution in force. Upstream refuses here, before the registered VRF key, the proof and
+    // the leader value (praosVrfChecks, TPraos/Rules/Overlay.hs:203-206 at a8202cd7f3;
+    // doValidateVRFSignature after validateKESSignature in Praos), so the leader value is never
+    // consulted for an absent issuer and its verdict at f = 1 cannot admit one.
+    if (issuerAbsent) {
+      if (DIAG) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[hdr-diag] REJECT slot %d VRF-KEY-UNKNOWN (issuer %s… has no entry in the stake"
+                    + " distribution in force) — VRFKeyUnknown",
+                d.slot(), HexFormat.of().formatHex(Blake2b.hash224(d.issuerVkey()), 0, 8)));
+      }
+      return false;
+    }
     // 3a. #202: the header's VRF verification key is the one the pool registered. Checked BEFORE
     // the proof so a ground-key header is refused on identity, not on arithmetic — and so the
-    // diagnostic names the real reason. Skipped when the caller has no registered hash (see the
-    // javadoc: that is upstream's VRFKeyUnknown, gated separately).
+    // diagnostic names the real reason. Skipped when the caller has no registered hash (it has no
+    // distribution to judge against, or does not assert VRFKeyUnknown: see 3-pre and the javadoc).
     if (bindingMode != VrfKeyBinding.Mode.OFF
         && registeredVrfKeyHash != null
         && !Arrays.equals(Blake2b.hash256(d.vrfVkey()), registeredVrfKeyHash)) {

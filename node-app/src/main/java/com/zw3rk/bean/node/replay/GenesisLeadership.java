@@ -31,9 +31,11 @@ import java.util.Optional;
  *
  * <ul>
  *   <li><b>Overlay slot</b> — the {@code d}-schedule assigns it to a federated genesis delegate, so
- *       the issuer must be exactly that delegate; the stake threshold does not apply (BFT-produced).
- *   <li><b>Stake slot</b> — the issuer's leader value must clear its relative-stake threshold:
- *       {@code isLeader(leaderValue, sigma, f)}.
+ *       the issuer must be exactly that delegate; the stake threshold does not apply
+ *       (BFT-produced).
+ *   <li><b>Stake slot</b> — the issuer must have an entry in the stake distribution (upstream's
+ *       {@code VRFKeyUnknown} otherwise), and its leader value must clear its relative-stake
+ *       threshold: {@code isLeader(leaderValue, sigma, f)}.
  * </ul>
  *
  * <p>The settled chain is the accept oracle: <b>0 false-rejects</b> ({@code leads == false} on a
@@ -45,14 +47,14 @@ import java.util.Optional;
  * decentralisation transition needs the exact-rational overlay-vs-stake split <em>and</em> the
  * <b>per-epoch</b> {@code d} — it falls 1→0 via pre-Conway pparam updates (which the from-genesis
  * replay tracks), whereas {@link OverlayLeadership#expectedActiveOverlayDelegate} reads the genesis
- * {@code d} today. Threading per-epoch {@code d} through the overlay schedule is the next increment;
- * until then callers must restrict the window to a constant-{@code d} region.
+ * {@code d} today. Threading per-epoch {@code d} through the overlay schedule is the next
+ * increment; until then callers must restrict the window to a constant-{@code d} region.
  *
  * <p><b>QUARANTINE — off the production path (Bean Hardening Plan T11, finding F3).</b> Nothing
- * reachable from {@code FullNodeMain} calls this class; it is driven by tests and integration tests only — it has no main-source caller at all. Its output is
- * a leadership-schedule report — a <b>harness result, not consensus evidence</b>: the node never consults it to
- * accept, reject, forge or serve anything, and a divergence here cannot by itself corrupt node
- * state.
+ * reachable from {@code FullNodeMain} calls this class; it is driven by tests and integration tests
+ * only — it has no main-source caller at all. Its output is a leadership-schedule report — a
+ * <b>harness result, not consensus evidence</b>: the node never consults it to accept, reject,
+ * forge or serve anything, and a divergence here cannot by itself corrupt node state.
  *
  * <p>Keep it that way. This package is a <em>second</em> implementation of ledger semantics that
  * has to track Conway/Dijkstra rule changes by hand, in the module with no ledger test depth, so
@@ -65,9 +67,11 @@ public final class GenesisLeadership {
   private GenesisLeadership() {}
 
   /**
-   * Whether {@code issuerColdKeyHash} legitimately leads {@code slot}. {@code sigma} is the issuer's
-   * relative active stake for the leadership epoch (ignored on overlay slots); {@code
-   * activeSlotCoeff} is f.
+   * Whether {@code issuerColdKeyHash} legitimately leads {@code slot}. {@code sigma} is the
+   * relative active stake, for the leadership epoch, of an issuer that <em>is</em> in the stake
+   * distribution (ignored on overlay slots); {@code activeSlotCoeff} is f. A caller whose lookup
+   * found no entry for the issuer says so through {@link #leads(long, String, BigInteger, Ratio,
+   * Ratio, double, ShelleyGenesis, boolean)}: a stake of zero does not say it.
    */
   public static boolean leads(
       long slot,
@@ -100,14 +104,45 @@ public final class GenesisLeadership {
       Ratio activeSlotCoeff,
       double d,
       ShelleyGenesis genesis) {
+    return leads(slot, issuerColdKeyHash, leaderValue, sigma, activeSlotCoeff, d, genesis, false);
+  }
+
+  /**
+   * As above, with the outcome of the caller's lookup of the issuer in the stake distribution of
+   * the leadership epoch: {@code issuerAbsent} says it found <b>no entry</b>. On a stake slot such
+   * an issuer does not lead, whatever {@code sigma}, the leader value and f are (defect C26).
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code
+   * libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Overlay.hs}: a slot the overlay
+   * schedule does not claim goes to {@code praosVrfChecks} ({@code :263-265}), whose first step is
+   * the lookup, {@code Nothing -> throwError $ VRFKeyUnknown hk} ({@code :203-206}); the leader
+   * value comes after it ({@code :212-214}). An active overlay slot goes to {@code pbftVrfChecks}
+   * ({@code :268-274}), which does not consult the pool distribution, so the flag is not read
+   * there.
+   */
+  public static boolean leads(
+      long slot,
+      String issuerColdKeyHash,
+      BigInteger leaderValue,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      double d,
+      ShelleyGenesis genesis,
+      boolean issuerAbsent) {
     Optional<String> overlayDelegate =
         OverlayLeadership.expectedActiveOverlayDelegate(slot, d, genesis);
     if (overlayDelegate.isPresent()) {
       // Overlay (BFT) slot: the issuer must be the scheduled genesis delegate; stake is irrelevant.
       return overlayDelegate.get().equals(issuerColdKeyHash);
     }
-    // Stake slot (d == 0, or a non-active-overlay slot): the VRF leader value clears the σ
-    // threshold. A zero-stake issuer (σ ≤ 0) never leads (enforced inside isLeader).
+    // Stake slot (d == 0, or a non-active-overlay slot). First the lookup: an issuer with no entry
+    // in the stake distribution does not lead (VRFKeyUnknown), and the leader value is not asked.
+    // The ledger's leader value is not what refuses such an issuer: at f = 1 it passes for every
+    // stake.
+    if (issuerAbsent) {
+      return false;
+    }
+    // Then the VRF leader value against the σ threshold of an issuer that is in the distribution.
     return LeaderElection.isLeader(leaderValue, sigma, activeSlotCoeff);
   }
 }

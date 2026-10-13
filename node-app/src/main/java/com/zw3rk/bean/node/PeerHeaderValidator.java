@@ -66,10 +66,11 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>Validation reproduces {@code HeaderMonitor}'s checks against the live-verified Praos rules:
  * the operational-cert / KES-signature / VRF-certificate crypto chain with the evolved epoch nonce
- * (always), the opcert-counter rule {@code m ≤ n ≤ m+1} (CONS-5), and the leader-stake threshold
- * only where the per-epoch stake distribution is exact (the snapshot epoch, for a known issuer).
- * The crypto step is injected ({@link HeaderCrypto}) so the nonce/epoch/opcert/rollback machinery
- * is unit-testable without forging real KES/VRF signatures; production wires {@link
+ * (always), the opcert-counter rule {@code m ≤ n ≤ m+1} (CONS-5), and, only where a per-epoch stake
+ * distribution is in force and settled, the two stake-dependent rules: the issuer has an entry in
+ * it (upstream's {@code VRFKeyUnknown}, a check of its own) and its leader value is below its stake
+ * threshold. The crypto step is injected ({@link HeaderCrypto}) so the nonce/epoch/opcert/rollback
+ * machinery is unit-testable without forging real KES/VRF signatures; production wires {@link
  * HeaderValidator#verify} via {@link #forSnapshot}.
  *
  * <p>A fresh validator is seeded at the snapshot's nonce/epoch/opcert state; {@link
@@ -94,6 +95,70 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
         Ratio sigma,
         boolean checkLeadership,
         byte[] registeredVrfKeyHash);
+
+    /**
+     * As {@link #verify(byte[], byte[], Ratio, boolean, byte[])}, told what the validator's own
+     * lookup found: {@code issuerAbsent} is true when the validator refuses this header because a
+     * stake distribution is in force and settled for its epoch and the issuer has no entry in it
+     * (upstream's {@code VRFKeyUnknown}, defect C26). The production chain hands the flag to {@code
+     * HeaderValidator.verify}, which refuses before the VRF proof and the leader value, so neither
+     * is consulted for an absent issuer.
+     *
+     * <p>The default drops the flag. That is safe: {@link PeerHeaderValidator#verify} makes this
+     * refusal itself and never leaves it to what a chain answers.
+     */
+    default boolean verify(
+        byte[] rawConwayHeader,
+        byte[] epochNonce,
+        Ratio sigma,
+        boolean checkLeadership,
+        byte[] registeredVrfKeyHash,
+        boolean issuerAbsent) {
+      return verify(rawConwayHeader, epochNonce, sigma, checkLeadership, registeredVrfKeyHash);
+    }
+  }
+
+  /**
+   * The production {@link HeaderCrypto}: {@link HeaderValidator#verify} with the genesis Praos
+   * constants and the operator's VRF-key binding posture.
+   */
+  private record ValidatorCrypto(
+      Ratio activeSlotCoeff,
+      long slotsPerKesPeriod,
+      int maxKesEvolutions,
+      VrfKeyBinding vrfKeyBinding)
+      implements HeaderCrypto {
+
+    @Override
+    public boolean verify(
+        byte[] rawHeader,
+        byte[] epochNonce,
+        Ratio sigma,
+        boolean checkLeadership,
+        byte[] registeredVrfKeyHash) {
+      return verify(rawHeader, epochNonce, sigma, checkLeadership, registeredVrfKeyHash, false);
+    }
+
+    @Override
+    public boolean verify(
+        byte[] rawHeader,
+        byte[] epochNonce,
+        Ratio sigma,
+        boolean checkLeadership,
+        byte[] registeredVrfKeyHash,
+        boolean issuerAbsent) {
+      return HeaderValidator.verify(
+          rawHeader,
+          epochNonce,
+          sigma,
+          activeSlotCoeff,
+          slotsPerKesPeriod,
+          maxKesEvolutions,
+          checkLeadership,
+          registeredVrfKeyHash,
+          vrfKeyBinding,
+          issuerAbsent);
+    }
   }
 
   /** One admitted header's undo record: the pre-apply state to restore on rollback. */
@@ -136,6 +201,11 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
    *   <li><b>ENFORCE</b> — a failed threshold rejects the header. The pre-#156 / compiled default,
    *       unchanged by this rollout.
    * </ul>
+   *
+   * <p>The mode governs both stake-dependent rules alike: the threshold, and the refusal of an
+   * issuer that has no entry in a distribution in force and settled (upstream's {@code
+   * VRFKeyUnknown}; A2 made it a verdict, C26 a check of its own). ENFORCE refuses such a header,
+   * MONITOR reports it as a would-be reject and admits it, OFF does neither.
    */
   public enum LeadershipMode {
     OFF,
@@ -383,17 +453,7 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       byPool.put(HEX.formatHex(p.poolId()), p);
     }
     HeaderCrypto crypto =
-        (rawHeader, epochNonce, sigma, checkLeadership, registeredVrfKeyHash) ->
-            HeaderValidator.verify(
-                rawHeader,
-                epochNonce,
-                sigma,
-                activeSlotCoeff,
-                slotsPerKesPeriod,
-                maxKesEvolutions,
-                checkLeadership,
-                registeredVrfKeyHash,
-                vrfKeyBinding);
+        new ValidatorCrypto(activeSlotCoeff, slotsPerKesPeriod, maxKesEvolutions, vrfKeyBinding);
     return new PeerHeaderValidator(
         seedNonces,
         seedEpoch,
@@ -479,15 +539,14 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
 
     // Leadership (σ): prefer the live per-epoch distribution (maintained past the snapshot epoch,
     // G1b); fall back to the static snapshot distribution (snapshot epoch only) when unwired or
-    // unanswered for this epoch. An issuer absent from the in-force distribution has σ = 0 → the
-    // σ-independent crypto chain is verified with the evolved nonce.
+    // unanswered for this epoch.
     //
     // A2: availability and membership are tracked SEPARATELY. `stake == null` alone cannot decide
     // whether leadership is judgeable, because it means two different things: "there is no
     // distribution to judge against" (skip — see #149 below) and "there IS one, in force and
-    // settled, and this issuer is not in it" (a definite sigma = 0, i.e. a definite negative
-    // verdict). Collapsing the second into the first admitted headers that in-force zero stake
-    // should exclude.
+    // settled, and this issuer is not in it" (a definite negative verdict: upstream's
+    // VRFKeyUnknown, `issuerAbsent` below). Collapsing the second into the first admitted headers
+    // of issuers with no entry in the distribution.
     PoolDistribution.PoolStake stake = null;
     boolean distributionInForce = false;
     Optional<PoolDistribution> livePd =
@@ -517,11 +576,23 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
         liveDistribution.map(PoolDistributionSource::leadershipSettledEpoch).orElse(Long.MAX_VALUE);
     // A2: gate on the distribution being in force and settled, NOT on this issuer appearing in
     // it. The #149 posture is preserved exactly — an unavailable or unsettled distribution still
-    // skips — while a known-absent issuer is now judged, with the sigma = 0 assigned just below.
+    // skips — while a known-absent issuer is judged.
     boolean leadershipApplicable = distributionInForce && currentEpoch <= settledFrontier;
+    // C26: the lookup's own verdict. A distribution is in force and settled for this epoch and the
+    // issuer has no entry in it: upstream refuses such a header before it looks at the registered
+    // VRF key, the proof or the leader value (VRFKeyUnknown; praosVrfChecks, cardano-ledger
+    // a8202cd7f3 TPraos/Rules/Overlay.hs:203-206, and doValidateVRFSignature in Praos). It is
+    // decided here, by membership. It used to be left to the leader check, as "a stake of zero
+    // never leads", which is not the ledger's rule at f = 1: checkLeaderNatValue passes there
+    // without reading the stake (TPraos/BlockHeader.hs:381-388). The σ = 0 below is still what the
+    // chain is handed for such an issuer, but no verdict rests on it.
+    boolean issuerAbsent = leadershipApplicable && stake == null;
     Ratio sigma =
         stake != null ? Ratio.of(stake.stakeNumerator(), stake.stakeDenominator()) : Ratio.ZERO;
     boolean checkLeadership = leadershipMode == LeadershipMode.ENFORCE && leadershipApplicable;
+    // The same switch that decides whether the leader threshold refuses decides whether absence
+    // does: enforce refuses, monitor reports (below), off asserts neither.
+    boolean refuseAbsentIssuer = checkLeadership && issuerAbsent;
     // #202: bind the header's VRF key to the pool's registered one whenever we actually know it.
     // Independent of leadershipMode and of leadershipApplicable — a ground VRF key is a forgery in
     // OFF and MONITOR too, and refusing it carries none of #156's marginal-σ false-reject risk. A
@@ -533,7 +604,8 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
             nonces.epoch().value(),
             sigma,
             checkLeadership,
-            registeredVrfKeyHash);
+            registeredVrfKeyHash,
+            refuseAbsentIssuer);
 
     // #156 Gate 2: MONITOR evaluates exactly what ENFORCE would have decided — a second call with
     // checkLeadership=true through the SAME crypto chain, so the would-be verdict is bit-identical
@@ -543,27 +615,39 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // frontier — nothing to monitor, same gating ENFORCE itself would skip) or steps 1-3 already
     // failed (cryptoOk false ⇒ a real forgery, not a leadership question).
     if (leadershipMode == LeadershipMode.MONITOR && leadershipApplicable && cryptoOk) {
-      boolean wouldPass =
+      boolean chainWouldPass =
           // The binding already ran in the call above (cryptoOk): in enforce it passed, in monitor
           // it was counted and logged. Passing no hash here keeps a mismatch from being logged and
           // counted a second time; the leadership verdict (step 4) does not depend on it.
-          crypto.verify(header.rawHeader(), nonces.epoch().value(), sigma, true, null);
-      if (!wouldPass) {
+          crypto.verify(
+              header.rawHeader(), nonces.epoch().value(), sigma, true, null, issuerAbsent);
+      // C26: enforce refuses an absent issuer whatever the chain answers, so monitor reports it
+      // whatever the chain answers.
+      if (issuerAbsent || !chainWouldPass) {
         long srcEpoch =
             liveDistribution.map(PoolDistributionSource::currentEpoch).orElse(Long.MIN_VALUE);
         logMonitorWouldReject(
-            slot, issuerHex, sigma, header.vrfOutput(), srcEpoch, settledFrontier);
+            slot, issuerHex, sigma, header.vrfOutput(), srcEpoch, settledFrontier, issuerAbsent);
       }
     }
 
-    if (!opcertOk || !cryptoOk) {
+    if (!opcertOk || !cryptoOk || refuseAbsentIssuer) {
       // Attribute the crypto failure to the issuing pool (the header-layer peer identity) so it is
       // logged + counted regardless of the DIAG trace — the owner directive. The detail names the
-      // failed check: the operational-cert counter rule, or the KES/VRF/op-cert crypto chain.
-      String failed =
-          !opcertOk && !cryptoOk
-              ? "opcert-counter + crypto-chain"
-              : !opcertOk ? "opcert-counter (CONS-5)" : "KES/VRF/op-cert crypto chain";
+      // failed check: the operational-cert counter rule, the issuer's absence from the stake
+      // distribution, or the KES/VRF/op-cert crypto chain.
+      String failed;
+      if (refuseAbsentIssuer) {
+        // C26: named as such whatever the chain answered, so it is not read as a failed proof.
+        failed =
+            (opcertOk ? "" : "opcert-counter + ")
+                + "the stake distribution lookup (issuer absent, VRFKeyUnknown)";
+      } else {
+        failed =
+            !opcertOk && !cryptoOk
+                ? "opcert-counter + crypto-chain"
+                : !opcertOk ? "opcert-counter (CONS-5)" : "KES/VRF/op-cert crypto chain";
+      }
       violations.record(
           new ProtocolViolation(
               "issuer:" + issuerHex,
@@ -581,14 +665,15 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
             System.Logger.Level.WARNING,
             String.format(
                 "[hdr-diag] peer-validator REJECT slot %d issuer %s… counter %d (recorded m=%s):"
-                    + " opcertOk=%b cryptoOk=%b | σ=%s leadershipChecked=%b (snap=%s headerEpoch=%d"
-                    + " ledgerEpoch=%d settledFrontier=%d) η=%s…",
+                    + " opcertOk=%b cryptoOk=%b issuerAbsent=%b | σ=%s leadershipChecked=%b"
+                    + " (snap=%s headerEpoch=%d ledgerEpoch=%d settledFrontier=%d) η=%s…",
                 slot,
                 issuerHex.substring(0, Math.min(12, issuerHex.length())),
                 counter,
                 m == null ? "none" : Long.toString(m),
                 opcertOk,
                 cryptoOk,
+                issuerAbsent,
                 sigma,
                 checkLeadership,
                 snap,
@@ -641,19 +726,28 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
    *       one (a wrong pool, a wrong epoch's σ) by that one number;
    *   <li>which snapshot σ came from — {@code set} (the settled distribution) or {@code mark} (one
    *       epoch ahead) — plus the ledger's epoch and the #149 settled frontier, the three fields
-   *       that say whether the σ used was even the right one.
+   *       that say whether the σ used was even the right one;
+   *   <li>the {@code reason}: {@code issuer-absent} when the issuer has no entry in the
+   *       distribution (upstream's {@code VRFKeyUnknown}; the σ = 0 printed for it did not decide),
+   *       {@code leader-value} when a member's leader value is not below its threshold.
    * </ul>
    *
    * <p><b>Budgeted, because the same header arrives from every peer.</b> Each peer owns its own
    * validator, so one canonical header at one slot would otherwise log once per peer, and a
-   * systematic σ error puts a fixed fraction of ALL headers in the reject band — during the
-   * mainnet wedge that shape produced 446 769 log lines for a single slot. So: de-duplicate
-   * process-wide on (slot, issuer) and cap the rate, folding what is dropped into the next line's
-   * {@code suppressed} count. The counter {@link #monitorWouldRejectCount} is incremented
-   * unconditionally, so the EVIDENCE is never rate-limited — only the printing is.
+   * systematic σ error puts a fixed fraction of ALL headers in the reject band — during the mainnet
+   * wedge that shape produced 446 769 log lines for a single slot. So: de-duplicate process-wide on
+   * (slot, issuer) and cap the rate, folding what is dropped into the next line's {@code
+   * suppressed} count. The counter {@link #monitorWouldRejectCount} is incremented unconditionally,
+   * so the EVIDENCE is never rate-limited — only the printing is.
    */
   private void logMonitorWouldReject(
-      long slot, String issuerHex, Ratio sigma, byte[] vrfOutput, long srcEpoch, long frontier) {
+      long slot,
+      String issuerHex,
+      Ratio sigma,
+      byte[] vrfOutput,
+      long srcEpoch,
+      long frontier,
+      boolean issuerAbsent) {
     long n = monitorWouldRejectCount.incrementAndGet();
     if (!MONITOR_REPORTER.admit(slot, issuerHex)) {
       return;
@@ -672,8 +766,8 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
         String.format(
             "[peer-leadership monitor] WOULD-REJECT #%d slot %d issuer %s | σ=%s f=%s"
                 + " leaderValue=%s pos=%s threshold=%s excess=%s | η=%s snapshot=%s headerEpoch=%d"
-                + " ledgerEpoch=%d settledFrontier=%d suppressed=%d verdict=WOULD-REJECT (admitting"
-                + " anyway — Gate 2, #156)",
+                + " ledgerEpoch=%d settledFrontier=%d suppressed=%d reason=%s verdict=WOULD-REJECT"
+                + " (admitting anyway — Gate 2, #156)",
             n,
             slot,
             issuerHex,
@@ -688,7 +782,10 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
             currentEpoch,
             srcEpoch,
             frontier,
-            MONITOR_REPORTER.takeSuppressed()));
+            MONITOR_REPORTER.takeSuppressed(),
+            // C26: an absent issuer is refused by the lookup, not by the numbers before it (its
+            // σ = 0 and the threshold are printed for the join; they did not decide).
+            issuerAbsent ? "issuer-absent(VRFKeyUnknown)" : "leader-value(VRFLeaderValueTooBig)"));
   }
 
   /**
