@@ -3579,6 +3579,18 @@ public final class LedgerValidator implements AdmissionRules {
    * path is a chain split; so it stays open, exactly as the pool-registration carve-out above stays
    * open without a {@link CertState}.
    *
+   * <p><b>The one membership verdict that needs no population (A3).</b> CERTS applies certificates
+   * in order, and a deregistration removes the account ({@code Deleg.hs:243-275}, {@code
+   * unregisterConwayAccount}; {@code Shelley/Rules/Deleg.hs:309-321} before Conway). A credential
+   * an earlier certificate of the same transaction deregistered, and none registered since, is
+   * therefore absent whatever the population holds, and a second deregistration of it fails {@code
+   * StakeKeyNotRegisteredDELEG}. The same holds for a DRep ({@code GovCert.hs:234-245}, {@code
+   * ConwayDRepNotRegistered}). Judging the second certificate against the record from before the
+   * transaction refunded one deposit twice. The node also fails the decode of a Conway body that
+   * repeats an <em>equal</em> certificate, its certificates being an {@code OSet} ({@code
+   * Conway/TxBody.hs:130, :197-202}); {@code ConwayTx} does not apply that, and this rule does not
+   * rest on it: it holds however the two certificates are spelled.
+   *
    * <p><b>The cross-transaction refund rule (L-REFUND), in two tiers.</b> Leaving it wholly
    * unchecked was a value-conservation hole, not merely a missing rule — {@link
    * #requireValueConservation} credits {@code certs.explicitRefunds()} verbatim to the consumed
@@ -3865,6 +3877,11 @@ public final class LedgerValidator implements AdmissionRules {
     // deposit the earlier reg recorded. Mirrors shelleyTotalRefundsTxCerts' regCreds set (insert on
     // registration, delete on the matching deregistration).
     Set<Credential> registeredInTx = new HashSet<>();
+    // The stake credentials and DReps this transaction has deregistered and not registered again,
+    // in certificate order. The record from before the transaction no longer describes them: the
+    // earlier certificate removed the account and took its deposit (A3).
+    Set<Credential> unregisteredInTx = new HashSet<>();
+    Set<Credential> drepUnregisteredInTx = new HashSet<>();
     for (Cert c : tx.certificates().certs()) {
       switch (c) {
         case Cert.RegStaking r -> {
@@ -3872,15 +3889,30 @@ public final class LedgerValidator implements AdmissionRules {
             requireDeclaredDeposit(tx, r.deposit().getAsLong(), keyDeposit);
           }
           registeredInTx.add(r.stake());
+          unregisteredInTx.remove(r.stake());
         }
         case Cert.RegDeleg r -> {
           if (keyDeposit > 0) {
             requireDeclaredDeposit(tx, r.deposit(), keyDeposit);
           }
           registeredInTx.add(r.stake());
+          unregisteredInTx.remove(r.stake());
         }
         case Cert.UnRegStaking u -> {
           boolean registeredHere = registeredInTx.remove(u.stake());
+          if (!unregisteredInTx.add(u.stake())) {
+            // An earlier certificate of this transaction deregistered the credential and none
+            // registered it since, so its account is gone (Deleg.hs:243-275,
+            // unregisterConwayAccount then StakeKeyNotRegisteredDELEG; Shelley/Rules/Deleg.hs
+            // :309-321 before Conway). Upstream reports this ahead of any refund mismatch.
+            throw new ValidationException(
+                "deregistration of "
+                    + u.stake()
+                    + ", which an earlier certificate of this transaction already deregistered"
+                    + " (StakeKeyNotRegisteredDELEG) in tx "
+                    + id(tx),
+                new ConwayApplyTxErr.StakeKeyNotRegistered(wireCredential(u.stake())));
+          }
           if (keyDeposit > 0 && u.refund().isPresent()) {
             long refund = u.refund().getAsLong();
             if (registeredHere) {
@@ -3966,11 +3998,24 @@ public final class LedgerValidator implements AdmissionRules {
                     + id(tx));
           }
           drepRegisteredInTx.put(r.drep(), r.deposit());
+          drepUnregisteredInTx.remove(r.drep());
         }
         case Cert.UnRegDRep u -> {
           // AR4-01: unreg_drep_cert (tag 17) refund must equal the deposit the matching
           // registration recorded (GovCert.hs checkRegistrationAndDepositAgainstPaidDeposit).
           Long sameTx = drepRegisteredInTx.remove(u.drep());
+          if (!drepUnregisteredInTx.add(u.drep())) {
+            // The twin of the stake arm: an earlier unreg_drep_cert of this transaction deleted
+            // the DRep and no reg_drep_cert registered it since (GovCert.hs:234-245, `isJust
+            // mDRepState ?! ConwayDRepNotRegistered` after the earlier `Map.delete cred`).
+            throw new ValidationException(
+                "unreg_drep of "
+                    + u.drep()
+                    + ", which an earlier certificate of this transaction already deregistered"
+                    + " (ConwayDRepNotRegistered) in tx "
+                    + id(tx),
+                new ConwayApplyTxErr.DRepNotRegistered(wireCredential(u.drep())));
+          }
           if (sameTx != null) {
             if (u.refund() != sameTx) {
               throw new ValidationException(
