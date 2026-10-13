@@ -4925,7 +4925,7 @@ public final class MultiPeerFollower {
         // latched. On the #183 trusted deep re-anchor the depth is the shallow attempt's, measured
         // over the same fork point.
         rollbackAdoptedHeaderFormat(report.rollbackDepth());
-        observeAdoptedHeaderFormat(fragSnap.headers());
+        observeAdoptedHeaderFormat(committedHeaders(fragSnap.headers(), report));
         // FOLLOW-10: the eager winner-adopt (adoptEagerWinner) was removed — the committed chain
         // store + A1 sink already switched via the coordinator above, and the eager live-view swap
         // was never wired in production.
@@ -5093,7 +5093,7 @@ public final class MultiPeerFollower {
     // A-MED-14: this escape ABANDONS bean's own (higher) fork, so every adopt it observed on that
     // fork must be un-observed before the fresher branch's format is recorded.
     rollbackAdoptedHeaderFormat(report.rollbackDepth());
-    observeAdoptedHeaderFormat(fragSnap.headers());
+    observeAdoptedHeaderFormat(committedHeaders(fragSnap.headers(), report));
     long adoptedRun = adopted;
     chainDb
         .tip()
@@ -5480,6 +5480,25 @@ public final class MultiPeerFollower {
     }
     BlockHeader tip = adoptedHeaders.get(adoptedHeaders.size() - 1);
     detector.observe(tip.isDijkstra() && tip.hasLeiosHeaderExtension());
+  }
+
+  /**
+   * The part of {@code branch} the executor actually committed: a byte- or count-capped catch-up
+   * adopts only a leading chunk of the new suffix, so the canonical tip is the chunk's last header,
+   * not the fragment's. {@code suffixBlocks} is the branch length past the common ancestor and
+   * {@code chunkBlocks} the committed prefix of it. A report with no chunk (the already-on-chain
+   * no-op) leaves the whole branch, as before. Package-visible for tests.
+   */
+  static java.util.List<BlockHeader> committedHeaders(
+      java.util.List<BlockHeader> branch, ChainDbReorgExecutor.ExecReport report) {
+    if (report.suffixBlocks() <= 0 || report.chunkBlocks() <= 0) {
+      return branch;
+    }
+    int end = branch.size() - report.suffixBlocks() + report.chunkBlocks();
+    if (end <= 0 || end >= branch.size()) {
+      return branch;
+    }
+    return branch.subList(0, end);
   }
 
   /**
