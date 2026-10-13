@@ -272,8 +272,8 @@ public final class SnapshotLoader {
       // 16 prices = ex_unit_prices = [mem_price, step_price], each a tag-30 nonnegative_interval
       // (task #59: the cardanoscan priceMem/priceSteps — previously skipped, leaving them stubbed).
       r.readArrayHeader(); // [mem_price, step_price]
-      priceMem = readRational(r);
-      priceSteps = readRational(r);
+      priceMem = readBoundedRatio(r);
+      priceSteps = readBoundedRatio(r);
       r.readArrayHeader(); // 17 maxTxExUnits = [mem, steps]
       maxTxExUnitsMem = r.readUInt();
       maxTxExUnitsSteps = r.readUInt();
@@ -290,7 +290,7 @@ public final class SnapshotLoader {
       drepDeposit =
           r.readUInt(); // 28 dRepDeposit (AR4-01: needed to validate reg/unreg_drep certs)
       r.skipValue(); // 29 dRepActivity
-      refScriptCostPerByte = readRational(r); // 30
+      refScriptCostPerByte = readBoundedRatio(r); // 30
     }
     // RUL-81: a Dijkstra array continues past Conway's 31 fields in eraPParams order (cardano-
     // ledger 9edd1c66 Dijkstra/PParams.hs eraPParams; positional per Core/PParams.hs:198-203): 31
@@ -361,10 +361,40 @@ public final class SnapshotLoader {
       r.skipValue(); // 0..7 (minFees, sizes, deposits, EMax, nOpt is next)
     }
     long nOpt = r.readUInt(); // 8 nOpt (k)
-    Ratio a0 = readRational(r); // 9  pledge influence (a0)
-    Ratio rho = readRational(r); // 10 monetary expansion (rho)
-    Ratio tau = readRational(r); // 11 treasury cut (tau)
+    Ratio a0 = readBoundedRatio(r); // 9  pledge influence (a0)
+    Ratio rho = readBoundedRatio(r); // 10 monetary expansion (rho)
+    Ratio tau = readBoundedRatio(r); // 11 treasury cut (tau)
     return new RewardParams(rho, tau, a0, nOpt);
+  }
+
+  /**
+   * Read one bounded ratio of a protocol-parameter array ({@code NonNegativeInterval} or {@code
+   * UnitInterval}): tag 30 over a list of exactly two terms.
+   *
+   * <p>The array is either the ledger snapshot's, or the served one after an enacted {@code
+   * ParameterChange}, whose slot then holds the update's value byte for byte ({@link
+   * Enact#applyParameterChange}). So the ratio is in whatever spelling the ledger's decoder took:
+   * below decoder version 12 that is {@code Plain.decodeRationalWithTag} then {@code boundRational}
+   * ({@code libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:396-403, :419-428} at {@code
+   * a8202cd7f3}), which asserts tag 30, takes the list in either length form, reads each term with
+   * {@code decodeInteger} (either sign, or a bignum), fails a zero denominator and builds {@code n
+   * % d} ({@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Plain.hs:159-168, :180-188});
+   * the reduced terms must then each fit {@code Word64} ({@code BaseTypes.hs:349-361}). {@code
+   * 30([-1, -2])}, a pair of bignums and {@code 30([_ 1, 2])} are all one half. {@code
+   * cardano-ledger-conway-1.22.1.0} reads so at every decoder version ({@code BaseTypes.hs:380-387,
+   * :389-393, :333-345}); the pin narrows the terms to {@code Word64} from version 12 ({@code
+   * :419-428}), a subset. This is a re-reader of a value a verdict has already taken, so it reads
+   * the superset: {@link ConwayCbor#readRationalOfSignedTerms}, with the tag required as the
+   * decoder of this type requires it at every version.
+   *
+   * <p>The reader this replaces took unsigned 64-bit terms in a definite list only, narrowed to a
+   * signed {@code long}, under any tag and with the length of the list unread.
+   */
+  private static Ratio readBoundedRatio(CborReader r) {
+    if (r.peekMajorType() != 6) {
+      throw new IllegalStateException("a bounded ratio must carry tag 30");
+    }
+    return ConwayCbor.readRationalOfSignedTerms(r);
   }
 
   /** Read a CBOR tag-30 rational: {@code 30([numerator, denominator])}. */
