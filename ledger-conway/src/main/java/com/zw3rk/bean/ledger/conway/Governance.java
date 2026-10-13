@@ -23,6 +23,7 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.cbor.StrictCborReader.DuplicateKeyPolicy;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
@@ -326,9 +327,10 @@ public final class Governance {
    * 32-byte data hash, an exact record), refuses a {@code nil} proposal or constitution anchor
    * ({@code Procedures.hs:559-571, :1036-1046} at {@code a8202cd7f3}), reads the guardrail and
    * constitution script hashes as 28-byte {@code ScriptHash}es ({@code :932-946}) and bounds the
-   * hard-fork protocol version by the era's decoder version. {@link #LENIENT} is every other reader
-   * (the sigma and governance folds, the metadata archive, the ledger snapshot): it re-reads what
-   * the verdict has admitted, or stored data, so it takes the widest form of each field and never
+   * hard-fork protocol version by the era's decoder version. It refuses a voter written twice in
+   * {@code voting_procedures} ({@link #duplicateKeys}). {@link #LENIENT} is every other reader (the
+   * sigma and governance folds, the metadata archive, the ledger snapshot): it re-reads what the
+   * verdict has admitted, or stored data, so it takes the widest form of each field and never
    * throws on a value the verdict reader or a stock node could have stored.
    *
    * @param verdict true for the verdict reader
@@ -351,6 +353,18 @@ public final class Governance {
 
     ConwayCbor.AnchorUrl urlEncoding() {
       return verdict ? ConwayCbor.AnchorUrl.TEXT : ConwayCbor.AnchorUrl.TEXT_OR_BYTES;
+    }
+
+    /**
+     * A voter written twice in {@code voting_procedures}. The verdict reader refuses it: {@code
+     * decodeMapByKey} is {@code decodeMapLikeEnforceNoDuplicates} from decoder version 9, which
+     * fails when the map is smaller than the number of entries read ({@code
+     * Binary/Decoding/Decoder.hs:800-813, :824-846, :1033-1053} at {@code a8202cd7f3}), and 9 is
+     * the lowest version a body with this field is decoded at. The other readers keep the last
+     * entry, as before.
+     */
+    DuplicateKeyPolicy duplicateKeys() {
+      return verdict ? DuplicateKeyPolicy.REJECT : DuplicateKeyPolicy.ALLOW;
     }
   }
 
@@ -513,10 +527,21 @@ public final class Governance {
     Map<Voter, Map<GovActionId, Vote>> out = new LinkedHashMap<>();
     Map<Voter, Map<GovActionId, Cert.Anchor>> anchors = new LinkedHashMap<>();
     StrictCborReader sr = new StrictCborReader(r);
-    forEachMapEntry(
+    // Map Voter (Map GovActionId (VotingProcedure era)), read by decodeMapByKey
+    // (Procedures.hs:439-446): a voter written twice fails the decode, it does not replace the
+    // map read before (Rules#duplicateKeys).
+    StrictCborReader.forEachKeyedEntry(
         r,
-        () -> {
-          Voter voter = decodeVoter(r);
+        () -> decodeVoter(r),
+        rules.duplicateKeys(),
+        voter ->
+            new TxFieldRefused(
+                "voting_procedures names the voter "
+                    + voter.role()
+                    + " "
+                    + HexFormat.of().formatHex(voter.hash())
+                    + " twice (a Conway map enforces no duplicate keys)"),
+        voter -> {
           Map<GovActionId, Vote> votes = new LinkedHashMap<>();
           Map<GovActionId, Cert.Anchor> voterAnchors = new LinkedHashMap<>();
           forEachMapEntry(
