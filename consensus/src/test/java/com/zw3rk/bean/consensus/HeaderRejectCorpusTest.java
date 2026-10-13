@@ -132,9 +132,34 @@ final class HeaderRejectCorpusTest {
     RejectCorpus.expectReject(
         "header/wrong-epoch-nonce", () -> accepts(header, bytes(99, 32), Ratio.of(1, 1), maxKes));
 
-    // Leadership: a zero-relative-stake issuer never leads, even with sound crypto.
+    // Leadership: a zero-relative-stake issuer does not lead below f = 1, even with sound crypto
+    // (checkLeaderNatValue, cardano-ledger a8202cd7f3
+    // libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:389-392, :400). At f = 1 the
+    // ledger's leader value passes whatever the stake (:381-388, defect C26), so the vector is
+    // judged at the coefficient the public networks run.
     RejectCorpus.expectReject(
-        "header/sigma-zero-not-leader", () -> accepts(header, nonce, Ratio.ZERO, maxKes));
+        "header/sigma-zero-not-leader",
+        () ->
+            HeaderValidator.verify(
+                header, nonce, Ratio.ZERO, Ratio.of(1, 20), SLOTS_PER_KES_PERIOD, maxKes));
+
+    // Membership: an issuer with no entry in the stake distribution is refused by the lookup, at
+    // f = 1 too, where no leader value refuses (VRFKeyUnknown,
+    // libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Overlay.hs:203-206).
+    RejectCorpus.expectReject(
+        "header/issuer-absent-from-stake-distribution",
+        () ->
+            HeaderValidator.verify(
+                header,
+                nonce,
+                Ratio.ZERO,
+                Ratio.ONE,
+                SLOTS_PER_KES_PERIOD,
+                maxKes,
+                true,
+                null,
+                null,
+                true));
 
     // KES authorization: the opcert names kesVkey, but the header was signed by another KES key.
     Sum6Kes.SignKey impostor = Sum6Kes.genKey(bytes(50, Sum6Kes.SEED_SIZE));

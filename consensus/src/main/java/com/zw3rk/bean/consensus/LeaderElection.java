@@ -66,17 +66,30 @@ public final class LeaderElection {
 
   /**
    * Whether a pool of relative stake {@code sigma} leads with this {@code leaderValue}, under
-   * active-slot coefficient {@code f}. Since the leader probability is {@code p = 1 − (1 − f)^σ}, a
-   * zero-stake pool ({@code σ ≤ 0}) has {@code p = 0} and never leads — even at {@code f = 1};
-   * conversely {@code f = 1} with positive stake always leads ({@code p = 1}). The {@code σ ≤ 0}
-   * guard must therefore precede the {@code f = 1} shortcut.
+   * active-slot coefficient {@code f}. This is the ledger's {@code checkLeaderNatValue} and nothing
+   * more: it judges a leader <em>value</em> for a pool that is in the stake distribution, not
+   * whether the issuer is in the distribution at all.
+   *
+   * <p>At {@code f = 1} the logarithm {@code ln(1 − f)} is not defined, and the ledger lets the
+   * check succeed for every leader value without reading {@code σ} ({@code if activeSlotVal f ==
+   * maxBound then True}, cardano-ledger {@code a8202cd7f3} {@code
+   * libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:381-388}), a stake of zero
+   * included. The {@code f ≥ 1} shortcut therefore precedes the {@code σ ≤ 0} guard (defect C26).
+   * Below one the leader probability is {@code p = 1 − (1 − f)^σ}, so a pool with a stake of zero
+   * has {@code p = 0} and never leads: there {@code x = 0} and the ledger's comparison is {@code
+   * ABOVE} for every leader value ({@code :389-392}, {@code :400}).
+   *
+   * <p>A caller that has to refuse an issuer <em>absent</em> from the distribution (upstream's
+   * {@code VRFKeyUnknown}) does so itself, before it comes here: {@code σ = 0} is the stake of a
+   * member with no stake, and it is not a refusal at {@code f = 1}. {@code HeaderValidator.verify}
+   * takes that verdict as {@code issuerAbsent}.
    */
   public static boolean isLeader(BigInteger leaderValue, Ratio sigma, Ratio f) {
-    if (sigma.compareTo(Ratio.ZERO) <= 0) {
-      return false;
-    }
     if (f.compareTo(Ratio.ONE) >= 0) {
       return true;
+    }
+    if (sigma.compareTo(Ratio.ZERO) <= 0) {
+      return false;
     }
     // c = ln(1 − f) < 0. Safe because f < 1 (enforced by the f ≥ 1 early return above).
     // x = −(σ·c) > 0 (σ > 0 enforced by the σ ≤ 0 early return above). The order matters: the
@@ -102,17 +115,17 @@ public final class LeaderElection {
    * un-materialised {@code e^x} against {@code recipQ} via the early-exiting {@link
    * NonIntegral#taylorExpCmp}. This exists solely so a monitor-mode would-be-reject log can show a
    * human the actual threshold a leader value missed (and by how much), without attaching a
-   * debugger. Mirrors {@link #isLeader}'s exact shortcut precedence — {@code σ ≤ 0} checked
-   * <b>before</b> {@code f ≥ 1} (a zero-stake pool never leads even at {@code f = 1}, the
-   * degenerate {@code 0^0} corner {@link #isLeader}'s own javadoc calls out) — so the two never
-   * disagree at either boundary.
+   * debugger. Mirrors {@link #isLeader}'s exact shortcut precedence — {@code f ≥ 1} checked
+   * <b>before</b> {@code σ ≤ 0} (at {@code f = 1} the ledger's check succeeds for every leader
+   * value whatever the stake, the corner {@link #isLeader}'s own javadoc calls out) — so the two
+   * never disagree at either boundary.
    */
   public static FixedPoint leaderProbability(Ratio sigma, Ratio f) {
+    if (f.compareTo(Ratio.ONE) >= 0) {
+      return FixedPoint.ONE; // the check always succeeds at f = 1, whatever σ
+    }
     if (sigma.compareTo(Ratio.ZERO) <= 0) {
       return FixedPoint.ZERO;
-    }
-    if (f.compareTo(Ratio.ONE) >= 0) {
-      return FixedPoint.ONE; // (1−f)^σ = 0^σ = 0 for f=1, σ>0; p = 1−0 = 1
     }
     FixedPoint lnOneMinusF =
         NonIntegral.ln(

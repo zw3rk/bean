@@ -83,10 +83,30 @@ final class HeaderValidatorTest {
             header, bytes(99, 32), Ratio.of(1, 1), Ratio.ONE, SLOTS_PER_KES_PERIOD),
         "a header checked against the wrong nonce is rejected");
 
-    // Zero relative stake: leadership fails even though the crypto is sound.
+    // Zero relative stake: leadership fails even though the crypto is sound. That is the leader
+    // value's verdict below f = 1 only (checkLeaderNatValue, cardano-ledger a8202cd7f3
+    // libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:389-392, :400); at f = 1 it
+    // passes whatever the stake (:381-388, defect C26).
     assertFalse(
-        HeaderValidator.verify(header, nonce, Ratio.ZERO, Ratio.ONE, SLOTS_PER_KES_PERIOD),
-        "a zero-stake issuer does not lead");
+        HeaderValidator.verify(header, nonce, Ratio.ZERO, Ratio.of(1, 20), SLOTS_PER_KES_PERIOD),
+        "a zero-stake issuer does not lead below f = 1");
+
+    // An issuer that is not in the stake distribution at all: refused by the lookup, at f = 1 too,
+    // where no leader value refuses (VRFKeyUnknown,
+    // libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Overlay.hs:203-206).
+    assertFalse(
+        HeaderValidator.verify(
+            header,
+            nonce,
+            Ratio.ZERO,
+            Ratio.ONE,
+            SLOTS_PER_KES_PERIOD,
+            Sum6Kes.PERIODS,
+            true,
+            null,
+            null,
+            true),
+        "an issuer absent from the stake distribution is refused");
 
     // The opcert authorizes `kesVkey`, but the header was signed with another KES key.
     Sum6Kes.SignKey impostor = Sum6Kes.genKey(bytes(50, Sum6Kes.SEED_SIZE));

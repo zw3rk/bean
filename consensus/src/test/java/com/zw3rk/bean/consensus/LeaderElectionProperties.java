@@ -28,9 +28,13 @@ import net.jqwik.api.constraints.IntRange;
 /**
  * Property laws for the Praos leadership threshold {@code p = 1 − (1 − f)^σ}, exercised across the
  * whole input space rather than at hand-picked points. These pin the monotonicities the threshold
- * must obey and the boundary guards — including the {@code σ = 0} corner whose mis-ordering
- * (against the {@code f = 1} shortcut) was a real bug: a property over all {@code f} catches that
- * class directly, where a single example might not.
+ * must obey and the boundary guards — including the {@code σ = 0} corner, where the order of the
+ * two shortcuts decides the verdict: below {@code f = 1} a zero stake never leads, at {@code f = 1}
+ * the ledger's check succeeds whatever the stake ({@code checkLeaderNatValue}, cardano-ledger
+ * {@code a8202cd7f3} {@code
+ * libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:381-388}; defect C26). The
+ * ledger's own property, "With a stake of 0, cannot lead", draws {@code f} below one ({@code
+ * eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:153-155}).
  */
 class LeaderElectionProperties {
 
@@ -40,11 +44,17 @@ class LeaderElectionProperties {
     return Arbitraries.bytes().array(byte[].class).ofSize(32).map(b -> new BigInteger(1, b));
   }
 
-  /** A zero-stake pool never leads — for ANY leader value and ANY coefficient, including f = 1. */
+  /** A zero-stake pool never leads — for ANY leader value and ANY coefficient below one. */
   @Property
   boolean zeroStakeNeverLeads(
-      @ForAll("leaderValues") BigInteger value, @ForAll @IntRange(min = 1, max = 20) int fNum) {
+      @ForAll("leaderValues") BigInteger value, @ForAll @IntRange(min = 1, max = 19) int fNum) {
     return !LeaderElection.isLeader(value, Ratio.ZERO, Ratio.of(fNum, 20));
+  }
+
+  /** With f = 1 the ledger's check succeeds without reading σ, so a zero-stake pool leads too. */
+  @Property
+  boolean fullCoefficientLeadsEvenWithZeroStake(@ForAll("leaderValues") BigInteger value) {
+    return LeaderElection.isLeader(value, Ratio.ZERO, Ratio.ONE);
   }
 
   /** With f = 1 and any positive stake the probability is 1, so the pool always leads. */

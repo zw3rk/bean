@@ -61,11 +61,15 @@ final class LeaderElectionTest {
     assertFalse(
         LeaderElection.isLeader(BigInteger.ZERO, Ratio.ZERO, Ratio.of(1, 2)),
         "zero stake never leads");
-    // The degenerate corner where both shortcuts apply: p = 1 − (1 − f)^σ = 0 at σ = 0 for ANY f,
-    // so a zero-stake pool must not lead even at f = 1. The σ ≤ 0 guard must win over f ≥ 1.
-    assertFalse(
+    // The degenerate corner where both shortcuts apply. ln(1 − f) is not defined at f = 1, and the
+    // ledger lets the check succeed there without reading σ (checkLeaderNatValue, cardano-ledger
+    // a8202cd7f3 libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:381-388), so the
+    // f ≥ 1 shortcut wins over σ ≤ 0 (defect C26). This is the verdict for a pool that is in the
+    // stake distribution with a stake of zero; an issuer that is not in it is refused by the
+    // lookup, not here (HeaderValidatorAbsentIssuerTest).
+    assertTrue(
         LeaderElection.isLeader(BigInteger.ZERO, Ratio.ZERO, Ratio.ONE),
-        "zero stake never leads, even at f = 1");
+        "f = 1 leads whatever the stake, zero included");
   }
 
   @Test
@@ -110,13 +114,15 @@ final class LeaderElectionTest {
   }
 
   @Test
-  void leaderProbabilityIsZeroAtZeroStakeForAnyCoefficient() {
+  void leaderProbabilityAtZeroStakeFollowsTheVerdict() {
     // Mirrors isLeader's σ ≤ 0 shortcut (never leads) — the general formula agrees without needing
     // one: p = 1 - (1-f)^0 = 0.
     assertEquals(
         0, LeaderElection.leaderProbability(Ratio.ZERO, Ratio.of(1, 2)).compareTo(FixedPoint.ZERO));
+    // At f = 1 the f ≥ 1 shortcut comes first, as in isLeader: the ledger's check succeeds there
+    // whatever the stake (TPraos/BlockHeader.hs:381-388 at a8202cd7f3), so p = 1 (defect C26).
     assertEquals(
-        0, LeaderElection.leaderProbability(Ratio.ZERO, Ratio.ONE).compareTo(FixedPoint.ZERO));
+        0, LeaderElection.leaderProbability(Ratio.ZERO, Ratio.ONE).compareTo(FixedPoint.ONE));
   }
 
   @Test
