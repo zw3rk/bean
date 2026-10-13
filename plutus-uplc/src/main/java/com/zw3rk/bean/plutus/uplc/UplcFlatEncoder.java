@@ -251,10 +251,17 @@ public final class UplcFlatEncoder {
       case UplcAst.Const.Bls12_381_G2_Element ignored -> tags.add(10);
       case UplcAst.Const.Bls12_381_MlResult ignored -> tags.add(11);
       case UplcAst.Const.ValueValue ignored -> tags.add(13);
-      case UplcAst.Const.ProtoList(var _, var elems) -> {
+      case UplcAst.Const.ProtoList(var elementType, var elems) -> {
         tags.add(7);
         tags.add(5);
-        buildTypeTags(elementOf(elems), tags);
+        // The list's own element type, which an empty list has too: written as a list of
+        // integers, `(con (list data) [])` would come back from flat as another type. Only a list
+        // built without one falls back to its first element.
+        if (elementType != null) {
+          typeTags(elementType, tags);
+        } else {
+          buildTypeTags(elementOf(elems), tags);
+        }
       }
       case UplcAst.Const.ProtoArray(var elems) -> {
         tags.add(7);
@@ -271,8 +278,46 @@ public final class UplcFlatEncoder {
     }
   }
 
+  /** The tags of a constant type: the inverse of {@link UplcFlatDecoder}'s type decoding. */
+  private static void typeTags(UplcAst.Type type, List<Integer> tags) {
+    switch (type) {
+      case UplcAst.Type.Ground ground ->
+          tags.add(
+              switch (ground) {
+                case INTEGER -> 0;
+                case BYTESTRING -> 1;
+                case STRING -> 2;
+                case UNIT -> 3;
+                case BOOL -> 4;
+                case DATA -> 8;
+                case BLS12_381_G1_ELEMENT -> 9;
+                case BLS12_381_G2_ELEMENT -> 10;
+                case BLS12_381_ML_RESULT -> 11;
+                case VALUE -> 13;
+              });
+      case UplcAst.Type.ListOf(var element) -> {
+        tags.add(7);
+        tags.add(5);
+        typeTags(element, tags);
+      }
+      case UplcAst.Type.ArrayOf(var element) -> {
+        tags.add(7);
+        tags.add(12);
+        typeTags(element, tags);
+      }
+      case UplcAst.Type.PairOf(var first, var second) -> {
+        tags.add(7);
+        tags.add(7);
+        tags.add(6);
+        typeTags(first, tags);
+        typeTags(second, tags);
+      }
+    }
+  }
+
   /**
-   * A representative element to read the (uniform) element type from; INTEGER for an empty list.
+   * A representative element to read the (uniform) element type from; INTEGER for an empty array,
+   * and for an empty list that has no element type.
    */
   private static UplcAst.Const elementOf(List<UplcAst.Const> elems) {
     return elems.isEmpty() ? new UplcAst.Const.IntegerValue(BigInteger.ZERO) : elems.get(0);

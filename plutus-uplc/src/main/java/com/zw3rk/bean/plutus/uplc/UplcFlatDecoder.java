@@ -465,36 +465,18 @@ public final class UplcFlatDecoder {
 
   // ---- Constant -------------------------------------------------------------
 
-  // The constant-type tag-tree (the Plutus flat encoding of a `DefaultUni`):
-  // a constant is the type, encoded as a list of 4-bit tags (a pre-order
-  // traversal where tag 7 = type application), followed by the value.
-  private sealed interface CType {}
-
-  private enum Prim implements CType {
-    INTEGER,
-    BYTESTRING,
-    STRING,
-    UNIT,
-    BOOL,
-    DATA,
-    G1,
-    G2,
-    MLRESULT,
-    VALUE
-  }
-
-  private record ListT(CType elem) implements CType {}
-
-  private record ArrayT(CType elem) implements CType {}
-
-  private record PairT(CType a, CType b) implements CType {}
+  // A constant is its type (the Plutus flat encoding of a `DefaultUni`: a list of 4-bit tags, a
+  // pre-order traversal where tag 7 = type application) followed by the value. The type is kept:
+  // a list constant carries its element type (UplcAst.Const.ProtoList), as upstream keeps the
+  // decoded type with the value (`Some (ValueOf uni x)`, plutus-core
+  // PlutusCore/FlatInstances.hs:153-161 at 1.67.0.0), so that `mkCons` can check its head.
 
   private static UplcAst.Const decodeConstant(FlatReader r) {
     return decodeConstValue(r, decodeConstType(r));
   }
 
   /** Decode the constant type: a flat list (1-prefixed elements, 0-terminated) of 4-bit tags. */
-  private static CType decodeConstType(FlatReader r) {
+  private static UplcAst.Type decodeConstType(FlatReader r) {
     List<Integer> tags = new ArrayList<>();
     while (r.readBit() == 1) {
       // Bound the constant-type tag list (and hence parseConstType's recursion depth): no real
@@ -513,7 +495,7 @@ public final class UplcFlatDecoder {
               + r.protocolMajor);
     }
     int[] pos = {0};
-    CType t = parseConstType(tags, pos);
+    UplcAst.Type t = parseConstType(tags, pos);
     if (pos[0] != tags.size()) {
       throw new IllegalArgumentException("flat: trailing constant type tags");
     }
@@ -521,34 +503,34 @@ public final class UplcFlatDecoder {
   }
 
   /** Parse one type from the pre-order 4-bit tag list. Tag 7 is type application. */
-  private static CType parseConstType(List<Integer> tags, int[] pos) {
+  private static UplcAst.Type parseConstType(List<Integer> tags, int[] pos) {
     if (pos[0] >= tags.size()) {
       throw new IllegalArgumentException("flat: truncated constant type");
     }
     int tag = tags.get(pos[0]++);
     return switch (tag) {
-      case 0 -> Prim.INTEGER;
-      case 1 -> Prim.BYTESTRING;
-      case 2 -> Prim.STRING;
-      case 3 -> Prim.UNIT;
-      case 4 -> Prim.BOOL;
-      case 8 -> Prim.DATA;
-      case 9 -> Prim.G1;
-      case 10 -> Prim.G2;
-      case 11 -> Prim.MLRESULT;
-      case 13 -> Prim.VALUE; // CIP-153 (provisional tag; absent from the V1/V2 corpus)
+      case 0 -> UplcAst.Type.INTEGER;
+      case 1 -> UplcAst.Type.BYTESTRING;
+      case 2 -> UplcAst.Type.STRING;
+      case 3 -> UplcAst.Type.UNIT;
+      case 4 -> UplcAst.Type.BOOL;
+      case 8 -> UplcAst.Type.DATA;
+      case 9 -> UplcAst.Type.BLS12_381_G1_ELEMENT;
+      case 10 -> UplcAst.Type.BLS12_381_G2_ELEMENT;
+      case 11 -> UplcAst.Type.BLS12_381_ML_RESULT;
+      case 13 -> UplcAst.Type.VALUE; // CIP-153 (provisional tag; absent from the V1/V2 corpus)
       case 7 -> { // type application: (list a) = [7,5,a]; (pair a b) = [7,7,6,a,b]; (array a) =
         // [7,12,a]
         int ctor = tags.get(pos[0]++);
         yield switch (ctor) {
-          case 5 -> new ListT(parseConstType(tags, pos));
-          case 12 -> new ArrayT(parseConstType(tags, pos));
+          case 5 -> new UplcAst.Type.ListOf(parseConstType(tags, pos));
+          case 12 -> new UplcAst.Type.ArrayOf(parseConstType(tags, pos));
           case 7 -> {
             int pairTag = tags.get(pos[0]++);
             if (pairTag != 6) {
               throw new IllegalArgumentException("flat: expected pair tag 6 but got " + pairTag);
             }
-            yield new PairT(parseConstType(tags, pos), parseConstType(tags, pos));
+            yield new UplcAst.Type.PairOf(parseConstType(tags, pos), parseConstType(tags, pos));
           }
           default ->
               throw new IllegalArgumentException("flat: unexpected type-application tag " + ctor);
@@ -559,10 +541,10 @@ public final class UplcFlatDecoder {
   }
 
   /** Decode a constant value given its (already-decoded) type. */
-  private static UplcAst.Const decodeConstValue(FlatReader r, CType type) {
+  private static UplcAst.Const decodeConstValue(FlatReader r, UplcAst.Type type) {
     return switch (type) {
-      case Prim p ->
-          switch (p) {
+      case UplcAst.Type.Ground ground ->
+          switch (ground) {
             case INTEGER -> new UplcAst.Const.IntegerValue(decodeZigzag(r));
             case BYTESTRING -> new UplcAst.Const.ByteStringValue(readChunkedBytes(r));
             case STRING -> new UplcAst.Const.StringValue(utf8(readChunkedBytes(r)));
@@ -584,26 +566,28 @@ public final class UplcFlatDecoder {
             // not supported'").
             // On-chain, BLS group elements and pairing results can only arise via builtins
             // (e.g. bls12_381_G*_uncompress), never as flat-encoded literals.
-            case G1 ->
+            case BLS12_381_G1_ELEMENT ->
                 throw new IllegalArgumentException(
                     "flat: decoding BLS12-381 G1 constants is not supported");
-            case G2 ->
+            case BLS12_381_G2_ELEMENT ->
                 throw new IllegalArgumentException(
                     "flat: decoding BLS12-381 G2 constants is not supported");
-            case MLRESULT ->
+            case BLS12_381_ML_RESULT ->
                 throw new IllegalArgumentException(
                     "flat: decoding BLS12-381 MlResult constants is not supported");
             case VALUE -> valueFromProtoList(decodeConstant(r)); // nested list-of-pairs constant
           };
-      case ListT(var elem) -> new UplcAst.Const.ProtoList(decodeConstList(r, elem));
-      case ArrayT(var elem) -> new UplcAst.Const.ProtoArray(decodeConstList(r, elem));
-      case PairT(var a, var b) ->
+      // The list keeps the element type it was decoded with, also when it has no elements.
+      case UplcAst.Type.ListOf(var elem) ->
+          new UplcAst.Const.ProtoList(elem, decodeConstList(r, elem));
+      case UplcAst.Type.ArrayOf(var elem) -> new UplcAst.Const.ProtoArray(decodeConstList(r, elem));
+      case UplcAst.Type.PairOf(var a, var b) ->
           new UplcAst.Const.ProtoPair(decodeConstValue(r, a), decodeConstValue(r, b));
     };
   }
 
   /** Decode a flat list of constants of the given element type (1-prefixed, 0-terminated). */
-  private static List<UplcAst.Const> decodeConstList(FlatReader r, CType elem) {
+  private static List<UplcAst.Const> decodeConstList(FlatReader r, UplcAst.Type elem) {
     List<UplcAst.Const> elems = new ArrayList<>();
     while (r.readBit() == 1) {
       elems.add(decodeConstValue(r, elem));

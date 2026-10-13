@@ -140,23 +140,31 @@ final class BuiltinData {
     return new UplcAst.Const.DataValue(cbor);
   }
 
+  // unConstrData : data -> pair integer (list data), unMapData : data -> list (pair data data) and
+  // unListData : data -> list data. The codec hands back lists without an element type; the type
+  // is the builtin's (upstream `UnConstrData`, `UnMapData`, `UnListData`, plutus-core
+  // PlutusCore/Default/Builtins.hs:1783-1815 at 1.67.0.0), and the result carries it so that a
+  // later `mkCons` checks its head against it.
   static UplcAst.Const unConstrData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("unConstrData"), args, 1);
     byte[] cbor = Builtins.getData(args, 0, "unConstrData");
     var pair = BuiltinCbor.decodeCborConstr(cbor);
-    return pair;
+    var fields = (UplcAst.Const.ProtoList) pair.snd();
+    return new UplcAst.Const.ProtoPair(
+        pair.fst(), new UplcAst.Const.ProtoList(UplcAst.Type.DATA, fields.elements()));
   }
 
   static UplcAst.Const unMapData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("unMapData"), args, 1);
     byte[] cbor = Builtins.getData(args, 0, "unMapData");
-    return BuiltinCbor.decodeCborMap(cbor);
+    return new UplcAst.Const.ProtoList(PAIR_OF_DATA, BuiltinCbor.decodeCborMap(cbor).elements());
   }
 
   static UplcAst.Const unListData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("unListData"), args, 1);
     byte[] cbor = Builtins.getData(args, 0, "unListData");
-    return BuiltinCbor.decodeCborList(cbor);
+    return new UplcAst.Const.ProtoList(
+        UplcAst.Type.DATA, BuiltinCbor.decodeCborList(cbor).elements());
   }
 
   static UplcAst.Const equalsData(List<UplcAst.Const> args) {
@@ -215,6 +223,10 @@ final class BuiltinData {
     return new UplcAst.Const.ProtoPair(fst, snd);
   }
 
+  /** {@code pair data data}: the element type of {@code mkNilPairData} and {@code unMapData}. */
+  private static final UplcAst.Type PAIR_OF_DATA =
+      new UplcAst.Type.PairOf(UplcAst.Type.DATA, UplcAst.Type.DATA);
+
   // mkNilData : () -> list data   and   mkNilPairData : () -> list (pair data data)
   // both yield an EMPTY LIST (not a Data value). The list is tagged with its
   // element type so that a later `mkCons` unlifts its head as that type — consing
@@ -229,7 +241,7 @@ final class BuiltinData {
   static UplcAst.Const mkNilPairData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("mkNilPairData"), args, 1);
     Builtins.getUnit(args, 0, "mkNilPairData");
-    return new UplcAst.Const.ProtoList(UplcAst.Type.PAIR, List.of());
+    return new UplcAst.Const.ProtoList(PAIR_OF_DATA, List.of());
   }
 
   private static UplcAst.Const.DataValue getDataValue(

@@ -837,7 +837,122 @@ public final class UplcParser {
         throw error("expected value but got " + current.type);
       }
       expect(TokenType.RPAREN);
-      return new UplcAst.Term.Constant(value);
+      return new UplcAst.Term.Constant(ofType(value, constantType(compoundType)));
+    }
+
+    /**
+     * The literal as a constant of its annotated type. The literal grammar reads every {@code [ …
+     * ]} as a list without an element type, so the type has to come from the annotation: a list
+     * takes its element type (an empty one too), a {@code [ … ]} under an array type is an array, a
+     * bytestring under a BLS12-381 element type is that group element, and the parts of a compound
+     * literal take the parts of the type. The flat decoder builds exactly these constants from the
+     * type a script carries, and {@code mkCons} checks its head against a list's element type. A
+     * {@code null} type (an annotation this parser does not know) or a literal of another shape
+     * than its type is left as read.
+     */
+    private UplcAst.Const ofType(UplcAst.Const value, UplcAst.Type type) {
+      return switch (type) {
+        case UplcAst.Type.ListOf(var element) when value instanceof UplcAst.Const.ProtoList list ->
+            new UplcAst.Const.ProtoList(element, ofType(list.elements(), element));
+        case UplcAst.Type.ArrayOf(var element) when value instanceof UplcAst.Const.ProtoList list ->
+            new UplcAst.Const.ProtoArray(ofType(list.elements(), element));
+        case UplcAst.Type.ArrayOf(var element)
+            when value instanceof UplcAst.Const.ProtoArray array ->
+            new UplcAst.Const.ProtoArray(ofType(array.elements(), element));
+        case UplcAst.Type.PairOf(var first, var second)
+            when value instanceof UplcAst.Const.ProtoPair pair ->
+            new UplcAst.Const.ProtoPair(ofType(pair.fst(), first), ofType(pair.snd(), second));
+        case UplcAst.Type.Ground ground
+            when ground == UplcAst.Type.BLS12_381_G1_ELEMENT
+                && value instanceof UplcAst.Const.ByteStringValue bytes ->
+            UplcBlsLiterals.g1Literal(bytes.bytes(), this::error);
+        case UplcAst.Type.Ground ground
+            when ground == UplcAst.Type.BLS12_381_G2_ELEMENT
+                && value instanceof UplcAst.Const.ByteStringValue bytes ->
+            UplcBlsLiterals.g2Literal(bytes.bytes(), this::error);
+        case null, default -> value;
+      };
+    }
+
+    private List<UplcAst.Const> ofType(List<UplcAst.Const> values, UplcAst.Type type) {
+      List<UplcAst.Const> typed = new ArrayList<>(values.size());
+      for (UplcAst.Const value : values) {
+        typed.add(ofType(value, type));
+      }
+      return typed;
+    }
+
+    private static final java.util.regex.Pattern TYPE_TOKEN =
+        java.util.regex.Pattern.compile("[()]|[^()\\s]+");
+
+    /**
+     * The type a compound annotation names, e.g. {@code list (pair data data)} (the text {@link
+     * #parseCompoundTypeAnnotation} returns), or {@code null} if it is not a type this parser
+     * knows.
+     */
+    private static UplcAst.Type constantType(String annotation) {
+      var tokens = new java.util.ArrayDeque<String>();
+      var matcher = TYPE_TOKEN.matcher(annotation == null ? "" : annotation);
+      while (matcher.find()) {
+        tokens.add(matcher.group());
+      }
+      UplcAst.Type type = appliedType(tokens);
+      return tokens.isEmpty() ? type : null;
+    }
+
+    /** {@code list a}, {@code array a}, {@code pair a b}, or the name of a type. */
+    private static UplcAst.Type appliedType(java.util.Deque<String> tokens) {
+      String head = tokens.poll();
+      if (head == null) {
+        return null;
+      }
+      switch (head) {
+        case "list" -> {
+          UplcAst.Type element = typeArgument(tokens);
+          return element == null ? null : new UplcAst.Type.ListOf(element);
+        }
+        case "array" -> {
+          UplcAst.Type element = typeArgument(tokens);
+          return element == null ? null : new UplcAst.Type.ArrayOf(element);
+        }
+        case "pair" -> {
+          UplcAst.Type first = typeArgument(tokens);
+          UplcAst.Type second = typeArgument(tokens);
+          return first == null || second == null ? null : new UplcAst.Type.PairOf(first, second);
+        }
+        default -> {
+          return namedType(head);
+        }
+      }
+    }
+
+    /** A type in argument position: a name, or an applied type in parentheses. */
+    private static UplcAst.Type typeArgument(java.util.Deque<String> tokens) {
+      String next = tokens.poll();
+      if (next == null) {
+        return null;
+      }
+      if (!next.equals("(")) {
+        return namedType(next);
+      }
+      UplcAst.Type type = appliedType(tokens);
+      return ")".equals(tokens.poll()) ? type : null;
+    }
+
+    private static UplcAst.Type namedType(String name) {
+      return switch (name) {
+        case "integer" -> UplcAst.Type.INTEGER;
+        case "bytestring" -> UplcAst.Type.BYTESTRING;
+        case "string" -> UplcAst.Type.STRING;
+        case "unit" -> UplcAst.Type.UNIT;
+        case "bool" -> UplcAst.Type.BOOL;
+        case "data" -> UplcAst.Type.DATA;
+        case "bls12_381_G1_element" -> UplcAst.Type.BLS12_381_G1_ELEMENT;
+        case "bls12_381_G2_element" -> UplcAst.Type.BLS12_381_G2_ELEMENT;
+        case "bls12_381_mlresult", "bls12_381_MlResult" -> UplcAst.Type.BLS12_381_ML_RESULT;
+        case "value" -> UplcAst.Type.VALUE;
+        default -> null;
+      };
     }
 
     /**

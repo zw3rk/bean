@@ -496,21 +496,17 @@ public final class Builtins {
     checkArgCount(builtinName("mkCons"), args, 2);
     var head = args.get(0);
     var tail = getProtoList(args, 1, "mkCons");
-    // mkCons unlifts its head AS the list's element type. We enforce this only
-    // when the list's element type is *explicitly* known — i.e. an empty typed
-    // list from mkNilData/mkNilPairData (DATA / PAIR), where there is no head to
-    // infer from. We deliberately do NOT infer the type from existing elements:
-    // bean parses some literals inconsistently (e.g. `(con (list
-    // bls12_381_G2_element) [0x..])` elements decode as bytestrings while a
-    // standalone G2 literal is a typed element), so inference would raise false
-    // mismatches. A head whose coarse type is unknown (null) is also left
-    // permissive.
+    // The head must be of the list's element type. Upstream compares the head's type tag with the
+    // list's using the structural `geq` and fails the builtin when they differ (`MkCons`,
+    // plutus-core PlutusCore/Default/Builtins.hs:1672-1690 and Universe.hs:207-273 at 1.67.0.0),
+    // whatever made the list: a constant of the script, a builtin, a `case`. Every such list
+    // carries its element type (see UplcAst.Const.ProtoList), so all of them are checked. Only a
+    // list built in Java without one (null) is not: no script reaches it.
     UplcAst.Type listType = tail.elementType();
-    UplcAst.Type headType = typeOf(head);
-    if (listType != null && headType != null && headType != listType) {
+    if (listType != null && !isOfType(head, listType)) {
       throw new IllegalArgumentException(
           "mkCons: element type mismatch — cannot cons "
-              + headType
+              + describeType(head, UplcAst.Type.PRINTED_DEPTH)
               + " onto a list of "
               + listType);
     }
@@ -521,21 +517,76 @@ public final class Builtins {
   }
 
   /**
-   * The coarse {@link UplcAst.Type} of a constant, for {@code mkCons} element-type checking.
-   * Returns {@code null} for types not represented in {@link UplcAst.Type} (Array, BLS elements,
-   * Value) so the check stays permissive rather than wrong.
+   * Whether the constant {@code c} is of type {@code type}, compared structurally: a pair by both
+   * of its components, a list by its element type.
+   *
+   * <p>Two constants do not record their whole type, and for those the answer is {@code true}
+   * wherever the missing part would decide: a list built in Java without an element type, and an
+   * empty array (an array's element type is read off its first element). The check then accepts
+   * rather than refuses a head the reference evaluator may accept.
    */
-  private static UplcAst.Type typeOf(UplcAst.Const c) {
+  private static boolean isOfType(UplcAst.Const c, UplcAst.Type type) {
+    return switch (type) {
+      case UplcAst.Type.Ground ground ->
+          switch (ground) {
+            case INTEGER -> c instanceof UplcAst.Const.IntegerValue;
+            case BYTESTRING -> c instanceof UplcAst.Const.ByteStringValue;
+            case STRING -> c instanceof UplcAst.Const.StringValue;
+            case UNIT -> c instanceof UplcAst.Const.UnitValue;
+            case BOOL -> c instanceof UplcAst.Const.BoolValue;
+            case DATA -> c instanceof UplcAst.Const.DataValue;
+            case BLS12_381_G1_ELEMENT -> c instanceof UplcAst.Const.Bls12_381_G1_Element;
+            case BLS12_381_G2_ELEMENT -> c instanceof UplcAst.Const.Bls12_381_G2_Element;
+            case BLS12_381_ML_RESULT -> c instanceof UplcAst.Const.Bls12_381_MlResult;
+            case VALUE -> c instanceof UplcAst.Const.ValueValue;
+          };
+      case UplcAst.Type.ListOf(var element) ->
+          c instanceof UplcAst.Const.ProtoList list
+              && (list.elementType() == null || list.elementType().equals(element));
+      case UplcAst.Type.ArrayOf(var element) ->
+          c instanceof UplcAst.Const.ProtoArray array
+              && (array.elements().isEmpty() || isOfType(array.elements().get(0), element));
+      case UplcAst.Type.PairOf(var first, var second) ->
+          c instanceof UplcAst.Const.ProtoPair pair
+              && isOfType(pair.fst(), first)
+              && isOfType(pair.snd(), second);
+    };
+  }
+
+  /**
+   * The type of a constant as far as the constant records it, for an error message: {@code ?} where
+   * it does not, and {@code …} below {@code depth} levels, as {@link
+   * UplcAst.Type#print(UplcAst.Type)} cuts a type (a script chooses how deep its constants nest).
+   */
+  private static String describeType(UplcAst.Const c, int depth) {
+    if (depth == 0) {
+      return "…";
+    }
     return switch (c) {
-      case UplcAst.Const.IntegerValue _ -> UplcAst.Type.INTEGER;
-      case UplcAst.Const.ByteStringValue _ -> UplcAst.Type.BYTESTRING;
-      case UplcAst.Const.StringValue _ -> UplcAst.Type.STRING;
-      case UplcAst.Const.UnitValue _ -> UplcAst.Type.UNIT;
-      case UplcAst.Const.BoolValue _ -> UplcAst.Type.BOOL;
-      case UplcAst.Const.DataValue _ -> UplcAst.Type.DATA;
-      case UplcAst.Const.ProtoPair _ -> UplcAst.Type.PAIR;
-      case UplcAst.Const.ProtoList _ -> UplcAst.Type.LIST;
-      default -> null;
+      case UplcAst.Const.IntegerValue _ -> UplcAst.Type.INTEGER.toString();
+      case UplcAst.Const.ByteStringValue _ -> UplcAst.Type.BYTESTRING.toString();
+      case UplcAst.Const.StringValue _ -> UplcAst.Type.STRING.toString();
+      case UplcAst.Const.UnitValue _ -> UplcAst.Type.UNIT.toString();
+      case UplcAst.Const.BoolValue _ -> UplcAst.Type.BOOL.toString();
+      case UplcAst.Const.DataValue _ -> UplcAst.Type.DATA.toString();
+      case UplcAst.Const.Bls12_381_G1_Element _ -> UplcAst.Type.BLS12_381_G1_ELEMENT.toString();
+      case UplcAst.Const.Bls12_381_G2_Element _ -> UplcAst.Type.BLS12_381_G2_ELEMENT.toString();
+      case UplcAst.Const.Bls12_381_MlResult _ -> UplcAst.Type.BLS12_381_ML_RESULT.toString();
+      case UplcAst.Const.ValueValue _ -> UplcAst.Type.VALUE.toString();
+      case UplcAst.Const.ProtoList list ->
+          list.elementType() == null
+              ? "(list ?)"
+              : new UplcAst.Type.ListOf(list.elementType()).toString();
+      case UplcAst.Const.ProtoArray array ->
+          array.elements().isEmpty()
+              ? "(array ?)"
+              : "(array " + describeType(array.elements().get(0), depth - 1) + ")";
+      case UplcAst.Const.ProtoPair pair ->
+          "(pair "
+              + describeType(pair.fst(), depth - 1)
+              + " "
+              + describeType(pair.snd(), depth - 1)
+              + ")";
     };
   }
 

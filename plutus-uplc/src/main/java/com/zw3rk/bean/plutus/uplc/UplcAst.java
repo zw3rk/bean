@@ -176,14 +176,20 @@ public final class UplcAst {
     }
 
     /**
-     * A built-in {@code list a}. {@code elementType} records the element type {@code a} (coarsely —
-     * {@link Type}) so that empty lists remain typed: {@code mkCons} unlifts its head AS the list's
-     * element type, so consing a mismatched head onto an empty {@code list data} (e.g. from {@code
-     * mkNilData}) must fail. {@code null} means the type is unknown and is inferred from the head
-     * element (non-empty) or left permissive (empty literals).
+     * A built-in {@code list a}. {@code elementType} is the element type {@code a}: the type is
+     * part of the list, so that an empty list is typed too. {@code mkCons} checks its head against
+     * it, as upstream checks the head's type tag against the list's.
+     *
+     * <p>Every list a script can reach carries it: a list constant takes it from the script (the
+     * flat decoder and the textual parser), a builtin's result from the builtin's type ({@code
+     * mkNilData}, {@code unListData}, …) or from its argument ({@code mkCons}, {@code tailList},
+     * {@code dropList}), and the tail a {@code case} hands its branch from the list it splits.
+     * {@code null} is left for a list built in Java with the one-argument constructor, which no
+     * script sees (a Data encoder's argument, a test's input): such a list has no known type and is
+     * not checked.
      */
     record ProtoList(Type elementType, List<Const> elements) implements Const {
-      /** Untyped list — element type unknown/inferred. */
+      /** A list without an element type: for Java code that never hands the list to a script. */
       public ProtoList(List<Const> elements) {
         this(null, elements);
       }
@@ -192,6 +198,9 @@ public final class UplcAst {
     /**
      * A built-in {@code Array a} (CIP-138, {@code DefaultUniProtoArray}) — a distinct type from
      * {@link ProtoList} with constant-time indexing.
+     *
+     * <p>Unlike a list, an array does not record its element type: where one is needed it is read
+     * off the first element, so the element type of an <em>empty</em> array is not known.
      */
     record ProtoArray(List<Const> elements) implements Const {}
 
@@ -222,18 +231,119 @@ public final class UplcAst {
     }
   }
 
-  // ---- Type (for builtin force types) -----------------------------------------
+  // ---- Type (of a built-in constant) ------------------------------------------
 
-  /** A UPLC type tag for builtin force-type annotations. */
-  public enum Type {
-    INTEGER,
-    BYTESTRING,
-    STRING,
-    UNIT,
-    BOOL,
-    PAIR,
-    LIST,
-    DATA
+  /**
+   * The type of a built-in constant: a type of upstream's default universe that has values ({@code
+   * DefaultUni}, {@code plutus-core/plutus-core/src/PlutusCore/Default/Universe.hs}).
+   *
+   * <p>Two types are the same type exactly when they are {@link Object#equals equal}. The applied
+   * types are records, which compare their arguments, so {@code list (pair integer integer)} is not
+   * {@code list (pair data data)}: the structural equality of upstream's {@code geq} ({@code
+   * Universe.hs:207-273} at plutus 1.67.0.0), which {@code mkCons} checks its head with.
+   */
+  public sealed interface Type permits Type.Ground, Type.ListOf, Type.ArrayOf, Type.PairOf {
+
+    Type INTEGER = Ground.INTEGER;
+    Type BYTESTRING = Ground.BYTESTRING;
+    Type STRING = Ground.STRING;
+    Type UNIT = Ground.UNIT;
+    Type BOOL = Ground.BOOL;
+    Type DATA = Ground.DATA;
+    Type BLS12_381_G1_ELEMENT = Ground.BLS12_381_G1_ELEMENT;
+    Type BLS12_381_G2_ELEMENT = Ground.BLS12_381_G2_ELEMENT;
+    Type BLS12_381_ML_RESULT = Ground.BLS12_381_ML_RESULT;
+    Type VALUE = Ground.VALUE;
+
+    /** A type without arguments; the name is the one the textual syntax uses. */
+    enum Ground implements Type {
+      INTEGER("integer"),
+      BYTESTRING("bytestring"),
+      STRING("string"),
+      UNIT("unit"),
+      BOOL("bool"),
+      DATA("data"),
+      BLS12_381_G1_ELEMENT("bls12_381_G1_element"),
+      BLS12_381_G2_ELEMENT("bls12_381_G2_element"),
+      BLS12_381_ML_RESULT("bls12_381_mlresult"),
+      VALUE("value");
+
+      private final String text;
+
+      Ground(String text) {
+        this.text = text;
+      }
+
+      @Override
+      public String toString() {
+        return text;
+      }
+    }
+
+    /** {@code list a}. */
+    record ListOf(Type element) implements Type {
+      @Override
+      public String toString() {
+        return print(this);
+      }
+    }
+
+    /** {@code array a}. */
+    record ArrayOf(Type element) implements Type {
+      @Override
+      public String toString() {
+        return print(this);
+      }
+    }
+
+    /** {@code pair a b}. */
+    record PairOf(Type first, Type second) implements Type {
+      @Override
+      public String toString() {
+        return print(this);
+      }
+    }
+
+    /**
+     * How many levels of a type are printed; what nests deeper is printed as {@code …}. A script
+     * chooses how deep the types of its constants nest, and a type is printed into the message of a
+     * failed evaluation: printed whole, the script would choose what that message costs.
+     */
+    int PRINTED_DEPTH = 6;
+
+    /** The type in the textual syntax, e.g. {@code (list (pair data data))}. */
+    static String print(Type type) {
+      var out = new StringBuilder();
+      print(type, PRINTED_DEPTH, out);
+      return out.toString();
+    }
+
+    private static void print(Type type, int depth, StringBuilder out) {
+      if (depth == 0) {
+        out.append('…');
+        return;
+      }
+      switch (type) {
+        case Ground ground -> out.append(ground.text);
+        case ListOf(var element) -> {
+          out.append("(list ");
+          print(element, depth - 1, out);
+          out.append(')');
+        }
+        case ArrayOf(var element) -> {
+          out.append("(array ");
+          print(element, depth - 1, out);
+          out.append(')');
+        }
+        case PairOf(var first, var second) -> {
+          out.append("(pair ");
+          print(first, depth - 1, out);
+          out.append(' ');
+          print(second, depth - 1, out);
+          out.append(')');
+        }
+      }
+    }
   }
 
   // ---- Builtins ---------------------------------------------------------------

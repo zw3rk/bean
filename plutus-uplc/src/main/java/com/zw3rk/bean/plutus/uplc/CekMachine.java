@@ -911,7 +911,10 @@ public final class CekMachine {
       case UplcAst.Const.ProtoPair(var fst, var snd) ->
           new ConstCase(
               java.math.BigInteger.ZERO, List.of(new CekValue.Con(fst), new CekValue.Con(snd)), 1);
-      case UplcAst.Const.ProtoList(var _, var elems) ->
+      // The tail is a list of the same type as the list it is taken from (upstream hands the
+      // branch `someValueOf uni ys`, plutus-core PlutusCore/Default/Universe.hs:929-937 at
+      // 1.67.0.0), so it keeps the element type: a `mkCons` onto it still checks its head.
+      case UplcAst.Const.ProtoList(var elementType, var elems) ->
           elems.isEmpty()
               ? new ConstCase(java.math.BigInteger.ONE, List.of(), 2)
               : new ConstCase(
@@ -919,7 +922,8 @@ public final class CekMachine {
                   List.of(
                       new CekValue.Con(elems.get(0)),
                       new CekValue.Con(
-                          new UplcAst.Const.ProtoList(elems.subList(1, elems.size())))),
+                          new UplcAst.Const.ProtoList(
+                              elementType, elems.subList(1, elems.size())))),
                   2);
       default -> null;
     };
