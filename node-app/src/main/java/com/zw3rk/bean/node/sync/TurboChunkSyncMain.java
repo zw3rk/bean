@@ -17,12 +17,9 @@
 package com.zw3rk.bean.node.sync;
 
 import com.zw3rk.bean.node.NativeCrypto;
-import com.zw3rk.bean.node.genesis.ByronGenesis;
-import com.zw3rk.bean.node.genesis.GenesisUtxo;
+import com.zw3rk.bean.node.replay.GenesisFoldSeed;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ImmutableDb;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
 
@@ -40,7 +37,9 @@ import java.util.HexFormat;
  * <pre>
  *   --dir &lt;immutable&gt;     local cardano-node ImmutableDB chunk dir (a mirror on disk), OR
  *   --mirror &lt;baseUrl&gt;   HTTP chunk mirror (&lt;baseUrl&gt;/NNNNN.chunk) + --chunks &lt;n&gt;
- *   --byron-genesis &lt;json&gt;  seed the AVVM/bootstrap genesis UTxO (settled-history validation)
+ *   --byron-genesis &lt;json&gt;  the network's Byron genesis: its balances start the fold
+ *   --shelley-genesis &lt;json&gt;  the network's Shelley genesis: its initialFunds start the fold
+ *                            of a chain that does not start in Byron
  *   --db &lt;file&gt;          the ImmutableDb to build (resumable via --from-chunk)
  *   --from-chunk &lt;i&gt;     resume: start at chunk i (default 0)  ·  --fetch &lt;n&gt; parallel fetchers
  *   --genesis-hash &lt;hex&gt;  the network's Byron genesis hash (ByronGenesisHash of the node config)
@@ -65,6 +64,7 @@ public final class TurboChunkSyncMain {
     long fromChunk = 0;
     int fetch = 8;
     Path byronGenesis = null;
+    Path shelleyGenesis = null;
     byte[] genesisHash = null;
     Path dbPath = Path.of("turbo.immutabledb");
     for (int i = 0; i < args.length; i++) {
@@ -76,6 +76,7 @@ public final class TurboChunkSyncMain {
         case "--from-chunk" -> fromChunk = Long.parseLong(args[++i]);
         case "--fetch" -> fetch = Integer.parseInt(args[++i]);
         case "--byron-genesis" -> byronGenesis = Path.of(args[++i]);
+        case "--shelley-genesis" -> shelleyGenesis = Path.of(args[++i]);
         case "--genesis-hash" -> genesisHash = HexFormat.of().parseHex(args[++i]);
         case "--db" -> dbPath = Path.of(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
@@ -96,24 +97,15 @@ public final class TurboChunkSyncMain {
     long start = System.nanoTime();
     try (ImmutableDb db = new ImmutableDb(dbPath)) {
       MultiEraReplay replay = new MultiEraReplay(2_000_000L, 16_000_000);
-
-      // Seed the genesis UTxO so the chunks' transactions resolve (settled-history validation).
-      if (byronGenesis != null && fromChunk == 0 && db.size() == 0) {
-        ByronGenesis genesis =
-            ByronGenesis.parse(Files.readString(byronGenesis, StandardCharsets.UTF_8));
-        int seeded = 0;
-        for (GenesisUtxo.Entry e : GenesisUtxo.fromByronGenesis(genesis)) {
-          replay.seedOutput(e.txId(), e.outputIndex(), e.lovelace());
-          seeded++;
-        }
-        System.out.printf(
-            "[turbo] seeded %d genesis outputs (magic %d)%n", seeded, genesis.protocolMagic());
-      }
+      // C7: the genesis outputs the fold starts with, so the chunks' transactions resolve. The
+      // store puts them when it takes the chain's first block.
+      GenesisFoldSeed genesisSeed = GenesisFoldSeed.read(byronGenesis, shelleyGenesis);
 
       ChunkSource source =
           dir != null ? new DirChunkSource(dir) : new HttpChunkSource(mirror, chunks, pad);
       ChainStore store =
-          new ChainStore(replay, db, ChainStore.MAINNET_BYRON_SLOTS_PER_EPOCH, genesisHash);
+          new ChainStore(
+              replay, db, ChainStore.MAINNET_BYRON_SLOTS_PER_EPOCH, genesisHash, genesisSeed);
       System.out.printf(
           "[turbo] source=%s chunks=%d from=%d fetch=%d db=%s genesisHash=%s%n",
           dir != null ? dir : mirror,

@@ -24,6 +24,7 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
+import com.zw3rk.bean.node.replay.GenesisFoldSeed;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.lang.foreign.MemorySegment;
@@ -70,6 +71,7 @@ public final class ChainStore implements SyncStore {
   private final ImmutableDb db;
   private final long byronSlotsPerEpoch;
   private final byte[] byronGenesisHash; // the configured Byron genesis hash; null when not given
+  private final GenesisFoldSeed genesisSeed; // the outputs the fold starts with at the chain start
 
   private long nextBlockNo;
   private byte[] lastHash; // header hash of the last stored block; null when the store is empty
@@ -95,6 +97,21 @@ public final class ChainStore implements SyncStore {
    */
   public ChainStore(
       MultiEraReplay replay, ImmutableDb db, long byronSlotsPerEpoch, byte[] byronGenesisHash) {
+    this(replay, db, byronSlotsPerEpoch, byronGenesisHash, GenesisFoldSeed.NONE);
+  }
+
+  /**
+   * @param genesisSeed the genesis outputs of the network (C7). The store puts them into {@code
+   *     replay} when it takes the chain's first block, so that the first transaction that spends a
+   *     genesis output finds it. {@link GenesisFoldSeed#NONE} for a caller that seeds {@code
+   *     replay} itself.
+   */
+  public ChainStore(
+      MultiEraReplay replay,
+      ImmutableDb db,
+      long byronSlotsPerEpoch,
+      byte[] byronGenesisHash,
+      GenesisFoldSeed genesisSeed) {
     if (byronGenesisHash != null && byronGenesisHash.length != 32) {
       throw new IllegalArgumentException(
           "the Byron genesis hash is 32 bytes, got " + byronGenesisHash.length);
@@ -103,6 +120,7 @@ public final class ChainStore implements SyncStore {
     this.db = db;
     this.byronSlotsPerEpoch = byronSlotsPerEpoch;
     this.byronGenesisHash = byronGenesisHash == null ? null : byronGenesisHash.clone();
+    this.genesisSeed = java.util.Objects.requireNonNull(genesisSeed, "genesisSeed");
     // Resume: continue numbering after the stored TIP — `tip.blockNo()+1`, exactly what
     // ImmutableDb.append expects next. NOT db.size() (the distinct-hash count): if a buggy run ever
     // re-appended already-stored blocks, their duplicate hashes leave size() frozen below the tip,
@@ -178,9 +196,11 @@ public final class ChainStore implements SyncStore {
     byte[] expectedPrev = lastHash;
     long prevSlot = lastSlot;
     boolean prevIsBoundary = lastIsBoundary;
+    Meta chainStart = null;
     for (Meta m : metas) {
       if (expectedPrev == null) {
         requireChainStart(m);
+        chainStart = m;
       } else if (!Arrays.equals(m.prevHash(), expectedPrev)) {
         chainLinkViolations++;
         throw new ProtocolException(
@@ -199,6 +219,13 @@ public final class ChainStore implements SyncStore {
       expectedPrev = m.hash();
       prevSlot = m.slot();
       prevIsBoundary = m.arm() == BYRON_BOUNDARY_ARM;
+    }
+    // C7: the fold of a chain starts from the genesis outputs. They are put when the chain's
+    // first block is taken, because only that block says whether the chain starts in Byron (the
+    // Shelley initialFunds are outputs only when it does not). Putting them again after a refused
+    // batch is harmless: a put of the same output writes the same coin.
+    if (chainStart != null) {
+      genesisSeed.seedInto(replay, chainStart.arm() <= BYRON_MAIN_ARM);
     }
     // Phase 3 — ledger validation (UTXOW + conservation + UTxO fold) over the whole batch. An
     // invalid witness HALTS before anything is persisted (the residue path's phase-1 posture): the

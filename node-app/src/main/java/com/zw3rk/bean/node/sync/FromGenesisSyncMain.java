@@ -20,6 +20,7 @@ import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.mithril.history.GenesisAnchors;
 import com.zw3rk.bean.node.n2n.PeerDiscovery;
 import com.zw3rk.bean.node.n2n.PeerEndpoint;
+import com.zw3rk.bean.node.replay.GenesisFoldSeed;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.Pruner;
@@ -42,6 +43,10 @@ import java.util.List;
  *   --byron-slots-per-epoch &lt;n&gt;        default 21600 (mainnet/Preprod)
  *   --genesis-hash &lt;hex&gt;               the network's Byron genesis hash (ByronGenesisHash of
  *                                      the node config); mainnet's is the default on mainnet
+ *   --byron-genesis &lt;json&gt;             the network's Byron genesis file: its balances are the
+ *                                      first outputs of the fold
+ *   --shelley-genesis &lt;json&gt;           the network's Shelley genesis file: its initialFunds
+ *                                      are outputs when the chain does not start in Byron
  * </pre>
  *
  * <p><b>An empty {@code --db} takes only the chain's first block as its first block (P23), and a
@@ -68,7 +73,9 @@ public final class FromGenesisSyncMain {
       Path db,
       String historyRetention,
       String immutableChunk,
-      byte[] genesisHash) {
+      byte[] genesisHash,
+      Path byronGenesis,
+      Path shelleyGenesis) {
 
     static Options parse(String[] args) {
       String peersArg =
@@ -88,6 +95,8 @@ public final class FromGenesisSyncMain {
       String historyRetention = null;
       String immutableChunk = null;
       byte[] genesisHash = null;
+      Path byronGenesis = null;
+      Path shelleyGenesis = null;
       for (int i = 0; i < args.length; i++) {
         switch (args[i]) {
           case "--peers" -> peersArg = args[++i]; // comma-separated host:port[,host:port...]
@@ -101,6 +110,8 @@ public final class FromGenesisSyncMain {
           case "--history-retention" -> historyRetention = args[++i];
           case "--immutable-chunk" -> immutableChunk = args[++i];
           case "--genesis-hash" -> genesisHash = HexFormat.of().parseHex(args[++i]);
+          case "--byron-genesis" -> byronGenesis = Path.of(args[++i]);
+          case "--shelley-genesis" -> shelleyGenesis = Path.of(args[++i]);
           default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
         }
       }
@@ -118,7 +129,9 @@ public final class FromGenesisSyncMain {
           dbPath,
           historyRetention,
           immutableChunk,
-          genesisHash);
+          genesisHash,
+          byronGenesis,
+          shelleyGenesis);
     }
   }
 
@@ -144,10 +157,18 @@ public final class FromGenesisSyncMain {
     return o.magic() == MAINNET_MAGIC ? HexFormat.of().parseHex(GenesisAnchors.MAINNET_HEX) : null;
   }
 
-  /** The validating store this tool builds {@code db} through. */
+  /**
+   * The validating store this tool builds {@code db} through. Its fold starts from the genesis
+   * outputs of {@code --byron-genesis} and {@code --shelley-genesis} ({@link GenesisFoldSeed}).
+   */
   static ChainStore openStore(Options o, ImmutableDb db) {
     MultiEraReplay replay = new MultiEraReplay(2_000_000L, 16_000_000);
-    return new ChainStore(replay, db, o.byronSlotsPerEpoch(), byronGenesisHash(o));
+    return new ChainStore(
+        replay,
+        db,
+        o.byronSlotsPerEpoch(),
+        byronGenesisHash(o),
+        GenesisFoldSeed.read(o.byronGenesis(), o.shelleyGenesis()));
   }
 
   public static void main(String[] args) throws Exception {
