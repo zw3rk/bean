@@ -21,6 +21,7 @@ import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DRepActivity;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.GovState.ProposalMeta;
@@ -87,15 +88,23 @@ public final class GovStateCheckpointCodec {
   private static final String MAGIC = "bean-gov-checkpoint";
 
   /**
-   * Current wire version. Version 3 (WS87) appends {@code snapshotEpoch} and the snapshot DRep
-   * pulser's verbatim {@code GovActionState} map, so a TRUST resume that does not re-read the
-   * Mithril snapshot can still serve a snapshot-tabled proposal while the chain is still in the
-   * snapshot's own epoch (before any RATIFY boundary) — the one window {@link
-   * GovState#proposalMeta} alone cannot cover (see {@code SnapshotNodeQueryState#pulserView}'s
-   * first branch). Version 2 appends the enacted protocol major and {@code drepDelegs}. Version 1
-   * still decodes. A version-1 blob has no major, so TRUST resume is refused.
+   * Current wire version. Version 4 appends the {@link DRepActivity} of the state: every registered
+   * DRep's expiry and the dormant-epoch counter, or null when the state tracks none. RATIFY needs
+   * them to leave an expired DRep out of the ratio (cardano-ledger {@code a8202cd7f3} {@code
+   * Conway/Rules/Ratify.hs:267}), and they cannot be rebuilt from anything else a checkpoint holds:
+   * they move with every DRep vote, {@code update_drep} and dormant epoch since the registration.
+   * Versions 1 to 3 still decode, as a state that tracks none, and TRUST resume is refused for them
+   * ({@link GovStateCheckpoint#legacyWithoutDRepActivity}).
+   *
+   * <p>Version 3 (WS87) appends {@code snapshotEpoch} and the snapshot DRep pulser's verbatim
+   * {@code GovActionState} map, so a TRUST resume that does not re-read the Mithril snapshot can
+   * still serve a snapshot-tabled proposal while the chain is still in the snapshot's own epoch
+   * (before any RATIFY boundary) — the one window {@link GovState#proposalMeta} alone cannot cover
+   * (see {@code SnapshotNodeQueryState#pulserView}'s first branch). Version 2 appends the enacted
+   * protocol major and {@code drepDelegs}. Version 1 still decodes. A version-1 blob has no major,
+   * so TRUST resume is refused.
    */
-  public static final int FORMAT_VERSION = 3;
+  public static final int FORMAT_VERSION = 4;
 
   private static final int FORMAT_VERSION_V1 = 1;
 
@@ -103,6 +112,8 @@ public final class GovStateCheckpointCodec {
   private static final int FORMAT_VERSION_V2 = 2;
 
   private static final int FORMAT_VERSION_V3 = 3;
+
+  private static final int FORMAT_VERSION_V4 = 4;
 
   /** Version 1: {@code [magic, version, tabled, votes, meta, delegations, dReps]}. */
   private static final int TOP_ARITY_V1 = 7;
@@ -112,6 +123,9 @@ public final class GovStateCheckpointCodec {
 
   /** Version 3: version 2's nine fields, then {@code snapshotEpoch}, then the pulser's raw map. */
   private static final int TOP_ARITY_V3 = TOP_ARITY_V2 + 2;
+
+  /** Version 4: version 3's eleven fields, then the DRep activity (or null). */
+  private static final int TOP_ARITY_V4 = TOP_ARITY_V3 + 1;
 
   /** Total order over gov-action ids: unsigned-lexicographic txId first, then the action index. */
   private static final Comparator<GovActionId> GOV_ACTION_ORDER =
@@ -141,13 +155,18 @@ public final class GovStateCheckpointCodec {
    * {@code SnapshotNodeQueryState#bindSnapshotPulser} from the checkpoint instead of needing {@code
    * snapshotStateBytes}. Empty for format 1/2, and for a format-3 blob written when the node never
    * had a snapshot pulser to persist (from-genesis) or had already moved past its epoch.
+   *
+   * <p>{@code legacyWithoutDRepActivity} is true for formats 1 to 3, which hold no DRep expiry: the
+   * decoded {@code gov} then carries {@link DRepActivity#UNTRACKED}. TRUST resume must refuse that
+   * blob too, or the node tallies every later boundary without knowing who expired.
    */
   public record GovStateCheckpoint(
       GovState gov,
       VoteDelegationState voteDelegation,
       boolean legacyWithoutMajor,
       OptionalLong snapshotEpoch,
-      Map<GovActionId, byte[]> snapshotPulserRaw) {
+      Map<GovActionId, byte[]> snapshotPulserRaw,
+      boolean legacyWithoutDRepActivity) {
     public GovStateCheckpoint {
       snapshotPulserRaw = Map.copyOf(snapshotPulserRaw);
     }
@@ -168,8 +187,8 @@ public final class GovStateCheckpointCodec {
 
   /**
    * Serialize a governance checkpoint to a self-describing, deterministically-ordered CBOR blob
-   * (format 3, WS87). {@code snapshotEpoch}/{@code snapshotPulserRaw} are the live boot's own
-   * {@code SnapshotNodeQueryState#bindSnapshotPulser} values when it bound them from a freshly-read
+   * (format 4). {@code snapshotEpoch}/{@code snapshotPulserRaw} are the live boot's own {@code
+   * SnapshotNodeQueryState#bindSnapshotPulser} values when it bound them from a freshly-read
    * Mithril snapshot (empty otherwise) — the one thing a later TRUST resume cannot re-derive on its
    * own, since it does not re-read {@code snapshotStateBytes}.
    */
@@ -179,7 +198,7 @@ public final class GovStateCheckpointCodec {
       OptionalLong snapshotEpoch,
       Map<GovActionId, byte[]> snapshotPulserRaw) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(TOP_ARITY_V3).writeText(MAGIC).writeUInt(FORMAT_VERSION);
+    w.writeArrayHeader(TOP_ARITY_V4).writeText(MAGIC).writeUInt(FORMAT_VERSION);
     writeTabledMap(w, gov.tabledProposals());
     writeVotesMap(w, gov.tabledProposals().keySet(), gov);
     writeMetaMap(w, metaMapOf(gov));
@@ -189,7 +208,45 @@ public final class GovStateCheckpointCodec {
     writeDrepDelegs(w, voteDelegation.drepDelegs());
     writeOptLong(w, snapshotEpoch);
     writeRawGovActionStateMap(w, snapshotPulserRaw);
+    writeDRepActivity(w, gov.drepActivity());
     return w.toByteArray();
+  }
+
+  /**
+   * {@code null} for a state that tracks no DRep expiry, else {@code [numDormantEpochs, {credential
+   * => drepExpiry}]} with the credentials sorted.
+   */
+  private static void writeDRepActivity(CborWriter w, DRepActivity activity) {
+    if (!activity.tracked()) {
+      w.writeNull();
+      return;
+    }
+    Map<Credential, Long> expiries = activity.expiries();
+    List<Credential> keys = new ArrayList<>(expiries.keySet());
+    keys.sort(CRED_ORDER);
+    w.writeArrayHeader(2).writeUInt(activity.numDormantEpochs());
+    w.writeMapHeader(keys.size());
+    for (Credential c : keys) {
+      writeCredential(w, c);
+      w.writeUInt(expiries.get(c));
+    }
+  }
+
+  private static DRepActivity readDRepActivity(CborReader r) {
+    if (readNullIfPresent(r)) {
+      return DRepActivity.UNTRACKED;
+    }
+    requireArray(r, 2, "DRep activity");
+    long dormant = r.readUInt();
+    long n = requireMap(r, "DRep expiries");
+    Map<Credential, Long> expiries = new LinkedHashMap<>();
+    for (long i = 0; i < n; i++) {
+      Credential c = readCredential(r);
+      if (expiries.put(c, r.readUInt()) != null) {
+        throw new IllegalStateException("duplicate DRep in the expiry map");
+      }
+    }
+    return DRepActivity.of(expiries, dormant);
   }
 
   /**
@@ -503,14 +560,19 @@ public final class GovStateCheckpointCodec {
   public static GovStateCheckpoint decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
     long arity = requireArrayNonNeg(r, "gov state checkpoint");
-    if (arity != TOP_ARITY_V1 && arity != TOP_ARITY_V2 && arity != TOP_ARITY_V3) {
+    if (arity != TOP_ARITY_V1
+        && arity != TOP_ARITY_V2
+        && arity != TOP_ARITY_V3
+        && arity != TOP_ARITY_V4) {
       throw new IllegalStateException(
           "gov state checkpoint expected "
               + TOP_ARITY_V1
               + ", "
               + TOP_ARITY_V2
-              + " or "
+              + ", "
               + TOP_ARITY_V3
+              + " or "
+              + TOP_ARITY_V4
               + " entries but found "
               + arity);
     }
@@ -522,9 +584,11 @@ public final class GovStateCheckpointCodec {
     if ((version == FORMAT_VERSION_V1 && arity != TOP_ARITY_V1)
         || (version == FORMAT_VERSION_V2 && arity != TOP_ARITY_V2)
         || (version == FORMAT_VERSION_V3 && arity != TOP_ARITY_V3)
+        || (version == FORMAT_VERSION_V4 && arity != TOP_ARITY_V4)
         || (version != FORMAT_VERSION_V1
             && version != FORMAT_VERSION_V2
-            && version != FORMAT_VERSION_V3)) {
+            && version != FORMAT_VERSION_V3
+            && version != FORMAT_VERSION_V4)) {
       throw new IllegalStateException("unsupported gov checkpoint version: " + version);
     }
     Map<GovActionId, ProposalProcedure> tabled = readTabledMap(r);
@@ -542,7 +606,8 @@ public final class GovStateCheckpointCodec {
           VoteDelegationState.restore(delegations, registeredDReps),
           true,
           OptionalLong.empty(),
-          Map.of());
+          Map.of(),
+          true);
     }
     int major = Math.toIntExact(r.readUInt());
     Map<Credential, Set<Credential>> drepDelegs = readDrepDelegs(r);
@@ -550,13 +615,27 @@ public final class GovStateCheckpointCodec {
         VoteDelegationState.restore(delegations, registeredDReps, drepDelegs, major);
     if (version == FORMAT_VERSION_V2) {
       requireConsumed(r);
-      return new GovStateCheckpoint(gov, voteDelegation, false, OptionalLong.empty(), Map.of());
+      return new GovStateCheckpoint(
+          gov, voteDelegation, false, OptionalLong.empty(), Map.of(), true);
     }
     // WS87, format 3: the snapshot pulser's own epoch + verbatim GovActionState map.
     OptionalLong snapshotEpoch = readOptLong(r);
     Map<GovActionId, byte[]> snapshotPulserRaw = readRawGovActionStateMap(r);
+    if (version == FORMAT_VERSION_V3) {
+      requireConsumed(r);
+      return new GovStateCheckpoint(
+          gov, voteDelegation, false, snapshotEpoch, snapshotPulserRaw, true);
+    }
+    // Format 4: the DRep expiries and the dormant-epoch counter.
+    DRepActivity activity = readDRepActivity(r);
     requireConsumed(r);
-    return new GovStateCheckpoint(gov, voteDelegation, false, snapshotEpoch, snapshotPulserRaw);
+    return new GovStateCheckpoint(
+        gov.withDRepActivity(activity),
+        voteDelegation,
+        false,
+        snapshotEpoch,
+        snapshotPulserRaw,
+        false);
   }
 
   /**

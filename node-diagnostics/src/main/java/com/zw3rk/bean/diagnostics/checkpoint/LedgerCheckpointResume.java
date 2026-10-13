@@ -182,6 +182,18 @@ public final class LedgerCheckpointResume {
             cp,
             "gov checkpoint format 1 has no enacted major; refusing resume so the node refolds");
       }
+      // Formats 1 to 3 hold no DRep expiry and no dormant-epoch counter. RATIFY leaves an expired
+      // DRep out of the ratio (cardano-ledger a8202cd7f3 Conway/Rules/Ratify.hs:267), and neither
+      // value can be rebuilt from the rest of the checkpoint: resuming would tally every later
+      // boundary without knowing who expired. Refuse, so the node refolds from its snapshot, which
+      // carries both (VState).
+      if (gov.legacyWithoutDRepActivity()) {
+        return miss(
+            cp,
+            "gov checkpoint older than format "
+                + GovStateCheckpointCodec.FORMAT_VERSION
+                + " has no DRep expiry; refusing resume so the node refolds");
+      }
 
       return Optional.of(new Validated(cp, new LedgerPoint(sp.slotNo(), sp.hash())));
     } catch (RuntimeException fatal) {
