@@ -340,8 +340,8 @@ public final class ScriptDataBuilder {
    * <ul>
    *   <li>scalars (coin / uint / epoch_interval) → {@code I};
    *   <li>{@code unit_interval}/{@code nonnegative_interval} (wire tag 30) → the <b>ledger ratio
-   *       form</b> {@code List [I num, I den]} (NOT the tuple {@code Constr 0 [..]} the committee
-   *       quorum uses);
+   *       form</b> {@code List [I num, I den]} of the reduced value (NOT the tuple {@code Constr 0
+   *       [..]} the committee quorum uses);
    *   <li>{@code cost_models} → {@code Map [(I lang, List [I param…])]};
    *   <li>{@code ex_unit_prices} → {@code List [ratio, ratio]};
    *   <li>{@code ex_units} → {@code List [I mem, I steps]};
@@ -410,15 +410,33 @@ public final class ScriptDataBuilder {
   }
 
   /**
-   * The ledger ratio form: wire {@code #6.30([num, den])} (or a bare {@code [num, den]} in some
-   * encodings) → {@code List [I num, I den]}.
+   * The ledger ratio form of a bounded ratio: wire {@code #6.30([num, den])} → {@code List [I n, I
+   * d]} of the <b>reduced</b> value, not of the written terms.
+   *
+   * <p>A script is handed {@code toPlutusData . unboundRational} of the ratio the ledger decoded
+   * ({@code libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ToPlutusData.hs:86-101} at {@code
+   * a8202cd7f3}), and {@code unboundRational} is {@code numerator % denominator} of the stored
+   * {@code Ratio Word64} ({@code libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:303-304,
+   * :346-347}), itself {@code n % d} of the two written terms ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Plain.hs:159-168}; {@code
+   * BaseTypes.hs:349-361, :396-403}). {@code %} divides by the greatest common divisor and puts the
+   * sign on the numerator, so {@code 30([2, 4])}, {@code 30([-1, -2])} and a bignum pair of the
+   * same value all reach a script as {@code List [I 1, I 2]}. The same text at {@code
+   * cardano-ledger-conway-1.22.1.0} ({@code ToPlutusData.hs:73-88}; {@code BaseTypes.hs:287-288,
+   * :330-331, :333-345, :380-387}).
+   *
+   * <p>The pair is read by {@link ConwayCbor#readRationalOfSignedTerms}, the terms of a decoder
+   * version below 12: either list form (the indefinite one closed by its break), exactly two
+   * integer terms, a bignum included, and the reduced value judged. From version 12 the pin reads
+   * {@code Word64} terms ({@code BaseTypes.hs:419-428}), a subset, and translates what it read the
+   * same way. Passing the written terms on showed a script a pair the ledger never holds, failed on
+   * a bignum, and left the break of an indefinite list to be read as the next key of the update. A
+   * pair without the tag is still read, as it was; the transaction gate refuses it first ({@code
+   * assertTag 30}, {@code Plain.hs:161}).
    */
   private static byte[] ratioListData(CborReader r) {
-    if (r.peekMajorType() == 6) {
-      r.readTag(); // 30 — present in canonical encodings, absent in some
-    }
-    r.readArrayHeader(); // [num, den]
-    return list(List.of(iBig(r.readBigInteger()), iBig(r.readBigInteger())));
+    Ratio ratio = ConwayCbor.readRationalOfSignedTerms(r);
+    return list(List.of(iBig(ratio.numerator()), iBig(ratio.denominator())));
   }
 
   /**

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.PParamUpdateGrammar;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.genesis.DijkstraGenesis.LeiosGenesisParams;
@@ -32,18 +33,18 @@ import java.util.TreeMap;
  * keys (cardano-ledger#6002, tags 40–48).
  *
  * <p><b>Which boundary.</b> A {@code ParameterChange} enacted at the boundary INTO epoch {@code e}
- * is in force for every slot of {@code e} and later, and for none before: enactment happens only
- * at an epoch boundary (Conway {@code EPOCH} rule), so the parameters never change mid-epoch.
- * {@link #paramsFor}{@code (e)} is that set. It is not the committee size the network seats
- * during {@code e}. Upstream stores {@code ppLeiosCommitteeSize} on the mark taken at the
- * boundary into {@code e-1} — Dijkstra SNAP runs after enactment, so that size is the one in
- * force in {@code e-1} — and {@code mkSetSnapShot} seats the committee of {@code e} from it. τ
- * for {@code e} is {@code paramsFor(e)} ({@code getCurrentThreshold}). {@link
+ * is in force for every slot of {@code e} and later, and for none before: enactment happens only at
+ * an epoch boundary (Conway {@code EPOCH} rule), so the parameters never change mid-epoch. {@link
+ * #paramsFor}{@code (e)} is that set. It is not the committee size the network seats during {@code
+ * e}. Upstream stores {@code ppLeiosCommitteeSize} on the mark taken at the boundary into {@code
+ * e-1} — Dijkstra SNAP runs after enactment, so that size is the one in force in {@code e-1} — and
+ * {@code mkSetSnapShot} seats the committee of {@code e} from it. τ for {@code e} is {@code
+ * paramsFor(e)} ({@code getCurrentThreshold}). {@link
  * com.zw3rk.bean.node.leios.LeiosProducerService#seatingParamsFor} is that split, shared by
- * the vote committee and the certificate committee. {@link #enact} is keyed by the entering
- * epoch — the same epoch the RATIFY monitor's enacted-id source is asked for when the ledger
- * crosses into it (see {@code FullNodeMain.buildRatifyMonitor}) — and {@link #paramsFor} answers
- * for any epoch by folding every entry at or below it.
+ * the vote committee and the certificate committee. {@link #enact} is keyed by the entering epoch —
+ * the same epoch the RATIFY monitor's enacted-id source is asked for when the ledger crosses into
+ * it (see {@code FullNodeMain.buildRatifyMonitor}) — and {@link #paramsFor} answers for any epoch
+ * by folding every entry at or below it.
  *
  * <p>Why a separate overlay rather than the served pparams array: bean serves a Conway-length
  * array, so {@code Enact.applyParameterChange} skips keys 40–48 (logged, counted). Widening the
@@ -91,7 +92,8 @@ public final class LeiosParamsSchedule {
 
   /**
    * Record the {@code ParameterChange} updates enacted entering {@code epoch} (any other keys in
-   * the maps are ignored here). An empty list clears the epoch — a re-crossing that enacts nothing.
+   * the maps are typed and ignored here, see {@link #applyUpdate}). An empty list clears the epoch
+   * — a re-crossing that enacts nothing.
    */
   public synchronized void enact(long epoch, List<byte[]> protocolParamUpdates) {
     LeiosParams before = paramsFor(epoch);
@@ -141,61 +143,111 @@ public final class LeiosParamsSchedule {
 
   /**
    * Overlay one {@code protocol_param_update} map's Leios keys onto {@code p}. Value types follow
-   * cardano-ledger {@code Dijkstra/PParams.hs}: 40–42 {@code Milliseconds32}, 43 {@code Word16},
-   * 44 {@code UnitInterval} ({@code #6.30([n, d])}), 45/46/48 {@code Word32}, 47 {@code ExUnits}
-   * {@code [mem, steps]}. Every other key is skipped.
+   * cardano-ledger {@code Dijkstra/PParams.hs}: 40–42 {@code Milliseconds32}, 43 {@code Word16}, 44
+   * {@code UnitInterval} ({@code #6.30([n, d])}), 45/46/48 {@code Word32}, 47 {@code ExUnits}
+   * {@code [mem, steps]}. Every other key is typed and ignored.
+   *
+   * <p>The update is read by {@link PParamUpdateGrammar}, the one typed reader the transaction gate
+   * and σ's reader of the same enacted updates ({@code EnactedParamUpdate}) use, so the three agree
+   * on what an update is. The era of the proposal is not kept with the bytes, so it reads at {@link
+   * PParamUpdateGrammar.Rules#STORED}: the key set of the pin and the ratio terms of either
+   * revision, nothing a verdict accepted is refused. The threshold is a {@code BoundedRatio}
+   * ({@code libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:295, :544-545} at {@code
+   * a8202cd7f3}): tag 30 over a list in either length form of exactly two terms, any integer below
+   * decoder version 12 and a {@code Word64} from it, and the value is {@code n % d}, reduced, with
+   * the sign on the numerator ({@code BaseTypes.hs:396-403, :419-428}; {@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Plain.hs:159-168}; {@code
+   * Decoding/DecCBOR.hs:263-272}). The execution units are a record of two fields in a definite
+   * list or an indefinite one closed by its break ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ExUnits.hs:208-226}). An earlier reader here
+   * took a definite pair of unsigned terms only, and so applied none of an update that spelled the
+   * threshold with negative or bignum terms, or either field in an indefinite list.
+   *
+   * @throws RuntimeException when the map does not decode
    */
   static LeiosGenesisParams applyUpdate(LeiosGenesisParams p, byte[] protocolParamUpdate) {
-    long announce = p.announcementPeriodMs();
-    long vote = p.votePeriodMs();
-    long diffuse = p.diffusionPeriodMs();
-    long committee = p.committeeSize();
-    Ratio quorum = p.quorumThreshold();
-    long refs = p.maxEndorserBlockReferencesSize();
-    long txs = p.maxEndorserBlockTxsSize();
-    long mem = p.maxEndorserBlockExecutionUnitsMemory();
-    long steps = p.maxEndorserBlockExecutionUnitsSteps();
-    long refScripts = p.maxRefScriptSizePerEndorserBlock();
-    CborReader r = new CborReader(MemorySegment.ofArray(protocolParamUpdate));
-    long n = r.readMapHeader();
-    boolean indefinite = n < 0;
-    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
-      long key = r.readUInt();
-      switch ((int) Math.min(key, Integer.MAX_VALUE)) {
-        case 40 -> announce = r.readUInt();
-        case 41 -> vote = r.readUInt();
-        case 42 -> diffuse = r.readUInt();
-        case 43 -> committee = r.readUInt();
-        case 44 -> quorum = readUnitInterval(r);
-        case 45 -> refs = r.readUInt();
-        case 46 -> txs = r.readUInt();
-        case 47 -> {
-          if (r.readArrayHeader() != 2) {
-            throw new IllegalArgumentException("ExUnits must be [mem, steps]");
-          }
-          mem = r.readUInt();
-          steps = r.readUInt();
-        }
-        case 48 -> refScripts = r.readUInt();
-        default -> r.skipValue();
-      }
-    }
-    return new LeiosGenesisParams(
-        announce, vote, diffuse, committee, quorum, refs, txs, mem, steps, refScripts);
+    Overlay fields = new Overlay(p);
+    PParamUpdateGrammar.read(
+        new CborReader(MemorySegment.ofArray(protocolParamUpdate)),
+        PParamUpdateGrammar.Rules.STORED,
+        fields);
+    return fields.params();
   }
 
-  private static Ratio readUnitInterval(CborReader r) {
-    if (r.peekMajorType() == 6 && r.readTag() != 30) {
-      throw new IllegalArgumentException("UnitInterval must carry tag 30");
+  /** Update key 47, {@code maxEndorserBlockExecutionUnits}. */
+  private static final int EB_EX_UNITS_KEY = 47;
+
+  /** Keeps the Leios keys the typed reader reports, over the values of the base. */
+  private static final class Overlay implements PParamUpdateGrammar.Sink {
+    private long announce;
+    private long vote;
+    private long diffuse;
+    private long committee;
+    private Ratio quorum;
+    private long refs;
+    private long txs;
+    private long mem;
+    private long steps;
+    private long refScripts;
+
+    Overlay(LeiosGenesisParams base) {
+      announce = base.announcementPeriodMs();
+      vote = base.votePeriodMs();
+      diffuse = base.diffusionPeriodMs();
+      committee = base.committeeSize();
+      quorum = base.quorumThreshold();
+      refs = base.maxEndorserBlockReferencesSize();
+      txs = base.maxEndorserBlockTxsSize();
+      mem = base.maxEndorserBlockExecutionUnitsMemory();
+      steps = base.maxEndorserBlockExecutionUnitsSteps();
+      refScripts = base.maxRefScriptSizePerEndorserBlock();
     }
-    if (r.readArrayHeader() != 2) {
-      throw new IllegalArgumentException("UnitInterval must be [numerator, denominator]");
+
+    LeiosGenesisParams params() {
+      return new LeiosGenesisParams(
+          announce, vote, diffuse, committee, quorum, refs, txs, mem, steps, refScripts);
     }
-    BigInteger num = BigInteger.valueOf(r.readUInt());
-    BigInteger den = BigInteger.valueOf(r.readUInt());
-    if (den.signum() == 0 || num.compareTo(den) > 0) {
-      throw new IllegalArgumentException("UnitInterval out of range: " + num + "/" + den);
+
+    @Override
+    public void word(long key, long value) {
+      switch ((int) key) {
+        case 40 -> announce = value;
+        case 41 -> vote = value;
+        case 42 -> diffuse = value;
+        case 43 -> committee = value;
+        case 45 -> refs = value;
+        case 46 -> txs = value;
+        case 48 -> refScripts = value;
+        default -> {} // not a Leios key
+      }
     }
-    return new Ratio(num, den);
+
+    @Override
+    public void ratio(long key, BigInteger numerator, BigInteger denominator) {
+      if (key == 44) {
+        quorum = new Ratio(numerator, denominator);
+      }
+    }
+
+    /**
+     * The reader frames the record and judges both fields; the sink is not told their values, so
+     * the two of key 47 are read back from the bytes each field consumed.
+     */
+    @Override
+    public void record(CborReader r, long key, Runnable first, Runnable second) {
+      boolean exUnits = key == EB_EX_UNITS_KEY;
+      PParamUpdateGrammar.Sink.super.record(
+          r,
+          key,
+          exUnits ? () -> mem = judgedWord(r, first) : first,
+          exUnits ? () -> steps = judgedWord(r, second) : second);
+    }
+
+    /** The unsigned integer {@code field} reads at {@code r}'s cursor, at most {@code 2^63 - 1}. */
+    private static long judgedWord(CborReader r, Runnable field) {
+      long start = r.position();
+      field.run();
+      return new CborReader(MemorySegment.ofArray(r.copyBytes(start, r.position()))).readUInt();
+    }
   }
 }
