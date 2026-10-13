@@ -55,10 +55,24 @@ public final class ShardedCoinUtxoMap {
    * @param expectedEntries total expected entries across all shards (split evenly).
    */
   public ShardedCoinUtxoMap(int expectedEntries) {
+    this(expectedEntries, false);
+  }
+
+  /**
+   * @param expectedEntries total expected entries across all shards (split evenly).
+   * @param keepCredentials whether every shard also keeps each output's payment credential ({@link
+   *     CoinUtxoMap#CoinUtxoMap(int, boolean)}): 80 bytes a slot instead of 48.
+   */
+  public ShardedCoinUtxoMap(int expectedEntries, boolean keepCredentials) {
     int perShard = Math.max(1, expectedEntries / SHARDS);
     for (int i = 0; i < SHARDS; i++) {
-      shards[i] = new CoinUtxoMap(perShard);
+      shards[i] = new CoinUtxoMap(perShard, keepCredentials);
     }
+  }
+
+  /** Whether the shards keep each output's payment credential. */
+  public boolean keepsCredentials() {
+    return shards[0].keepsCredentials();
   }
 
   /**
@@ -80,6 +94,20 @@ public final class ShardedCoinUtxoMap {
   /** Insert or update {@code (txId, index) -> coin} (routes to the key's shard). */
   public void put(byte[] txId, long index, long coin) {
     shards[shardOf(txId)].put(txId, index, coin);
+  }
+
+  /** As {@link #put(byte[], long, long)}, with the output's payment credential (routes by key). */
+  public void put(byte[] txId, long index, long coin, byte[] credential) {
+    shards[shardOf(txId)].put(txId, index, coin, credential);
+  }
+
+  /**
+   * As {@link #remove(byte[], long)}, also copying the removed output's payment credential into
+   * {@code credentialOut} at {@code offset} ({@link CoinUtxoMap#remove(byte[], long, byte[],
+   * int)}).
+   */
+  public long remove(byte[] txId, long index, byte[] credentialOut, int offset) {
+    return shards[shardOf(txId)].remove(txId, index, credentialOut, offset);
   }
 
   /** Remove {@code (txId, index)} and return its coin, or {@link #NOT_FOUND} (routes by key). */

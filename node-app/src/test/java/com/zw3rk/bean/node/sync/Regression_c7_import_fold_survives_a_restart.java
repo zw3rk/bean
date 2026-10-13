@@ -238,7 +238,7 @@ final class Regression_c7_import_fold_survives_a_restart {
       toolStore(db, dir).applyAndStore(List.of(c.b0()));
     }
     // A whole checkpoint, of a fold that holds one foreign output, at a block this store lacks.
-    MultiEraReplay foreign = new MultiEraReplay(2_000_000L);
+    MultiEraReplay foreign = new MultiEraReplay(2_000_000L, 500_000_000L, 1 << 10, true);
     foreign.seedOutput(SyntheticConwayChain.filled(32, 0xEE), 0, 9_000_000L);
     FoldCheckpoint.write(
         checkpointOf(dir),

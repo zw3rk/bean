@@ -43,9 +43,11 @@ import java.util.Optional;
  *
  * <ol>
  *   <li><b>ledger-validated</b> — through the {@link MultiEraReplay} fold: every vkey witness
- *       present is a valid signature, every input a transaction consumes is in the UTxO, and
- *       value is conserved as far as the fold can judge it (C7, {@code FoldValueRule}). A batch
- *       that fails one of them is refused whole;
+ *       present is a valid signature, every input a transaction consumes is in the UTxO, value is
+ *       conserved, and every key the consumed outputs and the body name has signed (C7; {@code
+ *       FoldValueRule} and {@code FoldWitnessRule} say how far the fold can judge the last two, and
+ *       the last one needs a fold that keeps the outputs' credentials, as {@code
+ *       GenesisFoldSeed.newFold} builds it). A batch that fails one of them is refused whole;
  *   <li><b>chain-linked</b> — each block's {@code prev_hash} must equal the previously stored
  *       block's header hash (continuity; a break is counted and HALTS the batch — never silently
  *       accepted into the permanent store, A-HIGH-07), and its slot must advance past that block's
@@ -283,6 +285,7 @@ public final class ChainStore implements SyncStore {
     long witnessesBefore = replay.witnessViolations();
     long danglingBefore = replay.danglingInputs();
     long valueBefore = replay.conservationViolations();
+    long missingBefore = replay.missingWitnesses();
     replay.applyBlocks(eraTaggedBlocks);
     long batchWitnessViolations = replay.witnessViolations() - witnessesBefore;
     if (batchWitnessViolations > 0) {
@@ -315,6 +318,20 @@ public final class ChainStore implements SyncStore {
               + replay.firstValueViolation()
               + ", judged with "
               + replay.deposits()
+              + " — refusing to append it to the permanent store");
+    }
+    // C7: every key a transaction needs has signed it (cardano-ledger validateNeededWitnesses,
+    // Shelley/Rules/Utxow.hs), as far as the fold can judge it: FoldWitnessRule says how far. The
+    // fold applies the rule when it keeps the outputs' credentials, as the import tools build it
+    // (GenesisFoldSeed.newFold); a fold of coins only cannot, and this count stays 0.
+    long batchMissingWitnesses = replay.missingWitnesses() - missingBefore;
+    if (batchMissingWitnesses > 0) {
+      throw new ProtocolException(
+          "[UTXOW] from-genesis batch holds "
+              + batchMissingWitnesses
+              + " transaction(s) without a signature they need (MissingVKeyWitnessesUTXOW), the"
+              + " first key hash "
+              + replay.firstMissingWitness()
               + " — refusing to append it to the permanent store");
     }
     // Phase 4 — persist, in order. Append the whole batch without a per-block fsync, then fsync
@@ -362,7 +379,7 @@ public final class ChainStore implements SyncStore {
     }
     long from = -1;
     if (foldCheckpointFile != null) {
-      Optional<FoldCheckpoint.Tip> at = FoldCheckpoint.readTip(foldCheckpointFile);
+      Optional<FoldCheckpoint.Tip> at = FoldCheckpoint.readTip(foldCheckpointFile, replay);
       if (at.isPresent() && isStored(at.get())) {
         FoldCheckpoint.load(foldCheckpointFile, replay);
         from = at.get().blockNo() + 1;

@@ -35,9 +35,13 @@ import java.util.zip.CRC32C;
  * <pre>
  *   magic "BNFC" (4) · version (4) · tip block number (8) · tip slot (8) · tip header hash (32)
  *   · entry bytes (4) · entry count (8)
- *   · entries: tx id (32) · output index (8) · coin (8)
+ *   · entries: tx id (32) · output index (8) · coin (8) [· payment credential (29)]
  *   · CRC-32C of everything before it (8)
  * </pre>
+ *
+ * <p>An entry is 48 bytes, or 77 when the fold keeps each output's payment credential (the
+ * required-witness rule, {@link FoldWitnessRule}). A fold that needs the credentials does not start
+ * from a checkpoint without them; a fold that does not need them reads either.
  *
  * <p>All integers are big-endian. The file is written beside its final name and moved into place
  * after it is forced to disk, so a reader sees the previous checkpoint or the new one, never a part
@@ -56,8 +60,9 @@ public final class FoldCheckpoint {
   private static final int MAGIC = 0x424E4643; // "BNFC"
   private static final int VERSION = 1;
   private static final int HEADER_BYTES = 4 + 4 + 8 + 8 + 32 + 4 + 8;
-  private static final int ENTRY_BYTES = 32 + 8 + 8;
-  private static final int BUFFER_BYTES = ENTRY_BYTES * 87_381; // about 4 MiB, whole entries
+  private static final int COIN_ENTRY_BYTES = 32 + 8 + 8;
+  private static final int CREDENTIAL_ENTRY_BYTES = COIN_ENTRY_BYTES + CoinUtxoMap.CREDENTIAL_BYTES;
+  private static final int BUFFER_BYTES = 4 << 20;
 
   /** The stored block a checkpoint was taken at: the fold holds every block up to and with it. */
   public record Tip(long blockNo, long slot, byte[] hash) {
@@ -89,15 +94,20 @@ public final class FoldCheckpoint {
             StandardOpenOption.TRUNCATE_EXISTING)) {
       CRC32C crc = new CRC32C();
       ByteBuffer buf = ByteBuffer.allocate(BUFFER_BYTES);
+      boolean credentials = replay.requiresWitnesses();
+      int entryBytes = credentials ? CREDENTIAL_ENTRY_BYTES : COIN_ENTRY_BYTES;
       buf.putInt(MAGIC).putInt(VERSION).putLong(tip.blockNo()).putLong(tip.slot());
-      buf.put(tip.hash()).putInt(ENTRY_BYTES).putLong(replay.utxoSize());
+      buf.put(tip.hash()).putInt(entryBytes).putLong(replay.utxoSize());
       long[] written = {0};
-      replay.forEachUtxo(
-          (txId, index, coin) -> {
-            if (buf.remaining() < ENTRY_BYTES) {
+      replay.forEachUtxoWithCredential(
+          (txId, index, coin, credential) -> {
+            if (buf.remaining() < entryBytes) {
               drain(out, buf, crc);
             }
             buf.put(txId).putLong(index).putLong(coin);
+            if (credentials) {
+              buf.put(credential);
+            }
             written[0]++;
           });
       if (written[0] != replay.utxoSize()) {
@@ -143,7 +153,15 @@ public final class FoldCheckpoint {
    * comment). Reads the whole file once to check it, and keeps none of it.
    */
   public static Optional<Tip> readTip(Path file) {
-    return read(file, null);
+    return read(file, null, false);
+  }
+
+  /**
+   * As {@link #readTip(Path)}, for {@code replay}: a checkpoint of coins only is also absent for a
+   * fold that applies the required-witness rule, which needs every output's credential.
+   */
+  public static Optional<Tip> readTip(Path file, MultiEraReplay replay) {
+    return read(file, null, replay.requiresWitnesses());
   }
 
   /**
@@ -152,14 +170,14 @@ public final class FoldCheckpoint {
    * damaged file never leaves a part of itself in the fold.
    */
   public static Optional<Tip> load(Path file, MultiEraReplay replay) {
-    if (read(file, null).isEmpty()) {
+    if (read(file, null, replay.requiresWitnesses()).isEmpty()) {
       return Optional.empty();
     }
-    return read(file, replay);
+    return read(file, replay, replay.requiresWitnesses());
   }
 
   /** One pass over the file: checks it, and with {@code into} also puts its outputs. */
-  private static Optional<Tip> read(Path file, MultiEraReplay into) {
+  private static Optional<Tip> read(Path file, MultiEraReplay into, boolean wantCredentials) {
     if (!Files.isRegularFile(file)) {
       return Optional.empty();
     }
@@ -183,27 +201,35 @@ public final class FoldCheckpoint {
       header.get(hash);
       int entryBytes = header.getInt();
       long count = header.getLong();
-      if (entryBytes != ENTRY_BYTES
+      if ((entryBytes != COIN_ENTRY_BYTES && entryBytes != CREDENTIAL_ENTRY_BYTES)
           || count < 0
-          || count > (size - HEADER_BYTES - Long.BYTES) / ENTRY_BYTES
-          || size != HEADER_BYTES + count * ENTRY_BYTES + Long.BYTES) {
+          || count > (size - HEADER_BYTES - Long.BYTES) / entryBytes
+          || size != HEADER_BYTES + count * entryBytes + Long.BYTES) {
         return Optional.empty();
       }
-      ByteBuffer buf = ByteBuffer.allocate(BUFFER_BYTES);
+      boolean credentials = entryBytes == CREDENTIAL_ENTRY_BYTES;
+      if (wantCredentials && !credentials) {
+        return Optional.empty(); // a fold that needs each output's credential cannot start here
+      }
+      ByteBuffer buf = ByteBuffer.allocate(BUFFER_BYTES - BUFFER_BYTES % entryBytes);
       byte[] txId = new byte[32];
+      byte[] credential = new byte[CoinUtxoMap.CREDENTIAL_BYTES];
       for (long left = count; left > 0; ) {
-        buf.clear().limit((int) Math.min(buf.capacity(), left * ENTRY_BYTES));
+        buf.clear().limit((int) Math.min(buf.capacity(), left * entryBytes));
         if (!fill(in, buf)) {
           return Optional.empty();
         }
         crc.update(buf.duplicate());
-        left -= buf.remaining() / ENTRY_BYTES;
+        left -= buf.remaining() / entryBytes;
         while (buf.hasRemaining()) {
           buf.get(txId);
           long index = buf.getLong();
           long coin = buf.getLong();
+          if (credentials) {
+            buf.get(credential);
+          }
           if (into != null) {
-            into.seedOutput(txId, index, coin);
+            into.seedOutputWithCredential(txId, index, coin, credentials ? credential : null);
           }
         }
       }

@@ -45,8 +45,8 @@ import java.util.stream.IntStream;
  *   <li><b>witnesses (UTXOW)</b> — every vkey witness is a valid Ed25519 signature over the tx id
  *       ({@link Witnessing#vkeyWitnessesValid}; the tx id is {@code Blake2b256} of the body, so one
  *       decode feeds both this and the value check);
- *   <li><b>value conservation</b> — {@code consumed == produced} ({@link FoldValueRule}) for
- *       every transaction whose inputs resolve in the carried UTxO;
+ *   <li><b>value conservation</b> — {@code consumed == produced} ({@link FoldValueRule}) for every
+ *       transaction whose inputs resolve in the carried UTxO;
  *   <li><b>UTxO transition</b> — a valid tx consumes its inputs and produces its outputs; a phase-2
  *       failure (in {@code invalid_transactions}) consumes collateral and produces the collateral
  *       return instead (the Babbage rule), mirroring {@link UtxoProjection}.
@@ -65,8 +65,8 @@ import java.util.stream.IntStream;
  *
  * <p><b>ON THE PRODUCTION PATH — unlike the rest of this package (Bean Hardening Plan T11, finding
  * F3).</b> Every other ledger-semantics class under {@code .replay} is quarantined as harness-only;
- * this one is not. {@code ChainStore.applyAndStore} drives it as the <b>fail-closed gate</b> on what
- * enters the permanent {@code ImmutableDb} during a from-genesis sync, and {@code
+ * this one is not. {@code ChainStore.applyAndStore} drives it as the <b>fail-closed gate</b> on
+ * what enters the permanent {@code ImmutableDb} during a from-genesis sync, and {@code
  * ResidueLedgerStore.batchVerifier} drives it for the settled-residue witness pass that {@code
  * TurboResidueBoot} runs from {@code FullNodeMain} (opt-in, {@code BEAN_TURBO_RESIDUE=1}). A wrong
  * verdict here therefore refuses good history or admits bad history.
@@ -86,6 +86,7 @@ public final class MultiEraReplay {
   private final ShardedCoinUtxoMap utxo;
   private final long keyDeposit;
   private final long poolDeposit; // negative: not known, a pool registration is not judged
+  private final boolean requireWitnesses; // C7: the required-witness rule (FoldWitnessRule)
 
   // Test-only: force the serial UTxO fold even for an all-segwit batch, to assert the
   // shard-parallel
@@ -118,6 +119,9 @@ public final class MultiEraReplay {
   // failure path only (also from the shard threads, hence the atomic reference).
   private final java.util.concurrent.atomic.AtomicReference<String> firstDanglingInput =
       new java.util.concurrent.atomic.AtomicReference<>();
+  private long missingWitnesses; // transactions that lack a signature the rule requires
+  private final java.util.concurrent.atomic.AtomicReference<String> firstMissingWitness =
+      new java.util.concurrent.atomic.AtomicReference<>();
   // The first transaction that did not conserve value, likewise for a refusal message.
   private final java.util.concurrent.atomic.AtomicReference<String> firstValueViolation =
       new java.util.concurrent.atomic.AtomicReference<>();
@@ -145,9 +149,26 @@ public final class MultiEraReplay {
    * @param expectedUtxo a sizing hint for the UTxO map (mainnet tip ≈ 12M) to avoid resizes
    */
   public MultiEraReplay(long keyDeposit, long poolDeposit, int expectedUtxo) {
+    this(keyDeposit, poolDeposit, expectedUtxo, false);
+  }
+
+  /**
+   * @param requireWitnesses whether the fold also applies the required-witness rule ({@link
+   *     FoldWitnessRule}, C7): every key that the outputs a transaction consumes and its body name
+   *     has signed. The fold then keeps each output's payment credential, which widens a slot of
+   *     its UTxO table from 48 to 80 bytes; the three shorter constructors leave both off.
+   */
+  public MultiEraReplay(
+      long keyDeposit, long poolDeposit, int expectedUtxo, boolean requireWitnesses) {
     this.keyDeposit = keyDeposit;
     this.poolDeposit = poolDeposit;
-    this.utxo = new ShardedCoinUtxoMap(expectedUtxo);
+    this.requireWitnesses = requireWitnesses;
+    this.utxo = new ShardedCoinUtxoMap(expectedUtxo, requireWitnesses);
+  }
+
+  /** Whether this fold applies the required-witness rule (and keeps output credentials). */
+  public boolean requiresWitnesses() {
+    return requireWitnesses;
   }
 
   /**
@@ -219,6 +240,26 @@ public final class MultiEraReplay {
   /** Seed one genesis/snapshot output: its {@code (txId, index)} and coin. */
   public void seedOutput(byte[] txId, long index, long coin) {
     utxo.put(txId, index, coin);
+  }
+
+  /**
+   * Seed one output with its address (the raw Shelley address, or the CBOR of a Byron address), so
+   * that a fold with the required-witness rule knows whose signature spends it.
+   */
+  public void seedOutput(byte[] txId, long index, long coin, byte[] address) {
+    utxo.put(txId, index, coin, requireWitnesses ? OutputCredential.ofAddress(address) : null);
+  }
+
+  /** Seed one output with its credential as a checkpoint holds it ({@link FoldCheckpoint}). */
+  void seedOutputWithCredential(byte[] txId, long index, long coin, byte[] credential) {
+    utxo.put(txId, index, coin, credential);
+  }
+
+  /** Visit every live entry with its payment credential (all shards), for a checkpoint. */
+  void forEachUtxoWithCredential(CoinUtxoMap.CredentialEntryConsumer consumer) {
+    for (int s = 0; s < ShardedCoinUtxoMap.SHARDS; s++) {
+      utxo.shard(s).forEachWithCredential(consumer);
+    }
   }
 
   /**
@@ -360,7 +401,7 @@ public final class MultiEraReplay {
    * dominant cost of the fold. A caller must not use it for a block of any other origin.
    */
   public void refoldBlocks(List<byte[]> rawBlocks) {
-    fold(rawBlocks.parallelStream().map(MultiEraReplay::decodeOne).toList());
+    fold(rawBlocks.parallelStream().map(MultiEraReplay::decodeOne).toList(), false);
   }
 
   /**
@@ -395,8 +436,7 @@ public final class MultiEraReplay {
     if (relaySink != NO_RELAY_SINK) {
       for (Object block : decoded) {
         if (block instanceof Segwit s) {
-          List<String> relays =
-              com.zw3rk.bean.node.sync.LedgerPeerHarvest.poolRelays(s.txs());
+          List<String> relays = com.zw3rk.bean.node.sync.LedgerPeerHarvest.poolRelays(s.txs());
           if (!relays.isEmpty()) {
             relaySink.accept(relays);
           }
@@ -421,11 +461,14 @@ public final class MultiEraReplay {
       witnessViolations++;
     }
     phaseEnd(1, t);
-    fold(decoded);
+    fold(decoded, requireWitnesses);
   }
 
-  /** Phases 3–4 of {@link #applyDecoded}: the UTxO transition, then the value check. */
-  private void fold(List<Object> decoded) {
+  /**
+   * Phases 3–4 of {@link #applyDecoded}: the UTxO transition, then the value check and, with {@code
+   * judgeWitnesses}, the required-witness check.
+   */
+  private void fold(List<Object> decoded, boolean judgeWitnesses) {
     // Phase 3 — UTxO mutation (consume inputs, produce outputs), collecting each valid tx's
     // deferred
     // conservation check. SHARD-PARALLEL when the whole batch is segwit (the deep-chain hot path
@@ -440,10 +483,34 @@ public final class MultiEraReplay {
       }
     }
     long t = phaseStart();
+    List<SpentBy> consumers = judgeWitnesses ? new ArrayList<>() : null;
     List<ConsCheck> checks =
-        (allSegwit && !forceSerialFold) ? shardParallelFold(decoded) : serialFold(decoded);
+        (allSegwit && !forceSerialFold)
+            ? shardParallelFold(decoded, consumers)
+            : serialFold(decoded, consumers);
     phaseEnd(2, t);
     t = phaseStart();
+    if (consumers != null) {
+      // C7: every key the consumed outputs and the body name has signed (FoldWitnessRule). A pure
+      // function of the transaction, its witness set and the credentials the fold just removed.
+      missingWitnesses +=
+          consumers.parallelStream()
+              .filter(
+                  c -> {
+                    String missing =
+                        FoldWitnessRule.firstMissing(c.tx(), c.witnessSet(), c.credentials());
+                    if (missing != null && firstMissingWitness.get() == null) {
+                      firstMissingWitness.compareAndSet(
+                          null,
+                          missing
+                              + " (transaction "
+                              + java.util.HexFormat.of().formatHex(c.tx().txId())
+                              + ")");
+                    }
+                    return missing != null;
+                  })
+              .count();
+    }
 
     // Phase 4 — PARALLEL value conservation. isConserved is a pure function of the resolved input
     // coin + the tx body (no UTxO access), so the checks are independent across cores — lifting the
@@ -474,7 +541,7 @@ public final class MultiEraReplay {
   }
 
   /** The serial UTxO fold (mixed Byron+segwit batches): in chain order, collecting conservation. */
-  private List<ConsCheck> serialFold(List<Object> decoded) {
+  private List<ConsCheck> serialFold(List<Object> decoded, List<SpentBy> consumers) {
     List<ConsCheck> checks = new ArrayList<>();
     for (Object block : decoded) {
       if (block instanceof byte[] raw) {
@@ -482,10 +549,18 @@ public final class MultiEraReplay {
       } else {
         Segwit s = (Segwit) block;
         for (int i = 0; i < s.txs().size(); i++) {
-          if (s.invalid().contains(i)) {
-            applyInvalid(s.txs().get(i));
+          Transaction tx = s.txs().get(i);
+          boolean invalid = s.invalid().contains(i);
+          byte[] credentials = null;
+          if (consumers != null) {
+            credentials =
+                new byte[consumedInputs(tx, invalid).size() * CoinUtxoMap.CREDENTIAL_BYTES];
+            consumers.add(new SpentBy(tx, s.witnessSets().get(i), credentials));
+          }
+          if (invalid) {
+            applyInvalid(tx, credentials);
           } else {
-            ConsCheck c = applyValidMutate(s.txs().get(i));
+            ConsCheck c = applyValidMutate(tx, credentials);
             if (c != null) {
               checks.add(c);
             }
@@ -506,13 +581,25 @@ public final class MultiEraReplay {
    * unresolved input flags the tx out of the conservation check. The {@code vi} valid-tx index
    * advances identically on every thread, so the gather arrays line up.
    */
-  private List<ConsCheck> shardParallelFold(List<Object> decoded) {
+  private List<ConsCheck> shardParallelFold(List<Object> decoded, List<SpentBy> consumers) {
     List<Transaction> validTxs = new ArrayList<>();
+    // C7: where each shard thread leaves the credential of an input it removed, per transaction in
+    // batch order (valid or not). One array per transaction, one fixed position per input, so two
+    // threads never write the same bytes. Null when the witness rule is off.
+    List<byte[]> spentCredentials = consumers == null ? null : new ArrayList<>();
     for (Object block : decoded) {
       Segwit s = (Segwit) block;
       for (int i = 0; i < s.txs().size(); i++) {
-        if (!s.invalid().contains(i)) {
-          validTxs.add(s.txs().get(i));
+        Transaction tx = s.txs().get(i);
+        boolean invalid = s.invalid().contains(i);
+        if (!invalid) {
+          validTxs.add(tx);
+        }
+        if (consumers != null) {
+          byte[] credentials =
+              new byte[consumedInputs(tx, invalid).size() * CoinUtxoMap.CREDENTIAL_BYTES];
+          spentCredentials.add(credentials);
+          consumers.add(new SpentBy(tx, s.witnessSets().get(i), credentials));
         }
       }
     }
@@ -525,31 +612,40 @@ public final class MultiEraReplay {
     java.util.concurrent.ConcurrentHashMap<Transaction, java.util.concurrent.atomic.LongAdder>
         collateralTaken = new java.util.concurrent.ConcurrentHashMap<>();
     // A-MED-16: unresolved INPUTS (not txs) seen across the shard threads — the same divergence
-    // counter the serial fold keeps, so the two paths report identically. Contention-free in practice:
+    // counter the serial fold keeps, so the two paths report identically. Contention-free in
+    // practice:
     // a sound fold never increments it.
     java.util.concurrent.atomic.AtomicLong dangling = new java.util.concurrent.atomic.AtomicLong();
 
+    boolean keep = utxo.keepsCredentials();
     IntStream.range(0, ShardedCoinUtxoMap.SHARDS)
         .parallel()
         .forEach(
             shardIdx -> {
               CoinUtxoMap shard = utxo.shard(shardIdx);
+              byte[] produced = keep ? new byte[CoinUtxoMap.CREDENTIAL_BYTES] : null;
               int vi = 0;
+              int ti = 0; // the transaction's position in the batch, valid or not
               for (Object block : decoded) {
                 Segwit s = (Segwit) block;
-                for (int i = 0; i < s.txs().size(); i++) {
+                for (int i = 0; i < s.txs().size(); i++, ti++) {
                   Transaction tx = s.txs().get(i);
+                  byte[] spent = spentCredentials == null ? null : spentCredentials.get(ti);
                   if (s.invalid().contains(i)) {
-                    for (Transaction.Input in : tx.collateral().inputs()) {
+                    List<Transaction.Input> collateral = tx.collateral().inputs();
+                    for (int k = 0; k < collateral.size(); k++) {
+                      Transaction.Input in = collateral.get(k);
                       if (ShardedCoinUtxoMap.shardOf(in.txId()) == shardIdx) {
-                        long c = shard.remove(in.txId(), in.index());
+                        long c =
+                            shard.remove(
+                                in.txId(), in.index(), spent, k * CoinUtxoMap.CREDENTIAL_BYTES);
                         if (c == CoinUtxoMap.NOT_FOUND) {
                           dangling.incrementAndGet(); // C7: collateral that is not in the UTxO
                           noteDangling(tx, in);
                         } else {
                           collateralTaken
                               .computeIfAbsent(
-                                  tx, k -> new java.util.concurrent.atomic.LongAdder())
+                                  tx, unused -> new java.util.concurrent.atomic.LongAdder())
                               .add(c);
                         }
                       }
@@ -559,12 +655,17 @@ public final class MultiEraReplay {
                       shard.put(
                           tx.txId(),
                           tx.outputs().size(),
-                          tx.collateral().returnOutput().value().coin());
+                          tx.collateral().returnOutput().value().coin(),
+                          credentialOf(tx.collateral().returnOutput(), produced));
                     }
                   } else {
-                    for (Transaction.Input in : tx.inputs()) {
+                    List<Transaction.Input> inputs = tx.inputs();
+                    for (int k = 0; k < inputs.size(); k++) {
+                      Transaction.Input in = inputs.get(k);
                       if (ShardedCoinUtxoMap.shardOf(in.txId()) == shardIdx) {
-                        long c = shard.remove(in.txId(), in.index());
+                        long c =
+                            shard.remove(
+                                in.txId(), in.index(), spent, k * CoinUtxoMap.CREDENTIAL_BYTES);
                         if (c == CoinUtxoMap.NOT_FOUND) {
                           unresolved[vi] = true;
                           dangling.incrementAndGet(); // A-MED-16 (mirrors the serial fold)
@@ -576,7 +677,8 @@ public final class MultiEraReplay {
                     }
                     if (ShardedCoinUtxoMap.shardOf(tx.txId()) == shardIdx) {
                       for (int j = 0; j < tx.outputs().size(); j++) {
-                        shard.put(tx.txId(), j, tx.outputs().get(j).value().coin());
+                        Transaction.Output out = tx.outputs().get(j);
+                        shard.put(tx.txId(), j, out.value().coin(), credentialOf(out, produced));
                       }
                     }
                     vi++;
@@ -610,6 +712,19 @@ public final class MultiEraReplay {
   private record ConsCheck(Transaction tx, long resolvedInputCoin) {}
 
   /**
+   * A required-witness check deferred to the parallel pass: a transaction, its witness set, and the
+   * payment credentials of the outputs it consumed ({@value CoinUtxoMap#CREDENTIAL_BYTES} bytes
+   * each, in the order of the inputs; an input that did not resolve leaves zeros, which ask for no
+   * signature — the inputs rule refuses that batch already).
+   */
+  private record SpentBy(Transaction tx, WitnessSet witnessSet, byte[] credentials) {}
+
+  /** The inputs the ledger takes from a transaction: its collateral when its scripts failed. */
+  private static List<Transaction.Input> consumedInputs(Transaction tx, boolean invalid) {
+    return invalid ? tx.collateral().inputs() : tx.inputs();
+  }
+
+  /**
    * Apply a valid transaction's UTxO mutation (consume inputs, produce outputs) in chain order, and
    * return the {@link ConsCheck} for the parallel value-conservation pass — or {@code null} when no
    * check applies (an unresolved input, or a pool-registration deposit that needs pool state). The
@@ -617,18 +732,23 @@ public final class MultiEraReplay {
    * pure function of the resolved coin sum + the tx body, so it is split out and parallelized
    * (M8-net #29). Behaviour is identical to checking inline.
    */
-  private ConsCheck applyValidMutate(Transaction tx) {
+  private ConsCheck applyValidMutate(Transaction tx, byte[] spentCredentials) {
     txApplied++;
     long resolvedInputCoin = 0;
     boolean allResolved = true;
-    for (Transaction.Input in : tx.inputs()) {
-      long coin = utxo.remove(in.txId(), in.index());
+    List<Transaction.Input> inputs = tx.inputs();
+    for (int k = 0; k < inputs.size(); k++) {
+      Transaction.Input in = inputs.get(k);
+      long coin =
+          utxo.remove(in.txId(), in.index(), spentCredentials, k * CoinUtxoMap.CREDENTIAL_BYTES);
       if (coin == ShardedCoinUtxoMap.NOT_FOUND) {
         allResolved = false;
         // A-MED-16: COUNT it. An input the carried UTxO cannot resolve means this fold's UTxO has
         // diverged from the chain's (the σ-7 duplicate-outRef class is detected exactly here), yet
-        // only the Byron path counted — so the diagnostic reported danglingInputs=0 while the segwit
-        // eras silently absorbed every miss and the conservation check was merely skipped for the tx.
+        // only the Byron path counted — so the diagnostic reported danglingInputs=0 while the
+        // segwit
+        // eras silently absorbed every miss and the conservation check was merely skipped for the
+        // tx.
         danglingInputs++;
         noteDangling(tx, in);
       } else {
@@ -636,9 +756,34 @@ public final class MultiEraReplay {
       }
     }
     for (int j = 0; j < tx.outputs().size(); j++) {
-      utxo.put(tx.txId(), j, tx.outputs().get(j).value().coin());
+      Transaction.Output out = tx.outputs().get(j);
+      utxo.put(tx.txId(), j, out.value().coin(), credentialOf(out, serialScratch()));
     }
     return allResolved ? new ConsCheck(tx, resolvedInputCoin) : null;
+  }
+
+  // One reusable credential buffer for the serial paths (the map copies it on put).
+  private byte[] serialCredential;
+
+  private byte[] serialScratch() {
+    if (!utxo.keepsCredentials()) {
+      return null;
+    }
+    if (serialCredential == null) {
+      serialCredential = new byte[CoinUtxoMap.CREDENTIAL_BYTES];
+    }
+    return serialCredential;
+  }
+
+  /**
+   * The payment credential of {@code out} written into {@code scratch} and returned, or {@code
+   * null} when the fold keeps no credentials ({@code scratch} is null then).
+   */
+  private static byte[] credentialOf(Transaction.Output out, byte[] scratch) {
+    if (scratch != null) {
+      OutputCredential.ofAddress(out.address(), scratch, 0);
+    }
+    return scratch;
   }
 
   /**
@@ -667,7 +812,11 @@ public final class MultiEraReplay {
       List<ByronTx.Output> outs = tx.outputs();
       java.math.BigInteger out = java.math.BigInteger.ZERO;
       for (int j = 0; j < outs.size(); j++) {
-        utxo.put(tx.txId(), j, outs.get(j).coin());
+        byte[] credential = serialScratch();
+        if (credential != null) {
+          OutputCredential.ofAddress(outs.get(j).address(), credential, 0);
+        }
+        utxo.put(tx.txId(), j, outs.get(j).coin(), credential);
         out = out.add(java.math.BigInteger.valueOf(outs.get(j).coin()));
       }
       // C7: a Byron transaction's fee is its inputs less its outputs and is never negative
@@ -682,11 +831,14 @@ public final class MultiEraReplay {
     }
   }
 
-  private void applyInvalid(Transaction tx) {
+  private void applyInvalid(Transaction tx, byte[] spentCredentials) {
     // Phase-2 failure: collateral consumed, collateral return produced at TxIx = number of outputs.
     long taken = 0;
-    for (Transaction.Input in : tx.collateral().inputs()) {
-      long coin = utxo.remove(in.txId(), in.index());
+    List<Transaction.Input> collateral = tx.collateral().inputs();
+    for (int k = 0; k < collateral.size(); k++) {
+      Transaction.Input in = collateral.get(k);
+      long coin =
+          utxo.remove(in.txId(), in.index(), spentCredentials, k * CoinUtxoMap.CREDENTIAL_BYTES);
       if (coin == ShardedCoinUtxoMap.NOT_FOUND) {
         danglingInputs++; // C7: collateral that is not in the UTxO
         noteDangling(tx, in);
@@ -695,7 +847,11 @@ public final class MultiEraReplay {
       }
     }
     if (tx.collateral().returnOutput() != null) {
-      utxo.put(tx.txId(), tx.outputs().size(), tx.collateral().returnOutput().value().coin());
+      utxo.put(
+          tx.txId(),
+          tx.outputs().size(),
+          tx.collateral().returnOutput().value().coin(),
+          credentialOf(tx.collateral().returnOutput(), serialScratch()));
     }
     requireCollateralCoversItsReturn(tx, taken);
   }
@@ -776,9 +932,28 @@ public final class MultiEraReplay {
     return firstValueViolation.get();
   }
 
+  /**
+   * Transactions that lack a signature the required-witness rule asks for ({@link
+   * FoldWitnessRule}). 0 for a valid chain, and always 0 for a fold built without the rule.
+   */
+  public long missingWitnesses() {
+    return missingWitnesses;
+  }
+
+  /**
+   * The first missing signature, as {@code keyhash (transaction …)}, or {@code null} while {@link
+   * #missingWitnesses()} is 0. For a refusal message.
+   */
+  public String firstMissingWitness() {
+    return firstMissingWitness.get();
+  }
+
   /** The stake-key deposit and the pool deposit the value rule judges with (pool: -1 unknown). */
   public String deposits() {
-    return "keyDeposit=" + keyDeposit + " poolDeposit=" + (poolDeposit < 0 ? "unknown" : poolDeposit);
+    return "keyDeposit="
+        + keyDeposit
+        + " poolDeposit="
+        + (poolDeposit < 0 ? "unknown" : poolDeposit);
   }
 
   /** Byron transactions applied (UTxO carry only). */
@@ -801,17 +976,17 @@ public final class MultiEraReplay {
    * not count them: no value moves through them.
    *
    * <p>A-MED-16: counted across <b>all</b> eras — Byron and segwit (Shelley→Conway), serial and
-   * shard-parallel fold alike. The segwit paths used to absorb an unresolved input silently (they only
-   * dropped the transaction's value-conservation check), so this — the detection channel for the σ-7
-   * duplicate-outRef class — read 0 while the folded UTxO diverged from the chain's.
+   * shard-parallel fold alike. The segwit paths used to absorb an unresolved input silently (they
+   * only dropped the transaction's value-conservation check), so this — the detection channel for
+   * the σ-7 duplicate-outRef class — read 0 while the folded UTxO diverged from the chain's.
    */
   public long danglingInputs() {
     return danglingInputs;
   }
 
   /**
-   * The first input this fold could not resolve, as {@code txid#index (spent by transaction …)},
-   * or {@code null} while {@link #danglingInputs()} is 0. For a refusal message.
+   * The first input this fold could not resolve, as {@code txid#index (spent by transaction …)}, or
+   * {@code null} while {@link #danglingInputs()} is 0. For a refusal message.
    */
   public String firstDanglingInput() {
     return firstDanglingInput.get();

@@ -75,8 +75,8 @@ import java.util.OptionalLong;
  */
 public final class GenesisFoldSeed {
 
-  /** One genesis output. */
-  private record Entry(byte[] txId, long coin) {}
+  /** One genesis output: its id, its coin and its address (Byron CBOR, or Shelley bytes). */
+  private record Entry(byte[] txId, long coin, byte[] address) {}
 
   /** No genesis: the fold starts empty (a caller that seeds its own outputs, or none). */
   public static final GenesisFoldSeed NONE = new GenesisFoldSeed(List.of(), List.of());
@@ -122,15 +122,18 @@ public final class GenesisFoldSeed {
   }
 
   /**
-   * A fold for this network: its value rule judges with the deposits of the Shelley genesis, and
-   * with mainnet's when no Shelley genesis was read (every public network has started with them;
-   * {@link MultiEraReplay#deposits()} says which values a run judged with).
+   * A fold for this network, as the import tools build it: its value rule judges with the deposits
+   * of the Shelley genesis, and with mainnet's when no Shelley genesis was read (every public
+   * network has started with them; {@link MultiEraReplay#deposits()} says which values a run judged
+   * with), and it applies the required-witness rule ({@link FoldWitnessRule}), so it keeps each
+   * output's payment credential.
    */
   public MultiEraReplay newFold(int expectedUtxo) {
     return new MultiEraReplay(
         keyDeposit.orElse(MAINNET_KEY_DEPOSIT),
         poolDeposit.orElse(MAINNET_POOL_DEPOSIT),
-        expectedUtxo);
+        expectedUtxo,
+        true);
   }
 
   /**
@@ -144,20 +147,20 @@ public final class GenesisFoldSeed {
         ByronGenesisUtxo.GenesisEntry e =
             ByronGenesisUtxo.addressEntry(
                 ByronAddress.fromBase58(balance.getKey()), balance.getValue());
-        byronEntries.add(new Entry(e.input().txId(), balance.getValue()));
+        byronEntries.add(new Entry(e.input().txId(), balance.getValue(), e.output().address()));
       }
       for (Map.Entry<String, Long> balance : byron.avvmDistr().entrySet()) {
         ByronGenesisUtxo.GenesisEntry e =
             ByronGenesisUtxo.avvmEntry(
                 Base64.getUrlDecoder().decode(balance.getKey()), balance.getValue());
-        byronEntries.add(new Entry(e.input().txId(), balance.getValue()));
+        byronEntries.add(new Entry(e.input().txId(), balance.getValue(), e.output().address()));
       }
     }
     List<Entry> funds = new ArrayList<>();
     if (shelley != null) {
       for (Map.Entry<String, Long> fund : shelley.initialFunds().entrySet()) {
         byte[] address = HexFormat.of().parseHex(fund.getKey());
-        funds.add(new Entry(Blake2b.hash256(address), fund.getValue()));
+        funds.add(new Entry(Blake2b.hash256(address), fund.getValue(), address));
       }
     }
     return new GenesisFoldSeed(List.copyOf(byronEntries), List.copyOf(funds));
@@ -218,13 +221,13 @@ public final class GenesisFoldSeed {
    */
   public int seedInto(MultiEraReplay replay, boolean chainStartsInByron) {
     for (Entry e : byron) {
-      replay.seedOutput(e.txId(), 0, e.coin());
+      replay.seedOutput(e.txId(), 0, e.coin(), e.address());
     }
     if (chainStartsInByron) {
       return byron.size();
     }
     for (Entry e : shelleyFunds) {
-      replay.seedOutput(e.txId(), 0, e.coin());
+      replay.seedOutput(e.txId(), 0, e.coin(), e.address());
     }
     return byron.size() + shelleyFunds.size();
   }

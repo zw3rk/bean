@@ -43,6 +43,8 @@ import java.util.stream.Stream;
  *   --checkpoint &lt;file&gt;  also write the fold to this checkpoint file and read it back, timed
  *   --key-deposit &lt;n&gt;    the stake-key deposit the value rule judges with (default mainnet's)
  *   --pool-deposit &lt;n&gt;   the pool deposit the value rule judges with (default mainnet's)
+ *   --no-witness-rule    fold without the required-witness rule and without the outputs'
+ *                        credentials: the 48-byte table, for a before/after comparison
  * </pre>
  *
  * <p>It prints the rate (blocks/s of the batches), the wall time per phase, the off-heap bytes of
@@ -67,6 +69,7 @@ public final class ImportFoldSpanMain {
     Path checkpoint = null;
     long keyDeposit = GenesisFoldSeed.MAINNET_KEY_DEPOSIT;
     long poolDeposit = GenesisFoldSeed.MAINNET_POOL_DEPOSIT;
+    boolean witnessRule = true;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--snapshot" -> snapshot = Path.of(args[++i]);
@@ -77,6 +80,7 @@ public final class ImportFoldSpanMain {
         case "--checkpoint" -> checkpoint = Path.of(args[++i]);
         case "--key-deposit" -> keyDeposit = Long.parseLong(args[++i]);
         case "--pool-deposit" -> poolDeposit = Long.parseLong(args[++i]);
+        case "--no-witness-rule" -> witnessRule = false;
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -86,9 +90,11 @@ public final class ImportFoldSpanMain {
     NativeCrypto.requireLibsodiumEd25519();
     NativeCrypto.installLibsodiumBlake2b();
 
-    MultiEraReplay replay = new MultiEraReplay(keyDeposit, poolDeposit, expectedUtxo);
+    MultiEraReplay replay = new MultiEraReplay(keyDeposit, poolDeposit, expectedUtxo, witnessRule);
     replay.timePhases(true);
-    System.out.printf("[span] value rule: %s%n", replay.deposits());
+    System.out.printf(
+        "[span] value rule: %s; witness rule: %s%n",
+        replay.deposits(), witnessRule ? "on (80-byte slots)" : "off (48-byte slots)");
     byte[] snapshotBlock = seed(replay, snapshot, networkId);
 
     List<Path> chunks;
@@ -148,18 +154,23 @@ public final class ImportFoldSpanMain {
     }
     System.out.printf(
         "[span] verdicts: witnessViolations=%d danglingInputs=%d conservationChecked=%d"
-            + " conservationViolations=%d%s%n",
+            + " conservationViolations=%d missingWitnesses=%d%s%n",
         replay.witnessViolations(),
         replay.danglingInputs(),
         replay.conservationChecked(),
         replay.conservationViolations(),
+        replay.missingWitnesses(),
         (replay.danglingInputs() == 0 ? "" : " firstDangling=" + replay.firstDanglingInput())
             + (replay.conservationViolations() == 0
                 ? ""
-                : " firstValueViolation=" + replay.firstValueViolation()));
+                : " firstValueViolation=" + replay.firstValueViolation())
+            + (replay.missingWitnesses() == 0
+                ? ""
+                : " firstMissingWitness=" + replay.firstMissingWitness()));
     if (replay.witnessViolations() != 0
         || replay.danglingInputs() != 0
-        || replay.conservationViolations() != 0) {
+        || replay.conservationViolations() != 0
+        || replay.missingWitnesses() != 0) {
       System.out.println("[span] FAILED: the fold refuses a block of the real chain");
       System.exit(1);
     }
@@ -191,7 +202,8 @@ public final class ImportFoldSpanMain {
       try (LedgerSnapshotReader.OutputCursor cursor = reader.openOutputs()) {
         while (cursor.hasNext()) {
           LedgerSnapshotReader.Output o = cursor.next();
-          replay.seedOutput(o.reference().transactionId(), o.reference().index(), o.lovelace());
+          replay.seedOutput(
+              o.reference().transactionId(), o.reference().index(), o.lovelace(), o.address());
           outputs++;
         }
       }
@@ -207,7 +219,8 @@ public final class ImportFoldSpanMain {
     long t = System.nanoTime();
     FoldCheckpoint.write(file, tip, replay);
     double writeSeconds = (System.nanoTime() - t) / 1e9;
-    MultiEraReplay loaded = new MultiEraReplay(2_000_000L, expectedUtxo);
+    MultiEraReplay loaded =
+        new MultiEraReplay(2_000_000L, -1, expectedUtxo, replay.requiresWitnesses());
     t = System.nanoTime();
     boolean whole = FoldCheckpoint.load(file, loaded).isPresent();
     double loadSeconds = (System.nanoTime() - t) / 1e9;
