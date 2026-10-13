@@ -329,10 +329,11 @@ public final class Governance {
    * constitution script hashes as 28-byte {@code ScriptHash}es ({@code :932-946}) and bounds the
    * hard-fork protocol version by the era's decoder version. It refuses a key written twice in a
    * map of {@code voting_procedures}, a voter or an action in one voter's map ({@link
-   * #duplicateKeys}). {@link #LENIENT} is every other reader (the sigma and governance folds, the
-   * metadata archive, the ledger snapshot): it re-reads what the verdict has admitted, or stored
-   * data, so it takes the widest form of each field and never throws on a value the verdict reader
-   * or a stock node could have stored.
+   * #duplicateKeys}), and a committee quorum above 1 ({@code BaseTypes.hs:366-379, :559-561}).
+   * {@link #LENIENT} is every other reader (the sigma and governance folds, the metadata archive,
+   * the ledger snapshot): it re-reads what the verdict has admitted, or stored data, so it takes
+   * the widest form of each field and never throws on a value the verdict reader or a stock node
+   * could have stored.
    *
    * @param verdict true for the verdict reader
    * @param maxHardForkMajor the largest major version of a {@code hard_fork_initiation}: Conway 12,
@@ -646,7 +647,7 @@ public final class Governance {
               // => epoch: a Word64, negative here when ≥ 2^63 (see CommitteeMember)
               added.add(new CommitteeMember(c, r.readUInt()));
             });
-        UnitInterval quorum = readUnitInterval(r);
+        UnitInterval quorum = readUnitInterval(r, rules);
         read += 4;
         action = new GovAction.UpdateCommittee(prev, removed, added, quorum);
       }
@@ -732,8 +733,14 @@ public final class Governance {
    * because this keeps the <b>raw, unreduced</b> num/den pair: {@link Ratio} normalises by the gcd,
    * and the committee quorum reaches the Plutus {@code txInfoProposalProcedures} encoding from
    * here.
+   *
+   * <p>The verdict reader bounds the value by 1. The decoder of a {@code UnitInterval} passes the
+   * rational to {@code boundRational} and fails on {@code Nothing} ({@code BaseTypes.hs:398-403},
+   * and {@code :419-428} from decoder version 12, at {@code a8202cd7f3}); {@code
+   * fromRatioBoundedRatio} gives {@code Nothing} above {@code maxBound}, which is {@code 1 % 1}
+   * ({@code :366-379, :559-561}). The other readers keep the pair as it is written.
    */
-  private static UnitInterval readUnitInterval(CborReader r) {
+  private static UnitInterval readUnitInterval(CborReader r, Rules rules) {
     if (r.peekMajorType() == 6) {
       long tag = r.readTag();
       if (tag != 30) {
@@ -752,6 +759,12 @@ public final class Governance {
     }
     if (denominator.signum() == 0) {
       throw new IllegalStateException("rational denominator cannot be zero");
+    }
+    // Both terms are uints and the denominator is not zero: the value is above 1 exactly when
+    // the numerator is the larger term.
+    if (rules.verdict() && numerator.compareTo(denominator) > 0) {
+      throw new TxFieldRefused(
+          "unit interval must be at most 1 (got " + numerator + "/" + denominator + ")");
     }
     return new UnitInterval(numerator, denominator);
   }
