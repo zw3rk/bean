@@ -61,6 +61,10 @@ import java.util.Optional;
  *       gap.
  * </ol>
  *
+ * <p>Beyond the four, the governance blob must be one RATIFY can be resumed from: it holds the
+ * enacted protocol major (format 2 or later) and the DRep expiries (format 4, of a state that
+ * tracks them). A blob without either decodes, and is refused the same way.
+ *
  * <p>Pure and unit-testable: {@link #validate} takes a real {@link ChainDb} (built cheaply in
  * tests, as {@code SettledNonceCheckpointerTest} does) plus the overlay frontier and the η
  * checkpoint, and never touches a live producer. The decode helpers are trivial pass-throughs to
@@ -68,8 +72,7 @@ import java.util.Optional;
  */
 public final class LedgerCheckpointResume {
 
-  private static final System.Logger LOG =
-      System.getLogger(LedgerCheckpointResume.class.getName());
+  private static final System.Logger LOG = System.getLogger(LedgerCheckpointResume.class.getName());
 
   private LedgerCheckpointResume() {}
 
@@ -193,6 +196,22 @@ public final class LedgerCheckpointResume {
             "gov checkpoint older than format "
                 + GovStateCheckpointCodec.FORMAT_VERSION
                 + " has no DRep expiry; refusing resume so the node refolds");
+      }
+      // The current format can hold the expiries and stores "none" for a state that tracks none:
+      // one that lost them (a governance fold that could not read a transaction, or that had no
+      // epoch or no dRepActivity for a fold that moves an expiry) or never had them (a snapshot
+      // whose VState did not decode). Such a state stays that way whatever is folded into it, so a
+      // resume would tally every later boundary with the conservative pair (nobody expired, each
+      // Yes proven), which under-ratifies (Ratify.hs:264-267, the same lines in the relays'
+      // cardano-ledger-conway-1.22.1.0). Refuse it as formats 1 to 3: the fold from the snapshot
+      // starts from its VState again. No refusal is remembered: the checkpoint that fold writes is
+      // judged on its own, and one that tracks none again costs the next boot one more fold from
+      // the snapshot (what a boot without this feature always does), never a boot that fails.
+      if (!gov.gov().drepActivity().tracked()) {
+        return miss(
+            cp,
+            "gov checkpoint tracks no DRep expiry; refusing resume so the node refolds from its"
+                + " snapshot");
       }
 
       return Optional.of(new Validated(cp, new LedgerPoint(sp.slotNo(), sp.hash())));

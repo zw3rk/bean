@@ -1062,10 +1062,11 @@ final class GovernanceBoot {
    * or, as a WARNING, that the checkpoint holds none.
    *
    * <p>A governance fold that could not read a transaction stops tracking the expiries ({@code
-   * GovernanceTracker.foldDRepActivity}), and its checkpoint stores that. The boot gate resumes
-   * such a checkpoint ({@code LedgerCheckpointResume.validate} refuses only the formats that could
-   * not hold an expiry), and the resumed tracker keeps the state whatever it folds. RATIFY leaves
-   * an expired DRep out of the ratio (cardano-ledger {@code a8202cd7f3} {@code
+   * GovernanceTracker.foldDRepActivity}), and its checkpoint stores that. The boot gate refuses
+   * such a checkpoint ({@code LedgerCheckpointResume.validate}), so a boot folds afresh from its
+   * snapshot and does not reach the WARNING below. The line stays for a checkpoint that comes here
+   * by another route: a resumed tracker keeps the state whatever it folds. RATIFY leaves an expired
+   * DRep out of the ratio (cardano-ledger {@code a8202cd7f3} {@code
    * Conway/Rules/Ratify.hs:264-267}); without the expiries the recurring tally keeps its
    * conservative pair (nobody expired, each Yes proven), which under-ratifies. That is tolerable
    * only when the operator is told at the boot that leads to it: the line before this one on a

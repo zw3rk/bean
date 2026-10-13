@@ -36,10 +36,13 @@ import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine.RestoredTrackers;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointStore;
 import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
+import com.zw3rk.bean.ledger.conway.DRepActivity;
 import com.zw3rk.bean.ledger.conway.Enact;
+import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
 import com.zw3rk.bean.ledger.conway.Nonce;
+import com.zw3rk.bean.ledger.conway.PParamsScalars;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
@@ -196,11 +199,12 @@ public final class RealDbSoakRunner {
         if (freshSigma == null) {
           return failed("snapshot did not produce a ledger-state tracker");
         }
-        long lifetime =
-            SnapshotLoader.loadGovActionLifetime(
-                SnapshotLoader.rawProtocolParams(snapshot.stateBytes()));
+        byte[] snapshotPParams = SnapshotLoader.rawProtocolParams(snapshot.stateBytes());
+        long lifetime = SnapshotLoader.loadGovActionLifetime(snapshotPParams);
+        // The snapshot's dRepActivity, for the whole soak like the lifetime: see governanceTracker.
+        long dRepActivity = dRepActivityOrUnknown(snapshotPParams);
         GovernanceTracker freshGovernance =
-            governance(snapshot.stateBytes(), epochs, lifetime, progress);
+            governance(snapshot.stateBytes(), epochs, lifetime, dRepActivity, progress);
         // WS50: seed before any fold -- see seedDrepDelegationMajor.
         seedDrepDelegationMajor(freshGovernance, freshSigma, snapshot.stateBytes(), progress);
 
@@ -215,7 +219,7 @@ public final class RealDbSoakRunner {
                 : null;
         GovernanceTracker settledGovernance =
             request.checkSettledWriter()
-                ? governance(snapshot.stateBytes(), epochs, lifetime, progress)
+                ? governance(snapshot.stateBytes(), epochs, lifetime, dRepActivity, progress)
                 : null;
         if (settledGovernance != null) {
           seedDrepDelegationMajor(settledGovernance, settledSigma, snapshot.stateBytes(), progress);
@@ -237,11 +241,12 @@ public final class RealDbSoakRunner {
                   LedgerCheckpointResume.restoreGovernance(validated);
               return new RestoredTrackers(
                   sigma,
-                  new GovernanceTracker(
+                  governanceTracker(
                       governance.gov(),
                       governance.voteDelegation(),
-                      epochs::epochOf,
-                      () -> lifetime));
+                      epochs,
+                      lifetime,
+                      dRepActivity));
             };
 
         LedgerCheckpointSoakEngine.Config config =
@@ -406,7 +411,11 @@ public final class RealDbSoakRunner {
   }
 
   private static GovernanceTracker governance(
-      byte[] snapshot, EpochSchedule epochs, long lifetime, PrintStream progress) {
+      byte[] snapshot,
+      EpochSchedule epochs,
+      long lifetime,
+      long dRepActivity,
+      PrintStream progress) {
     var decoded = SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(snapshot));
     VoteDelegationState delegations;
     try {
@@ -415,7 +424,86 @@ public final class RealDbSoakRunner {
       progress.println("  vote delegations unavailable (seeding empty): " + unavailable);
       delegations = VoteDelegationState.EMPTY;
     }
-    return new GovernanceTracker(decoded.govState(), delegations, epochs::epochOf, () -> lifetime);
+    return governanceTracker(
+        withSnapshotDRepActivity(
+            decoded.govState(), () -> SnapshotLoader.rawVState(snapshot), progress),
+        delegations,
+        epochs,
+        lifetime,
+        dRepActivity);
+  }
+
+  /**
+   * {@code seeded} with the DRep expiries and the dormant-epoch counter of the snapshot's {@code
+   * VState} ({@link SnapshotGovStateLoader#decodeDRepActivity}), as the node puts them on the seed
+   * of its live and its settled governance tracker ({@code
+   * GovernanceBoot.withSnapshotDRepActivity}).
+   *
+   * <p>RATIFY leaves a DRep out of the ratio when it is not registered or when {@code
+   * reCurrentEpoch > drepExpiry} (cardano-ledger {@code a8202cd7f3} {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ratify.hs:264-267}; the same lines in the
+   * relays' {@code cardano-ledger-conway-1.22.1.0}), so the boot gate does not resume from a
+   * governance checkpoint whose state tracks no expiry ({@link LedgerCheckpointResume#validate}). A
+   * soak tracker seeded without them writes exactly that checkpoint at every boundary, and the
+   * engine would report each one as a divergence of the gate.
+   *
+   * <p>A {@code VState} that does not decode leaves the state without them, and says so: the node
+   * boots from that snapshot the same way, and the gate's refusals are then the soak's finding.
+   */
+  static GovState withSnapshotDRepActivity(
+      GovState seeded, java.util.function.Supplier<byte[]> rawVState, PrintStream progress) {
+    DRepActivity activity;
+    try {
+      activity = SnapshotGovStateLoader.decodeDRepActivity(rawVState.get());
+    } catch (RuntimeException unavailable) {
+      progress.println(
+          "  snapshot DRep expiries unavailable (the governance state tracks none, and the boot"
+              + " gate will not resume from its checkpoints): "
+              + unavailable);
+      return seeded;
+    }
+    progress.printf(
+        "  DRep expiries seeded from the snapshot: %d registered DReps, %d dormant epoch(s)%n",
+        activity.expiries().size(), activity.numDormantEpochs());
+    return seeded.withDRepActivity(activity);
+  }
+
+  /**
+   * A governance tracker of this soak over {@code gov}: the fresh pair's, the settled pair's and
+   * each restored pair's, so all three fold a block the same way. It reads {@code dRepActivity} as
+   * the node's tracker does ({@code GovernanceBoot.buildGovernance}); without it a fold that moves
+   * a DRep expiry (a DRep's vote or certificate) stops tracking the expiries ({@code
+   * GovernanceTracker.foldDRepActivity}), and the boot gate refuses every later checkpoint.
+   *
+   * <p>{@code lifetime} and {@code dRepActivity} are the snapshot's for the whole soak. The soak
+   * runs no RATIFY: it enacts no parameter change, prunes no proposal and counts no dormant epoch,
+   * so its expiries are not the chain's past the first of those. Fresh, settled and restored
+   * trackers agree with each other, which is what the soak compares.
+   */
+  static GovernanceTracker governanceTracker(
+      GovState gov,
+      VoteDelegationState delegations,
+      EpochSchedule epochs,
+      long lifetime,
+      long dRepActivity) {
+    GovernanceTracker tracker =
+        new GovernanceTracker(gov, delegations, epochs::epochOf, () -> lifetime);
+    tracker.setDRepActivity(() -> dRepActivity);
+    return tracker;
+  }
+
+  /**
+   * {@code dRepActivity} of a Conway pparams array, or {@code -1} when it cannot be read: the fold
+   * then stops tracking DRep expiries rather than set one from a guess (as {@code
+   * GovernanceBoot.dRepActivityOrUnknown}).
+   */
+  static long dRepActivityOrUnknown(byte[] pparams) {
+    try {
+      Long activity = PParamsScalars.decode(pparams).scalars().get("dRepActivity");
+      return activity == null || activity < 0 ? -1L : activity;
+    } catch (RuntimeException unreadable) {
+      return -1L;
+    }
   }
 
   private static SettledWriterResult runSettledWriter(
