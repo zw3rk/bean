@@ -332,6 +332,9 @@ public final class RatifyLoop {
   /** The Conway PParams positional index of {@code committeeMaxTermLength} (update key 28). */
   static final int COMMITTEE_MAX_TERM_LENGTH_INDEX = 25;
 
+  /** The largest {@code EpochInterval}: a {@code Word32} (cardano-slotting {@code Slot.hs:127}). */
+  static final long MAX_EPOCH_INTERVAL = 0xFFFF_FFFFL;
+
   /**
    * L-TERM: upstream {@code validCommitteeTerm} (cardano-ledger {@code Conway/Rules/Ratify.hs}) —
    * every member an {@code UpdateCommittee} adds must expire no later than {@code currentEpoch +
@@ -347,6 +350,13 @@ public final class RatifyLoop {
    *
    * <p>If the max term cannot be read the update is <b>not</b> enacted: refusing it only delays a
    * committee change, while enacting it could seat a member the network never seated.
+   *
+   * <p>Q15: "read" means read as upstream types it. {@code committeeMaxTermLength} is an {@code
+   * EpochInterval}, a {@code Word32} decoded with {@code decodeWord32} (cardano-ledger {@code
+   * a8202cd7f3} {@code Conway/PParams.hs:235, :698}, {@code Binary/Decoding/DecCBOR.hs:669}), so no
+   * parameter set of the Haskell node holds 2<sup>32</sup> or more. The served parameters are a
+   * CBOR array here and can hold any unsigned integer; one past {@link #MAX_EPOCH_INTERVAL} is no
+   * parameter and is refused like an unreadable one, where adding it would widen the bound.
    */
   static boolean validCommitteeTerm(GovAction action, byte[] pparams, long currentEpoch) {
     if (!(action instanceof GovAction.UpdateCommittee uc) || uc.added().isEmpty()) {
@@ -363,8 +373,8 @@ public final class RatifyLoop {
     } catch (RuntimeException unreadable) {
       return false;
     }
-    if (maxTerm < 0) {
-      return false; // a uint64 past Long.MAX_VALUE: no real parameter, refuse rather than wrap
+    if (maxTerm < 0 || maxTerm > MAX_EPOCH_INTERVAL) {
+      return false; // no EpochInterval (Q15), up to a uint64 past Long.MAX_VALUE: refuse, not wrap
     }
     // addEpochInterval saturating at Long.MAX_VALUE: a bound past it admits every term a long
     // holds. Upstream's sum is a Word64 and its max term a Word32 (cardano-slotting
