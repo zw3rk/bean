@@ -21,6 +21,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
+import com.zw3rk.bean.consensus.runtime.StandaloneTxEnvelope;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -232,13 +233,13 @@ public final class MempoolPruneBlockSink implements BlockSink {
    *
    * <p>A closure entry is a Dijkstra {@code transaction_mempool} and comes in <b>two</b> wire
    * shapes: the standalone {@code transaction} array (what a peer diffuses, and what {@code
-   * EbTxStore} keeps), or a bare {@code transaction_body} map (our own EB forge / the #129
-   * vectors). {@code UtxoBlockDiff#applyEndorserTx} and {@code LedgerStateTracker#applyTxBody} both
-   * branch on that; this collector did not, and handed the array form straight to {@link
-   * ConwayTx#decodeBody} — which wants a map. Every certified EB then threw here, the collector
-   * declined, and the incremental prune fast path was dead on a Leios net (the full pass still ran,
-   * so the mempool stayed CORRECT — the cost was the fast path, plus a decode-failure dump per
-   * closure once {@code -Dcardano.bean.ledger.bodyDumpOnFailure} is armed).
+   * EbTxStore} keeps), or a bare {@code transaction_body} map (the #129 vectors; our own EB forge
+   * served this shape until N27). {@code UtxoBlockDiff#applyEndorserTx} and {@code
+   * LedgerStateTracker#applyTxBody} both branch on that; this collector did not, and handed the
+   * array form straight to {@link ConwayTx#decodeBody} — which wants a map. Every certified EB then
+   * threw here, the collector declined, and the incremental prune fast path was dead on a Leios net
+   * (the full pass still ran, so the mempool stayed CORRECT — the cost was the fast path, plus a
+   * decode-failure dump per closure once {@code -Dcardano.bean.ledger.bodyDumpOnFailure} is armed).
    */
   private static Transaction closureEntryTx(byte[] entry) {
     boolean standalone =
@@ -371,7 +372,9 @@ public final class MempoolPruneBlockSink implements BlockSink {
         publishReadiness(point);
       }
     } catch (RuntimeException e) {
-      LOG.log(System.Logger.Level.WARNING, "mempool-prune: skipping block whose body failed to decode: " + e);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "mempool-prune: skipping block whose body failed to decode: " + e);
       if (batching) {
         // M-BATCH2: the same discipline as an unenumerable block above. This block's spends were
         // never seen, so the chunk's union is incomplete: poison it to force the full pass at the
@@ -398,6 +401,9 @@ public final class MempoolPruneBlockSink implements BlockSink {
    * (witness-only) leios mempool — which cannot drop inputs-spent txs on {@code revalidate} — no
    * longer keeps (and re-diffuses) already-certified txs. Best-effort and defensive: an unparseable
    * header, a non-cert block, or a missing parent announcement is a no-op.
+   *
+   * <p>Each entry is named by its <b>transaction id</b> ({@link #closureEntryTxId}), the key the
+   * mempool holds it under and records it under for a rollback ({@link Mempool#pruneConfirmed}).
    */
   private void addCertifiedEbTxIds(byte[] rawBlock, List<byte[]> ids) {
     if (parentAnnouncement == null || ebClosure == null) {
@@ -410,15 +416,38 @@ public final class MempoolPruneBlockSink implements BlockSink {
     ebClosure
         .resolve(announced.announceSlot(), announced.ebHash())
         .ifPresent(
-            bodies -> {
-              for (byte[] body : bodies) {
+            entries -> {
+              for (byte[] entry : entries) {
                 try {
-                  ids.add(ConwayTx.txId(body));
-                } catch (RuntimeException undecodable) {
-                  // synthetic / non-Conway EB payload — nothing to drain (mirrors the MW4 drain).
+                  ids.add(closureEntryTxId(entry));
+                } catch (RuntimeException notATransaction) {
+                  // synthetic / non-Conway EB payload, or an array that is not a transaction
+                  // record: it names no transaction, so there is nothing to drain.
                 }
               }
             });
+  }
+
+  /**
+   * The transaction id of one EB-closure entry: Blake2b-256 of its transaction <b>body</b>
+   * (cardano-ledger {@code a8202cd7f3}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Core.hs:663-667}, {@code txIdTx tx = txIdTxBody (tx
+   * ^. bodyTxL)}).
+   *
+   * <p>N27. An entry comes in the two shapes {@link #closureEntryTx} reads. A bare {@code
+   * transaction_body} map is its own body. A standalone {@code transaction} array — what every
+   * peer's closure carries, and this node's own since N27 — is not: the hash of the whole entry is
+   * the EB <em>reference</em> hash ({@code hashLeiosTx}), which names no transaction the mempool
+   * holds. Hashing the entry therefore drained nothing by id for a standalone closure: a relaxed
+   * mempool kept the certified transactions, and a full-validation mempool dropped them through
+   * revalidation only, with no re-admit record, so a rollback of the CertRB could not return them.
+   *
+   * <p>The body is taken through {@link StandaloneTxEnvelope}, the seam the UTxO, σ and governance
+   * folds open a closure entry with, so the drain and the folds agree on what an entry's body is.
+   * It does not decode the body. An array that is not a transaction record throws.
+   */
+  private static byte[] closureEntryTxId(byte[] entry) {
+    return ConwayTx.txId(StandaloneTxEnvelope.open(entry).rawBody());
   }
 
   /**
