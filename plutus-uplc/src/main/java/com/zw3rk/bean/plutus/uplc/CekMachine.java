@@ -781,9 +781,13 @@ public final class CekMachine {
           throw new CekException("chooseUnit first arg must be unit");
         return args.get(1);
       }
-      // trace: return second argument as-is (may be non-constant)
+      // trace: Text -> a -> a (Builtins.hs:1623). The first argument is unlifted as a string; the
+      // second is returned as-is (may be non-constant)
       case TRACE -> {
         if (args.size() != 2) throw new CekException("trace expects 2 args");
+        UplcAst.Const msg = forceToConst(args.get(0));
+        if (!(msg instanceof UplcAst.Const.StringValue))
+          throw new CekException("trace first arg must be string");
         return args.get(1);
       }
       // chooseList: may have non-constant arguments
