@@ -48,19 +48,34 @@ public final class SyntheticConwayChain {
    */
   public static byte[] header(
       long blockNo, long slot, byte[] prevHash, int vrf, byte[] issuer, long opcertCounter) {
+    return header(blockNo, slot, prevHash, vrf, issuer, opcertCounter, emptyBodyHash());
+  }
+
+  /** As {@link #header}, committing to the given {@code block_body_hash} (header item 7). */
+  public static byte[] header(
+      long blockNo,
+      long slot,
+      byte[] prevHash,
+      int vrf,
+      byte[] issuer,
+      long opcertCounter,
+      byte[] blockBodyHash) {
     return new CborWriter()
         .writeArrayHeader(2)
         .writeArrayHeader(10)
         .writeUInt(blockNo) // 0 block number
         .writeUInt(slot) // 1 slot
-        .writeEncoded(prevHash.length == 0 ? new byte[] {(byte) 0xf6} : new CborWriter().writeBytes(prevHash).toByteArray()) // 2 prev hash
+        .writeEncoded(
+            prevHash.length == 0
+                ? new byte[] {(byte) 0xf6}
+                : new CborWriter().writeBytes(prevHash).toByteArray()) // 2 prev hash
         .writeBytes(issuer) // 3 issuer vkey (32)
         .writeBytes(filled(32, 0x22)) // 4 vrf vkey (32)
         .writeArrayHeader(2) // 5 vrf cert = [output(64), proof(80)]
         .writeBytes(filled(64, vrf))
         .writeBytes(filled(80, 0x44))
         .writeUInt(1) // 6 block body size
-        .writeBytes(filled(32, 0xEE)) // 7 block body hash
+        .writeBytes(blockBodyHash) // 7 block body hash
         .writeArrayHeader(4) // 8 operational cert = [hotVkey(32), counter, kesPeriod, sigma(64)]
         .writeBytes(filled(32, 0x55))
         .writeUInt(opcertCounter)
@@ -75,17 +90,55 @@ public final class SyntheticConwayChain {
 
   /**
    * A whole era-tagged Conway {@code cardanoBlock}: {@code [blockArm(7), [header, txBodies=[],
-   * txWits=[], aux={}, invalid=[]]]}. The header sits at {@code eraBlock[0]} as the raw bare Praos header (not
-   * tag-24-wrapped), exactly as on the wire — {@link
+   * txWits=[], aux={}, invalid=[]]]}. The header sits at {@code eraBlock[0]} as the raw bare Praos
+   * header (not tag-24-wrapped), exactly as on the wire — {@link
    * com.zw3rk.bean.node.replay.MultiEraReplay}/{@code BlockView} read it there.
    */
   public static byte[] block(
       long blockNo, long slot, byte[] prevHash, int vrf, byte[] issuer, long opcertCounter) {
+    return blockCommitting(
+        Era.CONWAY.blockArm(),
+        blockNo,
+        slot,
+        prevHash,
+        vrf,
+        issuer,
+        opcertCounter,
+        emptyBodyHash());
+  }
+
+  /**
+   * The {@code block_body_hash} of the empty body {@link #block} carries: {@code Blake2b256} over
+   * the hashes of its four segments {@code [], [], {}, []} (cardano-ledger {@code hashTxSeq},
+   * Conway/BlockBody.hs).
+   */
+  public static byte[] emptyBodyHash() {
+    byte[][] segments = {{(byte) 0x80}, {(byte) 0x80}, {(byte) 0xa0}, {(byte) 0x80}};
+    byte[] concat = new byte[segments.length * 32];
+    for (int i = 0; i < segments.length; i++) {
+      System.arraycopy(
+          com.zw3rk.bean.crypto.Blake2b.hash256(segments[i]), 0, concat, i * 32, 32);
+    }
+    return com.zw3rk.bean.crypto.Blake2b.hash256(concat);
+  }
+
+  /**
+   * As {@link #block} for the given Praos-family arm, the header committing to {@code bodyHash}.
+   */
+  public static byte[] blockCommitting(
+      int arm,
+      long blockNo,
+      long slot,
+      byte[] prevHash,
+      int vrf,
+      byte[] issuer,
+      long opcertCounter,
+      byte[] bodyHash) {
     return new CborWriter()
         .writeArrayHeader(2)
-        .writeUInt(Era.CONWAY.blockArm()) // 7 — the cardanoBlock arm (one above the ns8 index 6)
+        .writeUInt(arm) // 7 — the cardanoBlock arm (one above the ns8 index 6)
         .writeArrayHeader(5)
-        .writeEncoded(header(blockNo, slot, prevHash, vrf, issuer, opcertCounter))
+        .writeEncoded(header(blockNo, slot, prevHash, vrf, issuer, opcertCounter, bodyHash))
         .writeArrayHeader(0) // transaction bodies
         .writeArrayHeader(0) // transaction witness sets
         .writeMapHeader(0) // auxiliary data

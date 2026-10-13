@@ -17,9 +17,12 @@
 package com.zw3rk.bean.node.sync;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.consensus.HeaderFacts;
+import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.ledger.byron.ByronBlock;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -141,17 +144,18 @@ public final class ChainStore implements SyncStore {
       int arm, long byronEpoch, long slot, byte[] hash, byte[] prevHash, byte[] header) {}
 
   /**
-   * Validate a batch of era-tagged blocks (in chain order) and append them to the store. The batch's
-   * continuity is checked FIRST (fail-closed), then the whole batch's witnesses verify in one
-   * parallel pass ({@link MultiEraReplay#applyBlocks}), then every block is appended.
+   * Validate a batch of era-tagged blocks (in chain order) and append them to the store. The
+   * batch's continuity is checked FIRST (fail-closed), then the whole batch's witnesses verify in
+   * one parallel pass ({@link MultiEraReplay#applyBlocks}), then every block is appended.
    *
    * <p><b>A-HIGH-07 (2026-08-17 catalogue): fail-closed, like the residue path.</b> A chain-link
-   * break used to be counted, logged {@code [CLINK]} and the non-linking block appended <b>anyway</b>
-   * — poisoning the permanent resumable {@link ImmutableDb}, so the next run resumed from the
-   * poisoned tip. A witness violation was likewise only counted. Both now HALT the batch, exactly as
-   * {@code ResidueLedgerStore.applyAndStore} does (#200): settled history never has a real break, so
-   * a break means a peer served a partial/misaligned range or a fork, and the correct answer is to
-   * refuse the batch and let the next pass re-fetch from the last stored block.
+   * break used to be counted, logged {@code [CLINK]} and the non-linking block appended
+   * <b>anyway</b> — poisoning the permanent resumable {@link ImmutableDb}, so the next run resumed
+   * from the poisoned tip. A witness violation was likewise only counted. Both now HALT the batch,
+   * exactly as {@code ResidueLedgerStore.applyAndStore} does (#200): settled history never has a
+   * real break, so a break means a peer served a partial/misaligned range or a fork, and the
+   * correct answer is to refuse the batch and let the next pass re-fetch from the last stored
+   * block.
    *
    * <p>The refusal is atomic per batch: {@link MultiEraReplay#applyBlocks} folds the whole batch in
    * one pass and cannot be partially undone, so appending a linking prefix of a batch whose ledger
@@ -371,7 +375,43 @@ public final class ChainStore implements SyncStore {
     r.readArrayHeader(); // eraBlock = [header, bodies, witnessSets, aux, invalid?]
     byte[] header = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     EraHeaderPoint p = EraHeaderPoint.fromSegwitHeader(arm, header);
+    requireBodyMatchesHeader(arm, eraTaggedBlock, header, p);
     return new Meta(arm, -1, p.slot(), p.headerHash(), p.prevHash(), header);
+  }
+
+  /**
+   * P24: the body must hash to the {@code block_body_hash} the header commits to. cardano-ledger
+   * BBODY: {@code hashBlockBody == bhash} else {@code InvalidBodyHashBBODY} (a8202cd7f3 {@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Bbody.hs:288}). Neither the chain link
+   * (header hash only) nor the vkey witnesses (they sign the transaction id) bind the body to its
+   * header. Byron's body proof is not checked here.
+   */
+  private static void requireBodyMatchesHeader(
+      int arm, byte[] eraTaggedBlock, byte[] header, EraHeaderPoint point) {
+    boolean matches;
+    try {
+      byte[] committed = HeaderFacts.decodeBlockArm(arm, header).blockBodyHash();
+      if (arm >= BlockView.CONWAY_BLOCK) {
+        matches = BlockView.decode(eraTaggedBlock).bodyHashMatches(committed);
+      } else {
+        matches = Arrays.equals(SegwitBlock.decode(eraTaggedBlock).computedBodyHash(), committed);
+      }
+    } catch (RuntimeException e) {
+      throw new ProtocolException(
+          "[BODY] from-genesis block "
+              + shortHex(point.headerHash())
+              + " has a body or header that cannot be read for the body-hash check: "
+              + e.getMessage());
+    }
+    if (!matches) {
+      throw new ProtocolException(
+          "[BODY] from-genesis block "
+              + shortHex(point.headerHash())
+              + " at slot "
+              + Long.toUnsignedString(point.slot())
+              + ": the body does not hash to the header's block_body_hash — refusing the batch"
+              + " rather than appending it to the permanent store");
+    }
   }
 
   /**
