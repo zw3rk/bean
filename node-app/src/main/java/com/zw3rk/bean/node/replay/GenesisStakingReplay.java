@@ -32,6 +32,7 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
+import com.zw3rk.bean.ledger.conway.PParamsScalars;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
@@ -669,6 +670,27 @@ public final class GenesisStakingReplay {
     this.committeeThreshold = committeeThreshold;
     this.ratifyGovActionLifetime = govActionLifetime;
     this.firstRatifyEpoch = bootstrapEpoch + 1;
+    seedPoolDepositFrom(genesisPParams);
+  }
+
+  /**
+   * Teach the ledger the {@code poolDeposit} the served pparams carry (idx 6), unless it already
+   * has one: without it a pool registration records no deposit and POOLREAP refunds nothing ({@code
+   * Shelley/Rules/PoolReap.hs:179-193}). A pparams blob that is not a full Conway array (a minimal
+   * test seed) carries no readable deposit and seeds nothing.
+   */
+  private void seedPoolDepositFrom(byte[] pparams) {
+    if (ledgerState.poolDeposit() > 0) {
+      return;
+    }
+    try {
+      Long deposit = PParamsScalars.decode(pparams).scalars().get("stakePoolDeposit");
+      if (deposit != null && deposit > 0) {
+        ledgerState.seedPoolDeposit(deposit);
+      }
+    } catch (RuntimeException notAFullConwayArray) {
+      // no readable deposit: leave the ledger unseeded, exactly as before
+    }
   }
 
   /**
