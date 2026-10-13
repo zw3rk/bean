@@ -856,9 +856,22 @@ public final class StakeDelegationCerts {
    * {@code reward_account} — a 29-byte stake address ({@code header ‖ 28-byte hash}); the
    * operator's leader reward is paid here. The header's bit 4 marks a script credential (stake
    * header {@code 0xF…}), else a key credential ({@code 0xE…}).
+   *
+   * <p>Exactly 29 bytes (N8). The field is an {@code AccountAddress} ({@code sppAccountAddress},
+   * {@code libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:460, :706} at
+   * cardano-ledger {@code a8202cd7f3}), and its decoder reads the header and the 28-byte hash and
+   * then fails on any byte left over ({@code decodeAccountAddressT}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:938-955}, {@code ensureBufIsConsumed} at
+   * {@code :953}), at every decoder version; {@code cardano-ledger-conway-1.22.1.0} has the same
+   * decoder ({@code Address.hs:931-948}). Copying bytes 1 to 28 of a longer string stored a
+   * credential the certificate does not name. The header's other bits are not judged here.
    */
   private static Credential readRewardAccount(CborReader r) {
     byte[] addr = CborSegments.bytes(r.readByteString());
+    if (addr.length != 29) {
+      throw new IllegalStateException(
+          "pool reward_account must be 29 bytes (header + hash28), got " + addr.length);
+    }
     boolean isScript = (addr[0] & 0x10) != 0;
     byte[] hash = new byte[28];
     System.arraycopy(addr, 1, hash, 0, 28);
