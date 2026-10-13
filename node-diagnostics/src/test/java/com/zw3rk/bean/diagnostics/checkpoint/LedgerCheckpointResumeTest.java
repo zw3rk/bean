@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
+import com.zw3rk.bean.ledger.conway.DRepActivity;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
@@ -344,8 +345,13 @@ final class LedgerCheckpointResumeTest {
     return LedgerStateCheckpointCodec.encode(ls.snapshot());
   }
 
+  /**
+   * An empty governance state that tracks the DRep expiries (none is registered): the gate resumes
+   * only from a state that tracks them.
+   */
   private static byte[] govBytes() {
-    return GovStateCheckpointCodec.encode(GovState.EMPTY, VoteDelegationState.EMPTY);
+    return GovStateCheckpointCodec.encode(
+        GovState.EMPTY.withDRepActivity(DRepActivity.EMPTY), VoteDelegationState.EMPTY);
   }
 
   private static byte[] cred28(int b) {

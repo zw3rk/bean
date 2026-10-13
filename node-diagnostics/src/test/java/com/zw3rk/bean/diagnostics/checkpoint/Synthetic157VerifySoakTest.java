@@ -29,6 +29,7 @@ import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DRepActivity;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -414,12 +415,17 @@ final class Synthetic157VerifySoakTest {
             5_000L,
             rewardAcct(fill(28, 0x10)),
             new com.zw3rk.bean.ledger.conway.Governance.GovAction.InfoAction());
-    GovState gov = GovState.restore(Map.of(id, proc), Map.of(), Map.of());
     Credential drep = Credential.keyHash(fill(28, 0x50));
+    Credential scriptDRep = Credential.scriptHash(fill(28, 0x51));
+    // With the expiries of its two DReps: the checkpoint gate resumes only from a state that
+    // tracks them. No folded block moves one.
+    GovState gov =
+        GovState.restore(Map.of(id, proc), Map.of(), Map.of())
+            .withDRepActivity(DRepActivity.of(Map.of(drep, 20L, scriptDRep, 20L), 0L));
     VoteDelegationState deleg =
         VoteDelegationState.restore(
             Map.of(Credential.keyHash(fill(28, 0x60)), new DRep.Credentialed(drep)),
-            Set.of(drep, Credential.scriptHash(fill(28, 0x51))));
+            Set.of(drep, scriptDRep));
     return new GovernanceTracker(gov, deleg);
   }
 

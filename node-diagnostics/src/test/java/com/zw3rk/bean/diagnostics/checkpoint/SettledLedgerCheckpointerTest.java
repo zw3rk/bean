@@ -28,12 +28,15 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume.Validated;
+import com.zw3rk.bean.ledger.conway.DRepActivity;
+import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.ChainDb;
@@ -73,7 +76,7 @@ final class SettledLedgerCheckpointerTest {
 
       // The settled-frontier trackers, seeded fresh at the (unstored) snapshot base.
       LedgerStateTracker settledTracker = seededTracker();
-      GovernanceTracker settledGov = new GovernanceTracker();
+      GovernanceTracker settledGov = trackedGov();
       SettledLedgerCheckpointer ck =
           new SettledLedgerCheckpointer(
               settledTracker, settledGov, dir, new LedgerPoint(100, hashFor(0)));
@@ -172,7 +175,7 @@ final class SettledLedgerCheckpointerTest {
   /** A control composite folded over the settled range (blockNo ≤ the settled tip). */
   private static Control controlFold(Path dir, ChainDb db, long settledSlot) {
     LedgerStateTracker tracker = seededTracker();
-    GovernanceTracker gov = new GovernanceTracker();
+    GovernanceTracker gov = trackedGov();
     BlockSink sink = new CompositeBlockSink(java.util.List.of(tracker, gov));
     Optional<ImmutableDb.StoredBlock> cur = db.next(null);
     while (cur.isPresent() && cur.get().slotNo() <= settledSlot) {
@@ -181,6 +184,15 @@ final class SettledLedgerCheckpointerTest {
       cur = db.next(b.hash());
     }
     return new Control(tracker, gov);
+  }
+
+  /**
+   * A governance tracker over an empty state that tracks the DRep expiries (none is registered):
+   * the boot gate resumes only from a checkpoint of a state that tracks them.
+   */
+  private static GovernanceTracker trackedGov() {
+    return new GovernanceTracker(
+        GovState.EMPTY.withDRepActivity(DRepActivity.EMPTY), VoteDelegationState.EMPTY);
   }
 
   private static void writeEtaCheckpoint(Path dir, long slot, byte[] hash) {
