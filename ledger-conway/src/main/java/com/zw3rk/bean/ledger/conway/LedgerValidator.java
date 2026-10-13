@@ -1401,6 +1401,7 @@ public final class LedgerValidator implements AdmissionRules {
       requireCertificateDeposits(tx);
       requirePoolRetirementEpoch(tx, slot);
       requirePoolRewardAccountNetwork(tx); // WrongNetworkPOOL: a POOL rule, so this arm only
+      requirePoolMetadataHash(tx); // PoolMedataHashTooBig: a POOL rule too (E1)
       // WS47: POOL Sum 6 VRFKeyHashAlreadyRegistered — count-and-log on the follow path, like every
       // other newly-added rule pending soak evidence (MonitoredRule); a canonical block the network
       // already accepted must never be rejected here. Enforced unconditionally at admission/forge
@@ -3371,6 +3372,7 @@ public final class LedgerValidator implements AdmissionRules {
     requireDRepRegistrations(tx); // GOVCERT membership at the tip; armed validators only
     requirePoolVrfKeyNotDuplicated(tx); // WS47: POOL Sum 6 VRFKeyHashAlreadyRegistered
     requirePoolRewardAccountNetwork(tx); // POOL Sum 4 WrongNetworkPOOL
+    requirePoolMetadataHash(tx); // POOL Sum 5 PoolMedataHashTooBig
     requireLeiosKeyRegistrations(tx, true); // D-POP: CERT tag-19 rule (both halves)
     requireValueConservation(tx);
     // TX-MINUTXO: the min-UTxO rule binds on the mempool admission path too, not only on the block
@@ -3940,6 +3942,58 @@ public final class LedgerValidator implements AdmissionRules {
                 + ", WrongNetworkPOOL) in tx "
                 + id(tx),
             new ConwayApplyTxErr.WrongNetworkPool(networkId, account[0] & 0x0F, reg.poolId()));
+      }
+    }
+  }
+
+  /**
+   * {@code SoftForks.restrictPoolMetadataHash} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Shelley/SoftForks.hs:11-14}: {@code pv > ProtVer (natVersion @4) 0}) — the last major at which
+   * {@link #requirePoolMetadataHash} does not bind.
+   */
+  private static final int POOL_METADATA_HASH_UNBOUNDED_MAJOR = 4;
+
+  /** {@code hashSize ([] @HASH)}: a Blake2b-256 digest, what a pool metadata hash is. */
+  private static final int POOL_METADATA_HASH_BYTES = 32;
+
+  /**
+   * POOL Sum 5 {@code PoolMedataHashTooBig} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Shelley/Rules/Pool.hs:245-250}, shared unchanged by every later era's POOL rule; the relays'
+   * {@code cardano-ledger-conway-1.22.1.0}: {@code :249-254}): the metadata hash of a pool
+   * registration is at most {@value #POOL_METADATA_HASH_BYTES} bytes, {@code sizeofByteArray
+   * (pmHash pmd) <= hashSize ([] @HASH)}. The decoder cannot refuse a longer one: upstream reads
+   * the hash as a byte string of any length, and so does {@code ConwayTx}. The bound is one-sided,
+   * so a shorter hash registers, and a registration without metadata has nothing to bound.
+   *
+   * <p>Two limits are upstream's own, as for {@link #requirePoolRewardAccountNetwork}. The rule
+   * binds only above protocol version 4.0: Shelley, Allegra and Mary did not bound the hash, so a
+   * block of those eras may register a pool with a longer one. And it is a POOL rule, so the block
+   * path calls it on the chain-valid arm alone.
+   *
+   * <p>The gate reads the major only, the one part of the version this validator is always given. A
+   * version 4.x with x above 0, which upstream's gate includes, is judged as 4.0 here: no network
+   * ran one (Mary is 4.0, Alonzo 5.0), and the looser reading accepts.
+   */
+  private void requirePoolMetadataHash(Transaction tx) {
+    if (protocolMajor <= POOL_METADATA_HASH_UNBOUNDED_MAJOR
+        || tx.certificates().certs().isEmpty()) {
+      return;
+    }
+    for (Cert c : tx.certificates().certs()) {
+      if (!(c instanceof Cert.PoolRegister reg) || reg.metadata() == null) {
+        continue;
+      }
+      int size = reg.metadata().hash().length;
+      if (size > POOL_METADATA_HASH_BYTES) {
+        // ShelleyPoolPredFailure.PoolMedataHashTooBig (POOL Sum 5): [poolId, size].
+        throw new ValidationException(
+            "pool metadata hash of "
+                + size
+                + " bytes exceeds "
+                + POOL_METADATA_HASH_BYTES
+                + " (PoolMedataHashTooBig) in tx "
+                + id(tx),
+            new ConwayApplyTxErr.PoolMetadataHashTooBig(reg.poolId(), size));
       }
     }
   }
