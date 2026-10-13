@@ -35,8 +35,8 @@ import java.util.List;
  *
  * <p>This decoder builds the tree with an explicit work-stack instead, so nesting depth is bounded
  * by the heap (and ultimately the input size / the {@code CborReader} depth backstop), never the
- * call stack. It mirrors the previous recursive decoder's semantics exactly — including the
- * optional {@code 258} set tag on a sub-script list. The {@code n_of_k} threshold is decoded as a
+ * call stack. A sub-script list is a plain list: a CBOR tag before it, the set tag {@code 258}
+ * included, is refused ({@code listHeader}). The {@code n_of_k} threshold is decoded as a
  * <em>signed 64-bit</em> {@code int64} (conway.cddl {@code n : int64}; cardano-ledger {@code
  * RequireMOf !Int} via {@code decodeInt}) and carried verbatim: a threshold above the sub-script
  * count is <em>not</em> rejected here — that would be reject-valid, because a nested outer {@code
@@ -199,12 +199,14 @@ final class NativeScriptDecoder {
   }
 
   /**
-   * Read a sub-script list header, tolerating an optional {@code 258} set tag; -1 if indefinite.
+   * Read a sub-script list header; -1 if indefinite. The list is a {@code StrictSeq}, read by
+   * {@code decodeStrictSeq} = {@code decodeCollection decodeListLenOrIndef} ({@code
+   * Allegra/Scripts.hs:240-242}, {@code DecCBOR.hs:461-462}, {@code Decoding/Decoder.hs:1146-1147}
+   * at {@code a8202cd7f3}; {@code Dijkstra/Scripts.hs:296-305} at {@code d93c6546}). That decoder
+   * never calls {@code allowTag}, so a CBOR tag before the list, the set tag 258 included, is
+   * refused here as any other token that is not a list head is.
    */
   private static long listHeader(CborReader r) {
-    if (r.peekMajorType() == 6) {
-      r.readTag(); // tolerate an optional set tag (258)
-    }
     return r.readArrayHeader();
   }
 
