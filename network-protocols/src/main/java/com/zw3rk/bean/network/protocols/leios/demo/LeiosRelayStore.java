@@ -89,9 +89,34 @@ public final class LeiosRelayStore implements LeiosServable {
    * in a worker; production always gets that constant.
    */
   LeiosRelayStore(LongSupplier clock, long maxRetainedBytes) {
+    this(clock, maxRetainedBytes, MAX_SUBSCRIBER_LAG);
+  }
+
+  /** Test seam: as above, with the per-subscriber backlog bound ({@link #MAX_SUBSCRIBER_LAG}). */
+  LeiosRelayStore(LongSupplier clock, long maxRetainedBytes, long maxSubscriberLag) {
     this.clock = clock;
     this.maxRetainedBytes = maxRetainedBytes;
+    this.maxSubscriberLag = maxSubscriberLag;
   }
+
+  /**
+   * The most unconsumed log WEIGHT one subscription may hold before it is dropped. A notification
+   * weighs 1, a vote batch one per vote, so a peer feeding 65536-vote batches reaches the bound in
+   * a few messages rather than after thousands. An idle or slow subscriber otherwise keeps every
+   * later node reachable from its cursor until it disconnects.
+   */
+  static final long MAX_SUBSCRIBER_LAG = 262_144L;
+
+  private final long maxSubscriberLag;
+
+  /** Total weight appended so far; a subscription's lag is this minus what it has taken. */
+  private final java.util.concurrent.atomic.AtomicLong appendedWeight =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** Live subscriptions, weakly held so one that is never closed still leaks nothing. */
+  private final java.util.concurrent.ConcurrentLinkedQueue<
+          java.lang.ref.WeakReference<Subscription>>
+      subscriptions = new java.util.concurrent.ConcurrentLinkedQueue<>();
 
   private static final System.Logger LOG = System.getLogger(LeiosRelayStore.class.getName());
 
@@ -146,8 +171,8 @@ public final class LeiosRelayStore implements LeiosServable {
    * How long a published vote batch stays eligible to SEED a newly opened subscription.
    *
    * <p>A vote is only useful while its EB can still be certified, so replaying an old batch costs
-   * bandwidth and buys nothing. Sized against the vote window ({@code L_hdr + L_vote} slots at
-   * 1 s/slot, with headroom for a reconnect landing mid-window) rather than picked round.
+   * bandwidth and buys nothing. Sized against the vote window ({@code L_hdr + L_vote} slots at 1
+   * s/slot, with headroom for a reconnect landing mid-window) rather than picked round.
    */
   public static final long VOTE_SEED_MAX_AGE_MILLIS = 8_000L;
 
@@ -309,17 +334,22 @@ public final class LeiosRelayStore implements LeiosServable {
    * — a parked notify responder must still be interruptible on peer disconnect, task #26).
    *
    * <p>{@code delivery} is the notification's LOCAL handling, run by the single elected drainer in
-   * log order and never under any store lock. {@code null} for notifications with no local
-   * consumer (the EB offers): the drainer walks past them.
+   * log order and never under any store lock. {@code null} for notifications with no local consumer
+   * (the EB offers): the drainer walks past them.
    */
   private static final class NotificationNode {
     private final DemoLeiosNotify notification;
     private final Runnable delivery;
     private final CompletableFuture<NotificationNode> next = new CompletableFuture<>();
 
+    /** Backlog weight: 1, or one per vote in a vote batch. */
+    private final long weight;
+
     private NotificationNode(DemoLeiosNotify notification, Runnable delivery) {
       this.notification = notification;
       this.delivery = delivery;
+      this.weight =
+          notification instanceof DemoLeiosNotify.Votes v ? Math.max(1, v.votes().size()) : 1;
     }
   }
 
@@ -355,8 +385,8 @@ public final class LeiosRelayStore implements LeiosServable {
   private final AtomicLong observerWip = new AtomicLong();
 
   /**
-   * #193 (RCA #189): invoked with each stored EB's (announce slot, EB hash, tx bodies) so an owner can
-   * persist them durably at observe-time — independent of RB-adoption fold timing (the demo EB
+   * #193 (RCA #189): invoked with each stored EB's (announce slot, EB hash, tx bodies) so an owner
+   * can persist them durably at observe-time — independent of RB-adoption fold timing (the demo EB
    * layer is fetched on a dedicated connection, so an EB can arrive after its RB was already
    * adopted RB-only). Volatile: set once at wiring time, read by follower threads that call {@link
    * #putTxs}. Defaults to the no-op.
@@ -375,10 +405,10 @@ public final class LeiosRelayStore implements LeiosServable {
    * Store an EB body and offer it to downstream peers — <b>once per point</b>.
    *
    * <p>The dedup used to guard only {@code ebOrder}, so a second {@code putEb} of a point already
-   * held still appended a second {@code BlockOffer}. Most callers pre-check
-   * ({@code LeiosEbFollower.fetchClosureOutcome}), but the standing link's {@code BlockOffer}
-   * branch does not, and since the in-window ladder RACES several sources for the same point the
-   * losers routinely arrive with a body the winner already deposited. Every redundant append is a
+   * held still appended a second {@code BlockOffer}. Most callers pre-check ({@code
+   * LeiosEbFollower.fetchClosureOutcome}), but the standing link's {@code BlockOffer} branch does
+   * not, and since the in-window ladder RACES several sources for the same point the losers
+   * routinely arrive with a body the winner already deposited. Every redundant append is a
    * notification every downstream subscriber pays a round trip for, in front of the votes that are
    * only useful inside a four-slot window. An offer carries no information the first one did not,
    * so it is appended exactly when the body is new.
@@ -416,8 +446,7 @@ public final class LeiosRelayStore implements LeiosServable {
       // deposit REPLACES the stored list, so it must replace its weight too — charging the
       // difference, never the whole list again, or the running total would drift upward and start
       // evicting live EBs on an honest net.
-      chargeRetention(
-          point, weightOfTxs(stored) - (previous == null ? 0L : weightOfTxs(previous)));
+      chargeRetention(point, weightOfTxs(stored) - (previous == null ? 0L : weightOfTxs(previous)));
       evictOldestBeyondRetention();
       append(new DemoLeiosNotify.BlockTxsOffer(point), null);
       // #193: persist this EB's tx bodies durably at observe-time (keyed by the EB's announce
@@ -513,9 +542,9 @@ public final class LeiosRelayStore implements LeiosServable {
    * ({@link OwnVoteDelivery}); {@code null} means "not mine" and the generic vote observer is the
    * whole delivery.
    *
-   * <p>For a publisher that is holding a lock across the publication, use {@link
-   * #publishOwnVotes}: this method may drain the WHOLE log on the calling thread, which is
-   * unbounded work and must never sit inside anyone's critical section.
+   * <p>For a publisher that is holding a lock across the publication, use {@link #publishOwnVotes}:
+   * this method may drain the WHOLE log on the calling thread, which is unbounded work and must
+   * never sit inside anyone's critical section.
    */
   public void putVotes(List<DemoLeiosNotify.Vote> votes, OwnVoteDelivery own) {
     Runnable notifyObserver = () -> voteObserver.accept(votes);
@@ -583,8 +612,8 @@ public final class LeiosRelayStore implements LeiosServable {
   /**
    * Deliver the rest of the log for a drain this thread owns — the second half of {@link
    * #publishOwnVotes}, to be called once the caller's lock is released. Acquires nothing itself, so
-   * it always terminates; the deliveries it runs may take the publisher's own locks freely,
-   * because this thread now holds none of them.
+   * it always terminates; the deliveries it runs may take the publisher's own locks freely, because
+   * this thread now holds none of them.
    */
   public void drainRemainder() {
     drainOwned();
@@ -600,7 +629,26 @@ public final class LeiosRelayStore implements LeiosServable {
     NotificationNode node = new NotificationNode(notification, delivery);
     NotificationNode previous = logTail.getAndSet(node);
     previous.next.complete(node);
+    dropLaggingSubscriptions(appendedWeight.addAndGet(node.weight));
     return node;
+  }
+
+  /**
+   * Drop every subscription whose unconsumed backlog exceeds {@link #maxSubscriberLag}, releasing
+   * its cursor so the log behind it is collectable. Lock-free like {@link #append}; also prunes
+   * closed and collected entries.
+   */
+  private void dropLaggingSubscriptions(long appended) {
+    java.util.Iterator<java.lang.ref.WeakReference<Subscription>> it = subscriptions.iterator();
+    while (it.hasNext()) {
+      Subscription sub = it.next().get();
+      if (sub == null || sub.finished()) {
+        it.remove();
+      } else if (appended - sub.consumedUpTo() > maxSubscriberLag) {
+        sub.drop();
+        it.remove();
+      }
+    }
   }
 
   /**
@@ -724,9 +772,9 @@ public final class LeiosRelayStore implements LeiosServable {
    * <p>The closure is additionally checked against the held EB body's <b>ordered references</b>
    * before it is served (count + per-index {@code Blake2b256(body) == reference}); a mismatch is
    * loud and resolves to empty, so the caller takes the WP9 body-only fallback rather than folding
-   * a closure that is not the certified EB's. (The fetch path already verifies each body on
-   * deposit — {@code LeiosEbFollower.pullClosure} — so this is defence in depth at the fold
-   * boundary, and it also covers a closure deposited by any other route.)
+   * a closure that is not the certified EB's. (The fetch path already verifies each body on deposit
+   * — {@code LeiosEbFollower.pullClosure} — so this is defence in depth at the fold boundary, and
+   * it also covers a closure deposited by any other route.)
    */
   public Optional<List<byte[]>> txsFor(long slot, byte[] ebHash) {
     if (ebHash == null) {
@@ -769,14 +817,14 @@ public final class LeiosRelayStore implements LeiosServable {
    * peer pulls votes directly from the producer — bypassing the relay hop entirely — was completely
    * unmeasured, and the fastest available path to a certifier was invisible.
    *
-   * <p>Two numbers, deliberately: {@code subscriptionsOpen} counts sources handed out, and
-   * {@code votesServed} counts {@code Votes} notifications a subscriber actually consumed. They are
-   * NOT interchangeable. On the relay side the equivalent subscriber gauge overstates real pullers
-   * by roughly ten-fold, because a source is taken eagerly on every inbound handshake before the
-   * peer sends its first {@code RequestNext} — a connected peer that never pulls is
-   * indistinguishable from an active one on that gauge alone. {@code votesServed} only advances
-   * when bytes are genuinely delivered, so a large gap between the two is the signature of
-   * connected-but-idle consumers.
+   * <p>Two numbers, deliberately: {@code subscriptionsOpen} counts sources handed out, and {@code
+   * votesServed} counts {@code Votes} notifications a subscriber actually consumed. They are NOT
+   * interchangeable. On the relay side the equivalent subscriber gauge overstates real pullers by
+   * roughly ten-fold, because a source is taken eagerly on every inbound handshake before the peer
+   * sends its first {@code RequestNext} — a connected peer that never pulls is indistinguishable
+   * from an active one on that gauge alone. {@code votesServed} only advances when bytes are
+   * genuinely delivered, so a large gap between the two is the signature of connected-but-idle
+   * consumers.
    */
   private final AtomicLong subscriptionsOpened = new AtomicLong();
 
@@ -784,7 +832,9 @@ public final class LeiosRelayStore implements LeiosServable {
 
   private final AtomicLong votesServed = new AtomicLong();
 
-  /** Egress fragment for the producer status line: opened/open subscriptions and votes delivered. */
+  /**
+   * Egress fragment for the producer status line: opened/open subscriptions and votes delivered.
+   */
   public String egressStatus() {
     long opened = subscriptionsOpened.get();
     long closed = subscriptionsClosed.get();
@@ -823,8 +873,8 @@ public final class LeiosRelayStore implements LeiosServable {
    * a lifecycle lock and the store monitor cannot. Both are held across the {@code logTail} read
    * below, which is what makes the one cursor consistent with both.
    *
-   * <p>Ageing bounds only the VOTE seed, because a vote is worthless once its window closes;
-   * {@link #SEED_OFFER_EBS} bounds the EB seed by count for the same reason.
+   * <p>Ageing bounds only the VOTE seed, because a vote is worthless once its window closes; {@link
+   * #SEED_OFFER_EBS} bounds the EB seed by count for the same reason.
    */
   public synchronized DemoLeiosNotifyServer.Source notificationSource() {
     subscriptionsOpened.incrementAndGet();
@@ -851,7 +901,9 @@ public final class LeiosRelayStore implements LeiosServable {
           seed.add(v.notification());
         }
       }
-      return new Subscription(seed, logTail.get());
+      Subscription sub = new Subscription(seed, logTail.get(), appendedWeight.get());
+      subscriptions.add(new java.lang.ref.WeakReference<>(sub));
+      return sub;
     }
   }
 
@@ -939,11 +991,30 @@ public final class LeiosRelayStore implements LeiosServable {
    */
   private final class Subscription implements DemoLeiosNotifyServer.Source, AutoCloseable {
     private final Queue<DemoLeiosNotify> seed;
-    private NotificationNode cursor;
+    private volatile NotificationNode cursor;
+    private volatile boolean dropped;
 
-    private Subscription(Queue<DemoLeiosNotify> seed, NotificationNode cursor) {
+    /** The appended weight at which this subscription started, plus the weight it has taken. */
+    private volatile long consumed;
+
+    private Subscription(Queue<DemoLeiosNotify> seed, NotificationNode cursor, long baseline) {
       this.seed = seed;
       this.cursor = cursor;
+      this.consumed = baseline;
+    }
+
+    private long consumedUpTo() {
+      return consumed;
+    }
+
+    private boolean finished() {
+      return dropped || cursor == null;
+    }
+
+    /** Called from an appender: release the cursor of a subscriber that fell too far behind. */
+    private void drop() {
+      dropped = true; // before the release, so next() cannot re-pin the log unnoticed
+      cursor = null;
     }
 
     @Override
@@ -957,19 +1028,28 @@ public final class LeiosRelayStore implements LeiosServable {
         }
         return seeded;
       }
-      if (cursor == null) {
+      NotificationNode current = cursor;
+      if (dropped) {
+        throw new DemoLeiosNotifyServer.SubscriptionDroppedException();
+      }
+      if (current == null) {
         throw new IllegalStateException("notification source used after close");
       }
       NotificationNode node;
       try {
         // Interruptible by contract: a notify responder parked here on an idle relay is woken by
         // the interrupt its server sends on peer disconnect (task #26).
-        node = cursor.next.get();
+        node = current.next.get();
       } catch (ExecutionException impossible) {
-        throw new IllegalStateException("the notification log never completes exceptionally",
-            impossible);
+        throw new IllegalStateException(
+            "the notification log never completes exceptionally", impossible);
       }
       cursor = node;
+      if (dropped) {
+        cursor = null; // an appender dropped us while we were taking this node
+        throw new DemoLeiosNotifyServer.SubscriptionDroppedException();
+      }
+      consumed += node.weight;
       // Count only what a subscriber genuinely consumed. This is the number that distinguishes a
       // peer that pulls from one that merely connected.
       if (node.notification instanceof DemoLeiosNotify.Votes votes) {

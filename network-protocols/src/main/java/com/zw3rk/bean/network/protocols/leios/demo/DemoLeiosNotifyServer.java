@@ -37,8 +37,19 @@ import java.util.function.Consumer;
  */
 public final class DemoLeiosNotifyServer {
 
-  private static final System.Logger LOG =
-      System.getLogger(DemoLeiosNotifyServer.class.getName());
+  private static final System.Logger LOG = System.getLogger(DemoLeiosNotifyServer.class.getName());
+
+  /**
+   * Thrown by {@link Source#next()} when the source dropped a subscriber that fell too far behind
+   * the notification log. Ends this mini-protocol quietly; it is not a peer violation.
+   */
+  public static final class SubscriptionDroppedException extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+
+    public SubscriptionDroppedException() {
+      super("notification subscriber fell behind the log bound and was dropped");
+    }
+  }
 
   /** Supplies the next notification to push; blocks until one is available. */
   @FunctionalInterface
@@ -110,7 +121,8 @@ public final class DemoLeiosNotifyServer {
       return;
     }
     long now = System.currentTimeMillis();
-    for (String line : trace.recordBatch("serve", votes.votes(), LeiosVoteTrace.node(), peer, now)) {
+    for (String line :
+        trace.recordBatch("serve", votes.votes(), LeiosVoteTrace.node(), peer, now)) {
       traceSink.accept(line);
     }
   }
@@ -139,6 +151,8 @@ public final class DemoLeiosNotifyServer {
       // peer disconnected — nothing to serve
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
+    } catch (SubscriptionDroppedException lagging) {
+      LOG.log(System.Logger.Level.INFO, "leios-notify subscriber dropped: {0}", peer);
     } catch (RuntimeException violation) {
       // An untrusted peer sent something this codec refuses: DemoLeiosNotify.decode throws on any
       // unknown key, and the default branch above throws on a server-only message. Attribute it to
