@@ -81,6 +81,11 @@ final class ProjectionGovernanceChain {
         drepActivity);
   }
 
+  /** A state a ledger-snapshot seed built, continued from the snapshot's point. */
+  static ProjectionGovernanceChain from(LedgerAccountingGovernanceState seeded, long drepActivity) {
+    return new ProjectionGovernanceChain(seeded, drepActivity);
+  }
+
   LedgerAccountingGovernanceState state() {
     return state;
   }

@@ -121,14 +121,22 @@ final class LedgerAccountingSnapshotSeed {
 
     Map<Transaction.Input, Long> liveOutputCoins =
         seedExactUtxo(ledger, liveUtxo, SnapshotLoader.loadIncrementalStakeCredMap(state));
-    VoteDelegationState voteDelegation =
-        VoteDelegationState.restore(
-            SnapshotLoader.loadVoteDelegations(state), gov.dRepExpiry().keySet());
-    // P5: the expiries the fold continues from are the snapshot point's own (the VState's vsDReps
-    // and vsNumDormantEpochs). `gov.dRepExpiry()` is the DRep pulser's copy, frozen at the boundary
-    // into the snapshot's epoch: it misses every vote, update and registration of that epoch.
+    // P5: the DReps and the expiries the fold continues from are the snapshot point's own (the
+    // VState's vsDReps and vsNumDormantEpochs). `gov.dRepExpiry()` is the DRep pulser's copy,
+    // frozen at the boundary into the snapshot's epoch: it misses every vote, update, registration
+    // and unregistration of that epoch.
     DRepActivity drepActivity =
         SnapshotGovStateLoader.decodeDRepActivity(SnapshotLoader.rawVState(state));
+    // The registered set is the key set of that same map, so a DRep cannot have an expiry and no
+    // registration. Upstream has one map for both: every boundary freezes vsDReps into the pulser
+    // (cardano-ledger a8202cd7f3, Conway/Governance.hs:504), which gives a DRep its delegated
+    // stake only when the map holds it (computeDRepDistr, Conway/Governance/DRepPulser.hs:240),
+    // and RATIFY looks the DRep up in it (Conway/Rules/Ratify.hs:264). Seeded from the pulser's
+    // copy, a DRep that registered in the snapshot's epoch lost its delegators' stake, and its No
+    // the denominator, at every boundary after the one the snapshot's own pulser decides.
+    VoteDelegationState voteDelegation =
+        VoteDelegationState.restore(
+            SnapshotLoader.loadVoteDelegations(state), drepActivity.expiries().keySet());
     LedgerAccountingGovernanceState governanceState =
         LedgerAccountingGovernanceState.fromSnapshot(
             gov,

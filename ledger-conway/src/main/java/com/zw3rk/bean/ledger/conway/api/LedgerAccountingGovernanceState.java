@@ -251,6 +251,10 @@ final class LedgerAccountingGovernanceState {
   }
 
   /**
+   * @param snapshotVoteDelegation the vote delegations of the snapshot's accounts, and as its
+   *     registered DReps the keys of the same {@code vsDReps} that {@code drepActivity} is read
+   *     from: a DRep with an expiry and no registration has its delegators' stake dropped from
+   *     every tally
    * @param drepActivity the DRep expiries and the dormant-epoch counter at the snapshot point
    *     ({@code vsDReps} and {@code vsNumDormantEpochs} of its {@code VState}), which the fold
    *     continues from. The pulser's copy in {@code snapshot} is one boundary older and serves only
