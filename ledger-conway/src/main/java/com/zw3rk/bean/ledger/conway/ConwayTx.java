@@ -1002,7 +1002,7 @@ public final class ConwayTx {
               long pledge = r.readUInt();
               long cost = r.readUInt();
               double margin = readUnitIntervalAsDouble(r, word64RatioTerms);
-              byte[] rewardAccount = bytes(r.readByteString());
+              byte[] rewardAccount = readRewardAccount(r); // exactly 29 bytes (N8)
               List<byte[]> owners = new ArrayList<>();
               forEachSetItem(
                   r,
@@ -1517,6 +1517,14 @@ public final class ConwayTx {
    * rejecting any other length. cardano-node's {@code RewardAcnt} decoder requires it (the
    * wrong-length-hash / Poison-Piggy class); accepting a malformed one would admit a withdrawal the
    * network rejects at decode. Found by the tx-fuzzer (lode/research/fuzzing/).
+   *
+   * <p>Also the reader of a pool registration's reward account (N8), the same Haskell type: {@code
+   * sppAccountAddress} is an {@code AccountAddress} ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:460, :706} at cardano-ledger
+   * {@code a8202cd7f3}), whose decoder leaves no byte over ({@code decodeAccountAddressT}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:938-955}; {@code
+   * cardano-ledger-conway-1.22.1.0}: {@code Address.hs:931-948}). The stake fold's reader ({@code
+   * StakeDelegationCerts}) applies the same length.
    */
   private static byte[] readRewardAccount(CborReader r) {
     byte[] account = bytes(r.readByteString());

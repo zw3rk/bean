@@ -27,6 +27,7 @@ import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.segments;
 import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.txOf;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -35,7 +36,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * N8: the reward account of a pool registration is exactly 29 bytes, in the stake fold.
+ * N8: the reward account of a pool registration is exactly 29 bytes, in the stake fold and in the
+ * transaction decoder.
  *
  * <p>The field is an {@code AccountAddress} ({@code sppAccountAddress}, {@code
  * libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:460, :706} at cardano-ledger
@@ -55,7 +57,8 @@ import org.junit.jupiter.api.Test;
  *
  * <p>The defect: the stake fold's reader copied bytes 1 to 28 of the string and never looked at its
  * length, so a longer account was stored as the credential of its first 29 bytes, and that
- * credential was later paid the pool's leader reward.
+ * credential was later paid the pool's leader reward. The transaction decoder kept the string
+ * whatever its length, so the registration was admitted and stayed decoded in a block.
  *
  * <p>Every input is hand-built from the rule's shape.
  */
@@ -122,6 +125,34 @@ final class PoolRewardAccountLengthTest {
     for (int length : new int[] {0, 1, 28}) {
       Case c = registration("reward account of " + length + " bytes", account(0xe1, length));
       assertThrows(RuntimeException.class, () -> foldRewardAccount(c), length + " bytes");
+    }
+  }
+
+  @Test
+  @DisplayName("(-) N8: the transaction decoder refuses a pool reward account that is not 29 bytes")
+  void theTransactionDecoderRefusesARewardAccountOfTheWrongLength() {
+    for (int length : new int[] {0, 1, 28, 30, 57, 64}) {
+      Case c = registration("reward account of " + length + " bytes", account(0xe1, length));
+      assertThrows(
+          RuntimeException.class, () -> wireRewardAccount(c, CONWAY), length + " bytes (wire, 11)");
+      assertThrows(
+          RuntimeException.class,
+          () -> wireRewardAccount(c, DIJKSTRA),
+          length + " bytes (wire, 12)");
+      assertThrows(
+          RuntimeException.class,
+          () -> ConwayTx.decodeBody(c.body(), false),
+          length + " bytes (the body re-read of the stake fold)");
+      assertFalse(decodedInABlock(c), length + " bytes (block)");
+    }
+  }
+
+  /** Whether a fetched block keeps the transaction decoded, so that the fold would apply it. */
+  private static boolean decodedInABlock(Case c) {
+    try {
+      return ConwayBlockBody.decode(segments(c)).transactions().get(0).decoded();
+    } catch (RuntimeException blockRefused) {
+      return false;
     }
   }
 

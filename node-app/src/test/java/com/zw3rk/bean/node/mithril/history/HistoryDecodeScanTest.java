@@ -138,12 +138,12 @@ class HistoryDecodeScanTest {
 
   /**
    * One transaction body {0: [], 1: [], 2: 0, 4: [pool_registration]} whose reward account is 28
-   * bytes, not the 29-byte stake address. {@code ConwayTx.decodeBody} keeps this body (the block
-   * decoder does not read the reward account); {@code StakeDelegationCerts.readRewardAccount},
-   * which the fold runs, throws ArrayIndexOutOfBoundsException on it. So the finding comes from the
-   * fold's reader, not from containment.
+   * bytes, not the 29-byte stake address. {@code ConwayTx.decodeBody} refuses it, as the Haskell
+   * {@code AccountAddress} decoder does, so the block decoder contains the transaction and the
+   * finding is the containment one. ({@code StakeDelegationCerts.readRewardAccount}, which the fold
+   * runs, refuses the same account; the fold does not get that far.)
    */
-  private static final String[] FOLD_REFUSED = {
+  private static final String[] REWARD_ACCOUNT_REFUSED = {
     "81a4008001800200"
         + "0481"
         + "8a03581c"
@@ -258,15 +258,15 @@ class HistoryDecodeScanTest {
   }
 
   @Test
-  void aTransactionTheFoldsCertificateReaderRefusesIsExactlyOneFinding() throws Exception {
-    Chunks c = new Chunks().put(0, chunkOf(null, CLEAN, FOLD_REFUSED, CLEAN));
+  void aPoolRewardAccountOfTheWrongLengthIsExactlyOneFinding() throws Exception {
+    Chunks c = new Chunks().put(0, chunkOf(null, CLEAN, REWARD_ACCOUNT_REFUSED, CLEAN));
     var r = runner(c, null).run(0, 0);
     assertEquals(1, r.findings(), findings().toString());
     assertEquals(1, r.exitCode());
     String[] f = findings().get(0).split("\t");
     assertEquals("101", f[1]);
     assertEquals("0", f[3], "the transaction index, not the block");
-    assertTrue(f[6].contains("StakeDelegationCerts"), "first bean frame: " + f[6]);
+    assertTrue(f[6].contains("ConwayTx"), "first bean frame: " + f[6]);
   }
 
   @Test
