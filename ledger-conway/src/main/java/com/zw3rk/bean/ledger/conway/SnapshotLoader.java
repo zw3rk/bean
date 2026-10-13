@@ -368,21 +368,27 @@ public final class SnapshotLoader {
   }
 
   /**
-   * Read one bounded ratio of a protocol-parameter array ({@code NonNegativeInterval} or {@code
-   * UnitInterval}): tag 30 over a list of exactly two terms.
+   * Read one bounded ratio ({@code NonNegativeInterval} or {@code UnitInterval}) of a ledger
+   * snapshot or of a protocol-parameter array: tag 30 over a list of exactly two terms.
    *
-   * <p>The array is either the ledger snapshot's, or the served one after an enacted {@code
-   * ParameterChange}, whose slot then holds the update's value byte for byte ({@link
+   * <p>A snapshot holds what the ledger's encoder wrote, tag 30 over the two {@code Word64} terms
+   * of the reduced ratio ({@code libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:381-385}
+   * at {@code a8202cd7f3}; {@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/
+   * Plain.hs:173-178}): each an unsigned integer up to {@code 2^64 - 1}, which a signed {@code
+   * long} does not hold, so both are kept as exact integers (a pool margin of {@code 2^62 % (2^63 +
+   * 1)} is a unit interval, {@code BaseTypes.hs:349-361, :559-561}).
+   *
+   * <p>A protocol-parameter array is either the snapshot's, or the served one after an enacted
+   * {@code ParameterChange}, whose slot then holds the update's value byte for byte ({@link
    * Enact#applyParameterChange}). So the ratio is in whatever spelling the ledger's decoder took:
    * below decoder version 12 that is {@code Plain.decodeRationalWithTag} then {@code boundRational}
-   * ({@code libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:396-403, :419-428} at {@code
-   * a8202cd7f3}), which asserts tag 30, takes the list in either length form, reads each term with
-   * {@code decodeInteger} (either sign, or a bignum), fails a zero denominator and builds {@code n
-   * % d} ({@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Plain.hs:159-168, :180-188});
-   * the reduced terms must then each fit {@code Word64} ({@code BaseTypes.hs:349-361}). {@code
-   * 30([-1, -2])}, a pair of bignums and {@code 30([_ 1, 2])} are all one half. {@code
-   * cardano-ledger-conway-1.22.1.0} reads so at every decoder version ({@code BaseTypes.hs:380-387,
-   * :389-393, :333-345}); the pin narrows the terms to {@code Word64} from version 12 ({@code
+   * ({@code BaseTypes.hs:396-403, :419-428}), which asserts tag 30, takes the list in either length
+   * form, reads each term with {@code decodeInteger} (either sign, or a bignum), fails a zero
+   * denominator and builds {@code n % d} ({@code Plain.hs:159-168, :180-188}); the reduced terms
+   * must then each fit {@code Word64} ({@code BaseTypes.hs:349-361}). {@code 30([-1, -2])}, a pair
+   * of bignums and {@code 30([_ 1, 2])} are all one half. {@code cardano-ledger-conway-1.22.1.0}
+   * writes and reads so at every decoder version ({@code BaseTypes.hs:365-369, :380-387, :389-393,
+   * :333-345}); the pin narrows the terms it reads to {@code Word64} from version 12 ({@code
    * :419-428}), a subset. This is a re-reader of a value a verdict has already taken, so it reads
    * the superset: {@link ConwayCbor#readRationalOfSignedTerms}, with the tag required as the
    * decoder of this type requires it at every version.
@@ -395,15 +401,6 @@ public final class SnapshotLoader {
       throw new IllegalStateException("a bounded ratio must carry tag 30");
     }
     return ConwayCbor.readRationalOfSignedTerms(r);
-  }
-
-  /** Read a CBOR tag-30 rational: {@code 30([numerator, denominator])}. */
-  private static Ratio readRational(CborReader r) {
-    r.readTag(); // 30 (rational)
-    r.readArrayHeader(); // [numerator, denominator]
-    long numerator = r.readUInt();
-    long denominator = r.readUInt();
-    return Ratio.of(numerator, denominator);
   }
 
   /**
@@ -1438,7 +1435,7 @@ public final class SnapshotLoader {
     seen++;
     long cost = r.readUInt();
     seen++;
-    Ratio margin = readRational(r);
+    Ratio margin = readBoundedRatio(r);
     seen++;
     Credential rewardAccount = readFutureRewardAccount(r);
     seen++;
@@ -1643,7 +1640,7 @@ public final class SnapshotLoader {
     r.skipValue(); // 0 spsVrf
     long pledge = r.readUInt(); // 1
     long cost = r.readUInt(); // 2
-    Ratio margin = readRational(r); // 3 margin (UnitInterval, tag 30)
+    Ratio margin = readBoundedRatio(r); // 3 margin (UnitInterval, tag 30)
     Credential rewardAccount = readCredential(r); // 4 spsRewardAccount = [credKind, hash]
     List<Credential> owners = readOwners(r); // 5 spsOwners = 258(set<keyhash>)
     byte[] rawRelays = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // 6 spsRelays (verbatim)
@@ -1732,7 +1729,7 @@ public final class SnapshotLoader {
       Optional<byte[]> leiosKey = readSnapshotBlsKeySlot(r); // 5 spssBlsKey
       long pledge = r.readUInt(); // 6
       long cost = r.readUInt(); // 7
-      Ratio margin = readRational(r); // 8 margin (UnitInterval, tag 30)
+      Ratio margin = readBoundedRatio(r); // 8 margin (UnitInterval, tag 30)
       r.skipValue(); // 9 numDelegators
       Credential accountId = readCredential(r); // 10 accountId [tag, hash]
       return new SnapshotPoolRow(
@@ -1753,7 +1750,7 @@ public final class SnapshotLoader {
     }
     long pledge = r.readUInt(); // 5
     long cost = r.readUInt(); // 6
-    Ratio margin = readRational(r); // 7 margin (UnitInterval, tag 30)
+    Ratio margin = readBoundedRatio(r); // 7 margin (UnitInterval, tag 30)
     r.skipValue(); // 8
     Credential rewardAccount = readCredential(r); // 9 reward account [tag, hash]
     return new SnapshotPoolRow(
