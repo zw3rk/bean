@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.ChainOrder;
+import com.zw3rk.bean.consensus.SelectView;
 import com.zw3rk.bean.node.ForgeSyncGate.ForgeAction;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -28,8 +30,8 @@ import java.util.function.Supplier;
  * propagation handicap beats a certain orphan). See event-driven-forge-veto.md.
  *
  * <p><b>Authoritative tip from chainDb, wake from the bus.</b> The tip the decision reads comes
- * from a single {@link TipView} supplier (bean's {@code ChainDb} tip — which always exists, even the
- * snapshot tip before any adoption — read ONCE per iteration, #133); the bus is used only to
+ * from a single {@link TipView} supplier (bean's {@code ChainDb} tip — which always exists, even
+ * the snapshot tip before any adoption — read ONCE per iteration, #133); the bus is used only to
  * <em>wake</em> the spin when an adoption advances that tip. Capturing the bus generation before
  * each {@link ForgeSyncGate#forgeAction} closes the publish⇄await race.
  */
@@ -75,6 +77,48 @@ final class LateForgeSpinner {
       LongSupplier bestCandidateBlockNo,
       boolean followingNetwork,
       TipEvents tipEvents) {
+    return awaitForgeableTip(
+        leaderSlot,
+        maxSlotsBehind,
+        windowMillis,
+        wallClockSlot,
+        nowMillis,
+        tip,
+        bestCandidateBlockNo,
+        followingNetwork,
+        tipEvents,
+        null,
+        null,
+        false,
+        null);
+  }
+
+  /**
+   * As the height-only overload, plus the equal-height Praos VRF tiebreak: when {@code
+   * abandonOwnForkAtEqualHeight} holds and the best candidate is at our height, the fork-choice
+   * verdict is {@link ForgeSyncGate#onBestValidatedChain(SelectView,
+   * ForgeSyncGate.BestCandidateTip, boolean, ChainOrder)}, so a sibling that {@link
+   * ChainOrder#preferCandidate} would select does not get a forge on the losing fork. Either
+   * supplier or {@code order} null ⇒ height-only.
+   *
+   * @param ourTipView bean's adopted tip as a {@link SelectView} (called only on an equal-height
+   *     tie, so the header decode stays off the common path), or null
+   * @param bestCandidate the torn-free best-candidate snapshot, or null
+   */
+  static Result awaitForgeableTip(
+      long leaderSlot,
+      long maxSlotsBehind,
+      long windowMillis,
+      LongSupplier wallClockSlot,
+      LongSupplier nowMillis,
+      Supplier<TipView> tip,
+      LongSupplier bestCandidateBlockNo,
+      boolean followingNetwork,
+      TipEvents tipEvents,
+      Supplier<SelectView> ourTipView,
+      Supplier<ForgeSyncGate.BestCandidateTip> bestCandidate,
+      boolean abandonOwnForkAtEqualHeight,
+      ChainOrder order) {
     long start = nowMillis.getAsLong();
     long deadline = start + windowMillis;
     while (true) {
@@ -84,6 +128,18 @@ final class LateForgeSpinner {
       // use
       // both the slot and the block number from that single snapshot.
       TipView t = tip.get();
+      long bestBlockNo = bestCandidateBlockNo.getAsLong();
+      boolean forkChoiceOk = ForgeSyncGate.onBestValidatedChain(t.blockNo(), bestBlockNo);
+      if (forkChoiceOk
+          && abandonOwnForkAtEqualHeight
+          && ourTipView != null
+          && bestCandidate != null
+          && order != null) {
+        ForgeSyncGate.BestCandidateTip best = bestCandidate.get();
+        if (best != null && best.view().blockNo() == t.blockNo()) {
+          forkChoiceOk = ForgeSyncGate.onBestValidatedChain(ourTipView.get(), best, true, order);
+        }
+      }
       ForgeAction action =
           ForgeSyncGate.forgeAction(
               t.slotNo(),
@@ -93,8 +149,9 @@ final class LateForgeSpinner {
               nowMillis.getAsLong(),
               deadline,
               maxSlotsBehind,
-              bestCandidateBlockNo.getAsLong(),
-              followingNetwork);
+              bestBlockNo,
+              followingNetwork,
+              forkChoiceOk);
       switch (action) {
         case FORGE -> {
           return new Result(true, nowMillis.getAsLong() - start);

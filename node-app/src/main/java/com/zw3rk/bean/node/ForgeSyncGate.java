@@ -640,12 +640,42 @@ public final class ForgeSyncGate {
       long maxSlotsBehind,
       long bestCandidateBlockNo,
       boolean followingNetwork) {
+    return forgeAction(
+        tipSlot,
+        tipBlockNo,
+        leaderSlot,
+        wallClockSlot,
+        nowMillis,
+        deadlineMillis,
+        maxSlotsBehind,
+        bestCandidateBlockNo,
+        followingNetwork,
+        onBestValidatedChain(tipBlockNo, bestCandidateBlockNo));
+  }
+
+  /**
+   * As {@link #forgeAction(long, long, long, long, long, long, long, long, boolean)} but with the
+   * fork-choice verdict supplied by the caller: {@code forkChoiceOk} is the result of the VRF-aware
+   * {@link #onBestValidatedChain(SelectView, BestCandidateTip, boolean, ChainOrder)}, so the
+   * ENFORCE late spin applies the same equal-height Praos tiebreak as the OFF/MONITOR gate.
+   */
+  public static ForgeAction forgeAction(
+      long tipSlot,
+      long tipBlockNo,
+      long leaderSlot,
+      long wallClockSlot,
+      long nowMillis,
+      long deadlineMillis,
+      long maxSlotsBehind,
+      long bestCandidateBlockNo,
+      boolean followingNetwork,
+      boolean forkChoiceOk) {
     if (tipSlot >= leaderSlot) {
       return ForgeAction.SKIP; // can't forge slot S on a parent at/after S — the slot is taken
     }
     boolean forgeable =
         !tipTooStaleToForge(tipSlot, wallClockSlot, maxSlotsBehind, followingNetwork)
-            && onBestValidatedChain(tipBlockNo, bestCandidateBlockNo);
+            && forkChoiceOk;
     if (forgeable) {
       return ForgeAction.FORGE;
     }

@@ -2135,7 +2135,11 @@ final class ProducerWiring {
                               .orElse(LateForgeSpinner.TipView.NONE),
                       bestCandidateBlockNo,
                       following,
-                      tipEvents);
+                      tipEvents,
+                      () -> safeTipView(chainDb),
+                      bestCandidateView,
+                      abandonOwnForkAtEqualHeight,
+                      forgeChainOrder);
               if (!r.shouldForge()) {
                 LOG.log(
                     System.Logger.Level.WARNING,
