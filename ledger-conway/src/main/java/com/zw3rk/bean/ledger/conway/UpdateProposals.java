@@ -507,6 +507,13 @@ public final class UpdateProposals {
   }
 
   /**
+   * {@code MaxVersion}, the highest major a {@code Version} decodes with ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Version.hs:63} at {@code a8202cd7f3} and
+   * at {@code cardano-ledger-conway-1.22.1.0}).
+   */
+  private static final long MAX_VERSION = 13;
+
+  /**
    * A {@code ProtVer}: {@code [major, minor]}, the list in either length form, returned as {@code
    * {major, minor}}. Key 14 is read by {@code decCBOR} of {@code ProtVer} ({@code
    * eras/shelley/impl/src/Cardano/Ledger/Shelley/PParams.hs:474-481} and {@code
@@ -520,16 +527,34 @@ public final class UpdateProposals {
    * here and is in the bytes kept for enactment. The fields are inside the list at every decoder
    * version: this is not a {@code RecD} record.
    *
-   * <p>The two terms are read as unsigned integers, as before. Their bounds are not this rule and
-   * are not checked here: the major is a {@code Version} that {@code decodeProtVer} caps by the era
-   * and the minor a {@code Word32} at {@code a8202cd7f3}; at {@code cardano-ledger-conway-1.22.1.0}
-   * there is no cap and the minor is a {@code Natural} below decoder version 12 ({@code
-   * BaseTypes.hs:241-248}).
+   * <p>The major is a {@code Version}: {@code decodeVersion = decodeWord32 >>= mkVersion32} ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:120-121}, {@code
+   * Decoding/Decoder.hs:452-453}), an unsigned integer within {@code [MinVersion, MaxVersion]}, 0
+   * to {@link #MAX_VERSION} ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Version.hs:59-63, :111-125}). A major
+   * above it fails the decode of the transaction, so it is refused here. The same at {@code
+   * cardano-ledger-conway-1.22.1.0} ({@code DecCBOR.hs:109-110}, {@code Decoder.hs:427-428}, {@code
+   * Version.hs:59-63, :111-125}).
+   *
+   * <p>That is the whole of the bound the two revisions share, and nothing more is checked here.
+   * {@code a8202cd7f3} also caps the major by the era ({@code decodeProtVer}, the successor of
+   * {@code ProtVerHigh}: 3 in Shelley, 4 in Allegra, 5 in Mary, 7 in Alonzo, 9 in Babbage) and
+   * reads the minor as a {@code Word32}; {@code cardano-ledger-conway-1.22.1.0} has no era cap
+   * ({@code eras/shelley/impl/src/Cardano/Ledger/Shelley/PParams.hs:457-463}) and reads the minor
+   * as a {@code Natural} below decoder version 12 ({@code BaseTypes.hs:241-248}). The minor is read
+   * as an unsigned integer, as before.
    */
   private static long[] readProtocolVersion(CborReader r) {
     StrictCborReader strict = new StrictCborReader(r);
     boolean indefinite = strict.readRecordHeader(2);
     long major = r.readUInt();
+    if (Long.compareUnsigned(major, MAX_VERSION) > 0) {
+      throw new CborException(
+          "protocol version major "
+              + Long.toUnsignedString(major)
+              + " exceeds the highest version "
+              + MAX_VERSION);
+    }
     long minor = r.readUInt();
     strict.readRecordEnd(indefinite);
     return new long[] {major, minor};
