@@ -201,6 +201,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   private final AtomicLong stale = new AtomicLong();
   private final AtomicLong boundaryUnjudged = new AtomicLong();
   private final AtomicLong boundaryAbstained = new AtomicLong();
+  private final AtomicLong closureHeldBack = new AtomicLong();
 
   /** Blocks the worker actually judged. Not incremented for a stale pin or a drop. */
   private final AtomicLong judged = new AtomicLong();
@@ -479,6 +480,16 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   }
 
   /**
+   * P10: branches not judged because a block of theirs certifies an Endorser Block whose closure
+   * was not held ({@link AnchoredBranchLedger.Outcome#CLOSURE_NOT_HELD}). Each is also counted in
+   * {@link #unavailableBranches()}, and under ENFORCE in {@link #refusedBranches()}. A branch that
+   * waits for its closure is counted once per attempt.
+   */
+  public long closureHeldBackBranches() {
+    return closureHeldBack.get();
+  }
+
+  /**
    * The leading blocks of a forward chunk that can be judged in one piece: those in the epoch of
    * the first block (see {@link BlockValidator#epochLegLength}). The executor and the settled
    * catch-up stage cut a chunk here when the gate enforces, fold the leg, and judge the rest
@@ -697,7 +708,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     List<ReorgCoordinator.ForkBlock> branch = job.branch();
     List<BlockValidator.BranchBlock> blocks;
     try {
-      blocks = decodeBranch(branch);
+      blocks = decodeBranch(branch, false);
     } catch (UndecodableBranch undecodable) {
       judged.addAndGet(branch.size());
       publishVerdict(unavailableVerdict(undecodable.getMessage(), true));
@@ -791,7 +802,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
 
     List<BlockValidator.BranchBlock> blocks;
     try {
-      blocks = decodeBranch(branch);
+      blocks = decodeBranch(branch, !forwardExtend);
     } catch (UndecodableBranch undecodable) {
       return unavailableVerdict(undecodable.getMessage(), async);
     }
@@ -872,13 +883,19 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
    * (sync and async, forward and ancestor). Throws {@link UndecodableBranch} — never "no
    * divergences found" — for a block this gate cannot shape-decode: we could not form the question,
    * so we must not answer it.
+   *
+   * @param fromAncestor the branch is judged from a reconstructed ancestor (a fork below the tip or
+   *     the bootstrap branch), whose judge folds certified Endorser Block closures (P10) and so
+   *     needs each Dijkstra header's Leios fields. The forward judge does not read them
    */
-  private List<BlockValidator.BranchBlock> decodeBranch(List<ReorgCoordinator.ForkBlock> branch) {
+  private List<BlockValidator.BranchBlock> decodeBranch(
+      List<ReorgCoordinator.ForkBlock> branch, boolean fromAncestor) {
     List<BlockValidator.BranchBlock> blocks = new ArrayList<>(branch.size());
     for (ReorgCoordinator.ForkBlock fb : branch) {
       ConwayBlockBody body;
+      BlockView view;
       try {
-        BlockView view = BlockView.decode(fb.rawBlock());
+        view = BlockView.decode(fb.rawBlock());
         if (!view.isConway() && !view.isDijkstra()) {
           throw new UndecodableBranch("branch carries a block this gate cannot shape-decode");
         }
@@ -893,7 +910,13 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
                 + undecodable);
       }
       // WS64 item 1: carry the block hash through so a divergence/rejection line can name it.
-      blocks.add(new BlockValidator.BranchBlock(fb.point().slot(), fb.point().hash(), body));
+      // P10: and what a Dijkstra header says about Endorser Blocks (null for a Conway block).
+      blocks.add(
+          new BlockValidator.BranchBlock(
+              fb.point().slot(),
+              fb.point().hash(),
+              body,
+              fromAncestor ? BranchClosures.linkOf(view) : null));
     }
     return blocks;
   }
@@ -938,6 +961,17 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
               : ancestors.judge(anchor, blocks, validator.epochOfSlot(), perBlock, timing);
     } catch (RuntimeException thrown) {
       return invalidVerdict("validation threw: " + thrown, true, async);
+    }
+    if (outcome == AnchoredBranchLedger.Outcome.CLOSURE_NOT_HELD) {
+      // P10, owner ruling of 2026-10-13: hold the switch. The branch was not judged, so nothing
+      // that was recorded above is a verdict. ENFORCE refuses now and judges the same branch again
+      // when it is next a candidate; the fetch of the closure is already running.
+      closureHeldBack.incrementAndGet();
+      return unavailableVerdict(
+          "a block of the branch certifies an Endorser Block whose closure bean does not hold, so"
+              + " the branch cannot be judged in full yet (a bounded fetch of the closure was"
+              + " started; the branch is judged when it is next a candidate)",
+          async);
     }
     if (outcome == AnchoredBranchLedger.Outcome.STATE_UNAVAILABLE) {
       return unavailableVerdict(

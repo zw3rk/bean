@@ -1,0 +1,352 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.consensus.runtime.StandaloneTxEnvelope;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.node.leios.LeiosEbReuseSet;
+import java.lang.foreign.MemorySegment;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
+import java.util.function.LongFunction;
+
+/**
+ * The Endorser Block closures a candidate branch certifies, as {@link AnchoredBranchLedger} needs
+ * them to judge a fork below the tip (P10).
+ *
+ * <p><b>Why the judge needs them.</b> On a Leios chain most transactions are not in a ranking
+ * block's body. A block whose header sets {@code leios_certified} applies the transactions of the
+ * Endorser Block its parent announced, and {@link EbFoldingBlockSink} folds them when the block is
+ * adopted. A judge that folded the ranking block alone judged the next block on a state adoption
+ * never produces: it accepted a later spend of an input the closure had already spent, and it
+ * reported a spend of an output the closure created as missing.
+ *
+ * <p><b>The rule, and where it comes from.</b> cardano-ledger has no rule for this: neither the
+ * revision bean follows ({@code a8202cd7f3}) nor the one the relays run ({@code
+ * cardano-ledger-conway-1.22.1.0}) applies an Endorser Block. The Leios prototype's consensus layer
+ * does (ouroboros-consensus {@code 7db3f7c02b291fc5434b56bc3ea0fbefc372ffab}):
+ *
+ * <ul>
+ *   <li>a certifying block applies the closure its parent announced to the parent's state, then the
+ *       block itself to the state after the closure ({@code
+ *       Ouroboros/Consensus/Storage/LedgerDB/Forker.hs:596-664});
+ *   <li>a certifying block whose parent announced nothing is invalid ({@code Forker.hs:612-617});
+ *   <li>that apply does not validate the closure ({@code Forker.hs:821-842}); the voters did, each
+ *       transaction in full, at the Endorser Block's slot, on the announcing block's state ({@code
+ *       LeiosVoting.hs:436-477, 514}).
+ * </ul>
+ *
+ * <p>The owner ruled on 2026-10-13 what bean's branch judge does ("hold the switch"): it folds a
+ * certified closure it holds under the rules it applies to a ranking block's transactions, phase-1
+ * included; when it does not hold the closure it does not judge and the node does not switch. It
+ * starts a bounded fetch, and the branch is judged again the next time it is a candidate. bean
+ * never adopts a branch it could not judge in full. So this class answers, per certifying block:
+ *
+ * <ul>
+ *   <li><b>held</b>: the closure, reduced by the work-reuse set of the candidate chain as the
+ *       adopting fold reduces it, and the transactions of it the judge validates. They are judged
+ *       at the announce slot, before the block, as the voters judge them;
+ *   <li><b>not held</b>: {@link AnchoredBranchLedger.Outcome#CLOSURE_NOT_HELD}. Every missing
+ *       closure of the branch is handed to the fetch in the same pass;
+ *   <li><b>not identifiable</b> (the parent announced nothing, or its header cannot be read):
+ *       {@link AnchoredBranchLedger.Outcome#STATE_UNAVAILABLE}.
+ * </ul>
+ *
+ * <p><b>The bound on the fetch.</b> The judge never waits. The fetch is {@link
+ * EbFoldingBlockSink.ClosurePrefetcher#schedule}: in production the closure prefetch pool, which
+ * runs one sweep of the closure sources per Endorser Block at a time on a background thread, at
+ * most a few at once, each dial under its own reply timeout. A sweep that fails changes nothing:
+ * the node stays on its chain, and the next judgement of the branch schedules another.
+ *
+ * <p><b>Only where adoption folds closures.</b> {@link AnchoredBranchLedger} holds one of these
+ * only when the node's UTxO fold is an {@link EbFoldingBlockSink}. Without it adoption folds the
+ * ranking block alone, and the judge keeps doing the same. A block that is not Dijkstra has no
+ * {@link Link}, so a Conway branch never reaches this class.
+ *
+ * <p>Thread-safe: the gate's MONITOR worker judges off the follow thread.
+ */
+final class BranchClosures {
+
+  private static final System.Logger LOG = System.getLogger(BranchClosures.class.getName());
+
+  private static final byte[] NO_WITNESS_BYTES = {(byte) 0xA0};
+
+  /**
+   * What one block's header says about Endorser Blocks.
+   *
+   * @param announces the Endorser Block this block announces, or null
+   * @param certifies whether the header sets {@code leios_certified}: the block applies the closure
+   *     its parent announced
+   * @param readable false when the block is Dijkstra and its header could not be read, so neither
+   *     of the other two is known
+   */
+  record Link(EbFoldingBlockSink.Announced announces, boolean certifies, boolean readable) {}
+
+  /**
+   * The link of a decoded block: null when it is not Dijkstra (no other era carries the fields),
+   * and unreadable rather than "certifies nothing" when a Dijkstra header cannot be read.
+   */
+  static Link linkOf(BlockView view) {
+    if (!view.isDijkstra()) {
+      return null;
+    }
+    return EbFoldingBlockSink.branchLink(view.raw()).orElse(new Link(null, false, false));
+  }
+
+  /**
+   * One certifying block's closure.
+   *
+   * @param eb the Endorser Block the block certifies
+   * @param toApply the closure entries the adopting fold applies: the held closure without the
+   *     references the candidate chain already applied
+   * @param judged the transactions among {@code toApply} that the judge validates, in order
+   */
+  record Certified(EbFoldingBlockSink.Announced eb, List<byte[]> toApply, ConwayBlockBody judged) {}
+
+  /**
+   * @param refusal null when every certifying block of the branch has its closure; otherwise why
+   *     the branch cannot be judged
+   * @param byBlock one entry per branch block, null where the block certifies nothing
+   */
+  record Resolved(AnchoredBranchLedger.Outcome refusal, List<Certified> byBlock) {}
+
+  private final EbFoldingBlockSink.ClosureResolver held;
+  private final Function<byte[], Optional<EbFoldingBlockSink.Announced>> announcedBy;
+  private final LongFunction<LeiosEbReuseSet> reuseAsOf;
+  private final EbFoldingBlockSink.ClosurePrefetcher fetch;
+  private final AtomicLong heldBack = new AtomicLong();
+
+  /** The Endorser Block last reported as not held, so one wait is one log line. */
+  private volatile String lastReported = "";
+
+  /**
+   * @param held the closure store the adopting fold reads
+   * @param announcedBy the announcement in the header of a block on our chain, by header hash; used
+   *     for the common ancestor only (a branch block's own header is read from the branch)
+   * @param reuseAsOf the work-reuse set of our chain as it stood at a slot ({@link
+   *     EbFoldingBlockSink#reuseAsOf}); null when nothing was ever folded
+   * @param fetch starts a bounded background fetch of one closure and returns at once; null fetches
+   *     nothing
+   */
+  BranchClosures(
+      EbFoldingBlockSink.ClosureResolver held,
+      Function<byte[], Optional<EbFoldingBlockSink.Announced>> announcedBy,
+      LongFunction<LeiosEbReuseSet> reuseAsOf,
+      EbFoldingBlockSink.ClosurePrefetcher fetch) {
+    this.held = held == null ? EbFoldingBlockSink.ClosureResolver.NONE : held;
+    this.announcedBy = announcedBy == null ? hash -> Optional.empty() : announcedBy;
+    this.reuseAsOf = reuseAsOf == null ? slot -> new LeiosEbReuseSet() : reuseAsOf;
+    this.fetch = fetch == null ? EbFoldingBlockSink.ClosurePrefetcher.NONE : fetch;
+  }
+
+  /**
+   * The closures the branch judge of this boot folds: present exactly when the node's UTxO fold is
+   * an {@link EbFoldingBlockSink}, that is, when adopting a certifying block applies its closure.
+   * The judge then reads the store that fold reads, the reuse set that fold keeps, and fetches
+   * through the pool that fold prefetches with. Null otherwise (no Leios wire): adoption folds
+   * ranking blocks alone there, and so does the judge.
+   */
+  static BranchClosures of(FoldSinkStage.FoldSinks folds) {
+    return folds.foldedUtxoSink() instanceof EbFoldingBlockSink utxoFold
+        ? new BranchClosures(
+            folds.ebClosure(),
+            folds.parentAnnouncement(),
+            utxoFold::reuseAsOf,
+            folds.closurePrefetchPool())
+        : null;
+  }
+
+  /** Judgements that ended {@link AnchoredBranchLedger.Outcome#CLOSURE_NOT_HELD}. */
+  long heldBack() {
+    return heldBack.get();
+  }
+
+  /**
+   * The closures of {@code branch} (oldest first), which descends from {@code anchor}. Reads the
+   * store once per certifying block and never waits.
+   */
+  Resolved resolve(LedgerPoint anchor, List<BlockValidator.BranchBlock> branch) {
+    List<Certified> byBlock = new ArrayList<>(branch.size());
+    LeiosEbReuseSet reuse = null;
+    EbFoldingBlockSink.Announced firstMissing = null;
+    long firstMissingAt = 0;
+    int missing = 0;
+    for (int i = 0; i < branch.size(); i++) {
+      BlockValidator.BranchBlock block = branch.get(i);
+      Link link = block.leios();
+      if (link != null && !link.readable()) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "⚠ branch judge: the Leios header fields of the block at slot "
+                + block.slot()
+                + " cannot be read, so what it certifies is unknown — the branch is not judged");
+        return new Resolved(AnchoredBranchLedger.Outcome.STATE_UNAVAILABLE, List.of());
+      }
+      if (link == null || !link.certifies()) {
+        byBlock.add(null);
+        continue;
+      }
+      EbFoldingBlockSink.Announced eb =
+          i == 0 ? announcedBy.apply(anchor.hash()).orElse(null) : announcedBy(branch.get(i - 1));
+      if (eb == null) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "⚠ branch judge: the block at slot "
+                + block.slot()
+                + " certifies an Endorser Block, and its parent announces none that bean can read —"
+                + " the branch is not judged");
+        return new Resolved(AnchoredBranchLedger.Outcome.STATE_UNAVAILABLE, List.of());
+      }
+      List<byte[]> closure = heldClosure(eb);
+      if (closure == null) {
+        if (missing++ == 0) {
+          firstMissing = eb;
+          firstMissingAt = block.slot();
+        }
+        startFetch(eb);
+        byBlock.add(null);
+        continue;
+      }
+      if (missing > 0) {
+        byBlock.add(null); // nothing is judged; the walk goes on only to start the other fetches
+        continue;
+      }
+      if (reuse == null) {
+        reuse = reuseAsOf.apply(anchor.slot());
+      }
+      LeiosEbReuseSet.Unseen unseen = reuse.unseen(closure);
+      reuse.markFolded(block.slot(), unseen.referenceHashes());
+      byBlock.add(new Certified(eb, unseen.closure(), judgedTransactions(unseen.closure())));
+    }
+    if (missing > 0) {
+      heldBack.incrementAndGet();
+      reportHeldBack(firstMissing, firstMissingAt, missing);
+      return new Resolved(AnchoredBranchLedger.Outcome.CLOSURE_NOT_HELD, List.of());
+    }
+    return new Resolved(null, byBlock);
+  }
+
+  private static EbFoldingBlockSink.Announced announcedBy(BlockValidator.BranchBlock parent) {
+    return parent.leios() == null ? null : parent.leios().announces();
+  }
+
+  /** As {@code EbFoldingBlockSink#heldClosure}: an empty closure is not a held one. */
+  private List<byte[]> heldClosure(EbFoldingBlockSink.Announced eb) {
+    Optional<List<byte[]>> closure = held.resolve(eb.announceSlot(), eb.ebHash());
+    return closure.isPresent() && !closure.get().isEmpty() ? closure.get() : null;
+  }
+
+  private void startFetch(EbFoldingBlockSink.Announced eb) {
+    try {
+      fetch.schedule(eb.announceSlot(), eb.ebHash());
+    } catch (RuntimeException fetchBug) {
+      // The contract is never-throw. A violation costs this attempt, not the judgement.
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "⚠ branch judge: scheduling a closure fetch threw (ignored): " + fetchBug);
+    }
+  }
+
+  private void reportHeldBack(EbFoldingBlockSink.Announced eb, long certifiedAt, int missing) {
+    String name = HexFormat.of().formatHex(eb.ebHash());
+    if (name.equals(lastReported)) {
+      return;
+    }
+    lastReported = name;
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "🌿 branch judge HOLDS THE SWITCH: the candidate branch certifies Endorser Block %s"
+                + " (announce slot %d) at slot %d and bean does not hold its closure (%d of the"
+                + " branch's closures are missing). The branch is not judged and not adopted; a"
+                + " bounded background fetch was started, and the branch is judged the next time"
+                + " it is a candidate.",
+            name.substring(0, Math.min(12, name.length())),
+            eb.announceSlot(),
+            certifiedAt,
+            missing));
+  }
+
+  /**
+   * The transactions of a closure that the judge validates, in closure order. Entry by entry this
+   * is the case split of {@code UtxoBlockDiff.applyEndorserTx}, the fold of the same list, so that
+   * an entry the fold applies is one the judge validates:
+   *
+   * <ul>
+   *   <li>a standalone transaction ({@code [body, witness_set, (is_valid,) aux]}) the fold decodes
+   *       with {@link ConwayTx#decodeTransaction} is judged as that transaction;
+   *   <li>a bare body map, which the fold applies as a valid transaction, is judged as a
+   *       transaction with an empty witness set. It has no witness, so a spend that needs one is
+   *       refused;
+   *   <li>an entry the fold applies nothing of is left out: bytes that do not decode (the magic-164
+   *       synthetic load), and an entry carrying {@code is_valid = false}.
+   * </ul>
+   *
+   * <p>One kind of entry is folded and not judged: a Dijkstra {@code sub_transactions} hierarchy,
+   * which the Conway body decoder refuses. The same transaction in a ranking block is contained by
+   * {@link ConwayBlockBody} and skipped by {@link BlockValidator} in the same way.
+   */
+  static ConwayBlockBody judgedTransactions(List<byte[]> closure) {
+    TxLevelProjection levels = TxLevelProjection.active();
+    WitnessSet noWitnesses = null;
+    List<ConwayBlockBody.BlockTransaction> transactions = new ArrayList<>(closure.size());
+    for (byte[] entry : closure) {
+      try {
+        if (levels.isHierarchy(StandaloneTxEnvelope.open(entry).rawBody())) {
+          continue;
+        }
+        if (isCborArray(entry)) {
+          ConwayTx.DecodedTransaction tx = ConwayTx.decodeTransaction(entry);
+          if (tx.valid()) {
+            transactions.add(
+                new ConwayBlockBody.BlockTransaction(
+                    tx.body(),
+                    tx.rawBody(),
+                    tx.witnessSet(),
+                    tx.rawWitnessSet(),
+                    tx.rawAuxiliaryData(),
+                    true));
+          }
+        } else {
+          if (noWitnesses == null) {
+            noWitnesses = ConwayTx.decodeWitnessSet(NO_WITNESS_BYTES);
+          }
+          transactions.add(
+              new ConwayBlockBody.BlockTransaction(
+                  ConwayTx.decodeBody(entry), entry, noWitnesses, NO_WITNESS_BYTES, null, true));
+        }
+      } catch (RuntimeException notATransaction) {
+        // The fold skips this entry too (UtxoBlockDiff.of, #172-B): there is nothing to judge.
+      }
+    }
+    return new ConwayBlockBody(transactions);
+  }
+
+  private static boolean isCborArray(byte[] cbor) {
+    return cbor.length > 0 && new CborReader(MemorySegment.ofArray(cbor)).peekMajorType() == 4;
+  }
+}

@@ -1917,11 +1917,20 @@ public final class BlockValidator {
    *
    * @param hash the block's header hash, for the WS64 rejection forensics line — {@code null} for
    *     every pre-WS64 caller (the 2-argument constructor below), which has no hash in scope
+   * @param leios what the block's header says about Endorser Blocks ({@link BranchClosures.Link}),
+   *     which the judge of a fork below the tip needs to fold a certified closure — {@code null}
+   *     for a block that is not Dijkstra and for every caller that does not judge closures
    */
-  public record BranchBlock(long slot, byte[] hash, ConwayBlockBody body) {
+  public record BranchBlock(
+      long slot, byte[] hash, ConwayBlockBody body, BranchClosures.Link leios) {
+    /** A block with no Leios header facts: every Conway block, and every caller before P10. */
+    public BranchBlock(long slot, byte[] hash, ConwayBlockBody body) {
+      this(slot, hash, body, null);
+    }
+
     /** As the 3-argument constructor, with no hash (every pre-WS64 caller). */
     public BranchBlock(long slot, ConwayBlockBody body) {
-      this(slot, null, body);
+      this(slot, null, body, null);
     }
   }
 

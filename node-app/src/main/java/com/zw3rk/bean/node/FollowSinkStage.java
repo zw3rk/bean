@@ -239,9 +239,16 @@ final class FollowSinkStage {
     // exactly the sink the follow feeds. Null on the multi-peer path (peers present — it has its
     // own selectAndMaybeSwitch) and for a pure follower ⇒ preview/preprod (--peers) + relays are
     // entirely untouched.
+    // P10: on a node that folds certified Endorser Block closures the window judges a branch with
+    // them (BranchClosures.of is null everywhere else).
     final SinglePeerValidationWindow singlePeerValidationWindow =
         new SinglePeerValidationWindow(
-            headerMonitor, multiForkSink, blockValidator, ledgerStateTracker, governanceTracker);
+            headerMonitor,
+            multiForkSink,
+            blockValidator,
+            ledgerStateTracker,
+            governanceTracker,
+            BranchClosures.of(foldSinks));
     final SinglePeerForkReorg singlePeerForkReorg =
         (peers.isEmpty() && producerMode)
             ? new SinglePeerForkReorg(

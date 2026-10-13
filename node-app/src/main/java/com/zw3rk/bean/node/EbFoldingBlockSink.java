@@ -1075,7 +1075,10 @@ public final class EbFoldingBlockSink implements BlockSink {
       // magic-164 — which is why the reduction is now counted (below) and not only logged. Do NOT
       // read a live "input not found in UTxO: …#0" as this case without the spent/never
       // classification the refusal now carries; the observed ones are "never".
-      LeiosEbReuseSet.Unseen unseen = reuse.unseen(closure);
+      LeiosEbReuseSet.Unseen unseen;
+      synchronized (reuse) {
+        unseen = reuse.unseen(closure);
+      }
       List<byte[]> toApply = unseen.closure();
       if (toApply.size() != closure.size()) {
         // Counted as well as logged. A mitigation that never fires reads exactly like one that
@@ -1115,7 +1118,7 @@ public final class EbFoldingBlockSink implements BlockSink {
         // an entry σ could not decode rethrew under fold-failure ENFORCE and wedged the boot fold
         // on a historical CertRB: the very wedge #131 and WP9 both exist to remove.
         delegate.applyCertifiedBlock(point, rawBlock, toApply);
-        reuse.markFolded(point.slot(), unseen.referenceHashes());
+        markFolded(point, unseen);
         return;
       }
       // Gate B (M9.2 P2 §6.3): phase-1-validate the obtained closure before folding it into live
@@ -1145,7 +1148,7 @@ public final class EbFoldingBlockSink implements BlockSink {
           // authority. Only the routes that fold NOTHING (an unobtainable closure, a park inside
           // its window) leave the set untouched. Marking a fold that did not happen re-applies a
           // spend; NOT marking one that did resurrects an already-spent output.
-          reuse.markFolded(point.slot(), unseen.referenceHashes());
+          markFolded(point, unseen);
         }
         case BODY_ONLY ->
             foldOnCertificate(
@@ -1243,7 +1246,9 @@ public final class EbFoldingBlockSink implements BlockSink {
     // P2a: the reuse set is a property of the APPLIED chain, so it unwinds with it. Everything
     // folded above the rollback point is no longer applied and must be re-applied if a later
     // branch references it — a global set would poison the winning fork here.
-    reuse.rollbackTo(point.slot());
+    synchronized (reuse) {
+      reuse.rollbackTo(point.slot());
+    }
     // BEAN-AR-20260818-32: Gate B's memo is a property of the applied chain too — a FOLD verdict
     // was
     // computed against a UTxO base that this rollback has just discarded.
@@ -1275,6 +1280,41 @@ public final class EbFoldingBlockSink implements BlockSink {
   @Override
   public void endReorgBatch() {
     delegate.endReorgBatch();
+  }
+
+  /**
+   * Mark what the fold of the CertRB at {@code point} applied. Under the set's monitor: the branch
+   * judge copies the set from another thread ({@link #reuseAsOf}).
+   */
+  private void markFolded(LedgerPoint point, LeiosEbReuseSet.Unseen unseen) {
+    synchronized (reuse) {
+      reuse.markFolded(point.slot(), unseen.referenceHashes());
+    }
+  }
+
+  /**
+   * The work-reuse set of the applied chain as it stood at {@code slot}: a copy holding the marks
+   * of the CertRBs at or below it. The branch judge ({@link BranchClosures}) reduces a candidate
+   * branch's closures by it, as this sink will reduce them when the branch is adopted (the rollback
+   * to the common ancestor drops every mark above it, {@link #unwind}). Safe from any thread.
+   */
+  LeiosEbReuseSet reuseAsOf(long slot) {
+    synchronized (reuse) {
+      return reuse.copyAtOrBelow(slot);
+    }
+  }
+
+  /**
+   * What a block's header says about Endorser Blocks, for the branch judge: the Endorser Block it
+   * announces (or null) and whether it certifies its parent's. The fields this sink folds by, read
+   * by the same decoder ({@link #leiosHeaderFacts}). Empty when the block is not Dijkstra or its
+   * header cannot be read.
+   */
+  static Optional<BranchClosures.Link> branchLink(byte[] rawBlock) {
+    LeiosHeaderFacts facts = leiosHeaderFacts(rawBlock);
+    return facts == null
+        ? Optional.empty()
+        : Optional.of(new BranchClosures.Link(facts.announced(), facts.certified(), true));
   }
 
   /** The parent's announcement: the in-memory registry, else the ChainDb-header fallback. */
@@ -1572,7 +1612,7 @@ public final class EbFoldingBlockSink implements BlockSink {
       String detail,
       String what) {
     delegate.applyCertifiedBlock(point, rawBlock, toApply);
-    reuse.markFolded(point.slot(), unseen.referenceHashes());
+    markFolded(point, unseen);
     String reported = withDetail(reason, detail);
     long n =
         divergence.record(

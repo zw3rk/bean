@@ -69,6 +69,13 @@ import java.util.function.LongUnaryOperator;
  * not stored, the branch is {@link Outcome#STATE_UNAVAILABLE}. It is never judged under the latest
  * known parameters. ENFORCE then refuses and MONITOR counts, which is the gate's existing answer
  * for this outcome.
+ *
+ * <p><b>Endorser Block closures</b> (P10). On a node that folds certified closures when it adopts a
+ * block, a branch block that certifies an Endorser Block is judged and folded with that closure:
+ * the closure's transactions first, at the announce slot, then the block on the state after them. A
+ * closure the node does not hold is {@link Outcome#CLOSURE_NOT_HELD}: the branch is not judged and
+ * must not be adopted yet. There is no cardano-ledger rule to follow here; {@link BranchClosures}
+ * says what the rule is and where it comes from.
  */
 public final class AnchoredBranchLedger {
 
@@ -76,7 +83,14 @@ public final class AnchoredBranchLedger {
   public enum Outcome {
     VALID,
     INVALID,
-    STATE_UNAVAILABLE
+    STATE_UNAVAILABLE,
+    /**
+     * A block of the branch certifies an Endorser Block whose closure is not held, so the branch
+     * could not be judged in full and was not judged at all. Not a verdict on the branch: a fetch
+     * of the closure has been started, and the same branch is judged when it is next a candidate.
+     * Until then it must not be adopted.
+     */
+    CLOSURE_NOT_HELD
   }
 
   /** Judges one block with a validator forked onto the candidate state entering that block. */
@@ -90,6 +104,13 @@ public final class AnchoredBranchLedger {
   private final BlockValidator blocks;
   private final LedgerStateTracker accounts;
   private final GovernanceTracker governance;
+
+  /**
+   * The certified closures of a candidate branch. Null on a node whose adoption folds no closure
+   * (every non-Leios composition): a branch is then judged on its ranking blocks alone, as that
+   * node applies it.
+   */
+  private volatile BranchClosures closures;
 
   /**
    * @param utxo the selected-fork UTxO sink whose retained handles supply the ancestor UTxO
@@ -107,6 +128,15 @@ public final class AnchoredBranchLedger {
     this.blocks = blocks;
     this.accounts = accounts;
     this.governance = governance;
+  }
+
+  /**
+   * Judge certified Endorser Block closures with the branch (P10). Set once at wiring time, and
+   * only where the node's UTxO fold applies closures; null keeps the ranking-block-only judge.
+   */
+  public AnchoredBranchLedger withClosures(BranchClosures branchClosures) {
+    this.closures = branchClosures;
+    return this;
   }
 
   /** The point the UTxO sink is currently applied at — the anchor of a bootstrap branch. */
@@ -162,7 +192,20 @@ public final class AnchoredBranchLedger {
     if (utxo == null || blocks == null || anchor == null || epochOfSlot == null) {
       return Outcome.STATE_UNAVAILABLE;
     }
-    List<ConwayBlockBody> bodies = branch.stream().map(BlockValidator.BranchBlock::body).toList();
+    // P10: each block is one leg, and a block certifying an Endorser Block is two: the closure,
+    // then the block. Everything below reads the transactions of the legs, so the state looked up
+    // at the anchor covers what the closures touch.
+    BranchClosures leios = closures;
+    List<BranchClosures.Certified> certified = null;
+    if (leios != null) {
+      BranchClosures.Resolved resolved = leios.resolve(anchor, branch);
+      if (resolved.refusal() != null) {
+        return resolved.refusal();
+      }
+      certified = resolved.byBlock();
+    }
+    List<Leg> legs = legsOf(branch, certified);
+    List<ConwayBlockBody> bodies = legs.stream().map(leg -> leg.judged().body()).toList();
     Set<Credential> touchedAccounts = collectAccounts(bodies);
     Set<String> touchedPools = collectPools(bodies);
     Optional<RewardAccountView.Accounts> accountBase =
@@ -206,14 +249,18 @@ public final class AnchoredBranchLedger {
     CandidateAccounts candidateAccounts = new CandidateAccounts(accountBase.orElseThrow());
     GovState gov = candidateGov.orElse(null);
     CertState certState = candidateCerts.orElse(null);
-    for (BlockValidator.BranchBlock block : branch) {
+    // The UTxO a leg is judged on. It is the candidate handle, except for a certifying block,
+    // which is judged on the handle with its closure applied.
+    LedgerHandle view = handle;
+    for (Leg leg : legs) {
+      BlockValidator.BranchBlock block = leg.judged();
       ConwayBlockBody body = block.body();
       long epoch = epochOfSlot.applyAsLong(block.slot());
       Optional<ProtocolParams> effectiveParams = blocks.protocolParamsForEpoch(epoch);
       // L-A4r: the fork carries the parameters AND the protocol major in force for this block's
       // epoch, not the ones enacted on the live tip now.
       Optional<BlockValidator> fork =
-          blocks.forkForEpoch(epoch, new HandleUtxoMap(handle), candidateAccounts, gov, certState);
+          blocks.forkForEpoch(epoch, new HandleUtxoMap(view), candidateAccounts, gov, certState);
       if (effectiveParams.isEmpty() || fork.isEmpty()) {
         return Outcome.STATE_UNAVAILABLE;
       }
@@ -244,9 +291,69 @@ public final class AnchoredBranchLedger {
                   transaction.tx().certificates(), params.keyDeposit(), params.poolDeposit(), 0L);
         }
       }
-      handle = handle.apply(UtxoBlockDiff.of(body), block.slot());
+      if (leg.closureOnly()) {
+        // The closure leg: the certifying block is judged on the state after it. The candidate
+        // handle moves once, below, by the one diff the adopting fold applies for this block.
+        view = handle.apply(UtxoBlockDiff.of(NO_TRANSACTIONS, leg.closure()), leg.foldedAt());
+        continue;
+      }
+      handle =
+          leg.closure().isEmpty()
+              ? handle.apply(UtxoBlockDiff.of(body), block.slot())
+              : handle.apply(UtxoBlockDiff.of(body, leg.closure()), block.slot());
+      view = handle;
     }
     return Outcome.VALID;
+  }
+
+  private static final ConwayBlockBody NO_TRANSACTIONS = new ConwayBlockBody(List.of());
+
+  /**
+   * One judged step of a branch.
+   *
+   * @param judged what the block judge is shown: a branch block, or the judged transactions of a
+   *     closure as a block at the Endorser Block's announce slot
+   * @param closure the closure entries the adopting fold applies with this step's block; empty for
+   *     a block that certifies nothing
+   * @param closureOnly true for the closure step of a certifying block; its block step follows
+   * @param foldedAt the slot of the block whose fold applies {@code closure}
+   */
+  private record Leg(
+      BlockValidator.BranchBlock judged,
+      List<byte[]> closure,
+      boolean closureOnly,
+      long foldedAt) {}
+
+  /**
+   * The legs of {@code branch}. With no closures (a null list, or a block that certifies nothing) a
+   * block is one leg and the walk is the one this class made before P10. A certifying block whose
+   * closure applies anything gets the closure leg first: the closure is applied to the parent's
+   * state and the block to the state after it (see {@link BranchClosures}), and its transactions
+   * are judged at the announce slot, the slot the Endorser Block was built and voted on at, so a
+   * validity interval that ends before the certifying block does not refuse them.
+   */
+  private static List<Leg> legsOf(
+      List<BlockValidator.BranchBlock> branch, List<BranchClosures.Certified> certified) {
+    List<Leg> legs = new java.util.ArrayList<>(branch.size());
+    for (int i = 0; i < branch.size(); i++) {
+      BlockValidator.BranchBlock block = branch.get(i);
+      BranchClosures.Certified closure = certified == null ? null : certified.get(i);
+      if (closure == null) {
+        legs.add(new Leg(block, List.of(), false, block.slot()));
+        continue;
+      }
+      if (!closure.toApply().isEmpty()) {
+        legs.add(
+            new Leg(
+                new BlockValidator.BranchBlock(
+                    closure.eb().announceSlot(), block.hash(), closure.judged()),
+                closure.toApply(),
+                true,
+                block.slot()));
+      }
+      legs.add(new Leg(block, closure.toApply(), false, block.slot()));
+    }
+    return legs;
   }
 
   private static Set<Credential> collectAccounts(List<ConwayBlockBody> bodies) {

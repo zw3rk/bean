@@ -129,11 +129,13 @@ final class FollowStage {
     // a deprecated alias that changes nothing. The Deps are built only when the switch is on.
     // L-A1: the exact-ancestor reconstruction the follower's gate judges below-tip branches with
     // (null without the off-heap UTxO sink or a validator). One object for the stage and the
-    // follow.
+    // follow. P10: on a node that folds certified Endorser Block closures it judges a branch with
+    // them (BranchClosures.of is null everywhere else).
     final AnchoredBranchLedger branchAncestorLedger =
         multiForkSink != null && blockValidator != null
             ? new AnchoredBranchLedger(
-                multiForkSink, blockValidator, ledgerStateTracker, governanceTracker)
+                    multiForkSink, blockValidator, ledgerStateTracker, governanceTracker)
+                .withClosures(BranchClosures.of(foldSinks))
             : null;
     if (!peers.isEmpty()) {
       // FS-W4b: the seed of the settled nonce checkpointer is taken HERE, before the stage can

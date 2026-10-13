@@ -100,7 +100,13 @@ public final class SinglePeerForkReorg {
     /** The preferred branch failed exact header/ledger validation; chain and sinks untouched. */
     REJECTED_INVALID,
     /** Exact ancestor validation state was outside the bounded window; fail closed. */
-    REJECTED_STATE_UNAVAILABLE
+    REJECTED_STATE_UNAVAILABLE,
+    /**
+     * The preferred branch certifies an Endorser Block whose closure is not held, so it could not
+     * be judged yet. The chain is untouched and the branch stays buffered: a fetch of the closure
+     * is running, and the next offered block of the branch has it judged again.
+     */
+    HELD_FOR_CLOSURE
   }
 
   private final ChainDb chainDb;
@@ -391,6 +397,12 @@ public final class SinglePeerForkReorg {
             new SinglePeerValidationWindow.CandidateBlock(branch.get(i), branchHeaders.get(i)));
       }
       prepared = validationWindow.prepare(anchorPoint, anchorBlockNo, candidates);
+      if (prepared.verdict() == SinglePeerValidationWindow.Verdict.CLOSURE_NOT_HELD) {
+        // Hold the switch (owner ruling of 2026-10-13): not judged is not rejected. Dropping the
+        // branch here would leave nothing to judge once the closure arrives; a single peer serves
+        // each block once.
+        return Result.HELD_FOR_CLOSURE;
+      }
       if (prepared.verdict() != SinglePeerValidationWindow.Verdict.VALID) {
         Result rejected =
             prepared.verdict() == SinglePeerValidationWindow.Verdict.INVALID

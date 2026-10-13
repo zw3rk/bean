@@ -171,6 +171,20 @@ public final class LeiosEbReuseSet {
     byCertRbSlot.tailMap(slot, false).clear();
   }
 
+  /**
+   * A separate set holding the marks of the CertRBs at or below {@code slot}: what this chain had
+   * applied when its tip stood there. The branch judge starts a candidate branch from it, so a
+   * reference the chain up to the common ancestor already applied is left out on the branch, as the
+   * fold leaves it out after the switch. The copy shares nothing with this set.
+   */
+  public LeiosEbReuseSet copyAtOrBelow(long slot) {
+    LeiosEbReuseSet copy = new LeiosEbReuseSet();
+    byCertRbSlot
+        .headMap(slot, true)
+        .forEach((certRbSlot, bucket) -> copy.byCertRbSlot.put(certRbSlot, new HashSet<>(bucket)));
+    return copy;
+  }
+
   /** Number of distinct references currently remembered (diagnostics / tests). */
   public int size() {
     int n = 0;

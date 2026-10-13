@@ -319,10 +319,11 @@ public final class CatchUpParityComposition implements AutoCloseable {
     AnchoredBranchLedger ancestors =
         foldSinks.multiForkSink() != null && bootStorage.blockValidator() != null
             ? new AnchoredBranchLedger(
-                foldSinks.multiForkSink(),
-                bootStorage.blockValidator(),
-                ledgerContext.ledgerStateTracker(),
-                ledgerContext.governanceTracker())
+                    foldSinks.multiForkSink(),
+                    bootStorage.blockValidator(),
+                    ledgerContext.ledgerStateTracker(),
+                    ledgerContext.governanceTracker())
+                .withClosures(BranchClosures.of(foldSinks)) // as FollowStage builds it
             : null;
     return SettledCatchUpWiring.multiPeer(
         peers,

@@ -41,7 +41,13 @@ public final class SinglePeerValidationWindow {
   public enum Verdict {
     VALID,
     INVALID,
-    STATE_UNAVAILABLE
+    STATE_UNAVAILABLE,
+    /**
+     * P10: the branch certifies an Endorser Block whose closure is not held, so it was not judged.
+     * Not a verdict on the branch: the caller keeps it and offers it again (a fetch of the closure
+     * is running), and does not switch until it is judged.
+     */
+    CLOSURE_NOT_HELD
   }
 
   public record CandidateBlock(ReorgCoordinator.ForkBlock block, BlockHeader header) {}
@@ -58,6 +64,10 @@ public final class SinglePeerValidationWindow {
     static Prepared unavailable() {
       return new Prepared(Verdict.STATE_UNAVAILABLE, () -> {}, () -> {});
     }
+
+    static Prepared closureNotHeld() {
+      return new Prepared(Verdict.CLOSURE_NOT_HELD, () -> {}, () -> {});
+    }
   }
 
   private final HeaderMonitor headers;
@@ -71,10 +81,25 @@ public final class SinglePeerValidationWindow {
       BlockValidator blocks,
       LedgerStateTracker accounts,
       GovernanceTracker governance) {
+    this(headers, utxo, blocks, accounts, governance, null);
+  }
+
+  /**
+   * @param closures the certified Endorser Block closures of a candidate branch (P10), on a node
+   *     whose adoption folds them; null judges a branch on its ranking blocks alone
+   */
+  public SinglePeerValidationWindow(
+      HeaderMonitor headers,
+      MultiForkUtxoSink utxo,
+      BlockValidator blocks,
+      LedgerStateTracker accounts,
+      GovernanceTracker governance,
+      BranchClosures closures) {
     this.headers = headers;
     this.utxo = utxo;
     this.blocks = blocks;
-    this.ledger = new AnchoredBranchLedger(utxo, blocks, accounts, governance);
+    this.ledger =
+        new AnchoredBranchLedger(utxo, blocks, accounts, governance).withClosures(closures);
   }
 
   /** Validate the complete preferred branch from its exact common ancestor. */
@@ -92,21 +117,25 @@ public final class SinglePeerValidationWindow {
       return Prepared.invalid();
     }
 
+    List<BlockView> views;
     List<ConwayBlockBody> bodies;
     try {
-      bodies =
-          branch.stream()
-              .map(candidate -> BlockView.decode(candidate.block().rawBlock()))
-              .map(ConwayShapedBody::of)
-              .toList();
+      views =
+          branch.stream().map(candidate -> BlockView.decode(candidate.block().rawBlock())).toList();
+      bodies = views.stream().map(ConwayShapedBody::of).toList();
     } catch (RuntimeException malformed) {
       return Prepared.invalid();
     }
 
     List<BlockValidator.BranchBlock> ledgerBranch = new ArrayList<>(bodies.size());
     for (int i = 0; i < bodies.size(); i++) {
+      // P10: with what a Dijkstra header says about Endorser Blocks (null for a Conway block).
       ledgerBranch.add(
-          new BlockValidator.BranchBlock(branch.get(i).header().slot(), bodies.get(i)));
+          new BlockValidator.BranchBlock(
+              branch.get(i).header().slot(),
+              null,
+              bodies.get(i),
+              BranchClosures.linkOf(views.get(i))));
     }
     AnchoredBranchLedger.Outcome outcome =
         ledger.judge(
@@ -120,6 +149,9 @@ public final class SinglePeerValidationWindow {
                 return false;
               }
             });
+    if (outcome == AnchoredBranchLedger.Outcome.CLOSURE_NOT_HELD) {
+      return Prepared.closureNotHeld();
+    }
     if (outcome == AnchoredBranchLedger.Outcome.STATE_UNAVAILABLE) {
       return Prepared.unavailable();
     }
