@@ -764,7 +764,11 @@ public final class LedgerValidator implements AdmissionRules {
     /** GOVCERT {@code ConwayDRepNotRegistered}: {@code unreg_drep_cert} of an absent DRep. */
     DREP_NOT_REGISTERED,
     /** DELEG {@code StakeKeyNotRegisteredDELEG}: a deregistration of an absent stake account. */
-    STAKE_NOT_REGISTERED;
+    STAKE_NOT_REGISTERED,
+    /** DELEG {@code StakeKeyRegisteredDELEG}: a registration of an existing stake account. */
+    STAKE_ALREADY_REGISTERED,
+    /** GOVCERT {@code ConwayDRepAlreadyRegistered}: {@code reg_drep_cert} of a registered DRep. */
+    DREP_ALREADY_REGISTERED;
 
     /** The registration rule {@code refusal} came from, or empty for any other rule. */
     public static Optional<RegistrationRule> of(ValidationException refusal) {
@@ -777,6 +781,10 @@ public final class LedgerValidator implements AdmissionRules {
                         Optional.of(DREP_NOT_REGISTERED);
                     case ConwayApplyTxErr.StakeKeyNotRegistered ignored ->
                         Optional.of(STAKE_NOT_REGISTERED);
+                    case ConwayApplyTxErr.StakeKeyAlreadyRegistered ignored ->
+                        Optional.of(STAKE_ALREADY_REGISTERED);
+                    case ConwayApplyTxErr.DRepAlreadyRegistered ignored ->
+                        Optional.of(DREP_ALREADY_REGISTERED);
                     default -> Optional.empty();
                   });
     }
@@ -858,7 +866,10 @@ public final class LedgerValidator implements AdmissionRules {
     // Indexed, no iterator: asked of every held transaction on every pass.
     List<Cert> certs = tx.certificates().certs();
     for (int i = 0; i < certs.size(); i++) {
-      if (certs.get(i) instanceof Cert.UnRegStaking) {
+      Cert cert = certs.get(i);
+      if (cert instanceof Cert.RegStaking
+          || cert instanceof Cert.RegDeleg
+          || cert instanceof Cert.UnRegStaking) {
         return true;
       }
     }
@@ -873,8 +884,13 @@ public final class LedgerValidator implements AdmissionRules {
   public static void collectStakeCredentials(Transaction tx, Set<Credential> into) {
     List<Cert> certs = tx.certificates().certs();
     for (int i = 0; i < certs.size(); i++) {
-      if (certs.get(i) instanceof Cert.UnRegStaking deregistration) {
-        into.add(deregistration.stake());
+      switch (certs.get(i)) {
+        case Cert.RegStaking registration -> into.add(registration.stake());
+        case Cert.RegDeleg registration -> into.add(registration.stake());
+        case Cert.UnRegStaking deregistration -> into.add(deregistration.stake());
+        default -> {
+          // No other certificate is judged against the registered accounts.
+        }
       }
     }
   }
@@ -3887,16 +3903,26 @@ public final class LedgerValidator implements AdmissionRules {
    * cardano-ledger-conway-1.22.1.0}: the same lines, the same text):
    *
    * <pre>{@code
-   * ConwayUnRegCert stakeCred sMayRefund -> do
+   * ConwayRegCert stakeCred sMayDeposit -> do                       -- :236, and RegDeleg :296
+   *   Shelley.checkAccountAlreadyRegistered accounts stakeCred      -- :238, :298
+   * ConwayUnRegCert stakeCred sMayRefund -> do                      -- :243
    *   let (mAccountState, newAccounts) = unregisterConwayAccount stakeCred accounts
    *   case mAccountState of
    *     Nothing -> failBecause $ injectFailure (StakeKeyNotRegisteredDELEG stakeCred)
    * }</pre>
    *
-   * <p>{@link #requireValueConservation} cannot stand in for it: it credits {@code keyDeposit} for
-   * every tag-1 deregistration and the declared refund for every tag-8 one, where upstream credits
-   * a refund only for an account that exists ({@code
-   * eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:633-660}).
+   * {@code checkAccountAlreadyRegistered} is {@code not (isAccountRegistered cred accounts) ?!.
+   * AccountAlreadyRegistered cred} ({@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Deleg.hs:101-109}); the relays' revision
+   * spells it {@code checkStakeKeyNotRegistered} and names the failure {@code
+   * StakeKeyRegisteredDELEG} ({@code Deleg.hs:215-217}), the same verdict under the same wire tag.
+   *
+   * <p>{@link #requireValueConservation} cannot stand in for either. It credits {@code keyDeposit}
+   * for every tag-1 deregistration and the declared refund for every tag-8 one, where upstream
+   * credits a refund only for an account that exists ({@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:633-660}). And it locks a deposit per
+   * registration certificate, while the account keeps one deposit: a second registration of one
+   * credential would lose the first.
    *
    * <p>The accounts are the ones the withdrawal rule already reads ({@link #requireWithdrawals}):
    * upstream's {@code accounts} map, where a credential is registered exactly when its account
@@ -3913,8 +3939,8 @@ public final class LedgerValidator implements AdmissionRules {
     Map<Credential, Boolean> registeredInTx = new HashMap<>();
     for (Cert c : tx.certificates().certs()) {
       switch (c) {
-        case Cert.RegStaking r -> registeredInTx.put(r.stake(), true);
-        case Cert.RegDeleg r -> registeredInTx.put(r.stake(), true);
+        case Cert.RegStaking r -> registerAccount(tx, accounts, registeredInTx, r.stake());
+        case Cert.RegDeleg r -> registerAccount(tx, accounts, registeredInTx, r.stake());
         case Cert.UnRegStaking u -> {
           Boolean inTx = registeredInTx.put(u.stake(), false);
           if (!(inTx != null ? inTx : registeredAccount(tx, accounts, u.stake()))) {
@@ -3931,6 +3957,23 @@ public final class LedgerValidator implements AdmissionRules {
           // No other certificate is judged against the registered accounts here.
         }
       }
+    }
+  }
+
+  /** Judge and record one registration certificate of {@code tx} for {@code stake}. */
+  private static void registerAccount(
+      Transaction tx,
+      RewardAccountView.AccountFacts accounts,
+      Map<Credential, Boolean> registeredInTx,
+      Credential stake) {
+    Boolean inTx = registeredInTx.put(stake, true);
+    if (inTx != null ? inTx : registeredAccount(tx, accounts, stake)) {
+      throw new ValidationException(
+          "registration of "
+              + stake
+              + ", which is already a registered stake credential (StakeKeyRegisteredDELEG) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.StakeKeyAlreadyRegistered(wireCredential(stake)));
     }
   }
 
@@ -3962,14 +4005,21 @@ public final class LedgerValidator implements AdmissionRules {
    * cardano-ledger-conway-1.22.1.0}: {@code :237-245}, the same text):
    *
    * <pre>{@code
-   * ConwayUnRegDRep cred refund -> do
+   * ConwayRegDRep cred deposit mAnchor -> do                                    -- :210
+   *   Map.notMember cred (certState ^. certVStateL . vsDRepsL)
+   *     ?! (injectFailure . ConwayDRepAlreadyRegistered) cred                   -- :211-212
+   * ConwayUnRegDRep cred refund -> do                                           -- :234
    *   let mDRepState = Map.lookup cred (certState ^. certVStateL . vsDRepsL)
-   *   isJust mDRepState ?! (injectFailure . ConwayDRepNotRegistered) cred
+   *   isJust mDRepState ?! (injectFailure . ConwayDRepNotRegistered) cred       -- :241
    * }</pre>
    *
-   * <p>{@link #requireCertificateDeposits} cannot stand in for it. Its refund bound accepts any
+   * (the relays: {@code :213-215} and {@code :237-244}).
+   *
+   * <p>{@link #requireCertificateDeposits} cannot stand in for either. Its refund bound accepts any
    * {@code unreg_drep_cert} whose refund does not exceed {@code ppDRepDeposit}, registered or not,
-   * and {@link #requireValueConservation} then credits that refund to the consumed side.
+   * and {@link #requireValueConservation} then credits that refund to the consumed side. And it
+   * checks a {@code reg_drep_cert}'s deposit coin only, so a second registration of one DRep locks
+   * a second deposit that the DRep's record then forgets.
    *
    * <p>CERTS applies a transaction's certificates in order, so each one is judged against what the
    * earlier ones left: a DRep this transaction registered can be deregistered by it, and one it
@@ -3992,7 +4042,17 @@ public final class LedgerValidator implements AdmissionRules {
     Map<Credential, Boolean> registeredInTx = new HashMap<>();
     for (Cert c : tx.certificates().certs()) {
       switch (c) {
-        case Cert.RegDRep r -> registeredInTx.put(r.drep(), true);
+        case Cert.RegDRep r -> {
+          Boolean inTx = registeredInTx.put(r.drep(), true);
+          if (inTx != null ? inTx : drepRegistrations.isRegistered(r.drep())) {
+            throw new ValidationException(
+                "reg_drep of "
+                    + r.drep()
+                    + ", which is already a registered DRep (ConwayDRepAlreadyRegistered) in tx "
+                    + id(tx),
+                new ConwayApplyTxErr.DRepAlreadyRegistered(wireCredential(r.drep())));
+          }
+        }
         case Cert.UnRegDRep u -> {
           Boolean inTx = registeredInTx.put(u.drep(), false);
           if (!(inTx != null ? inTx : drepRegistrations.isRegistered(u.drep()))) {

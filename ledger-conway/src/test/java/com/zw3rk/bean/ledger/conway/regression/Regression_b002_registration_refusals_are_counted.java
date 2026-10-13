@@ -40,6 +40,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
@@ -140,6 +141,44 @@ final class Regression_b002_registration_refusals_are_counted {
     assertTrue(mempool.snapshot().isEmpty());
     assertEquals(3, mempool.registrationRefusals().count(RegistrationRule.STAKE_NOT_REGISTERED));
     assertEquals(0, mempool.registrationRefusals().count(RegistrationRule.DREP_NOT_REGISTERED));
+  }
+
+  /**
+   * DELEG {@code StakeKeyRegisteredDELEG} (Deleg.hs:238) and GOVCERT {@code
+   * ConwayDRepAlreadyRegistered} (GovCert.hs:211-212), each under its own rule.
+   */
+  @Test
+  void anAlreadyRegisteredRefusalIsCountedPerRule() {
+    Transaction.Input stakeIn = input(5);
+    Transaction.Input drepIn = input(6);
+    TipAccounts tip = new TipAccounts();
+    tip.registered.put(STAKE, 0L);
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(stakeIn, UtxoEntry.ofCoin(INPUT));
+    utxo.put(drepIn, UtxoEntry.ofCoin(INPUT + DREP_DEPOSIT));
+    Mempool mempool = new Mempool(utxo, PP, -1, 1 << 20);
+    mempool.setRewardAccounts(tip);
+    mempool.setCertStateSource((credentials, pools) -> REGISTERED);
+    mempool.requireCertState();
+    Certificates stake =
+        new Certificates(
+            1, 0, false, 0, 0, List.of(new Cert.RegStaking(STAKE, OptionalLong.empty())));
+    Certificates drep =
+        new Certificates(
+            0,
+            0,
+            false,
+            DREP_DEPOSIT,
+            0,
+            List.of(new Cert.RegDRep(DREP, DREP_DEPOSIT, Optional.empty())));
+
+    assertFalse(mempool.add(held(tx(5, stakeIn, INPUT - FEE, stake))));
+    assertFalse(mempool.add(held(tx(6, drepIn, INPUT - FEE, drep))));
+
+    assertEquals(
+        1, mempool.registrationRefusals().count(RegistrationRule.STAKE_ALREADY_REGISTERED));
+    assertEquals(1, mempool.registrationRefusals().count(RegistrationRule.DREP_ALREADY_REGISTERED));
+    assertEquals(2, mempool.registrationRefusals().total());
   }
 
   /** A refusal by any other rule is not a registration refusal. */
