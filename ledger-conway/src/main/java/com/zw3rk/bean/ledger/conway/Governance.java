@@ -329,11 +329,12 @@ public final class Governance {
    * constitution script hashes as 28-byte {@code ScriptHash}es ({@code :932-946}) and bounds the
    * hard-fork protocol version by the era's decoder version. It refuses a key written twice in a
    * map of {@code voting_procedures}, a voter or an action in one voter's map ({@link
-   * #duplicateKeys}), and a committee quorum above 1 ({@code BaseTypes.hs:366-379, :559-561}).
-   * {@link #LENIENT} is every other reader (the sigma and governance folds, the metadata archive,
-   * the ledger snapshot): it re-reads what the verdict has admitted, or stored data, so it takes
-   * the widest form of each field and never throws on a value the verdict reader or a stock node
-   * could have stored.
+   * #duplicateKeys}), a committee quorum above 1 ({@code BaseTypes.hs:366-379, :559-561}) and a
+   * proposal procedure whose value is already in {@code proposal_procedures} ({@code
+   * OSet/Strict.hs:109-110}). {@link #LENIENT} is every other reader (the sigma and governance
+   * folds, the metadata archive, the ledger snapshot): it re-reads what the verdict has admitted,
+   * or stored data, so it takes the widest form of each field and never throws on a value the
+   * verdict reader or a stock node could have stored.
    *
    * @param verdict true for the verdict reader
    * @param maxHardForkMajor the largest major version of a {@code hard_fork_initiation}: Conway 12,
@@ -414,8 +415,44 @@ public final class Governance {
 
   private static List<ProposalProcedure> decodeProposalProcedures(CborReader r, Rules rules) {
     List<ProposalProcedure> out = new ArrayList<>();
-    forEachSetItem(r, () -> out.add(decodeProposalProcedure(r, rules)));
+    // An OSet (ProposalProcedure era) (Conway/TxBody.hs:140, :248-253 at a8202cd7f3): decodeOSet
+    // fails when an element is already in the set (OSet/Strict.hs:109-110, :170-174;
+    // Decoder.hs:1073-1075, :1043-1052), from decoder version 9, the lowest this field is read at.
+    Set<String> seen = new HashSet<>();
+    forEachSetItem(
+        r,
+        () -> {
+          long start = r.position();
+          out.add(decodeProposalProcedure(r, rules));
+          if (rules.verdict()
+              && !seen.add(
+                  HexFormat.of().formatHex(valueBytes(r.copyBytes(start, r.position()))))) {
+            throw new TxFieldRefused(
+                "proposal_procedures holds a procedure twice, the second time at index "
+                    + (out.size() - 1)
+                    + " (an OSet enforces no duplicates)");
+          }
+        });
     return out;
+  }
+
+  /**
+   * Bytes that are equal for two {@code proposal_procedure}s only when the Haskell decoder reads
+   * them as one value. An {@code OSet} holds an element once by the {@code Ord} of the decoded
+   * {@code ProposalProcedure} ({@code Procedures.hs:535-541} at {@code a8202cd7f3}), and one value
+   * has many spellings: the width of an integer head, a definite or indefinite container, the order
+   * of a map's entries, an unreduced ratio. The stock node's encoding of the value ({@link
+   * StockShapes#PROPOSAL_PROCEDURE}, WS80) is one per value, so it stands for the value here.
+   *
+   * <p>A procedure the re-encoder cannot read stands for itself: equal bytes are equal values, so
+   * the test never joins two procedures that differ, it can only miss a second spelling.
+   */
+  private static byte[] valueBytes(byte[] procedure) {
+    try {
+      return StockCbor.reencode(StockShapes.PROPOSAL_PROCEDURE, procedure);
+    } catch (RuntimeException notReencodable) {
+      return procedure;
+    }
   }
 
   /**
