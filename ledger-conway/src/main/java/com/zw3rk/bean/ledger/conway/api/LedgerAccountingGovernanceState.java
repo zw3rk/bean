@@ -35,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.SpoStake;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
+import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
@@ -60,6 +61,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -96,6 +98,7 @@ final class LedgerAccountingGovernanceState {
   private static final int FORMAT_VERSION = 2;
 
   private static final int TOP_ARITY = 12;
+  private static final HexFormat HEX = HexFormat.of();
 
   private static final Comparator<byte[]> UNSIGNED_BYTES = Arrays::compareUnsigned;
   private static final Comparator<Credential> CREDENTIAL_ORDER =
@@ -726,6 +729,7 @@ final class LedgerAccountingGovernanceState {
               voteDelegation,
               ledger::setSnapshotStakeOf,
               poolStakes,
+              pool -> defaultVoteOf(pool, ledger),
               credential -> activity.expiredAt(credential, ratifyEpoch),
               committee,
               action -> proposalExpiry.get(action),
@@ -735,7 +739,7 @@ final class LedgerAccountingGovernanceState {
     List<SpoStake> pools = new ArrayList<>(poolStakes.size());
     long totalActiveStake = 0L;
     for (Map.Entry<Credential, Long> pool : poolStakes.entrySet()) {
-      pools.add(new SpoStake(pool.getKey(), pool.getValue(), VoteTally.DefaultVote.NO));
+      pools.add(new SpoStake(pool.getKey(), pool.getValue(), defaultVoteOf(pool.getKey(), ledger)));
       totalActiveStake = Math.addExact(totalActiveStake, pool.getValue());
     }
     return Optional.of(
@@ -747,6 +751,23 @@ final class LedgerAccountingGovernanceState {
             committee,
             action -> proposalExpiry.get(action),
             treasury));
+  }
+
+  /**
+   * P28: how {@code pool} counts when it did not vote, from what the reward account of its current
+   * registration delegates its vote to: always-abstain takes its stake out of the denominator,
+   * always-no-confidence is a Yes on a motion of no confidence, anything else is a No. The mapping
+   * is the one the node's tally uses ({@link LiveRatifyInputs#defaultVote}, upstream {@code
+   * defaultStakePoolVote}, cardano-ledger a8202cd7f3 {@code Conway/Governance.hs:560-577}; applied
+   * at {@code Conway/Rules/Ratify.hs:217-221}). Every pool used to be a No here, which kept the
+   * abstaining pools' stake in the denominator and understated the ratio.
+   */
+  private VoteTally.DefaultVote defaultVoteOf(Credential pool, LedgerState ledger) {
+    return LiveRatifyInputs.defaultVote(
+        ledger
+            .currentPoolParametersOf(HEX.formatHex(pool.hash()))
+            .map(PoolParameters::rewardAccount)
+            .flatMap(voteDelegation::delegationOf));
   }
 
   private CommitteeState committeeState(long epoch, long minimumSize) {
