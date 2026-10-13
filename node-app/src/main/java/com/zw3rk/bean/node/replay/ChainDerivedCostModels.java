@@ -166,6 +166,13 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
   /** The first epoch a Conway block was observed — at/after it the gov tracker is the authority. */
   private long conwayEpoch = Long.MAX_VALUE;
 
+  /**
+   * Whether the deployed (stable) snapshot V1/V2 were already laid down at the Babbage HF. They are
+   * a seed applied once: re-applying them on later blocks would erase an enacted cost_models update
+   * (Shelley/Rules/Epoch.hs:183 — an adopted update replaces the current pparams for good).
+   */
+  private boolean stableSeeded;
+
   /** The highest epoch boundary advanced to (so pre-Conway updates apply once, in order). */
   private long currentEpoch = -1;
 
@@ -356,7 +363,8 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
     }
     // The deployed stable V1/V2 take over at the Babbage HF (NOT the Alonzo HF — Alonzo V1 differs
     // from the Babbage stable V1, so they must not overwrite the Alonzo segment).
-    if (epoch >= babbageEpoch) {
+    if (epoch >= babbageEpoch && !stableSeeded) {
+      stableSeeded = true;
       activePreConway.putAll(stableV1V2);
     }
   }
