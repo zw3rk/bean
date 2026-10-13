@@ -31,11 +31,13 @@ import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -343,8 +345,33 @@ final class Regression_adversarial_h05_governance_state {
     }
     Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
     mempool.setCertStateSource(source);
+    // The node wires the reward accounts with the certificate source, from the same ledger state.
+    mempool.setRewardAccounts(accountsOf(source));
     mempool.requireCertState();
     return mempool;
+  }
+
+  /** The stake credentials {@code source} holds as registered, read as empty reward accounts. */
+  private static RewardAccountView accountsOf(
+      com.zw3rk.bean.ledger.conway.CertStateSource source) {
+    return new RewardAccountView() {
+      @Override
+      public Accounts lookup(Collection<Credential> credentials) {
+        CertState tip = source.snapshot(credentials, Set.of());
+        Map<Credential, Long> registered = new HashMap<>();
+        for (Credential credential : credentials) {
+          if (tip.isStakeRegistered(credential)) {
+            registered.put(credential, 0L);
+          }
+        }
+        return new Accounts(Set.copyOf(credentials), registered, 0);
+      }
+
+      @Override
+      public long accountsVersion() {
+        return 0;
+      }
+    };
   }
 
   private static Mempool mempool(
