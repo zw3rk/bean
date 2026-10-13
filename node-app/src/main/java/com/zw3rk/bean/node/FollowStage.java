@@ -181,9 +181,10 @@ final class FollowStage {
       // persist-only / non-LSM follow, where the corruption class cannot arise.
       ChainDbReorgExecutor.DeepReanchorGuard deepReanchorGuard =
           (snapshotUtxo instanceof SnapshotUtxoLsm lsmForHeal && multiForkSink != null)
-              ? new DeepReanchorRederive(
+              ? deepReanchorGuard(
                   lsmForHeal,
                   multiForkSink,
+                  foldSinks.foldedUtxoSink(),
                   settledReplayCoreSink,
                   chainDb,
                   basePoint != null ? basePoint : GENESIS_POINT)
@@ -319,5 +320,22 @@ final class FollowStage {
               .withForensicsRef(localServices.forensicsRef())
               .build());
     }
+  }
+
+  /**
+   * The deep-re-anchor UTxO self-heal guard. The re-derive resets the UTxO through {@code
+   * foldedUtxoSink}, the Leios-aware wrapper around the multi-fork sink, so its endorsement-block
+   * reuse set unwinds with the reset; resetting the raw sink would leave marks that make the replay
+   * drop closure transactions. Without the wrapper (no Leios folding) the raw sink is used.
+   */
+  static ChainDbReorgExecutor.DeepReanchorGuard deepReanchorGuard(
+      com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm lsm,
+      BlockSink multiForkSink,
+      BlockSink foldedUtxoSink,
+      BlockSink coreSink,
+      com.zw3rk.bean.storage.ChainDb chainDb,
+      com.zw3rk.bean.ledger.conway.LedgerPoint base) {
+    return new DeepReanchorRederive(
+        lsm, foldedUtxoSink != null ? foldedUtxoSink : multiForkSink, coreSink, chainDb, base);
   }
 }
