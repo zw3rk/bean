@@ -37,6 +37,12 @@ import java.util.Optional;
  * action overwrites an earlier one (the ledger's re-vote rule). Ratification against thresholds,
  * enactment, expiry, and the prev-action-id chain are later increments (3–5).
  *
+ * <p>It also carries the {@link DRepActivity} of the same point (each DRep's expiry and the
+ * dormant-epoch counter). This class does not fold it: the expiry moves with a transaction's votes,
+ * proposals <em>and</em> DRep certificates in one order, which only the governance fold has
+ * together ({@code GovernanceTracker}). It rides here so that everything that captures, freezes,
+ * checkpoints or digests a governance state takes the expiries of the same instant with it.
+ *
  * <p>Immutable: {@link #applyTx} returns a new {@code GovState}, leaving the receiver unchanged.
  */
 public final class GovState {
@@ -44,6 +50,9 @@ public final class GovState {
   private final Map<GovActionId, ProposalProcedure> tabled;
   private final Map<GovActionId, VoteTable> votes;
   private final Map<GovActionId, ProposalMeta> proposalMeta;
+
+  /** The DRep expiries and the dormant-epoch counter of this state's point; never null. */
+  private final DRepActivity drepActivity;
 
   /**
    * The per-proposal fields a byte-exact {@code GovActionState} needs beyond the typed proposal +
@@ -72,15 +81,33 @@ public final class GovState {
   }
 
   /** The empty governance state (no tabled proposals, no votes). */
-  public static final GovState EMPTY = new GovState(Map.of(), Map.of(), Map.of());
+  public static final GovState EMPTY =
+      new GovState(Map.of(), Map.of(), Map.of(), DRepActivity.UNTRACKED);
 
   private GovState(
       Map<GovActionId, ProposalProcedure> tabled,
       Map<GovActionId, VoteTable> votes,
-      Map<GovActionId, ProposalMeta> proposalMeta) {
+      Map<GovActionId, ProposalMeta> proposalMeta,
+      DRepActivity drepActivity) {
     this.tabled = tabled;
     this.votes = votes;
     this.proposalMeta = proposalMeta;
+    this.drepActivity = drepActivity;
+  }
+
+  /**
+   * The DRep expiries and the dormant-epoch counter of this state's point. {@link
+   * DRepActivity#UNTRACKED} unless {@link #withDRepActivity} gave it one: {@link #seeded} and
+   * {@link #restore} know none.
+   */
+  public DRepActivity drepActivity() {
+    return drepActivity;
+  }
+
+  /** This state with {@code activity} as its DRep expiries; proposals and votes unchanged. */
+  public GovState withDRepActivity(DRepActivity activity) {
+    java.util.Objects.requireNonNull(activity, "activity");
+    return activity == drepActivity ? this : new GovState(tabled, votes, proposalMeta, activity);
   }
 
   /**
@@ -96,7 +123,7 @@ public final class GovState {
     // from the snapshot's GovActionState bytes, not re-serialised from this state. The caller may
     // attach it anyway via withProposalMeta (WS87), so it survives a checkpoint even when the
     // snapshot's own bytes are not re-read (a TRUST resume).
-    return new GovState(new LinkedHashMap<>(tabled), copied, Map.of());
+    return new GovState(new LinkedHashMap<>(tabled), copied, Map.of(), DRepActivity.UNTRACKED);
   }
 
   /**
@@ -116,7 +143,10 @@ public final class GovState {
     Map<GovActionId, VoteTable> copiedVotes = new LinkedHashMap<>();
     votes.forEach((id, perVoter) -> copiedVotes.put(id, VoteTable.flat(perVoter)));
     return new GovState(
-        new LinkedHashMap<>(tabled), copiedVotes, new LinkedHashMap<>(proposalMeta));
+        new LinkedHashMap<>(tabled),
+        copiedVotes,
+        new LinkedHashMap<>(proposalMeta),
+        DRepActivity.UNTRACKED);
   }
 
   /**
@@ -143,7 +173,7 @@ public final class GovState {
             newMeta.put(id, m);
           }
         });
-    return new GovState(tabled, votes, newMeta);
+    return new GovState(tabled, votes, newMeta, drepActivity);
   }
 
   /**
@@ -251,7 +281,7 @@ public final class GovState {
           VoteTable existing = newVotes.get(id);
           newVotes.put(id, (existing == null ? VoteTable.empty() : existing).with(updates));
         });
-    return new GovState(newTabled, newVotes, newMeta);
+    return new GovState(newTabled, newVotes, newMeta, drepActivity);
   }
 
   /**
@@ -342,7 +372,7 @@ public final class GovState {
       newVotes.remove(id);
       newMeta.remove(id);
     }
-    return new GovState(newTabled, newVotes, newMeta);
+    return new GovState(newTabled, newVotes, newMeta, drepActivity);
   }
 
   /** All currently-tabled proposals, by gov-action id. */
@@ -408,7 +438,7 @@ public final class GovState {
     }
     Map<GovActionId, VoteTable> compacted = new LinkedHashMap<>();
     votes.forEach((id, perVoter) -> compacted.put(id, perVoter.compact()));
-    return new GovState(tabled, compacted, proposalMeta);
+    return new GovState(tabled, compacted, proposalMeta, drepActivity);
   }
 
   /** Number of tabled proposals. */

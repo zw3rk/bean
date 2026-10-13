@@ -180,7 +180,9 @@ public final class RatifyMonitor implements BlockSink {
       // captured (unlike pparams/committee, which may be unreadable). WS68: the pre-block capture
       // may already have adopted the boundary's lifetime; rememberBoundary then takes the value it
       // staged (stagedLifetime) instead of the current one.
-      long priorGovActionLifetime) {}
+      long priorGovActionLifetime,
+      // currentDRepActivity as it was immediately before this boundary, kept like the lifetime.
+      long priorDRepActivity) {}
 
   /**
    * WS58: the newest boundaries first-applied, oldest first. A rollback of at most k blocks crosses
@@ -256,6 +258,39 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
+   * The {@code dRepActivity} parameter this monitor's own enacted chain has in force: what the
+   * governance fold sets a DRep's expiry from at a registration, an update and a vote (cardano-
+   * ledger {@code a8202cd7f3} {@code Conway/Rules/GovCert.hs:294-306}, {@code Conway/Rules/
+   * Certs.hs:281-300}). Kept exactly like {@link #currentGovActionLifetime}: seeded from the same
+   * base pparams, adopted before the governance fold of a boundary block ({@link
+   * #adoptLifetimeBeforeFold}), independent of {@code -Dcardano.bean.ratify.enact}, and put back
+   * when a rollback crosses the boundary. {@code -1} until {@link #seedDRepActivity} is called.
+   */
+  private long currentDRepActivity = -1;
+
+  /** Seed the {@code dRepActivity} the governance fold starts from. Call before any block. */
+  public synchronized void seedDRepActivity(long dRepActivity) {
+    this.currentDRepActivity = dRepActivity;
+  }
+
+  /** The {@code dRepActivity} in force on this monitor's enacted chain, or -1 when unseeded. */
+  public synchronized long currentDRepActivity() {
+    return currentDRepActivity;
+  }
+
+  /**
+   * Told when the boundary this monitor is about to cross counts a dormant epoch: it leaves no
+   * proposal to vote on. The production wiring hands it to {@code
+   * GovernanceTracker.countDormantEpoch}. Default: nobody.
+   */
+  private Runnable onDormantEpoch = () -> {};
+
+  /** Install the receiver of {@link #onDormantEpoch}; {@code null} restores the no-op. */
+  synchronized void setOnDormantEpoch(Runnable hook) {
+    this.onDormantEpoch = hook != null ? hook : () -> {};
+  }
+
+  /**
    * What each pulser reads from the ledger beside the stake: the tabled proposals' deposits per
    * return account, each account's pool, each pool's reward account ({@link
    * LiveRatifyInputs.PulserLedger}). Read in {@link #assemble}, i.e. when the stake is: after σ's
@@ -276,7 +311,7 @@ public final class RatifyMonitor implements BlockSink {
    * #rememberBoundary} records it in the boundary's undo (the current value is already the adopted
    * one by then); {@link #rollbackTo} restores it when no {@link #applyBlock} consumed it.
    */
-  private record StagedLifetime(long epoch, long prior) {}
+  private record StagedLifetime(long epoch, long prior, long priorDRepActivity) {}
 
   private StagedLifetime stagedLifetime;
 
@@ -301,13 +336,82 @@ public final class RatifyMonitor implements BlockSink {
    * <p>Only for a block {@link #applyBlock} will treat as a boundary (its own test; nothing between
    * the capture and it changes {@link #lastMonitoredEpoch}).
    */
-  private void adoptLifetimeBeforeFold(long epoch) {
+  private void adoptLifetimeBeforeFold(long epoch, Optional<RatifyLoop.Outcome> decided) {
     if (epoch < firstEpoch || epoch <= lastMonitoredEpoch) {
       return;
     }
-    stagedLifetime = new StagedLifetime(epoch, currentGovActionLifetime);
-    decidedPParamsForEpoch(epoch)
-        .ifPresent(pp -> lifetimeOf(pp).ifPresent(lifetime -> currentGovActionLifetime = lifetime));
+    stagedLifetime = new StagedLifetime(epoch, currentGovActionLifetime, currentDRepActivity);
+    decided
+        .map(RatifyLoop.Outcome::pparams)
+        .ifPresent(
+            pp -> {
+              lifetimeOf(pp).ifPresent(lifetime -> currentGovActionLifetime = lifetime);
+              // dRepActivity is in force for the boundary block's transactions the same way.
+              dRepActivityOf(pp).ifPresent(activity -> currentDRepActivity = activity);
+            });
+  }
+
+  /**
+   * Count the dormant epoch of the boundary into {@code epoch}, before governance folds that
+   * boundary's block. Upstream EPOCH adds one to {@code vsNumDormantEpochs} when the proposals it
+   * keeps hold none with {@code eNo <= gasExpiresAfter} (cardano-ledger {@code a8202cd7f3} {@code
+   * Conway/Rules/Epoch.hs:199-205}, at {@code :345}, on the proposals {@code
+   * proposalsApplyEnactment} returns at {@code :318-319}), and EPOCH runs before the block's
+   * transactions: a proposal in that block adds the counter, this boundary included, to every
+   * DRep's expiry ({@code Conway/Rules/Certs.hs:317-338}).
+   *
+   * <p>{@code gov} is the governance captured before the block; {@code decided} is what the
+   * boundary enacts and expires, the same answer {@link #applyBlock} prunes with later ({@link
+   * #decidedOutcomeForEpoch}). With no answer (no pulser frozen for {@code epoch - 1}, or a tally
+   * that throws) the boundary removes nothing, as {@link #applyBlock} then prunes nothing.
+   *
+   * <p>Only for a block {@link #applyBlock} will treat as a boundary, like {@link
+   * #adoptLifetimeBeforeFold}.
+   */
+  private void countDormantEpochBeforeFold(
+      long epoch, GovState gov, Inputs base, Optional<RatifyLoop.Outcome> decided) {
+    if (epoch < firstEpoch || epoch <= lastMonitoredEpoch || gov == null) {
+      return;
+    }
+    try {
+      Set<GovActionId> removed =
+          decided.isPresent()
+              ? gov.idsRemovedByEnactment(
+                  decided.orElseThrow().enactedIds(), decided.orElseThrow().expiredIds())
+              : Set.of();
+      List<Long> kept = new ArrayList<>();
+      for (GovActionId id : gov.tabledProposals().keySet()) {
+        if (!removed.contains(id)) {
+          kept.add(
+              gov.proposalMeta(id)
+                  .map(GovState.ProposalMeta::expiresAfter)
+                  .orElseGet(() -> base.expiresAfter().applyAsLong(id)));
+        }
+      }
+      if (com.zw3rk.bean.ledger.conway.DRepActivity.boundaryIsDormant(epoch, kept)) {
+        onDormantEpoch.run();
+      }
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: dormant-epoch count for epoch " + epoch + " skipped: " + e);
+    }
+  }
+
+  /** The {@code dRepActivity} of a full pparams array, or empty when it is unreadable. */
+  private static OptionalLong dRepActivityOf(byte[] pparams) {
+    try {
+      if (pparams == null || pparams.length == 0) {
+        return OptionalLong.empty();
+      }
+      Long activity =
+          com.zw3rk.bean.ledger.conway.PParamsScalars.decode(pparams)
+              .scalars()
+              .get("dRepActivity");
+      return activity == null || activity < 0 ? OptionalLong.empty() : OptionalLong.of(activity);
+    } catch (RuntimeException unreadable) {
+      return OptionalLong.empty();
+    }
   }
 
   /** The govActionLifetime of a full pparams array, or empty when it is unreadable. */
@@ -330,6 +434,7 @@ public final class RatifyMonitor implements BlockSink {
    * #adoptLifetimeBeforeFold} has already adopted the same value before governance's fold.
    */
   private void adoptGovActionLifetime(long epoch, byte[] pparams) {
+    dRepActivityOf(pparams).ifPresent(activity -> currentDRepActivity = activity);
     try {
       long lifetime = SnapshotLoader.loadGovActionLifetime(pparams);
       if (lifetime >= 0) {
@@ -356,8 +461,10 @@ public final class RatifyMonitor implements BlockSink {
     // WS68: the pre-block capture may already have adopted this boundary's lifetime; record the
     // one from before it.
     long priorLifetime = currentGovActionLifetime;
+    long priorDRepActivity = currentDRepActivity;
     if (stagedLifetime != null && stagedLifetime.epoch() == epochs.epochOf(point.slot())) {
       priorLifetime = stagedLifetime.prior();
+      priorDRepActivity = stagedLifetime.priorDRepActivity();
     }
     stagedLifetime = null;
     boundaryUndos.addLast(
@@ -366,7 +473,8 @@ public final class RatifyMonitor implements BlockSink {
             relation,
             currentCommittee(),
             pp == null ? null : pp.clone(),
-            priorLifetime));
+            priorLifetime,
+            priorDRepActivity));
     while (boundaryUndos.size() > MAX_BOUNDARY_UNDOS) {
       evictedBoundarySlot = boundaryUndos.removeFirst().slot();
     }
@@ -387,6 +495,7 @@ public final class RatifyMonitor implements BlockSink {
         restoreConsensusParams.accept(epochs.epochOf(u.slot()), u.pparams().clone());
       }
       currentGovActionLifetime = u.priorGovActionLifetime();
+      currentDRepActivity = u.priorDRepActivity();
     }
     if (point.slot() < evictedBoundarySlot) {
       LOG.log(
@@ -634,6 +743,9 @@ public final class RatifyMonitor implements BlockSink {
       // restored root into the field a capture taken later reads, not just the freeze.
       this.relation = rel;
       lastMonitoredEpoch = epoch;
+      // The freeze's parameter array is this monitor's enacted chain at that epoch, so its
+      // dRepActivity is the one in force at the resume point; the boot seeded the snapshot's.
+      dRepActivityOf(pp).ifPresent(activity -> currentDRepActivity = activity);
     }
     if (capturedThroughEpoch < epoch) {
       capturedThroughEpoch = epoch;
@@ -777,12 +889,22 @@ public final class RatifyMonitor implements BlockSink {
    * store a freeze: {@link #candidateForEpoch} would, and a caller judging a fork must not.
    */
   public synchronized Optional<byte[]> decidedPParamsForEpoch(long epoch) {
+    return decidedOutcomeForEpoch(epoch).map(RatifyLoop.Outcome::pparams).map(pp -> pp.clone());
+  }
+
+  /**
+   * What the boundary into {@code epoch} enacts and expires, from the pulser frozen when {@code
+   * epoch - 1} was entered (or the snapshot's own answer for the boundary after the snapshot): the
+   * outcome {@link #candidateForEpoch} returns for a boundary it tallies, computed without reading
+   * the live governance state and without storing a freeze. Empty when that pulser is not stored,
+   * has no parameter array, or its tally throws.
+   */
+  private Optional<RatifyLoop.Outcome> decidedOutcomeForEpoch(long epoch) {
     try {
       if (snapshotOutcome != null
           && snapshotOutcomeEpoch != null
           && snapshotOutcomeEpoch == epoch) {
-        byte[] pp = snapshotOutcome.pparams();
-        return pp == null ? Optional.empty() : Optional.of(pp.clone());
+        return snapshotOutcome.pparams() == null ? Optional.empty() : Optional.of(snapshotOutcome);
       }
       PulserFreeze signal = rememberedFreeze(epoch - 1);
       if (signal == null
@@ -791,15 +913,14 @@ public final class RatifyMonitor implements BlockSink {
           || signal.inputs() == null) {
         return Optional.empty();
       }
-      byte[] pp =
+      RatifyLoop.Outcome outcome =
           GovernanceEnactment.enactForEpoch(
-                  signal.gov(), signal.pparams(), signal.relation(), epoch, signal.inputs())
-              .pparams();
-      return pp == null ? Optional.empty() : Optional.of(pp.clone());
+              signal.gov(), signal.pparams(), signal.relation(), epoch, signal.inputs());
+      return outcome.pparams() == null ? Optional.empty() : Optional.of(outcome);
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,
-          "RATIFY-monitor: decided pparams for epoch " + epoch + " unavailable: " + e);
+          "RATIFY-monitor: decided outcome for epoch " + epoch + " unavailable: " + e);
       return Optional.empty();
     }
   }
@@ -1036,8 +1157,15 @@ public final class RatifyMonitor implements BlockSink {
       pendingCommitteeHotKeys = null;
     }
     capturedThroughEpoch = epoch;
-    // WS68: before governance folds this block (PreFoldGovernanceSink calls this first).
-    adoptLifetimeBeforeFold(epoch);
+    // WS68: before governance folds this block (PreFoldGovernanceSink calls this first). One tally
+    // of the previous pulser answers both: the parameters the boundary puts in force, and whether
+    // it leaves a proposal to vote on.
+    Optional<RatifyLoop.Outcome> decided =
+        epoch < firstEpoch || epoch <= lastMonitoredEpoch
+            ? Optional.empty()
+            : decidedOutcomeForEpoch(epoch);
+    adoptLifetimeBeforeFold(epoch, decided);
+    countDormantEpochBeforeFold(epoch, gov, base, decided);
   }
 
   /**
@@ -1297,7 +1425,7 @@ public final class RatifyMonitor implements BlockSink {
             // Upstream's pulser: proposal deposits are stake of the return account's DRep and
             // pool (DRepPulser.hs:216-232), and a pool that did not vote counts by its reward
             // account's DRep delegation (Governance.hs:560-577). `delegation` is the state
-            // captured before the block that opens the epoch.
+            // captured before the block that opens the epoch, like the expiries below.
             ledger,
             base.dRepExpired(),
             base.committee(),
@@ -1306,16 +1434,23 @@ public final class RatifyMonitor implements BlockSink {
                     .map(GovState.ProposalMeta::expiresAfter)
                     .orElseGet(() -> base.expiresAfter().applyAsLong(id)),
             base.treasury());
+    // The DRep expiries are the pulser's: dpDRepState = vsDReps and dpCurrentEpoch = the entered
+    // epoch, frozen at this boundary (Governance.hs:504-505), read by RATIFY one boundary later as
+    // reCurrentEpoch > drepExpiry (Ratify.hs:267). `gov` is the state captured before the block
+    // that opens the epoch, so its expiries are the boundary's. A state that tracks none keeps the
+    // caller's conservative pair (nobody expired, each Yes proven).
+    com.zw3rk.bean.ledger.conway.DRepActivity activity = gov.drepActivity();
+    boolean exact = activity.tracked();
     live =
         new Inputs(
             live.dRepDistribution(),
-            live.dRepExpired(),
+            exact ? cred -> activity.expiredAt(cred, enteringEpoch) : live.dRepExpired(),
             live.spoStakes(),
             live.totalActiveStake(),
             live.committee(),
             live.expiresAfter(),
             live.treasury(),
-            base.dRepYesProof());
+            exact ? GovernanceEnactment.DRepYesProof.ALWAYS : base.dRepYesProof());
     byte[] pp = currentPParams.get();
     return new PulserFreeze(gov, live, pp == null ? null : pp.clone(), relation, membership);
   }
@@ -1622,6 +1757,7 @@ public final class RatifyMonitor implements BlockSink {
         // WS68: the tally itself threw, as it did for σ's asks (which then applied nothing), so
         // the lifetime the pre-block capture adopted goes back to the one before this boundary.
         currentGovActionLifetime = boundaryUndos.peekLast().priorGovActionLifetime();
+        currentDRepActivity = boundaryUndos.peekLast().priorDRepActivity();
       }
       // WS57 L1: same reasoning as the missing-pulser branch above — the tally threw, so there is
       // no outcome for pruneRatified, but the committee-hot-key prune is independent of it.
@@ -1695,6 +1831,7 @@ public final class RatifyMonitor implements BlockSink {
       // newer than every remembered boundary, so it is undone first.
       if (stagedLifetime != null && stagedLifetime.epoch() > epochs.epochOf(point.slot())) {
         currentGovActionLifetime = stagedLifetime.prior();
+        currentDRepActivity = stagedLifetime.priorDRepActivity();
         stagedLifetime = null;
       }
       undoBoundariesAfter(point);

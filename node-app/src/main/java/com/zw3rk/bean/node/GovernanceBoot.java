@@ -350,6 +350,21 @@ final class GovernanceBoot {
                 + unreadable);
       }
       governanceTracker.setGovActionLifetime(rm::currentGovActionLifetime);
+      // dRepActivity, the same way: seeded from the same base pparams, then the monitor's own
+      // enacted chain, which is in force for a boundary block before governance folds it.
+      try {
+        rm.seedDRepActivity(dRepActivityOrUnknown(seed.currentPParams().get()));
+      } catch (RuntimeException unreadable) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "governance: the seed's base pparams are unreadable; dRepActivity starts unknown: "
+                + unreadable);
+      }
+      governanceTracker.setDRepActivity(rm::currentDRepActivity);
+      // EPOCH counts a dormant epoch before the block that opens the epoch is applied
+      // (Conway/Rules/Epoch.hs:345). The monitor decides it at that block's tick, from the
+      // governance captured before the block and what the boundary removes.
+      rm.setOnDormantEpoch(governanceTracker::countDormantEpoch);
       // The rest of the pulser's ledger inputs: proposal deposits as stake, and each pool's
       // reward account for the default vote of a pool that did not vote.
       rm.trackLedger(pulserLedger(lst));
@@ -624,8 +639,10 @@ final class GovernanceBoot {
     // failure disables governance enactment but never stops the node following.
     SnapshotLedgerStateFactory.GovernanceSeed govSeed =
         snapshotStateBytes != null && snapshotQueryState != null
-            ? NodeBootstrap.decodeGovernanceSeed(
-                snapshotStateBytes, snapshotQueryState, network, basePoint)
+            ? withSnapshotDRepActivity(
+                NodeBootstrap.decodeGovernanceSeed(
+                    snapshotStateBytes, snapshotQueryState, network, basePoint),
+                snapshotStateBytes)
             : null;
 
     // Keep the on-chain governance state current with the followed chain — the live inputs for
@@ -770,7 +787,7 @@ final class GovernanceBoot {
                   // RATIFY cannot tell an expired action from a live one (and GetProposals served
                   // meta-less proposals). The lifetime supplier reads the genesis pparams above.
                   : new GovernanceTracker(
-                      GovState.EMPTY,
+                      fromGenesisGovState(snapshotStateBytes, shelleyGenesis),
                       VoteDelegationState.EMPTY,
                       govEpochs::epochOf,
                       liveGovActionLifetime))
@@ -794,6 +811,14 @@ final class GovernanceBoot {
       }
     }
     seedCommitteeHotKeys(governanceTracker, resumedCommitteeHotKeys, govSeed);
+    if (governanceTracker != null) {
+      // The dRepActivity the fold sets a DRep's expiry from, until buildRatifyMonitor points it at
+      // the monitor's own enacted chain (as for govActionLifetime, WS59): the same base pparams.
+      governanceTracker.setDRepActivity(
+          snapshotQueryState != null
+              ? () -> dRepActivityOrUnknown(snapshotQueryState.protocolParametersCbor())
+              : () -> dRepActivityOrUnknown(genesisPParams.get()));
+    }
 
     // Keep the served pparams' protocol version current with the followed chain (increment 6
     // step 3): when a followed Conway header's protocol version differs from the served one,
@@ -913,6 +938,80 @@ final class GovernanceBoot {
             govEpochs,
             basePoint,
             treasury));
+  }
+
+  /**
+   * The snapshot's governance seed with the DRep expiries and the dormant-epoch counter of its
+   * {@code VState} on the seeded governance state ({@link
+   * SnapshotGovStateLoader#decodeDRepActivity}): the values at the snapshot point, which the
+   * governance fold continues from. On the seed, not on one tracker, because the live tracker and
+   * the settled checkpointer's own tracker both start from {@code seed.govState()} and must fold
+   * the same expiries.
+   *
+   * <p>RATIFY leaves an expired DRep out of the ratio (cardano-ledger {@code a8202cd7f3} {@code
+   * Conway/Rules/Ratify.hs:267}). Without the expiries the recurring tally keeps its conservative
+   * fallback (nobody expired, each Yes proven), which under-ratifies: on mainnet 504 of 887 DReps
+   * with stake were expired entering epoch 645, and the node enacted 2 of the network's 6 actions
+   * there. So a {@code VState} that does not decode is an ERROR line, not a quiet fallback.
+   */
+  static SnapshotLedgerStateFactory.GovernanceSeed withSnapshotDRepActivity(
+      SnapshotLedgerStateFactory.GovernanceSeed govSeed, byte[] snapshotStateBytes) {
+    if (govSeed == null || snapshotStateBytes == null) {
+      return govSeed;
+    }
+    com.zw3rk.bean.ledger.conway.DRepActivity activity;
+    try {
+      activity =
+          SnapshotGovStateLoader.decodeDRepActivity(SnapshotLoader.rawVState(snapshotStateBytes));
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.ERROR,
+          "snapshot DRep expiries unavailable: the recurring RATIFY tally cannot tell an expired"
+              + " DRep from a live one and falls back to its conservative tally, which"
+              + " UNDER-RATIFIES (late deposit returns, uncredited treasury withdrawals): "
+              + e);
+      return govSeed;
+    }
+    SnapshotGovStateLoader.SnapshotGovState seed = govSeed.seed();
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "⚖️  DRep expiries seeded from the snapshot: %d registered DReps, %d dormant epoch(s)",
+            activity.expiries().size(), activity.numDormantEpochs()));
+    return new SnapshotLedgerStateFactory.GovernanceSeed(
+        new SnapshotGovStateLoader.SnapshotGovState(
+            seed.govState().withDRepActivity(activity),
+            seed.committeeMembers(),
+            seed.committeeThreshold(),
+            seed.expiresAfter(),
+            seed.roots(),
+            seed.dRepDistribution(),
+            seed.dRepExpiry(),
+            seed.poolStakes()),
+        govSeed.committeeHotAuthorizations(),
+        govSeed.epochs(),
+        govSeed.bootstrapEpoch(),
+        govSeed.committeeMinSize());
+  }
+
+  /**
+   * The governance state a tracker without a snapshot seed starts from. A chain that starts in
+   * Conway (its Shelley genesis protocol major is at least 9) is folded from its first block under
+   * the Conway rules, so nothing is registered and no epoch was dormant: {@link
+   * com.zw3rk.bean.ledger.conway.DRepActivity#EMPTY}, tracked from there. Everything else
+   * tracks no expiry: a snapshot boot whose governance seed did not decode does not know the DReps
+   * registered before it, and a chain with earlier eras would count every pre-Conway boundary as a
+   * dormant epoch, which upstream starts counting at the Conway translation.
+   */
+  static GovState fromGenesisGovState(
+      byte[] snapshotStateBytes, Optional<ShelleyGenesis> shelleyGenesis) {
+    boolean startsInConway =
+        snapshotStateBytes == null
+            && shelleyGenesis.isPresent()
+            && shelleyGenesis.get().protocolMajor() >= VoteDelegationState.CONWAY_GENESIS_MAJOR;
+    return startsInConway
+        ? GovState.EMPTY.withDRepActivity(com.zw3rk.bean.ledger.conway.DRepActivity.EMPTY)
+        : GovState.EMPTY;
   }
 
   /**
@@ -1289,12 +1388,14 @@ final class GovernanceBoot {
    * deposit is stake. Fail-closed there means the deposit is returned late (at expiry) rather than
    * wrongly, which is the recoverable direction.
    *
-   * <p><b>DRep expiry has no exact live source on either arm.</b> Nothing on the live path tracks
-   * {@code drepExpiry}. K-ENACTSEED reported every DRep as NOT expired, which keeps a stale No in
-   * the denominator (conservative) but also counts a stale YES (not conservative once an action can
-   * outlive {@code dRepActivity}). L-RATFRZ keeps "not expired" and additionally requires each Yes
-   * to be provably live — see {@link #recurringRatifyInputs}. Under-ratifying costs a late deposit
-   * return; over-ratifying would credit stake the network never credited.
+   * <p><b>DRep expiry.</b> The governance fold tracks every DRep's {@code drepExpiry} and the
+   * dormant-epoch counter ({@code DRepActivity}), seeded from the snapshot's {@code VState} ({@link
+   * #withSnapshotDRepActivity}) or tracked from the first block of a chain that starts in Conway
+   * ({@link #fromGenesisGovState}); the monitor freezes them with each pulser and tallies {@code
+   * reCurrentEpoch > drepExpiry} ({@code RatifyMonitor.assemble}). What this seed supplies in
+   * {@link #recurringRatifyInputs} is only the fallback for a state that tracks none: every DRep
+   * NOT expired, each Yes proven live (L-RATFRZ). That pair under-ratifies, which costs a late
+   * deposit return and an uncredited treasury withdrawal; it is not a safe resting state.
    */
   static RatifySeed buildRatifySeed(
       SnapshotLedgerStateFactory.GovernanceSeed govSeed,
@@ -1459,6 +1560,26 @@ final class GovernanceBoot {
   }
 
   /**
+   * {@code dRepActivity} of a Conway pparams array for the governance fold, or {@code -1} when it
+   * cannot be read: the fold then stops tracking DRep expiries rather than set one from a guess
+   * ({@link #dRepActivityOf}'s 0 would expire every DRep in the epoch it votes).
+   */
+  static long dRepActivityOrUnknown(byte[] pparams) {
+    try {
+      if (pparams == null || pparams.length == 0) {
+        return -1L;
+      }
+      Long activity =
+          com.zw3rk.bean.ledger.conway.PParamsScalars.decode(pparams)
+              .scalars()
+              .get("dRepActivity");
+      return activity == null || activity < 0 ? -1L : activity;
+    } catch (RuntimeException unreadable) {
+      return -1L;
+    }
+  }
+
+  /**
    * The recurring monitor's best-effort RATIFY inputs, one shape for both seeds (L-RATFRZ). The
    * three distribution fields are placeholders: {@code RatifyMonitor} replaces them with the live
    * ones via {@code LiveRatifyInputs.assemble}, which reads only {@code dRepExpired}, {@code
@@ -1476,16 +1597,17 @@ final class GovernanceBoot {
    *       LiveCommittee}), each member's hot key from the live fold ({@code
    *       GovernanceTracker.committeeHotAuthorizations}, seeded from the snapshot VState), term
    *       checked against {@code reCurrentEpoch};
-   *   <li><b>DRep expiry</b> — nothing on the live path tracks {@code drepExpiry} exactly (it moves
-   *       with every vote, {@code update_drep} and dormant epoch), so no registered DRep is called
-   *       expired, and instead each <em>Yes</em> must be PROVEN to come from an unexpired DRep:
-   *       upstream's RATIFY reads the stored {@code drepExpiry}, which a DRep's vote sets to {@code
-   *       voteEpoch + dRepActivity} (the dormant counter is 0 while any proposal is active, because
-   *       submitting one resets it and an active one stops it growing). A vote is cast no earlier
-   *       than the action's {@code gasProposedIn}, and the expiry only grows afterwards, so a Yes
-   *       is provably live when {@code reCurrentEpoch <= proposedIn + dRepActivity}. A Yes that is
-   *       not provable is ignored; a No or a non-vote from a DRep that is really expired stays in
-   *       the total. Both errors only LOWER the ratio: this tally may under-ratify, it cannot
+   *   <li><b>DRep expiry</b> — the FALLBACK for a governance state that tracks no {@code
+   *       drepExpiry} ({@code DRepActivity.UNTRACKED}; a tracked state's expiries replace this pair
+   *       in {@code RatifyMonitor.assemble}). No registered DRep is called expired, and instead
+   *       each <em>Yes</em> must be PROVEN to come from an unexpired DRep: upstream's RATIFY reads
+   *       the stored {@code drepExpiry}, which a DRep's vote sets to {@code voteEpoch +
+   *       dRepActivity} (the dormant counter is 0 while any proposal is active, because submitting
+   *       one resets it and an active one stops it growing). A vote is cast no earlier than the
+   *       action's {@code gasProposedIn}, and the expiry only grows afterwards, so a Yes is
+   *       provably live when {@code reCurrentEpoch <= proposedIn + dRepActivity}. A Yes that is not
+   *       provable is ignored; a No or a non-vote from a DRep that is really expired stays in the
+   *       total. Both errors only LOWER the ratio: this tally may under-ratify, it cannot
    *       over-ratify. {@code dRepActivity} is the smaller of the seed's and the current value, so
    *       a later increase cannot widen the proof.
    * </ul>

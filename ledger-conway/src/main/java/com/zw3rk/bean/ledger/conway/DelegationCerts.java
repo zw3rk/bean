@@ -45,10 +45,10 @@ import java.util.List;
  * </pre>
  *
  * and the DRep-set lifecycle: {@code (16, drep_credential, coin, anchor/nil)} register, {@code (17,
- * drep_credential, coin)} unregister, {@code (18, drep_credential, anchor/nil)} update (metadata
- * only — no membership or delegation change, so ignored here). {@code credential = [0, addr_keyhash
- * // 1, script_hash]}; {@code drep = [0, addr_keyhash // 1, script_hash // 2 // 3]} (2 =
- * always-abstain, 3 = always-no-confidence).
+ * drep_credential, coin)} unregister, {@code (18, drep_credential, anchor/nil)} update (no
+ * membership or delegation change; it renews the DRep's expiry, {@link TxDelegations#dRepSteps}).
+ * {@code credential = [0, addr_keyhash // 1, script_hash]}; {@code drep = [0, addr_keyhash // 1,
+ * script_hash // 2 // 3]} (2 = always-abstain, 3 = always-no-confidence).
  *
  * <p><b>K-ENACTSEED</b> also extracts the constitutional committee's hot-key lifecycle, because a
  * from-genesis node has no snapshot {@code VState} to seed it from and RATIFY counts a committee
@@ -122,10 +122,49 @@ public final class DelegationCerts {
       List<Credential> dRepUnregistrations,
       List<CommitteeCert> committeeCerts,
       List<Credential> stakeDeregistrations,
-      List<CertificateStep> certificateOrder) {
+      List<CertificateStep> certificateOrder,
+      List<DRepActivity.Step> dRepSteps) {
 
     public TxDelegations {
       certificateOrder = certificateOrder == null ? List.of() : List.copyOf(certificateOrder);
+      dRepSteps = dRepSteps == null ? List.of() : List.copyOf(dRepSteps);
+    }
+
+    /**
+     * Without the {@code update_drep} certificates: {@link #dRepSteps} is the registrations and
+     * unregistrations of {@code certificateOrder}, in that order. {@link #decodeCertificates}
+     * passes the list with the updates in their place.
+     */
+    public TxDelegations(
+        List<VoteDelegation> voteDelegations,
+        List<Credential> dRepRegistrations,
+        List<Credential> dRepUnregistrations,
+        List<CommitteeCert> committeeCerts,
+        List<Credential> stakeDeregistrations,
+        List<CertificateStep> certificateOrder) {
+      this(
+          voteDelegations,
+          dRepRegistrations,
+          dRepUnregistrations,
+          committeeCerts,
+          stakeDeregistrations,
+          certificateOrder,
+          lifecycleOf(certificateOrder));
+    }
+
+    /** The DRep registrations and unregistrations of {@code order}, in order. */
+    private static List<DRepActivity.Step> lifecycleOf(List<CertificateStep> order) {
+      List<DRepActivity.Step> steps = new ArrayList<>();
+      if (order != null) {
+        for (CertificateStep step : order) {
+          if (step instanceof CertificateStep.RegisterDRep r) {
+            steps.add(new DRepActivity.Step.Register(r.drep()));
+          } else if (step instanceof CertificateStep.UnregisterDRep u) {
+            steps.add(new DRepActivity.Step.Unregister(u.drep()));
+          }
+        }
+      }
+      return steps;
     }
 
     /**
@@ -200,6 +239,11 @@ public final class DelegationCerts {
       return steps;
     }
 
+    /**
+     * Whether this transaction changes no delegation, registration or committee key. An {@code
+     * update_drep} alone leaves this true: it is in {@link #dRepSteps} only, and moves nothing but
+     * that DRep's expiry.
+     */
     public boolean isEmpty() {
       return voteDelegations.isEmpty()
           && dRepRegistrations.isEmpty()
@@ -248,6 +292,7 @@ public final class DelegationCerts {
     List<CommitteeCert> committeeCerts = new ArrayList<>();
     List<Credential> stakeDeregistrations = new ArrayList<>();
     List<CertificateStep> order = new ArrayList<>();
+    List<DRepActivity.Step> dRepSteps = new ArrayList<>();
     forEachItem(
         r,
         () -> {
@@ -309,16 +354,22 @@ public final class DelegationCerts {
               Credential drep = readCredential(r);
               registrations.add(drep);
               order.add(new CertificateStep.RegisterDRep(drep));
+              dRepSteps.add(new DRepActivity.Step.Register(drep));
               read += 1; // coin + anchor consumed by the trailing skip
             }
             case 17 -> { // (17, drep_credential, coin)
               Credential drep = readCredential(r);
               unregistrations.add(drep);
               order.add(new CertificateStep.UnregisterDRep(drep));
+              dRepSteps.add(new DRepActivity.Step.Unregister(drep));
               read += 1; // coin consumed by the trailing skip
             }
-            // tag 18 (drep_update) and every other certificate carry neither a DRep
-            // delegation nor a committee authorization: skip whole.
+            case 18 -> { // (18, drep_credential, anchor/nil): renews the DRep's expiry
+              dRepSteps.add(new DRepActivity.Step.Update(readCredential(r)));
+              read += 1; // anchor consumed by the trailing skip
+            }
+            // Every other certificate carries neither a DRep delegation, a DRep lifecycle step nor
+            // a committee authorization: skip whole.
             default -> {}
           }
           // Consume any fields of this certificate we did not read (to the break, for an indefinite
@@ -326,7 +377,13 @@ public final class DelegationCerts {
           RecordFraming.skipRest(r, n, read);
         });
     return new TxDelegations(
-        delegations, registrations, unregistrations, committeeCerts, stakeDeregistrations, order);
+        delegations,
+        registrations,
+        unregistrations,
+        committeeCerts,
+        stakeDeregistrations,
+        order,
+        dRepSteps);
   }
 
   /** {@code drep = [0, addr_keyhash // 1, script_hash // 2 // 3]}. */

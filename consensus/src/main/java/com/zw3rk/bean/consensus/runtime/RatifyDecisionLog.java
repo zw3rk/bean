@@ -84,6 +84,9 @@ public final class RatifyDecisionLog {
   /** WS48: the committee hot keys pruned to {@code members} at the boundary {@code point}. */
   private record CommitteePrune(LedgerPoint point, Set<Credential> members) implements Effect {}
 
+  /** Governance was told to count a dormant epoch ({@link GovernanceTracker#countDormantEpoch}). */
+  private record DormantEpoch() implements Effect {}
+
   /** Everything the live pair was told while one block was applied. */
   private static final class Decisions {
     final LedgerPoint block;
@@ -111,6 +114,9 @@ public final class RatifyDecisionLog {
     /** WS95: the {@code govActionLifetime} the live governance read for that closure. */
     Long closureLifetime;
 
+    /** The {@code dRepActivity} the live governance read for that closure. */
+    Long closureDRepActivity;
+
     Decisions(LedgerPoint block) {
       this.block = block;
     }
@@ -123,6 +129,12 @@ public final class RatifyDecisionLog {
    * where it changed: a step function, so the value at a block is the floor entry.
    */
   private final TreeMap<Long, Long> lifetimeBySlot = new TreeMap<>();
+
+  /**
+   * The {@code dRepActivity} the live governance fold read, kept like {@link #lifetimeBySlot}: the
+   * settled fold sets a DRep's expiry from the same value at the same block.
+   */
+  private final TreeMap<Long, Long> dRepActivityBySlot = new TreeMap<>();
 
   /** The block the live composite is applying, or null between blocks. */
   private LedgerPoint open;
@@ -313,6 +325,42 @@ public final class RatifyDecisionLog {
   }
 
   /**
+   * Governance, folding {@code folding}, read {@code dRepActivity} (the parameter a DRep's expiry
+   * is set from). Kept only where it changes, like the lifetime.
+   */
+  synchronized void govDRepActivity(LedgerPoint folding, long dRepActivity) {
+    guarded(
+        () -> {
+          if (open == null || !folding.equals(open)) {
+            taint("governance folded " + folding + " outside the block in flight " + open);
+            return;
+          }
+          if (folding.slot() <= consumedSlot) {
+            taint("governance folded " + folding + ", which the settled pair already consumed");
+            return;
+          }
+          Map.Entry<Long, Long> in = dRepActivityBySlot.floorEntry(folding.slot());
+          if (in == null || in.getValue() != dRepActivity) {
+            dRepActivityBySlot.put(folding.slot(), dRepActivity);
+          }
+        });
+  }
+
+  /**
+   * Governance, at {@code govAt}, was told to count a dormant epoch. It is told at its epoch tick,
+   * before the block's own transactions, and the settled governance is told at the same place.
+   */
+  synchronized void govDormantEpoch(LedgerPoint govAt) {
+    guarded(
+        () -> {
+          List<Effect> into = placeFor(govAt, false);
+          if (into != null) {
+            into.add(new DormantEpoch());
+          }
+        });
+  }
+
+  /**
    * WS95: σ, folding {@code folding}, folded this certified Endorser Block closure (non-empty). The
    * settled σ must fold the same closure at the same block.
    */
@@ -332,12 +380,19 @@ public final class RatifyDecisionLog {
    * epoch tick.
    */
   synchronized void govClosure(LedgerPoint folding, List<byte[]> closure, long lifetime) {
+    govClosure(folding, closure, lifetime, -1L);
+  }
+
+  /** As above, with the {@code dRepActivity} in force before the block's epoch tick. */
+  synchronized void govClosure(
+      LedgerPoint folding, List<byte[]> closure, long lifetime, long dRepActivity) {
     guarded(
         () -> {
           Decisions d = closureRecord("governance", folding);
           if (d != null) {
             d.govClosure = closureDigest(closure);
             d.closureLifetime = lifetime;
+            d.closureDRepActivity = dRepActivity;
           }
         });
   }
@@ -494,6 +549,7 @@ public final class RatifyDecisionLog {
     }
     bySlot.tailMap(point.slot(), false).clear();
     lifetimeBySlot.tailMap(point.slot(), false).clear();
+    dRepActivityBySlot.tailMap(point.slot(), false).clear();
     if (finished != null && finished.slot() > point.slot()) {
       finished = point;
     }
@@ -504,6 +560,7 @@ public final class RatifyDecisionLog {
       taint = why;
       bySlot.clear();
       lifetimeBySlot.clear();
+      dRepActivityBySlot.clear();
       LOG.log(
           System.Logger.Level.WARNING,
           "[ledger-checkpoint] WS39 settled decisions unavailable for the rest of this run ("
@@ -538,6 +595,27 @@ public final class RatifyDecisionLog {
    */
   public void answerSettled(GovernanceTracker settledGov) {
     settledGov.setGovActionLifetime(this::settledLifetime);
+    settledGov.setDRepActivity(this::settledDRepActivity);
+  }
+
+  /**
+   * The {@code dRepActivity} the live governance read at the block the settled governance is
+   * folding. A block the live fold never read it for throws and taints, as for the lifetime.
+   */
+  private long settledDRepActivity() {
+    Decisions d = settledFolding;
+    if (settledBeforeTick && d != null && d.closureDRepActivity != null) {
+      return d.closureDRepActivity;
+    }
+    synchronized (this) {
+      Map.Entry<Long, Long> at = d == null ? null : dRepActivityBySlot.floorEntry(d.block.slot());
+      if (at == null) {
+        taint("the settled governance fold read dRepActivity where the live fold never did");
+        throw new IllegalStateException(
+            "no live dRepActivity" + (d == null ? "" : " at " + d.block));
+      }
+      return at.getValue();
+    }
   }
 
   private long settledLifetime() {
@@ -698,6 +776,10 @@ public final class RatifyDecisionLog {
       if (lifetimeFrom != null) {
         lifetimeBySlot.headMap(lifetimeFrom, false).clear(); // the floor still serves what follows
       }
+      Long activityFrom = dRepActivityBySlot.floorKey(point.slot());
+      if (activityFrom != null) {
+        dRepActivityBySlot.headMap(activityFrom, false).clear();
+      }
       return taint == null;
     }
   }
@@ -711,6 +793,7 @@ public final class RatifyDecisionLog {
         case Prune p -> gov.pruneRatified(p.point(), p.enacted(), p.expired());
         case GovMajor m -> gov.setProtocolMajor(m.major());
         case CommitteePrune c -> gov.pruneCommitteeHotKeys(c.point(), c.members());
+        case DormantEpoch d -> gov.countDormantEpoch();
       }
     }
   }

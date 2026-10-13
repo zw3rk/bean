@@ -540,6 +540,38 @@ public final class SnapshotGovStateLoader {
     return out;
   }
 
+  /**
+   * The live DRep expiries and the dormant-epoch counter of a snapshot's {@code VState}: field 0 of
+   * every {@code DRepState} of {@code vsDReps} ({@code drepExpiry}) and {@code vsNumDormantEpochs}
+   * (index 2). These are the CURRENT values at the snapshot point, which the governance fold
+   * continues from; the pulser's {@code psDRepState} ({@link SnapshotGovState#dRepExpiry}) is the
+   * same map frozen one boundary earlier and serves only the boundary after the snapshot.
+   *
+   * <p>RATIFY reads both through the DRep pulser (cardano-ledger {@code a8202cd7f3} {@code
+   * Conway/Governance.hs:504}, {@code Conway/Rules/Ratify.hs:267}); the fold rules are {@link
+   * DRepActivity}'s.
+   *
+   * @throws RuntimeException when the {@code VState} does not have that shape
+   */
+  public static DRepActivity decodeDRepActivity(byte[] rawVState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawVState));
+    long fields = r.readArrayHeader(); // VState = [vsDReps, vsCommitteeState, vsNumDormantEpochs]
+    if (fields != 3) {
+      throw new IllegalStateException("VState has " + fields + " fields, expected 3");
+    }
+    Map<Credential, Long> expiry = new LinkedHashMap<>();
+    forEachMapEntry(
+        r,
+        () -> {
+          Credential drep = readCredential(r);
+          if (expiry.put(drep, decodeDRepStateExpiry(r)) != null) {
+            throw new IllegalStateException("duplicate DRep in vsDReps");
+          }
+        });
+    r.skipValue(); // vsCommitteeState
+    return DRepActivity.of(expiry, r.readUInt());
+  }
+
   public static java.util.Set<Credential> decodeRegisteredDReps(byte[] rawVState) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawVState));
     r.readArrayHeader(); // VState = [vsDReps, vsCommitteeState, vsNumDormantEpochs]

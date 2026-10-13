@@ -19,6 +19,7 @@ package com.zw3rk.bean.consensus.runtime;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DRepActivity;
 import com.zw3rk.bean.ledger.conway.DelegationCerts;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
@@ -117,7 +118,11 @@ public final class GovernanceTracker implements BlockSink {
       // WS37 L1: the enacted major immediately before this checkpoint changed it, or null. A
       // rollback below this checkpoint restores it, as upstream restores the whole pre-EPOCH
       // state (the major is part of the pparams HARDFORK compares).
-      Integer priorMajor) {}
+      Integer priorMajor,
+      // The DRep expiries and the dormant-epoch counter immediately before this checkpoint's block
+      // changed them, or null when it did not. The value is persistent (DRepActivity), so keeping
+      // it costs what the block touched; a rollback below this checkpoint puts it back whole.
+      DRepActivity priorDRepActivity) {}
 
   private final GovState seedGovState;
   private final VoteDelegationState seedDelegationState;
@@ -177,6 +182,30 @@ public final class GovernanceTracker implements BlockSink {
 
   /** The major before this window's first {@link #setProtocolMajor} changed it, or null. */
   private Integer pendingMajor;
+
+  /** The DRep activity before this window first changed it, or null (see {@link Checkpoint}). */
+  private DRepActivity pendingDRepActivity;
+
+  /**
+   * Supplies the {@code dRepActivity} parameter in force at fold time: a DRep's registration,
+   * update and vote set its expiry to {@code epoch + dRepActivity - dormant epochs} (cardano-ledger
+   * {@code a8202cd7f3} {@code Conway/Rules/GovCert.hs:294-306}, {@code Conway/Rules/Certs.hs:
+   * 281-300}), read from the parameters the transaction is applied under. A supplier, like {@link
+   * #govActionLifetime}, because an enacted {@code ParameterChange} moves it. A value below 0 means
+   * none is known: the expiries then cannot be folded and the state stops tracking them.
+   */
+  private java.util.function.LongSupplier dRepActivity = () -> -1L;
+
+  /** Read {@code dRepActivity} from {@code source} from now on (see the field). */
+  public synchronized void setDRepActivity(java.util.function.LongSupplier source) {
+    this.dRepActivity = java.util.Objects.requireNonNull(source, "source");
+  }
+
+  /**
+   * Set once a transaction of the open window was dropped ({@link #recordDrop}): its votes and DRep
+   * certificates are unknown, so the expiries folded from here on would be a guess.
+   */
+  private boolean activityHole;
 
   /**
    * WS39: where this LIVE tracker reports the prune and major it is told after its fold, so the
@@ -547,20 +576,32 @@ public final class GovernanceTracker implements BlockSink {
     // allocation by the transactions-per-block factor.
     java.util.List<GovState.TxGov> govs = new java.util.ArrayList<>();
     java.util.List<DelegationCerts.TxDelegations> dels = new java.util.ArrayList<>();
+    // What each transaction does to the DRep expiries, in transaction order (the two lists above
+    // are folded one after the other; the expiry rules need both halves of one transaction).
+    java.util.List<DRepActivity.TxActivity> acts = new java.util.ArrayList<>();
     if (endorserBlockTxBodies != null && !endorserBlockTxBodies.isEmpty()) {
       // WS94/WS95: the closure before the tick, in the PARENT's epoch (this tracker's current
       // point; with none yet — the first fold after a seed — the block's own epoch stands in).
       long parentSlot = currentPoint != null ? currentPoint.slot() : point.slot();
       long ebLifetime = govActionLifetime.getAsLong();
+      long ebDRepActivity = dRepActivity.getAsLong();
       if (decisionLog != null) {
-        // WS95: the settled governance folds the same closure under the same lifetime.
-        decisionLog.govClosure(point, endorserBlockTxBodies, ebLifetime);
+        // WS95: the settled governance folds the same closure under the same lifetime (and the
+        // same dRepActivity).
+        decisionLog.govClosure(point, endorserBlockTxBodies, ebLifetime, ebDRepActivity);
       }
       collectClosure(
-          govs, dels, point, endorserBlockTxBodies, metaEpoch(parentSlot, ebLifetime), ebLifetime);
-      foldPending(govs, dels);
+          govs,
+          dels,
+          acts,
+          point,
+          endorserBlockTxBodies,
+          metaEpoch(parentSlot, ebLifetime),
+          ebLifetime);
+      foldPending(govs, dels, acts, activityEpoch(parentSlot), ebDRepActivity);
       govs.clear();
       dels.clear();
+      acts.clear();
     }
     atTick.run();
     // The epoch this block is in (gasProposedIn) — for the byte-exact GovActionState meta of a
@@ -569,8 +610,11 @@ public final class GovernanceTracker implements BlockSink {
     // expiry of a proposal this block tables (cardano-ledger Gov.addAction uses the current pp, not
     // a frozen snapshot value). -1 (no slotToEpoch / lifetime) ⇒ no meta capture (legacy fold).
     long lifetime = govActionLifetime.getAsLong();
+    // dRepActivity as the block's transactions see it: after the tick, like the lifetime.
+    long activityParam = dRepActivity.getAsLong();
     if (decisionLog != null) {
       decisionLog.govLifetime(point, lifetime);
+      decisionLog.govDRepActivity(point, activityParam);
     }
     long epoch = metaEpoch(point.slot(), lifetime);
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
@@ -591,9 +635,9 @@ public final class GovernanceTracker implements BlockSink {
         continue;
       }
       collectTxGovernance(
-          govs, dels, bt.bodyBytes(), "RB tx at slot " + point.slot(), epoch, lifetime);
+          govs, dels, acts, bt.bodyBytes(), "RB tx at slot " + point.slot(), epoch, lifetime);
     }
-    foldPending(govs, dels);
+    foldPending(govs, dels, acts, activityEpoch(point.slot()), activityParam);
     commitCheckpoint(point);
   }
 
@@ -606,6 +650,7 @@ public final class GovernanceTracker implements BlockSink {
   private void collectClosure(
       java.util.List<GovState.TxGov> govs,
       java.util.List<DelegationCerts.TxDelegations> dels,
+      java.util.List<DRepActivity.TxActivity> acts,
       LedgerPoint point,
       java.util.List<byte[]> endorserBlockTxBodies,
       long epoch,
@@ -633,13 +678,19 @@ public final class GovernanceTracker implements BlockSink {
       if (!valid) {
         continue; // phase-2-invalid: collateral moves, the body's governance does not
       }
-      collectTxGovernance(govs, dels, ebBody, "EB tx at slot " + point.slot(), epoch, lifetime);
+      collectTxGovernance(
+          govs, dels, acts, ebBody, "EB tx at slot " + point.slot(), epoch, lifetime);
     }
   }
 
   /** The epoch of {@code slot} for proposal meta, or -1 when meta capture is off. */
   private long metaEpoch(long slot, long lifetime) {
     return (slotToEpoch != null && lifetime >= 0) ? slotToEpoch.applyAsLong(slot) : -1;
+  }
+
+  /** The epoch of {@code slot} for the DRep expiry rules, or -1 when this tracker has no epochs. */
+  private long activityEpoch(long slot) {
+    return slotToEpoch != null ? slotToEpoch.applyAsLong(slot) : -1;
   }
 
   /**
@@ -649,16 +700,95 @@ public final class GovernanceTracker implements BlockSink {
    * value).
    */
   private void foldPending(
-      java.util.List<GovState.TxGov> govs, java.util.List<DelegationCerts.TxDelegations> dels) {
+      java.util.List<GovState.TxGov> govs,
+      java.util.List<DelegationCerts.TxDelegations> dels,
+      java.util.List<DRepActivity.TxActivity> acts,
+      long epoch,
+      long activityParam) {
     FoldTimer timer = foldTimer;
     if (timer != null) { // -Dcardano.bean.sync.timers=true; unset, this test is all a fold pays
       foldPendingTimed(timer, govs, dels);
+    } else {
+      recordPendingTouches(govs, dels);
+      govState = govState.applyAll(govs);
+      delegationState = delegationState.applyAll(dels, protocolMajor);
+      foldCommitteeCerts(dels);
+    }
+    foldDRepActivity(acts, epoch, activityParam);
+  }
+
+  /**
+   * Fold one batch's DRep expiry rules ({@link DRepActivity#applyTx}) into the open window, in
+   * transaction order, under the protocol major this window folds delegations at. The state from
+   * before the window's first change is the window's undo.
+   *
+   * <p>A tracked state stops tracking, loudly, when the batch cannot be folded exactly: a
+   * transaction of the window was dropped, or the batch moves an expiry and this tracker has no
+   * epoch or no {@code dRepActivity} for it. An expiry that is too early drops a DRep's No from a
+   * later tally, so a guess is worse than saying none is known.
+   */
+  private void foldDRepActivity(
+      java.util.List<DRepActivity.TxActivity> acts, long epoch, long activityParam) {
+    DRepActivity before = govState.drepActivity();
+    if (!before.tracked()) {
+      activityHole = false;
       return;
     }
-    recordPendingTouches(govs, dels);
-    govState = govState.applyAll(govs);
-    delegationState = delegationState.applyAll(dels, protocolMajor);
-    foldCommitteeCerts(dels);
+    DRepActivity after = before;
+    if (activityHole) {
+      activityHole = false;
+      after = DRepActivity.UNTRACKED;
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "governance: a transaction was dropped, so DRep expiries are no longer tracked; RATIFY"
+              + " falls back to its conservative tally until the node refolds");
+    } else if (!acts.isEmpty()) {
+      if (epoch < 0 || activityParam < 0) {
+        after = DRepActivity.UNTRACKED;
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "governance: no epoch or no dRepActivity for a fold that moves a DRep expiry (epoch "
+                + epoch
+                + ", dRepActivity "
+                + activityParam
+                + "); DRep expiries are no longer tracked");
+      } else {
+        for (DRepActivity.TxActivity act : acts) {
+          after = after.applyTx(act, epoch, activityParam, protocolMajor);
+        }
+      }
+    }
+    putDRepActivity(before, after);
+  }
+
+  /** Put {@code after} in force, keeping {@code before} as the open window's undo. */
+  private void putDRepActivity(DRepActivity before, DRepActivity after) {
+    if (after == before) {
+      return;
+    }
+    if (pendingDRepActivity == null) {
+      pendingDRepActivity = before;
+    }
+    govState = govState.withDRepActivity(after);
+  }
+
+  /**
+   * Count one dormant epoch: the boundary this tracker is about to cross left no proposal to vote
+   * on (cardano-ledger {@code a8202cd7f3} {@code Conway/Rules/Epoch.hs:199-205}, called at {@code
+   * :345}; {@link DRepActivity#boundaryIsDormant} is the test). The caller is the RATIFY monitor,
+   * at the epoch tick of the block that opens the epoch ({@link #foldAtTick}): upstream runs EPOCH
+   * before that block's transactions, and a proposal in the block adds the counter, this boundary
+   * included, to every DRep's expiry ({@code Conway/Rules/Certs.hs:317-338}).
+   *
+   * <p>The count goes into the open window, so it is part of that block's undo record and a
+   * rollback below the block takes it back. A no-op on a state that tracks no expiry.
+   */
+  public synchronized void countDormantEpoch() {
+    if (decisionLog != null) {
+      decisionLog.govDormantEpoch(currentPoint);
+    }
+    DRepActivity before = govState.drepActivity();
+    putDRepActivity(before, before.afterDormantEpoch());
   }
 
   /** {@link #foldPending} with each part reported to {@code timer}; the same four steps. */
@@ -704,16 +834,19 @@ public final class GovernanceTracker implements BlockSink {
   private void collectTxGovernance(
       java.util.List<GovState.TxGov> govs,
       java.util.List<DelegationCerts.TxDelegations> dels,
+      java.util.List<DRepActivity.TxActivity> acts,
       byte[] bodyBytes,
       String where,
       long epoch,
       long lifetime) {
+    Governance.TxGovernance gov = Governance.TxGovernance.EMPTY;
+    DelegationCerts.TxDelegations certs = DelegationCerts.TxDelegations.EMPTY;
     try {
       // Capture the verbatim proposal_procedure CBOR too, so a post-snapshot proposal serialises
       // byte-exactly over GetProposals (31). When meta capture is on, table it with proposedIn =
       // this epoch and the raw procedures; otherwise fold meta-less (the legacy TxGov).
       Governance.TxGovernanceWithRaw gw = Governance.fromTxBodyWithRaw(bodyBytes);
-      Governance.TxGovernance gov = gw.gov();
+      gov = gw.gov();
       if (!gov.isEmpty()) {
         govs.add(
             epoch >= 0
@@ -726,11 +859,19 @@ public final class GovernanceTracker implements BlockSink {
     }
     try {
       DelegationCerts.TxDelegations d = DelegationCerts.fromTxBody(bodyBytes);
+      certs = d;
       if (!d.isEmpty()) {
         dels.add(d);
       }
     } catch (RuntimeException e) {
       recordDrop("delegation certs", where, e);
+    }
+    // The DRep expiry rules of this transaction: its proposals and DRep votes, then its DRep
+    // certificates. A half that failed to decode was counted as a drop above, which already stops
+    // the expiry tracking (activityHole).
+    DRepActivity.TxActivity act = DRepActivity.TxActivity.of(gov, certs);
+    if (!act.isEmpty()) {
+      acts.add(act);
     }
   }
 
@@ -756,7 +897,8 @@ public final class GovernanceTracker implements BlockSink {
             pendingDrepDelegs,
             pendingCommitteeHot,
             prePrune,
-            pendingMajor));
+            pendingMajor,
+            pendingDRepActivity));
     while (history.size() > maxHistory) {
       historyFloor = history.removeFirst().point();
     }
@@ -768,6 +910,7 @@ public final class GovernanceTracker implements BlockSink {
     pendingDrepDelegs = new java.util.LinkedHashMap<>();
     pendingCommitteeHot = new java.util.LinkedHashMap<>();
     pendingMajor = null;
+    pendingDRepActivity = null;
     currentPoint = point;
   }
 
@@ -937,7 +1080,8 @@ public final class GovernanceTracker implements BlockSink {
               newest.priorDrepDelegs(),
               newest.priorCommitteeHot(),
               newest.prePrune() != null ? newest.prePrune() : before,
-              newest.priorMajor()));
+              newest.priorMajor(),
+              newest.priorDRepActivity()));
     } else {
       commitCheckpoint(point, before); // a boundary block this tracker did not fold (see javadoc)
     }
@@ -1078,8 +1222,10 @@ public final class GovernanceTracker implements BlockSink {
     } catch (RuntimeException e) {
       recordDrop("proposals/votes", epoch >= 0 ? ("epoch " + epoch) : "epoch unknown", e);
     }
+    DelegationCerts.TxDelegations certs = DelegationCerts.TxDelegations.EMPTY;
     try {
       DelegationCerts.TxDelegations delegations = DelegationCerts.fromTxBody(bodyBytes);
+      certs = delegations;
       if (!delegations.isEmpty()) {
         recordPendingDelTouches(delegations);
         delegationState = delegationState.applyAll(java.util.List.of(delegations), protocolMajor);
@@ -1087,6 +1233,22 @@ public final class GovernanceTracker implements BlockSink {
       }
     } catch (RuntimeException e) {
       recordDrop("delegation certs", epoch >= 0 ? ("epoch " + epoch) : "epoch unknown", e);
+    }
+    // The DRep expiry rules, as in applyBlock. Only a tracked state decodes the votes again.
+    if (govState.drepActivity().tracked()) {
+      java.util.List<DRepActivity.TxActivity> acts = new java.util.ArrayList<>();
+      try {
+        DRepActivity.TxActivity act =
+            DRepActivity.TxActivity.of(Governance.fromTxBody(bodyBytes), certs);
+        if (!act.isEmpty()) {
+          acts.add(act);
+        }
+      } catch (RuntimeException alreadyCounted) {
+        // the governance half did not decode: counted as a drop above
+      }
+      foldDRepActivity(acts, epoch, dRepActivity.getAsLong());
+    } else {
+      activityHole = false;
     }
   }
 
@@ -1096,6 +1258,7 @@ public final class GovernanceTracker implements BlockSink {
    * consequence) that the line is actionable rather than noise to scroll past.
    */
   private void recordDrop(String what, String where, RuntimeException cause) {
+    activityHole = true; // the dropped transaction's votes and DRep certificates are unknown
     String reason = what + " at " + where + ": " + cause;
     lastDropReason = reason;
     long total = droppedTxCount.incrementAndGet();
@@ -1151,6 +1314,11 @@ public final class GovernanceTracker implements BlockSink {
         new java.util.LinkedHashMap<>();
     GovState orderBase = null; // L-GOVPRUNE: the OLDEST undone pre-prune state, if any
     Integer majorBase = null; // WS37 L1: the OLDEST undone prior major, if any
+    // The DRep activity at the target: the value from before the OLDEST undone change, or, when
+    // nothing undone changed it, the one in force now. An open window's change is newer than every
+    // committed one, so it is undone first.
+    DRepActivity activityAtTarget =
+        pendingDRepActivity != null ? pendingDRepActivity : govState.drepActivity();
     while (!history.isEmpty() && history.peekLast().point().slot() > point.slot()) {
       Checkpoint c = history.removeLast();
       if (c.prePrune() != null) {
@@ -1158,6 +1326,9 @@ public final class GovernanceTracker implements BlockSink {
       }
       if (c.priorMajor() != null) {
         majorBase = c.priorMajor();
+      }
+      if (c.priorDRepActivity() != null) {
+        activityAtTarget = c.priorDRepActivity();
       }
       tabledOverrides.putAll(c.priorTabled());
       metaOverrides.putAll(c.priorMeta());
@@ -1183,10 +1354,11 @@ public final class GovernanceTracker implements BlockSink {
       // the tip). The merged overrides are complete for it: they are the state at the floor.
       govState =
           reconstructGovState(
-              orderBase != null ? orderBase : govState,
-              tabledOverrides,
-              metaOverrides,
-              votesOverrides);
+                  orderBase != null ? orderBase : govState,
+                  tabledOverrides,
+                  metaOverrides,
+                  votesOverrides)
+              .withDRepActivity(activityAtTarget);
       delegationState =
           reconstructDelegationState(delegationOverrides, registeredOverrides, drepSetOverrides);
       // The committee authorizations undo the same way as every other delta: restore each touched
@@ -1214,6 +1386,8 @@ public final class GovernanceTracker implements BlockSink {
     pendingDrepDelegs = new java.util.LinkedHashMap<>();
     pendingCommitteeHot = new java.util.LinkedHashMap<>();
     pendingMajor = null;
+    pendingDRepActivity = null;
+    activityHole = false;
   }
 
   /**
@@ -1232,6 +1406,8 @@ public final class GovernanceTracker implements BlockSink {
         votesOverrides = new java.util.LinkedHashMap<>();
     boolean found = false;
     GovState orderBase = null; // L-GOVPRUNE: as in rollbackTo
+    DRepActivity activityAtPoint = // as in rollbackTo
+        pendingDRepActivity != null ? pendingDRepActivity : govState.drepActivity();
     for (java.util.Iterator<Checkpoint> it = history.descendingIterator(); it.hasNext(); ) {
       Checkpoint checkpoint = it.next();
       if (checkpoint.point().equals(point)) {
@@ -1244,6 +1420,9 @@ public final class GovernanceTracker implements BlockSink {
       if (checkpoint.prePrune() != null) {
         orderBase = checkpoint.prePrune();
       }
+      if (checkpoint.priorDRepActivity() != null) {
+        activityAtPoint = checkpoint.priorDRepActivity();
+      }
       tabledOverrides.putAll(checkpoint.priorTabled());
       metaOverrides.putAll(checkpoint.priorMeta());
       votesOverrides.putAll(checkpoint.priorVotes());
@@ -1253,10 +1432,11 @@ public final class GovernanceTracker implements BlockSink {
     }
     return java.util.Optional.of(
         reconstructGovState(
-            orderBase != null ? orderBase : govState,
-            tabledOverrides,
-            metaOverrides,
-            votesOverrides));
+                orderBase != null ? orderBase : govState,
+                tabledOverrides,
+                metaOverrides,
+                votesOverrides)
+            .withDRepActivity(activityAtPoint));
   }
 
   /**
@@ -1310,7 +1490,7 @@ public final class GovernanceTracker implements BlockSink {
             votes.put(id, priorVotes);
           }
         });
-    return GovState.restore(tabled, votes, meta);
+    return GovState.restore(tabled, votes, meta); // the DRep activity is the caller's to put back
   }
 
   /**
@@ -1477,7 +1657,8 @@ public final class GovernanceTracker implements BlockSink {
               newest.priorDrepDelegs(),
               newest.priorCommitteeHot(),
               newest.prePrune(),
-              priorMajor));
+              priorMajor,
+              newest.priorDRepActivity()));
     } else {
       pendingMajor = priorMajor;
     }
@@ -1493,6 +1674,7 @@ public final class GovernanceTracker implements BlockSink {
         && !history.isEmpty()
         && history.peekLast().point().equals(currentPoint)
         && pendingMajor == null
+        && pendingDRepActivity == null
         && pendingTabled.isEmpty()
         && pendingMeta.isEmpty()
         && pendingVotes.isEmpty()
