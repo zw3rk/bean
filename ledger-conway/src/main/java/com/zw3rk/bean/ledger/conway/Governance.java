@@ -330,11 +330,12 @@ public final class Governance {
    * hard-fork protocol version by the era's decoder version. It refuses a key written twice in a
    * map of {@code voting_procedures}, a voter or an action in one voter's map, or in the members an
    * {@code update_committee} adds ({@link #duplicateKeys}), a committee quorum above 1 ({@code
-   * BaseTypes.hs:366-379, :559-561}) and a proposal procedure whose value is already in {@code
-   * proposal_procedures} ({@code OSet/Strict.hs:109-110}). {@link #LENIENT} is every other reader
-   * (the sigma and governance folds, the metadata archive, the ledger snapshot): it re-reads what
-   * the verdict has admitted, or stored data, so it takes the widest form of each field and never
-   * throws on a value the verdict reader or a stock node could have stored.
+   * BaseTypes.hs:366-379, :559-561}), a treasury withdrawal to an address that is not an account
+   * address ({@code Address.hs:930-932, :938-955}) and a proposal procedure whose value is already
+   * in {@code proposal_procedures} ({@code OSet/Strict.hs:109-110}). {@link #LENIENT} is every
+   * other reader (the sigma and governance folds, the metadata archive, the ledger snapshot): it
+   * re-reads what the verdict has admitted, or stored data, so it takes the widest form of each
+   * field and never throws on a value the verdict reader or a stock node could have stored.
    *
    * @param verdict true for the verdict reader
    * @param maxHardForkMajor the largest major version of a {@code hard_fork_initiation}: Conway 12,
@@ -723,9 +724,27 @@ public final class Governance {
   }
 
   /**
+   * Whether {@code header}, the first byte of an address, is that of an account address: {@code
+   * headerIsAccountAddress}, {@code header .&. 0b11101110 == 0b11100000} ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:930-932} at {@code a8202cd7f3}; {@code
+   * :923-925} at {@code cardano-ledger-conway-1.22.1.0}). Bit 4 is the kind of the credential and
+   * bit 0 the network, so the headers are {@code e0}, {@code e1}, {@code f0} and {@code f1}.
+   */
+  private static boolean isAccountAddressHeader(byte header) {
+    return (header & 0b1110_1110) == 0b1110_0000;
+  }
+
+  /**
    * Decode a {@code treasury_withdrawals_action} body: its {@code {* reward_account => coin}} map
    * (keeping per-account coins for the B5b Plutus encoding) followed by the {@code
    * guardrails_script_hash/nil}.
+   *
+   * <p>A key is an {@code AccountAddress} ({@code Map AccountAddress Coin}, {@code
+   * Procedures.hs:879-883, :941, :958-961} at {@code a8202cd7f3}), and its decoder, {@code
+   * decodeAccountAddressT}, fails on any header but an account address's before it reads the
+   * 28-byte credential ({@code Address.hs:387-388, :913-916, :938-955}). An enterprise address is
+   * 29 bytes too, so the length alone does not tell them apart. The verdict reader refuses such a
+   * key ({@link #isAccountAddressHeader}); the other readers take any 29 bytes, as before.
    */
   private static GovAction.TreasuryWithdrawals decodeTreasuryWithdrawals(
       CborReader r, Rules rules) {
@@ -742,6 +761,12 @@ public final class Governance {
         () -> {
           byte[] acct =
               ConwayCbor.readHash(r, 29, "treasury withdrawal reward_account"); // reward_account
+          if (rules.verdict() && !isAccountAddressHeader(acct[0])) {
+            throw new TxFieldRefused(
+                "treasury withdrawal reward_account must be an account address (header e0, e1, f0"
+                    + " or f1), got header "
+                    + HexFormat.of().toHexDigits(acct[0]));
+          }
           if (!seen.add(HexFormat.of().formatHex(acct))) {
             throw new IllegalStateException(
                 "duplicate reward account in treasury withdrawals map (Conway maps enforce no"
