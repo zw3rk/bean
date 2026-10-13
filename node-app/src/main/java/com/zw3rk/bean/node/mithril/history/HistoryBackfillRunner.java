@@ -228,8 +228,17 @@ public final class HistoryBackfillRunner {
 
       // OQ-1a: reconstruct and compare byte-exact, every chunk (not only Byron).
       mark = timers.start();
+      // A certified chunk with no block (a skipped chunk) is the empty-file trio: 0-byte .chunk
+      // and .secondary and a sealed all-empty .primary, as IncrementalTrioDigester.extend builds
+      // it. reconstruct refuses an empty list, so build that trio directly; the same byte-exact
+      // comparison still applies.
       ImmutableFileReconstructor.Trio reconstructed =
-          ImmutableFileReconstructor.reconstruct(forReconstruct, chunkInfo, true);
+          forReconstruct.isEmpty()
+              ? new ImmutableFileReconstructor.Trio(
+                  new byte[0],
+                  ImmutableFileReconstructor.primaryBytes(List.of(), chunkInfo, true),
+                  new byte[0])
+              : ImmutableFileReconstructor.reconstruct(forReconstruct, chunkInfo, true);
       requireByteExact(chunkNo, "chunk", chunkBytes, reconstructed.chunk());
       requireByteExact(chunkNo, "primary", primaryBytes, reconstructed.primary());
       requireByteExact(chunkNo, "secondary", secondaryBytes, reconstructed.secondary());
