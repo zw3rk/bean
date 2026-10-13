@@ -226,10 +226,32 @@ public final class TxPartGrammar {
   }
 
   /**
+   * The decoder version from which a map decoded by {@code decodeIntMap} may not repeat a key:
+   * Conway's {@code eraProtVerLow} ({@code Internal/Definition/Era.hs:132}; the gate is {@code
+   * ifDecoderVersionAtLeast (natVersion @9)}, {@code Decoding/Decoder.hs:852-859} at {@code
+   * a8202cd7f3}).
+   */
+  private static final int DISTINCT_MAP_KEYS_VERSION = 9;
+
+  /**
    * The verbatim values of a block's {@code auxiliary_data_set} segment ({@code {index =>
    * auxiliary_data}}), keyed by transaction index in segment order, each one ending where
    * upstream's decoder at {@code decoderVersion} ends it. A key must be an unsigned integer that
    * fits an {@code int}.
+   *
+   * <p>From decoder version 9 an index may appear once. The body decoder reads the segment as an
+   * {@code IntMap} before it looks at any index ({@code auxDataMap <- decCBOR}, {@code
+   * Alonzo/BlockBody/Internal.hs:226-228} at {@code a8202cd7f3}; {@code DecCBOR (IntMap v)} is
+   * {@code decodeIntMap}, {@code Decoding/DecCBOR.hs:477-478}), and {@code decodeIntMap} fails when
+   * the map it built is smaller than the number of pairs it read ({@code
+   * Decoding/Decoder.hs:848-868}, the failure at {@code :1046-1051}). Below version 9 it is {@code
+   * IntMap.fromList} ({@code :860}): the last pair of an index wins. Neither asks for sorted keys.
+   * The tag the relays run, {@code cardano-ledger-conway-1.22.1.0}, has the same rule ({@code
+   * Decoding/Decoder.hs:823-843, :1021-1026}).
+   *
+   * <p>The gate is on the version the caller passes. bean reads every Shelley-family body before
+   * Dijkstra at version 9 ({@link #decoderVersionOfBlockArm}), so a Shelley-to-Babbage body is held
+   * to the Conway rule here, where upstream reads it at 2 to 8 and keeps the last pair.
    */
   public static Map<Integer, byte[]> auxiliaryDataSet(byte[] segment, int decoderVersion) {
     CborReader r = reader(segment);
@@ -245,7 +267,14 @@ public final class TxPartGrammar {
       }
       long start = r.position();
       read(r, Part.AUXILIARY_DATA, decoderVersion);
-      out.put((int) key, Arrays.copyOfRange(segment, (int) start, (int) r.position()));
+      byte[] earlier =
+          out.put((int) key, Arrays.copyOfRange(segment, (int) start, (int) r.position()));
+      if (earlier != null && decoderVersion >= DISTINCT_MAP_KEYS_VERSION) {
+        throw new CborException(
+            "auxiliary_data_set repeats transaction index "
+                + key
+                + ": from decoder version 9 a repeated key fails the decode (decodeIntMap)");
+      }
     }
     return out;
   }
