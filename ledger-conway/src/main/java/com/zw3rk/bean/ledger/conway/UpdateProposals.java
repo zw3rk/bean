@@ -69,12 +69,13 @@ import java.util.TreeMap;
  *
  * The value <em>CBOR type</em> of a given key is identical across every era in which the key is
  * present, so this decoder is era-agnostic: {@link #classify(int)} maps each key to its type from
- * the union of the three encoders. Coins and other scalars are {@code uint}; {@code a0}/{@code
- * rho}/{@code tau}/{@code d} are {@code unit_interval}/{@code nonnegative_interval} ({@code
- * #6.30([num, den])}); {@code protocol_version} is {@code [major, minor]}; {@code extra_entropy} is
- * the {@code nonce} ({@code [0] // [1, bstr]}); and the structured values ({@code cost_models},
- * {@code ex_unit_prices}, {@code ex_units}) are read by their types, so a value the Haskell decoder
- * fails is refused, and then captured verbatim rather than modelled here.
+ * the union of the three encoders, and refuses a key of none of them. Coins and other scalars are
+ * {@code uint}; {@code a0}/{@code rho}/{@code tau}/{@code d} are {@code unit_interval}/{@code
+ * nonnegative_interval} ({@code #6.30([num, den])}); {@code protocol_version} is {@code [major,
+ * minor]}; {@code extra_entropy} is the {@code nonce} ({@code [0] // [1, bstr]}); and the
+ * structured values ({@code cost_models}, {@code ex_unit_prices}, {@code ex_units}) are read by
+ * their types, so a value the Haskell decoder fails is refused, and then captured verbatim rather
+ * than modelled here.
  *
  * <p><b>Whole-value equality (task T5.4-C).</b> Every {@link ParamValue} keeps its value's
  * <em>verbatim</em> CBOR bytes, and each {@link ParamsUpdate} keeps the verbatim bytes of the whole
@@ -250,11 +251,10 @@ public final class UpdateProposals {
 
     /**
      * A structured value captured verbatim (not further modelled here): {@code cost_models} (18),
-     * {@code ex_unit_prices} (19), {@code max_tx_ex_units} (20), {@code max_block_ex_units} (21) —
-     * and any unrecognised key. The four named values are read by their types before they are
-     * captured ({@code readLegacyCostModels}, {@code readRecordOfTwoHeader}); the value of an
-     * unrecognised key is any one item. The bytes remain available for the whole-value tally and
-     * for a later, dedicated decode.
+     * {@code ex_unit_prices} (19), {@code max_tx_ex_units} (20), {@code max_block_ex_units} (21).
+     * Each is read by its type before it is captured ({@code readLegacyCostModels}, {@code
+     * readRecordOfTwoHeader}). The bytes remain available for the whole-value tally and for a
+     * later, dedicated decode.
      */
     record Structured(byte[] raw) implements ParamValue {
       public Structured {
@@ -336,6 +336,9 @@ public final class UpdateProposals {
    * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Coders.hs:545-572, :634-640}).
    * That fails the decode of the transaction, so the update is refused here and the later value is
    * not kept.
+   *
+   * <p>No key may be one that no era gives a parameter: {@link #classify(int)} refuses it, and with
+   * it the update.
    */
   public static ParamsUpdate decodeParamsUpdate(byte[] whole) {
     CborReader r = new CborReader(MemorySegment.ofArray(whole));
@@ -397,10 +400,6 @@ public final class UpdateProposals {
         StrictCborReader strict = new StrictCborReader(r);
         strict.readUInt63(); // memory
         strict.readUInt63(); // steps
-        yield new ParamValue.Structured(r.copyBytes(start, r.position()));
-      }
-      case STRUCTURED -> {
-        r.skipValue(); // a key of no era's encoder: kept verbatim
         yield new ParamValue.Structured(r.copyBytes(start, r.position()));
       }
     };
@@ -719,15 +718,29 @@ public final class UpdateProposals {
     NONCE,
     COST_MODELS,
     PRICES,
-    EX_UNITS,
-    STRUCTURED
+    EX_UNITS
   }
 
   /**
    * Classify a {@code protocol_param_update} integer key by its value's CBOR type, from the union
    * of the Shelley/Alonzo/Babbage encoders (a key's value type is identical across the eras in
-   * which it appears). Keys outside {@code 0..24} — none is emitted by any era encoder — fall back
-   * to {@link Kind#STRUCTURED} so their bytes are still captured verbatim.
+   * which it appears).
+   *
+   * <p>A key outside {@code 0..24} is a parameter of no era and is refused. Below decoder version
+   * 12 {@code SparseKeyed} picks the field of a key with {@code updateField}, which is {@code
+   * invalidField k} for a key that is not among the era's parameters ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Core/PParams.hs:262-267, :278-288} at {@code
+   * a8202cd7f3}). The decoder of that field is {@code Invalid k}, the decoder error {@code
+   * invalidKey k} ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Coders.hs:158-160, :524,
+   * :565-572}, {@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Plain.hs:95-98}), so the
+   * decode of the transaction fails, whatever the value of the key and whatever the other keys of
+   * the map are. The same at {@code cardano-ledger-conway-1.22.1.0} ({@code
+   * Core/PParams.hs:245-264} over the same lines of {@code Coders.hs} and {@code Plain.hs}).
+   *
+   * <p>The keys are those of the union of the eras, not of the era of the body: a key of {@code
+   * 0..24} that the era of the body does not have (15 after Mary, 12 and 13 in Babbage, 17 to 24
+   * before Alonzo) is still classified here.
    */
   private static Kind classify(int key) {
     return switch (key) {
@@ -742,7 +755,9 @@ public final class UpdateProposals {
       case 18 -> Kind.COST_MODELS;
       case 19 -> Kind.PRICES; // ex_unit_prices
       case 20, 21 -> Kind.EX_UNITS; // max_tx_ex_units, max_block_ex_units
-      default -> Kind.STRUCTURED;
+      default ->
+          throw new CborException(
+              "protocol_param_update key " + key + " is not a parameter of any pre-Conway era");
     };
   }
 }
