@@ -176,9 +176,21 @@ final class TypedFieldBlockPathSitesTest {
           bodyPair(
               "treasury withdrawal reward account of " + n,
               "-",
-              proposal(treasury(h(29)), GOOD_ANCHOR),
-              proposal(treasury(h(n)), GOOD_ANCHOR)));
+              proposal(treasury(rewardAccountOf(29)), GOOD_ANCHOR),
+              proposal(treasury(rewardAccountOf(n)), GOOD_ANCHOR)));
     }
+  }
+
+  /**
+   * A byte string of {@code n} bytes that starts with the header {@code e1} of a reward account
+   * (when it has a first byte), so the pair above differs in its size alone.
+   */
+  private static byte[] rewardAccountOf(int n) {
+    byte[] account = filled(n, 0x1c);
+    if (n > 0) {
+      account[0] = (byte) 0xe1;
+    }
+    return bstr(account);
   }
 
   private static byte[] treasury(byte[] account) {
