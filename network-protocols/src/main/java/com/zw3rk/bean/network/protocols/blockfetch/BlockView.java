@@ -211,7 +211,11 @@ public record BlockView(
     if (r.peekMajorType() == 6) { // optional tag-24 wrapper (Serialised form)
       r = new CborReader(r.readCborInCbor());
     }
-    r.readArrayHeader(); // cardanoBlock = [eraIdx, eraBlock]
+    // cardanoBlock = [eraIdx, eraBlock]: the consensus HFC decodeNS reads exactly a definite pair
+    // (decodeListLenOf 2; ouroboros-consensus, not in either ledger tree), so any other framing is
+    // refused here rather than ignored.
+    long pair = r.readArrayHeader();
+    requireArity(pair == 2, pair, "era wrapper");
     // D-REFTYPE: upstream decodeNS reads the era with decodeWord8 (fails above 255). Checked
     // before narrowing, so 0x1_0000_0006 no longer dispatches as Conway; an unknown small era
     // still yields the skip sentinel.
@@ -280,6 +284,10 @@ public record BlockView(
     // extra Dijkstra body segments (announced_eb, certificate) are kept verbatim so
     // computedBodyHash
     // — Blake2b256(‖ Blake2b256(segᵢ)) over ALL segments — matches the header's committed hash.
+    if (r.hasRemaining()) {
+      // The message is decoded whole (decodeFull): bytes after the block are an error.
+      throw new CborException("block: trailing bytes after the era-tagged block");
+    }
     BlockHeader header = BlockHeader.of(typedHeader, headerEra);
     return new BlockView(era, header, headerCbor, segments, blockBytes);
   }
