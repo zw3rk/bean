@@ -150,6 +150,39 @@ final class Regression_t7_dormant_epochs_extend_drep_expiry {
   }
 
   /**
+   * The rule of the bootstrap phase, which the provider selects by the protocol major in force: in
+   * version 9 a {@code reg_drep} sets {@code epoch + dRepActivity} and leaves the counter out
+   * ({@code computeDRepExpiryVersioned}, {@code Rules/GovCert.hs:286-292} [289-295]). Registered in
+   * epoch 10 with the counter at 1, the DRep expires after 15, not 14; the four dormant epochs the
+   * next proposal adds make it 19, one epoch more than in version 10.
+   */
+  @Test
+  void inProtocolVersionNineARegistrationLeavesTheCounterOut() {
+    ProjectionGovernanceChain chain =
+        ProjectionGovernanceChain.conwayFrom(CONWAY_FROM, DREP_ACTIVITY);
+    crossQuietBoundaries(chain, CONWAY_FROM, CONWAY_FROM);
+    chain.txUnder(
+        9,
+        CONWAY_FROM,
+        Governance.TxGovernance.EMPTY,
+        drepRegistration(SILENT_DREP),
+        voteDelegation(SILENT_STAKER, credentialed(SILENT_DREP)));
+    crossQuietBoundaries(chain, CONWAY_FROM + 1, TABLED_IN);
+
+    GovActionId action = tabledWithAYes(chain);
+    crossBoundaries(chain, TABLED_IN + 1, 18L);
+    chain.tx(18L, drepVotes(action, Map.of(YES_DREP, Vote.YES))); // keeps the Yes DRep past 20
+    crossBoundaries(chain, 19L, 20L);
+    assertEquals(
+        rational(YES_STAKE, YES_STAKE + SILENT_STAKE),
+        chain.drepRatio(action, ledgerAt(20L)),
+        "15 + 4 = 19: counted for completed epoch 19, where version 10's 18 is left out");
+
+    crossBoundaries(chain, 21L, 21L);
+    assertEquals(rational(1L, 1L), chain.drepRatio(action, ledgerAt(21L)), "left out after 19");
+  }
+
+  /**
    * The valid neighbour: while a proposal is live no epoch is dormant, so a later proposal extends
    * nothing and the silent DRep is left out after its own expiry, 15.
    */

@@ -106,6 +106,24 @@ final class ProjectionGovernanceChain {
     return txId;
   }
 
+  /** {@link #tx(long, Governance.TxGovernance, byte[]...)} under protocol major {@code major}. */
+  byte[] txUnder(
+      int major, long epoch, Governance.TxGovernance governance, byte[]... certificates) {
+    byte[] txId = bytes(32, nextTx++);
+    byte[] body = body(certificates);
+    state =
+        state.apply(
+            txId,
+            governance,
+            DelegationCerts.fromTxBody(body),
+            LedgerStateEventProjection.fromBody(body, true),
+            epoch,
+            drepActivity,
+            GOV_ACTION_LIFETIME,
+            major);
+    return txId;
+  }
+
   /** Table one info action in {@code epoch}; returns its id. */
   GovActionId table(long epoch, Credential returnAccount) {
     return new GovActionId(tx(epoch, proposals(new GovAction.InfoAction(), returnAccount)), 0);
