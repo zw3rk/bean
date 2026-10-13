@@ -49,6 +49,8 @@ final class Regression_ws39_l1_sigma_major_rollback {
   /** S → D1 at block 10, S → D2 at block 20 (PV9 keeps S in D1), the crossing after block 20. */
   private static LedgerState crossedAfterBlock20() {
     LedgerState ledger = new LedgerState();
+    // D1 and D2 are registered DReps: the crossing below names both.
+    ledger.seedDRepDeposits(Map.of(D1, 500_000_000L, D2, 500_000_000L));
     ledger.enableJournal(10);
     block(ledger, P10, move(STAKER, D1));
     block(ledger, P20, move(STAKER, D2));

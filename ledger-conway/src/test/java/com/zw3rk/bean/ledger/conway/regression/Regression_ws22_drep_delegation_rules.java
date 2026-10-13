@@ -103,6 +103,8 @@ final class Regression_ws22_drep_delegation_rules {
   void theSigmaIndexMatchesTheBootstrapAndTheMigration() {
     LedgerState ledger = new LedgerState();
     ledger.setDRepDelegationProtocolMajor(9, Set.of());
+    // D1 and D2 are registered DReps, as in pv9UnregOfTheOldDRepClearsTheMovedStaker above.
+    ledger.seedDRepDeposits(java.util.Map.of(D1, 500_000_000L, D2, 500_000_000L));
     ledger.seedDRepDelegators(java.util.Map.of(D1, Set.of(STAKER)));
     ledger.applyStakeCerts(move(STAKER, D2));
     assertEquals(Set.of(STAKER), ledger.delegatorsOf(D1), "PV9 insert leaves D1");
