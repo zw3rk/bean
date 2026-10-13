@@ -336,7 +336,7 @@ final class BootstrapWitnessMempoolTest {
   }
 
   @Test
-  void defaultOffPreservesLegacyBootstrapAcceptance() {
+  void gateOffStillRequiresTheBootstrapWitnessOfAByronInput() {
     DecodedSpend spend = validSpend();
     byte[] txId = spend.transaction().txId();
     WitnessSet.BootstrapWitness.Valid witness = witness(SEED_A, CHAIN_A, ATTRIBUTES, txId);
@@ -344,7 +344,12 @@ final class BootstrapWitnessMempoolTest {
         Addresses.decodePaymentAddress(bootstrapAddress(witness.addressRoot(), ATTRIBUTES));
     Mempool mempool = new Mempool(bootstrapBase(address), null, 1, 1 << 20);
 
-    assertTrue(mempool.add(tx(spend, List.of())), "the owner gate is default-off");
+    assertFalse(
+        mempool.add(tx(spend, List.of())),
+        "C2: the owner gate is default-off, and a Byron input still needs its bootstrap witness");
+    assertTrue(
+        mempool.add(tx(spend, List.of(witness))),
+        "the witnessed spend is admitted with the gate off");
   }
 
   private static Mempool.Tx tx(

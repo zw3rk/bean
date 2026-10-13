@@ -65,8 +65,10 @@ final class WitnessValidator {
   // result leaves it false and the per-tx path runs as before (see requireWitnesses).
   private boolean vkeyWitnessesPreVerified = false;
 
-  // ADR-04 owner gate. Bootstrap witnesses and discriminated Byron addresses are always decoded,
-  // but they affect acceptance only when the node explicitly enables this gate.
+  // ADR-04 owner gate. Bootstrap witnesses and discriminated Byron addresses are always decoded.
+  // The witness a Byron input needs to be spent is always required (requireByronInputWitnesses,
+  // C2); the rest of the bootstrap family affects acceptance only when the node explicitly enables
+  // this gate.
   private boolean bootstrapWitnessEnforce = false;
 
   /**
@@ -103,10 +105,9 @@ final class WitnessValidator {
    * over the tx id. Every key-locked <em>spendable</em> input — {@code inputs ∪ collateral}, see
    * {@link #spendableInputs}, independent of {@code spentInputs} — and every explicit
    * required_signer must have a matching witness ({@code Blake2b-224(vkey)} == the key-hash). Every
-   * script-locked spent input whose
-   * script is a native script provided in the witness set must have that script satisfied (by the
-   * signers and the validity interval); script-locked inputs without a matching native script
-   * (Plutus or reference scripts) are deferred, not rejected.
+   * script-locked spent input whose script is a native script provided in the witness set must have
+   * that script satisfied (by the signers and the validity interval); script-locked inputs without
+   * a matching native script (Plutus or reference scripts) are deferred, not rejected.
    */
   void requireWitnesses(
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
@@ -213,10 +214,14 @@ final class WitnessValidator {
    * Enforce cardano-ledger's Shelley bootstrap-witness rules when the ADR-04 owner gate is on. The
    * root binds the vkey, chain code, and exact address attributes; the signature binds the witness
    * to the exact transaction-body hash.
+   *
+   * <p>With the gate off, the one rule of the family that authorizes a spend still binds: {@link
+   * #requireByronInputWitnesses}.
    */
   private Set<String> requireBootstrapWitnesses(
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
     if (!bootstrapWitnessEnforce) {
+      requireByronInputWitnesses(tx, witnessSet, spentInputs);
       return Set.of();
     }
     if (witnessSet.bootstrapWitnessesPresent() && witnessSet.bootstrapWitnesses().isEmpty()) {
@@ -285,6 +290,57 @@ final class WitnessValidator {
       }
     }
     return Set.copyOf(witnessesByRoot.keySet());
+  }
+
+  /**
+   * C2: every spendable input at a Byron (bootstrap) address needs a bootstrap witness that
+   * rebuilds that address's root and signs this transaction body. This holds with the ADR-04 owner
+   * gate off, because it is what authorizes the spend: a Byron output has no Shelley payment
+   * credential, so the key loop in {@link #requireWitnesses} asks it for nothing.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}: {@code getShelleyWitsVKeyNeededNoGov} adds {@code
+   * bootstrapKeyHash bootAddr} (the address root) to the needed key hashes for each spendable input
+   * at a bootstrap address ({@code eras/shelley/impl/src/Cardano/Ledger/Shelley/UTxO.hs:224-225}),
+   * {@code validateNeededWitnesses} requires each needed hash among {@code keyHashWitnessesTxWits},
+   * which holds {@code bootstrapWitKeyHash} of every bootstrap witness ({@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxow.hs:423-434}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Core.hs:542-548}), and {@code validateVerifiedWits}
+   * refuses a bootstrap witness whose signature does not verify ({@code Utxow.hs:402-418}).
+   *
+   * <p>Only that much. A transaction that spends no Byron input is not looked at, and the rest of
+   * the family stays behind the gate: the empty key-2 set, a malformed witness, a witness nothing
+   * needs, the address type and network of the input, and an input whose retained address is
+   * malformed or unknown. Equal roots collapse to the later witness, as under the gate.
+   */
+  private void requireByronInputWitnesses(
+      Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spendable) {
+    Map<String, WitnessSet.BootstrapWitness.Valid> witnessesByRoot = null;
+    for (Transaction.Input input : spendable) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry == null
+          || !(entry.paymentAddress() instanceof Addresses.PaymentAddress.Bootstrap bootstrap)) {
+        continue;
+      }
+      if (witnessesByRoot == null) {
+        witnessesByRoot = new HashMap<>();
+        for (WitnessSet.BootstrapWitness witness : witnessSet.bootstrapWitnesses()) {
+          if (witness instanceof WitnessSet.BootstrapWitness.Valid valid) {
+            witnessesByRoot.put(HEX.formatHex(valid.addressRoot()), valid);
+          }
+        }
+      }
+      String root = HEX.formatHex(bootstrap.root());
+      WitnessSet.BootstrapWitness.Valid witness = witnessesByRoot.get(root);
+      if (witness == null) {
+        throw new ValidationException(
+            "missing bootstrap witness for root " + root + " and input " + input);
+      }
+      if (witness.vkey().length != 32
+          || witness.signature().length != 64
+          || !witness.verifySignature(tx.txId())) {
+        throw new ValidationException("invalid bootstrap witness signature in tx " + id(tx));
+      }
+    }
   }
 
   /**
@@ -529,8 +585,8 @@ final class WitnessValidator {
    *       missing-witness verdict to UTXOW, so this predicate must NOT fail closed on it.
    *   <li>Native scripts contribute nothing (they are not Plutus), and a future PlutusV4 must not
    *       either — hence the explicit language filter rather than "any Plutus script". Today a
-   *       V4-bearing or Plutus-guard Dijkstra witness set fails Conway typing and the transaction is
-   *       deferred before any withdrawal rule runs ({@code
+   *       V4-bearing or Plutus-guard Dijkstra witness set fails Conway typing and the transaction
+   *       is deferred before any withdrawal rule runs ({@code
    *       DijkstraLedgerValidator.requireTypedWitnessSet}), so no V4 path can reach here yet.
    *       <b>Marker:</b> when guard typing lands, a Plutus guard script becomes a seventh needed
    *       purpose and must be added to {@link #neededScriptHashes}, or this predicate acquires a

@@ -259,15 +259,23 @@ final class BlockValidatorBootstrapWitnessTest {
   }
 
   @Test
-  void defaultOffPreservesLegacyFollowAcceptance() {
+  void gateOffStillRequiresTheBootstrapWitnessOfAFollowedByronInput() {
     DecodedSpend spend = spend(INPUT, null);
     byte[] txId = spend.transaction().txId();
     WitnessSet.BootstrapWitness.Valid witness = witness(SEED_A, CHAIN_A, txId);
     Addresses.PaymentAddress address =
         Addresses.decodePaymentAddress(bootstrapAddress(witness.addressRoot()));
-    BlockValidator validator = new BlockValidator(bootstrapBase(address), null, 1, true);
+    BlockValidator rejecting = new BlockValidator(bootstrapBase(address), null, 1, true);
 
-    assertTrue(validator.check(10, body(spend, List.of())), "the owner gate is default-off");
+    assertThrows(
+        ValidationException.class,
+        () -> rejecting.check(10, body(spend, List.of())),
+        "C2: the owner gate is default-off, and a Byron input still needs its bootstrap witness");
+
+    BlockValidator accepting = new BlockValidator(bootstrapBase(address), null, 1, true);
+    assertTrue(
+        accepting.check(10, body(spend, List.of(witness))),
+        "the witnessed spend is followed with the gate off");
   }
 
   @Test
