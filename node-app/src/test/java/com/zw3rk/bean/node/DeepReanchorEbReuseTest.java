@@ -104,7 +104,13 @@ final class DeepReanchorEbReuseTest {
             List.of());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            2,
+            111,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     folded.applyBlock(new LedgerPoint(100, announcer.headerHash()), announcer.block());
     folded.applyBlock(new LedgerPoint(111, certRb.headerHash()), certRb.block());
     assertEquals(List.of(2), rec.closureSizes, "live fold applied the whole closure once");
@@ -194,7 +200,13 @@ final class DeepReanchorEbReuseTest {
             List.of());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            2,
+            111,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     folded.applyBlock(new LedgerPoint(100, announcer.headerHash()), announcer.block());
     folded.applyBlock(new LedgerPoint(111, certRb.headerHash()), certRb.block());
     LedgerPoint base = new LedgerPoint(50, filled(32, 0x50));
