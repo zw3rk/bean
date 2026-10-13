@@ -23,6 +23,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Sha3;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.GenesisDelegations;
 import com.zw3rk.bean.ledger.conway.HardForkPParams;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
@@ -88,8 +89,15 @@ final class LedgerAccountingGenesisSeed {
   record ShelleyParams(
       long maxLovelaceSupply, long epochLength, long slotCoeffInverse, RewardParams rewardParams) {}
 
-  /** Shelley UPEC configuration required by the pre-Conway parameter-update fold. */
-  record PreConwayConfig(long securityParam, Ratio activeSlotCoeff, long updateQuorum) {}
+  /**
+   * Shelley UPEC configuration required by the pre-Conway parameter-update fold: the quorum, the
+   * stability window's terms and the genesis delegations an update is judged against.
+   */
+  record PreConwayConfig(
+      long securityParam,
+      Ratio activeSlotCoeff,
+      long updateQuorum,
+      GenesisDelegations genesisDelegations) {}
 
   /** Exact constitutional-committee seed carried by the Conway genesis document. */
   record ConwayGovernance(Map<Credential, Long> committeeMembers, Ratio committeeThreshold) {
@@ -193,6 +201,16 @@ final class LedgerAccountingGenesisSeed {
   /**
    * The Shelley UPEC configuration. A non-positive {@code updateQuorum} fails closed here, as it
    * does in the checkpoint decoder: the tally it guards would be met by any single proposal.
+   *
+   * <p>The genesis delegations are the {@code genDelegs} block: {@code sgGenDelegs :: Map (KeyHash
+   * GenesisRole) GenDelegPair} ({@code eras/shelley/impl/src/Cardano/Ledger/Shelley/Genesis.hs:320,
+   * :510} at {@code a8202cd7f3}; {@code :224, :407} at {@code cardano-ledger-conway-1.22.1.0}),
+   * each pair an object of {@code "delegate"} and {@code "vrf"} ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Hashes.hs:261-266}; {@code :294-299}), which the
+   * first Shelley state takes as {@code dsGenDelegs} ({@code
+   * Shelley/API/ByronTranslation.hs:134-135, :179}, both). A key or a hash that is not hexadecimal
+   * of its size is refused. Upstream the block is required; a genesis without it is read here as
+   * one with no genesis key, under which no update is ever collected.
    */
   static PreConwayConfig parsePreConwayConfig(String shelleyJson) {
     Map<String, Object> genesis = asObject(JsonParser.parse(shelleyJson), "shelley-genesis");
@@ -203,7 +221,40 @@ final class LedgerAccountingGenesisSeed {
       throw new IllegalArgumentException(
           "shelley-genesis: updateQuorum must be positive: " + updateQuorum);
     }
-    return new PreConwayConfig(securityParam, activeSlotCoeff, updateQuorum);
+    return new PreConwayConfig(
+        securityParam, activeSlotCoeff, updateQuorum, genesisDelegations(genesis));
+  }
+
+  /** The {@code genDelegs} of a Shelley genesis: see {@link #parsePreConwayConfig}. */
+  private static GenesisDelegations genesisDelegations(Map<String, Object> genesis) {
+    Object block = genesis.get("genDelegs");
+    if (block == null) {
+      return GenesisDelegations.NONE;
+    }
+    Map<String, GenesisDelegations.Delegate> delegates = new LinkedHashMap<>();
+    try {
+      asObject(block, "shelley-genesis field 'genDelegs'")
+          .forEach(
+              (genesisKey, value) -> {
+                Map<String, Object> pair =
+                    asObject(value, "shelley-genesis genDelegs['" + genesisKey + "']");
+                delegates.put(
+                    genesisKey,
+                    new GenesisDelegations.Delegate(
+                        hashText(pair, "delegate"), hashText(pair, "vrf")));
+              });
+      return GenesisDelegations.of(delegates);
+    } catch (IllegalArgumentException malformed) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: malformed genDelegs: " + malformed.getMessage(), malformed);
+    }
+  }
+
+  private static String hashText(Map<String, Object> pair, String key) {
+    if (require(pair, key) instanceof String text) {
+      return text;
+    }
+    throw new IllegalArgumentException("genesis: expected a string for '" + key + "'");
   }
 
   static HardForkPParams.AlonzoGenesisParams alonzoGenesisParams(String alonzoJson) {
@@ -538,6 +589,7 @@ final class LedgerAccountingGenesisSeed {
             preConwayConfig.securityParam(),
             preConwayConfig.activeSlotCoeff(),
             preConwayConfig.updateQuorum(),
+            preConwayConfig.genesisDelegations(),
             alonzo,
             conway,
             epochSchedule);

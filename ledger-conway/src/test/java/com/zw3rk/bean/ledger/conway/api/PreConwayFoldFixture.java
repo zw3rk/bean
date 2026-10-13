@@ -25,10 +25,7 @@ import com.zw3rk.bean.ledger.conway.UpdateProposals.Update;
 /**
  * Test fixture: the accounting provider's pre-Conway fold of a network that names its genesis keys,
  * and the fold of an update those keys' delegates signed. The api-package half of {@link
- * PreConwayStateFixture}, with the same genesis keys and delegates.
- *
- * <p>The fold does not read the genesis keys yet (defect T6): the tests name them here so that they
- * keep folding the same updates once it judges an update by them.
+ * PreConwayStateFixture}, with the same genesis keys, delegates and signatures.
  */
 final class PreConwayFoldFixture {
 
@@ -44,14 +41,12 @@ final class PreConwayFoldFixture {
       ConwayGenesisParams conwayParams,
       LedgerAccountingPreConwayState.EpochSchedule epochSchedule,
       String... genesisKeys) {
-    if (genesisKeys.length > PreConwayStateFixture.MAX_GENESIS_KEYS) {
-      throw new IllegalArgumentException("too many genesis keys");
-    }
     return LedgerAccountingPreConwayState.seed(
         shelleyArray,
         securityParam,
         activeSlotCoeff,
         updateQuorum,
+        PreConwayStateFixture.delegations(genesisKeys),
         alonzoParams,
         conwayParams,
         epochSchedule);
@@ -63,6 +58,6 @@ final class PreConwayFoldFixture {
    */
   static void collect(
       LedgerAccountingPreConwayState fold, Update update, long blockSlot, long currentEpoch) {
-    fold.collect(update, blockSlot, currentEpoch);
+    fold.collect(update, PreConwayStateFixture.signedByEveryDelegate(), blockSlot, currentEpoch);
   }
 }

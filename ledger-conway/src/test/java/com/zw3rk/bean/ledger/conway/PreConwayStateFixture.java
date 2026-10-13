@@ -27,10 +27,8 @@ import java.util.Map;
  * <p>For the tests of the routing, the tally and the codec of {@link PreConwayUpdateState}, which
  * fold synthetic {@link Update}s and are not about who signed them. They say which keys are the
  * genesis keys of their network; this fixture gives genesis key {@code i} the signing key number
- * {@code FIRST_DELEGATE + i} of {@link GenesisKeysFixture} as its delegate.
- *
- * <p>The state does not read the genesis keys yet (defect T6): the tests name them here so that
- * they keep folding the same updates once it judges an update by them.
+ * {@code FIRST_DELEGATE + i} of {@link GenesisKeysFixture} as its delegate, and has all of them
+ * sign the transaction of every update it folds.
  */
 public final class PreConwayStateFixture {
 
@@ -42,13 +40,25 @@ public final class PreConwayStateFixture {
 
   private PreConwayStateFixture() {}
 
-  /** {@link PreConwayUpdateState#initial} for a network whose genesis keys are these. */
-  public static PreConwayUpdateState initial(
-      long securityParam, Ratio activeSlotCoeff, long updateQuorum, String... genesisKeys) {
+  /** The genesis delegations of {@code genesisKeys}, the {@code i}th to delegate number i. */
+  public static GenesisDelegations delegations(String... genesisKeys) {
     if (genesisKeys.length > MAX_GENESIS_KEYS) {
       throw new IllegalArgumentException("at most " + MAX_GENESIS_KEYS + " genesis keys");
     }
-    return PreConwayUpdateState.initial(securityParam, activeSlotCoeff, updateQuorum);
+    return GenesisAuthorityFixture.delegations(FIRST_DELEGATE, genesisKeys);
+  }
+
+  /** The witnesses of a transaction every delegate of the fixture signed. */
+  public static GenesisDelegations.Witnesses signedByEveryDelegate() {
+    return GenesisAuthorityFixture.signedByKeys(
+        FIRST_DELEGATE, FIRST_DELEGATE + MAX_GENESIS_KEYS - 1);
+  }
+
+  /** {@link PreConwayUpdateState#initial} for a network whose genesis keys are these. */
+  public static PreConwayUpdateState initial(
+      long securityParam, Ratio activeSlotCoeff, long updateQuorum, String... genesisKeys) {
+    return PreConwayUpdateState.initial(
+        securityParam, activeSlotCoeff, updateQuorum, delegations(genesisKeys));
   }
 
   /** {@link PreConwayUpdateState#restore} of a state that names no genesis key. */
@@ -57,7 +67,8 @@ public final class PreConwayStateFixture {
       long updateQuorum,
       Map<String, ParamsUpdate> proposals,
       Map<String, ParamsUpdate> futureProposals) {
-    return PreConwayUpdateState.restore(stabilityWindow, updateQuorum, proposals, futureProposals);
+    return PreConwayUpdateState.restore(
+        stabilityWindow, updateQuorum, proposals, futureProposals, GenesisDelegations.NONE);
   }
 
   /**
@@ -70,6 +81,7 @@ public final class PreConwayStateFixture {
       long blockSlot,
       long currentEpoch,
       long firstSlotNextEpoch) {
-    return state.collect(update, blockSlot, currentEpoch, firstSlotNextEpoch);
+    return state.collect(
+        update, signedByEveryDelegate(), blockSlot, currentEpoch, firstSlotNextEpoch);
   }
 }

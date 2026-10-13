@@ -333,8 +333,8 @@ public final class UpdateProposals {
    * Decoding/DecCBOR.hs:547-553}, {@code Decoding/Decoder.hs:358-363}). Any other key fails the
    * decode of the transaction. This is the length of the key only: that it is one of the genesis
    * keys ({@code Shelley/Rules/Ppup.hs:163-168}) and that its delegate signed the transaction
-   * ({@code Shelley/UTxO.hs:188-201}) is not decided here, and {@link PreConwayUpdateState} does
-   * not decide it either.
+   * ({@code Shelley/UTxO.hs:188-201}) is not decided here. A decoded update is a claim, not a vote:
+   * {@link PreConwayUpdateState#collect} decides both before it stores a proposal.
    */
   private static Update decodeUpdate(CborReader r) {
     r.readArrayHeader(); // [ proposals, epoch ]

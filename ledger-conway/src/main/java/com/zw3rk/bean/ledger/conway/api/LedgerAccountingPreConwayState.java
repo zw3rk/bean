@@ -21,6 +21,7 @@ import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.Enact.PreConwayUpdateResult;
+import com.zw3rk.bean.ledger.conway.GenesisDelegations;
 import com.zw3rk.bean.ledger.conway.HardForkPParams;
 import com.zw3rk.bean.ledger.conway.HardForkPParams.AlonzoGenesisParams;
 import com.zw3rk.bean.ledger.conway.HardForkPParams.ConwayGenesisParams;
@@ -33,6 +34,7 @@ import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +48,15 @@ import java.util.Objects;
  * observed pre-Conway hard forks. Once the array reaches Conway shape, governance parameter changes
  * are owned by the provider's Conway accounting state.
  *
+ * <p>A proposal is accumulated only under the authority of the genesis delegations the state holds
+ * ({@link GenesisDelegations}, inside {@link PreConwayUpdateState}): the proposer is a genesis key
+ * and its current delegate signed the transaction. The delegations start as the {@code genDelegs}
+ * of the Shelley genesis and follow the chain's genesis-key delegation certificates.
+ *
+ * <p><b>Checkpoint format 3.</b> Format 1 held no genesis delegations, so a state restored from it
+ * could not judge an update; it is refused, and the fold starts again from genesis. No build wrote
+ * a format 2.
+ *
  * <p>The array remains in its current era shape throughout the walk: Shelley 18 slots, Alonzo 25,
  * Babbage 23, and Conway 30. Coins-per-UTxO remain in per-word units through Alonzo and undergo the
  * single division by eight in the Alonzo-to-Babbage translation.
@@ -53,8 +64,13 @@ import java.util.Objects;
 final class LedgerAccountingPreConwayState {
 
   private static final String MAGIC = "bean-accounting-pre-conway";
-  private static final int FORMAT_VERSION = 1;
+  private static final int FORMAT_VERSION = 3;
+
+  /** The format without genesis delegations: refused by {@link #decode}. */
+  private static final int FORMAT_WITHOUT_GENESIS_DELEGATIONS = 1;
+
   private static final int TOP_ARITY = 9;
+  private static final HexFormat HEX = HexFormat.of();
 
   private enum Shape {
     SHELLEY(2),
@@ -172,11 +188,13 @@ final class LedgerAccountingPreConwayState {
       long securityParam,
       Ratio activeSlotCoeff,
       long updateQuorum,
+      GenesisDelegations genesisDelegations,
       AlonzoGenesisParams alonzoParams,
       ConwayGenesisParams conwayParams,
       EpochSchedule epochSchedule) {
     PreConwayUpdateState state =
-        PreConwayUpdateState.initial(securityParam, activeSlotCoeff, updateQuorum);
+        PreConwayUpdateState.initial(
+            securityParam, activeSlotCoeff, updateQuorum, genesisDelegations);
     return new LedgerAccountingPreConwayState(
         state, shelleyArray, alonzoParams, conwayParams, epochSchedule);
   }
@@ -188,12 +206,49 @@ final class LedgerAccountingPreConwayState {
     }
   }
 
-  void collect(Update update, long blockSlot, long currentEpoch) {
+  /**
+   * The tick of a block at {@code blockSlot}: adopt every pending genesis delegation whose slot has
+   * come ({@link PreConwayUpdateState#adoptGenesisDelegations}). Run before the block's
+   * transactions.
+   */
+  void adoptGenesisDelegations(long blockSlot) {
+    if (arrayIsConway()) {
+      return;
+    }
+    updateState = updateState.adoptGenesisDelegations(blockSlot);
+  }
+
+  /**
+   * Fold the genesis-key delegation certificates of one transaction ({@link
+   * PreConwayUpdateState#delegateGenesisKeys}).
+   *
+   * @throws IllegalArgumentException if a certificate is not one the chain's rules accept
+   */
+  void delegateGenesisKeys(
+      List<GenesisDelegations.Certificate> certificates,
+      GenesisDelegations.Witnesses witnesses,
+      long blockSlot) {
+    if (arrayIsConway() || certificates.isEmpty()) {
+      return;
+    }
+    updateState = updateState.delegateGenesisKeys(certificates, witnesses, blockSlot);
+  }
+
+  /**
+   * Accumulate the update of one transaction ({@link PreConwayUpdateState#collect}).
+   *
+   * @param witnesses the witnesses of the transaction that carries the update
+   * @throws IllegalArgumentException if the update is not proposed by genesis keys whose delegates
+   *     signed the transaction, or targets the wrong epoch
+   */
+  void collect(
+      Update update, GenesisDelegations.Witnesses witnesses, long blockSlot, long currentEpoch) {
     if (arrayIsConway() || update.isEmpty()) {
       return;
     }
     long firstSlotNextEpoch = epochSchedule.firstSlot(Math.addExact(currentEpoch, 1L));
-    updateState = updateState.collect(update, blockSlot, currentEpoch, firstSlotNextEpoch);
+    updateState =
+        updateState.collect(update, witnesses, blockSlot, currentEpoch, firstSlotNextEpoch);
   }
 
   record BoundaryResult(boolean winnerApplied, boolean hardForkApplied, boolean conwayReached) {
@@ -263,7 +318,11 @@ final class LedgerAccountingPreConwayState {
    * <p>Proposal maps are sorted by genesis-key text; verbatim parameter-update maps remain opaque
    * byte strings, so every vote keeps the bytes it was cast in. The tally counts the votes by their
    * decoded value and picks the winning bytes by rule ({@link PreConwayUpdateState#tally}), so a
-   * restored state tallies and enacts as the state it was written from.
+   * restored state tallies and enacts as the state it was written from. The genesis delegations
+   * follow the proposals: the current ones as a map from the genesis-key hash to {@code [delegate
+   * key hash, VRF key hash]}, the pending ones as a list of {@code [slot, genesis-key hash,
+   * delegate key hash, VRF key hash]} in the order of slot and then genesis key, so a restored
+   * state judges an update as the state it was written from.
    */
   byte[] encode() {
     validateState(array, shapeOrdinal, observedOrdinal);
@@ -292,6 +351,13 @@ final class LedgerAccountingPreConwayState {
       throw new IllegalStateException("unsupported pre-Conway accounting state magic: " + magic);
     }
     long version = reader.readUInt();
+    if (version == FORMAT_WITHOUT_GENESIS_DELEGATIONS) {
+      throw new IllegalStateException(
+          "pre-Conway accounting state version "
+              + version
+              + " holds no genesis delegations and cannot judge a protocol-parameter update;"
+              + " refusing it: fold again from genesis");
+    }
     if (version != FORMAT_VERSION) {
       throw new IllegalStateException(
           "unsupported pre-Conway accounting state version: " + version);
@@ -323,9 +389,63 @@ final class LedgerAccountingPreConwayState {
   }
 
   private static void writeUpdateState(CborWriter writer, PreConwayUpdateState state) {
-    writer.writeArrayHeader(4).writeUInt(state.stabilityWindow()).writeUInt(state.updateQuorum());
+    writer.writeArrayHeader(6).writeUInt(state.stabilityWindow()).writeUInt(state.updateQuorum());
     writeProposalMap(writer, state.proposals());
     writeProposalMap(writer, state.futureProposals());
+    GenesisDelegations delegations = state.genesisDelegations();
+    writer.writeMapHeader(delegations.current().size());
+    delegations
+        .current()
+        .forEach(
+            (genesisKey, delegate) -> {
+              writer.writeBytes(HEX.parseHex(genesisKey)).writeArrayHeader(2);
+              writeDelegate(writer, delegate);
+            });
+    writer.writeArrayHeader(delegations.pending().size());
+    for (GenesisDelegations.Pending pending : delegations.pending()) {
+      writer
+          .writeArrayHeader(4)
+          .writeUInt(pending.slot())
+          .writeBytes(HEX.parseHex(pending.genesisKey()));
+      writeDelegate(writer, pending.delegate());
+    }
+  }
+
+  private static void writeDelegate(CborWriter writer, GenesisDelegations.Delegate delegate) {
+    writer
+        .writeBytes(HEX.parseHex(delegate.keyHash()))
+        .writeBytes(HEX.parseHex(delegate.vrfHash()));
+  }
+
+  private static GenesisDelegations.Delegate readDelegate(CborReader reader) {
+    return new GenesisDelegations.Delegate(
+        HEX.formatHex(readBytes(reader)), HEX.formatHex(readBytes(reader)));
+  }
+
+  private static GenesisDelegations readGenesisDelegations(CborReader reader) {
+    try {
+      long count = requireMap(reader, "genesis delegation map");
+      Map<String, GenesisDelegations.Delegate> current = new LinkedHashMap<>();
+      for (long index = 0; index < count; index++) {
+        String genesisKey = HEX.formatHex(readBytes(reader));
+        requireArray(reader, 2, "genesis delegate");
+        if (current.put(genesisKey, readDelegate(reader)) != null) {
+          throw new IllegalStateException("duplicate genesis key: " + genesisKey);
+        }
+      }
+      long pendingCount = requireArrayNonNegative(reader, "pending genesis delegations");
+      List<GenesisDelegations.Pending> pending = new ArrayList<>();
+      for (long index = 0; index < pendingCount; index++) {
+        requireArray(reader, 4, "pending genesis delegation");
+        long slot = requireNonNegative(reader.readUInt(), "pending genesis delegation slot");
+        String genesisKey = HEX.formatHex(readBytes(reader));
+        pending.add(new GenesisDelegations.Pending(slot, genesisKey, readDelegate(reader)));
+      }
+      return GenesisDelegations.restore(current, pending);
+    } catch (IllegalArgumentException malformed) {
+      throw new IllegalStateException(
+          "malformed genesis delegations in pre-Conway accounting state", malformed);
+    }
   }
 
   private static void writeProposalMap(CborWriter writer, Map<String, ParamsUpdate> proposals) {
@@ -342,12 +462,14 @@ final class LedgerAccountingPreConwayState {
   }
 
   private static PreConwayUpdateState readUpdateState(CborReader reader) {
-    requireArray(reader, 4, "pre-Conway update state");
+    requireArray(reader, 6, "pre-Conway update state");
     long stabilityWindow = requirePositive(reader.readUInt(), "stabilityWindow");
     long updateQuorum = requirePositive(reader.readUInt(), "updateQuorum");
     Map<String, ParamsUpdate> proposals = readProposalMap(reader);
     Map<String, ParamsUpdate> futureProposals = readProposalMap(reader);
-    return PreConwayUpdateState.restore(stabilityWindow, updateQuorum, proposals, futureProposals);
+    GenesisDelegations genesisDelegations = readGenesisDelegations(reader);
+    return PreConwayUpdateState.restore(
+        stabilityWindow, updateQuorum, proposals, futureProposals, genesisDelegations);
   }
 
   private static Map<String, ParamsUpdate> readProposalMap(CborReader reader) {

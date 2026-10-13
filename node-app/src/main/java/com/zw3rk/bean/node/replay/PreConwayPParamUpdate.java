@@ -58,6 +58,15 @@ import java.util.Optional;
  * wiring it into a follow or resume path puts a shadow ledger on the consensus path — the exact
  * hazard F3 names. If a production path needs this rule, take it from {@code ledger-conway} (or
  * {@code ledger-dijkstra}) instead of reaching in here.
+ *
+ * <p><b>No authority is checked here.</b> {@link #decode} takes every key of the proposals as a
+ * genesis key and {@link #quorumWinner} counts it: neither that the key is one of the genesis keys
+ * ({@code Shelley/Rules/Ppup.hs:163-168} at cardano-ledger {@code a8202cd7f3}) nor that its
+ * delegate signed the transaction ({@code Shelley/UTxO.hs:188-201}) is looked at, and the drivers
+ * hand it bodies without their witness sets. A winner here says what a block's bytes proposed, not
+ * that a genesis quorum proposed it; on blocks the chain accepted the two are the same. The ledger
+ * rule is {@code PreConwayUpdateState.collect} over {@code GenesisDelegations} in {@code
+ * ledger-conway} (defect T6).
  */
 public final class PreConwayPParamUpdate {
 

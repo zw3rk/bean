@@ -23,6 +23,7 @@ import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DelegationCerts;
+import com.zw3rk.bean.ledger.conway.GenesisDelegations;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
@@ -519,11 +520,38 @@ public final class LedgerAccountingProvider {
   }
 
   /**
-   * Fold one ordered block. Epoch rotation, rewards, stake certificates, fee accounting, governance
-   * enactment, and the rollback journal are one atomic provider operation.
+   * Fold one ordered block whose transaction witness sets the caller does not supply. Epoch
+   * rotation, rewards, stake certificates, fee accounting, governance enactment, and the rollback
+   * journal are one atomic provider operation.
+   *
+   * <p>Without witness sets the fold cannot judge who signed a transaction. A pre-Conway block with
+   * a valid transaction that proposes a protocol-parameter update or carries a genesis-key
+   * delegation certificate is therefore refused here, with an {@link IllegalArgumentException} that
+   * says so: fold it with {@link #apply(Block, List)}. Every other block folds as before.
    */
   public ApplyResult apply(Block block) {
+    return apply(block, List.of());
+  }
+
+  /**
+   * Fold one ordered block together with its {@code transaction_witness_sets}: one raw witness set
+   * per transaction, in the order of {@link Block#transactions()}, as the block carries them beside
+   * its transaction bodies. An empty list supplies none ({@link #apply(Block)}).
+   *
+   * <p>The witness sets are what gives a pre-Conway protocol-parameter update its authority. An
+   * update is accumulated only when each proposer is a genesis key and that key's current delegate
+   * signed the transaction; a genesis-key delegation certificate only when the genesis key signed
+   * it ({@code GenesisDelegations} cites the rules). A block that fails either is refused whole,
+   * with an {@link IllegalArgumentException}, and the provider is left as it was: the node refuses
+   * that block too, so no chain contains it. Nothing else is read from a witness set, and none is
+   * read for a transaction that carries neither or whose scripts failed.
+   *
+   * @throws IllegalArgumentException if the list is neither empty nor one witness set per
+   *     transaction, or is given for a block of Byron transactions
+   */
+  public ApplyResult apply(Block block, List<byte[]> transactionWitnessSets) {
     Objects.requireNonNull(block, "block");
+    List<byte[]> witnessSets = requireWitnessSets(block, transactionWitnessSets);
     if (!identity.equals(block.chain())) {
       throw new IllegalArgumentException(
           "block chain identity " + block.chain() + " does not match provider " + identity);
@@ -533,7 +561,7 @@ public final class LedgerAccountingProvider {
       throw new IllegalArgumentException(
           "block protocol era " + blockEra + " precedes provider era " + era);
     }
-    byte[] fingerprint = blockFingerprint(block);
+    byte[] fingerprint = blockFingerprint(block, witnessSets);
     long currentBlockNo = frontier.blockNo().orElse(-1L);
     Point tip = frontier.point().orElse(null);
     if (block.blockNo() <= currentBlockNo) {
@@ -571,7 +599,7 @@ public final class LedgerAccountingProvider {
           "block epoch " + block.epoch() + " precedes accounting epoch " + ledger.currentEpoch());
     }
 
-    List<DecodedEffects> transactions = decodeTransactions(block);
+    List<DecodedEffects> transactions = decodeTransactions(block, witnessSets);
     if (block.protocolMajor() >= 2 && block.protocolMajor() <= 8 && preConwayState == null) {
       throw new IllegalStateException(
           "known pre-Conway replay requires exact genesis/update state");
@@ -702,6 +730,12 @@ public final class LedgerAccountingProvider {
                 completed,
                 emitted));
       }
+      if (preConwayState != null) {
+        // The tick to this block's slot: a genesis re-delegation whose slot has come signs from
+        // here on (adoptGenesisDelegs, after NEWEPOCH; Shelley/Rules/Tick.hs:178-179 at
+        // a8202cd7f3, :179-180 at cardano-ledger-conway-1.22.1.0).
+        preConwayState.adoptGenesisDelegations(block.point().slot());
+      }
       if (block.issuerPoolId() != null) {
         ledger.recordBlock(HEX.formatHex(block.issuerPoolId()));
       }
@@ -753,13 +787,24 @@ public final class LedgerAccountingProvider {
             voteDelegation = voteDelegation.applyTx(effects.voteDelegations());
           }
           withdrawals.addAll(effects.withdrawals());
+          if (!effects.genesisDelegations().isEmpty()) {
+            if (preConwayState == null) {
+              throw new IllegalStateException(
+                  "pre-Conway genesis delegation requires exact genesis/update state");
+            }
+            preConwayState.delegateGenesisKeys(
+                effects.genesisDelegations(), effects.witnesses(), block.point().slot());
+          }
           if (effects.preConwayUpdate().isPresent()) {
             if (preConwayState == null) {
               throw new IllegalStateException(
                   "pre-Conway update requires exact genesis/update state");
             }
             preConwayState.collect(
-                effects.preConwayUpdate().orElseThrow(), block.point().slot(), block.epoch());
+                effects.preConwayUpdate().orElseThrow(),
+                effects.witnesses(),
+                block.point().slot(),
+                block.epoch());
           }
         } else {
           long collateralFee = collateralFee(effects);
@@ -1244,13 +1289,71 @@ public final class LedgerAccountingProvider {
     liveOutputCoins.putAll(undo.priorOutputCoins());
   }
 
-  private List<DecodedEffects> decodeTransactions(Block block) {
+  /**
+   * The witness sets of {@link #apply(Block, List)}, copied: none, or one per transaction of a
+   * block of body transactions.
+   */
+  private static List<byte[]> requireWitnessSets(Block block, List<byte[]> witnessSets) {
+    Objects.requireNonNull(witnessSets, "transactionWitnessSets");
+    if (witnessSets.isEmpty()) {
+      return List.of();
+    }
+    if (witnessSets.size() != block.transactions().size()) {
+      throw new IllegalArgumentException(
+          "block has "
+              + block.transactions().size()
+              + " transactions but "
+              + witnessSets.size()
+              + " transaction witness sets");
+    }
+    List<byte[]> copies = new ArrayList<>(witnessSets.size());
+    for (int index = 0; index < witnessSets.size(); index++) {
+      if (!(block.transactions().get(index) instanceof BodyTransaction)) {
+        throw new IllegalArgumentException("a Byron transaction has no transaction witness set");
+      }
+      copies.add(Objects.requireNonNull(witnessSets.get(index), "transaction witness set").clone());
+    }
+    return List.copyOf(copies);
+  }
+
+  /**
+   * The witnesses a pre-Conway transaction is judged by: those of its witness set when the caller
+   * supplied one and the transaction carries something a signature authorizes, else none. A
+   * transaction that carries neither an update nor a genesis delegation has its witness set left
+   * undecoded, and so has one whose scripts failed: neither of the two is folded from it.
+   */
+  private static GenesisDelegations.Witnesses witnessesOf(
+      Block block,
+      List<byte[]> witnessSets,
+      int index,
+      boolean phase2Valid,
+      Transaction transaction,
+      Optional<UpdateProposals.Update> update,
+      List<GenesisDelegations.Certificate> genesisDelegations) {
+    boolean needed =
+        phase2Valid
+            && (!genesisDelegations.isEmpty()
+                || update.filter(value -> !value.isEmpty()).isPresent());
+    if (!needed || witnessSets.isEmpty()) {
+      return GenesisDelegations.Witnesses.notSupplied();
+    }
+    // A PRE_CONWAY body under an unknown protocol version is read as the last pre-Conway major.
+    int major = block.protocolMajor() >= 0 ? block.protocolMajor() : 8;
+    return GenesisDelegations.Witnesses.of(transaction.txId(), witnessSets.get(index), major);
+  }
+
+  private List<DecodedEffects> decodeTransactions(Block block, List<byte[]> witnessSets) {
     List<DecodedEffects> decoded = new ArrayList<>(block.transactions().size());
-    for (BlockTransaction input : block.transactions()) {
+    for (int index = 0; index < block.transactions().size(); index++) {
+      BlockTransaction input = block.transactions().get(index);
       if (input instanceof BodyTransaction body) {
         boolean preConway = body.bodyFormat() == LedgerStateEventProjection.BodyFormat.PRE_CONWAY;
         Transaction transaction = ConwayTx.decodeBody(body.bodyCbor(), preConway);
         byte[] rawBody = body.bodyCbor();
+        Optional<UpdateProposals.Update> update =
+            preConway ? UpdateProposals.fromTxBody(rawBody) : Optional.empty();
+        List<GenesisDelegations.Certificate> genesisDelegations =
+            preConway ? GenesisDelegations.certificatesOf(rawBody) : List.of();
         decoded.add(
             new DecodedEffects(
                 transaction,
@@ -1264,7 +1367,16 @@ public final class LedgerAccountingProvider {
                 body.bodyFormat(),
                 explicitTotalCollateral(rawBody),
                 withdrawalDeltas(transaction),
-                preConway ? UpdateProposals.fromTxBody(rawBody) : Optional.empty()));
+                update,
+                genesisDelegations,
+                witnessesOf(
+                    block,
+                    witnessSets,
+                    index,
+                    body.phase2Valid(),
+                    transaction,
+                    update,
+                    genesisDelegations)));
       } else if (input instanceof ByronTransaction byron) {
         List<Transaction.Input> inputs =
             byron.inputs().stream()
@@ -1310,7 +1422,9 @@ public final class LedgerAccountingProvider {
                 null,
                 OptionalLong.empty(),
                 List.of(),
-                Optional.empty()));
+                Optional.empty(),
+                List.of(),
+                GenesisDelegations.Witnesses.notSupplied()));
       } else {
         throw new IllegalStateException("unsupported block transaction arm " + input.getClass());
       }
@@ -1336,6 +1450,22 @@ public final class LedgerAccountingProvider {
     }
     requireConsumed(reader, "transaction body");
     return total;
+  }
+
+  /**
+   * The identity of one delivery of a block: every input of the fold. Without witness sets it is
+   * the fingerprint of the block alone, as it always was; with them it also covers each witness
+   * set, so a redelivery under other witnesses is not the same delivery.
+   */
+  private static byte[] blockFingerprint(Block block, List<byte[]> witnessSets) {
+    byte[] blockAlone = blockFingerprint(block);
+    if (witnessSets.isEmpty()) {
+      return blockAlone;
+    }
+    CborWriter writer = new CborWriter().writeArrayHeader(2).writeBytes(blockAlone);
+    writer.writeArrayHeader(witnessSets.size());
+    witnessSets.forEach(writer::writeBytes);
+    return sha256(writer.toByteArray());
   }
 
   private static byte[] blockFingerprint(Block block) {
@@ -1713,7 +1843,9 @@ public final class LedgerAccountingProvider {
       LedgerStateEventProjection.BodyFormat bodyFormat,
       OptionalLong explicitTotalCollateral,
       List<WithdrawalDelta> withdrawals,
-      Optional<UpdateProposals.Update> preConwayUpdate) {}
+      Optional<UpdateProposals.Update> preConwayUpdate,
+      List<GenesisDelegations.Certificate> genesisDelegations,
+      GenesisDelegations.Witnesses witnesses) {}
 
   private record LocalUndo(
       Frontier appliedFrontier,
@@ -2024,7 +2156,11 @@ public final class LedgerAccountingProvider {
   /** One transaction arm accepted by the accounting fold. */
   public sealed interface BlockTransaction permits BodyTransaction, ByronTransaction {}
 
-  /** A Shelley-family transaction body paired with its phase-2 result and decoder format. */
+  /**
+   * A Shelley-family transaction body paired with its phase-2 result and decoder format. Its
+   * witness set is not part of it: a block carries the witness sets beside the bodies, and so does
+   * {@link #apply(Block, List)}.
+   */
   public record BodyTransaction(
       byte[] bodyCbor, boolean phase2Valid, LedgerStateEventProjection.BodyFormat bodyFormat)
       implements BlockTransaction {

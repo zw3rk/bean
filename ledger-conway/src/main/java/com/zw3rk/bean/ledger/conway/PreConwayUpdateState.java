@@ -22,6 +22,7 @@ import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -37,10 +38,10 @@ import java.util.SortedMap;
  * <p><b>Pure and immutable</b> — every mutator returns a fresh instance and never touches {@code
  * this}, so a journaling layer (task T5.4-F) can snapshot and roll it back by simply retaining the
  * old reference, exactly like an enactment snapshot. Two states are {@link #equals equal} iff their
- * config <em>and</em> their two proposal maps are equal; {@link ParamsUpdate} equality is
- * byte-exact over the verbatim {@code protocol_param_update} bytes, so two states are equal iff
- * they checkpoint to the same bytes. The quorum tally does not count by that identity: it counts by
- * the decoded value of a proposal ({@link ParamsUpdate#values()}).
+ * config, their two proposal maps <em>and</em> their genesis delegations are equal; {@link
+ * ParamsUpdate} equality is byte-exact over the verbatim {@code protocol_param_update} bytes, so
+ * two states are equal iff they checkpoint to the same bytes. The quorum tally does not count by
+ * that identity: it counts by the decoded value of a proposal ({@link ParamsUpdate#values()}).
  *
  * <p><b>Byte-exact vs {@code IntersectMBO/cardano-ledger}.</b> The three moving parts mirror:
  *
@@ -69,17 +70,28 @@ import java.util.SortedMap;
  *       into {@code proposals}, leaving {@code futureProposals} empty.
  * </ul>
  *
+ * <p><b>Authority (defect T6).</b> A proposal is counted only when it is made under a genesis key
+ * and the transaction is signed by that key's current delegate. The state holds the genesis
+ * delegations ({@link GenesisDelegations}: {@code dsGenDelegs} and the pending re-delegations) and
+ * {@link #collect} judges every update against them and against the witnesses of its transaction:
+ * {@code Map.isSubmapOfBy (\_ _ -> True) pup genDelegs ?! NonGenesisUpdatePPUP} ({@code
+ * Shelley/Rules/Ppup.hs:163-168} at {@code a8202cd7f3}; {@code :166-171} at {@code
+ * cardano-ledger-conway-1.22.1.0}) and {@code witsVKeyNeededGenDelegs} ({@code
+ * Shelley/UTxO.hs:188-201}; {@code :200-213}). An update that fails either is refused with an
+ * {@link IllegalArgumentException}: upstream it fails its transaction, so no valid block carries
+ * it, and a fold that tallied it would enact parameters no genesis quorum voted for. The
+ * delegations move as upstream moves them: a genesis-key delegation certificate ({@link
+ * #delegateGenesisKeys}) and the tick that adopts it ({@link #adoptGenesisDelegations}).
+ *
  * <p><b>Deviations, and why they are byte-safe here.</b> bean folds <em>accepted</em> blocks, whose
- * txs already passed the full Shelley PPUP rule upstream, so two of that rule's checks are
- * structurally redundant and are intentionally omitted:
+ * txs already passed the full Shelley PPUP rule upstream, so the checks of that rule that only
+ * restate what a genesis quorum signed are not repeated:
  *
  * <ul>
- *   <li>The {@code dom pup ⊆ dom genDelegs} genesis-key membership check and the {@code
- *       pvCanFollow} protocol-version check gate <em>acceptance</em>; by the time a block reaches
- *       this fold both have passed, so the genesis-key hashes keying an accepted {@code update} are
- *       already witness-validated and can be tallied directly (no {@code genDelegs} needed). For
- *       the same reason {@code updatePpup}'s "reset {@code futureProposals} unless all can follow"
- *       branch never fires on accepted history, so the promotion here is unconditional.
+ *   <li>The {@code pvCanFollow} protocol-version check gates <em>acceptance</em> of an update the
+ *       genesis delegates signed; it is not made here. For the same reason {@code updatePpup}'s
+ *       "reset {@code futureProposals} unless all can follow" branch never fires on accepted
+ *       history, so the promotion here is unconditional.
  *   <li>{@code stabilityWindow} follows {@code Shelley/StabilityWindow.hs:19-20}, which is {@code
  *       ceiling (3k / f)} — <em>not</em> {@code floor}. For every deployed network {@code 3k/f} is
  *       integral (mainnet {@code k=2160}, {@code f=1/20} ⇒ {@code 129600}) so the two agree, but
@@ -108,13 +120,18 @@ public final class PreConwayUpdateState {
   /** Next-epoch (tail-window) proposals, promoted to {@link #proposals} at the boundary. */
   private final Map<String, ParamsUpdate> futureProposals;
 
+  /** Who signs for each genesis key, and the re-delegations waiting to take effect. */
+  private final GenesisDelegations genesisDelegations;
+
   private PreConwayUpdateState(
       long stabilityWindow,
       long updateQuorum,
       Map<String, ParamsUpdate> proposals,
-      Map<String, ParamsUpdate> futureProposals) {
+      Map<String, ParamsUpdate> futureProposals,
+      GenesisDelegations genesisDelegations) {
     this.stabilityWindow = stabilityWindow;
     this.updateQuorum = updateQuorum;
+    this.genesisDelegations = genesisDelegations;
     // Defensive immutable copies. Map.copyOf keeps no order: its iteration order differs between
     // JVM runs, so nothing here may depend on it (the tally does not; see tally()).
     this.proposals = Map.copyOf(proposals);
@@ -123,13 +140,17 @@ public final class PreConwayUpdateState {
 
   /**
    * The initial (empty) state for a network with security parameter {@code k}, active-slot
-   * coefficient {@code f} and genesis {@code updateQuorum}, all from shelley-genesis. The stability
-   * window is derived as {@code ceiling(3k/f)} ({@code Shelley/StabilityWindow.hs}).
+   * coefficient {@code f}, genesis {@code updateQuorum} and genesis delegations, all from
+   * shelley-genesis. The stability window is derived as {@code ceiling(3k/f)} ({@code
+   * Shelley/StabilityWindow.hs}).
    *
    * @param securityParam shelley-genesis {@code securityParam} (k), &gt; 0
    * @param activeSlotCoeff shelley-genesis {@code activeSlotsCoeff} (f) as an exact rational, &gt;
    *     0
    * @param updateQuorum shelley-genesis {@code updateQuorum} (mainnet 5), &gt; 0
+   * @param genesisDelegations shelley-genesis {@code genDelegs}: the keys that may propose and who
+   *     signs for each ({@link GenesisDelegations#NONE} for a network without any: no update is
+   *     ever collected)
    * @throws IllegalArgumentException if {@code updateQuorum} is not positive, the same refusal as
    *     {@link #restore}: {@link #tally} keeps every update with {@code >= updateQuorum} votes, so
    *     a quorum of 0 or less would be met by any single proposal ({@code sgUpdateQuorum} is a
@@ -137,12 +158,20 @@ public final class PreConwayUpdateState {
    *     {@code Shelley/Genesis.hs:317, 757-762})
    */
   public static PreConwayUpdateState initial(
-      long securityParam, Ratio activeSlotCoeff, long updateQuorum) {
+      long securityParam,
+      Ratio activeSlotCoeff,
+      long updateQuorum,
+      GenesisDelegations genesisDelegations) {
     if (updateQuorum <= 0) {
       throw new IllegalArgumentException("updateQuorum must be positive: " + updateQuorum);
     }
+    Objects.requireNonNull(genesisDelegations, "genesisDelegations");
     return new PreConwayUpdateState(
-        computeStabilityWindow(securityParam, activeSlotCoeff), updateQuorum, Map.of(), Map.of());
+        computeStabilityWindow(securityParam, activeSlotCoeff),
+        updateQuorum,
+        Map.of(),
+        Map.of(),
+        genesisDelegations);
   }
 
   /**
@@ -150,13 +179,15 @@ public final class PreConwayUpdateState {
    * proposals through the epoch-routing rule.
    *
    * <p>The proposal maps are defensively copied by the constructor. This factory deliberately has
-   * no defaults: all four state fields must be supplied by the checkpoint decoder.
+   * no defaults: all five state fields must be supplied by the checkpoint decoder. A state without
+   * its genesis delegations cannot judge an update, so there is no way to restore one.
    */
   public static PreConwayUpdateState restore(
       long stabilityWindow,
       long updateQuorum,
       Map<String, ParamsUpdate> proposals,
-      Map<String, ParamsUpdate> futureProposals) {
+      Map<String, ParamsUpdate> futureProposals,
+      GenesisDelegations genesisDelegations) {
     if (stabilityWindow <= 0) {
       throw new IllegalArgumentException("stabilityWindow must be positive: " + stabilityWindow);
     }
@@ -165,7 +196,9 @@ public final class PreConwayUpdateState {
     }
     Objects.requireNonNull(proposals, "proposals");
     Objects.requireNonNull(futureProposals, "futureProposals");
-    return new PreConwayUpdateState(stabilityWindow, updateQuorum, proposals, futureProposals);
+    Objects.requireNonNull(genesisDelegations, "genesisDelegations");
+    return new PreConwayUpdateState(
+        stabilityWindow, updateQuorum, proposals, futureProposals, genesisDelegations);
   }
 
   /**
@@ -196,6 +229,14 @@ public final class PreConwayUpdateState {
    * relative to the {@code 2·stabilityWindow} tail-window cutoff ({@code ppupTransitionNonEmpty}).
    * Returns a new state; {@code this} is unchanged.
    *
+   * <p>Before anything is stored the update is judged ({@link
+   * GenesisDelegations#requireProposers}): every proposer is a genesis key ({@code
+   * NonGenesisUpdatePPUP}, {@code Shelley/Rules/Ppup.hs:163-168} at {@code a8202cd7f3}; {@code
+   * :166-171} at {@code cardano-ledger-conway-1.22.1.0}) and the current delegate of every proposer
+   * signed the transaction ({@code witsVKeyNeededGenDelegs}, {@code Shelley/UTxO.hs:188-201};
+   * {@code :200-213}). The delegations are the state's own, as of the last {@link
+   * #adoptGenesisDelegations}: a certificate of the same transaction or block does not change them.
+   *
    * <p>{@code tooLate = firstSlotNextEpoch - 2·stabilityWindow}, clamped at 0 ({@code *-}). A block
    * at {@code blockSlot < tooLate} is early enough for a current-epoch change, so the update merges
    * into {@link #proposals} and its {@link Update#targetEpoch()} must equal {@code currentEpoch};
@@ -204,14 +245,23 @@ public final class PreConwayUpdateState {
    * last-write-wins.
    *
    * @param update the decoded {@code update} field ({@link UpdateProposals#fromTxBody})
+   * @param witnesses the witnesses of the transaction that carries the update ({@link
+   *     GenesisDelegations.Witnesses#notSupplied()} when the caller has none: every proposal is
+   *     then refused)
    * @param blockSlot the slot of the block carrying this tx
    * @param currentEpoch the epoch of {@code blockSlot}
    * @param firstSlotNextEpoch the first slot of {@code currentEpoch + 1}
-   * @throws IllegalArgumentException if the update's target epoch does not match the slot's window
-   *     (an accepted-block invariant — see the class doc)
+   * @throws IllegalArgumentException if a proposer is no genesis key, if a proposer's delegate did
+   *     not sign the transaction, or if the update's target epoch does not match the slot's window
+   *     (each fails the transaction upstream — see the class doc)
    */
   public PreConwayUpdateState collect(
-      Update update, long blockSlot, long currentEpoch, long firstSlotNextEpoch) {
+      Update update,
+      GenesisDelegations.Witnesses witnesses,
+      long blockSlot,
+      long currentEpoch,
+      long firstSlotNextEpoch) {
+    genesisDelegations.requireProposers(update.byGenesisKey().keySet(), witnesses);
     long twoWindows = 2L * stabilityWindow;
     long tooLate = firstSlotNextEpoch > twoWindows ? firstSlotNextEpoch - twoWindows : 0L;
 
@@ -249,6 +299,38 @@ public final class PreConwayUpdateState {
     Map<String, ParamsUpdate> merged = new LinkedHashMap<>(base);
     merged.putAll(incoming);
     return merged;
+  }
+
+  // ---- genesis delegations (Deleg.hs, Tick.hs) -----------------------------------------------
+
+  /**
+   * The state once the chain has ticked to {@code slot}: every pending genesis delegation whose
+   * slot has come is adopted ({@link GenesisDelegations#adopt}, {@code adoptGenesisDelegs}). Run it
+   * for a block before the block's transactions are folded.
+   */
+  public PreConwayUpdateState adoptGenesisDelegations(long slot) {
+    GenesisDelegations adopted = genesisDelegations.adopt(slot);
+    return adopted == genesisDelegations ? this : withGenesisDelegations(adopted);
+  }
+
+  /**
+   * Fold the {@code genesis_key_delegation} certificates of one transaction of a block at {@code
+   * blockSlot}, in body order ({@link GenesisDelegations#delegate}): each new delegate takes effect
+   * {@link #stabilityWindow} slots later, by {@link #adoptGenesisDelegations}.
+   *
+   * @param witnesses the witnesses of the transaction that carries the certificates
+   * @throws IllegalArgumentException if a certificate names no genesis key, repeats another genesis
+   *     key's delegate or VRF key, or is not signed by its genesis key
+   */
+  public PreConwayUpdateState delegateGenesisKeys(
+      List<GenesisDelegations.Certificate> certificates,
+      GenesisDelegations.Witnesses witnesses,
+      long blockSlot) {
+    GenesisDelegations next = genesisDelegations;
+    for (GenesisDelegations.Certificate certificate : certificates) {
+      next = next.delegate(certificate, witnesses, blockSlot, stabilityWindow);
+    }
+    return next == genesisDelegations ? this : withGenesisDelegations(next);
   }
 
   // ---- tally (Ppup.hs votedFuturePParams) ----------------------------------------------------
@@ -323,7 +405,8 @@ public final class PreConwayUpdateState {
   public BoundaryResult atEpochBoundary() {
     Optional<ParamsUpdate> winner = tally();
     PreConwayUpdateState next =
-        new PreConwayUpdateState(stabilityWindow, updateQuorum, futureProposals, Map.of());
+        new PreConwayUpdateState(
+            stabilityWindow, updateQuorum, futureProposals, Map.of(), genesisDelegations);
     return new BoundaryResult(winner, next);
   }
 
@@ -338,11 +421,18 @@ public final class PreConwayUpdateState {
   // ---- accessors (journaling / inspection) ---------------------------------------------------
 
   private PreConwayUpdateState withProposals(Map<String, ParamsUpdate> newProposals) {
-    return new PreConwayUpdateState(stabilityWindow, updateQuorum, newProposals, futureProposals);
+    return new PreConwayUpdateState(
+        stabilityWindow, updateQuorum, newProposals, futureProposals, genesisDelegations);
   }
 
   private PreConwayUpdateState withFutureProposals(Map<String, ParamsUpdate> newFuture) {
-    return new PreConwayUpdateState(stabilityWindow, updateQuorum, proposals, newFuture);
+    return new PreConwayUpdateState(
+        stabilityWindow, updateQuorum, proposals, newFuture, genesisDelegations);
+  }
+
+  private PreConwayUpdateState withGenesisDelegations(GenesisDelegations delegations) {
+    return new PreConwayUpdateState(
+        stabilityWindow, updateQuorum, proposals, futureProposals, delegations);
   }
 
   /** The current-epoch proposals, by lowercase-hex genesis-key hash (unmodifiable). */
@@ -365,18 +455,25 @@ public final class PreConwayUpdateState {
     return updateQuorum;
   }
 
+  /** Who signs for each genesis key, and the re-delegations waiting to take effect. */
+  public GenesisDelegations genesisDelegations() {
+    return genesisDelegations;
+  }
+
   @Override
   public boolean equals(Object o) {
     return o instanceof PreConwayUpdateState other
         && stabilityWindow == other.stabilityWindow
         && updateQuorum == other.updateQuorum
         && proposals.equals(other.proposals)
-        && futureProposals.equals(other.futureProposals);
+        && futureProposals.equals(other.futureProposals)
+        && genesisDelegations.equals(other.genesisDelegations);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(stabilityWindow, updateQuorum, proposals, futureProposals);
+    return Objects.hash(
+        stabilityWindow, updateQuorum, proposals, futureProposals, genesisDelegations);
   }
 
   @Override
@@ -389,6 +486,8 @@ public final class PreConwayUpdateState {
         + proposals.keySet()
         + ", futureProposals="
         + futureProposals.keySet()
+        + ", genesisDelegations="
+        + genesisDelegations
         + '}';
   }
 }
