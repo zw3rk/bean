@@ -919,10 +919,14 @@ public final class Builtins {
     BigInteger n = getInteger(args, 0, "dropList");
     var list = getProtoList(args, 1, "dropList");
     if (n.signum() < 0) return list;
+    // Keep the element type in every branch, as tailList does: the result is a list of the same
+    // type as the argument (upstream rewraps it with the argument's type tag), so a later mkCons
+    // still unlifts its head as that type.
     if (n.compareTo(BigInteger.valueOf(list.elements().size())) >= 0)
-      return new UplcAst.Const.ProtoList(List.of());
+      return new UplcAst.Const.ProtoList(list.elementType(), List.of());
     int dropCount = n.intValueExact();
-    return new UplcAst.Const.ProtoList(list.elements().subList(dropCount, list.elements().size()));
+    return new UplcAst.Const.ProtoList(
+        list.elementType(), list.elements().subList(dropCount, list.elements().size()));
   }
 
   private static UplcAst.Const lengthOfArray(List<UplcAst.Const> args) {
