@@ -49,8 +49,16 @@ final class PreConwayUpdateStateTest {
   private static final Ratio F = Ratio.of(1, 2);
   private static final long STABILITY_WINDOW = 60;
 
+  // The network of these tests: genesis keys gk(0) to gk(4), whose delegates sign every update
+  // folded below (PreConwayStateFixture). The tests here are about routing and the tally.
   private static PreConwayUpdateState state(long quorum) {
-    return PreConwayUpdateState.initial(K, F, quorum);
+    return PreConwayStateFixture.initial(K, F, quorum, gk(0), gk(1), gk(2), gk(3), gk(4));
+  }
+
+  /** Folds {@code update} as the update of a transaction the genesis delegates signed. */
+  private static PreConwayUpdateState collect(
+      PreConwayUpdateState s, Update update, long slot, long epoch, long firstSlotNextEpoch) {
+    return PreConwayStateFixture.collect(s, update, slot, epoch, firstSlotNextEpoch);
   }
 
   /** A 28-byte genesis-key hash (hex) that is distinct per index — the proposals-map key. */
@@ -82,7 +90,8 @@ final class PreConwayUpdateStateTest {
 
   private static PreConwayUpdateState collectEarly(
       PreConwayUpdateState s, int genesisKey, long fee) {
-    return s.collect(
+    return collect(
+        s,
         update(genesisKey, ppu(fee), CURRENT_EPOCH),
         EARLY_SLOT,
         CURRENT_EPOCH,
@@ -110,8 +119,12 @@ final class PreConwayUpdateStateTest {
     // Five distinct genesis keys each proposing the identical update.
     for (int i = 0; i < 5; i++) {
       s =
-          s.collect(
-              update(i, ppu(44), CURRENT_EPOCH), EARLY_SLOT, CURRENT_EPOCH, FIRST_SLOT_NEXT_EPOCH);
+          collect(
+              s,
+              update(i, ppu(44), CURRENT_EPOCH),
+              EARLY_SLOT,
+              CURRENT_EPOCH,
+              FIRST_SLOT_NEXT_EPOCH);
     }
     assertEquals(Optional.of(winner), s.tally());
   }
@@ -162,8 +175,8 @@ final class PreConwayUpdateStateTest {
     // Two identical proposals in the tail window (slot >= tooLate) targeting the NEXT epoch.
     Update a = update(0, ppu(77), CURRENT_EPOCH + 1);
     Update b = update(1, ppu(77), CURRENT_EPOCH + 1);
-    s = s.collect(a, TOO_LATE, CURRENT_EPOCH, FIRST_SLOT_NEXT_EPOCH);
-    s = s.collect(b, TOO_LATE + 5, CURRENT_EPOCH, FIRST_SLOT_NEXT_EPOCH);
+    s = collect(s, a, TOO_LATE, CURRENT_EPOCH, FIRST_SLOT_NEXT_EPOCH);
+    s = collect(s, b, TOO_LATE + 5, CURRENT_EPOCH, FIRST_SLOT_NEXT_EPOCH);
 
     // They land in futureProposals, not the current set — so this epoch's tally is empty.
     assertTrue(s.proposals().isEmpty());
@@ -188,8 +201,12 @@ final class PreConwayUpdateStateTest {
     s = collectEarly(s, 1, 44);
     // ... plus one distinct future proposal in the tail window.
     s =
-        s.collect(
-            update(2, ppu(88), CURRENT_EPOCH + 1), TOO_LATE, CURRENT_EPOCH, FIRST_SLOT_NEXT_EPOCH);
+        collect(
+            s,
+            update(2, ppu(88), CURRENT_EPOCH + 1),
+            TOO_LATE,
+            CURRENT_EPOCH,
+            FIRST_SLOT_NEXT_EPOCH);
 
     BoundaryResult r = s.atEpochBoundary();
     // The winner comes from the OLD current proposals, not the future one.
@@ -206,8 +223,12 @@ final class PreConwayUpdateStateTest {
     PreConwayUpdateState s = state(1);
     // slot = tooLate - 1 is still early ⇒ current-epoch window, target must be the current epoch.
     PreConwayUpdateState after =
-        s.collect(
-            update(0, ppu(44), CURRENT_EPOCH), TOO_LATE - 1, CURRENT_EPOCH, FIRST_SLOT_NEXT_EPOCH);
+        collect(
+            s,
+            update(0, ppu(44), CURRENT_EPOCH),
+            TOO_LATE - 1,
+            CURRENT_EPOCH,
+            FIRST_SLOT_NEXT_EPOCH);
     assertEquals(1, after.proposals().size());
     assertTrue(after.futureProposals().isEmpty());
     // With quorum 1 it applies this very boundary.
@@ -219,8 +240,12 @@ final class PreConwayUpdateStateTest {
     PreConwayUpdateState s = state(1);
     // slot = tooLate is in the tail window ⇒ future set, target must be currentEpoch + 1.
     PreConwayUpdateState after =
-        s.collect(
-            update(0, ppu(44), CURRENT_EPOCH + 1), TOO_LATE, CURRENT_EPOCH, FIRST_SLOT_NEXT_EPOCH);
+        collect(
+            s,
+            update(0, ppu(44), CURRENT_EPOCH + 1),
+            TOO_LATE,
+            CURRENT_EPOCH,
+            FIRST_SLOT_NEXT_EPOCH);
     assertTrue(after.proposals().isEmpty());
     assertEquals(1, after.futureProposals().size());
     assertTrue(after.tally().isEmpty()); // nothing in the current set to tally
@@ -233,7 +258,8 @@ final class PreConwayUpdateStateTest {
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            s.collect(
+            collect(
+                s,
                 update(0, ppu(44), CURRENT_EPOCH + 1),
                 EARLY_SLOT,
                 CURRENT_EPOCH,
@@ -247,8 +273,12 @@ final class PreConwayUpdateStateTest {
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            s.collect(
-                update(0, ppu(44), CURRENT_EPOCH), TOO_LATE, CURRENT_EPOCH, FIRST_SLOT_NEXT_EPOCH));
+            collect(
+                s,
+                update(0, ppu(44), CURRENT_EPOCH),
+                TOO_LATE,
+                CURRENT_EPOCH,
+                FIRST_SLOT_NEXT_EPOCH));
   }
 
   // ---- immutability / snapshot-friendliness (for T5.4-F journaling) --------------------------

@@ -26,6 +26,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.HardForkPParams;
 import com.zw3rk.bean.ledger.conway.HardForkPParams.AlonzoGenesisParams;
 import com.zw3rk.bean.ledger.conway.HardForkPParams.ConwayGenesisParams;
+import com.zw3rk.bean.ledger.conway.PreConwayStateFixture;
 import com.zw3rk.bean.ledger.conway.PreConwayUpdateState;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.UpdateProposals;
@@ -40,6 +41,13 @@ import java.util.TreeMap;
 import org.junit.jupiter.api.Test;
 
 final class LedgerAccountingPreConwayStateCodecTest {
+
+  // The four genesis keys of the fold under test (PreConwayFoldFixture): their delegates sign
+  // every update folded below.
+  private static final String AA = "aa".repeat(28);
+  private static final String BB = "bb".repeat(28);
+  private static final String CC = "cc".repeat(28);
+  private static final String DD = "dd".repeat(28);
 
   @Test
   void epochScheduleCoversUniformAndMainnetSegmentsAndRejectsInvalidConfiguration() {
@@ -79,8 +87,10 @@ final class LedgerAccountingPreConwayStateCodecTest {
   @Test
   void completeStateRoundTripsDeterministicallyAndKeepsFutureBehavior() {
     LedgerAccountingPreConwayState original = seed();
-    original.collect(update(0L, paramsUpdate(Map.of(0, uint(99L))), "cc", "aa"), 10L, 0L);
-    original.collect(update(1L, paramsUpdate(Map.of(0, uint(77L))), "dd", "bb"), 950L, 0L);
+    PreConwayFoldFixture.collect(
+        original, update(0L, paramsUpdate(Map.of(0, uint(99L))), CC, AA), 10L, 0L);
+    PreConwayFoldFixture.collect(
+        original, update(1L, paramsUpdate(Map.of(0, uint(77L))), DD, BB), 950L, 0L);
     original.observeBlockEra(9);
 
     byte[] encoded = original.encode();
@@ -115,7 +125,7 @@ final class LedgerAccountingPreConwayStateCodecTest {
     futureProposals.put("bb", paramsUpdate);
 
     PreConwayUpdateState restored =
-        PreConwayUpdateState.restore(60L, 2L, proposals, futureProposals);
+        PreConwayStateFixture.restore(60L, 2L, proposals, futureProposals);
     proposals.clear();
     futureProposals.clear();
 
@@ -125,19 +135,19 @@ final class LedgerAccountingPreConwayStateCodecTest {
         () ->
             assertThrows(
                 IllegalArgumentException.class,
-                () -> PreConwayUpdateState.restore(0L, 2L, Map.of(), Map.of())),
+                () -> PreConwayStateFixture.restore(0L, 2L, Map.of(), Map.of())),
         () ->
             assertThrows(
                 IllegalArgumentException.class,
-                () -> PreConwayUpdateState.restore(60L, 0L, Map.of(), Map.of())),
+                () -> PreConwayStateFixture.restore(60L, 0L, Map.of(), Map.of())),
         () ->
             assertThrows(
                 NullPointerException.class,
-                () -> PreConwayUpdateState.restore(60L, 2L, null, Map.of())),
+                () -> PreConwayStateFixture.restore(60L, 2L, null, Map.of())),
         () ->
             assertThrows(
                 NullPointerException.class,
-                () -> PreConwayUpdateState.restore(60L, 2L, Map.of(), null)));
+                () -> PreConwayStateFixture.restore(60L, 2L, Map.of(), null)));
   }
 
   @Test
@@ -173,14 +183,18 @@ final class LedgerAccountingPreConwayStateCodecTest {
   }
 
   private static LedgerAccountingPreConwayState seed() {
-    return LedgerAccountingPreConwayState.seed(
+    return PreConwayFoldFixture.seed(
         shelleySeed(),
         10L,
         Ratio.of(1L, 2L),
         2L,
         alonzo(),
         conway(),
-        new LedgerAccountingPreConwayState.EpochSchedule(0L, 0L, 1_000L, 1_000L));
+        new LedgerAccountingPreConwayState.EpochSchedule(0L, 0L, 1_000L, 1_000L),
+        AA,
+        BB,
+        CC,
+        DD);
   }
 
   private static AlonzoGenesisParams alonzo() {

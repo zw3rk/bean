@@ -25,6 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.GenesisKeysFixture;
+import com.zw3rk.bean.ledger.conway.PreConwayStateFixture;
 import com.zw3rk.bean.ledger.conway.PreConwayUpdateState;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.UpdateProposals;
@@ -82,14 +84,27 @@ final class Regression_j7_preconway_quorum_counts_values {
     return HEX.formatHex(hash);
   }
 
+  // The network of these tests: genesis keys genesisKey(1) to genesisKey(7), whose delegates sign
+  // every update folded below (PreConwayStateFixture). The tests here are about the tally.
+  private static final String[] GENESIS_KEYS = {
+    genesisKey(1),
+    genesisKey(2),
+    genesisKey(3),
+    genesisKey(4),
+    genesisKey(5),
+    genesisKey(6),
+    genesisKey(7)
+  };
+
   /** The winner among {@code proposals}, one genesis key each, at a quorum of {@code quorum}. */
   private static Optional<ParamsUpdate> winner(long quorum, String... proposals) {
     // k = 10, f = 1/2: a stability window of 60 slots. Slot 10 of epoch 5, whose next epoch
     // starts at slot 1000, is before the cutoff, so the proposals are for the current epoch.
-    PreConwayUpdateState state = PreConwayUpdateState.initial(10, Ratio.of(1, 2), quorum);
+    PreConwayUpdateState state =
+        PreConwayStateFixture.initial(10, Ratio.of(1, 2), quorum, GENESIS_KEYS);
     for (int i = 0; i < proposals.length; i++) {
       Update update = new Update(Map.of(genesisKey(i + 1), decode(proposals[i])), 5L);
-      state = state.collect(update, 10L, 5L, 1000L);
+      state = PreConwayStateFixture.collect(state, update, 10L, 5L, 1000L);
     }
     return state.tally();
   }
@@ -184,7 +199,8 @@ final class Regression_j7_preconway_quorum_counts_values {
       // The fixture's stability window (129,600 slots) is longer than its epoch (86,400 slots),
       // so a proposal of epoch 0 is for epoch 1 and is tallied at the boundary that ends epoch 1.
       for (int i = 0; i < votes.length; i++) {
-        fold.collect(new Update(Map.of(genesisKey(i + 1), decode(votes[i])), 1L), 10L + i, 0L);
+        PreConwayFoldFixture.collect(
+            fold, new Update(Map.of(genesisKey(i + 1), decode(votes[i])), 1L), 10L + i, 0L);
       }
       assertFalse(fold.atEpochBoundary(0L).winnerApplied(), "nothing is tallied yet");
       assertEquals(44L, minFeeA(fold), "the genesis value until the update is enacted");
@@ -231,11 +247,14 @@ final class Regression_j7_preconway_quorum_counts_values {
     assertArrayEquals(HEX.parseHex(NARROW), narrow.rawBytes());
     assertArrayEquals(HEX.parseHex(WIDE), wide.rawBytes());
 
-    PreConwayUpdateState empty = PreConwayUpdateState.initial(10, Ratio.of(1, 2), 2L);
+    PreConwayUpdateState empty =
+        PreConwayStateFixture.initial(10, Ratio.of(1, 2), 2L, GENESIS_KEYS);
     PreConwayUpdateState heldNarrow =
-        empty.collect(new Update(Map.of(genesisKey(1), narrow), 5L), 10L, 5L, 1000L);
+        PreConwayStateFixture.collect(
+            empty, new Update(Map.of(genesisKey(1), narrow), 5L), 10L, 5L, 1000L);
     PreConwayUpdateState heldWide =
-        empty.collect(new Update(Map.of(genesisKey(1), wide), 5L), 10L, 5L, 1000L);
+        PreConwayStateFixture.collect(
+            empty, new Update(Map.of(genesisKey(1), wide), 5L), 10L, 5L, 1000L);
     assertNotEquals(heldNarrow, heldWide);
     assertEquals(wide, heldWide.proposals().get(genesisKey(1)));
   }
@@ -248,7 +267,14 @@ final class Regression_j7_preconway_quorum_counts_values {
         new LedgerAccountingProvider.EpochSchedule(0L, 0L, 86_400L, 86_400L);
     LedgerAccountingProvider.GenesisInputs base =
         LedgerAccountingGenesisSeedCodecTest.providerGenesisInputs(schedule);
-    String shelley = base.shelleyJson().replace("\"updateQuorum\": 5,", "\"updateQuorum\": 2,");
+    String shelley =
+        base.shelleyJson()
+            .replace(
+                "\"updateQuorum\": 5,",
+                "\"updateQuorum\": 2, \"genDelegs\": "
+                    + GenesisKeysFixture.genDelegsJson(
+                        PreConwayStateFixture.FIRST_DELEGATE, GENESIS_KEYS)
+                    + ",");
     assertNotEquals(base.shelleyJson(), shelley, "the fixture's updateQuorum was replaced");
     return LedgerAccountingGenesisSeed.seed(
             "BYRON",

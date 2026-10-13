@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.PreConwayStateFixture;
 import com.zw3rk.bean.ledger.conway.PreConwayUpdateState;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.UpdateProposals;
@@ -88,11 +89,11 @@ final class Regression_j8_update_quorum_must_be_positive {
     for (long quorum : new long[] {0L, -1L}) {
       assertThrows(
           IllegalArgumentException.class,
-          () -> PreConwayUpdateState.initial(2160L, Ratio.of(1L, 20L), quorum),
+          () -> PreConwayStateFixture.initial(2160L, Ratio.of(1L, 20L), quorum),
           "initial must refuse updateQuorum " + quorum + " as restore does");
       assertThrows(
           IllegalArgumentException.class,
-          () -> PreConwayUpdateState.restore(129_600L, quorum, Map.of(), Map.of()));
+          () -> PreConwayStateFixture.restore(129_600L, quorum, Map.of(), Map.of()));
     }
   }
 
@@ -122,11 +123,14 @@ final class Regression_j8_update_quorum_must_be_positive {
     ParamsUpdate proposal =
         UpdateProposals.decodeParamsUpdate(
             new CborWriter().writeMapHeader(1).writeUInt(0).writeUInt(45L).toByteArray());
-    PreConwayUpdateState empty = PreConwayUpdateState.initial(2160L, Ratio.of(1L, 20L), 1L);
+    // The one voter is a genesis key, and its delegate signs its vote (PreConwayStateFixture).
+    String voter = "00".repeat(28);
+    PreConwayUpdateState empty = PreConwayStateFixture.initial(2160L, Ratio.of(1L, 20L), 1L, voter);
     assertEquals(1L, empty.updateQuorum());
     assertTrue(empty.tally().isEmpty(), "no vote, no winner");
     PreConwayUpdateState voted =
-        empty.collect(new Update(Map.of("00".repeat(28), proposal), 0L), 100L, 0L, 432_000L);
+        PreConwayStateFixture.collect(
+            empty, new Update(Map.of(voter, proposal), 0L), 100L, 0L, 432_000L);
     assertEquals(Optional.of(proposal), voted.tally(), "one vote meets a quorum of one");
   }
 
