@@ -51,7 +51,7 @@ import java.util.List;
 public record ByronTx(
     byte[] txId, List<Input> inputs, List<Output> outputs, List<ByronWitness> witnesses) {
 
-  /** A spent input: a previous tx's id and output index. */
+  /** A spent input: a previous tx's id (32 bytes when decoded from a block) and output index. */
   public record Input(byte[] txId, long index) {}
 
   /** A produced output: the verbatim Byron address bytes and the lovelace amount. */
@@ -67,7 +67,7 @@ public record ByronTx(
    *     boundary (tag 0) and main (tag 1) arms exist, so any other tag is corruption — returning an
    *     empty list for it would make a corrupted block a silent no-op in the UTxO fold, i.e. a
    *     block whose transactions are dropped rather than rejected. Also thrown for a transaction
-   *     input whose tag is not 0.
+   *     input whose tag is not 0, or whose tx id is not 32 bytes.
    */
   public static List<ByronTx> decodeBlockTxs(byte[] rawBlock) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawBlock));
@@ -144,6 +144,14 @@ public record ByronTx(
                 new CborReader(MemorySegment.ofArray(CborSegments.bytes(tr.readCborInCbor())));
             er.readArrayHeader(); // [txid, index]
             byte[] inputTxId = CborSegments.bytes(er.readByteString());
+            if (inputTxId.length != 32) {
+              // T16: the id is a Hash Tx, a Blake2b-256 digest, and the node fails any other
+              // length ("AbstractHash" "Bytes not expected length"; cardano-ledger a8202cd7f3,
+              // eras/byron/crypto/src/Cardano/Crypto/Hashing.hs:153-167, :260-261). The UTxO folds
+              // key an outpoint by exactly these 32 bytes.
+              throw new CborException(
+                  "Byron TxIn: the tx id must be 32 bytes, got " + inputTxId.length);
+            }
             // Byron's txin index is a u32 (see the CDDL above); an unbounded read would accept an
             // index no Byron transaction can carry and silently widen the UTxO key domain.
             long index = new StrictCborReader(er).readUInt32Exact();

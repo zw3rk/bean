@@ -353,4 +353,30 @@ final class ByronTxTest {
       assertEquals(7, txs.get(0).outputs().get(0).coin());
     }
   }
+
+  /**
+   * T16. The tx id of an input is a {@code Hash Tx}, a Blake2b-256 digest, and the node's decoder
+   * fails a byte string of any other length ({@code DecoderErrorCustom "AbstractHash" "Bytes not
+   * expected length"}): cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/byron/crypto/src/Cardano/Crypto/Hashing.hs:153-167} with {@code :260-261} ({@code Hash =
+   * AbstractHash Blake2b_256}) and {@code eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Tx.hs:124,
+   * :143, :176}; the same lines at {@code cardano-ledger-conway-1.22.1.0}. This decoder kept an id
+   * of any length, and the UTxO fold then read 32 bytes of it: past the end of a shorter one, and
+   * only the first 32 of a longer one.
+   */
+  @Test
+  void rejectsAnInputTxIdThatIsNot32Bytes() {
+    for (int length : new int[] {31, 33, 1, 0, 28, 64}) {
+      assertThrows(
+          CborException.class,
+          () ->
+              ByronTx.decodeBlockTxs(
+                  blockWithTx(txWithInputs(true, regularInput(filled(length, 0x11), 0)))),
+          "a tx id of " + length + " bytes");
+    }
+    // The valid neighbour: 32 bytes, whatever they are.
+    List<ByronTx> txs =
+        ByronTx.decodeBlockTxs(blockWithTx(txWithInputs(true, regularInput(filled(32, 0xFF), 0))));
+    assertArrayEquals(filled(32, 0xFF), txs.get(0).inputs().get(0).txId());
+  }
 }

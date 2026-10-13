@@ -55,6 +55,9 @@ public final class CoinUtxoMap {
   private static final long EMPTY = Long.MIN_VALUE; // coin-field sentinel for an empty slot
   private static final ValueLayout.OfLong L = ValueLayout.JAVA_LONG;
 
+  /** The length of a transaction id, the byte part of the key: a Blake2b-256 digest. */
+  static final int TX_ID_BYTES = 32;
+
   private MemorySegment slots; // capacity * LONGS_PER_SLOT longs, off-heap
   private int mask; // capacity - 1 (capacity is a power of two)
   private int size;
@@ -88,20 +91,22 @@ public final class CoinUtxoMap {
   }
 
   /**
-   * Insert or update {@code (txId, index) -> coin}. {@code txId} must be 32 bytes.
+   * Insert or update {@code (txId, index) -> coin}.
    *
-   * @throws IllegalArgumentException if {@code coin} is negative, which is how an unsigned 64-bit
-   *     amount of 2^63 or more reads (P21). 2^63 itself is {@link #EMPTY}: stored, it would mark
-   *     its own slot empty, and the entry would be counted and then never found. No output of a
-   *     valid block carries such an amount. A coin is a {@code Word64} on the wire (cardano-ledger
-   *     {@code a8202cd7f3}, {@code libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs:108-109}),
-   *     but the transaction must conserve value ({@code ValueNotConservedUTxO}, {@code
+   * @throws IllegalArgumentException if {@code txId} is not 32 bytes (see {@link #requireTxId}), or
+   *     if {@code coin} is negative, which is how an unsigned 64-bit amount of 2^63 or more reads
+   *     (P21). 2^63 itself is {@link #EMPTY}: stored, it would mark its own slot empty, and the
+   *     entry would be counted and then never found. No output of a valid block carries such an
+   *     amount. A coin is a {@code Word64} on the wire (cardano-ledger {@code a8202cd7f3}, {@code
+   *     libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs:108-109}), but the transaction must
+   *     conserve value ({@code ValueNotConservedUTxO}, {@code
    *     eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:513-526}) and nothing it
    *     consumes reaches 2^63 lovelace; a Byron output above 45e15 does not decode ({@code
    *     eras/byron/ledger/impl/src/Cardano/Chain/Common/Lovelace.hs:107-112}). The fold that puts
    *     it fails, so the batch is refused before anything of it is stored.
    */
   public void put(byte[] txId, long index, long coin) {
+    requireTxId(txId);
     if (coin < 0) {
       throw new IllegalArgumentException(
           "UTxO coin "
@@ -141,8 +146,13 @@ public final class CoinUtxoMap {
     }
   }
 
-  /** Remove {@code (txId, index)} and return its coin, or {@link #NOT_FOUND} if absent. */
+  /**
+   * Remove {@code (txId, index)} and return its coin, or {@link #NOT_FOUND} if absent.
+   *
+   * @throws IllegalArgumentException if {@code txId} is not 32 bytes (see {@link #requireTxId})
+   */
   public long remove(byte[] txId, long index) {
+    requireTxId(txId);
     long k0 = k(txId, 0), k1 = k(txId, 8), k2 = k(txId, 16), k3 = k(txId, 24);
     int slot = hash(k0, index) & mask;
     while (true) {
@@ -249,6 +259,24 @@ public final class CoinUtxoMap {
   private static void unpack(long v, byte[] out, int off) {
     for (int i = 0; i < 8; i++) {
       out[off + i] = (byte) (v >>> (56 - 8 * i));
+    }
+  }
+
+  /**
+   * T16: a key's tx id is exactly {@value #TX_ID_BYTES} bytes, and every way into the map checks
+   * it. {@link #k} reads the id at fixed offsets: a shorter id ended the fold with an {@code
+   * ArrayIndexOutOfBoundsException}, and a longer one was read as its first 32 bytes, which is the
+   * key of another outpoint. A transaction id is a Blake2b-256 digest in every era (Byron: {@code
+   * Hash Tx}, cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/byron/crypto/src/Cardano/Crypto/Hashing.hs:153-167, :260-261}), and the decoders refuse
+   * any other length, so this is the map's own precondition and not a rule of the chain.
+   *
+   * @throws IllegalArgumentException if {@code txId} is not {@value #TX_ID_BYTES} bytes
+   */
+  static void requireTxId(byte[] txId) {
+    if (txId.length != TX_ID_BYTES) {
+      throw new IllegalArgumentException(
+          "UTxO key: a tx id is " + TX_ID_BYTES + " bytes, got " + txId.length);
     }
   }
 

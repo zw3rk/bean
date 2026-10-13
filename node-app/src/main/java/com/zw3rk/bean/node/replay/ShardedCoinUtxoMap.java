@@ -61,8 +61,14 @@ public final class ShardedCoinUtxoMap {
     }
   }
 
-  /** The shard a key belongs to (the uniform first tx-id byte). {@code txId} must be 32 bytes. */
+  /**
+   * The shard a key belongs to (the uniform first tx-id byte).
+   *
+   * @throws IllegalArgumentException if {@code txId} is not 32 bytes ({@link
+   *     CoinUtxoMap#requireTxId})
+   */
   public static int shardOf(byte[] txId) {
+    CoinUtxoMap.requireTxId(txId);
     return txId[0] & SHARD_MASK;
   }
 
