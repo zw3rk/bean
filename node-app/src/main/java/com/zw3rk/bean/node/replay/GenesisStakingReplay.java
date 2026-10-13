@@ -669,6 +669,9 @@ public final class GenesisStakingReplay {
     this.committeeMembers = Map.copyOf(committeeMembers);
     this.committeeThreshold = committeeThreshold;
     this.ratifyGovActionLifetime = govActionLifetime;
+    // The ledger records a replayed proposal's deposit (and its expiry) only once it knows the
+    // lifetime; unseeded, the deposit leaves the UTxO and is never returned.
+    ledgerState.seedGovActionLifetime(govActionLifetime);
     this.firstRatifyEpoch = bootstrapEpoch + 1;
     seedPoolDepositFrom(genesisPParams);
   }
@@ -856,7 +859,18 @@ public final class GenesisStakingReplay {
       governance.govState().proposal(id).map(p -> p.action()).ifPresent(enacted::add);
     }
     enacted.forEach(this::foldIfUpdateCommittee);
+    settleEnacted(outcome.enactedIds(), enacted);
+  }
+
+  /**
+   * The ledger-side effects of the actions enacted at a boundary, in EPOCH's order: the treasury
+   * withdrawals are paid ({@code Conway/Rules/Epoch.hs:304}, cardano-ledger {@code a8202cd7f3};
+   * {@code :307} at conway-1.22.1.0), then the enacted actions' deposits are returned to their
+   * return accounts ({@code :333}). Package-visible as a test seam.
+   */
+  void settleEnacted(List<GovActionId> enactedIds, List<GovAction> enacted) {
     payEnactedTreasuryWithdrawals(enacted);
+    ledgerState.returnEnactedProposalDeposits(enactedIds);
   }
 
   /**
