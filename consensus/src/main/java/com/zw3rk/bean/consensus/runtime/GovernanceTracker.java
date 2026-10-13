@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.consensus.runtime;
 
+import com.zw3rk.bean.cbor.TxEnvelope;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -657,6 +659,17 @@ public final class GovernanceTracker implements BlockSink {
    * An EB entry arrives either as a bare transaction_body map (bean's own forge, the #167 vectors)
    * or as a standalone Conway transaction array — StandaloneTxEnvelope is the same structural
    * opener the σ fold uses, so the two folds can never disagree about what an EB entry is.
+   *
+   * <p><b>Q15.</b> Both forms are typed before their governance is read. The array form is, inside
+   * {@link TxEnvelope#read(byte[])}; the bare body was handed to the lenient governance reader as
+   * it came, the one path on which a {@code ParameterChange} was tabled with an update {@link
+   * TxPartGrammar} had never typed (an RB transaction is typed when its block is decoded). Such an
+   * update could carry a {@code committeeMaxTermLength} that is no {@code EpochInterval}, which no
+   * Haskell decoder reads (a {@code Word32}: cardano-ledger {@code a8202cd7f3} {@code
+   * Conway/PParams.hs:751}, {@code Binary/Decoding/DecCBOR.hs:669}) and which RATIFY then added to
+   * the current epoch as the bound of a committee term. The bare body is now read at the same
+   * decoder version as the array form's, 12: a closure exists only on a Leios net, whose
+   * transactions are Dijkstra's. A body the reader refuses is a dropped transaction.
    */
   private void collectClosure(
       java.util.List<GovState.TxGov> govs,
@@ -689,6 +702,14 @@ public final class GovernanceTracker implements BlockSink {
       }
       if (!valid) {
         continue; // phase-2-invalid: collateral moves, the body's governance does not
+      }
+      if (!StandaloneTxEnvelope.isCborArray(payload)) {
+        try {
+          TxPartGrammar.check(ebBody, TxPartGrammar.Part.BODY, TxEnvelope.DIJKSTRA_DECODER_VERSION);
+        } catch (RuntimeException e) {
+          recordDrop("EB tx body", "slot " + point.slot(), e);
+          continue;
+        }
       }
       collectTxGovernance(
           govs, dels, acts, cleanups, ebBody, "EB tx at slot " + point.slot(), epoch, lifetime);
