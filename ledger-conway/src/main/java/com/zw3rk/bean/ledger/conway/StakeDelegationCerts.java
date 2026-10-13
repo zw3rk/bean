@@ -817,11 +817,13 @@ public final class StakeDelegationCerts {
 
   /**
    * {@code unit_interval = #6.30([uint, uint])} (the pool margin) → an exact {@link Ratio}, through
-   * the one reader that implements cardano-ledger's {@code decodeRational} rules (optional tag 30,
-   * a different tag rejected, arity exactly 2, no zero denominator).
+   * the one reader of a transaction's {@code UnitInterval} ({@link ConwayCbor#readUnitInterval}:
+   * tag 30 required, arity exactly 2, no zero denominator). The fold has no decoder version, so it
+   * takes the wider term domain of the versions below 12 and never drops a margin a verdict reader
+   * accepted.
    */
   private static Ratio readUnitInterval(CborReader r) {
-    return ConwayCbor.readRational(r);
+    return ConwayCbor.readUnitInterval(r, false);
   }
 
   /**

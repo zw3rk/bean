@@ -233,6 +233,29 @@ final class ConwayCbor {
     return ratio;
   }
 
+  /**
+   * Read a {@code unit_interval} of a transaction, the pool margin: {@link
+   * #readRational(CborReader, boolean)} with tag 30 <b>required</b>.
+   *
+   * <p>The margin is a {@code UnitInterval} ({@code sppMargin}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:459, :705} at {@code
+   * a8202cd7f3}), a {@code BoundedRatio}, and its decoder asserts the tag at every decoder version:
+   * {@code Plain.decodeRationalWithTag} below 12 ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:396-403}; {@code assertTag 30}, {@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Plain.hs:159-161, :180-188}) and {@code
+   * decodeIntegralRational} from 12 ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:263-265}). The
+   * optional tag of {@code decodeRational} belongs to the bare {@code Rational}, which is not the
+   * type of this field, so a margin spelled as a plain two-element array fails the decode of the
+   * transaction.
+   */
+  static Ratio readUnitInterval(CborReader r, boolean word64Terms) {
+    if (r.peekMajorType() != 6) {
+      throw new IllegalStateException("unit interval must carry tag 30");
+    }
+    return readRational(r, word64Terms);
+  }
+
   /** {@code maxBound :: Word64}, the largest reduced term of a {@code BoundedRatio b Word64}. */
   private static final BigInteger WORD64_MAX =
       BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);

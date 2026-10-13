@@ -176,12 +176,16 @@ final class ConwayRationalDecodeTest {
   }
 
   @Test
-  void poolMarginDecodesTaggedAndUntagged() {
+  void poolMarginDecodesTaggedAndRefusesUntagged() {
     byte[] tagged =
         new CborWriter().writeTag(30).writeArrayHeader(2).writeUInt(1).writeUInt(50).toByteArray();
     byte[] untagged = new CborWriter().writeArrayHeader(2).writeUInt(1).writeUInt(50).toByteArray();
     assertEquals(0.02, onlyRegistration(poolRegistrationBody(tagged)).margin(), 1e-12);
-    assertEquals(0.02, onlyRegistration(poolRegistrationBody(untagged)).margin(), 1e-12);
+    // The margin is a UnitInterval, not a bare Rational: its decoder asserts tag 30 at every
+    // version (Plain.decodeRationalWithTag, BaseTypes.hs:396-403 and Plain.hs:159-161 at
+    // a8202cd7f3), so the allowTag 30 of decodeRational does not apply to it (defect J1).
+    byte[] body = poolRegistrationBody(untagged);
+    assertThrows(IllegalStateException.class, () -> ConwayTx.decodeBody(body));
   }
 
   @Test
