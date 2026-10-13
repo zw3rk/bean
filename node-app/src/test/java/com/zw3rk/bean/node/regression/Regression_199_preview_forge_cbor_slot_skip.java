@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborException;
@@ -111,13 +112,27 @@ final class Regression_199_preview_forge_cbor_slot_skip {
     }
   }
 
-  /** Negative pairing: undecodable bytes still fail loudly (no silent wrong-era guess). */
+  /**
+   * Negative pairing: undecodable bytes still fail loudly (no silent wrong-era guess).
+   *
+   * <p>An era-tagged block is a pair (ouroboros-consensus {@code 0ce94ef215}, {@code
+   * ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/Combinator/AcrossEras.hs:145-149},
+   * {@code decodeNS}: {@code enforceSize "decodeNS" 2}). A pair whose era bean does not parse
+   * yields no ids; an array that is not a pair is not a block and is refused (C18), not read as an
+   * unparsed era.
+   */
   @Test
   void garbageBytesStillFailLoudly() {
-    byte[] garbage = {(byte) 0x83, 0x01, 0x02, 0x03}; // [1,2,3] — no era arm, no header
+    byte[] unparsedEra = {(byte) 0x82, 0x01, 0x02}; // [1, 2] — an era bean does not parse
     assertTrue(
-        MempoolPruneBlockSink.blockTxIds(garbage).isEmpty(),
+        MempoolPruneBlockSink.blockTxIds(unparsedEra).isEmpty(),
         "an unrecognisable era arm yields no ids (never a wrong-era decode)");
+
+    byte[] garbage = {(byte) 0x83, 0x01, 0x02, 0x03}; // [1,2,3] — no era arm, no header
+    assertThrows(
+        CborException.class,
+        () -> MempoolPruneBlockSink.blockTxIds(garbage),
+        "an era wrapper that is not a pair is refused, not skipped as an unparsed era");
   }
 
   /**
