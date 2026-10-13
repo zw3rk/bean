@@ -140,7 +140,7 @@ final class LedgerAccountingGenesisSeed {
         new RewardParams(
             exactRatio(doubleField(protocol, "rho")),
             exactRatio(doubleField(protocol, "tau")),
-            exactRatio(doubleField(protocol, "a0")),
+            pledgeInfluence(protocol),
             longField(protocol, "nOpt"),
             exactRatio(doubleField(protocol, "decentralisationParam")));
     return new ShelleyParams(
@@ -175,7 +175,7 @@ final class LedgerAccountingGenesisSeed {
     writer.writeUInt(longField(protocol, "poolDeposit"));
     writer.writeUInt(longField(protocol, "eMax"));
     writer.writeUInt(longField(protocol, "nOpt"));
-    writeRational(writer, exactRatio(doubleField(protocol, "a0")));
+    writeRational(writer, pledgeInfluence(protocol));
     writeRational(writer, exactRatio(doubleField(protocol, "rho")));
     writeRational(writer, exactRatio(doubleField(protocol, "tau")));
     writeRational(writer, exactRatio(doubleField(protocol, "decentralisationParam")));
@@ -744,6 +744,20 @@ final class LedgerAccountingGenesisSeed {
     return Ratio.of(
         decimal.unscaledValue().longValueExact(),
         BigInteger.TEN.pow(decimal.scale()).longValueExact());
+  }
+
+  /**
+   * The pledge influence {@code a0} of the Shelley genesis protocol parameters. cardano-ledger
+   * types it as a {@code NonNegativeInterval}, whose JSON reader fails on a negative number ({@code
+   * Shelley/PParams.hs:117}; {@code BaseTypes.hs:438-453, 469-486} at {@code a8202cd7f3}), so a
+   * negative value fails closed here too: the reward calculation divides the pot by {@code 1 + a0}.
+   */
+  private static Ratio pledgeInfluence(Map<String, Object> protocol) {
+    Ratio a0 = exactRatio(doubleField(protocol, "a0"));
+    if (a0.numerator().signum() < 0) {
+      throw new IllegalArgumentException("shelley-genesis: a0 must be non-negative: " + a0);
+    }
+    return a0;
   }
 
   private static double doubleField(Map<String, Object> object, String key) {
