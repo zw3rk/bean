@@ -64,6 +64,9 @@ public record DirectDeposits(List<Entry> entries) {
 
   private static final HexFormat HEX = HexFormat.of();
 
+  /** Header byte plus 28-byte credential hash. */
+  private static final int ACCOUNT_ADDRESS_BYTES = 29;
+
   /**
    * One {@code reward_account =&gt; coin} entry. The 29-byte account address ‖ a non-negative coin.
    */
@@ -109,6 +112,28 @@ public record DirectDeposits(List<Entry> entries) {
   }
 
   /**
+   * Require {@code account} to be a well-formed account address, as upstream's {@code
+   * fromCborAccountAddress} does for every {@code DirectDeposits} key ({@code
+   * Cardano/Ledger/Address.hs:913-916} calling {@code decodeAccountAddressT} at {@code :942-953},
+   * identical in cardano-ledger-conway-1.22.1.0): exactly a header byte {@code 0b111x000y} ({@code
+   * headerIsAccountAddress}, {@code :930-932}) followed by a 28-byte hash, nothing left over.
+   */
+  private static void requireAccountAddress(byte[] account) {
+    if (account.length != ACCOUNT_ADDRESS_BYTES) {
+      throw new IllegalStateException(
+          "direct_deposits (body key 25) reward_account must be "
+              + ACCOUNT_ADDRESS_BYTES
+              + " bytes, was "
+              + account.length);
+    }
+    if ((account[0] & 0xEE) != 0xE0) {
+      throw new IllegalStateException(
+          "invalid account-address header in direct_deposits (body key 25): 0x"
+              + HEX.toHexDigits(account[0]));
+    }
+  }
+
+  /**
    * Decode the raw {@code direct_deposits} value CBOR (the bytes {@link
    * DijkstraTransaction#directDeposits()} preserves) into the typed form. The value is a map from a
    * {@code reward_account} byte string to a {@code coin} uint. The map is non-empty on the wire
@@ -129,6 +154,7 @@ public record DirectDeposits(List<Entry> entries) {
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
       byte[] rewardAccount = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      requireAccountAddress(rewardAccount);
       if (!seen.add(HEX.formatHex(rewardAccount))) {
         throw new IllegalStateException(
             "duplicate reward_account key in direct_deposits (body key 25)");
