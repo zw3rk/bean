@@ -1274,16 +1274,50 @@ public final class FullNodeMain {
                       genesisGovActionLifetime.ifPresent(ledgerState::seedGovActionLifetime);
                     }))
             : Optional.empty();
-    return SnapshotLedgerStateFactory.build(
-        snapshotStateBytes,
-        snapshotUtxo,
-        network,
-        networkSystemStart(magic).isPresent(),
-        genesisBootstrap,
-        resume,
-        snapshotRewardSlotCoeffInverse(snapshotStateBytes, shelleyGenesis),
-        MAX_LOVELACE_SUPPLY,
-        undoDepthK);
+    LedgerStateTracker tracker =
+        SnapshotLedgerStateFactory.build(
+            snapshotStateBytes,
+            snapshotUtxo,
+            network,
+            networkSystemStart(magic).isPresent(),
+            genesisBootstrap,
+            resume,
+            snapshotRewardSlotCoeffInverse(snapshotStateBytes, shelleyGenesis),
+            MAX_LOVELACE_SUPPLY,
+            undoDepthK);
+    seedSnapshotDonation(tracker, snapshotStateBytes, resume.isPresent());
+    return tracker;
+  }
+
+  /**
+   * Seed a snapshot-built ledger state's pending treasury donation from the snapshot's {@code
+   * utxosDonation} ({@link LedgerState#seedPendingTreasuryDonation}). Nothing else carries it: the
+   * donating transactions are in blocks before the snapshot point, which the node does not fold.
+   * The epoch-643 mainnet snapshot holds 3,141,592 lovelace there, and a node booted from it kept
+   * its treasury that much below the chain's from the first boundary on.
+   *
+   * <p>Not on a checkpoint resume, whose state holds its own pending total, and not from genesis. A
+   * snapshot whose {@code UTxOState} does not decode leaves the pot unseeded, with a WARNING: the
+   * node must still boot. Package-visible for the regression test.
+   */
+  static void seedSnapshotDonation(
+      LedgerStateTracker tracker, byte[] snapshotStateBytes, boolean checkpointResume) {
+    if (tracker == null || snapshotStateBytes == null || checkpointResume) {
+      return;
+    }
+    try {
+      tracker
+          .ledgerState()
+          .seedPendingTreasuryDonation(
+              com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.loadUtxosDonation(
+                  snapshotStateBytes));
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "snapshot utxosDonation unavailable (the treasury stays short by the donations made"
+              + " between the last boundary and the snapshot): "
+              + e);
+    }
   }
 
   /**

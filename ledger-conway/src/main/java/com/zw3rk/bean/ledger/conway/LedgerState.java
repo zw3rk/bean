@@ -1599,6 +1599,25 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * Seed the pending donation pot from a ledger snapshot's {@code utxosDonation} ({@link
+   * SnapshotGovStateLoader#loadUtxosDonation}): the donations of the transactions between the last
+   * epoch boundary and the snapshot point, which are not in the blocks this state will fold. The
+   * next boundary moves them into the treasury with the ones folded after ({@code
+   * transferPendingTreasuryDonation}; cardano-ledger {@code a8202cd7f3} {@code
+   * Conway/Rules/Epoch.hs:354}, {@code :359}). Unseeded, the treasury stays short by that amount
+   * for good.
+   *
+   * <p>A seed, not a fold: not journaled, and only for a state built from a snapshot. A state
+   * restored from a checkpoint already holds its pending total ({@link Snapshot}).
+   */
+  public void seedPendingTreasuryDonation(long donation) {
+    if (donation < 0) {
+      throw new IllegalArgumentException("utxosDonation " + donation);
+    }
+    this.pendingTreasuryDonation = donation;
+  }
+
+  /**
    * The {@code treasury_donation} accrued since the last epoch boundary and not yet moved into the
    * treasury — the pot {@link #accrueTreasuryDonation} feeds and {@code
    * transferPendingTreasuryDonation} drains. Read-only; exposed so a fold test can observe a

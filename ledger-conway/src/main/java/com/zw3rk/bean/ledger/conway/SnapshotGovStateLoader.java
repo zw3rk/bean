@@ -733,6 +733,58 @@ public final class SnapshotGovStateLoader {
         treasury);
   }
 
+  /**
+   * {@code utxosDonation} of a whole ledger-state snapshot: the treasury donations of the
+   * transactions since the last epoch boundary, which EPOCH moves into the treasury at the next one
+   * (cardano-ledger {@code a8202cd7f3} {@code Conway/Rules/Epoch.hs:354}, {@code :359}). It is the
+   * last field of {@code UTxOState = [utxo, deposited, fees, govState, instantStake, donation]}
+   * ({@code Shelley/LedgerState/Types.hs:253-266}), two fields after the {@code ConwayGovState}
+   * this class reads; the walk to the {@code UTxOState} is {@link SnapshotLoader#loadUtxosFees}'s.
+   *
+   * @param stateBytes the snapshot's {@code state} file, as {@link SnapshotLoader} takes it
+   * @throws RuntimeException when the snapshot does not have that shape or the amount does not fit
+   *     a signed 64-bit value
+   */
+  public static long loadUtxosDonation(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    r.readArrayHeader(); // [snapshotVersion, [ledgerState, headerState]]
+    r.readUInt(); // snapshot encoding version
+    r.readArrayHeader(); // [ledgerState, headerState]
+    long arms = r.readArrayHeader(); // the HardForkState telescope; the current era is its last arm
+    for (long i = 0; i < arms - 1; i++) {
+      r.skipValue();
+    }
+    r.readArrayHeader(); // current era = [bound, versionedState]
+    r.skipValue(); // bound
+    r.readArrayHeader(); // versionedState = [version, shelleyLedgerState]
+    r.readUInt();
+    enterAndSkip(r, 1); // shelleyLedgerState: skip the ledger tip -> NewEpochState
+    enterAndSkip(r, 3); // NewEpochState: nesEL, nesBprev, nesBcur -> EpochState
+    enterAndSkip(r, 1); // EpochState: the account state -> LedgerState
+    enterAndSkip(r, 1); // LedgerState: CertState -> UTxOState
+    long fields = r.readArrayHeader();
+    if (fields != 6) {
+      throw new IllegalStateException("UTxOState has " + fields + " fields, expected 6");
+    }
+    for (int i = 0; i < 5; i++) {
+      r.skipValue(); // utxo, deposited, fees, govState, instantStake
+    }
+    long donation = r.readUInt();
+    if (donation < 0) {
+      throw new IllegalStateException(
+          "utxosDonation " + Long.toUnsignedString(donation) + " exceeds the signed 64-bit range");
+    }
+    return donation;
+  }
+
+  /** Enter the array at the reader and skip its first {@code n} elements. */
+  private static void enterAndSkip(CborReader r, int n) {
+    r.readArrayHeader();
+    for (int i = 0; i < n; i++) {
+      r.skipValue();
+    }
+  }
+
   // ---- small CBOR helpers (mirroring Governance's conventions) --------------------------------
 
   private static void forEachItem(CborReader r, Runnable item) {
