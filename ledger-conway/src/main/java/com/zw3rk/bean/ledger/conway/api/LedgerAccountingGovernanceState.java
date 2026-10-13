@@ -277,11 +277,25 @@ final class LedgerAccountingGovernanceState {
     VoteDelegationState foldedDelegation = voteDelegation.applyTx(delegations);
     Map<Credential, DRep> votes = new LinkedHashMap<>(foldedDelegation.delegations());
     Set<Credential> registered = new LinkedHashSet<>(foldedDelegation.registeredDReps());
+    // Q19: the fold above applied the transaction's certificates in certificate order, as CERTS
+    // does (cardano-ledger a8202cd7f3, Conway/Rules/Certs.hs:251-255), so it has the last word on
+    // every staker one of them names. The events are the same certificates in two lists with no
+    // order between a vote delegation and a DRep unregistration: laid over the fold, a
+    // VoteDelegated put back the delegation that the unreg_drep after it had cleared with the
+    // DRep's other delegators (Conway/Rules/GovCert.hs:234-254). They still speak for a staker
+    // the fold did not see, which is a caller that hands in events alone.
+    Set<Credential> folded = stakersFoldedIn(delegations);
     for (var vote : events.vote()) {
       if (vote instanceof VoteDelegated delegated) {
-        votes.put(internal(delegated.credential()), internal(delegated.drep()));
+        Credential staker = internal(delegated.credential());
+        if (!folded.contains(staker)) {
+          votes.put(staker, internal(delegated.drep()));
+        }
       } else if (vote instanceof VoteDelegationCleared cleared) {
-        votes.remove(internal(cleared.credential()));
+        Credential staker = internal(cleared.credential());
+        if (!folded.contains(staker)) {
+          votes.remove(staker);
+        }
       }
     }
     for (var drep : events.drep()) {
@@ -663,6 +677,24 @@ final class LedgerAccountingGovernanceState {
       }
     }
     return new CommitteeEvolution(present, threshold, members);
+  }
+
+  /**
+   * The stakers whose vote delegation the certificate fold of {@code delegations} decides: every
+   * one that a vote delegation or a stake deregistration of the transaction names.
+   */
+  private static Set<Credential> stakersFoldedIn(DelegationCerts.TxDelegations delegations) {
+    Set<Credential> stakers = new LinkedHashSet<>();
+    for (DelegationCerts.CertificateStep step : delegations.certificateOrder()) {
+      switch (step) {
+        case DelegationCerts.CertificateStep.Delegate vote ->
+            stakers.add(vote.delegation().staker());
+        case DelegationCerts.CertificateStep.DeregisterStake drop -> stakers.add(drop.staker());
+        case DelegationCerts.CertificateStep.RegisterDRep ignored -> {}
+        case DelegationCerts.CertificateStep.UnregisterDRep ignored -> {}
+      }
+    }
+    return stakers;
   }
 
   private boolean drepExpired(Credential credential, long epoch) {
