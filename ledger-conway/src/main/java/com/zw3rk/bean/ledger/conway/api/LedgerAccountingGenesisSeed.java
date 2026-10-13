@@ -225,8 +225,8 @@ final class LedgerAccountingGenesisSeed {
   static HardForkPParams.ConwayGenesisParams conwayGenesisParams(String conwayJson) {
     Map<String, Object> genesis = asObject(JsonParser.parse(conwayJson), "conway-genesis");
     return new HardForkPParams.ConwayGenesisParams(
-        thresholdList(obj(genesis, "poolVotingThresholds"), POOL_VOTING_ORDER),
-        thresholdList(obj(genesis, "dRepVotingThresholds"), DREP_VOTING_ORDER),
+        thresholdList(genesis, "poolVotingThresholds", POOL_VOTING_ORDER),
+        thresholdList(genesis, "dRepVotingThresholds", DREP_VOTING_ORDER),
         longField(genesis, "committeeMinSize"),
         longField(genesis, "committeeMaxTermLength"),
         longField(genesis, "govActionLifetime"),
@@ -530,12 +530,36 @@ final class LedgerAccountingGenesisSeed {
     }
   }
 
-  private static List<Ratio> thresholdList(Map<String, Object> group, String[] order) {
+  /**
+   * One voting-threshold group of the Conway genesis, in ledger order. cardano-ledger types every
+   * pool and DRep voting threshold as a {@code UnitInterval} ({@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs:306-310, :396-405} at {@code
+   * a8202cd7f3}), so a threshold outside {@code [0, 1]} fails closed here: a vote ratio is at most
+   * one, and a stored negative ratio cannot be read back.
+   */
+  private static List<Ratio> thresholdList(
+      Map<String, Object> genesis, String groupName, String[] order) {
+    Map<String, Object> group = obj(genesis, groupName);
     List<Ratio> thresholds = new ArrayList<>(order.length);
     for (String name : order) {
-      thresholds.add(exactRatio(doubleField(group, name)));
+      thresholds.add(
+          requireUnitInterval(
+              exactRatio(doubleField(group, name)), "conway-genesis: " + groupName + "." + name));
     }
     return thresholds;
+  }
+
+  /**
+   * A ratio cardano-ledger types as a {@code UnitInterval}: bounded by {@code 0 % 1} and {@code 1 %
+   * 1} ({@code libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:544-561} at {@code
+   * a8202cd7f3}), whose JSON reader fails on a negative number and on a value above the upper bound
+   * ({@code BaseTypes.hs:450, :461-463, :366-375}).
+   */
+  private static Ratio requireUnitInterval(Ratio ratio, String what) {
+    if (ratio.numerator().signum() < 0 || ratio.compareTo(Ratio.ONE) > 0) {
+      throw new IllegalArgumentException(what + " must be within [0,1]: " + ratio);
+    }
+    return ratio;
   }
 
   private static void writeRational(CborWriter writer, Ratio ratio) {
