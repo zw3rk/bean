@@ -327,6 +327,15 @@ public final class UpdateProposals {
    * each present integer key and decode its value by the key's CBOR type ({@link #classify(int)}),
    * capturing the value's raw slice. The whole {@code whole} array is retained as the byte-exact
    * identity.
+   *
+   * <p>No key may appear twice. Below decoder version 12 a {@code PParamsUpdate} is {@code decode $
+   * SparseKeyed …} ({@code libs/cardano-ledger-core/src/Cardano/Ledger/Core/PParams.hs:262-267} at
+   * {@code a8202cd7f3}), which reads the map pair by pair with {@code applyField}: the key by
+   * {@code decodeWord}, then {@code duplicateKey} when that key was read before, whatever the two
+   * values are ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Coders.hs:545-572, :634-640}).
+   * That fails the decode of the transaction, so the update is refused here and the later value is
+   * not kept.
    */
   public static ParamsUpdate decodeParamsUpdate(byte[] whole) {
     CborReader r = new CborReader(MemorySegment.ofArray(whole));
@@ -337,6 +346,9 @@ public final class UpdateProposals {
       // D-REFTYPE: a non-negative int, checked before narrowing (upstream SparseKeyed fails on any
       // key it does not know, so no real key is anywhere near this bound).
       int key = new StrictCborReader(r).readSmallTag(Integer.MAX_VALUE);
+      if (fields.containsKey(key)) {
+        throw new CborException("protocol_param_update repeats the field key " + key);
+      }
       fields.put(key, decodeValue(r, key));
     }
     return new ParamsUpdate(fields, whole);
