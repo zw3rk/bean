@@ -25,11 +25,12 @@ import java.lang.foreign.MemorySegment;
  * — the one seam every EB fold uses to recover {@code (body bytes, is_valid)} from the two wire
  * shapes an EB entry arrives in.
  *
- * <p><b>#173.</b> An RB transaction (and bean's own EB forge / the #167 vectors) hands a bare
- * {@code transaction_body} <b>map</b>; the Leios EB layer instead diffuses <b>standalone Conway
- * transactions</b> ({@code serialize' tx = [body, witness_set, valid, auxiliary_data]}, a CBOR
- * <b>array</b>). A fold that assumed the map form threw {@code "expected major type 5 but found
- * major type 4"} on every EB entry, and a best-effort catch then silently dropped it.
+ * <p><b>#173.</b> An RB transaction (and the #167 vectors; bean's own EB forge too, until N27)
+ * hands a bare {@code transaction_body} <b>map</b>; the Leios EB layer instead diffuses
+ * <b>standalone Conway transactions</b> ({@code serialize' tx = [body, witness_set, valid,
+ * auxiliary_data]}, a CBOR <b>array</b>). A fold that assumed the map form threw {@code "expected
+ * major type 5 but found major type 4"} on every EB entry, and a best-effort catch then silently
+ * dropped it.
  *
  * <p>Structural, not typed, on purpose: a Dijkstra {@code sub_transactions} hierarchy is a body the
  * Conway decoder refuses (key 23), and it must still be recognised so the fold can take its

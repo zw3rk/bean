@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.consensus.leios.EbForge;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.TransactionRef;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
@@ -32,17 +33,22 @@ import java.util.Set;
 
 /**
  * The producer-side Endorser-Block forge driver (CIP-0164 §2–3; ADR-0020, T2.1/T2.3). On each forge
- * tick (a slot the node is forging an RB for) it snapshots the mempool transactions, maps their
- * wire-neutral references into Leios values, packs them into an EB under the {@code S_EB-tx} byte
- * budget ({@link EbForge#forge}), and publishes the resulting EB — together with the referenced
- * transaction bodies — into the shared {@link LeiosProducerStore}, which announces it over
+ * tick (a slot the node is forging an RB for) it snapshots the mempool transactions, references
+ * each as a Leios value, packs the references into an EB under the {@code S_EB-tx} byte budget
+ * ({@link EbForge#forge}), and publishes the resulting EB — together with the referenced
+ * transactions — into the shared {@link LeiosProducerStore}, which announces it over
  * LeiosBlockNotify and serves its body + txs over LeiosFetch (T2.3 diffusion). An empty mempool
  * yields no EB.
  *
- * <p>The mempool snapshot keeps references index-aligned with the raw transaction bodies, so the
- * EB's packed prefix ({@link EbForge} preserves mempool order and never reorders) maps directly to
- * the bodies the store serves. The bodies diffuse separately from the EB structure (the EB carries
- * only references), exactly as CIP-0164 prescribes.
+ * <p>The mempool snapshot keeps references index-aligned with the transactions, so the EB's packed
+ * prefix ({@link EbForge} preserves mempool order and never reorders) maps directly to the closure
+ * the store serves. The transactions diffuse separately from the EB structure (the EB carries only
+ * references), exactly as CIP-0164 prescribes.
+ *
+ * <p><b>A closure entry is the standalone transaction.</b> Each entry is the held transaction's
+ * standalone CBOR ({@link Mempool.Tx#standaloneCbor()}, the bytes TxSubmission2 serves for it), and
+ * its reference is the hash and the length of exactly those bytes ({@link #closureReference}). A
+ * peer decodes an entry as a transaction, so a bare {@code transaction_body} map is not one.
  *
  * <p><b>Bounded reservation state.</b> The notifier retains at most {@link
  * #MAX_ACTIVE_RESERVATIONS} live announcement reservations so construction is non-destructive but
@@ -51,8 +57,7 @@ import java.util.Set;
  */
 public final class LeiosProducerNotifier {
 
-  private static final System.Logger LOG =
-      System.getLogger(LeiosProducerNotifier.class.getName());
+  private static final System.Logger LOG = System.getLogger(LeiosProducerNotifier.class.getName());
 
   private final Mempool mempool;
   private final LeiosProducerStore store;
@@ -110,7 +115,7 @@ public final class LeiosProducerNotifier {
    * @param slot the slot of the RB announcing this EB (rides the announcement)
    */
   public Optional<EndorserBlock> onForgeTick(long slot) {
-    // Snapshot once so references and raw bodies stay index-aligned (the mempool is concurrent).
+    // Snapshot once so references and transactions stay index-aligned (the mempool is concurrent).
     return forgeFrom(slot, mempool.snapshot());
   }
 
@@ -168,15 +173,16 @@ public final class LeiosProducerNotifier {
       }
     }
     List<EndorserBlock.TxRef> refs = new ArrayList<>(snapshot.size());
-    List<byte[]> bodies = new ArrayList<>(snapshot.size());
-    List<String> ids = new ArrayList<>(snapshot.size()); // aligned with bodies, for reservation
+    List<byte[]> closure = new ArrayList<>(snapshot.size());
+    List<String> ids = new ArrayList<>(snapshot.size()); // aligned with closure, for reservation
     for (Mempool.Tx tx : snapshot) {
-      byte[] rawBody = tx.rawBody(); // null for validation-only txs — skipped (not forgeable)
-      if (rawBody == null) {
+      // null for validation-only txs — skipped (not forgeable)
+      byte[] standalone = tx.standaloneCbor().orElse(null);
+      if (standalone == null) {
         continue;
       }
-      refs.add(toWireReference(tx.transactionRef().orElseThrow()));
-      bodies.add(rawBody);
+      refs.add(closureReference(standalone));
+      closure.add(standalone);
       ids.add(java.util.HexFormat.of().formatHex(tx.transaction().txId()));
     }
     if (refs.isEmpty()) {
@@ -188,15 +194,15 @@ public final class LeiosProducerNotifier {
     if (eb.referenceCount() == 0) {
       return Optional.empty(); // every candidate exceeded the budget
     }
-    // EbForge packs a prefix in mempool order, so the first referenceCount() bodies are the packed
-    // ones, index-aligned with eb.references().
+    // EbForge packs a prefix in mempool order, so the first referenceCount() closure entries are
+    // the packed ones, index-aligned with eb.references().
     Set<String> packedIds = Set.copyOf(ids.subList(0, eb.referenceCount()));
     String ebId = java.util.HexFormat.of().formatHex(eb.id());
     if (!reserve(ebId, packedIds, deadlineSlot)) {
       return Optional.empty(); // keep every older live reservation authoritative at the bound
     }
     try {
-      store.publishEb(slot, eb, bodies.subList(0, eb.referenceCount()));
+      store.publishEb(slot, eb, closure.subList(0, eb.referenceCount()));
     } catch (RuntimeException | Error failedPublish) {
       release(ebId);
       throw failedPublish;
@@ -287,7 +293,29 @@ public final class LeiosProducerNotifier {
   }
 
   /**
+   * The reference an EB carries for one closure entry: the Blake2b-256 hash and the length of
+   * <b>the bytes LeiosFetch serves for it</b> — the standalone transaction, never its body alone.
+   *
+   * <p>This is the upstream forge rule (ouroboros-consensus {@code 7db3f7c0}, {@code
+   * LeiosDemoTypes.hs:1011-1038} {@code forgeLeiosEb}: {@code bytes = serialize' tx}, referenced as
+   * {@code (hash bytes, length bytes)} and served as the closure entry; {@code hashLeiosTx}, {@code
+   * :985-987}, hashes the served bytes). A receiver holds what it fetched to both numbers ({@code
+   * LeiosDemoLogic.hs:1218-1248}: {@code checkJobSize} refuses a byte-size mismatch, {@code
+   * ingestJob} a hash mismatch) and then decodes each entry as a transaction ({@code
+   * Shelley/Ledger/Leios.hs:130-140}), which is the 3- or 4-element record of cardano-ledger {@code
+   * a8202cd7f3} {@code Dijkstra/Tx.hs:144-160} — a body map is refused. So the hash is <b>not</b>
+   * the transaction id (the hash of the body); the reservation keeps its own transaction-id keys.
+   */
+  static EndorserBlock.TxRef closureReference(byte[] standaloneTx) {
+    return new EndorserBlock.TxRef(Blake2b.hash256(standaloneTx), standaloneTx.length);
+  }
+
+  /**
    * Map the ledger-neutral reference to the current Leios wire value without changing semantics.
+   *
+   * <p>The forge does not build its references this way: a {@link TransactionRef} names the
+   * transaction id, and an EB reference hashes the served standalone bytes ({@link
+   * #closureReference}).
    */
   static EndorserBlock.TxRef toWireReference(TransactionRef reference) {
     return new EndorserBlock.TxRef(reference.txId(), reference.size());

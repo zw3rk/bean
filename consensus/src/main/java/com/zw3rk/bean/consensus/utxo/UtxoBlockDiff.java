@@ -105,9 +105,10 @@ public final class UtxoBlockDiff {
    * <p>The RB's own transactions are folded first (in tx order), then the EB's transactions (in
    * reference order), all newest-wins into one net diff — so an output created by the RB and spent
    * by an EB tx (or vice versa) nets to a {@code Tombstone}, exactly as the layered lookup resolves
-   * it. Each EB transaction arrives in its standalone wire form (or, from our own forge, as a bare
-   * body); {@link #applyEndorserTx} accepts both and, per the Dijkstra {@code transaction_mempool}
-   * rule, rejects a 4-element entry whose {@code is_valid} is {@code false} (P2b).
+   * it. Each EB transaction arrives in its standalone wire form, which is also what our own forge
+   * publishes (N27); {@link #applyEndorserTx} still reads a bare body too (the #129 unit vectors)
+   * and, per the Dijkstra {@code transaction_mempool} rule, rejects a 4-element entry whose {@code
+   * is_valid} is {@code false} (P2b).
    *
    * <p><b>#172-B — best-effort per EB tx.</b> A single EB payload that fails to decode/apply (the
    * magic-164 prototype diffuses synthetic load that hash-verifies but is not a Conway transaction)
@@ -159,13 +160,14 @@ public final class UtxoBlockDiff {
    * <p><b>#172-B — accept both wire shapes.</b> The EB layer diffuses <b>standalone Conway
    * transactions</b> ({@code serialize' tx = [body, witness_set, valid, auxiliary_data]}, a CBOR
    * <b>array</b>) — the form {@link ConwayTx#decodeTransaction} and {@code LeiosEbTx.inspect}
-   * document — whereas our own EB forge (and the #129 unit vectors) hand a bare <b>transaction body
-   * map</b>. The prior fold assumed the map form and called {@code decodeBody} unconditionally, so
-   * a standalone transaction crashed it with {@code "expected major type 5 but found major type 4"}
-   * and tore down the follow. We now sniff the top-level CBOR major type: an <b>array</b> is the
-   * full standalone tx (extract its body bytes and honour {@code is_valid}); a <b>map</b> is a bare
-   * body (always valid). {@code txId} is over the <em>body</em> bytes in both cases (the canonical
-   * key its outputs use), so a later spend of an EB-created output tombstones correctly.
+   * document — whereas the #129 unit vectors (and, until N27, our own EB forge) hand a bare
+   * <b>transaction body map</b>. The prior fold assumed the map form and called {@code decodeBody}
+   * unconditionally, so a standalone transaction crashed it with {@code "expected major type 5 but
+   * found major type 4"} and tore down the follow. We now sniff the top-level CBOR major type: an
+   * <b>array</b> is the full standalone tx (extract its body bytes and honour {@code is_valid}); a
+   * <b>map</b> is a bare body (always valid). {@code txId} is over the <em>body</em> bytes in both
+   * cases (the canonical key its outputs use), so a later spend of an EB-created output tombstones
+   * correctly.
    *
    * <p><b>P2b — the Dijkstra decode contract</b> ({@code lode/plan/leios-fork-recovery.md}). An EB
    * closure entry is a Dijkstra {@code transaction_mempool}: either the 3-element {@code
@@ -218,7 +220,8 @@ public final class UtxoBlockDiff {
       tx = decoded.body();
       rawBody = decoded.rawBody();
     } else {
-      // Bare transaction body map (our own EB forge / #129 vectors) — always valid, no collateral.
+      // Bare transaction body map (the #129 vectors; our own EB forge served this shape until N27)
+      // — always valid, no collateral.
       rawBody = ebTx;
       tx = ConwayTx.decodeBody(ebTx);
     }
