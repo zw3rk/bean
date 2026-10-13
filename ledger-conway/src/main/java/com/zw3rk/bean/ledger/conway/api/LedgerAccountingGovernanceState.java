@@ -79,8 +79,9 @@ import java.util.Set;
  *
  * <p><b>DRep expiry.</b> When each registered DRep stops counting is the {@link DRepActivity} of
  * {@link #govState}: the one implementation of upstream's expiry rules, shared with the node's
- * governance fold. {@link #apply} folds every transaction into it and the embedded governance
- * checkpoint persists it. An available state always tracks it.
+ * governance fold. {@link #apply} folds every transaction into it, {@link #enact} counts the
+ * dormant epochs, and the embedded governance checkpoint persists both. An available state always
+ * tracks it.
  */
 final class LedgerAccountingGovernanceState {
 
@@ -514,6 +515,14 @@ final class LedgerAccountingGovernanceState {
     GovState nextGov = govState.removeProposals(removed);
     Map<GovActionId, Long> nextProposalExpiry = new LinkedHashMap<>(proposalExpiry);
     removed.forEach(nextProposalExpiry::remove);
+    // T7: an epoch boundary that keeps no proposal to vote on counts one dormant epoch, and the
+    // next transaction that tables a proposal adds the count to every DRep's expiry (cardano-ledger
+    // a8202cd7f3, Conway/Rules/Epoch.hs:199-205, called at :345 on the proposals the boundary
+    // keeps; the bump is DRepActivity.applyTx's). Nothing was counted here, so a DRep that was
+    // silent through a quiet stretch was dropped from the tally that many epochs early.
+    if (DRepActivity.boundaryIsDormant(enteredEpoch, nextProposalExpiry.values())) {
+      nextGov = nextGov.withDRepActivity(nextGov.drepActivity().afterDormantEpoch());
+    }
 
     CommitteeEvolution committee = evolveCommittee(outcome.enactedIds());
     LedgerAccountingGovernanceState next =
