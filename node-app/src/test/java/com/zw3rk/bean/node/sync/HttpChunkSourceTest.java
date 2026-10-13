@@ -151,4 +151,71 @@ final class HttpChunkSourceTest {
     assertThrows(UncheckedIOException.class, () -> src.fetchChunk(0));
     assertTrue(hungUp.await(10, TimeUnit.SECONDS), "the client released the connection");
   }
+
+  /**
+   * Q23: a 200 whose body stalls after the headers must fail within the idle deadline. No Haskell
+   * rule: bean-only tooling. The request timeout does not cover the body read, so before the fix
+   * the fetch blocked until the mirror gave up.
+   */
+  @Test
+  void aStalledBodyFailsWithinTheIdleDeadline() {
+    CountDownLatch release = new CountDownLatch(1);
+    server.createContext(
+        "/stall/",
+        ex -> {
+          try {
+            ex.sendResponseHeaders(200, 1000);
+            OutputStream out = ex.getResponseBody();
+            out.write(new byte[10]);
+            out.flush();
+            release.await(); // then send nothing more
+          } catch (IOException | InterruptedException ignored) {
+            // client hung up
+          } finally {
+            ex.close();
+          }
+        });
+    HttpChunkSource src =
+        new HttpChunkSource(
+            "http://127.0.0.1:" + server.getAddress().getPort() + "/stall",
+            1,
+            5,
+            java.time.Duration.ofMillis(500));
+    try {
+      org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+          java.time.Duration.ofSeconds(15),
+          () -> assertThrows(UncheckedIOException.class, () -> src.fetchChunk(0)));
+    } finally {
+      release.countDown();
+    }
+  }
+
+  /** Q23 neighbour: a slow body that keeps making progress is not cut off. */
+  @Test
+  void aSlowButProgressingBodyIsKept() throws Exception {
+    server.createContext(
+        "/slow/",
+        ex -> {
+          try {
+            ex.sendResponseHeaders(200, 6);
+            OutputStream out = ex.getResponseBody();
+            for (int i = 0; i < 6; i++) {
+              out.write('a');
+              out.flush();
+              Thread.sleep(200);
+            }
+          } catch (IOException | InterruptedException ignored) {
+            // client hung up
+          } finally {
+            ex.close();
+          }
+        });
+    HttpChunkSource src =
+        new HttpChunkSource(
+            "http://127.0.0.1:" + server.getAddress().getPort() + "/slow",
+            1,
+            5,
+            java.time.Duration.ofMillis(1000));
+    assertArrayEquals("aaaaaa".getBytes(StandardCharsets.UTF_8), src.fetchChunk(0));
+  }
 }

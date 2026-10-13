@@ -45,11 +45,15 @@ public final class HttpChunkSource implements ChunkSource {
    */
   private static final int MAX_CHUNK_BYTES = 256 * 1024 * 1024;
 
+  /** Q23: a 200 body that delivers nothing for this long is abandoned. */
+  private static final Duration DEFAULT_IDLE_TIMEOUT = Duration.ofSeconds(60);
+
   private final HttpClient http =
       HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
   private final String baseUrl;
   private final long count;
   private final int padWidth;
+  private final Duration idleTimeout;
 
   /**
    * @param baseUrl the mirror base (e.g. {@code https://mirror.example/mainnet/immutable}); a
@@ -58,6 +62,12 @@ public final class HttpChunkSource implements ChunkSource {
    * @param padWidth the chunk-file zero-pad width (cardano-node uses 5: {@code 00000.chunk})
    */
   public HttpChunkSource(String baseUrl, long chunkCount, int padWidth) {
+    this(baseUrl, chunkCount, padWidth, DEFAULT_IDLE_TIMEOUT);
+  }
+
+  /** As above, with the longest a 200 body may go without delivering a byte (tests shorten it). */
+  HttpChunkSource(String baseUrl, long chunkCount, int padWidth, Duration idleTimeout) {
+    this.idleTimeout = idleTimeout;
     this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
     this.count = chunkCount;
     this.padWidth = padWidth;
@@ -104,18 +114,82 @@ public final class HttpChunkSource implements ChunkSource {
             "chunk " + index + " declares " + declared + " bytes > cap " + MAX_CHUNK_BYTES);
       }
       try (java.io.InputStream in = resp.body()) {
-        byte[] body = in.readNBytes(MAX_CHUNK_BYTES + 1);
-        if (body.length > MAX_CHUNK_BYTES) {
-          throw new IOException(
-              "chunk " + index + " exceeded the " + MAX_CHUNK_BYTES + "-byte cap");
-        }
-        return body;
+        return readWithIdleDeadline(in, index);
       }
     } catch (IOException e) {
       throw new java.io.UncheckedIOException("fetching chunk " + index + " from " + url, e);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new RuntimeException("interrupted fetching chunk " + index, e);
+    }
+  }
+
+  /**
+   * Q23: reads the body (at most the cap) on a helper thread and gives up when no byte arrives for
+   * {@link #idleTimeout}; the request timeout does not cover the body after the headers. A slow
+   * body that keeps progressing is unaffected. On expiry the stream is closed, which also unblocks
+   * the helper.
+   */
+  private byte[] readWithIdleDeadline(java.io.InputStream in, long index)
+      throws IOException, InterruptedException {
+    java.util.concurrent.atomic.AtomicLong lastProgress =
+        new java.util.concurrent.atomic.AtomicLong(System.nanoTime());
+    java.util.concurrent.CompletableFuture<byte[]> done =
+        new java.util.concurrent.CompletableFuture<>();
+    Thread reader =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  try {
+                    java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                    byte[] block = new byte[64 * 1024];
+                    int n;
+                    while ((n =
+                            in.read(
+                                block,
+                                0,
+                                (int) Math.min(block.length, MAX_CHUNK_BYTES + 1L - buf.size())))
+                        > 0) {
+                      buf.write(block, 0, n);
+                      lastProgress.set(System.nanoTime());
+                      if (buf.size() > MAX_CHUNK_BYTES) {
+                        break;
+                      }
+                    }
+                    done.complete(buf.toByteArray());
+                  } catch (IOException | RuntimeException e) {
+                    done.completeExceptionally(e);
+                  }
+                });
+    long idleNanos = idleTimeout.toNanos();
+    long pollMillis = Math.max(5, Math.min(1000, idleTimeout.toMillis() / 4));
+    try {
+      while (true) {
+        try {
+          byte[] body = done.get(pollMillis, java.util.concurrent.TimeUnit.MILLISECONDS);
+          if (body.length > MAX_CHUNK_BYTES) {
+            throw new IOException(
+                "chunk " + index + " exceeded the " + MAX_CHUNK_BYTES + "-byte cap");
+          }
+          return body;
+        } catch (java.util.concurrent.TimeoutException quiet) {
+          if (System.nanoTime() - lastProgress.get() > idleNanos) {
+            throw new IOException("chunk " + index + " body stalled for more than " + idleTimeout);
+          }
+        } catch (java.util.concurrent.ExecutionException e) {
+          if (e.getCause() instanceof IOException io) {
+            throw io;
+          }
+          throw new IOException(e.getCause());
+        }
+      }
+    } finally {
+      try {
+        in.close(); // unblocks a stalled reader
+      } catch (IOException ignored) {
+        // best-effort
+      }
+      reader.interrupt();
     }
   }
 }
