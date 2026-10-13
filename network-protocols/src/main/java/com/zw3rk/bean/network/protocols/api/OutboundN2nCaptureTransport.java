@@ -953,6 +953,9 @@ public final class OutboundN2nCaptureTransport
       try {
         return new PeerSharingClient(mux.channel(MiniProtocolId.PEER_SHARING))
             .requestPeers(Math.min(255, limit)).stream()
+                // A port-0 address is undialable (Peer refuses it): skip that entry alone rather
+                // than failing the whole reply.
+                .filter(address -> address.port() >= 1)
                 .map(PeerDeliveryObserver::fromInternal)
                 .toList();
       } catch (PeerSharingProtocolViolation violation) {
@@ -1168,8 +1171,7 @@ public final class OutboundN2nCaptureTransport
       }
 
       @Override
-      public Optional<ServedHeader> nextHeader(
-          com.zw3rk.bean.network.protocols.Point cursor) {
+      public Optional<ServedHeader> nextHeader(com.zw3rk.bean.network.protocols.Point cursor) {
         return Optional.empty();
       }
 
@@ -1252,8 +1254,8 @@ public final class OutboundN2nCaptureTransport
    * <p>The two-argument {@code TxSubmission2Server} constructor labels the session {@code "?"}, and
    * that label is published as {@code bean_txsub2_ingest_idle_seconds{peer="?"}}. Two concurrent
    * capture sessions therefore emitted the same label set in one scrape, which Prometheus rejects
-   * outright — costing <em>every</em> bean metric from that process, not just this family. Naming the
-   * peer removes the collision at the source; the {@code capture/} prefix also keeps a capture
+   * outright — costing <em>every</em> bean metric from that process, not just this family. Naming
+   * the peer removes the collision at the source; the {@code capture/} prefix also keeps a capture
    * session distinguishable from the {@code in }/{@code out } ingest sessions a producer publishes.
    */
   private static String captureLabel(PeerDeliveryObserver.Peer peer) {
