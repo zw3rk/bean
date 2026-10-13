@@ -41,9 +41,10 @@ import java.lang.foreign.ValueLayout;
  * heavily (every tx removes its inputs and produces its outputs), so tombstone-free deletion keeps
  * probe chains short. Capacity is a power of two; it grows at a 0.6 load factor.
  *
- * <p>An empty slot is marked by {@link #EMPTY} in the coin field — a sentinel no real coin takes
- * (coins are non-negative and far below {@code Long.MIN_VALUE}). Not thread-safe: a replay is a
- * single sequential fold (one shard per thread for {@link ShardedCoinUtxoMap}).
+ * <p>An empty slot is marked by {@link #EMPTY} in the coin field — a sentinel no stored coin takes:
+ * {@link #put} refuses a negative coin (an unsigned amount of 2^63 or more), so stored coins are
+ * non-negative. Not thread-safe: a replay is a single sequential fold (one shard per thread for
+ * {@link ShardedCoinUtxoMap}).
  */
 public final class CoinUtxoMap {
 
@@ -86,8 +87,28 @@ public final class CoinUtxoMap {
     this.size = 0;
   }
 
-  /** Insert or update {@code (txId, index) -> coin}. {@code txId} must be 32 bytes. */
+  /**
+   * Insert or update {@code (txId, index) -> coin}. {@code txId} must be 32 bytes.
+   *
+   * @throws IllegalArgumentException if {@code coin} is negative, which is how an unsigned 64-bit
+   *     amount of 2^63 or more reads (P21). 2^63 itself is {@link #EMPTY}: stored, it would mark
+   *     its own slot empty, and the entry would be counted and then never found. No output of a
+   *     valid block carries such an amount. A coin is a {@code Word64} on the wire (cardano-ledger
+   *     {@code a8202cd7f3}, {@code libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs:108-109}),
+   *     but the transaction must conserve value ({@code ValueNotConservedUTxO}, {@code
+   *     eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:513-526}) and nothing it
+   *     consumes reaches 2^63 lovelace; a Byron output above 45e15 does not decode ({@code
+   *     eras/byron/ledger/impl/src/Cardano/Chain/Common/Lovelace.hs:107-112}). The fold that puts
+   *     it fails, so the batch is refused before anything of it is stored.
+   */
   public void put(byte[] txId, long index, long coin) {
+    if (coin < 0) {
+      throw new IllegalArgumentException(
+          "UTxO coin "
+              + Long.toUnsignedString(coin)
+              + " is 2^63 or more: no output of a valid block carries it, and the map cannot"
+              + " hold it");
+    }
     if (size >= growAt) {
       resize();
     }
