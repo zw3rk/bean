@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.PParamGroups.DRepGroup;
 import java.lang.foreign.MemorySegment;
@@ -110,30 +111,59 @@ public final class RatifyThresholds {
     return new VotingThresholdsView(dRep, pool);
   }
 
+  /**
+   * {@code pool_voting_thresholds}: a record of exactly five unit intervals, in either length form
+   * (Q14). Upstream reads it with {@code decodeRecordNamed "PoolVotingThresholds" (const 5)}
+   * (cardano-ledger {@code a8202cd7f3} {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs:367-375}), which is {@code
+   * decodeListLikeT}: a definite length must be five ({@code matchSize}) and an indefinite array
+   * must break right after the fifth field ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:644-658, :681-699}).
+   * The same text at {@code cardano-ledger-conway-1.22.1.0} ({@code PParams.hs:365-373}, {@code
+   * Decoder.hs:619-633, :656-674}).
+   *
+   * <p>The header used to be discarded. The break of an indefinite group, which an enacted update
+   * leaves in the served array byte for byte ({@link Enact#applyParameterChange}), was then read as
+   * the head of the next field, and a group of another size was read as if it had this one.
+   */
   private static PoolVotingThresholds readPoolThresholds(CborReader r) {
-    r.readArrayHeader(); // 5 unit-intervals
+    StrictCborReader record = new StrictCborReader(r);
+    boolean indefinite = record.readRecordHeader(5);
     // Java evaluates constructor arguments left-to-right, so these read in CDDL order.
-    return new PoolVotingThresholds(
-        readUnitInterval(r),
-        readUnitInterval(r),
-        readUnitInterval(r),
-        readUnitInterval(r),
-        readUnitInterval(r));
+    PoolVotingThresholds pool =
+        new PoolVotingThresholds(
+            readUnitInterval(r),
+            readUnitInterval(r),
+            readUnitInterval(r),
+            readUnitInterval(r),
+            readUnitInterval(r));
+    record.readRecordEnd(indefinite);
+    return pool;
   }
 
+  /**
+   * {@code drep_voting_thresholds}: a record of exactly ten unit intervals, by the rule of {@link
+   * #readPoolThresholds} ({@code decodeRecordNamed "DRepVotingThresholds" (const 10)}, {@code
+   * PParams.hs:520-533} at {@code a8202cd7f3}; {@code :518-531} at {@code
+   * cardano-ledger-conway-1.22.1.0}).
+   */
   private static DRepVotingThresholds readDRepThresholds(CborReader r) {
-    r.readArrayHeader(); // 10 unit-intervals
-    return new DRepVotingThresholds(
-        readUnitInterval(r),
-        readUnitInterval(r),
-        readUnitInterval(r),
-        readUnitInterval(r),
-        readUnitInterval(r),
-        readUnitInterval(r),
-        readUnitInterval(r),
-        readUnitInterval(r),
-        readUnitInterval(r),
-        readUnitInterval(r));
+    StrictCborReader record = new StrictCborReader(r);
+    boolean indefinite = record.readRecordHeader(10);
+    DRepVotingThresholds dRep =
+        new DRepVotingThresholds(
+            readUnitInterval(r),
+            readUnitInterval(r),
+            readUnitInterval(r),
+            readUnitInterval(r),
+            readUnitInterval(r),
+            readUnitInterval(r),
+            readUnitInterval(r),
+            readUnitInterval(r),
+            readUnitInterval(r),
+            readUnitInterval(r));
+    record.readRecordEnd(indefinite);
+    return dRep;
   }
 
   /**
