@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DRepActivity;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
 import com.zw3rk.bean.ledger.conway.DelegationCerts;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
@@ -75,11 +76,24 @@ import java.util.Set;
  * the deterministic checkpoint representation remain package-private here. A legacy provider-v2
  * checkpoint restores through {@link #unavailable} and therefore answers supplemental queries with
  * absence instead of fabricating an empty committee or zero voting power.
+ *
+ * <p><b>DRep expiry.</b> When each registered DRep stops counting is the {@link DRepActivity} of
+ * {@link #govState}: the one implementation of upstream's expiry rules, shared with the node's
+ * governance fold. {@link #apply} folds every transaction into it and the embedded governance
+ * checkpoint persists it. An available state always tracks it.
  */
 final class LedgerAccountingGovernanceState {
 
   private static final String MAGIC = "bean-ledger-accounting-governance";
-  private static final int FORMAT_VERSION = 1;
+
+  /**
+   * Version 2: the DRep expiries are the {@link DRepActivity} inside the embedded governance
+   * checkpoint, moved by every vote and {@code update_drep}. Field 9 holds only the snapshot
+   * pulser's copy ({@link #pulserDrepExpiry}). Version 1 kept one map there, written at
+   * registration and never moved; it is refused ({@link #decode}).
+   */
+  private static final int FORMAT_VERSION = 2;
+
   private static final int TOP_ARITY = 12;
 
   private static final Comparator<byte[]> UNSIGNED_BYTES = Arrays::compareUnsigned;
@@ -104,7 +118,15 @@ final class LedgerAccountingGovernanceState {
   private final Ratio committeeThreshold;
   private final Map<Credential, Member> committeeMembers;
   private final long currentEpoch;
-  private final Map<Credential, Long> drepExpiry;
+
+  /**
+   * {@code psDRepState} of the DRep pulser a snapshot seed came with: each DRep's expiry as frozen
+   * at the boundary into the snapshot's epoch. Read only together with {@link
+   * #seededDrepDistribution}, at the one boundary that tallies that pulser, and empty afterwards.
+   * The expiries the fold moves are {@code govState.drepActivity()}.
+   */
+  private final Map<Credential, Long> pulserDrepExpiry;
+
   private final Map<GovActionId, Long> proposalExpiry;
   private final DRepStakeDistribution seededDrepDistribution;
 
@@ -117,7 +139,7 @@ final class LedgerAccountingGovernanceState {
       Ratio committeeThreshold,
       Map<Credential, Member> committeeMembers,
       long currentEpoch,
-      Map<Credential, Long> drepExpiry,
+      Map<Credential, Long> pulserDrepExpiry,
       Map<GovActionId, Long> proposalExpiry,
       DRepStakeDistribution seededDrepDistribution) {
     this.govState = Objects.requireNonNull(govState, "govState");
@@ -128,7 +150,7 @@ final class LedgerAccountingGovernanceState {
     this.committeeThreshold = Objects.requireNonNull(committeeThreshold, "committeeThreshold");
     this.committeeMembers = Map.copyOf(committeeMembers);
     this.currentEpoch = currentEpoch;
-    this.drepExpiry = Map.copyOf(drepExpiry);
+    this.pulserDrepExpiry = Map.copyOf(pulserDrepExpiry);
     this.proposalExpiry = Map.copyOf(proposalExpiry);
     this.seededDrepDistribution = seededDrepDistribution;
     validate();
@@ -187,8 +209,11 @@ final class LedgerAccountingGovernanceState {
     if (enteredEpoch < 0L) {
       throw new IllegalArgumentException("enteredEpoch must be non-negative");
     }
+    // The Conway translation starts with no DRep and no dormant epoch (cardano-ledger a8202cd7f3,
+    // Conway/Translation.hs:156-163 builds the certificate state from `def`, and
+    // Conway/State/VState.hs:75-76 is `VState def def (EpochNo 0)`).
     return new LedgerAccountingGovernanceState(
-        govState,
+        govState.withDRepActivity(DRepActivity.EMPTY),
         voteDelegation,
         relation,
         true,
@@ -196,19 +221,47 @@ final class LedgerAccountingGovernanceState {
         committeeThreshold,
         committeeMembers,
         enteredEpoch,
-        drepExpiry,
+        pulserDrepExpiry,
         proposalExpiry,
         seededDrepDistribution);
   }
 
+  /**
+   * As {@link #fromSnapshot(SnapshotGovStateLoader.SnapshotGovState, VoteDelegationState, Map,
+   * long, DRepActivity)} for a caller that holds the decoded governance state alone: the live
+   * expiries are then the pulser's copy, with no dormant epoch counted. A seed from a whole ledger
+   * snapshot passes the {@code VState}'s own.
+   */
   static LedgerAccountingGovernanceState fromSnapshot(
       SnapshotGovStateLoader.SnapshotGovState snapshot,
       VoteDelegationState snapshotVoteDelegation,
       Map<Credential, Optional<Credential>> committeeAuthorizations,
       long currentEpoch) {
     Objects.requireNonNull(snapshot, "snapshot");
+    return fromSnapshot(
+        snapshot,
+        snapshotVoteDelegation,
+        committeeAuthorizations,
+        currentEpoch,
+        DRepActivity.of(snapshot.dRepExpiry(), 0L));
+  }
+
+  /**
+   * @param drepActivity the DRep expiries and the dormant-epoch counter at the snapshot point
+   *     ({@code vsDReps} and {@code vsNumDormantEpochs} of its {@code VState}), which the fold
+   *     continues from. The pulser's copy in {@code snapshot} is one boundary older and serves only
+   *     the boundary after the snapshot.
+   */
+  static LedgerAccountingGovernanceState fromSnapshot(
+      SnapshotGovStateLoader.SnapshotGovState snapshot,
+      VoteDelegationState snapshotVoteDelegation,
+      Map<Credential, Optional<Credential>> committeeAuthorizations,
+      long currentEpoch,
+      DRepActivity drepActivity) {
+    Objects.requireNonNull(snapshot, "snapshot");
     Objects.requireNonNull(snapshotVoteDelegation, "snapshotVoteDelegation");
     Objects.requireNonNull(committeeAuthorizations, "committeeAuthorizations");
+    Objects.requireNonNull(drepActivity, "drepActivity");
     if (currentEpoch < 0) {
       throw new IllegalArgumentException("currentEpoch must be non-negative");
     }
@@ -224,7 +277,7 @@ final class LedgerAccountingGovernanceState {
               members.put(cold, new Member(hot, termEpoch, authorized && hot.isEmpty()));
             });
     return new LedgerAccountingGovernanceState(
-        snapshot.govState(),
+        snapshot.govState().withDRepActivity(drepActivity),
         snapshotVoteDelegation,
         snapshot.govRelation(),
         true,
@@ -253,6 +306,11 @@ final class LedgerAccountingGovernanceState {
     return supplementalAvailable;
   }
 
+  /**
+   * {@link #apply(byte[], Governance.TxGovernance, DelegationCerts.TxDelegations, Events, long,
+   * long, long, int)} for a caller that names no protocol version: the rules after the Conway
+   * bootstrap phase, as {@link VoteDelegationState#applyTx} folds the certificates.
+   */
   LedgerAccountingGovernanceState apply(
       byte[] txId,
       Governance.TxGovernance governance,
@@ -261,6 +319,34 @@ final class LedgerAccountingGovernanceState {
       long currentEpoch,
       long drepActivity,
       long govActionLifetime) {
+    return apply(
+        txId,
+        governance,
+        delegations,
+        events,
+        currentEpoch,
+        drepActivity,
+        govActionLifetime,
+        VoteDelegationState.POST_BOOTSTRAP_MAJOR);
+  }
+
+  /**
+   * Fold one valid transaction applied in {@code currentEpoch}.
+   *
+   * @param drepActivity the {@code dRepActivity} parameter in force
+   * @param govActionLifetime the {@code govActionLifetime} parameter in force
+   * @param protocolMajor the protocol major in force; in 9, the Conway bootstrap phase, a {@code
+   *     reg_drep} sets its expiry without the dormant-epoch counter ({@link DRepActivity})
+   */
+  LedgerAccountingGovernanceState apply(
+      byte[] txId,
+      Governance.TxGovernance governance,
+      DelegationCerts.TxDelegations delegations,
+      Events events,
+      long currentEpoch,
+      long drepActivity,
+      long govActionLifetime,
+      int protocolMajor) {
     Objects.requireNonNull(txId, "txId");
     Objects.requireNonNull(governance, "governance");
     Objects.requireNonNull(delegations, "delegations");
@@ -350,19 +436,21 @@ final class LedgerAccountingGovernanceState {
       }
     }
 
-    Map<Credential, Long> nextDrepExpiry = new LinkedHashMap<>(drepExpiry);
-    long registrationExpiry = Math.addExact(currentEpoch, drepActivity);
-    delegations
-        .dRepRegistrations()
-        .forEach(credential -> nextDrepExpiry.put(credential, registrationExpiry));
-    delegations.dRepUnregistrations().forEach(nextDrepExpiry::remove);
-    for (var event : events.drep()) {
-      if (event instanceof DRepRegistered registeredEvent) {
-        nextDrepExpiry.put(internal(registeredEvent.credential()), registrationExpiry);
-      } else if (event instanceof DRepUnregistered unregisteredEvent) {
-        nextDrepExpiry.remove(internal(unregisteredEvent.credential()));
-      }
-    }
+    // P5: every expiry rule of the transaction, in upstream's order: the dormant bump of a
+    // transaction that tables a proposal, then each DRep vote, then the DRep certificates. The
+    // rules are DRepActivity's (cardano-ledger a8202cd7f3, Conway/Rules/Certs.hs:266-300 and
+    // Conway/Rules/GovCert.hs:210-270). The expiry used to be written here at registration alone,
+    // so a DRep that voted or sent update_drep afterwards was still dropped from the tally at
+    // registration + dRepActivity, its No with it.
+    nextGov =
+        nextGov.withDRepActivity(
+            govState
+                .drepActivity()
+                .applyTx(
+                    drepActivityOf(governance, delegations, events),
+                    currentEpoch,
+                    drepActivity,
+                    protocolMajor));
 
     Map<GovActionId, Long> nextProposalExpiry = new LinkedHashMap<>(proposalExpiry);
     long tabledExpiry = Math.addExact(currentEpoch, govActionLifetime);
@@ -378,7 +466,7 @@ final class LedgerAccountingGovernanceState {
         committeeThreshold,
         nextMembers,
         currentEpoch,
-        nextDrepExpiry,
+        pulserDrepExpiry,
         nextProposalExpiry,
         seededDrepDistribution);
   }
@@ -438,7 +526,7 @@ final class LedgerAccountingGovernanceState {
             committee.threshold(),
             committee.members(),
             enteredEpoch,
-            drepExpiry,
+            Map.of(), // the snapshot pulser's expiries were for this boundary alone
             nextProposalExpiry,
             null);
     // The provider owns rawProtocol. Monitor mode deliberately advances the real RATIFY state just
@@ -510,8 +598,10 @@ final class LedgerAccountingGovernanceState {
       return OptionalLong.empty();
     }
     Credential internal = internal(credential);
-    Long expiry = drepExpiry.get(internal);
-    if (!voteDelegation.isRegistered(internal) || expiry == null || currentEpoch > expiry) {
+    OptionalLong expiry = govState.drepActivity().expiryOf(internal);
+    if (!voteDelegation.isRegistered(internal)
+        || expiry.isEmpty()
+        || currentEpoch > expiry.getAsLong()) {
       return OptionalLong.empty();
     }
     long votingPower = 0L;
@@ -536,7 +626,7 @@ final class LedgerAccountingGovernanceState {
     writer.writeInt(currentEpoch).writeBool(committeePresent);
     writeRatio(writer, committeeThreshold);
     writeMembers(writer, committeeMembers);
-    writeCredentialEpochs(writer, drepExpiry);
+    writeCredentialEpochs(writer, pulserDrepExpiry);
     writeActionEpochs(writer, proposalExpiry);
     writeOptionalDistribution(writer, seededDrepDistribution);
     return writer.toByteArray();
@@ -551,6 +641,14 @@ final class LedgerAccountingGovernanceState {
       throw new IllegalStateException("unsupported accounting governance magic: " + magic);
     }
     long version = reader.readUInt();
+    if (version == 1L) {
+      // Its expiries are the registration epoch plus dRepActivity, whatever the DRep did since. A
+      // fold resumed from them drops DReps from the tally that the chain still counts.
+      throw new IllegalStateException(
+          "accounting governance checkpoint format 1 is not resumed from: its DRep expiries were"
+              + " never moved by a vote, an update_drep or a dormant epoch; seed the provider"
+              + " again from a ledger snapshot or from genesis");
+    }
     if (version != FORMAT_VERSION) {
       throw new IllegalStateException("unsupported accounting governance version: " + version);
     }
@@ -562,7 +660,7 @@ final class LedgerAccountingGovernanceState {
     boolean committeePresent = reader.readBool();
     Ratio threshold = readRatio(reader);
     Map<Credential, Member> members = readMembers(reader);
-    Map<Credential, Long> drepExpiry = readCredentialEpochs(reader);
+    Map<Credential, Long> pulserDrepExpiry = readCredentialEpochs(reader);
     Map<GovActionId, Long> proposalExpiry = readActionEpochs(reader);
     DRepStakeDistribution distribution = readOptionalDistribution(reader);
     requireConsumed(reader);
@@ -576,7 +674,7 @@ final class LedgerAccountingGovernanceState {
             threshold,
             members,
             currentEpoch,
-            drepExpiry,
+            pulserDrepExpiry,
             proposalExpiry,
             distribution);
     if (!Arrays.equals(bytes, decoded.encode())) {
@@ -613,12 +711,13 @@ final class LedgerAccountingGovernanceState {
     // does not make, which is a consensus divergence.
     long treasury = ledger.pots().map(Pots::treasury).orElse(0L);
     if (seededDrepDistribution == null) {
+      DRepActivity activity = govState.drepActivity();
       return Optional.of(
           LiveRatifyInputs.assemble(
               voteDelegation,
               ledger::setSnapshotStakeOf,
               poolStakes,
-              credential -> drepExpired(credential, ratifyEpoch),
+              credential -> activity.expiredAt(credential, ratifyEpoch),
               committee,
               action -> proposalExpiry.get(action),
               treasury));
@@ -633,7 +732,7 @@ final class LedgerAccountingGovernanceState {
     return Optional.of(
         new Inputs(
             seededDrepDistribution,
-            credential -> drepExpired(credential, ratifyEpoch),
+            credential -> pulserDRepExpired(credential, ratifyEpoch),
             pools,
             totalActiveStake,
             committee,
@@ -717,8 +816,40 @@ final class LedgerAccountingGovernanceState {
     return dreps;
   }
 
-  private boolean drepExpired(Credential credential, long epoch) {
-    Long expiry = drepExpiry.get(credential);
+  /**
+   * The DRep steps of one transaction for {@link DRepActivity#applyTx}: its DRep voters and its
+   * DRep certificates in certificate order, from the certificate fold. A registration or an
+   * unregistration that only the events name (a caller that hands in events alone) follows them.
+   */
+  private static DRepActivity.TxActivity drepActivityOf(
+      Governance.TxGovernance governance,
+      DelegationCerts.TxDelegations delegations,
+      Events events) {
+    DRepActivity.TxActivity folded = DRepActivity.TxActivity.of(governance, delegations);
+    Set<Credential> stepped = new LinkedHashSet<>();
+    folded.steps().forEach(step -> stepped.add(step.dRep()));
+    List<DRepActivity.Step> steps = new ArrayList<>(folded.steps());
+    for (var event : events.drep()) {
+      if (event instanceof DRepRegistered registered) {
+        Credential drep = internal(registered.credential());
+        if (!stepped.contains(drep)) {
+          steps.add(new DRepActivity.Step.Register(drep));
+        }
+      } else if (event instanceof DRepUnregistered unregistered) {
+        Credential drep = internal(unregistered.credential());
+        if (!stepped.contains(drep)) {
+          steps.add(new DRepActivity.Step.Unregister(drep));
+        }
+      }
+    }
+    return steps.size() == folded.steps().size()
+        ? folded
+        : new DRepActivity.TxActivity(folded.tablesProposal(), folded.dRepVoters(), steps);
+  }
+
+  /** Whether the snapshot pulser's copy leaves {@code credential} out at {@code epoch}. */
+  private boolean pulserDRepExpired(Credential credential, long epoch) {
+    Long expiry = pulserDrepExpiry.get(credential);
     return expiry == null || epoch > expiry;
   }
 
@@ -750,11 +881,18 @@ final class LedgerAccountingGovernanceState {
                 "a resigned committee member cannot retain a hot key");
           }
         });
-    validateEpochs(drepExpiry, "DRep expiry");
+    validateEpochs(pulserDrepExpiry, "pulser DRep expiry");
     validateEpochs(proposalExpiry, "proposal expiry");
+    if (seededDrepDistribution == null && !pulserDrepExpiry.isEmpty()) {
+      throw new IllegalArgumentException(
+          "pulser DRep expiries without the pulser's DRep distribution");
+    }
     if (supplementalAvailable) {
       if (currentEpoch < 0) {
         throw new IllegalArgumentException("available supplemental state requires a current epoch");
+      }
+      if (!govState.drepActivity().tracked()) {
+        throw new IllegalArgumentException("available supplemental state must track DRep expiries");
       }
       if (!proposalExpiry.keySet().equals(govState.tabledProposals().keySet())) {
         throw new IllegalArgumentException(
@@ -772,7 +910,7 @@ final class LedgerAccountingGovernanceState {
             || !voteDelegation.delegations().isEmpty()
             || !voteDelegation.registeredDReps().isEmpty()
             || !relation.equals(GovRelation.ROOT)
-            || !drepExpiry.isEmpty()
+            || !pulserDrepExpiry.isEmpty()
             || !proposalExpiry.isEmpty()
             || seededDrepDistribution != null) {
           throw new IllegalArgumentException(
@@ -781,7 +919,7 @@ final class LedgerAccountingGovernanceState {
       } else if (currentEpoch != -1
           || !committeeThreshold.equals(Ratio.ZERO)
           || !committeeMembers.isEmpty()
-          || !drepExpiry.isEmpty()
+          || !pulserDrepExpiry.isEmpty()
           || !proposalExpiry.isEmpty()
           || seededDrepDistribution != null) {
         throw new IllegalArgumentException(

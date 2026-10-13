@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway.api;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DRepActivity;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
@@ -123,12 +124,18 @@ final class LedgerAccountingSnapshotSeed {
     VoteDelegationState voteDelegation =
         VoteDelegationState.restore(
             SnapshotLoader.loadVoteDelegations(state), gov.dRepExpiry().keySet());
+    // P5: the expiries the fold continues from are the snapshot point's own (the VState's vsDReps
+    // and vsNumDormantEpochs). `gov.dRepExpiry()` is the DRep pulser's copy, frozen at the boundary
+    // into the snapshot's epoch: it misses every vote, update and registration of that epoch.
+    DRepActivity drepActivity =
+        SnapshotGovStateLoader.decodeDRepActivity(SnapshotLoader.rawVState(state));
     LedgerAccountingGovernanceState governanceState =
         LedgerAccountingGovernanceState.fromSnapshot(
             gov,
             voteDelegation,
             SnapshotGovStateLoader.decodeCommitteeAuthorizations(SnapshotLoader.rawVState(state)),
-            epoch);
+            epoch,
+            drepActivity);
     return new Seeded(
         ledger,
         rawProtocol,

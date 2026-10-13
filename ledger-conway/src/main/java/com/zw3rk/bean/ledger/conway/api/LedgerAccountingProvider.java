@@ -728,6 +728,13 @@ public final class LedgerAccountingProvider {
                 governanceState.supplementalAvailable()
                     ? requireProtocolUInt(26, "govActionLifetime")
                     : 0L;
+            // P5: the version in force decides how reg_drep sets its expiry: version 9 leaves the
+            // dormant-epoch counter out (cardano-ledger a8202cd7f3,
+            // Conway/Rules/GovCert.hs:278-292).
+            int protocolMajor =
+                governanceState.supplementalAvailable()
+                    ? protocolMajorOf(rawProtocol)
+                    : VoteDelegationState.POST_BOOTSTRAP_MAJOR;
             governanceState =
                 governanceState.apply(
                     transaction.txId(),
@@ -736,7 +743,8 @@ public final class LedgerAccountingProvider {
                     effects.events(),
                     Math.max(0L, ledger.currentEpoch()),
                     drepActivity,
-                    govActionLifetime);
+                    govActionLifetime,
+                    protocolMajor);
             govState = governanceState.govState();
             voteDelegation = governanceState.voteDelegation();
             relation = governanceState.relation();
