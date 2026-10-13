@@ -124,6 +124,15 @@ public final class GovernanceTracker implements BlockSink {
   private final int maxHistory;
   private final java.util.Deque<Checkpoint> history = new java.util.ArrayDeque<>();
 
+  /**
+   * The point of the newest checkpoint dropped off the front of {@link #history}, or null while
+   * none has been dropped since the state was last the seed. The oldest retained undo delta holds
+   * the values its block replaced, so undoing every retained delta gives the state at this point:
+   * a rollback is exact down to it (N11: on mainnet the block exactly {@code k} below the tip,
+   * which the chain store still allows) and no further.
+   */
+  private LedgerPoint historyFloor;
+
   // ---- Pending undo delta, accumulated since the last commitCheckpoint (#28) --------------------
   // First touch wins (computeIfAbsent): the captured value is the one as of the LAST checkpoint even
   // when several applyBlock/applyTxBody folds land before the next commitCheckpoint — exactly the
@@ -749,7 +758,7 @@ public final class GovernanceTracker implements BlockSink {
             prePrune,
             pendingMajor));
     while (history.size() > maxHistory) {
-      history.removeFirst();
+      historyFloor = history.removeFirst().point();
     }
     pendingTabled = new java.util.LinkedHashMap<>();
     pendingMeta = new java.util.LinkedHashMap<>();
@@ -1158,14 +1167,20 @@ public final class GovernanceTracker implements BlockSink {
       drepSetOverrides.putAll(c.priorDrepDelegs());
       committeeOverrides.putAll(c.priorCommitteeHot());
     }
-    if (history.isEmpty()) {
-      // Nothing survives (the target is at/below the seed, i.e. a reorg deeper than our bounded
-      // history — already refused upstream): the merged overrides are incomplete for that depth, so
-      // restore the seed state directly, exactly as before #28.
+    if (history.isEmpty() && (historyFloor == null || point.slot() < historyFloor.slot())) {
+      // Nothing survives and the target is below everything the deltas reach. Either no checkpoint
+      // was ever dropped, so the state before the oldest one is the seed; or the target is below
+      // the newest dropped one (a reorg deeper than our bounded history — already refused
+      // upstream) and the merged overrides are incomplete for that depth. Restore the seed state
+      // directly, exactly as before #28.
       govState = seedGovState;
       delegationState = seedDelegationState;
       committeeHotKeys = new java.util.LinkedHashMap<>(seedCommitteeHotKeys);
+      historyFloor = null;
     } else {
+      // N11: this is also the branch for a rollback that undoes EVERY retained checkpoint down to
+      // the history floor (after more than maxHistory blocks, the block exactly maxHistory below
+      // the tip). The merged overrides are complete for it: they are the state at the floor.
       govState =
           reconstructGovState(
               orderBase != null ? orderBase : govState,
