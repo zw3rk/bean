@@ -31,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -172,6 +173,13 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
    * (Shelley/Rules/Epoch.hs:183 — an adopted update replaces the current pparams for good).
    */
   private boolean stableSeeded;
+
+  /**
+   * The V1/V2 vectors installed by pre-Conway {@code cost_models} updates (a subset of {@link
+   * #activePreConway}); carried into the Conway slots, where the update effective at the fork
+   * crosses in futurePParams (Conway/Translation.hs:172).
+   */
+  private final Map<Integer, long[]> enactedByUpdate = new LinkedHashMap<>();
 
   /** The highest epoch boundary advanced to (so pre-Conway updates apply once, in order). */
   private long currentEpoch = -1;
@@ -377,10 +385,20 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
         break;
       }
       Map<String, byte[]> proposals = pendingCostModelUpdates.remove(effective);
+      if (effective > conwayEpoch) {
+        continue; // still a bare proposal when the era changed: dropped, never enacted
+      }
       PreConwayPParamUpdate.quorumWinner(
               new PreConwayPParamUpdate.Proposals(proposals, effective - 1), updateQuorum)
           .flatMap(PreConwayPParamUpdate::costModelsDelta)
-          .ifPresent(cm -> cm.byLanguage().forEach(activePreConway::put));
+          .ifPresent(
+              cm ->
+                  cm.byLanguage()
+                      .forEach(
+                          (lang, v) -> {
+                            activePreConway.put(lang, v);
+                            enactedByUpdate.put(lang, v);
+                          }));
     }
   }
 
@@ -410,7 +428,7 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
       // the enacted PV reaches vanRossem, making V1/V2 byte-exact there on ANY network (no vendored
       // table). The remaining approximation is then only the pre-vanRossem historical V1/V2, which
       // no upstream source carries.
-      ProtocolParams base = conwayTracker.forSlot(slot);
+      ProtocolParams base = withEnactedUpdates(conwayTracker.forSlot(slot));
       if (conwayTracker.enactedProtocolMajor() >= CostModelFromFlat.VAN_ROSSEM_PV) {
         return withVanRossemV1V2(base);
       }
@@ -422,6 +440,31 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
     cachedParams = preConwayParams();
     cachedEpoch = epoch;
     return cachedParams;
+  }
+
+  /**
+   * Carry the pre-Conway cost_models updates into a Conway-slot {@code base}: a language whose
+   * tracker vector is still the seed (absent or the snapshot-stable one, i.e. not changed by Conway
+   * governance) takes the update's vector.
+   */
+  private ProtocolParams withEnactedUpdates(ProtocolParams base) {
+    if (enactedByUpdate.isEmpty()) {
+      return base;
+    }
+    Map<Integer, long[]> models = new LinkedHashMap<>();
+    boolean changed = false;
+    for (int lang : new int[] {CostModels.PLUTUS_V1, CostModels.PLUTUS_V2, CostModels.PLUTUS_V3}) {
+      long[] cur = base.costModels().forLanguage(lang).orElse(null);
+      long[] upd = enactedByUpdate.get(lang);
+      if (upd != null && (cur == null || Arrays.equals(cur, stableV1V2.get(lang)))) {
+        cur = upd;
+        changed = true;
+      }
+      if (cur != null) {
+        models.put(lang, cur);
+      }
+    }
+    return changed ? paramsForCostModels(models) : base;
   }
 
   /**

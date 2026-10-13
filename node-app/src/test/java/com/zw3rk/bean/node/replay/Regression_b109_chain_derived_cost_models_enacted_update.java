@@ -86,6 +86,44 @@ final class Regression_b109_chain_derived_cost_models_enacted_update {
         v1, fold.forSlot(first + 20).costModels().forLanguage(CostModels.PLUTUS_V1).orElseThrow());
   }
 
+  /** Q25: an update effective at the first Conway epoch is carried into the Conway slots. */
+  @Test
+  void updateEffectiveAtTheForkIsServedInConway() throws IOException {
+    long[] proposed = flat(166, 205_665);
+    ChainDerivedCostModels fold = fold(null);
+    fold.applyBlock(new LedgerPoint(UPDATE_BLOCK_SLOT, new byte[32]), update(proposed, 1));
+    long first = PREVIEW.firstSlotOf(2);
+    fold.applyBlock(new LedgerPoint(first, new byte[32]), fixture("preview-conway-block.cbor"));
+    assertArrayEquals(
+        proposed,
+        fold.forSlot(first).costModels().forLanguage(CostModels.PLUTUS_V1).orElseThrow(),
+        "the V1 model installed at the fork reaches the Conway slots");
+  }
+
+  /** Neighbour: Conway slots with no such update serve the tracker params (no V1 here). */
+  @Test
+  void conwaySlotsWithoutUpdateServeTrackerParams() throws IOException {
+    ChainDerivedCostModels fold = fold(null);
+    long first = PREVIEW.firstSlotOf(2);
+    fold.applyBlock(new LedgerPoint(first, new byte[32]), fixture("preview-conway-block.cbor"));
+    assertEquals(
+        true, fold.forSlot(first).costModels().forLanguage(CostModels.PLUTUS_V1).isEmpty());
+  }
+
+  /** An update effective after the fork is dropped (HFK-45), not served. */
+  @Test
+  void updateEffectiveAfterTheForkIsNotServed() throws IOException {
+    ChainDerivedCostModels fold = fold(null);
+    fold.applyBlock(
+        new LedgerPoint(UPDATE_BLOCK_SLOT, new byte[32]), update(flat(166, 205_665), 2));
+    byte[] conway = fixture("preview-conway-block.cbor");
+    fold.applyBlock(new LedgerPoint(PREVIEW.firstSlotOf(2), new byte[32]), conway);
+    long later = PREVIEW.firstSlotOf(3) + 5;
+    fold.applyBlock(new LedgerPoint(later, new byte[32]), conway);
+    assertEquals(
+        true, fold.forSlot(later).costModels().forLanguage(CostModels.PLUTUS_V1).isEmpty());
+  }
+
   // ── harness ──
 
   private static ChainDerivedCostModels fold(byte[] snapshotPParams) throws IOException {
