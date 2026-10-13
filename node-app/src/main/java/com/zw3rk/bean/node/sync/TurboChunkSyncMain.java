@@ -24,6 +24,7 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HexFormat;
 
 /**
  * Drive the {@link TurboChunkSync} — the turbo bulk-chunk path that bypasses the ChainSync header
@@ -32,8 +33,9 @@ import java.nio.file.Path;
  * per-signature libsodium witness check.
  *
  * <p><b>Not the peer turbo.</b> This is the <em>chunk-bulk</em> path and REQUIRES a source
- * (`--dir`/`--mirror`). The <em>peer-CDN</em> turbo — parallel N2N BlockFetch over peers, needing no
- * mirror — is {@link FromGenesisSyncMain}. See {@code lode/research/genesis-sync/sync-and-fold-paths.md}.
+ * (`--dir`/`--mirror`). The <em>peer-CDN</em> turbo — parallel N2N BlockFetch over peers, needing
+ * no mirror — is {@link FromGenesisSyncMain}. See {@code
+ * lode/research/genesis-sync/sync-and-fold-paths.md}.
  *
  * <pre>
  *   --dir &lt;immutable&gt;     local cardano-node ImmutableDB chunk dir (a mirror on disk), OR
@@ -41,7 +43,13 @@ import java.nio.file.Path;
  *   --byron-genesis &lt;json&gt;  seed the AVVM/bootstrap genesis UTxO (settled-history validation)
  *   --db &lt;file&gt;          the ImmutableDb to build (resumable via --from-chunk)
  *   --from-chunk &lt;i&gt;     resume: start at chunk i (default 0)  ·  --fetch &lt;n&gt; parallel fetchers
+ *   --genesis-hash &lt;hex&gt;  the network's Byron genesis hash (ByronGenesisHash of the node config)
  * </pre>
+ *
+ * <p><b>An empty {@code --db} takes only the chain's first block as its first block (P23).</b> A
+ * later {@code --from-chunk}, or a source without chunk 0, is refused by {@link ChainStore} instead
+ * of being numbered from 0. With {@code --genesis-hash} the boundary block that starts a Byron
+ * chain must also name that hash; without it only the block's shape is checked.
  */
 public final class TurboChunkSyncMain {
 
@@ -57,6 +65,7 @@ public final class TurboChunkSyncMain {
     long fromChunk = 0;
     int fetch = 8;
     Path byronGenesis = null;
+    byte[] genesisHash = null;
     Path dbPath = Path.of("turbo.immutabledb");
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
@@ -67,12 +76,16 @@ public final class TurboChunkSyncMain {
         case "--from-chunk" -> fromChunk = Long.parseLong(args[++i]);
         case "--fetch" -> fetch = Integer.parseInt(args[++i]);
         case "--byron-genesis" -> byronGenesis = Path.of(args[++i]);
+        case "--genesis-hash" -> genesisHash = HexFormat.of().parseHex(args[++i]);
         case "--db" -> dbPath = Path.of(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
     if ((dir == null) == (mirror == null)) {
       throw new IllegalArgumentException("exactly one of --dir or --mirror is required");
+    }
+    if (genesisHash != null && genesisHash.length != 32) {
+      throw new IllegalArgumentException("--genesis-hash is 32 bytes (64 hex characters)");
     }
 
     // The sharded fold verifies UTXOW witnesses: require cardano-node's accept set and fail
@@ -99,10 +112,16 @@ public final class TurboChunkSyncMain {
 
       ChunkSource source =
           dir != null ? new DirChunkSource(dir) : new HttpChunkSource(mirror, chunks, pad);
-      ChainStore store = new ChainStore(replay, db);
+      ChainStore store =
+          new ChainStore(replay, db, ChainStore.MAINNET_BYRON_SLOTS_PER_EPOCH, genesisHash);
       System.out.printf(
-          "[turbo] source=%s chunks=%d from=%d fetch=%d db=%s%n",
-          dir != null ? dir : mirror, source.chunkCount(), fromChunk, fetch, dbPath);
+          "[turbo] source=%s chunks=%d from=%d fetch=%d db=%s genesisHash=%s%n",
+          dir != null ? dir : mirror,
+          source.chunkCount(),
+          fromChunk,
+          fetch,
+          dbPath,
+          genesisHash != null ? HexFormat.of().formatHex(genesisHash) : "not configured");
 
       TurboChunkSync.Result r = new TurboChunkSync(source, store, fetch).run(fromChunk);
       double secs = (System.nanoTime() - start) / 1e9;

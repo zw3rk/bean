@@ -40,7 +40,8 @@ import java.util.Optional;
  *   <li><b>chain-linked</b> — each block's {@code prev_hash} must equal the previously stored
  *       block's header hash (continuity; a break is counted and HALTS the batch — never silently
  *       accepted into the permanent store, A-HIGH-07), and its slot must advance past that block's
- *       (P22; a slot-order break halts the batch the same way);
+ *       (P22; a slot-order break halts the batch the same way). An empty store takes only the
+ *       chain's first block as its first block (P23);
  *   <li><b>stored</b> — appended to the {@link ImmutableDb} in chain order, keyed by header hash,
  *       so the settled chain is rebuilt from the network and survives a restart.
  * </ol>
@@ -65,6 +66,7 @@ public final class ChainStore implements SyncStore {
   private final MultiEraReplay replay;
   private final ImmutableDb db;
   private final long byronSlotsPerEpoch;
+  private final byte[] byronGenesisHash; // the configured Byron genesis hash; null when not given
 
   private long nextBlockNo;
   private byte[] lastHash; // header hash of the last stored block; null when the store is empty
@@ -79,9 +81,25 @@ public final class ChainStore implements SyncStore {
   }
 
   public ChainStore(MultiEraReplay replay, ImmutableDb db, long byronSlotsPerEpoch) {
+    this(replay, db, byronSlotsPerEpoch, null);
+  }
+
+  /**
+   * @param byronGenesisHash the network's configured Byron genesis hash (32 bytes; {@code
+   *     ByronGenesisHash} of the node configuration), or {@code null}. When given, the epoch
+   *     boundary block that starts a Byron chain must name it as its predecessor (P23). It is a
+   *     configured value, never one read from the blocks being stored.
+   */
+  public ChainStore(
+      MultiEraReplay replay, ImmutableDb db, long byronSlotsPerEpoch, byte[] byronGenesisHash) {
+    if (byronGenesisHash != null && byronGenesisHash.length != 32) {
+      throw new IllegalArgumentException(
+          "the Byron genesis hash is 32 bytes, got " + byronGenesisHash.length);
+    }
     this.replay = replay;
     this.db = db;
     this.byronSlotsPerEpoch = byronSlotsPerEpoch;
+    this.byronGenesisHash = byronGenesisHash == null ? null : byronGenesisHash.clone();
     // Resume: continue numbering after the stored TIP — `tip.blockNo()+1`, exactly what
     // ImmutableDb.append expects next. NOT db.size() (the distinct-hash count): if a buggy run ever
     // re-appended already-stored blocks, their duplicate hashes leave size() frozen below the tip,
@@ -115,8 +133,12 @@ public final class ChainStore implements SyncStore {
   /** The {@code cardanoBlock} arm of a Byron main block. */
   private static final int BYRON_MAIN_ARM = 1;
 
-  /** One block's arm, chain-point metadata + its verbatim header bytes (for re-serving). */
-  private record Meta(int arm, long slot, byte[] hash, byte[] prevHash, byte[] header) {}
+  /**
+   * One block's arm, chain-point metadata + its verbatim header bytes (for re-serving). {@code
+   * byronEpoch} is the epoch a Byron block names, and -1 for every other block.
+   */
+  private record Meta(
+      int arm, long byronEpoch, long slot, byte[] hash, byte[] prevHash, byte[] header) {}
 
   /**
    * Validate a batch of era-tagged blocks (in chain order) and append them to the store. The batch's
@@ -142,7 +164,8 @@ public final class ChainStore implements SyncStore {
     // encounter order so the in-order checks + append below are unchanged (M8-net #29).
     List<Meta> metas = eraTaggedBlocks.parallelStream().map(this::decodeMeta).toList();
     // Phase 2 — continuity, BEFORE any ledger fold or append (A-HIGH-07). Each block must link onto
-    // its predecessor in this batch, and the first onto the stored tip.
+    // its predecessor in this batch, and the first onto the stored tip. The first block of an empty
+    // store has no stored predecessor: it must be the chain's first block (P23).
     //
     // C20: a prev_hash that is the genesis marker (CBOR null, read as an empty array) names no
     // block, so it links onto no predecessor either. It used to be exempt from the comparison.
@@ -152,7 +175,9 @@ public final class ChainStore implements SyncStore {
     long prevSlot = lastSlot;
     boolean prevIsBoundary = lastIsBoundary;
     for (Meta m : metas) {
-      if (expectedPrev != null && !Arrays.equals(m.prevHash(), expectedPrev)) {
+      if (expectedPrev == null) {
+        requireChainStart(m);
+      } else if (!Arrays.equals(m.prevHash(), expectedPrev)) {
         chainLinkViolations++;
         throw new ProtocolException(
             String.format(
@@ -198,6 +223,62 @@ public final class ChainStore implements SyncStore {
       lastIsBoundary = m.arm() == BYRON_BOUNDARY_ARM;
     }
     db.sync();
+  }
+
+  /**
+   * P23: the first block of an empty store must be the first block of its chain. Any other block
+   * would be numbered from 0 with no stored predecessor, and the store would claim to hold the
+   * chain from its start.
+   *
+   * <ul>
+   *   <li>A Shelley-family chain starts with a header whose prev_hash is the genesis marker (CBOR
+   *       null): cardano-ledger {@code lastAppliedHash Origin = GenesisHash}
+   *       (TPraos/BlockHeader.hs).
+   *   <li>A Byron chain starts with the epoch boundary block of epoch 0, whose prev_hash is the
+   *       genesis hash: cardano-ledger {@code updateChainBoundary} (Chain/Block/Validation.hs)
+   *       starts from {@code Left (configGenesisHash config)}, and a boundary header carries a
+   *       genesis hash only for epoch 0 (Chain/Block/Header.hs). The hash is compared when one is
+   *       configured ({@code ChainValidationGenesisHashMismatch}). A main block always names a
+   *       block, so it is never first.
+   * </ul>
+   *
+   * <p>Stricter than the ledger in one case that no public network has: a boundary block of a later
+   * epoch that carries the genesis tag is refused as the first block.
+   */
+  private void requireChainStart(Meta m) {
+    String refusal = null;
+    if (m.arm() > BYRON_MAIN_ARM) {
+      if (m.prevHash().length != 0) {
+        refusal = "its prev_hash names a block (" + shortHex(m.prevHash()) + "), not the genesis";
+      }
+    } else if (m.arm() == BYRON_MAIN_ARM) {
+      refusal = "it is a Byron main block, and a Byron chain starts with a boundary block";
+    } else if (m.byronEpoch() != 0) {
+      refusal =
+          "it is the boundary block of epoch "
+              + Long.toUnsignedString(m.byronEpoch())
+              + ", not of epoch 0";
+    } else if (byronGenesisHash != null && !Arrays.equals(m.prevHash(), byronGenesisHash)) {
+      refusal =
+          "its prev_hash "
+              + shortHex(m.prevHash())
+              + " is not the configured genesis hash "
+              + shortHex(byronGenesisHash);
+    }
+    if (refusal != null) {
+      chainLinkViolations++;
+      throw new ProtocolException(
+          String.format(
+              "[CLINK] from-genesis chain-link break at the chain start (slot %d): the first"
+                  + " block of an empty store must be the first block of the chain, and %s —"
+                  + " refusing the batch rather than numbering a block with no stored predecessor"
+                  + " from 0",
+              m.slot(), refusal));
+    }
+  }
+
+  private static String shortHex(byte[] hash) {
+    return HexFormat.of().formatHex(hash, 0, Math.min(8, hash.length));
   }
 
   /**
@@ -280,12 +361,17 @@ public final class ChainStore implements SyncStore {
       // Byron (0 EBB / 1 main): the proven full-block decode gives slot/hash/prev_hash.
       ByronBlock b = ByronBlock.decode(eraTaggedBlock);
       return new Meta(
-          arm, b.absoluteSlot(byronSlotsPerEpoch), b.hash(), b.prevHash(), byronHeaderBytes(r));
+          arm,
+          b.epoch(),
+          b.absoluteSlot(byronSlotsPerEpoch),
+          b.hash(),
+          b.prevHash(),
+          byronHeaderBytes(r));
     }
     r.readArrayHeader(); // eraBlock = [header, bodies, witnessSets, aux, invalid?]
     byte[] header = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     EraHeaderPoint p = EraHeaderPoint.fromSegwitHeader(arm, header);
-    return new Meta(arm, p.slot(), p.headerHash(), p.prevHash(), header);
+    return new Meta(arm, -1, p.slot(), p.headerHash(), p.prevHash(), header);
   }
 
   /**
