@@ -448,7 +448,12 @@ public final class LeiosRelayStore implements LeiosServable {
       // evicting live EBs on an honest net.
       chargeRetention(point, weightOfTxs(stored) - (previous == null ? 0L : weightOfTxs(previous)));
       evictOldestBeyondRetention();
-      append(new DemoLeiosNotify.BlockTxsOffer(point), null);
+      // The charge above may have pushed THIS point (the oldest in retention order) out. Offering
+      // it would announce bytes no longer held: the downstream BlockRequest would find no body and
+      // wait out its reply deadline.
+      if (retentionOrder.contains(point)) {
+        append(new DemoLeiosNotify.BlockTxsOffer(point), null);
+      }
       // #193: persist this EB's tx bodies durably at observe-time (keyed by the EB's announce
       // slot), so a from-genesis restart's boot re-fold can replay its EB-carried certs — even
       // though the EB arrived on the dedicated fetch connection, decoupled from RB-adoption fold
