@@ -2004,6 +2004,26 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * The tracked proposal deposits summed per return credential: upstream's {@code
+   * proposalsDeposits} (cardano-ledger {@code a8202cd7f3} {@code
+   * Conway/Governance/Proposals.hs:566-577}), which the DRep pulser snapshots as {@code
+   * dpProposalDeposits} ({@code Conway/Governance.hs:511}) and adds to the voting stake of the
+   * return account's DRep and pool ({@code Conway/Governance/DRepPulser.hs:216-232}). A deposit has
+   * left the UTxO and is not in a reward balance, so no stake snapshot of this class holds it.
+   *
+   * <p>Read after a boundary's returns ({@link #refundExpiredProposalDeposits}, {@link
+   * #returnEnactedProposalDeposits}) and before the next block's transactions, the entries are
+   * those of the proposals the boundary kept.
+   */
+  public java.util.Map<Credential, Long> proposalDepositsByReturnCredential() {
+    java.util.Map<Credential, Long> byCredential = new java.util.HashMap<>();
+    for (ProposalDeposit deposit : proposalDeposits.values()) {
+      byCredential.merge(deposit.returnCredential(), deposit.deposit(), Math::addExact);
+    }
+    return byCredential;
+  }
+
+  /**
    * The rotating mark/set/go stake snapshots, or empty until seeded. Feeds the {@code
    * GetStakeSnapshots} reply (per-pool mark/set/go sums + totals). The returned object is the live
    * one held under the tracker monitor — read-only here.

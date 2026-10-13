@@ -21,7 +21,6 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
-import com.zw3rk.bean.ledger.conway.DelegationCerts;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
@@ -422,19 +421,11 @@ public final class GenesisStakingReplay {
    * security ParameterChange, HardForkInitiation) could be ratified.
    */
   private VoteTally.DefaultVote poolDefaultVote(Credential poolId) {
-    return ledgerState
-        .poolRewardAccount(HexFormat.of().formatHex(poolId.hash()))
-        .flatMap(governance.delegationState()::delegationOf)
-        .map(GenesisStakingReplay::defaultVoteOf)
-        .orElse(VoteTally.DefaultVote.NO);
-  }
-
-  private static VoteTally.DefaultVote defaultVoteOf(DelegationCerts.DRep drep) {
-    return switch (drep) {
-      case DelegationCerts.DRep.Abstain ignored -> VoteTally.DefaultVote.ABSTAIN;
-      case DelegationCerts.DRep.NoConfidence ignored -> VoteTally.DefaultVote.NO_CONFIDENCE;
-      default -> VoteTally.DefaultVote.NO;
-    };
+    // The one mapping every tally shares (LiveRatifyInputs.defaultVote).
+    return LiveRatifyInputs.defaultVote(
+        ledgerState
+            .poolRewardAccount(HexFormat.of().formatHex(poolId.hash()))
+            .flatMap(governance.delegationState()::delegationOf));
   }
 
   /**

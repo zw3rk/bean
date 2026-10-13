@@ -41,10 +41,12 @@ import java.util.function.ToLongFunction;
  *       weighted by each staker's live active stake ({@code utxoStakeOf + rewardBalanceOf});
  *       unregistered-DRep stake is dropped, the abstain/no-confidence pseudo-DReps kept — the
  *       upstream {@code computeDRepDistr} rules;
- *   <li>the <b>SPO stake</b> — the live per-pool active stake; total active stake is its sum. Each
- *       pool's default vote is {@code NO} (exact for {@code HardForkInitiation}; conservative
- *       elsewhere — it can only lower the SPO ratio, never wrongly accept), matching {@code
- *       buildInputs}.
+ *   <li>the <b>SPO stake</b> — the per-pool active stake of the mark; total active stake is its
+ *       sum. With a {@link PulserLedger} each pool also gets the proposal deposits of the accounts
+ *       delegated to it and its default vote from its reward account ({@link
+ *       #assemble(VoteDelegationState, ToLongFunction, Map, PulserLedger, Predicate,
+ *       CommitteeState, ToLongFunction, long)}), as upstream's DRep pulser computes them. The
+ *       overloads without one count neither.
  * </ul>
  *
  * <p><b>What is best-effort (the documented gaps the oracle soak surfaces, HE-B1 remainder):</b>
@@ -63,7 +65,130 @@ public final class LiveRatifyInputs {
   private LiveRatifyInputs() {}
 
   /**
-   * Build the live {@link Inputs} for the epoch being entered.
+   * What the DRep pulser reads from the ledger beside the stake (cardano-ledger {@code a8202cd7f3}
+   * {@code Conway/Governance.hs:497-514}), as of the boundary the pulser is frozen at: after that
+   * boundary's reward payout, pool reaping and deposit returns, before the first block of the new
+   * epoch.
+   */
+  public interface PulserLedger {
+
+    /**
+     * {@code dpProposalDeposits}: the deposits of the proposals still tabled, summed per return
+     * credential ({@code Conway/Governance/Proposals.hs:566-577}).
+     */
+    Map<Credential, Long> proposalDeposits();
+
+    /** The pool {@code account} delegates its stake to ({@code dpAccounts}), if any. */
+    java.util.Optional<Credential> stakePoolOf(Credential account);
+
+    /** The reward account of {@code pool}'s current registration ({@code dpStakePools}), if any. */
+    java.util.Optional<Credential> rewardAccountOf(Credential pool);
+
+    /** No deposits, no stake delegation, no pool registration. */
+    PulserLedger NONE =
+        new PulserLedger() {
+          @Override
+          public Map<Credential, Long> proposalDeposits() {
+            return Map.of();
+          }
+
+          @Override
+          public java.util.Optional<Credential> stakePoolOf(Credential account) {
+            return java.util.Optional.empty();
+          }
+
+          @Override
+          public java.util.Optional<Credential> rewardAccountOf(Credential pool) {
+            return java.util.Optional.empty();
+          }
+        };
+  }
+
+  /**
+   * The default vote of a pool that did not vote, from what its reward account delegates its vote
+   * to: upstream {@code defaultStakePoolVote} (cardano-ledger {@code a8202cd7f3} {@code
+   * Conway/Governance.hs:560-577}; the relays' {@code cardano-ledger-conway-1.22.1.0} has it at
+   * {@code :558-575}). Always-abstain is {@code ABSTAIN}, always-no-confidence is {@code
+   * NO_CONFIDENCE}; a credentialed DRep, no delegation, an unregistered reward account and an
+   * unregistered pool are all {@code NO}. {@code Conway/Rules/Ratify.hs:215-221} applies it: not on
+   * a HardForkInitiation and not in protocol version 9 ({@link VoteTally#spoAcceptedRatio}).
+   *
+   * @param rewardAccountDelegation the DRep delegation of the pool's reward account, if the pool is
+   *     registered and that account has one
+   */
+  public static VoteTally.DefaultVote defaultVote(
+      java.util.Optional<DelegationCerts.DRep> rewardAccountDelegation) {
+    return switch (rewardAccountDelegation.orElse(null)) {
+      case DelegationCerts.DRep.Abstain a -> VoteTally.DefaultVote.ABSTAIN;
+      case DelegationCerts.DRep.NoConfidence n -> VoteTally.DefaultVote.NO_CONFIDENCE;
+      case DelegationCerts.DRep.Credentialed c -> VoteTally.DefaultVote.NO;
+      case null -> VoteTally.DefaultVote.NO;
+    };
+  }
+
+  /**
+   * The RATIFY {@link Inputs} of one DRep pulser, as upstream computes them:
+   *
+   * <ul>
+   *   <li>a <b>pool that did not vote</b> counts by its reward account's DRep delegation ({@link
+   *       #defaultVote}), read from {@code ledger}'s pool registrations and {@code
+   *       delegationState};
+   *   <li><b>proposal deposits</b> count as stake: in the DRep stake of the return account's DRep
+   *       ({@link DRepStakeDistribution#from(VoteDelegationState, ToLongFunction, Map)}), and in
+   *       the stake of the pool the return account delegates to, and in the total, when that pool
+   *       is in the distribution ({@code addToPoolDistr}, {@code
+   *       Conway/Governance/DRepPulser.hs:220-227}).
+   * </ul>
+   *
+   * @param stakeOf each staking credential's UTxO stake plus reward balance at the boundary
+   * @param poolStakes the pool distribution of the mark frozen at the boundary ({@code
+   *     ssStakeMarkPoolDistr}, {@code Conway/Rules/Epoch.hs:297})
+   */
+  public static Inputs assemble(
+      VoteDelegationState delegationState,
+      ToLongFunction<Credential> stakeOf,
+      Map<Credential, Long> poolStakes,
+      PulserLedger ledger,
+      Predicate<Credential> dRepExpired,
+      CommitteeState committee,
+      ToLongFunction<GovActionId> expiresAfter,
+      long treasury) {
+    Map<Credential, Long> deposits = ledger.proposalDeposits();
+    DRepStakeDistribution dRepDistribution =
+        DRepStakeDistribution.from(delegationState, stakeOf, deposits);
+
+    // The pools in the order given; only a pool already in the distribution takes a deposit.
+    Map<Credential, Long> withDeposits = new java.util.LinkedHashMap<>(poolStakes);
+    for (Map.Entry<Credential, Long> deposit : deposits.entrySet()) {
+      ledger
+          .stakePoolOf(deposit.getKey())
+          .filter(withDeposits::containsKey)
+          .ifPresent(pool -> withDeposits.merge(pool, deposit.getValue(), Math::addExact));
+    }
+    List<SpoStake> spoStakes = new ArrayList<>(withDeposits.size());
+    long totalActiveStake = 0;
+    for (Map.Entry<Credential, Long> e : withDeposits.entrySet()) {
+      VoteTally.DefaultVote vote =
+          defaultVote(ledger.rewardAccountOf(e.getKey()).flatMap(delegationState::delegationOf));
+      spoStakes.add(new SpoStake(e.getKey(), e.getValue(), vote));
+      totalActiveStake = Math.addExact(totalActiveStake, e.getValue());
+    }
+    return new Inputs(
+        dRepDistribution,
+        dRepExpired,
+        spoStakes,
+        totalActiveStake,
+        committee,
+        expiresAfter,
+        treasury);
+  }
+
+  /**
+   * Build the live {@link Inputs} for the epoch being entered, <b>without the ledger's pool
+   * registrations and proposal deposits</b>: every pool that did not vote counts as No and no
+   * deposit counts as stake. That is upstream's answer only for a HardForkInitiation, in protocol
+   * version 9, or when no pool's reward account delegates to a pseudo-DRep and nothing is tabled; a
+   * caller that tallies a live chain uses the {@link PulserLedger} overload.
    *
    * @param delegationState the live staker→DRep vote-delegation state ({@code
    *     GovernanceTracker.delegationState()})

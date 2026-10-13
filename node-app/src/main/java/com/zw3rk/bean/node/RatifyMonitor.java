@@ -256,6 +256,21 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
+   * What each pulser reads from the ledger beside the stake: the tabled proposals' deposits per
+   * return account, each account's pool, each pool's reward account ({@link
+   * LiveRatifyInputs.PulserLedger}). Read in {@link #assemble}, i.e. when the stake is: after σ's
+   * epoch tick and before the block that opens the epoch ({@link #refreshFreezeStake}). {@link
+   * LiveRatifyInputs.PulserLedger#NONE} until {@link #trackLedger} installs σ's view; a monitor
+   * without one counts no deposit as stake and every silent pool as No.
+   */
+  private LiveRatifyInputs.PulserLedger ledger = LiveRatifyInputs.PulserLedger.NONE;
+
+  /** Install the ledger view the pulser freezes with its stake. Call before any block. */
+  synchronized void trackLedger(LiveRatifyInputs.PulserLedger view) {
+    this.ledger = java.util.Objects.requireNonNull(view, "view");
+  }
+
+  /**
    * WS68: the lifetime in force before the boundary into {@code epoch}, staged when {@link
    * #adoptLifetimeBeforeFold} adopted that boundary's lifetime ahead of its block. {@link
    * #rememberBoundary} records it in the boundary's undo (the current value is already the adopted
@@ -1279,6 +1294,11 @@ public final class RatifyMonitor implements BlockSink {
             delegation,
             stakeOf,
             livePoolStakes.get(),
+            // Upstream's pulser: proposal deposits are stake of the return account's DRep and
+            // pool (DRepPulser.hs:216-232), and a pool that did not vote counts by its reward
+            // account's DRep delegation (Governance.hs:560-577). `delegation` is the state
+            // captured before the block that opens the epoch.
+            ledger,
             base.dRepExpired(),
             base.committee(),
             id ->

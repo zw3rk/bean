@@ -350,6 +350,9 @@ final class GovernanceBoot {
                 + unreadable);
       }
       governanceTracker.setGovActionLifetime(rm::currentGovActionLifetime);
+      // The rest of the pulser's ledger inputs: proposal deposits as stake, and each pool's
+      // reward account for the default vote of a pool that did not vote.
+      rm.trackLedger(pulserLedger(lst));
       // WS58: and the enacted treasury withdrawals (Epoch.hs:303-304 applyEnactedWithdrawals):
       // registered accounts are credited, the treasury debited, in the same boundary frame.
       lst.setEnactedTreasuryWithdrawalsForEpoch(rm::enactedTreasuryWithdrawalsForEpoch);
@@ -1410,6 +1413,49 @@ final class GovernanceBoot {
     } catch (RuntimeException unreadable) {
       return 0L; // proves no Yes: the tally only gets harder
     }
+  }
+
+  /**
+   * σ as the DRep pulser reads it beside the stake ({@link
+   * com.zw3rk.bean.ledger.conway.LiveRatifyInputs.PulserLedger}). The monitor asks while σ
+   * crosses a boundary, after its tick and its deposit returns and before the block's own
+   * transactions ({@code LedgerStateTracker.advanceEpochTo}'s {@code afterEpochTick}), which is
+   * where upstream takes the pulser ({@code setFreshDRepPulsingState} on the state after EPOCH,
+   * cardano-ledger {@code a8202cd7f3} {@code Conway/Rules/Epoch.hs:376}):
+   *
+   * <ul>
+   *   <li>the tracked proposal deposits are then exactly those of the proposals the boundary kept
+   *       ({@code dpProposalDeposits}, {@code Conway/Governance.hs:511});
+   *   <li>an account's pool is σ's stake delegation ({@code dpAccounts}, {@code :499});
+   *   <li>a pool's reward account is that of its CURRENT registration, after the boundary activated
+   *       a staged re-registration and reaped the retired ({@code dpStakePools}, {@code :513}), not
+   *       the parameters frozen in a stake snapshot.
+   * </ul>
+   */
+  static com.zw3rk.bean.ledger.conway.LiveRatifyInputs.PulserLedger pulserLedger(
+      LedgerStateTracker sigma) {
+    return new com.zw3rk.bean.ledger.conway.LiveRatifyInputs.PulserLedger() {
+      @Override
+      public Map<Credential, Long> proposalDeposits() {
+        return sigma.ledgerState().proposalDepositsByReturnCredential();
+      }
+
+      @Override
+      public Optional<Credential> stakePoolOf(Credential account) {
+        return sigma
+            .ledgerState()
+            .delegatedPool(account)
+            .map(hex -> Credential.keyHash(java.util.HexFormat.of().parseHex(hex)));
+      }
+
+      @Override
+      public Optional<Credential> rewardAccountOf(Credential pool) {
+        return sigma
+            .ledgerState()
+            .currentPoolParametersOf(java.util.HexFormat.of().formatHex(pool.hash()))
+            .map(com.zw3rk.bean.ledger.conway.PoolParameters::rewardAccount);
+      }
+    };
   }
 
   /**
