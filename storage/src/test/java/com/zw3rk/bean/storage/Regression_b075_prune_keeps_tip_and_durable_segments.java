@@ -70,6 +70,20 @@ final class Regression_b075_prune_keeps_tip_and_durable_segments {
     }
   }
 
+  /** (-) P40: a seal inside an unforced batch must not let the prune drop the last forced block. */
+  @Test
+  @Timeout(60)
+  void aSealInAnUnforcedBatchKeepsTheDurableSegment(@TempDir Path dir) {
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb d = db(store)) {
+      d.append(0, 0, hash(0), new byte[] {1}, new byte[] {2}, true);
+      d.append(1, 100, hash(1), new byte[] {1}, new byte[] {2}, false); // seals; unforced
+      d.pruneBelow(10_000);
+      assertTrue(Files.exists(segment(store, 0)), "the durable segment stays");
+      assertEquals(0, d.durableTip().orElseThrow().blockNo());
+    }
+  }
+
   /** (+) Whole segments strictly below tip and durable segments are still dropped. */
   @Test
   @Timeout(60)

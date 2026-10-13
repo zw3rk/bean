@@ -562,8 +562,8 @@ public final class ImmutableDb implements AutoCloseable {
    * Prune settled history older than {@code horizonSlot} by unlinking whole segments whose
    * <em>last</em> block is below the horizon, returning the number of blocks removed. Pruning is
    * whole-segment: a segment straddling the horizon is kept intact (retention rounds up to a
-   * segment boundary). The active (tail) segment and the segment holding the tip are never pruned,
-   * so the tip and the rollback window are always retained.
+   * segment boundary). The active (tail) segment and the segments holding the tip and the newest
+   * forced block are never pruned, so the tip, the durable block and the rollback window are always retained.
    */
   public synchronized long pruneBelow(long horizonSlot) {
     requireWritable("prune");
@@ -576,7 +576,13 @@ public final class ImmutableDb implements AutoCloseable {
     // The segment holding the newest block is never pruned, nor is anything younger (a hole in the
     // ids would be refused by the next open). The tip is not always in the active segment: a seal
     // whose record was never written leaves an empty tail.
+    // Likewise the segment holding the newest FORCED block: a seal inside an unforced batch moves
+    // the tail past it, and unlinking it would leave nothing durable if the batch is then lost.
     int protectedFrom = tip == null ? Integer.MAX_VALUE : tip.segmentId();
+    Entry forced = durableTip;
+    if (forced != null) {
+      protectedFrom = Math.min(protectedFrom, forced.segmentId());
+    }
     try {
       for (Segment seg : List.copyOf(segments.values())) { // ascending id (oldest first)
         if (seg.id() >= protectedFrom) {
