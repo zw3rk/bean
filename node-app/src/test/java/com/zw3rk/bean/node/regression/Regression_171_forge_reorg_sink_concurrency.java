@@ -383,14 +383,18 @@ final class Regression_171_forge_reorg_sink_concurrency {
         .toByteArray();
   }
 
-  /** A tx body spending a per-(block,variant) synthetic input and creating one output. */
+  /**
+   * A tx body spending a per-(block,variant) synthetic input and creating one output, with a zero
+   * fee: inputs, outputs and fee are the fields a transaction body must carry to decode at all.
+   */
   private static byte[] txBody(long blockNo, int variant) {
     Transaction.Input spend =
         new Transaction.Input(txid((int) (0x40 + (blockNo % 8))), variant % 4);
     byte[] out = conwayTxOut((int) (blockNo % 40), 1_000_000L + variant);
-    CborWriter w = new CborWriter().writeMapHeader(2).writeUInt(0).writeArrayHeader(1);
+    CborWriter w = new CborWriter().writeMapHeader(3).writeUInt(0).writeArrayHeader(1);
     w.writeArrayHeader(2).writeBytes(spend.txId()).writeUInt(spend.index());
     w.writeUInt(1).writeArrayHeader(1).writeEncoded(out);
+    w.writeUInt(2).writeUInt(0);
     return w.toByteArray();
   }
 

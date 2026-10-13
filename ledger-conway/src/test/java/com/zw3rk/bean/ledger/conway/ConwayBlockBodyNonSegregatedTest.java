@@ -180,11 +180,24 @@ final class ConwayBlockBodyNonSegregatedTest {
       w.writeArrayHeader(count);
     }
     byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
+    // {0: [], 1: [], 2: 0}: the smallest transaction_body the decoder reads (inputs, outputs and
+    // fee are required). An empty map is not a transaction body.
+    byte[] minimalBody =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0)
+            .writeUInt(1)
+            .writeArrayHeader(0)
+            .writeUInt(2)
+            .writeUInt(0)
+            .toByteArray();
     for (int i = 0; i < count; i++) {
       // The smallest LEGAL w35 transaction: [transaction_body, transaction_witness_set, nil].
       // (This fixture used to emit a 2-element array, which the CDDL has never permitted; the
-      // decoder now asserts the arity, so the budget is exercised with a well-formed shape.)
-      w.writeArrayHeader(3).writeEncoded(emptyMap).writeEncoded(emptyMap).writeNull();
+      // decoder now asserts the arity, so the budget is exercised with a well-formed shape. It
+      // also used an empty map as the body, which no transaction decoder reads.)
+      w.writeArrayHeader(3).writeEncoded(minimalBody).writeEncoded(emptyMap).writeNull();
     }
     if (indefinite) {
       w.writeBreak();

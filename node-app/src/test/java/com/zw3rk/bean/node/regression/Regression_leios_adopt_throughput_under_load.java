@@ -139,13 +139,14 @@ final class Regression_leios_adopt_throughput_under_load {
             .toByteArray();
     CborWriter w =
         new CborWriter()
-            .writeMapHeader(2)
+            .writeMapHeader(3)
             .writeUInt(0)
             .writeArrayHeader(1)
             .writeArrayHeader(2)
             .writeBytes(baseIn(i).txId())
             .writeUInt(baseIn(i).index());
     w.writeUInt(1).writeArrayHeader(1).writeEncoded(outEnc);
+    w.writeUInt(2).writeUInt(0); // a zero fee: a body without one does not decode
     return w.toByteArray();
   }
 

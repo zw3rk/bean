@@ -288,9 +288,17 @@ final class Regression_state01_single_peer_block_apply_atomic {
         .toByteArray();
   }
 
-  /** transaction_body { 0: inputs=[] } — a minimal valid body. */
+  /** transaction_body { 0: inputs=[], 1: outputs=[], 2: fee=0 } — a minimal valid body. */
   private static byte[] plainBody() {
-    return new CborWriter().writeMapHeader(1).writeUInt(0).writeArrayHeader(0).toByteArray();
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeArrayHeader(0)
+        .writeUInt(1)
+        .writeArrayHeader(0)
+        .writeUInt(2)
+        .writeUInt(0)
+        .toByteArray();
   }
 
   private static LedgerStateTracker seededTracker() {

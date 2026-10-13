@@ -388,12 +388,15 @@ final class Regression_fast_restart_volatile_window_resumed_from_disk {
    * transaction_body { 0: inputs (empty), 1: outputs (empty) } — a certless, spendless link body.
    */
   private static byte[] txBody() {
+    // inputs, outputs and a zero fee: the three fields a transaction body must carry to decode
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(3)
         .writeUInt(0)
         .writeArrayHeader(0)
         .writeUInt(1)
         .writeArrayHeader(0)
+        .writeUInt(2)
+        .writeUInt(0)
         .toByteArray();
   }
 

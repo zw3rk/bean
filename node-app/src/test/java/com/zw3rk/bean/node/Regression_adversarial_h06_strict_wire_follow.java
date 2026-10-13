@@ -95,7 +95,17 @@ final class Regression_adversarial_h06_strict_wire_follow {
 
   private static List<byte[]> matchedVectors() {
     return List.of(
-        new CborWriter().writeArrayHeader(1).writeMapHeader(0).toByteArray(),
+        // one transaction_body {0: [], 1: [], 2: 0}: a valid block's bodies decode
+        new CborWriter()
+            .writeArrayHeader(1)
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0)
+            .writeUInt(1)
+            .writeArrayHeader(0)
+            .writeUInt(2)
+            .writeUInt(0)
+            .toByteArray(),
         new CborWriter().writeArrayHeader(1).writeMapHeader(0).toByteArray(),
         new CborWriter().writeMapHeader(0).toByteArray(),
         new CborWriter().writeArrayHeader(0).toByteArray());
