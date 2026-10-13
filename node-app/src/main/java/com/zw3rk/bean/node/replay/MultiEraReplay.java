@@ -100,6 +100,13 @@ public final class MultiEraReplay {
   private static final java.util.function.Consumer<List<String>> NO_RELAY_SINK = relays -> {};
   private java.util.function.Consumer<List<String>> relaySink = NO_RELAY_SINK;
 
+  // Per-phase wall time of a batch (decode, signatures, UTxO transition, value check), summed
+  // over the batches of this fold. Default off: no clock is read unless a caller arms it with
+  // timePhases(true). For measuring what a rule costs on the fold's phase, not on the whole run.
+  private boolean timePhases;
+  private final long[] phaseNanos = new long[PHASES.length];
+  private static final String[] PHASES = {"decode", "signatures", "utxo", "value"};
+
   private long txApplied;
   private long conservationChecked;
   private long witnessViolations;
@@ -135,6 +142,46 @@ public final class MultiEraReplay {
    */
   public void onPoolRelays(java.util.function.Consumer<List<String>> sink) {
     this.relaySink = sink == null ? NO_RELAY_SINK : sink;
+  }
+
+  /**
+   * Arm or disarm the per-phase timers (default off). Armed, each batch reads the clock five times;
+   * disarmed, none.
+   */
+  public void timePhases(boolean on) {
+    this.timePhases = on;
+  }
+
+  /**
+   * The wall time this fold spent per phase since it was built, as {@code decode=… signatures=…
+   * utxo=… value=…} in milliseconds: the parallel block decode, the signature pass, the UTxO
+   * transition, and the value check. All zero unless {@link #timePhases} armed the timers.
+   */
+  public String phaseMillis() {
+    StringBuilder sb = new StringBuilder();
+    for (int i = 0; i < PHASES.length; i++) {
+      sb.append(i == 0 ? "" : " ").append(PHASES[i]).append('=').append(phaseNanos[i] / 1_000_000);
+    }
+    return sb.toString();
+  }
+
+  private long phaseStart() {
+    return timePhases ? System.nanoTime() : 0;
+  }
+
+  private void phaseEnd(int phase, long start) {
+    if (timePhases) {
+      phaseNanos[phase] += System.nanoTime() - start;
+    }
+  }
+
+  /** The off-heap bytes of the fold's UTxO table (all shards). */
+  public long utxoOffHeapBytes() {
+    long bytes = 0;
+    for (int s = 0; s < ShardedCoinUtxoMap.SHARDS; s++) {
+      bytes += utxo.shard(s).offHeapBytes();
+    }
+    return bytes;
   }
 
   /** Test-only: force the serial UTxO fold (see {@link #forceSerialFold}). */
@@ -283,7 +330,10 @@ public final class MultiEraReplay {
     // pure and independent per block and was the 2nd-largest cost (~20%); the stream preserves
     // encounter order, so the sequential UTxO fold below is unchanged. Each element is a byte[]
     // (Byron raw, carried as-is) or a decoded Segwit.
-    applyDecoded(rawBlocks.parallelStream().map(MultiEraReplay::decodeOne).toList());
+    long t = phaseStart();
+    List<Object> decoded = rawBlocks.parallelStream().map(MultiEraReplay::decodeOne).toList();
+    phaseEnd(0, t);
+    applyDecoded(decoded);
   }
 
   /**
@@ -350,9 +400,11 @@ public final class MultiEraReplay {
         }
       }
     }
+    long t = phaseStart();
     if (!batch.isEmpty() && !verifyWitnessBatch(batch)) {
       witnessViolations++;
     }
+    phaseEnd(1, t);
     fold(decoded);
   }
 
@@ -371,8 +423,11 @@ public final class MultiEraReplay {
         break;
       }
     }
+    long t = phaseStart();
     List<ConsCheck> checks =
         (allSegwit && !forceSerialFold) ? shardParallelFold(decoded) : serialFold(decoded);
+    phaseEnd(2, t);
+    t = phaseStart();
 
     // Phase 4 — PARALLEL value conservation. isConserved is a pure function of the resolved input
     // coin + the tx body (no UTxO access), so the checks are independent across cores — lifting the
@@ -382,6 +437,7 @@ public final class MultiEraReplay {
         checks.parallelStream()
             .filter(c -> !ValueConservation.isConserved(c.resolvedInputCoin(), c.tx(), keyDeposit))
             .count();
+    phaseEnd(3, t);
   }
 
   /** The serial UTxO fold (mixed Byron+segwit batches): in chain order, collecting conservation. */
