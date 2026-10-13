@@ -262,13 +262,46 @@ public final class RatifyThresholds {
 
   /**
    * The constitutional-committee voting threshold for {@code action}, honouring the bootstrap
-   * phase. During the bootstrap phase the committee's minimum-size health gate is bypassed (it
-   * votes with its quorum regardless of size), per upstream {@code hardforkConwayBootstrapPhase ||
-   * activeCommitteeSize >= minSize}.
+   * phase, for a committee that <b>exists</b>. During the bootstrap phase the committee's
+   * minimum-size health gate is bypassed (it votes with its quorum regardless of size), per
+   * upstream {@code hardforkConwayBootstrapPhase || activeCommitteeSize >= minSize}. A caller that
+   * may have no committee uses {@link #committeeThreshold(GovAction, Ratio, boolean, boolean,
+   * boolean)}.
    */
   public static VotingThreshold committeeThreshold(
       GovAction action, Ratio committeeThreshold, boolean committeeHealthy, boolean bootstrap) {
-    boolean healthy = committeeHealthy || bootstrap; // bootstrap bypasses the min-size gate
+    return committeeThreshold(action, committeeThreshold, true, committeeHealthy, bootstrap);
+  }
+
+  /**
+   * The constitutional-committee voting threshold for {@code action}, honouring the bootstrap
+   * phase. Upstream ({@code votingCommitteeThresholdInternal}, cardano-ledger {@code a8202cd7f3}
+   * {@code eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Internal.hs:461-470}; {@code
+   * :469-478} at {@code cardano-ledger-conway-1.22.1.0}):
+   *
+   * <pre>{@code
+   * case committeeThreshold <$> committee of
+   *   SJust t | hardforkConwayBootstrapPhase (pp ^. ppProtocolVersionL)
+   *               || activeCommitteeSize >= minSize -> VotingThreshold t
+   *   _ -> NoVotingThreshold
+   * }</pre>
+   *
+   * The bootstrap phase is a guard of the {@code SJust} case: it bypasses the minimum size of a
+   * committee that exists and does not stand in for one (T2). With no committee the threshold is
+   * {@code NoVotingThreshold} at every protocol version. Taking the phase alone as health gave an
+   * absent committee, which is stored with a quorum of zero, a threshold an empty tally meets.
+   *
+   * @param committeeElected whether a committee exists (upstream's {@code SJust})
+   * @param committeeHealthy whether a committee exists and is at or above the minimum size
+   */
+  public static VotingThreshold committeeThreshold(
+      GovAction action,
+      Ratio committeeThreshold,
+      boolean committeeElected,
+      boolean committeeHealthy,
+      boolean bootstrap) {
+    // Bootstrap bypasses the min-size gate, for a committee that exists.
+    boolean healthy = committeeHealthy || (bootstrap && committeeElected);
     return switch (action) {
       case GovAction.NoConfidence a -> new VotingThreshold.NoVotingAllowed();
       case GovAction.UpdateCommittee a -> new VotingThreshold.NoVotingAllowed();

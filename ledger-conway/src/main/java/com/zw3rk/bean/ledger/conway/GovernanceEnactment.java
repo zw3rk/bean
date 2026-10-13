@@ -355,7 +355,7 @@ public final class GovernanceEnactment {
           RatifyThresholds.accepts(RatifyThresholds.spoThreshold(action, pvt, elected), spoRatio);
       boolean committeeOk =
           RatifyThresholds.accepts(
-              RatifyThresholds.committeeThreshold(action, quorum, healthy, bootstrap),
+              RatifyThresholds.committeeThreshold(action, quorum, elected, healthy, bootstrap),
               committeeRatio);
       boolean prevExpected = RatifyRules.prevActionAsExpected(action, enacted);
       long dRepYes = votes.dRepVotes().values().stream().filter(v -> v == Vote.YES).count();
