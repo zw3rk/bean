@@ -537,6 +537,57 @@ public final class Mempool {
   /** Parent certificate snapshot plus earlier accepted transactions in the current pass. */
   private CertState certStatePass;
 
+  /**
+   * The DRep registrations the currently-open pass judges against (the tip plus what the pass
+   * accepted), or null outside a pass and when no candidate reads them. Opened and closed with
+   * {@link #accountsPass}, and pinned on every validator built while it is set.
+   */
+  private CertState.DRepRegistrations drepPass;
+
+  /**
+   * Refusals by the registration rules ({@link LedgerValidator.RegistrationRule}), per rule, since
+   * this mempool was built: at admission, on a rebuild, on the revalidation after a block, and at
+   * the forge re-check.
+   *
+   * <p>These rules judge against bean's own record of who is registered, and they refuse where it
+   * has a gap: after a restore from a checkpoint that predates the DRep record, every DRep reads as
+   * not registered. A refusal keeps the transaction out of bean's block and nothing else, so the
+   * gap costs fees, not a block. This count is where it shows.
+   */
+  public static final class RegistrationRefusals {
+
+    private final java.util.concurrent.atomic.AtomicLongArray counts =
+        new java.util.concurrent.atomic.AtomicLongArray(
+            LedgerValidator.RegistrationRule.values().length);
+
+    /** Count {@code refusal} if a registration rule raised it. Lock-free: the forge calls it. */
+    void note(ValidationException refusal) {
+      LedgerValidator.RegistrationRule.of(refusal)
+          .ifPresent(rule -> counts.incrementAndGet(rule.ordinal()));
+    }
+
+    /** Transactions {@code rule} refused. */
+    public long count(LedgerValidator.RegistrationRule rule) {
+      return counts.get(rule.ordinal());
+    }
+
+    /** Transactions any registration rule refused. */
+    public long total() {
+      long total = 0;
+      for (int i = 0; i < counts.length(); i++) {
+        total += counts.get(i);
+      }
+      return total;
+    }
+  }
+
+  private final RegistrationRefusals registrationRefusals = new RegistrationRefusals();
+
+  /** The registration-rule refusal counters of this mempool. */
+  public RegistrationRefusals registrationRefusals() {
+    return registrationRefusals;
+  }
+
   private Supplier<GovState> govStateSource;
   private GovState govStatePass;
   private boolean govStateRequired;
@@ -587,7 +638,8 @@ public final class Mempool {
       LedgerValidator.TreasuryView treasury,
       LedgerValidator.DRepDelegationView drepDelegations,
       int protocolMajor,
-      LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource) {
+      LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+      RegistrationRefusals registrationRefusals) {
 
     /**
      * Callers that predate the treasury, DRep, and major fields. A null view skips that re-check.
@@ -613,7 +665,8 @@ public final class Mempool {
           null,
           null,
           Phase2Validator.DEFAULT_PROTOCOL_MAJOR,
-          null);
+          null,
+          null); // no mempool to count a registration refusal on
     }
 
     /**
@@ -632,7 +685,8 @@ public final class Mempool {
           treasury,
           drepDelegations,
           protocolMajor,
-          poolVrfKeyHashSource);
+          poolVrfKeyHashSource,
+          registrationRefusals);
     }
   }
 
@@ -2041,7 +2095,8 @@ public final class Mempool {
         treasury,
         drepDelegations,
         sources.protocolMajor(),
-        poolVrfKeyHashSource);
+        poolVrfKeyHashSource,
+        registrationRefusals);
   }
 
   /**
@@ -2185,6 +2240,10 @@ public final class Mempool {
     // Inside a pass this carries the pass's single instant onto a validator built mid-pass, so a
     // rebuilt overlay cannot silently revert that pass to per-transaction resolution (#204).
     v.pinAccounts(accountsPass);
+    // The registration rules bind on every validator the mempool builds: a held transaction is
+    // judged at the tip by the rules it was admitted under.
+    v.pinDRepRegistrations(drepPass);
+    v.enforceRegistrationRules();
     return v;
   }
 
@@ -2315,6 +2374,21 @@ public final class Mempool {
    */
   private RewardAccountView.Overlay beginAccountsPass(
       Collection<Tx> replay, Collection<Tx> candidates) {
+    return beginAccountsPass(replay, candidates, true);
+  }
+
+  /**
+   * As {@link #beginAccountsPass(Collection, Collection)}. With {@code parentStateViews} false the
+   * pass opens only what the registration rules read, the reward accounts and the DRep
+   * registrations, and leaves the validator's certificate and governance state as it found it.
+   *
+   * <p>That is the pass of a candidate nothing else makes stateful. Before the registration rules
+   * such a transaction needed no pass at all; snapshotting the held set's certificate state and
+   * replaying its governance for it would make a plain stake registration cost what a governance
+   * transaction costs to admit, in a mempool that holds any.
+   */
+  private RewardAccountView.Overlay beginAccountsPass(
+      Collection<Tx> replay, Collection<Tx> candidates, boolean parentStateViews) {
     RewardAccountView.Accounts base = snapshotWithdrawalAccounts(replay, candidates);
     RewardAccountView.Overlay overlay = base == null ? null : new RewardAccountView.Overlay(base);
     if (overlay != null) {
@@ -2325,24 +2399,51 @@ public final class Mempool {
       }
     }
     accountsPass = overlay;
-    List<Transaction> certificateTransactions = transactions(replay, candidates);
-    boolean needsCertState =
-        hasPoolRegistration(replay)
-            || hasPoolRegistration(candidates)
-            || hasGovernanceProposals(replay)
-            || hasGovernanceProposals(candidates);
-    certStatePass =
-        needsCertState && certStateSource != null
-            ? certStateSource.snapshot(
-                CertStateSource.credentialsFor(certificateTransactions),
-                CertStateSource.poolIdsFor(certificateTransactions))
-            : null;
+    List<Transaction> certificateTransactions = List.of();
+    boolean needsCertState = false;
+    if (parentStateViews) {
+      certificateTransactions = transactions(replay, candidates);
+      needsCertState =
+          hasPoolRegistration(replay)
+              || hasPoolRegistration(candidates)
+              || hasGovernanceProposals(replay)
+              || hasGovernanceProposals(candidates);
+    }
+    // The registration rules read the DRep set at the tip for the candidates only: what a replayed
+    // transaction did to it is folded in below without a lookup. ONE snapshot serves both views,
+    // so they describe the same instant.
+    boolean needsDReps = false;
+    for (Tx candidate : candidates) {
+      if (LedgerValidator.readsDRepRegistrations(candidate.transaction())) {
+        needsDReps = true;
+        break;
+      }
+    }
+    List<Transaction> judged = needsDReps ? transactions(List.of(), candidates) : List.of();
+    CertState tipCertState = null;
+    if (certStateSource != null && needsCertState) {
+      tipCertState =
+          certStateSource.snapshot(
+              CertStateSource.credentialsFor(certificateTransactions),
+              CertStateSource.poolIdsFor(certificateTransactions));
+    } else if (certStateSource != null && needsDReps) {
+      tipCertState = certStateSource.snapshot(LedgerValidator.drepCredentials(judged), Set.of());
+    }
+    certStatePass = needsCertState ? tipCertState : null;
     if (certStatePass != null) {
       for (Tx tx : replay) {
         certStatePass = applyCertificates(certStatePass, tx.transaction());
       }
     }
-    boolean needsGovState = hasGovernance(replay) || hasGovernance(candidates);
+    drepPass =
+        needsDReps && tipCertState != null ? new CertState.DRepRegistrations(tipCertState) : null;
+    if (drepPass != null) {
+      for (Tx tx : replay) {
+        drepPass.applyValidated(tx.transaction());
+      }
+    }
+    boolean needsGovState =
+        parentStateViews && (hasGovernance(replay) || hasGovernance(candidates));
     govStatePass = needsGovState && govStateSource != null ? govStateSource.get() : null;
     if (govStatePass != null) {
       for (Tx tx : replay) {
@@ -2351,8 +2452,11 @@ public final class Mempool {
     }
     if (validator != null) {
       validator.pinAccounts(overlay);
-      validator.setCertState(certStatePass);
-      validator.setGovState(govStatePass);
+      validator.pinDRepRegistrations(drepPass);
+      if (parentStateViews) {
+        validator.setCertState(certStatePass);
+        validator.setGovState(govStatePass);
+      }
     }
     return overlay;
   }
@@ -2364,8 +2468,10 @@ public final class Mempool {
     accountsPass = null;
     certStatePass = null;
     govStatePass = null;
+    drepPass = null;
     if (validator != null) {
       validator.pinAccounts(null);
+      validator.pinDRepRegistrations(null);
     }
   }
 
@@ -4196,6 +4302,7 @@ public final class Mempool {
     try {
       validator.requireParentStateRules(tx.transaction());
     } catch (ValidationException parentStateChanged) {
+      registrationRefusals.note(parentStateChanged);
       return parentStateChanged.getMessage();
     }
     return null;
@@ -4214,6 +4321,9 @@ public final class Mempool {
     // inside a pass; outside one there is no sequence to maintain.
     if (accountsPass != null) {
       accountsPass.applyValidated(tx);
+    }
+    if (drepPass != null) {
+      drepPass.applyValidated(tx); // the same "this tx stays" decision, for the DRep set
     }
     if (validator != null) {
       if (certStatePass != null) {
@@ -5723,11 +5833,14 @@ public final class Mempool {
         !tx.transaction().withdrawalEntries().isEmpty()
             || tx.transaction().certificates().poolRegistration();
     stateful = stateful || !tx.transaction().governance().isEmpty();
-    if (accountsPass != null || !stateful) {
+    // A registration rule reads the tip and the held set, so its transaction is sequenced as well.
+    // Nothing else about it is stateful, so its pass opens the views those rules read and no more.
+    boolean registrations = LedgerValidator.readsDRepRegistrations(tx.transaction());
+    if (accountsPass != null || !(stateful || registrations)) {
       return validateInAccountsPass(tx); // already inside a pass, or nothing to sequence
     }
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.ACCOUNTS_PASS); // WS74-B: default-off probe
-    beginAccountsPass(List.copyOf(accepted.values()), List.of(tx));
+    beginAccountsPass(List.copyOf(accepted.values()), List.of(tx), stateful);
     try {
       return validateInAccountsPass(tx);
     } finally {
@@ -5839,6 +5952,7 @@ public final class Mempool {
       validator.applyTransaction(tx.transaction(), tx.witnessSet());
       return Optional.empty();
     } catch (ValidationException rejected) {
+      registrationRefusals.note(rejected);
       // Carry the structured Conway error (e.g. BadInputsUTxO) when present, so the N2C reject can
       // be a real HardForkApplyTxErr rather than a text string (#42(B)).
       return Optional.of(Reject.of(rejected));
@@ -6157,15 +6271,17 @@ public final class Mempool {
    * current_treasury_value} (a presence flag: any 64-bit value, including 2^63 and above, counts),
    * the DRep-delegation check on a withdrawal, and everything {@link
    * LedgerValidator#requireParentStateRules} re-checks (pool registrations, governance proposals,
-   * votes). {@code governance()} over-approximates votes, which only costs an extra full pass. TTL
-   * and the validity interval have their own buckets.
+   * votes, and the certificates a registration rule judges). {@code governance()} over-approximates
+   * votes, which only costs an extra full pass. TTL and the validity interval have their own
+   * buckets.
    */
   private static boolean isAccountRelevant(Transaction t) {
     return !t.withdrawalEntries().isEmpty()
         || t.currentTreasuryValuePresent()
         || t.certificates().poolRegistration()
         || !t.governanceProposals().isEmpty()
-        || !t.governance().isEmpty();
+        || !t.governance().isEmpty()
+        || LedgerValidator.readsDRepRegistrations(t);
   }
 
   private static void bump(java.util.TreeMap<Long, Integer> buckets, long key) {

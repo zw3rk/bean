@@ -750,6 +750,102 @@ public final class LedgerValidator implements AdmissionRules {
     this.certStateRequired = true;
   }
 
+  /**
+   * The <b>registration rules</b>: the CERTS and GOV rules whose verdict is not a function of the
+   * transaction but of who is registered in the state it is applied to. They are what a held
+   * transaction stops satisfying when another transaction lands first, so the mempool judges them
+   * at admission, after every adopted block and before signing.
+   *
+   * <p>{@link #of} names the rule a refusal came from, so the mempool can count refusals per rule.
+   * That count is how a gap in bean's own record shows: a record that misses a registration refuses
+   * every transaction that needs it, and those refusals land here.
+   */
+  public enum RegistrationRule {
+    /** GOVCERT {@code ConwayDRepNotRegistered}: {@code unreg_drep_cert} of an absent DRep. */
+    DREP_NOT_REGISTERED;
+
+    /** The registration rule {@code refusal} came from, or empty for any other rule. */
+    public static Optional<RegistrationRule> of(ValidationException refusal) {
+      return refusal
+          .structuredError()
+          .flatMap(
+              error ->
+                  switch (error) {
+                    case ConwayApplyTxErr.DRepNotRegistered ignored ->
+                        Optional.of(DREP_NOT_REGISTERED);
+                    default -> Optional.empty();
+                  });
+    }
+  }
+
+  /** Whether this validator judges the {@link RegistrationRule}s. See the arming method. */
+  private boolean registrationRules;
+
+  /** pass-scoped DRep membership pinned by {@link #pinDRepRegistrations}; null => none wired. */
+  private CertState.DRepRegistrations drepRegistrations;
+
+  /**
+   * Arm the {@link RegistrationRule}s on this validator. Only the mempool and the pre-sign forge
+   * re-check arm them.
+   *
+   * <p>Opt-in, and not implied by a wired {@link CertState}, because {@link #applyTransaction} and
+   * {@link #requireParentStateRules} are also how chain data is judged: the Dijkstra delegate folds
+   * certified closure transactions through them. A refusal there rejects what the network already
+   * accepted, and these rules refuse on a gap in bean's own record (a DRep missing after a restore
+   * from an old checkpoint reads as not registered). In the mempool a wrong refusal only keeps a
+   * transaction out of bean's own block.
+   *
+   * <p>Armed with nothing pinned, the rules are inert unless {@link #requireCertState} made missing
+   * parent state fail closed, the same posture {@link #requireGovernanceProposals} takes.
+   */
+  public void enforceRegistrationRules() {
+    this.registrationRules = true;
+  }
+
+  /**
+   * Pin the DRep registrations one multi-transaction pass judges against: the tip snapshot plus the
+   * transactions the pass already accepted. {@link #applyTransaction} folds an accepted transaction
+   * in; a driver that keeps a transaction without applying it folds it in itself ({@link
+   * CertState.DRepRegistrations#applyValidated}), as for {@link #pinAccounts}. Null unpins.
+   */
+  public void pinDRepRegistrations(CertState.DRepRegistrations drepRegistrations) {
+    this.drepRegistrations = drepRegistrations;
+  }
+
+  /**
+   * Whether a {@link RegistrationRule} reads the DRep registrations for {@code tx}. A pass over
+   * such a transaction needs {@link #drepCredentials} resolved at the tip.
+   */
+  public static boolean readsDRepRegistrations(Transaction tx) {
+    // Indexed, no iterator: every pass asks this of every held transaction, and nearly all of them
+    // carry neither a certificate nor a vote.
+    List<Cert> certs = tx.certificates().certs();
+    for (int i = 0; i < certs.size(); i++) {
+      Cert cert = certs.get(i);
+      if (cert instanceof Cert.RegDRep || cert instanceof Cert.UnRegDRep) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** The DRep credentials the {@link RegistrationRule}s look up at the tip for {@code txs}. */
+  public static Set<Credential> drepCredentials(Collection<Transaction> txs) {
+    Set<Credential> dreps = new LinkedHashSet<>();
+    for (Transaction tx : txs) {
+      for (Cert cert : tx.certificates().certs()) {
+        switch (cert) {
+          case Cert.RegDRep registration -> dreps.add(registration.drep());
+          case Cert.UnRegDRep deregistration -> dreps.add(deregistration.drep());
+          default -> {
+            // No other certificate is judged against the DRep registrations.
+          }
+        }
+      }
+    }
+    return dreps;
+  }
+
   /** Pin the exact parent/pass-local governance state used for vote validation. */
   public void setGovState(GovState govState) {
     this.govState = govState;
@@ -797,6 +893,9 @@ public final class LedgerValidator implements AdmissionRules {
       // sub_transaction_body certificates never reach applyTransaction).
       requirePoolVrfKeyNotDuplicated(tx);
     }
+    // The registration rules an armed validator judges (the mempool, the forge re-check): the tip
+    // may have gained or lost the DRep a held certificate names. Inert on every other validator.
+    requireDRepRegistrations(tx);
     if (!tx.governanceProposals().isEmpty()) {
       requireGovernanceProposals(tx);
     }
@@ -2903,6 +3002,7 @@ public final class LedgerValidator implements AdmissionRules {
     // Ahead of conservation: it is what makes conservation's declared deposit/refund inputs
     // trustworthy (BEAN-AR-20260818-04).
     requireCertificateDeposits(tx);
+    requireDRepRegistrations(tx); // GOVCERT membership at the tip; armed validators only
     requirePoolVrfKeyNotDuplicated(tx); // WS47: POOL Sum 6 VRFKeyHashAlreadyRegistered
     requireLeiosKeyRegistrations(tx, true); // D-POP: CERT tag-19 rule (both halves)
     requireValueConservation(tx);
@@ -2951,6 +3051,7 @@ public final class LedgerValidator implements AdmissionRules {
     // invalid.
     recordAccountEffects(tx);
     recordCertificateEffects(tx);
+    recordDRepRegistrationEffects(tx);
     recordGovernanceEffects(tx);
   }
 
@@ -3709,6 +3810,80 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private OptionalLong recordedStakeDeposit(Credential cred) {
     return certState == null ? OptionalLong.empty() : certState.stakeDeposit(cred);
+  }
+
+  /**
+   * The GOVCERT half of the {@link RegistrationRule}s, judged only on an armed validator ({@link
+   * #enforceRegistrationRules}) against the pinned {@link CertState.DRepRegistrations}.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/GovCert.hs:234-242} (the relays' {@code
+   * cardano-ledger-conway-1.22.1.0}: {@code :237-245}, the same text):
+   *
+   * <pre>{@code
+   * ConwayUnRegDRep cred refund -> do
+   *   let mDRepState = Map.lookup cred (certState ^. certVStateL . vsDRepsL)
+   *   isJust mDRepState ?! (injectFailure . ConwayDRepNotRegistered) cred
+   * }</pre>
+   *
+   * <p>{@link #requireCertificateDeposits} cannot stand in for it. Its refund bound accepts any
+   * {@code unreg_drep_cert} whose refund does not exceed {@code ppDRepDeposit}, registered or not,
+   * and {@link #requireValueConservation} then credits that refund to the consumed side.
+   *
+   * <p>CERTS applies a transaction's certificates in order, so each one is judged against what the
+   * earlier ones left: a DRep this transaction registered can be deregistered by it, and one it
+   * deregistered is gone for the rest of it. That working state is local. A refused transaction
+   * leaves no trace in the pass, and an accepted one is folded in by {@link
+   * #recordDRepRegistrationEffects} or by the pass driver.
+   */
+  private void requireDRepRegistrations(Transaction tx) {
+    if (!registrationRules || !readsDRepRegistrations(tx)) {
+      return;
+    }
+    if (drepRegistrations == null) {
+      if (certStateRequired) {
+        throw new ValidationException(
+            "certificate state unavailable: the DRep registration rules cannot be checked in tx "
+                + id(tx));
+      }
+      return;
+    }
+    Map<Credential, Boolean> registeredInTx = new HashMap<>();
+    for (Cert c : tx.certificates().certs()) {
+      switch (c) {
+        case Cert.RegDRep r -> registeredInTx.put(r.drep(), true);
+        case Cert.UnRegDRep u -> {
+          Boolean inTx = registeredInTx.put(u.drep(), false);
+          if (!(inTx != null ? inTx : drepRegistrations.isRegistered(u.drep()))) {
+            throw new ValidationException(
+                "unreg_drep of "
+                    + u.drep()
+                    + ", which is not a registered DRep (ConwayDRepNotRegistered) in tx "
+                    + id(tx),
+                new ConwayApplyTxErr.DRepNotRegistered(wireCredential(u.drep())));
+          }
+        }
+        default -> {
+          // No other certificate is judged against the DRep registrations.
+        }
+      }
+    }
+  }
+
+  /**
+   * Fold a just-applied transaction's DRep (de)registrations into the pinned pass, so the next
+   * transaction is judged against them. A no-op with nothing pinned. See {@link
+   * #recordAccountEffects} for why the validator does this and not the pass driver.
+   */
+  private void recordDRepRegistrationEffects(Transaction tx) {
+    if (drepRegistrations != null) {
+      drepRegistrations.applyValidated(tx);
+    }
+  }
+
+  /** {@code cred} as the structured errors carry it: kind 0 for a key hash, 1 for a script. */
+  private static ConwayApplyTxErr.Cred wireCredential(Credential cred) {
+    return new ConwayApplyTxErr.Cred(cred.isScript() ? 1 : 0, cred.hash());
   }
 
   private void requireDeclaredDeposit(Transaction tx, long declared, long keyDeposit) {

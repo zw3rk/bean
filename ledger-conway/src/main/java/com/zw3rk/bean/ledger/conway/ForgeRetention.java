@@ -72,9 +72,9 @@ final class ForgeRetention {
    * than signed unchecked. Such a transaction should never have been admitted — {@link
    * LedgerValidator} refuses them without a view — so in practice that drops nothing.
    *
-   * <p>As {@link Mempool#retainForgeable(List, List, RewardAccountView)}, additionally
-   * re-checking the packed subset against one certificate/governance parent snapshot and a
-   * progressive UTxO overlay.
+   * <p>As {@link Mempool#retainForgeable(List, List, RewardAccountView)}, additionally re-checking
+   * the packed subset against one certificate/governance parent snapshot and a progressive UTxO
+   * overlay.
    */
   static List<Tx> retainForgeable(
       List<Tx> heldSnapshot,
@@ -106,6 +106,8 @@ final class ForgeRetention {
             // L-NET: the mempool's own network, so the network-dependent rules (and the
             // address-shape re-check below) run here as they did at admission.
             : new LedgerValidator(forgeUtxo, parentState.pparams(), parentState.networkId());
+    // The DRep set the packed subset is judged against: the tip, then each kept transaction.
+    CertState.DRepRegistrations dreps = null;
     if (parentStateValidator != null) {
       parentStateValidator.setTreasury(parentState.treasury());
       parentStateValidator.setDRepDelegations(parentState.drepDelegations());
@@ -119,6 +121,11 @@ final class ForgeRetention {
                   CertStateSource.credentialsFor(Mempool.transactions(List.of(), packed)),
                   CertStateSource.poolIdsFor(Mempool.transactions(List.of(), packed)));
       parentStateValidator.setCertState(certState);
+      // The registration rules, as at admission. credentialsFor already names every DRep a
+      // certificate of the packed subset registers or deregisters.
+      dreps = certState == null ? null : new CertState.DRepRegistrations(certState);
+      parentStateValidator.pinDRepRegistrations(dreps);
+      parentStateValidator.enforceRegistrationRules();
       parentStateValidator.setGovState(parentState.govState());
       if (parentState.certStateRequired()) {
         parentStateValidator.requireCertState();
@@ -179,7 +186,8 @@ final class ForgeRetention {
       boolean needsParentState =
           tx.transaction().certificates().poolRegistration()
               || !tx.transaction().governanceProposals().isEmpty()
-              || !tx.transaction().governance().votes().isEmpty();
+              || !tx.transaction().governance().votes().isEmpty()
+              || LedgerValidator.readsDRepRegistrations(tx.transaction());
       if (needsParentState && parentStateValidator == null) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -206,6 +214,9 @@ final class ForgeRetention {
         try {
           parentStateValidator.requireParentStateRules(tx.transaction());
         } catch (ValidationException parentStateChanged) {
+          if (parentState.registrationRefusals() != null) {
+            parentState.registrationRefusals().note(parentStateChanged);
+          }
           LOG.log(
               System.Logger.Level.WARNING,
               "⚒️  dropping packed tx "
@@ -218,6 +229,9 @@ final class ForgeRetention {
       }
       if (overlay != null) {
         overlay.applyValidated(tx.transaction());
+      }
+      if (dreps != null) {
+        dreps.applyValidated(tx.transaction());
       }
       if (parentStateValidator != null) {
         Mempool.applyDeltaTo(forgeUtxo, tx.transaction());

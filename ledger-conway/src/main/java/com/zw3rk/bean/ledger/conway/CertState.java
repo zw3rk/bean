@@ -391,6 +391,52 @@ public record CertState(
     return Optional.ofNullable(voteDelegations.get(cred));
   }
 
+  /**
+   * The DRep registrations a multi-transaction <b>pass</b> validates against: an immutable {@link
+   * CertState} snapshot of the tip plus the {@code reg_drep_cert} / {@code unreg_drep_cert}
+   * certificates of the transactions the pass has already accepted.
+   *
+   * <p>It is the DRep twin of {@link RewardAccountView.Overlay}, and exists for the same reason. A
+   * snapshot alone lets two held transactions each deregister the same DRep: judged independently
+   * both find it registered, both are packed, and the second is {@code ConwayDRepNotRegistered} in
+   * the block. The snapshot supplies one instant, this overlay supplies the order.
+   *
+   * <p>Folding a certificate here costs one map write. Folding it into the {@link CertState} itself
+   * copies a map per certificate, which a pass over many held transactions cannot afford.
+   *
+   * <p>The snapshot must have been asked about every DRep the pass reads ({@link
+   * LedgerValidator#drepCredentials}): a targeted projection answers "not registered" for a
+   * credential nobody requested. Mutable and <b>not</b> thread-safe: one pass, one thread.
+   */
+  public static final class DRepRegistrations {
+
+    private final CertState tip;
+    private final Map<Credential, Boolean> effects = new HashMap<>();
+
+    public DRepRegistrations(CertState tip) {
+      this.tip = java.util.Objects.requireNonNull(tip, "tip");
+    }
+
+    /** Whether {@code drep} is registered given the tip and the pass so far. */
+    public boolean isRegistered(Credential drep) {
+      Boolean effect = effects.get(drep);
+      return effect != null ? effect : tip.isDRepRegistered(drep);
+    }
+
+    /** Fold an accepted transaction's DRep registrations and deregistrations in, in order. */
+    public void applyValidated(Transaction tx) {
+      for (Cert cert : tx.certificates().certs()) {
+        switch (cert) {
+          case Cert.RegDRep registration -> effects.put(registration.drep(), true);
+          case Cert.UnRegDRep deregistration -> effects.put(deregistration.drep(), false);
+          default -> {
+            // No other certificate changes which DReps are registered.
+          }
+        }
+      }
+    }
+  }
+
   // ---- persistence (B2.6) --------------------------------------------------------------------
 
   // Order credentials deterministically (key < script, then hash unsigned) so encode() is
