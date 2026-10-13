@@ -3694,8 +3694,13 @@ public final class LedgerValidator implements AdmissionRules {
           }
         }
         case UP_TO_BALANCE -> {
-          // declared <= balance, equality and zero included.
-          if (w.coin() > balance) {
+          // declared <= balance, equality and zero included. Compared UNSIGNED (Q1): a coin is a
+          // Word64 upstream reads into an unbounded Integer (Coin.hs:108-109, decodeWord64), and
+          // bean carries it in a long, so a declared coin in [2^63, 2^64) reads negative. A signed
+          // comparison passed every such coin against any balance; conservation then counted its
+          // unsigned magnitude as consumed, and the account fold subtracted a negative amount. A
+          // balance is never negative, so the unsigned order is the true one for it too.
+          if (Long.compareUnsigned(w.coin(), balance) > 0) {
             exceeded.add(
                 new ConwayApplyTxErr.IncompleteWithdrawals.Mismatch(account, w.coin(), balance));
           }
