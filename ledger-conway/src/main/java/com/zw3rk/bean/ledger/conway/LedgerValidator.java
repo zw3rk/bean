@@ -2545,6 +2545,14 @@ public final class LedgerValidator implements AdmissionRules {
    * Each output must hold at least the minimum coin for its serialized size: {@code coin >= (160 +
    * serializedSize) * coinsPerUTxOByte}. Skipped without protocol parameters (the bare test path).
    *
+   * <p><b>The collateral return is one of those outputs.</b> Upstream tests {@code
+   * allSizedOutputsTxBodyF}, the body's outputs followed by its collateral return (cardano-ledger
+   * {@code a8202cd7f3}, {@code Babbage/Rules/Utxo.hs:399-400}; {@code
+   * allSizedOutputsBabbageTxBodyF}, {@code Babbage/TxBody.hs:241-249}), whether or not the
+   * transaction has redeemers and on both sides of the is_valid split. The return is priced by its
+   * own transmitted bytes, as the outputs are: body key 16 is a {@code Sized (TxOut era)} ({@code
+   * Conway/TxBody.hs:128, 234}).
+   *
    * <p><b>The wire size is the right size here</b> — unlike {@link #requireValueSize} below, which
    * really does have to re-encode. BEAN-AR2-03 claimed the opposite (that the node charges a
    * canonical re-serialization, making bean's minimum too large); it is refuted at cardano-ledger
@@ -2578,22 +2586,31 @@ public final class LedgerValidator implements AdmissionRules {
       return;
     }
     for (Transaction.Output output : tx.outputs()) {
-      long minCoin = pparams.minUtxo(output.serializedSize());
-      if (output.value().coin() < minCoin) {
-        // BabbageOutputTooSmallUTxO (UTXO Sum 21): the offending output + its minimum required
-        // value (#102).
-        throw new ValidationException(
-            "output below min-UTxO ("
-                + output.value().coin()
-                + " < "
-                + minCoin
-                + ") in tx "
-                + id(tx),
-            new ConwayApplyTxErr.BabbageOutputTooSmall(
-                List.of(
-                    new ConwayApplyTxErr.BabbageOutputTooSmall.Entry(
-                        structuredOutput(output), minCoin))));
-      }
+      requireMinUtxo(tx, output, "output");
+    }
+    if (tx.collateral().returnOutput() != null) {
+      requireMinUtxo(tx, tx.collateral().returnOutput(), "collateral return");
+    }
+  }
+
+  /** One member of {@code allSizedOutputs} against its minimum coin (see above). */
+  private void requireMinUtxo(Transaction tx, Transaction.Output output, String what) {
+    long minCoin = pparams.minUtxo(output.serializedSize());
+    if (output.value().coin() < minCoin) {
+      // BabbageOutputTooSmallUTxO (UTXO Sum 21): the offending output + its minimum required
+      // value (#102).
+      throw new ValidationException(
+          what
+              + " below min-UTxO ("
+              + output.value().coin()
+              + " < "
+              + minCoin
+              + ") in tx "
+              + id(tx),
+          new ConwayApplyTxErr.BabbageOutputTooSmall(
+              List.of(
+                  new ConwayApplyTxErr.BabbageOutputTooSmall.Entry(
+                      structuredOutput(output), minCoin))));
     }
   }
 
