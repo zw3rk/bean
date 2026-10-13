@@ -34,6 +34,7 @@ import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
+import com.zw3rk.bean.ledger.conway.ScriptPurposePlan;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.TickedLedgerView;
@@ -168,6 +169,17 @@ public final class BlockValidator {
 
   // ADR-04 owner gate. The global phase-1 posture remains the outer block-rejection gate.
   private boolean bootstrapWitnessEnforce = false;
+
+  // E2: whether an enforcing validator runs the script-purpose plan as a phase-1 rule of a
+  // followed block. The plan is where UTXOW's redeemer, datum and script completeness live
+  // (hasExactSetOfRedeemers, missingRequiredDatums) and where the validity tag is compared with
+  // the scripts' verdict; counted only, a block that spends a Plutus-locked output with no
+  // redeemer is adopted. OFF unless -Dcardano.bean.script-plan.enforce=true: this is the WS65
+  // owner gate (ScriptPurposePlan), held until the plan has been counted over settled history, so
+  // by default nothing is judged differently. The default of the block path is decided on this
+  // line and nowhere else; setScriptPlanEnforce is the explicit seam, forks inherit the value,
+  // and the general posture stays the outer gate (see openLeg).
+  private boolean scriptPlanEnforce = ScriptPurposePlan.enforcementConfigured();
 
   // HE-B1 flip: when the recurring enactment is APPLYING (the served govActionDeposit tracks the
   // network), the ProposalDepositIncorrect carve-out below is removed and the check is enforced
@@ -543,6 +555,20 @@ public final class BlockValidator {
 
   public void setPhase2Enforce(boolean phase2Enforce) {
     this.phase2Enforce = phase2Enforce;
+  }
+
+  /** Whether an enforcing validator rejects on the script-purpose plan (see the field). */
+  public boolean scriptPlanEnforce() {
+    return scriptPlanEnforce;
+  }
+
+  /**
+   * Turn the script-purpose plan of an enforcing validator on. {@code false} raises nothing: each
+   * leg's {@link LedgerValidator} then keeps its own default, {@link
+   * ScriptPurposePlan#enforcementConfigured()}.
+   */
+  public void setScriptPlanEnforce(boolean scriptPlanEnforce) {
+    this.scriptPlanEnforce = scriptPlanEnforce;
   }
 
   /** Enable authoritative Byron/bootstrap witness checks inside this block validator. */
@@ -1131,6 +1157,7 @@ public final class BlockValidator {
       ProtocolParams effectiveProtocolParams) {
     BlockValidator fork = new BlockValidator(utxo, effectiveProtocolParams, networkId, enforce);
     fork.phase2Enforce = phase2Enforce;
+    fork.scriptPlanEnforce = scriptPlanEnforce;
     fork.bootstrapWitnessEnforce = bootstrapWitnessEnforce;
     fork.ratifyEnact = ratifyEnact;
     fork.slotTime = slotTime;
@@ -1385,6 +1412,14 @@ public final class BlockValidator {
     LedgerValidator validator =
         new LedgerValidator(view, rules.params(), networkId, govResolver, slotTime);
     validator.setBootstrapWitnessEnforce(bootstrapWitnessEnforce);
+    // E2: with the switch on, the script-purpose plan is a phase-1 rule of an enforcing leg, so a
+    // missing redeemer, datum or script, an unsatisfied native script and a validity tag the
+    // scripts contradict are divergences that reject. Only ever raised: with the switch off, or
+    // in monitor posture, the validator keeps its own default (counting, unless the owner
+    // property is set) and applies the transaction as the chain says.
+    if (enforce && scriptPlanEnforce) {
+      validator.setScriptPlanEnforce(true);
+    }
     // BEAN-AR-20260818-41: cost scripts under the ENACTED protocol version when a source for it is
     // wired, instead of the compiled-in constant. Unset leaves the constant, so this changes
     // nothing
