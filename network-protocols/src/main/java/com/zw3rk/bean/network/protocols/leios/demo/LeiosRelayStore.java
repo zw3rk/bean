@@ -27,6 +27,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
@@ -1002,10 +1003,19 @@ public final class LeiosRelayStore implements LeiosServable {
     /** The appended weight at which this subscription started, plus the weight it has taken. */
     private volatile long consumed;
 
+    private final AtomicBoolean released = new AtomicBoolean();
+
     private Subscription(Queue<DemoLeiosNotify> seed, NotificationNode cursor, long baseline) {
       this.seed = seed;
       this.cursor = cursor;
       this.consumed = baseline;
+    }
+
+    /** Count the release exactly once, whether it comes from drop() or close(). */
+    private void markReleased() {
+      if (released.compareAndSet(false, true)) {
+        subscriptionsClosed.incrementAndGet();
+      }
     }
 
     private long consumedUpTo() {
@@ -1019,6 +1029,7 @@ public final class LeiosRelayStore implements LeiosServable {
     /** Called from an appender: release the cursor of a subscriber that fell too far behind. */
     private void drop() {
       dropped = true; // before the release, so next() cannot re-pin the log unnoticed
+      markReleased();
       cursor = null;
     }
 
@@ -1065,9 +1076,7 @@ public final class LeiosRelayStore implements LeiosServable {
 
     @Override
     public void close() {
-      if (cursor != null) {
-        subscriptionsClosed.incrementAndGet(); // guard: close() may be called more than once
-      }
+      markReleased();
       cursor = null; // release the retained log tail promptly; the subscription is done
     }
   }

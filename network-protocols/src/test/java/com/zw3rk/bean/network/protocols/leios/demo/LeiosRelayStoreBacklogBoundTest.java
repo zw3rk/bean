@@ -33,6 +33,14 @@ import org.junit.jupiter.api.Test;
  */
 final class LeiosRelayStoreBacklogBoundTest {
 
+  private static void close(DemoLeiosNotifyServer.Source source) {
+    try {
+      ((AutoCloseable) source).close();
+    } catch (Exception e) {
+      throw new AssertionError(e);
+    }
+  }
+
   private static List<DemoLeiosNotify.Vote> votes(int n, int tag) {
     List<DemoLeiosNotify.Vote> out = new ArrayList<>();
     for (int i = 0; i < n; i++) {
@@ -67,5 +75,33 @@ final class LeiosRelayStoreBacklogBoundTest {
       DemoLeiosNotify got = prompt.next();
       assertEquals(10, ((DemoLeiosNotify.Votes) got).votes().size());
     }
+  }
+
+  /**
+   * Red before the fix: a subscription dropped for lag was never counted as closed, so the open
+   * gauge over-counted one per dropped peer. The Haskell node has no LeiosNotify relay store.
+   */
+  @Test
+  void aDroppedThenClosedSubscriptionLeavesTheOpenGaugeAtZero() {
+    LeiosRelayStore store = new LeiosRelayStore(System::currentTimeMillis, 1L << 20, 100);
+    DemoLeiosNotifyServer.Source idle = store.notificationSource();
+    for (int batch = 0; batch < 20; batch++) {
+      store.putVotes(votes(10, batch));
+    }
+    assertThrows(DemoLeiosNotifyServer.SubscriptionDroppedException.class, idle::next);
+    close(idle);
+    close(idle); // idempotent
+    assertEquals(0, store.subscriptionsOpen());
+  }
+
+  /** The plain-close neighbour: closing a live subscription twice counts it once. */
+  @Test
+  void aPlainClosedSubscriptionLeavesTheOpenGaugeAtZero() {
+    LeiosRelayStore store = new LeiosRelayStore(System::currentTimeMillis, 1L << 20, 100);
+    DemoLeiosNotifyServer.Source live = store.notificationSource();
+    assertEquals(1, store.subscriptionsOpen());
+    close(live);
+    close(live);
+    assertEquals(0, store.subscriptionsOpen());
   }
 }
