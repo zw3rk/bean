@@ -813,7 +813,9 @@ final class BuiltinCbor {
         // An 8-byte tag in [2^63, 2^64) comes back as a negative long. No such tag is a Data tag,
         // so it falls through to the "not a valid Data Constr/bignum tag" verdict below — which is
         // exactly upstream's `fail ("Unrecognized tag " ++ show t)`.
-        if (tag == 2 || tag == 3) {
+        // Only the exact one-byte header 0xC2/0xC3 is a bignum (cborg TypeInteger); a wide tag 2/3
+        // is TypeTag, rejected by upstream's decodeConstr as "Unrecognized tag" (Data.hs:244-256).
+        if (additional < 24 && (tag == 2 || tag == 3)) {
           yield 4; // bignum → integer
         }
         if ((tag >= 121 && tag <= 127) || (tag >= 1280 && tag <= 1400) || tag == 102) {

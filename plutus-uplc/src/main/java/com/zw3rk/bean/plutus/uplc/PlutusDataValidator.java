@@ -124,12 +124,10 @@ import java.util.ArrayDeque;
  *
  * <p><b>What is deliberately NOT enforced.</b> Trailing bytes after the Data value — see
  * {@link #validateFlatConstant}; upstream's {@code deserialiseOrFail} discards them, so refusing
- * them would be a false-reject. A residual over-accept also remains: cborg routes a bignum to
- * {@code decodeBoundedBigInteger} only for the exact header bytes {@code 0xC2}/{@code 0xC3}
- * ({@code Codec.CBOR.Read.decodeTokenTypeTable} maps {@code encodeHeader 6 2}/{@code 6 3} to
- * {@code TypeInteger}), so a wide-form tag 2 ({@code 0xD8 0x02}) reaches {@code decodeConstr} and
- * fails "Unrecognized tag 2" upstream, while this validator accepts it as a bignum — the same
- * leniency {@code BuiltinCbor.classifyData} has at eval, and best closed on both paths at once.
+ * them would be a false-reject. A bignum is only the exact header bytes {@code 0xC2}/{@code 0xC3}
+ * (cborg's {@code TypeInteger}); a wide-form tag 2/3 ({@code 0xD8 0x02}) reaches {@code
+ * decodeConstr} and fails "Unrecognized tag" upstream, and is refused here and in {@code
+ * BuiltinCbor.classifyData}.
  */
 final class PlutusDataValidator {
 
@@ -341,7 +339,9 @@ final class PlutusDataValidator {
       throw new IllegalArgumentException("data: indefinite-length CBOR tag");
     }
     long tag = definiteLength(b, pos, additional);
-    if (tag == 2 || tag == 3) {
+    // Only the exact one-byte header 0xC2/0xC3 is a bignum (cborg's TypeInteger); a wide tag header
+    // (additional >= 24) is TypeTag and fails "Unrecognized tag" below.
+    if (additional < 24 && (tag == 2 || tag == 3)) {
       int inner = readByte(b, pos, "bignum payload");
       if ((inner >> 5) != 2) {
         throw new IllegalArgumentException("data: Bignum must contain a byte string");

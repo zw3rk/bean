@@ -32,8 +32,8 @@ import org.junit.jupiter.api.Test;
  *
  * <p><b>Low 1 — Constr tag widths.</b> {@code classifyData} read the CBOR tag at 1- and 2-byte
  * widths only, and {@code decodeCborConstr} up to 4 bytes. Upstream reads it with {@code
- * CBOR.decodeTag64} ({@code IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4},
- * {@code plutus-core/plutus-core/src/PlutusCore/Data.hs:286-296}):
+ * CBOR.decodeTag64} ({@code IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4}, {@code
+ * plutus-core/plutus-core/src/PlutusCore/Data.hs:286-296}):
  *
  * <pre>
  *   decodeConstr =
@@ -80,10 +80,12 @@ final class Regression_ar2_low_constr_tag_width_and_index_type {
         1,
         BuiltinCbor.classifyData(hex("db 0000000000000079 80")),
         "an 8-byte Constr tag header must classify as Constr, not throw");
-    assertEquals(
-        4,
-        BuiltinCbor.classifyData(hex("db 0000000000000002 41aa")),
-        "an 8-byte bignum tag header must classify as Integer");
+    // A bignum is only the exact header 0xC2/0xC3 (cborg TypeInteger); a wide tag 2 reaches
+    // decodeConstr and fails "Unrecognized tag 2" upstream (Data.hs:244-256) — see C22.
+    assertThrows(
+        CekMachine.CekException.class,
+        () -> BuiltinCbor.classifyData(hex("db 0000000000000002 41aa")),
+        "an 8-byte bignum tag header is not an Integer upstream");
   }
 
   @Test
@@ -127,7 +129,9 @@ final class Regression_ar2_low_constr_tag_width_and_index_type {
   @Test
   void aNegativeConstructorIndexIsLegalBeforeVanRossem() {
     for (CostModelTemplate v :
-        List.of(CostModelTemplate.VARIANT_A, CostModelTemplate.VARIANT_B,
+        List.of(
+            CostModelTemplate.VARIANT_A,
+            CostModelTemplate.VARIANT_B,
             CostModelTemplate.VARIANT_C)) {
       UplcAst.Const d =
           assertDoesNotThrow(
