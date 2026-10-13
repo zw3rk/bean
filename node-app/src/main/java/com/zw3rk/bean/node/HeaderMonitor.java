@@ -71,12 +71,13 @@ import java.util.Optional;
  * the σ refresh. All of this is validated against the live cardano-node oracle soak before enforce
  * mode (lode/runbooks/ m6-soak-crosscheck.md).
  *
- * <p><b>An issuer that is not in the distribution (C6).</b> Deferral is for a missing
+ * <p><b>An issuer that is not in the distribution (C6, C26).</b> Deferral is for a missing
  * <em>distribution</em>, never for a missing <em>issuer</em>. When a distribution is in force for
  * the header's epoch (it has pools, and the source reports the epoch settled) and the issuer is not
- * in it, the issuer has {@code σ = 0} and the header fails the leader threshold whatever its proofs
- * say: upstream's {@code VRFKeyUnknown}. The proofs show which keys made the header, not that the
- * cold key was elected.
+ * in it, the header is refused whatever its proofs say: upstream's {@code VRFKeyUnknown}. The
+ * proofs show which keys made the header, not that the cold key was elected. The refusal is the
+ * lookup's own and is never left to the leader threshold: a stake of zero is what a pool in the
+ * distribution can have, and the leader value does not refuse it at {@code f = 1}.
  *
  * <p><b>Operational-cert counter (CONS-5) and protocol version (CONS-10).</b> The monitor also
  * maintains the per-issuer operational-cert counters (loaded from the snapshot's {@code PraosState}
@@ -107,6 +108,43 @@ public final class HeaderMonitor {
         int maxKesEvolutions,
         boolean checkLeadership,
         byte[] registeredVrfKeyHash);
+
+    /**
+     * As {@link #verify(byte[], byte[], Ratio, Ratio, long, int, boolean, byte[])}, told what the
+     * monitor's lookup found: {@code issuerAbsent} is true when a stake distribution is in force
+     * and settled for the header's epoch and the issuer has no entry in it. Such a header is
+     * refused whatever the other arguments are: upstream's {@code VRFKeyUnknown} (defect C26;
+     * cardano-ledger {@code a8202cd7f3}, {@code
+     * libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Overlay.hs:203-206}). It is
+     * never answered from the leader value, which succeeds at {@code f = 1} without reading the
+     * stake ({@code libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:381-388}).
+     *
+     * <p>The default refuses without asking the check, so a check that does not know the flag
+     * cannot admit an absent issuer. The production check hands the flag to {@code
+     * HeaderValidator.verify}, which refuses where upstream does: after the KES signature, before
+     * the registered VRF key, the VRF proof and the leader value.
+     */
+    default boolean verify(
+        byte[] raw,
+        byte[] epochNonce,
+        Ratio sigma,
+        Ratio activeSlotCoeff,
+        long slotsPerKesPeriod,
+        int maxKesEvolutions,
+        boolean checkLeadership,
+        byte[] registeredVrfKeyHash,
+        boolean issuerAbsent) {
+      return !issuerAbsent
+          && verify(
+              raw,
+              epochNonce,
+              sigma,
+              activeSlotCoeff,
+              slotsPerKesPeriod,
+              maxKesEvolutions,
+              checkLeadership,
+              registeredVrfKeyHash);
+    }
   }
 
   /** Immutable consensus state needed to validate the next header on one chain. */
@@ -199,8 +237,8 @@ public final class HeaderMonitor {
   private boolean loggedDeferredLeadership;
   private boolean loggedUnknownOcertIssuer;
   private long checked; // headers verified (with or without leadership)
-  // Of those, how many included the leader-stake threshold: the issuer's own σ, or σ = 0 for an
-  // issuer absent from the distribution in force (C6).
+  // Of those, how many got a leadership verdict: the leader-stake threshold against the issuer's
+  // own σ, or the refusal of an issuer absent from the distribution in force (C6, C26).
   private long leadershipChecked;
   private long divergences;
   private long implausibleSlots; // headers refused unexamined for a far-future slot (see check)
@@ -324,7 +362,8 @@ public final class HeaderMonitor {
 
   /**
    * The production {@link HeaderCheck}: {@link HeaderValidator#verify} with the operator's VRF-key
-   * binding posture ({@code null} is enforce).
+   * binding posture ({@code null} is enforce) and the outcome of the monitor's lookup of the issuer
+   * (C26).
    */
   private record ProductionCheck(VrfKeyBinding binding) implements HeaderCheck {
     @Override
@@ -337,6 +376,29 @@ public final class HeaderMonitor {
         int maxKesEvolutions,
         boolean checkLeadership,
         byte[] registeredVrfKeyHash) {
+      return verify(
+          raw,
+          epochNonce,
+          sigma,
+          activeSlotCoeff,
+          slotsPerKesPeriod,
+          maxKesEvolutions,
+          checkLeadership,
+          registeredVrfKeyHash,
+          false);
+    }
+
+    @Override
+    public boolean verify(
+        byte[] raw,
+        byte[] epochNonce,
+        Ratio sigma,
+        Ratio activeSlotCoeff,
+        long slotsPerKesPeriod,
+        int maxKesEvolutions,
+        boolean checkLeadership,
+        byte[] registeredVrfKeyHash,
+        boolean issuerAbsent) {
       return HeaderValidator.verify(
           raw,
           epochNonce,
@@ -346,7 +408,8 @@ public final class HeaderMonitor {
           maxKesEvolutions,
           checkLeadership,
           registeredVrfKeyHash,
-          binding);
+          binding,
+          issuerAbsent);
     }
   }
 
@@ -459,7 +522,7 @@ public final class HeaderMonitor {
   // HE-A2).
   // The crypto-only path (no distribution to judge against, checkLeadership=false) returns true on
   // sound crypto, so it never false-rejects here. An issuer absent from a distribution that IS in
-  // force is not on that path: it is σ = 0 and is refused (C6). Default off (monitor mode).
+  // force is not on that path: the lookup refuses it (C6, C26). Default off (monitor mode).
   //
   // N-MED-05: under enforce, an UNWIRED liveDistribution past the snapshot epoch is refused loudly
   // in check() (IllegalStateException) instead of silently downgrading every header to crypto-only
@@ -760,10 +823,11 @@ public final class HeaderMonitor {
     // C6: availability and membership are tracked separately, as PeerHeaderValidator does (A2).
     // `stake == null` means two different things: "there is no distribution to judge against"
     // (leadership is deferred, the proofs alone decide) and "there is one, and this issuer is not
-    // in it". The second is a definite σ = 0. Upstream refuses it before it looks at any proof:
-    // VRFKeyUnknown (ouroboros-consensus Protocol/Praos.hs doValidateVRFSignature; cardano-ledger
-    // a8202cd7f3 TPraos/Rules/Overlay.hs:203-206 praosVrfChecks). A distribution with no pools is
-    // what an unseeded source serves, so it does not count as one in force.
+    // in it". The second is a definite refusal, and it is the lookup's: upstream refuses before it
+    // looks at the registered VRF key, the VRF proof or the leader value, VRFKeyUnknown
+    // (ouroboros-consensus Protocol/Praos.hs doValidateVRFSignature; cardano-ledger a8202cd7f3
+    // TPraos/Rules/Overlay.hs:203-206 praosVrfChecks). A distribution with no pools is what an
+    // unseeded source serves, so it does not count as one in force.
     PoolDistribution.PoolStake stake = null;
     boolean distributionInForce = false;
     Optional<PoolDistribution> livePd =
@@ -837,7 +901,7 @@ public final class HeaderMonitor {
         throw new IllegalStateException(message);
       }
       // Genuinely deferred only when no live distribution is wired; with the tracker live, an
-      // issuer absent from a settled distribution is σ = 0 and fails the threshold below (C6).
+      // issuer absent from a settled distribution is refused below (C6, C26).
       if (currentEpoch != snapshotEpoch
           && liveDistribution.isEmpty()
           && !loggedDeferredLeadership) {
@@ -854,16 +918,22 @@ public final class HeaderMonitor {
           headerCheck.verify(
               raw,
               epochNonce,
+              // No stake is known on this path, and none is judged: the leader value is not asked.
               Ratio.ZERO,
               activeSlotCoeff,
               slotsPerKesPeriod,
               maxKesEvolutions,
-              // C6: an issuer absent from a distribution in force is judged at σ = 0, which no
-              // leader value clears (LeaderElection.isLeader), so sound proofs no longer admit it.
-              // With no distribution to judge against the threshold stays deferred.
-              issuerAbsent,
+              // With no distribution to judge against the leader threshold stays deferred, and an
+              // absent issuer is not a leader-value question (below).
+              false,
               // #202: no stake entry ⇒ no registered VRF key hash to bind against.
-              null);
+              null,
+              // C6, C26: an issuer absent from a distribution in force is refused by the lookup
+              // (VRFKeyUnknown, TPraos/Rules/Overlay.hs:203-206 at a8202cd7f3), so sound proofs do
+              // not admit it. It is not judged as a stake of zero: the leader value refuses that
+              // only below f = 1 and succeeds at f = 1 without reading the stake
+              // (checkLeaderNatValue, TPraos/BlockHeader.hs:381-388).
+              issuerAbsent);
       if (issuerAbsent) {
         leadershipChecked++;
       }
@@ -874,7 +944,7 @@ public final class HeaderMonitor {
         stake != null
             ? "leadership checked"
             : issuerAbsent
-                ? "issuer absent from the stake distribution in force, σ = 0"
+                ? "issuer absent from the stake distribution in force, VRFKeyUnknown"
                 : "crypto-only";
     if (!ok) {
       divergences++;
@@ -1125,8 +1195,9 @@ public final class HeaderMonitor {
   }
 
   /**
-   * Of those, how many included the leader-stake threshold check: against the issuer's own σ, or
-   * against {@code σ = 0} when the issuer is absent from the distribution in force.
+   * Of those, how many got a leadership verdict: the leader-stake threshold against the issuer's
+   * own σ, or the refusal of an issuer that is absent from the distribution in force ({@code
+   * VRFKeyUnknown}).
    */
   public long leadershipCheckedCount() {
     return leadershipChecked;
