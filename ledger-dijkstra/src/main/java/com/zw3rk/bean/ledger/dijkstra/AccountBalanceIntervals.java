@@ -58,8 +58,8 @@ import java.util.Set;
  * a {@code reward_account} is a byte string, and the {@code coin} arm is a uint where the bounded
  * arms are arrays — so this decoder reads what is actually there. It then checks that against the
  * generation and <b>refuses a mismatch</b> rather than silently accepting a shape the network of
- * the day would reject: belt and braces, since accepting one is an
- * accept-what-the-node-rejects hazard and the tx id is over the original bytes either way.
+ * the day would reject: belt and braces, since accepting one is an accept-what-the-node-rejects
+ * hazard and the tx id is over the original bytes either way.
  *
  * <h2>Phase-1 semantics — grounded in cardano-ledger</h2>
  *
@@ -196,11 +196,11 @@ public record AccountBalanceIntervals(List<Entry> entries) {
    * <p>A <b>repeated</b> key is rejected, matching key 25 ({@link DirectDeposits}) and the
    * top-level body key rule. Upstream this field is a {@code Map} (cardano-ledger {@code
    * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Scripts.hs:699-703} — {@code newtype
-   * AccountBalanceIntervals … Map.Map AccountAddress (AccountBalanceInterval era) … deriving newtype
-   * (… DecCBOR)}), and {@code DecCBOR (Map k v)} is {@code decodeMap}, which at decoder version ≥ 9
-   * is {@code decodeMapLikeEnforceNoDuplicates} — a duplicate key is a decode FAILURE, not
-   * last-wins (cardano-ledger-binary {@code Decoding/Decoder.hs}). Dijkstra decodes at version 12,
-   * so accepting one would leave bean deciding a body the network never admits.
+   * AccountBalanceIntervals … Map.Map AccountAddress (AccountBalanceInterval era) … deriving
+   * newtype (… DecCBOR)}), and {@code DecCBOR (Map k v)} is {@code decodeMap}, which at decoder
+   * version ≥ 9 is {@code decodeMapLikeEnforceNoDuplicates} — a duplicate key is a decode FAILURE,
+   * not last-wins (cardano-ledger-binary {@code Decoding/Decoder.hs}). Dijkstra decodes at version
+   * 12, so accepting one would leave bean deciding a body the network never admits.
    */
   public static AccountBalanceIntervals decode(byte[] rawIntervals, LeiosPrototype prototype) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawIntervals));
@@ -244,7 +244,14 @@ public record AccountBalanceIntervals(List<Entry> entries) {
                 + r.peekMajorType()
                 + " (a credential is the prototype-2026w35 spelling)");
       }
-      return new RewardAccountKey(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+      byte[] address = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      // AccountAddress = header byte + 28-byte hash, nothing more (Address.hs
+      // decodeAccountAddressT).
+      if (address.length != 29) {
+        throw new IllegalStateException(
+            "account_balance_intervals reward_account key must be 29 bytes, got " + address.length);
+      }
+      return new RewardAccountKey(address);
     }
     if (rewardAccountOnTheWire) {
       throw new IllegalStateException(
