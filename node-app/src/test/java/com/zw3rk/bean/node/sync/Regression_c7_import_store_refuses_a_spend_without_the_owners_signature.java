@@ -300,6 +300,39 @@ final class Regression_c7_import_store_refuses_a_spend_without_the_owners_signat
     }
   }
 
+  /**
+   * The same rule on the fold's other path: a batch that holds Byron blocks is folded serially, a
+   * batch of Shelley-family blocks only is folded per shard.
+   */
+  @Test
+  void aBatchWithByronBlocksIsJudgedByTheSameRule(@TempDir Path dir) throws IOException {
+    byte[] genesisHash = SyntheticConwayChain.filled(32, 0x5F);
+    byte[] ebb = SyntheticByronChain.boundary(0, genesisHash);
+    byte[] main = SyntheticByronChain.main(0, 0, SyntheticByronChain.hashOf(ebb));
+    byte[] body = pay(byronFund(), K2, BYRON_COIN - FEE);
+    byte[] theft =
+        SyntheticTxChain.block(
+            7, 2, 10, SyntheticByronChain.hashOf(main), SyntheticTxChain.signed(body, K2));
+    byte[] paid =
+        SyntheticTxChain.block(
+            7, 2, 10, SyntheticByronChain.hashOf(main), withBootstrapWitness(body, BYRON_OWNER));
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("chain.db"))) {
+      ChainStore store = toolStore(db, dir);
+      ProtocolException halted =
+          assertThrows(
+              ProtocolException.class, () -> store.applyAndStore(List.of(ebb, main, theft)));
+      assertTrue(halted.getMessage().contains("MissingVKeyWitnessesUTXOW"), halted.getMessage());
+      assertEquals(0, db.size(), "the batch is refused as a whole");
+    }
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("other.db"))) {
+      ChainStore store = toolStore(db, dir);
+      store.applyAndStore(List.of(ebb, main, paid));
+      assertEquals(3, db.size());
+      assertEquals(0, store.replay().missingWitnesses());
+      assertEquals(0, store.replay().danglingInputs());
+    }
+  }
+
   // ------------------------------------------------------------------- the valid neighbours
 
   @Test
