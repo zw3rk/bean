@@ -41,7 +41,9 @@ import java.util.Optional;
  *   <li>A <b>{@code ParameterChange}</b> overlays its {@code protocol_param_update} map onto the
  *       array: each present field replaces the array element at its position. The update map keys
  *       are 0–11 and 16–33 (there is no key for the non-updatable {@code protocolVersion}); the
- *       key→position map is therefore {@code key ≤ 11 → key} and {@code key 16..33 → key − 3}.
+ *       key→position map is therefore {@code key ≤ 11 → key} and {@code key 16..33 → key − 3}. The
+ *       one field that is not replaced whole is {@code costModels} (key 18): the update's languages
+ *       go over the held ones and every other language is kept ({@link CostModels#updateEncoded}).
  *   <li>A <b>{@code HardForkInitiation}</b> replaces idx 12 with the new {@code [major, minor]}.
  * </ul>
  *
@@ -84,6 +86,9 @@ public final class Enact {
   /** The highest {@code protocol_param_update} key any era bean follows can carry. */
   public static final int MAX_UPDATE_KEY = 48;
 
+  /** The {@code protocol_param_update} key of {@code costModels}. */
+  public static final int COST_MODELS_UPDATE_KEY = 18;
+
   /**
    * The PParams positional-array index a {@code protocol_param_update} map key maps to, or {@code
    * -1} for keys that do not correspond to an updatable parameter (12–15, which the non-updatable
@@ -111,7 +116,13 @@ public final class Enact {
     return -1;
   }
 
-  /** Overlay a {@code protocol_param_update} map onto the served PParams positional array. */
+  /**
+   * Overlay a {@code protocol_param_update} map onto the served PParams positional array, as {@code
+   * conwayApplyPPUpdates} does (cardano-ledger {@code a8202cd7f3} {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs:1184-1232}): a present field replaces the
+   * held one, except {@code costModels}, which is {@code updateCostModels held update} ({@code
+   * :1206-1210}).
+   */
   public static byte[] applyParameterChange(byte[] pparamsArray, byte[] protocolParamUpdate) {
     List<byte[]> fields = decodeArrayItems(pparamsArray);
     CborReader r = new CborReader(MemorySegment.ofArray(protocolParamUpdate));
@@ -134,7 +145,13 @@ public final class Enact {
             "protocol_param_update carries an unknown/non-updatable key " + key);
       }
       if (idx < fields.size()) {
-        fields.set(idx, value);
+        // A6: an update that names cost models changes the languages it names and keeps the rest.
+        // Writing the update's map over the slot dropped every language it did not name.
+        fields.set(
+            idx,
+            key == COST_MODELS_UPDATE_KEY
+                ? CostModels.updateEncoded(fields.get(idx), value)
+                : value);
       } else {
         // Tolerated, but never SILENT. The skip itself is deliberate (see the javadoc above): a
         // valid key whose index exceeds a shorter served array must not reject the whole update.
@@ -225,6 +242,12 @@ public final class Enact {
    * elements keep their exact original bytes. The decentralisation constant {@code d} (key 12) is
    * routed to {@link PreConwayUpdateResult#decentralisationParam()} instead of the array; keys 13
    * and 15 (not served) are dropped.
+   *
+   * <p>{@code costModels} (key 18) is overwritten whole like every other key. That is the
+   * pre-Conway rule: Alonzo and Babbage use the generic {@code applyPPUpdates}, whose {@code SJust
+   * x -> x} replaces the field (cardano-ledger {@code a8202cd7f3} {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Core/PParams.hs:345-348}). The per-language merge
+   * of {@link #applyParameterChange} is Conway's.
    */
   public static PreConwayUpdateResult applyPreConwayUpdate(
       byte[] pparamsArray, Map<Integer, byte[]> presentFields) {
@@ -277,7 +300,8 @@ public final class Enact {
    *       (Shelley/Alonzo 14&amp;15, Babbage 12&amp;13) — the value is split back into two {@code
    *       uint} slots (the pre-Conway group encoding), <em>not</em> Conway's single nested slot;
    *   <li>key 16 (minPoolCost) / 17 (coinsPerUTxO) / 18–24 (the Alonzo suite) → the shape's slot
-   *       for that field (see {@link HardForkPParams});
+   *       for that field (see {@link HardForkPParams}); {@code costModels} (key 18) is overwritten
+   *       whole, the pre-Conway rule (see {@link #applyPreConwayUpdate});
    *   <li>key 12 ({@code d}) → routed to {@link PreConwayUpdateResult#decentralisationParam()} (the
    *       decentralisation schedule), never the array;
    *   <li>keys 13 ({@code extraEntropy}) and 15 ({@code minUTxOValue}) → dropped (not served in the

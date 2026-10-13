@@ -16,13 +16,17 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.StrictCborReader;
+import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 
 /**
  * The deployed Plutus cost models from the protocol parameters: a map from Plutus language id
@@ -156,6 +160,41 @@ public record CostModels(Map<Integer, long[]> byLanguage) {
       }
     }
     return w.toByteArray();
+  }
+
+  /**
+   * The {@code cost_models} a Conway or Dijkstra parameter change leaves behind: each language of
+   * {@code update} over the languages {@code held}, and every language the update does not name
+   * kept. This is {@code updateCostModels} (cardano-ledger {@code a8202cd7f3} {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs:404-415}: {@code Map.union
+   * modValid oldValid}, and {@code Map.union modUnk oldUnk} for the languages the node does not
+   * know), which {@code conwayApplyPPUpdates} calls for this one field ({@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs:1206-1210}). An Alonzo or Babbage update
+   * replaces the whole map instead ({@code Core/PParams.hs:345-348}) and does not come here.
+   *
+   * <p>Both arguments and the result are the encoded map. A vector keeps the bytes it arrived with,
+   * the held ones or the update's; the result is a definite-length map in ascending language order,
+   * the order of {@link #encodeCbor}.
+   *
+   * @throws CborException when either argument is not a map keyed by a {@code Word8}
+   */
+  public static byte[] updateEncoded(byte[] held, byte[] update) {
+    Map<Integer, byte[]> vectors = new TreeMap<>();
+    readVectors(held, vectors);
+    readVectors(update, vectors); // a language the update names replaces the held one
+    CborWriter w = new CborWriter().writeMapHeader(vectors.size());
+    vectors.forEach((language, vector) -> w.writeUInt(language).writeEncoded(vector));
+    return w.toByteArray();
+  }
+
+  /** Put each language's vector, as its bytes, into {@code into}; a later entry replaces. */
+  private static void readVectors(byte[] costModels, Map<Integer, byte[]> into) {
+    CborReader r = new CborReader(MemorySegment.ofArray(costModels));
+    long pairs = r.readMapHeader(); // -1 ⇒ indefinite
+    for (long i = 0; pairs < 0 ? !r.tryReadBreak() : i < pairs; i++) {
+      int language = readLanguage(r);
+      into.put(language, CborSegments.bytes(r.readRawItem()));
+    }
   }
 
   @Override
