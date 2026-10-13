@@ -421,6 +421,18 @@ public final class PeerSelectionLoop {
   private void completeDeactivate(PeerAddress peer) {
     ipDemoteHot.remove(peer);
     active.remove(peer);
+    PeerConnection conn = connections.get(peer);
+    if (conn != null && !conn.isAlive()) {
+      // The demotion closed the link (a capture link can only stop ChainSync by closing its
+      // bearer). That is our own clean close, not a remote drop: forget the connection as
+      // completeClose does, so the reap neither records a failure nor cools the peer off. The peer
+      // stays known and the governor may redial it.
+      connections.remove(peer);
+      established.remove(peer);
+      establishedNanos.remove(peer);
+      metrics.clearTepid(peer);
+      return;
+    }
     metrics.markTepid(peer); // just demoted hot→warm → a weaker keep/re-promote candidate
   }
 
