@@ -212,8 +212,10 @@ public record BlockView(
       r = new CborReader(r.readCborInCbor());
     }
     // cardanoBlock = [eraIdx, eraBlock]: the consensus HFC decodeNS reads exactly a definite pair
-    // (decodeListLenOf 2; ouroboros-consensus, not in either ledger tree), so any other framing is
-    // refused here rather than ignored.
+    // (ouroboros-consensus 0ce94ef215, HardFork/Combinator/AcrossEras.hs:145-146: enforceSize
+    // "decodeNS" 2, which is decodeListLen then matchSize, cardano-binary FromCBOR.hs:174-185; the
+    // Leios fork 6dc84b8fea, Serialisation/Common.hs:418-419, alike; the rule is in neither ledger
+    // tree), so any other framing is refused here rather than ignored.
     long pair = r.readArrayHeader();
     requireArity(pair == 2, pair, "era wrapper");
     // D-REFTYPE: upstream decodeNS reads the era with decodeWord8 (fails above 255). Checked
@@ -285,7 +287,14 @@ public record BlockView(
     // computedBodyHash
     // — Blake2b256(‖ Blake2b256(segᵢ)) over ALL segments — matches the header's committed hash.
     if (r.hasRemaining()) {
-      // The message is decoded whole (decodeFull): bytes after the block are an error.
+      // A block is read whole wherever the node reads one, so bytes after it are an error on every
+      // path: the block-fetch client (SerialiseNodeToNode.hs:123 unwrapCBORinCBOR, and
+      // ouroboros-network 2fb69829a1, api/lib/Ouroboros/Network/Block.hs:477-483 fromSerialised:
+      // "trailing bytes in CBOR-in-CBOR") and the store readers
+      // (Storage/ImmutableDB/Impl/Iterator.hs:741-754 and Storage/VolatileDB/Impl.hs:341-354:
+      // TrailingDataError). Callers hand this method exactly one block: a fetched tag-24 payload,
+      // a stored body (bean's stores frame it by length), a chunk slice cut at the block's end, or
+      // a forged block.
       throw new CborException("block: trailing bytes after the era-tagged block");
     }
     BlockHeader header = BlockHeader.of(typedHeader, headerEra);
