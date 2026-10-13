@@ -19,10 +19,13 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.ledger.conway.UpdateProposals.ParamsUpdate;
 import com.zw3rk.bean.ledger.conway.UpdateProposals.Update;
 import java.math.BigInteger;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.SortedMap;
 
 /**
  * The <b>pre-Conway</b> protocol-parameter update (PPUP/UPEC) tally state: the accumulated
@@ -35,8 +38,9 @@ import java.util.Optional;
  * this}, so a journaling layer (task T5.4-F) can snapshot and roll it back by simply retaining the
  * old reference, exactly like an enactment snapshot. Two states are {@link #equals equal} iff their
  * config <em>and</em> their two proposal maps are equal; {@link ParamsUpdate} equality is
- * byte-exact over the verbatim {@code protocol_param_update} bytes, so map equality is the same
- * whole-value identity the quorum tally uses.
+ * byte-exact over the verbatim {@code protocol_param_update} bytes, so two states are equal iff
+ * they checkpoint to the same bytes. The quorum tally does not count by that identity: it counts by
+ * the decoded value of a proposal ({@link ParamsUpdate#values()}).
  *
  * <p><b>Byte-exact vs {@code IntersectMBO/cardano-ledger}.</b> The three moving parts mirror:
  *
@@ -49,13 +53,17 @@ import java.util.Optional;
  *       next-epoch {@link #futureProposals} (target must be {@code currentEpoch + 1}). Merge is
  *       genesis-key <em>last-write-wins</em> — the union-override-right {@code ⨃} — so a later
  *       proposal from the same genesis key replaces the earlier one.
- *   <li><b>Quorum tally</b> — {@code Shelley/Rules/Upec.hs:118-147} ({@code votedValue}). Invert
- *       {@code proposals :: genKeyHash -> ParamsUpdate} into {@code ParamsUpdate -> count}
- *       (grouping by byte-exact whole-value equality), keep the updates whose vote count is {@code
- *       >=} {@code updateQuorum}. Because the quorum is required to be strictly greater than half
- *       the genesis nodes, at most one update can clear it, so the result is {@code Optional} of a
- *       single winner (empty when none, or — defensively, matching {@code case length consensus of
- *       1 -> Just; _ -> Nothing} — when a mis-set sub-majority quorum admits more than one).
+ *   <li><b>Quorum tally</b> — {@code votedFuturePParams} ({@code
+ *       eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ppup.hs:214-227} at {@code a8202cd7f3};
+ *       {@code :217-230} at {@code cardano-ledger-conway-1.22.1.0}; {@code votedValue} in older
+ *       revisions). Invert {@code proposals :: genKeyHash -> ParamsUpdate} into {@code value ->
+ *       count}, grouping by the decoded value of a proposal ({@link ParamsUpdate#values()}: the key
+ *       of the upstream {@code Map (PParamsUpdate era) Word64}), and keep the values whose vote
+ *       count is {@code >=} {@code updateQuorum}. Because the quorum is required to be strictly
+ *       greater than half the genesis nodes, at most one value can clear it, so the result is
+ *       {@code Optional} of a single winner (empty when none, or — defensively, matching {@code
+ *       [ppu] <- Just $ Map.keys consensus} — when a mis-set sub-majority quorum admits more than
+ *       one). Which of the winning votes' bytes stand for the value is fixed by {@link #tally}.
  *   <li><b>Boundary transition</b> — {@code Shelley/Rules/Newpp.hs:116-135} ({@code updatePpup}):
  *       after reading off the winner, clear {@code proposals} and promote {@code futureProposals}
  *       into {@code proposals}, leaving {@code futureProposals} empty.
@@ -107,7 +115,8 @@ public final class PreConwayUpdateState {
       Map<String, ParamsUpdate> futureProposals) {
     this.stabilityWindow = stabilityWindow;
     this.updateQuorum = updateQuorum;
-    // Defensive immutable copies preserving insertion (wire) order.
+    // Defensive immutable copies. Map.copyOf keeps no order: its iteration order differs between
+    // JVM runs, so nothing here may depend on it (the tally does not; see tally()).
     this.proposals = Map.copyOf(proposals);
     this.futureProposals = Map.copyOf(futureProposals);
   }
@@ -242,31 +251,65 @@ public final class PreConwayUpdateState {
     return merged;
   }
 
-  // ---- tally (Upec.hs votedValue) ------------------------------------------------------------
+  // ---- tally (Ppup.hs votedFuturePParams) ----------------------------------------------------
 
   /**
    * The genesis-quorum winner among the current-epoch {@link #proposals}, or empty if none clears
-   * the quorum ({@code votedValue}). Proposals are grouped by byte-exact whole-value equality
-   * ({@link ParamsUpdate#equals}); an update with {@code >= updateQuorum} votes wins. Because a
-   * valid quorum exceeds half the genesis nodes at most one update can qualify, so a single winner
-   * (or empty) is returned; a sub-majority quorum admitting two or more distinct winners yields
-   * empty, matching the reference's {@code case length consensus of 1 -> Just; _ -> Nothing}.
+   * the quorum ({@code votedFuturePParams}, {@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ppup.hs:214-227} at {@code a8202cd7f3};
+   * {@code :217-230} at {@code cardano-ledger-conway-1.22.1.0}). Proposals are grouped by their
+   * decoded value ({@link ParamsUpdate#values()}), as the upstream {@code Map (PParamsUpdate era)
+   * Word64} groups them: two votes that spell one value in different bytes are two votes for that
+   * value. A value with {@code >= updateQuorum} votes wins. Because a valid quorum exceeds half the
+   * genesis nodes at most one value can qualify, so a single winner (or empty) is returned; a
+   * sub-majority quorum admitting two or more distinct winners yields empty, matching the
+   * reference's {@code [ppu] <- Just $ Map.keys consensus}.
+   *
+   * <p><b>Which bytes win.</b> Upstream enacts the value: {@code applyPPUpdates pp ppu} sets each
+   * voted field of the parameters to its decoded value, and no byte of a proposal is kept. This
+   * fold enacts the bytes of the returned update ({@code
+   * LedgerAccountingPreConwayState.atEpochBoundary}), so when the winning value was voted in more
+   * than one spelling the returned one is fixed by rule: the vote with the shortest {@link
+   * ParamsUpdate#rawBytes()}, and among the shortest the least in unsigned byte order. The rule
+   * depends on the set of votes only, not on which genesis key cast which and not on the iteration
+   * order of a map, so two folds of one chain enact the same bytes. It takes the spelling the
+   * Haskell encoder writes (definite lengths, the shortest head of every integer, ascending keys,
+   * reduced ratios) whenever a vote uses it: every other spelling of that value is longer, or as
+   * long and greater.
    */
   public Optional<ParamsUpdate> tally() {
-    // Invert genKeyHash -> ParamsUpdate into ParamsUpdate -> vote count (byte-exact grouping).
-    Map<ParamsUpdate, Integer> votes = new LinkedHashMap<>();
+    // Invert genKeyHash -> ParamsUpdate into value -> vote count, keeping one spelling per value.
+    Map<SortedMap<Integer, Object>, Integer> votes = new HashMap<>();
+    Map<SortedMap<Integer, Object>, ParamsUpdate> spellings = new HashMap<>();
     for (ParamsUpdate vote : proposals.values()) {
-      votes.merge(vote, 1, Integer::sum);
+      SortedMap<Integer, Object> value = vote.values();
+      votes.merge(value, 1, Integer::sum);
+      spellings.merge(value, vote, PreConwayUpdateState::firstSpelling);
     }
     ParamsUpdate winner = null;
     int winners = 0;
-    for (Map.Entry<ParamsUpdate, Integer> e : votes.entrySet()) {
+    for (Map.Entry<SortedMap<Integer, Object>, Integer> e : votes.entrySet()) {
       if (e.getValue() >= updateQuorum) {
-        winner = e.getKey();
+        winner = spellings.get(e.getKey());
         winners++;
       }
     }
     return winners == 1 ? Optional.of(winner) : Optional.empty();
+  }
+
+  /**
+   * Of two spellings of one value, the one {@link #tally} lets stand for it: the shorter, and of
+   * two equally long the lesser in unsigned byte order. Two updates this cannot order are the same
+   * bytes.
+   */
+  private static ParamsUpdate firstSpelling(ParamsUpdate left, ParamsUpdate right) {
+    byte[] leftBytes = left.rawBytes();
+    byte[] rightBytes = right.rawBytes();
+    int order =
+        leftBytes.length != rightBytes.length
+            ? Integer.compare(leftBytes.length, rightBytes.length)
+            : Arrays.compareUnsigned(leftBytes, rightBytes);
+    return order <= 0 ? left : right;
   }
 
   // ---- boundary (Newpp.hs updatePpup) --------------------------------------------------------

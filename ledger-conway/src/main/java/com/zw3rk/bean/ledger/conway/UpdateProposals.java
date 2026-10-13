@@ -23,9 +23,11 @@ import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.SortedMap;
@@ -77,15 +79,17 @@ import java.util.TreeMap;
  * their types, so a value the Haskell decoder fails is refused, and then captured verbatim rather
  * than modelled here.
  *
- * <p><b>Whole-value equality (task T5.4-C).</b> Every {@link ParamValue} keeps its value's
+ * <p><b>Two identities (task T5.4-C, defect J7).</b> Every {@link ParamValue} keeps its value's
  * <em>verbatim</em> CBOR bytes, and each {@link ParamsUpdate} keeps the verbatim bytes of the whole
- * {@code protocol_param_update} map. {@link ParamsUpdate#equals} / {@link ParamsUpdate#hashCode}
- * are defined over those raw bytes, so two proposals are equal iff they are byte-identical — the
- * exact tally basis the UPEC quorum uses (mirroring {@code PreConwayPParamUpdate.quorumWinner},
- * which groups by the hex of the raw update bytes). The typed {@link ParamValue} views are a
- * convenience layer and are <em>not</em> the equality basis (e.g. {@link Ratio} reduces {@code
- * num/den} by their GCD and so cannot round-trip a non-canonical ratio, and {@link CborReader}
- * decodes non-canonical integers leniently — the raw bytes are the authoritative identity).
+ * {@code protocol_param_update} map: those bytes are what is stored, checkpointed and enacted.
+ * {@link ParamsUpdate#equals} / {@link ParamsUpdate#hashCode} are defined over them, so two
+ * proposals are equal iff they are byte-identical. That is the identity of a stored proposal. It is
+ * <em>not</em> the identity the genesis quorum counts votes by: upstream counts in a {@code Map
+ * (PParamsUpdate era) Word64} ({@code votedFuturePParams}, {@code
+ * eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ppup.hs:214-227} at {@code a8202cd7f3}), whose
+ * key is the decoded update. {@link ParamsUpdate#values()} is that key: the width of an integer,
+ * the order of the keys, the length form of a map or list and an unreduced ratio are spellings of
+ * one value, and {@link PreConwayUpdateState#tally} counts by it.
  */
 public final class UpdateProposals {
 
@@ -133,7 +137,8 @@ public final class UpdateProposals {
   /**
    * One {@code protocol_param_update}: the present integer keys mapped to their typed {@link
    * ParamValue}s (sorted by key), plus the verbatim CBOR bytes of the whole map. Equality is over
-   * the raw bytes (byte-exact whole-value identity — see the class doc).
+   * the raw bytes (the identity of a stored proposal); {@link #values()} is the value the genesis
+   * quorum counts a vote by (see the class doc).
    */
   public record ParamsUpdate(SortedMap<Integer, ParamValue> fields, byte[] rawBytes) {
 
@@ -159,8 +164,33 @@ public final class UpdateProposals {
     }
 
     /**
-     * Byte-exact whole-value equality: two updates are equal iff their {@code
-     * protocol_param_update} bytes are identical (the UPEC tally basis — task T5.4-C).
+     * The decoded value of each field by key: what the genesis quorum counts a vote by. Two updates
+     * have equal {@code values()} iff they hold the same keys and, under each key, the same value,
+     * however either was written. This is the equality of the Haskell {@code PParamsUpdate}, a
+     * newtype of the record of its fields whose {@code Eq} and {@code Ord} are derived ({@code
+     * libs/cardano-ledger-core/src/Cardano/Ledger/Core/PParams.hs:229-238} at {@code a8202cd7f3};
+     * {@code :212-221} at {@code cardano-ledger-conway-1.22.1.0}), and so the key of the vote count
+     * of {@code votedFuturePParams} ({@code Shelley/Rules/Ppup.hs:214-227}; {@code :217-230}).
+     *
+     * <p>Each value is an object whose {@code equals} is the equality of the Haskell value: the
+     * number of an integer field; the reduced {@link Ratio} of a bounded ratio ({@code
+     * BoundedRatio} holds a {@code Ratio}, reduced by construction); the two terms of a protocol
+     * version; the hash of a nonce, or none; the language-to-entries map of {@code cost_models}, a
+     * later pair of a language replacing an earlier one ({@code Map.fromList}; {@code CostModel}
+     * compares its language and its values, {@code
+     * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs:121-122}); the two ratios of
+     * {@code ex_unit_prices}; the two words of {@code ex_units}.
+     */
+    public SortedMap<Integer, Object> values() {
+      SortedMap<Integer, Object> values = new TreeMap<>();
+      fields.forEach((key, value) -> values.put(key, valueOf(key, value)));
+      return java.util.Collections.unmodifiableSortedMap(values);
+    }
+
+    /**
+     * Byte-exact equality: two updates are equal iff their {@code protocol_param_update} bytes are
+     * identical. This is the identity of a stored proposal, whose bytes are checkpointed and
+     * enacted; it is not what the quorum counts by ({@link #values()}).
      */
     @Override
     public boolean equals(Object o) {
@@ -445,8 +475,12 @@ public final class UpdateProposals {
    * hands the list to Plutus ({@code mkCostModel}, {@code CostModels.hs:334-336}), which may still
    * refuse it; that check is not made here. The bytes are not changed: the caller keeps them
    * verbatim.
+   *
+   * @return the entries of each language, as {@code Map.fromList} leaves them: the last pair of a
+   *     language
    */
-  private static void readLegacyCostModels(CborReader r) {
+  private static SortedMap<Long, List<Long>> readLegacyCostModels(CborReader r) {
+    SortedMap<Long, List<Long>> costModels = new TreeMap<>();
     long pairs = r.readMapHeader();
     for (long i = 0; pairs < 0 ? !r.tryReadBreak() : i < pairs; i++) {
       long language = r.readUInt();
@@ -467,13 +501,14 @@ public final class UpdateProposals {
                 + " entries; expected "
                 + expected);
       }
+      List<Long> values = new ArrayList<>(expected);
       int entries = 0;
       for (; length < 0 ? !r.tryReadBreak() : entries < length; entries++) {
         if (entries == expected) {
           throw new CborException(
               "cost model of language " + language + " has more than " + expected + " entries");
         }
-        r.readInt(); // an Int64: major type 0 or 1 within the signed 64-bit range
+        values.add(r.readInt()); // an Int64: major type 0 or 1 within the signed 64-bit range
       }
       if (entries != expected) {
         throw new CborException(
@@ -484,7 +519,9 @@ public final class UpdateProposals {
                 + " entries; expected "
                 + expected);
       }
+      costModels.put(language, List.copyOf(values)); // the last pair of a language wins
     }
+    return costModels;
   }
 
   /**
@@ -736,6 +773,42 @@ public final class UpdateProposals {
       }
     }
     throw new CborException("ratio term is not an integer");
+  }
+
+  /** The decoded value of one field: see {@link ParamsUpdate#values()}. */
+  private static Object valueOf(int key, ParamValue value) {
+    return switch (value) {
+      case ParamValue.Uint uint -> uint.value();
+      case ParamValue.Rational rational -> rational.ratio();
+      case ParamValue.ProtocolVersion version -> List.of(version.major(), version.minor());
+      case ParamValue.Nonce nonce -> nonce.hash().map(HEX::formatHex);
+      case ParamValue.Structured structured -> structuredValueOf(key, structured.raw());
+    };
+  }
+
+  /**
+   * The decoded value of a structured field, read from its bytes by the reader that accepted them:
+   * {@code cost_models} (18), {@code ex_unit_prices} (19) and the two {@code ex_units} (20, 21),
+   * the keys {@link #classify} gives a structured kind. A structured value under any other key was
+   * not made by {@link #decodeParamsUpdate}; no decoder reads it, and it is its bytes.
+   */
+  private static Object structuredValueOf(int key, byte[] raw) {
+    CborReader r = new CborReader(MemorySegment.ofArray(raw));
+    return switch (key) {
+      case 18 -> readLegacyCostModels(r);
+      case 19 -> {
+        readRecordOfTwoHeader(r, "ex_unit_prices");
+        Ratio memory = readRational(r);
+        yield List.of(memory, readRational(r));
+      }
+      case 20, 21 -> {
+        readRecordOfTwoHeader(r, "ex_units");
+        StrictCborReader strict = new StrictCborReader(r);
+        long memory = strict.readUInt63();
+        yield List.of(memory, strict.readUInt63());
+      }
+      default -> HEX.formatHex(raw);
+    };
   }
 
   /** The CBOR-type class of a {@code protocol_param_update} value, keyed by its integer index. */

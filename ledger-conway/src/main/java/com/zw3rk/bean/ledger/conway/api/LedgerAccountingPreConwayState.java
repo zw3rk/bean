@@ -261,8 +261,9 @@ final class LedgerAccountingPreConwayState {
    * Encode the complete fold state as canonical, self-describing CBOR.
    *
    * <p>Proposal maps are sorted by genesis-key text; verbatim parameter-update maps remain opaque
-   * byte strings, so their whole-value tally identity survives without canonicalising on-chain
-   * bytes.
+   * byte strings, so every vote keeps the bytes it was cast in. The tally counts the votes by their
+   * decoded value and picks the winning bytes by rule ({@link PreConwayUpdateState#tally}), so a
+   * restored state tallies and enacts as the state it was written from.
    */
   byte[] encode() {
     validateState(array, shapeOrdinal, observedOrdinal);
