@@ -120,7 +120,13 @@ final class Regression_closure_verdict_scoped_to_one_composite_application {
             List.of());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            2,
+            111,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     return new Chain(announcer, certRb, new LedgerPoint(111, certRb.headerHash()));
   }
 

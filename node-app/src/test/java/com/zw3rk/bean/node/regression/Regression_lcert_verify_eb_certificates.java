@@ -148,7 +148,7 @@ final class Regression_lcert_verify_eb_certificates {
     EbFoldingBlockSink sink = new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty());
     sink.setCertStructuralEnforce(true); // R3: header/body consistency has its own switch
 
-    byte[] dummyCert = filled(50, 0x77);
+    byte[] dummyCert = SyntheticLeiosBlocks.wellFormedCertificate();
     SyntheticLeiosBlocks.Built blk =
         SyntheticLeiosBlocks.v2Block(1, 100, filled(32, 0x01), null, false, dummyCert, List.of());
 
@@ -388,7 +388,7 @@ final class Regression_lcert_verify_eb_certificates {
     sink.setCertStructuralEnforce(true); // R3: header/body consistency has its own switch
 
     // Block with certified=false but cert present
-    byte[] dummyCert = filled(50, 0x77);
+    byte[] dummyCert = SyntheticLeiosBlocks.wellFormedCertificate();
     SyntheticLeiosBlocks.Built badBlk =
         SyntheticLeiosBlocks.v2Block(1, 100, filled(32, 0x01), null, false, dummyCert, List.of());
     PreDecodedBlock pre =

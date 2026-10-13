@@ -222,7 +222,14 @@ final class SyntheticLeiosEbEnforceSoakIT {
                   null,
                   List.of());
           Built cert =
-              v2Block(2, certSlot, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+              v2Block(
+                  2,
+                  certSlot,
+                  announcer.headerHash(),
+                  null,
+                  true,
+                  wellFormedCertificate(),
+                  List.of());
 
           sink.applyBlock(new LedgerPoint(annSlot, announcer.headerHash()), announcer.block());
           try {
@@ -327,11 +334,13 @@ final class SyntheticLeiosEbEnforceSoakIT {
       Built announcer1 =
           v2Block(1, ann1, uniquePrev(1), announcement(ebHash(1), 128), false, null, List.of());
       Built certRb1 =
-          v2Block(2, cert1, announcer1.headerHash(), null, true, filled(50, 0x77), List.of());
+          v2Block(
+              2, cert1, announcer1.headerHash(), null, true, wellFormedCertificate(), List.of());
       Built announcer2 =
           v2Block(3, ann2, uniquePrev(2), announcement(ebHash(2), 128), false, null, List.of());
       Built certRb2 =
-          v2Block(4, cert2, announcer2.headerHash(), null, true, filled(50, 0x77), List.of());
+          v2Block(
+              4, cert2, announcer2.headerHash(), null, true, wellFormedCertificate(), List.of());
 
       LedgerPoint pAnn1 = new LedgerPoint(ann1, announcer1.headerHash());
       LedgerPoint pCert1 = new LedgerPoint(cert1, certRb1.headerHash());
@@ -628,7 +637,14 @@ final class SyntheticLeiosEbEnforceSoakIT {
             null,
             List.of());
     Built cert =
-        v2Block(2, ADV_CERT_SLOT, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+        v2Block(
+            2,
+            ADV_CERT_SLOT,
+            announcer.headerHash(),
+            null,
+            true,
+            wellFormedCertificate(),
+            List.of());
     sink.applyBlock(new LedgerPoint(ADV_ANN_SLOT, announcer.headerHash()), announcer.block());
     return new FreshSession(sink, delegate, cert, new LedgerPoint(ADV_CERT_SLOT, cert.headerHash()));
   }
@@ -717,7 +733,14 @@ final class SyntheticLeiosEbEnforceSoakIT {
             null,
             List.of());
     Built cert =
-        v2Block(2, ADV_CERT_SLOT, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+        v2Block(
+            2,
+            ADV_CERT_SLOT,
+            announcer.headerHash(),
+            null,
+            true,
+            wellFormedCertificate(),
+            List.of());
     sink.applyBlock(new LedgerPoint(ADV_ANN_SLOT, announcer.headerHash()), announcer.block());
     return new ParkFixture(sink, cert, delegate);
   }
@@ -1020,6 +1043,23 @@ final class SyntheticLeiosEbEnforceSoakIT {
 
   private static byte[] announcement(byte[] ebHash, long ebSize) {
     return new CborWriter().writeArrayHeader(2).writeBytes(ebHash).writeUInt(ebSize).toByteArray();
+  }
+
+  /**
+   * A {@code leios_certificate} the block-body decoder admits — mirrors {@code
+   * SyntheticLeiosBlocks.wellFormedCertificate}: {@code [signers, signature]} with a 4-byte signers
+   * bitfield and the compressed point at infinity of BLS12-381 G1 as signature. One CBOR item, so
+   * the block built around it is one block; fifty opaque {@code 0x77} bytes are not (two text
+   * strings and two bytes over), and no node decodes a block with bytes after it.
+   */
+  private static byte[] wellFormedCertificate() {
+    byte[] infinity = new byte[48];
+    infinity[0] = (byte) 0xc0;
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeBytes(new byte[4])
+        .writeBytes(infinity)
+        .toByteArray();
   }
 
   /**

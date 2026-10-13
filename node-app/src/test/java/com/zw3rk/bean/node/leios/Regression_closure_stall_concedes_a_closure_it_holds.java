@@ -107,7 +107,13 @@ final class Regression_closure_stall_concedes_a_closure_it_holds {
             List.of());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            2,
+            111,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
 
     fold.applyBlock(new LedgerPoint(100, announcer.headerHash()), announcer.block());
     fold.applyBlock(new LedgerPoint(111, certRb.headerHash()), certRb.block());
@@ -141,7 +147,13 @@ final class Regression_closure_stall_concedes_a_closure_it_holds {
             List.of());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            2,
+            111,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
 
     fold.applyBlock(new LedgerPoint(100, announcer.headerHash()), announcer.block());
     fold.applyBlock(new LedgerPoint(111, certRb.headerHash()), certRb.block());

@@ -217,7 +217,14 @@ final class SettledSegmentReplayIT {
 
         long certSlot = slot;
         Built cert =
-            v2Block(blockNo, certSlot, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            v2Block(
+                blockNo,
+                certSlot,
+                announcer.headerHash(),
+                null,
+                true,
+                wellFormedCertificate(),
+                List.of());
         immutable.append(blockNo, certSlot, cert.headerHash(), cert.header(), cert.block());
         ebTxs.put(announceSlot, EB_HASH, List.of(ebTx));
         blockNo++;
@@ -247,7 +254,13 @@ final class SettledSegmentReplayIT {
             announcerBodyTxs);
     Built cert =
         v2Block(
-            firstBlockNo + 1, CERT_SLOT, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            firstBlockNo + 1,
+            CERT_SLOT,
+            announcer.headerHash(),
+            null,
+            true,
+            wellFormedCertificate(),
+            List.of());
 
     try (ImmutableDb immutable = new ImmutableDb(dir.resolve("immutable"));
         EbTxStore ebTxs = new EbTxStore(dir.resolve("eb-txs"))) {
@@ -262,6 +275,23 @@ final class SettledSegmentReplayIT {
 
   private static byte[] announcement(byte[] ebHash, long ebSize) {
     return new CborWriter().writeArrayHeader(2).writeBytes(ebHash).writeUInt(ebSize).toByteArray();
+  }
+
+  /**
+   * A {@code leios_certificate} the block-body decoder admits — mirrors {@code
+   * SyntheticLeiosBlocks.wellFormedCertificate}: {@code [signers, signature]} with a 4-byte signers
+   * bitfield and the compressed point at infinity of BLS12-381 G1 as signature. One CBOR item, so
+   * the block built around it is one block; fifty opaque {@code 0x77} bytes are not (two text
+   * strings and two bytes over), and no node decodes a block with bytes after it.
+   */
+  private static byte[] wellFormedCertificate() {
+    byte[] infinity = new byte[48];
+    infinity[0] = (byte) 0xc0;
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeBytes(new byte[4])
+        .writeBytes(infinity)
+        .toByteArray();
   }
 
   /** A v2 Dijkstra block {@code [8,[header, body]]} — mirrors {@code SyntheticLeiosBlocks.v2Block}. */

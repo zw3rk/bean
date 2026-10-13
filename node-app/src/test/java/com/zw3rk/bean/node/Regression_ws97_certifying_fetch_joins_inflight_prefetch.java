@@ -159,7 +159,13 @@ final class Regression_ws97_certifying_fetch_joins_inflight_prefetch {
     // holding its dial open.
     SyntheticLeiosBlocks.Built certifier =
         SyntheticLeiosBlocks.v2Block(
-            2, 110, announcer.headerHash(), null, true, filled(16, 0x0C), List.of());
+            2,
+            110,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     Thread certifying =
         Thread.ofVirtual()
             .start(() -> sink.applyBlock(at(110, certifier.headerHash()), certifier.block()));
@@ -216,7 +222,13 @@ final class Regression_ws97_certifying_fetch_joins_inflight_prefetch {
 
     SyntheticLeiosBlocks.Built certifier =
         SyntheticLeiosBlocks.v2Block(
-            2, 110, announcer.headerHash(), null, true, filled(16, 0x0C), List.of());
+            2,
+            110,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     Thread certifying =
         Thread.ofVirtual()
             .start(() -> sink.applyBlock(at(110, certifier.headerHash()), certifier.block()));

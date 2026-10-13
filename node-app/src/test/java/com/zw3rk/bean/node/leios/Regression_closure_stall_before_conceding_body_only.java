@@ -95,7 +95,13 @@ final class Regression_closure_stall_before_conceding_body_only {
     sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            2,
+            111,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     sink.applyBlock(at(111, certRb.headerHash()), certRb.block());
   }
 

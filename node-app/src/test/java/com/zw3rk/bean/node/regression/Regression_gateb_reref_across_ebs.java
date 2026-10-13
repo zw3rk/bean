@@ -289,7 +289,13 @@ final class Regression_gateb_reref_across_ebs {
     sink.applyBlock(new LedgerPoint(announceSlot, announcer.headerHash()), announcer.block());
     var certRb =
         SyntheticLeiosBlocks.v2Block(
-            blockNo + 1, certSlot, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            blockNo + 1,
+            certSlot,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     sink.applyBlock(new LedgerPoint(certSlot, certRb.headerHash()), certRb.block());
   }
 
@@ -313,7 +319,7 @@ final class Regression_gateb_reref_across_ebs {
             announcer.headerHash(),
             null,
             true,
-            filled(50, 0x77),
+            SyntheticLeiosBlocks.wellFormedCertificate(),
             List.of());
     sink.applyBlock(new LedgerPoint(certSlot, certRb.headerHash()), certRb.block());
   }

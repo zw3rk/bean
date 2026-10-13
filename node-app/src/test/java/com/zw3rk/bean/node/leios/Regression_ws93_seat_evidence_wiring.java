@@ -202,7 +202,13 @@ final class Regression_ws93_seat_evidence_wiring {
     sink.applyBlock(new LedgerPoint(1000, announcer.headerHash()), announcer.block());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            1, 1015, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            1,
+            1015,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     sink.applyBlock(new LedgerPoint(1015, certRb.headerHash()), certRb.block());
     assertEquals(1015, certifying.get(), "the certifying block's slot reaches the verifier");
     sink.rollbackTo(new LedgerPoint(1000, announcer.headerHash()));

@@ -16,11 +16,13 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.consensus.NonSegregatedBlockBody;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.OperationalCert;
+import java.lang.foreign.MemorySegment;
 import java.util.List;
 import java.util.Optional;
 
@@ -65,6 +67,18 @@ public final class SyntheticLeiosBlocks {
    * A v2 Dijkstra block {@code [8, [header, block_body]]}: 12-field header (dummy VRF/KES/opcert
    * bytes) + the non-segwit 4-element body. {@code announcementCbor}/{@code leiosCert} may be null;
    * {@code bodyTxs} are 3-element {@code [body, wits, aux/nil]} transactions (usually empty).
+   *
+   * <p>{@code leiosCert} is spliced in verbatim as one element of the body, so it must be exactly
+   * one CBOR item, as a certificate is. A run of bytes that is not one item closes the body array
+   * early and leaves bytes after the block: fifty {@code 0x77} are two 23-byte text strings and two
+   * bytes over, so the block ends before {@code 77 77 f6}. No node decodes that as a block. The
+   * block-fetch client fails on "trailing bytes in CBOR-in-CBOR" (ouroboros-network {@code
+   * 2fb69829a1}, {@code ouroboros-network/api/lib/Ouroboros/Network/Block.hs:477-483}, {@code
+   * fromSerialised}), the stores on {@code TrailingDataError} (ouroboros-consensus {@code
+   * 0ce94ef215}, {@code Storage/ImmutableDB/Impl/Iterator.hs:741-754}), and {@code
+   * BlockView.decode} refuses it too. So this builder refuses such a certificate instead of
+   * building bytes that only look like a certifying block; use {@link #wellFormedCertificate()}
+   * when the content does not matter.
    */
   public static Built v2Block(
       long blockNo,
@@ -74,6 +88,9 @@ public final class SyntheticLeiosBlocks {
       boolean certified,
       byte[] leiosCert,
       List<byte[]> bodyTxs) {
+    if (leiosCert != null) {
+      requireOneCborItem("leiosCert", leiosCert);
+    }
     byte[] body =
         NonSegregatedBlockBody.assemble(
             Optional.empty(), bodyTxs, Optional.ofNullable(leiosCert), Optional.empty());
@@ -107,6 +124,26 @@ public final class SyntheticLeiosBlocks {
             .writeEncoded(body)
             .toByteArray();
     return new Built(block, Blake2b.hash256(header));
+  }
+
+  /** Fail loudly when {@code cbor} is not exactly one CBOR item (see {@link #v2Block}). */
+  private static void requireOneCborItem(String what, byte[] cbor) {
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    try {
+      r.skipValue();
+    } catch (RuntimeException notCbor) {
+      throw new IllegalArgumentException(what + " is not a CBOR item", notCbor);
+    }
+    if (r.hasRemaining()) {
+      throw new IllegalArgumentException(
+          what
+              + " must be exactly one CBOR item, but "
+              + (cbor.length - r.position())
+              + " of its "
+              + cbor.length
+              + " bytes follow the first item: the block built around it would not be one block."
+              + " Use SyntheticLeiosBlocks.wellFormedCertificate().");
+    }
   }
 
   private static byte[] filled(int n, int b) {

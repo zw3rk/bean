@@ -78,7 +78,13 @@ final class EbFoldingBlockSinkHeaderAnnouncementTest {
     // A certifying RB certifies its PARENT's announcement; it carries none of its own.
     SyntheticLeiosBlocks.Built certifier =
         SyntheticLeiosBlocks.v2Block(
-            3, 130, filled(32, 2), null, true, filled(16, 0x0C), List.of());
+            3,
+            130,
+            filled(32, 2),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
 
     assertNull(EbFoldingBlockSink.decodeHeaderAnnouncement(praosHeaderCbor(certifier.block())));
   }

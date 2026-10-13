@@ -133,7 +133,13 @@ final class EbFoldingBlockSinkTest {
     // through the 3-arg apply (closure THEN the cert block, one undo frame).
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            2,
+            111,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     sink.applyBlock(at(111, certRb.headerHash()), certRb.block());
     assertEquals(1, rec.calls3, "the closure folds exactly once, at the CertRB");
     assertSame(closure, rec.ebSeen, "the exact held closure is folded through");
@@ -176,7 +182,13 @@ final class EbFoldingBlockSinkTest {
     sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            2,
+            111,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     sink.applyBlock(at(111, certRb.headerHash()), certRb.block());
 
     assertEquals(1, fetchSlots.size(), "exactly one targeted fetch");
@@ -218,7 +230,13 @@ final class EbFoldingBlockSinkTest {
             List.of());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            2,
+            111,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     SyntheticLeiosBlocks.Built next =
         SyntheticLeiosBlocks.v2Block(3, 120, certRb.headerHash(), null, false, null, List.of());
 
@@ -263,7 +281,13 @@ final class EbFoldingBlockSinkTest {
             List.of());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            2,
+            111,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
     sink.applyBlock(at(111, certRb.headerHash()), certRb.block());
 
@@ -304,7 +328,13 @@ final class EbFoldingBlockSinkTest {
             List.of());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            2,
+            111,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
     sink.applyBlock(at(111, certRb.headerHash()), certRb.block());
 
@@ -343,7 +373,13 @@ final class EbFoldingBlockSinkTest {
             List.of());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            2,
+            111,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
     org.junit.jupiter.api.Assertions.assertDoesNotThrow(
         () -> sink.applyBlock(at(111, certRb.headerHash()), certRb.block()));
@@ -381,7 +417,13 @@ final class EbFoldingBlockSinkTest {
 
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, 111, announcerHash, null, true, filled(50, 0x77), List.of());
+            2,
+            111,
+            announcerHash,
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     sink.applyBlock(at(111, certRb.headerHash()), certRb.block());
     assertEquals(1, rec.calls3, "the fallback-resolved closure folds at the cert block");
   }

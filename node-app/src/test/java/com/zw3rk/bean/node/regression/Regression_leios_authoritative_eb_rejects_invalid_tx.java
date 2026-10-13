@@ -245,7 +245,13 @@ final class Regression_leios_authoritative_eb_rejects_invalid_tx {
 
   private static SyntheticLeiosBlocks.Built certRb(byte[] announcerHash) {
     return SyntheticLeiosBlocks.v2Block(
-        2, CERT_SLOT, announcerHash, null, true, filled(50, 0x77), List.of());
+        2,
+        CERT_SLOT,
+        announcerHash,
+        null,
+        true,
+        SyntheticLeiosBlocks.wellFormedCertificate(),
+        List.of());
   }
 
   /** A two-tx intra-EB double-spend: both spend SEED_INPUT#0 (the second is BadInputsUTxO). */

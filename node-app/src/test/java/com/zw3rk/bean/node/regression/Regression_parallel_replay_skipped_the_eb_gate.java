@@ -123,7 +123,13 @@ final class Regression_parallel_replay_skipped_the_eb_gate {
 
     SyntheticLeiosBlocks.Built cert =
         SyntheticLeiosBlocks.v2Block(
-            2, 110, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            2,
+            110,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     sink.applyDecoded(fromDisk(110, cert.headerHash(), cert.block()));
 
     // Pre-fix this was calls3 == 2 with ebSeen == [] on both: the pass-through fired for every
@@ -158,7 +164,13 @@ final class Regression_parallel_replay_skipped_the_eb_gate {
 
     SyntheticLeiosBlocks.Built cert =
         SyntheticLeiosBlocks.v2Block(
-            2, 110, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            2,
+            110,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     sink.applyBlock(new LedgerPoint(110, cert.headerHash()), cert.block());
 
     assertEquals(1, rec.calls3, "the parallel-replayed announcement must still be resolvable");

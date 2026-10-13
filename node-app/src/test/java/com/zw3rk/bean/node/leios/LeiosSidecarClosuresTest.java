@@ -114,7 +114,13 @@ final class LeiosSidecarClosuresTest {
       sink.applyBlock(new LedgerPoint(100, announcer.headerHash()), announcer.block());
       SyntheticLeiosBlocks.Built certRb =
           SyntheticLeiosBlocks.v2Block(
-              2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+              2,
+              111,
+              announcer.headerHash(),
+              null,
+              true,
+              SyntheticLeiosBlocks.wellFormedCertificate(),
+              List.of());
       sink.applyBlock(new LedgerPoint(111, certRb.headerHash()), certRb.block());
 
       assertEquals(0, fetches.get(), "a closure already durable on disk must NOT be re-fetched");

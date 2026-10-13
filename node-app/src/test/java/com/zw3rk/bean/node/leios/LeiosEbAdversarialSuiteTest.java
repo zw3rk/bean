@@ -333,7 +333,14 @@ final class LeiosEbAdversarialSuiteTest {
   }
 
   private static SyntheticLeiosBlocks.Built certRb(byte[] prevHash) {
-    return SyntheticLeiosBlocks.v2Block(2, CERT_SLOT, prevHash, null, true, filled(50, 0x77), List.of());
+    return SyntheticLeiosBlocks.v2Block(
+        2,
+        CERT_SLOT,
+        prevHash,
+        null,
+        true,
+        SyntheticLeiosBlocks.wellFormedCertificate(),
+        List.of());
   }
 
   private static SyntheticLeiosBlocks.Built plainRb(byte[] prevHash) {

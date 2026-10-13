@@ -133,7 +133,13 @@ final class Regression_ar18_gate_b_memo_keyed_by_certify_slot {
     sink.applyBlock(new LedgerPoint(ANNOUNCE_SLOT, announcer.headerHash()), announcer.block());
     var certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, CERTIFY_SLOT, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            2,
+            CERTIFY_SLOT,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     sink.applyBlock(new LedgerPoint(CERTIFY_SLOT, certRb.headerHash()), certRb.block());
 
     assertEquals(ANNOUNCE_SLOT, seen[0], "the announce slot is still supplied");

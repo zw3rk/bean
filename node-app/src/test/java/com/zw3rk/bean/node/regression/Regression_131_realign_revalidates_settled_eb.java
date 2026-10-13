@@ -322,7 +322,13 @@ final class Regression_131_realign_revalidates_settled_eb {
 
   private static SyntheticLeiosBlocks.Built certRb(byte[] announcerHash) {
     return SyntheticLeiosBlocks.v2Block(
-        2, CERT_SLOT, announcerHash, null, true, filled(50, 0x77), List.of());
+        2,
+        CERT_SLOT,
+        announcerHash,
+        null,
+        true,
+        SyntheticLeiosBlocks.wellFormedCertificate(),
+        List.of());
   }
 
   /**

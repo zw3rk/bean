@@ -41,7 +41,7 @@ final class FromGenesisCertStateReplayObserverTest {
 
   private static final long ANNOUNCE_SLOT = 200L;
   private static final long CERT_SLOT = 214L;
-  private static final byte[] CERT = filled(50, 0x77);
+  private static final byte[] CERT = SyntheticLeiosBlocks.wellFormedCertificate();
 
   private static byte[] filled(int n, int b) {
     byte[] a = new byte[n];

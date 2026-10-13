@@ -119,7 +119,13 @@ final class Regression_gateb_closure_hash_binding {
     sink.applyBlock(new LedgerPoint(ANNOUNCE_SLOT, announcer.headerHash()), announcer.block());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
-            2, ANNOUNCE_SLOT + 11, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+            2,
+            ANNOUNCE_SLOT + 11,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
     sink.applyBlock(new LedgerPoint(ANNOUNCE_SLOT + 11, certRb.headerHash()), certRb.block());
     return rec.folded;
   }
