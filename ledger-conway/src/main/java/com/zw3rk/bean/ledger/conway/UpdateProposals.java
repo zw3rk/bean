@@ -368,6 +368,14 @@ public final class UpdateProposals {
         long value = r.readUInt();
         yield new ParamValue.Uint(value, r.copyBytes(start, r.position()));
       }
+      case WORD16 -> {
+        long value = new StrictCborReader(r).readUInt16Exact();
+        yield new ParamValue.Uint(value, r.copyBytes(start, r.position()));
+      }
+      case WORD32 -> {
+        long value = new StrictCborReader(r).readUInt32Exact();
+        yield new ParamValue.Uint(value, r.copyBytes(start, r.position()));
+      }
       case NONNEGATIVE_INTERVAL -> {
         Ratio ratio = readRational(r);
         yield new ParamValue.Rational(ratio, r.copyBytes(start, r.position()));
@@ -733,6 +741,8 @@ public final class UpdateProposals {
   /** The CBOR-type class of a {@code protocol_param_update} value, keyed by its integer index. */
   private enum Kind {
     UINT,
+    WORD16,
+    WORD32,
     NONNEGATIVE_INTERVAL,
     UNIT_INTERVAL,
     PROTOCOL_VERSION,
@@ -762,13 +772,38 @@ public final class UpdateProposals {
    * <p>The keys are those of the union of the eras, not of the era of the body: a key of {@code
    * 0..24} that the era of the body does not have (15 after Mary, 12 and 13 in Babbage, 17 to 24
    * before Alonzo) is still classified here.
+   *
+   * <p>Five of the unsigned integers have the bound of their Haskell type. {@code maxBBSize} (2)
+   * and {@code maxTxSize} (3) are a {@code Word32}, {@code maxBHSize} (4) and {@code nOpt} (8) a
+   * {@code Word16}, and {@code eMax} (7) an {@code EpochInterval}, a newtype of {@code Word32}, in
+   * every era that has an update ({@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/PParams.hs:103-115}, {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PParams.hs:231-244}, {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/PParams.hs:95-108} at {@code a8202cd7f3}; {@code
+   * Cardano/Slotting/Slot.hs:128-130} at cardano-base {@code 242f1ebde}). Below decoder version 12
+   * the value of a key is decoded by the {@code DecCBOR} of its field's type ({@code decode From},
+   * {@code Core/PParams.hs:283-297}), here {@code decodeWord16} or {@code decodeWord32} ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:162-168, :669}), which
+   * read an unsigned integer in a head of any width and fail above {@code 0xffff} or {@code
+   * 0xffffffff} ({@code Codec/CBOR/Read.hs:284-302, :765-783} at cborg 0.2.10.0). A larger value
+   * fails the decode of the transaction, so it is refused here and its bytes are not kept for
+   * enactment. The same at {@code cardano-ledger-conway-1.22.1.0} ({@code
+   * Shelley/PParams.hs:102-114}, {@code Alonzo/PParams.hs:233-246}, {@code
+   * Babbage/PParams.hs:94-107}, {@code Core/PParams.hs:245-264}, {@code DecCBOR.hs:151-157, :571}).
+   *
+   * <p>The other unsigned integers are read as before, in the whole of {@code Word64}. That is the
+   * type of the coins (keys 0, 1, 5, 6, 15, 16 and 17). It is not the type of {@code maxValSize}
+   * (22), a {@code Word32}, or of {@code collateralPercentage} (23) and {@code maxCollateralInputs}
+   * (24), each a {@code Word16} ({@code Alonzo/PParams.hs:276-281}, {@code
+   * Babbage/PParams.hs:130-135} at {@code a8202cd7f3}): their bound is not applied here.
    */
   private static Kind classify(int key) {
     return switch (key) {
-      // 0 minFeeA, 1 minFeeB, 2 maxBlockBody, 3 maxTx, 4 maxBlockHdr, 5 keyDeposit, 6 poolDeposit,
-      // 7 eMax, 8 nOpt, 15 minUTxOValue, 16 minPoolCost, 17 coinsPerUTxO(Word|Byte),
-      // 22 maxValueSize, 23 collateralPct, 24 maxCollateralInputs — all uint.
-      case 0, 1, 2, 3, 4, 5, 6, 7, 8, 15, 16, 17, 22, 23, 24 -> Kind.UINT;
+      // 0 minFeeA, 1 minFeeB, 5 keyDeposit, 6 poolDeposit, 15 minUTxOValue, 16 minPoolCost,
+      // 17 coinsPerUTxO(Word|Byte), 22 maxValueSize, 23 collateralPct, 24 maxCollateralInputs.
+      case 0, 1, 5, 6, 15, 16, 17, 22, 23, 24 -> Kind.UINT;
+      case 2, 3, 7 -> Kind.WORD32; // maxBlockBody, maxTx, eMax
+      case 4, 8 -> Kind.WORD16; // maxBlockHdr, nOpt
       case 9 -> Kind.NONNEGATIVE_INTERVAL; // a0
       case 10, 11, 12 -> Kind.UNIT_INTERVAL; // rho, tau, d
       case 13 -> Kind.NONCE; // extra_entropy
