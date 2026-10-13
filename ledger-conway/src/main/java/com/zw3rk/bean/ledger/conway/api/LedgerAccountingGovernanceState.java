@@ -273,7 +273,12 @@ final class LedgerAccountingGovernanceState {
           "epoch, DRep activity, and governance-action lifetime must be non-negative");
     }
 
-    GovState nextGov = govState.applyTx(txId, governance);
+    // T8: a DRep the transaction unregisters takes its votes on every tabled action with it, a
+    // vote of this transaction included, whatever the certificates after the unregistration do
+    // (cardano-ledger a8202cd7f3, Conway/Rules/Gov.hs:610-625, cleanupProposalVotes). Left in
+    // place, the vote counted again as soon as the DRep registered anew and had stake delegated.
+    GovState nextGov =
+        govState.applyTx(txId, governance).withoutDRepVotes(unregisteredDReps(delegations, events));
     VoteDelegationState foldedDelegation = voteDelegation.applyTx(delegations);
     Map<Credential, DRep> votes = new LinkedHashMap<>(foldedDelegation.delegations());
     Set<Credential> registered = new LinkedHashSet<>(foldedDelegation.registeredDReps());
@@ -695,6 +700,21 @@ final class LedgerAccountingGovernanceState {
       }
     }
     return stakers;
+  }
+
+  /**
+   * Every DRep a certificate of the transaction unregisters, from both descriptions of it this
+   * state is handed: the certificate fold's and the events'.
+   */
+  private static Set<Credential> unregisteredDReps(
+      DelegationCerts.TxDelegations delegations, Events events) {
+    Set<Credential> dreps = new LinkedHashSet<>(delegations.dRepUnregistrations());
+    for (var event : events.drep()) {
+      if (event instanceof DRepUnregistered unregistered) {
+        dreps.add(internal(unregistered.credential()));
+      }
+    }
+    return dreps;
   }
 
   private boolean drepExpired(Credential credential, long epoch) {

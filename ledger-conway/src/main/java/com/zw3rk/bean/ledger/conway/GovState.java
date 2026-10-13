@@ -375,6 +375,57 @@ public final class GovState {
     return new GovState(newTabled, newVotes, newMeta, drepActivity);
   }
 
+  /**
+   * This state without the votes the DReps {@code dreps} cast on any tabled action: what GOV does
+   * for the DReps a transaction's certificates unregister, after it has added that transaction's
+   * own votes (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Gov.hs:610-625}, {@code
+   * cleanupProposalVotes}: {@code gasDRepVotes} without the keys of every {@code UnRegDRepTxCert}).
+   * A DRep that registers again starts with no vote. Committee and pool votes are other maps
+   * upstream and stay here, as does the vote of a DRep whose credential differs only in being a key
+   * or a script. An action left with no vote has no vote table, like one nobody voted on. Returns
+   * {@code this} when no vote is removed.
+   *
+   * <p>{@link #applyAll} cannot do this itself: a {@link TxGovernance} holds a transaction's
+   * proposals and votes, not its certificates. The fold that has both calls this after it.
+   */
+  public GovState withoutDRepVotes(java.util.Collection<Credential> dreps) {
+    if (dreps.isEmpty() || votes.isEmpty()) {
+      return this;
+    }
+    java.util.List<Voter> voters = new java.util.ArrayList<>(dreps.size());
+    for (Credential drep : dreps) {
+      voters.add(
+          new Voter(
+              drep.isScript() ? Governance.Role.DREP_SCRIPT : Governance.Role.DREP_KEY,
+              drep.hash()));
+    }
+    Map<GovActionId, VoteTable> newVotes = null;
+    for (Map.Entry<GovActionId, VoteTable> entry : votes.entrySet()) {
+      VoteTable table = entry.getValue();
+      boolean voted = false;
+      for (Voter voter : voters) {
+        if (table.get(voter) != null) {
+          voted = true;
+          break;
+        }
+      }
+      if (!voted) {
+        continue; // this action's table is shared with the receiver, untouched
+      }
+      Map<Voter, Vote> left = table.toMap();
+      voters.forEach(left::remove);
+      if (newVotes == null) {
+        newVotes = new LinkedHashMap<>(votes);
+      }
+      if (left.isEmpty()) {
+        newVotes.remove(entry.getKey());
+      } else {
+        newVotes.put(entry.getKey(), VoteTable.flat(left));
+      }
+    }
+    return newVotes == null ? this : new GovState(tabled, newVotes, proposalMeta, drepActivity);
+  }
+
   /** All currently-tabled proposals, by gov-action id. */
   public Map<GovActionId, ProposalProcedure> tabledProposals() {
     return Collections.unmodifiableMap(tabled);
