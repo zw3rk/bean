@@ -142,6 +142,15 @@ public final class Governance {
   /**
    * A committee member added by an {@code update_committee} action: a cold credential + its
    * term-end epoch.
+   *
+   * <p>N13: {@code epoch} is an {@code EpochNo}, a {@code Word64} (cardano-slotting {@code
+   * Cardano/Slotting/Slot.hs:117}), and every value of it is legal on the wire: GOV refuses only a
+   * term at or before the current epoch ({@code Conway/Rules/Gov.hs:555-556} at cardano-ledger
+   * {@code a8202cd7f3}). The decoder keeps its 64 bits, so a term at or above 2<sup>63</sup> is a
+   * <b>negative</b> {@code long} here, which {@code CborWriter.writeUInt} writes back as the same
+   * uint. Never order it with a bare {@code <} or {@code >}: a negative value is past every bound a
+   * {@code long} holds ({@link Long#compareUnsigned}), which is how {@code
+   * RatifyLoop.validCommitteeTerm} reads it.
    */
   public record CommitteeMember(Credential coldCredential, long epoch) {}
 
@@ -593,7 +602,8 @@ public final class Governance {
             r,
             () -> {
               Credential c = readCredential(r);
-              added.add(new CommitteeMember(c, r.readUInt())); // => epoch
+              // => epoch: a Word64, negative here when ≥ 2^63 (see CommitteeMember)
+              added.add(new CommitteeMember(c, r.readUInt()));
             });
         UnitInterval quorum = readUnitInterval(r);
         read += 4;
