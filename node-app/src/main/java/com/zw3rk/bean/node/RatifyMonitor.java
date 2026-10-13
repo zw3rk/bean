@@ -1276,7 +1276,7 @@ public final class RatifyMonitor implements BlockSink {
       // epoch's own capture, stored above — is left as is for the boundary after this one.
       return noEnactment();
     }
-    PulserFreeze signal = previous != null ? previous : stored;
+    PulserFreeze signal = talliedPulser(previous, stored);
     RatifyLoop.Outcome outcome =
         GovernanceEnactment.enactForEpoch(
             signal.gov(), signal.pparams(), signal.relation(), epoch, signal.inputs());
@@ -1286,6 +1286,88 @@ public final class RatifyMonitor implements BlockSink {
       rememberFreeze(epoch, retarget(stored, outcome.enacted()));
     }
     return outcome;
+  }
+
+  /**
+   * The pulser a boundary tallies: the one frozen entering the epoch before, or, where this monitor
+   * has none (its first boundary), the entered epoch's own capture.
+   */
+  private static PulserFreeze talliedPulser(PulserFreeze previous, PulserFreeze own) {
+    return previous != null ? previous : own;
+  }
+
+  /**
+   * One line per tallied boundary: which DRep tally decided the boundary into {@code epoch}.
+   *
+   * <p>RATIFY leaves a DRep out of both sides of the ratio when {@code reCurrentEpoch > drepExpiry}
+   * (cardano-ledger {@code a8202cd7f3} {@code Conway/Rules/Ratify.hs:264-267}; the same lines in
+   * {@code cardano-ledger-conway-1.22.1.0}), with the expiries frozen in the pulser ({@code
+   * Governance.hs:504-505}). {@link #assemble} does that when the pulser's governance state holds
+   * the expiries. A state that holds none (a fold that could not read a transaction, a checkpoint
+   * written by one, a from-genesis fold over earlier eras) keeps the conservative pair: nobody is
+   * expired and each Yes needs its proof. That pair under-ratifies; on mainnet it enacted 2 of the
+   * network's 6 actions entering epoch 645. It is tolerable as a resting state only when every
+   * boundary it decides says so, hence the WARNING. The four answers:
+   *
+   * <ul>
+   *   <li>{@code snapshot}: the outcome is the snapshot's own {@code RatifyState}, not a tally;
+   *   <li>{@code none}: the tallied pulser tables no proposal, so no tally decides anything (the
+   *       empty pulser of the Conway entry, a boundary of an earlier era, a quiet epoch);
+   *   <li>{@code exact}: the tallied pulser holds the DRep expiries;
+   *   <li>{@code FALLBACK}, a WARNING: it holds none and there are proposals to decide.
+   * </ul>
+   *
+   * <p>Call after {@link #candidateForEpoch} (which stores {@code epoch}'s own capture) and before
+   * {@link #freezePrunedProposals} (which removes proposals from it). Reads the stored freezes
+   * only, never the live suppliers, and does not throw.
+   */
+  private void nameDRepTally(long epoch) {
+    if (snapshotOutcome != null && snapshotOutcomeEpoch != null && snapshotOutcomeEpoch == epoch) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "RATIFY-monitor epoch "
+              + epoch
+              + ": DRep tally snapshot (the outcome is the snapshot's own RatifyState; nothing is"
+              + " tallied here)");
+      return;
+    }
+    PulserFreeze previous = rememberedFreeze(epoch - 1);
+    PulserFreeze tallied = talliedPulser(previous, rememberedFreeze(epoch));
+    long frozenEntering = previous != null ? epoch - 1 : epoch;
+    GovState gov = tallied == null ? null : tallied.gov();
+    int proposals = gov == null ? 0 : gov.tabledProposals().size();
+    if (proposals == 0) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "RATIFY-monitor epoch %d: DRep tally none (the pulser frozen entering epoch %d tables"
+                  + " no proposal)",
+              epoch, frozenEntering));
+      return;
+    }
+    com.zw3rk.bean.ledger.conway.DRepActivity activity = gov.drepActivity();
+    if (activity.tracked()) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "RATIFY-monitor epoch %d: DRep tally exact (%d proposal(s); the pulser frozen"
+                  + " entering epoch %d holds %d DRep expiries, %d dormant epoch(s))",
+              epoch,
+              proposals,
+              frozenEntering,
+              activity.expiries().size(),
+              activity.numDormantEpochs()));
+      return;
+    }
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "RATIFY-monitor epoch %d: DRep tally FALLBACK (%d proposal(s); the pulser frozen"
+                + " entering epoch %d holds no DRep expiry): no DRep counts as expired and each"
+                + " Yes needs its proof, so this node can UNDER-RATIFY (late deposit returns,"
+                + " uncredited treasury withdrawals); only a fresh fold from a snapshot can track"
+                + " the expiries again",
+            epoch, proposals, frozenEntering));
   }
 
   /**
@@ -1438,7 +1520,8 @@ public final class RatifyMonitor implements BlockSink {
     // epoch, frozen at this boundary (Governance.hs:504-505), read by RATIFY one boundary later as
     // reCurrentEpoch > drepExpiry (Ratify.hs:267). `gov` is the state captured before the block
     // that opens the epoch, so its expiries are the boundary's. A state that tracks none keeps the
-    // caller's conservative pair (nobody expired, each Yes proven).
+    // caller's conservative pair (nobody expired, each Yes proven); the boundary that tallies this
+    // freeze says which of the two it was (nameDRepTally).
     com.zw3rk.bean.ledger.conway.DRepActivity activity = gov.drepActivity();
     boolean exact = activity.tracked();
     live =
@@ -1726,6 +1809,8 @@ public final class RatifyMonitor implements BlockSink {
     RatifyLoop.Outcome outcome = null;
     try {
       outcome = candidateForEpoch(epoch);
+      // Which DRep tally that was, before the prune below rewrites this epoch's own capture.
+      nameDRepTally(epoch);
       relation = outcome.enacted(); // thread the monitor's own enacted chain forward
       // L-GOVPRUNE: and remove from the live proposal set exactly what this outcome removes — in
       // step with `relation`, so an action the chain now counts as enacted cannot be ratified

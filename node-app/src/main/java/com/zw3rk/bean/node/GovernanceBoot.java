@@ -752,6 +752,7 @@ final class GovernanceBoot {
               "↻ #157 TRUST resume: governance state restored from the checkpoint (%d tabled"
                   + " proposals, %d vote-delegations)",
               gc.gov().tabledProposals().size(), gc.voteDelegation().delegations().size()));
+      announceResumedDRepActivity(gc.gov().drepActivity(), ledgerResume.get().settledPoint());
       // A TRUST resume has no snapshotStateBytes, so bindLiveLedgerIntoQueries's own `if
       // (snapshotStateBytes != null)` proposals wiring never runs for it — GetProposals (31)
       // would otherwise serve nothing for a proposal tabled purely by the snapshot while the tip
@@ -992,6 +993,44 @@ final class GovernanceBoot {
         govSeed.epochs(),
         govSeed.bootstrapEpoch(),
         govSeed.committeeMinSize());
+  }
+
+  /**
+   * Say what a TRUST resume took from the governance checkpoint for the DRep expiries: their count,
+   * or, as a WARNING, that the checkpoint holds none.
+   *
+   * <p>A governance fold that could not read a transaction stops tracking the expiries ({@code
+   * GovernanceTracker.foldDRepActivity}), and its checkpoint stores that. The boot gate resumes
+   * such a checkpoint ({@code LedgerCheckpointResume.validate} refuses only the formats that could
+   * not hold an expiry), and the resumed tracker keeps the state whatever it folds. RATIFY leaves
+   * an expired DRep out of the ratio (cardano-ledger {@code a8202cd7f3} {@code
+   * Conway/Rules/Ratify.hs:264-267}); without the expiries the recurring tally keeps its
+   * conservative pair (nobody expired, each Yes proven), which under-ratifies. That is tolerable
+   * only when the operator is told at the boot that leads to it: the line before this one on a
+   * production boot reports the expiries of the snapshot seed, which the resumed tracker does not
+   * take.
+   */
+  static void announceResumedDRepActivity(
+      com.zw3rk.bean.ledger.conway.DRepActivity resumed, LedgerPoint settledPoint) {
+    if (resumed.tracked()) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "⚖️  DRep expiries resumed from the checkpoint: %d registered DReps, %d dormant"
+                  + " epoch(s)",
+              resumed.expiries().size(), resumed.numDormantEpochs()));
+      return;
+    }
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "↻ #157 TRUST resume: the governance checkpoint at slot %d holds NO DRep expiry (the"
+                + " fold that wrote it could not read a transaction, or never tracked one). The"
+                + " recurring RATIFY tally cannot tell an expired DRep from a live one and falls"
+                + " back to its conservative tally, so this node can UNDER-RATIFY (late deposit"
+                + " returns, uncredited treasury withdrawals) at every boundary. A resume keeps"
+                + " this state; only a fresh fold from a snapshot can track the expiries again",
+            settledPoint.slot()));
   }
 
   /**
