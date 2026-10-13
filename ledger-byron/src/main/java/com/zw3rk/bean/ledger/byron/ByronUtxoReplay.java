@@ -138,8 +138,14 @@ public final class ByronUtxoReplay {
     txCount++;
     long dangling = 0;
     CoinSum inputs = CoinSum.ZERO;
+    // Byron treats a tx's inputs as a set (Validation.hs: S.fromList (txInputs tx)): a repeated
+    // input is one spend and counts once in the fee and in the dangling tally.
+    java.util.Set<OutRef> distinct = new java.util.LinkedHashSet<>();
     for (ByronTx.Input in : tx.inputs()) {
-      Long coin = utxo.remove(ref(in));
+      distinct.add(ref(in));
+    }
+    for (OutRef r : distinct) {
+      Long coin = utxo.remove(r);
       if (coin == null) {
         dangling++;
       } else {

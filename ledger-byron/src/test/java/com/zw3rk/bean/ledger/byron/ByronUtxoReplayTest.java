@@ -222,4 +222,39 @@ final class ByronUtxoReplayTest {
     assertEquals(0, replay.conservationViolations());
     assertEquals(15, replay.totalFees(), "10 + 5 lovelace of surplus");
   }
+
+  /**
+   * Byron treats a transaction's inputs as a set: {@code inputUTxO = S.fromList (NE.toList
+   * (txInputs tx)) <| utxo} (cardano-ledger a8202cd7f3, eras/byron/ledger/impl/src/Cardano/Chain/
+   * UTxO/Validation.hs:227; identical in conway-1.22.1.0). A repeated live input is one resolved
+   * spend and the fee is counted once.
+   */
+  @Test
+  void aRepeatedLiveInputIsOneResolvedSpendAndTheFeeCountsOnce() {
+    ByronUtxoReplay replay = new ByronUtxoReplay();
+    replay.seedAvvm(PK, 1_000);
+    ByronTx.Input in = ByronGenesisUtxo.avvmEntry(PK, 1_000).input();
+    ByronTx dup =
+        new ByronTx(
+            txid(1), List.of(in, in), List.of(new ByronTx.Output(new byte[] {1}, 900)), List.of());
+
+    assertEquals(0, replay.apply(dup), "the duplicate is not dangling");
+    assertEquals(1, replay.conservationChecked());
+    assertEquals(100, replay.totalFees(), "fee = 1000 - 900, counted once");
+  }
+
+  /** Neighbour: a distinct unknown input next to a live one is still dangling. */
+  @Test
+  void aDistinctUnknownInputAlongsideALiveOneStillDangles() {
+    ByronUtxoReplay replay = new ByronUtxoReplay();
+    replay.seedAvvm(PK, 1_000);
+    ByronTx tx =
+        new ByronTx(
+            txid(1),
+            List.of(ByronGenesisUtxo.avvmEntry(PK, 1_000).input(), new ByronTx.Input(txid(42), 0)),
+            List.of(new ByronTx.Output(new byte[] {1}, 900)),
+            List.of());
+    assertEquals(1, replay.apply(tx));
+    assertEquals(0, replay.totalFees());
+  }
 }
