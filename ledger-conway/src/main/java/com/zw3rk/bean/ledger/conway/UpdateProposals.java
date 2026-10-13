@@ -361,10 +361,7 @@ public final class UpdateProposals {
         yield new ParamValue.ProtocolVersion(major, minor, r.copyBytes(start, r.position()));
       }
       case NONCE -> {
-        r.readArrayHeader(); // [0] // [1, bstr]
-        long tag = r.readUInt();
-        Optional<byte[]> hash =
-            tag == 1 ? Optional.of(CborSegments.bytes(r.readByteString())) : Optional.empty();
+        Optional<byte[]> hash = readNonce(r);
         yield new ParamValue.Nonce(hash, r.copyBytes(start, r.position()));
       }
       case STRUCTURED -> {
@@ -372,6 +369,47 @@ public final class UpdateProposals {
         yield new ParamValue.Structured(r.copyBytes(start, r.position()));
       }
     };
+  }
+
+  /** The size of the hash of a {@code Nonce}: a {@code Hash Blake2b_256}. */
+  private static final int NONCE_HASH_BYTES = 32;
+
+  /**
+   * A {@code Nonce}: {@code [0]}, the neutral nonce (empty), or {@code [1, hash]}; the list in
+   * either length form. Below decoder version 12 it is {@code Summands "Nonce"} with {@code 0 ->
+   * SumD NeutralNonce}, {@code 1 -> SumD Nonce <! From}, {@code k -> Invalid k} ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:580-594} at {@code a8202cd7f3}), which
+   * is {@code decodeRecordSum} ({@code Decoding/Coders.hs:479}, {@code
+   * Decoding/Decoder.hs:660-698}): a {@code Word} tag, the fields of that tag, then a definite
+   * length equal to the fields read ({@code matchSize}) or the break of an indefinite list. The
+   * hash is a definite byte string of exactly 32 bytes ({@code Decoding/DecCBOR.hs:547-553}, {@code
+   * Decoding/Decoder.hs:358-363}). Any other tag, length or hash fails the decode of the
+   * transaction, so it is refused here and not read as the neutral nonce.
+   */
+  private static Optional<byte[]> readNonce(CborReader r) {
+    long length = r.readArrayHeader();
+    long tag = r.readUInt();
+    Optional<byte[]> hash;
+    if (tag == 0) {
+      hash = Optional.empty();
+    } else if (tag == 1) {
+      hash =
+          Optional.of(
+              new StrictCborReader(r)
+                  .readFixedBytes(NONCE_HASH_BYTES, PRE_CONWAY_DECODER_VERSION, "nonce hash"));
+    } else {
+      throw new CborException("unknown nonce tag " + Long.toUnsignedString(tag));
+    }
+    long fields = hash.isPresent() ? 2 : 1;
+    if (length < 0) {
+      if (!r.tryReadBreak()) {
+        throw new CborException("nonce of tag " + tag + " carries excess terms");
+      }
+    } else if (length != fields) {
+      throw new CborException(
+          "nonce of tag " + tag + " is a list of " + length + "; expected " + fields);
+    }
+    return hash;
   }
 
   /** {@code maxBound :: Word64}, the bound of each reduced term of a bounded ratio. */
