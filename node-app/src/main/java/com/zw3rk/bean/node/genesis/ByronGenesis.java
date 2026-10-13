@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.node.genesis;
 
-import com.zw3rk.bean.ledger.byron.ByronAddress;
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
+import com.zw3rk.bean.ledger.byron.ByronAddress;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,11 +77,20 @@ public record ByronGenesis(
   }
 
   /**
-   * Total lovelace funded at genesis via {@code nonAvvmBalances} (the rest of max supply =
-   * reserves).
+   * Total lovelace funded at genesis: {@code nonAvvmBalances} plus {@code avvmDistr} (the rest of
+   * max supply = reserves; Haskell {@code maxLovelaceSupply - sumCoinUTxO initialUtxo}).
+   *
+   * @throws ArithmeticException on overflow
    */
   public long totalGenesisLovelace() {
-    return nonAvvmBalances.values().stream().mapToLong(Long::longValue).sum();
+    long total = 0;
+    for (long v : nonAvvmBalances.values()) {
+      total = Math.addExact(total, v);
+    }
+    for (long v : avvmDistr.values()) {
+      total = Math.addExact(total, v);
+    }
+    return total;
   }
 
   /**
