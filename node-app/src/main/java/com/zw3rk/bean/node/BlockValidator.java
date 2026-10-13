@@ -2281,6 +2281,14 @@ public final class BlockValidator {
           working.put(
               new Transaction.Input(bt.tx().txId(), i), LedgerValidator.entryOf(outs.get(i)));
         }
+      } else if (bt.tx().collateral().returnOutput() != null) {
+        // N30: the collateral return IS created, at index |outputs| (cardano-ledger a8202cd7f3,
+        // Babbage/Collateral.hs:43-60 collOuts, applied by Babbage/Rules/Utxo.hs:488-497), as
+        // LedgerValidator.applyInvalid produces it. Without it a later Plutus spend of the return
+        // in this block found no input and was reported INVALID against a chain is_valid=true.
+        working.put(
+            new Transaction.Input(bt.tx().txId(), bt.tx().outputs().size()),
+            LedgerValidator.entryOf(bt.tx().collateral().returnOutput()));
       }
     }
     return out;
