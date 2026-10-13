@@ -124,6 +124,35 @@ final class Regression_b109_chain_derived_cost_models_enacted_update {
         true, fold.forSlot(later).costModels().forLanguage(CostModels.PLUTUS_V1).isEmpty());
   }
 
+  /**
+   * Governance wins when the tracker vector differs from the snapshot: Conway {@code Enact.hs:91}
+   * ({@code applyPPUpdates}) serves the governance-enacted vector, not the pre-Conway update.
+   */
+  @Test
+  void governanceVectorDifferingFromSnapshotBeatsTheUpdate() throws IOException {
+    long[] proposed = flat(166, 205_665);
+    long[] snap = flat(166, 7);
+    long[] gov = flat(166, 99);
+    ChainDerivedCostModels fold = fold(snapshot(snap, flat(175, 8)));
+    fold.applyBlock(new LedgerPoint(UPDATE_BLOCK_SLOT, new byte[32]), update(proposed, 1));
+    long first = PREVIEW.firstSlotOf(2);
+    fold.applyBlock(new LedgerPoint(first, new byte[32]), fixture("preview-conway-block.cbor"));
+    long[] served =
+        fold.withEnactedUpdates(
+                ChainDerivedCostModels.paramsForCostModels(Map.of(CostModels.PLUTUS_V1, gov)))
+            .costModels()
+            .forLanguage(CostModels.PLUTUS_V1)
+            .orElseThrow();
+    assertArrayEquals(gov, served, "a governance vector that differs from the snapshot wins");
+    long[] seeded =
+        fold.withEnactedUpdates(
+                ChainDerivedCostModels.paramsForCostModels(Map.of(CostModels.PLUTUS_V1, snap)))
+            .costModels()
+            .forLanguage(CostModels.PLUTUS_V1)
+            .orElseThrow();
+    assertArrayEquals(proposed, seeded, "the snapshot-valued tracker vector takes the update");
+  }
+
   // ── harness ──
 
   private static ChainDerivedCostModels fold(byte[] snapshotPParams) throws IOException {

@@ -102,6 +102,11 @@ import java.util.TreeMap;
  * exactly them (koios ground truth) as the documented irreducible residue (see {@code
  * cost-model/README-koios.md}).
  *
+ * <p><b>Known limit (Conway slots).</b> A pre-Conway {@code cost_models} update effective at the
+ * Conway fork is overlaid on the tracker's V1/V2 only while the tracker still serves the snapshot
+ * vector; after exactly one Conway governance V1/V2 change the overlay wins over it (see {@link
+ * #withEnactedUpdates}).
+ *
  * <p><b>Not thread-safe.</b> A replay is a sequential fold; feed blocks from the one replay thread.
  *
  * <p><b>QUARANTINE — off the production path (Bean Hardening Plan T11, finding F3).</b> Nothing
@@ -446,8 +451,19 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
    * Carry the pre-Conway cost_models updates into a Conway-slot {@code base}: a language whose
    * tracker vector is still the seed (absent or the snapshot-stable one, i.e. not changed by Conway
    * governance) takes the update's vector.
+   *
+   * <p><b>Known limit.</b> "Not changed by Conway governance" is decided by value, against the
+   * snapshot. The snapshot is later than every governance action, so after exactly one Conway
+   * governance V1/V2 {@code cost_models} ParameterChange the tracker serves the snapshot bytes and
+   * the update's vector is overlaid over the governance-enacted one (Haskell serves the governance
+   * vector, Conway {@code Enact.hs:91} {@code applyPPUpdates}) until the PV11 vanRossem overlay.
+   * Two or more such changes, or a vector that differs from the snapshot, are handled. Exact
+   * handling re-bases the tracker's cost models at the first Conway block to the pre-Conway active
+   * models plus genesis V3 ({@code Translation.hs:172}), which needs a pparams {@code cost_models}
+   * replace hook in {@code GenesisStakingReplay} (owned by another batch). Quarantined replay
+   * output only; no live chain is known to carry both a pre-Conway and a Conway V1/V2 change.
    */
-  private ProtocolParams withEnactedUpdates(ProtocolParams base) {
+  ProtocolParams withEnactedUpdates(ProtocolParams base) {
     if (enactedByUpdate.isEmpty()) {
       return base;
     }
