@@ -3439,6 +3439,18 @@ public final class LedgerValidator implements AdmissionRules {
    * validator runs this per level and then computes the aggregate balance itself. It does not
    * change the single-level Conway path ({@link #applyTransaction}), which still bundles
    * conservation + apply.
+   *
+   * <p><b>It also runs the declared-coin rule of the level's certificates</b> ({@link
+   * #requireCertificateDeposits}; E3, N9), which is neither UTXO nor UTXOW. The aggregate balance
+   * the hierarchical caller computes counts what each level's certificates <em>declare</em>: a
+   * deposit as produced, a refund as consumed. Upstream counts the protocol's deposit and the
+   * recorded one instead (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/UTxO.hs:78-137}), and DELEG and GOVCERT are what
+   * make the declared coin equal to it ({@code Conway/Rules/Deleg.hs:205-214, :245-259}, {@code
+   * Conway/Rules/GovCert.hs:210-218, :234-242}). {@link #applyTransaction} runs that rule ahead of
+   * its own conservation for the same reason; a caller that conserves by itself reaches neither, so
+   * the rule rides the one seam every level of a hierarchy goes through. Without it a level could
+   * register for one lovelace, or declare any refund and pay it out.
    */
   public void requireInputsAndWitnesses(Transaction tx, WitnessSet witnessSet) {
     requireInputs(tx);
@@ -3446,6 +3458,8 @@ public final class LedgerValidator implements AdmissionRules {
     ScriptPurposePlan.enforce(tx, witnessSet, utxo, scriptPlanEnforce, protocolMajor);
     witnesses.requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
     witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
+    // What makes the caller's aggregate conservation trustworthy (E3, N9): see the javadoc.
+    requireCertificateDeposits(tx);
   }
 
   public boolean contains(Transaction.Input input) {
