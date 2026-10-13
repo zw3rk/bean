@@ -64,8 +64,9 @@ final class GovCheckpointFormat2Test {
     byte[] cbor = GovStateCheckpointCodec.encode(GovState.EMPTY, state);
     GovStateCheckpointCodec.GovStateCheckpoint decoded = GovStateCheckpointCodec.decode(cbor);
     assertFalse(decoded.legacyWithoutMajor());
-    // owner approval 2026-10-02 (WS87: governance checkpoint v3)
-    assertEquals(3, GovStateCheckpointCodec.FORMAT_VERSION);
+    // owner approval 2026-10-02 (WS87: governance checkpoint v3); batch b003, 2026-10-13: v4, which
+    // appends the DRep expiries and the dormant-epoch counter (null for a state that tracks none).
+    assertEquals(4, GovStateCheckpointCodec.FORMAT_VERSION);
     VoteDelegationState restored = decoded.voteDelegation();
     assertEquals(9, restored.enactedMajor());
     assertTrue(restored.delegatorsOf(d1).contains(staker), "format 2 keeps the stale set");

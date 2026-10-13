@@ -322,7 +322,9 @@ final class Regression_ws87_gov_checkpoint_snapshot_proposal_meta {
         GovStateCheckpointCodec.encode(
             GovState.EMPTY, VoteDelegationState.EMPTY, OptionalLong.of(42), Map.of(id, gas));
     GovStateCheckpointCodec.GovStateCheckpoint decoded = GovStateCheckpointCodec.decode(cp);
-    assertEquals(3, GovStateCheckpointCodec.FORMAT_VERSION);
+    // Batch b003, 2026-10-13: the current format is 4. It keeps format 3's two snapshot-pulser
+    // fields, which this test round-trips, and appends the DRep expiries after them.
+    assertEquals(4, GovStateCheckpointCodec.FORMAT_VERSION);
     assertTrue(decoded.snapshotEpoch().isPresent());
     assertEquals(42, decoded.snapshotEpoch().getAsLong());
     assertEquals(1, decoded.snapshotPulserRaw().size());

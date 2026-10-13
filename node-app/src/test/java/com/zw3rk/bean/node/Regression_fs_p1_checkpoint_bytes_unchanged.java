@@ -58,18 +58,26 @@ import org.junit.jupiter.api.io.TempDir;
  * <p>The expected hashes were taken at {@code d9b141543}, the commit before the change, from this
  * same test. It passes there and must pass on every later commit: the checkpoint bytes are the ones
  * a node that restarts compares its fresh fold against, byte for byte (#157 VERIFY).
+ *
+ * <p>Batch b003 (2026-10-13) re-took the four governance hashes: the governance checkpoint is
+ * format 4 from there on. For this fixture, whose tracker is given no DRep expiry, a format-4 blob
+ * is the format-3 blob with the array header 11 to 12, the version 3 to 4 and one trailing CBOR
+ * null; nothing else moved, and the four ledger-state hashes are the ones of {@code d9b141543}.
  */
 final class Regression_fs_p1_checkpoint_bytes_unchanged {
 
   private static final int NET = 0;
 
-  /** The four points, with the hashes of the two checkpoints, as written at {@code d9b141543}. */
+  /**
+   * The four points, with the hashes of the two checkpoints: the ledger state as written at {@code
+   * d9b141543}, the governance state in format 4 (see the class comment).
+   */
   private static final String EXPECTED =
       """
-      A major 9, four blocks: governance=d15c0ab925e53a18fda7ac1a0d58b7459f68eabc74559b08de9166d668731bfc ledger=45de32a1edb71c253658e618f04b82da06c007fe6ba6dfb6c66bf3803219de12
-      B after the major-10 migration: governance=6b2ce0771b654b4a53490513a1bb5f6b431e8a4549dfbfda0aab532d8e86cf2f ledger=45de32a1edb71c253658e618f04b82da06c007fe6ba6dfb6c66bf3803219de12
-      C three more blocks, then rolled back two: governance=982748bcfb0b2e24a4f8aa191035a6c976803f9b0f0c81e2f013f1a60c99072d ledger=aba19f96f4e4b261f8c15f6a7f647deff6eee31526d2f2c6ecb4726beb0e72f8
-      D another branch from there: governance=e634accec72e9f97ee19e6c2589a64b28466132ae76862523a4ff0bcad9924e2 ledger=58d0ced633a78a49308472652554e6026be4a65ef481f1a4fe6dcf5d98f44eb1
+      A major 9, four blocks: governance=af32c036b32fa68ec39533c90eb01eccc2b0555094016c4ff283974d100a91b0 ledger=45de32a1edb71c253658e618f04b82da06c007fe6ba6dfb6c66bf3803219de12
+      B after the major-10 migration: governance=b0a2bd348579f46d120a4d728da826dd1028ba6f93e1e383ccdb2aaff3fdb151 ledger=45de32a1edb71c253658e618f04b82da06c007fe6ba6dfb6c66bf3803219de12
+      C three more blocks, then rolled back two: governance=58aa715516974209ab7bbba9104624213f8713c5d1ffa650a47fa4d161fb36f6 ledger=aba19f96f4e4b261f8c15f6a7f647deff6eee31526d2f2c6ecb4726beb0e72f8
+      D another branch from there: governance=8a614a9d5ad5a6e17625ddb1fdef1baf303182e67ae7db65fb9fd758225b3b05 ledger=58d0ced633a78a49308472652554e6026be4a65ef481f1a4fe6dcf5d98f44eb1
       """;
 
   @Test
