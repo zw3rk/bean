@@ -21,7 +21,6 @@ import com.zw3rk.bean.node.mithril.history.GenesisAnchors;
 import com.zw3rk.bean.node.n2n.PeerDiscovery;
 import com.zw3rk.bean.node.n2n.PeerEndpoint;
 import com.zw3rk.bean.node.replay.GenesisFoldSeed;
-import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.Pruner;
 import com.zw3rk.bean.storage.RetentionPolicy;
@@ -179,13 +178,13 @@ public final class FromGenesisSyncMain {
    * outputs of {@code --byron-genesis} and {@code --shelley-genesis} ({@link GenesisFoldSeed}).
    */
   static ChainStore openStore(Options o, ImmutableDb db) {
-    MultiEraReplay replay = new MultiEraReplay(2_000_000L, o.expectedUtxo());
+    GenesisFoldSeed genesis = GenesisFoldSeed.read(o.byronGenesis(), o.shelleyGenesis());
     return new ChainStore(
-        replay,
+        genesis.newFold(o.expectedUtxo()),
         db,
         o.byronSlotsPerEpoch(),
         byronGenesisHash(o),
-        GenesisFoldSeed.read(o.byronGenesis(), o.shelleyGenesis()),
+        genesis,
         o.foldCheckpoint());
   }
 
@@ -257,6 +256,12 @@ public final class FromGenesisSyncMain {
     long start = System.nanoTime();
     try (ImmutableDb db = new ImmutableDb(dbPath, sealPolicy)) {
       ChainStore store = openStore(o, db);
+      System.out.printf(
+          "[from-genesis] value rule: %s (%s)%n",
+          store.replay().deposits(),
+          o.shelleyGenesis() != null
+              ? "from --shelley-genesis"
+              : "mainnet's, no --shelley-genesis given");
       // Prune behind the frontier as we catch up (ADR-0020): a background thread GCs settled
       // segments older than the retention window so a from-genesis sync to the tip stays in
       // near-constant disk. The tip (active segment) is never pruned. Archival ⇒ no pruner.

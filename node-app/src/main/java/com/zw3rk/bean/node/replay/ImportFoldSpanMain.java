@@ -41,6 +41,8 @@ import java.util.stream.Stream;
  *   --network-id &lt;n&gt;     the address network of the snapshot (default 1, mainnet)
  *   --expected-utxo &lt;n&gt;  sizing hint of the fold's table (default 16000000, as the tools)
  *   --checkpoint &lt;file&gt;  also write the fold to this checkpoint file and read it back, timed
+ *   --key-deposit &lt;n&gt;    the stake-key deposit the value rule judges with (default mainnet's)
+ *   --pool-deposit &lt;n&gt;   the pool deposit the value rule judges with (default mainnet's)
  * </pre>
  *
  * <p>It prints the rate (blocks/s of the batches), the wall time per phase, the off-heap bytes of
@@ -63,6 +65,8 @@ public final class ImportFoldSpanMain {
     int networkId = 1;
     int expectedUtxo = 16_000_000;
     Path checkpoint = null;
+    long keyDeposit = GenesisFoldSeed.MAINNET_KEY_DEPOSIT;
+    long poolDeposit = GenesisFoldSeed.MAINNET_POOL_DEPOSIT;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--snapshot" -> snapshot = Path.of(args[++i]);
@@ -71,6 +75,8 @@ public final class ImportFoldSpanMain {
         case "--network-id" -> networkId = Integer.parseInt(args[++i]);
         case "--expected-utxo" -> expectedUtxo = Integer.parseInt(args[++i]);
         case "--checkpoint" -> checkpoint = Path.of(args[++i]);
+        case "--key-deposit" -> keyDeposit = Long.parseLong(args[++i]);
+        case "--pool-deposit" -> poolDeposit = Long.parseLong(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -80,8 +86,9 @@ public final class ImportFoldSpanMain {
     NativeCrypto.requireLibsodiumEd25519();
     NativeCrypto.installLibsodiumBlake2b();
 
-    MultiEraReplay replay = new MultiEraReplay(2_000_000L, expectedUtxo);
+    MultiEraReplay replay = new MultiEraReplay(keyDeposit, poolDeposit, expectedUtxo);
     replay.timePhases(true);
+    System.out.printf("[span] value rule: %s%n", replay.deposits());
     byte[] snapshotBlock = seed(replay, snapshot, networkId);
 
     List<Path> chunks;
@@ -146,7 +153,10 @@ public final class ImportFoldSpanMain {
         replay.danglingInputs(),
         replay.conservationChecked(),
         replay.conservationViolations(),
-        replay.danglingInputs() == 0 ? "" : " firstDangling=" + replay.firstDanglingInput());
+        (replay.danglingInputs() == 0 ? "" : " firstDangling=" + replay.firstDanglingInput())
+            + (replay.conservationViolations() == 0
+                ? ""
+                : " firstValueViolation=" + replay.firstValueViolation()));
     if (replay.witnessViolations() != 0
         || replay.danglingInputs() != 0
         || replay.conservationViolations() != 0) {

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import com.zw3rk.bean.ledger.byron.ByronAddress;
 import com.zw3rk.bean.ledger.byron.ByronGenesisUtxo;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
@@ -31,6 +32,7 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 
 /**
  * The outputs a from-genesis fold ({@link MultiEraReplay}) starts with: the UTxO of the chain's
@@ -66,6 +68,10 @@ import java.util.Map;
  *
  * <p>A seed is a superset-safe input of the {@code inputs ⊆ dom utxo} rule: an output the chain
  * never spends changes no verdict.
+ *
+ * <p>The seed also carries the two deposits of the Shelley genesis ({@code
+ * protocolParams.keyDeposit}, {@code poolDeposit}): the fold's value rule judges with them ({@link
+ * FoldValueRule}), and {@link #newFold} builds a fold that does.
  */
 public final class GenesisFoldSeed {
 
@@ -75,12 +81,56 @@ public final class GenesisFoldSeed {
   /** No genesis: the fold starts empty (a caller that seeds its own outputs, or none). */
   public static final GenesisFoldSeed NONE = new GenesisFoldSeed(List.of(), List.of());
 
+  /** Mainnet's stake-key deposit, for a caller that has no Shelley genesis file. */
+  public static final long MAINNET_KEY_DEPOSIT = 2_000_000L;
+
+  /** Mainnet's pool deposit, for a caller that has no Shelley genesis file. */
+  public static final long MAINNET_POOL_DEPOSIT = 500_000_000L;
+
   private final List<Entry> byron;
   private final List<Entry> shelleyFunds;
+  private final OptionalLong keyDeposit;
+  private final OptionalLong poolDeposit;
 
   private GenesisFoldSeed(List<Entry> byron, List<Entry> shelleyFunds) {
+    this(byron, shelleyFunds, OptionalLong.empty(), OptionalLong.empty());
+  }
+
+  private GenesisFoldSeed(
+      List<Entry> byron,
+      List<Entry> shelleyFunds,
+      OptionalLong keyDeposit,
+      OptionalLong poolDeposit) {
     this.byron = byron;
     this.shelleyFunds = shelleyFunds;
+    this.keyDeposit = keyDeposit;
+    this.poolDeposit = poolDeposit;
+  }
+
+  /**
+   * The {@code keyDeposit} of the Shelley genesis ({@code protocolParams.keyDeposit}), or empty
+   * when no Shelley genesis was read. The fold's value rule charges and refunds it ({@link
+   * FoldValueRule}).
+   */
+  public OptionalLong keyDeposit() {
+    return keyDeposit;
+  }
+
+  /** The {@code poolDeposit} of the Shelley genesis, or empty when none was read. */
+  public OptionalLong poolDeposit() {
+    return poolDeposit;
+  }
+
+  /**
+   * A fold for this network: its value rule judges with the deposits of the Shelley genesis, and
+   * with mainnet's when no Shelley genesis was read (every public network has started with them;
+   * {@link MultiEraReplay#deposits()} says which values a run judged with).
+   */
+  public MultiEraReplay newFold(int expectedUtxo) {
+    return new MultiEraReplay(
+        keyDeposit.orElse(MAINNET_KEY_DEPOSIT),
+        poolDeposit.orElse(MAINNET_POOL_DEPOSIT),
+        expectedUtxo);
   }
 
   /**
@@ -122,17 +172,36 @@ public final class GenesisFoldSeed {
    */
   public static GenesisFoldSeed read(Path byronGenesis, Path shelleyGenesis) {
     try {
-      return of(
+      ByronGenesis byron =
           byronGenesis == null
               ? null
-              : ByronGenesis.parse(Files.readString(byronGenesis, StandardCharsets.UTF_8)),
-          shelleyGenesis == null
-              ? null
-              : ShelleyGenesisInjection.parse(
-                  Files.readString(shelleyGenesis, StandardCharsets.UTF_8)));
+              : ByronGenesis.parse(Files.readString(byronGenesis, StandardCharsets.UTF_8));
+      if (shelleyGenesis == null) {
+        return of(byron, null);
+      }
+      String shelleyJson = Files.readString(shelleyGenesis, StandardCharsets.UTF_8);
+      GenesisFoldSeed outputs = of(byron, ShelleyGenesisInjection.parse(shelleyJson));
+      return new GenesisFoldSeed(
+          outputs.byron,
+          outputs.shelleyFunds,
+          OptionalLong.of(protocolParam(shelleyJson, "keyDeposit")),
+          OptionalLong.of(protocolParam(shelleyJson, "poolDeposit")));
     } catch (IOException e) {
       throw new UncheckedIOException("cannot read a genesis file: " + e.getMessage(), e);
     }
+  }
+
+  /** A whole, non-negative {@code protocolParams.<name>} of a Shelley genesis document. */
+  private static long protocolParam(String shelleyGenesisJson, String name) {
+    if (DiagnosticsJson.parse(shelleyGenesisJson) instanceof Map<?, ?> genesis
+        && genesis.get("protocolParams") instanceof Map<?, ?> params
+        && params.get(name) instanceof Number value
+        && value.doubleValue() == value.longValue()
+        && value.longValue() >= 0) {
+      return value.longValue();
+    }
+    throw new IllegalArgumentException(
+        "shelley-genesis: protocolParams." + name + " is not a whole non-negative number");
   }
 
   /** True when no genesis file was given: seeding changes nothing. */

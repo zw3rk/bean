@@ -24,7 +24,6 @@ import com.zw3rk.bean.ledger.byron.ByronGenesisUtxo;
 import com.zw3rk.bean.ledger.byron.ByronTx;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.ValueConservation;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.Witnessing;
 import java.lang.foreign.MemorySegment;
@@ -46,7 +45,7 @@ import java.util.stream.IntStream;
  *   <li><b>witnesses (UTXOW)</b> — every vkey witness is a valid Ed25519 signature over the tx id
  *       ({@link Witnessing#vkeyWitnessesValid}; the tx id is {@code Blake2b256} of the body, so one
  *       decode feeds both this and the value check);
- *   <li><b>value conservation</b> — {@code consumed == produced} ({@link ValueConservation}) for
+ *   <li><b>value conservation</b> — {@code consumed == produced} ({@link FoldValueRule}) for
  *       every transaction whose inputs resolve in the carried UTxO;
  *   <li><b>UTxO transition</b> — a valid tx consumes its inputs and produces its outputs; a phase-2
  *       failure (in {@code invalid_transactions}) consumes collateral and produces the collateral
@@ -59,9 +58,10 @@ import java.util.stream.IntStream;
  * separately (verified by {@code MultiEraNativeScriptIT} and the phase-2 differential).
  *
  * <p><b>Mutable accumulator.</b> A replay is an inherently sequential fold; the mutable UTxO is
- * confined here and is not thread-safe (drive from one replay thread). Pool-registration
- * transactions are excluded from the ADA conservation check (their deposit depends on untracked
- * pool state).
+ * confined here and is not thread-safe (drive from one replay thread). The value check is {@link
+ * FoldValueRule}, which says what a fold that carries only the UTxO can judge exactly and what it
+ * takes as the transaction states it (withdrawals, whether a pool is new, DRep and proposal
+ * deposits).
  *
  * <p><b>ON THE PRODUCTION PATH — unlike the rest of this package (Bean Hardening Plan T11, finding
  * F3).</b> Every other ledger-semantics class under {@code .replay} is quarantined as harness-only;
@@ -85,6 +85,7 @@ public final class MultiEraReplay {
   // objects (those were ~20% of CPU + the GC driver at ~11M entries; see CoinUtxoMap).
   private final ShardedCoinUtxoMap utxo;
   private final long keyDeposit;
+  private final long poolDeposit; // negative: not known, a pool registration is not judged
 
   // Test-only: force the serial UTxO fold even for an all-segwit batch, to assert the
   // shard-parallel
@@ -117,6 +118,9 @@ public final class MultiEraReplay {
   // failure path only (also from the shard threads, hence the atomic reference).
   private final java.util.concurrent.atomic.AtomicReference<String> firstDanglingInput =
       new java.util.concurrent.atomic.AtomicReference<>();
+  // The first transaction that did not conserve value, likewise for a refusal message.
+  private final java.util.concurrent.atomic.AtomicReference<String> firstValueViolation =
+      new java.util.concurrent.atomic.AtomicReference<>();
 
   /**
    * @param keyDeposit the protocol stake-key deposit (mainnet 2_000_000) for the conservation rule
@@ -130,7 +134,19 @@ public final class MultiEraReplay {
    * @param expectedUtxo a sizing hint for the UTxO map (mainnet tip ≈ 12M) to avoid resizes
    */
   public MultiEraReplay(long keyDeposit, int expectedUtxo) {
+    this(keyDeposit, -1, expectedUtxo);
+  }
+
+  /**
+   * @param keyDeposit the stake-key deposit of the network's Shelley genesis
+   * @param poolDeposit the pool deposit of the network's Shelley genesis; with it a transaction
+   *     that registers a pool is judged by the value rule too ({@link FoldValueRule}), and a
+   *     negative number leaves such a transaction unjudged, as the two shorter constructors do
+   * @param expectedUtxo a sizing hint for the UTxO map (mainnet tip ≈ 12M) to avoid resizes
+   */
+  public MultiEraReplay(long keyDeposit, long poolDeposit, int expectedUtxo) {
     this.keyDeposit = keyDeposit;
+    this.poolDeposit = poolDeposit;
     this.utxo = new ShardedCoinUtxoMap(expectedUtxo);
   }
 
@@ -435,9 +451,26 @@ public final class MultiEraReplay {
     conservationChecked += checks.size();
     conservationViolations +=
         checks.parallelStream()
-            .filter(c -> !ValueConservation.isConserved(c.resolvedInputCoin(), c.tx(), keyDeposit))
+            .filter(
+                c -> {
+                  boolean conserved =
+                      FoldValueRule.conserved(
+                          c.resolvedInputCoin(), c.tx(), keyDeposit, poolDeposit);
+                  if (!conserved) {
+                    noteValueViolation(c.tx().txId(), "consumed and produced differ");
+                  }
+                  return !conserved;
+                })
             .count();
     phaseEnd(3, t);
+  }
+
+  /** Remember the first transaction that did not conserve value (failure path only). */
+  private void noteValueViolation(byte[] txId, String what) {
+    if (firstValueViolation.get() == null) {
+      firstValueViolation.compareAndSet(
+          null, java.util.HexFormat.of().formatHex(txId) + " (" + what + ")");
+    }
   }
 
   /** The serial UTxO fold (mixed Byron+segwit batches): in chain order, collecting conservation. */
@@ -487,6 +520,10 @@ public final class MultiEraReplay {
     int n = validTxs.size();
     AtomicLongArray resolved = new AtomicLongArray(n);
     boolean[] unresolved = new boolean[n]; // write-true idempotent; visible after the parallel join
+    // C7: the collateral a failed transaction gave up, summed across the shard threads, to hold
+    // against its collateral return. Failed transactions are rare, so a map costs nothing.
+    java.util.concurrent.ConcurrentHashMap<Transaction, java.util.concurrent.atomic.LongAdder>
+        collateralTaken = new java.util.concurrent.ConcurrentHashMap<>();
     // A-MED-16: unresolved INPUTS (not txs) seen across the shard threads — the same divergence
     // counter the serial fold keeps, so the two paths report identically. Contention-free in practice:
     // a sound fold never increments it.
@@ -504,10 +541,17 @@ public final class MultiEraReplay {
                   Transaction tx = s.txs().get(i);
                   if (s.invalid().contains(i)) {
                     for (Transaction.Input in : tx.collateral().inputs()) {
-                      if (ShardedCoinUtxoMap.shardOf(in.txId()) == shardIdx
-                          && shard.remove(in.txId(), in.index()) == CoinUtxoMap.NOT_FOUND) {
-                        dangling.incrementAndGet(); // C7: collateral that is not in the UTxO
-                        noteDangling(tx, in);
+                      if (ShardedCoinUtxoMap.shardOf(in.txId()) == shardIdx) {
+                        long c = shard.remove(in.txId(), in.index());
+                        if (c == CoinUtxoMap.NOT_FOUND) {
+                          dangling.incrementAndGet(); // C7: collateral that is not in the UTxO
+                          noteDangling(tx, in);
+                        } else {
+                          collateralTaken
+                              .computeIfAbsent(
+                                  tx, k -> new java.util.concurrent.atomic.LongAdder())
+                              .add(c);
+                        }
                       }
                     }
                     if (tx.collateral().returnOutput() != null
@@ -542,10 +586,20 @@ public final class MultiEraReplay {
             });
 
     danglingInputs += dangling.get(); // A-MED-16: surface what the shard threads could not resolve
+    for (Object block : decoded) {
+      Segwit s = (Segwit) block;
+      for (int i : s.invalid()) {
+        if (i >= 0 && i < s.txs().size()) {
+          Transaction tx = s.txs().get(i);
+          java.util.concurrent.atomic.LongAdder taken = collateralTaken.get(tx);
+          requireCollateralCoversItsReturn(tx, taken == null ? 0 : taken.sum());
+        }
+      }
+    }
     List<ConsCheck> checks = new ArrayList<>();
     for (int vi = 0; vi < n; vi++) {
       Transaction tx = validTxs.get(vi);
-      if (!unresolved[vi] && !tx.certificates().poolRegistration()) {
+      if (!unresolved[vi]) {
         checks.add(new ConsCheck(tx, resolved.get(vi)));
       }
     }
@@ -584,9 +638,7 @@ public final class MultiEraReplay {
     for (int j = 0; j < tx.outputs().size(); j++) {
       utxo.put(tx.txId(), j, tx.outputs().get(j).value().coin());
     }
-    return allResolved && !tx.certificates().poolRegistration()
-        ? new ConsCheck(tx, resolvedInputCoin)
-        : null;
+    return allResolved ? new ConsCheck(tx, resolvedInputCoin) : null;
   }
 
   /**
@@ -600,29 +652,64 @@ public final class MultiEraReplay {
   private void applyByronBlock(byte[] rawBlock) {
     for (ByronTx tx : ByronTx.decodeBlockTxs(rawBlock)) {
       byronTxApplied++;
-      for (ByronTx.Input in : tx.inputs()) {
-        if (utxo.remove(in.txId(), in.index()) == ShardedCoinUtxoMap.NOT_FOUND) {
+      java.math.BigInteger in = java.math.BigInteger.ZERO;
+      boolean allResolved = true;
+      for (ByronTx.Input input : tx.inputs()) {
+        long coin = utxo.remove(input.txId(), input.index());
+        if (coin == ShardedCoinUtxoMap.NOT_FOUND) {
           danglingInputs++;
-          noteDangling(tx.txId(), in.txId(), in.index());
+          allResolved = false;
+          noteDangling(tx.txId(), input.txId(), input.index());
+        } else {
+          in = in.add(java.math.BigInteger.valueOf(coin));
         }
       }
       List<ByronTx.Output> outs = tx.outputs();
+      java.math.BigInteger out = java.math.BigInteger.ZERO;
       for (int j = 0; j < outs.size(); j++) {
         utxo.put(tx.txId(), j, outs.get(j).coin());
+        out = out.add(java.math.BigInteger.valueOf(outs.get(j).coin()));
+      }
+      // C7: a Byron transaction's fee is its inputs less its outputs and is never negative
+      // (FoldValueRule). Judged only when every input resolved, like the value rule.
+      if (allResolved) {
+        conservationChecked++;
+        if (out.compareTo(in) > 0) {
+          conservationViolations++;
+          noteValueViolation(tx.txId(), "a Byron transaction's outputs exceed its inputs");
+        }
       }
     }
   }
 
   private void applyInvalid(Transaction tx) {
     // Phase-2 failure: collateral consumed, collateral return produced at TxIx = number of outputs.
+    long taken = 0;
     for (Transaction.Input in : tx.collateral().inputs()) {
-      if (utxo.remove(in.txId(), in.index()) == ShardedCoinUtxoMap.NOT_FOUND) {
+      long coin = utxo.remove(in.txId(), in.index());
+      if (coin == ShardedCoinUtxoMap.NOT_FOUND) {
         danglingInputs++; // C7: collateral that is not in the UTxO
         noteDangling(tx, in);
+      } else {
+        taken += coin;
       }
     }
     if (tx.collateral().returnOutput() != null) {
       utxo.put(tx.txId(), tx.outputs().size(), tx.collateral().returnOutput().value().coin());
+    }
+    requireCollateralCoversItsReturn(tx, taken);
+  }
+
+  /**
+   * C7: a transaction whose scripts failed gets back at most the collateral it gave up ({@link
+   * FoldValueRule}). {@code taken} is the summed coin of its collateral inputs that resolved; a
+   * collateral input that did not resolve is the inputs rule's refusal already.
+   */
+  private void requireCollateralCoversItsReturn(Transaction tx, long taken) {
+    Transaction.Output back = tx.collateral().returnOutput();
+    if (back != null && Long.compareUnsigned(back.value().coin(), taken) > 0) {
+      conservationViolations++;
+      noteValueViolation(tx.txId(), "the collateral return exceeds the collateral");
     }
   }
 
@@ -672,8 +759,26 @@ public final class MultiEraReplay {
     return witnessViolations;
   }
 
+  /**
+   * Transactions that broke the value rule ({@link FoldValueRule}): a valid transaction whose
+   * consumed and produced value differ, a failed one whose collateral return exceeds its
+   * collateral, a Byron one whose outputs exceed its inputs. 0 for a valid chain.
+   */
   public long conservationViolations() {
     return conservationViolations;
+  }
+
+  /**
+   * The first transaction that broke the value rule, as {@code txid (what)}, or {@code null} while
+   * {@link #conservationViolations()} is 0. For a refusal message.
+   */
+  public String firstValueViolation() {
+    return firstValueViolation.get();
+  }
+
+  /** The stake-key deposit and the pool deposit the value rule judges with (pool: -1 unknown). */
+  public String deposits() {
+    return "keyDeposit=" + keyDeposit + " poolDeposit=" + (poolDeposit < 0 ? "unknown" : poolDeposit);
   }
 
   /** Byron transactions applied (UTxO carry only). */

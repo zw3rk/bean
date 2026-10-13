@@ -99,10 +99,17 @@ public final class TurboChunkSyncMain {
 
     long start = System.nanoTime();
     try (ImmutableDb db = new ImmutableDb(dbPath)) {
-      MultiEraReplay replay = new MultiEraReplay(2_000_000L, 16_000_000);
-      // C7: the genesis outputs the fold starts with, so the chunks' transactions resolve. The
-      // store puts them when it takes the chain's first block.
+      // C7: the genesis outputs the fold starts with, so the chunks' transactions resolve (the
+      // store puts them when it takes the chain's first block), and the deposits its value rule
+      // judges with.
       GenesisFoldSeed genesisSeed = GenesisFoldSeed.read(byronGenesis, shelleyGenesis);
+      MultiEraReplay replay = genesisSeed.newFold(16_000_000);
+      System.out.printf(
+          "[turbo] value rule: %s (%s)%n",
+          replay.deposits(),
+          shelleyGenesis != null
+              ? "from --shelley-genesis"
+              : "mainnet's, no --shelley-genesis given");
 
       ChunkSource source =
           dir != null ? new DirChunkSource(dir) : new HttpChunkSource(mirror, chunks, pad);

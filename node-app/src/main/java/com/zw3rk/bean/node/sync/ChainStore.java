@@ -43,8 +43,9 @@ import java.util.Optional;
  *
  * <ol>
  *   <li><b>ledger-validated</b> — through the {@link MultiEraReplay} fold: every vkey witness
- *       present is a valid signature, and every input a transaction consumes is in the UTxO (C7).
- *       A batch that fails either is refused whole;
+ *       present is a valid signature, every input a transaction consumes is in the UTxO, and
+ *       value is conserved as far as the fold can judge it (C7, {@code FoldValueRule}). A batch
+ *       that fails one of them is refused whole;
  *   <li><b>chain-linked</b> — each block's {@code prev_hash} must equal the previously stored
  *       block's header hash (continuity; a break is counted and HALTS the batch — never silently
  *       accepted into the permanent store, A-HIGH-07), and its slot must advance past that block's
@@ -281,6 +282,7 @@ public final class ChainStore implements SyncStore {
     // replay's counter is batch-scoped, so a rise across this call is this batch's.
     long witnessesBefore = replay.witnessViolations();
     long danglingBefore = replay.danglingInputs();
+    long valueBefore = replay.conservationViolations();
     replay.applyBlocks(eraTaggedBlocks);
     long batchWitnessViolations = replay.witnessViolations() - witnessesBefore;
     if (batchWitnessViolations > 0) {
@@ -300,6 +302,19 @@ public final class ChainStore implements SyncStore {
               + batchDanglingInputs
               + " input(s) that are not in the UTxO (BadInputsUTxO), the first "
               + replay.firstDanglingInput()
+              + " — refusing to append it to the permanent store");
+    }
+    // C7: value is conserved (cardano-ledger validateValueNotConservedUTxO, Shelley/Rules/Utxo.hs:
+    // consumed == produced), as far as the fold can judge it: FoldValueRule says how far.
+    long batchValueViolations = replay.conservationViolations() - valueBefore;
+    if (batchValueViolations > 0) {
+      throw new ProtocolException(
+          "[UTXO] from-genesis batch holds "
+              + batchValueViolations
+              + " transaction(s) that do not conserve value (ValueNotConservedUTxO), the first "
+              + replay.firstValueViolation()
+              + ", judged with "
+              + replay.deposits()
               + " — refusing to append it to the permanent store");
     }
     // Phase 4 — persist, in order. Append the whole batch without a per-block fsync, then fsync
@@ -367,6 +382,7 @@ public final class ChainStore implements SyncStore {
     }
     long tipNo = tip.get().blockNo();
     long danglingBefore = replay.danglingInputs();
+    long valueBefore = replay.conservationViolations();
     List<byte[]> batch = new ArrayList<>();
     long batchBytes = 0;
     for (long n = from; n <= tipNo; n++) {
@@ -400,6 +416,21 @@ public final class ChainStore implements SyncStore {
               + replay.firstDanglingInput()
               + ". The genesis files or the fold checkpoint are not this store's, or the store"
               + " was built without them.");
+    }
+    if (replay.conservationViolations() != valueBefore) {
+      throw new IllegalStateException(
+          "the fold of this store cannot be rebuilt: its stored blocks "
+              + from
+              + ".."
+              + tipNo
+              + " hold "
+              + (replay.conservationViolations() - valueBefore)
+              + " transaction(s) that do not conserve value, the first "
+              + replay.firstValueViolation()
+              + ", judged with "
+              + replay.deposits()
+              + ". The Shelley genesis is not this store's, or the store was built without the"
+              + " value rule.");
     }
     blocksSinceCheckpoint = tipNo - from + 1;
     foldRestored = true;
