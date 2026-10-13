@@ -391,14 +391,25 @@ public final class UpdateProposals {
    * reduce. Two unsigned terms always pass that check, so it refuses nothing this reader accepted
    * before it read signed terms. The upper bound of the interval itself (1 for {@code rho}, {@code
    * tau} and {@code d}) is not checked here.
+   *
+   * <p>The list is {@code decodeCollectionWithLen decodeListLenOrIndef}: a definite list or an
+   * indefinite one up to its break, and in either form exactly two terms ({@code
+   * DecoderErrorSizeMismatch "Rational" 2}, {@code Plain.hs:162-167}). The break is part of the
+   * value, so it is read here and is in the bytes kept for enactment.
    */
   private static Ratio readRational(CborReader r) {
     if (r.peekMajorType() == 6) {
       r.readTag(); // 30 (rational)
     }
-    r.readArrayHeader(); // [numerator, denominator]
+    long terms = r.readArrayHeader(); // [numerator, denominator], or [_ numerator, denominator]
+    if (terms >= 0 && terms != 2) {
+      throw new CborException("ratio is a list of " + terms + " terms; expected 2");
+    }
     BigInteger numerator = readInteger(r);
     BigInteger denominator = readInteger(r);
+    if (terms < 0 && !r.tryReadBreak()) {
+      throw new CborException("ratio is an indefinite list of more than 2 terms");
+    }
     Ratio ratio = new Ratio(numerator, denominator); // reduced; a zero denominator throws
     if (ratio.numerator().signum() < 0
         || ratio.numerator().compareTo(WORD64_MAX) > 0
