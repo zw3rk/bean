@@ -1352,6 +1352,7 @@ public final class LedgerValidator implements AdmissionRules {
     if (blockTx.valid()) {
       requireCertificateDeposits(tx);
       requirePoolRetirementEpoch(tx, slot);
+      requirePoolRewardAccountNetwork(tx); // WrongNetworkPOOL: a POOL rule, so this arm only
       // WS47: POOL Sum 6 VRFKeyHashAlreadyRegistered — count-and-log on the follow path, like every
       // other newly-added rule pending soak evidence (MonitoredRule); a canonical block the network
       // already accepted must never be rejected here. Enforced unconditionally at admission/forge
@@ -3144,6 +3145,7 @@ public final class LedgerValidator implements AdmissionRules {
     requireStakeRegistrations(tx); // DELEG membership at the tip; armed validators only
     requireDRepRegistrations(tx); // GOVCERT membership at the tip; armed validators only
     requirePoolVrfKeyNotDuplicated(tx); // WS47: POOL Sum 6 VRFKeyHashAlreadyRegistered
+    requirePoolRewardAccountNetwork(tx); // POOL Sum 4 WrongNetworkPOOL
     requireLeiosKeyRegistrations(tx, true); // D-POP: CERT tag-19 rule (both halves)
     requireValueConservation(tx);
     // TX-MINUTXO: the min-UTxO rule binds on the mempool admission path too, not only on the block
@@ -3652,6 +3654,55 @@ public final class LedgerValidator implements AdmissionRules {
       return;
     }
     requirePoolRetirementEpoch(tx, OptionalLong.of(slot));
+  }
+
+  /**
+   * {@code hardforkAlonzoValidatePoolAccountAddressNetID} (cardano-ledger {@code a8202cd7f3},
+   * {@code Shelley/Era.hs:248-251}: {@code pvMajor pv > natVersion @4}) — the last major at which
+   * {@link #requirePoolRewardAccountNetwork} does not bind.
+   */
+  private static final int POOL_REWARD_NETWORK_UNCHECKED_MAJOR = 4;
+
+  /**
+   * POOL Sum 4 {@code WrongNetworkPOOL} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Shelley/Rules/Pool.hs:229-242}, shared unchanged by every later era's POOL rule): the reward
+   * account of a pool registration must be on the node's network, {@code actualNetID == aaNetworkId
+   * sppAccountAddress}. The network of a reward account is its header's low nibble (0 testnet, 1
+   * mainnet), as for a withdrawal ({@link #requireNetwork}).
+   *
+   * <p>Two limits are upstream's own. The rule binds only above protocol major {@link
+   * #POOL_REWARD_NETWORK_UNCHECKED_MAJOR}: Shelley, Allegra and Mary did not check it, so a block
+   * of those eras may register a pool with another network's reward account. And it is a POOL rule:
+   * POOL runs under CERTS, which LEDGER runs only for a phase-2-valid transaction ({@code
+   * Conway/Rules/Ledger.hs:377, 411}), so the block path calls it on the chain-valid arm alone —
+   * never from {@link #requireNetwork}, which binds on a chain-invalid transaction too.
+   *
+   * <p>Inert without an expected network, as every network rule here, and for a certificate built
+   * without a reward account (a synthetic one).
+   */
+  private void requirePoolRewardAccountNetwork(Transaction tx) {
+    if (networkId < 0
+        || protocolMajor <= POOL_REWARD_NETWORK_UNCHECKED_MAJOR
+        || tx.certificates().certs().isEmpty()) {
+      return;
+    }
+    for (Cert c : tx.certificates().certs()) {
+      if (!(c instanceof Cert.PoolRegister reg)) {
+        continue;
+      }
+      byte[] account = reg.rewardAccount();
+      if (account.length > 0 && (account[0] & 0x0F) != networkId) {
+        // ShelleyPoolPredFailure.WrongNetworkPOOL (POOL Sum 4): [expected, supplied, poolId].
+        throw new ValidationException(
+            "pool reward account on wrong network ("
+                + (account[0] & 0x0F)
+                + " != "
+                + networkId
+                + ", WrongNetworkPOOL) in tx "
+                + id(tx),
+            new ConwayApplyTxErr.WrongNetworkPool(networkId, account[0] & 0x0F, reg.poolId()));
+      }
+    }
   }
 
   /**
