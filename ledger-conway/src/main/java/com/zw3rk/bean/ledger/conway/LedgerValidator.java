@@ -3607,11 +3607,13 @@ public final class LedgerValidator implements AdmissionRules {
    *       ({@code refund == recorded}, {@code RefundIncorrectDELEG} / {@code
    *       ConwayDRepIncorrectRefund}).
    *   <li><b>Recorded deposit unknown → the parameter bound.</b> {@code refund <= ppKeyDeposit}
-   *       (tag 8), {@code refund <= ppDRepDeposit} (tag 17). Upstream writes the recorded deposit
-   *       as the protocol parameter at registration time ({@code Deleg.hs:239,:301}) and refunds
-   *       exactly that, so no chain-valid refund can exceed the parameter that was in force; the
-   *       bound is one-sided and inclusive for that reason, and a refund <i>below</i> the current
-   *       parameter (the deposit was raised since registration) still settles.
+   *       (tag 8), {@code refund <= ppDRepDeposit} (tag 17), compared as the unsigned 64-bit coins
+   *       they are (a refund of 2^63 or more reads negative in a {@code long}; C1). Upstream writes
+   *       the recorded deposit as the protocol parameter at registration time ({@code
+   *       Deleg.hs:239,:301}) and refunds exactly that, so no chain-valid refund can exceed the
+   *       parameter that was in force; the bound is one-sided and inclusive for that reason, and a
+   *       refund <i>below</i> the current parameter (the deposit was raised since registration)
+   *       still settles.
    * </ul>
    *
    * <p>The fallback tier is load-bearing, not a leftover. An unconditional "no record ⇒ reject"
@@ -3949,7 +3951,12 @@ public final class LedgerValidator implements AdmissionRules {
                           + " this credential's registration recorded (RefundIncorrectDELEG) in tx "
                           + id(tx));
                 }
-              } else if (refund > keyDeposit) {
+              } else if (Long.compareUnsigned(refund, keyDeposit) > 0) {
+                // Compared UNSIGNED (C1): a coin is a Word64 (Coin.hs:108-113, decodeWord64) that
+                // bean carries in a long, so a refund in [2^63, 2^64) reads negative. A signed
+                // comparison passed every such refund, and conservation then counted its unsigned
+                // magnitude as consumed.
+                //
                 // No record: the projection knows of no deposit for this credential (not
                 // registered as far as it can see, DEPOSIT_UNKNOWN, or no CertState wired at all).
                 // Degrade to the BOUND, never to a rejection — an unconditional reject here is the
@@ -3969,7 +3976,7 @@ public final class LedgerValidator implements AdmissionRules {
                 // Regression_l_refund_unbounded_cross_tx_refund.
                 throw new ValidationException(
                     "deregistration refund "
-                        + refund
+                        + Long.toUnsignedString(refund)
                         + " exceeds keyDeposit "
                         + keyDeposit
                         + ", so it cannot be the deposit any registration recorded"
@@ -4049,13 +4056,14 @@ public final class LedgerValidator implements AdmissionRules {
                         + " this DRep's registration recorded (ConwayDRepIncorrectRefund) in tx "
                         + id(tx));
               }
-            } else if (drepDeposit > 0 && u.refund() > drepDeposit) {
+            } else if (drepDeposit > 0 && Long.compareUnsigned(u.refund(), drepDeposit) > 0) {
               // Upstream records ppDRepDeposit at reg_drep time and refunds precisely that, and
               // bean already enforces reg_drep deposit == ppDRepDeposit against the current
-              // parameter (AR4-01). One-sided and inclusive, exactly like the stake bound.
+              // parameter (AR4-01). One-sided and inclusive, exactly like the stake bound, and
+              // unsigned for the same reason (C1).
               throw new ValidationException(
                   "unreg_drep refund "
-                      + u.refund()
+                      + Long.toUnsignedString(u.refund())
                       + " exceeds ppDRepDeposit "
                       + drepDeposit
                       + ", so it cannot be the deposit any reg_drep recorded"
