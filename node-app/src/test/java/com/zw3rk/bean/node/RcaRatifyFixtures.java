@@ -306,6 +306,22 @@ final class RcaRatifyFixtures {
           Ws58ChainFixtures.block(txBodies));
       return this;
     }
+
+    /**
+     * One more block in {@code epoch}, empty itself, that anchors an Endorser Block whose
+     * transaction closure is {@code closure}: the follow sink's three-argument apply. The
+     * governance fold applies a closure in the epoch of the block's parent, before the block's own
+     * tick ({@code GovernanceTracker.foldAtTick}), so on a block that is not the first of its epoch
+     * the closure is folded in {@code epoch}.
+     */
+    Chain blockAnchoring(long epoch, List<byte[]> closure) {
+      blocks++;
+      sink.applyBlock(
+          new LedgerPoint(epoch * EPOCH + 5 + blocks, Ws39SettledFixtures.hashFor(blocks)),
+          Ws58ChainFixtures.block(new byte[0][]),
+          closure);
+      return this;
+    }
   }
 
   // ---- transactions ----------------------------------------------------------------------------

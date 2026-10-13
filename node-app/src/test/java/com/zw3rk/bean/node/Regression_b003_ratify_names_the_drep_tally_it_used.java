@@ -69,8 +69,9 @@ import org.junit.jupiter.api.io.TempDir;
  * <p>The chain is that of {@code Regression_rca_ratify_expired_drep_is_outside_the_drep_ratio}
  * ({@code dRepActivity = 2}, treasury withdrawal threshold 67 %): DRep A holds 60 ADA and votes Yes
  * in epoch 3, DRep B holds 40 ADA, never votes and is expired after epoch 2. The exact tally leaves
- * B out and enacts the withdrawal entering epoch 5. In the first test the block of epoch 2 carries
- * a transaction the governance fold cannot read, so the expiries stop being tracked there:
+ * B out and enacts the withdrawal entering epoch 5. In the first test a second block of epoch 2
+ * anchors an Endorser Block whose closure holds a transaction the governance fold cannot read, so
+ * the expiries stop being tracked there:
  *
  * <ul>
  *   <li>the boundary into 1 consumes the empty pulser of the Conway entry: nothing to tally;
@@ -79,6 +80,14 @@ import org.junit.jupiter.api.io.TempDir;
  *   <li>the boundaries into 4 and 5 tally the pulsers frozen entering 3 and 4: fallback. B's 40 ADA
  *       stay in the total, A's Yes is 60 %, and the withdrawal the exact tally enacts is not.
  * </ul>
+ *
+ * <p>The unreadable transaction is a closure entry and not a transaction of a ranking block. The
+ * closure fold reads each entry with the governance reader and counts the one it cannot read
+ * ({@code GovernanceTracker.collectClosure}); that holds whatever the block decoder does with a
+ * ranking block that carries such a transaction, so the fixture does not depend on it. It is also
+ * the source that loses the expiries in the middle of one fold, which the second bullet needs: a
+ * checkpoint written without them and a from-genesis fold over earlier eras have none from their
+ * first block, and no boundary of such a fold is exact.
  */
 final class Regression_b003_ratify_names_the_drep_tally_it_used {
 
@@ -87,8 +96,9 @@ final class Regression_b003_ratify_names_the_drep_tally_it_used {
   private static final Governance.GovActionId PW = RcaRatifyFixtures.id(WITHDRAW, 0);
 
   /**
-   * A transaction body whose {@code voting_procedures} (key 19) is an integer. The governance fold
-   * cannot read its votes, counts it as dropped and stops tracking the DRep expiries.
+   * A transaction body whose {@code voting_procedures} (key 19) is an integer, as an Endorser Block
+   * closure entry (a bare body, as bean's own forge writes one). The governance fold cannot read
+   * its votes, counts it as dropped and stops tracking the DRep expiries.
    */
   private static final byte[] UNREADABLE =
       Ws58ChainFixtures.txBody(1).writeUInt(19).writeUInt(0).toByteArray();
@@ -96,8 +106,11 @@ final class Regression_b003_ratify_names_the_drep_tally_it_used {
   /** What one fold printed, and what the return account holds at the end of it. */
   private record Folded(String out, String err, long returned) {}
 
-  /** The chain up to and including the first block of epoch 5, with {@code epochTwo} in epoch 2. */
-  private static Folded fold(Path dir, byte[]... epochTwo) {
+  /**
+   * The chain up to and including the first block of epoch 5. With {@code epochTwoClosure}, a
+   * second block of epoch 2 anchors an Endorser Block whose closure is those entries.
+   */
+  private static Folded fold(Path dir, byte[]... epochTwoClosure) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     ByteArrayOutputStream err = new ByteArrayOutputStream();
     PrintStream savedOut = System.out;
@@ -115,10 +128,18 @@ final class Regression_b003_ratify_names_the_drep_tally_it_used {
               RcaRatifyFixtures.sigmaWithDRepStake(60 * ADA, 40 * ADA),
               RcaRatifyFixtures.conwayGenesis(),
               RcaRatifyFixtures.shelleyGenesis(10));
-      new RcaRatifyFixtures.Chain(node.sink())
-          .block(0, RcaRatifyFixtures.committeeAndTwoDRepsTx(), INFO)
-          .block(1)
-          .block(2, epochTwo)
+      RcaRatifyFixtures.Chain chain =
+          new RcaRatifyFixtures.Chain(node.sink())
+              .block(0, RcaRatifyFixtures.committeeAndTwoDRepsTx(), INFO)
+              .block(1)
+              .block(2);
+      if (epochTwoClosure.length > 0) {
+        // Not on the block that opens epoch 2: a closure is folded in the epoch of the block's
+        // parent, before the tick, so there it would be folded in epoch 1 and the pulser frozen
+        // entering 2 would already hold no expiry.
+        chain.blockAnchoring(2, List.of(epochTwoClosure));
+      }
+      chain
           .block(
               3,
               WITHDRAW,
