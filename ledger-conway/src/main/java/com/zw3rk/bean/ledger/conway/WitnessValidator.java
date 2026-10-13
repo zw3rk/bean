@@ -35,8 +35,9 @@ import java.util.Set;
  * <p>The rules here are: every present vkey witness verifies over the tx id; every key-locked spent
  * input, required signer and required key-credential has a matching witness; every native script a
  * spent input / minting policy / reward account / certificate-voter-proposal credential needs is
- * satisfied; the ADR-04 bootstrap (Byron) witness family; and the TX-10 missing/extraneous
- * script-witness checks. Plutus and reference scripts are deferred here and decided by phase-2.
+ * satisfied, whether the witness set or a reference input supplies it; the ADR-04 bootstrap (Byron)
+ * witness family; and the TX-10 missing/extraneous script-witness checks. Plutus scripts are
+ * deferred here and decided by phase-2.
  *
  * <p><b>Shared state, not a copy.</b> The {@code utxo} map is the <em>same mutable instance</em>
  * {@link LedgerValidator} spends and produces into, so a witness check sees the block's intra-block
@@ -44,9 +45,10 @@ import java.util.Set;
  * is therefore also the same: no internal synchronization, callers synchronize externally (see
  * {@link LedgerValidator}'s class javadoc).
  *
- * <p><b>Behaviour-preserving.</b> Nothing here is a new or changed rule — same checks, same order,
- * same exception types and reason strings (the tx-id rendering is still {@link LedgerValidator#id},
- * so messages are identical by construction).
+ * <p><b>Behaviour-preserving.</b> The split itself changed no rule — same checks, same order, same
+ * exception types and reason strings (the tx-id rendering is still {@link LedgerValidator#id}, so
+ * messages are identical by construction). Rules corrected since are named where they live (C2,
+ * {@link #requireByronInputWitnesses}; C3, {@link NeededNativeScripts}).
  */
 final class WitnessValidator {
 
@@ -105,9 +107,10 @@ final class WitnessValidator {
    * over the tx id. Every key-locked <em>spendable</em> input — {@code inputs ∪ collateral}, see
    * {@link #spendableInputs}, independent of {@code spentInputs} — and every explicit
    * required_signer must have a matching witness ({@code Blake2b-224(vkey)} == the key-hash). Every
-   * script-locked spent input whose script is a native script provided in the witness set must have
-   * that script satisfied (by the signers and the validity interval); script-locked inputs without
-   * a matching native script (Plutus or reference scripts) are deferred, not rejected.
+   * script-locked spent input whose script is a native script the transaction provides, in the
+   * witness set or by reference ({@link NeededNativeScripts}), must have that script satisfied (by
+   * the signers and the validity interval); script-locked inputs without a matching native script
+   * (a Plutus script, or none provided) are deferred, not rejected.
    */
   void requireWitnesses(
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
@@ -127,10 +130,7 @@ final class WitnessValidator {
         requireBootstrapWitnesses(tx, witnessSet, spendableInputs(tx));
     HexFormat hex = HEX;
     Set<String> nativeScriptSigners = Witnessing.presentKeyHashHexes(witnessSet);
-    Map<String, NativeScript> nativeByHash = new HashMap<>();
-    for (WitnessSet.NativeScriptWitness nsw : witnessSet.nativeScripts()) {
-      nativeByHash.put(hex.formatHex(nsw.scriptHash()), nsw.script());
-    }
+    NeededNativeScripts nativeByHash = new NeededNativeScripts(tx, witnessSet);
     List<byte[]> requiredKeys = new ArrayList<>();
     // L-COLW / catalogue UTX-32. The vkey-need set is `spendableInputsTxBodyF` = inputs ∪
     // collateral — NOT the caller's spend set and NOT the read set. It is derived from the
@@ -166,7 +166,7 @@ final class WitnessValidator {
               "native script not satisfied for input " + input + " in tx " + id(tx),
               new ConwayApplyTxErr.FailingNativeScripts(List.of(cred.hash())));
         }
-        // else: Plutus / reference script — deferred, not rejected.
+        // else: a Plutus script, or no script provided — deferred, not rejected.
       }
     }
     // TX-9: a NATIVE minting policy must be satisfied just like a script-locked input. Each
@@ -174,21 +174,20 @@ final class WitnessValidator {
     // policy id in the mint/burn bundle is a "minting script needed" (cardano-ledger
     // getMintingScriptsNeeded — Conway folds it into getScriptsNeeded); when its script is provided
     // as a native script it must evaluate true against the signers and validity interval. Plutus
-    // minting policies (a Plutus script is provided, or none — a reference script) are deferred,
-    // not
-    // rejected, mirroring the script-locked-input treatment above.
+    // minting policies (a Plutus script is provided, or none) are deferred, not rejected,
+    // mirroring the script-locked-input treatment above.
     requireNativeScriptCredentials(
         tx, mintPolicyHashes(tx), nativeByHash, nativeScriptSigners, "minting policy");
     // TX-9: a script-credential reward account's native script must likewise be satisfied
     // (cardano-ledger getRewardingScriptsNeeded). The script hashes are the 28-byte tails of the
     // withdrawal reward accounts whose header carries the script bit (0x10); key-credential reward
-    // accounts are handled via requiredKeyWitnesses below. Plutus/reference reward scripts defer.
+    // accounts are handled via requiredKeyWitnesses below. Plutus reward scripts defer.
     requireNativeScriptCredentials(
         tx, rewardScriptHashes(tx), nativeByHash, nativeScriptSigners, "reward account");
     // TX-9: a script-credential certificate / governance voter / proposal-guardrail native script
     // must likewise be satisfied (cardano-ledger certifying/voting/proposing scripts needed). The
     // hashes are captured at decode (cert authorizing credentials, committee/DRep script voters,
-    // parameter-change/treasury-withdrawal guardrail policies). Plutus/reference scripts defer.
+    // parameter-change/treasury-withdrawal guardrail policies). Plutus scripts defer.
     requireNativeScriptCredentials(
         tx, scriptCredentialNeeds(tx), nativeByHash, nativeScriptSigners, "script credential");
     requiredKeys.addAll(tx.requiredSigners());
@@ -397,16 +396,74 @@ final class WitnessValidator {
   }
 
   /**
+   * The native scripts a transaction <em>provides</em>, looked up by the hash of a script it needs:
+   * the witness set's, and the reference scripts on the resolved entries of its spending and
+   * reference inputs (C3).
+   *
+   * <p>Upstream evaluates every provided native script whose hash is needed, wherever it was
+   * provided (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs:226-244} {@code
+   * validateFailedBabbageScripts}; the provided set is {@code getBabbageScriptsProvided}, the
+   * witness scripts plus {@code getReferenceScripts utxo (inputs ∪ referenceInputs)}). A native
+   * script bean looked up in the witness set alone was never run when it came by reference, so the
+   * output it locks was spent, or the policy it guards minted, unconditionally.
+   *
+   * <p>The read set is resolved on the first hash the witness set does not answer and at most once,
+   * so a transaction that needs no script, or whose native scripts are all witnessed, costs no UTxO
+   * lookup here.
+   */
+  private final class NeededNativeScripts {
+    private final Transaction tx;
+    private final Map<String, NativeScript> witnessed = new HashMap<>();
+
+    /** By script hash; null until a needed hash is missing from {@link #witnessed}. */
+    private Map<String, NativeScript> referenced;
+
+    NeededNativeScripts(Transaction tx, WitnessSet witnessSet) {
+      this.tx = tx;
+      for (WitnessSet.NativeScriptWitness nsw : witnessSet.nativeScripts()) {
+        witnessed.put(HEX.formatHex(nsw.scriptHash()), nsw.script());
+      }
+    }
+
+    /** The provided native script whose hash is {@code scriptHashHex}, or null. */
+    NativeScript get(String scriptHashHex) {
+      NativeScript script = witnessed.get(scriptHashHex);
+      if (script != null) {
+        return script;
+      }
+      if (referenced == null) {
+        referenced = new HashMap<>();
+        for (Transaction.Input input : tx.readInputs()) {
+          UtxoEntry entry = utxo.get(input);
+          WitnessSet.NativeScriptWitness reference =
+              entry == null ? null : entry.referenceNativeScript();
+          if (reference == null) {
+            continue;
+          }
+          byte[] hash =
+              reference.scriptHash() != null ? reference.scriptHash() : entry.referenceScriptHash();
+          if (hash != null) {
+            referenced.putIfAbsent(HEX.formatHex(hash), reference.script());
+          }
+        }
+      }
+      return referenced.get(scriptHashHex);
+    }
+  }
+
+  /**
    * TX-9: for each script hash a tx <em>needs</em> (here: minting policies; later:
-   * script-credential certificates and reward accounts), require its native script — when one is
-   * provided in the witness set — to evaluate true against the present signers and the validity
-   * interval. A hash with no matching native script is a Plutus or reference script and is
-   * deferred, not rejected (the same policy as for script-locked inputs).
+   * script-credential certificates and reward accounts), require its native script — when the
+   * transaction provides one, in the witness set or by reference — to evaluate true against the
+   * present signers and the validity interval. A hash with no matching native script is a Plutus
+   * script or is not provided, and is deferred, not rejected (the same policy as for script-locked
+   * inputs).
    */
   private void requireNativeScriptCredentials(
       Transaction tx,
       Set<String> neededHashes,
-      Map<String, NativeScript> nativeByHash,
+      NeededNativeScripts nativeByHash,
       Set<String> signers,
       String what) {
     for (String hash : neededHashes) {
