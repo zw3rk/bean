@@ -426,8 +426,9 @@ public final class PeerSelectionLoop {
       // The demotion closed the link (a capture link can only stop ChainSync by closing its
       // bearer). That is our own clean close, not a remote drop: forget the connection as
       // completeClose does, so the reap neither records a failure nor cools the peer off. The peer
-      // stays known and the governor may redial it.
-      connections.remove(peer);
+      // stays known and the governor may redial it. Close the wrapper too: deactivate closes only
+      // the innermost link, and the wrappers' bookkeeping (connection cap) runs in close().
+      safe(connections.remove(peer)::close);
       established.remove(peer);
       establishedNanos.remove(peer);
       metrics.clearTepid(peer);

@@ -52,6 +52,7 @@ final class PeerSelectionLoopHotDemotionTest {
     final boolean closeOnDeactivate;
     volatile boolean alive = true;
     int deactivated;
+    int closes;
 
     ClosingConn(PeerAddress peer, boolean closeOnDeactivate) {
       this.peer = peer;
@@ -91,6 +92,7 @@ final class PeerSelectionLoopHotDemotionTest {
 
     @Override
     public void close() {
+      closes++;
       alive = false;
     }
   }
@@ -145,6 +147,10 @@ final class PeerSelectionLoopHotDemotionTest {
     assertTrue(
         loop.knownPeers().contains(demoted.get(0)),
         "a peer we demoted ourselves is not forgotten or cooled off as a remote drop");
+    assertEquals(
+        1,
+        cm.made.get(demoted.get(0)).closes,
+        "the demoted connection is closed so wrapper bookkeeping (connection cap) is released");
   }
 
   @Test
