@@ -32,7 +32,6 @@ import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpoint;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointStore;
-import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
 import com.zw3rk.bean.ledger.conway.Pots;
@@ -82,9 +81,14 @@ final class Regression_ws58_settled_sigma_gets_the_enacted_parameters {
       RatifyMonitor monitor =
           FullNodeMain.buildRatifyMonitor(wiring.ratifySeed(), gov, sigma, null, null, null);
       assertNotNull(monitor, "fixture: the conway-genesis seed arms the monitor");
+      // Seeded as buildGovernance seeds the live tracker without a snapshot: a chain that starts in
+      // Conway tracks its DRep expiries from the first block (GovernanceBoot.fromGenesisGovState).
+      // The two trackers must start equal to end equal; production arms a settled pair on a
+      // snapshot boot only, where both take the same seed.
       GovernanceTracker settledGov =
           new GovernanceTracker(
-              GovState.EMPTY,
+              GovernanceBoot.fromGenesisGovState(
+                  null, Optional.of(Ws56GenesisChainFixtures.shelleyGenesis())),
               VoteDelegationState.EMPTY,
               EpochSchedule.forNetwork("preview")::epochOf,
               wiring.liveGovActionLifetime());
