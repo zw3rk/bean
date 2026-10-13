@@ -98,6 +98,9 @@ final class ChainDbTipSnapshotTest {
 
       Set<String> observed = ConcurrentHashMap.newKeySet();
       AtomicBoolean stop = new AtomicBoolean();
+      // The writer starts only after the reader has taken a first sample, so a loaded host cannot
+      // finish every switch before the reader runs (X11).
+      java.util.concurrent.CountDownLatch firstSample = new java.util.concurrent.CountDownLatch(1);
       Thread reader =
           Thread.ofPlatform()
               .name("tip-reader")
@@ -106,10 +109,12 @@ final class ChainDbTipSnapshotTest {
                     while (!stop.get()) {
                       db.tip().map(StoredBlock::hash).map(ChainDbTipSnapshotTest::hex)
                           .ifPresent(observed::add);
+                      firstSample.countDown();
                     }
                   });
 
       try {
+        assertTrue(firstSample.await(30, TimeUnit.SECONDS), "the reader took no first sample");
         for (int round = 0; round < SWITCHES; round++) {
           assertTrue(db.switchToFork(ancestor, branchA), "switch to branch A, round " + round);
           assertTrue(db.switchToFork(ancestor, branchB), "switch to branch B, round " + round);
