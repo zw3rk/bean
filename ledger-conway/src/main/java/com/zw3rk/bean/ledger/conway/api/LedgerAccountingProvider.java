@@ -187,8 +187,10 @@ public final class LedgerAccountingProvider {
    * Construct the complete accounting fold at the Byron genesis boundary.
    *
    * <p>The exact Byron genesis UTxO is derived from both funding maps and retained so protocol
-   * versions 0 and 1 can spend it before the provider observes the version-2 Shelley transition.
-   * The caller-supplied identity must itself be derived from these exact genesis inputs.
+   * versions 0 and 1 can spend it before the provider observes the version-2 Shelley transition. On
+   * a network without a Byron prefix the initial funds of the Shelley genesis are live outputs too,
+   * and are not in the reserves ({@code LedgerAccountingGenesisSeed.parseShelleyInitialFunds}). The
+   * caller-supplied identity must itself be derived from these exact genesis inputs.
    */
   public static LedgerAccountingProvider fromGenesis(
       ChainIdentity identity, Configuration configuration, GenesisInputs genesisInputs) {
