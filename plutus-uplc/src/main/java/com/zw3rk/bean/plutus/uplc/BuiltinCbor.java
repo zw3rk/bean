@@ -473,6 +473,7 @@ final class BuiltinCbor {
     // from the node and hit `error`. See Regression_unconstrdata_word64_tag.
     BigInteger constructorTag;
     int argsStart;
+    boolean wrapperIndefinite = false;
 
     if (tag >= 121 && tag <= 127) {
       // Compact constructor 0-6
@@ -488,14 +489,10 @@ final class BuiltinCbor {
         throw new IllegalArgumentException(
             "unConstrData: unexpected end of data for general constructor");
       }
-      int arrHeader = cbor[pos++] & 0xFF;
-      if ((arrHeader >> 5) != 4 || (arrHeader & 0x1F) != 2) {
-        throw new IllegalArgumentException(
-            "unConstrData: general constructor must have array of 2");
-      }
+      int[] posRef = new int[] {pos};
+      wrapperIndefinite = openConstrPair(cbor, posRef);
 
       // Decode constructor tag — keep the full BigInteger (no long truncation).
-      int[] posRef = new int[] {pos};
       constructorTag = decodeCborInteger(cbor, posRef);
       argsStart = posRef[0];
     } else {
@@ -504,6 +501,13 @@ final class BuiltinCbor {
 
     // Decode the list of arguments
     List<UplcAst.Const> args = decodeCborArrayElements(cbor, argsStart);
+
+    if (wrapperIndefinite) {
+      // decodeConstrExtended: an indefinite [i, args] wrapper must close right after the args.
+      int[] end = {argsStart};
+      skipCborValue(cbor, end);
+      closeConstrPair(cbor, end, true);
+    }
 
     return new UplcAst.Const.ProtoPair(
         new UplcAst.Const.IntegerValue(constructorTag), new UplcAst.Const.ProtoList(args));
@@ -1041,8 +1045,11 @@ final class BuiltinCbor {
       case 4 -> 4 + ExMemory.memInteger(decodeCborInteger(b, p)); // I
       case 5 -> 4 + ExMemory.byteStringWords(decodeCborByteString(b, p).length); // B
       case 1 -> { // Constr: the tag is not a node
-        constrIndexAt(b, p);
-        yield 4 + sizeOfItems(b, p, openArray(b, p), false, depth);
+        boolean[] wrapper = new boolean[1];
+        constrIndexAt(b, p, wrapper);
+        long fields = 4 + sizeOfItems(b, p, openArray(b, p), false, depth);
+        closeConstrPair(b, p, wrapper[0]);
+        yield fields;
       }
       case 3 -> 4 + sizeOfItems(b, p, openArray(b, p), false, depth); // List
       case 2 -> 4 + sizeOfItems(b, p, openMap(b, p), true, depth); // Map: key + value per entry
@@ -1078,9 +1085,19 @@ final class BuiltinCbor {
     return switch (kind) {
       case 4 -> decodeCborInteger(a, pa).equals(decodeCborInteger(b, pb));
       case 5 -> Arrays.equals(decodeCborByteString(a, pa), decodeCborByteString(b, pb));
-      case 1 ->
-          constrIndexAt(a, pa).equals(constrIndexAt(b, pb))
-              && itemsEqual(a, pa, openArray(a, pa), b, pb, openArray(b, pb), false, depth);
+      case 1 -> {
+        boolean[] wa = new boolean[1];
+        boolean[] wb = new boolean[1];
+        if (!constrIndexAt(a, pa, wa).equals(constrIndexAt(b, pb, wb))) {
+          yield false;
+        }
+        if (!itemsEqual(a, pa, openArray(a, pa), b, pb, openArray(b, pb), false, depth)) {
+          yield false;
+        }
+        closeConstrPair(a, pa, wa[0]);
+        closeConstrPair(b, pb, wb[0]);
+        yield true;
+      }
       case 3 -> itemsEqual(a, pa, openArray(a, pa), b, pb, openArray(b, pb), false, depth);
       case 2 -> itemsEqual(a, pa, openMap(a, pa), b, pb, openMap(b, pb), true, depth);
       default -> false; // unreachable: classifyAt returns 1..5 or throws
@@ -1120,8 +1137,10 @@ final class BuiltinCbor {
   /**
    * Read a Constr head at {@code p} (tag 121..127, 1280..1400, or 102 {@code [index, ...}) and
    * return its index, leaving {@code p} at the field array — {@link #decodeCborConstr}'s rules.
+   * {@code wrapperIndefinite[0]} is set when a tag-102 {@code [index, fields]} wrapper is
+   * indefinite: the caller must {@link #closeConstrPair} after the fields.
    */
-  private static BigInteger constrIndexAt(byte[] b, int[] p) {
+  private static BigInteger constrIndexAt(byte[] b, int[] p, boolean[] wrapperIndefinite) {
     int additional = b[p[0]] & 0x1F;
     p[0]++;
     long tag;
@@ -1141,13 +1160,54 @@ final class BuiltinCbor {
         throw new IllegalArgumentException(
             "unConstrData: unexpected end of data for general constructor");
       }
-      int arrHeader = b[p[0]++] & 0xFF;
-      if ((arrHeader >> 5) != 4 || (arrHeader & 0x1F) != 2) {
-        throw new IllegalArgumentException("unConstrData: general constructor must have array of 2");
-      }
+      wrapperIndefinite[0] = openConstrPair(b, p);
       return decodeCborInteger(b, p);
     }
     throw new IllegalArgumentException("unConstrData: not a constructor (tag " + tag + ")");
+  }
+
+  /**
+   * Read the head of a tag-102 {@code [index, fields]} wrapper at {@code p}. Upstream's {@code
+   * decodeConstrExtended} reads it with {@code CBOR.decodeListLenOrIndef} (plutus {@code
+   * PlutusCore/Data.hs:288-306}): any definite width holding length 2, or the indefinite form.
+   *
+   * @return true when the wrapper is indefinite (its break must follow the fields)
+   */
+  private static boolean openConstrPair(byte[] b, int[] p) {
+    String bad = "unConstrData: general constructor must have array of 2";
+    if (p[0] >= b.length) {
+      throw new IllegalArgumentException(
+          "unConstrData: unexpected end of data for general constructor");
+    }
+    int header = b[p[0]++] & 0xFF;
+    int additional = header & 0x1F;
+    if ((header >> 5) != 4 || (additional > 27 && additional != 31)) {
+      throw new IllegalArgumentException(bad);
+    }
+    if (additional == 31) {
+      return true;
+    }
+    long n;
+    try {
+      n = decodeCborLength(b, p, additional);
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException(bad);
+    }
+    if (n != 2) {
+      throw new IllegalArgumentException(bad);
+    }
+    return false;
+  }
+
+  /** After the fields: an indefinite tag-102 wrapper needs its break ({@code decodeBreakOr}). */
+  private static void closeConstrPair(byte[] b, int[] p, boolean indefinite) {
+    if (!indefinite) {
+      return;
+    }
+    if (p[0] >= b.length || (b[p[0]] & 0xFF) != 0xFF) {
+      throw new IllegalArgumentException("unConstrData: Expected exactly two elements");
+    }
+    p[0]++;
   }
 
   /**
