@@ -106,6 +106,24 @@ public final class SyntheticTxChain {
     return body.toByteArray();
   }
 
+  /** The encoded list of inputs a body field carries (for example {@code 13}, collateral). */
+  public static byte[] inputList(In... inputs) {
+    CborWriter w = new CborWriter().writeArrayHeader(inputs.length);
+    for (In in : inputs) {
+      w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());
+    }
+    return w.toByteArray();
+  }
+
+  /** The encoded output a body field carries (for example {@code 16}, the collateral return). */
+  public static byte[] output(Out out) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeBytes(out.address())
+        .writeUInt(out.coin())
+        .toByteArray();
+  }
+
   /** {@code body} with one vkey witness per signer; no signer gives the empty witness set. */
   public static Tx signed(byte[] body, Key... signers) {
     if (signers.length == 0) {
@@ -129,6 +147,15 @@ public final class SyntheticTxChain {
    * @param arm 6 (Babbage) or 7 (Conway)
    */
   public static byte[] block(int arm, long blockNo, long slot, byte[] prevHash, Tx... txs) {
+    return block(arm, blockNo, slot, prevHash, List.of(), txs);
+  }
+
+  /**
+   * As {@link #block}, with the indices of the transactions whose scripts failed ({@code
+   * invalid_transactions}): the ledger takes their collateral and none of their inputs.
+   */
+  public static byte[] block(
+      int arm, long blockNo, long slot, byte[] prevHash, List<Integer> invalidTxs, Tx... txs) {
     CborWriter bodies = new CborWriter().writeArrayHeader(txs.length);
     CborWriter witnessSets = new CborWriter().writeArrayHeader(txs.length);
     for (Tx tx : txs) {
@@ -138,7 +165,11 @@ public final class SyntheticTxChain {
     byte[] bodiesBytes = bodies.toByteArray();
     byte[] witnessBytes = witnessSets.toByteArray();
     byte[] aux = {(byte) 0xa0};
-    byte[] invalid = {(byte) 0x80};
+    CborWriter invalidList = new CborWriter().writeArrayHeader(invalidTxs.size());
+    for (int index : invalidTxs) {
+      invalidList.writeUInt(index);
+    }
+    byte[] invalid = invalidList.toByteArray();
     byte[] concat = new byte[4 * 32];
     byte[][] segments = {bodiesBytes, witnessBytes, aux, invalid};
     for (int i = 0; i < segments.length; i++) {

@@ -106,6 +106,10 @@ public final class MultiEraReplay {
   private long conservationViolations;
   private long byronTxApplied;
   private long danglingInputs;
+  // The first input the fold could not resolve, for the refusal a caller prints. Written on the
+  // failure path only (also from the shard threads, hence the atomic reference).
+  private final java.util.concurrent.atomic.AtomicReference<String> firstDanglingInput =
+      new java.util.concurrent.atomic.AtomicReference<>();
 
   /**
    * @param keyDeposit the protocol stake-key deposit (mainnet 2_000_000) for the conservation rule
@@ -444,8 +448,10 @@ public final class MultiEraReplay {
                   Transaction tx = s.txs().get(i);
                   if (s.invalid().contains(i)) {
                     for (Transaction.Input in : tx.collateral().inputs()) {
-                      if (ShardedCoinUtxoMap.shardOf(in.txId()) == shardIdx) {
-                        shard.remove(in.txId(), in.index());
+                      if (ShardedCoinUtxoMap.shardOf(in.txId()) == shardIdx
+                          && shard.remove(in.txId(), in.index()) == CoinUtxoMap.NOT_FOUND) {
+                        dangling.incrementAndGet(); // C7: collateral that is not in the UTxO
+                        noteDangling(tx, in);
                       }
                     }
                     if (tx.collateral().returnOutput() != null
@@ -462,6 +468,7 @@ public final class MultiEraReplay {
                         if (c == CoinUtxoMap.NOT_FOUND) {
                           unresolved[vi] = true;
                           dangling.incrementAndGet(); // A-MED-16 (mirrors the serial fold)
+                          noteDangling(tx, in);
                         } else {
                           resolved.addAndGet(vi, c);
                         }
@@ -513,6 +520,7 @@ public final class MultiEraReplay {
         // only the Byron path counted — so the diagnostic reported danglingInputs=0 while the segwit
         // eras silently absorbed every miss and the conservation check was merely skipped for the tx.
         danglingInputs++;
+        noteDangling(tx, in);
       } else {
         resolvedInputCoin += coin;
       }
@@ -539,6 +547,7 @@ public final class MultiEraReplay {
       for (ByronTx.Input in : tx.inputs()) {
         if (utxo.remove(in.txId(), in.index()) == ShardedCoinUtxoMap.NOT_FOUND) {
           danglingInputs++;
+          noteDangling(tx.txId(), in.txId(), in.index());
         }
       }
       List<ByronTx.Output> outs = tx.outputs();
@@ -551,10 +560,32 @@ public final class MultiEraReplay {
   private void applyInvalid(Transaction tx) {
     // Phase-2 failure: collateral consumed, collateral return produced at TxIx = number of outputs.
     for (Transaction.Input in : tx.collateral().inputs()) {
-      utxo.remove(in.txId(), in.index());
+      if (utxo.remove(in.txId(), in.index()) == ShardedCoinUtxoMap.NOT_FOUND) {
+        danglingInputs++; // C7: collateral that is not in the UTxO
+        noteDangling(tx, in);
+      }
     }
     if (tx.collateral().returnOutput() != null) {
       utxo.put(tx.txId(), tx.outputs().size(), tx.collateral().returnOutput().value().coin());
+    }
+  }
+
+  private void noteDangling(Transaction tx, Transaction.Input in) {
+    noteDangling(tx.txId(), in.txId(), in.index());
+  }
+
+  /** Remember the first unresolved input (failure path only; see {@link #firstDanglingInput}). */
+  private void noteDangling(byte[] spendingTxId, byte[] txId, long index) {
+    if (firstDanglingInput.get() == null) {
+      java.util.HexFormat hex = java.util.HexFormat.of();
+      firstDanglingInput.compareAndSet(
+          null,
+          hex.formatHex(txId)
+              + "#"
+              + Long.toUnsignedString(index)
+              + " (spent by transaction "
+              + hex.formatHex(spendingTxId)
+              + ")");
     }
   }
 
@@ -597,6 +628,17 @@ public final class MultiEraReplay {
   /**
    * Inputs that did not resolve to a carried UTxO entry (0 for a well-formed from-genesis replay).
    *
+   * <p>C7: what is counted is every input the fold <em>consumes</em>: the inputs of a valid
+   * transaction, the collateral inputs of a transaction whose scripts failed, and the inputs of a
+   * Byron transaction. That is the part of {@code validateBadInputsUTxO} (cardano-ledger a8202cd7f3
+   * {@code eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:468-476}) that moves value.
+   * From Alonzo on the node applies the same test to inputs a transaction names and does not
+   * consume ({@code eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:549}, inputs and
+   * collateral; {@code eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:390}, with the
+   * reference inputs): the collateral and reference inputs of a valid transaction, and the inputs
+   * and reference inputs of one whose scripts failed. This fold does not look those up, so it does
+   * not count them: no value moves through them.
+   *
    * <p>A-MED-16: counted across <b>all</b> eras — Byron and segwit (Shelley→Conway), serial and
    * shard-parallel fold alike. The segwit paths used to absorb an unresolved input silently (they only
    * dropped the transaction's value-conservation check), so this — the detection channel for the σ-7
@@ -604,5 +646,13 @@ public final class MultiEraReplay {
    */
   public long danglingInputs() {
     return danglingInputs;
+  }
+
+  /**
+   * The first input this fold could not resolve, as {@code txid#index (spent by transaction …)},
+   * or {@code null} while {@link #danglingInputs()} is 0. For a refusal message.
+   */
+  public String firstDanglingInput() {
+    return firstDanglingInput.get();
   }
 }

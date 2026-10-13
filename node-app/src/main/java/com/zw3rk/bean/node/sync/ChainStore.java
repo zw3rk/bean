@@ -42,8 +42,9 @@ import java.util.Optional;
  * era-tagged blocks (as BlockFetch delivers them, in chain order) is:
  *
  * <ol>
- *   <li><b>ledger-validated</b> — UTXOW witnesses + ADA conservation, via the proven {@link
- *       MultiEraReplay} (the 37.5-min from-genesis engine);
+ *   <li><b>ledger-validated</b> — through the {@link MultiEraReplay} fold: every vkey witness
+ *       present is a valid signature, and every input a transaction consumes is in the UTxO (C7).
+ *       A batch that fails either is refused whole;
  *   <li><b>chain-linked</b> — each block's {@code prev_hash} must equal the previously stored
  *       block's header hash (continuity; a break is counted and HALTS the batch — never silently
  *       accepted into the permanent store, A-HIGH-07), and its slot must advance past that block's
@@ -279,6 +280,7 @@ public final class ChainStore implements SyncStore {
     // invalid witness HALTS before anything is persisted (the residue path's phase-1 posture): the
     // replay's counter is batch-scoped, so a rise across this call is this batch's.
     long witnessesBefore = replay.witnessViolations();
+    long danglingBefore = replay.danglingInputs();
     replay.applyBlocks(eraTaggedBlocks);
     long batchWitnessViolations = replay.witnessViolations() - witnessesBefore;
     if (batchWitnessViolations > 0) {
@@ -287,6 +289,18 @@ public final class ChainStore implements SyncStore {
               + batchWitnessViolations
               + ") — refusing to append it to the permanent store; the next pass re-fetches from"
               + " the stored tip");
+    }
+    // C7: every input a transaction consumes is in the UTxO (cardano-ledger
+    // validateBadInputsUTxO, Shelley/Rules/Utxo.hs: inputs ⊆ dom utxo). The fold starts from the
+    // genesis outputs and follows the stored chain, so an input it cannot resolve does not exist.
+    long batchDanglingInputs = replay.danglingInputs() - danglingBefore;
+    if (batchDanglingInputs > 0) {
+      throw new ProtocolException(
+          "[UTXO] from-genesis batch consumes "
+              + batchDanglingInputs
+              + " input(s) that are not in the UTxO (BadInputsUTxO), the first "
+              + replay.firstDanglingInput()
+              + " — refusing to append it to the permanent store");
     }
     // Phase 4 — persist, in order. Append the whole batch without a per-block fsync, then fsync
     // once at the end — the throughput lever for tiny (Byron) blocks, where a fsync per block
@@ -352,6 +366,7 @@ public final class ChainStore implements SyncStore {
       from = 0;
     }
     long tipNo = tip.get().blockNo();
+    long danglingBefore = replay.danglingInputs();
     List<byte[]> batch = new ArrayList<>();
     long batchBytes = 0;
     for (long n = from; n <= tipNo; n++) {
@@ -372,6 +387,19 @@ public final class ChainStore implements SyncStore {
         batch = new ArrayList<>();
         batchBytes = 0;
       }
+    }
+    if (replay.danglingInputs() != danglingBefore) {
+      throw new IllegalStateException(
+          "the fold of this store cannot be rebuilt: its stored blocks "
+              + from
+              + ".."
+              + tipNo
+              + " consume "
+              + (replay.danglingInputs() - danglingBefore)
+              + " input(s) that are not in the UTxO they are folded onto, the first "
+              + replay.firstDanglingInput()
+              + ". The genesis files or the fold checkpoint are not this store's, or the store"
+              + " was built without them.");
     }
     blocksSinceCheckpoint = tipNo - from + 1;
     foldRestored = true;
