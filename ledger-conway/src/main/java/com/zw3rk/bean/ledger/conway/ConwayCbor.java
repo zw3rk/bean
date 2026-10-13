@@ -21,6 +21,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.cbor.StrictCborReader.DuplicateKeyPolicy;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -181,8 +182,30 @@ final class ConwayCbor {
    * the full uint64 range a signed {@code long} cannot hold; a <b>negative</b> component is
    * rejected, as the CDDL says {@code [uint, uint]} and upstream's {@code boundRational} rejects a
    * rational below the {@code UnitInterval}/{@code NonNegativeInterval} lower bound of 0.
+   *
+   * <p>A term is what {@code decodeInteger} reads, a bignum included ({@link #readInteger}), and
+   * the <em>reduced</em> terms must fit {@code Word64}: every caller reads a {@code BoundedRatio b
+   * Word64}, whose {@code boundRational} refuses a reduced numerator or denominator above {@code
+   * maxBound} ({@code fromRationalBoundedRatio}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:349-361} at {@code a8202cd7f3}). Only
+   * a bignum term can exceed it. This is the reader of a decoder version below 12 and of the
+   * re-readers of stored state, which take a superset; see {@link #readRational(CborReader,
+   * boolean)} for version 12.
    */
   static Ratio readRational(CborReader r) {
+    return readRational(r, false);
+  }
+
+  /**
+   * As {@link #readRational(CborReader)}; {@code word64Terms} selects the term domain of decoder
+   * version 12, where a {@code BoundedRatio} is read by {@code decodeIntegralRational @Word64}
+   * ({@code BaseTypes.hs:419-428}, {@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:263-272} at {@code
+   * a8202cd7f3}): each term is an unsigned integer and a bignum is refused. Below 12 the decoder is
+   * {@code Plain.decodeRationalWithTag} ({@code BaseTypes.hs:396-403}), whose terms are {@code
+   * decodeInteger} ({@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Plain.hs:159-167}).
+   */
+  static Ratio readRational(CborReader r, boolean word64Terms) {
     if (r.peekMajorType() == 6) {
       long tag = r.readTag();
       if (tag != 30) {
@@ -190,8 +213,8 @@ final class ConwayCbor {
       }
     }
     long n = r.readArrayHeader(); // [numerator, denominator]
-    java.math.BigInteger numerator = requireNonNegative(r, "numerator");
-    java.math.BigInteger denominator = requireNonNegative(r, "denominator");
+    BigInteger numerator = requireNonNegative(r, "numerator", word64Terms);
+    BigInteger denominator = requireNonNegative(r, "denominator", word64Terms);
     if (n < 0) {
       if (!r.tryReadBreak()) {
         throw new IllegalStateException("rational array carries excess terms");
@@ -202,16 +225,50 @@ final class ConwayCbor {
     if (denominator.signum() == 0) {
       throw new IllegalStateException("rational denominator cannot be zero");
     }
-    return new Ratio(numerator, denominator);
+    Ratio ratio = new Ratio(numerator, denominator); // reduced, as Haskell's (%) reduces
+    if (ratio.numerator().compareTo(WORD64_MAX) > 0
+        || ratio.denominator().compareTo(WORD64_MAX) > 0) {
+      throw new IllegalStateException("rational does not fit Word64 after reduction");
+    }
+    return ratio;
   }
 
+  /** {@code maxBound :: Word64}, the largest reduced term of a {@code BoundedRatio b Word64}. */
+  private static final BigInteger WORD64_MAX =
+      BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+
   /** One {@code uint} component of a rational, as its exact unsigned value. */
-  private static java.math.BigInteger requireNonNegative(CborReader r, String what) {
-    java.math.BigInteger value = r.readBigInteger();
+  private static BigInteger requireNonNegative(CborReader r, String what, boolean word64Terms) {
+    BigInteger value = word64Terms ? r.readBigInteger() : readInteger(r);
     if (value.signum() < 0) {
       throw new IllegalStateException("rational " + what + " must be a uint, was " + value);
     }
     return value;
+  }
+
+  /**
+   * One integer as cardano-ledger's {@code decodeInteger} reads it, which is cborg's: major type 0
+   * or 1 in any width, or a bignum, the one-byte head {@code 0xC2} ({@code n}) or {@code 0xC3}
+   * ({@code -1 - n}) over a <em>definite</em> byte string of the big-endian magnitude. cborg's
+   * {@code tryConsumeInteger} knows those two tag heads only (not the wider spellings of tag 2 and
+   * 3) and {@code tryConsumeBytes} the definite string heads only ({@code
+   * Codec/CBOR/Read.hs:1757-1849, :1853-1885, :2667-2698} at cborg 0.2.10.0). The same domain as
+   * {@code PParamUpdateGrammar}'s ratio term.
+   */
+  private static BigInteger readInteger(CborReader r) {
+    if (r.peekMajorType() != 6) {
+      return r.readBigInteger(); // major type 0 or 1; any other is the reader's CborException
+    }
+    int head = r.copyBytes(r.position(), r.position() + 1)[0] & 0xFF;
+    if (head != 0xC2 && head != 0xC3) {
+      throw new IllegalStateException("expected an integer, got a tag that is not a bignum");
+    }
+    r.readTag();
+    if (r.peekMajorType() != 2) {
+      throw new IllegalStateException("a bignum must contain a byte string");
+    }
+    BigInteger magnitude = new BigInteger(1, CborSegments.bytes(r.readByteStringDefinite()));
+    return head == 0xC2 ? magnitude : magnitude.negate().subtract(BigInteger.ONE);
   }
 
   /**

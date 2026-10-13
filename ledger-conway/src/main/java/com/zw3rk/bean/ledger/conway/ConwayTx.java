@@ -146,7 +146,11 @@ public final class ConwayTx {
       int protocolMajor, TxEnvelope.Parts envelope, int rulesVersion) {
     return new DecodedTransaction(
         decodeBody(
-            envelope.body(), false, BodyLevel.TOP_LEVEL, Governance.Rules.verdict(rulesVersion)),
+            envelope.body(),
+            false,
+            BodyLevel.TOP_LEVEL,
+            Governance.Rules.verdict(rulesVersion),
+            word64RatioTerms(rulesVersion)),
         decodeWitnessSet(envelope.witnessSet(), protocolMajor),
         envelope.body(),
         envelope.witnessSet(),
@@ -410,7 +414,7 @@ public final class ConwayTx {
    * bodies) pass the decoder version to the overload below.
    */
   public static Transaction decodeBody(byte[] body, boolean preConway, BodyLevel level) {
-    return decodeBody(body, preConway, level, Governance.Rules.LENIENT);
+    return decodeBody(body, preConway, level, Governance.Rules.LENIENT, false);
   }
 
   /**
@@ -423,14 +427,35 @@ public final class ConwayTx {
    */
   public static Transaction decodeBody(
       byte[] body, boolean preConway, BodyLevel level, int decoderVersion) {
-    return decodeBody(body, preConway, level, Governance.Rules.verdict(decoderVersion));
+    return decodeBody(
+        body,
+        preConway,
+        level,
+        Governance.Rules.verdict(decoderVersion),
+        word64RatioTerms(decoderVersion));
+  }
+
+  /**
+   * Whether the terms of a bounded ratio (the pool margin) are {@code Word64} at {@code
+   * decoderVersion}: from 12 a {@code BoundedRatio} is read by {@code decodeIntegralRational}, and
+   * below it by {@code Plain.decodeRationalWithTag}, whose terms are any integer, a bignum included
+   * ({@code libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:396-403, :419-428} at {@code
+   * a8202cd7f3}; see {@link ConwayCbor#readRational(CborReader, boolean)}). The body re-read has no
+   * version and takes the wider domain, so it never drops what a verdict reader accepted.
+   */
+  private static boolean word64RatioTerms(int decoderVersion) {
+    return decoderVersion >= TxEnvelope.DIJKSTRA_DECODER_VERSION;
   }
 
   private static Transaction decodeBody(
-      byte[] body, boolean preConway, BodyLevel level, Governance.Rules rules) {
+      byte[] body,
+      boolean preConway,
+      BodyLevel level,
+      Governance.Rules rules,
+      boolean word64RatioTerms) {
     if (BODY_DUMP_ON_FAILURE) {
       try {
-        return decodeBody0(body, preConway, level, rules);
+        return decodeBody0(body, preConway, level, rules, word64RatioTerms);
       } catch (RuntimeException failed) {
         // MEASUREMENT ONLY, failure path only. A wire shape we cannot decode stops the follow
         // dead, and the exception alone names the field but not the BYTES -- which is exactly what
@@ -452,7 +477,7 @@ public final class ConwayTx {
         throw failed;
       }
     }
-    return decodeBody0(body, preConway, level, rules);
+    return decodeBody0(body, preConway, level, rules, word64RatioTerms);
   }
 
   /** The {@code unusedRequiredKeys} verdict for one missing {@code transaction_body} field. */
@@ -476,7 +501,11 @@ public final class ConwayTx {
       Integer.getInteger("cardano.bean.ledger.bodyDumpMaxBytes", 512);
 
   private static Transaction decodeBody0(
-      byte[] body, boolean preConway, BodyLevel level, Governance.Rules rules) {
+      byte[] body,
+      boolean preConway,
+      BodyLevel level,
+      Governance.Rules rules,
+      boolean word64RatioTerms) {
     // WS75: read the body through TxPartGrammar.normalize (a record framed header-first, valid
     // below decoder version 12, becomes a definite one); the transaction id stays Blake2b-256 of
     // the verbatim body below.
@@ -555,7 +584,12 @@ public final class ConwayTx {
             case 3 -> validityEnd[0] = r.readUInt();
             case 4 ->
                 certificates[0] =
-                    decodeCertificates(r, requiredKeyWitnesses, requiredScriptWitnesses, preConway);
+                    decodeCertificates(
+                        r,
+                        requiredKeyWitnesses,
+                        requiredScriptWitnesses,
+                        preConway,
+                        word64RatioTerms);
             case 5 -> // {reward_account => coin}
                 withdrawals[0] =
                     sumWithdrawals(r, requiredKeyWitnesses, withdrawalEntries, preConway);
@@ -895,7 +929,11 @@ public final class ConwayTx {
   }
 
   private static Certificates decodeCertificates(
-      CborReader r, List<byte[]> witnesses, List<byte[]> scriptWitnesses, boolean preConway) {
+      CborReader r,
+      List<byte[]> witnesses,
+      List<byte[]> scriptWitnesses,
+      boolean preConway,
+      boolean word64RatioTerms) {
     int[] keyRegs = {0};
     int[] keyDeregs = {0};
     boolean[] poolReg = {false};
@@ -963,7 +1001,7 @@ public final class ConwayTx {
               // Pool params (script-invisible — captured for pool_dim, Workstream A):
               long pledge = r.readUInt();
               long cost = r.readUInt();
-              double margin = readUnitIntervalAsDouble(r);
+              double margin = readUnitIntervalAsDouble(r, word64RatioTerms);
               byte[] rewardAccount = bytes(r.readByteString());
               List<byte[]> owners = new ArrayList<>();
               forEachSetItem(
@@ -1307,15 +1345,16 @@ public final class ConwayTx {
    * StakeDelegationCerts} uses), so a zero denominator, a non-30 tag and a wrong arity are rejected
    * as cardano-ledger's {@code decodeRational} rejects them. Mapping {@code den == 0} to {@code
    * 0.0} — the most operator-favourable margin — used to admit a pool registration the node drops
-   * at deserialization.
+   * at deserialization. {@code word64Terms} is the term domain of the decoder version the body is
+   * read at ({@link #word64RatioTerms(int)}): below 12 a term may be a bignum.
    *
    * <p>The {@code double} is only this pass's projection view ({@code Cert.PoolRegister.margin},
    * consumed by the event projection / pool_dim). The reward calculation reads the exact {@link
    * Ratio} off {@code PoolParameters.margin()} instead, so no consensus arithmetic goes through
    * IEEE-754 here.
    */
-  private static double readUnitIntervalAsDouble(CborReader r) {
-    Ratio margin = ConwayCbor.readRational(r);
+  private static double readUnitIntervalAsDouble(CborReader r, boolean word64Terms) {
+    Ratio margin = ConwayCbor.readRational(r, word64Terms);
     return margin.numerator().doubleValue() / margin.denominator().doubleValue();
   }
 
