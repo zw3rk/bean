@@ -492,6 +492,17 @@ public final class TxPartGrammar {
   }
 
   /**
+   * Check one native script (all of {@code script}, nothing after it) as the ledger decoder at
+   * {@code decoderVersion} reads it: the record-sum of {@link TxAuxDataGrammar#nativeScript}, the
+   * grammar the walk applies to the scripts of auxiliary data and of a {@code script_ref}. For a
+   * caller that holds a witness-set native script its typed decoder cannot read (a Dijkstra guard
+   * arm). Throws {@link CborException} when the decoder would fail.
+   */
+  public static void checkNativeScript(byte[] script, int decoderVersion) {
+    TxAuxDataGrammar.nativeScript(script, decoderVersion);
+  }
+
+  /**
    * One walk over one part.
    *
    * <p>No input can overflow the stack (WS77). No method of the walk reaches itself: the one edge

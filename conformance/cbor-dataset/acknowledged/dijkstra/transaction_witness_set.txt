@@ -8,7 +8,6 @@ transaction_witness_set/invalid-zap-2/00093-b4dfa0a1378cfceb	REJECT	ACCEPT	-	UNT
 transaction_witness_set/invalid-zap-1/00002-7241b9e1c669dfaf	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-1/00005-76cdd96f591e31f7	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-1/00011-fbeef46153f798a9	REJECT	ACCEPT	-	UNTRIAGED
-transaction_witness_set/invalid-zap-1/00016-f895d8a1e51c8025	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-1/00017-1d1d71a5b4d0fda7	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-1/00020-61932a3902776e54	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-1/00021-bb0b33fe33c19f25	REJECT	ACCEPT	-	UNTRIAGED

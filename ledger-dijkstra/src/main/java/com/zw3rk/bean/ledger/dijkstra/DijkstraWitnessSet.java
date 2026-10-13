@@ -18,7 +18,10 @@ package com.zw3rk.bean.ledger.dijkstra;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.cbor.TxEnvelope;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.conway.TxFieldRefused;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayDeque;
@@ -71,7 +74,8 @@ public final class DijkstraWitnessSet {
   }
 
   // The keys/tags are compared as `long`, exactly as `readUInt` returns them: a `(int)` narrowing
-  // truncated the high half, so a huge wire value congruent to a Dijkstra tag mod 2^32 (e.g. 2^32+6)
+  // truncated the high half, so a huge wire value congruent to a Dijkstra tag mod 2^32 (e.g.
+  // 2^32+6)
   // was misclassified as the guard arm / guarding redeemer — a malformed witness set reported as a
   // recognised novelty, which would let it borrow that novelty's deferral wording.
   private static final long KEY_NATIVE_SCRIPTS = 1;
@@ -185,8 +189,10 @@ public final class DijkstraWitnessSet {
       } else if (tag == 4 || tag == 5) {
         r.readUInt(); // invalid_before / invalid_hereafter = [t, slot]
       }
-      // Any other tag (including a huge uint that is NOT the guard arm) is malformed; let the Conway
-      // decode report it. Not consuming it here keeps the scan total — recognition never throws on a
+      // Any other tag (including a huge uint that is NOT the guard arm) is malformed; let the
+      // Conway
+      // decode report it. Not consuming it here keeps the scan total — recognition never throws on
+      // a
       // shape it does not own, it just reports NONE.
       if (!container && headIndef) {
         requireBreak(r); // a leaf's own break follows its fields at once
@@ -220,6 +226,15 @@ public final class DijkstraWitnessSet {
    * {@code Credential.hs:327-339}); the sizes are those of {@code PackedBytes n}, {@code
    * DecCBOR.hs:547-553}, at {@code d93c6546}. Throws {@link TxFieldRefused} on the first wrong
    * size, so the deferral cannot hide a witness set the Haskell decoder fails.
+   *
+   * <p>Every native script is also read whole as the Dijkstra decoder reads it ({@link
+   * #requireNativeScriptRecords}): the typed Conway decode stops at the first guard arm, so beside
+   * one it never saw the scripts after it, nor the arm's own record. And the witness set must end
+   * where its map ends. A violation of either throws {@link CborException}.
+   *
+   * <p>What this still does not read beside a novelty: the other witness-set keys (bootstrap
+   * witnesses, Plutus scripts, the redeemers' tags and indices, an unknown or repeated key). The
+   * typed Dijkstra witness decoder is the increment that closes that.
    */
   public static void requireFixedSizes(byte[] rawWitnessSet) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawWitnessSet));
@@ -242,10 +257,41 @@ public final class DijkstraWitnessSet {
           sr.readRecordEnd(witnessIndef);
         }
       } else if (key == KEY_NATIVE_SCRIPTS) {
-        scanNativeScripts(r, true);
+        // Both readers run over the list's own bytes, so neither can leave this map misaligned.
+        byte[] scripts = CborSegments.bytes(r.readRawItem());
+        scanNativeScripts(new CborReader(MemorySegment.ofArray(scripts)), true);
+        requireNativeScriptRecords(scripts);
       } else {
         r.skipValue();
       }
+    }
+    if (r.hasRemaining()) {
+      throw new CborException("trailing bytes after transaction_witness_set");
+    }
+  }
+
+  /**
+   * Every element of a witness set's {@code native_scripts} as {@code decodeRecordSum
+   * "DijkstraNativeScriptRaw"} reads it ({@code Dijkstra/Scripts.hs:291-315} at {@code d93c6546};
+   * tags 0 to 5 are {@code Allegra/Scripts.hs:235-245} at {@code a8202cd7f3}): a known tag, a
+   * definite header equal to the record size or an indefinite one ending on its break ({@code
+   * Decoding/Decoder.hs:660-664, :690-698}), a sub-script list with no tag, an m-of-n count that is
+   * an {@code Int}, a slot that is an unsigned integer, a guard credential {@code [0 / 1, hash28]}.
+   * The set may carry tag 258 and no other. {@link #scanOneNativeScript} reads the tags and sizes
+   * only and skips a script whose tag it does not know.
+   */
+  private static void requireNativeScriptRecords(byte[] rawList) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawList));
+    if (r.peekMajorType() == 6) {
+      long tag = r.readTag();
+      if (tag != 258) {
+        throw new CborException("native_scripts set tag must be 258, was " + tag);
+      }
+    }
+    long count = r.readArrayHeader();
+    for (long i = 0; count < 0 ? !r.tryReadBreak() : i < count; i++) {
+      TxPartGrammar.checkNativeScript(
+          CborSegments.bytes(r.readRawItem()), TxEnvelope.DIJKSTRA_DECODER_VERSION);
     }
   }
 
@@ -287,7 +333,8 @@ public final class DijkstraWitnessSet {
       while (indef ? !r.tryReadBreak() : i < n) {
         i++;
         StrictCborReader sr = new StrictCborReader(r);
-        // the key is a CBORGroup, decodeRecordNamed (Group.hs:33-35, Conway/Scripts.hs:292, d93c6546)
+        // the key is a CBORGroup, decodeRecordNamed (Group.hs:33-35, Conway/Scripts.hs:292,
+        // d93c6546)
         boolean keyIndef = sr.readRecordHeader(2); // key: [tag, index], either spelling
         long tag = r.readUInt();
         r.readUInt(); // index

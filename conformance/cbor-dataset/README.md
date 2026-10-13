@@ -311,12 +311,12 @@ and `HANG` are listed separately: 0 `CRASH`, 0 `HANG`.
 | `transaction_body` | `ROUND_TRIP` | 0/100 | - | 100/100 | 100/100 | 100/100 | 0 | as `transaction` |
 | `transaction_input` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | - | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 | `transaction_output` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
-| `transaction_witness_set` | `ROUND_TRIP` | 100/100 | - | 76/100 | 84/100 | 89/100 | 0 | bean accepts 51 zap samples the dataset rejects (all `UNTRIAGED`); the map-key, array-item and `unknown native_script tag 6` refusals this row used to list no longer happen |
+| `transaction_witness_set` | `ROUND_TRIP` | 100/100 | - | 77/100 | 84/100 | 89/100 | 0 | bean accepts 50 zap samples the dataset rejects (all `UNTRIAGED`); the map-key, array-item and `unknown native_script tag 6` refusals this row used to list no longer happen |
 | `value` | `ROUND_TRIP` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample: a coin of 2^63 or more is a `Word64` and `MaryValueEncoder` writes it back unsigned (T2-C) |
 | `voting_procedure` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 | `voting_procedures` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 
-Totals: 11,900 samples, ACCEPT 2,546, REJECT 9,354, CRASH 0, HANG 0, divergences 630 in 10
+Totals: 11,900 samples, ACCEPT 2,545, REJECT 9,355, CRASH 0, HANG 0, divergences 629 in 10
 acknowledged files (a rule with no divergence has no file). 442 of
 the 2,800 valid samples are refused (T2-C: the 46 `value` re-encodings and two samples whose only remaining refusal was a key-21 `current_treasury_value` of 2^63 or more now agree). Most refusals are a `CborException`
 from a definite-length read (`expected major type 4 but found major type 7` is a break byte where

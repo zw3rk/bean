@@ -305,6 +305,20 @@ final class TxAuxDataGrammar {
   }
 
   /**
+   * One native script filling all of {@code script}: the era's record-sum at decoder {@code
+   * version}, nothing after it ({@code Allegra/Scripts.hs:235-245} at {@code a8202cd7f3}; tag 6, a
+   * credential, from version 12, {@code Dijkstra/Scripts.hs:291-315} at {@code d93c6546}). Throws
+   * {@link CborException} when upstream's decoder would fail.
+   */
+  static void nativeScript(byte[] script, int version) {
+    CborReader r = new CborReader(MemorySegment.ofArray(script));
+    scripts(r, version, 1);
+    if (r.hasRemaining()) {
+      throw new CborException("bytes after the native script (leftover bytes)");
+    }
+  }
+
+  /**
    * The content of a {@code script_ref} ({@code #6.24} already peeled): one {@code [type, script]}
    * record-sum of exactly two fields, nothing after it, read at decoder {@code version} as {@code
    * decodeCIC "Script"} reads it (cardano-ledger {@code a8202cd7f3}, {@code
