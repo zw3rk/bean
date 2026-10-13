@@ -1121,7 +1121,8 @@ public final class NodeFollower {
    * mid-run corrupt block never leaves a partially-adopted batch. Then, per block in order: CONS-1
    * header validation (monitor; on the unwrapped {@code header.rawHeader()}), then adopt (CONS-2 +
    * persist + apply + mempool, storing the ns8-wrapped chain-sync header verbatim). CONS-1 runs
-   * here, not while buffering, so a discarded reorg run leaves the monitor's nonce untouched. On a
+   * here, not while buffering, so a discarded reorg run leaves the monitor's nonce untouched; so
+   * does a block the empty chain store refuses as its first ({@link #checkHeaderThenAdopt}). On a
    * persistent corrupt block (dumped for diagnosis) or a count mismatch it throws — the follow loop
    * reconnects and re-fetches (cheap, post keep-alive + resume-from-live-point).
    */
@@ -1254,24 +1255,24 @@ public final class NodeFollower {
         // block's header/raw bytes are still in scope, before they reach that generic catch; then
         // rethrow UNCHANGED so the existing reconnect-and-retry behaviour (and every test of it) is
         // untouched.
+        DecodedBlock fetched = decoded.get(i);
         try {
-          validateContextBeforeHeaderState(
+          checkHeaderThenAdopt(
               chainDb,
               hdr,
-              headerMonitor == null
-                  ? () -> {}
-                  : () -> headerMonitor.check(hdr)); // CONS-1, after stateless context
-          adoptDecodedBlock(
-              networkMagic,
-              chainDb,
-              ledger,
-              mempool,
-              blockValidator,
-              storedHeaderBytes,
-              decoded.get(i),
-              StageTimer.NOOP);
+              headerMonitor,
+              () ->
+                  adoptDecodedBlock(
+                      networkMagic,
+                      chainDb,
+                      ledger,
+                      mempool,
+                      blockValidator,
+                      storedHeaderBytes,
+                      fetched,
+                      StageTimer.NOOP));
         } catch (ValidationException | HeaderValidationException rejected) {
-          recordBlockRejection(forensics, blockValidator, hdr, decoded.get(i), rejected);
+          recordBlockRejection(forensics, blockValidator, hdr, fetched, rejected);
           throw rejected;
         }
         // #168 (LX2): this block just became bean's canonical tip — record its Dijkstra Leios
@@ -1342,6 +1343,46 @@ public final class NodeFollower {
               + header.slot());
     }
     statefulHeaderValidation.run();
+  }
+
+  /**
+   * Check one followed header against the live header state (CONS-1), then adopt its block, so that
+   * the header state keeps the header only when the chain store took the block (D1).
+   *
+   * <p>The header check advances the nonces and the op-cert counters before the block reaches the
+   * chain store, and the store has the last word on linkage: {@link #persistFollowedBlock} drops a
+   * block that does not extend the chain. Upstream never evolves the nonces for such a block:
+   * {@code prtlSeqChecks} (cardano-ledger a8202cd7f3, {@code
+   * libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Prtcl.hs:227-238}) runs before
+   * the transition that folds them, and a block that fails changes no state.
+   *
+   * <p>With a stored tip, {@link #flushBatch} sends here only a block that names that tip or is
+   * already stored (its fork buffer takes the rest). With an empty store there is no tip to route
+   * by, so any block arrives here, and the parent the store expects for its first block (the
+   * snapshot point it was opened with) cannot be read from here. For that case the header state is
+   * saved before the check and put back when the store does not hold the block afterwards, whether
+   * adoption returned or threw. Nothing else changes: the store's refusal stays silent unless exact
+   * chain-extension enforcement is on.
+   *
+   * <p>Package-private for the regression.
+   */
+  static void checkHeaderThenAdopt(
+      ChainDb chainDb, BlockHeader header, HeaderMonitor headerMonitor, Runnable adopt) {
+    HeaderMonitor.LiveSnapshot beforeFirstBlock =
+        headerMonitor != null && chainDb.tip().isEmpty() ? headerMonitor.snapshotLiveState() : null;
+    try {
+      validateContextBeforeHeaderState(
+          chainDb,
+          header,
+          headerMonitor == null
+              ? () -> {}
+              : () -> headerMonitor.check(header)); // CONS-1, after stateless context
+      adopt.run();
+    } finally {
+      if (beforeFirstBlock != null && chainDb.get(header.headerHash()).isEmpty()) {
+        headerMonitor.restoreLiveState(beforeFirstBlock);
+      }
+    }
   }
 
   /**
