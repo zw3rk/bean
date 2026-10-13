@@ -739,11 +739,21 @@ final class LedgerAccountingGenesisSeed {
         / coefficient.unscaledValue().longValueExact();
   }
 
+  /**
+   * The exact ratio named by the shortest decimal spelling of {@code value}: its digits over ten to
+   * its scale. A whole number of ten million or more is spelled in scientific form and carries a
+   * negative scale ({@code 1.0E7} is {@code 10 × 10^6}); rescaled to zero it is that whole number
+   * over one, which is how cardano-ledger reads a JSON number with a positive decimal exponent
+   * ({@code coeff * 10 ^ exp10 % 1}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:454-456} at {@code a8202cd7f3}). Both
+   * terms stay within a signed 64-bit integer, as before: a wider one fails the conversion.
+   */
   private static Ratio exactRatio(double value) {
     BigDecimal decimal = BigDecimal.valueOf(value);
+    int scale = Math.max(decimal.scale(), 0);
     return Ratio.of(
-        decimal.unscaledValue().longValueExact(),
-        BigInteger.TEN.pow(decimal.scale()).longValueExact());
+        decimal.setScale(scale).unscaledValue().longValueExact(),
+        BigInteger.TEN.pow(scale).longValueExact());
   }
 
   /**
