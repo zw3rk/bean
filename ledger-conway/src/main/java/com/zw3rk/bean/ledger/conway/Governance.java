@@ -328,13 +328,13 @@ public final class Governance {
    * ({@code Procedures.hs:559-571, :1036-1046} at {@code a8202cd7f3}), reads the guardrail and
    * constitution script hashes as 28-byte {@code ScriptHash}es ({@code :932-946}) and bounds the
    * hard-fork protocol version by the era's decoder version. It refuses a key written twice in a
-   * map of {@code voting_procedures}, a voter or an action in one voter's map ({@link
-   * #duplicateKeys}), a committee quorum above 1 ({@code BaseTypes.hs:366-379, :559-561}) and a
-   * proposal procedure whose value is already in {@code proposal_procedures} ({@code
-   * OSet/Strict.hs:109-110}). {@link #LENIENT} is every other reader (the sigma and governance
-   * folds, the metadata archive, the ledger snapshot): it re-reads what the verdict has admitted,
-   * or stored data, so it takes the widest form of each field and never throws on a value the
-   * verdict reader or a stock node could have stored.
+   * map of {@code voting_procedures}, a voter or an action in one voter's map, or in the members an
+   * {@code update_committee} adds ({@link #duplicateKeys}), a committee quorum above 1 ({@code
+   * BaseTypes.hs:366-379, :559-561}) and a proposal procedure whose value is already in {@code
+   * proposal_procedures} ({@code OSet/Strict.hs:109-110}). {@link #LENIENT} is every other reader
+   * (the sigma and governance folds, the metadata archive, the ledger snapshot): it re-reads what
+   * the verdict has admitted, or stored data, so it takes the widest form of each field and never
+   * throws on a value the verdict reader or a stock node could have stored.
    *
    * @param verdict true for the verdict reader
    * @param maxHardForkMajor the largest major version of a {@code hard_fork_initiation}: Conway 12,
@@ -359,12 +359,14 @@ public final class Governance {
     }
 
     /**
-     * A key written twice in a map of {@code voting_procedures}: a voter, or an action in one
-     * voter's map. The verdict reader refuses it: {@code decodeMapByKey} is {@code
+     * A key written twice in a map of {@code voting_procedures} (a voter, or an action in one
+     * voter's map) or in the map of members an {@code update_committee} adds (a cold credential).
+     * The verdict reader refuses it: {@code decodeMapByKey} is {@code
      * decodeMapLikeEnforceNoDuplicates} from decoder version 9, which fails when the map is smaller
      * than the number of entries read ({@code Binary/Decoding/Decoder.hs:800-813, :824-846,
-     * :1033-1053} at {@code a8202cd7f3}), and 9 is the lowest version a body with this field is
-     * decoded at. The other readers keep the last entry, as before.
+     * :1033-1053} at {@code a8202cd7f3}), and 9 is the lowest version a body with these fields is
+     * decoded at. The other readers read every entry, as before: of two votes they keep the last,
+     * of two terms of one cold credential both.
      */
     DuplicateKeyPolicy duplicateKeys() {
       return verdict ? DuplicateKeyPolicy.REJECT : DuplicateKeyPolicy.ALLOW;
@@ -677,13 +679,22 @@ public final class Governance {
               removed.add(cold);
             });
         List<CommitteeMember> added = new ArrayList<>();
-        forEachMapEntry(
+        // Map (Credential ColdCommitteeRole) EpochNo (Procedures.hs:888-897), read by DecCBOR of a
+        // Map (:943, and :965-970 from decoder version 12; DecCBOR.hs:473-474, decodeMap), the
+        // same decodeMapByKey as the maps of voting_procedures: a cold credential written twice
+        // fails the decode, its second term does not join the first (Rules#duplicateKeys). The key
+        // is the decoded credential, the kind and the hash (Credential.hs:98-101).
+        StrictCborReader.forEachKeyedEntry(
             r,
-            () -> {
-              Credential c = readCredential(r);
-              // => epoch: a Word64, negative here when ≥ 2^63 (see CommitteeMember)
-              added.add(new CommitteeMember(c, r.readUInt()));
-            });
+            () -> readCredential(r),
+            rules.duplicateKeys(),
+            cold ->
+                new TxFieldRefused(
+                    "update_committee adds the cold credential "
+                        + cold
+                        + " twice (a Conway map enforces no duplicate keys)"),
+            // => epoch: a Word64, negative here when ≥ 2^63 (see CommitteeMember)
+            cold -> added.add(new CommitteeMember(cold, r.readUInt())));
         UnitInterval quorum = readUnitInterval(r, rules);
         read += 4;
         action = new GovAction.UpdateCommittee(prev, removed, added, quorum);
