@@ -262,6 +262,9 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   // Live resources retained so close() can tear down and join the complete responder tree.
   private final Set<Mux> activeMuxes = ConcurrentHashMap.newKeySet();
   private final Set<Socket> activeSockets = ConcurrentHashMap.newKeySet();
+  // Sockets that hold a connection slot but whose mux is not registered yet (PROXY header read,
+  // mux construction). shedExcess must close these too, or it under-sheds in that window.
+  private final Set<Socket> preMuxSockets = ConcurrentHashMap.newKeySet();
   private final Set<Thread> connectionTasks = ConcurrentHashMap.newKeySet();
   private static final ThreadLocal<Boolean> RESPONDER_TASK = ThreadLocal.withInitial(() -> false);
   private final Object lifecycleLock = new Object();
@@ -961,6 +964,15 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       mux.close();
       closed++;
     }
+    // Connections that hold a slot but have not registered a mux yet: closing the socket ends
+    // serve(), whose finally releases the slot.
+    for (Socket socket : preMuxSockets) {
+      if (closed >= toClose) {
+        break;
+      }
+      closeQuietly(socket);
+      closed++;
+    }
     return closed;
   }
 
@@ -1064,6 +1076,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                     serve(socket);
                   } finally {
                     activeSockets.remove(socket);
+                    preMuxSockets.remove(socket);
                     connectionTasks.remove(Thread.currentThread());
                   }
                 });
@@ -1075,6 +1088,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         return;
       }
       activeSockets.add(socket);
+      preMuxSockets.add(socket);
       connectionTasks.add(task);
       task.start();
     }
@@ -1283,6 +1297,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       // every tracked mux, so either it sees ours (and closes it) or we see running==false here
       // (and the finally closes it) — the connection is never left serving after shutdown.
       activeMuxes.add(mux);
+      preMuxSockets.remove(socket); // add first: a concurrent shed sees the connection in one set
       if (!running) {
         return; // close() raced us; serve()'s finally unregisters + closes this mux
       }
