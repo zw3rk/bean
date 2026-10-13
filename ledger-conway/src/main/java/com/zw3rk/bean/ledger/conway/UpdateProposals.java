@@ -92,6 +92,18 @@ public final class UpdateProposals {
   /** Transaction-body map key for the pre-Conway {@code update} field. */
   private static final int UPDATE_KEY = 6;
 
+  /**
+   * The highest decoder version a body with an {@code update} is read at: the {@code eraProtVerLow}
+   * of Babbage (Shelley 2, Allegra 3, Mary 4, Alonzo 5, Babbage 7; {@code
+   * libs/cardano-ledger-core/internal/Cardano/Ledger/Internal/Definition/Era.hs:95-125} at {@code
+   * a8202cd7f3}). The rules it selects here are the same for all five: below version 12 a typed
+   * byte string is a definite one.
+   */
+  private static final int PRE_CONWAY_DECODER_VERSION = 7;
+
+  /** The size of a {@code KeyHash}: a {@code Hash ADDRHASH}, Blake2b-224. */
+  private static final int KEY_HASH_BYTES = 28;
+
   private UpdateProposals() {}
 
   // ---- model ---------------------------------------------------------------------------------
@@ -281,6 +293,15 @@ public final class UpdateProposals {
    * Decode the {@code update = [proposed_protocol_parameter_updates, epoch]} value (the reader sits
    * on the 2-element array). Each proposal's {@code protocol_param_update} is captured verbatim
    * (for the byte-exact whole-value tally) and then decoded into its field map.
+   *
+   * <p>A proposal's key is a {@code KeyHash GenesisRole} ({@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/PParams.hs:270-271} at {@code a8202cd7f3}): a
+   * definite byte string of exactly 28 bytes ({@code Keys/Internal.hs:132-136}; {@code
+   * Decoding/DecCBOR.hs:547-553}, {@code Decoding/Decoder.hs:358-363}). Any other key fails the
+   * decode of the transaction. This is the length of the key only: that it is one of the genesis
+   * keys ({@code Shelley/Rules/Ppup.hs:163-168}) and that its delegate signed the transaction
+   * ({@code Shelley/UTxO.hs:188-201}) is not decided here, and {@link PreConwayUpdateState} does
+   * not decide it either.
    */
   private static Update decodeUpdate(CborReader r) {
     r.readArrayHeader(); // [ proposals, epoch ]
@@ -288,7 +309,9 @@ public final class UpdateProposals {
     boolean indefinite = m < 0;
     Map<String, ParamsUpdate> byKey = new LinkedHashMap<>();
     for (long j = 0; indefinite ? !r.tryReadBreak() : j < m; j++) {
-      byte[] genesisKeyHash = CborSegments.bytes(r.readByteString());
+      byte[] genesisKeyHash =
+          new StrictCborReader(r)
+              .readFixedBytes(KEY_HASH_BYTES, PRE_CONWAY_DECODER_VERSION, "genesis key hash");
       byte[] whole = CborSegments.bytes(r.readRawItem()); // verbatim protocol_param_update
       byKey.put(HEX.formatHex(genesisKeyHash), decodeParamsUpdate(whole));
     }
