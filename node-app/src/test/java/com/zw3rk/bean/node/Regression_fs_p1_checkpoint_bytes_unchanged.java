@@ -63,6 +63,15 @@ import org.junit.jupiter.api.io.TempDir;
  * format 4 from there on. For this fixture, whose tracker is given no DRep expiry, a format-4 blob
  * is the format-3 blob with the array header 11 to 12, the version 3 to 4 and one trailing CBOR
  * null; nothing else moved, and the four ledger-state hashes are the ones of {@code d9b141543}.
+ *
+ * <p>Batch b096 (2026-10-13, N4) re-took one ledger-state hash, the one at A. This fixture gives
+ * the registered DReps d1 and d2 to the governance tracker only: σ's own record of registrations
+ * holds d4 and d5, which it folded. At major 9 σ adds a staker to a DRep's set only when it holds
+ * that DRep as registered (cardano-ledger {@code a8202cd7f3} {@code Conway/Rules/Deleg.hs:366-368},
+ * {@code Map.adjust} on {@code vsDReps}), so s1 is no longer in a set for d2 at A. The blob at A is
+ * the one of {@code d9b141543} with the delegator map's header 2 to 1 and its entry d2 → {s1}
+ * removed, 65 bytes; nothing else moved. The major-10 migration rebuilds that set from the account
+ * pointer, and the ledger-state hashes at B, C and D are the ones of {@code d9b141543}.
  */
 final class Regression_fs_p1_checkpoint_bytes_unchanged {
 
@@ -70,11 +79,11 @@ final class Regression_fs_p1_checkpoint_bytes_unchanged {
 
   /**
    * The four points, with the hashes of the two checkpoints: the ledger state as written at {@code
-   * d9b141543}, the governance state in format 4 (see the class comment).
+   * d9b141543} except at A, the governance state in format 4 (see the class comment).
    */
   private static final String EXPECTED =
       """
-      A major 9, four blocks: governance=af32c036b32fa68ec39533c90eb01eccc2b0555094016c4ff283974d100a91b0 ledger=45de32a1edb71c253658e618f04b82da06c007fe6ba6dfb6c66bf3803219de12
+      A major 9, four blocks: governance=af32c036b32fa68ec39533c90eb01eccc2b0555094016c4ff283974d100a91b0 ledger=c56359a818ab5e7f44140e331f0a21e0aa0c9e6ca569aa8d4335a9a7c3a45582
       B after the major-10 migration: governance=b0a2bd348579f46d120a4d728da826dd1028ba6f93e1e383ccdb2aaff3fdb151 ledger=45de32a1edb71c253658e618f04b82da06c007fe6ba6dfb6c66bf3803219de12
       C three more blocks, then rolled back two: governance=58aa715516974209ab7bbba9104624213f8713c5d1ffa650a47fa4d161fb36f6 ledger=aba19f96f4e4b261f8c15f6a7f647deff6eee31526d2f2c6ecb4726beb0e72f8
       D another branch from there: governance=8a614a9d5ad5a6e17625ddb1fdef1baf303182e67ae7db65fb9fd758225b3b05 ledger=58d0ced633a78a49308472652554e6026be4a65ef481f1a4fe6dcf5d98f44eb1

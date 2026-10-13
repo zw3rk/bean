@@ -208,7 +208,13 @@ public final class LedgerState implements RewardAccountView {
    */
   private final Map<Credential, Set<Credential>> drepDelegators = new HashMap<>();
 
-  /** Reverse of {@link #drepDelegators}, so a move or a stake deregistration is O(1). */
+  /**
+   * Stake credential → the credentialed DRep its account points at, so a move or a stake
+   * deregistration is O(1). Not always the reverse of {@link #drepDelegators}: in the bootstrap
+   * phase an account may point at a DRep that was not registered when it delegated, and is then in
+   * no set ({@link #moveDRepDelegator}). Not a checkpoint field. {@link #restore} rebuilds it from
+   * the sets, so such a pointer does not survive a restart.
+   */
   private final Map<Credential, Credential> stakeDRep = new HashMap<>();
 
   /**
@@ -517,6 +523,8 @@ public final class LedgerState implements RewardAccountView {
    * #reapRetiredPools}). MIR is a pre-Conway effect (tag 6), always empty on the live Conway path.
    */
   public void applyStakeCerts(StakeDelegationCerts.TxStakeCerts certs) {
+    // N4: taken before the deposit record below folds this transaction's reg_drep / unreg_drep.
+    Map<Credential, Boolean> drepRegistered = drepRegistrationsBefore(certs);
     for (StakeDelegationCerts.StakeCert cert : certs.ordered()) {
       switch (cert) {
         case StakeDelegationCerts.StakeRegistration reg -> {
@@ -571,15 +579,51 @@ public final class LedgerState implements RewardAccountView {
     // WS11: drepDelegs, in wire order. Upstream clearDRepDelegations (GovCert.hs:246-254) drops the
     // set on unreg_drep; a vote-delegation moves one stake credential; a stake deregistration
     // removes it. Folded from delegatorChanges rather than `ordered` so the relative order of a
-    // vote-deleg and an unreg_drep is the certificate order.
+    // vote-deleg and an unreg_drep is the certificate order. N4: a reg_drep is in that order too,
+    // so a vote-deleg sees its target registered exactly when an earlier certificate, or an
+    // earlier transaction, registered it. The deposit record above cannot answer that: it already
+    // holds the whole transaction.
     for (StakeDelegationCerts.DRepDelegatorChange change : certs.delegatorChanges()) {
       switch (change) {
         case StakeDelegationCerts.DRepDelegatorChange.Move m ->
-            moveDRepDelegator(m.staker(), m.drep());
-        case StakeDelegationCerts.DRepDelegatorChange.DropDRep d -> dropDRepDelegators(d.drep());
+            moveDRepDelegator(
+                m.staker(),
+                m.drep(),
+                m.drep() != null
+                    && drepRegistered.getOrDefault(m.drep(), drepDeposits.containsKey(m.drep())));
+        case StakeDelegationCerts.DRepDelegatorChange.RegisterDRep r ->
+            drepRegistered.put(r.drep(), true);
+        case StakeDelegationCerts.DRepDelegatorChange.DropDRep d -> {
+          dropDRepDelegators(d.drep());
+          drepRegistered.put(d.drep(), false);
+        }
         case StakeDelegationCerts.DRepDelegatorChange.DropStake d -> dropStakeDelegator(d.staker());
       }
     }
+  }
+
+  /**
+   * For each DRep this transaction registers or unregisters: whether it was registered before the
+   * transaction. The deposit record ({@link #drepDeposits}) is membership of upstream's {@code
+   * vsDReps}: only {@code reg_drep} inserts a key ({@code Conway/Rules/GovCert.hs:233}) and only
+   * {@code unreg_drep} deletes one ({@code :245}). A DRep the transaction does not touch is read
+   * from the record directly.
+   */
+  private Map<Credential, Boolean> drepRegistrationsBefore(
+      StakeDelegationCerts.TxStakeCerts certs) {
+    Map<Credential, Boolean> before = new HashMap<>();
+    for (StakeDelegationCerts.DRepDelegatorChange change : certs.delegatorChanges()) {
+      Credential drep =
+          switch (change) {
+            case StakeDelegationCerts.DRepDelegatorChange.RegisterDRep r -> r.drep();
+            case StakeDelegationCerts.DRepDelegatorChange.DropDRep d -> d.drep();
+            default -> null;
+          };
+      if (drep != null) {
+        before.putIfAbsent(drep, drepDeposits.containsKey(drep));
+      }
+    }
+    return before;
   }
 
   /**
@@ -693,31 +737,48 @@ public final class LedgerState implements RewardAccountView {
     }
   }
 
-  private void moveDRepDelegator(Credential staker, Credential drep) {
+  /**
+   * One vote delegation. {@code drepRegistered}: whether the credentialed target is registered
+   * where this certificate stands. Upstream inserts with {@code Map.adjust} on {@code vsDReps}
+   * ({@code Conway/Rules/Deleg.hs:366-368}): {@code drepDelegs} is a field of a registered DRep's
+   * state, so a target that is not registered has no set to join, and the account's own pointer is
+   * set all the same ({@code :377-379}). Only the bootstrap phase can meet such a target. From
+   * major 10 the rule refuses the delegation ({@code :223-229}), so there the flag is not read, and
+   * a state that does not know its registrations (a checkpoint older than v9) still moves.
+   */
+  private void moveDRepDelegator(Credential staker, Credential drep, boolean drepRegistered) {
     Credential priorDrep = stakeDRep.get(staker);
+    boolean priorMember = isDRepDelegator(priorDrep, staker);
     boolean priorCleared = clearedDrepDelegation.contains(staker);
-    recordUndo(() -> restoreDRepDelegator(staker, priorDrep, priorCleared));
+    recordUndo(() -> restoreDRepDelegator(staker, priorDrep, priorMember, priorCleared));
     clearedDrepDelegation.remove(staker);
+    boolean bootstrap = drepDelegationMajor < VoteDelegationState.POST_BOOTSTRAP_MAJOR;
     // PV9 credentialed re-delegation inserts only. Abstain, a first delegation, and PV10+ move.
-    boolean keepOld =
-        drepDelegationMajor < VoteDelegationState.POST_BOOTSTRAP_MAJOR
-            && priorDrep != null
-            && drep != null;
+    boolean keepOld = bootstrap && priorDrep != null && drep != null;
     if (!keepOld) {
       detachDRepDelegator(staker);
     }
     if (drep != null) {
-      drepDelegators.computeIfAbsent(drep, k -> new HashSet<>()).add(staker);
+      if (!bootstrap || drepRegistered) {
+        drepDelegators.computeIfAbsent(drep, k -> new HashSet<>()).add(staker);
+      }
       stakeDRep.put(staker, drep);
     }
   }
 
   private void dropStakeDelegator(Credential staker) {
     Credential priorDrep = stakeDRep.get(staker);
+    boolean priorMember = isDRepDelegator(priorDrep, staker);
     boolean priorCleared = clearedDrepDelegation.contains(staker);
-    recordUndo(() -> restoreDRepDelegator(staker, priorDrep, priorCleared));
+    recordUndo(() -> restoreDRepDelegator(staker, priorDrep, priorMember, priorCleared));
     detachDRepDelegator(staker);
     clearedDrepDelegation.add(staker);
+  }
+
+  /** Whether {@code staker} is in {@code drep}'s set. False for a null DRep. */
+  private boolean isDRepDelegator(Credential drep, Credential staker) {
+    Set<Credential> members = drep == null ? null : drepDelegators.get(drep);
+    return members != null && members.contains(staker);
   }
 
   private void dropDRepDelegators(Credential drep) {
@@ -772,11 +833,19 @@ public final class LedgerState implements RewardAccountView {
     }
   }
 
-  private void restoreDRepDelegator(Credential staker, Credential priorDrep, boolean priorCleared) {
+  /**
+   * Undo of a move or a stake deregistration. {@code priorMember}: whether the staker was in {@code
+   * priorDrep}'s set. It was not when the pointer named a DRep that was unregistered at the
+   * delegation, and the undo must not put it there.
+   */
+  private void restoreDRepDelegator(
+      Credential staker, Credential priorDrep, boolean priorMember, boolean priorCleared) {
     detachDRepDelegator(staker);
     clearedDrepDelegation.remove(staker);
     if (priorDrep != null) {
-      drepDelegators.computeIfAbsent(priorDrep, k -> new HashSet<>()).add(staker);
+      if (priorMember) {
+        drepDelegators.computeIfAbsent(priorDrep, k -> new HashSet<>()).add(staker);
+      }
       stakeDRep.put(staker, priorDrep);
     }
     if (priorCleared) {
