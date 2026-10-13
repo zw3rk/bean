@@ -19,12 +19,17 @@ package com.zw3rk.bean.node.sync;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -77,5 +82,42 @@ final class HttpChunkSourceTest {
     HttpChunkSource src = new HttpChunkSource(base, 2, 5);
     assertThrows(
         UncheckedIOException.class, () -> src.fetchChunk(1), "404 must surface, not corrupt");
+  }
+
+  /**
+   * N23: a non-200 body must not be drained without bound. No Haskell rule: bean-only tooling (the
+   * node never fetches chunks over HTTP). A mirror answering 500 and streaming 128 MiB must be cut
+   * off after the status line is seen, not read to the end.
+   */
+  @Test
+  void aNon200BodyIsNotDrained() throws Exception {
+    final long total = 128L << 20;
+    AtomicLong written = new AtomicLong();
+    CountDownLatch done = new CountDownLatch(1);
+    server.createContext(
+        "/endless/",
+        ex -> {
+          try {
+            ex.sendResponseHeaders(500, 0); // chunked, length unknown
+            OutputStream out = ex.getResponseBody();
+            byte[] block = new byte[64 * 1024];
+            while (written.get() < total) {
+              out.write(block);
+              written.addAndGet(block.length);
+            }
+          } catch (IOException peerClosed) {
+            // the client hung up: expected once it stops reading
+          } finally {
+            done.countDown();
+            ex.close();
+          }
+        });
+    HttpChunkSource src =
+        new HttpChunkSource("http://127.0.0.1:" + server.getAddress().getPort() + "/endless", 1, 5);
+    assertThrows(UncheckedIOException.class, () -> src.fetchChunk(0));
+    assertTrue(done.await(30, TimeUnit.SECONDS), "the server stopped writing");
+    assertTrue(
+        written.get() < total / 2,
+        "the client stopped reading near the status line, server wrote " + written.get());
   }
 }

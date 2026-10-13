@@ -40,9 +40,10 @@ import java.time.Duration;
  */
 public final class HttpChunkSource implements ChunkSource {
 
-  /** AR4-09b: hard ceiling on a single downloaded chunk (generously above any real Mithril chunk). */
+  /**
+   * AR4-09b: hard ceiling on a single downloaded chunk (generously above any real Mithril chunk).
+   */
   private static final int MAX_CHUNK_BYTES = 256 * 1024 * 1024;
-
 
   private final HttpClient http =
       HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
@@ -75,21 +76,23 @@ public final class HttpChunkSource implements ChunkSource {
     try {
       // AR4-09b: cap the download. ofByteArray() buffers whatever a mirror returns with no ceiling
       // ("untrusted plumbing", this class's own javadoc). A Mithril immutable-DB chunk is bounded;
-      // MAX_CHUNK_BYTES is a generous ceiling above any real chunk, so an honest fetch is unaffected
+      // MAX_CHUNK_BYTES is a generous ceiling above any real chunk, so an honest fetch is
+      // unaffected
       // but a hostile/broken mirror cannot drive unbounded heap. Reject a declared Content-Length
       // over the cap up front, and enforce it again while reading (a lying length).
       HttpResponse<java.io.InputStream> resp =
           http.send(req, HttpResponse.BodyHandlers.ofInputStream());
       if (resp.statusCode() != 200) {
-        try (java.io.InputStream drain = resp.body()) {
-          drain.readAllBytes(); // free the connection
+        // N23: never drain an error body (the cap below applies to 200 only): closing cancels the
+        // subscription and drops the connection, so a mirror cannot make us read without bound.
+        try {
+          resp.body().close();
         } catch (IOException ignored) {
-          // best-effort drain
+          // best-effort close
         }
         throw new IOException("chunk " + index + " HTTP " + resp.statusCode() + " from " + url);
       }
-      long declared =
-          resp.headers().firstValueAsLong("content-length").orElse(-1L);
+      long declared = resp.headers().firstValueAsLong("content-length").orElse(-1L);
       if (declared > MAX_CHUNK_BYTES) {
         throw new IOException(
             "chunk " + index + " declares " + declared + " bytes > cap " + MAX_CHUNK_BYTES);
@@ -97,7 +100,8 @@ public final class HttpChunkSource implements ChunkSource {
       try (java.io.InputStream in = resp.body()) {
         byte[] body = in.readNBytes(MAX_CHUNK_BYTES + 1);
         if (body.length > MAX_CHUNK_BYTES) {
-          throw new IOException("chunk " + index + " exceeded the " + MAX_CHUNK_BYTES + "-byte cap");
+          throw new IOException(
+              "chunk " + index + " exceeded the " + MAX_CHUNK_BYTES + "-byte cap");
         }
         return body;
       }
