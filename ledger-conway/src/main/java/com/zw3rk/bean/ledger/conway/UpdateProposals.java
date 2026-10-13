@@ -365,8 +365,12 @@ public final class UpdateProposals {
         long value = r.readUInt();
         yield new ParamValue.Uint(value, r.copyBytes(start, r.position()));
       }
-      case RATIONAL -> {
+      case NONNEGATIVE_INTERVAL -> {
         Ratio ratio = readRational(r);
+        yield new ParamValue.Rational(ratio, r.copyBytes(start, r.position()));
+      }
+      case UNIT_INTERVAL -> {
+        Ratio ratio = readUnitInterval(r);
         yield new ParamValue.Rational(ratio, r.copyBytes(start, r.position()));
       }
       case PROTOCOL_VERSION -> {
@@ -616,8 +620,9 @@ public final class UpdateProposals {
    * then requires both reduced terms within {@code Word64} ({@code fromRationalBoundedRatio},
    * {@code BaseTypes.hs:349-361}), which refuses a negative ratio and a bignum that does not
    * reduce. Two unsigned terms always pass that check, so it refuses nothing this reader accepted
-   * before it read signed terms. The upper bound of the interval itself (1 for {@code rho}, {@code
-   * tau} and {@code d}) is not checked here.
+   * before it read signed terms. With the sign it is the whole of a {@code NonNegativeInterval},
+   * {@code [0 % 1, maxBound % 1]} ({@code BaseTypes.hs:484-486}): {@code a0} and the two prices.
+   * The upper bound of a {@code UnitInterval} is {@link #readUnitInterval}'s.
    *
    * <p>The list is {@code decodeCollectionWithLen decodeListLenOrIndef}: a definite list or an
    * indefinite one up to its break, and in either form exactly two terms ({@code
@@ -652,6 +657,36 @@ public final class UpdateProposals {
   }
 
   /**
+   * A {@code UnitInterval}: the bounded ratio of {@link #readRational} that is at most one. {@code
+   * rho}, {@code tau} and {@code d} (keys 10, 11 and 12) are {@code UnitInterval}s in every era
+   * that has them ({@code eras/shelley/impl/src/Cardano/Ledger/Shelley/PParams.hs:119-123}, {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PParams.hs:248-252}, {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/PParams.hs:112-114} at {@code a8202cd7f3}). {@code
+   * boundRational} keeps a ratio only within {@code [minBound, maxBound]} of its interval ({@code
+   * fromRatioBoundedRatio}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:366-379}), which for a {@code
+   * UnitInterval} is {@code [0 % 1, 1 % 1]} ({@code :559-561}), and a ratio it does not keep fails
+   * the decode of the transaction ({@code :386-403}), so it is refused here. The lower bound is
+   * {@link #readRational}'s, which refuses a negative ratio.
+   *
+   * <p>The same at {@code cardano-ledger-conway-1.22.1.0} ({@code BaseTypes.hs:350-363, :524-526,
+   * :370-393}; {@code Shelley/PParams.hs:118-122}, {@code Alonzo/PParams.hs:250-254}, {@code
+   * Babbage/PParams.hs:111-113}).
+   */
+  private static Ratio readUnitInterval(CborReader r) {
+    Ratio ratio = readRational(r);
+    if (ratio.numerator().compareTo(ratio.denominator()) > 0) {
+      throw new CborException(
+          "ratio "
+              + ratio.numerator()
+              + "/"
+              + ratio.denominator()
+              + " is above one, the upper bound of a unit interval");
+    }
+    return ratio;
+  }
+
+  /**
    * One term of a ratio as cborg's {@code decodeInteger} reads it: an unsigned or a negative
    * integer of any width, or a bignum, which is the one-byte tag head {@code 0xC2} (the value) or
    * {@code 0xC3} ({@code -1 -} the value) over a definite byte string ({@code tryConsumeInteger}
@@ -678,7 +713,8 @@ public final class UpdateProposals {
   /** The CBOR-type class of a {@code protocol_param_update} value, keyed by its integer index. */
   private enum Kind {
     UINT,
-    RATIONAL,
+    NONNEGATIVE_INTERVAL,
+    UNIT_INTERVAL,
     PROTOCOL_VERSION,
     NONCE,
     COST_MODELS,
@@ -699,7 +735,8 @@ public final class UpdateProposals {
       // 7 eMax, 8 nOpt, 15 minUTxOValue, 16 minPoolCost, 17 coinsPerUTxO(Word|Byte),
       // 22 maxValueSize, 23 collateralPct, 24 maxCollateralInputs — all uint.
       case 0, 1, 2, 3, 4, 5, 6, 7, 8, 15, 16, 17, 22, 23, 24 -> Kind.UINT;
-      case 9, 10, 11, 12 -> Kind.RATIONAL; // a0, rho, tau, d
+      case 9 -> Kind.NONNEGATIVE_INTERVAL; // a0
+      case 10, 11, 12 -> Kind.UNIT_INTERVAL; // rho, tau, d
       case 13 -> Kind.NONCE; // extra_entropy
       case 14 -> Kind.PROTOCOL_VERSION;
       case 18 -> Kind.COST_MODELS;
