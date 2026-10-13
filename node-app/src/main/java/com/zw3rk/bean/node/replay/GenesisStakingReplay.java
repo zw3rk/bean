@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.replay;
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
+import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
@@ -828,13 +829,39 @@ public final class GenesisStakingReplay {
     // terms + threshold, so the committee stays current across the replay. Without it the genesis
     // committee expires at its term-end and no later committee-gated action (ParameterChange /
     // HardForkInitiation) can be ratified — the post-bootstrap enactment gap.
+    List<GovAction> enacted = new ArrayList<>();
     for (GovActionId id : outcome.enactedIds()) {
-      governance
-          .govState()
-          .proposal(id)
-          .map(p -> p.action())
-          .ifPresent(this::foldIfUpdateCommittee);
+      governance.govState().proposal(id).map(p -> p.action()).ifPresent(enacted::add);
     }
+    enacted.forEach(this::foldIfUpdateCommittee);
+    payEnactedTreasuryWithdrawals(enacted);
+  }
+
+  /**
+   * Pay the {@code TreasuryWithdrawals} among the actions enacted at this boundary: each registered
+   * account is credited and the treasury is debited by exactly what was credited; a withdrawal to
+   * an unregistered account stays in the treasury. Upstream accumulates them as {@code
+   * ensWithdrawals} (keyed by credential, amounts summed, {@code Conway/Rules/Enact.hs:97-103}) and
+   * {@code applyEnactedWithdrawals} pays them in EPOCH ({@code Conway/Rules/Epoch.hs:213-246}, call
+   * at {@code :304} at {@code a8202cd7f3}; {@code :307} at conway-1.22.1.0), after SNAP and
+   * POOLREAP, which is where this replay runs enactment. Package-visible as a test seam.
+   */
+  void payEnactedTreasuryWithdrawals(List<GovAction> enacted) {
+    Map<Credential, Long> withdrawals = new HashMap<>();
+    for (GovAction action : enacted) {
+      if (!(action instanceof GovAction.TreasuryWithdrawals tw)) {
+        continue;
+      }
+      int n = Math.min(tw.rewardAccounts().size(), tw.coins().size());
+      for (int i = 0; i < n; i++) {
+        Credential c = Addresses.rewardAccountCredential(tw.rewardAccounts().get(i));
+        Long coin = tw.coins().get(i);
+        if (c != null && coin != null && coin > 0) {
+          withdrawals.merge(c, coin, Math::addExact);
+        }
+      }
+    }
+    ledgerState.applyEnactedWithdrawals(withdrawals);
   }
 
   /**
