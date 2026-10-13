@@ -41,6 +41,10 @@ import java.util.TreeSet;
  *   D unique 28-byte policy ids (pointed at by B)
  *   E unique asset-name bytes  (pointed at by C; lengths by offset-differencing)
  * </pre>
+ *
+ * <p>Every offset in B and C must point past regions A-C and stay inside the rep, a name is at most
+ * 32 bytes, and an asset id is written once (see {@link #decodeRep}). A rep that breaks one of
+ * these is refused with {@link IllegalStateException}.
  */
 public final class MaryCompactValue {
 
@@ -55,6 +59,7 @@ public final class MaryCompactValue {
       ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.nativeOrder());
 
   private static final int POLICY_ID_BYTES = 28; // Blake2b-224 script hash
+  private static final int ASSET_NAME_MAX_BYTES = 32; // DecCBOR AssetName, Mary/Value.hs:126-135
 
   private static final BigInteger TWO_POW_64 = BigInteger.ONE.shiftLeft(64);
 
@@ -88,29 +93,85 @@ public final class MaryCompactValue {
 
   /**
    * Decode the {@code rep} blob's {@code n} {@code (policyId, assetName, quantity)} entries into an
-   * asset bundle.
+   * asset bundle. The caller has checked that regions A-C fit the rep ({@code 12n <= repLen}), as
+   * {@link #decodeValue} does.
+   *
+   * <p>The bounds are the writer's, cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs}, function {@code to} ({@code :591-711}):
+   *
+   * <ul>
+   *   <li>a policy offset is {@code 12n + 28k}, inside region D ({@code pidOffsetMap}, {@code
+   *       :676-683}), so its 28 bytes start at or after {@code 12n} and end inside the rep;
+   *   <li>a name offset is the start of region E plus the lengths of the names before it ({@code
+   *       assetNameOffsetMap}, {@code :695-700}), so it lies in {@code [12n, repLen]}; the empty
+   *       name points at the rep end ({@code repSize}, {@code :707});
+   *   <li>a name is at most 32 bytes ({@code DecCBOR AssetName}, {@code :126-135});
+   *   <li>the triples come from the nested map ({@code gettriples}, {@code :665}, {@code
+   *       :932-940}), so an asset id appears once.
+   * </ul>
+   *
+   * <p>The Haskell reader {@code from} ({@code :741-796}) does not check them: it "assume[s]" an
+   * offset points into region D or E ({@code :581}, {@code :587-588}) and adds the quantities of a
+   * repeated triple ({@code valueFromList}, {@code :912-916}). Trusting the rep the same way turns
+   * one that no writer produces into a live output: an asset id read from the quantity and offset
+   * words or from the bytes after the rep, or a summed quantity above {@code 2^64-1} (P13). Such a
+   * rep is refused here, as {@code LedgerSnapshotCodec.decodeAssets} refuses the same bytes.
+   * Regression: {@code Regression_p13_compact_value_offsets_and_repeated_rows}.
+   *
+   * @throws IllegalStateException if an offset leaves the rep's regions D and E, a name is longer
+   *     than 32 bytes, or an asset id is written twice
    */
   public static MultiAsset decodeRep(MemorySegment seg, long repBase, long repLen, int n) {
     if (n == 0) {
       return MultiAsset.EMPTY;
     }
+    // Regions A-C; D and E follow. decodeValue has checked that they fit the rep (12n <= repLen).
+    long headerBytes = 12L * n;
     // Asset-name lengths are not stored: a name runs from its offset to the next
     // distinct greater offset (or the rep end). Collect the boundary offsets.
     TreeSet<Long> boundaries = new TreeSet<>();
     boundaries.add(repLen); // the rep end terminates the last (and any empty) name
     for (int i = 0; i < n; i++) {
-      boundaries.add((long) u16(seg, repBase + 10L * n + 2L * i)); // region C
+      long nameOff = u16(seg, repBase + 10L * n + 2L * i); // region C
+      if (nameOff < headerBytes || nameOff > repLen) {
+        throw new IllegalStateException(
+            "CompactValue asset-name offset "
+                + nameOff
+                + " is outside ["
+                + headerBytes
+                + ", "
+                + repLen
+                + "] of its rep");
+      }
+      boundaries.add(nameOff);
     }
     Map<AssetId, BigInteger> quantities = new HashMap<>();
     for (int i = 0; i < n; i++) {
       BigInteger quantity = unsignedWord64(seg.get(LONG_NATIVE, repBase + 8L * i)); // region A
       long policyOff = u16(seg, repBase + 8L * n + 2L * i); // region B
       long nameOff = u16(seg, repBase + 10L * n + 2L * i); // region C
+      if (policyOff < headerBytes || policyOff > repLen - POLICY_ID_BYTES) {
+        throw new IllegalStateException(
+            "CompactValue policy-id offset "
+                + policyOff
+                + " is outside ["
+                + headerBytes
+                + ", "
+                + (repLen - POLICY_ID_BYTES)
+                + "] of its rep");
+      }
       byte[] policyId = slice(seg, repBase + policyOff, POLICY_ID_BYTES);
       Long next = boundaries.higher(nameOff); // next distinct offset, else null
       int nameLen = (int) ((next == null ? repLen : next) - nameOff);
+      if (nameLen > ASSET_NAME_MAX_BYTES) {
+        throw new IllegalStateException(
+            "CompactValue asset name of " + nameLen + " bytes exceeds " + ASSET_NAME_MAX_BYTES);
+      }
       byte[] assetName = slice(seg, repBase + nameOff, nameLen);
-      quantities.merge(new AssetId(policyId, assetName), quantity, BigInteger::add);
+      AssetId assetId = new AssetId(policyId, assetName);
+      if (quantities.putIfAbsent(assetId, quantity) != null) {
+        throw new IllegalStateException("CompactValue rep writes asset " + assetId + " twice");
+      }
     }
     return new MultiAsset(quantities);
   }
