@@ -121,7 +121,7 @@ final class TxAuxDataGrammar {
               + " scripts] reads its break before its fields (RecD)");
     }
     metadata(r, src);
-    nativeScripts(r, src, version);
+    nativeScripts(r, version);
     if (n < 0 && !headerFirst && !r.tryReadBreak()) {
       throw new CborException("excess terms in the auxiliary_data record");
     }
@@ -147,15 +147,15 @@ final class TxAuxDataGrammar {
       seen[(int) key] = true;
       switch ((int) key) {
         case 0 -> metadata(r, src);
-        case 1 -> nativeScripts(r, src, version);
+        case 1 -> nativeScripts(r, version);
         case 5 -> {
           if (version < TxEnvelope.DIJKSTRA_DECODER_VERSION) {
             throw new CborException(
                 "PlutusV4 is not supported until major protocol version 12 (guardPlutus)");
           }
-          plutusScripts(r, src, version);
+          plutusScripts(r, version);
         }
-        default -> plutusScripts(r, src, version); // V1 (>= 5), V2 (>= 7), V3 (>= 9)
+        default -> plutusScripts(r, version); // V1 (>= 5), V2 (>= 7), V3 (>= 9)
       }
     }
   }
@@ -283,10 +283,10 @@ final class TxAuxDataGrammar {
   }
 
   /** A list (definite or indefinite) of Plutus script byte strings. */
-  private static void plutusScripts(CborReader r, byte[] src, int version) {
+  private static void plutusScripts(CborReader r, int version) {
     long n = r.readArrayHeader();
     for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
-      bytes(r, src, version, "a Plutus script");
+      bytes(r, version, "a Plutus script");
     }
   }
 
@@ -295,9 +295,13 @@ final class TxAuxDataGrammar {
    * LIST} frame counts the scripts left ({@code < 0}: indefinite); a {@code CLOSE} frame checks the
    * record a nested script list belongs to once that list ends ({@code decodeRecordSum}: a definite
    * header must equal the record size, an indefinite one must end on the break).
+   *
+   * <p>Package-visible: the transaction-part walk reads the scripts of a block's auxiliary data
+   * through it ({@link TxPartGrammar}), so the rule is the same on the wire and in a block. It
+   * reads {@code r} only, at any offset.
    */
-  private static void nativeScripts(CborReader r, byte[] src, int version) {
-    scripts(r, src, version, r.readArrayHeader());
+  static void nativeScripts(CborReader r, int version) {
+    scripts(r, version, r.readArrayHeader());
   }
 
   /**
@@ -320,10 +324,10 @@ final class TxAuxDataGrammar {
     long declared = r.readArrayHeader();
     long type = word(r, "script type");
     if (type == 0) {
-      scripts(r, payload, version, 1);
+      scripts(r, version, 1);
     } else if ((type >= 1 && type <= 3)
         || (type == 4 && version >= TxEnvelope.DIJKSTRA_DECODER_VERSION)) {
-      bytes(r, payload, version, "a Plutus script");
+      bytes(r, version, "a Plutus script");
     } else {
       throw new CborException("unknown script type " + Long.toUnsignedString(type));
     }
@@ -333,7 +337,7 @@ final class TxAuxDataGrammar {
     }
   }
 
-  private static void scripts(CborReader r, byte[] src, int version, long count) {
+  private static void scripts(CborReader r, int version, long count) {
     final long list = 0;
     final long close = 1;
     Deque<long[]> frames = new ArrayDeque<>();
@@ -355,7 +359,7 @@ final class TxAuxDataGrammar {
       long declared = r.readArrayHeader();
       long tag = word(r, "native script tag");
       if (tag == 0) { // RequireSignature keyhash
-        hash(r, src, version);
+        hash(r, version);
         closeRecord(r, declared, 2);
       } else if (tag == 1 || tag == 2) { // RequireAllOf / RequireAnyOf [scripts]
         frames.push(new long[] {close, declared, 2});
@@ -371,7 +375,7 @@ final class TxAuxDataGrammar {
         word(r, "native script slot");
         closeRecord(r, declared, 2);
       } else if (tag == 6 && version >= TxEnvelope.DIJKSTRA_DECODER_VERSION) {
-        credential(r, src, version); // Dijkstra RequireGuard
+        credential(r, version); // Dijkstra RequireGuard
         closeRecord(r, declared, 2);
       } else {
         throw new CborException("unknown native script tag " + Long.toUnsignedString(tag));
@@ -380,13 +384,13 @@ final class TxAuxDataGrammar {
   }
 
   /** {@code [0, keyhash] / [1, scripthash]} ({@code Credential.hs:336-343}, version 12). */
-  private static void credential(CborReader r, byte[] src, int version) {
+  private static void credential(CborReader r, int version) {
     long declared = r.readArrayHeader();
     long tag = word(r, "credential tag");
     if (tag != 0 && tag != 1) {
       throw new CborException("unknown credential tag " + Long.toUnsignedString(tag));
     }
-    hash(r, src, version);
+    hash(r, version);
     closeRecord(r, declared, 2);
   }
 
@@ -401,8 +405,8 @@ final class TxAuxDataGrammar {
   }
 
   /** A 28-byte hash. */
-  private static void hash(CborReader r, byte[] src, int version) {
-    if (bytes(r, src, version, "a hash") != HASH_BYTES) {
+  private static void hash(CborReader r, int version) {
+    if (bytes(r, version, "a hash") != HASH_BYTES) {
       throw new CborException("a key or script hash must be 28 bytes");
     }
   }
@@ -411,11 +415,11 @@ final class TxAuxDataGrammar {
    * A byte string: definite only before version 12 ({@code decodeBytesDefinite}); definite or
    * indefinite from 12 ({@code decodeBytesDefOrIndef}). Returns its length.
    */
-  private static long bytes(CborReader r, byte[] src, int version, String what) {
+  private static long bytes(CborReader r, int version, String what) {
     if (r.peekMajorType() != 2) {
       throw new CborException(what + " must be a byte string");
     }
-    if (version < TxEnvelope.DIJKSTRA_DECODER_VERSION && (src[(int) r.position()] & 0x1F) == 31) {
+    if (version < TxEnvelope.DIJKSTRA_DECODER_VERSION && r.atIndefiniteStringHead()) {
       throw new CborException(what + " must be a definite byte string before decoder version 12");
     }
     return r.readByteString().byteSize();

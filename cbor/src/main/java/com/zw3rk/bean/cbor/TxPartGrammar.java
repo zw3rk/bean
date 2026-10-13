@@ -129,6 +129,15 @@ import java.util.Map;
  * unsigned integer, a chunked string is refused below version 12, and native tag 6 and Plutus type
  * 4 exist from 12. A block holding a malformed reference script is refused as a block.
  *
+ * <h2>Auxiliary-data native scripts</h2>
+ *
+ * <p>The native scripts of an {@code auxiliary_data} item (the second field of the list form, key 1
+ * of the tag-259 map; in a block's auxiliary-data set and in a Dijkstra sub-transaction) are read
+ * as the era's native script record-sum, at the part's decoder version ({@link
+ * TxAuxDataGrammar#nativeScripts}; {@code Alonzo/TxAuxData.hs:245-252, :292-295}, {@code
+ * Allegra/Scripts.hs:235-245} at {@code a8202cd7f3}). A block holding a malformed one is refused as
+ * a block. Metadata and the Plutus script lists of the tag-259 map are not typed by the walk.
+ *
  * <h2>Protocol parameter updates</h2>
  *
  * <p>The {@code update} of a parameter-change action (a proposal, body key 20) is typed as {@code
@@ -996,11 +1005,15 @@ public final class TxPartGrammar {
 
     // ---- auxiliary_data -------------------------------------------------------------------
 
-    /** Only the list form {@code [metadata, scripts]} is a record (TxAuxData.hs:245-257). */
+    /**
+     * Only the list form {@code [metadata, scripts]} is a record (TxAuxData.hs:245-257). The native
+     * scripts of either form that holds them (the list's second field, key 1 of the tag-259 map)
+     * are typed, see {@link #nativeScripts}.
+     */
     private void auxiliaryData() {
       int major = r.peekMajorType();
       if (major == 4) {
-        record(2, this::metadatum, this::skip); // [metadata, native scripts]
+        record(2, this::metadatum, this::nativeScripts); // [metadata, native scripts]
       } else if (major == 5) {
         metadatum(); // Shelley metadata: decodeMetadatum reads chunked strings at every version
       } else if (major == 6) {
@@ -1011,15 +1024,38 @@ public final class TxPartGrammar {
         }
         long n = r.readMapHeader();
         for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
-          if (key() == 0) {
+          long key = key();
+          if (key == 0) {
             metadatum(); // metadata
+          } else if (key == 1) {
+            nativeScripts();
           } else {
-            typed(); // native scripts, Plutus script bytes
+            typed(); // Plutus script bytes
           }
         }
       } else {
         typed();
       }
+    }
+
+    /**
+     * The native scripts of an {@code auxiliary_data} item: a list, each element the era's native
+     * script record-sum, read as the block decoder reads it while it decodes the body ({@code
+     * auxDataMap <- decCBOR}, {@code Alonzo/BlockBody/Internal.hs:226-228} at {@code a8202cd7f3};
+     * {@code decodeStrictSeq decCBOR} over {@code Timelock}, {@code Alonzo/TxAuxData.hs:245-252,
+     * :292-295}, {@code Allegra/TxAuxData.hs:186-210}, {@code Allegra/Scripts.hs:235-245}). A key
+     * hash must be 28 bytes, a definite header must equal the record size and an indefinite one end
+     * on the break, an m-of-n count is an {@code Int}, a slot an unsigned integer, and tag 6 exists
+     * from decoder version 12 ({@link TxAuxDataGrammar#nativeScripts}). So a block, and a Dijkstra
+     * sub-transaction, that carries a malformed one is refused as a block, as a wire transaction
+     * already is ({@link TxEnvelope#read}). {@link #normalize} never refuses.
+     */
+    private void nativeScripts() {
+      if (any()) {
+        r.skipValue();
+        return;
+      }
+      TxAuxDataGrammar.nativeScripts(r, version);
     }
 
     /**
