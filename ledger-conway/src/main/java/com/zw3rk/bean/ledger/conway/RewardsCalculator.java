@@ -130,6 +130,7 @@ public final class RewardsCalculator {
     // totalStake ≤ 0 can make the intermediate maxPool exceed a long. Keeping the pot wide lets it
     // be
     // combined into the final per-credential reward before narrowing (task #54).
+    // Only the pools that made blocks have an entry: upstream's blockProducingPoolInfo.
     Map<String, BigInteger> poolPots = new HashMap<>(pools.size() * 2);
 
     // Leader rewards: one per pool, credited to the operator's reward account.
@@ -152,17 +153,23 @@ public final class RewardsCalculator {
       BigInteger pot = Rewards.poolPotExact(pp.pledge(), ownerStake, apparent, optimal);
       long leader =
           Rewards.leaderRewardExact(pot, pp.cost(), pp.margin(), stake, ownerStake, totalStake);
-      poolPots.put(poolId, pot);
       // The ledger processes every pool that produced blocks (mkPoolRewardInfo) and
       // credits its operator's reward account, even when the leader share floors to
       // zero (e.g. an unmet pledge gives pot = 0) — so the gate is "made blocks".
+      //
+      // The pot is kept under the same gate. A pool with no BlocksMade entry gets no
+      // PoolRewardInfo at all (mkPoolRewardInfo's `Nothing -> Left`, Shelley/Rewards.hs:351-355,
+      // taken before mkApparentPerformance), so its delegators are paid nothing either. Below
+      // d = 4/5 such a pool's pot is 0 anyway; at d >= 4/5 the apparent performance above is 1 for
+      // every pool with stake, and a pot kept here would be paid out to its members (P11).
       if (blocksByPool.getOrDefault(poolId, 0L) > 0) {
+        poolPots.put(poolId, pot);
         rewards.merge(pp.rewardAccount(), leader, Long::sum);
         poolRewards.merge(poolId, leader, Long::sum); // task #76: attribute the leader share
       }
     }
 
-    // Member rewards: each (non-owner) delegator of a pool that earned a pot.
+    // Member rewards: each (non-owner) delegator of a pool that made blocks.
     for (Map.Entry<Credential, Long> e : stakeDist.stake().entrySet()) {
       Credential cred = e.getKey();
       byte[] pool = stakeDist.delegations().get(cred);
@@ -174,9 +181,16 @@ public final class RewardsCalculator {
         continue; // owners earn leader rewards instead
       }
       String poolId = hex.formatHex(pool);
+      // Upstream's member pulser looks the pool up among the block-producing pools only
+      // (`poolRI <- VMap.lookup poolId fvPoolRewardInfo`, Shelley/RewardUpdate.hs:265, fed from
+      // blockProducingPoolInfo, LedgerState/PulsingReward.hs:160): no entry, no member reward.
+      BigInteger pot = poolPots.get(poolId);
+      if (pot == null) {
+        continue;
+      }
       long member =
           Rewards.memberRewardExact(
-              poolPots.getOrDefault(poolId, BigInteger.ZERO),
+              pot,
               pp.cost(),
               pp.margin(),
               e.getValue(),
