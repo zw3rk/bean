@@ -16,11 +16,13 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import java.lang.foreign.MemorySegment;
+import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -349,15 +351,67 @@ public final class UpdateProposals {
     };
   }
 
-  /** {@code #6.30([num, den])} (optional tag 30) → an exact {@link Ratio}. */
+  /** {@code maxBound :: Word64}, the bound of each reduced term of a bounded ratio. */
+  private static final BigInteger WORD64_MAX =
+      BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+
+  /**
+   * {@code #6.30([num, den])} (optional tag 30) → an exact {@link Ratio}.
+   *
+   * <p>The terms are integers, not unsigned integers: below decoder version 12 a bounded ratio is
+   * {@code Plain.decodeRationalWithTag}, whose terms are {@code decodeInteger} and whose value is
+   * {@code n % d}, reduced, the sign on the numerator ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Plain.hs:159-168} at {@code a8202cd7f3};
+   * {@code BaseTypes.hs:396-403, :417-428}). So {@code 30([-1, -2])} is 1/2. {@code boundRational}
+   * then requires both reduced terms within {@code Word64} ({@code fromRationalBoundedRatio},
+   * {@code BaseTypes.hs:349-361}), which refuses a negative ratio and a bignum that does not
+   * reduce. Two unsigned terms always pass that check, so it refuses nothing this reader accepted
+   * before it read signed terms. The upper bound of the interval itself (1 for {@code rho}, {@code
+   * tau} and {@code d}) is not checked here.
+   */
   private static Ratio readRational(CborReader r) {
     if (r.peekMajorType() == 6) {
       r.readTag(); // 30 (rational)
     }
     r.readArrayHeader(); // [numerator, denominator]
-    long numerator = r.readUInt();
-    long denominator = r.readUInt();
-    return Ratio.of(numerator, denominator);
+    BigInteger numerator = readInteger(r);
+    BigInteger denominator = readInteger(r);
+    Ratio ratio = new Ratio(numerator, denominator); // reduced; a zero denominator throws
+    if (ratio.numerator().signum() < 0
+        || ratio.numerator().compareTo(WORD64_MAX) > 0
+        || ratio.denominator().compareTo(WORD64_MAX) > 0) {
+      throw new CborException(
+          "ratio "
+              + ratio.numerator()
+              + "/"
+              + ratio.denominator()
+              + " has a reduced term outside Word64");
+    }
+    return ratio;
+  }
+
+  /**
+   * One term of a ratio as cborg's {@code decodeInteger} reads it: an unsigned or a negative
+   * integer of any width, or a bignum, which is the one-byte tag head {@code 0xC2} (the value) or
+   * {@code 0xC3} ({@code -1 -} the value) over a definite byte string ({@code tryConsumeInteger}
+   * knows no other tag head and {@code tryConsumeBytes} no chunked string, {@code
+   * Codec/CBOR/Read.hs:1758-1851, :1853-1885, :2667-2700} at cborg 0.2.10.0). The same rule as
+   * {@code PParamUpdateGrammar}'s ratio term below decoder version 12.
+   */
+  private static BigInteger readInteger(CborReader r) {
+    int major = r.peekMajorType();
+    if (major == 0 || major == 1) {
+      return r.readBigInteger();
+    }
+    int head = r.copyBytes(r.position(), r.position() + 1)[0] & 0xFF;
+    if (head == 0xC2 || head == 0xC3) {
+      r.readTag();
+      if (r.peekMajorType() == 2) {
+        BigInteger magnitude = new BigInteger(1, CborSegments.bytes(r.readByteStringDefinite()));
+        return head == 0xC2 ? magnitude : magnitude.negate().subtract(BigInteger.ONE);
+      }
+    }
+    throw new CborException("ratio term is not an integer");
   }
 
   /** The CBOR-type class of a {@code protocol_param_update} value, keyed by its integer index. */
