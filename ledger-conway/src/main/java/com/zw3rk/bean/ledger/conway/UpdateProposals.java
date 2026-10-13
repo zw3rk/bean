@@ -73,7 +73,8 @@ import java.util.TreeMap;
  * rho}/{@code tau}/{@code d} are {@code unit_interval}/{@code nonnegative_interval} ({@code
  * #6.30([num, den])}); {@code protocol_version} is {@code [major, minor]}; {@code extra_entropy} is
  * the {@code nonce} ({@code [0] // [1, bstr]}); and the structured values ({@code cost_models},
- * {@code ex_unit_prices}, {@code ex_units}) are captured verbatim rather than modelled here.
+ * {@code ex_unit_prices}, {@code ex_units}) are read by their types, so a value the Haskell decoder
+ * fails is refused, and then captured verbatim rather than modelled here.
  *
  * <p><b>Whole-value equality (task T5.4-C).</b> Every {@link ParamValue} keeps its value's
  * <em>verbatim</em> CBOR bytes, and each {@link ParamsUpdate} keeps the verbatim bytes of the whole
@@ -250,8 +251,10 @@ public final class UpdateProposals {
     /**
      * A structured value captured verbatim (not further modelled here): {@code cost_models} (18),
      * {@code ex_unit_prices} (19), {@code max_tx_ex_units} (20), {@code max_block_ex_units} (21) —
-     * and any unrecognised key. The bytes remain available for the whole-value tally and for a
-     * later, dedicated decode.
+     * and any unrecognised key. The four named values are read by their types before they are
+     * captured ({@code readLegacyCostModels}, {@code readRecordOfTwoHeader}); the value of an
+     * unrecognised key is any one item. The bytes remain available for the whole-value tally and
+     * for a later, dedicated decode.
      */
     record Structured(byte[] raw) implements ParamValue {
       public Structured {
@@ -363,11 +366,132 @@ public final class UpdateProposals {
         Optional<byte[]> hash = readNonce(r);
         yield new ParamValue.Nonce(hash, r.copyBytes(start, r.position()));
       }
+      case COST_MODELS -> {
+        readLegacyCostModels(r);
+        yield new ParamValue.Structured(r.copyBytes(start, r.position()));
+      }
+      case PRICES -> {
+        readRecordOfTwoHeader(r, "ex_unit_prices");
+        readRational(r); // the price of memory
+        readRational(r); // the price of steps
+        yield new ParamValue.Structured(r.copyBytes(start, r.position()));
+      }
+      case EX_UNITS -> {
+        readRecordOfTwoHeader(r, "ex_units");
+        StrictCborReader strict = new StrictCborReader(r);
+        strict.readUInt63(); // memory
+        strict.readUInt63(); // steps
+        yield new ParamValue.Structured(r.copyBytes(start, r.position()));
+      }
       case STRUCTURED -> {
-        r.skipValue(); // cost_models / ex_unit_prices / ex_units / unrecognised — kept verbatim
+        r.skipValue(); // a key of no era's encoder: kept verbatim
         yield new ParamValue.Structured(r.copyBytes(start, r.position()));
       }
     };
+  }
+
+  /**
+   * The number of entries of a cost model below decoder version 9, by language: {@code
+   * costModelInitParamCount}, 166 for {@code PlutusV1} (0) and 175 for {@code PlutusV2} (1) ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs:233-241} at {@code
+   * a8202cd7f3}). The legacy decoder reads no later language ({@code :321-323}).
+   */
+  private static final int[] LEGACY_COST_MODEL_ENTRIES = {166, 175};
+
+  /**
+   * {@code cost_models} (key 18) as the decoder of a body with an update reads it. That decoder
+   * runs at the version of the body's era, 5 for Alonzo and 7 for Babbage, and below version 9
+   * {@code CostModels} is {@code decodeCostModelsFailing} ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs:306-317, :466-467} at {@code
+   * a8202cd7f3}):
+   *
+   * <ul>
+   *   <li>a map in either length form; a later pair of a language replaces an earlier one ({@code
+   *       Map.fromList <$> decodeCollection decodeMapLenOrIndef}, {@code
+   *       libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:800-820}), and
+   *       every pair is read;
+   *   <li>the key a {@code Language}, {@code decodeEnumBounded} ({@code
+   *       Plutus/Language.hs:332-334}, {@code Decoder.hs:701-709}), which {@code
+   *       decodeCostModelLegacy} refuses after {@code PlutusV2} ({@code CostModels.hs:319-323}):
+   *       the integer 0 or 1;
+   *   <li>the value a list in either length form of {@code Int64} ({@code Decoder.hs:537-543,
+   *       :1439-1440}) with exactly the entries of its language ({@code CostModels.hs:324-333}).
+   * </ul>
+   *
+   * Anything else fails the decode of the transaction, so it is refused here. The decoder then
+   * hands the list to Plutus ({@code mkCostModel}, {@code CostModels.hs:334-336}), which may still
+   * refuse it; that check is not made here. The bytes are not changed: the caller keeps them
+   * verbatim.
+   */
+  private static void readLegacyCostModels(CborReader r) {
+    long pairs = r.readMapHeader();
+    for (long i = 0; pairs < 0 ? !r.tryReadBreak() : i < pairs; i++) {
+      long language = r.readUInt();
+      if (language < 0 || language >= LEGACY_COST_MODEL_ENTRIES.length) {
+        throw new CborException(
+            "cost model language "
+                + Long.toUnsignedString(language)
+                + " is not read below decoder version 9 (PlutusV1 and PlutusV2 only)");
+      }
+      int expected = LEGACY_COST_MODEL_ENTRIES[(int) language];
+      long length = r.readArrayHeader();
+      if (length >= 0 && length != expected) {
+        throw new CborException(
+            "cost model of language "
+                + language
+                + " has "
+                + length
+                + " entries; expected "
+                + expected);
+      }
+      int entries = 0;
+      for (; length < 0 ? !r.tryReadBreak() : entries < length; entries++) {
+        if (entries == expected) {
+          throw new CborException(
+              "cost model of language " + language + " has more than " + expected + " entries");
+        }
+        r.readInt(); // an Int64: major type 0 or 1 within the signed 64-bit range
+      }
+      if (entries != expected) {
+        throw new CborException(
+            "cost model of language "
+                + language
+                + " has "
+                + entries
+                + " entries; expected "
+                + expected);
+      }
+    }
+  }
+
+  /**
+   * The header of {@code ex_unit_prices} (key 19) and of {@code ex_units} (keys 20 and 21): a
+   * definite list of two. Below decoder version 12 {@code Prices} is {@code RecD Prices <! From <!
+   * From} and {@code ExUnits} is {@code RecD ExUnits <! D decNat <! D decNat} ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ExUnits.hs:208-244} at {@code a8202cd7f3}):
+   * a record of two whose header is read and closed before its fields ({@code decodeRecordNamed
+   * "RecD" (const 2)}, {@code Decoding/Coders.hs:482, :499-502}), so either {@code 82 f1 f2} or the
+   * header-first {@code 9f ff f1 f2}; the fields two {@code NonNegativeInterval}s, or two {@code
+   * Word64} that do not exceed {@code maxBound :: Int64} ({@code decNat}, {@code
+   * ExUnits.hs:217-226}). Any other item fails the decode of the transaction.
+   *
+   * <p>This reader is given a body whose record headers {@link TxPartGrammar#normalize} has
+   * rewritten ({@link #fromTxBody}), where both forms are the definite list of two, and a
+   * checkpointed proposal, which holds those normalized bytes. So an indefinite header here is
+   * either the fields-inside form, which the {@code RecD} decoder refuses below version 12 ("Excess
+   * terms in array"), or a header-first record that was not normalized, which a structural reader
+   * cannot hold: the item {@code 9f ff} is an empty list and the two fields would follow it as
+   * other items. Both are refused.
+   */
+  private static void readRecordOfTwoHeader(CborReader r, String what) {
+    long length = r.readArrayHeader();
+    if (length < 0) {
+      throw new CborException(
+          what + " is an indefinite list; expected the normalized record of 2 fields");
+    }
+    if (length != 2) {
+      throw new CborException(what + " is a record of " + length + " fields; expected 2");
+    }
   }
 
   /**
@@ -520,6 +644,9 @@ public final class UpdateProposals {
     RATIONAL,
     PROTOCOL_VERSION,
     NONCE,
+    COST_MODELS,
+    PRICES,
+    EX_UNITS,
     STRUCTURED
   }
 
@@ -538,7 +665,9 @@ public final class UpdateProposals {
       case 9, 10, 11, 12 -> Kind.RATIONAL; // a0, rho, tau, d
       case 13 -> Kind.NONCE; // extra_entropy
       case 14 -> Kind.PROTOCOL_VERSION;
-      case 18, 19, 20, 21 -> Kind.STRUCTURED; // cost_models, ex_unit_prices, ex_units
+      case 18 -> Kind.COST_MODELS;
+      case 19 -> Kind.PRICES; // ex_unit_prices
+      case 20, 21 -> Kind.EX_UNITS; // max_tx_ex_units, max_block_ex_units
       default -> Kind.STRUCTURED;
     };
   }
