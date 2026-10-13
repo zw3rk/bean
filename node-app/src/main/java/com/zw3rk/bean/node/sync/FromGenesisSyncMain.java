@@ -47,6 +47,10 @@ import java.util.List;
  *                                      first outputs of the fold
  *   --shelley-genesis &lt;json&gt;           the network's Shelley genesis file: its initialFunds
  *                                      are outputs when the chain does not start in Byron
+ *   --fold-checkpoint &lt;file&gt;           where the fold's UTxO is kept across runs (default:
+ *                                      &lt;db&gt;.fold beside the store)
+ *   --expected-utxo &lt;n&gt;                sizing hint of the fold's off-heap UTxO table (default
+ *                                      16000000, 1.6 GB up front; the table grows when needed)
  * </pre>
  *
  * <p><b>An empty {@code --db} takes only the chain's first block as its first block (P23), and a
@@ -75,7 +79,9 @@ public final class FromGenesisSyncMain {
       String immutableChunk,
       byte[] genesisHash,
       Path byronGenesis,
-      Path shelleyGenesis) {
+      Path shelleyGenesis,
+      Path foldCheckpoint,
+      int expectedUtxo) {
 
     static Options parse(String[] args) {
       String peersArg =
@@ -97,6 +103,8 @@ public final class FromGenesisSyncMain {
       byte[] genesisHash = null;
       Path byronGenesis = null;
       Path shelleyGenesis = null;
+      Path foldCheckpoint = null;
+      int expectedUtxo = 16_000_000; // mainnet's live UTxO is about 11 million outputs
       for (int i = 0; i < args.length; i++) {
         switch (args[i]) {
           case "--peers" -> peersArg = args[++i]; // comma-separated host:port[,host:port...]
@@ -112,6 +120,8 @@ public final class FromGenesisSyncMain {
           case "--genesis-hash" -> genesisHash = HexFormat.of().parseHex(args[++i]);
           case "--byron-genesis" -> byronGenesis = Path.of(args[++i]);
           case "--shelley-genesis" -> shelleyGenesis = Path.of(args[++i]);
+          case "--fold-checkpoint" -> foldCheckpoint = Path.of(args[++i]);
+          case "--expected-utxo" -> expectedUtxo = Integer.parseInt(args[++i]);
           default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
         }
       }
@@ -131,11 +141,18 @@ public final class FromGenesisSyncMain {
           immutableChunk,
           genesisHash,
           byronGenesis,
-          shelleyGenesis);
+          shelleyGenesis,
+          foldCheckpoint != null ? foldCheckpoint : foldCheckpointBeside(dbPath),
+          expectedUtxo);
     }
   }
 
   private static final long MAINNET_MAGIC = 764824073L;
+
+  /** The default fold checkpoint of a store: the file {@code <db>.fold} beside it. */
+  static Path foldCheckpointBeside(Path db) {
+    return db.resolveSibling(db.getFileName() + ".fold");
+  }
 
   /**
    * X9: the Byron genesis hash the store checks a Byron chain start against: {@code --genesis-hash}
@@ -162,13 +179,14 @@ public final class FromGenesisSyncMain {
    * outputs of {@code --byron-genesis} and {@code --shelley-genesis} ({@link GenesisFoldSeed}).
    */
   static ChainStore openStore(Options o, ImmutableDb db) {
-    MultiEraReplay replay = new MultiEraReplay(2_000_000L, 16_000_000);
+    MultiEraReplay replay = new MultiEraReplay(2_000_000L, o.expectedUtxo());
     return new ChainStore(
         replay,
         db,
         o.byronSlotsPerEpoch(),
         byronGenesisHash(o),
-        GenesisFoldSeed.read(o.byronGenesis(), o.shelleyGenesis()));
+        GenesisFoldSeed.read(o.byronGenesis(), o.shelleyGenesis()),
+        o.foldCheckpoint());
   }
 
   public static void main(String[] args) throws Exception {
@@ -238,10 +256,13 @@ public final class FromGenesisSyncMain {
             : "not configured (a Byron chain start is checked by shape only)");
     long start = System.nanoTime();
     try (ImmutableDb db = new ImmutableDb(dbPath, sealPolicy)) {
+      ChainStore store = openStore(o, db);
       // Prune behind the frontier as we catch up (ADR-0020): a background thread GCs settled
       // segments older than the retention window so a from-genesis sync to the tip stays in
-      // near-constant disk. No checkpoint floor — the engine never re-reads stored blocks and never
-      // prunes the active (tip) segment. Archival ⇒ no pruner.
+      // near-constant disk. The tip (active segment) is never pruned. Archival ⇒ no pruner.
+      //
+      // C7: the blocks stored after the newest fold checkpoint are what a restart re-folds, so
+      // the pruner stops at the checkpoint's slot; until a checkpoint exists it prunes nothing.
       java.util.concurrent.atomic.AtomicBoolean pruning =
           new java.util.concurrent.atomic.AtomicBoolean(true);
       Thread prunerThread = null;
@@ -250,7 +271,7 @@ public final class FromGenesisSyncMain {
             new Pruner(
                     retention,
                     () -> db.tip().map(ImmutableDb.StoredBlock::slotNo).orElse(0L),
-                    db::pruneBelow,
+                    horizon -> db.pruneBelow(Math.min(horizon, store.foldCheckpointSlot())),
                     java.time.Duration.ofSeconds(30))
                 .start(pruning::get);
         System.out.printf(
@@ -258,7 +279,6 @@ public final class FromGenesisSyncMain {
                 + " frontier%n",
             retention.windowSlots().getAsLong());
       }
-      ChainStore store = openStore(o, db);
       FromGenesisSync sync =
           new FromGenesisSync(peers, magic, byronSlotsPerEpoch, store, unit, fetchConns);
       FromGenesisSync.Result r;
@@ -270,6 +290,16 @@ public final class FromGenesisSyncMain {
           pruning.set(false);
           prunerThread.interrupt();
           prunerThread.join();
+        }
+        // C7: keep the fold for the next run (nothing is written when a batch was refused). A
+        // checkpoint that cannot be written must not hide how the run ended: the next start
+        // re-folds from the previous checkpoint, or from the genesis.
+        try {
+          store.checkpointFold();
+        } catch (RuntimeException e) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "[from-genesis] the fold checkpoint was not written: " + e);
         }
       }
       double secs = (System.nanoTime() - start) / 1e9;

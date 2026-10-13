@@ -115,6 +115,7 @@ final class Regression_c7_import_fold_starts_from_the_genesis_utxo {
         FromGenesisSyncMain.Options.parse(
             new String[] {
               "--magic", "2",
+              "--expected-utxo", "1024",
               "--genesis-hash", HexFormat.of().formatHex(BYRON_GENESIS_HASH),
               "--byron-genesis", byronGenesis(dir).toString(),
               "--shelley-genesis", shelleyGenesis(dir).toString()

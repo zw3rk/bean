@@ -24,6 +24,7 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.node.mithril.history.GenesisAnchors;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -51,7 +52,11 @@ final class Regression_x9_peer_sync_checks_the_byron_chain_start_against_the_gen
   private static final byte[] ANOTHER_GENESIS = SyntheticConwayChain.filled(32, 0xD4);
 
   private static ChainStore toolStore(ImmutableDb db, String... args) {
-    return FromGenesisSyncMain.openStore(FromGenesisSyncMain.Options.parse(args), db);
+    // A small UTxO table: the tool's default is sized for mainnet (1.6 GB off-heap).
+    String[] sized = Arrays.copyOf(args, args.length + 2);
+    sized[args.length] = "--expected-utxo";
+    sized[args.length + 1] = "1024";
+    return FromGenesisSyncMain.openStore(FromGenesisSyncMain.Options.parse(sized), db);
   }
 
   private static void refusedAsTheChainStart(ChainStore store, ImmutableDb db, byte[] genesis) {

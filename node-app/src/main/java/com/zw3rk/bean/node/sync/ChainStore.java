@@ -24,11 +24,14 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
+import com.zw3rk.bean.node.replay.FoldCheckpoint;
 import com.zw3rk.bean.node.replay.GenesisFoldSeed;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -60,6 +63,14 @@ import java.util.Optional;
  * from the proven full-block decode (no separate header decode needed). Byron slots-per-epoch is a
  * network parameter (mainnet 21600).
  *
+ * <p><b>The fold follows the store (C7).</b> The fold's UTxO is the result of the stored chain: it
+ * starts from the genesis outputs ({@link GenesisFoldSeed}) when the chain's first block is taken,
+ * and a store that already holds blocks rebuilds it before its first batch, from the newest fold
+ * checkpoint ({@link FoldCheckpoint}) and the blocks stored after it, or from the genesis and every
+ * stored block when there is no usable checkpoint. A batch the fold took and the store then refused
+ * leaves the fold ahead of the store; the store takes no further batch then, and the next open
+ * rebuilds the fold.
+ *
  * <p>Not thread-safe: drive from one sync thread (the {@link MultiEraReplay} fold is sequential).
  */
 public final class ChainStore implements SyncStore {
@@ -72,6 +83,20 @@ public final class ChainStore implements SyncStore {
   private final long byronSlotsPerEpoch;
   private final byte[] byronGenesisHash; // the configured Byron genesis hash; null when not given
   private final GenesisFoldSeed genesisSeed; // the outputs the fold starts with at the chain start
+  private final Path foldCheckpointFile; // where the fold is checkpointed; null: nowhere
+
+  /** A fold checkpoint is written once this many blocks were stored since the last one. */
+  static final long CHECKPOINT_EVERY_BLOCKS = 100_000;
+
+  private static final int REFOLD_BATCH_BLOCKS = 2_000;
+  private static final long REFOLD_BATCH_BYTES = 64L << 20;
+
+  private boolean foldRestored; // the fold stands at the stored tip (set by the first batch)
+  // The fold does not stand at the stored tip: it took a batch the store then refused, or its
+  // rebuild failed part-way. No further batch is taken and no checkpoint is written.
+  private boolean foldAhead;
+  private long blocksSinceCheckpoint; // stored (or re-folded) blocks the checkpoint does not hold
+  private volatile long foldCheckpointSlot; // slot of the block the checkpoint on disk stands at
 
   private long nextBlockNo;
   private byte[] lastHash; // header hash of the last stored block; null when the store is empty
@@ -112,6 +137,21 @@ public final class ChainStore implements SyncStore {
       long byronSlotsPerEpoch,
       byte[] byronGenesisHash,
       GenesisFoldSeed genesisSeed) {
+    this(replay, db, byronSlotsPerEpoch, byronGenesisHash, genesisSeed, null);
+  }
+
+  /**
+   * @param foldCheckpointFile where the fold's UTxO is checkpointed (C7), or {@code null} for no
+   *     checkpoint. With a file, a reopened store rebuilds its fold from the checkpoint and the
+   *     blocks stored after it; without one, from the genesis and every stored block.
+   */
+  public ChainStore(
+      MultiEraReplay replay,
+      ImmutableDb db,
+      long byronSlotsPerEpoch,
+      byte[] byronGenesisHash,
+      GenesisFoldSeed genesisSeed,
+      Path foldCheckpointFile) {
     if (byronGenesisHash != null && byronGenesisHash.length != 32) {
       throw new IllegalArgumentException(
           "the Byron genesis hash is 32 bytes, got " + byronGenesisHash.length);
@@ -121,6 +161,7 @@ public final class ChainStore implements SyncStore {
     this.byronSlotsPerEpoch = byronSlotsPerEpoch;
     this.byronGenesisHash = byronGenesisHash == null ? null : byronGenesisHash.clone();
     this.genesisSeed = java.util.Objects.requireNonNull(genesisSeed, "genesisSeed");
+    this.foldCheckpointFile = foldCheckpointFile;
     // Resume: continue numbering after the stored TIP — `tip.blockNo()+1`, exactly what
     // ImmutableDb.append expects next. NOT db.size() (the distinct-hash count): if a buggy run ever
     // re-appended already-stored blocks, their duplicate hashes leave size() frozen below the tip,
@@ -224,6 +265,13 @@ public final class ChainStore implements SyncStore {
     // first block is taken, because only that block says whether the chain starts in Byron (the
     // Shelley initialFunds are outputs only when it does not). Putting them again after a refused
     // batch is harmless: a put of the same output writes the same coin.
+    if (foldAhead) {
+      throw new IllegalStateException(
+          "the fold no longer follows the stored chain (it took a batch this store refused, or"
+              + " its rebuild failed): open the store again to rebuild it");
+    }
+    foldAhead = true; // until this batch is stored: a failure below leaves the fold ahead
+    restoreFold();
     if (chainStart != null) {
       genesisSeed.seedInto(replay, chainStart.arm() <= BYRON_MAIN_ARM);
     }
@@ -254,6 +302,117 @@ public final class ChainStore implements SyncStore {
       lastIsBoundary = m.arm() == BYRON_BOUNDARY_ARM;
     }
     db.sync();
+    foldAhead = false;
+    blocksSinceCheckpoint += metas.size();
+    if (foldCheckpointFile != null && blocksSinceCheckpoint >= CHECKPOINT_EVERY_BLOCKS) {
+      writeFoldCheckpoint();
+    }
+  }
+
+  /**
+   * C7: bring the fold to the stored tip, once, before the first batch. An empty store has nothing
+   * to rebuild: its fold starts when the chain's first block is taken.
+   *
+   * <p>A store that holds blocks rebuilds from the checkpoint file when that file is whole and
+   * stands at a block of this store, and re-folds the blocks stored after it. Otherwise it starts
+   * from the genesis outputs and re-folds every stored block, which needs the chain's first block:
+   * a store whose old blocks were pruned and that has no usable checkpoint cannot rebuild its fold
+   * and is refused. The stored blocks passed the fold's rules when they were stored, so the re-fold
+   * does not verify their signatures again ({@link MultiEraReplay#refoldBlocks}).
+   *
+   * @throws IllegalStateException if the fold cannot be rebuilt from this store
+   */
+  private void restoreFold() {
+    if (foldRestored) {
+      return;
+    }
+    Optional<ImmutableDb.StoredBlock> tip = db.tip();
+    if (tip.isEmpty()) {
+      foldRestored = true;
+      return;
+    }
+    long from = -1;
+    if (foldCheckpointFile != null) {
+      Optional<FoldCheckpoint.Tip> at = FoldCheckpoint.readTip(foldCheckpointFile);
+      if (at.isPresent() && isStored(at.get())) {
+        FoldCheckpoint.load(foldCheckpointFile, replay);
+        from = at.get().blockNo() + 1;
+        foldCheckpointSlot = at.get().slot();
+      }
+    }
+    if (from < 0) {
+      if (!db.holdsGenesis()) {
+        throw new IllegalStateException(
+            "the fold of this store cannot be rebuilt: its first blocks were pruned and there is"
+                + " no usable fold checkpoint"
+                + (foldCheckpointFile == null ? "" : " at " + foldCheckpointFile)
+                + ". Start a new store, or restore the checkpoint that belongs to this one.");
+      }
+      genesisSeed.seedInto(replay, armOf(db.atNumber(0).orElseThrow().body()) <= BYRON_MAIN_ARM);
+      from = 0;
+    }
+    long tipNo = tip.get().blockNo();
+    List<byte[]> batch = new ArrayList<>();
+    long batchBytes = 0;
+    for (long n = from; n <= tipNo; n++) {
+      long blockNo = n;
+      byte[] block =
+          db.atNumber(n)
+              .orElseThrow(
+                  () ->
+                      new IllegalStateException(
+                          "the fold of this store cannot be rebuilt: stored block "
+                              + blockNo
+                              + " is missing"))
+              .body();
+      batch.add(block);
+      batchBytes += block.length;
+      if (batch.size() >= REFOLD_BATCH_BLOCKS || batchBytes >= REFOLD_BATCH_BYTES || n == tipNo) {
+        replay.refoldBlocks(batch);
+        batch = new ArrayList<>();
+        batchBytes = 0;
+      }
+    }
+    blocksSinceCheckpoint = tipNo - from + 1;
+    foldRestored = true;
+    if (foldCheckpointFile != null && blocksSinceCheckpoint >= CHECKPOINT_EVERY_BLOCKS) {
+      writeFoldCheckpoint(); // a long re-fold is not paid again by the next open
+    }
+  }
+
+  /** Whether a checkpoint's block is a block of this store: same number, same header hash. */
+  private boolean isStored(FoldCheckpoint.Tip at) {
+    java.util.OptionalLong blockNo = db.blockNo(at.hash());
+    return blockNo.isPresent() && blockNo.getAsLong() == at.blockNo();
+  }
+
+  private void writeFoldCheckpoint() {
+    FoldCheckpoint.write(
+        foldCheckpointFile, new FoldCheckpoint.Tip(nextBlockNo - 1, lastSlot, lastHash), replay);
+    foldCheckpointSlot = lastSlot;
+    blocksSinceCheckpoint = 0;
+  }
+
+  /**
+   * C7: write the fold checkpoint now, at the stored tip. For the end of a run, so that the next
+   * one re-folds nothing. Does nothing without a checkpoint file, when no block was stored since
+   * the last checkpoint, or when the fold is ahead of the store (a refused batch): that fold is not
+   * the stored chain's and must not be kept.
+   */
+  public void checkpointFold() {
+    if (foldCheckpointFile == null || !foldRestored || foldAhead || blocksSinceCheckpoint == 0) {
+      return;
+    }
+    writeFoldCheckpoint();
+  }
+
+  /**
+   * The slot below which this store's blocks are no longer needed to rebuild the fold: the slot of
+   * the block the checkpoint on disk stands at, and 0 while there is none. Whoever prunes the store
+   * behind the frontier must not prune at or above it. Safe to read from another thread.
+   */
+  public long foldCheckpointSlot() {
+    return foldCheckpointSlot;
   }
 
   /**
@@ -357,12 +516,17 @@ public final class ChainStore implements SyncStore {
    * an era-tagged block (one this store did not write) is not: no block may share its slot.
    */
   private static boolean isByronBoundary(byte[] storedBody) {
+    return armOf(storedBody) == BYRON_BOUNDARY_ARM;
+  }
+
+  /** The {@code cardanoBlock} arm of a stored body, or -1 when it is not an era-tagged block. */
+  private static long armOf(byte[] storedBody) {
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(storedBody));
       r.readArrayHeader(); // [arm, eraBlock]
-      return r.readUInt() == BYRON_BOUNDARY_ARM;
+      return r.readUInt();
     } catch (RuntimeException notAnEraTaggedBlock) {
-      return false;
+      return -1;
     }
   }
 

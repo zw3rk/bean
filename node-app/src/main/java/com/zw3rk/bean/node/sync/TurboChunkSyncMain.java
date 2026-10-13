@@ -41,6 +41,7 @@ import java.util.HexFormat;
  *   --shelley-genesis &lt;json&gt;  the network's Shelley genesis: its initialFunds start the fold
  *                            of a chain that does not start in Byron
  *   --db &lt;file&gt;          the ImmutableDb to build (resumable via --from-chunk)
+ *   --fold-checkpoint &lt;file&gt;  where the fold's UTxO is kept across runs (default: &lt;db&gt;.fold)
  *   --from-chunk &lt;i&gt;     resume: start at chunk i (default 0)  ·  --fetch &lt;n&gt; parallel fetchers
  *   --genesis-hash &lt;hex&gt;  the network's Byron genesis hash (ByronGenesisHash of the node config)
  * </pre>
@@ -65,6 +66,7 @@ public final class TurboChunkSyncMain {
     int fetch = 8;
     Path byronGenesis = null;
     Path shelleyGenesis = null;
+    Path foldCheckpoint = null;
     byte[] genesisHash = null;
     Path dbPath = Path.of("turbo.immutabledb");
     for (int i = 0; i < args.length; i++) {
@@ -77,6 +79,7 @@ public final class TurboChunkSyncMain {
         case "--fetch" -> fetch = Integer.parseInt(args[++i]);
         case "--byron-genesis" -> byronGenesis = Path.of(args[++i]);
         case "--shelley-genesis" -> shelleyGenesis = Path.of(args[++i]);
+        case "--fold-checkpoint" -> foldCheckpoint = Path.of(args[++i]);
         case "--genesis-hash" -> genesisHash = HexFormat.of().parseHex(args[++i]);
         case "--db" -> dbPath = Path.of(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
@@ -105,7 +108,14 @@ public final class TurboChunkSyncMain {
           dir != null ? new DirChunkSource(dir) : new HttpChunkSource(mirror, chunks, pad);
       ChainStore store =
           new ChainStore(
-              replay, db, ChainStore.MAINNET_BYRON_SLOTS_PER_EPOCH, genesisHash, genesisSeed);
+              replay,
+              db,
+              ChainStore.MAINNET_BYRON_SLOTS_PER_EPOCH,
+              genesisHash,
+              genesisSeed,
+              foldCheckpoint != null
+                  ? foldCheckpoint
+                  : FromGenesisSyncMain.foldCheckpointBeside(dbPath));
       System.out.printf(
           "[turbo] source=%s chunks=%d from=%d fetch=%d db=%s genesisHash=%s%n",
           dir != null ? dir : mirror,
@@ -115,7 +125,19 @@ public final class TurboChunkSyncMain {
           dbPath,
           genesisHash != null ? HexFormat.of().formatHex(genesisHash) : "not configured");
 
-      TurboChunkSync.Result r = new TurboChunkSync(source, store, fetch).run(fromChunk);
+      TurboChunkSync.Result r;
+      try {
+        r = new TurboChunkSync(source, store, fetch).run(fromChunk);
+      } finally {
+        // C7: keep the fold for the next run (nothing is written when a batch was refused). A
+        // checkpoint that cannot be written must not hide how the run ended: the next start
+        // re-folds from the previous checkpoint, or from the genesis.
+        try {
+          store.checkpointFold();
+        } catch (RuntimeException e) {
+          LOG.log(System.Logger.Level.WARNING, "[turbo] the fold checkpoint was not written: " + e);
+        }
+      }
       double secs = (System.nanoTime() - start) / 1e9;
       System.out.printf(
           "[turbo] done: chunks=%d stored=%d in %.1fs (%.0f blk/s) chainLinkViol=%d"

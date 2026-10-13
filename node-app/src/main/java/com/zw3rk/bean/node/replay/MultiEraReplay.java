@@ -283,6 +283,17 @@ public final class MultiEraReplay {
   }
 
   /**
+   * Apply a batch of blocks that this fold's rules have already accepted, in chain order: the UTxO
+   * transition and the value check of {@link #applyBlocks}, without the signature pass. For
+   * rebuilding the fold of a store from its stored blocks after a restart (C7): every one of them
+   * passed {@link #applyBlocks} before it was stored, and re-verifying their signatures is the
+   * dominant cost of the fold. A caller must not use it for a block of any other origin.
+   */
+  public void refoldBlocks(List<byte[]> rawBlocks) {
+    fold(rawBlocks.parallelStream().map(MultiEraReplay::decodeOne).toList());
+  }
+
+  /**
    * Validate and apply a whole ImmutableDB chunk in chain order — the <b>zero-copy throughput
    * path</b>. Identical semantics to {@link #applyBlocks}, but it slices the chunk into per-block
    * {@link MemorySegment} views ({@link ImmutableChunk#blockSlices}) instead of copying each block
@@ -338,7 +349,11 @@ public final class MultiEraReplay {
     if (!batch.isEmpty() && !verifyWitnessBatch(batch)) {
       witnessViolations++;
     }
+    fold(decoded);
+  }
 
+  /** Phases 3–4 of {@link #applyDecoded}: the UTxO transition, then the value check. */
+  private void fold(List<Object> decoded) {
     // Phase 3 — UTxO mutation (consume inputs, produce outputs), collecting each valid tx's
     // deferred
     // conservation check. SHARD-PARALLEL when the whole batch is segwit (the deep-chain hot path
