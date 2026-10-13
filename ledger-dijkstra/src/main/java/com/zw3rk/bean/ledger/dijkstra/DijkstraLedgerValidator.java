@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.AdmissionRules;
 import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.GovState;
@@ -39,9 +40,12 @@ import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Phase-1 validator for Dijkstra transactions. The Dijkstra transaction body keys 0-22 are
@@ -1028,20 +1032,35 @@ public final class DijkstraLedgerValidator {
    * a false balance.
    *
    * <p>The key/pool-deposit handling matches Conway's single-level path: key deposits are accounted
-   * only when protocol parameters are available ({@code keyDeposit}); a level carrying a pool
-   * registration retains Conway's carve-out for the ADA EQUALITY, because its pool deposit depends
-   * on registered-pool state this validator does not track. It no longer skips the check entirely:
-   * deposits only add to produced, so {@code consumed >= produced} holds for every legitimate
-   * hierarchy and fund creation is still refused (BEAN-AR-20260818-29). Native-asset conservation
-   * is unaffected either way.
+   * only when protocol parameters are available ({@code keyDeposit}), and a <em>parent</em> pool
+   * registration is priced exactly when the registered-pool set and the deposit are both wired
+   * (C12, {@link #newPoolDeposits}). Where a registration cannot be priced the ADA EQUALITY is
+   * carved out, as on Conway's path, and only the lower bound is checked: deposits only add to
+   * produced, so {@code consumed >= produced} holds for every legitimate hierarchy and fund
+   * creation is still refused (BEAN-AR-20260818-29). That is the case
+   *
+   * <ul>
+   *   <li>without a {@link CertState} or without protocol parameters (the bare test path; the
+   *       ledger-bearing closure gate wires both and requires the former), and
+   *   <li>when a <em>sub</em> level registers a pool. The reference prices the certificates of the
+   *       whole batch against the pool set as it stood before the transaction (cardano-ledger
+   *       {@code a8202cd7f3}, {@code Dijkstra/UTxO.hs:115-128}, {@code Rules/Utxo.hs:402-409}),
+   *       while {@code cardano-ledger-conway-1.22.1.0} prices each level on its own against the
+   *       pool set left by the sub levels ({@code Dijkstra/UTxO.hs:84-88}, {@code :148-151}, {@code
+   *       Rules/Ledger.hs:421-424}); the two disagree about a sub-level registration, and {@link
+   *       #requireNoUnadjudicatedSubLevelEffects} refuses to fold such a hierarchy anyway.
+   * </ul>
+   *
+   * Native-asset conservation is unaffected either way.
    */
   private void requireAggregateConservation(Transaction parent, List<Transaction> subs) {
     requireAggregateAssetConservation(parent, subs);
 
     long keyDeposit = pparams == null ? -1 : pparams.keyDeposit();
-    boolean anyPoolRegistration = parent.certificates().poolRegistration();
+    boolean parentPoolRegistration = parent.certificates().poolRegistration();
+    boolean subPoolRegistration = false;
     for (Transaction sub : subs) {
-      anyPoolRegistration |= sub.certificates().poolRegistration();
+      subPoolRegistration |= sub.certificates().poolRegistration();
     }
     BigInteger consumed = BigInteger.ZERO;
     BigInteger produced = BigInteger.ZERO;
@@ -1054,23 +1073,24 @@ public final class DijkstraLedgerValidator {
       produced = produced.add(ValueConservation.producedBig(level, keyDeposit));
     }
 
-    if (anyPoolRegistration) {
+    boolean poolDepositsPriced = !subPoolRegistration && certState != null && pparams != null;
+    if ((parentPoolRegistration || subPoolRegistration) && !poolDepositsPriced) {
       // CARVE-OUT (mirrors LedgerValidator): a pool deposit is charged only on a FIRST
-      // registration, which depends on the registered-pool set this validator does not see.
+      // registration, which depends on the registered-pool set. Reached only where that set or the
+      // deposit is not wired, or where a SUB level registers a pool (see the Javadoc).
       //
       // BEAN-AR-20260818-29: this used to `return` here and check NOTHING, dropping the ADA
       // equality for the whole aggregate because one level might register a pool. That is more than
       // the uncertainty requires. `producedBig` omits pool deposits entirely, so the true produced
       // is `produced + k * poolDeposit` for some k >= 0 (k = the number of FIRST registrations,
-      // which is what this validator cannot know). Conservation therefore implies
+      // which is what this validator cannot know here). Conservation therefore implies
       //
       //     consumed - produced = k * poolDeposit >= 0
       //
       // regardless of k. So `consumed >= produced` holds for every legitimate hierarchy and cannot
       // false-reject a first-time registration — the reason the carve-out exists — while still
       // refusing outright fund CREATION, which is the direction that matters and was previously
-      // unchecked here. The exact upper bound needs k, and `Certificates` records only a boolean
-      // rather than a count, so the equality stays carved out.
+      // unchecked here.
       if (consumed.compareTo(produced) < 0) {
         throw new ValidationException(
             "aggregate value created (consumed "
@@ -1084,6 +1104,11 @@ public final class DijkstraLedgerValidator {
       return;
     }
 
+    if (parentPoolRegistration) {
+      // C12: k is known here, so the equality is no longer carved out for a parent registration.
+      produced = produced.add(newPoolDeposits(parent));
+    }
+
     if (!consumed.equals(produced)) {
       throw new ValidationException(
           "aggregate value not conserved (consumed "
@@ -1093,6 +1118,30 @@ public final class DijkstraLedgerValidator {
               + ") in tx "
               + idHex(parentLevelId(parent)));
     }
+  }
+
+  /**
+   * The pool deposits the certificates of {@code level} owe: the protocol {@code poolDeposit} once
+   * per pool id that is not registered in the wired {@link CertState} — the pool set as it stood
+   * before this transaction — however many certificates of the level name it. This is {@code
+   * numNewRegPoolCerts <×> ppPoolDeposit} of {@code shelleyTotalDepositsTxCerts} (cardano-ledger
+   * {@code a8202cd7f3}, {@code eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:618-630};
+   * {@code cardano-ledger-conway-1.22.1.0}, {@code :614-626}), and the same count Conway's
+   * single-level path makes in {@link LedgerValidator}. Requires {@code certState} and {@code
+   * pparams}.
+   */
+  private BigInteger newPoolDeposits(Transaction level) {
+    Set<String> newPools = new HashSet<>();
+    for (Cert cert : level.certificates().certs()) {
+      if (cert instanceof Cert.PoolRegister registration) {
+        String poolId = HexFormat.of().formatHex(registration.poolId());
+        if (!certState.isPoolRegistered(poolId)) {
+          newPools.add(poolId);
+        }
+      }
+    }
+    return ValueConservation.u64(pparams.poolDeposit())
+        .multiply(BigInteger.valueOf(newPools.size()));
   }
 
   /**
@@ -1237,11 +1286,11 @@ public final class DijkstraLedgerValidator {
    * <p>That seam also re-runs <em>single-level</em> value conservation for a pool-registering
    * transaction (its deposit depends on the registered-pool set). Per-level conservation is wrong
    * on this path — Dijkstra conserves in the <b>aggregate</b>, so a level need not balance on its
-   * own — so a level carrying a pool registration is skipped here. That is the <em>same</em>
-   * carve-out {@link #requireAggregateConservation} already takes for a pool registration, for the
-   * same reason, and it is deliberately a skip and not a refusal: it can only ever under-check a
-   * level, never false-reject one. A pool registration combined with a governance action in one
-   * level of a hierarchy therefore keeps the GOV subset deferred, exactly as its ADA equality is.
+   * own — so a level carrying a pool registration is skipped here. It is deliberately a skip and
+   * not a refusal: it can only ever under-check a level, never false-reject one. A pool
+   * registration combined with a governance action in one level of a hierarchy therefore keeps the
+   * GOV subset deferred. Its ADA equality is no longer deferred with it: {@link
+   * #requireAggregateConservation} prices a parent registration itself (C12).
    */
   private static void requireStatelessGovernance(
       LedgerValidator levelValidator, Transaction level) {
