@@ -232,7 +232,10 @@ public final class GenesisStakingReplay {
     // Fold pre-Conway pparam updates only while still pre-Conway (the `update` field is gone from
     // Conway on). Gating on the epoch avoids the extra block decode foldPreConwayUpdates does on
     // every Conway+ block — which otherwise ~doubles the (Conway-heavy) replay's decode cost.
-    if (seedState != null && epochs != null && epochs.epochOf(point.slot()) < firstRatifyEpoch) {
+    // The gate is the ERA (observeConwayTransition ran above, so a Conway block has already set
+    // conwayFirstEpoch), not the arming epoch: a replay armed from the first boundary
+    // (bootstrapEpoch -1, firstRatifyEpoch 0) must still record every pre-Conway update.
+    if (seedState != null && epochs != null && conwayFirstEpoch == Long.MAX_VALUE) {
       foldPreConwayUpdates(rawBlock);
     }
   }
@@ -754,9 +757,15 @@ public final class GenesisStakingReplay {
     // pre-Conway replay (all complete by now — they only occur pre-Conway). This is what gives the
     // seed the deployed Babbage-era values (maxBlockBodySize, minPoolCost, …) no Conway gov action
     // changes. (External --pparams seeds have no seedState and keep their supplied value.)
+    //
+    // A replay armed from the first boundary (firstRatifyEpoch 0) crosses boundaries while the
+    // pre-Conway updates are still arriving, so it re-derives the seed at each boundary and
+    // finalizes only once the first Conway epoch is reached (or an action was enacted, after which
+    // the served value is no longer a pure seed). Armed later, the first boundary finalizes as
+    // before.
     if (!seedFinalized && seedState != null) {
       servedPParams = serializeSeed(seedState.withScalars(preConwayScalarUpdates));
-      seedFinalized = true;
+      seedFinalized = firstRatifyEpoch > 0 || epoch >= conwayFirstEpoch;
     }
     Inputs base = bestEffortInputs(ratifyGovActionLifetime, liveCommittee());
     Inputs live =
@@ -810,6 +819,9 @@ public final class GenesisStakingReplay {
         GovernanceEnactment.enactForEpoch(
             governance.govState(), servedPParams, enactRelation, epoch, live);
     servedPParams = outcome.pparams();
+    if (!outcome.enactedIds().isEmpty()) {
+      seedFinalized = true; // an enacted action changed the served value: never re-derive over it
+    }
     enactRelation = outcome.enacted();
     lastCandidate = outcome;
     // Committee evolution: fold any enacted UpdateCommittee into the live committee membership +
