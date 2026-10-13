@@ -121,9 +121,17 @@ public final class PreConwayUpdateState {
    * @param activeSlotCoeff shelley-genesis {@code activeSlotsCoeff} (f) as an exact rational, &gt;
    *     0
    * @param updateQuorum shelley-genesis {@code updateQuorum} (mainnet 5), &gt; 0
+   * @throws IllegalArgumentException if {@code updateQuorum} is not positive, the same refusal as
+   *     {@link #restore}: {@link #tally} keeps every update with {@code >= updateQuorum} votes, so
+   *     a quorum of 0 or less would be met by any single proposal ({@code sgUpdateQuorum} is a
+   *     {@code Word64} upstream, and {@code validateGenesis} wants it above half the genesis nodes,
+   *     {@code Shelley/Genesis.hs:317, 757-762})
    */
   public static PreConwayUpdateState initial(
       long securityParam, Ratio activeSlotCoeff, long updateQuorum) {
+    if (updateQuorum <= 0) {
+      throw new IllegalArgumentException("updateQuorum must be positive: " + updateQuorum);
+    }
     return new PreConwayUpdateState(
         computeStabilityWindow(securityParam, activeSlotCoeff), updateQuorum, Map.of(), Map.of());
   }

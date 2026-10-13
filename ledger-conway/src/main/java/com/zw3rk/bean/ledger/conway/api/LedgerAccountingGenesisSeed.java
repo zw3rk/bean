@@ -187,12 +187,20 @@ final class LedgerAccountingGenesisSeed {
     return writer.toByteArray();
   }
 
+  /**
+   * The Shelley UPEC configuration. A non-positive {@code updateQuorum} fails closed here, as it
+   * does in the checkpoint decoder: the tally it guards would be met by any single proposal.
+   */
   static PreConwayConfig parsePreConwayConfig(String shelleyJson) {
     Map<String, Object> genesis = asObject(JsonParser.parse(shelleyJson), "shelley-genesis");
-    return new PreConwayConfig(
-        longField(genesis, "securityParam"),
-        exactRatio(doubleField(genesis, "activeSlotsCoeff")),
-        longField(genesis, "updateQuorum"));
+    long securityParam = longField(genesis, "securityParam");
+    Ratio activeSlotCoeff = exactRatio(doubleField(genesis, "activeSlotsCoeff"));
+    long updateQuorum = longField(genesis, "updateQuorum");
+    if (updateQuorum <= 0L) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: updateQuorum must be positive: " + updateQuorum);
+    }
+    return new PreConwayConfig(securityParam, activeSlotCoeff, updateQuorum);
   }
 
   static HardForkPParams.AlonzoGenesisParams alonzoGenesisParams(String alonzoJson) {
