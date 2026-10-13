@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.Governance.ProtocolVersion;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -122,12 +123,16 @@ public final class Enact {
    * eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs:1184-1232}): a present field replaces the
    * held one, except {@code costModels}, which is {@code updateCostModels held update} ({@code
    * :1206-1210}).
+   *
+   * @throws IllegalArgumentException when the update carries a key that is not an updatable
+   *     parameter, or a key twice: neither is a map {@code DecCBOR (PParamsUpdate era)} decodes
    */
   public static byte[] applyParameterChange(byte[] pparamsArray, byte[] protocolParamUpdate) {
     List<byte[]> fields = decodeArrayItems(pparamsArray);
     CborReader r = new CborReader(MemorySegment.ofArray(protocolParamUpdate));
     long n = r.readMapHeader();
     boolean indefinite = n < 0;
+    BitSet seen = new BitSet(MAX_UPDATE_KEY + 1);
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
       long key = r.readUInt();
       byte[] value = raw(r.readRawItem());
@@ -144,6 +149,16 @@ public final class Enact {
         throw new IllegalArgumentException(
             "protocol_param_update carries an unknown/non-updatable key " + key);
       }
+      if (seen.get((int) key)) {
+        // V6: a map with a key twice is not an update. Upstream fails its decode on a key already
+        // seen (SparseKeyed's applyField, cardano-ledger a8202cd7f3 Decoding/Coders.hs:565-570;
+        // decodeSparseKeyed from decoder version 12, Decoding/Decoder.hs:1268-1271), and so do the
+        // transaction gate and σ's reader of an enacted update (PParamUpdateGrammar). Keeping the
+        // later value enacted a change no node decoded. The rule is by key, not by slot: a key
+        // past a shorter served array (skipped below) is a key already seen all the same.
+        throw new IllegalArgumentException("protocol_param_update carries key " + key + " twice");
+      }
+      seen.set((int) key);
       if (idx < fields.size()) {
         // A6: an update that names cost models changes the languages it names and keeps the rest.
         // Writing the update's map over the slot dropped every language it did not name.
