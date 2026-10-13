@@ -227,7 +227,7 @@ public final class GovernanceTracker implements BlockSink {
     enum Part {
       /** The first-touch undo delta ({@code recordPendingGovTouches}, {@code -DelTouches}). */
       UNDO_CAPTURE,
-      /** {@link GovState#applyAll}. */
+      /** {@link GovState#applyAll}, and the votes an unregistered DRep takes with it. */
       GOV_STATE_APPLY,
       /** {@link VoteDelegationState#applyAll}. */
       VOTE_DELEGATION_APPLY
@@ -579,6 +579,8 @@ public final class GovernanceTracker implements BlockSink {
     // What each transaction does to the DRep expiries, in transaction order (the two lists above
     // are folded one after the other; the expiry rules need both halves of one transaction).
     java.util.List<DRepActivity.TxActivity> acts = new java.util.ArrayList<>();
+    // Where, among govs, each transaction that unregisters a DRep ends: that DRep's votes go then.
+    java.util.List<DRepVoteCleanup> cleanups = new java.util.ArrayList<>();
     if (endorserBlockTxBodies != null && !endorserBlockTxBodies.isEmpty()) {
       // WS94/WS95: the closure before the tick, in the PARENT's epoch (this tracker's current
       // point; with none yet — the first fold after a seed — the block's own epoch stands in).
@@ -594,14 +596,16 @@ public final class GovernanceTracker implements BlockSink {
           govs,
           dels,
           acts,
+          cleanups,
           point,
           endorserBlockTxBodies,
           metaEpoch(parentSlot, ebLifetime),
           ebLifetime);
-      foldPending(govs, dels, acts, activityEpoch(parentSlot), ebDRepActivity);
+      foldPending(govs, dels, acts, cleanups, activityEpoch(parentSlot), ebDRepActivity);
       govs.clear();
       dels.clear();
       acts.clear();
+      cleanups.clear();
     }
     atTick.run();
     // The epoch this block is in (gasProposedIn) — for the byte-exact GovActionState meta of a
@@ -635,9 +639,16 @@ public final class GovernanceTracker implements BlockSink {
         continue;
       }
       collectTxGovernance(
-          govs, dels, acts, bt.bodyBytes(), "RB tx at slot " + point.slot(), epoch, lifetime);
+          govs,
+          dels,
+          acts,
+          cleanups,
+          bt.bodyBytes(),
+          "RB tx at slot " + point.slot(),
+          epoch,
+          lifetime);
     }
-    foldPending(govs, dels, acts, activityEpoch(point.slot()), activityParam);
+    foldPending(govs, dels, acts, cleanups, activityEpoch(point.slot()), activityParam);
     commitCheckpoint(point);
   }
 
@@ -651,6 +662,7 @@ public final class GovernanceTracker implements BlockSink {
       java.util.List<GovState.TxGov> govs,
       java.util.List<DelegationCerts.TxDelegations> dels,
       java.util.List<DRepActivity.TxActivity> acts,
+      java.util.List<DRepVoteCleanup> cleanups,
       LedgerPoint point,
       java.util.List<byte[]> endorserBlockTxBodies,
       long epoch,
@@ -679,7 +691,7 @@ public final class GovernanceTracker implements BlockSink {
         continue; // phase-2-invalid: collateral moves, the body's governance does not
       }
       collectTxGovernance(
-          govs, dels, acts, ebBody, "EB tx at slot " + point.slot(), epoch, lifetime);
+          govs, dels, acts, cleanups, ebBody, "EB tx at slot " + point.slot(), epoch, lifetime);
     }
   }
 
@@ -703,14 +715,15 @@ public final class GovernanceTracker implements BlockSink {
       java.util.List<GovState.TxGov> govs,
       java.util.List<DelegationCerts.TxDelegations> dels,
       java.util.List<DRepActivity.TxActivity> acts,
+      java.util.List<DRepVoteCleanup> cleanups,
       long epoch,
       long activityParam) {
     FoldTimer timer = foldTimer;
     if (timer != null) { // -Dcardano.bean.sync.timers=true; unset, this test is all a fold pays
-      foldPendingTimed(timer, govs, dels);
+      foldPendingTimed(timer, govs, dels, cleanups);
     } else {
       recordPendingTouches(govs, dels);
-      govState = govState.applyAll(govs);
+      foldGovernance(govs, cleanups);
       delegationState = delegationState.applyAll(dels, protocolMajor);
       foldCommitteeCerts(dels);
     }
@@ -795,15 +808,63 @@ public final class GovernanceTracker implements BlockSink {
   private void foldPendingTimed(
       FoldTimer timer,
       java.util.List<GovState.TxGov> govs,
-      java.util.List<DelegationCerts.TxDelegations> dels) {
+      java.util.List<DelegationCerts.TxDelegations> dels,
+      java.util.List<DRepVoteCleanup> cleanups) {
     timer.mark();
     recordPendingTouches(govs, dels);
     timer.lap(FoldTimer.Part.UNDO_CAPTURE);
-    govState = govState.applyAll(govs);
+    foldGovernance(govs, cleanups);
     timer.lap(FoldTimer.Part.GOV_STATE_APPLY);
     delegationState = delegationState.applyAll(dels, protocolMajor);
     timer.lap(FoldTimer.Part.VOTE_DELEGATION_APPLY);
     foldCommitteeCerts(dels);
+  }
+
+  /**
+   * The DReps one transaction of a batch unregisters, and where that transaction ends in the
+   * batch's governance list: the first {@code afterGovs} entries are folded when its {@code
+   * unreg_drep} certificates take those DReps' votes away ({@link #foldGovernance}).
+   */
+  private record DRepVoteCleanup(int afterGovs, java.util.List<Credential> dreps) {}
+
+  /**
+   * Fold one batch's proposals and votes into {@link #govState}, and remove the votes of every DRep
+   * a transaction of the batch unregisters at the point upstream removes them: GOV runs once per
+   * transaction, adds that transaction's votes, and then drops from every proposal the DRep votes
+   * of each {@code UnRegDRepTxCert} among its certificates (cardano-ledger {@code a8202cd7f3}
+   * {@code Conway/Rules/Gov.hs:610-625}, {@code cleanupProposalVotes}; LEDGER calls it per
+   * transaction, after CERTS, {@code Conway/Rules/Ledger.hs:410-433}). So a vote of an earlier
+   * transaction, or of the unregistering transaction itself, goes, and a vote a later transaction
+   * casts (the DRep registered again) stands. Left in place, a removed vote counted again in RATIFY
+   * as soon as the DRep was registered and had stake delegated to it.
+   *
+   * <p>A batch that unregisters no DRep is one {@link GovState#applyAll}, as before. Otherwise the
+   * batch is folded in runs that end at each unregistering transaction; {@code applyAll} then
+   * judges "the action a vote names is tabled" per run and not over the whole batch, which is the
+   * same answer on a valid chain (a vote never precedes its action there).
+   */
+  private void foldGovernance(
+      java.util.List<GovState.TxGov> govs, java.util.List<DRepVoteCleanup> cleanups) {
+    int folded = 0;
+    for (DRepVoteCleanup cleanup : cleanups) {
+      govState = govState.applyAll(govs.subList(folded, cleanup.afterGovs()));
+      folded = cleanup.afterGovs();
+      dropDRepVotes(cleanup.dreps());
+    }
+    govState = govState.applyAll(folded == 0 ? govs : govs.subList(folded, govs.size()));
+  }
+
+  /**
+   * Remove the votes of {@code dreps} from every tabled action ({@link GovState#withoutDRepVotes}).
+   * The removal reaches actions the open window never voted on, so each action it changes first
+   * gets its votes into the window's undo delta (first touch wins, as in {@link
+   * #recordPendingGovTouches}): a rollback below this block puts them back.
+   */
+  private void dropDRepVotes(java.util.Collection<Credential> dreps) {
+    for (Governance.GovActionId id : govState.actionsWithDRepVotes(dreps)) {
+      pendingVotes.computeIfAbsent(id, govState::votesFor);
+    }
+    govState = govState.withoutDRepVotes(dreps);
   }
 
   /** The undo delta of one batch, captured before the batch is folded. */
@@ -835,6 +896,7 @@ public final class GovernanceTracker implements BlockSink {
       java.util.List<GovState.TxGov> govs,
       java.util.List<DelegationCerts.TxDelegations> dels,
       java.util.List<DRepActivity.TxActivity> acts,
+      java.util.List<DRepVoteCleanup> cleanups,
       byte[] bodyBytes,
       String where,
       long epoch,
@@ -862,6 +924,10 @@ public final class GovernanceTracker implements BlockSink {
       certs = d;
       if (!d.isEmpty()) {
         dels.add(d);
+      }
+      if (!d.dRepUnregistrations().isEmpty()) {
+        // After this transaction's own governance, which is in govs by now (Gov.hs:611-613).
+        cleanups.add(new DRepVoteCleanup(govs.size(), d.dRepUnregistrations()));
       }
     } catch (RuntimeException e) {
       recordDrop("delegation certs", where, e);
@@ -1230,6 +1296,8 @@ public final class GovernanceTracker implements BlockSink {
         recordPendingDelTouches(delegations);
         delegationState = delegationState.applyAll(java.util.List.of(delegations), protocolMajor);
         applyCommitteeCerts(delegations); // K-ENACTSEED, as in applyBlock
+        // As in applyBlock: after this transaction's own votes, folded above.
+        dropDRepVotes(delegations.dRepUnregistrations());
       }
     } catch (RuntimeException e) {
       recordDrop("delegation certs", epoch >= 0 ? ("epoch " + epoch) : "epoch unknown", e);

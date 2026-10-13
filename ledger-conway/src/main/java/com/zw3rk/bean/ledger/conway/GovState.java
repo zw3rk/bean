@@ -392,24 +392,11 @@ public final class GovState {
     if (dreps.isEmpty() || votes.isEmpty()) {
       return this;
     }
-    java.util.List<Voter> voters = new java.util.ArrayList<>(dreps.size());
-    for (Credential drep : dreps) {
-      voters.add(
-          new Voter(
-              drep.isScript() ? Governance.Role.DREP_SCRIPT : Governance.Role.DREP_KEY,
-              drep.hash()));
-    }
+    java.util.List<Voter> voters = dRepVoters(dreps);
     Map<GovActionId, VoteTable> newVotes = null;
     for (Map.Entry<GovActionId, VoteTable> entry : votes.entrySet()) {
       VoteTable table = entry.getValue();
-      boolean voted = false;
-      for (Voter voter : voters) {
-        if (table.get(voter) != null) {
-          voted = true;
-          break;
-        }
-      }
-      if (!voted) {
+      if (!votedByAny(table, voters)) {
         continue; // this action's table is shared with the receiver, untouched
       }
       Map<Voter, Vote> left = table.toMap();
@@ -424,6 +411,48 @@ public final class GovState {
       }
     }
     return newVotes == null ? this : new GovState(tabled, newVotes, proposalMeta, drepActivity);
+  }
+
+  /**
+   * The actions on which one of the DReps {@code dreps} has a vote: exactly the actions whose votes
+   * {@link #withoutDRepVotes} changes, in this state's order. A fold that keeps an undo record
+   * reads this before it removes the votes, so that it can record what each of those actions held
+   * (the removal reaches actions the transaction itself never names).
+   */
+  public java.util.Set<GovActionId> actionsWithDRepVotes(java.util.Collection<Credential> dreps) {
+    if (dreps.isEmpty() || votes.isEmpty()) {
+      return java.util.Set.of();
+    }
+    java.util.List<Voter> voters = dRepVoters(dreps);
+    java.util.Set<GovActionId> ids = new java.util.LinkedHashSet<>();
+    for (Map.Entry<GovActionId, VoteTable> entry : votes.entrySet()) {
+      if (votedByAny(entry.getValue(), voters)) {
+        ids.add(entry.getKey());
+      }
+    }
+    return ids;
+  }
+
+  /** The voters the DRep credentials {@code dreps} vote as: a key or a script DRep each. */
+  private static java.util.List<Voter> dRepVoters(java.util.Collection<Credential> dreps) {
+    java.util.List<Voter> voters = new java.util.ArrayList<>(dreps.size());
+    for (Credential drep : dreps) {
+      voters.add(
+          new Voter(
+              drep.isScript() ? Governance.Role.DREP_SCRIPT : Governance.Role.DREP_KEY,
+              drep.hash()));
+    }
+    return voters;
+  }
+
+  /** Whether {@code table} holds a vote of one of {@code voters}. */
+  private static boolean votedByAny(VoteTable table, java.util.List<Voter> voters) {
+    for (Voter voter : voters) {
+      if (table.get(voter) != null) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** All currently-tabled proposals, by gov-action id. */
