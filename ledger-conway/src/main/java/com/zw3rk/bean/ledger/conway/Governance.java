@@ -327,11 +327,12 @@ public final class Governance {
    * 32-byte data hash, an exact record), refuses a {@code nil} proposal or constitution anchor
    * ({@code Procedures.hs:559-571, :1036-1046} at {@code a8202cd7f3}), reads the guardrail and
    * constitution script hashes as 28-byte {@code ScriptHash}es ({@code :932-946}) and bounds the
-   * hard-fork protocol version by the era's decoder version. It refuses a voter written twice in
-   * {@code voting_procedures} ({@link #duplicateKeys}). {@link #LENIENT} is every other reader (the
-   * sigma and governance folds, the metadata archive, the ledger snapshot): it re-reads what the
-   * verdict has admitted, or stored data, so it takes the widest form of each field and never
-   * throws on a value the verdict reader or a stock node could have stored.
+   * hard-fork protocol version by the era's decoder version. It refuses a key written twice in a
+   * map of {@code voting_procedures}, a voter or an action in one voter's map ({@link
+   * #duplicateKeys}). {@link #LENIENT} is every other reader (the sigma and governance folds, the
+   * metadata archive, the ledger snapshot): it re-reads what the verdict has admitted, or stored
+   * data, so it takes the widest form of each field and never throws on a value the verdict reader
+   * or a stock node could have stored.
    *
    * @param verdict true for the verdict reader
    * @param maxHardForkMajor the largest major version of a {@code hard_fork_initiation}: Conway 12,
@@ -356,12 +357,12 @@ public final class Governance {
     }
 
     /**
-     * A voter written twice in {@code voting_procedures}. The verdict reader refuses it: {@code
-     * decodeMapByKey} is {@code decodeMapLikeEnforceNoDuplicates} from decoder version 9, which
-     * fails when the map is smaller than the number of entries read ({@code
-     * Binary/Decoding/Decoder.hs:800-813, :824-846, :1033-1053} at {@code a8202cd7f3}), and 9 is
-     * the lowest version a body with this field is decoded at. The other readers keep the last
-     * entry, as before.
+     * A key written twice in a map of {@code voting_procedures}: a voter, or an action in one
+     * voter's map. The verdict reader refuses it: {@code decodeMapByKey} is {@code
+     * decodeMapLikeEnforceNoDuplicates} from decoder version 9, which fails when the map is smaller
+     * than the number of entries read ({@code Binary/Decoding/Decoder.hs:800-813, :824-846,
+     * :1033-1053} at {@code a8202cd7f3}), and 9 is the lowest version a body with this field is
+     * decoded at. The other readers keep the last entry, as before.
      */
     DuplicateKeyPolicy duplicateKeys() {
       return verdict ? DuplicateKeyPolicy.REJECT : DuplicateKeyPolicy.ALLOW;
@@ -544,10 +545,25 @@ public final class Governance {
         voter -> {
           Map<GovActionId, Vote> votes = new LinkedHashMap<>();
           Map<GovActionId, Cert.Anchor> voterAnchors = new LinkedHashMap<>();
-          forEachMapEntry(
+          // The voter's Map GovActionId (VotingProcedure era) is DecCBOR of a Map
+          // (Procedures.hs:441-442; DecCBOR.hs:473-474, decodeMap), the same decodeMapByKey: an
+          // action voted on twice fails the decode, the later vote does not replace the earlier.
+          StrictCborReader.forEachKeyedEntry(
               r,
-              () -> {
-                GovActionId id = decodeGovActionId(r);
+              () -> decodeGovActionId(r),
+              rules.duplicateKeys(),
+              id ->
+                  new TxFieldRefused(
+                      "voting_procedures holds two votes of the voter "
+                          + voter.role()
+                          + " "
+                          + HexFormat.of().formatHex(voter.hash())
+                          + " on the action "
+                          + HexFormat.of().formatHex(id.txId())
+                          + "#"
+                          + id.index()
+                          + " (a Conway map enforces no duplicate keys)"),
+              id -> {
                 // decodeRecordNamed "VotingProcedure" (const 2) (Procedures.hs:487-497): RecD below
                 // decoder version 12, like the proposal procedure above (the walk gates it).
                 boolean indef = sr.readRecordHeader(2); // voting_procedure = [vote, anchor/nil]
