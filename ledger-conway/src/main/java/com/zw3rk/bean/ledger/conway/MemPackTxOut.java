@@ -270,6 +270,10 @@ public final class MemPackTxOut {
    * past the staking credential (tag + 28-byte hash) and the 32-byte {@code Addr28Extra}. The
    * payment credential (hash + key/script bit) comes from the Addr28Extra; the staking credential's
    * key/script bit from its leading tag; the network id is supplied (the compact form omits it).
+   *
+   * <p>A staking credential tag other than 0 or 1 throws {@link IllegalStateException}, as the
+   * reference unpacker fails it: cardano-ledger {@code a8202cd7f3}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:113-117}.
    */
   private static byte[] reconstructBaseAddress(MemorySegment v, long[] pos, int networkId) {
     // MemPack Credential tag = the constructor index of `data Credential = ScriptHashObj |
@@ -281,6 +285,11 @@ public final class MemPackTxOut {
     // live cardano-node soak cross-check (the offline test missed it — loadUtxo skips the stake
     // cred).
     int stakeTag = u8(v, pos);
+    // Only 0 and 1 name a constructor. The reference unpacker fails every other tag (Credential.hs
+    // unpackM, unknownTagM), so it is refused here and never read as a key hash.
+    if (stakeTag != 0 && stakeTag != 1) {
+      throw new IllegalStateException("unknown staking Credential tag " + stakeTag);
+    }
     boolean stakeIsScript = stakeTag == 0;
     byte[] stakeHash = slice(v, pos[0], 28);
     pos[0] += 28;
