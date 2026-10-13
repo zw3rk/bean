@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.network.protocols.Point;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
@@ -82,6 +83,9 @@ public final class PulserFreezeSidecarStore {
           .thenComparing(Credential::hash, Arrays::compareUnsigned);
 
   private static final int SHA256_LEN = 32;
+
+  /** Largest sidecar load will read; a bigger file is empty (fresh fold), never read whole. */
+  static final long MAX_FILE_BYTES = 1L << 30;
 
   private PulserFreezeSidecarStore() {}
 
@@ -156,10 +160,12 @@ public final class PulserFreezeSidecarStore {
       return Optional.empty();
     }
     Path file = defaultPath(dir);
-    if (!Files.isRegularFile(file)) {
-      return Optional.empty();
-    }
     try {
+      // A symlink is refused, not followed: the sidecar must be the file this node wrote.
+      if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+          || Files.size(file) > MAX_FILE_BYTES) {
+        return Optional.empty();
+      }
       byte[] bytes = Files.readAllBytes(file);
       if (bytes.length < SHA256_LEN) {
         return Optional.empty();
@@ -175,7 +181,8 @@ public final class PulserFreezeSidecarStore {
         return Optional.empty();
       }
       return Optional.of(decoded);
-    } catch (IOException | RuntimeException ignored) {
+    } catch (IOException | RuntimeException | OutOfMemoryError ignored) {
+      // Load never throws: an allocation failure on a huge file is a fresh fold, not a boot abort.
       return Optional.empty();
     }
   }
@@ -247,6 +254,9 @@ public final class PulserFreezeSidecarStore {
         }
       }
       committee = java.util.Collections.unmodifiableMap(committee);
+    }
+    if (r.hasRemaining()) {
+      throw new IllegalStateException("pulser sidecar trailing bytes");
     }
     return new Decoded(slot, hash, payload, committee);
   }
