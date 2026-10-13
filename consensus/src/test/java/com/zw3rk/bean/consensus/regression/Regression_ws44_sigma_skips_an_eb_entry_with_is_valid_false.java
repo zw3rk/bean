@@ -263,6 +263,7 @@ final class Regression_ws44_sigma_skips_an_eb_entry_with_is_valid_false {
         .writeBytes(vrf)
         .writeUInt(0)
         .writeUInt(170_000_000L)
+        .writeTag(30)
         .writeArrayHeader(2)
         .writeUInt(0)
         .writeUInt(1)

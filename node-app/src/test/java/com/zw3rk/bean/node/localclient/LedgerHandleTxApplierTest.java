@@ -435,6 +435,7 @@ final class LedgerHandleTxApplierTest {
         .writeBytes(filled(32, 0x55))
         .writeUInt(0)
         .writeUInt(170_000_000L)
+        .writeTag(30)
         .writeArrayHeader(2)
         .writeUInt(0)
         .writeUInt(1)

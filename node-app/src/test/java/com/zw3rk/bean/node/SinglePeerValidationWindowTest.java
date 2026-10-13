@@ -680,6 +680,7 @@ final class SinglePeerValidationWindowTest {
         .writeBytes(SyntheticConwayChain.filled(32, 0x22))
         .writeUInt(0)
         .writeUInt(0)
+        .writeTag(30)
         .writeArrayHeader(2)
         .writeUInt(0)
         .writeUInt(1)

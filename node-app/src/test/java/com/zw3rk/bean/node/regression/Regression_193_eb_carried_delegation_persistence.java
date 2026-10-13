@@ -119,6 +119,7 @@ final class Regression_193_eb_carried_delegation_persistence {
         .writeBytes(vrf) // vrf key hash
         .writeUInt(0) // pledge
         .writeUInt(170_000_000L) // cost
+        .writeTag(30)
         .writeArrayHeader(2)
         .writeUInt(0)
         .writeUInt(1) // margin = 0/1

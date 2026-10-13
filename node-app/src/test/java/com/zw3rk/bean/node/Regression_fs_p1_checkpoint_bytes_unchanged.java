@@ -316,6 +316,7 @@ final class Regression_fs_p1_checkpoint_bytes_unchanged {
         .writeBytes(fill(32, 0x01))
         .writeUInt(0)
         .writeUInt(170_000_000L)
+        .writeTag(30)
         .writeArrayHeader(2)
         .writeUInt(0)
         .writeUInt(1)

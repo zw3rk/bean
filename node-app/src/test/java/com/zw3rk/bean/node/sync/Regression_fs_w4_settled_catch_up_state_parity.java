@@ -437,6 +437,7 @@ final class Regression_fs_w4_settled_catch_up_state_parity {
         .writeBytes(vrf)
         .writeUInt(0)
         .writeUInt(170_000_000L)
+        .writeTag(30)
         .writeArrayHeader(2)
         .writeUInt(0)
         .writeUInt(1)

@@ -351,6 +351,7 @@ final class SettledSinkReplayTest {
         .writeBytes(vrf)
         .writeUInt(0)
         .writeUInt(170_000_000L)
+        .writeTag(30)
         .writeArrayHeader(2)
         .writeUInt(0)
         .writeUInt(1)

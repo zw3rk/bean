@@ -285,6 +285,7 @@ final class Regression_137_from_genesis_eta_and_stake_credit {
         .writeBytes(vrf)
         .writeUInt(0) // pledge
         .writeUInt(0) // cost
+        .writeTag(30)
         .writeArrayHeader(2)
         .writeUInt(0)
         .writeUInt(1) // margin 0/1

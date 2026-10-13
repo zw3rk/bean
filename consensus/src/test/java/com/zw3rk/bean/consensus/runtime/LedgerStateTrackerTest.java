@@ -270,6 +270,7 @@ final class LedgerStateTrackerTest {
         .writeBytes(vrf) // vrf key hash
         .writeUInt(0) // pledge
         .writeUInt(170_000_000L) // cost
+        .writeTag(30)
         .writeArrayHeader(2)
         .writeUInt(0)
         .writeUInt(1) // margin = 0/1

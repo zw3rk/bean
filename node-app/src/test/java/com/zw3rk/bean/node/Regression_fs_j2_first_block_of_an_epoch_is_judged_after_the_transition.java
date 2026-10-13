@@ -215,6 +215,7 @@ final class Regression_fs_j2_first_block_of_an_epoch_is_judged_after_the_transit
             .writeBytes(SyntheticConwayChain.filled(32, 0x2B))
             .writeUInt(0)
             .writeUInt(170_000_000L)
+            .writeTag(30)
             .writeArrayHeader(2)
             .writeUInt(0)
             .writeUInt(1)
