@@ -94,6 +94,12 @@ public final class HttpChunkSource implements ChunkSource {
       }
       long declared = resp.headers().firstValueAsLong("content-length").orElse(-1L);
       if (declared > MAX_CHUNK_BYTES) {
+        // Q27: release the connection before refusing.
+        try {
+          resp.body().close();
+        } catch (IOException ignored) {
+          // best-effort close
+        }
         throw new IOException(
             "chunk " + index + " declares " + declared + " bytes > cap " + MAX_CHUNK_BYTES);
       }

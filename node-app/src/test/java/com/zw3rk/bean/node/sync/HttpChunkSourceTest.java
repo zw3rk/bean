@@ -120,4 +120,35 @@ final class HttpChunkSourceTest {
         written.get() < total / 2,
         "the client stopped reading near the status line, server wrote " + written.get());
   }
+
+  /**
+   * Q27: a 200 whose Content-Length is over the cap is refused, and its body is released. No
+   * Haskell rule: bean-only tooling. After the refusal the client must hang up, so the mirror's
+   * next writes fail; before the fix the connection stayed held and the mirror's writer simply
+   * blocked.
+   */
+  @Test
+  void anOverCapResponseReleasesItsConnection() throws Exception {
+    CountDownLatch hungUp = new CountDownLatch(1);
+    server.createContext(
+        "/huge/",
+        ex -> {
+          try {
+            ex.sendResponseHeaders(200, 300L << 20); // above the 256 MiB cap
+            OutputStream out = ex.getResponseBody();
+            byte[] block = new byte[64 * 1024];
+            for (long sent = 0; sent < (300L << 20); sent += block.length) {
+              out.write(block);
+            }
+          } catch (IOException peerClosed) {
+            hungUp.countDown();
+          } finally {
+            ex.close();
+          }
+        });
+    HttpChunkSource src =
+        new HttpChunkSource("http://127.0.0.1:" + server.getAddress().getPort() + "/huge", 1, 5);
+    assertThrows(UncheckedIOException.class, () -> src.fetchChunk(0));
+    assertTrue(hungUp.await(10, TimeUnit.SECONDS), "the client released the connection");
+  }
 }
