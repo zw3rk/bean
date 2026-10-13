@@ -2627,30 +2627,45 @@ public final class LedgerValidator implements AdmissionRules {
    * and compare the exact canonical size — so a value that is within the limit canonically but was
    * padded over it on the wire is correctly <em>accepted</em>, matching node. This closes the prior
    * over-reject gap.
+   *
+   * <p><b>The collateral return is one of those outputs</b>, as for {@link #requireMinUtxo}: from
+   * Babbage on the rule is run over {@code fmap sizedValue allSizedOutputs}, the body's outputs
+   * followed by its collateral return ({@code a8202cd7f3}, {@code Babbage/Rules/Utxo.hs:399-404};
+   * {@code Babbage/TxBody.hs:241-249}; the test, {@code Alonzo/Rules/Utxo.hs:425-444}), whether or
+   * not the transaction has redeemers and on both sides of the is_valid split.
    */
   private void requireValueSize(Transaction tx) {
     if (pparams == null || pparams.maxValSize() <= 0) {
       return;
     }
     for (Transaction.Output output : tx.outputs()) {
-      // Fast path: wire size >= canonical size, so within-limit on the wire => within-limit
-      // canonically.
-      if (output.valueSize() <= pparams.maxValSize()) {
-        continue;
-      }
-      // Boundary: the wire form is over the limit; measure the exact canonical size node would use.
-      int canonical = MaryValueEncoder.encodedSize(output.value());
-      if (canonical > pparams.maxValSize()) {
-        // OutputTooBigUTxO (UTXO Sum 11): the offending output (#102).
-        throw new ValidationException(
-            "output value "
-                + canonical
-                + " bytes (canonical) exceeds maxValueSize "
-                + pparams.maxValSize()
-                + " (OutputTooBigUTxO) in tx "
-                + id(tx),
-            new ConwayApplyTxErr.OutputTooBig(List.of(structuredOutput(output))));
-      }
+      requireValueSize(tx, output, "output");
+    }
+    if (tx.collateral().returnOutput() != null) {
+      requireValueSize(tx, tx.collateral().returnOutput(), "collateral return");
+    }
+  }
+
+  /** One member of {@code allSizedOutputs} against {@code maxValSize} (see above). */
+  private void requireValueSize(Transaction tx, Transaction.Output output, String what) {
+    // Fast path: wire size >= canonical size, so within-limit on the wire => within-limit
+    // canonically.
+    if (output.valueSize() <= pparams.maxValSize()) {
+      return;
+    }
+    // Boundary: the wire form is over the limit; measure the exact canonical size node would use.
+    int canonical = MaryValueEncoder.encodedSize(output.value());
+    if (canonical > pparams.maxValSize()) {
+      // OutputTooBigUTxO (UTXO Sum 11): the offending output (#102).
+      throw new ValidationException(
+          what
+              + " value "
+              + canonical
+              + " bytes (canonical) exceeds maxValueSize "
+              + pparams.maxValSize()
+              + " (OutputTooBigUTxO) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.OutputTooBig(List.of(structuredOutput(output))));
     }
   }
 
