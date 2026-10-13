@@ -249,6 +249,20 @@ public final class BlockValidator {
   }
 
   /**
+   * N20: on a {@link #forkFor} validator, the slot → epoch map of the validator it was forked from,
+   * handed to the leg's {@link LedgerValidator} for the POOL pool-retirement bound and nothing
+   * else. A fork has no {@link #epochOfSlot} of its own: it is already per epoch (see {@link
+   * #rulesForSlot}), and setting that field would also switch its rule selection, its leg length
+   * and its boundary views to the epoch map. Without this the bound was inert on every candidate
+   * branch, so a branch judge passed a {@code pool_retirement} outside {@code (cepoch, cepoch +
+   * eMax]} that the live validator refuses (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Pool.hs:307-324}). Null on a validator that
+   * is not a fork, and on a fork of a validator with no map: the bound then stays inert, as on the
+   * live path.
+   */
+  private java.util.function.LongUnaryOperator retirementEpochOfSlot;
+
+  /**
    * ISVALID-GAPS item 1: the ledger treasury for the treasury-value rule, which this path only
    * monitors ({@link com.zw3rk.bean.ledger.conway.MonitoredRule#TREASURY_VALUE}). Null leaves
    * the rule inert. A {@link #forkFor} validator does not carry it: a competing branch can cross an
@@ -1092,6 +1106,9 @@ public final class BlockValidator {
     fork.govStateRequired = govStateRequired;
     fork.validationCertStateSource = certState == null ? null : CertStateSource.fixed(certState);
     fork.validationCertStateRequired = validationCertStateRequired;
+    // N20: the fork bounds a pool_retirement epoch with the same map this validator does. A fork
+    // of a fork keeps the map it was given.
+    fork.retirementEpochOfSlot = epochOfSlot != null ? epochOfSlot : retirementEpochOfSlot;
     // A4: carry the ENACTED protocol major into the fork. Without it the isolated validator fell
     // back to the compiled-in default, and that value gates builtin/language availability in
     // ledger and script validation — so a candidate was judged under different rules than the
@@ -1334,7 +1351,8 @@ public final class BlockValidator {
     // on paths that have no served pparams to read.
     validator.setProtocolMajor(rules.major());
     // L-PRET: the POOL retirement-epoch bound resolves the current epoch from the block's own slot.
-    validator.setEpochOfSlot(epochOfSlot);
+    // N20: a fork has no epochOfSlot and uses the map of the validator it was forked from.
+    validator.setEpochOfSlot(epochOfSlot != null ? epochOfSlot : retirementEpochOfSlot);
     // ISVALID-GAPS item 1 (monitor-only on this path)
     validator.setTreasury(boundary != null ? boundary.treasury : treasury);
     // WS47 (monitor-only on this path)
