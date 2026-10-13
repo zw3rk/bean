@@ -1219,8 +1219,27 @@ public final class EbFoldingBlockSink implements BlockSink {
     delegate.applyDecoded(pre);
   }
 
+  /**
+   * Unwind for a deep re-anchor re-derive: as {@link #rollbackTo} but the shared certificate
+   * verifier keeps its seat evidence. The re-derive resets the UTxO to the snapshot base, yet the
+   * certificates in blocks (base, ancestor] stay on the canonical chain and the replay cannot
+   * re-record them (the observation memo answers without calling the verifier); the reorg that
+   * triggered the re-derive already rolled the verifier to the ancestor.
+   */
+  public void rollbackForRederive(LedgerPoint point) {
+    unwind(point);
+    delegate.rollbackTo(point);
+  }
+
   @Override
   public void rollbackTo(LedgerPoint point) {
+    unwind(point);
+    // WS93: a certificate in a rolled-back block is no longer network evidence about the committee.
+    certVerifier.rollbackTo(point.slot());
+    delegate.rollbackTo(point);
+  }
+
+  private void unwind(LedgerPoint point) {
     // P2a: the reuse set is a property of the APPLIED chain, so it unwinds with it. Everything
     // folded above the rollback point is no longer applied and must be re-applied if a later
     // branch references it — a global set would poison the winning fork here.
@@ -1234,9 +1253,6 @@ public final class EbFoldingBlockSink implements BlockSink {
     // branch changed, and so may the peers holding the closure — so it must dial again rather than
     // inherit an answer computed on a chain that no longer exists.
     closureFetcher.rollbackTo(point.slot());
-    // WS93: a certificate in a rolled-back block is no longer network evidence about the committee.
-    certVerifier.rollbackTo(point.slot());
-    delegate.rollbackTo(point);
   }
 
   @Override

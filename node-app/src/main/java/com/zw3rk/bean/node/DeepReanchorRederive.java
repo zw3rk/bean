@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
-import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.storage.ChainDb;
@@ -46,9 +45,9 @@ import com.zw3rk.bean.storage.ChainDb;
  *
  * <p><b>Why re-deriving from the local store is sound.</b> {@link
  * com.zw3rk.bean.storage.ChainDb}'s rollback never rolls the durable {@link
- * com.zw3rk.bean.storage.ImmutableDb} below its settled tip (a re-anchor can at most clear
- * the whole volatile fragment back to the settled tip — {@code ChainDb.rollbackToLocked}). So after
- * a <em>SWITCHED</em> deep re-anchor the local chain store holds the canonical chain up to the new
+ * com.zw3rk.bean.storage.ImmutableDb} below its settled tip (a re-anchor can at most clear the
+ * whole volatile fragment back to the settled tip — {@code ChainDb.rollbackToLocked}). So after a
+ * <em>SWITCHED</em> deep re-anchor the local chain store holds the canonical chain up to the new
  * tip, and re-folding it into the UTxO reproduces exactly the state a genesis resync would — at
  * disk speed, with no network re-follow.
  *
@@ -79,8 +78,7 @@ import com.zw3rk.bean.storage.ChainDb;
  */
 public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepReanchorGuard {
 
-  private static final System.Logger LOG =
-      System.getLogger(DeepReanchorRederive.class.getName());
+  private static final System.Logger LOG = System.getLogger(DeepReanchorRederive.class.getName());
 
   /** The live query view + settled overlay whose runs carry the (corruptible) folded state. */
   private final SnapshotUtxoLsm overlay;
@@ -91,6 +89,9 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
    * MultiForkUtxoSink}; typed as {@link BlockSink} — only {@link BlockSink#rollbackTo} is needed).
    */
   private final BlockSink utxoSink;
+
+  /** The reset applied to the UTxO sink; defaults to {@link BlockSink#rollbackTo}. */
+  private final java.util.function.Consumer<LedgerPoint> utxoReset;
 
   /**
    * The core follow sink to re-fold the local chain through (the pre-observer composed sink the
@@ -112,8 +113,21 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
       BlockSink coreSink,
       ChainDb chainDb,
       LedgerPoint base) {
+    this(
+        overlay, utxoSink, utxoSink == null ? null : utxoSink::rollbackTo, coreSink, chainDb, base);
+  }
+
+  /** As above with an explicit UTxO-sink reset (the Leios sink keeps its certificate evidence). */
+  public DeepReanchorRederive(
+      SnapshotUtxoLsm overlay,
+      BlockSink utxoSink,
+      java.util.function.Consumer<LedgerPoint> utxoReset,
+      BlockSink coreSink,
+      ChainDb chainDb,
+      LedgerPoint base) {
     this.overlay = overlay;
     this.utxoSink = utxoSink;
+    this.utxoReset = utxoReset;
     this.coreSink = coreSink;
     this.chainDb = chainDb;
     this.base = base;
@@ -153,7 +167,7 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
     // then re-fold the canonical local chain forward. Reuses the startup re-derive primitives
     // verbatim; feeding the core sink advances only the reset UTxO (the σ/gov trackers, left at the
     // re-anchor's new tip, skip every re-delivered block by their own per-point idempotency guard).
-    utxoSink.rollbackTo(base); // drop the multi-fork UTxO sink's volatile window back to the base
+    utxoReset.accept(base); // drop the multi-fork UTxO sink's volatile window back to the base
     overlay.reset(base); // truncate the settled overlay runs + return the query view to the base
     long folded = SettledSinkReplay.rebuild(chainDb, coreSink, base);
     LOG.log(

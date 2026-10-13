@@ -335,7 +335,11 @@ final class FollowStage {
       BlockSink coreSink,
       com.zw3rk.bean.storage.ChainDb chainDb,
       com.zw3rk.bean.ledger.conway.LedgerPoint base) {
-    return new DeepReanchorRederive(
-        lsm, foldedUtxoSink != null ? foldedUtxoSink : multiForkSink, coreSink, chainDb, base);
+    BlockSink sink = foldedUtxoSink != null ? foldedUtxoSink : multiForkSink;
+    // The reorg that triggered the re-derive already rolled the certificate evidence to the
+    // ancestor; the re-derive must not forget certificates in (base, ancestor].
+    java.util.function.Consumer<com.zw3rk.bean.ledger.conway.LedgerPoint> reset =
+        sink instanceof EbFoldingBlockSink eb ? eb::rollbackForRederive : sink::rollbackTo;
+    return new DeepReanchorRederive(lsm, sink, reset, coreSink, chainDb, base);
   }
 }

@@ -86,7 +86,8 @@ final class DeepReanchorEbReuseTest {
 
   /** Live fold of an announced + certified EB, then a deep re-anchor: the closure folds again. */
   @Test
-  void deepReanchorRefoldsACertifiedClosureStillInTheReuseWindow(@TempDir Path dir) throws Exception {
+  void deepReanchorRefoldsACertifiedClosureStillInTheReuseWindow(@TempDir Path dir)
+      throws Exception {
     List<byte[]> closure = List.of(new byte[] {1, 2}, new byte[] {3});
     Recording rec = new Recording();
     EbFoldingBlockSink folded =
@@ -153,6 +154,71 @@ final class DeepReanchorEbReuseTest {
       assertTrue(guard(lsm, rec, folded, db, base).rederiveIfBelowFrontier(base, 200L));
       assertEquals(List.of(), rec.closureSizes);
       assertEquals(100L, rec.at.slot(), "the plain block was re-folded");
+    }
+  }
+
+  /**
+   * The re-derive unwinds the reuse set to the base, but the shared certificate verifier's seat
+   * evidence stays at the reorg ancestor: certificates in blocks (base, ancestor] remain on the
+   * canonical chain, and the replay cannot re-record them (the observation memo answers without
+   * calling the verifier). The evidence is bean-only network state (no upstream counterpart).
+   */
+  @Test
+  void deepReanchorKeepsCertEvidenceOfBlocksUpToTheAncestor(@TempDir Path dir) throws Exception {
+    List<byte[]> closure = List.of(new byte[] {1, 2}, new byte[] {3});
+    Recording rec = new Recording();
+    List<Long> verifierRollbacks = new ArrayList<>();
+    EbFoldingBlockSink folded =
+        new EbFoldingBlockSink(
+            rec, (slot, ebHash) -> slot == 100 ? Optional.of(closure) : Optional.empty());
+    folded.setCertVerifier(
+        new EbFoldingBlockSink.CertVerifier() {
+          @Override
+          public EbFoldingBlockSink.CertVerdict verify(byte[] c, byte[] p) {
+            return EbFoldingBlockSink.CertVerdict.VALID;
+          }
+
+          @Override
+          public void rollbackTo(long slot) {
+            verifierRollbacks.add(slot);
+          }
+        });
+    SyntheticLeiosBlocks.Built announcer =
+        SyntheticLeiosBlocks.v2Block(
+            1,
+            100,
+            filled(32, 1),
+            SyntheticLeiosBlocks.announcement(filled(32, 0x0E), 1082),
+            false,
+            null,
+            List.of());
+    SyntheticLeiosBlocks.Built certRb =
+        SyntheticLeiosBlocks.v2Block(
+            2, 111, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
+    folded.applyBlock(new LedgerPoint(100, announcer.headerHash()), announcer.block());
+    folded.applyBlock(new LedgerPoint(111, certRb.headerHash()), certRb.block());
+    LedgerPoint base = new LedgerPoint(50, filled(32, 0x50));
+    LedgerPoint ancestor = new LedgerPoint(111, certRb.headerHash());
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+        RawUtxoStore baseStore =
+            RawUtxoStore.build(dir.resolve("base"), List.<RawUtxoStore.Entry>of().iterator());
+        LsmUtxoStore overlay =
+            LsmUtxoStore.create(dir.resolve("overlay"), BloomFilter.DEFAULT_BITS_PER_KEY)) {
+      db.addBlock(
+          new ChainDb.Block(
+              1, 100, announcer.headerHash(), new byte[0], new byte[] {1}, announcer.block()));
+      db.addBlock(
+          new ChainDb.Block(
+              2, 111, certRb.headerHash(), announcer.headerHash(), new byte[] {2}, certRb.block()));
+      SnapshotUtxoLsm lsm = new SnapshotUtxoLsm(null, 0, baseStore, overlay, base, 16, 8, null);
+
+      assertTrue(guard(lsm, rec, folded, db, base).rederiveIfBelowFrontier(ancestor, 200L));
+
+      assertEquals(
+          List.of(),
+          verifierRollbacks.stream().filter(s -> s < ancestor.slot()).toList(),
+          "evidence for certificates at or below the ancestor must survive the re-derive");
+      assertEquals(List.of(2, 2), rec.closureSizes, "the closure still re-folds");
     }
   }
 }
