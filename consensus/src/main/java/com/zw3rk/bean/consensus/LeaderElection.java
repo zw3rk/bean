@@ -32,7 +32,7 @@ import java.nio.ByteBuffer;
  * leader value is {@code bytesToNatural(Blake2b256("L" ‖ vrfOutput))} over {@code certNatMax =
  * 2^256}; a pool leads iff {@code leaderValue / 2^256 < 1 − (1 − f)^σ}. That irrational threshold
  * is decided exactly as the ledger does — comparing {@code 1/(1−p) = certNatMax/(certNatMax −
- * leaderValue)} against {@code e^x} with {@code x = −σ·ln(1−f)} via {@link
+ * leaderValue)} against {@code e^x} with {@code x = −(σ·ln(1−f))} via {@link
  * NonIntegral#taylorExpCmp}. The arithmetic runs in the ledger's exact {@link FixedPoint}
  * (Digits34) substrate — same scale, same floored rounding — so the leadership verdict agrees with
  * cardano-ledger {@code checkLeaderNatValue} bit-for-bit, even in the razor-thin boundary band
@@ -79,12 +79,17 @@ public final class LeaderElection {
       return true;
     }
     // c = ln(1 − f) < 0. Safe because f < 1 (enforced by the f ≥ 1 early return above).
-    // x = −σ·c > 0 (σ > 0 enforced by the σ ≤ 0 early return above).
+    // x = −(σ·c) > 0 (σ > 0 enforced by the σ ≤ 0 early return above). The order matters: the
+    // ledger writes `x = -fromRational σ * c` (checkLeaderNatValue, cardano-protocol
+    // TPraos/BlockHeader.hs:400 at a8202cd7f3), where prefix minus binds looser than `*`, so the
+    // product is floored first and negated second. Negating σ first floors a positive product
+    // instead and lands one unit in the last place lower whenever σ·c is not a multiple of
+    // 10^-34, which refuses leader values the ledger accepts (defect C15).
     FixedPoint c =
         NonIntegral.ln(
             FixedPoint.ONE.subtract(FixedPoint.ofRational(f.numerator(), f.denominator())));
     FixedPoint x =
-        FixedPoint.ofRational(sigma.numerator(), sigma.denominator()).negate().multiply(c);
+        FixedPoint.ofRational(sigma.numerator(), sigma.denominator()).multiply(c).negate();
     FixedPoint recipQ = FixedPoint.ofRational(CERT_NAT_MAX, CERT_NAT_MAX.subtract(leaderValue));
     return NonIntegral.taylorExpCmp(TAYLOR_BOUND, recipQ, x) == NonIntegral.CompareResult.BELOW;
   }
