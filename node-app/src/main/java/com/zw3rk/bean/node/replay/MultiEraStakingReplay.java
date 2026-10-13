@@ -326,6 +326,9 @@ public final class MultiEraStakingReplay {
       mutated = true; // everything below mutates; a throw past here cannot be treated as a no-op
       ls.applyTransaction(tx);
       ls.accrueFees(tx.fee());
+      // A valid transaction's treasury donation (body key 22) joins the pending pot the boundary
+      // moves into the treasury (Conway Rules/Utxo.hs:216-223); mirrors LedgerStateTracker.
+      ls.accrueTreasuryDonation(tx);
       if (certs.hasLedgerEffect()) {
         ls.applyStakeCerts(certs);
       }
