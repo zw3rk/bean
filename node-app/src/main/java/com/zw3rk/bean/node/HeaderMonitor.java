@@ -62,15 +62,21 @@ import java.util.Optional;
  * <p><b>Leadership vs. crypto-only (the remaining soak-gated piece).</b> The leader-stake threshold
  * needs the issuer's relative stake {@code σ} for <em>that</em> epoch. We have the snapshot's pool
  * distribution, which is exact for the snapshot's epoch; for issuers known there, the monitor
- * checks the full chain including leadership. For headers past the snapshot epoch (or issuers
- * absent from the snapshot distribution) the per-epoch stake distribution is not yet maintained —
- * folding the snapshot's {@code mark}/{@code set} stake snapshots into the next epochs'
- * distributions is the next increment — so the monitor verifies the σ-independent chain (ocert +
- * KES + VRF certificate, which need only the evolved nonce and the header's own keys) and defers
+ * checks the full chain including leadership. For headers past the snapshot epoch the per-epoch
+ * stake distribution comes from the live source ({@link #setLiveDistribution}); where no
+ * distribution can be had for a header's epoch the monitor verifies the σ-independent chain (ocert
+ * + KES + VRF certificate, which need only the evolved nonce and the header's own keys) and defers
  * the leadership threshold. That still catches a forged operational cert, KES signature or VRF
  * proof on any followed header; only the "did this pool deserve this slot" fairness check waits on
  * the σ refresh. All of this is validated against the live cardano-node oracle soak before enforce
  * mode (lode/runbooks/ m6-soak-crosscheck.md).
+ *
+ * <p><b>An issuer that is not in the distribution (C6).</b> Deferral is for a missing
+ * <em>distribution</em>, never for a missing <em>issuer</em>. When a distribution is in force for
+ * the header's epoch (it has pools, and the source reports the epoch settled) and the issuer is not
+ * in it, the issuer has {@code σ = 0} and the header fails the leader threshold whatever its proofs
+ * say: upstream's {@code VRFKeyUnknown}. The proofs show which keys made the header, not that the
+ * cold key was elected.
  *
  * <p><b>Operational-cert counter (CONS-5) and protocol version (CONS-10).</b> The monitor also
  * maintains the per-issuer operational-cert counters (loaded from the snapshot's {@code PraosState}
@@ -193,7 +199,9 @@ public final class HeaderMonitor {
   private boolean loggedDeferredLeadership;
   private boolean loggedUnknownOcertIssuer;
   private long checked; // headers verified (with or without leadership)
-  private long leadershipChecked; // of those, how many included the leader-stake threshold
+  // Of those, how many included the leader-stake threshold: the issuer's own σ, or σ = 0 for an
+  // issuer absent from the distribution in force (C6).
+  private long leadershipChecked;
   private long divergences;
   private long implausibleSlots; // headers refused unexamined for a far-future slot (see check)
   private boolean loggedImplausibleSlot;
@@ -449,8 +457,9 @@ public final class HeaderMonitor {
   // opcert-counter rule are always safe to enforce (the G1 cross-boundary nonce is confirmed live);
   // leadership-σ enforcement additionally needs the live distribution (setLiveDistribution /
   // HE-A2).
-  // The crypto-only path (σ unavailable, checkLeadership=false) returns true on sound crypto, so it
-  // never false-rejects here. Default off (monitor mode).
+  // The crypto-only path (no distribution to judge against, checkLeadership=false) returns true on
+  // sound crypto, so it never false-rejects here. An issuer absent from a distribution that IS in
+  // force is not on that path: it is σ = 0 and is refused (C6). Default off (monitor mode).
   //
   // N-MED-05: under enforce, an UNWIRED liveDistribution past the snapshot epoch is refused loudly
   // in check() (IllegalStateException) instead of silently downgrading every header to crypto-only
@@ -746,13 +755,21 @@ public final class HeaderMonitor {
 
     // Leadership (σ): prefer the live per-epoch stake distribution (maintained past the snapshot
     // epoch by the ledger-state tracker, G1b); fall back to the static snapshot distribution
-    // (snapshot epoch only) when the live source is unwired or has no answer for this epoch. An
-    // issuer absent from the distribution in force has σ = 0 (a pool registered after it, or none):
-    // verify the σ-independent chain (ocert + KES + VRF certificate) with the evolved nonce.
+    // (snapshot epoch only) when the live source is unwired or has no answer for this epoch.
+    //
+    // C6: availability and membership are tracked separately, as PeerHeaderValidator does (A2).
+    // `stake == null` means two different things: "there is no distribution to judge against"
+    // (leadership is deferred, the proofs alone decide) and "there is one, and this issuer is not
+    // in it". The second is a definite σ = 0. Upstream refuses it before it looks at any proof:
+    // VRFKeyUnknown (ouroboros-consensus Protocol/Praos.hs doValidateVRFSignature; cardano-ledger
+    // a8202cd7f3 TPraos/Rules/Overlay.hs:203-206 praosVrfChecks). A distribution with no pools is
+    // what an unseeded source serves, so it does not count as one in force.
     PoolDistribution.PoolStake stake = null;
+    boolean distributionInForce = false;
     Optional<PoolDistribution> livePd =
         liveDistribution.flatMap(src -> src.poolDistributionForEpoch(currentEpoch));
     if (livePd.isPresent()) {
+      distributionInForce = !livePd.get().pools().isEmpty();
       for (PoolDistribution.PoolStake p : livePd.get().pools()) {
         if (HexFormat.of().formatHex(p.poolId()).equals(issuerHex)) {
           stake = p;
@@ -761,7 +778,20 @@ public final class HeaderMonitor {
       }
     } else if (currentEpoch == snapshotEpoch) {
       stake = stakeByPoolId.get(issuerHex);
+      distributionInForce = !stakeByPoolId.isEmpty();
     }
+    // #149, the same frontier PeerHeaderValidator reads: absence is a verdict only where the
+    // source reports this epoch's distribution settled. Beyond that frontier a reorg can still
+    // re-freeze the distribution the source serves, and validateCandidate judges a branch against
+    // the source's position on the live tip, not the branch's own. A static or snapshot source
+    // reports every epoch settled. Read only for an absent issuer: the usual header pays nothing.
+    boolean issuerAbsent =
+        stake == null
+            && distributionInForce
+            && currentEpoch
+                <= liveDistribution
+                    .map(PoolDistributionSource::leadershipSettledEpoch)
+                    .orElse(Long.MAX_VALUE);
 
     boolean ok;
     if (stake != null) {
@@ -807,8 +837,7 @@ public final class HeaderMonitor {
         throw new IllegalStateException(message);
       }
       // Genuinely deferred only when no live distribution is wired; with the tracker live, an
-      // absent
-      // issuer is σ = 0 (crypto-only here, tightened to a rejection in enforce mode — G3).
+      // issuer absent from a settled distribution is σ = 0 and fails the threshold below (C6).
       if (currentEpoch != snapshotEpoch
           && liveDistribution.isEmpty()
           && !loggedDeferredLeadership) {
@@ -829,21 +858,33 @@ public final class HeaderMonitor {
               activeSlotCoeff,
               slotsPerKesPeriod,
               maxKesEvolutions,
-              false,
-              // #202: no stake entry ⇒ no registered VRF key hash to bind against. This is
-              // upstream's VRFKeyUnknown case, gated behind the #156 rollout — not closed here.
+              // C6: an issuer absent from a distribution in force is judged at σ = 0, which no
+              // leader value clears (LeaderElection.isLeader), so sound proofs no longer admit it.
+              // With no distribution to judge against the threshold stays deferred.
+              issuerAbsent,
+              // #202: no stake entry ⇒ no registered VRF key hash to bind against.
               null);
+      if (issuerAbsent) {
+        leadershipChecked++;
+      }
     }
     checked++;
+    // Names how leadership was judged, so a refused absent issuer is not read as a failed proof.
+    String judged =
+        stake != null
+            ? "leadership checked"
+            : issuerAbsent
+                ? "issuer absent from the stake distribution in force, σ = 0"
+                : "crypto-only";
     if (!ok) {
       divergences++;
       flagDivergentHeader(raw);
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(
-              "[hdrmon] DIVERGENCE: header at slot %d (epoch %d%s) failed Praos header validation that"
-                  + " the network accepted — investigate before enforce mode",
-              slot, currentEpoch, stake != null ? ", leadership checked" : ", crypto-only"));
+              "[hdrmon] DIVERGENCE: header at slot %d (epoch %d, %s) failed Praos header validation"
+                  + " that the network accepted — investigate before enforce mode",
+              slot, currentEpoch, judged));
       if (enforce) {
         // BEAN-AR-20260818-09: this header is refused and never folded — unwind the epoch tick
         // before leaving, so a rejected header cannot leave η permanently ahead of the chain. The
@@ -854,9 +895,7 @@ public final class HeaderMonitor {
         throw new HeaderValidationException(
             slot,
             raw,
-            "Praos header validation failed (epoch "
-                + verdictEpoch
-                + (stake != null ? ", leadership checked)" : ", crypto-only)"));
+            "Praos header validation failed (epoch " + verdictEpoch + ", " + judged + ")");
       }
     }
 
@@ -1085,7 +1124,10 @@ public final class HeaderMonitor {
     return checked;
   }
 
-  /** Of those, how many included the leader-stake threshold check. */
+  /**
+   * Of those, how many included the leader-stake threshold check: against the issuer's own σ, or
+   * against {@code σ = 0} when the issuer is absent from the distribution in force.
+   */
   public long leadershipCheckedCount() {
     return leadershipChecked;
   }

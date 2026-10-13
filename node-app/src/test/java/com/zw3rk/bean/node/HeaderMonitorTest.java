@@ -443,16 +443,21 @@ final class HeaderMonitorTest {
   }
 
   @Test
-  void verifiesCryptoOnlyForAnUnknownIssuer() {
+  void anIssuerAbsentFromTheSnapshotDistributionIsJudgedAtZeroStake() {
+    // C6: this test was verifiesCryptoOnlyForAnUnknownIssuer and asserted a leadership count of 0
+    // here ("no leadership without σ"). That is the conflation C6 names: an issuer absent from a
+    // distribution that IS in force does not have an unknown σ, it has σ = 0 (upstream
+    // VRFKeyUnknown, Overlay.hs:203-206 at a8202cd7f3), so the leader threshold is applied to it.
+    // The synthetic header still fails on its proofs first, as every header in this class does.
     byte[] knownIssuer = filled(32, 0xAB);
     byte[] otherIssuer = filled(32, 0xCD);
     HeaderMonitor m = monitor(0, distrWith(knownIssuer, 1, 100));
-    // in-epoch (slot 100 → epoch 0) but the issuer is not in the snapshot distribution: the monitor
-    // still verifies the σ-independent chain (ocert/KES/VRF), without the leadership threshold.
+    // in-epoch (slot 100 → epoch 0): the snapshot distribution is in force, the issuer is not in it
     boolean ok = m.check(header(100, otherIssuer));
     assertFalse(ok);
-    assertEquals(1, m.checkedCount(), "verified (ocert/KES/VRF), just without leadership");
-    assertEquals(0, m.leadershipCheckedCount(), "no leadership without σ");
+    assertEquals(1, m.checkedCount());
+    assertEquals(
+        1, m.leadershipCheckedCount(), "an absent issuer is judged at σ = 0, not deferred");
     assertEquals(1, m.divergenceCount());
   }
 
