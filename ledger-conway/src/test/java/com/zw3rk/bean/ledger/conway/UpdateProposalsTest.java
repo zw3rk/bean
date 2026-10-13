@@ -225,7 +225,9 @@ final class UpdateProposalsTest {
   @Test
   void nonCanonicalEncodingIsNotByteEqualEvenThoughValueMatches() {
     // Both encode minFeeA = 500, but with different-width integer encodings. The decoded scalar
-    // matches; the byte-exact whole-value identity (T5.4-C tally) treats them as distinct.
+    // matches. A stored proposal is its bytes, so the two are distinct updates; the genesis quorum
+    // counts them as one value (votedFuturePParams, Shelley/Rules/Ppup.hs:214-227 at a8202cd7f3;
+    // defect J7): values() is what it counts by.
     byte[] canonical = HEX.parseHex("a1001901f4"); // 500 as uint16
     byte[] wide = HEX.parseHex("a1001a000001f4"); // 500 as uint32 (non-canonical, lenient decode)
 
@@ -235,6 +237,8 @@ final class UpdateProposalsTest {
     assertEquals(500L, ((ParamValue.Uint) a.value(0).orElseThrow()).value());
     assertEquals(500L, ((ParamValue.Uint) b.value(0).orElseThrow()).value());
     assertNotEquals(a, b); // byte-exact identity differs
+    assertEquals(a.values(), b.values()); // one value for the quorum
+    assertEquals(a.values().hashCode(), b.values().hashCode());
   }
 
   @Test
