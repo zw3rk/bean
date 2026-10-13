@@ -21,6 +21,7 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.InputStream;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Objects;
 import java.util.OptionalLong;
@@ -73,10 +74,10 @@ public record UtxoDiagnostics(
     FAR_BEHIND,
     /**
      * A persisted overlay point file or immutable chain-store directory <b>exists</b> but could not
-     * be read/decoded — health is UNKNOWN, not OK. {@link #inspect} used to fold this into "absent",
-     * which is the one class of failure this whole check exists to catch: a corrupt/torn write is at
-     * least as suspicious as the overlay racing ahead, and reporting it as a clean {@link #OK} would
-     * defeat the check (task #27).
+     * be read/decoded — health is UNKNOWN, not OK. {@link #inspect} used to fold this into
+     * "absent", which is the one class of failure this whole check exists to catch: a corrupt/torn
+     * write is at least as suspicious as the overlay racing ahead, and reporting it as a clean
+     * {@link #OK} would defeat the check (task #27).
      */
     UNREADABLE
   }
@@ -205,7 +206,10 @@ public record UtxoDiagnostics(
       byte[] encoded = in.readNBytes(MAX_POINT_FILE_BYTES + 1);
       if (encoded.length == 0 || encoded.length > MAX_POINT_FILE_BYTES) {
         throw new Unreadable(
-            "overlay point file " + pointFile + " is empty or oversized (" + encoded.length
+            "overlay point file "
+                + pointFile
+                + " is empty or oversized ("
+                + encoded.length
                 + " bytes) — treating as corrupt, not absent",
             null);
       }
@@ -229,12 +233,31 @@ public record UtxoDiagnostics(
     }
   }
 
-  /** As {@link #readOverlayPointSlot}: absent → empty; present but unopenable → {@link Unreadable}. */
+  /** Upper bound on blocks the read-only tip open will index. */
+  private static final long MAX_TIP_BLOCKS = 1_000_000_000L;
+
+  /**
+   * As {@link #readOverlayPointSlot}: absent → empty; present but unopenable → {@link Unreadable}.
+   * The store is opened strictly read-only: nothing is created, migrated or published, and a
+   * symbolic-link directory is refused rather than followed.
+   */
   private static OptionalLong readImmutableTipSlot(Path immutableDir) {
-    if (!Files.isDirectory(immutableDir)) {
+    if (!Files.exists(immutableDir, LinkOption.NOFOLLOW_LINKS)) {
       return OptionalLong.empty();
     }
-    try (ImmutableDb db = new ImmutableDb(immutableDir)) {
+    if (!Files.isDirectory(immutableDir, LinkOption.NOFOLLOW_LINKS)) {
+      throw new Unreadable(
+          "immutable chain store at " + immutableDir + " is not a plain directory", null);
+    }
+    try (var entries = Files.list(immutableDir)) {
+      if (entries.findAny().isEmpty()) {
+        return OptionalLong.empty(); // an empty store is healthy; opening it would create files
+      }
+    } catch (java.io.IOException | RuntimeException e) {
+      throw new Unreadable(
+          "immutable chain store at " + immutableDir + " exists but could not be listed: " + e, e);
+    }
+    try (ImmutableDb db = ImmutableDb.openReadOnly(immutableDir, MAX_TIP_BLOCKS)) {
       return db.tip().map(t -> OptionalLong.of(t.slotNo())).orElse(OptionalLong.empty());
     } catch (RuntimeException e) {
       throw new Unreadable(

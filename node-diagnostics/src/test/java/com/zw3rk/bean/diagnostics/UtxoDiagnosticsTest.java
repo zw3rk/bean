@@ -183,8 +183,8 @@ final class UtxoDiagnosticsTest {
    * corrupt" into the same {@link OptionalLong#empty()} as "no overlay yet", and {@code check}
    * treats absence as healthy — so a torn/corrupt write (exactly the class of failure the #74/#75
    * no-gap check exists to catch) was reported as a clean {@link Verdict#OK}. {@link
-   * #inspectRejectsAnOversizedPointWithoutReadingItUnbounded} above already pinned the empty-Optional
-   * shape; this pins the verdict, which is the part that was silently wrong.
+   * #inspectRejectsAnOversizedPointWithoutReadingItUnbounded} above already pinned the
+   * empty-Optional shape; this pins the verdict, which is the part that was silently wrong.
    */
   @Test
   void inspectFlagsAnOversizedOverlayPointAsUnreadableNotOk(@TempDir Path dbDir) throws Exception {
@@ -201,7 +201,8 @@ final class UtxoDiagnosticsTest {
 
   /** As above, for a bounded but structurally-undecodable point file (garbage, not truncated). */
   @Test
-  void inspectFlagsAnUndecodableOverlayPointAsUnreadableNotOk(@TempDir Path dbDir) throws Exception {
+  void inspectFlagsAnUndecodableOverlayPointAsUnreadableNotOk(@TempDir Path dbDir)
+      throws Exception {
     Files.write(dbDir.resolve("utxo-overlay-lsm-point"), new byte[] {(byte) 0xFF, 0x01, 0x02});
 
     UtxoDiagnostics inspected = UtxoDiagnostics.inspect(dbDir);
@@ -218,5 +219,57 @@ final class UtxoDiagnosticsTest {
     UtxoDiagnostics inspected = UtxoDiagnostics.inspect(dbDir);
 
     assertEquals(Verdict.OK, inspected.verdict(), "a genuinely fresh node has nothing to judge");
+  }
+
+  // --- N33: inspect must never write to the immutable store ------------------------------------
+
+  /**
+   * N33. Bean-local diagnostics rule (no Haskell counterpart: cardano-ledger a8202cd7f3 and
+   * conway-1.22.1.0 have no immutable-store health check). The documented read-only tip read must
+   * not create segments or an index in an empty immutable directory.
+   */
+  @Test
+  void inspectDoesNotWriteIntoAnEmptyImmutableDirectory(@TempDir Path dbDir) throws Exception {
+    Path immutable = Files.createDirectory(dbDir.resolve("immutable"));
+
+    UtxoDiagnostics inspected = UtxoDiagnostics.inspect(dbDir);
+
+    assertEquals(Verdict.OK, inspected.verdict(), "an empty chain store is healthy");
+    try (var files = Files.list(immutable)) {
+      assertEquals(0L, files.count(), "inspect must leave an empty immutable dir empty");
+    }
+  }
+
+  /** N33. As above: a symlinked immutable dir is refused and the link target is not written. */
+  @Test
+  void inspectDoesNotWriteThroughASymlinkedImmutableDirectory(@TempDir Path dbDir)
+      throws Exception {
+    Path target = Files.createDirectory(dbDir.resolve("elsewhere"));
+    Path home = Files.createDirectory(dbDir.resolve("db"));
+    Files.createSymbolicLink(home.resolve("immutable"), target);
+
+    UtxoDiagnostics inspected = UtxoDiagnostics.inspect(home);
+
+    assertEquals(Verdict.UNREADABLE, inspected.verdict());
+    try (var files = Files.list(target)) {
+      assertEquals(0L, files.count(), "nothing may be written into the link target");
+    }
+  }
+
+  /** N33 neighbour: a populated store still reports its tip slot and is not modified. */
+  @Test
+  void inspectStillReadsThePopulatedImmutableTip(@TempDir Path dbDir) throws Exception {
+    Path immutable = dbDir.resolve("immutable");
+    try (com.zw3rk.bean.storage.ImmutableDb db =
+        new com.zw3rk.bean.storage.ImmutableDb(immutable)) {
+      byte[] h = new byte[32];
+      java.util.Arrays.fill(h, (byte) 1);
+      db.append(0, 10, h, new byte[] {(byte) 0x80}, new byte[] {(byte) 0x82, 0, 0});
+    }
+
+    UtxoDiagnostics inspected = UtxoDiagnostics.inspect(dbDir);
+
+    assertEquals(at(10L), inspected.chainStoreSlot());
+    assertEquals(Verdict.OK, inspected.verdict());
   }
 }
