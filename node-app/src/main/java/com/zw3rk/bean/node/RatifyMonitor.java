@@ -496,13 +496,43 @@ public final class RatifyMonitor implements BlockSink {
     }
   }
 
-  /** WS58: remember the state a boundary block is about to change. */
-  private void rememberBoundary(LedgerPoint point) {
+  /**
+   * N21: the parameter array as it stood before the block that opens {@code epoch} was handed to
+   * any sink, read at the pre-block capture ({@link #captureGovernanceBeforeCrossingBlock}). {@link
+   * #rememberBoundary} records this one. This monitor is the last sink of the follow composite, and
+   * on a snapshot boot the one-shot {@code GovernanceEnactor} ahead of it writes the first
+   * boundary's array into the served pparams this monitor reads, so a read at {@link #applyBlock}
+   * returned the array the boundary puts in force, and the undo re-delivered that.
+   */
+  private record PreBlockPParams(long epoch, byte[] pparams) {}
+
+  private PreBlockPParams preBlockPParams;
+
+  /** N21: read {@link #preBlockPParams} for {@code epoch}; an unreadable array records none. */
+  private void capturePParamsBeforeBlock(long epoch) {
     byte[] pp;
     try {
       pp = currentPParams.get();
     } catch (RuntimeException e) {
       pp = null;
+    }
+    preBlockPParams = pp == null ? null : new PreBlockPParams(epoch, pp.clone());
+  }
+
+  /** WS58: remember the state a boundary block is about to change. */
+  private void rememberBoundary(LedgerPoint point) {
+    byte[] pp;
+    PreBlockPParams captured = preBlockPParams;
+    preBlockPParams = null;
+    if (captured != null && captured.epoch() == epochs.epochOf(point.slot())) {
+      pp = captured.pparams(); // N21: from before any sink saw this block
+    } else {
+      // No pre-block capture for this block (a caller that drives this monitor directly).
+      try {
+        pp = currentPParams.get();
+      } catch (RuntimeException e) {
+        pp = null;
+      }
     }
     // WS68: the pre-block capture may already have adopted this boundary's lifetime; record the
     // one from before it.
@@ -1190,6 +1220,9 @@ public final class RatifyMonitor implements BlockSink {
     if (epoch <= capturedThroughEpoch) {
       return;
     }
+    // N21: with the governance, the parameter array from before this block (see the field). Ahead
+    // of the freeze test below: the array is this block's, whether or not a freeze is stored.
+    capturePParamsBeforeBlock(epoch);
     if (rememberedFreeze(epoch) != null) {
       capturedThroughEpoch = epoch;
       return;
@@ -2009,6 +2042,9 @@ public final class RatifyMonitor implements BlockSink {
         pendingDelegation = null;
         pendingBase = null;
         pendingCommitteeHotKeys = null;
+      }
+      if (preBlockPParams != null && preBlockPParams.epoch() > epoch) {
+        preBlockPParams = null; // N21: the replacement first block captures its own
       }
     }
     // L-ENACT2: a pending candidate for an epoch the rollback re-opened is recomputed when the

@@ -70,11 +70,14 @@ import java.util.function.Supplier;
  * restored governance tracker and σ already hold the boundary there, so {@link #resumeAt} narrows
  * the outcome to the consumers the resume starts from the snapshot.
  *
- * <p><b>Rollback:</b> like {@link GovernanceTracker}/{@link ProtocolVersionEnactor} there is no
- * precise undo; a deep reorg past the boundary would need re-derivation from a checkpoint. A
- * rollback to before the boundary re-arms the trigger (best-effort); the soak's forward catch-up
- * does not exercise a reorg across the fork. {@code synchronized}: the follow thread applies
- * blocks; the served-pparams supplier/consumer touch the volatile served pparams.
+ * <p><b>Rollback:</b> a rollback to before the boundary re-arms the trigger, and (N21) puts the
+ * array from before the boundary back into the consumers that took the outcome and that no journal
+ * rewinds ({@link ReversibleSink#restore}); the boundary is enacted again when it is re-crossed.
+ * Upstream the parameters are a field of the ledger state, changed only by EPOCH on entry to the
+ * epoch (cardano-ledger {@code a8202cd7f3} {@code Conway/Rules/Epoch.hs:327}), so the state a
+ * rollback restores holds the parent epoch's array. Consumers handed over as a plain {@code
+ * BiConsumer} take nothing back. {@code synchronized}: the follow thread applies blocks; the
+ * served-pparams supplier/consumer touch the volatile served pparams.
  */
 public final class GovernanceEnactor implements BlockSink {
 
@@ -103,6 +106,31 @@ public final class GovernanceEnactor implements BlockSink {
 
   /** Every consumer of the outcome, or only the snapshot-restored ones after {@link #resumeAt}. */
   private BiConsumer<Long, byte[]> enact;
+
+  /**
+   * N21: the consumers of the boundary's outcome when they can also take the previous array back.
+   * {@code accept} is the enactment. {@link #restore} is its inverse for the consumers that sit
+   * outside the block-sink journals, so that nothing else puts them back when a rollback crosses
+   * the boundary.
+   */
+  public interface ReversibleSink extends BiConsumer<Long, byte[]> {
+
+    /**
+     * Put {@code parentPParams} back in force: the array these consumers held before the boundary.
+     * Each write is absolute, so a repeated delivery is harmless.
+     */
+    void restore(byte[] parentPParams);
+  }
+
+  /** N21: {@link ReversibleSink#restore} of {@link #enact}; {@code null} when it has none. */
+  private Consumer<byte[]> restore;
+
+  /**
+   * N21: the array the consumers held before the boundary's outcome was handed to them, kept from
+   * the moment that outcome is latched (so a partial fan-out is covered too) until a rollback to
+   * before the boundary has put it back. {@code null} while nothing was handed out.
+   */
+  private byte[] parentPParams;
 
   /**
    * The snapshot's forced {@code DRComplete} {@code RatifyState}. When set, the one boundary this
@@ -194,6 +222,37 @@ public final class GovernanceEnactor implements BlockSink {
         enact);
   }
 
+  /**
+   * N21: as {@link #pointAware(EpochSchedule, long, SnapshotGovState, Map, long, Supplier,
+   * Supplier, java.util.function.LongSupplier, BiConsumer)}, over consumers that can also take the
+   * previous array back: a rollback to before the boundary then hands them the parent epoch's array
+   * ({@link #rollbackTo}).
+   */
+  public static GovernanceEnactor pointAware(
+      EpochSchedule epochs,
+      long bootstrapEpoch,
+      SnapshotGovState seed,
+      Map<Credential, Optional<Credential>> committeeHotAuthorizations,
+      long committeeMinSize,
+      Supplier<GovState> liveGovState,
+      Supplier<byte[]> currentPParams,
+      java.util.function.LongSupplier treasury,
+      ReversibleSink enact) {
+    GovernanceEnactor enactor =
+        new GovernanceEnactor(
+            epochs,
+            bootstrapEpoch,
+            seed,
+            committeeHotAuthorizations,
+            committeeMinSize,
+            liveGovState,
+            currentPParams,
+            treasury,
+            enact);
+    enactor.restore = enact::restore;
+    return enactor;
+  }
+
   private GovernanceEnactor(
       EpochSchedule epochs,
       long bootstrapEpoch,
@@ -247,6 +306,10 @@ public final class GovernanceEnactor implements BlockSink {
    * snapshotRestoredConsumers}: the consumers a TRUST resume starts from the snapshot, which a run
    * that never restarted moved to this outcome at the boundary.
    *
+   * <p>N21: the boundary is then behind the checkpoint, where no rollback reaches, and what the
+   * consumers hold when the first replayed block fires this enactor is not the parent epoch's
+   * array. So nothing is put back from then on.
+   *
    * @return whether the checkpoint holds the boundary (the consumers were narrowed)
    */
   public synchronized boolean resumeAt(
@@ -255,6 +318,7 @@ public final class GovernanceEnactor implements BlockSink {
       return false; // the boundary is still ahead of the resumed state: enact it everywhere
     }
     this.enact = java.util.Objects.requireNonNull(snapshotRestoredConsumers, "consumers");
+    this.restore = null; // N21: the boundary is behind the checkpoint
     return true;
   }
 
@@ -355,6 +419,9 @@ public final class GovernanceEnactor implements BlockSink {
         return; // nothing enacted: no consumer to update
       }
       pendingOutcome = outcome;
+      // N21: what the consumers hold now is what a rollback to before the boundary puts back. A
+      // retry skips this branch, so the array stays the one from before the first delivery.
+      parentPParams = before == null ? null : before.clone();
     }
     RatifyLoop.Outcome outcome = pendingOutcome;
     enact.accept(targetEpoch, outcome.pparams());
@@ -373,12 +440,34 @@ public final class GovernanceEnactor implements BlockSink {
 
   @Override
   public synchronized void rollbackTo(LedgerPoint point) {
-    // Best-effort re-arm: a rollback to before the boundary lets the trigger fire again when the
-    // boundary is re-crossed. No precise undo of an already-enacted pparams blob (see class note);
-    // the soak's forward catch-up does not reorg across the fork.
+    // A rollback to before the boundary lets the trigger fire again when the boundary is
+    // re-crossed, and (N21) the tip is in the parent epoch again, so the consumers that took the
+    // boundary's outcome take the parent epoch's array back.
     if (point != null && epochs.epochOf(point.slot()) < targetEpoch) {
       enacted = false;
       pendingOutcome = null; // the re-crossed boundary is ratified afresh
+      restoreParentPParams();
     }
+  }
+
+  /**
+   * N21: hand the array from before the boundary back to the consumers that took the boundary's
+   * outcome, whole or in part. A failure is not swallowed: the array stays latched for the next
+   * rollback, and the caller's rollback fails loudly instead of leaving consumers on the child
+   * epoch's array without a word (the composite still rolls every other sink back).
+   */
+  private void restoreParentPParams() {
+    byte[] parent = parentPParams;
+    if (parent == null || restore == null) {
+      return; // nothing was handed out, or these consumers take nothing back
+    }
+    restore.accept(parent.clone());
+    parentPParams = null; // every consumer took it back
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "⚖️  governance enactment at epoch %d rolled back: the parameters of epoch %d are in"
+                + " force again",
+            targetEpoch, targetEpoch - 1));
   }
 }

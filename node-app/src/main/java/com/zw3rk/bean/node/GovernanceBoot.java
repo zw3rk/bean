@@ -920,6 +920,8 @@ final class GovernanceBoot {
                 // supplier reads 0 until it exists — which stalls a withdrawal rather than
                 // over-drawing against Long.MAX_VALUE.
                 treasury,
+                // N21: handed over as the reversible sink, so a rollback to before the boundary
+                // puts the parent epoch's array back in the consumers nothing else rewinds.
                 oneShotEnactSink(
                     blockValidator,
                     mempool,
@@ -1198,8 +1200,18 @@ final class GovernanceBoot {
    *
    * <p>BEAN-AR2-26: the mempool also takes the enacted protocol MAJOR, so a ratified hard fork
    * reaches phase-2 costing at admission, not only the scalars beside it.
+   *
+   * <p>N21: the sink also takes the previous array back ({@link
+   * GovernanceEnactor.ReversibleSink#restore}), for the enactor to call when a rollback crosses
+   * below the boundary. Three of the consumers sit outside the block-sink composite and nothing
+   * else puts them back: the block validator's live parameters, the mempool, and the N2C-served
+   * blob, which is also where the forge reads the major it stamps and its block-packing limits and
+   * where the block validator reads its live major. The other two rewind what they took: the
+   * governance tracker journals its major with the boundary block, and σ keys the staged reward
+   * parameters by the epoch they are in force for, so they are not read before the boundary and the
+   * re-crossed boundary stages the same values again.
    */
-  static java.util.function.BiConsumer<Long, byte[]> oneShotEnactSink(
+  static GovernanceEnactor.ReversibleSink oneShotEnactSink(
       BlockValidator blockValidator,
       Mempool mempool,
       java.util.function.BiConsumer<Long, byte[]> rewardParamsSink,
@@ -1445,29 +1457,52 @@ final class GovernanceBoot {
     };
   }
 
-  static java.util.function.BiConsumer<Long, byte[]> oneShotEnactSink(
+  static GovernanceEnactor.ReversibleSink oneShotEnactSink(
       BlockValidator blockValidator,
       Mempool mempool,
       java.util.function.BiConsumer<Long, byte[]> rewardParamsSink,
       java.util.function.Consumer<byte[]> served,
       GovernanceTracker governanceTracker) {
-    return (effectiveEpoch, pp) -> {
-      ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(pp);
-      int enactedMajor = Math.toIntExact(Enact.protocolVersionOf(pp).major());
-      if (blockValidator != null) {
-        blockValidator.refreshProtocolParams(
-            effectiveEpoch, enacted, enactedMajorOrNull(pp)); // phase-1 + fork history (L-A4r)
+    return new GovernanceEnactor.ReversibleSink() {
+      @Override
+      public void accept(Long effectiveEpoch, byte[] pp) {
+        ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(pp);
+        int enactedMajor = Math.toIntExact(Enact.protocolVersionOf(pp).major());
+        if (blockValidator != null) {
+          blockValidator.refreshProtocolParams(
+              effectiveEpoch, enacted, enactedMajorOrNull(pp)); // phase-1 + fork history (L-A4r)
+        }
+        if (mempool != null) {
+          // WS51 L5: one atomic pass (arm once, publish both, one rebuild) — see the recurring
+          // enact sink above for why the two separate setters this replaced left a window open.
+          mempool.setProtocolParamsAndMajor(enacted, enactedMajor);
+        }
+        if (governanceTracker != null) {
+          governanceTracker.setProtocolMajor(enactedMajor);
+        }
+        rewardParamsSink.accept(effectiveEpoch, pp); // L-RWPP: rho/tau/a0/nOpt
+        served.accept(pp); // N2C-served pparams (GetCurrentPParams) — committed last
       }
-      if (mempool != null) {
-        // WS51 L5: one atomic pass (arm once, publish both, one rebuild) — see the recurring
-        // enact sink above for why the two separate setters this replaced left a window open.
-        mempool.setProtocolParamsAndMajor(enacted, enactedMajor);
+
+      @Override
+      public void restore(byte[] parentPParams) {
+        // N21: the decodes first, as in accept, then the consumers in the reverse of accept's
+        // order. The served blob goes first: the forge stamps and packs from it, and the enactor
+        // reads it as the array in force, so if a later consumer throws here the re-crossed
+        // boundary still finds the parent's array and enacts for every consumer again.
+        ProtocolParams parent = SnapshotLoader.protocolParamsFromArray(parentPParams);
+        int parentMajor = Math.toIntExact(Enact.protocolVersionOf(parentPParams).major());
+        served.accept(parentPParams);
+        if (mempool != null) {
+          mempool.setProtocolParamsAndMajor(parent, parentMajor);
+        }
+        if (blockValidator != null) {
+          // The live parameters only. The per-epoch history is left as accept wrote it: below the
+          // boundary's entry it already answers the parent epoch's array, and the entry itself is
+          // what the first block of the re-crossed boundary is judged under before it is applied.
+          blockValidator.refreshProtocolParams(parent);
+        }
       }
-      if (governanceTracker != null) {
-        governanceTracker.setProtocolMajor(enactedMajor);
-      }
-      rewardParamsSink.accept(effectiveEpoch, pp); // L-RWPP: rho/tau/a0/nOpt
-      served.accept(pp); // N2C-served pparams (GetCurrentPParams) — committed last
     };
   }
 
