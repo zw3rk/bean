@@ -16,10 +16,10 @@
  */
 package com.zw3rk.bean.node;
 
-import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import com.zw3rk.bean.diagnostics.mithril.MithrilCertificate;
 import com.zw3rk.bean.diagnostics.mithril.MithrilCertificateChain;
 import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
+import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import com.zw3rk.bean.node.mithril.AncillaryManifest;
 import com.zw3rk.bean.node.mithril.CardanoDatabaseDigests;
 import com.zw3rk.bean.node.mithril.MithrilAncillaryVerifier;
@@ -108,7 +108,8 @@ final class MithrilSnapshotVerification {
       throws IOException {
     Path snapshotDir = Files.isDirectory(snapshotState) ? snapshotState : snapshotState.getParent();
     if (policy.insecureOverride()) {
-      LOG.log(System.Logger.Level.INFO, 
+      LOG.log(
+          System.Logger.Level.INFO,
           "⚠ Mithril snapshot verification SKIPPED by explicit dev/test override"
               + " (--insecure-snapshot) — the snapshot is trusted unverified");
       return SnapshotBundleLoader.unverifiedSelection(snapshotState);
@@ -116,6 +117,9 @@ final class MithrilSnapshotVerification {
     if (snapshotDir == null) {
       unverified("snapshot path has no directory", policy);
       return SnapshotBundleLoader.unverifiedSelection(snapshotState);
+    }
+    if (policy.strict()) {
+      requireCompleteLayout(snapshotDir, vkeyOverride, pinnedNetwork);
     }
 
     // The manifest lives at the ancillary base, which may be the snapshot dir or an ancestor (the
@@ -184,8 +188,8 @@ final class MithrilSnapshotVerification {
               + chainFile
               + " is present but the genesis vkey ("
               + genesisVkeyFile
-              + ") is not — run `make snapshot`, or use --insecure-snapshot only with an explicit"
-              + " dev/test override");
+              + ") is not. "
+              + fetchHint(pinnedNetwork));
     }
     byte[] genesisVkey =
         AncillaryManifest.decodeProtocolKeyHex(Files.readString(genesisVkeyFile).trim(), 32);
@@ -197,7 +201,9 @@ final class MithrilSnapshotVerification {
     }
     bindBeaconToSnapshot(chain.get(0), manifest, chainFile, policy);
     bindDigestsToCertificate(chain.get(0), chainFile, policy);
-    LOG.log(System.Logger.Level.INFO, "✓ Mithril certificate chain verified to the pinned genesis vkey");
+    LOG.log(
+        System.Logger.Level.INFO,
+        "✓ Mithril certificate chain verified to the pinned genesis vkey");
   }
 
   static void requirePinnedRoot(byte[] actual, String network, String rootName) throws IOException {
@@ -259,10 +265,13 @@ final class MithrilSnapshotVerification {
               + recomputed
               + ") does not match the certificate's signed cardano_database_merkle_root ("
               + certRoot.get()
-              + ") — the digests list is not the certified one; re-run `make snapshot` — "
-              + digestsFile);
+              + ") — the digests list is not the certified one: "
+              + digestsFile
+              + ". "
+              + fetchHint(null));
     }
-    LOG.log(System.Logger.Level.INFO, 
+    LOG.log(
+        System.Logger.Level.INFO,
         "✓ Mithril cardano-database Merkle root recomputed from digests matches the certificate"
             + " (content binding)");
   }
@@ -331,24 +340,82 @@ final class MithrilSnapshotVerification {
     return null;
   }
 
+  /**
+   * The trust artifacts a STRICT boot requires, each with what it is. {@code ancillary.vkey} is
+   * listed separately because {@code --mithril-ancillary-vkey} may name it elsewhere.
+   */
+  private static final java.util.List<java.util.Map.Entry<String, String>> REQUIRED_ARTIFACTS =
+      java.util.List.of(
+          java.util.Map.entry(MANIFEST, "the signed ancillary manifest"),
+          java.util.Map.entry(CHAIN, "the Mithril certificate chain"),
+          java.util.Map.entry(GENESIS_VKEY, "the chain's genesis key"),
+          java.util.Map.entry(DIGESTS, "the certified cardano-database digests"));
+
+  /**
+   * Under STRICT every trust artifact is required, so name every one that is missing in a single
+   * refusal, with the command that fetches a complete layout, instead of one missing file per boot
+   * attempt. It refuses nothing the checks after it would accept: each file is looked for in the
+   * snapshot directory and up to three parents, which includes every place those checks read it
+   * from.
+   */
+  static void requireCompleteLayout(Path snapshotDir, Path vkeyOverride, String network) {
+    java.util.List<String> missing = new java.util.ArrayList<>();
+    for (java.util.Map.Entry<String, String> artifact : REQUIRED_ARTIFACTS) {
+      if (findUpwards(snapshotDir, artifact.getKey(), 3) == null) {
+        missing.add(artifact.getKey() + " (" + artifact.getValue() + ")");
+      }
+    }
+    if (vkeyOverride != null) {
+      if (!Files.isRegularFile(vkeyOverride, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+        missing.add(vkeyOverride + " (the ancillary key named by --mithril-ancillary-vkey)");
+      }
+    } else if (findUpwards(snapshotDir, DEFAULT_VKEY, 3) == null) {
+      missing.add(DEFAULT_VKEY + " (the ancillary manifest's key)");
+    }
+    if (!missing.isEmpty()) {
+      throw new IllegalStateException(
+          "Mithril snapshot verification required but incomplete: "
+              + snapshotDir
+              + " (and up to three parent directories) has no "
+              + String.join(", no ", missing)
+              + ". "
+              + fetchHint(network));
+    }
+  }
+
+  /**
+   * What an operator runs to get a complete layout: bean's in-node downloader ({@code
+   * SnapshotMain}, the {@code downloadSnapshot} task in {@code node-app/build.gradle.kts}), which
+   * writes the manifest, both keys, the chain and the digests next to {@code ledger/<slot>}.
+   *
+   * @param network the network name, or {@code null} when the caller does not know it
+   */
+  static String fetchHint(String network) {
+    return "Fetch a complete snapshot with `gradle :node-app:downloadSnapshot"
+        + " -PsnapshotArgs=\"--network "
+        + (network != null ? network : "<mainnet|preprod|preview>")
+        + " --db <dir>\"` and pass --snapshot <dir>/ledger/<slot>; use --insecure-snapshot only"
+        + " with an explicit dev/test override.";
+  }
+
   private static void unverified(String why, VerificationPolicy policy) {
     if (policy.strict()) {
       throw new IllegalStateException(
           "Mithril snapshot verification required but incomplete ("
               + why
-              + "). Run `make snapshot` to persist the Mithril ancillary manifest, key,"
-              + " certificate chain, genesis vkey, and cardano-database digests; use"
-              + " --insecure-snapshot only with an explicit dev/test override.");
+              + "). "
+              + fetchHint(null));
     }
     warnUnverified(why);
   }
 
   private static void warnUnverified(String why) {
-    LOG.log(System.Logger.Level.INFO, 
+    LOG.log(
+        System.Logger.Level.INFO,
         "⚠ snapshot NOT cryptographically verified ("
             + why
-            + "). Run `make snapshot` to persist the Mithril ancillary manifest, key,"
-            + " certificate chain, genesis vkey, and cardano-database digests, or pass"
-            + " --insecure-snapshot to silence on dev/test snapshots. See ADR-0013.");
+            + "). "
+            + fetchHint(null)
+            + " See ADR-0013.");
   }
 }

@@ -49,8 +49,7 @@ package com.zw3rk.bean.node;
  */
 public final class EnforcementPosture {
 
-  private static final System.Logger LOG =
-      System.getLogger(EnforcementPosture.class.getName());
+  private static final System.Logger LOG = System.getLogger(EnforcementPosture.class.getName());
 
   private EnforcementPosture() {}
 
@@ -260,8 +259,9 @@ public final class EnforcementPosture {
     if (publicMagic && !authenticated) {
       b.append(" ⚠ SNAPSHOT: this public-network node trusts a snapshot it did NOT verify.")
           .append(" Producers fail closed here; a follower opts in with --enforce-validation")
-          .append(" and -Dcardano.bean.snapshot-roots.enforce=true (or run `make snapshot` to")
-          .append(" persist the Mithril proof).\n");
+          .append(" and -Dcardano.bean.snapshot-roots.enforce=true. ")
+          .append(MithrilSnapshotVerification.fetchHint(null))
+          .append('\n');
     }
     return b.toString();
   }
@@ -413,12 +413,7 @@ public final class EnforcementPosture {
     LOG.log(
         System.Logger.Level.INFO,
         banner(
-            enforce,
-            multiPeer,
-            peerCount,
-            phase2Enforce,
-            headerMonitorWired,
-            blockValidatorWired));
+            enforce, multiPeer, peerCount, phase2Enforce, headerMonitorWired, blockValidatorWired));
   }
 
   /** Print the wiring-derived {@link #banner} including the L-A1 ledger-admission row. */
