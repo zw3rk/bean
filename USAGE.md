@@ -212,3 +212,31 @@ the path ran in the interval):
 The example is the cold-boot replay of 10,845 mainnet blocks by the build before the
 vote-delegation state was held in persistent maps: `gov.vote-delegation` was 84 % of the loop.
 Unset, nothing is installed and no clock is read. The timers change no state.
+
+## Leios prototype flag and mempool capacity (FullNodeMain)
+
+`--leios` (or `BEAN_LEIOS=1`; default off) turns on the Dijkstra era and the Leios prototype
+together. It is bean's form of the stock node's `ExperimentalHardForksEnabled`. One boot line says
+which: `🌿 Leios prototype: ON (--leios) …` or `🌿 Leios prototype: off …`.
+
+- Without it, a switch that only acts with the prototype on stops the boot and names itself and the
+  flag: `--leios-wire cip|demo`, `--leios-produce` / `BEAN_LEIOS_PRODUCE`, `--leios-header-mode` /
+  `BEAN_LEIOS_HEADER_MODE`, `--leios-header-v2` / `BEAN_LEIOS_HEADER_V2`, `--protocol-major` 12 or
+  above, and `-Dcardano.bean.leios.prototype`, `.eb.enforce`, `.cert.enforce`,
+  `.cert.structural.enforce`, `.vote.validate`. `--leios-wire none` and a Conway `--protocol-major`
+  stay accepted.
+- With it, a public network magic (mainnet 764824073, PreProd 1, Preview 2) stops the boot.
+  `BEAN_ALLOW_PUBLIC_NETWORK_LEIOS=1` overrides that for a deliberate dev/test run only.
+- The Leios testnet (magic 164) launchers must pass `--leios`.
+
+Mempool capacity, in bytes:
+
+- `--mempool-capacity-bytes <N>` sets it exactly (N ≥ 1). `-Dcardano.bean.mempool.bytes=<N>` is the
+  older form and still works; given together, the two must agree. Unlike the stock node's
+  `MempoolCapacityBytesOverride`, bean does not round the value up to whole blocks.
+- Default without `--leios`: the stock node's, `2 × (maxBlockBodySize − 1024)` from the ledger's
+  protocol parameters at boot (the snapshot's, else the shelley genesis's). With `maxBlockBodySize =
+  90 112` (mainnet, PreProd, Preview) that is 178 176 bytes. bean fixes it at boot, so a governance
+  change of `maxBlockBodySize` takes effect at the next restart; the stock node follows it live.
+- Default with `--leios` on a Leios wire: the Leios sizing, `max(24 090 112, 2 × (S_RB + S_EB-tx))`.
+- The boot logs the value in force and where it came from (`🌿 mempool capacity …`).

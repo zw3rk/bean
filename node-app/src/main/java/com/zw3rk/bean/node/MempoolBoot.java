@@ -16,9 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
-import static com.zw3rk.bean.node.FullNodeMain.DEFAULT_MEMPOOL_BYTES;
 import static com.zw3rk.bean.node.FullNodeMain.MEMPOOL_TXCOUNT_PROP;
-import static com.zw3rk.bean.node.FullNodeMain.leiosMempoolBytes;
 import static com.zw3rk.bean.node.FullNodeMain.rejectedTxLogObserver;
 import static com.zw3rk.bean.node.FullNodeMain.startupReadinessSeed;
 
@@ -48,31 +46,34 @@ final class MempoolBoot {
   private MempoolBoot() {}
 
   /**
-   * Assemble + configure the node's mempool: size it (Leios ≈24 MiB vs the 4 MiB default, with the
-   * {@code -Dcardano.bean.mempool.{bytes,txcount}} overrides), enforce bootstrap witnesses, cap tx
-   * count, track the Dijkstra tip for 4→3-element admission normalization (#120), and apply the
-   * admission mode (LENIENT surfaces rejects to the log observer). Extracted verbatim from the boot
-   * sequence (GOD-2 decomposition); behaviour-identical. Verified by FullNodeBootHarnessTest.
+   * Assemble + configure the node's mempool: size it ({@link FullNodeMain#mempoolCapacityBytes}:
+   * {@code --mempool-capacity-bytes}, else {@code -Dcardano.bean.mempool.bytes}, else the stock
+   * node's default, or the Leios sizing for a {@code --leios} node on a Leios wire; plus the {@code
+   * -Dcardano.bean.mempool.txcount} cap), enforce bootstrap witnesses, cap tx count, track the
+   * Dijkstra tip for 4→3-element admission normalization (#120), and apply the admission mode
+   * (LENIENT surfaces rejects to the log observer). Verified by FullNodeBootHarnessTest and
+   * Lf1MempoolCapacityBootHarnessTest.
+   *
+   * @param maxBlockBodySize the ledger's {@code maxBlockBodySize} at boot, read only when the stock
+   *     default is in force
    */
   static Mempool assembleMempool(
       NodeConfig cfg,
       boolean enforceBootstrapWitnesses,
       AdmissionMode admissionMode,
       ChainDb chainDb,
-      LeiosParams leiosParams) {
-    // M9.2 P3 (§7): on a Leios net size the mempool so a producer can hold a Ranking Block's AND
-    // its Endorser Block's txs in flight (CIP-0164 §9). w38: that size comes from the PROTOCOL
-    // PARAMETERS, because the endorser block limits are governed -- see leiosMempoolBytes.
-    // Off-Leios keeps the 4 MiB cardano-node default, unchanged. maxBytes is fixed at construction,
-    // so this one selection governs the budget through the later setFullValidation upgrade too.
+      LeiosParams leiosParams,
+      java.util.function.LongSupplier maxBlockBodySize) {
+    // LF1: the capacity the operator set, else the stock node's default (2 × the block's
+    // transaction capacity from the ledger's parameters), else — for a --leios node on a Leios
+    // wire — M9.2 P3 (§7)'s Leios sizing, so a producer can hold a Ranking Block's AND its
+    // Endorser Block's txs in flight (CIP-0164 §9; w38: from the PROTOCOL PARAMETERS, see
+    // leiosMempoolBytes). maxBytes is fixed at construction, so this one selection governs the
+    // budget through the later setFullValidation upgrade too.
     long mempoolBytes =
-        cfg.leiosWire() != NodeConfig.LeiosWire.NONE
-            ? leiosMempoolBytes(leiosParams)
-            : DEFAULT_MEMPOOL_BYTES;
-    // Ops/stress-test override — default is the pinned value above. Set
-    // -Dcardano.bean.mempool.bytes=<bytes> to raise the mempool byte budget for load testing;
-    // unset keeps the parameter-derived leios size / the 4 MiB off-Leios default.
-    mempoolBytes = FullNodeMain.overriddenMempoolBytes(mempoolBytes);
+        FullNodeMain.mempoolCapacityBytes(
+            cfg.mempoolCapacityBytes(),
+            () -> FullNodeMain.defaultMempoolBytes(cfg, leiosParams, maxBlockBodySize));
     Mempool mempool = Mempool.witnessesValid(mempoolBytes);
     mempool.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
     // Fix 2 (tx-count shed-cap, ops/stress-test knob) — disabled (0, unbounded by count) unless an

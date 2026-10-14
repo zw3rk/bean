@@ -111,17 +111,106 @@ public final class FullNodeMain {
   /** Total ada supply in lovelace (45e9 ADA) — the reward calculation's {@code maxSupply}. */
   static final long MAX_LOVELACE_SUPPLY = 45_000_000_000_000_000L;
 
-  /** Default mempool byte budget (4 MiB), matching cardano-node's default. */
-  static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
+  /**
+   * The stock node's {@code fixedBlockBodyOverhead}: the bytes of a block body that carry no
+   * transaction, taken off {@code maxBlockBodySize} to get a block's transaction capacity
+   * (ouroboros-consensus {@code release-ouroboros-consensus-3.0.1.0} {@code
+   * ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Mempool.hs:174-175},
+   * used by {@code txsMaxBytes} at {@code :384-394}).
+   */
+  static final long FIXED_BLOCK_BODY_OVERHEAD = 1024;
 
   /**
-   * Leios mempool byte budget (M9.2 P3, §7): 24,090,112 B, selected when the Leios wire is active.
-   * Linear Leios needs a mempool ≥ {@code 2·(S_RB + S_EB-tx)} so a producer can hold both a Ranking
-   * Block's and its Endorser Block's transactions in flight (CIP-0164 §9); the deployed magic-164
-   * prototype pins {@code leiosMempoolSize = 24,090,112 B} ({@code
-   * lode/research/leios/respin-wire-2026-07.md} §certify-rule 2). Off-Leios keeps {@link
-   * #DEFAULT_MEMPOOL_BYTES} (4 MiB) unchanged — the whole enlargement is gated on {@code leiosWire
-   * != NONE}.
+   * LF1: the stock node's default mempool capacity in bytes, {@code 2 × (maxBlockBodySize − 1024)}
+   * — "2x the current ledger's maximum transaction capacity of a block" ({@code
+   * computeMempoolCapacity}, {@code Mempool/Capacity.hs:54-82} at {@code
+   * release-ouroboros-consensus-3.0.1.0}, the version cardano-node 11.0.1 builds against). On
+   * today's public networks ({@code maxBlockBodySize = 90 112}) that is 178 176 bytes.
+   *
+   * <p>Differences from the stock node, all on the side of admitting more: bean's mempool bounds
+   * bytes only, so the stock node's two other dimensions (twice {@code maxBlockExUnits} and twice
+   * {@code maxRefScriptSizePerBlock}, {@code Mempool.hs:566-577, 732-747}) are not applied; bean
+   * counts a transaction's own size, without the stock node's 4-byte {@code perTxOverhead}; and the
+   * capacity is fixed when the mempool is built at boot, where the stock node recomputes it
+   * whenever the ledger's parameters change ({@code Mempool/Impl/Common.hs:214, 439}). A governance
+   * change of {@code maxBlockBodySize} therefore takes effect at bean's next restart.
+   */
+  static long stockMempoolCapacityBytes(long maxBlockBodySize) {
+    if (maxBlockBodySize <= FIXED_BLOCK_BODY_OVERHEAD) {
+      throw new IllegalArgumentException(
+          "maxBlockBodySize "
+              + maxBlockBodySize
+              + " leaves no room for a transaction after the "
+              + FIXED_BLOCK_BODY_OVERHEAD
+              + "-byte block body overhead, so the stock mempool capacity is empty — set"
+              + " --mempool-capacity-bytes");
+    }
+    return 2L * (maxBlockBodySize - FIXED_BLOCK_BODY_OVERHEAD);
+  }
+
+  /**
+   * LF1: the mempool byte budget when the operator set none — the Leios sizing ({@link
+   * #leiosMempoolBytes}) for a {@code --leios} node on a Leios wire, so the testnet producer does
+   * not change, else the stock node's default ({@link #stockMempoolCapacityBytes}). {@code
+   * maxBlockBodySize} is read only on the stock path: on a snapshot boot it walks the snapshot.
+   */
+  static long defaultMempoolBytes(
+      NodeConfig cfg, LeiosParams leiosParams, java.util.function.LongSupplier maxBlockBodySize) {
+    if (cfg.leios() && cfg.leiosWire() != NodeConfig.LeiosWire.NONE) {
+      long bytes = leiosMempoolBytes(leiosParams);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format("🌿 mempool capacity default: %d bytes (Leios sizing, --leios)", bytes));
+      return bytes;
+    }
+    long body = maxBlockBodySize.getAsLong();
+    long bytes = stockMempoolCapacityBytes(body);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🌿 mempool capacity default: %d bytes (the stock node's: 2 × (maxBlockBodySize %d −"
+                + " %d))",
+            bytes, body, FIXED_BLOCK_BODY_OVERHEAD));
+    return bytes;
+  }
+
+  /**
+   * LF1: the mempool byte budget in force — {@code --mempool-capacity-bytes} when given, else
+   * {@code -Dcardano.bean.mempool.bytes} (its older form, {@link #overriddenMempoolBytes}), else
+   * {@code defaultBytes}. Both explicit forms are exact byte counts: unlike the stock node's {@code
+   * MempoolCapacityBytesOverride}, bean does not round them up to a whole number of blocks. Given
+   * together they must agree, rather than one silently winning.
+   *
+   * @param cliBytes {@link NodeConfig#mempoolCapacityBytes()}, 0 when not given
+   */
+  static long mempoolCapacityBytes(long cliBytes, java.util.function.LongSupplier defaultBytes) {
+    if (cliBytes <= 0) {
+      return overriddenMempoolBytes(defaultBytes.getAsLong());
+    }
+    String property = System.getProperty(MEMPOOL_BYTES_PROP);
+    if (property != null && !property.isBlank() && Long.parseLong(property.trim()) != cliBytes) {
+      throw new IllegalArgumentException(
+          "--mempool-capacity-bytes "
+              + cliBytes
+              + " disagrees with -D"
+              + MEMPOOL_BYTES_PROP
+              + "="
+              + property.trim()
+              + " — give one of them");
+    }
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format("🌿 mempool capacity: %d bytes (--mempool-capacity-bytes)", cliBytes));
+    return cliBytes;
+  }
+
+  /**
+   * Leios mempool byte budget (M9.2 P3, §7): 24,090,112 B, selected for a {@code --leios} node on a
+   * Leios wire. Linear Leios needs a mempool ≥ {@code 2·(S_RB + S_EB-tx)} so a producer can hold
+   * both a Ranking Block's and its Endorser Block's transactions in flight (CIP-0164 §9); the
+   * deployed magic-164 prototype pins {@code leiosMempoolSize = 24,090,112 B} ({@code
+   * lode/research/leios/respin-wire-2026-07.md} §certify-rule 2). Every other node takes the stock
+   * node's default ({@link #stockMempoolCapacityBytes}, LF1).
    *
    * <p>Since {@code prototype-2026w38} this is a <b>floor</b>, not the budget: {@link
    * #leiosMempoolBytes} raises it to whatever the protocol parameters require. See there for why
@@ -160,8 +249,8 @@ public final class FullNodeMain {
   /**
    * Resolve the mempool byte budget, honoring the {@link #MEMPOOL_BYTES_PROP} override. Returns
    * {@code pinned} when the property is unset/blank (the normal path); otherwise parses it as a
-   * positive long. A load-testing knob only — production runs leave it unset and keep the
-   * CIP-0164-pinned {@link #LEIOS_MEMPOOL_BYTES}.
+   * positive long. The older form of {@code --mempool-capacity-bytes} (LF1), kept working; see
+   * {@link #mempoolCapacityBytes}.
    */
   static long overriddenMempoolBytes(long pinned) {
     String override = System.getProperty(MEMPOOL_BYTES_PROP);

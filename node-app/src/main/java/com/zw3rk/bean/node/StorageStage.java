@@ -77,6 +77,29 @@ final class StorageStage {
     return !cfg.leios() || cfg.leiosWire() != NodeConfig.LeiosWire.NONE;
   }
 
+  /**
+   * LF1: the ledger's {@code maxBlockBodySize} at boot, for the stock mempool capacity — the
+   * snapshot's current protocol parameters when there is a snapshot (mainnet's shelley genesis
+   * still says 65 536; the ledger says 90 112), else the shelley genesis a from-genesis net starts
+   * from. Every boot has one of the two: the security parameter already requires the genesis
+   * (K-KPARAM).
+   */
+  static long bootMaxBlockBodySize(
+      byte[] snapshotStateBytes, Optional<ShelleyGenesis> shelleyGenesis) {
+    if (snapshotStateBytes != null) {
+      return com.zw3rk.bean.ledger.conway.SnapshotLoader.loadProtocolParams(snapshotStateBytes)
+          .maxBlockBodySize();
+    }
+    Long fromGenesis =
+        shelleyGenesis.map(g -> g.pparamScalars().get("maxBlockBodySize")).orElse(null);
+    if (fromGenesis == null) {
+      throw new IllegalStateException(
+          "no protocol parameters to size the mempool from (no --snapshot, no --shelley-genesis)"
+              + " — set --mempool-capacity-bytes");
+    }
+    return fromGenesis;
+  }
+
   /** The context this stage hands to the stages after it. */
   record BootStorage(
       PendingHeaderBuffer announceBuffer,
@@ -176,8 +199,15 @@ final class StorageStage {
     final com.zw3rk.bean.storage.CollateralFeeStore collateralFees =
         com.zw3rk.bean.storage.CollateralFeeStore.open(dbDir.resolve("collateral-fees"));
     // Relaxed mempool (witness-only), sized + configured for this net; see assembleMempool.
+    final byte[] stateForMempoolSize = snapshotStateBytes;
     Mempool mempool =
-        assembleMempool(cfg, enforceBootstrapWitnesses, admissionMode, chainDb, leiosParams);
+        assembleMempool(
+            cfg,
+            enforceBootstrapWitnesses,
+            admissionMode,
+            chainDb,
+            leiosParams,
+            () -> bootMaxBlockBodySize(stateForMempoolSize, shelleyGenesis));
     // #169 (Lat-1) opportunistic announce: ONE shared fast-path buffer. The producer's ForgeLoops
     // publish each just-forged block into it; every serve-path reader below (public/N2C, the
     // authenticated relay-egress backfill, the inbound RelayServer) consults it FIRST, so a peer

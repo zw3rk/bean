@@ -150,7 +150,12 @@ public record NodeConfig(
     // forging/follow (fail-safe). Requires --pool-keys (the forge KES/opcert the signer reuses).
     boolean mithrilSign,
     String mithrilAggregator,
-    String mithrilPartyId) {
+    String mithrilPartyId,
+    // LF1 --mempool-capacity-bytes <N>: the mempool's byte budget, exact. 0 ⇒ not given: the older
+    // -Dcardano.bean.mempool.bytes, else the stock node's default (2 × the block's transaction
+    // capacity), else the Leios sizing for a --leios node on a Leios wire. See
+    // FullNodeMain.mempoolCapacityBytes.
+    long mempoolCapacityBytes) {
 
   /**
    * The Leios wire bean opens on a follow link. {@code NONE} = open no Leios mini-protocols (forge
@@ -628,6 +633,8 @@ public record NodeConfig(
     boolean mithrilSign = isEnvTrue(System.getenv("BEAN_MITHRIL_SIGN"));
     String mithrilAggregator = System.getenv("BEAN_MITHRIL_AGGREGATOR");
     String mithrilPartyId = System.getenv("BEAN_MITHRIL_PARTY_ID");
+    // LF1 --mempool-capacity-bytes <N> (exact bytes, N >= 1): 0 ⇒ not given (see the record field).
+    long mempoolCapacityBytes = 0;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -723,6 +730,10 @@ public record NodeConfig(
         case "--mithril-sign" -> mithrilSign = true;
         case "--mithril-aggregator" -> mithrilAggregator = args[++i];
         case "--mithril-party-id" -> mithrilPartyId = args[++i];
+        case "--mempool-capacity-bytes" ->
+            mempoolCapacityBytes =
+                requireRange(
+                    "--mempool-capacity-bytes", Long.parseLong(args[++i]), 1L, Long.MAX_VALUE);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -828,7 +839,8 @@ public record NodeConfig(
         tipSinkPlatform,
         mithrilSign,
         mithrilAggregator,
-        mithrilPartyId);
+        mithrilPartyId,
+        mempoolCapacityBytes);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */
