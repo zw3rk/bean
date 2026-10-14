@@ -1337,7 +1337,7 @@ public final class ConwayTx {
                 throw new IllegalStateException(
                     "certificate tag 19 (bls_key_registration) is not valid before Conway");
               }
-              decodeLeiosKeyRegistration(r, rest, witnesses, certs);
+              decodeLeiosKeyRegistration(r, rest, witnesses, certs, exactSize);
             }
             default -> throw new IllegalStateException("unknown certificate tag " + tag);
           }
@@ -1416,9 +1416,21 @@ public final class ConwayTx {
    * the same reason; its gate is in the part walk, which knows the decoder version ({@code
    * TxPartGrammar}, Q2). The pre-Conway arm above is gated because <em>that</em> era signal is
    * explicit and reliable.
+   *
+   * <p><b>The verdict reader refuses any other shape (T12).</b> No Haskell decoder reads tag 19:
+   * cardano-ledger {@code a8202cd7f3} {@code Conway/TxCert.hs:719-726, :728-764} and {@code
+   * Dijkstra/TxCert.hs:238-249} end in {@code invalidKey}, as do {@code
+   * cardano-ledger-conway-1.22.1.0} ({@code Conway/TxCert.hs:647-654, :656-692}, {@code
+   * Dijkstra/TxCert.hs:206-217}) and the Leios node's {@code d93c6546} ({@code
+   * Dijkstra/TxCert.hs:239-250}). Below decoder version 12 the part walk refuses every tag 19
+   * (X23); at 12 bean reads the surveyed layout. A tag-19 certificate of another shape is refused
+   * by every tree, and the owner ruled on 2026-10-13 that a transaction decode error refuses the
+   * block, so with {@code exactSize} (the verdict reader) such a certificate fails the decode. It
+   * used to be logged and skipped while the rest of the transaction applied. Without {@code
+   * exactSize}, the re-read of an admitted or stored body, the tolerance above is kept.
    */
   private static void decodeLeiosKeyRegistration(
-      CborReader r, long rest, List<byte[]> witnesses, List<Cert> certs) {
+      CborReader r, long rest, List<byte[]> witnesses, List<Cert> certs, boolean exactSize) {
     List<byte[]> fields = new ArrayList<>();
     if (rest < 0) { // indefinite-length certificate array — read to its break
       while (!r.tryReadBreak()) {
@@ -1443,6 +1455,18 @@ public final class ConwayTx {
     if (fields.size() == 3 && poolId != null && blsPubKey != null && blsPop != null) {
       certs.add(new Cert.LeiosKeyRegister(poolId, blsPubKey, blsPop));
       return;
+    }
+    if (exactSize) {
+      throw new IllegalStateException(
+          "bls_key_registration_cert (tag 19) is not [19, bytes .size 28, bytes .size 96, bytes"
+              + " .size 48]: "
+              + fields.size()
+              + " field(s), pool_keyhash="
+              + (poolId == null ? "malformed" : "ok")
+              + ", bls_pubkey="
+              + (blsPubKey == null ? "malformed" : "ok")
+              + ", bls_possession_proof="
+              + (blsPop == null ? "malformed" : "ok"));
     }
     LOG.log(
         System.Logger.Level.WARNING,
