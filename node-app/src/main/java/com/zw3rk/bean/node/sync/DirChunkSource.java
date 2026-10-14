@@ -55,10 +55,17 @@ public final class DirChunkSource implements ChunkSource {
 
   @Override
   public byte[] fetchChunk(long index) {
+    // A chunk is served under its own file number, never its list position: a directory without
+    // chunk 0 (or with a gap) must not pass a later file off as an earlier chunk.
+    if (index < 0 || index >= chunks.size() || chunkNo(chunks.get((int) index)) != index) {
+      throw new IllegalStateException(
+          "chunk " + index + " is not in the directory (missing or numbering gap)");
+    }
+    Path file = chunks.get((int) index);
     try {
-      return Files.readAllBytes(chunks.get((int) index));
+      return Files.readAllBytes(file);
     } catch (IOException e) {
-      throw new UncheckedIOException("reading chunk " + chunks.get((int) index), e);
+      throw new UncheckedIOException("reading chunk " + file, e);
     }
   }
 }
