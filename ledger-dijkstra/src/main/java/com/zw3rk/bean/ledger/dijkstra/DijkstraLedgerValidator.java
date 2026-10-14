@@ -983,6 +983,14 @@ public final class DijkstraLedgerValidator {
     // totExUnits of the top transaction only (Tx.hs:217); a sub level carries no fee and SubUtxo.hs
     // runs no fee rule, so sub-transaction redeemers are not part of this minimum.
     parentValidator.requireFeeAndSize(parentConway, parentWits, canonicalStandaloneSize(decoded));
+    // LF4 (rc-2026w41): in non-legacy mode the top transaction's supplemental datums may also name
+    // its sub-transactions' datum hashes (UTxO.hs:201, 213-230 and Rules/Utxow.hs:282-285 at
+    // 505fa722); in legacy mode UTXOW drops the sub-transactions first, which is the w36 rule.
+    if (parent.prototype().atLeast(LeiosPrototype.W41)
+        && !LedgerValidator.plutusLegacyMode(
+            parentConway, parentWits, parentResolved, providedScriptsOf(subs))) {
+      parentValidator.setHierarchySupplementalDatumHashes(subSupplementalDatumHashes(subLevels));
+    }
     parentValidator.requireInputsAndWitnesses(parentConway, parentWits);
     // A-HIGH-11: requireInputsAndWitnesses is UTXO+UTXOW only — its own javadoc scopes itself away
     // from "the size/min-UTxO/network admission rules", which live in applyTransaction and which
@@ -1489,6 +1497,39 @@ public final class DijkstraLedgerValidator {
           "top-level transaction in Plutus legacy mode does not conserve value on its own"
               + " (ValueNotConservedInLegacyMode): "
               + notConserved.getMessage());
+    }
+  }
+
+  /**
+   * LF4 (rc-2026w41 step 7b): the sub-transactions' share of {@code
+   * getDijkstraSupplementalDataHashes} (cardano-ledger {@code 505fa722}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/UTxO.hs:213-230}): for every sub-transaction
+   * body, {@code getBabbageSupplementalDataHashes} — the datum hash of each output it creates and
+   * of each output its reference inputs name in the original UTxO ({@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/UTxO.hs:74-84}). Lowercase hex.
+   */
+  private Set<String> subSupplementalDatumHashes(List<Transaction> subLevels) {
+    Set<String> hashes = new HashSet<>();
+    for (Transaction sub : subLevels) {
+      List<Transaction.Output> outputs = new ArrayList<>(sub.outputs());
+      if (sub.collateral() != null && sub.collateral().returnOutput() != null) {
+        outputs.add(sub.collateral().returnOutput());
+      }
+      for (Transaction.Output output : outputs) {
+        addDatumHash(hashes, output.datum());
+      }
+      Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(sub);
+      for (Transaction.Input reference : sub.referenceInputs()) {
+        UtxoEntry entry = resolved.get(reference);
+        addDatumHash(hashes, entry == null ? null : entry.datum());
+      }
+    }
+    return hashes;
+  }
+
+  private static void addDatumHash(Set<String> hashes, Transaction.Output.OutputDatum datum) {
+    if (datum != null && datum.hash() != null) {
+      hashes.add(HexFormat.of().formatHex(datum.hash()));
     }
   }
 

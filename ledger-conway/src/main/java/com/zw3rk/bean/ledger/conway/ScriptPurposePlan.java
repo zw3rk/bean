@@ -155,7 +155,23 @@ public final class ScriptPurposePlan {
       Map<Transaction.Input, UtxoEntry> utxo,
       boolean enforce,
       int protocolMajor) {
-    return enforce ? build(tx, witnesses, utxo, protocolMajor) : null;
+    return enforce(tx, witnesses, utxo, enforce, protocolMajor, Set.of());
+  }
+
+  /**
+   * {@link #enforce(Transaction, WitnessSet, Map, boolean, int)} for the top transaction of a
+   * Dijkstra hierarchy, whose supplemental datums may also name {@code
+   * extraSupplementalDatumHashes} (lowercase hex): see {@link #build(Transaction, WitnessSet, Map,
+   * int, Set)}.
+   */
+  public static Plan enforce(
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      boolean enforce,
+      int protocolMajor,
+      Set<String> extraSupplementalDatumHashes) {
+    return enforce ? build(tx, witnesses, utxo, protocolMajor, extraSupplementalDatumHashes) : null;
   }
 
   /** {@link #build(Transaction, WitnessSet, Map, int)} with no protocol version (fixtures). */
@@ -170,6 +186,26 @@ public final class ScriptPurposePlan {
       WitnessSet witnesses,
       Map<Transaction.Input, UtxoEntry> utxo,
       int protocolMajor) {
+    return build(tx, witnesses, utxo, protocolMajor, Set.of());
+  }
+
+  /**
+   * {@link #build(Transaction, WitnessSet, Map, int)} with {@code extraSupplementalDatumHashes}
+   * (lowercase hex) added to the datum hashes a supplemental datum may name.
+   *
+   * <p>LF4 (rc-2026w41 step 7b): the top transaction of a Dijkstra hierarchy in non-legacy mode may
+   * carry, as supplemental datums, the datum hashes of its sub-transactions' outputs and of the
+   * outputs their reference inputs name: {@code getDijkstraSupplementalDataHashes} unions {@code
+   * getBabbageSupplementalDataHashes} over the top body and every sub-transaction body
+   * (cardano-ledger {@code 505fa722}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/
+   * UTxO.hs:201, 213-230}). The caller computes that union; an empty set is every earlier rule.
+   */
+  public static Plan build(
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      int protocolMajor,
+      Set<String> extraSupplementalDatumHashes) {
     requireDisjointInputs(tx, protocolMajor);
 
     // WS74-B: every pass below reads only the read set, so resolve it once (see readSet) instead
@@ -204,6 +240,7 @@ public final class ScriptPurposePlan {
       datumHashes.add(HEX.formatHex(Blake2b.hash256(datum)));
     }
     Set<String> allowedDatumHashes = allowedDatumHashes(tx, resolved);
+    allowedDatumHashes.addAll(extraSupplementalDatumHashes);
     List<Purpose> purposes = new ArrayList<>(needs.size());
     Set<Pointer> consumedRedeemers = new HashSet<>();
     Set<String> signers = Witnessing.presentKeyHashHexes(witnesses);

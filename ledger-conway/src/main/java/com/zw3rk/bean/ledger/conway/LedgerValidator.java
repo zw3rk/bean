@@ -694,6 +694,20 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * LF4 (rc-2026w41 step 7b): the datum hashes, lowercase hex, that the top transaction of a
+   * hierarchy may also carry as supplemental datums in {@link #requireInputsAndWitnesses}: its
+   * sub-transactions' ({@link ScriptPurposePlan#build(Transaction, WitnessSet, Map, int, Set)}).
+   * Empty everywhere else, which is every earlier rule.
+   */
+  private Set<String> hierarchySupplementalDatumHashes = Set.of();
+
+  /** Set {@link #hierarchySupplementalDatumHashes}; {@code null} clears it. */
+  public void setHierarchySupplementalDatumHashes(Set<String> datumHashes) {
+    this.hierarchySupplementalDatumHashes =
+        datumHashes == null ? Set.of() : Set.copyOf(datumHashes);
+  }
+
+  /**
    * A19: mark this validator as judging one level of a Dijkstra sub-transaction hierarchy, and give
    * it {@code scripts}, the native scripts the whole hierarchy provides by hex script hash ({@link
    * #providedNativeScripts} of every level).
@@ -3706,7 +3720,8 @@ public final class LedgerValidator implements AdmissionRules {
   public void requireInputsAndWitnesses(Transaction tx, WitnessSet witnessSet) {
     requireInputs(tx);
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
-    ScriptPurposePlan.enforce(tx, witnessSet, utxo, scriptPlanEnforce, protocolMajor);
+    ScriptPurposePlan.enforce(
+        tx, witnessSet, utxo, scriptPlanEnforce, protocolMajor, hierarchySupplementalDatumHashes);
     if (!witnesses.judgesHierarchyLevel()) {
       // A19: a hierarchy level leaves both to requireHierarchyScriptWitnesses
       // (setHierarchyScripts).
