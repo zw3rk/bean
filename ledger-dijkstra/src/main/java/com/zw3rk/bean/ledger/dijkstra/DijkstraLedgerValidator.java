@@ -940,6 +940,9 @@ public final class DijkstraLedgerValidator {
 
     // Aggregate value conservation across the parent and every sub-transaction.
     requireAggregateConservation(parentConway, subConways);
+    // Q6: in Plutus legacy mode the top transaction must also conserve on its own.
+    requireLegacyModeConservation(
+        parent.prototype(), parentConway, parentWits, parentResolved, subs, subConways);
 
     // BEAN-AR-20260819-19: every rule has passed, so this transaction is ACCEPTED — fold its
     // reward-account effects into the pass. Last, and only here, so a hierarchy rejected by any
@@ -947,9 +950,8 @@ public final class DijkstraLedgerValidator {
     // which folds after spendAndProduce). Every level, sub levels first in wire order and then the
     // parent, as SUBLEDGERS and then ENTITIES fold the accounts (d93c6546 Rules/Ledger.hs:402,
     // :431, ENTITIES seeded from certStateAfterSubLedgers). A sub level's withdrawal is refused
-    // above and its certificates are refused by conwayLevels
-    // (requireNoUnadjudicatedSubLevelEffects)
-    // before anything is applied, so of a sub level only its direct deposits are folded (E17).
+    // above, and conwayLevels refuses its certificates before anything is applied, so of a sub
+    // level only its direct deposits are folded (E17).
     if (pinnedAccounts != null) {
       for (Transaction subConway : subConways) {
         pinnedAccounts.applyDirectDeposits(subConway);
@@ -997,6 +999,11 @@ public final class DijkstraLedgerValidator {
     if (parentConway.withdrawalEntries().isEmpty()) {
       return List.of();
     }
+    return providedScriptsOf(subs);
+  }
+
+  /** Every sub-transaction's provided scripts, whatever the parent carries. */
+  private List<LedgerValidator.ProvidedScripts> providedScriptsOf(List<SubTransaction> subs) {
     List<LedgerValidator.ProvidedScripts> levels = new ArrayList<>(subs.size());
     for (SubTransaction sub : subs) {
       Transaction subConway = withGuards(sub.body());
@@ -1005,6 +1012,75 @@ public final class DijkstraLedgerValidator {
               sub.witnessSet().orElse(null), subConway.readInputs(), resolveInputs(subConway)));
     }
     return List.copyOf(levels);
+  }
+
+  /**
+   * {@code ValueNotConservedInLegacyMode} (Q6): a top transaction in Plutus legacy mode conserves
+   * value <em>on its own</em>, with its sub-transactions cleared, as well as in the aggregate.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs:411-423} (the revision the Leios
+   * testnet runs, {@code d93c6546}, has it at {@code :374}):
+   *
+   * <pre>{@code
+   * {- legacyMode ≡ true → consumedLegacy ≡ producedLegacy -}
+   * when (stAnnTx ^. plutusLegacyModeStAnnTxG) $
+   *   runTest $ first (fmap ValueNotConservedInLegacyMode) $
+   *     validateValueNotConservedUTxO pp originalUtxo postSubsPState
+   *       (txBody & subTransactionsTxBodyL .~ mempty)
+   * }</pre>
+   *
+   * A Plutus V1-V3 script cannot see sub-transactions, so what it authorises is the top transaction
+   * as it reads it; without this a legacy script's transaction could pay out more than its own
+   * inputs hold while a sub-transaction made up the difference.
+   *
+   * <p>The mode is {@link LedgerValidator#plutusLegacyMode} over the parent's needed scripts and
+   * the whole hierarchy's provided ones, the predicate the withdrawal rule already uses; it exists
+   * from {@code prototype-2026w36} only.
+   *
+   * <p>The parent-only balance is {@link #requireAggregateConservation(Transaction, List, Set)}
+   * over the parent with no sub-transaction. Its pool deposits are priced against the pool set
+   * <em>the sub-transactions leave</em> ({@code postSubsPState}; {@code :412-415}: "if a
+   * sub-transaction registered a pool, then the top-transaction must not add to the produced value
+   * if it registers the same pool, since it will count as a re-registration"), where the aggregate
+   * is priced against the set before the transaction (C12). Without the registered-pool set or the
+   * deposit it takes the same carve-out as the aggregate.
+   */
+  private void requireLegacyModeConservation(
+      LeiosPrototype prototype,
+      Transaction parentConway,
+      WitnessSet parentWits,
+      Map<Transaction.Input, UtxoEntry> parentResolved,
+      List<SubTransaction> subs,
+      List<Transaction> subConways) {
+    // w41 (cardano-ledger 505fa722, Rules/Utxo.hs:369-387): both conservation checks run only for a
+    // phase-2-valid transaction. Key that on the generation when LeiosPrototype gains W41.
+    if (prototype != LeiosPrototype.W36
+        || !LedgerValidator.plutusLegacyMode(
+            parentConway, parentWits, parentResolved, providedScriptsOf(subs))) {
+      return;
+    }
+    try {
+      requireAggregateConservation(parentConway, List.of(), poolsRegisteredBy(subConways));
+    } catch (ValidationException notConserved) {
+      throw new ValidationException(
+          "top-level transaction in Plutus legacy mode does not conserve value on its own"
+              + " (ValueNotConservedInLegacyMode): "
+              + notConserved.getMessage());
+    }
+  }
+
+  /** The pool ids the certificates of {@code levels} register, as {@link CertState} keys them. */
+  private static Set<String> poolsRegisteredBy(List<Transaction> levels) {
+    Set<String> pools = new HashSet<>();
+    for (Transaction level : levels) {
+      for (Cert cert : level.certificates().certs()) {
+        if (cert instanceof Cert.PoolRegister registration) {
+          pools.add(HexFormat.of().formatHex(registration.poolId()));
+        }
+      }
+    }
+    return pools;
   }
 
   /**
@@ -1070,6 +1146,17 @@ public final class DijkstraLedgerValidator {
    * Native-asset conservation is unaffected either way.
    */
   private void requireAggregateConservation(Transaction parent, List<Transaction> subs) {
+    requireAggregateConservation(parent, subs, Set.of());
+  }
+
+  /**
+   * {@link #requireAggregateConservation(Transaction, List)} with {@code registeredBeside}, pool
+   * ids that count as registered beside those of the wired {@link CertState}: none for the
+   * aggregate, the sub levels' registrations for the legacy-mode balance of the parent alone (Q6,
+   * {@link #requireLegacyModeConservation}).
+   */
+  private void requireAggregateConservation(
+      Transaction parent, List<Transaction> subs, Set<String> registeredBeside) {
     requireAggregateAssetConservation(parent, subs);
 
     long keyDeposit = pparams == null ? -1 : pparams.keyDeposit();
@@ -1127,7 +1214,7 @@ public final class DijkstraLedgerValidator {
 
     if (parentPoolRegistration) {
       // C12: k is known here, so the equality is no longer carved out for a parent registration.
-      produced = produced.add(newPoolDeposits(parent));
+      produced = produced.add(newPoolDeposits(parent, registeredBeside));
     }
 
     if (!consumed.equals(produced)) {
@@ -1148,15 +1235,15 @@ public final class DijkstraLedgerValidator {
    * numNewRegPoolCerts <×> ppPoolDeposit} of {@code shelleyTotalDepositsTxCerts} (cardano-ledger
    * {@code a8202cd7f3}, {@code eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:618-630};
    * {@code cardano-ledger-conway-1.22.1.0}, {@code :614-626}), and the same count Conway's
-   * single-level path makes in {@link LedgerValidator}. Requires {@code certState} and {@code
-   * pparams}.
+   * single-level path makes in {@link LedgerValidator}. A pool id in {@code registeredBeside}
+   * counts as registered too. Requires {@code certState} and {@code pparams}.
    */
-  private BigInteger newPoolDeposits(Transaction level) {
+  private BigInteger newPoolDeposits(Transaction level, Set<String> registeredBeside) {
     Set<String> newPools = new HashSet<>();
     for (Cert cert : level.certificates().certs()) {
       if (cert instanceof Cert.PoolRegister registration) {
         String poolId = HexFormat.of().formatHex(registration.poolId());
-        if (!certState.isPoolRegistered(poolId)) {
+        if (!certState.isPoolRegistered(poolId) && !registeredBeside.contains(poolId)) {
           newPools.add(poolId);
         }
       }
