@@ -1189,6 +1189,86 @@ public final class LeiosEbFollower {
   }
 
   /**
+   * {@link #checkW41Body}'s offered size for a body fetched on a closure offer, which states none.
+   */
+  static final long NO_OFFERED_SIZE = -1L;
+
+  /**
+   * rc-2026w41: hold a peer's EB body that hashes to the point it was fetched for to the two checks
+   * upstream makes on its arrival ({@code processLeiosBlock}, ouroboros-consensus {@code 5cc95f4c},
+   * {@code ouroboros-consensus/src/ouroboros-consensus/LeiosDemoLogic.hs:896-1170}):
+   *
+   * <ul>
+   *   <li>its reference-list size ({@code encodeLeiosEbSize}, {@link
+   *       DemoLeiosFetch#announcedEbSize}) must equal the size the peer's body offer stated ({@code
+   *       :939-941}, {@code ExnLeiosBlockWrongSize} at {@code :1166-1168});
+   *   <li>the transaction sizes it declares may sum to at most {@code maxEbTxsSize}, the {@code
+   *       maxEndorserBlockTxsSize} in force at its slot ({@code :907-912}, {@code
+   *       ExnLeiosClosureTooBig} at {@code :1169-1170}).
+   * </ul>
+   *
+   * <p>Either failure ends the connection ({@link EbBodyRejected}); upstream throws both only after
+   * it has dealt with the body ({@code :1960-1981}). A body of the wrong size is stored first: its
+   * hash proves these are the EB's bytes, so refusing them would let a peer deny the node an EB by
+   * misstating its offer. A body over the closure bound is never stored, so it is neither offered
+   * on nor its closure fetched ({@code :996-1012}). When both fail, the size is reported, as
+   * upstream checks it first.
+   *
+   * @param offeredSize the size the body offer stated, or {@link #NO_OFFERED_SIZE} for a body
+   *     fetched on a closure offer
+   * @throws EbBodyRejected when a check fails
+   */
+  static void checkW41Body(
+      DemoPoint point,
+      DemoLeiosFetch.Block eb,
+      long offeredSize,
+      long maxEbTxsSize,
+      LeiosRelayStore store) {
+    long size = DemoLeiosFetch.announcedEbSize(eb.references());
+    long closure = eb.totalTxBytes();
+    boolean wrongSize = offeredSize != NO_OFFERED_SIZE && size != offeredSize;
+    boolean tooBig = closure > maxEbTxsSize;
+    if (wrongSize) {
+      if (!tooBig) {
+        store.putEb(point, eb);
+      }
+      throw w41BodyRejected(
+          point,
+          "its size "
+              + size
+              + " is not the offered size "
+              + offeredSize
+              + " (ExnLeiosBlockWrongSize)");
+    }
+    if (tooBig) {
+      throw w41BodyRejected(
+          point,
+          "its closure declares "
+              + closure
+              + " transaction bytes, above maxEndorserBlockTxsSize "
+              + maxEbTxsSize
+              + " (ExnLeiosClosureTooBig)");
+    }
+  }
+
+  /**
+   * rc-2026w41: an offer whose closure bound is not known is not fetched. Upstream requests a body
+   * only with the bound forecast for its slot, and leaves an offer outside the forecast range for a
+   * later round ({@code assignBody}, {@code LeiosDemoLogic.hs:575-583} at {@code 5cc95f4c}).
+   */
+  private static void skipWithoutClosureBound(DemoPoint point) {
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "🌿 LeiosFetch: no maxEndorserBlockTxsSize known for offered " + point + " — not fetched");
+  }
+
+  private static EbBodyRejected w41BodyRejected(DemoPoint point, String reason) {
+    return new EbBodyRejected(
+        "Leios EB-layer body check failed at " + point + ": " + reason,
+        new ProtocolException("LeiosFetch: an EB body " + reason));
+  }
+
+  /**
    * Run one check of a peer's EB-layer body (decode or hash) as per-connection work: anything it
    * throws becomes an {@link EbBodyRejected}.
    */
@@ -1293,6 +1373,7 @@ public final class LeiosEbFollower {
         LeiosVoteDedupGate.DISABLED,
         LeiosVoteTrace.Hop.OFF,
         WireGeneration.W36,
+        null,
         null);
   }
 
@@ -1325,6 +1406,7 @@ public final class LeiosEbFollower {
         LeiosVoteDedupGate.DISABLED,
         LeiosVoteTrace.Hop.OFF,
         WireGeneration.W36,
+        null,
         null);
   }
 
@@ -1407,6 +1489,7 @@ public final class LeiosEbFollower {
         voteGate,
         voteHop,
         WireGeneration.W36,
+        null,
         null);
   }
 
@@ -1418,6 +1501,8 @@ public final class LeiosEbFollower {
    * requests on {@code fetch} stay on the W36 table until the follower's fetch path is threaded.
    * The W41 offer rules see only this call; a caller that follows one connection over several
    * calls passes that connection's {@link LeiosOfferDiscipline.Receiver} to the overload below.
+   * Under W41 no closure bound is known here, so no EB body is fetched ({@link
+   * #skipWithoutClosureBound}); the overload that takes {@code maxEbTxsSizeAt} fetches.
    */
   static Stats followInto(
       MuxChannel notify,
@@ -1446,7 +1531,9 @@ public final class LeiosEbFollower {
 
   /**
    * As above, holding a W41 producer's offers to the offer discipline through {@code offers}, the
-   * connection's state: an offer that breaks it throws before anything is fetched for it.
+   * connection's state: an offer that breaks it throws before anything is fetched for it. No
+   * closure bound is known here, so under {@link WireGeneration#W41} no EB body is fetched; the
+   * overload below takes the bound.
    */
   static Stats followInto(
       MuxChannel notify,
@@ -1471,12 +1558,50 @@ public final class LeiosEbFollower {
         voteGate,
         voteHop,
         wire,
-        java.util.Objects.requireNonNull(offers, "offers"));
+        java.util.Objects.requireNonNull(offers, "offers"),
+        null);
+  }
+
+  /**
+   * As above, holding each EB body a W41 peer serves to the rc-2026w41 arrival checks ({@link
+   * #checkW41Body}): its reference-list size must be the size its offer stated, and its closure may
+   * declare at most {@code maxEbTxsSizeAt.applyAsLong(slot)} transaction bytes, the {@code
+   * maxEndorserBlockTxsSize} in force at the EB's slot. A body that fails either ends the
+   * connection.
+   */
+  static Stats followInto(
+      MuxChannel notify,
+      MuxChannel fetch,
+      LeiosRelayStore store,
+      int maxNotifications,
+      long replyTimeoutNanos,
+      LeiosClosurePuller puller,
+      NotifyActivity activity,
+      LeiosVoteDedupGate voteGate,
+      LeiosVoteTrace.Hop voteHop,
+      WireGeneration wire,
+      LeiosOfferDiscipline.Receiver offers,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt) {
+    return followIntoImpl(
+        notify,
+        fetch,
+        store,
+        maxNotifications,
+        replyTimeoutNanos,
+        puller,
+        activity,
+        voteGate,
+        voteHop,
+        wire,
+        java.util.Objects.requireNonNull(offers, "offers"),
+        java.util.Objects.requireNonNull(maxEbTxsSizeAt, "maxEbTxsSizeAt"));
   }
 
   /**
    * Shared drain loop; {@code puller} is nullable — null ⇒ the legacy inline WP4 pull. {@code
-   * offers} is read only under {@link WireGeneration#W41}; the W36 callers pass {@code null}.
+   * offers} and {@code maxEbTxsSizeAt} are read only under {@link WireGeneration#W41}; the W36
+   * callers pass {@code null}. A null {@code maxEbTxsSizeAt} under W41 means no closure bound is
+   * known for any slot.
    */
   private static Stats followIntoImpl(
       MuxChannel notify,
@@ -1489,7 +1614,8 @@ public final class LeiosEbFollower {
       LeiosVoteDedupGate voteGate,
       LeiosVoteTrace.Hop voteHop,
       WireGeneration wire,
-      LeiosOfferDiscipline.Receiver offers) {
+      LeiosOfferDiscipline.Receiver offers,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt) {
     int ebs = 0;
     int txBatches = 0;
     int votes = 0;
@@ -1522,6 +1648,10 @@ public final class LeiosEbFollower {
       }
       switch (LeiosNotifyConsumer.reply(item, wire, offers)) {
         case DemoLeiosNotify.BlockOffer offer -> {
+          if (wire == WireGeneration.W41 && maxEbTxsSizeAt == null) {
+            skipWithoutClosureBound(offer.point());
+            break;
+          }
           DemoLeiosFetch.Block eb = fetchBlockOrNull(fetch, offer.point(), bodyReplyTimeoutNanos);
           if (eb == null) {
             LOG.log(
@@ -1536,6 +1666,14 @@ public final class LeiosEbFollower {
               puller.ebOffered(offer.point());
             }
           } else if (Arrays.equals(ebHashOf(offer.point(), eb), offer.point().ebHash())) {
+            if (wire == WireGeneration.W41) {
+              checkW41Body(
+                  offer.point(),
+                  eb,
+                  offer.ebSize(),
+                  maxEbTxsSizeAt.applyAsLong(offer.point().slot()),
+                  store);
+            }
             store.putEb(offer.point(), eb);
             ebs++;
             if (puller != null) {
@@ -1559,6 +1697,10 @@ public final class LeiosEbFollower {
           }
         }
         case DemoLeiosNotify.BlockTxsOffer txOffer -> {
+          if (wire == WireGeneration.W41 && maxEbTxsSizeAt == null) {
+            skipWithoutClosureBound(txOffer.point());
+            break;
+          }
           DemoLeiosFetch.Block eb = fetchBlockOrNull(fetch, txOffer.point(), bodyReplyTimeoutNanos);
           if (eb == null) {
             LOG.log(
@@ -1573,6 +1715,16 @@ public final class LeiosEbFollower {
               puller.escalate(txOffer.point());
             }
             break;
+          }
+          if (wire == WireGeneration.W41
+              && Arrays.equals(ebHashOf(txOffer.point(), eb), txOffer.point().ebHash())) {
+            // A closure offer states no size, so only the closure bound applies to this body.
+            checkW41Body(
+                txOffer.point(),
+                eb,
+                NO_OFFERED_SIZE,
+                maxEbTxsSizeAt.applyAsLong(txOffer.point().slot()),
+                store);
           }
           // #126 fetch-before-fold: we fetched the EB body here only to size its txs — RETAIN it so
           // the relay store is self-consistent. A BlockTxsOffer can arrive without a preceding
