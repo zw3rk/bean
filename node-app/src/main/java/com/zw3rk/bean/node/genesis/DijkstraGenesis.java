@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.genesis;
 
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
+import com.zw3rk.bean.ledger.conway.DijkstraW41Parameters;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -114,8 +115,8 @@ public record DijkstraGenesis(
    * served {@code PParams} array as entries 46-53). Upstream types, {@code PParams.hs:427-434} at
    * {@code 505fa722}: {@code SlotInterval}, {@code PositiveInterval}, {@code Word16}, {@code
    * Word16}, {@code StrictMaybe Word32}, {@code UnitInterval}, {@code Coin}, {@code CoinPerByte}.
-   * Read and range-checked here; no rule consumes them yet (the delta's batch 7a seeds the initial
-   * protocol parameters from them).
+   * Read and range-checked here; no ledger rule consumes them. {@link #pparamsValues} gives the
+   * initial protocol parameters they seed.
    *
    * @param perasBootstrapRound empty for the genesis's {@code null}
    */
@@ -127,7 +128,29 @@ public record DijkstraGenesis(
       java.util.OptionalLong perasBootstrapRound,
       Ratio perasQuorumThresholdSafetyMargin,
       long refInputsCostPerMultiAssetPolicy,
-      long refInputsCostPerDatumByte) {}
+      long refInputsCostPerDatumByte) {
+
+    /**
+     * These values as the initial rc-2026w41 protocol parameters: {@code upgradeDijkstraPParams}
+     * copies each genesis value into the parameters as it is ({@code 505fa722} {@code
+     * Dijkstra/PParams.hs:593-599, :657-664}; {@code Translation.hs:87-88}), entries 46-53 of the
+     * served array ({@link DijkstraW41Parameters#arrayEntries}).
+     *
+     * @throws IllegalArgumentException when a value this reader took is outside its ledger type (a
+     *     healing factor below {@code 1 % 10^19}, a ratio term past {@code Word64})
+     */
+    public DijkstraW41Parameters.Values pparamsValues() {
+      return new DijkstraW41Parameters.Values(
+          perasMinCandidateBlockAge,
+          perasHealingFactor,
+          perasCertBoost,
+          perasTargetCommitteeSize,
+          perasBootstrapRound,
+          perasQuorumThresholdSafetyMargin,
+          refInputsCostPerMultiAssetPolicy,
+          refInputsCostPerDatumByte);
+    }
+  }
 
   /** The sentinel key whose presence declares {@code prototype-2026w36}. */
   private static final String SENTINEL = "leiosCommitteeSize";
