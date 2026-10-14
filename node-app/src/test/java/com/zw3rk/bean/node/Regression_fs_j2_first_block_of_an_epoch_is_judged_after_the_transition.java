@@ -805,6 +805,10 @@ final class Regression_fs_j2_first_block_of_an_epoch_is_judged_after_the_transit
   private static Node withGovernance(Credential proposalReturnsTo) {
     Node node = new Node();
     node.tracker.setEnactedIdsForEpoch(e -> List.of());
+    // A14: and, as GovernanceBoot wires it beside those sources, the same answer asked without
+    // changing the monitor: the boundary enacts nothing.
+    node.tracker.setBoundaryGovernance(
+        e -> Optional.of(LedgerStateTracker.BoundaryGovernance.NONE));
     // The governance tracker's state, as the boot wires it beside a RATIFY monitor. It tables no
     // treasury withdrawal here.
     node.validator.setGovStateSource(() -> GovState.EMPTY);
@@ -848,17 +852,32 @@ final class Regression_fs_j2_first_block_of_an_epoch_is_judged_after_the_transit
   }
 
   @Test
-  void theTreasuryIsNotJudgedWhileAProposalIsPendingAndIsJudgedWhenNoneIs() {
+  void theTreasuryIsJudgedWhileAProposalIsPendingAndWhenNoneIs() {
+    // A14: the view is run with the boundary's governance outcome, so a pending proposal no longer
+    // keeps the treasury from being judged.
     AfterBoundary after = afterBoundary();
     Node pending = withGovernance(K);
+    assertRefused(
+        judge(pending, List.of(new Chain().next(400, declareTreasury(R_SEED, 0, TREASURY_BEFORE)))),
+        "ConwayTreasuryValueMismatch");
+    assertTrue(pending.validator.monitoredJudged(MonitoredRule.TREASURY_VALUE) > 0);
+    Node pendingRight = withGovernance(K);
     assertAccepted(
         judge(
-            pending, List.of(new Chain().next(400, declareTreasury(R_SEED, 0, TREASURY_BEFORE)))));
-    assertEquals(
-        0,
-        pending.validator.monitoredJudged(MonitoredRule.TREASURY_VALUE),
-        "an enactment can move the treasury: not judged");
-    assertTrue(pending.validator.boundaryAbstained() > 0);
+            pendingRight,
+            List.of(new Chain().next(400, declareTreasury(R_SEED, 0, after.treasury())))));
+    assertEquals(0, pendingRight.validator.boundaryAbstained());
+
+    // Without that answer (a tracker whose RATIFY source cannot be asked without changing it), the
+    // treasury is still not judged while a proposal is pending, and that is counted.
+    Node unanswered = withGovernance(K);
+    unanswered.tracker.setBoundaryGovernance(null);
+    assertAccepted(
+        judge(
+            unanswered,
+            List.of(new Chain().next(400, declareTreasury(R_SEED, 0, TREASURY_BEFORE)))));
+    assertEquals(0, unanswered.validator.monitoredJudged(MonitoredRule.TREASURY_VALUE));
+    assertTrue(unanswered.validator.boundaryAbstained() > 0);
 
     Node none = withGovernance(null);
     assertAccepted(

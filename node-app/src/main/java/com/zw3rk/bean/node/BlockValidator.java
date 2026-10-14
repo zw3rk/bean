@@ -356,7 +356,8 @@ public final class BlockValidator {
    *
    * <ul>
    *   <li>the amount of a withdrawal from an account the boundary's governance outcome can still
-   *       credit (counted per account), and the declared treasury value while that outcome is open;
+   *       credit (counted per account), and the declared treasury value while that outcome is open
+   *       and the view after the transition could not be run with it (A14);
    *   <li>a transaction with votes: it is judged against the governance state from before the
    *       boundary, in which an action the boundary removed still reads as tabled, so a vote the
    *       chain refuses can be accepted (never the other way round);
@@ -1592,18 +1593,21 @@ public final class BlockValidator {
    *   <li>the certificate state after the pool reaping and the activation of staged
    *       re-registrations (so a pool the boundary retired registers as a new pool, with a
    *       deposit), and the VRF ownership after them;
-   *   <li>the treasury of the new epoch.
+   *   <li>the treasury of the new epoch: A14, after the boundary's governance outcome as well (the
+   *       enacted treasury withdrawals paid, the deposits of removed proposals whose return account
+   *       is not registered taken in), when the view could be run with it ({@link
+   *       TickedLedgerView#governanceOutcome}).
    * </ul>
    *
-   * It abstains, counted and logged, on what the view does not settle: the transition is run
-   * without the boundary's governance outcome (see {@link TickedLedgerView}). So the amount of a
-   * withdrawal from an account that outcome can still credit (the deposit-return account of a
-   * pending proposal, the target of a tabled treasury withdrawal) is not judged, and neither is a
-   * declared treasury value while any proposal is pending. The amount is left out by handing the
-   * validator, as that account's balance, the sum of what the leg's chain-valid transactions
-   * withdraw from it (see {@link #saturatingSum}): every withdrawal the chain can hold then passes
-   * the amount test, whichever of the two withdrawal rules it is judged under, and the account's
-   * registration is still judged.
+   * It abstains, counted and logged, on what the view does not settle. The amount of a withdrawal
+   * from an account the boundary's governance outcome can still credit (the deposit-return account
+   * of a pending proposal, the target of a tabled treasury withdrawal) is not judged, and neither
+   * is a declared treasury value while any proposal is pending and the view was run without that
+   * outcome (see {@link TickedLedgerView}). The amount is left out by handing the validator, as
+   * that account's balance, the sum of what the leg's chain-valid transactions withdraw from it
+   * (see {@link #saturatingSum}): every withdrawal the chain can hold then passes the amount test,
+   * whichever of the two withdrawal rules it is judged under, and the account's registration is
+   * still judged.
    *
    * <p><b>Without one</b> (a validator pinned at MONITOR hand-off: the worker judges after the tip
    * has moved; or the transition could not be run), nothing after the transition is known, and the
@@ -1750,6 +1754,9 @@ public final class BlockValidator {
           treasurySettled =
               ticked.governancePendingAccounts().isEmpty() && gov.tabledProposals().isEmpty();
         }
+        // A14: the view ran the transition with the governance outcome the fold will take, so its
+        // treasury is the one the boundary leaves, whatever is pending.
+        treasurySettled |= ticked.governanceOutcome();
       }
       b.certState = ticked.certState();
       long epoch = ticked.epoch();
@@ -1760,8 +1767,8 @@ public final class BlockValidator {
         b.abstained += treasuryDeclared;
         notJudged.add(
             treasuryDeclared
-                + " declared treasury value(s) (a proposal is pending, and what the boundary enacts"
-                + " moves the treasury)");
+                + " declared treasury value(s) (a proposal is pending, what the boundary enacts"
+                + " moves the treasury, and the view could not be run with that outcome)");
       }
       Map<TickedLedgerView.VrfQuery, Optional<String>> owners = ticked.vrfOwners();
       b.vrf =

@@ -1864,6 +1864,123 @@ public final class RatifyMonitor implements BlockSink {
     }
   }
 
+  /**
+   * A14: what the boundary into {@code epoch} takes from this monitor — the answers {@link
+   * #enactedIdsForEpoch}, {@link #removedDueToEnactmentForEpoch}, {@link
+   * #enactedTreasuryWithdrawalsForEpoch} and {@link #enactedParameterUpdatesForEpoch} give the σ
+   * fold of that boundary's first block — asked before that block is folded and WITHOUT changing
+   * this monitor: no freeze is stored, the parameter-update sink is not called, and {@link
+   * #withdrawalsAnsweredEpoch} is not set. The judge of that block needs it: the treasury it
+   * compares a declared {@code current_treasury_value} with is the one after the boundary's EPOCH
+   * rule, which pays the enacted treasury withdrawals and moves the deposits of the removed
+   * proposals whose return account is not registered into the treasury (cardano-ledger {@code
+   * a8202cd7f3} {@code Conway/Rules/Epoch.hs:213-246,303-304,331-354}).
+   *
+   * <p><b>Why it is the fold's answer.</b> Each of the four asks tallies what {@link
+   * #candidateForEpoch} tallies: the snapshot's own outcome for its boundary, nothing when no
+   * pulser was frozen entering {@code epoch - 1}, otherwise that pulser (or a freeze already stored
+   * for {@code epoch}, when there is no earlier one). Those are stored before the block and nothing
+   * the block's fold does before σ asks changes them. The ids the boundary removes besides the
+   * enacted and expired ones are read off the governance state from before the block: the freeze
+   * {@link #candidateForEpoch} stores for {@code epoch} is taken from that same state ({@link
+   * #captureGovernanceBeforeCrossingBlock}), and until then the live state is it. The withdrawals
+   * and the parameter updates are read off the live governance state, as the fold reads them; the
+   * block cannot change the action of a proposal tabled before it.
+   *
+   * <p>Empty when the fold tallies a capture it takes itself (this monitor's first boundary, with
+   * no snapshot outcome and no pulser frozen entering {@code epoch - 1}): that capture is read at
+   * the fold's own instant. A tally that throws answers {@link
+   * LedgerStateTracker.BoundaryGovernance#NONE}, as each of the fold's asks then does.
+   *
+   * <p><b>Locks.</b> This monitor's lock is held only to read its stored pulsers; the tally and the
+   * governance reads run without it, so a judge on another thread never holds it while it waits for
+   * the governance tracker.
+   */
+  public Optional<LedgerStateTracker.BoundaryGovernance> boundaryGovernanceForEpoch(long epoch) {
+    RatifyLoop.Outcome decided;
+    PulserFreeze signal;
+    GovState removalBase;
+    synchronized (this) {
+      if (snapshotOutcome != null
+          && snapshotOutcomeEpoch != null
+          && snapshotOutcomeEpoch == epoch) {
+        decided = snapshotOutcome;
+        signal = null;
+      } else if (missingPriorPulser(epoch)) {
+        return Optional.of(LedgerStateTracker.BoundaryGovernance.NONE);
+      } else {
+        PulserFreeze previous = rememberedFreeze(epoch - 1);
+        PulserFreeze own = rememberedFreeze(epoch);
+        if (previous == null && own == null) {
+          return Optional.empty();
+        }
+        decided = null;
+        signal = talliedPulser(previous, own);
+      }
+      PulserFreeze stored = rememberedFreeze(epoch);
+      removalBase = stored != null && stored.gov() != null ? stored.gov() : null;
+    }
+    RatifyLoop.Outcome outcome;
+    try {
+      outcome =
+          decided != null
+              ? decided
+              : GovernanceEnactment.enactForEpoch(
+                  signal.gov(), signal.pparams(), signal.relation(), epoch, signal.inputs());
+    } catch (RuntimeException e) {
+      return Optional.of(LedgerStateTracker.BoundaryGovernance.NONE);
+    }
+    List<GovActionId> ids = outcome.enactedIds();
+    // removedDueToEnactmentForEpoch
+    List<GovActionId> removed;
+    try {
+      GovState base = removalBase != null ? removalBase : liveGovState.get();
+      HashSet<GovActionId> enacted = new HashSet<>(ids);
+      HashSet<GovActionId> expired = new HashSet<>(outcome.expiredIds());
+      removed = new ArrayList<>();
+      if (base != null) {
+        for (GovActionId id : base.idsRemovedByEnactment(ids, outcome.expiredIds())) {
+          if (!enacted.contains(id) && !expired.contains(id)) {
+            removed.add(id);
+          }
+        }
+      }
+    } catch (RuntimeException e) {
+      removed = List.of();
+    }
+    // enactedTreasuryWithdrawalsForEpoch
+    Map<Credential, Long> withdrawals = new java.util.LinkedHashMap<>();
+    try {
+      GovState gov = liveGovState.get();
+      for (GovActionId id : ids) {
+        if (gov.proposal(id).map(p -> p.action()).orElse(null)
+            instanceof Governance.GovAction.TreasuryWithdrawals tw) {
+          int n = Math.min(tw.rewardAccounts().size(), tw.coins().size());
+          for (int i = 0; i < n; i++) {
+            Credential c =
+                com.zw3rk.bean.ledger.conway.Addresses.rewardAccountCredential(
+                    tw.rewardAccounts().get(i));
+            Long coin = tw.coins().get(i);
+            if (c != null && coin != null && coin > 0) {
+              withdrawals.merge(c, coin, Math::addExact);
+            }
+          }
+        }
+      }
+    } catch (RuntimeException e) {
+      withdrawals = Map.of();
+    }
+    // enactedParameterUpdatesForEpoch
+    List<byte[]> updates;
+    try {
+      updates = parameterUpdatesOf(ids);
+    } catch (RuntimeException e) {
+      updates = List.of();
+    }
+    return Optional.of(
+        new LedgerStateTracker.BoundaryGovernance(ids, removed, withdrawals, updates));
+  }
+
   @Override
   public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
     long epoch = epochs.epochOf(point.slot());

@@ -35,13 +35,18 @@ import java.util.Set;
  * ({@link LedgerState#dryRun}), with the answers for the accounts and pools the judged blocks touch
  * copied out in between.
  *
- * <p><b>What the view does not hold.</b> The transition is run without the governance outcome of
- * the boundary (the actions RATIFY enacts or removes there): the live fold asks the RATIFY monitor
- * for it, and that question changes the monitor's state. So when {@link #governanceInputs} is true,
- * two things are not settled by this view and a judge must not rule on them: the reward balance of
- * an account an enactment can still credit ({@link #governancePendingAccounts} for a returned
- * proposal deposit; the judge adds the targets of the tabled treasury withdrawals), and the
- * treasury.
+ * <p><b>The governance outcome of the boundary.</b> The live fold asks the RATIFY monitor what the
+ * boundary enacts and removes, and that question changes the monitor's state. A14: the view is run
+ * with the same outcome, answered by a question that changes nothing, whenever such an answer
+ * exists ({@link #governanceOutcome}); the transition then credits the enacted treasury withdrawals
+ * and the returned proposal deposits, and the treasury of the view is the one the fold will leave.
+ *
+ * <p><b>What the view does not hold.</b> When {@link #governanceInputs} is true and {@link
+ * #governanceOutcome} is false (no such answer: a monitor that would tally a capture of its own, or
+ * an advance of more than one epoch), the transition is run without that outcome, and two things
+ * are not settled by this view, so a judge must not rule on them: the reward balance of an account
+ * an enactment can still credit ({@link #governancePendingAccounts} for a returned proposal
+ * deposit; the judge adds the targets of the tabled treasury withdrawals), and the treasury.
  *
  * @param fromEpoch the epoch the state had folded into when the view was taken
  * @param epoch the epoch the transition entered
@@ -50,9 +55,11 @@ import java.util.Set;
  *     and pools
  * @param vrfOwners for each requested query, the other pool holding that VRF key hash
  * @param treasury the treasury after the transition, or empty when the pots are not tracked
- * @param governanceInputs whether the live fold takes a governance outcome this view left out
+ * @param governanceInputs whether the live fold takes a governance outcome at the boundary
  * @param governancePendingAccounts the deposit-return credential of every proposal that was pending
  *     before the transition
+ * @param governanceOutcome whether the transition was run with the governance outcome the live fold
+ *     takes, so that the treasury is settled even when {@code governanceInputs} is true
  */
 public record TickedLedgerView(
     long fromEpoch,
@@ -62,11 +69,34 @@ public record TickedLedgerView(
     Map<VrfQuery, Optional<String>> vrfOwners,
     OptionalLong treasury,
     boolean governanceInputs,
-    Set<Credential> governancePendingAccounts) {
+    Set<Credential> governancePendingAccounts,
+    boolean governanceOutcome) {
 
   public TickedLedgerView {
     vrfOwners = Map.copyOf(vrfOwners);
     governancePendingAccounts = Set.copyOf(governancePendingAccounts);
+  }
+
+  /** A view of a transition run without the boundary's governance outcome. */
+  public TickedLedgerView(
+      long fromEpoch,
+      long epoch,
+      RewardAccountView.Accounts accounts,
+      CertState certState,
+      Map<VrfQuery, Optional<String>> vrfOwners,
+      OptionalLong treasury,
+      boolean governanceInputs,
+      Set<Credential> governancePendingAccounts) {
+    this(
+        fromEpoch,
+        epoch,
+        accounts,
+        certState,
+        vrfOwners,
+        treasury,
+        governanceInputs,
+        governancePendingAccounts,
+        false);
   }
 
   /**
@@ -111,7 +141,7 @@ public record TickedLedgerView(
     /**
      * The view for {@code request}, or empty when the request's slot is not past an epoch boundary
      * the state has yet to cross, or the transition cannot be run and undone here. The state is the
-     * same before and after the call.
+     * same before and after the call, and so is every source of the governance outcome it asks.
      */
     Optional<TickedLedgerView> tickedView(Request request);
 

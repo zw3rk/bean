@@ -160,6 +160,48 @@ public final class LedgerStateTracker
   private boolean governanceInputs;
 
   /**
+   * A14: what the boundary into one epoch takes from governance, as the four sources above will
+   * answer it to the fold of that boundary's first block: the enacted ids, the other ids whose
+   * deposits return with them, the enacted treasury withdrawals per credential, and the enacted
+   * parameter updates.
+   */
+  public record BoundaryGovernance(
+      Collection<Governance.GovActionId> enactedIds,
+      Collection<Governance.GovActionId> removedDueToEnactment,
+      Map<com.zw3rk.bean.ledger.conway.Credential, Long> treasuryWithdrawals,
+      List<byte[]> parameterUpdates) {
+
+    /** The boundary enacts and removes nothing. */
+    public static final BoundaryGovernance NONE =
+        new BoundaryGovernance(List.of(), List.of(), Map.of(), List.of());
+
+    public BoundaryGovernance {
+      enactedIds = List.copyOf(enactedIds);
+      removedDueToEnactment = List.copyOf(removedDueToEnactment);
+      treasuryWithdrawals =
+          java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(treasuryWithdrawals));
+      parameterUpdates = List.copyOf(parameterUpdates);
+    }
+  }
+
+  /**
+   * A14: the four answers of {@link BoundaryGovernance} for a boundary this tracker has yet to
+   * cross, asked WITHOUT changing whoever answers (production: {@code
+   * RatifyMonitor.boundaryGovernanceForEpoch}). Empty when they cannot be known before the fold.
+   * Only {@link #tickedView} asks it; the fold keeps asking the four sources.
+   */
+  private LongFunction<Optional<BoundaryGovernance>> boundaryGovernance = e -> Optional.empty();
+
+  /**
+   * A14: wire the side-effect-free answer to what each boundary takes from governance (see {@link
+   * #boundaryGovernance}). {@code null} restores none: the view is then run without the governance
+   * outcome, as before.
+   */
+  public synchronized void setBoundaryGovernance(LongFunction<Optional<BoundaryGovernance>> query) {
+    this.boundaryGovernance = query == null ? e -> Optional.empty() : query;
+  }
+
+  /**
    * WS39: where this LIVE tracker reports what it was told beyond each block, so the settled
    * checkpointer's own tracker can be told the same at the same point. Null on every other tracker.
    */
@@ -1259,19 +1301,62 @@ public final class LedgerStateTracker
    * answers to the settled checkpointer ({@link #decisionLog}) and calls {@link #afterEpochTick}
    * and the boundary observer. Each of those changes state outside this tracker (the monitor stores
    * a pulser freeze on the first question it is asked for an epoch), so the dry run asks none of
-   * them: it runs with the empty sources an unwired tracker has. The view says so ({@link
-   * TickedLedgerView#governanceInputs}) and names the accounts a returned proposal deposit can
-   * still credit; the judge abstains on those and on the treasury.
+   * them.
+   *
+   * <p><b>The governance outcome (A14).</b> In their place the dry run takes the same four answers
+   * from {@link #boundaryGovernance}, a question that changes nothing, when the state crosses one
+   * boundary and that question has an answer: the enacted treasury withdrawals then leave the
+   * treasury and the returned proposal deposits enter the accounts (or the treasury, for a return
+   * account that is not registered), exactly as the fold will do it, and the view says so ({@link
+   * TickedLedgerView#governanceOutcome}). Without an answer the dry run runs with the empty sources
+   * an unwired tracker has; the view says so ({@link TickedLedgerView#governanceInputs}) and names
+   * the accounts a returned proposal deposit can still credit, and the judge abstains on those and
+   * on the treasury.
    *
    * <p><b>Cost.</b> One epoch transition: on mainnet the reward update over the {@code go} snapshot
    * and a freeze of the live stake, the same work the fold then does again. Once per boundary a
    * synchronous judge crosses.
    *
+   * <p><b>Locks.</b> The governance outcome is asked before this tracker's monitor is taken, and
+   * used only if the tracker has not moved in between: its source takes its own monitor and reads
+   * the governance state, and a judge on another thread holding this monitor while it waits for
+   * those would invert the order the fold takes them in.
+   *
    * @return empty when there is no schedule, the state is not seeded, the slot is not past a
    *     boundary this tracker has yet to cross, the journal is off, or the transition threw
    */
   @Override
-  public synchronized Optional<TickedLedgerView> tickedView(TickedLedgerView.Request request) {
+  public Optional<TickedLedgerView> tickedView(TickedLedgerView.Request request) {
+    LongFunction<Optional<BoundaryGovernance>> query = null;
+    long askedFor = Long.MIN_VALUE;
+    LedgerPoint askedAt = null;
+    synchronized (this) {
+      long from = ledgerState.currentEpoch();
+      if (epochs != null && from >= 0 && governanceInputs) {
+        long target = epochs.epochOf(request.slot());
+        // Only for one boundary: the outcome of a second one depends on the pulser the first
+        // stores, which does not exist yet.
+        if (target == from + 1) {
+          query = boundaryGovernance;
+          askedFor = target;
+          askedAt = currentPoint;
+        }
+      }
+    }
+    BoundaryGovernance asked = query == null ? null : boundaryGovernanceOf(query, askedFor);
+    return tickedView(request, asked, askedFor, askedAt);
+  }
+
+  /**
+   * {@link #tickedView(TickedLedgerView.Request)} with the governance outcome {@code asked} for the
+   * boundary into {@code askedFor} while the tracker stood at {@code askedAt}; null runs the
+   * transition without one.
+   */
+  private synchronized Optional<TickedLedgerView> tickedView(
+      TickedLedgerView.Request request,
+      BoundaryGovernance asked,
+      long askedFor,
+      LedgerPoint askedAt) {
     long from = ledgerState.currentEpoch();
     if (epochs == null || from < 0) {
       return Optional.empty();
@@ -1280,6 +1365,16 @@ public final class LedgerStateTracker
     if (target <= from || target - from > MAX_EPOCH_ADVANCE) {
       return Optional.empty();
     }
+    // A14: the outcome the fold will take at this boundary, if it was asked for this boundary of
+    // this state (a fold in between, on another thread, discards it).
+    BoundaryGovernance outcome =
+        asked != null
+                && governanceInputs
+                && target == from + 1
+                && target == askedFor
+                && java.util.Objects.equals(currentPoint, askedAt)
+            ? asked
+            : null;
     java.util.Set<com.zw3rk.bean.ledger.conway.Credential> pending =
         new java.util.LinkedHashSet<>();
     for (LedgerState.ProposalDeposit deposit : ledgerState.proposalDeposits().values()) {
@@ -1297,10 +1392,11 @@ public final class LedgerStateTracker
     RatifyDecisionLog log = decisionLog;
     java.util.function.LongConsumer afterTick = afterEpochTick;
     EpochBoundaryObserver observer = epochBoundaryObserver;
-    enactedIdsForEpoch = e -> List.of();
-    removedDueToEnactmentForEpoch = e -> List.of();
-    enactedParameterUpdatesForEpoch = e -> List.of();
-    enactedTreasuryWithdrawalsForEpoch = e -> Map.of();
+    BoundaryGovernance taken = outcome == null ? BoundaryGovernance.NONE : outcome;
+    enactedIdsForEpoch = e -> taken.enactedIds();
+    removedDueToEnactmentForEpoch = e -> taken.removedDueToEnactment();
+    enactedParameterUpdatesForEpoch = e -> taken.parameterUpdates();
+    enactedTreasuryWithdrawalsForEpoch = e -> taken.treasuryWithdrawals();
     decisionLog = null;
     afterEpochTick = e -> {};
     epochBoundaryObserver = null;
@@ -1326,7 +1422,8 @@ public final class LedgerStateTracker
                         .map(pots -> java.util.OptionalLong.of(pots.treasury()))
                         .orElse(java.util.OptionalLong.empty()),
                     governanceInputs,
-                    pending);
+                    pending,
+                    outcome != null);
               });
     } catch (RuntimeException failed) {
       // The undo already ran (LedgerState.dryRun undoes in a finally). The fold of this block will
@@ -1359,6 +1456,27 @@ public final class LedgerStateTracker
               + from);
     }
     return view;
+  }
+
+  /**
+   * A14: the answer of {@code query} for the boundary into {@code epoch}, or null when there is
+   * none or asking threw (the view is then run without the outcome and says so). Called without
+   * this tracker's monitor (see {@link #tickedView(TickedLedgerView.Request)}).
+   */
+  private static BoundaryGovernance boundaryGovernanceOf(
+      LongFunction<Optional<BoundaryGovernance>> query, long epoch) {
+    try {
+      Optional<BoundaryGovernance> answer = query.apply(epoch);
+      return answer == null ? null : answer.orElse(null);
+    } catch (RuntimeException failed) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "[tracker] no governance outcome for the view of the epoch transition into epoch "
+              + epoch
+              + "; the treasury of that view is not settled: "
+              + failed);
+      return null;
+    }
   }
 
   /**
