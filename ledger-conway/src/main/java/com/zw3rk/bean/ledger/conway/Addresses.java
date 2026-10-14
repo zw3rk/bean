@@ -323,12 +323,33 @@ public final class Addresses {
   }
 
   /**
-   * The network id in a CIP-19 address header's low nibble (0 = testnet, 1 = mainnet), or {@code
-   * -1} for a Byron/bootstrap or malformed address (whose network is encoded differently and is not
-   * checked here).
+   * The network of an output address (0 = testnet, 1 = mainnet), upstream's {@code getNetwork}
+   * (cardano-ledger {@code a8202cd7f3}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:173-178}; the same lines at the relays'
+   * {@code cardano-ledger-conway-1.22.1.0}):
+   *
+   * <ul>
+   *   <li>a Shelley address: the low nibble of its header;
+   *   <li>a Byron (bootstrap) address, header {@code 0x82}: read from its attributes, {@code
+   *       Testnet} when the network-magic attribute (key 2) is present and {@code Mainnet}
+   *       otherwise ({@code aaNetworkMagic}: {@code NetworkTestnet _} or {@code
+   *       NetworkMainOrStage}).
+   * </ul>
+   *
+   * {@code -1} for bytes that are neither: an empty address, a Byron address that does not decode,
+   * any other header with bit 7 set. Those have no network to compare; the address-shape rule
+   * ({@link #outputAddressViolation}) is what refuses them.
    */
   public static int networkId(byte[] address) {
-    if (address.length < 1 || (address[0] & BYRON_HEADER_BIT) != 0) {
+    if (address.length < 1) {
+      return -1;
+    }
+    if ((address[0] & 0xff) == 0x82) {
+      return decodeBootstrapAddress(address) instanceof PaymentAddress.Bootstrap bootstrap
+          ? bootstrap.networkId()
+          : -1;
+    }
+    if ((address[0] & BYRON_HEADER_BIT) != 0) {
       return -1;
     }
     return address[0] & NETWORK_NIBBLE;

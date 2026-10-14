@@ -2864,6 +2864,14 @@ public final class LedgerValidator implements AdmissionRules {
    * Every output address — and every withdrawal reward account (TX-6, {@code
    * WrongNetworkWithdrawal}) — must be on the expected network (when a network is configured). A
    * reward account's network is the low nibble of its header byte (0 testnet, 1 mainnet).
+   *
+   * <p>Q7: an output address's network is {@link Addresses#networkId}, upstream's {@code
+   * getNetwork}, which reads a Byron (bootstrap) address's network from its attributes. So a Byron
+   * output, or a Byron collateral return, of another network is {@code WrongNetwork} like a Shelley
+   * one ({@code validateWrongNetwork}, cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:481-492}, over {@code
+   * allSizedOutputsTxBodyF} at {@code eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/
+   * Utxo.hs:399-412}).
    */
   private void requireNetwork(Transaction tx) {
     if (networkId < 0) {
