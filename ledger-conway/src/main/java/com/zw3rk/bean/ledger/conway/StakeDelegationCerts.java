@@ -798,12 +798,30 @@ public final class StakeDelegationCerts {
     }
   }
 
+  /**
+   * The source pot of a MIR (Q17): {@code 0} the reserves or {@code 1} the treasury. {@code MIRPot}
+   * is {@code decodeWord >>= \case 0 -> ReservesMIR; 1 -> TreasuryMIR; k -> invalidKey k}
+   * (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:325-330}; {@code
+   * cardano-ledger-conway-1.22.1.0} {@code :324-329}), so any other word fails the decode of the
+   * transaction. It used to be taken for the treasury, and the move applied. {@link ConwayTx}'s
+   * certificate decoder refuses the same words.
+   */
+  static long readMirPot(CborReader r) {
+    long pot = r.readUInt();
+    if (pot != 0 && pot != 1) {
+      throw new IllegalStateException(
+          "MIR source pot must be 0 (reserves) or 1 (treasury), was " + Long.toUnsignedString(pot));
+    }
+    return pot;
+  }
+
   private static MirMove decodeMir(CborReader r) {
     StrictCborReader sr = new StrictCborReader(r);
     // decodeRecordNamed "MIRCert" (const 2) (Shelley/TxCert.hs:376-378, a8202cd7f3): a definite
     // header must declare 2 elements, an indefinite one must break right after them.
     boolean indef = sr.readRecordHeader(2); // [pot, distribution / coin]
-    boolean fromReserves = r.readUInt() == 0; // 0 = reserves, 1 = treasury
+    boolean fromReserves = readMirPot(r) == 0; // 0 = reserves, 1 = treasury
     if (r.peekMajorType() == 5) { // major 5 = map ⇒ per-credential distribution
       java.util.Map<Credential, Long> deltas = new java.util.LinkedHashMap<>();
       long m = r.readMapHeader();

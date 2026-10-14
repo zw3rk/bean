@@ -1348,7 +1348,7 @@ public final class ConwayTx {
                 throw new IllegalStateException(
                     "certificate tag 6 (move_instantaneous_rewards) is not valid in Conway");
               }
-              skipUnmodelledCertificate(r, fields, 2, exactSize);
+              skipMirCertificate(r, fields, exactSize);
             }
             case 19 -> {
               // bls_key_registration_cert = (19, pool_keyhash, bls_pubkey, bls_possession_proof)
@@ -1386,6 +1386,33 @@ public final class ConwayTx {
       r.skipValue();
     }
     RecordFraming.end(r, declared, size);
+  }
+
+  /**
+   * Skip a pre-Conway {@code move_instantaneous_rewards} certificate after its tag, as {@link
+   * #skipUnmodelledCertificate} does, but read its source pot first (Q17): {@code MIRPot} is 0 (the
+   * reserves) or 1 (the treasury), and any other word fails the decode of the transaction ({@code
+   * decodeWord >>= \case 0 -> ReservesMIR; 1 -> TreasuryMIR; k -> invalidKey k}, cardano-ledger
+   * {@code a8202cd7f3}, {@code eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:325-330};
+   * {@code cardano-ledger-conway-1.22.1.0} {@code :324-329}). The pot is the first field of the
+   * {@code [pot, distribution / coin]} record ({@code decodeRecordNamed "MIRCert"}, {@code
+   * :376-378}); the rest of the certificate is skipped as before. The stake fold reads the pot with
+   * the same rule ({@link StakeDelegationCerts#readMirPot}).
+   */
+  private static void skipMirCertificate(CborReader r, long declared, boolean exactSize) {
+    // With exactSize the record is [6, payload] (its size checked before), so the payload is read
+    // as skipUnmodelledCertificate reads it; the lenient re-read takes whatever the array holds.
+    boolean payload = exactSize || (declared < 0 ? !r.atBreak() : declared >= 2);
+    if (payload) {
+      CborReader mir = new CborReader(MemorySegment.ofArray(bytes(r.readRawItem())));
+      mir.readArrayHeader(); // [pot, distribution / coin]
+      StakeDelegationCerts.readMirPot(mir);
+    }
+    if (exactSize) {
+      RecordFraming.end(r, declared, 2);
+    } else {
+      RecordFraming.skipRest(r, declared, payload ? 2 : 1);
+    }
   }
 
   /**
