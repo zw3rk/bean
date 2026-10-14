@@ -177,6 +177,9 @@ public final class TxPartGrammar {
 
   private static final int SET_TAG = 258;
 
+  /** The certificate tag of the Leios prototype's {@code bls_key_registration_cert}. */
+  private static final long BLS_KEY_REGISTRATION_TAG = 19;
+
   /** A record header upstream's decoder at the walked version refuses. */
   public static final class Refused extends CborException {
     private static final long serialVersionUID = 1L;
@@ -708,7 +711,8 @@ public final class TxPartGrammar {
      * A certificate record-sum. Tags 15, 16 and 18 carry an {@code anchor / null}
      * (Conway/TxCert.hs:747-763; Dijkstra reuses the decoder, Dijkstra/TxCert.hs:239-250 at {@code
      * d93c6546}); tag 3 has a field that exists from decoder version 12 only ({@link
-     * #poolRegistration}); every other certificate is skipped as an item.
+     * #poolRegistration}); tag 19 is refused below decoder version 12 ({@link
+     * #requireBlsKeyRegistrationVersion}); every other certificate is skipped as an item.
      */
     private void certificate() {
       if (r.peekMajorType() != 4) {
@@ -722,6 +726,9 @@ public final class TxPartGrammar {
       }
       long tag = r.readUInt();
       int size;
+      if (tag == BLS_KEY_REGISTRATION_TAG) {
+        requireBlsKeyRegistrationVersion();
+      }
       if (tag == 3) {
         poolRegistration(n);
         return;
@@ -743,6 +750,27 @@ public final class TxPartGrammar {
         return;
       }
       closeSum(n, size, "certificate " + tag);
+    }
+
+    /**
+     * Certificate tag 19, {@code bls_key_registration_cert}, the tag already read (X23). Below
+     * decoder version 12 no decoder reads it: Conway's certificate decoder sends tags from 7 to
+     * {@code conwayTxCertDelegDecoder}, which reads 7 to 18 and ends in {@code k -> invalidKey k}
+     * (cardano-ledger {@code a8202cd7f3}, {@code
+     * eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:719-726, :728-764}), and the eras before
+     * it end in {@code invalidKey} sooner; the tag the relays run, {@code
+     * cardano-ledger-conway-1.22.1.0}, has the same ({@code Conway/TxCert.hs:647-654, :656-692}).
+     * So a Conway or earlier part that carries it is refused, whatever its fields, a bare {@code
+     * [19]} included. From version 12 the walk skips it as before: bean's Leios prototype reads the
+     * certificate there, and the owner's Leios decisions cover it. The typed readers see only parts
+     * this walk has admitted. {@link #normalize} never refuses.
+     */
+    private void requireBlsKeyRegistrationVersion() {
+      if (!any() && version < RECORD_FIELDS_INSIDE_VERSION) {
+        throw new Refused(
+            "certificate tag 19 (bls_key_registration_cert) below decoder version 12: no decoder"
+                + " before Dijkstra reads it (invalidKey)");
+      }
     }
 
     /**
