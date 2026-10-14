@@ -1007,10 +1007,29 @@ public final class GenesisStakingReplay {
    * withdrawals are paid ({@code Conway/Rules/Epoch.hs:304}, cardano-ledger {@code a8202cd7f3};
    * {@code :307} at conway-1.22.1.0), then the enacted actions' deposits are returned to their
    * return accounts ({@code :333}). Package-visible as a test seam.
+   *
+   * <p>X25: then the {@code protocol_param_update} of every enacted {@code ParameterChange}, in
+   * enactment order, goes to the ledger for the epoch just entered ({@link
+   * LedgerState#applyEnactedParameterUpdates}, the call the node's tracker makes at the same
+   * point). ENACT applies the update ({@code Conway/Rules/Enact.hs:89-91}, both trees), the
+   * boundary puts it in force and keeps the old parameters as the previous ones ({@code
+   * Conway/Rules/Epoch.hs:327-328}; {@code :330-331}), and the reward update reads the previous
+   * ones ({@code Shelley/LedgerState/PulsingReward.hs:120-140}, both trees): an enacted {@code
+   * nOpt}, {@code a0}, {@code rho} or {@code tau} reaches the update out of the next epoch. The
+   * served parameters already carried it; the reward tick did not.
    */
   void settleEnacted(List<GovActionId> enactedIds, List<GovAction> enacted) {
     payEnactedTreasuryWithdrawals(enacted);
     ledgerState.returnEnactedProposalDeposits(enactedIds);
+    List<byte[]> parameterUpdates = new ArrayList<>();
+    for (GovAction action : enacted) {
+      if (action instanceof GovAction.ParameterChange change) {
+        parameterUpdates.add(change.protocolParamUpdate());
+      }
+    }
+    if (!parameterUpdates.isEmpty()) {
+      ledgerState.applyEnactedParameterUpdates(ledgerState.currentEpoch(), parameterUpdates);
+    }
   }
 
   /**
