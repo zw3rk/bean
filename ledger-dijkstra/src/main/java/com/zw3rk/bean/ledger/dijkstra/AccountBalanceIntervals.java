@@ -179,6 +179,29 @@ public record AccountBalanceIntervals(List<Entry> entries) {
   }
 
   /**
+   * The reward accounts whose network id differs from {@code expectedNetworkId} — the offenders of
+   * {@code WrongNetworkInAccountBalanceIntervals} / {@code
+   * WrongNetworkInStartingAccountBalanceIntervals} ({@code aaNetworkId acct /= network},
+   * cardano-ledger {@code d93c6546}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/
+   * Entities.hs:471}). Empty when {@code expectedNetworkId < 0} (the network check is off), and for
+   * a {@code prototype-2026w35} map, whose {@link CredentialKey} names no network.
+   */
+  public List<byte[]> wrongNetworkAccounts(int expectedNetworkId) {
+    List<byte[]> wrong = new ArrayList<>();
+    if (expectedNetworkId < 0) {
+      return wrong;
+    }
+    for (Entry e : entries) {
+      if (e.account() instanceof RewardAccountKey key
+          && key.networkId() >= 0
+          && key.networkId() != expectedNetworkId) {
+        wrong.add(key.address());
+      }
+    }
+    return wrong;
+  }
+
+  /**
    * Decode under the {@linkplain LeiosPrototype#active() armed} prototype generation. Prefer {@link
    * #decode(byte[], LeiosPrototype)} where the caller already holds the generation the body was
    * decoded under, so a decoded view can never disagree with its decode.

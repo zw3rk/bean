@@ -1876,6 +1876,10 @@ public final class DijkstraLedgerValidator {
    * defers the bound check (graceful skip, not a false-reject), to be wired when account state
    * lands.
    *
+   * <p>The {@code prototype-2026w36} map is keyed by reward account, and its network is judged
+   * here, as {@code WrongNetworkInAccountBalanceIntervals} (Q21, {@link #requireIntervalNetwork}):
+   * that half of the rule reads no account state.
+   *
    * <h2>starting_account_balance_intervals (key 27) — structural check enforced</h2>
    *
    * The {@code prototype-2026w36} top-level key 27 has key 26's type, {@code
@@ -1884,7 +1888,8 @@ public final class DijkstraLedgerValidator {
    * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:454-461}; the type is {@code
    * Scripts.hs:654-703}). {@link DijkstraTx#decodeBody} keeps the value as one raw item, so it is
    * decoded here like key 26: a value that is no non-empty map of reward account to interval, with
-   * no repeated account, is refused. Its state-dependent rule ({@code
+   * no repeated account, is refused. Its network is judged as key 26's ({@code
+   * WrongNetworkInStartingAccountBalanceIntervals}, Q21); its state-dependent rest ({@code
    * validateStartingAccountBalanceIntervals}, {@code Rules/Entities.hs:445-458}) is deferred with
    * key 26's.
    */
@@ -1907,15 +1912,55 @@ public final class DijkstraLedgerValidator {
     // both
     // bounds not both nil); the balance-bound check itself is state-dependent and deferred (see the
     // Javadoc). We decode here so a malformed interval is rejected as part of phase-1.
-    body.accountBalanceIntervalsDecoded();
+    // Q21: the network half is not state-dependent, and is judged here.
+    body.accountBalanceIntervalsDecoded()
+        .ifPresent(
+            intervals ->
+                requireIntervalNetwork(intervals, "WrongNetworkInAccountBalanceIntervals", body));
     // C13: key 27 is the same type and is kept by decodeBody as one raw item, so it is decoded
     // here for the same reason (TxBody.hs:454-461 at a8202cd7f3). A sub level never carries it.
-    body.startingAccountBalanceIntervalsDecoded();
+    body.startingAccountBalanceIntervalsDecoded()
+        .ifPresent(
+            intervals ->
+                requireIntervalNetwork(
+                    intervals, "WrongNetworkInStartingAccountBalanceIntervals", body));
     // CLAUDE: adapt on CDDL freeze — the DEFERRED (state-dependent) half of 26 is assert-absent,
     // NOT enforced: account_balance_intervals' balance-bound `lower <= resultingBalance < upper`.
     // A w35 tx merely CARRYING 25/26 must therefore still validate (no false-reject) — pinned by
     // DijkstraDeferredSetTest. Key 25's account-state half is applied from w36 on (E17,
     // appliedDirectDeposits); its registered-account check (DirectDepositAccountsMissing) is not.
+  }
+
+  /**
+   * Q21: every reward account an {@code account_balance_intervals} (key 26) or {@code
+   * starting_account_balance_intervals} (key 27) map names is on the ledger's network.
+   *
+   * <p>cardano-ledger {@code d93c6546}: ENTITIES runs {@code validateAccountBalanceIntervals} and
+   * {@code validateStartingAccountBalanceIntervals} on the top transaction ({@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Entities.hs:283-284}) and SUBENTITIES the
+   * first on every sub-transaction ({@code Rules/SubEntities.hs:260}); each starts with {@code
+   * failureOnNonEmptySet wrongNetwork (WrongNetworkIn…AccountBalanceIntervals network)} over the
+   * accounts whose {@code aaNetworkId} differs ({@code Entities.hs:467-471}, {@code :481-513}). The
+   * pin {@code a8202cd7f3} is the same ({@code Entities.hs:286-287}, {@code :417-460}). The w35
+   * ledger {@code f3104f00} keys the map by credential and has no such rule; a w35 map names no
+   * network ({@link AccountBalanceIntervals#wrongNetworkAccounts}). The membership and
+   * balance-bound halves of the same rules stay deferred (see {@link
+   * #validateDirectDepositsAndIntervals}). A no-op when no network is configured.
+   */
+  private void requireIntervalNetwork(
+      AccountBalanceIntervals intervals, String failure, DijkstraTransaction body) {
+    List<byte[]> wrong = intervals.wrongNetworkAccounts(networkId);
+    if (!wrong.isEmpty()) {
+      throw new ValidationException(
+          "account balance interval reward account on wrong network (expected "
+              + networkId
+              + ", "
+              + wrong.size()
+              + " offending account(s); "
+              + failure
+              + ") in tx "
+              + idHex(body));
+    }
   }
 
   /**
