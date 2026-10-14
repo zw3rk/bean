@@ -1461,8 +1461,11 @@ public final class LedgerAccountingProvider {
         boolean preConway = body.bodyFormat() == LedgerStateEventProjection.BodyFormat.PRE_CONWAY;
         Transaction transaction = ConwayTx.decodeBody(body.bodyCbor(), preConway);
         byte[] rawBody = body.bodyCbor();
+        // L1: the update names only parameters of the block's era (its protocol major).
         Optional<UpdateProposals.Update> update =
-            preConway ? UpdateProposals.fromTxBody(rawBody) : Optional.empty();
+            preConway
+                ? UpdateProposals.fromTxBody(rawBody, block.protocolMajor())
+                : Optional.empty();
         List<GenesisDelegations.Certificate> genesisDelegations =
             preConway ? GenesisDelegations.certificatesOf(rawBody) : List.of();
         decoded.add(

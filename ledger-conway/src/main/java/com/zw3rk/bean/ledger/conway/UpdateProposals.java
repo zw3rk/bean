@@ -70,9 +70,11 @@ import java.util.TreeMap;
  * </ul>
  *
  * The value <em>CBOR type</em> of a given key is identical across every era in which the key is
- * present, so this decoder is era-agnostic: {@link #classify(int)} maps each key to its type from
- * the union of the three encoders, and refuses a key of none of them. Coins and other scalars are
- * {@code uint}; {@code a0}/{@code rho}/{@code tau}/{@code d} are {@code unit_interval}/{@code
+ * present, so {@link #classify(int)} maps each key to its type from the union of the three
+ * encoders, and refuses a key of none of them. Which keys an update may carry is the era's: given
+ * the protocol major of the block ({@link #fromTxBody(byte[], int)}), a key the era does not have
+ * is refused ({@link #requireParameterOfEra}, defect L1). Coins and other scalars are {@code uint};
+ * {@code a0}/{@code rho}/{@code tau}/{@code d} are {@code unit_interval}/{@code
  * nonnegative_interval} ({@code #6.30([num, den])}); {@code protocol_version} is {@code [major,
  * minor]}; {@code extra_entropy} is the {@code nonce} ({@code [0] // [1, bstr]}); and the
  * structured values ({@code cost_models}, {@code ex_unit_prices}, {@code ex_units}) are read by
@@ -305,8 +307,20 @@ public final class UpdateProposals {
    * transaction_body}, ignoring all other keys, or {@link Optional#empty()} if the body carries
    * none. Mirrors {@link StakeDelegationCerts#fromTxBody}: a {@link CborReader} over the body
    * bytes, iterating the body map and reading only key 6. The body wire is not modified.
+   *
+   * <p>Without an era: a key of any pre-Conway era is read ({@link #fromTxBody(byte[], int)} with
+   * an unknown major). The fold of a block passes the block's major.
    */
   public static Optional<Update> fromTxBody(byte[] rawTxBody) {
+    return fromTxBody(rawTxBody, ANY_ERA);
+  }
+
+  /**
+   * {@link #fromTxBody(byte[])} for a body of the era of {@code protocolMajor}: an update that
+   * names a parameter that era does not have is refused ({@link #requireParameterOfEra}). A major
+   * outside 2 to 8 names no pre-Conway era, and then a key of any of them is read.
+   */
+  public static Optional<Update> fromTxBody(byte[] rawTxBody, int protocolMajor) {
     CborReader r =
         new CborReader(
             MemorySegment.ofArray(TxPartGrammar.normalize(rawTxBody, TxPartGrammar.Part.BODY)));
@@ -315,7 +329,7 @@ public final class UpdateProposals {
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
       long key = r.readUInt();
       if (key == UPDATE_KEY) {
-        return Optional.of(decodeUpdate(r));
+        return Optional.of(decodeUpdate(r, protocolMajor));
       }
       r.skipValue();
     }
@@ -336,7 +350,7 @@ public final class UpdateProposals {
    * ({@code Shelley/UTxO.hs:188-201}) is not decided here. A decoded update is a claim, not a vote:
    * {@link PreConwayUpdateState#collect} decides both before it stores a proposal.
    */
-  private static Update decodeUpdate(CborReader r) {
+  private static Update decodeUpdate(CborReader r, int protocolMajor) {
     r.readArrayHeader(); // [ proposals, epoch ]
     long m = r.readMapHeader();
     boolean indefinite = m < 0;
@@ -346,7 +360,7 @@ public final class UpdateProposals {
           new StrictCborReader(r)
               .readFixedBytes(KEY_HASH_BYTES, PRE_CONWAY_DECODER_VERSION, "genesis key hash");
       byte[] whole = CborSegments.bytes(r.readRawItem()); // verbatim protocol_param_update
-      byKey.put(HEX.formatHex(genesisKeyHash), decodeParamsUpdate(whole));
+      byKey.put(HEX.formatHex(genesisKeyHash), decodeParamsUpdate(whole, protocolMajor));
     }
     long targetEpoch = r.readUInt();
     return new Update(byKey, targetEpoch);
@@ -369,8 +383,20 @@ public final class UpdateProposals {
    *
    * <p>No key may be one that no era gives a parameter: {@link #classify(int)} refuses it, and with
    * it the update.
+   *
+   * <p>Without an era: a key of any pre-Conway era is read. This is the reader of an update already
+   * judged at its era (a checkpointed proposal); {@link #decodeParamsUpdate(byte[], int)} judges
+   * one.
    */
   public static ParamsUpdate decodeParamsUpdate(byte[] whole) {
+    return decodeParamsUpdate(whole, ANY_ERA);
+  }
+
+  /**
+   * {@link #decodeParamsUpdate(byte[])} for an update of the era of {@code protocolMajor}: a key
+   * that era does not have is refused ({@link #requireParameterOfEra}), whatever its value.
+   */
+  public static ParamsUpdate decodeParamsUpdate(byte[] whole, int protocolMajor) {
     CborReader r = new CborReader(MemorySegment.ofArray(whole));
     long n = r.readMapHeader();
     boolean indefinite = n < 0;
@@ -379,6 +405,7 @@ public final class UpdateProposals {
       // D-REFTYPE: a non-negative int, checked before narrowing (upstream SparseKeyed fails on any
       // key it does not know, so no real key is anywhere near this bound).
       int key = new StrictCborReader(r).readSmallTag(Integer.MAX_VALUE);
+      requireParameterOfEra(key, protocolMajor);
       if (fields.containsKey(key)) {
         throw new CborException("protocol_param_update repeats the field key " + key);
       }
@@ -811,6 +838,72 @@ public final class UpdateProposals {
     };
   }
 
+  /** The protocol major of a body whose era is not known: a key of any pre-Conway era is read. */
+  private static final int ANY_ERA = -1;
+
+  /**
+   * L1: refuse a key that the era of {@code protocolMajor} has no parameter for. Below decoder
+   * version 12 a {@code PParamsUpdate} is {@code decode $ SparseKeyed …} whose fields are those of
+   * {@code eraPParams @era}; any other key is {@code invalidField k}, which fails the decode of the
+   * transaction, whatever the value of the key and whatever the other keys of the map are
+   * (cardano-ledger {@code a8202cd7f3}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Core/PParams.hs:262-291}, {@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Coders.hs:159-160}). The era's
+   * keys:
+   *
+   * <ul>
+   *   <li>Shelley, Allegra and Mary (majors 2 to 4), {@code shelleyPParams}: 0 to 16 ({@code
+   *       eras/shelley/impl/src/Cardano/Ledger/Shelley/PParams.hs:508-526}, the tags at {@code
+   *       :346-498}; {@code Allegra/PParams.hs:43}, {@code Mary/PParams.hs:50});
+   *   <li>Alonzo (majors 5 and 6): 0 to 14 and 16 to 24, no {@code minUTxOValue} ({@code
+   *       eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PParams.hs:344-369}, the tags at {@code
+   *       :653-716});
+   *   <li>Babbage (majors 7 and 8): 0 to 11, 14 and 16 to 24, no {@code d} and no {@code
+   *       extraEntropy} either ({@code
+   *       eras/babbage/impl/src/Cardano/Ledger/Babbage/PParams.hs:204-227}, {@code
+   *       coinsPerUTxOByte} at tag 17, {@code :412}).
+   * </ul>
+   *
+   * {@code cardano-ledger-conway-1.22.1.0}, which the relays run, has the same decoder and the same
+   * lists ({@code Core/PParams.hs:245-264}, {@code Coders.hs:159-160}, {@code
+   * Shelley/PParams.hs:488-506}, {@code Alonzo/PParams.hs:344-369}, {@code
+   * Babbage/PParams.hs:203-226}).
+   *
+   * <p>The fold used to keep such a key: the retired key itself was dropped or diverted at
+   * enactment, and the parameters beside it in the same map were enacted, from an update no node
+   * decodes. A major outside 2 to 8 names no pre-Conway era, and then nothing is refused here.
+   */
+  private static void requireParameterOfEra(int key, int protocolMajor) {
+    boolean known =
+        switch (protocolMajor) {
+          case 2, 3, 4 -> key >= 0 && key <= 16;
+          case 5, 6 -> key >= 0 && key <= 24 && key != 15;
+          case 7, 8 -> key >= 0 && key <= 24 && key != 12 && key != 13 && key != 15;
+          default -> true;
+        };
+    if (!known) {
+      throw new CborException(
+          "protocol_param_update key "
+              + key
+              + " is not a parameter of the "
+              + eraName(protocolMajor)
+              + " era (protocol major "
+              + protocolMajor
+              + ")");
+    }
+  }
+
+  /** The pre-Conway era of a protocol major 2 to 8. */
+  private static String eraName(int protocolMajor) {
+    return switch (protocolMajor) {
+      case 2 -> "Shelley";
+      case 3 -> "Allegra";
+      case 4 -> "Mary";
+      case 5, 6 -> "Alonzo";
+      default -> "Babbage";
+    };
+  }
+
   /** The CBOR-type class of a {@code protocol_param_update} value, keyed by its integer index. */
   private enum Kind {
     UINT,
@@ -844,7 +937,8 @@ public final class UpdateProposals {
    *
    * <p>The keys are those of the union of the eras, not of the era of the body: a key of {@code
    * 0..24} that the era of the body does not have (15 after Mary, 12 and 13 in Babbage, 17 to 24
-   * before Alonzo) is still classified here.
+   * before Alonzo) is still classified here. {@link #requireParameterOfEra} refuses such a key
+   * first when the era is known.
    *
    * <p>Five of the unsigned integers have the bound of their Haskell type. {@code maxBBSize} (2)
    * and {@code maxTxSize} (3) are a {@code Word32}, {@code maxBHSize} (4) and {@code nOpt} (8) a
