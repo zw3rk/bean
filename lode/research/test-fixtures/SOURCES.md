@@ -14,6 +14,8 @@ repository without an entry in this file.
 | Fixture | Source | Commit | License |
 |---------|--------|--------|---------|
 | `plutus-uplc/conformance/uplc/evaluation/` — 999 cases (`.uplc` + `.uplc.expected` + `.uplc.budget.expected`) | upstream `IntersectMBO/plutus` `plutus-conformance/test-cases/uplc/evaluation/` | `252301cbb76fab8b764f26338e9c0682275b05a4` | Apache-2.0 |
+| `plutus-uplc/conformance/plutus-1.71.0.0/uplc/evaluation/` — 1009 cases (`.uplc` + `.uplc.expected` + `.budget.expected`; 906 with `.flat` + `.flat.expected`), the whole directory verbatim | upstream `IntersectMBO/plutus` `plutus-conformance/test-cases/uplc/evaluation/` (release 1.71.0.0) | `261766ad1d582bce8c86bad1af7a3b0e5355b21c` | Apache-2.0 |
+| `plutus-uplc/conformance/plutus-1.71.0.0/cost-model/` — `builtinCostModelE.json`, `cekMachineCostsE.json` | upstream `IntersectMBO/plutus` `plutus-core/cost-model/data/` (release 1.71.0.0) | `261766ad1d582bce8c86bad1af7a3b0e5355b21c` | Apache-2.0 |
 
 ## Reference Implementations (read-only, not vendored)
 

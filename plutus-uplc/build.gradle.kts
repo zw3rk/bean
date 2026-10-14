@@ -26,6 +26,11 @@ tasks.test {
     // (e.g. a freshly-fetched upstream tree or the legacy PluC snapshot).
     systemProperty("pluc.conformance.dir", System.getProperty("pluc.conformance.dir")
         ?: layout.projectDirectory.dir("conformance/uplc/evaluation").asFile.absolutePath)
+    // The plutus 1.71.0.0 corpus and its variant-E cost parameters (Plutus V4 step E4), run by
+    // PlutusConformance171Test under the W41 profile beside the corpus above; see
+    // conformance/plutus-1.71.0.0/README.md.
+    systemProperty("pluc.conformance171.dir", System.getProperty("pluc.conformance171.dir")
+        ?: layout.projectDirectory.dir("conformance/plutus-1.71.0.0").asFile.absolutePath)
     // Forward subset property from Gradle JVM to test JVM
     val subset = System.getProperty("pluc.conformance.subset")
     if (subset != null) {

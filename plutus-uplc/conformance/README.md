@@ -17,6 +17,11 @@ This corpus is the **current** conformance oracle, run by `ConformanceTest`
 supersedes the older external PluC snapshot, which lagged current Plutus on
 string-escaping, shift/rotate Int64 bounds, and case-on-constants.
 
+Beside it, `plutus-1.71.0.0/` holds the corpus of plutus release 1.71.0.0 (`261766ad`, 1009
+cases) with its variant-E cost parameters, run by `PlutusConformance171Test` under the W41
+profile (plutus 1.71 at protocol version 12, semantics variant G); see its README. It does not
+replace this one: the cases below stay the oracle of the live networks' evaluator.
+
 ## Checking it against current upstream
 
 `scripts/conformance-upstream.sh` (`make conformance-upstream` wraps it) clones the *current*
@@ -27,9 +32,8 @@ offline, is the corpus vendored above.
 
 Re-vendoring is a manual copy over `uplc/evaluation/` plus updating the commit hash above. **Read
 the drift report before you copy.** Upstream has since renamed the budget goldens from
-`<case>.uplc.budget.expected` to `<case>.budget.expected`, and `ConformanceTests` resolves them by
-the old name — a straight copy would silently drop all 999 budget assertions and still report a
-green suite. Measured against upstream `7d6eead0` (2026-09-16): 108 cases added, 98 dropped, 121
+`<case>.uplc.budget.expected` to `<case>.budget.expected`; `ConformanceTests` now reads either
+name, but a case with neither still asserts no budget, so check the budget count after a copy. Measured against upstream `7d6eead0` (2026-09-16): 108 cases added, 98 dropped, 121
 `.uplc` programs and 50 `.uplc.expected` goldens changed, and the budget-file rename above. Running
 `ConformanceTest` against that upstream corpus: **1009 cases, 66 failures** — against 999 cases and
 0 failures on the corpus vendored here. Those 66 are the debt a re-vendor would make visible.

@@ -37,9 +37,9 @@ import java.util.stream.Stream;
  * <ul>
  *   <li>{@code <name>.uplc} — the UPLC program (textual format)
  *   <li>{@code <name>.uplc.expected} — the expected result (textual format)
- *   <li>{@code <name>.uplc.budget.expected} — the expected execution budget
- *       {@code ({cpu: N | mem: M})} — <em>optional</em> (not vendored; we do not
- *       assert budgets until the M5 cost model).
+ *   <li>{@code <name>.uplc.budget.expected} (upstream's newer corpora:
+ *       {@code <name>.budget.expected}) — the expected execution budget
+ *       {@code ({cpu: N | mem: M})} — <em>optional</em>; asserted when present.
  * </ul>
  *
  * <p>Tests are loaded lazily via {@link Stream} and gated on the corpus
@@ -120,9 +120,14 @@ public final class ConformanceTests {
       String program = Files.readString(uplcFile);
       String expected = Files.readString(
           uplcFile.resolveSibling(name + ".uplc.expected"));
-      // The expected budget is optional — we don't assert on it yet, and the
-      // vendored corpus omits *.uplc.budget.expected (see conformance/README.md).
+      // The budget golden is `<case>.uplc.budget.expected` in the vendored 252301cb corpus and
+      // `<case>.budget.expected` from upstream's rename onwards (plutus 1.71.0.0,
+      // plutus-conformance/src/PlutusConformance/Common.hs:257-259); either name is read, so a
+      // run against a newer corpus still asserts its budgets. Absent, the budget is not asserted.
       Path budgetFile = uplcFile.resolveSibling(name + ".uplc.budget.expected");
+      if (!Files.exists(budgetFile)) {
+        budgetFile = uplcFile.resolveSibling(name + ".budget.expected");
+      }
       String budget = Files.exists(budgetFile) ? Files.readString(budgetFile) : "";
       return new Case(fullName, program, expected, budget);
     } catch (IOException e) {

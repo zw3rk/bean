@@ -221,7 +221,29 @@ public final class UplcParser {
    * @throws IllegalArgumentException on parse error with position info
    */
   public static UplcAst.Program parse(String text) {
-    var parser = new State(text);
+    return parse(text, false);
+  }
+
+  /**
+   * As {@link #parse(String)}, as the textual parser of the plutus release {@code rules} reads a
+   * program. They differ from it in one place: plutus 1.68.0.0 ({@code 0768946c}) and 1.71.0.0
+   * ({@code 261766ad}) refuse a {@code value} literal that is not in canonical form — currency
+   * symbols, and the token names of each currency, strictly ascending; no empty token list; no zero
+   * quantity ({@code plutus-core/plutus-core/src/PlutusCore/Parser/Builtin.hs:172-179}, {@code
+   * conValue = parseNestedList >>= Value.buildValueWith …}, at both releases) — where {@link
+   * #parse(String)} keeps the canonicalising reading of plutus {@code 252301cb} (and 1.63.0.0),
+   * {@code Value.fromList} ({@code Builtin.hs:93-100}), which the vendored {@code 252301cb}
+   * conformance corpus pins. The textual parser is tooling: no script reaches the ledger as text.
+   *
+   * @param rules the plutus release whose textual parser to follow
+   */
+  public static UplcAst.Program parse(String text, PlutusRules rules) {
+    java.util.Objects.requireNonNull(rules, "rules");
+    return parse(text, true);
+  }
+
+  private static UplcAst.Program parse(String text, boolean canonicalValueLiterals) {
+    var parser = new State(text, canonicalValueLiterals);
     var program = parser.parseProgram();
     parser.expect(TokenType.EOF);
     return program;
@@ -237,8 +259,12 @@ public final class UplcParser {
     private Token current;
     private UplcAst.Version programVersion;
 
-    State(String input) {
+    /** Refuse a non-canonical {@code value} literal instead of canonicalising it. */
+    private final boolean canonicalValueLiterals;
+
+    State(String input, boolean canonicalValueLiterals) {
       this.input = input;
+      this.canonicalValueLiterals = canonicalValueLiterals;
       advance(); // prime first token
     }
 
@@ -1071,7 +1097,12 @@ public final class UplcParser {
      * Parse a multi-asset Value literal (CIP-153): {@code [(#policy, [(#token, qty), ...]), ...]}.
      * Validated + canonicalized: currency/token keys must be &le; 32 bytes and quantities must lie
      * in [-2^127, 2^127-1] (else a parse error); duplicate keys are merged (quantities summed);
-     * zero quantities and empty inner maps are dropped; keys are sorted (TreeMap).
+     * zero quantities and empty inner maps are dropped; keys are sorted (TreeMap). With {@link
+     * #canonicalValueLiterals} (plutus 1.68 and 1.71, {@code Value.buildValueWith}, {@code
+     * plutus-core/plutus-core/src/PlutusCore/Value.hs:692-757} at 1.71) a literal that would need
+     * any of that is refused instead: currency symbols, and each currency's token names, must be
+     * strictly ascending (as bytes: lower-case hex of equal width per byte orders the same), no
+     * token list may be empty, and no quantity zero.
      */
     private UplcAst.Const parseValueLiteral() {
       final java.math.BigInteger qMax =
@@ -1086,6 +1117,11 @@ public final class UplcParser {
         byte[] policy = hexToBytes(policyTok.text);
         if (policy.length > 32) throw error("BLS value: currency symbol exceeds 32 bytes");
         String policyHex = java.util.HexFormat.of().formatHex(policy);
+        if (canonicalValueLiterals
+            && !assets.isEmpty()
+            && policyHex.compareTo(assets.lastKey()) <= 0) {
+          throw error("value: currency symbols not strictly ascending");
+        }
         var inner = assets.computeIfAbsent(policyHex, k -> new java.util.TreeMap<>());
         expect(TokenType.LBRACKET);
         while (!current.is(TokenType.RBRACKET) && !current.is(TokenType.EOF)) {
@@ -1101,11 +1137,22 @@ public final class UplcParser {
           if (qty.compareTo(qMax) > 0 || qty.compareTo(qMin) < 0)
             throw error("value: quantity out of range [-2^127, 2^127-1]");
           expect(TokenType.RPAREN);
+          if (canonicalValueLiterals) {
+            if (!inner.isEmpty() && tokenHex.compareTo(inner.lastKey()) <= 0) {
+              throw error("value: token names not strictly ascending");
+            }
+            if (qty.signum() == 0) {
+              throw error("value: zero quantity");
+            }
+          }
           BigInteger sum =
               inner.getOrDefault(tokenHex, BigInteger.ZERO).add(qty); // merge duplicates
           if (sum.compareTo(qMax) > 0 || sum.compareTo(qMin) < 0)
             throw error("value: merged quantity out of range [-2^127, 2^127-1]");
           inner.put(tokenHex, sum);
+        }
+        if (canonicalValueLiterals && inner.isEmpty()) {
+          throw error("value: empty token list");
         }
         expect(TokenType.RBRACKET);
         expect(TokenType.RPAREN);
@@ -1353,6 +1400,14 @@ public final class UplcParser {
     }
 
     private UplcAst.Term parseCase() {
+      // case requires version >= 1.1.0, as constr does: plutus 1.71.0.0 (261766ad)
+      // plutus-core/untyped-plutus-core/src/UntypedPlutusCore/Parser.hs:89-93 (`caseTerm`), the
+      // same at 1.68.0.0 (:89-93) and 252301cb (:85-89).
+      if (programVersion == null
+          || programVersion.major() < 1
+          || (programVersion.major() == 1 && programVersion.minor() == 0)) {
+        throw error("case requires UPLC version >= 1.1.0, got " + programVersion);
+      }
       expect(TokenType.CASE);
       UplcAst.Term scrutinee = parseTerm();
       List<UplcAst.Term.Branch> branches = new ArrayList<>();
