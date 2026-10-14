@@ -49,7 +49,7 @@ public final class ScriptDataBuilder {
   // ---- Plutus Data primitives ----------------------------------------------
 
   /** {@code Constr tag fields}. */
-  static byte[] constr(long tag, List<byte[]> fields) {
+  public static byte[] constr(long tag, List<byte[]> fields) {
     List<UplcAst.Const> consts = new ArrayList<>(fields.size());
     for (byte[] f : fields) {
       consts.add(new UplcAst.Const.DataValue(f));
@@ -58,22 +58,22 @@ public final class ScriptDataBuilder {
   }
 
   /** Integer ({@code I}). */
-  static byte[] i(long n) {
+  public static byte[] i(long n) {
     return Builtins.encodeCborInteger(BigInteger.valueOf(n));
   }
 
   /** Integer ({@code I}) from a {@link BigInteger} (asset quantities, large coins). */
-  static byte[] iBig(BigInteger n) {
+  public static byte[] iBig(BigInteger n) {
     return Builtins.encodeCborInteger(n);
   }
 
   /** Byte string ({@code B}). */
-  static byte[] b(byte[] bytes) {
+  public static byte[] b(byte[] bytes) {
     return Builtins.encodeCborByteString(bytes);
   }
 
   /** {@code Data} list node from already-encoded element {@code Data}. */
-  static byte[] list(List<byte[]> items) {
+  public static byte[] list(List<byte[]> items) {
     List<UplcAst.Const> consts = new ArrayList<>(items.size());
     for (byte[] item : items) {
       consts.add(new UplcAst.Const.DataValue(item));
@@ -84,7 +84,7 @@ public final class ScriptDataBuilder {
   /**
    * {@code Data} map node from already-encoded (key, value) {@code Data} pairs, in caller order.
    */
-  static byte[] map(List<byte[][]> pairs) {
+  public static byte[] map(List<byte[][]> pairs) {
     List<UplcAst.Const.ProtoPair> pl = new ArrayList<>(pairs.size());
     for (byte[][] kv : pairs) {
       pl.add(
@@ -95,24 +95,24 @@ public final class ScriptDataBuilder {
   }
 
   /** {@code Bool}: False=Constr 0, True=Constr 1. */
-  static byte[] bool(boolean v) {
+  public static byte[] bool(boolean v) {
     return constr(v ? 1 : 0, List.of());
   }
 
   /** {@code Just x} = Constr 0 [x]. */
-  static byte[] just(byte[] x) {
+  public static byte[] just(byte[] x) {
     return constr(0, List.of(x));
   }
 
   /** {@code Nothing} = Constr 1 []. */
-  static byte[] nothing() {
+  public static byte[] nothing() {
     return constr(1, List.of());
   }
 
   // ---- Credential / Address ------------------------------------------------
 
   /** {@code Credential}: PubKeyCredential=Constr 0, ScriptCredential=Constr 1. */
-  static byte[] credential(Credential c) {
+  public static byte[] credential(Credential c) {
     return c.isScript() ? constr(1, List.of(b(c.hash()))) : constr(0, List.of(b(c.hash())));
   }
 
@@ -154,7 +154,7 @@ public final class ScriptDataBuilder {
    * then policies ascending by policy-id bytes, asset names ascending by name bytes. {@code
    * includeAda=false} omits the ada entry entirely (the V3 {@code MintValue} shape).
    */
-  static byte[] value(long coin, MultiAsset assets, boolean includeAda) {
+  public static byte[] value(long coin, MultiAsset assets, boolean includeAda) {
     List<byte[][]> outer = new ArrayList<>();
     if (includeAda) {
       outer.add(new byte[][] {b(EMPTY), map(List.<byte[][]>of(new byte[][] {b(EMPTY), i(coin)}))});
@@ -182,7 +182,7 @@ public final class ScriptDataBuilder {
   }
 
   /** V3 {@code txInfoMint} ({@code MintValue}): the multi-asset map with <b>no</b> ada entry. */
-  static byte[] mintValueV3(MultiAsset mint) {
+  public static byte[] mintValueV3(MultiAsset mint) {
     return value(0, mint, false);
   }
 
@@ -301,17 +301,17 @@ public final class ScriptDataBuilder {
   }
 
   /** {@code OutputDatum}: NoOutputDatum=Constr 0 []. */
-  static byte[] noOutputDatum() {
+  public static byte[] noOutputDatum() {
     return constr(0, List.of());
   }
 
   /** {@code OutputDatum}: OutputDatumHash=Constr 1 [DatumHash]. */
-  static byte[] outputDatumHash(byte[] hash) {
+  public static byte[] outputDatumHash(byte[] hash) {
     return constr(1, List.of(b(hash)));
   }
 
   /** {@code OutputDatum}: OutputDatum (inline)=Constr 2 [Datum]. */
-  static byte[] outputDatumInline(byte[] datumCbor) {
+  public static byte[] outputDatumInline(byte[] datumCbor) {
     return constr(2, List.of(datumCbor));
   }
 
