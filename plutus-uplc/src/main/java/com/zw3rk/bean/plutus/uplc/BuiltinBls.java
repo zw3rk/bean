@@ -248,8 +248,13 @@ final class BuiltinBls {
   // The two lists must be non-empty and of equal length, else evaluation fails.
   static UplcAst.Const blsG1MultiScalarMul(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("bls12_381_G1_multiScalarMul"), args, 2);
-    var scalars = Builtins.getProtoList(args, 0, "bls12_381_G1_multiScalarMul");
-    var points = Builtins.getProtoList(args, 1, "bls12_381_G1_multiScalarMul");
+    // Both lists are unlifted by type ([Integer], [G1.Element]) before any element is looked at,
+    // so a list of another type fails even when the other list is shorter (see getProtoListOf).
+    var scalars =
+        Builtins.getProtoListOf(args, 0, UplcAst.Type.INTEGER, "bls12_381_G1_multiScalarMul");
+    var points =
+        Builtins.getProtoListOf(
+            args, 1, UplcAst.Type.BLS12_381_G1_ELEMENT, "bls12_381_G1_multiScalarMul");
     // CIP-133: iterate over min(len) pairs (extra entries in the longer list are
     // ignored); empty input yields the identity (handled downstream).
     int n = Math.min(scalars.elements().size(), points.elements().size());
@@ -265,8 +270,12 @@ final class BuiltinBls {
 
   static UplcAst.Const blsG2MultiScalarMul(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("bls12_381_G2_multiScalarMul"), args, 2);
-    var scalars = Builtins.getProtoList(args, 0, "bls12_381_G2_multiScalarMul");
-    var points = Builtins.getProtoList(args, 1, "bls12_381_G2_multiScalarMul");
+    // As for G1: [Integer] and [G2.Element], each checked by type first.
+    var scalars =
+        Builtins.getProtoListOf(args, 0, UplcAst.Type.INTEGER, "bls12_381_G2_multiScalarMul");
+    var points =
+        Builtins.getProtoListOf(
+            args, 1, UplcAst.Type.BLS12_381_G2_ELEMENT, "bls12_381_G2_multiScalarMul");
     int n = Math.min(scalars.elements().size(), points.elements().size());
     BigInteger[] s = new BigInteger[n];
     byte[][] p = new byte[n][];
