@@ -81,13 +81,26 @@ public final class EnforcementPosture {
   }
 
   /**
-   * Pinned Mithril-root enforcement changes public follower bootstrap acceptance. It therefore
-   * requires both the existing global enforce posture and an explicit owner property, and stays
-   * default-OFF until its public-network differential has zero false rejects.
+   * Pinned Mithril roots (F4): whether a public-network snapshot boot must verify its ancillary
+   * manifest and certificate chain against Bean's bundled ancillary and genesis keys, rather than
+   * against the key files beside the snapshot, and whether a public follower verifies STRICT.
+   * Default-ON under the enforce posture since the owner's "count first, then flip" (2026-10-14):
+   * 60 of 60 published snapshots of mainnet, preprod and preview were accepted with the pin on,
+   * none refused. {@code -Dcardano.bean.snapshot-roots.enforce=false} is the kill-switch; any other
+   * value keeps the pin on, so a mistyped switch fails closed. The monitor posture ({@code
+   * BEAN_ENFORCE_VALIDATION=0} / {@code --monitor}) also turns it off.
+   *
+   * @param enforce the resolved enforce posture
+   * @param override the {@code cardano.bean.snapshot-roots.enforce} system property, or null if
+   *     unset
    */
   public static boolean resolvePinnedSnapshotRoots(boolean enforce, String override) {
-    return enforce && override != null && Boolean.parseBoolean(override);
+    return enforce && (override == null || !override.trim().equalsIgnoreCase("false"));
   }
+
+  /** The kill-switch of {@link #resolvePinnedSnapshotRoots}, as an operator types it. */
+  static final String PINNED_SNAPSHOT_ROOTS_KILL_SWITCH =
+      "-Dcardano.bean.snapshot-roots.enforce=false";
 
   /**
    * Bootstrap-witness enforcement changes transaction acceptance. It therefore requires both the
@@ -223,11 +236,13 @@ public final class EnforcementPosture {
 
   /**
    * F-SNAPWARN: the snapshot-trust row(s) for the banner. The boot resolves a Mithril verification
-   * policy per role: a producer on a public magic is {@code STRICT}, but a public <b>follower</b>
-   * is {@code WARN_ONLY} unless it opts in ({@code --enforce-validation} plus {@code
-   * -Dcardano.bean.snapshot-roots.enforce=true}). Under {@code WARN_ONLY} a missing manifest is one
-   * log line and the snapshot is trusted as-is, so the banner names the policy and the outcome, and
-   * adds a warning line when a public-network node booted from an unverified snapshot.
+   * policy per role: a producer on a public magic is {@code STRICT}; a public <b>follower</b> is
+   * {@code STRICT} with pinned roots under the enforce posture (F4, {@link
+   * #resolvePinnedSnapshotRoots}), and {@code WARN_ONLY} when the pin is off (the monitor posture
+   * or {@code -Dcardano.bean.snapshot-roots.enforce=false}). Under {@code WARN_ONLY} a missing
+   * manifest is one log line and the snapshot is trusted as-is, so the banner names the policy, the
+   * outcome and the pin with its kill-switch, and adds a warning line when a public-network node
+   * booted from an unverified snapshot.
    *
    * @param policy the resolved verification policy
    * @param publicMagic whether the node targets a public Cardano network
@@ -254,12 +269,27 @@ public final class EnforcementPosture {
         .append("  |  loaded ")
         .append(authenticated ? "verified" : "UNVERIFIED")
         .append("  |  roots ")
-        .append(pinnedNetwork != null ? "pinned (" + pinnedNetwork + ")" : "not pinned")
+        .append(
+            policy == MithrilSnapshotVerification.VerificationPolicy.INSECURE_DEV_OVERRIDE
+                ? "not checked (verification skipped)"
+                : pinnedNetwork != null
+                    ? "pinned ("
+                        + pinnedNetwork
+                        + "), kill-switch "
+                        + PINNED_SNAPSHOT_ROOTS_KILL_SWITCH
+                    : publicMagic
+                        ? "not pinned (pin off: --monitor / BEAN_ENFORCE_VALIDATION=0 or "
+                            + PINNED_SNAPSHOT_ROOTS_KILL_SWITCH
+                            + ")"
+                        : "not pinned")
         .append('\n');
     if (publicMagic && !authenticated) {
       b.append(" ⚠ SNAPSHOT: this public-network node trusts a snapshot it did NOT verify.")
-          .append(" Producers fail closed here; a follower opts in with --enforce-validation")
-          .append(" and -Dcardano.bean.snapshot-roots.enforce=true. ")
+          .append(
+              policy == MithrilSnapshotVerification.VerificationPolicy.INSECURE_DEV_OVERRIDE
+                  ? " --insecure-snapshot skipped verification (a dev/test override). "
+                  : " Under the enforce posture every public node fails closed here; this one has"
+                      + " the pin off. ")
           .append(MithrilSnapshotVerification.fetchHint(null))
           .append('\n');
     }

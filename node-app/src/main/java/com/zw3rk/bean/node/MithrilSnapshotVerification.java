@@ -41,8 +41,10 @@ import java.util.Optional;
  *
  * <ul>
  *   <li>{@link VerificationPolicy#STRICT} — public-network producer mode, plus public followers
- *       when the pinned-root gate is explicitly enabled; missing or mismatched trust artifacts
- *       abort startup before snapshot bytes are loaded.
+ *       under the enforce posture, where the roots are also pinned to Bean's bundled keys (F4,
+ *       {@link EnforcementPosture#resolvePinnedSnapshotRoots}; kill-switch {@code
+ *       -Dcardano.bean.snapshot-roots.enforce=false}); missing or mismatched trust artifacts abort
+ *       startup before snapshot bytes are loaded.
  *   <li>{@link VerificationPolicy#WARN_ONLY} — non-public/dev flows; missing optional artifacts
  *       warn loudly while preserving legacy hand-built snapshot workflows.
  *   <li>{@link VerificationPolicy#INSECURE_DEV_OVERRIDE} — skip entirely for dev/test snapshots,

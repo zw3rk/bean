@@ -95,11 +95,11 @@ final class EnforcementPostureTest {
   }
 
   @Test
-  void pinnedSnapshotRootEnforcementIsExplicitAndDefaultOff() {
-    assertFalse(
+  void pinnedSnapshotRootEnforcementIsDefaultOnUnderEnforceWithAKillSwitch() {
+    assertTrue(
         EnforcementPosture.resolvePinnedSnapshotRoots(true, null),
-        "general enforce does not silently flip public follower bootstrap acceptance");
-    assertFalse(EnforcementPosture.resolvePinnedSnapshotRoots(true, "false"));
+        "F4: the owner flipped the pin on under enforce after the count (2026-10-14)");
+    assertFalse(EnforcementPosture.resolvePinnedSnapshotRoots(true, "false"), "the kill-switch");
     assertFalse(
         EnforcementPosture.resolvePinnedSnapshotRoots(false, "true"),
         "the general monitor kill-switch still wins");
