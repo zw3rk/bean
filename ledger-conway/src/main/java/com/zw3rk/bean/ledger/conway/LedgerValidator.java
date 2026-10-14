@@ -1597,6 +1597,12 @@ public final class LedgerValidator implements AdmissionRules {
    * Shelley-era history on a from-genesis fold. Only the size half consults {@link #protocolMajor};
    * the hash binding carries no such gate and is checked at every version.
    *
+   * <p><b>So is the label half (E8).</b> The metadata is a {@code Map Word64 Metadatum}, and {@code
+   * decodeMap} fails on a repeated key from decoder version 9 and keeps the last value before it
+   * ({@link MetadataLabels}). A Conway or Dijkstra transaction that repeats a label does not decode
+   * upstream, so its block is refused here; a Shelley to Babbage block that carries one is
+   * canonical history and keeps folding.
+   *
    * @param bodyBytes the verbatim {@code transaction_body} CBOR, or {@code null} when unavailable
    *     (the rule is then a no-op — it cannot read the declared hash)
    * @param rawAuxiliaryData the verbatim {@code auxiliary_data} CBOR, or {@code null} when the
@@ -1609,7 +1615,8 @@ public final class LedgerValidator implements AdmissionRules {
   /**
    * {@link #requireAuxiliaryData(byte[], byte[])} with the protocol major supplied explicitly, for
    * the era validators that own their own version state ({@code DijkstraLedgerValidator}). Only the
-   * metadatum size bound consults it; see the instance method's javadoc for why.
+   * metadatum size bound and the distinct-label rule consult it; see the instance method's javadoc
+   * for why.
    */
   public static void requireAuxiliaryData(
       byte[] bodyBytes, byte[] rawAuxiliaryData, int protocolMajor) {
@@ -1647,6 +1654,18 @@ public final class LedgerValidator implements AdmissionRules {
         ConwayTx.requireValidMetadata(rawAuxiliaryData);
       } catch (RuntimeException badMetadata) {
         throw new ValidationException(badMetadata.getMessage());
+      }
+    }
+    if (protocolMajor >= MetadataLabels.DISTINCT_FROM_MAJOR) {
+      // E8: from decoder version 9 the metadata map fails on a repeated label (decodeMap,
+      // Decoding/Decoder.hs:800-819 at a8202cd7f3); before it the last value was kept.
+      OptionalLong repeated = MetadataLabels.firstRepeated(rawAuxiliaryData);
+      if (repeated.isPresent()) {
+        throw new ValidationException(
+            "duplicate metadata label "
+                + Long.toUnsignedString(repeated.getAsLong())
+                + ": the metadata map takes no repeated label from protocol major "
+                + MetadataLabels.DISTINCT_FROM_MAJOR);
       }
     }
   }
