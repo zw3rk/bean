@@ -917,6 +917,16 @@ public final class GenesisStakingReplay {
    * distributions + best-effort committee/expiry), enact, then thread the new served pparams + the
    * enacted-id chain forward. Recorded as {@link #lastCandidate} for the oracle comparison.
    */
+  /**
+   * The {@code govActionLifetime} the RATIFY expiry inputs use (X32): the one in force in the
+   * ledger, which follows an enacted {@code ParameterChange}, else the seeded one. Package-visible
+   * as a test seam.
+   */
+  long ratifyExpiryLifetime() {
+    long inForce = ledgerState.govActionLifetime();
+    return inForce >= 0 ? inForce : ratifyGovActionLifetime;
+  }
+
   private void runEnactment(long epoch) {
     // Finalize the self-contained seed at the first recurring-enactment boundary: re-derive the
     // served pparams as the genesis-derived base PLUS the pre-Conway updates folded over the whole
@@ -933,7 +943,7 @@ public final class GenesisStakingReplay {
       servedPParams = serializeSeed(seedState.withScalars(preConwayScalarUpdates));
       seedFinalized = firstRatifyEpoch > 0 || epoch >= conwayFirstEpoch;
     }
-    Inputs base = bestEffortInputs(ratifyGovActionLifetime, liveCommittee());
+    Inputs base = bestEffortInputs(ratifyExpiryLifetime(), liveCommittee());
     Inputs live =
         LiveRatifyInputs.assemble(
             governance.delegationState(),
