@@ -2251,12 +2251,17 @@ public final class LedgerState implements RewardAccountView {
    *
    * <p>X52: {@code nesPd} is not the registered set. A pool outside the {@code psStakePools} seed
    * ({@link #seedPoolVrfKeys}) is dropped, whichever of the two seeds runs first.
+   *
+   * <p>X53: nor are its VRF keys the registered ones. Once the {@code psStakePools} seed has run,
+   * its key wins; this seed adds nothing over it.
    */
   public void seedPoolVrf(PoolDistribution nesPd) {
     for (PoolDistribution.PoolStake p : nesPd.pools()) {
       String hex = HEX.formatHex(p.poolId());
-      if (seededStakePoolIds == null || seededStakePoolIds.contains(hex)) {
+      if (seededStakePoolIds == null) {
         registeredPools.put(hex, p.vrfKeyHash());
+      } else if (seededStakePoolIds.contains(hex)) {
+        registeredPools.putIfAbsent(hex, p.vrfKeyHash());
       }
     }
   }
@@ -2267,8 +2272,7 @@ public final class LedgerState implements RewardAccountView {
    * a pool registered with zero stake at the snapshot epoch is absent from {@code nesPd}, so
    * without this its VRF key is never seeded and {@link StakeSnapshots#distributionOf} drops it
    * (σ=0) once it gains delegated stake — until a followed re-registration re-adds it (which the
-   * multi-peer follow can miss). Adds only the missing ones (the nesPd seed already carries the
-   * active pools).
+   * multi-peer follow can miss).
    *
    * <p>X52: this map is also the registered SET. {@code nesPd} is the pool distribution of the mark
    * frozen one boundary back, before that boundary's POOLREAP (cardano-ledger {@code a8202cd7f3}
@@ -2277,12 +2281,20 @@ public final class LedgerState implements RewardAccountView {
    * dropped here, with the {@code go} row {@link #seedPoolParams} loaded for it. Kept, it made a
    * later registration of that pool a re-registration (staged, no deposit), where {@code
    * Shelley/Rules/Pool.hs:262-276} registers it anew with the deposit.
+   *
+   * <p>X53: and its VRF keys are the registered keys, over those of {@code nesPd}. A pool whose
+   * VRF-changing re-registration took effect at one of those two boundaries ({@code
+   * PoolReap.hs:150-166}) has the new key here and the old one in {@code nesPd}. The next SNAP
+   * freezes the new one from {@code psStakePools} ({@code Shelley/Rules/Snap.hs:84}, {@code
+   * State/SnapShots.hs:215,447-448}), and {@code PoolReap.hs:224-227} has dropped the old one from
+   * {@code psVRFKeyHashes}. The seeded set and mark keep their own frozen keys for the two epochs
+   * they govern.
    */
   public void seedPoolVrfKeys(Map<String, byte[]> poolIdToVrfKeyHash) {
     seededStakePoolIds = Set.copyOf(poolIdToVrfKeyHash.keySet());
     registeredPools.keySet().retainAll(seededStakePoolIds);
     poolParams.keySet().retainAll(seededStakePoolIds);
-    poolIdToVrfKeyHash.forEach(registeredPools::putIfAbsent);
+    registeredPools.putAll(poolIdToVrfKeyHash);
   }
 
   /**
