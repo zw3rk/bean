@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.sync;
 
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.network.protocols.peerselection.PublicAddressFilter;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
@@ -88,7 +89,42 @@ public final class LedgerPeerHarvest {
     if (port <= 0 || port > 65535 || host.isBlank() || isHexIpv6(host)) {
       return null;
     }
+    if (!isRoutableHost(host)) {
+      return null;
+    }
     return new FromGenesisSync.Peer(host, port);
+  }
+
+  /**
+   * False for {@code localhost} and for a dotted-quad IPv4 literal that is loopback, private,
+   * link-local, CGNAT, any-local or multicast; DNS names pass (resolved at connect).
+   */
+  private static boolean isRoutableHost(String host) {
+    if (host.equalsIgnoreCase("localhost")) {
+      return false;
+    }
+    String[] parts = host.split("\\.", -1);
+    if (parts.length != 4) {
+      return true;
+    }
+    byte[] b = new byte[4];
+    for (int i = 0; i < 4; i++) {
+      if (parts[i].isEmpty()
+          || parts[i].length() > 3
+          || !parts[i].chars().allMatch(Character::isDigit)) {
+        return true; // not a literal: a DNS name
+      }
+      int v = Integer.parseInt(parts[i]);
+      if (v > 255) {
+        return true;
+      }
+      b[i] = (byte) v;
+    }
+    try {
+      return PublicAddressFilter.isPublic(java.net.InetAddress.getByAddress(b));
+    } catch (java.net.UnknownHostException impossible) {
+      return false;
+    }
   }
 
   /** True for a bare IPv6 literal as {@code decodeRelay} emits it: 32 hex chars, no dot. */
