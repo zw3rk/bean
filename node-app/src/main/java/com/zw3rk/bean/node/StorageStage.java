@@ -40,6 +40,8 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.era.DijkstraIntake;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosServable;
 import com.zw3rk.bean.node.SnapshotBoot.OverlayResume;
 import com.zw3rk.bean.node.SnapshotBoot.Validators;
@@ -98,6 +100,27 @@ final class StorageStage {
               + " — set --mempool-capacity-bytes");
     }
     return fromGenesis;
+  }
+
+  /**
+   * LF2 (step 7, gate G2), at open: a node that does not run the Dijkstra era ({@code --leios} off)
+   * refuses a store that holds a Dijkstra chain, by name, and the boot stops here.
+   *
+   * <p>Eras only move forward along a chain, so the tip says whether a Dijkstra block is on it. A
+   * Dijkstra block in the recovered volatile suffix is refused by its decoder already while the
+   * store opens, and the recovery then discards the suffix in memory: the count of refusals across
+   * the open shows it (nothing else runs at this point of the boot). The refusal is thrown before
+   * {@code ServeStage} registers the store's close, so the store on disk is left as it was and
+   * opens again under {@code --leios}.
+   */
+  static void refuseAStoredDijkstraChain(ChainDb chainDb, long dijkstraRefusalsBeforeOpen) {
+    if (DijkstraIntake.refusedTotal() > dijkstraRefusalsBeforeOpen) {
+      DijkstraIntake.admit(
+          DijkstraIntake.Intake.STORED_BLOCK,
+          Era.DIJKSTRA,
+          () -> "a block of the stored volatile suffix");
+    }
+    chainDb.tip().ifPresent(tip -> DijkstraIntake.admitStoredTip(tip.header(), tip.hash()));
   }
 
   /** The context this stage hands to the stages after it. */
@@ -173,9 +196,11 @@ final class StorageStage {
     // The verified snapshot parent must be available during construction. ChainDb reloads the
     // durable last-k sidecar in its constructor, before any later configuration call could affect
     // its anchor, first block number, or expected parent hash.
+    final long dijkstraRefusalsBeforeOpen = DijkstraIntake.refusedTotal();
     ChainDb chainDb =
         openChainDb(
             dbDir, cfg.immutableChunk(), target, snap, enforceExactChainExtensions, securityParamK);
+    refuseAStoredDijkstraChain(chainDb, dijkstraRefusalsBeforeOpen);
     // #193 (RCA #189): the durable Endorser-Block tx-body sidecar. On a Linear-Leios net an
     // EB-carried stake / pool / delegation cert lives only in an Endorser Block, whose tx bodies
     // are

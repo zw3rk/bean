@@ -49,6 +49,10 @@ final class BootConfigStage {
   // The logger keeps FullNodeMain's name so every moved log line reads exactly as before.
   private static final System.Logger LOG = System.getLogger(FullNodeMain.class.getName());
 
+  /** The Dijkstra-intake metric section is registered once per process (LF2). */
+  private static final java.util.concurrent.atomic.AtomicBoolean DIJKSTRA_INTAKE_METRICS =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
   private BootConfigStage() {}
 
   /**
@@ -215,6 +219,13 @@ final class BootConfigStage {
       leiosPrototype = LeiosPrototype.W35; // what LeiosPrototype.active() answers unarmed
       leiosPopDst = null;
       installTag19RefusalWithoutLeios();
+      // LF2 (step 7, gate G2): the count of Dijkstra items refused where they entered, on /metrics.
+      if (DIJKSTRA_INTAKE_METRICS.compareAndSet(false, true)) {
+        com.zw3rk.bean.node.perf.MetricsSections.shared()
+            .register(
+                "dijkstra-intake",
+                com.zw3rk.bean.network.protocols.era.DijkstraIntake::prometheus);
+      }
     }
     // S_RB and the slot length have no Leios-genesis key: the maximum ranking-block body is the
     // shelley genesis maxBlockBodySize, and the period lengths are MILLISECONDS that only the

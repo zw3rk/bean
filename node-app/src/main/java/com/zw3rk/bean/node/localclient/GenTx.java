@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.network.protocols.era.DijkstraIntake;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -75,15 +76,11 @@ public final class GenTx {
   }
 
   /**
-   * The HardFork {@code GenTxId} for an explicit era arm — {@code [eraIndex, bstr(txid)]}, the value
-   * LocalTxMonitor {@code HasTx} byte-compares against the id a client sends.
+   * The HardFork {@code GenTxId} for an explicit era arm — {@code [eraIndex, bstr(txid)]}, the
+   * value LocalTxMonitor {@code HasTx} byte-compares against the id a client sends.
    */
   public static byte[] genTxId(int eraIndex, byte[] txId) {
-    return new CborWriter()
-        .writeArrayHeader(2)
-        .writeUInt(eraIndex)
-        .writeBytes(txId)
-        .toByteArray();
+    return new CborWriter().writeArrayHeader(2).writeUInt(eraIndex).writeBytes(txId).toByteArray();
   }
 
   /**
@@ -96,11 +93,17 @@ public final class GenTx {
    * the 3-element form at admission on a Dijkstra tip — so the stored bytes are the authority on
    * which era arm to serve it under.
    *
-   * <p>Anything else (an unreadable or non-array value) falls back to {@link #CONWAY_ERA_INDEX}, the
-   * historical behaviour: this is a labelling decision on the serve path and must never throw.
+   * <p>Anything else (an unreadable or non-array value) falls back to {@link #CONWAY_ERA_INDEX},
+   * the historical behaviour: this is a labelling decision on the serve path and must never throw.
+   *
+   * <p>LF2: a process that does not run the Dijkstra era ({@code --leios} off) holds only Conway
+   * transactions — the three-element form is also a Conway one ({@code is_valid} absent means
+   * valid) — so it serves every one under {@link #CONWAY_ERA_INDEX}.
    */
   public static int eraIndexOf(byte[] standaloneTx) {
-    return standaloneArity(standaloneTx) == 3 ? DIJKSTRA_ERA_INDEX : CONWAY_ERA_INDEX;
+    return Era.dijkstraEnabled() && standaloneArity(standaloneTx) == 3
+        ? DIJKSTRA_ERA_INDEX
+        : CONWAY_ERA_INDEX;
   }
 
   /**
@@ -109,17 +112,26 @@ public final class GenTx {
    * already a bare standalone transaction is returned unchanged. A standalone Conway transaction is
    * a 3- or 4-element array ({@code is_valid} is mandatory), so an array of exactly 2 is the era
    * envelope.
+   *
+   * <p>LF2 (gate G2): a Dijkstra envelope (era 7) in a process that does not run the Dijkstra era
+   * ({@code --leios} off) is refused by name ({@link DijkstraIntake.Refused}); the submit path
+   * rejects the submission with that reason.
    */
   public static byte[] extractStandaloneTx(byte[] genTx) {
     CborReader r = new CborReader(MemorySegment.ofArray(genTx));
     if (r.peekMajorType() == 4) {
       long elements = r.readArrayHeader();
       if (elements == 2) {
-        r.readUInt(); // era index
-        if (r.peekMajorType() == 6) { // CBOR-in-CBOR (tag 24) inner tx
-          return r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
+        long era = r.readUInt(); // era index
+        byte[] tx =
+            r.peekMajorType() == 6 // CBOR-in-CBOR (tag 24) inner tx
+                ? r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE)
+                : r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // bare inner tx
+        if (era == DIJKSTRA_ERA_INDEX) {
+          DijkstraIntake.admit(
+              DijkstraIntake.Intake.CLIENT_TX, Era.DIJKSTRA, () -> DijkstraIntake.txOf(tx));
         }
-        return r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // bare inner tx
+        return tx;
       }
     }
     return genTx;

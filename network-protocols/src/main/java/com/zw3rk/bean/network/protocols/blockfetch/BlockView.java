@@ -24,6 +24,7 @@ import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
+import com.zw3rk.bean.network.protocols.era.DijkstraIntake;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -205,7 +206,11 @@ public record BlockView(
     }
   }
 
-  /** Decode the era, header, and raw body segments from era-tagged block bytes. */
+  /**
+   * Decode the era, header, and raw body segments from era-tagged block bytes. A Dijkstra block
+   * (arm 8) in a process that does not run the Dijkstra era ({@code --leios} off) is refused by
+   * name ({@link DijkstraIntake.Refused}, LF2).
+   */
   public static BlockView decode(byte[] blockBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(blockBytes));
     if (r.peekMajorType() == 6) { // optional tag-24 wrapper (Serialised form)
@@ -228,6 +233,19 @@ public record BlockView(
       // and skip it. Conway and Dijkstra (Leios) are the eras we parse; both carry a Praos-shaped
       // header and segregated-witness body segments.
       return new BlockView(era, null, new byte[0], List.of(), blockBytes);
+    }
+    if (era == DIJKSTRA_BLOCK) {
+      // LF2 (gate G2): dispatched by the tag, then refused by name in a process that does not run
+      // the Dijkstra era (--leios off), before any of its body is read — never skipped as an
+      // unknown era. The log line names the block by its header hash.
+      final CborReader at = r;
+      DijkstraIntake.admit(
+          DijkstraIntake.Intake.BLOCK,
+          Era.DIJKSTRA,
+          () -> {
+            at.readArrayHeader();
+            return DijkstraIntake.blockOf(at.readRawItem());
+          });
     }
     long elements = r.readArrayHeader(); // [header, ...body segments]; -1 when indefinite
     // The header is read through the typed codec on the block reader itself, not sliced by a

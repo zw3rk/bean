@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.chainsync;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.network.protocols.era.DijkstraIntake;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.util.Optional;
@@ -149,7 +150,9 @@ public record BlockHeader(
 
   /**
    * Decode from the {@code ns8} header bytes ({@code [eraIndex, #6.24(header)]}). Conway headers
-   * are fully parsed; other eras yield only the era index.
+   * are fully parsed; other eras yield only the era index. A Dijkstra header is parsed too, in a
+   * process that runs the Dijkstra era; without {@code --leios} it is refused by name ({@link
+   * DijkstraIntake.Refused}, LF2), which a follower must treat as the end of that peer's exchange.
    */
   public static BlockHeader decode(byte[] ns8HeaderBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(ns8HeaderBytes));
@@ -167,6 +170,17 @@ public record BlockHeader(
     // the fields a follower reads (block/slot/prev/issuer/vrf/bodySize/bodyHash/opcert/protocol);
     // any Leios header extensions sit after field 9 and are ignored. Parse both; other/unknown eras
     // stay a sentinel (era index only) so the follower can recognise and skip them.
+    if (era == DIJKSTRA_ERA) {
+      // LF2 (gate G2): dispatched by the tag, then refused by name in a process that does not run
+      // the Dijkstra era (--leios off) — never skipped as an unknown era.
+      final CborReader at = r;
+      DijkstraIntake.admit(
+          DijkstraIntake.Intake.HEADER,
+          Era.DIJKSTRA,
+          () ->
+              DijkstraIntake.blockOf(
+                  at.peekMajorType() == 6 ? at.readCborInCbor() : at.readRawItem()));
+    }
     if (era != CONWAY_ERA && era != DIJKSTRA_ERA) {
       return new BlockHeader(
           era,
@@ -195,11 +209,14 @@ public record BlockHeader(
    * decodes to the era sentinel and is returned present (the caller skips it via {@link
    * #isParsed}). A follow loop must call this and {@code continue} on empty, so a single garbage
    * header does not throw out of the loop and tear the connection down — mirroring the exhaustively
-   * tolerant tx path.
+   * tolerant tx path. A Dijkstra header refused by name (LF2, {@link DijkstraIntake.Refused}) is
+   * not malformed: the refusal propagates.
    */
   public static Optional<BlockHeader> tryDecode(byte[] ns8HeaderBytes) {
     try {
       return Optional.of(decode(ns8HeaderBytes));
+    } catch (DijkstraIntake.Refused refused) {
+      throw refused;
     } catch (RuntimeException malformed) {
       // Truncated frame, non-array CBOR, a header_body that isn't the expected shape, etc. Swallow
       // and let the caller skip this header (it stays undecodable; central decodes raw bytes

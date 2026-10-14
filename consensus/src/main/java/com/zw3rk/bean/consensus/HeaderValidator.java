@@ -25,6 +25,7 @@ import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
+import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -488,7 +489,8 @@ public final class HeaderValidator {
    * so a header this gate admits decodes the same everywhere. The era is the one the bytes decode
    * under: the Conway reader first, then the Dijkstra one (the validator is not told the era; the
    * two readers differ in the forms they take, and an era's header is refused by the other only
-   * where they disagree).
+   * where they disagree). A process that does not run the Dijkstra era ({@code --leios} off, LF2)
+   * has no Dijkstra reader: a header only that reader takes is not a header there.
    */
   private static Optional<PraosHeaderCodec.Header> readHeaderFields(byte[] header) {
     CborException conway;
@@ -496,6 +498,9 @@ public final class HeaderValidator {
       return accept(PraosHeaderCodec.read(reader(header), BlockHeader.CONWAY_ERA));
     } catch (CborException e) {
       conway = e;
+    }
+    if (!Era.dijkstraEnabled()) {
+      throw conway;
     }
     try {
       return accept(PraosHeaderCodec.read(reader(header), BlockHeader.DIJKSTRA_ERA));

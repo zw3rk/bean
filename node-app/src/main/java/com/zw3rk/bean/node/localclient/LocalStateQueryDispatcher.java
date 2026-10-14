@@ -22,6 +22,7 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.era.DijkstraIntake;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler;
 import java.lang.foreign.MemorySegment;
@@ -124,9 +125,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   }
 
   /**
-   * As above, with an explicit genesis {@code systemStart} (epoch-millis) for a network the
-   * {@link SlotTime#forNetwork} magic table does not name — see {@link #systemStartMs}. Pass
-   * {@code null} for the named public networks, where the table is authoritative.
+   * As above, with an explicit genesis {@code systemStart} (epoch-millis) for a network the {@link
+   * SlotTime#forNetwork} magic table does not name — see {@link #systemStartMs}. Pass {@code null}
+   * for the named public networks, where the table is authoritative.
    */
   public LocalStateQueryDispatcher(
       long networkMagic, NodeQueryState state, Supplier<Era> currentEra, Long systemStartMs) {
@@ -209,6 +210,14 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   private byte[] queryIfCurrent(CborReader r) {
     r.readArrayHeader(); // [eraIndex, innerEraQuery]  (encodeNS)
     long eraIndex = r.readUInt();
+    // LF2 (gate G2): a process that does not run the Dijkstra era (--leios off) refuses an era-7
+    // query by name; the server ends the connection, as for every era it does not serve.
+    if (eraIndex == DIJKSTRA_ERA_INDEX) {
+      DijkstraIntake.admit(
+          DijkstraIntake.Intake.LOCAL_STATE_QUERY,
+          Era.DIJKSTRA,
+          () -> "QueryIfCurrent era " + DIJKSTRA_ERA_INDEX);
+    }
     // The inner Shelley query (pparams/utxo/deleg/staking) is era-independent, so we serve both
     // Conway (6) and Dijkstra (7) — Dijkstra reuses the Conway query surface, the only wire
     // difference being the era index in the envelope (#99). A from-genesis / snapshot follower's
@@ -460,9 +469,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   }
 
   /**
-   * Shelley genesis constants shared by every Cardano network ({@code
-   * GenesisConfigConstants} holds the ones that vary — {@code securityParam}, {@code networkId},
-   * {@code genDelegs}).
+   * Shelley genesis constants shared by every Cardano network ({@code GenesisConfigConstants} holds
+   * the ones that vary — {@code securityParam}, {@code networkId}, {@code genDelegs}).
    */
   private static final long SLOTS_PER_KES_PERIOD = 129_600;
 
@@ -495,16 +503,16 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    *     protocolParams, genDelegs, initialFunds, staking ]
    * </pre>
    *
-   * <p>This is the <em>same 15-field shape</em> {@code LegacyShelleyGenesis} has (only the
-   * embedded {@code sgProtocolParams} sub-encoding differs by version — see below); {@code
-   * systemStart} reuses {@link #systemStart}'s {@code [year, dayOfYear, ps]} encoding verbatim
-   * (the same genesis instant {@code GetSystemStart} answers). {@code activeSlotsCoeff} is a plain
-   * {@code [1, 20]} pair, no CBOR tag: {@code ShelleyGenesis}'s own {@code ToCBOR} pins its whole
-   * encoding to {@code shelleyProtVer} ({@code natVersion@2}), below the {@code natVersion@9}
-   * threshold {@code encodeRatio} needs to emit the tag. {@code genDelegs} is the network's real
-   * federated genesis delegates ({@link GenesisConfigConstants}), sorted ascending by key hash to
-   * match {@code Data.Map}'s canonical iteration. {@code initialFunds}/{@code staking} are the
-   * empty forms — verified empty on mainnet, preprod <em>and</em> preview's real genesis files.
+   * <p>This is the <em>same 15-field shape</em> {@code LegacyShelleyGenesis} has (only the embedded
+   * {@code sgProtocolParams} sub-encoding differs by version — see below); {@code systemStart}
+   * reuses {@link #systemStart}'s {@code [year, dayOfYear, ps]} encoding verbatim (the same genesis
+   * instant {@code GetSystemStart} answers). {@code activeSlotsCoeff} is a plain {@code [1, 20]}
+   * pair, no CBOR tag: {@code ShelleyGenesis}'s own {@code ToCBOR} pins its whole encoding to
+   * {@code shelleyProtVer} ({@code natVersion@2}), below the {@code natVersion@9} threshold {@code
+   * encodeRatio} needs to emit the tag. {@code genDelegs} is the network's real federated genesis
+   * delegates ({@link GenesisConfigConstants}), sorted ascending by key hash to match {@code
+   * Data.Map}'s canonical iteration. {@code initialFunds}/{@code staking} are the empty forms —
+   * verified empty on mainnet, preprod <em>and</em> preview's real genesis files.
    *
    * <p><b>{@code sgProtocolParams} is NOT the current era's PParams — it is genesis-frozen and
    * always Shelley-shaped</b> (this was a real bug, caught live: {@code
@@ -512,13 +520,12 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * Shelley pparams record regardless of the chain's current era — embedding bean's live
    * Conway/Dijkstra pparams here, as a first attempt did, decodes fine standalone but throws a
    * decoder "Expected tag" once nested here, because Shelley's {@code a0}/{@code rho}/{@code tau}/
-   * {@code d} are unconditionally tag-30 while Conway's own rationals go through a
-   * version-gated encoder — the two pparams shapes are laid out differently). {@link
-   * #shelleyGenesisPParams}
-   * writes the genesis-time Shelley constants directly, source-verified against
-   * {@code Cardano.Ledger.Shelley.Genesis.ShelleyGenesis}'s embedded {@code ShelleyPParams} field
-   * order and against mainnet/preprod/preview's real {@code shelley-genesis.json}
-   * {@code protocolParams} blocks (identical on all three save {@code protocolVersion.major}).
+   * {@code d} are unconditionally tag-30 while Conway's own rationals go through a version-gated
+   * encoder — the two pparams shapes are laid out differently). {@link #shelleyGenesisPParams}
+   * writes the genesis-time Shelley constants directly, source-verified against {@code
+   * Cardano.Ledger.Shelley.Genesis.ShelleyGenesis}'s embedded {@code ShelleyPParams} field order
+   * and against mainnet/preprod/preview's real {@code shelley-genesis.json} {@code protocolParams}
+   * blocks (identical on all three save {@code protocolVersion.major}).
    */
   private byte[] genesisConfig() {
     GenesisConfigConstants.Network net = GenesisConfigConstants.forMagic(networkMagic);
@@ -554,12 +561,12 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    *   <li>{@code a0}/{@code rho}/{@code tau}/{@code d} are CBOR tag-30 {@code [num, den]} pairs —
    *       <b>unconditionally</b>: each is a {@code BoundedRatio} newtype ({@code UnitInterval} et
    *       al.) whose own {@code EncCBOR} instance is {@code encCBOR (BoundedRatio u) =
-   *       encodeRatioWithTag encCBOR u} (cardano-ledger-core {@code BaseTypes.hs}) — always
-   *       tagged, with no ambient-version check at all. This differs from {@code activeSlotsCoeff}
-   *       above, which first unwraps to a bare {@code Rational} via {@code unboundRational} and
-   *       only then hits the GENERIC, version-gated {@code EncCBOR Rational = encodeRatio}
-   *       (untagged below {@code natVersion@9}) — the first attempt applied that reasoning here
-   *       too and got the live decoder's "Expected tag".
+   *       encodeRatioWithTag encCBOR u} (cardano-ledger-core {@code BaseTypes.hs}) — always tagged,
+   *       with no ambient-version check at all. This differs from {@code activeSlotsCoeff} above,
+   *       which first unwraps to a bare {@code Rational} via {@code unboundRational} and only then
+   *       hits the GENERIC, version-gated {@code EncCBOR Rational = encodeRatio} (untagged below
+   *       {@code natVersion@9}) — the first attempt applied that reasoning here too and got the
+   *       live decoder's "Expected tag".
    *   <li>{@code protocolVersion} is ONE nested {@code [major, minor]} field (hence 17 fields, not
    *       18): {@code ShelleyGenesis}'s own (non-{@code Legacy}) {@code ToCBOR}/{@code FromCBOR} —
    *       which {@code CompactGenesis} derives via {@code deriving newtype}, and which is what
@@ -636,9 +643,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * #stakeSnapshotsOrEmpty}), which wrap bare (no tag) and are separately live-verified correct
    * that way — the two GetCBOR-wrapped queries are not byte-identical in their outer framing, so do
    * not generalise one to the other. {@code cardano-cli query kes-period-info} / {@code query
-   * leadership-schedule} fire this ({@code queryProtocolState}) to read {@code ocertCounters} —
-   * the per-pool operational-certificate issue-number counter the chain has recorded — and compare
-   * it against the counter in the operator's on-disk (possibly freshly-rotated) certificate.
+   * leadership-schedule} fire this ({@code queryProtocolState}) to read {@code ocertCounters} — the
+   * per-pool operational-certificate issue-number counter the chain has recorded — and compare it
+   * against the counter in the operator's on-disk (possibly freshly-rotated) certificate.
    *
    * <p><b>{@code ocertCounters} is real, sourced from {@link NodeQueryState#ocertCountersCbor}.</b>
    * This was believed to be a tracking gap ("bean does not yet track, per pool, the op-cert counter
@@ -649,13 +656,13 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * ever an <em>exposure</em> gap: the multi-peer follow's {@code SettledNonceCheckpointer} already
    * folds the SETTLED (never-rolled-back) chain's counters into exactly the map cardano-ledger's
    * {@code Consensus.getOpCertCounters} would report, just never wired to this reply — see {@code
-   * FullNodeMain#followMultiPeer}'s {@code bindOcertCounters} call. A node with no such source bound
-   * (a stub, or the single-peer {@code HeaderMonitor} path, not yet wired) answers the empty map, so
-   * {@code kes-period-info} reads "No blocks minted so far" there — correct for a genuinely unsynced
-   * node, misleading only where a real source exists and isn't bound. Everything else {@code
-   * kes-period-info} reports (the KES interval/expiry — its primary, safety-relevant output) comes
-   * from {@link #genesisConfig} + the chain tip and is unaffected: {@code lastSlot}/the nonces are
-   * similarly unused placeholders (Origin / NeutralNonce) that {@code
+   * FullNodeMain#followMultiPeer}'s {@code bindOcertCounters} call. A node with no such source
+   * bound (a stub, or the single-peer {@code HeaderMonitor} path, not yet wired) answers the empty
+   * map, so {@code kes-period-info} reads "No blocks minted so far" there — correct for a genuinely
+   * unsynced node, misleading only where a real source exists and isn't bound. Everything else
+   * {@code kes-period-info} reports (the KES interval/expiry — its primary, safety-relevant output)
+   * comes from {@link #genesisConfig} + the chain tip and is unaffected: {@code lastSlot}/the
+   * nonces are similarly unused placeholders (Origin / NeutralNonce) that {@code
    * fromConsensusQueryResultShelleyBased} never reads for this query.
    */
   private byte[] protocolState() {

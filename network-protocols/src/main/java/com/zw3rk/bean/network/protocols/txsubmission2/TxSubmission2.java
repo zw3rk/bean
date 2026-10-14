@@ -21,9 +21,11 @@ import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.era.DijkstraIntake;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.function.Function;
 
@@ -204,7 +206,9 @@ public final class TxSubmission2 {
                   long era = rr.readUInt();
                   requireDecodableEra(era, "tx");
                   eras.add((int) era);
-                  return rr.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
+                  byte[] tx = rr.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
+                  admitEra(era, () -> DijkstraIntake.txOf(tx));
+                  return tx;
                 });
         yield new TxSubmission2Message.ReplyTxs(txs, List.copyOf(eras));
       }
@@ -215,13 +219,26 @@ public final class TxSubmission2 {
   /** Read the 32-byte txid out of its {@code [eraIndex, bstr32]} era arm. */
   private static byte[] readTxId(CborReader r) {
     r.readArrayHeader();
-    requireDecodableEra(r.readUInt(), "txid");
+    long era = r.readUInt();
+    requireDecodableEra(era, "txid");
     byte[] txId = CborSegments.bytes(r.readByteString());
     if (txId.length != 32) {
       throw new ProtocolException(
           "TxSubmission2 txid must be exactly 32 bytes, got " + txId.length);
     }
+    admitEra(era, () -> "txid " + HexFormat.of().formatHex(txId));
     return txId;
+  }
+
+  /**
+   * LF2 (gate G2): the Dijkstra arm is decoded by its tag, then refused by name in a process that
+   * does not run the Dijkstra era ({@code --leios} off). The responder ends on it as on any other
+   * refusal of the peer's data.
+   */
+  private static void admitEra(long era, java.util.function.Supplier<String> what) {
+    if (era == DIJKSTRA_ERA) {
+      DijkstraIntake.admit(DijkstraIntake.Intake.PEER_TX, Era.DIJKSTRA, what);
+    }
   }
 
   /** Read a {@code Word16} field, rejecting an over-range value instead of truncating it. */
