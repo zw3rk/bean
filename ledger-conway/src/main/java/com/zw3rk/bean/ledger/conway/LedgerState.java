@@ -125,8 +125,19 @@ public final class LedgerState implements RewardAccountView {
    */
   private final Map<Credential, Long> drepDeposits = new HashMap<>();
 
-  /** registered pools: pool id (hex) → VRF key hash. */
+  /**
+   * registered pools: pool id (hex) → VRF key hash. Its key set is upstream's {@code psStakePools}
+   * membership, which decides a new registration from a re-registration ({@link #applyStakeCerts}).
+   */
   private final Map<String, byte[]> registeredPools = new HashMap<>();
+
+  /**
+   * X52: the pool ids of the snapshot's {@code psStakePools}, once {@link #seedPoolVrfKeys} has
+   * seeded them, else {@code null}. The other pool seeds ({@link #seedPoolVrf}, {@link
+   * #seedPoolParams}) drop a pool outside it, in whatever order they run. Used only by those seeds,
+   * before the first block, so it is neither journalled nor checkpointed.
+   */
+  private Set<String> seededStakePoolIds;
 
   /**
    * Registered pools' reward-relevant parameters: pool id (hex) → {@link PoolParameters}. Seeded
@@ -2237,10 +2248,16 @@ public final class LedgerState implements RewardAccountView {
    * snapshot-derived distribution carries VRF keys for pools registered <em>before</em> the
    * snapshot (post-snapshot registrations populate it from their certificates via {@link
    * #applyStakeCerts}).
+   *
+   * <p>X52: {@code nesPd} is not the registered set. A pool outside the {@code psStakePools} seed
+   * ({@link #seedPoolVrfKeys}) is dropped, whichever of the two seeds runs first.
    */
   public void seedPoolVrf(PoolDistribution nesPd) {
     for (PoolDistribution.PoolStake p : nesPd.pools()) {
-      registeredPools.put(HEX.formatHex(p.poolId()), p.vrfKeyHash());
+      String hex = HEX.formatHex(p.poolId());
+      if (seededStakePoolIds == null || seededStakePoolIds.contains(hex)) {
+        registeredPools.put(hex, p.vrfKeyHash());
+      }
     }
   }
 
@@ -2252,8 +2269,19 @@ public final class LedgerState implements RewardAccountView {
    * (σ=0) once it gains delegated stake — until a followed re-registration re-adds it (which the
    * multi-peer follow can miss). Adds only the missing ones (the nesPd seed already carries the
    * active pools).
+   *
+   * <p>X52: this map is also the registered SET. {@code nesPd} is the pool distribution of the mark
+   * frozen one boundary back, before that boundary's POOLREAP (cardano-ledger {@code a8202cd7f3}
+   * {@code Conway/Rules/NewEpoch.hs:178}, {@code Conway/Rules/Epoch.hs:290,293}), so it can list a
+   * pool that {@code PoolReap.hs:222} has already removed from {@code psStakePools}. Such a pool is
+   * dropped here, with the {@code go} row {@link #seedPoolParams} loaded for it. Kept, it made a
+   * later registration of that pool a re-registration (staged, no deposit), where {@code
+   * Shelley/Rules/Pool.hs:262-276} registers it anew with the deposit.
    */
   public void seedPoolVrfKeys(Map<String, byte[]> poolIdToVrfKeyHash) {
+    seededStakePoolIds = Set.copyOf(poolIdToVrfKeyHash.keySet());
+    registeredPools.keySet().retainAll(seededStakePoolIds);
+    poolParams.keySet().retainAll(seededStakePoolIds);
     poolIdToVrfKeyHash.forEach(registeredPools::putIfAbsent);
   }
 
@@ -2262,9 +2290,18 @@ public final class LedgerState implements RewardAccountView {
    * SnapshotLoader#loadPoolParameters}) so the reward calculation has parameters for pools
    * registered <em>before</em> the snapshot (post-snapshot registrations populate it from their
    * certificates via {@link #applyStakeCerts}).
+   *
+   * <p>X52: the {@code go} rows also hold pools reaped since that freeze. A pool outside the {@code
+   * psStakePools} seed ({@link #seedPoolVrfKeys}) is dropped, whichever of the two seeds runs
+   * first. The {@code go} snapshot's own frozen rows are not touched.
    */
   public void seedPoolParams(Map<String, PoolParameters> params) {
-    poolParams.putAll(params);
+    params.forEach(
+        (hex, p) -> {
+          if (seededStakePoolIds == null || seededStakePoolIds.contains(hex)) {
+            poolParams.put(hex, p);
+          }
+        });
   }
 
   /**
