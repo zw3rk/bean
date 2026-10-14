@@ -389,10 +389,10 @@ final class PlutusV4DataEncodingTest {
   private static final byte[] COLD_CREDENTIAL = CREDENTIAL; // :481
   private static final byte[] HOT_CREDENTIAL = SCRIPT_CREDENTIAL; // :483
   private static final byte[] DREP_CREDENTIAL = CREDENTIAL; // :485
-  private static final byte[] DREP = PlutusV4Data.drep(DREP_CREDENTIAL); // :487
+  private static final byte[] DREP = ScriptDataBuilder.drep(DREP_CREDENTIAL); // :487
   private static final byte[] POOL_KEY = ascii("pool"); // :490
-  private static final byte[] DELEGATEE = PlutusV4Data.delegStakeVote(POOL_KEY, DREP); // :491
-  private static final byte[] VOTER = PlutusV4Data.committeeVoter(HOT_CREDENTIAL); // :494
+  private static final byte[] DELEGATEE = ScriptDataBuilder.delegStakeVote(POOL_KEY, DREP); // :491
+  private static final byte[] VOTER = ScriptDataBuilder.committeeVoter(HOT_CREDENTIAL); // :494
   private static final byte[] ACTION_ID = PlutusV4Data.governanceActionId(TX_ID, 2); // :466
   private static final byte[] VERSION = PlutusV4Data.protocolVersion(11, 0); // :467
   private static final byte[] QUORUM = PlutusV4Data.rational(Ratio.of(1, 2)); // :468
@@ -453,7 +453,8 @@ final class PlutusV4DataEncodingTest {
       pairs(
           kv(
               VOTER,
-              ScriptDataBuilder.map(pairs(kv(ACTION_ID, PlutusV4Data.vote(Governance.Vote.YES))))));
+              ScriptDataBuilder.map(
+                  pairs(kv(ACTION_ID, ScriptDataBuilder.vote(Governance.Vote.YES))))));
 
   private static final PlutusV4Data.TxInfo TX_INFO = // :570-591
       new PlutusV4Data.TxInfo(
@@ -945,10 +946,11 @@ final class PlutusV4DataEncodingTest {
       byte[] hash = new byte[28];
       Arrays.fill(hash, (byte) 0x5a);
       assertArrayEquals(
-          PlutusV4Data.pubKeyCredential(hash), PlutusV4Data.credential(Credential.keyHash(hash)));
+          PlutusV4Data.pubKeyCredential(hash),
+          ScriptDataBuilder.credential(Credential.keyHash(hash)));
       assertArrayEquals(
           PlutusV4Data.scriptCredential(hash),
-          PlutusV4Data.credential(Credential.scriptHash(hash)));
+          ScriptDataBuilder.credential(Credential.scriptHash(hash)));
     }
   }
 
@@ -983,12 +985,12 @@ final class PlutusV4DataEncodingTest {
 
     @Test
     void abstain() { // :385
-      assertEncodes(constr(1), PlutusV4Data.drepAlwaysAbstain());
+      assertEncodes(constr(1), ScriptDataBuilder.drepAlwaysAbstain());
     }
 
     @Test
     void noConfidence() { // :386
-      assertEncodes(constr(2), PlutusV4Data.drepAlwaysNoConfidence());
+      assertEncodes(constr(2), ScriptDataBuilder.drepAlwaysNoConfidence());
     }
   }
 
@@ -998,12 +1000,12 @@ final class PlutusV4DataEncodingTest {
 
     @Test
     void stake() { // :390
-      assertEncodes(constr(0, b("pool")), PlutusV4Data.delegStake(POOL_KEY));
+      assertEncodes(constr(0, b("pool")), ScriptDataBuilder.delegStake(POOL_KEY));
     }
 
     @Test
     void vote() { // :391
-      assertEncodes(constr(1, DREP_DATA), PlutusV4Data.delegVote(DREP));
+      assertEncodes(constr(1, DREP_DATA), ScriptDataBuilder.delegVote(DREP));
     }
 
     @Test
@@ -1023,12 +1025,12 @@ final class PlutusV4DataEncodingTest {
 
     @Test
     void dRep() { // :398-401
-      assertEncodes(constr(1, CREDENTIAL_DATA), PlutusV4Data.drepVoter(DREP_CREDENTIAL));
+      assertEncodes(constr(1, CREDENTIAL_DATA), ScriptDataBuilder.drepVoter(DREP_CREDENTIAL));
     }
 
     @Test
     void stakePool() { // :403
-      assertEncodes(constr(2, b("pool")), PlutusV4Data.stakePoolVoter(POOL_KEY));
+      assertEncodes(constr(2, b("pool")), ScriptDataBuilder.stakePoolVoter(POOL_KEY));
     }
   }
 
@@ -1038,17 +1040,17 @@ final class PlutusV4DataEncodingTest {
 
     @Test
     void no() { // :407
-      assertEncodes(constr(0), PlutusV4Data.vote(Governance.Vote.NO));
+      assertEncodes(constr(0), ScriptDataBuilder.vote(Governance.Vote.NO));
     }
 
     @Test
     void yes() { // :408
-      assertEncodes(constr(1), PlutusV4Data.vote(Governance.Vote.YES));
+      assertEncodes(constr(1), ScriptDataBuilder.vote(Governance.Vote.YES));
     }
 
     @Test
     void abstain() { // :409
-      assertEncodes(constr(2), PlutusV4Data.vote(Governance.Vote.ABSTAIN));
+      assertEncodes(constr(2), ScriptDataBuilder.vote(Governance.Vote.ABSTAIN));
     }
   }
 
