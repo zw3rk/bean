@@ -1045,9 +1045,29 @@ public final class LedgerValidator implements AdmissionRules {
   public void requireParentStateRules(Transaction tx) {
     if (tx.certificates().poolRegistration()) {
       requireValueConservation(tx);
+    }
+    requireLevelStateRules(tx);
+  }
+
+  /**
+   * {@link #requireParentStateRules} without its value conservation: the rules of that seam for a
+   * caller that conserves value by itself, over more than one level. That caller is {@code
+   * DijkstraLedgerValidator}'s hierarchy path, where a level need not balance on its own and a
+   * level's certificates never reach {@link #applyTransaction} (N17).
+   *
+   * <p>A pool registration changes what a transaction owes, which is why {@link
+   * #requireParentStateRules} conserves again for one. It changes nothing about the other rules
+   * here: POOL judges the registration's VRF key, and GOV judges the proposals and the votes of the
+   * same transaction, with a registration beside them or without (cardano-ledger {@code
+   * a8202cd7f3}, {@code eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Pool.hs:265-267}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:460-631}; {@code
+   * cardano-ledger-conway-1.22.1.0}, {@code Pool.hs:269-271}, {@code Gov.hs:471-643}).
+   */
+  public void requireLevelStateRules(Transaction tx) {
+    if (tx.certificates().poolRegistration()) {
       // WS47: re-check VRF uniqueness too — incremental mempool revalidation and the forge-subset
-      // re-check use this seam, and so does DijkstraLedgerValidator's per-level path (its own
-      // sub_transaction_body certificates never reach applyTransaction).
+      // re-check reach this through requireParentStateRules, and DijkstraLedgerValidator's
+      // per-level path calls it directly (its levels' certificates never reach applyTransaction).
       requirePoolVrfKeyNotDuplicated(tx);
     }
     // The registration rules an armed validator judges (the mempool, the forge re-check): the tip

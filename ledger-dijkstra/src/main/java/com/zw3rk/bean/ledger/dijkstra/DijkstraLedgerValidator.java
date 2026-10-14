@@ -260,8 +260,8 @@ public final class DijkstraLedgerValidator {
   /**
    * WS47: the live VRF-ownership source, forwarded to every per-level {@link #conwayValidator}
    * built — {@code VRFKeyHashAlreadyRegistered} is a POOL/CERTS rule, unchanged by the sub-level
-   * hierarchy, so it is re-checked exactly where {@link LedgerValidator#requireParentStateRules}
-   * already runs per level. {@code null} leaves it inert.
+   * hierarchy, so it is re-checked exactly where {@link LedgerValidator#requireLevelStateRules}
+   * runs per level. {@code null} leaves it inert.
    */
   public void setPoolVrfKeyHashSource(LedgerValidator.PoolVrfKeyHashSource source) {
     this.poolVrfKeyHashSource = source;
@@ -1592,26 +1592,21 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
-   * The stateless GOV subset Conway's {@code applyTransaction} runs on every transaction — the
-   * proposal deposit / reward-account network / return-account registration checks and the
-   * disallowed-voter check — reached through the public {@link
-   * LedgerValidator#requireParentStateRules} seam, which exposes exactly those two rules.
+   * The POOL and GOV rules Conway's {@code applyTransaction} runs on every transaction and whose
+   * verdict depends on parent ledger state — a pool registration's VRF key, the proposal deposit /
+   * reward-account network / return-account registration checks and the disallowed-voter check —
+   * reached through {@link LedgerValidator#requireLevelStateRules}.
    *
-   * <p>That seam also re-runs <em>single-level</em> value conservation for a pool-registering
-   * transaction (its deposit depends on the registered-pool set). Per-level conservation is wrong
-   * on this path — Dijkstra conserves in the <b>aggregate</b>, so a level need not balance on its
-   * own — so a level carrying a pool registration is skipped here. It is deliberately a skip and
-   * not a refusal: it can only ever under-check a level, never false-reject one. A pool
-   * registration combined with a governance action in one level of a hierarchy therefore keeps the
-   * GOV subset deferred. Its ADA equality is no longer deferred with it: {@link
-   * #requireAggregateConservation} prices a parent registration itself (C12).
+   * <p>That seam is {@link LedgerValidator#requireParentStateRules} without its <em>single-level
+   * </em> value conservation, which is wrong on this path: Dijkstra conserves in the
+   * <b>aggregate</b>, so a level need not balance on its own, and {@link
+   * #requireAggregateConservation} prices a parent registration itself (C12). A level that
+   * registers a pool used to be skipped here altogether to stay clear of that conservation, which
+   * also skipped its VRF-key rule and every GOV rule of the same level (N17).
    */
   private static void requireStatelessGovernance(
       LedgerValidator levelValidator, Transaction level) {
-    if (level.certificates().poolRegistration()) {
-      return;
-    }
-    levelValidator.requireParentStateRules(level);
+    levelValidator.requireLevelStateRules(level);
   }
 
   private static List<Transaction> allLevels(Transaction parent, List<Transaction> subs) {
