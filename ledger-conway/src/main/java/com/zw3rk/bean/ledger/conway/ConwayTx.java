@@ -257,17 +257,17 @@ public final class ConwayTx {
             r,
             key -> {
               if (key == 0) {
-                walkMetadataLeaves(r); // the metadata map — size-bounded
+                walkMetadata(r); // the metadata map — size-bounded
               } else {
                 r.skipValue(); // native/Plutus scripts — not size-bounded
               }
             });
       }
-      case 5 -> walkMetadataLeaves(r); // Shelley: the bare metadata map
+      case 5 -> walkMetadata(r); // Shelley: the bare metadata map
       case 4 -> { // Allegra/Mary: [ metadata, [* native_script] ]
         long n = r.readArrayHeader();
         if (n != 0) {
-          walkMetadataLeaves(r); // element 0 is the metadata map
+          walkMetadata(r); // element 0 is the metadata map
         }
       }
       default ->
@@ -279,15 +279,49 @@ public final class ConwayTx {
   }
 
   /**
-   * Walk exactly one metadata item (the {@code {label => metadatum}} map) iteratively, asserting
-   * every text/byte-string leaf — in keys and values, at any nesting depth — is at most {@link
-   * #MAX_METADATUM_BYTES} bytes, and that every token is one a metadatum has (an integer, a string,
-   * a list or a map). Frames track items still to read at each container level ({@code [remaining,
-   * isMap]}; {@code remaining == -1} is an indefinite container).
+   * Walk the metadata, the {@code {label => metadatum}} map: a map whose every label is an unsigned
+   * integer, each value walked by {@link #walkMetadataLeaves}.
+   *
+   * <p><b>The labels are {@code Word64} (J3).</b> Every form of auxiliary data holds {@code Map
+   * Word64 Metadatum} (cardano-ledger {@code a8202cd7f3}: {@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/TxAuxData.hs:52-68}, {@code
+   * eras/allegra/impl/src/Cardano/Ledger/Allegra/TxAuxData.hs:82}, {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxAuxData.hs:125, :268-270, :291}), read by {@code
+   * decodeMap decCBOR decCBOR} ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:473-475}) whose key
+   * decoder is {@code decodeWord64} ({@code DecCBOR.hs:170-172}): major type 0. Metadata that is
+   * not a map, and a text, byte-string, negative or container label, fail the decode. {@code
+   * cardano-ledger-conway-1.22.1.0} has the same rule ({@code Shelley/TxAuxData.hs:53-69}, {@code
+   * DecCBOR.hs:159-161, :405-407}). The walk used to read the labels with the metadatum switch, so
+   * any metadatum passed as a label. A map nested in a metadatum is a {@code Metadatum} and keeps
+   * keys of any metadatum kind.
+   */
+  private static void walkMetadata(CborReader r) {
+    if (r.peekMajorType() != 5) {
+      throw new IllegalStateException(
+          "metadata is not a map (major type " + r.peekMajorType() + ")");
+    }
+    long n = r.readMapHeader();
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+      if (r.peekMajorType() != 0) {
+        throw new IllegalStateException(
+            "metadata label is not an unsigned integer (major type " + r.peekMajorType() + ")");
+      }
+      r.readUInt();
+      walkMetadataLeaves(r);
+    }
+  }
+
+  /**
+   * Walk exactly one metadatum iteratively, asserting every text/byte-string leaf — in keys and
+   * values, at any nesting depth — is at most {@link #MAX_METADATUM_BYTES} bytes, and that every
+   * token is one a metadatum has (an integer, a string, a list or a map). Frames track items still
+   * to read at each container level ({@code [remaining, isMap]}; {@code remaining == -1} is an
+   * indefinite container).
    */
   private static void walkMetadataLeaves(CborReader r) {
     Deque<long[]> stack = new ArrayDeque<>();
-    stack.push(new long[] {1, 0}); // one top-level item: the metadata map
+    stack.push(new long[] {1, 0}); // one top-level item: the metadatum
     while (!stack.isEmpty()) {
       long[] top = stack.peek();
       if (top[0] == 0) {
