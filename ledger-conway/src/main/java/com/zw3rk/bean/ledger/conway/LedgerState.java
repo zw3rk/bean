@@ -1609,7 +1609,7 @@ public final class LedgerState implements RewardAccountView {
     // meet declared > held. Wrapping there would turn a 1-lovelace overdraw into a ~1.8e19 reward
     // balance, hence a wrong σ, hence a wrong leader schedule and a wrong stake-selected Leios
     // committee. Clamp and count it as the state-divergence signal it is.
-    boolean subtractDeclared = leiosPrototype() == LeiosPrototype.W36;
+    boolean subtractDeclared = leiosPrototype().atLeast(LeiosPrototype.W36);
     boolean overdrawLogged = false;
     for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
       Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
@@ -3162,13 +3162,16 @@ public final class LedgerState implements RewardAccountView {
    * error than the one the reorder fixes.
    *
    * <p><b>Gate scope.</b> The upstream discriminator is the ERA (Dijkstra has its own EPOCH; Conway
-   * does not). This overload has no era input and gates on {@code == W36} alone, which is exact
-   * only for a W36 boundary into a Dijkstra-era epoch. WS92: magic-164 (systemStart 2026-09-07) is
-   * Conway for epochs 0-3 — its first Dijkstra block is block 4255, slot 86463 — so the era term
-   * this note once anticipated is real: the consensus fold names the rule through {@link
-   * #tickEpoch(RewardsCalculator.Result, Map, java.util.Collection, boolean)}. The comparison is
-   * {@code == W36} and never {@code != W35}, so a future W37 derived against its own revision
-   * cannot inherit this behaviour by accident.
+   * does not). This overload has no era input and gates on {@code atLeast(W36)} alone, which is
+   * exact only for a W36-line boundary into a Dijkstra-era epoch. WS92: magic-164 (systemStart
+   * 2026-09-07) is Conway for epochs 0-3 — its first Dijkstra block is block 4255, slot 86463 — so
+   * the era term this note once anticipated is real: the consensus fold names the rule through
+   * {@link #tickEpoch(RewardsCalculator.Result, Map, java.util.Collection, boolean)}. The
+   * comparison is {@code atLeast(W36)}, so W35 never acquires this order and a later respin
+   * generation keeps it: rc-2026w41 leaves Dijkstra's EPOCH order as it is (cardano-ledger {@code
+   * 505fa722} {@code Dijkstra/Rules/Epoch.hs} differs from {@code d93c6546} only in where SNAP
+   * reads the pool distribution, {@code :241}). A generation that reorders it must change this
+   * gate.
    *
    * @param rewardUpdate the epoch's reward update, or {@code null} when none is available
    * @param enactedGovActionIds the gov actions removed by ratification at this boundary; empty for
@@ -3196,7 +3199,7 @@ public final class LedgerState implements RewardAccountView {
         rewardUpdate,
         enactedWithdrawals,
         enactedGovActionIds,
-        leiosPrototype() == LeiosPrototype.W36);
+        leiosPrototype().atLeast(LeiosPrototype.W36));
   }
 
   /**

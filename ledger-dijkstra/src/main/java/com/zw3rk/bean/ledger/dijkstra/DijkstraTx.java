@@ -431,7 +431,7 @@ public final class DijkstraTx {
           // prototype-2026w35 (TxBody.hs @ 9edd1c664 matched it only under `SSubTx <- sTxLevel`),
           // legal at BOTH levels from prototype-2026w36 (TxBody.hs:433 @ 1587f21a7 has no level
           // guard on 24). No wire signal tells the two apart, so the generation decides.
-          if (!isSubTransactionBody && prototype != LeiosPrototype.W36) {
+          if (!isSubTransactionBody && !prototype.atLeast(LeiosPrototype.W36)) {
             throw new IllegalStateException(
                 "transaction_body must not carry required_top_level_guards (key 24) under"
                     + " prototype-2026w35 — it is a sub_transaction_body-only key there (it became"
@@ -444,7 +444,7 @@ public final class DijkstraTx {
           // only at the top level (TxBody.hs:454-461 @ 1587f21a7, guarded `| STopTx <- sTxLevel`).
           // Under w35 it would otherwise fall through to Conway's unknown-key rejection, whose
           // message says nothing about which generation defines it.
-          if (prototype != LeiosPrototype.W36) {
+          if (!prototype.atLeast(LeiosPrototype.W36)) {
             throw new IllegalStateException(
                 "transaction_body must not carry starting_account_balance_intervals (key 27) under"
                     + " prototype-2026w35 — the key was introduced in prototype-2026w36");

@@ -609,7 +609,8 @@ public final class GenesisStakingReplay {
     if (epochs == null || ledgerState.currentEpoch() < 0) {
       return;
     }
-    boolean dijkstraEpochRule = ledgerState.leiosPrototype() == LeiosPrototype.W36 && dijkstraBlock;
+    boolean dijkstraEpochRule =
+        ledgerState.leiosPrototype().atLeast(LeiosPrototype.W36) && dijkstraBlock;
     long target = epochs.epochOf(slot);
     while (ledgerState.currentEpoch() < target) {
       if (rewardMaxSupply > 0) {
@@ -668,7 +669,7 @@ public final class GenesisStakingReplay {
    */
   private boolean crossingBlockIsDijkstra(LedgerPoint point, byte[] rawBlock) {
     if (epochs == null
-        || ledgerState.leiosPrototype() != LeiosPrototype.W36
+        || !ledgerState.leiosPrototype().atLeast(LeiosPrototype.W36)
         || epochs.epochOf(point.slot()) <= ledgerState.currentEpoch()) {
       return true;
     }

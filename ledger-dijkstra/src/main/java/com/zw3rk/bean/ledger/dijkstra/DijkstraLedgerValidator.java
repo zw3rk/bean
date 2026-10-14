@@ -413,7 +413,7 @@ public final class DijkstraLedgerValidator {
     GovState gov = govState;
     states.add(new LevelState(certs, gov));
     for (Transaction sub : subConways) {
-      if (prototype != LeiosPrototype.W36) {
+      if (!prototype.atLeast(LeiosPrototype.W36)) {
         states.add(new LevelState(certs, gov));
         continue;
       }
@@ -547,7 +547,7 @@ public final class DijkstraLedgerValidator {
     List<TxLevelProjection.TxLevel> levels = new ArrayList<>(subs.size() + 1);
     for (SubTransaction sub : subs) {
       Transaction subConway = withGuards(sub.body());
-      if (parent.prototype() != LeiosPrototype.W36) {
+      if (!parent.prototype().atLeast(LeiosPrototype.W36)) {
         // E16: from w36 on a sub level's withdrawal is folded, and taken from its account.
         requireNoUncheckedWithdrawals(subConway, "sub-transaction");
         // T15: from w36 on a sub level's certificates and governance are folded too.
@@ -907,7 +907,7 @@ public final class DijkstraLedgerValidator {
     // in order against one account state — requireHierarchyWithdrawals. prototype-2026w35 (ledger
     // f3104f00) admits a sub-level withdrawal when delegated to a DRep (Rules/SubLedger.hs:257) and
     // never takes it from the account, so under w35 a sub-level withdrawal stays refused.
-    if (parent.prototype() == LeiosPrototype.W36) {
+    if (parent.prototype().atLeast(LeiosPrototype.W36)) {
       requireHierarchyWithdrawals(parentConway, parentWits, subs);
     } else {
       LedgerValidator parentDrainValidator = parentValidatorFor(parentConway, parent.prototype());
@@ -1064,7 +1064,7 @@ public final class DijkstraLedgerValidator {
     // X42: the refusal conwayLevels makes of a w35 sub level's certificates or governance, made
     // here too, after every rule and before the fold below, so validate and the level projection
     // agree, and a hierarchy the closure applier would refuse there leaves nothing in the pass.
-    if (parent.prototype() != LeiosPrototype.W36) {
+    if (!parent.prototype().atLeast(LeiosPrototype.W36)) {
       for (SubTransaction sub : subs) {
         requireNoUnadjudicatedSubLevelEffects(sub.rawBody());
       }
@@ -1082,7 +1082,7 @@ public final class DijkstraLedgerValidator {
     // remain, and a w35 projection carries none.
     if (pinnedAccounts != null) {
       for (Transaction subConway : subConways) {
-        if (parent.prototype() == LeiosPrototype.W36) {
+        if (parent.prototype().atLeast(LeiosPrototype.W36)) {
           pinnedAccounts.applyValidated(subConway);
         } else {
           pinnedAccounts.applyWithdrawals(subConway);
@@ -1449,7 +1449,7 @@ public final class DijkstraLedgerValidator {
       List<Transaction> subConways) {
     // w41 (cardano-ledger 505fa722, Rules/Utxo.hs:369-387): both conservation checks run only for a
     // phase-2-valid transaction. Key that on the generation when LeiosPrototype gains W41.
-    if (prototype != LeiosPrototype.W36
+    if (!prototype.atLeast(LeiosPrototype.W36)
         || !LedgerValidator.plutusLegacyMode(
             parentConway, parentWits, parentResolved, providedScriptsOf(subs))) {
       return;
@@ -1997,7 +1997,7 @@ public final class DijkstraLedgerValidator {
    * 2026-10-14 is to follow {@code d93c6546} for the Dijkstra era.
    */
   private static List<Transaction.DirectDeposit> appliedDirectDeposits(DijkstraTransaction body) {
-    if (body.prototype() != LeiosPrototype.W36) {
+    if (!body.prototype().atLeast(LeiosPrototype.W36)) {
       return List.of();
     }
     return body.directDepositsDecoded()

@@ -1208,7 +1208,7 @@ public final class ForgeLoop {
         // it comes from LeiosPrototype, whose value came from the network's dijkstra-genesis.json.
         // Getting it wrong does not misparse anything: it commits a block_body_hash over the wrong
         // array, and every peer rejects the block.
-        boolean w36 = leiosPrototype.get() == LeiosPrototype.W36;
+        boolean w36 = leiosPrototype.get().atLeast(LeiosPrototype.W36);
         List<byte[]> wholeTxs = new java.util.ArrayList<>(bodyTxs.size());
         List<Integer> invalidIndices = new java.util.ArrayList<>();
         for (int i = 0; i < bodyTxs.size(); i++) {

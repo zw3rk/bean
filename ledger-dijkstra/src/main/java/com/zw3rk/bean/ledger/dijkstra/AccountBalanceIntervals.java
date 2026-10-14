@@ -259,7 +259,7 @@ public record AccountBalanceIntervals(List<Entry> entries) {
    */
   private static Account decodeAccount(CborReader r, LeiosPrototype prototype) {
     boolean rewardAccountOnTheWire = r.peekMajorType() == 2; // byte string
-    if (prototype == LeiosPrototype.W36) {
+    if (prototype.atLeast(LeiosPrototype.W36)) {
       if (!rewardAccountOnTheWire) {
         throw new IllegalStateException(
             "account_balance_intervals is keyed by reward_account under prototype-2026w36, but the"
@@ -305,7 +305,7 @@ public record AccountBalanceIntervals(List<Entry> entries) {
   private static Interval decodeInterval(CborReader r, LeiosPrototype prototype) {
     if (r.peekMajorType() == 0) { // an unsigned integer — the exact arm
       long coin = r.readUInt();
-      if (prototype != LeiosPrototype.W36) {
+      if (!prototype.atLeast(LeiosPrototype.W36)) {
         throw new IllegalStateException(
             "a bare-coin account_balance_interval is a prototype-2026w36 arm; under"
                 + " prototype-2026w35 the interval must be a 2-element [lower, upper]");

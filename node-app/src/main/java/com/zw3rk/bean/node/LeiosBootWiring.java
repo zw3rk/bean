@@ -397,7 +397,7 @@ final class LeiosBootWiring {
       Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis,
       long slotLengthMs,
       long maxRankingBlockBodySize) {
-    if (prototype != LeiosPrototype.W36
+    if (!prototype.atLeast(LeiosPrototype.W36)
         || dijkstraGenesis.map(g -> g.leios().isEmpty()).orElse(true)) {
       return devnetLeiosParams();
     }
@@ -421,7 +421,7 @@ final class LeiosBootWiring {
       Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis,
       long slotLengthMs,
       long maxRankingBlockBodySize) {
-    if (prototype != LeiosPrototype.W36
+    if (!prototype.atLeast(LeiosPrototype.W36)
         || dijkstraGenesis.map(g -> g.leios().isEmpty()).orElse(true)) {
       return null;
     }

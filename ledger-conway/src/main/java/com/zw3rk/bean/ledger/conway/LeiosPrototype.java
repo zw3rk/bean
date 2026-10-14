@@ -61,6 +61,15 @@ import java.util.concurrent.atomic.AtomicReference;
  * DIFFERENT generation throws: a node cannot change which network it is on mid-flight, and silently
  * accepting the second value would leave the already-built committee/decoders disagreeing with the
  * rest of the process.
+ *
+ * <h2>Comparing generations</h2>
+ *
+ * <p>The constants are declared in release order, and that order is load-bearing: a rule that a
+ * generation introduced and its successors kept is tested with {@link #atLeast(LeiosPrototype)}
+ * ({@code atLeast(W36)}), never with {@code == W36}. An equality test reads every LATER generation
+ * as the oldest one — the trap the rc-2026w41 delta names first ({@code reports/leios-w41-delta.md}
+ * §6.3). A later generation whose own revision changes such a rule changes that site when it is
+ * implemented; the delta lists the rules each generation changed.
  */
 public enum LeiosPrototype {
 
@@ -81,6 +90,15 @@ public enum LeiosPrototype {
    * reward_account} with a third bare-{@code coin} interval arm.
    */
   W36;
+
+  /**
+   * Whether this generation is {@code other} or a later one: {@code W36.atLeast(W36)} and every
+   * later respin generation hold, {@code W35.atLeast(W36)} does not. The comparison follows the
+   * declaration order, which is the release order (see the class doc).
+   */
+  public boolean atLeast(LeiosPrototype other) {
+    return compareTo(java.util.Objects.requireNonNull(other, "other")) >= 0;
+  }
 
   /**
    * The operator override. {@code w35} / {@code w36}; unset (the normal case) lets the genesis
