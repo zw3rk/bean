@@ -175,10 +175,23 @@ public final class GovStateChecks {
   }
 
   /**
-   * Deposit-return-account existence: a proposal's deposit is refunded to its reward account, whose
-   * stake credential must be registered (cardano-ledger's proposal {@code returnAddr} /
-   * reward-account check). A {@code null} {@link CertState} disables this pure helper; armed
-   * production validators reject missing certificate state before calling it.
+   * Deposit-return-account existence ({@code ProposalReturnAccountDoesNotExist}): a proposal's
+   * deposit is refunded to its return account, and that account must be registered. A {@code null}
+   * {@link CertState} disables this pure helper; armed production validators reject missing
+   * certificate state before calling it.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:505-508}: {@code isAccountRegistered
+   * (refundAddress ^. accountAddressCredentialL) (certDState ^. accountsL)}. The return address is
+   * an {@code AccountAddress}, so its credential exists only for exactly 29 bytes with header
+   * {@code e0}, {@code e1}, {@code f0} or {@code f1}, and bit 4 of the header says whether it is a
+   * script ({@link Addresses#isAccountAddress}, {@link Addresses#rewardAccountCredential}). The
+   * relays' {@code cardano-ledger-conway-1.22.1.0} has the same rule ({@code
+   * Rules/Gov.hs:516-519}).
+   *
+   * <p>T9: bytes that are no account address are flagged too. They name no account, so none is
+   * registered under them, whatever is registered under the 28 bytes that follow their first byte.
+   * Upstream never judges such a proposal: its transaction does not decode.
    */
   public static List<Divergence> unregisteredReturnAccounts(
       List<ProposalProcedure> proposals, CertState certState) {
@@ -187,8 +200,14 @@ public final class GovStateChecks {
       return out;
     }
     for (ProposalProcedure p : proposals) {
-      Optional<Credential> cred = accountCredential(p.rewardAccount());
-      if (cred.isPresent() && !certState.isStakeRegistered(cred.get())) {
+      if (!Addresses.isAccountAddress(p.rewardAccount())) {
+        out.add(
+            new Divergence(
+                "ProposalReturnAccountDoesNotExist",
+                "proposal return account is not an account address (29 bytes, header e0, e1, f0"
+                    + " or f1), so no account is registered under it"));
+      } else if (!certState.isStakeRegistered(
+          Addresses.rewardAccountCredential(p.rewardAccount()))) {
         out.add(
             new Divergence(
                 "ProposalReturnAccountDoesNotExist",
@@ -287,20 +306,6 @@ public final class GovStateChecks {
       case GovAction.NewConstitution ncn -> roots.constitution();
       default -> null;
     };
-  }
-
-  /**
-   * The bare stake {@link Credential} of a {@code header ‖ 28-byte hash} reward account (header bit
-   * {@code 0x10} set ⇒ script credential); {@code Optional.empty()} for a malformed account.
-   */
-  private static Optional<Credential> accountCredential(byte[] account) {
-    if (account == null || account.length != 29) {
-      return Optional.empty();
-    }
-    byte[] hash = new byte[28];
-    System.arraycopy(account, 1, hash, 0, 28);
-    boolean script = (account[0] & 0x10) != 0;
-    return Optional.of(script ? Credential.scriptHash(hash) : Credential.keyHash(hash));
   }
 
   private static String idStr(GovActionId id) {
