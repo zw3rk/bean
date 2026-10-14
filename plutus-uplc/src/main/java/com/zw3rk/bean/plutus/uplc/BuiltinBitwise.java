@@ -152,21 +152,34 @@ final class BuiltinBitwise {
     return new UplcAst.Const.ByteStringValue(result);
   }
 
-  static UplcAst.Const shiftByteString(List<UplcAst.Const> args) {
+  /**
+   * {@code shiftByteString}: under the variants that unlift the amount as an {@code Int} (D to G,
+   * {@link CostModelFromFlat.CostModelTemplate#shiftAndRotateAmountIsInt()}) an amount outside a
+   * signed 64-bit integer fails the evaluation; under A to C any amount is taken, and one whose
+   * magnitude is at least the bit length gives all zeros (plutus {@code
+   * PlutusCore/Bitwise.hs:596-608}).
+   */
+  static UplcAst.Const shiftByteString(
+      List<UplcAst.Const> args, CostModelFromFlat.CostModelTemplate variant) {
     Builtins.checkArgCount(Builtins.builtinName("shiftByteString"), args, 2);
     byte[] s = Builtins.getByteString(args, 0, "shiftByteString");
     BigInteger n = Builtins.getInteger(args, 1, "shiftByteString");
     long totalBits = (long) s.length * 8;
     if (s.length == 0) return new UplcAst.Const.ByteStringValue(s.clone());
-    // The shift amount must fit a signed 64-bit integer; otherwise evaluation
+    // Under an Int amount it must fit a signed 64-bit integer; otherwise evaluation
     // fails (it cannot be represented). Within range, large shifts clamp to
-    // total_bits (the result is all zeros either way).
+    // total_bits (the result is all zeros either way). An unbounded amount clamps the same way.
     long shift;
-    try {
-      shift = n.longValueExact();
-    } catch (ArithmeticException e) {
-      throw new CekMachine.CekException(
-          "shiftByteString: shift amount does not fit in a 64-bit integer");
+    if (variant.shiftAndRotateAmountIsInt()) {
+      try {
+        shift = n.longValueExact();
+      } catch (ArithmeticException e) {
+        throw new CekMachine.CekException(
+            "shiftByteString: shift amount does not fit in a 64-bit integer");
+      }
+    } else {
+      shift =
+          n.max(BigInteger.valueOf(-totalBits)).min(BigInteger.valueOf(totalBits)).longValueExact();
     }
     if (shift > totalBits) shift = totalBits;
     if (shift < -totalBits) shift = -totalBits;
@@ -198,17 +211,26 @@ final class BuiltinBitwise {
     return new UplcAst.Const.ByteStringValue(result);
   }
 
-  static UplcAst.Const rotateByteString(List<UplcAst.Const> args) {
+  /**
+   * {@code rotateByteString}: under the variants that unlift the amount as an {@code Int} (D to G,
+   * {@link CostModelFromFlat.CostModelTemplate#shiftAndRotateAmountIsInt()}) an amount outside a
+   * signed 64-bit integer fails the evaluation; under A to C any amount is taken. Either way the
+   * rotation is by the amount modulo the bit length (plutus {@code PlutusCore/Bitwise.hs:619-631}).
+   */
+  static UplcAst.Const rotateByteString(
+      List<UplcAst.Const> args, CostModelFromFlat.CostModelTemplate variant) {
     Builtins.checkArgCount(Builtins.builtinName("rotateByteString"), args, 2);
     byte[] s = Builtins.getByteString(args, 0, "rotateByteString");
     BigInteger n = Builtins.getInteger(args, 1, "rotateByteString");
     if (s.length == 0) return new UplcAst.Const.ByteStringValue(s.clone());
-    // The rotation amount must fit a signed 64-bit integer; otherwise eval fails.
-    try {
-      n.longValueExact();
-    } catch (ArithmeticException e) {
-      throw new CekMachine.CekException(
-          "rotateByteString: rotation amount does not fit in a 64-bit integer");
+    // Under an Int amount it must fit a signed 64-bit integer; otherwise eval fails.
+    if (variant.shiftAndRotateAmountIsInt()) {
+      try {
+        n.longValueExact();
+      } catch (ArithmeticException e) {
+        throw new CekMachine.CekException(
+            "rotateByteString: rotation amount does not fit in a 64-bit integer");
+      }
     }
     int totalBits = s.length * 8;
     long shift = n.mod(BigInteger.valueOf(totalBits)).longValue();

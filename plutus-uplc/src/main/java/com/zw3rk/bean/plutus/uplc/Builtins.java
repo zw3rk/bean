@@ -167,8 +167,8 @@ public final class Builtins {
       case READ_BIT -> BuiltinBitwise.readBit(args);
       case WRITE_BITS -> BuiltinBitwise.writeBits(args);
       case REPLICATE_BYTE -> BuiltinBitwise.replicateByte(args);
-      case SHIFT_BYTE_STRING -> BuiltinBitwise.shiftByteString(args);
-      case ROTATE_BYTE_STRING -> BuiltinBitwise.rotateByteString(args);
+      case SHIFT_BYTE_STRING -> BuiltinBitwise.shiftByteString(args, variant);
+      case ROTATE_BYTE_STRING -> BuiltinBitwise.rotateByteString(args, variant);
       case COUNT_SET_BITS -> BuiltinBitwise.countSetBits(args);
       case FIND_FIRST_SET_BIT -> BuiltinBitwise.findFirstSetBit(args);
       case EXP_MOD_INTEGER -> BuiltinBitwise.expModInteger(args);
@@ -267,8 +267,8 @@ public final class Builtins {
    * bytestring argument ({@code lengthOfByteString}, {@code bData}, {@code shiftByteString}, the
    * keys and signatures, …) is unbounded. The other {@code ensurableByteString} arms ({@code
    * constrData}, {@code bls12_381_G{1,2}_scalarMul}) are their builtins' own variant checks, and
-   * {@code shift/rotateByteString}'s {@code Int} amount is enforced for every variant in {@link
-   * BuiltinBitwise}.
+   * {@code shift/rotateByteString}'s {@code Int} amount is enforced in {@link BuiltinBitwise} under
+   * D to G ({@link CostModelFromFlat.CostModelTemplate#shiftAndRotateAmountIsInt()}).
    *
    * <p>Upstream unlifts the arguments when the builtin is saturated, before its denotation runs, so
    * the bound is checked here before the dispatch; an argument of the wrong type is left to the

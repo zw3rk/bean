@@ -309,6 +309,37 @@ public final class CostModelFromFlat {
     }
 
     /**
+     * Whether {@code shiftByteString}/{@code rotateByteString} unlift their amount as an {@code
+     * Int} (a signed 64-bit integer: an amount outside it fails the evaluation) rather than as an
+     * unbounded integer.
+     *
+     * <p>plutus 1.68.0.0 ({@code 0768946c}) {@code
+     * plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs:2234-2263}:
+     *
+     * <pre>
+     *   toBuiltinMeaning semvar ShiftByteString
+     *     | ensurable semvar =
+     *         let shiftByteStringD :: BS.ByteString -&gt; Int -&gt; BS.ByteString
+     *     ...
+     *     | otherwise =
+     *         let shiftByteStringD :: BS.ByteString -&gt; IntegerCostedLiterally -&gt; BS.ByteString
+     * </pre>
+     *
+     * (the same for {@code RotateByteString}) with {@code ensurable} = D, E ({@code :2767-2772}).
+     * plutus 1.63.0.0 ({@code f92b7d7d}, linked by the relays' cardano-node 11.0.1) has the same
+     * ({@code :2229-2258}, {@code :2725-2730}); plutus 1.62 and earlier took the unbounded amount
+     * under every variant; plutus 1.71.0.0 ({@code 261766ad} {@code :2255-2284}) keys the {@code
+     * Int} arm on {@code ensurableByteString}, which adds F and G. So A, B and C take any amount:
+     * PlutusV3 has the two builtins from protocol version 10, where it evaluates under C.
+     */
+    public boolean shiftAndRotateAmountIsInt() {
+      return switch (this) {
+        case VARIANT_A, VARIANT_B, VARIANT_C -> false; // IntegerCostedLiterally (unbounded)
+        case VARIANT_D, VARIANT_E, VARIANT_F, VARIANT_G -> true; // Int
+      };
+    }
+
+    /**
      * The builtin-semantics-variant template a {@code language} script uses at protocol-major
      * version {@code protocolMajor} — mirrors upstream {@code toSemVar}. PlutusV3 steps C→E and
      * V1/V2 step A→B→D at the Chang (9) and vanRossem (11) boundaries.
