@@ -21,6 +21,7 @@ import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.TPraosHeader;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.network.protocols.blockfetch.DijkstraNonSegregatedBody;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.util.Arrays;
 import java.util.List;
@@ -39,10 +40,10 @@ import java.util.Optional;
  * spine spans the TPraos→Praos boundary. Byron OBFT headers are the remaining protocol (M8.8).
  *
  * <p><b>QUARANTINE — off the production path (Bean Hardening Plan T11, finding F3).</b> Nothing
- * reachable from {@code FullNodeMain} calls this class; it is driven by tests and integration tests only — it has no main-source caller at all. Its output is
- * a chain-spine report — a <b>harness result, not consensus evidence</b>: the node never consults it to
- * accept, reject, forge or serve anything, and a divergence here cannot by itself corrupt node
- * state.
+ * reachable from {@code FullNodeMain} calls this class; it is driven by tests and integration tests
+ * only — it has no main-source caller at all. Its output is a chain-spine report — a <b>harness
+ * result, not consensus evidence</b>: the node never consults it to accept, reject, forge or serve
+ * anything, and a divergence here cannot by itself corrupt node state.
  *
  * <p>Keep it that way. This package is a <em>second</em> implementation of ledger semantics that
  * has to track Conway/Dijkstra rule changes by hand, in the module with no ledger test depth, so
@@ -77,7 +78,7 @@ public final class ChainIntegrity {
       byte[] headerBytes = block.header();
       HeaderLink link = decodeHeaderLink(block, headerBytes);
 
-      if (!Arrays.equals(link.blockBodyHash, block.computedBodyHash())) {
+      if (!bodyHashMatches(block, link.blockBodyHash)) {
         throw new IllegalStateException("block " + index + ": body hash != header commitment");
       }
       if (prevHeaderHash != null) {
@@ -89,6 +90,23 @@ public final class ChainIntegrity {
       index++;
     }
     return new Result(index, prevHeaderHash);
+  }
+
+  /**
+   * Whether the body hashes to the header's commitment. Dijkstra has two upstream rules and, per
+   * the owner's rule of 2026-10-13, a body is accepted if it satisfies either. Pin (cardano-ledger
+   * a8202cd7f3, {@code Dijkstra/BlockBody/Internal.hs:118}): one Blake2b-256 of the single
+   * block_body, checked by the node's own accept-either framing check. Relays (conway-1.22.1.0,
+   * same file {@code :213-239}, {@code hashDijkstraSegWits}): the merkle of the four or five
+   * segments, which is {@link SegwitBlock#computedBodyHash}.
+   */
+  private static boolean bodyHashMatches(SegwitBlock block, byte[] committed) {
+    if (Arrays.equals(committed, block.computedBodyHash())) {
+      return true;
+    }
+    return block.era().filter(e -> e == Era.DIJKSTRA).isPresent()
+        && block.segments().size() == 1
+        && DijkstraNonSegregatedBody.bodyHashMatches(block.segments().get(0), committed);
   }
 
   /** The two header fields the chain spine needs, era-dispatched by consensus protocol. */
