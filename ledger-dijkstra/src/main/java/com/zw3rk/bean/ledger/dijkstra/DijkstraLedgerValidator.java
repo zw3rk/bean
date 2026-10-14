@@ -133,10 +133,11 @@ import java.util.Set;
  *
  * <h2>Deferred Dijkstra-only features</h2>
  *
- * Plutus V4 evaluation (phase-2 / M5), guarding-redeemer (Plutus guard) evaluation, ref-script
- * fee-tier protocol parameters (34-37), and the state-dependent {@code account_balance_intervals}
- * balance-bound remain out of scope. A Dijkstra witness-set novelty the reused Conway decoder
- * cannot type defers the whole transaction (below).
+ * Ref-script fee-tier protocol parameters (34-37) and the state-dependent {@code
+ * account_balance_intervals} balance-bound remain out of scope. Phase 2 (Plutus evaluation, V4 and
+ * guarding scripts included) is not this validator's: under rc-2026w41 the block path runs {@link
+ * DijkstraPhase2}. A Dijkstra witness-set novelty the reused Conway decoder cannot type defers the
+ * whole transaction (below), except a rc-2026w41 guarding redeemer, which is judged.
  *
  * <p>// CLAUDE: adapt on CDDL freeze — the ref-script fee-tier pparams (34
  * maxRefScriptSizePerBlock, 35 maxRefScriptSizePerTx, 36 refScriptCostStride, 37
@@ -153,12 +154,16 @@ import java.util.Set;
  *
  * <p>A Dijkstra witness-set novelty the reused Conway decoder cannot type — a {@code guarding}
  * redeemer (redeemer_tag 6) or, from rc-2026w41, the Plutus V4 witness-set key 8 — makes the typed
- * Conway witness decode {@link Optional#empty()}; this increment requires each level's typed
+ * Conway witness decode {@link Optional#empty()}; this validator requires each level's typed
  * witness set to be present (a Conway-typed witness set, optionally carrying a {@code
- * script_require_guard} native arm), so such a transaction is deferred (full Plutus guard and
- * Plutus V4 evaluation is phase-2). At the w36 CDDL the {@code transaction_witness_set} has no V4
- * key (keys 0-7, as Conway); a {@code plutus_v4_script} appears only in a reference / aux-data
- * {@code script}, both phase-1-deferred. The rc-2026w41 CDDL adds {@code ? 8 :
+ * script_require_guard} native arm), so such a transaction is deferred. <b>J4, Plutus V4 step
+ * L6:</b> under {@link LeiosPrototype#W41} or later a guarding redeemer is typed by the W41 decoder
+ * ({@link WitnessSet.Redeemer.Tag#GUARD}) and the transaction is judged at every level ({@code
+ * w41Witnesses}); the w35 and w36 generations keep the deferral (no PlutusV4 script runs there,
+ * owner's ruling of 2026-10-14). A witness set carrying key 8 stays deferred in every generation:
+ * the TX-10 script-witness rules do not read PlutusV4 witness scripts yet. At the w36 CDDL the
+ * {@code transaction_witness_set} has no V4 key (keys 0-7, as Conway); a {@code plutus_v4_script}
+ * appears only in a reference / aux-data {@code script}. The rc-2026w41 CDDL adds {@code ? 8 :
  * nonempty_set<plutus_v4_script>}. CDDL pinned: {@link PinnedCddl#COMMIT}; for {@link
  * LeiosPrototype#W41}, {@link PinnedCddl#W41_COMMIT}.
  */
@@ -1405,12 +1410,13 @@ public final class DijkstraLedgerValidator {
 
   /**
    * Whether a sub-transaction carries redeemers ({@code hasAnyRedeemers}, {@code
-   * Dijkstra/Rules/Utxo.hs:312-314}). A sub-transaction whose witness set cannot be typed counts as
-   * none: {@code requireTypedSubWitnessSet} defers the whole transaction a few rules below.
+   * Dijkstra/Rules/Utxo.hs:312-314}), a rc-2026w41 guarding redeemer included ({@link
+   * #judgedWitnessSet}). A sub-transaction whose witness set cannot be typed counts as none: {@code
+   * requireTypedSubWitnessSet} defers the whole transaction a few rules below.
    */
   private static boolean anySubTransactionHasRedeemers(List<SubTransaction> subs) {
     for (SubTransaction sub : subs) {
-      if (sub.witnessSet().map(wits -> !wits.redeemers().isEmpty()).orElse(false)) {
+      if (judgedWitnessSet(sub).map(wits -> !wits.redeemers().isEmpty()).orElse(false)) {
         return true;
       }
     }
@@ -1444,7 +1450,9 @@ public final class DijkstraLedgerValidator {
       Transaction subConway = withGuards(sub.body());
       levels.add(
           new LedgerValidator.ProvidedScripts(
-              sub.witnessSet().orElse(null), subConway.readInputs(), resolveInputs(subConway)));
+              judgedWitnessSet(sub).orElse(null),
+              subConway.readInputs(),
+              resolveInputs(subConway)));
     }
     return List.copyOf(levels);
   }
@@ -1991,25 +1999,18 @@ public final class DijkstraLedgerValidator {
   /**
    * Type a sub-transaction's witness set through the reused Conway decoder. A Dijkstra witness-set
    * novelty Conway cannot type (a guarding redeemer / Plutus V4 script) makes the typed decode
-   * empty; such a sub-tx is deferred with an explicit reason (mirrors the top-level {@link
-   * #requireTypedWitnessSet}).
+   * empty; such a sub-tx is deferred with an explicit reason, except a rc-2026w41 guarding
+   * redeemer, which is typed and judged (mirrors the top-level {@link #requireTypedWitnessSet}).
    */
   private static WitnessSet requireTypedSubWitnessSet(SubTransaction sub) {
-    Optional<WitnessSet> typed = sub.witnessSet();
-    if (typed.isPresent()) {
-      return typed.get();
+    LeiosPrototype generation = sub.body().prototype();
+    W41Witnesses w41 = w41Witnesses(sub.witnessSet(), sub.rawWitnessSet(), generation, sub.body());
+    if (w41.typed().isPresent()) {
+      return w41.typed().get();
     }
-    String reason =
-        switch (DijkstraWitnessSet.recognise(sub.rawWitnessSet(), sub.body().prototype())) {
-          case SCRIPT_REQUIRE_GUARD ->
-              "script_require_guard native arm (guard-script satisfaction is deferred)";
-          case GUARDING_REDEEMER -> "guarding redeemer (Plutus guard — phase-2/M5)";
-          case PLUTUS_V4_SCRIPTS -> "Plutus V4 witness scripts, key 8 (Plutus V4 — phase-2/M5)";
-          case NONE -> "unsupported witness-set construct";
-        };
     throw new ValidationException(
         "Dijkstra sub_transaction witness-set novelty not yet validated (deferred): "
-            + reason
+            + deferralReason(sub.rawWitnessSet(), generation, w41)
             + " in sub-tx "
             + idHex(sub.body().txId()));
   }
@@ -2348,31 +2349,115 @@ public final class DijkstraLedgerValidator {
    *   <li>a {@code script_require_guard} native arm ({@code [6, credential]}) — a native guard
    *       script whose {@code RequireGuard cred ∈ guards} satisfaction is not yet wired (the
    *       body-guards obligation itself <em>is</em> validated via {@link #withGuards});
-   *   <li>a {@code guarding} redeemer (redeemer_tag 6) — a Plutus guard, deferred to phase-2 (M5);
+   *   <li>a {@code guarding} redeemer (redeemer_tag 6) — a Plutus guard, deferred before {@link
+   *       LeiosPrototype#W41} and judged from it ({@link #w41Witnesses});
+   *   <li>PlutusV4 witness scripts (key 8, from {@link LeiosPrototype#W41}) — deferred;
    *   <li>anything else that fails to type — a genuinely malformed/unsupported witness set.
    * </ul>
    *
-   * All three are out of scope this increment, so a transaction with such a witness set is deferred
-   * with a reason naming the recognised novelty.
+   * A transaction with a deferred witness set is refused with a reason naming the recognised
+   * novelty.
    */
   private static WitnessSet requireTypedWitnessSet(DijkstraTx.DecodedTransaction decoded) {
-    Optional<WitnessSet> typed = decoded.witnessSet();
-    if (typed.isPresent()) {
-      return typed.get();
+    LeiosPrototype generation = decoded.body().prototype();
+    W41Witnesses w41 =
+        w41Witnesses(decoded.witnessSet(), decoded.rawWitnessSet(), generation, decoded.body());
+    if (w41.typed().isPresent()) {
+      return w41.typed().get();
     }
-    String reason =
-        switch (DijkstraWitnessSet.recognise(decoded.rawWitnessSet(), decoded.body().prototype())) {
-          case SCRIPT_REQUIRE_GUARD ->
-              "script_require_guard native arm (guard-script satisfaction is deferred)";
-          case GUARDING_REDEEMER -> "guarding redeemer (Plutus guard — phase-2/M5)";
-          case PLUTUS_V4_SCRIPTS -> "Plutus V4 witness scripts, key 8 (Plutus V4 — phase-2/M5)";
-          case NONE -> "unsupported witness-set construct";
-        };
     throw new ValidationException(
         "Dijkstra witness-set novelty not yet validated (deferred): "
-            + reason
+            + deferralReason(decoded.rawWitnessSet(), generation, w41)
             + " in tx "
             + idHex(decoded.body()));
+  }
+
+  /** A deferred witness set's reason: its novelty, or Plutus V4 key 8 beside a typed guard. */
+  private static String deferralReason(
+      byte[] rawWitnessSet, LeiosPrototype generation, W41Witnesses w41) {
+    if (w41.plutusV4Deferred()) {
+      return PLUTUS_V4_DEFERRAL;
+    }
+    return switch (DijkstraWitnessSet.recognise(rawWitnessSet, generation)) {
+      case SCRIPT_REQUIRE_GUARD ->
+          "script_require_guard native arm (guard-script satisfaction is deferred)";
+      case GUARDING_REDEEMER -> "guarding redeemer (Plutus guard — phase-2/M5)";
+      case PLUTUS_V4_SCRIPTS -> PLUTUS_V4_DEFERRAL;
+      case NONE -> "unsupported witness-set construct";
+    };
+  }
+
+  private static final String PLUTUS_V4_DEFERRAL =
+      "Plutus V4 witness scripts, key 8 (Plutus V4 — phase-2/M5)";
+
+  /**
+   * One level's witness set as this validator judges it: {@code typed} when it can be judged, empty
+   * when it stays deferred; {@code plutusV4Deferred} when it is deferred for its key 8 alone.
+   */
+  private record W41Witnesses(Optional<WitnessSet> typed, boolean plutusV4Deferred) {}
+
+  /**
+   * J4, Plutus V4 step L6: a level's witness set, typed. The Conway decoder's typing ({@code
+   * conwayTyped}) when it has one; else, under {@link LeiosPrototype#W41} or later, a witness set
+   * whose novelty is a guarding redeemer is typed by the W41 decoder ({@link
+   * DijkstraPhase2.Witnesses#of}: redeemer tag 6 is {@link WitnessSet.Redeemer.Tag#GUARD}) and
+   * judged like any other. Every earlier generation keeps the deferral.
+   *
+   * <p>The rule: a redeemer key {@code [6, index]} is {@code DijkstraGuarding} (cardano-ledger pin
+   * {@code a8202cd7f3}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Scripts.hs:177};
+   * {@code cardano-ledger-conway-1.22.1.0} {@code :158}; {@code 505fa722} {@code :181}), a purpose
+   * like the others that UTXOW and UTXO judge and UTXOS runs. Its script must be PlutusV4
+   * (PlutusV1-V3 refuse a script-hash guard), which runs only from rc-2026w41 ({@code
+   * eraMaxLanguage}, {@code 505fa722} {@code Dijkstra/Scripts.hs:485}; {@code PlutusV3} at the w36
+   * line's {@code d93c6546}, {@code :469}): hence the owner's ruling of 2026-10-14, deferred for
+   * w36, judged for W41.
+   *
+   * <p>A witness set that also carries key 8 stays deferred ({@code plutusV4Deferred}): the TX-10
+   * script-witness rules do not read PlutusV4 witness scripts yet. A witness set the W41 decoder
+   * refuses is malformed under that generation and is refused, not deferred.
+   */
+  private static W41Witnesses w41Witnesses(
+      Optional<WitnessSet> conwayTyped,
+      byte[] rawWitnessSet,
+      LeiosPrototype generation,
+      DijkstraTransaction level) {
+    if (conwayTyped.isPresent()) {
+      return new W41Witnesses(conwayTyped, false);
+    }
+    if (!generation.atLeast(LeiosPrototype.W41)
+        || DijkstraWitnessSet.recognise(rawWitnessSet, generation)
+            != DijkstraWitnessSet.Novelty.GUARDING_REDEEMER) {
+      return new W41Witnesses(Optional.empty(), false);
+    }
+    DijkstraPhase2.Witnesses witnesses;
+    try {
+      witnesses = DijkstraPhase2.Witnesses.of(rawWitnessSet, generation);
+    } catch (IllegalStateException | com.zw3rk.bean.cbor.CborException malformed) {
+      throw new ValidationException(
+          "Dijkstra witness set does not decode under "
+              + generation
+              + ": "
+              + malformed.getMessage()
+              + " in tx "
+              + idHex(level));
+    }
+    if (!witnesses.plutusV4Scripts().isEmpty()) {
+      return new W41Witnesses(Optional.empty(), true);
+    }
+    return new W41Witnesses(Optional.of(witnesses.typed()), false);
+  }
+
+  /**
+   * {@link #w41Witnesses} for a reader that only asks what a sub-transaction's witness set holds:
+   * empty when it is deferred or malformed, which {@link #requireTypedSubWitnessSet} then refuses.
+   */
+  private static Optional<WitnessSet> judgedWitnessSet(SubTransaction sub) {
+    try {
+      return w41Witnesses(sub.witnessSet(), sub.rawWitnessSet(), sub.body().prototype(), sub.body())
+          .typed();
+    } catch (ValidationException malformed) {
+      return Optional.empty();
+    }
   }
 
   /**
