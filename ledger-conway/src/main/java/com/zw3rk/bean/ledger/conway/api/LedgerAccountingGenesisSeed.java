@@ -991,9 +991,27 @@ final class LedgerAccountingGenesisSeed {
     return total;
   }
 
+  /**
+   * One Byron genesis balance. Upstream it is a {@code Lovelace} read from canonical JSON as a
+   * {@code Word64} string ({@code eras/byron/ledger/impl/src/Cardano/Chain/Common/
+   * Lovelace.hs:117-118} at {@code a8202cd7f3}), and canonical JSON has no fraction or exponent.
+   * V2: a balance spelled as a JSON number is read as the whole number it names or refused; it used
+   * to keep {@code longValue()}, which dropped a fraction and wrapped {@code 1e20} to a positive
+   * residue that was funded.
+   */
   private static long lovelaceOf(Object value) {
-    if (value instanceof Number number) {
-      return number.longValue();
+    if (value instanceof Long whole) {
+      return whole;
+    }
+    if (value instanceof BigDecimal decimal) {
+      try {
+        return exactLong(decimal);
+      } catch (ArithmeticException inexact) {
+        throw new IllegalArgumentException(
+            "byron-genesis: balance is not a whole number within a signed 64-bit integer: "
+                + decimal,
+            inexact);
+      }
     }
     if (value instanceof String text) {
       try {
