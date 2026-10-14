@@ -340,21 +340,26 @@ final class SemanticsVariantsFGTest {
   }
 
   /**
-   * (+) At protocol version 11 (variants D and E; the live Leios testnet reads 12 as 11) no bound
-   * applies: every row accepts 65,537 bytes and {@code writeBits} 4,097, as before.
+   * (−) At protocol version 11 (variants D and E; the live Leios testnet reads 12 as 11) the same
+   * bounds apply (X56: plutus 1.68 {@code 0768946c} and 1.63 {@code f92b7d7d} key them on {@code
+   * ensurable} = D, E): every row refuses 65,537 bytes and {@code writeBits} 4,097.
    */
   @Test
-  void theLiveNetworksStayUnbounded() {
+  void theLiveNetworksBoundTheSameArguments() {
     List<String> wrong = new ArrayList<>();
     for (CostModelTemplate variant : List.of(D, E)) {
       for (Row row : BOUNDED) {
         try {
           eval(row.builtin(), row.args().apply(bytes(BOUND + 1)), variant);
+          wrong.add(variant + " " + row + " accepted 65,537 bytes");
         } catch (RuntimeException e) {
-          wrong.add(variant + " " + row + " refused 65,537 bytes: " + e.getMessage());
+          if (!e.getMessage().contains("ByteString overflow")) {
+            wrong.add(variant + " " + row + " failed 65,537 bytes otherwise: " + e.getMessage());
+          }
         }
       }
-      assertDoesNotThrow(
+      assertThrows(
+          RuntimeException.class,
           () ->
               eval(
                   UplcAst.BuiltinFunction.WRITE_BITS, writeBitsArgs(WRITE_BITS_BOUND + 1), variant),
@@ -391,14 +396,16 @@ final class SemanticsVariantsFGTest {
 
   /**
    * (−) End to end through the CEK machine and a cost model folded onto the variant: {@code
-   * sha2_256} of 65,537 bytes fails under G and succeeds under E; 65,536 bytes succeed under G.
+   * sha2_256} of 65,537 bytes fails under G and succeeds under C (PlutusV3 at protocol version 10;
+   * E bounds it as G does, X56); 65,536 bytes succeed under G.
    */
   @Test
   void theMachineAppliesTheBoundOfTheCostModelsVariant() {
     String atBound = sha2Program(BOUND);
     String aboveBound = sha2Program(BOUND + 1);
+    CostModelTemplate c = CostModelTemplate.forLanguageAndProtocol(PlutusLanguage.PLUTUS_V3, 10);
     assertDoesNotThrow(() -> evaluate(atBound, PlutusLanguage.PLUTUS_V3, G), "G at 65,536");
-    assertDoesNotThrow(() -> evaluate(aboveBound, PlutusLanguage.PLUTUS_V3, E), "E at 65,537");
+    assertDoesNotThrow(() -> evaluate(aboveBound, PlutusLanguage.PLUTUS_V3, c), "C at 65,537");
     CekMachine.CekException e =
         assertThrows(
             CekMachine.CekException.class,

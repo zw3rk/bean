@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -127,7 +128,7 @@ final class Phase2SemanticsVariantsFGTest {
   /**
    * (−) The cost model W41's phase 2 builds for a PlutusV3 script at ledger protocol version 12,
    * with the machine parameters it passes, fails {@code sha2_256} of 65,537 bytes and accepts
-   * 65,536; the cost model W36 builds accepts both.
+   * 65,536; the cost model W36 builds (variant E, which plutus 1.68 bounds the same way, X56) too.
    */
   @Test
   void underW41AV3ScriptFailsOnABytestringAbove65536() {
@@ -146,35 +147,26 @@ final class Phase2SemanticsVariantsFGTest {
                   at,
                   new CekMachine.MachineParameters(rules, pv, atBound.version())),
           generation + " 65,536");
-      if (generation.atLeast(LeiosPrototype.W41)) {
-        CekMachine.CekException e =
-            assertThrows(
-                CekMachine.CekException.class,
-                () ->
-                    CekMachine.evaluateWithinBudget(
-                        new UplcAst.Term.Apply(aboveBound.term(), ctx),
-                        above,
-                        new CekMachine.MachineParameters(rules, pv, aboveBound.version())),
-                generation + " 65,537");
-        assertTrue(e.getMessage().contains("ByteString overflow"), e.getMessage());
-      } else {
-        assertDoesNotThrow(
-            () ->
-                CekMachine.evaluateWithinBudget(
-                    new UplcAst.Term.Apply(aboveBound.term(), ctx),
-                    above,
-                    new CekMachine.MachineParameters(rules, pv, aboveBound.version())),
-            generation + " 65,537");
-      }
+      CekMachine.CekException e =
+          assertThrows(
+              CekMachine.CekException.class,
+              () ->
+                  CekMachine.evaluateWithinBudget(
+                      new UplcAst.Term.Apply(aboveBound.term(), ctx),
+                      above,
+                      new CekMachine.MachineParameters(rules, pv, aboveBound.version())),
+              generation + " 65,537");
+      assertTrue(e.getMessage().contains("ByteString overflow"), e.getMessage());
     }
   }
 
   /**
-   * (+) Through the real phase-2 path, unarmed and with W36 armed, at ledger protocol version 11
-   * and 12, a PlutusV3 mint validator hashing 65,537 bytes still passes.
+   * (−) Through the real phase-2 path, unarmed and with W36 armed, at ledger protocol version 11
+   * and 12, a PlutusV3 mint validator hashing 65,537 bytes fails: variant E bounds it as G does
+   * (X56; plutus 1.68 {@code 0768946c} and 1.63 {@code f92b7d7d}, {@code ensurable} = D, E).
    */
   @Test
-  void onTheLiveNetworksAV3ScriptHashing65537BytesStillPasses() {
+  void onTheLiveNetworksAV3ScriptHashing65537BytesFails() {
     WitnessSet.PlutusScript script = script(hashing(65_537));
     for (boolean armW36 : new boolean[] {false, true}) {
       LeiosPrototype.resetForTesting();
@@ -186,8 +178,8 @@ final class Phase2SemanticsVariantsFGTest {
             Phase2Validator.evaluateScripts(
                 mintTx(script), mintWitnesses(script), deployed(), Map.of(), null, pv);
         String where = "armW36=" + armW36 + " PV " + pv;
-        assertTrue(r.valid(), () -> where + ": " + r.errors());
-        assertTrue(
+        assertFalse(r.valid(), where);
+        assertFalse(
             Phase2Validator.logicallyValidCounting(
                 mintTx(script), mintWitnesses(script), deployed(), Map.of(), null, pv),
             where + " counting");

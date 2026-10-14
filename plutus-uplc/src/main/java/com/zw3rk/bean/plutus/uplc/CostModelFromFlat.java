@@ -294,17 +294,49 @@ public final class CostModelFromFlat {
      * Universe/Cardano.hs:17-18} ({@code maxBoundByteString = 65536}). No builtin result is typed
      * {@code CByteString}, so results are not bounded.
      *
-     * <p><b>True for F and G only.</b> Upstream applies the same bounds to D and E (protocol
-     * version 11; plutus 1.68 and bean's cited {@code 252301cb} already key them on {@code
-     * ensurable}), and bean does not: that is a separate protocol-version-11 backlog item, kept out
-     * of this switch so that no verdict at protocol version 11 or on the live Leios testnet changes
-     * here.
+     * <p>D and E (protocol version 11) have the same bounds under the plutus both ledger trees
+     * link: plutus 1.68.0.0 ({@code 0768946c}, the pin's {@code >=1.67}) {@code
+     * Builtins.hs:2767-2772} ({@code ensurable} = D, E) with the same 33 {@code CByteString}
+     * arguments and {@code writeBits} input, {@code Universe.hs:868-879}; plutus 1.63.0.0 ({@code
+     * f92b7d7d}, linked by the relays' cardano-node 11.0.1) {@code Builtins.hs:2725-2730}, {@code
+     * Universe.hs:848-859}. plutus 1.62 and earlier bound nothing; A, B and C never are.
      */
     public boolean boundsByteStringArguments() {
       return switch (this) {
         case VARIANT_A, VARIANT_B, VARIANT_C -> false; // ensurableByteString = False
-        case VARIANT_D, VARIANT_E -> false; // upstream True: protocol-version-11 backlog
-        case VARIANT_F, VARIANT_G -> true; // ensurableByteString = True
+        case VARIANT_D, VARIANT_E, VARIANT_F, VARIANT_G -> true; // ensurableByteString = True
+      };
+    }
+
+    /**
+     * Whether the integer bound of plutus's {@code ensurableInteger} variants applies: every
+     * integer argument a builtin unlifts as {@code CInteger} fails the evaluation outside {@code
+     * [-2^262143, 2^262143 - 1]} ({@link Builtins#evaluateBuiltin(UplcAst.BuiltinFunction, List,
+     * CostModelTemplate)} lists the arguments).
+     *
+     * <p>plutus 1.68.0.0 ({@code 0768946c}) {@code
+     * plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs:2767-2772}:
+     *
+     * <pre>
+     *   ensurable = \case
+     *     DefaultFunSemanticsVariantD -&gt; True
+     *     DefaultFunSemanticsVariantE -&gt; True
+     *     _ -&gt; False
+     * </pre>
+     *
+     * with the bound in {@code Universe.hs:842-853} ({@code readKnown} of {@code CInteger}: outside
+     * {@code [minBoundInteger, maxBoundInteger]} is an operational unlifting error, "Integer out of
+     * bounds") and {@code Universe/Cardano.hs:9-15}. plutus 1.63.0.0 ({@code f92b7d7d}, the relays)
+     * has the same at {@code Builtins.hs:2725-2730}, {@code Universe.hs:822-833}. plutus 1.71.0.0
+     * keeps it for D and E only ({@code 261766ad} {@code Builtins.hs:2806-2811}, {@code
+     * ensurableInteger}), so F and G have no integer bound. No builtin result is typed {@code
+     * CInteger}, so results are not bounded.
+     */
+    public boolean boundsIntegerArguments() {
+      return switch (this) {
+        case VARIANT_A, VARIANT_B, VARIANT_C -> false; // ensurable = False
+        case VARIANT_D, VARIANT_E -> true; // ensurable / ensurableInteger = True
+        case VARIANT_F, VARIANT_G -> false; // ensurableInteger = False
       };
     }
 

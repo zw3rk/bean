@@ -64,9 +64,11 @@ public final class Builtins {
    * "ensurable" variants D/E (see {@link
    * CostModelFromFlat.CostModelTemplate#scalarMulEnforcesScalarBound()}). The {@link CekMachine}
    * threads this from the active {@link CostModel}'s variant so a pre-Conway V1/V2 script is
-   * evaluated with the wrapping denotation the chain accepted. Under the post-Dijkstra variants F
-   * and G the bytestring bounds of {@link #checkByteStringBounds} apply as well (see {@link
-   * CostModelFromFlat.CostModelTemplate#boundsByteStringArguments()}).
+   * evaluated with the wrapping denotation the chain accepted. Under the variants D to G the
+   * bytestring bounds of {@link #checkByteStringBounds} apply as well (see {@link
+   * CostModelFromFlat.CostModelTemplate#boundsByteStringArguments()}), and under D and E the
+   * integer bound of {@link #checkIntegerBounds} (see {@link
+   * CostModelFromFlat.CostModelTemplate#boundsIntegerArguments()}).
    *
    * @param builtin the builtin function to evaluate
    * @param args the value arguments (already evaluated constants)
@@ -77,6 +79,9 @@ public final class Builtins {
       List<UplcAst.Const> args,
       CostModelFromFlat.CostModelTemplate variant) {
 
+    if (variant.boundsIntegerArguments()) {
+      checkIntegerBounds(builtin, args);
+    }
     if (variant.boundsByteStringArguments()) {
       checkByteStringBounds(builtin, args);
     }
@@ -225,7 +230,7 @@ public final class Builtins {
   }
 
   // ===========================================================================
-  // ensurableByteString bounds (semantics variants F and G)
+  // ensurableInteger / ensurableByteString bounds (semantics variants D to G)
   // ===========================================================================
 
   /** plutus {@code maxBoundByteString} ({@code PlutusCore/Default/Universe/Cardano.hs:17-18}). */
@@ -234,9 +239,78 @@ public final class Builtins {
   /** plutus {@code Bitwise.maximumInputLength} ({@code PlutusCore/Bitwise.hs:81-82}). */
   static final int WRITE_BITS_MAX_INPUT_LENGTH = 4_096;
 
+  /** plutus {@code maxBoundInteger = 2^262143 - 1} ({@code Universe/Cardano.hs:13-15}). */
+  static final BigInteger MAX_BOUND_INTEGER =
+      BigInteger.ONE.shiftLeft(262_143).subtract(BigInteger.ONE);
+
+  /** plutus {@code minBoundInteger = -2^262143} ({@code Universe/Cardano.hs:9-11}). */
+  static final BigInteger MIN_BOUND_INTEGER = BigInteger.ONE.shiftLeft(262_143).negate();
+
+  /**
+   * The integer bound plutus applies under the semantics variants D and E (plutus 1.68.0.0 {@code
+   * 0768946c} {@code ensurable}, 1.71.0.0 {@code ensurableInteger}), in {@code
+   * plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs} at 1.68: each builtin below unlifts
+   * the listed arguments as {@code CInteger}, whose {@code readKnown} fails the evaluation
+   * ("Integer out of bounds") outside {@code [-2^262143, 2^262143 - 1]} ({@code
+   * Universe.hs:842-853}):
+   *
+   * <ul>
+   *   <li>both arguments of {@code addInteger} {@code :1096-1099}, {@code subtractInteger} {@code
+   *       :1111-1114}, {@code multiplyInteger} {@code :1126-1129}, {@code divideInteger} {@code
+   *       :1141-1144}, {@code quotientInteger} {@code :1156-1159}, {@code remainderInteger} {@code
+   *       :1171-1174}, {@code modInteger} {@code :1186-1189}, {@code lessThanInteger} {@code
+   *       :1208-1211}, {@code lessThanEqualsInteger} {@code :1223-1226};
+   *   <li>the byte of {@code consByteString} under D ({@code consByteStringMeaning_V1}, {@code
+   *       :1265-1270}). Under E the byte is a {@code Word8} ({@code :1286-1291}), which refuses
+   *       every integer outside {@code [0, 255]} anyway.
+   * </ul>
+   *
+   * <p>The relays' plutus 1.63.0.0 ({@code f92b7d7d}) has the same arguments ({@code
+   * Builtins.hs:1092-1221, 1260-1262}, {@code Universe.hs:822-833}). Every other integer argument
+   * ({@code equalsInteger}, {@code integerToByteString}, {@code expModInteger}, {@code iData}, …)
+   * and every result is unbounded.
+   */
+  private static void checkIntegerBounds(
+      UplcAst.BuiltinFunction builtin, List<UplcAst.Const> args) {
+    switch (builtin) {
+      case ADD_INTEGER,
+          SUBTRACT_INTEGER,
+          MULTIPLY_INTEGER,
+          DIVIDE_INTEGER,
+          QUOTIENT_INTEGER,
+          REMAINDER_INTEGER,
+          MOD_INTEGER,
+          LESS_THAN_INTEGER,
+          LESS_THAN_EQUALS_INTEGER -> {
+        boundedInteger(builtin, args, 0);
+        boundedInteger(builtin, args, 1);
+      }
+      case CONS_BYTESTRING -> boundedInteger(builtin, args, 0);
+      default -> {
+        // no CInteger argument
+      }
+    }
+  }
+
+  /** Fail when argument {@code idx}, if it is an integer, is outside {@code ±2^262143}. */
+  private static void boundedInteger(
+      UplcAst.BuiltinFunction builtin, List<UplcAst.Const> args, int idx) {
+    if (idx < args.size()
+        && args.get(idx) instanceof UplcAst.Const.IntegerValue(var value)
+        && (value.compareTo(MAX_BOUND_INTEGER) > 0 || value.compareTo(MIN_BOUND_INTEGER) < 0)) {
+      throw new CekMachine.CekException(
+          builtin
+              + ": Integer out of bounds, argument "
+              + idx
+              + " has "
+              + value.bitLength()
+              + " bits (bounds -2^262143 .. 2^262143-1)");
+    }
+  }
+
   /**
    * The bytestring bounds plutus 1.71.0.0 ({@code 261766ad}) applies under an {@code
-   * ensurableByteString} semantics variant, in {@code
+   * ensurableByteString} semantics variant (D to G), in {@code
    * plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs}. Each builtin below unlifts the
    * listed arguments as {@code CByteString}, whose {@code readKnown} fails the evaluation
    * ("ByteString overflow") when the bytestring is longer than 65,536 bytes ({@code
@@ -270,8 +344,14 @@ public final class Builtins {
    * {@code shift/rotateByteString}'s {@code Int} amount is enforced in {@link BuiltinBitwise} under
    * D to G ({@link CostModelFromFlat.CostModelTemplate#shiftAndRotateAmountIsInt()}).
    *
+   * <p>D and E (protocol version 11) bound the same 33 arguments and the {@code writeBits} input
+   * under {@code ensurable} in the plutus both ledger trees link: 1.68.0.0 ({@code 0768946c})
+   * {@code Builtins.hs:1239-2298}, {@code :2196-2215}, {@code Universe.hs:868-879}; the relays'
+   * 1.63.0.0 ({@code f92b7d7d}) {@code Builtins.hs:1234-2292}, {@code :2191-2210}, {@code
+   * Universe.hs:848-859}.
+   *
    * <p>Upstream unlifts the arguments when the builtin is saturated, before its denotation runs, so
-   * the bound is checked here before the dispatch; an argument of the wrong type is left to the
+   * the bounds are checked here before the dispatch; an argument of the wrong type is left to the
    * builtin, which fails it as it always has.
    */
   private static void checkByteStringBounds(
