@@ -448,7 +448,9 @@ final class BootstrapWitnessMempoolTest {
     if (explicitEmptyBootstrap) {
       writer.writeUInt(2).writeArrayHeader(0);
     }
-    return ConwayTx.decodeWitnessSet(writer.toByteArray());
+    // Decoded at protocol version 8: from 9 a present empty key 2 does not decode (J2), and below
+    // it the empty field is legal and kept as present.
+    return ConwayTx.decodeWitnessSet(writer.toByteArray(), 8);
   }
 
   private static Map<Transaction.Input, UtxoEntry> scriptBase(byte[] scriptHash) {

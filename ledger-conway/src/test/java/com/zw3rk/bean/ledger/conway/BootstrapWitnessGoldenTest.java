@@ -126,9 +126,11 @@ final class BootstrapWitnessGoldenTest {
 
   @Test
   void explicitEmptyKey2RemainsDistinctFromAbsentAndTheDecodedListIsImmutable() {
+    // Decoded at protocol version 8: from 9 a present empty key 2 does not decode (J2), and below
+    // it the empty field is legal and kept as present.
     WitnessSet explicitEmpty =
         ConwayTx.decodeWitnessSet(
-            new CborWriter().writeMapHeader(1).writeUInt(2).writeArrayHeader(0).toByteArray());
+            new CborWriter().writeMapHeader(1).writeUInt(2).writeArrayHeader(0).toByteArray(), 8);
     WitnessSet absent = ConwayTx.decodeWitnessSet(new CborWriter().writeMapHeader(0).toByteArray());
 
     assertTrue(explicitEmpty.bootstrapWitnessesPresent());
