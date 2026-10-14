@@ -250,7 +250,8 @@ public final class HardForkPParams {
     out.add(in.get(15)); // 13 pvMinor
     out.add(in.get(16)); // 14 minPoolCost
     long coinsPerWord = readUIntSlot(in.get(17)); // Alonzo slot 17: per-word
-    out.add(encodeUInt(coinsPerWord / BYTES_PER_WORD)); // 15 coinsPerUTxOByte = word `div` 8
+    // 15 coinsPerUTxOByte = word `div` 8; the Coin is a Word64, so the division is unsigned.
+    out.add(encodeUInt(Long.divideUnsigned(coinsPerWord, BYTES_PER_WORD)));
     for (int i = 18; i <= 24; i++) {
       out.add(in.get(i)); // 16..22 costModels, prices, maxTxExUnits, maxBlockExUnits, maxValSize,
       // collateralPercentage, maxCollateralInputs — verbatim.
