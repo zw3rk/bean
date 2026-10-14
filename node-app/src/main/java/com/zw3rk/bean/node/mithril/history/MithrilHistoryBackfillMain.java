@@ -310,9 +310,10 @@ public final class MithrilHistoryBackfillMain {
 
   /**
    * The production certifier: the digest list must equal a chain-verified certified root. Shared
-   * with the history decode scan, which trusts the list on exactly the same terms.
+   * with the history decode scan and the two import tools, which trust the list on exactly the same
+   * terms.
    */
-  static CertifiedDigestsSource.Certifier liveCertifier(
+  public static CertifiedDigestsSource.Certifier liveCertifier(
       CertifiedRoots certifiedRoots, BackfillTimers timers) {
     return list -> {
       long certifyMark = timers.start();
@@ -360,7 +361,7 @@ public final class MithrilHistoryBackfillMain {
   /**
    * A small, bounded GET — the digests list is ~3.2 MB on mainnet today (draft data, 2026-10-04).
    */
-  static byte[] fetchDigests(String url) throws IOException, InterruptedException {
+  public static byte[] fetchDigests(String url) throws IOException, InterruptedException {
     HttpClient http =
         HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NEVER)

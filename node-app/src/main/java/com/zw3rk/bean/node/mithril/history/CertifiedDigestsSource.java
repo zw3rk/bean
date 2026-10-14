@@ -28,15 +28,18 @@ import java.util.Objects;
  * CardanoDatabase certificate. The check runs once, BEFORE the first archive is requested (S3a:
  * with a parallel prefetch no archive may be fetched ahead of it). If it refuses, nothing was
  * downloaded, verified against the list or written.
+ *
+ * <p>The {@link Certifier} is public because the two import tools ({@code
+ * com.zw3rk.bean.node.sync.CertifiedChunkDigests}) trust the list on exactly the same terms.
  */
-final class CertifiedDigestsSource implements ImmutableChunkSource {
+public final class CertifiedDigestsSource implements ImmutableChunkSource {
 
   /**
    * Accepts the digest list or throws; production: {@code
    * CertifiedRoots#requireDigestListCertified}.
    */
   @FunctionalInterface
-  interface Certifier {
+  public interface Certifier {
     void requireCertified(byte[] digestsJson) throws IOException;
   }
 
