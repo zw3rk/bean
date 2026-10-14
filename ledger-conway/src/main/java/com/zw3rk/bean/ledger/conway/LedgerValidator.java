@@ -1937,8 +1937,12 @@ public final class LedgerValidator implements AdmissionRules {
    * decoder (body key 17 seen or not), so the two are distinguishable here and the check below
    * tests {@code totalPresent()} rather than {@code total() != 0}. Regression: {@code
    * Regression_l2_explicit_zero_total_collateral}.
+   *
+   * <p><b>Public for the Dijkstra hierarchy driver (N18)</b>, which runs each level's rules itself
+   * and never reaches {@link #applyTransaction}. The redeemers gate is the caller's: this method
+   * judges the collateral of {@code tx} whenever it is called.
    */
-  private void requireCollateralRules(Transaction tx) {
+  public void requireCollateralRules(Transaction tx) {
     Transaction.Collateral collateral = tx.collateral();
     // Babbage (CIP-40) relaxed the Alonzo per-input ada-only rule: collateral inputs MAY carry
     // multi-assets, as long as the collateral BALANCE (Σ inputs − collateral return) is ada-only —

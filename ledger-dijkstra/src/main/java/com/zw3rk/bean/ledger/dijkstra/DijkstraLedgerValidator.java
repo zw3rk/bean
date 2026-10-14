@@ -915,6 +915,13 @@ public final class DijkstraLedgerValidator {
     // min-UTxO / maxValueSize / network-id rules off, so a parent that was rejected standalone was
     // accepted the moment it carried key 23. Run them here, for the parent AND for every sub level.
     requireLevelAdmissionRules(parentValidator, parentConway, parentWits, true);
+    // N18, the gate of the pin and of the Leios testnet's ledger: validateBatchCollateral asks the
+    // top transaction for collateral when it or any of its sub-transactions has redeemers
+    // (Utxo.hs:297-315 at a8202cd7f3, :270-278 at d93c6546). The top transaction's own redeemers
+    // are judged inside the call above.
+    if (parentWits.redeemers().isEmpty() && anySubTransactionHasRedeemers(subs)) {
+      parentValidator.requireCollateralRules(parentConway);
+    }
     // RUL-81: batchNonDistinctRefScriptsSize — the parent's txNonDistinctRefScriptsSize plus each
     // sub level's, every level measured against the ORIGINAL UTxO (Dijkstra/UTxO.hs:262-275).
     long batchRefScriptsSize = parentValidator.referenceScriptsSize(parentConway);
@@ -1186,6 +1193,20 @@ public final class DijkstraLedgerValidator {
     if (pinnedAccounts != null) {
       pinnedAccounts.applyValidated(tx);
     }
+  }
+
+  /**
+   * Whether a sub-transaction carries redeemers ({@code hasAnyRedeemers}, {@code
+   * Dijkstra/Rules/Utxo.hs:312-314}). A sub-transaction whose witness set cannot be typed counts as
+   * none: {@code requireTypedSubWitnessSet} defers the whole transaction a few rules below.
+   */
+  private static boolean anySubTransactionHasRedeemers(List<SubTransaction> subs) {
+    for (SubTransaction sub : subs) {
+      if (sub.witnessSet().map(wits -> !wits.redeemers().isEmpty()).orElse(false)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -1542,9 +1563,10 @@ public final class DijkstraLedgerValidator {
    *       Dijkstra/Rules/Utxo.hs} {@code dijkstraUtxoTransition} runs;
    *   <li><b>top level only</b> — {@code validateMaxTxSizeUTxO} + {@code validateFeeTooSmallUTxO}
    *       (already applied via {@link LedgerValidator#requireFeeAndSize} on the parent), {@code
-   *       Alonzo.validateExUnitsTooBigUTxO} and {@code Alonzo.validateTooManyCollateralInputs}. A
-   *       {@code sub_transaction_body} carries no fee (key 2) and no collateral (13/16/17) at all —
-   *       {@link DijkstraTx#decodeBody} rejects them by presence — so those rules have no sub-level
+   *       Alonzo.validateExUnitsTooBigUTxO}, {@code Alonzo.validateTooManyCollateralInputs} and the
+   *       collateral rule family of a transaction with redeemers (N18, below). A {@code
+   *       sub_transaction_body} carries no fee (key 2) and no collateral (13/16/17) at all — {@link
+   *       DijkstraTx#decodeBody} rejects them by presence — so those rules have no sub-level
    *       subject, exactly as the reference has none.
    * </ul>
    *
@@ -1554,10 +1576,25 @@ public final class DijkstraLedgerValidator {
    * #requireNoUncheckedWithdrawals} — stale since BEAN-AR-20260818-28 ({@code 43fa6139d}) admitted
    * a <em>parent</em>-level withdrawal via the network-blind drain rule; a sub level's withdrawal
    * is admitted from {@code prototype-2026w36} on (E16), so the half is live at every level. {@code
-   * validateOutputBootAddrAttrsTooBig} and the Dijkstra-only {@code validateBatchCollateral} /
-   * {@code validateNoPtrInCollateralReturn} are not implemented on <em>either</em> bean path (the
+   * validateOutputBootAddrAttrsTooBig} and the Dijkstra-only {@code
+   * validateNoPtrInCollateralReturn} are not implemented on <em>either</em> bean path (the
    * single-level Conway path does not run them either), so they stay out of scope here rather than
    * becoming a sub-tx-only divergence.
+   *
+   * <p><b>Collateral (N18).</b> The top level also runs Conway's collateral rule family ({@link
+   * LedgerValidator#requireCollateralRules}: at least one collateral input in the UTxO, every one
+   * key-locked, an ADA-only balance, the declared total, the percentage of the fee) when the top
+   * transaction itself carries redeemers, as {@code applyTransaction} does on the single-level
+   * path. That is the gate the two revisions share: {@code validateBatchCollateral} at the pin
+   * (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs:297-315}, run at {@code :398}) and
+   * {@code feesOK} in {@code cardano-ledger-conway-1.22.1.0} ({@code Dijkstra/Rules/Utxo.hs:282},
+   * {@code eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:217-219}). The pin also asks
+   * for collateral when only a sub-transaction has redeemers ({@code :312-314}); the relays'
+   * revision does not. The Leios testnet's ledger {@code d93c6546} has the pin's gate ({@code
+   * Rules/Utxo.hs:270-278}, run at {@code :358}), and by the owner's ruling of 2026-10-14 the
+   * Dijkstra era follows it: {@link #validateWithSubTransactions} runs the same rule on the
+   * parent's collateral for that case.
    *
    * <p><strong>The duplication is gone (F7 / T12).</strong> Five of these rules — {@code
    * requireMinUtxo}, {@code requireValueSize}, {@code requireNetwork}, {@code requireBodyNetworkId}
@@ -1587,6 +1624,12 @@ public final class DijkstraLedgerValidator {
       // The whole-transaction caps: ex-units + the collateral-input count. SubUtxo.hs runs neither
       // at a sub level, and a sub_transaction_body cannot carry collateral at all.
       levelValidator.requireTransactionCaps(level, levelWits);
+      // N18: a top transaction with redeemers pledges collateral (validateTotalCollateral), with
+      // sub-transactions as without. The gate is the top transaction's own redeemers, on which the
+      // two revisions agree; see the Javadoc for the case they do not agree on.
+      if (!levelWits.redeemers().isEmpty()) {
+        levelValidator.requireCollateralRules(level);
+      }
     }
     requireStatelessGovernance(levelValidator, level);
   }
