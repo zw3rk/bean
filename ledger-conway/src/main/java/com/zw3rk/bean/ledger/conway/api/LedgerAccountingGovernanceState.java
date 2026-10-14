@@ -36,6 +36,7 @@ import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.SpoStake;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
@@ -71,6 +72,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Immutable governance state owned by the accounting provider.
@@ -91,17 +93,20 @@ final class LedgerAccountingGovernanceState {
   private static final String MAGIC = "bean-ledger-accounting-governance";
 
   /**
-   * Version 3: field 12 is {@link #frozenProposals}, the proposals and votes the next boundary
-   * ratifies, as an embedded governance checkpoint. Version 2 had no such field: the fold ratified
-   * its live proposals, and the set the next boundary needs cannot be rebuilt from them, so it is
-   * refused ({@link #decode}). Version 2 moved the DRep expiries into the {@link DRepActivity}
-   * inside the embedded governance checkpoint; field 9 holds only the snapshot pulser's copy
-   * ({@link #pulserDrepExpiry}). Version 1 kept one map there, written at registration and never
-   * moved; it is refused too.
+   * Version 4 (X36): the rest of the DRep pulser frozen at the last boundary ({@link #pulser}):
+   * field 9 its DRep expiries, field 11 its DRep stake distribution, field 13 its stake pools with
+   * their default votes, field 14 its committee with the hot keys and resignations of that moment.
+   * Version 3 held only the snapshot pulser's expiries and distribution there, and nothing frozen
+   * at a later boundary: the fold read them live, and what the pulser froze cannot be rebuilt from
+   * the live state, so it is refused ({@link #decode}). Version 3 added field 12, {@link
+   * #frozenProposals}, the proposals and votes the next boundary ratifies; version 2, without it,
+   * is refused. Version 2 moved the DRep expiries into the {@link DRepActivity} inside the embedded
+   * governance checkpoint; version 1 kept one map, written at registration and never moved, and is
+   * refused too.
    */
-  private static final int FORMAT_VERSION = 3;
+  private static final int FORMAT_VERSION = 4;
 
-  private static final int TOP_ARITY = 13;
+  private static final int TOP_ARITY = 15;
   private static final HexFormat HEX = HexFormat.of();
 
   private static final Comparator<byte[]> UNSIGNED_BYTES = Arrays::compareUnsigned;
@@ -126,17 +131,20 @@ final class LedgerAccountingGovernanceState {
   private final Ratio committeeThreshold;
   private final Map<Credential, Member> committeeMembers;
   private final long currentEpoch;
+  private final Map<GovActionId, Long> proposalExpiry;
 
   /**
-   * {@code psDRepState} of the DRep pulser a snapshot seed came with: each DRep's expiry as frozen
-   * at the boundary into the snapshot's epoch. Read only together with {@link
-   * #seededDrepDistribution}, at the one boundary that tallies that pulser, and empty afterwards.
-   * The expiries the fold moves are {@code govState.drepActivity()}.
+   * X36: the rest of what the DRep pulser froze at the last boundary, beside {@link
+   * #frozenProposals}: what the next boundary ratifies by. Upstream {@code
+   * setFreshDRepPulsingState} freezes the accounts, the instant stake, the mark pool distribution,
+   * the DRep states, the committee state, the proposal deposits and the pool parameters (cardano-
+   * ledger {@code a8202cd7f3} {@code Conway/Governance.hs:497-514}, from {@code
+   * Conway/Rules/Epoch.hs:376}), and {@code finishDRepPulser} builds the next RATIFY environment
+   * from those alone ({@code Conway/Governance/DRepPulser.hs:386-407}). The fold read them live at
+   * the boundary that decides, so a DRep unregistered, a delegation moved, a hot key resigned or a
+   * reward account re-delegated during the epoch changed a verdict the chain had frozen.
    */
-  private final Map<Credential, Long> pulserDrepExpiry;
-
-  private final Map<GovActionId, Long> proposalExpiry;
-  private final DRepStakeDistribution seededDrepDistribution;
+  private final Pulser pulser;
 
   /**
    * T5: the proposals, with the votes each held, as they stood at the last boundary: the set the
@@ -158,10 +166,9 @@ final class LedgerAccountingGovernanceState {
       Ratio committeeThreshold,
       Map<Credential, Member> committeeMembers,
       long currentEpoch,
-      Map<Credential, Long> pulserDrepExpiry,
       Map<GovActionId, Long> proposalExpiry,
-      DRepStakeDistribution seededDrepDistribution,
-      GovState frozenProposals) {
+      GovState frozenProposals,
+      Pulser pulser) {
     this.govState = Objects.requireNonNull(govState, "govState");
     this.voteDelegation = Objects.requireNonNull(voteDelegation, "voteDelegation");
     this.relation = Objects.requireNonNull(relation, "relation");
@@ -170,12 +177,11 @@ final class LedgerAccountingGovernanceState {
     this.committeeThreshold = Objects.requireNonNull(committeeThreshold, "committeeThreshold");
     this.committeeMembers = Map.copyOf(committeeMembers);
     this.currentEpoch = currentEpoch;
-    this.pulserDrepExpiry = Map.copyOf(pulserDrepExpiry);
     this.proposalExpiry = Map.copyOf(proposalExpiry);
-    this.seededDrepDistribution = seededDrepDistribution;
     this.frozenProposals =
         Objects.requireNonNull(frozenProposals, "frozenProposals")
             .withDRepActivity(DRepActivity.UNTRACKED);
+    this.pulser = Objects.requireNonNull(pulser, "pulser");
     validate();
   }
 
@@ -191,9 +197,8 @@ final class LedgerAccountingGovernanceState {
         Map.of(),
         -1L,
         Map.of(),
-        Map.of(),
-        null,
-        GovState.EMPTY);
+        GovState.EMPTY,
+        Pulser.NONE);
   }
 
   /**
@@ -221,9 +226,8 @@ final class LedgerAccountingGovernanceState {
         members,
         -1L,
         Map.of(),
-        Map.of(),
-        null,
-        GovState.EMPTY);
+        GovState.EMPTY,
+        Pulser.NONE);
   }
 
   /** Activate a pending Conway-genesis seed at the exact entered epoch. */
@@ -246,10 +250,11 @@ final class LedgerAccountingGovernanceState {
         committeeThreshold,
         committeeMembers,
         enteredEpoch,
-        pulserDrepExpiry,
         proposalExpiry,
-        seededDrepDistribution,
-        frozenProposals);
+        frozenProposals,
+        // The translation's pulser is complete and empty (cardano-ledger a8202cd7f3,
+        // Conway/Translation.hs:69-83): the boundary into the first Conway epoch ratifies nothing.
+        Pulser.NONE);
   }
 
   /**
@@ -316,11 +321,42 @@ final class LedgerAccountingGovernanceState {
       long currentEpoch,
       DRepActivity drepActivity,
       GovState pulserProposals) {
+    return fromSnapshot(
+        snapshot,
+        snapshotVoteDelegation,
+        committeeAuthorizations,
+        currentEpoch,
+        drepActivity,
+        pulserProposals,
+        pool -> Optional.empty());
+  }
+
+  /**
+   * X36: the boundary after the snapshot ratifies by the snapshot's DRep pulser: its proposals, its
+   * DRep stake distribution ({@code psDRepDistr}), its DRep expiries ({@code psDRepState}) and its
+   * pool distribution ({@code psPoolDistr}), all frozen at the boundary into the snapshot's epoch,
+   * the proposal deposits already in both distributions ({@code finishDRepPulser}, cardano-ledger
+   * {@code a8202cd7f3} {@code Conway/Governance/DRepPulser.hs:386-414}). The snapshot does not
+   * carry the pulser's accounts, pool parameters or committee state: a silent pool's default vote
+   * and the committee's hot keys are taken as they stand at the snapshot point.
+   *
+   * @param poolRewardAccount the reward account of each pool's current registration at the snapshot
+   *     point, for its default vote
+   */
+  static LedgerAccountingGovernanceState fromSnapshot(
+      SnapshotGovStateLoader.SnapshotGovState snapshot,
+      VoteDelegationState snapshotVoteDelegation,
+      Map<Credential, Optional<Credential>> committeeAuthorizations,
+      long currentEpoch,
+      DRepActivity drepActivity,
+      GovState pulserProposals,
+      Function<Credential, Optional<Credential>> poolRewardAccount) {
     Objects.requireNonNull(snapshot, "snapshot");
     Objects.requireNonNull(snapshotVoteDelegation, "snapshotVoteDelegation");
     Objects.requireNonNull(committeeAuthorizations, "committeeAuthorizations");
     Objects.requireNonNull(drepActivity, "drepActivity");
     Objects.requireNonNull(pulserProposals, "pulserProposals");
+    Objects.requireNonNull(poolRewardAccount, "poolRewardAccount");
     if (currentEpoch < 0) {
       throw new IllegalArgumentException("currentEpoch must be non-negative");
     }
@@ -348,10 +384,22 @@ final class LedgerAccountingGovernanceState {
         snapshot.committeeThreshold(),
         members,
         currentEpoch,
-        snapshot.dRepExpiry(),
         snapshot.expiresAfter(),
-        snapshot.dRepDistribution(),
-        pulserProposals);
+        pulserProposals,
+        new Pulser(
+            snapshot.dRepExpiry(),
+            snapshot.dRepDistribution(),
+            LiveRatifyInputs.assemble(
+                    snapshotVoteDelegation,
+                    staker -> 0L,
+                    snapshot.poolStakes(),
+                    pulserLedger(Map.of(), account -> Optional.empty(), poolRewardAccount),
+                    credential -> true,
+                    NO_COMMITTEE,
+                    action -> 0L,
+                    0L)
+                .spoStakes(),
+            members));
   }
 
   GovState govState() {
@@ -499,9 +547,8 @@ final class LedgerAccountingGovernanceState {
           Map.of(),
           -1L,
           Map.of(),
-          Map.of(),
-          null,
-          GovState.EMPTY);
+          GovState.EMPTY,
+          Pulser.NONE);
     }
 
     Map<Credential, Member> nextMembers = new LinkedHashMap<>(committeeMembers);
@@ -553,10 +600,9 @@ final class LedgerAccountingGovernanceState {
         committeeThreshold,
         nextMembers,
         currentEpoch,
-        pulserDrepExpiry,
         nextProposalExpiry,
-        seededDrepDistribution,
-        frozenProposals);
+        frozenProposals,
+        pulser);
   }
 
   /**
@@ -597,12 +643,7 @@ final class LedgerAccountingGovernanceState {
     if (ratifyTreasury < 0) {
       throw new IllegalArgumentException("ratifyTreasury must be non-negative");
     }
-    Inputs inputs =
-        ratifyInputs(ledger, rawProtocol, enteredEpoch, ratifyTreasury)
-            .orElseThrow(
-                () ->
-                    new IllegalStateException(
-                        "cannot enact without the exact epoch stake distribution"));
+    Inputs inputs = pulserInputs(rawProtocol, enteredEpoch - 1, ratifyTreasury);
     // T5: RATIFY tallies the proposals and votes frozen at the last boundary (upstream's pulser,
     // dpProposals, cardano-ledger a8202cd7f3 Conway/Governance.hs:510), and its verdict is then
     // applied to the live proposals below (Conway/Rules/Epoch.hs:300-319, the note above
@@ -672,12 +713,14 @@ final class LedgerAccountingGovernanceState {
             committee.threshold(),
             committee.members(),
             enteredEpoch,
-            Map.of(), // the snapshot pulser's expiries were for this boundary alone
             nextProposalExpiry,
-            null,
             // T5: the set the next boundary ratifies is the live one this boundary leaves, frozen
             // here as the pulser created at the end of the boundary freezes it (Epoch.hs:376).
-            nextGov);
+            nextGov,
+            // X36: and with it everything else that pulser reads, from the state this boundary
+            // leaves: after its deposit returns, withdrawals, delegation migration and committee
+            // change (setFreshDRepPulsingState runs on epochState2, Epoch.hs:371-376).
+            freeze(ledger, nextGov, nextDelegation, committee.members()));
     // The provider owns rawProtocol. Monitor mode deliberately advances the real RATIFY state just
     // like enforce mode; install controls only whether the returned candidate replaces those bytes.
     if (install) {
@@ -775,10 +818,12 @@ final class LedgerAccountingGovernanceState {
     writer.writeInt(currentEpoch).writeBool(committeePresent);
     writeRatio(writer, committeeThreshold);
     writeMembers(writer, committeeMembers);
-    writeCredentialEpochs(writer, pulserDrepExpiry);
+    writeCredentialEpochs(writer, pulser.drepExpiry());
     writeActionEpochs(writer, proposalExpiry);
-    writeOptionalDistribution(writer, seededDrepDistribution);
+    writeOptionalDistribution(writer, pulser.drepDistribution());
     writer.writeBytes(GovStateCheckpointCodec.encode(frozenProposals, VoteDelegationState.EMPTY));
+    writeOptionalPools(writer, pulser.pools());
+    writeMembers(writer, pulser.committee());
     return writer.toByteArray();
   }
 
@@ -810,6 +855,19 @@ final class LedgerAccountingGovernanceState {
               + " that wrote it ratified its live proposals; a refold follows: seed the provider"
               + " again from a ledger snapshot or from genesis and fold the blocks since");
     }
+    if (version == 3L) {
+      // X36: written by a fold that froze only the proposals and votes at each boundary and read
+      // the DRep stake, the DRep expiries, the pools' default votes and the committee's hot keys
+      // live at the next. What the pulser froze cannot be rebuilt from the live state, which has
+      // the epoch's changes mixed in, and the fold behind it may already have decided a boundary
+      // from them.
+      throw new IllegalStateException(
+          "accounting governance checkpoint format 3 is not resumed from: it holds the proposals"
+              + " frozen at its last boundary but not the DRep stake, the DRep expiries, the pool"
+              + " default votes and the committee hot keys frozen with them, which the next"
+              + " boundary ratifies by; a refold follows: seed the provider again from a ledger"
+              + " snapshot or from genesis and fold the blocks since");
+    }
     if (version != FORMAT_VERSION) {
       throw new IllegalStateException("unsupported accounting governance version: " + version);
     }
@@ -829,6 +887,8 @@ final class LedgerAccountingGovernanceState {
     Map<GovActionId, Long> proposalExpiry = readActionEpochs(reader);
     DRepStakeDistribution distribution = readOptionalDistribution(reader);
     GovState frozen = GovStateCheckpointCodec.decode(readBytes(reader)).gov();
+    List<SpoStake> pools = readOptionalPools(reader);
+    Map<Credential, Member> pulserCommittee = readMembers(reader);
     requireConsumed(reader);
     LedgerAccountingGovernanceState decoded =
         new LedgerAccountingGovernanceState(
@@ -840,10 +900,9 @@ final class LedgerAccountingGovernanceState {
             threshold,
             members,
             currentEpoch,
-            pulserDrepExpiry,
             proposalExpiry,
-            distribution,
-            frozen);
+            frozen,
+            new Pulser(pulserDrepExpiry, distribution, pools, pulserCommittee));
     if (!Arrays.equals(bytes, decoded.encode())) {
       throw new IllegalStateException(
           "accounting governance checkpoint is not canonically encoded");
@@ -863,74 +922,124 @@ final class LedgerAccountingGovernanceState {
   }
 
   /**
-   * X22: the inputs the boundary into {@code epoch} ratifies by, assembled by the node's own code:
-   * {@link LiveRatifyInputs#assemble(VoteDelegationState, java.util.function.ToLongFunction, Map,
-   * LiveRatifyInputs.PulserLedger, java.util.function.Predicate, CommitteeState,
-   * java.util.function.ToLongFunction, long)} with a pulser ledger, the call the node's RATIFY
-   * monitor makes. So the deposits of the proposals the pulser froze ({@link #frozenProposals}) are
-   * voting stake, of the return account's DRep and of the pool it delegates to, and a pool that did
-   * not vote counts by the same default-vote rule.
+   * The RATIFY inputs of the boundary whose completed epoch is {@code ratifyEpoch}: the pulser the
+   * boundary before it froze ({@link #pulser}), as the node's monitor hands its frozen {@code
+   * Inputs} to {@link GovernanceEnactment#enactForEpoch}. The DRep expiries are judged at {@code
+   * ratifyEpoch}, the epoch the pulser was frozen entering ({@code reCurrentEpoch =
+   * dpCurrentEpoch}, cardano-ledger {@code a8202cd7f3} {@code Conway/Governance/DRepPulser.hs:404};
+   * {@code Conway/Rules/Ratify.hs:264-267}), and so are the committee's terms ({@code :143-151}).
    *
-   * <p>Upstream the pulser freezes {@code dpProposalDeposits = proposalsDeposits props} with its
-   * proposals (cardano-ledger {@code a8202cd7f3} {@code Conway/Governance.hs:511}; {@code
-   * Conway/Governance/Proposals.hs:566-577}), and {@code computeDRepDistr} adds them to the DRep's
-   * and the pool's stake ({@code Conway/Governance/DRepPulser.hs:215-232}). The projection used to
-   * build its inputs with an overload that counts no deposit, so the coin a proposer locked stopped
-   * voting while its proposal was tabled.
-   *
-   * <p>A snapshot seed's first boundary keeps the pulser's own DRep distribution, which upstream
-   * computed with the deposits already.
+   * @throws IllegalStateException when the pulser froze no stake and has proposals to decide
    */
-  private Optional<Inputs> ratifyInputs(
-      LedgerState ledger, byte[] rawProtocol, long epoch, long treasury) {
-    long ratifyEpoch = epoch - 1;
-    var poolDistribution = ledger.poolDistributionForEpoch(epoch);
-    if (poolDistribution.isEmpty()) {
-      return Optional.empty();
-    }
-    Map<Credential, Long> poolStakes = new LinkedHashMap<>();
-    poolDistribution
-        .orElseThrow()
-        .pools()
-        .forEach(pool -> poolStakes.put(Credential.keyHash(pool.poolId()), pool.totalStake()));
-    CommitteeState committee = committeeState(ratifyEpoch, committeeMinSize(rawProtocol));
+  private Inputs pulserInputs(byte[] rawProtocol, long ratifyEpoch, long treasury) {
     ensureProposalExpiries();
-    DRepActivity activity = govState.drepActivity();
-    Inputs assembled =
-        LiveRatifyInputs.assemble(
-            voteDelegation,
-            ledger::setSnapshotStakeOf,
-            poolStakes,
-            pulserLedger(ledger, proposalDeposits(frozenProposals)),
-            seededDrepDistribution == null
-                ? credential -> activity.expiredAt(credential, ratifyEpoch)
-                : credential -> pulserDRepExpired(credential, ratifyEpoch),
-            committee,
-            action -> proposalExpiry.get(action),
-            treasury);
-    if (seededDrepDistribution == null) {
-      return Optional.of(assembled);
+    CommitteeState committee =
+        committeeState(pulser.committee(), ratifyEpoch, committeeMinSize(rawProtocol));
+    if (!pulser.holdsStake()) {
+      if (frozenProposals.tabledCount() != 0) {
+        throw new IllegalStateException("cannot enact without the exact epoch stake distribution");
+      }
+      return new Inputs(
+          new DRepStakeDistribution(Map.of()),
+          credential -> true,
+          List.of(),
+          0L,
+          committee,
+          action -> proposalExpiry.get(action),
+          treasury);
     }
-    return Optional.of(
-        new Inputs(
-            seededDrepDistribution,
-            assembled.dRepExpired(),
-            assembled.spoStakes(),
-            assembled.totalActiveStake(),
-            committee,
-            assembled.expiresAfter(),
-            treasury));
+    DRepActivity expiries = DRepActivity.of(pulser.drepExpiry(), 0L);
+    long totalActiveStake = 0L;
+    for (SpoStake pool : pulser.pools()) {
+      totalActiveStake = Math.addExact(totalActiveStake, pool.stake());
+    }
+    return new Inputs(
+        pulser.drepDistribution(),
+        credential -> expiries.expiredAt(credential, ratifyEpoch),
+        pulser.pools(),
+        totalActiveStake,
+        committee,
+        action -> proposalExpiry.get(action),
+        treasury);
   }
 
   /**
-   * The ledger as the node's RATIFY monitor reads it beside the stake ({@code
-   * GovernanceBoot.pulserLedger} over the same {@link LedgerState} methods): an account's pool is
-   * its stake delegation, a pool's reward account that of its current registration.
+   * X36: the pulser a boundary leaves for the next, taken from the state it leaves, as upstream's
+   * {@code setFreshDRepPulsingState} takes it (cardano-ledger {@code a8202cd7f3} {@code
+   * Conway/Governance.hs:469-514}, from {@code Conway/Rules/Epoch.hs:376}): {@code gov}'s DRep
+   * expiries ({@code dpDRepState = vsDReps}), the committee's hot keys and resignations ({@code
+   * dpCommitteeState}), and the DRep and pool stake with each pool's default vote.
+   *
+   * <p>X22: the stake is assembled by the node's own code, the call its RATIFY monitor makes when
+   * it freezes a boundary ({@link LiveRatifyInputs#assemble(VoteDelegationState,
+   * java.util.function.ToLongFunction, Map, LiveRatifyInputs.PulserLedger,
+   * java.util.function.Predicate, CommitteeState, java.util.function.ToLongFunction, long)}): an
+   * account's stake is its UTxO stake plus its reward balance ({@code dpInstantStake} and the
+   * account balance, {@code Conway/Governance/DRepPulser.hs:209-217, :228-232}), the pools are the
+   * mark the boundary took ({@code dpStakePoolDistr}, {@code Epoch.hs:297}), and the deposits of
+   * {@code gov}'s proposals ({@code dpProposalDeposits}, {@code Governance.hs:511}) are stake of
+   * the return account's DRep and pool ({@code DRepPulser.hs:215-227}). The projection used to
+   * build its inputs with an overload that counts no deposit, from the set snapshot at the boundary
+   * that decides.
+   *
+   * <p>No stake is frozen when {@code ledger} holds no pool distribution for the next epoch or this
+   * one; a boundary that then has proposals to decide refuses ({@link #pulserInputs}).
+   */
+  private static Pulser freeze(
+      LedgerState ledger,
+      GovState gov,
+      VoteDelegationState delegation,
+      Map<Credential, Member> committee) {
+    long current = ledger.currentEpoch();
+    Optional<PoolDistribution> mark = ledger.poolDistributionForEpoch(current + 1);
+    Optional<PoolDistribution> distribution =
+        mark.isPresent() ? mark : ledger.poolDistributionForEpoch(current);
+    Map<Credential, Long> expiries = gov.drepActivity().expiries();
+    if (distribution.isEmpty()) {
+      return new Pulser(expiries, null, null, committee);
+    }
+    Map<Credential, Long> poolStakes = new LinkedHashMap<>();
+    distribution
+        .orElseThrow()
+        .pools()
+        .forEach(pool -> poolStakes.put(Credential.keyHash(pool.poolId()), pool.totalStake()));
+    Inputs assembled =
+        LiveRatifyInputs.assemble(
+            delegation,
+            staker -> Math.addExact(ledger.utxoStakeOf(staker), ledger.rewardBalanceOf(staker)),
+            poolStakes,
+            pulserLedger(
+                proposalDeposits(gov),
+                account ->
+                    ledger.delegatedPool(account).map(hex -> Credential.keyHash(HEX.parseHex(hex))),
+                pool ->
+                    ledger
+                        .currentPoolParametersOf(HEX.formatHex(pool.hash()))
+                        .map(PoolParameters::rewardAccount)),
+            credential -> true,
+            NO_COMMITTEE,
+            action -> 0L,
+            0L);
+    return new Pulser(expiries, assembled.dRepDistribution(), assembled.spoStakes(), committee);
+  }
+
+  /** The committee {@link #freeze} hands the assembly, which reads only the stake. */
+  private static final CommitteeState NO_COMMITTEE =
+      new CommitteeState(List.of(), Ratio.ZERO, false, false);
+
+  /**
+   * The ledger as the DRep pulser reads it beside the stake ({@link LiveRatifyInputs.PulserLedger};
+   * the node's is {@code GovernanceBoot.pulserLedger} over the same {@link LedgerState} methods
+   * {@link #freeze} passes).
    *
    * @param deposits the deposits the pulser counts, per return credential
+   * @param stakePoolOf the pool an account delegates its stake to
+   * @param rewardAccountOf the reward account of a pool's current registration
    */
   private static LiveRatifyInputs.PulserLedger pulserLedger(
-      LedgerState ledger, Map<Credential, Long> deposits) {
+      Map<Credential, Long> deposits,
+      Function<Credential, Optional<Credential>> stakePoolOf,
+      Function<Credential, Optional<Credential>> rewardAccountOf) {
     Map<Credential, Long> frozenDeposits = Map.copyOf(deposits);
     return new LiveRatifyInputs.PulserLedger() {
       @Override
@@ -940,14 +1049,12 @@ final class LedgerAccountingGovernanceState {
 
       @Override
       public Optional<Credential> stakePoolOf(Credential account) {
-        return ledger.delegatedPool(account).map(hex -> Credential.keyHash(HEX.parseHex(hex)));
+        return stakePoolOf.apply(account);
       }
 
       @Override
       public Optional<Credential> rewardAccountOf(Credential pool) {
-        return ledger
-            .currentPoolParametersOf(HEX.formatHex(pool.hash()))
-            .map(PoolParameters::rewardAccount);
+        return rewardAccountOf.apply(pool);
       }
     };
   }
@@ -969,8 +1076,9 @@ final class LedgerAccountingGovernanceState {
   }
 
   /**
-   * The ratios {@link #actionTally} shows: the live state at {@code epoch}, without the pulser's
-   * deposits. A view, not a decision; the boundary ratifies by {@link #ratifyInputs}.
+   * The ratios {@link #actionTally} shows: the live state at {@code epoch}, over the set snapshot's
+   * stake and without proposal deposits. A view, not a decision: a boundary ratifies by the pulser
+   * the boundary before it froze ({@link #pulserInputs}).
    */
   private Optional<Inputs> inputs(
       LedgerState ledger, byte[] rawProtocol, long epoch, long treasury) {
@@ -979,8 +1087,7 @@ final class LedgerAccountingGovernanceState {
     // below — committee term and DRep expiry — are upstream `reCurrentEpoch` comparisons, and
     // `reCurrentEpoch` is the epoch that just COMPLETED (the pulser is created at the boundary into
     // eNo and consumed one boundary later; Conway/Rules/Epoch.hs:372, DRepPulser.hs:404). Mixing
-    // the
-    // two is what made bean expire governance state one boundary early.
+    // the two is what made bean expire governance state one boundary early.
     long ratifyEpoch = epoch - 1;
     var poolDistribution = ledger.poolDistributionForEpoch(epoch);
     if (poolDistribution.isEmpty()) {
@@ -991,34 +1098,17 @@ final class LedgerAccountingGovernanceState {
         .orElseThrow()
         .pools()
         .forEach(pool -> poolStakes.put(Credential.keyHash(pool.poolId()), pool.totalStake()));
-    CommitteeState committee = committeeState(ratifyEpoch, committeeMinSize(rawProtocol));
+    CommitteeState committee =
+        committeeState(committeeMembers, ratifyEpoch, committeeMinSize(rawProtocol));
     ensureProposalExpiries();
-    if (seededDrepDistribution == null) {
-      DRepActivity activity = govState.drepActivity();
-      return Optional.of(
-          LiveRatifyInputs.assemble(
-              voteDelegation,
-              ledger::setSnapshotStakeOf,
-              poolStakes,
-              pool -> defaultVoteOf(pool, ledger),
-              credential -> activity.expiredAt(credential, ratifyEpoch),
-              committee,
-              action -> proposalExpiry.get(action),
-              treasury));
-    }
-
-    List<SpoStake> pools = new ArrayList<>(poolStakes.size());
-    long totalActiveStake = 0L;
-    for (Map.Entry<Credential, Long> pool : poolStakes.entrySet()) {
-      pools.add(new SpoStake(pool.getKey(), pool.getValue(), defaultVoteOf(pool.getKey(), ledger)));
-      totalActiveStake = Math.addExact(totalActiveStake, pool.getValue());
-    }
+    DRepActivity activity = govState.drepActivity();
     return Optional.of(
-        new Inputs(
-            seededDrepDistribution,
-            credential -> pulserDRepExpired(credential, ratifyEpoch),
-            pools,
-            totalActiveStake,
+        LiveRatifyInputs.assemble(
+            voteDelegation,
+            ledger::setSnapshotStakeOf,
+            poolStakes,
+            pool -> defaultVoteOf(pool, ledger),
+            credential -> activity.expiredAt(credential, ratifyEpoch),
             committee,
             action -> proposalExpiry.get(action),
             treasury));
@@ -1041,10 +1131,11 @@ final class LedgerAccountingGovernanceState {
             .flatMap(voteDelegation::delegationOf));
   }
 
-  private CommitteeState committeeState(long epoch, long minimumSize) {
-    List<CommitteeMember> members = new ArrayList<>(committeeMembers.size());
+  private CommitteeState committeeState(
+      Map<Credential, Member> seats, long epoch, long minimumSize) {
+    List<CommitteeMember> members = new ArrayList<>(seats.size());
     long active = 0L;
-    for (Member member : committeeMembers.values()) {
+    for (Member member : seats.values()) {
       boolean counts =
           committeePresent
               && !member.resigned()
@@ -1158,12 +1249,6 @@ final class LedgerAccountingGovernanceState {
         : new DRepActivity.TxActivity(folded.tablesProposal(), folded.dRepVoters(), steps);
   }
 
-  /** Whether the snapshot pulser's copy leaves {@code credential} out at {@code epoch}. */
-  private boolean pulserDRepExpired(Credential credential, long epoch) {
-    Long expiry = pulserDrepExpiry.get(credential);
-    return expiry == null || epoch > expiry;
-  }
-
   private void ensureProposalExpiries() {
     for (GovActionId id : govState.tabledProposals().keySet()) {
       if (!proposalExpiry.containsKey(id)) {
@@ -1180,24 +1265,10 @@ final class LedgerAccountingGovernanceState {
         || committeeThreshold.compareTo(Ratio.ONE) > 0) {
       throw new IllegalArgumentException("committee threshold must be within [0,1]");
     }
-    committeeMembers.forEach(
-        (credential, member) -> {
-          Objects.requireNonNull(credential, "committee credential");
-          Objects.requireNonNull(member, "committee member");
-          if (member.termEpoch() < 0) {
-            throw new IllegalArgumentException("committee term must be non-negative");
-          }
-          if (member.resigned() && member.hot().isPresent()) {
-            throw new IllegalArgumentException(
-                "a resigned committee member cannot retain a hot key");
-          }
-        });
-    validateEpochs(pulserDrepExpiry, "pulser DRep expiry");
+    validateMembers(committeeMembers);
+    validateMembers(pulser.committee());
+    validateEpochs(pulser.drepExpiry(), "pulser DRep expiry");
     validateEpochs(proposalExpiry, "proposal expiry");
-    if (seededDrepDistribution == null && !pulserDrepExpiry.isEmpty()) {
-      throw new IllegalArgumentException(
-          "pulser DRep expiries without the pulser's DRep distribution");
-    }
     if (supplementalAvailable) {
       if (currentEpoch < 0) {
         throw new IllegalArgumentException("available supplemental state requires a current epoch");
@@ -1233,18 +1304,16 @@ final class LedgerAccountingGovernanceState {
             || !voteDelegation.delegations().isEmpty()
             || !voteDelegation.registeredDReps().isEmpty()
             || !relation.equals(GovRelation.ROOT)
-            || !pulserDrepExpiry.isEmpty()
-            || !proposalExpiry.isEmpty()
-            || seededDrepDistribution != null) {
+            || !pulser.equals(Pulser.NONE)
+            || !proposalExpiry.isEmpty()) {
           throw new IllegalArgumentException(
               "pending Conway genesis state may carry only its constitutional committee");
         }
       } else if (currentEpoch != -1
           || !committeeThreshold.equals(Ratio.ZERO)
           || !committeeMembers.isEmpty()
-          || !pulserDrepExpiry.isEmpty()
-          || !proposalExpiry.isEmpty()
-          || seededDrepDistribution != null) {
+          || !pulser.equals(Pulser.NONE)
+          || !proposalExpiry.isEmpty()) {
         throw new IllegalArgumentException(
             "unavailable supplemental state must not carry supplemental values");
       }
@@ -1253,6 +1322,21 @@ final class LedgerAccountingGovernanceState {
 
   private boolean genesisPending() {
     return !supplementalAvailable && committeePresent;
+  }
+
+  private static void validateMembers(Map<Credential, Member> members) {
+    members.forEach(
+        (credential, member) -> {
+          Objects.requireNonNull(credential, "committee credential");
+          Objects.requireNonNull(member, "committee member");
+          if (member.termEpoch() < 0) {
+            throw new IllegalArgumentException("committee term must be non-negative");
+          }
+          if (member.resigned() && member.hot().isPresent()) {
+            throw new IllegalArgumentException(
+                "a resigned committee member cannot retain a hot key");
+          }
+        });
   }
 
   private static void validateEpochs(Map<?, Long> values, String label) {
@@ -1470,6 +1554,73 @@ final class LedgerAccountingGovernanceState {
     return new DRepStakeDistribution(values);
   }
 
+  /**
+   * {@code [] / [[ [pool key hash, stake, default vote], ... ]]}, the pools in key-hash order; the
+   * default vote is 0 for No, 1 for Abstain, 2 for No confidence.
+   */
+  private static void writeOptionalPools(CborWriter writer, List<SpoStake> pools) {
+    writer.writeArrayHeader(pools == null ? 0 : 1);
+    if (pools == null) {
+      return;
+    }
+    List<SpoStake> sorted = new ArrayList<>(pools);
+    sorted.sort(Comparator.comparing(pool -> pool.poolId().hash(), UNSIGNED_BYTES));
+    writer.writeArrayHeader(sorted.size());
+    for (SpoStake pool : sorted) {
+      if (pool.poolId().isScript()) {
+        throw new IllegalStateException("a stake pool is identified by a key hash");
+      }
+      writer
+          .writeArrayHeader(3)
+          .writeBytes(pool.poolId().hash())
+          .writeUInt(pool.stake())
+          .writeUInt(defaultVoteTag(pool.defaultVote()));
+    }
+  }
+
+  private static List<SpoStake> readOptionalPools(CborReader reader) {
+    long present = reader.readArrayHeader();
+    if (present == 0) {
+      return null;
+    }
+    if (present != 1) {
+      throw new IllegalStateException("optional frozen pools expected zero or one item");
+    }
+    long count = requireDefiniteArray(reader, "frozen pools");
+    List<SpoStake> pools = new ArrayList<>(Math.toIntExact(Math.min(count, 1L << 16)));
+    for (long index = 0; index < count; index++) {
+      requireArray(reader, 3, "frozen pool");
+      Credential pool = Credential.keyHash(readBytes(reader));
+      long stake = reader.readUInt();
+      if (stake < 0) {
+        throw new IllegalStateException("frozen pool stake exceeds signed coin");
+      }
+      pools.add(new SpoStake(pool, stake, defaultVoteOfTag(reader.readUInt())));
+    }
+    return pools;
+  }
+
+  private static int defaultVoteTag(VoteTally.DefaultVote vote) {
+    return switch (vote) {
+      case NO -> 0;
+      case ABSTAIN -> 1;
+      case NO_CONFIDENCE -> 2;
+    };
+  }
+
+  private static VoteTally.DefaultVote defaultVoteOfTag(long tag) {
+    if (tag == 0L) {
+      return VoteTally.DefaultVote.NO;
+    }
+    if (tag == 1L) {
+      return VoteTally.DefaultVote.ABSTAIN;
+    }
+    if (tag == 2L) {
+      return VoteTally.DefaultVote.NO_CONFIDENCE;
+    }
+    throw new IllegalStateException("unsupported pool default vote " + tag);
+  }
+
   private static void writeCredential(CborWriter writer, Credential credential) {
     writer.writeArrayHeader(2).writeBool(credential.isScript()).writeBytes(credential.hash());
   }
@@ -1600,6 +1751,50 @@ final class LedgerAccountingGovernanceState {
   private record Member(Optional<Credential> hot, long termEpoch, boolean resigned) {
     private Member {
       hot = hot == null ? Optional.empty() : hot;
+    }
+  }
+
+  /**
+   * X36: what a DRep pulser froze beside its proposals ({@link #pulser}).
+   *
+   * @param drepExpiry each registered DRep's expiry ({@code dpDRepState})
+   * @param drepDistribution the DRep stake distribution, the deposits included; {@code null} when
+   *     no stake was frozen
+   * @param pools each pool of the distribution with its stake, the deposits included, and its
+   *     default vote; {@code null} exactly when {@code drepDistribution} is
+   * @param committee the committee with the hot keys and resignations of the freeze ({@code
+   *     dpCommitteeState} over {@code ensCommittee})
+   */
+  private record Pulser(
+      Map<Credential, Long> drepExpiry,
+      DRepStakeDistribution drepDistribution,
+      List<SpoStake> pools,
+      Map<Credential, Member> committee) {
+
+    /** Nothing frozen: the state before the Conway entry, or one without supplemental values. */
+    static final Pulser NONE = new Pulser(Map.of(), null, null, Map.of());
+
+    private Pulser {
+      drepExpiry = Map.copyOf(drepExpiry);
+      pools = pools == null ? null : List.copyOf(pools);
+      committee = Map.copyOf(committee);
+      if ((drepDistribution == null) != (pools == null)) {
+        throw new IllegalArgumentException(
+            "a pulser freezes its DRep and its pool stake together or neither");
+      }
+      if (pools != null) {
+        Set<Credential> seen = new LinkedHashSet<>();
+        for (SpoStake pool : pools) {
+          Objects.requireNonNull(pool.defaultVote(), "pool default vote");
+          if (pool.stake() < 0 || !seen.add(pool.poolId())) {
+            throw new IllegalArgumentException("invalid or duplicate frozen pool " + pool.poolId());
+          }
+        }
+      }
+    }
+
+    boolean holdsStake() {
+      return drepDistribution != null;
     }
   }
 

@@ -21,12 +21,14 @@ import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepActivity;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import java.lang.foreign.MemorySegment;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.Map;
 
 /** Private exact seed assembly for the public accounting provider. */
@@ -141,6 +143,9 @@ final class LedgerAccountingSnapshotSeed {
     // the boundary into the snapshot's epoch (psProposals; cardano-ledger a8202cd7f3,
     // Conway/Governance.hs:510 and Conway/Rules/Epoch.hs:300-319). `gov.govState()` is the live
     // set, which also holds what was tabled and voted during the snapshot's epoch.
+    // X36: and by that pulser's DRep and pool distributions and DRep expiries (`gov`). A silent
+    // pool's default vote is read from the reward account of its registration at the snapshot
+    // point, which the pulser's snapshot does not carry.
     LedgerAccountingGovernanceState governanceState =
         LedgerAccountingGovernanceState.fromSnapshot(
             gov,
@@ -148,7 +153,11 @@ final class LedgerAccountingSnapshotSeed {
             SnapshotGovStateLoader.decodeCommitteeAuthorizations(SnapshotLoader.rawVState(state)),
             epoch,
             drepActivity,
-            SnapshotGovStateLoader.decodePulsingProposals(SnapshotLoader.rawConwayGovState(state)));
+            SnapshotGovStateLoader.decodePulsingProposals(SnapshotLoader.rawConwayGovState(state)),
+            pool ->
+                ledger
+                    .currentPoolParametersOf(HexFormat.of().formatHex(pool.hash()))
+                    .map(PoolParameters::rewardAccount));
     return new Seeded(
         ledger,
         rawProtocol,
