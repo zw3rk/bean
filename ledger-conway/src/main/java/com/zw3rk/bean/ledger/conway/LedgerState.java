@@ -863,7 +863,9 @@ public final class LedgerState implements RewardAccountView {
    *   <li><b>credited to reward accounts</b> ({@link StakeDelegationCerts.MirMove#rewardDeltas},
    *       per-credential signed deltas), the source pot decreasing by their net sum; or
    *   <li><b>moved to the other pot</b> ({@link StakeDelegationCerts.MirMove#crossPotCoin}, a
-   *       single {@code coin}) — reserves↔treasury.
+   *       single {@code coin}) — reserves↔treasury. The coin must not exceed the source pot ({@code
+   *       InsufficientForTransferDELEG}); one that does is refused with an {@link
+   *       IllegalStateException} before anything moves (S7).
    * </ul>
    *
    * <p>A no-op when the pots are not seeded. Pot moves ({@link #setPots}) and reward credits
@@ -885,6 +887,24 @@ public final class LedgerState implements RewardAccountView {
     }
     if (mir.isCrossPot()) {
       long amt = mir.crossPotCoin().getAsLong();
+      // S7: `coin <= available ?! InsufficientForTransferDELEG` (cardano-ledger a8202cd7f3,
+      // Shelley/Rules/Deleg.hs:404-406; :369-371 at cardano-ledger-conway-1.22.1.0). The coin is a
+      // Word64 carried in a long (Coin.hs:108-109), so 2^63 and above read negative here: more
+      // than any pot. `available` (availableAfterMIR, Shelley/LedgerState/NewEpochState.hs:37-41)
+      // is the pot less the epoch's earlier MIRs, which is the pot as held here, every MIR being
+      // applied when it is folded. Refused before anything moves; unchecked, the signed sums
+      // below stored both pots as wrapped values.
+      long available = mir.fromReserves() ? pots.reserves() : pots.treasury();
+      if (amt < 0 || amt > available) {
+        throw new IllegalStateException(
+            "MIR transfer of "
+                + Long.toUnsignedString(amt)
+                + " lovelace exceeds the "
+                + (mir.fromReserves() ? "reserves" : "treasury")
+                + " it is drawn from ("
+                + available
+                + "): InsufficientForTransferDELEG");
+      }
       // Move amt from the source pot to the other pot (fees untouched).
       if (mir.fromReserves()) {
         setPots(new Pots(pots.treasury() + amt, pots.reserves() - amt, pots.fees()));
