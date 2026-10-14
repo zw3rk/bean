@@ -1367,9 +1367,10 @@ public final class Mempool {
   // evaluatePhase2/Phase2Job below). L-DISJ-ENABLE (WS65, 2026-10-01, owner decision): default-on
   // (a kill-switch, -Dcardano.bean.script-plan.enforce=false reverts to the pre-flip opt-in-off
   // shape) now that a count-mode replay over real preview (5,668 txs) and preprod (94,040 txs)
-  // found zero divergences. The follow/block path is unaffected: LedgerValidator's OWN field
-  // (used by the BlockValidator-constructed follow validator) still reads
-  // ScriptPurposePlan.enforcementConfigured() directly, unchanged (still opt-in off) — see
+  // found zero divergences. E2 (owner ruling 2026-10-14): the same property is the kill-switch of
+  // the node's enforcing block validator too (BlockValidator.scriptPlanEnforce, default-on), which
+  // raises the plan on the LedgerValidator of each leg it judges. A LedgerValidator nobody raises
+  // keeps its own field, ScriptPurposePlan.enforcementConfigured() (opt-in), and only counts — see
   // ScriptPurposePlan's class javadoc.
   private boolean scriptPlanEnforce = defaultScriptPlanEnforceAtAdmission();
 
