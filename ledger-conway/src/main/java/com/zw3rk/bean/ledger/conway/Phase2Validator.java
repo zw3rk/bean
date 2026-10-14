@@ -22,6 +22,7 @@ import com.zw3rk.bean.plutus.uplc.CostModel;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder;
 import com.zw3rk.bean.plutus.uplc.ExBudget;
+import com.zw3rk.bean.plutus.uplc.PlutusRules;
 import com.zw3rk.bean.plutus.uplc.UplcAst;
 import com.zw3rk.bean.plutus.uplc.UplcFlatDecoder;
 import java.lang.foreign.MemorySegment;
@@ -138,6 +139,11 @@ public final class Phase2Validator {
     long totalCpu = 0;
     long totalMem = 0;
     boolean allValid = true;
+    // The plutus release the generation runs, and the protocol version it reads its tables at: the
+    // decoder, the cost-model template and the machine get that version, the ScriptContext keeps
+    // the ledger's own.
+    PlutusRules rules = plutusRules(LeiosPrototype.active());
+    int plutusMajor = rules.protocolVersion(protocolMajor);
 
     for (int i = 0; i < redeemers.size(); i++) {
       WitnessSet.Redeemer redeemer = redeemers.get(i);
@@ -167,7 +173,7 @@ public final class Phase2Validator {
             UplcFlatDecoder.decode(
                 scriptFlat(script.cbor(), script.language()),
                 decodeLanguage(script.language()),
-                protocolMajor);
+                plutusMajor);
 
         // Build the ScriptContext and apply it under the language's calling convention
         // (V1/V2 spend = 3 args, mint/cert/reward = 2; V3 = 1). See ScriptContextBuilder.
@@ -192,8 +198,12 @@ public final class Phase2Validator {
         // language when the active pparams carry one; else fall back to the default variant-E model
         // (today's behaviour). The cost model → execution budget is consensus-critical, so a script
         // must be costed with exactly the model the deployed protocol version dictates (A4).
-        CostModel cost = costModelFor(script.language(), pparams, declared, protocolMajor);
-        CekMachine.EvalResult result = CekMachine.evaluateWithinBudget(applied, cost);
+        CostModel cost = costModelFor(script.language(), pparams, declared, plutusMajor);
+        CekMachine.EvalResult result =
+            CekMachine.evaluateWithinBudget(
+                applied,
+                cost,
+                new CekMachine.MachineParameters(rules, plutusMajor, program.version()));
         requireValidResult(script.language(), result.value());
         totalCpu += result.budget().cpu();
         totalMem += result.budget().memory();
@@ -317,6 +327,8 @@ public final class Phase2Validator {
     if (redeemers.isEmpty()) {
       return true; // no phase-2 scripts to run
     }
+    PlutusRules rules = plutusRules(LeiosPrototype.active()); // as evaluateScripts
+    int plutusMajor = rules.protocolVersion(protocolMajor);
     for (WitnessSet.Redeemer redeemer : redeemers) {
       WitnessSet.PlutusScript script = findScript(redeemer, tx, allScripts, utxo);
       if (script == null) {
@@ -327,7 +339,7 @@ public final class Phase2Validator {
             UplcFlatDecoder.decode(
                 scriptFlat(script.cbor(), script.language()),
                 decodeLanguage(script.language()),
-                protocolMajor);
+                plutusMajor);
         UplcAst.Term applied =
             ScriptContextBuilder.apply(
                 program,
@@ -342,15 +354,36 @@ public final class Phase2Validator {
         // more than its (historical) declared budget still evaluates to completion — and only a
         // genuine evaluation error (a real phase-2 failure) surfaces. Same deployed/PV-correct cost
         // model as the restricting path (the per-builtin costs are budget-mode-independent).
-        CostModel counting = costModelFor(script.language(), pparams, null, protocolMajor);
+        CostModel counting = costModelFor(script.language(), pparams, null, plutusMajor);
+        CekMachine.MachineParameters parameters =
+            new CekMachine.MachineParameters(rules, plutusMajor, program.version());
         // Upstream's evaluateScriptCounting runs the same result check as the restricting mode.
         requireValidResult(
-            script.language(), CekMachine.evaluateWithinBudget(applied, counting).value());
+            script.language(),
+            CekMachine.evaluateWithinBudget(applied, counting, parameters).value());
       } catch (RuntimeException e) {
         return false; // a real evaluation error (NOT a budget overrun — counting never overruns)
       }
     }
     return true;
+  }
+
+  /**
+   * The plutus release whose rules phase 2 follows under the Leios prototype {@code generation}:
+   * plutus 1.71.0.0 from rc-2026w41 on, plutus 1.68.0.0 before (the live testnet, and every process
+   * that arms no later generation). cardano-ledger hands plutus its own protocol version unchanged
+   * ({@code a8202cd7f3} {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Language.hs:565-577}; {@code :520-532} in
+   * the relays' tree; the same at {@code d93c6546} and {@code 505fa722}), so which rules hold at
+   * protocol version 12 is the linked release's: {@code 505fa722} requires plutus-ledger-api 1.71
+   * ({@code eras/dijkstra/impl/cardano-ledger-dijkstra.cabal:219}), while {@code d93c6546}'s CHaP
+   * index-state ({@code cabal.project:48-50}, 2026-09-02) predates 1.71. The generation, never the
+   * protocol version alone, selects them.
+   */
+  static PlutusRules plutusRules(LeiosPrototype generation) {
+    return generation.atLeast(LeiosPrototype.W41)
+        ? PlutusRules.DIJKSTRA_1_71
+        : PlutusRules.LEGACY_1_68;
   }
 
   /**

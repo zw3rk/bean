@@ -204,6 +204,42 @@ public final class CekMachine {
    */
   public record EvalResult(CekValue value, ExBudget budget) {}
 
+  /**
+   * What an evaluation runs under besides its cost model: the plutus release whose rules apply, the
+   * protocol version that release reads its tables at, and the Plutus Core version the program
+   * declares. They are upstream's inputs to the machine parameters: plutus 1.71.0.0 ({@code
+   * 261766ad}) builds those as {@code toMachineParameters pv plcVersion}, whose builtin caser is
+   * {@code defaultCaserBuiltinFor pv plcVersion} ({@code PlutusLedgerApi/Common/Eval.hs:133-148});
+   * plutus 1.68.0.0 ({@code 0768946c}) as {@code toMachineParameters pv} ({@code Eval.hs:127-134}).
+   *
+   * <p>They reach the machine's one protocol-dependent decision, {@code case} on a builtin constant
+   * ({@link #handleReturn}). That decision is still keyed on the cost model's semantics variant,
+   * which agrees with the protocol version for every deployed cost model ({@link
+   * #caseOnConstantsAvailable}), so passing them changes no result; the rules 1.71 adds at protocol
+   * version 12 read them there.
+   *
+   * @param rules the plutus release whose rules apply
+   * @param protocolMajor the protocol version {@code rules} reads its tables at, as {@link
+   *     PlutusRules#protocolVersion} maps the ledger's; one the release has no row for is refused
+   * @param programVersion the Plutus Core version the program declares
+   */
+  public record MachineParameters(
+      PlutusRules rules, int protocolMajor, UplcAst.Version programVersion) {
+
+    public MachineParameters {
+      java.util.Objects.requireNonNull(rules, "rules");
+      java.util.Objects.requireNonNull(programVersion, "programVersion");
+      if (rules.protocolVersion(protocolMajor) != protocolMajor) {
+        throw new IllegalArgumentException(
+            rules
+                + " has no rules at protocol version "
+                + protocolMajor
+                + "; it reads its tables at "
+                + rules.protocolVersion(protocolMajor));
+      }
+    }
+  }
+
   // ── Evaluation ──────────────────────────────────────────────────────────
 
   /**
@@ -296,6 +332,30 @@ public final class CekMachine {
    * @throws CekException on evaluation error
    */
   public static EvalResult evaluateWithinBudget(UplcAst.Term term, CostModel cost) {
+    return runWithinBudget(term, cost, null);
+  }
+
+  /**
+   * As {@link #evaluateWithinBudget(UplcAst.Term, CostModel)}, under explicit machine {@code
+   * parameters}: the plutus release, the protocol version it reads its tables at and the program's
+   * Plutus Core version — the phase-2 path, which knows all three. The results are those of the
+   * two-argument form (see {@link MachineParameters}).
+   *
+   * @param term the UPLC term to evaluate (in de Bruijn form)
+   * @param cost a fresh restricting-mode cost model carrying the declared {@code exUnits} ceiling
+   * @param parameters the release, protocol version and Plutus Core version of the evaluation
+   * @return an {@link EvalResult} with the value and the actual spend
+   * @throws CostModel.BudgetExhausted if the spend exceeds the model's ceiling
+   * @throws CekException on evaluation error
+   */
+  public static EvalResult evaluateWithinBudget(
+      UplcAst.Term term, CostModel cost, MachineParameters parameters) {
+    return runWithinBudget(term, cost, java.util.Objects.requireNonNull(parameters, "parameters"));
+  }
+
+  /** The restricting-mode evaluation; {@code parameters} is {@code null} when none was given. */
+  private static EvalResult runWithinBudget(
+      UplcAst.Term term, CostModel cost, MachineParameters parameters) {
     // Run on a large fixed stack (DeepStack): the CEK loop is iterative, but several Data builtins
     // (serialiseData/equalsData via canonicalizeData/dataStructEquals) recurse over the Data tree,
     // whose depth is attacker-influenced (a ~16 KiB redeemer can encode a ~8 000-deep Data, which
@@ -307,7 +367,7 @@ public final class CekMachine {
         "uplc-eval",
         () -> {
           cost.chargeStartup(); // one-time CEK startup cost (may already exceed a tiny limit)
-          CekValue val = evaluate(term, CekEnvironment.EMPTY, cost);
+          CekValue val = evaluate(term, CekEnvironment.EMPTY, cost, parameters);
           return new EvalResult(val, cost.total());
         });
   }
@@ -323,7 +383,16 @@ public final class CekMachine {
    * @throws CekException on error
    */
   static CekValue evaluate(UplcAst.Term term, CekEnvironment initialEnv, CostModel costModel) {
-    return run(new CekState.Computing(term, initialEnv), new ArrayList<>(), costModel);
+    return evaluate(term, initialEnv, costModel, null);
+  }
+
+  /** As above, under the machine {@code parameters} ({@code null} when none were given). */
+  private static CekValue evaluate(
+      UplcAst.Term term,
+      CekEnvironment initialEnv,
+      CostModel costModel,
+      MachineParameters parameters) {
+    return run(new CekState.Computing(term, initialEnv), new ArrayList<>(), costModel, parameters);
   }
 
   /**
@@ -333,9 +402,10 @@ public final class CekMachine {
    * duplicated drift-prone evaluator, and (since AR2-06 removed the {@code forceToConst} re-entry)
    * no native recursion: every continuation lives on the heap-allocated {@code stack}.
    */
-  private static CekValue run(CekState state, List<CekFrame> stack, CostModel costModel) {
+  private static CekValue run(
+      CekState state, List<CekFrame> stack, CostModel costModel, MachineParameters parameters) {
     while (true) {
-      state = step(state, stack, costModel);
+      state = step(state, stack, costModel, parameters);
       if (state instanceof CekState.Halted(var result)) {
         // Fail-closed backstop. Since P-FORCE this is unreachable: handleReturn's Force case
         // refuses a force unless the builtin still expects one, and applyFunToArg refuses an
@@ -370,7 +440,8 @@ public final class CekMachine {
    * Perform a single CEK transition: interpret the current {@code state} against the continuation
    * {@code stack}. The only place UPLC terms are interpreted.
    */
-  private static CekState step(CekState state, List<CekFrame> stack, CostModel costModel) {
+  private static CekState step(
+      CekState state, List<CekFrame> stack, CostModel costModel, MachineParameters parameters) {
     return switch (state) {
       case CekState.Computing(UplcAst.Term t, CekEnvironment env) -> {
         if (costModel != null) {
@@ -433,16 +504,30 @@ public final class CekMachine {
           yield new CekState.Halted(value);
         }
         var frame = stack.removeLast();
-        yield handleReturn(value, frame, stack, costModel);
+        yield handleReturn(value, frame, stack, costModel, parameters);
       }
 
       case CekState.Halted _, CekState.Error _ -> state;
     };
   }
 
-  /** Handle a value being returned against the top-of-stack frame. */
+  /** Handle a value being returned against the top-of-stack frame, with no machine parameters. */
   static CekState handleReturn(
       CekValue value, CekFrame frame, List<CekFrame> stack, CostModel costModel) {
+    return handleReturn(value, frame, stack, costModel, null);
+  }
+
+  /**
+   * Handle a value being returned against the top-of-stack frame, under the machine {@code
+   * parameters} ({@code null} when none were given). They reach the {@code case} on a builtin
+   * constant below, the decision upstream's caser makes from them ({@link MachineParameters}).
+   */
+  static CekState handleReturn(
+      CekValue value,
+      CekFrame frame,
+      List<CekFrame> stack,
+      CostModel costModel,
+      MachineParameters parameters) {
     return switch (frame) {
       case CekFrame.ApplyFun(CekEnvironment env, UplcAst.Term arg) -> {
         stack.add(new CekFrame.ApplyArg(env, value));
@@ -874,12 +959,15 @@ public final class CekMachine {
    * {@code ?cekCaserBuiltin} being {@code CaserBuiltin caseBuiltin} rather than
    * {@code unavailableCaserBuiltin} (P-CASECONST).
    *
-   * <p>Upstream keys it on the protocol version, which bean does not carry into the machine; but it
-   * threads the builtin-semantics variant, and upstream's two PV thresholds coincide exactly.
-   * {@code PlutusLedgerApi.V{1,2}.EvaluationContext} takes variant D at {@code pv >= vanRossemPV}
-   * (A below Chang, B between) and {@code V3} takes variant E at {@code pv >= vanRossemPV} (C
-   * below) — while the caser is installed at precisely {@code pv >= vanRossemPV} for all three
-   * languages. So "caser available" ⟺ "variant is D or E", with no protocol-version plumbing.
+   * <p>Upstream keys it on the protocol version; bean keys it on the builtin-semantics variant, and
+   * upstream's two PV thresholds coincide exactly. {@code PlutusLedgerApi.V{1,2}.EvaluationContext}
+   * takes variant D at {@code pv >= vanRossemPV} (A below Chang, B between) and {@code V3} takes
+   * variant E at {@code pv >= vanRossemPV} (C below) — while the caser is installed at precisely
+   * {@code pv >= vanRossemPV} for all three languages. So "caser available" ⟺ "variant is D or E"
+   * for every model folded from a deployed vector at its protocol version. The phase-2 path now
+   * also hands the machine the protocol version ({@link MachineParameters}); the decision stays on
+   * the variant so that an evaluation without a deployed model (the variant-E default) keeps its
+   * verdict.
    *
    * <p>A {@code null} cost model is the bare conformance / diagnostics path and defaults to variant
    * E, exactly as {@link #applyBuiltin}'s variant-sensitive denotations do.

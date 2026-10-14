@@ -237,8 +237,13 @@ public final class CostModelFromFlat {
 
     /**
      * The builtin-semantics-variant template a {@code language} script uses at protocol-major
-     * version {@code protocolMajor} — mirrors upstream {@code toSemVar}. PlutusV3 is variant E
-     * regardless; V1/V2 step A→B→D at the Chang (9) and vanRossem (11) boundaries.
+     * version {@code protocolMajor} — mirrors upstream {@code toSemVar}. PlutusV3 steps C→E and
+     * V1/V2 step A→B→D at the Chang (9) and vanRossem (11) boundaries.
+     *
+     * <p>{@code protocolMajor} is the protocol version the plutus release reads its tables at
+     * ({@link PlutusRules#protocolVersion}), not necessarily the ledger's: the phase-2 path maps
+     * the ledger's through the release the generation runs, so a rule that only a later release has
+     * at a protocol version is never selected by that protocol version alone.
      */
     public static CostModelTemplate forLanguageAndProtocol(
         CostModelParamOrder.PlutusLanguage language, int protocolMajor) {

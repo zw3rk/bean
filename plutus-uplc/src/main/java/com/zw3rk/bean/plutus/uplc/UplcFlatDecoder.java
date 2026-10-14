@@ -77,7 +77,10 @@ public final class UplcFlatDecoder {
    * @param bytes the flat-encoded program bytes
    * @param language the script's Plutus ledger language, or {@code null} to skip the gate (the
    *     ungated tooling behaviour of {@link #decode(byte[])})
-   * @param protocolMajor the major protocol version the script is being validated under
+   * @param protocolMajor the major protocol version the script is being validated under, as the
+   *     plutus release reads its tables at it ({@link PlutusRules#protocolVersion} of the
+   *     ledger's): the builtin, Plutus Core version and decode-bound tables are read at this
+   *     version
    * @return the decoded AST program (names are de Bruijn indices)
    */
   public static UplcAst.Program decode(
