@@ -88,14 +88,15 @@ public final class LedgerState implements RewardAccountView {
 
   /**
    * Each registered stake credential → the <b>actual deposit it paid</b> at registration (the
-   * explicit {@code coin} carried by its Conway {@code reg_cert}/{@code reg_deleg_cert}). This is
-   * the byte-exact source for the N2C {@code GetStakeDelegDeposits} (22) reply: cardano-ledger's
-   * {@code lookupDepositDState} returns the deposit recorded at registration, which can differ from
-   * the current {@code keyDeposit} pparam after a governance change. A credential absent here (a
-   * deprecated tag-0 registration, or one seeded from the bootstrap snapshot whose cert bean never
-   * folded) falls back, at query time, to the current {@code keyDeposit} (exact while unchanged
-   * since registration — the common case). De-registration removes the entry; the per-block undo
-   * restores it on a reorg.
+   * explicit {@code coin} carried by its Conway {@code reg_cert}/{@code reg_deleg_cert}, or, X38,
+   * the {@link #keyDeposit} in force at a deprecated tag-0 registration). This is the byte-exact
+   * source for the N2C {@code GetStakeDelegDeposits} (22) reply: cardano-ledger's {@code
+   * lookupDepositDState} returns the deposit recorded at registration, which can differ from the
+   * current {@code keyDeposit} pparam after a governance change. A credential absent here (a tag-0
+   * registration folded while {@link #keyDeposit} was unknown, or one seeded from the bootstrap
+   * snapshot whose cert bean never folded) falls back, at query time, to the current {@code
+   * keyDeposit} (exact while unchanged since registration). De-registration removes the entry; the
+   * per-block undo restores it on a reorg.
    */
   private final Map<Credential, Long> stakeDeposits = new HashMap<>();
 
@@ -309,6 +310,23 @@ public final class LedgerState implements RewardAccountView {
   private long poolDeposit = -1;
 
   /**
+   * X38: the {@code keyDeposit} protocol parameter in force (Conway update key 5), the amount a
+   * stake registration stores in its account. Upstream stores {@code ppKeyDeposit} at every
+   * registration, whether or not the certificate carries a coin (cardano-ledger {@code a8202cd7f3},
+   * {@code Conway/Rules/Deleg.hs:236-242, :296-304}; {@code Shelley/Rules/Deleg.hs:305-308}), and a
+   * later deregistration refunds what was stored ({@code Shelley/TxCert.hs:633-660}). A deprecated
+   * tag-0 registration carries no coin, so {@link #applyStakeCerts} records this value for it.
+   *
+   * <p>{@code -1} until {@link #seedKeyDeposit}. While it is not positive σ records nothing at a
+   * tag-0 registration, and the refund falls back to the parameter of the day, as before X38 (the
+   * {@link #rememberPoolDeposit} posture: an unset parameter on a tool or test path is no evidence
+   * of what an account deposited). An enacted change is followed at its boundary ({@link
+   * #applyEnactedParameterUpdates}), and the value travels in the {@link Snapshot} (checkpoint
+   * v13), so a resumed σ records what the live one does.
+   */
+  private long keyDeposit = -1;
+
+  /**
    * Per-pool registration deposit (pool id hex → lovelace). Seeded from {@code spsDeposit} when the
    * snapshot's {@code StakePoolState} carries it, and recorded at the first registration of a pool
    * that has none. Absent at reap time, the refund is {@link #poolDeposit}. A re-registration does
@@ -516,11 +534,12 @@ public final class LedgerState implements RewardAccountView {
    * </ul>
    *
    * <p>Each per-certificate effect is unchanged from before — only the order is now honoured.
-   * Registrations record the explicit Conway deposit (a tag-0 registration carries none, so the
-   * query falls back to {@code keyDeposit}); a (re-)registration cancels any pending pool
-   * retirement; a de-registration drops the credential's delegation and refunded deposit. Pool
-   * retirements are recorded by id and take effect only at the epoch boundary ({@link
-   * #reapRetiredPools}). MIR is a pre-Conway effect (tag 6), always empty on the live Conway path.
+   * Registrations record the explicit Conway deposit (X38: a tag-0 registration carries none and
+   * records the {@link #keyDeposit} in force, or nothing while that is unknown, when the query
+   * falls back to {@code keyDeposit}); a (re-)registration cancels any pending pool retirement; a
+   * de-registration drops the credential's delegation and refunded deposit. Pool retirements are
+   * recorded by id and take effect only at the epoch boundary ({@link #reapRetiredPools}). MIR is a
+   * pre-Conway effect (tag 6), always empty on the live Conway path.
    */
   public void applyStakeCerts(StakeDelegationCerts.TxStakeCerts certs) {
     // N4: taken before the deposit record below folds this transaction's reg_drep / unreg_drep.
@@ -529,9 +548,13 @@ public final class LedgerState implements RewardAccountView {
       switch (cert) {
         case StakeDelegationCerts.StakeRegistration reg -> {
           addRegistered(reg.cred());
-          // The actual deposit this registration paid (Conway reg certs carry it explicitly); a
-          // tag-0 registration carries none, so the query falls back to keyDeposit.
-          reg.deposit().ifPresent(d -> putStakeDeposit(reg.cred(), d));
+          // The deposit the account stores. A Conway reg cert carries it (DELEG requires it to be
+          // ppKeyDeposit); X38: a tag-0 registration carries none, and upstream stores
+          // ppKeyDeposit for it too (a8202cd7f3 Conway/Rules/Deleg.hs:236-242), so the parameter
+          // in force is recorded. With that parameter unknown nothing is recorded, and the refund
+          // falls back to the parameter of the day.
+          OptionalLong deposit = reg.deposit().isPresent() ? reg.deposit() : keyDepositInForce();
+          deposit.ifPresent(d -> putStakeDeposit(reg.cred(), d));
         }
         case StakeDelegationCerts.PoolDelegation d -> putDelegation(d.staker(), d.poolId());
         case StakeDelegationCerts.PoolRegistration p -> {
@@ -983,6 +1006,11 @@ public final class LedgerState implements RewardAccountView {
         });
     registeredStake.remove(c);
     bumpAccountsVersion(); // a de-registered account makes any held withdrawal on it "missing"
+  }
+
+  /** X38: the {@link #keyDeposit} a tag-0 registration records, empty while it is not known. */
+  private OptionalLong keyDepositInForce() {
+    return keyDeposit > 0 ? OptionalLong.of(keyDeposit) : OptionalLong.empty();
   }
 
   /** Record {@code c}'s actual registration deposit (recording the prior value for undo). */
@@ -1967,11 +1995,12 @@ public final class LedgerState implements RewardAccountView {
 
   /**
    * The <b>actual deposit</b> {@code staker} paid at registration (the explicit {@code coin} of its
-   * Conway {@code reg_cert}/{@code reg_deleg_cert}), if bean folded that cert. Empty for a
-   * credential registered via the deprecated tag-0 cert (no deposit field), or one seeded from the
-   * bootstrap snapshot (whose registration predates the followed blocks) — the N2C {@code
-   * GetStakeDelegDeposits} reply then falls back to the current {@code keyDeposit} pparam. Feeds
-   * the byte-exact deposit per credential cardano-ledger's {@code lookupDepositDState} returns.
+   * Conway {@code reg_cert}/{@code reg_deleg_cert}, or the {@link #keyDeposit} in force at its
+   * tag-0 registration, X38), if bean folded that cert, else the bootstrap snapshot's record. Empty
+   * for a tag-0 registration folded while {@link #keyDeposit} was unknown, or a bootstrap
+   * credential the snapshot seed did not name — the N2C {@code GetStakeDelegDeposits} reply then
+   * falls back to the current {@code keyDeposit} pparam. Feeds the byte-exact deposit per
+   * credential cardano-ledger's {@code lookupDepositDState} returns.
    */
   public Optional<Long> stakeDepositOf(Credential staker) {
     Long folded = stakeDeposits.get(staker);
@@ -2384,6 +2413,23 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * X38: seed the {@code keyDeposit} parameter in force (the snapshot's or the provider's current
+   * pparams), which a tag-0 registration records from now on ({@link #keyDeposit}). Seeding is
+   * pre-block, like {@link #seedPoolDeposit}, so it is not journaled.
+   */
+  public void seedKeyDeposit(long deposit) {
+    this.keyDeposit = deposit;
+  }
+
+  /**
+   * The {@code keyDeposit} parameter σ records at a tag-0 registration, or {@code -1} if unknown.
+   * Captured in the {@link Snapshot}.
+   */
+  public long keyDeposit() {
+    return keyDeposit;
+  }
+
+  /**
    * Seed per-pool {@code spsDeposit} values ({@link SnapshotLoader#loadPoolDeposits}). A pool
    * absent from this map is refunded {@link #poolDeposit} at POOLREAP. Seeding is pre-block, like
    * {@link #seedPoolDeposit}, so it is not journaled. Does not replace an entry already recorded.
@@ -2607,9 +2653,16 @@ public final class LedgerState implements RewardAccountView {
    * Staging an unchanged set is a no-op, so this and the one-shot or {@code
    * -Dcardano.bean.ratify.enact} sinks, which stage the same values from the served array, agree.
    *
+   * <p>X38, {@code keyDeposit} (update key 5, {@code conway.cddl:667}): the amount a stake
+   * registration stores is the LEDGER environment's {@code ppKeyDeposit} ({@code
+   * Conway/Rules/Deleg.hs:202, :242, :304}), so a tag-0 registration from {@code epochInForce} on
+   * records the enacted value ({@link #keyDeposit}).
+   *
    * <p>Journaled on the open block frame (the boundary tick's), so a rollback across the boundary
-   * restores the previous lifetime and unstages the parameters. An update this cannot decode is
-   * skipped and logged; σ keeps the values it has.
+   * restores the previous lifetime, key deposit and unstages the parameters. An update this cannot
+   * decode is skipped and logged; σ keeps the values it has, except the key deposit: that update
+   * may have changed it, so σ forgets it and records nothing at a tag-0 registration rather than a
+   * value it cannot vouch for.
    */
   public void applyEnactedParameterUpdates(long epochInForce, List<byte[]> updates) {
     if (updates == null) {
@@ -2626,11 +2679,13 @@ public final class LedgerState implements RewardAccountView {
             System.Logger.Level.WARNING,
             "WS58: an update enacted for epoch "
                 + epochInForce
-                + " does not decode; σ keeps its parameters: "
+                + " does not decode; σ keeps its parameters but forgets the key deposit: "
                 + unreadable);
+        adoptKeyDeposit(-1L);
         continue;
       }
       fields.govActionLifetime().ifPresent(this::adoptGovActionLifetime);
+      fields.keyDeposit().ifPresent(this::adoptKeyDeposit);
       if (staged != null && fields.touchesRewardParams()) {
         staged = fields.overlay(staged);
         rewardParamsChanged = true;
@@ -2648,6 +2703,15 @@ public final class LedgerState implements RewardAccountView {
     long prior = govActionLifetime;
     recordUndoOnNewestFrame(() -> govActionLifetime = prior);
     govActionLifetime = lifetime;
+  }
+
+  private void adoptKeyDeposit(long deposit) {
+    if (deposit == keyDeposit) {
+      return;
+    }
+    long prior = keyDeposit;
+    recordUndoOnNewestFrame(() -> keyDeposit = prior);
+    keyDeposit = deposit;
   }
 
   /**
@@ -3893,10 +3957,11 @@ public final class LedgerState implements RewardAccountView {
    * GetStakePoolParams}/{@code GetPoolState} source <em>and</em> the pool a POOLREAP refund reads
    * its reward account from), the {@code poolDeposit} pparam (the POOLREAP refund amount — without
    * it a restored state crossing a retirement boundary reaps but refunds nothing, undercounting σ +
-   * treasury), and the gov-action-deposit return accumulator {@code proposalDeposits} + its {@code
-   * govActionLifetime} (an <em>evolving</em> set — proposals tabled/returned between boundaries —
-   * so it cannot be reconstructed by re-seeding; a boundary's {@code refundExpiredProposalDeposits}
-   * credits an expired proposal's deposit back to the σ reward half).
+   * treasury), the {@code keyDeposit} pparam a tag-0 registration records (X38), and the
+   * gov-action-deposit return accumulator {@code proposalDeposits} + its {@code govActionLifetime}
+   * (an <em>evolving</em> set — proposals tabled/returned between boundaries — so it cannot be
+   * reconstructed by re-seeding; a boundary's {@code refundExpiredProposalDeposits} credits an
+   * expired proposal's deposit back to the σ reward half).
    *
    * <p><b>What is excluded (deliberately):</b>
    *
@@ -3982,7 +4047,72 @@ public final class LedgerState implements RewardAccountView {
       // POOLREAP (v12): pool id hex → the spsDeposit this pool locked. Empty before v12, and
       // whenever the snapshot's StakePoolState did not carry a deposit uint. The reap then uses
       // poolDeposit. Not CertState.poolDeposits, which the projection fills with zeros.
-      Map<String, Long> poolDeposits) {
+      Map<String, Long> poolDeposits,
+      // X38 (v13): the keyDeposit parameter a tag-0 registration records. -1 (unknown) in every
+      // checkpoint written before v13: a resumed σ then records nothing at a tag-0 registration
+      // and the refund falls back to the parameter of the day, the pre-bump behaviour.
+      long keyDeposit) {
+
+    /**
+     * Without the key deposit — the v12 shape. Kept so every construction site written for it still
+     * means the same thing: the parameter is unknown.
+     */
+    public Snapshot(
+        Optional<Snapshots> snapshots,
+        Map<Credential, Long> rewardBalances,
+        Optional<Pots> pots,
+        Optional<RewardParams> rewardParams,
+        Map<String, PoolParameters> poolParams,
+        Map<String, byte[]> registeredPools,
+        Map<Credential, byte[]> delegations,
+        Set<Credential> registeredStake,
+        Map<String, Long> blocksThisEpoch,
+        Map<String, Long> blocksPrevEpoch,
+        Map<String, Long> pendingRetirements,
+        Map<Credential, Long> stakeDeposits,
+        Map<Credential, Long> bootstrapStakeDeposits,
+        Map<String, PoolParameters> currentPoolParams,
+        long poolDeposit,
+        long govActionLifetime,
+        Map<Governance.GovActionId, ProposalDeposit> proposalDeposits,
+        Map<String, LeiosKeyState> poolLeiosKeys,
+        long pendingTreasuryDonation,
+        OptionalLong rewardFeeSnapshot,
+        Map<Long, RewardParams> stagedRewardParams,
+        Map<Credential, Long> drepDeposits,
+        Map<String, List<Long>> poolRegistrationEpochs,
+        Map<Credential, Set<Credential>> drepDelegators,
+        Map<String, FutureStakePool> futureStakePools,
+        Map<String, Long> poolDeposits) {
+      this(
+          snapshots,
+          rewardBalances,
+          pots,
+          rewardParams,
+          poolParams,
+          registeredPools,
+          delegations,
+          registeredStake,
+          blocksThisEpoch,
+          blocksPrevEpoch,
+          pendingRetirements,
+          stakeDeposits,
+          bootstrapStakeDeposits,
+          currentPoolParams,
+          poolDeposit,
+          govActionLifetime,
+          proposalDeposits,
+          poolLeiosKeys,
+          pendingTreasuryDonation,
+          rewardFeeSnapshot,
+          stagedRewardParams,
+          drepDeposits,
+          poolRegistrationEpochs,
+          drepDelegators,
+          futureStakePools,
+          poolDeposits,
+          -1L);
+    }
 
     /**
      * Without the recorded DRep deposits — the v8 shape. Kept so every construction site written
@@ -4306,7 +4436,8 @@ public final class LedgerState implements RewardAccountView {
         registrationEpochsForSnapshot(),
         drepDelegatorsForSnapshot(),
         futureStakePools,
-        poolDeposits);
+        poolDeposits,
+        keyDeposit);
   }
 
   /** Pool id hex → ascending registration epochs, for {@link Snapshot#poolRegistrationEpochs()}. */
@@ -4395,6 +4526,9 @@ public final class LedgerState implements RewardAccountView {
     currentPoolParams.clear();
     currentPoolParams.putAll(snap.currentPoolParams());
     poolDeposit = snap.poolDeposit();
+    // v13 (X38). -1 from an older checkpoint: a tag-0 registration records nothing until the
+    // parameter is known again, the pre-bump behaviour.
+    keyDeposit = snap.keyDeposit();
     govActionLifetime = snap.govActionLifetime();
     proposalDeposits.clear();
     proposalDeposits.putAll(snap.proposalDeposits());

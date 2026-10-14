@@ -145,7 +145,21 @@ public final class LedgerAccountingProvider {
       ledger.seedPoolDeposit(
           SnapshotLoader.protocolParamsFromArray(this.rawProtocol).poolDeposit());
     }
+    seedLedgerKeyDeposit();
     ledger.enableJournal(configuration.maxRollbackDepth());
+  }
+
+  /**
+   * X38: the {@code keyDeposit} the ledger fold records at a tag-0 stake registration is the one of
+   * {@link #rawProtocol}, the parameters in force, and follows them wherever they change
+   * (boundaries, rollback). Without them it is unknown ({@code -1}), so the fold records nothing
+   * rather than a value a restored checkpoint carried from elsewhere.
+   */
+  private void seedLedgerKeyDeposit() {
+    ledger.seedKeyDeposit(
+        rawProtocol == null
+            ? -1L
+            : SnapshotLoader.protocolParamsFromArray(rawProtocol).keyDeposit());
   }
 
   /**
@@ -669,6 +683,7 @@ public final class LedgerAccountingProvider {
             protocolComplete = preConwayBoundary.conwayReached();
             ledger.seedPoolDeposit(
                 SnapshotLoader.protocolParamsFromArray(rawProtocol).poolDeposit());
+            seedLedgerKeyDeposit();
           }
           if (preConwayBoundary.conwayReached()) {
             governanceState = governanceState.activateGenesis(completedEpoch + 1L);
@@ -744,6 +759,7 @@ public final class LedgerAccountingProvider {
           rawProtocol = governanceBoundary.candidateProtocol();
           protocolComplete = true;
           ledger.seedPoolDeposit(SnapshotLoader.protocolParamsFromArray(rawProtocol).poolDeposit());
+          seedLedgerKeyDeposit();
           // C24: the ledger half schedules each tabled action's deposit return from its own
           // govActionLifetime, and tracks no deposit at all while that is unseeded. A from-genesis
           // fold first learns the lifetime here, at the boundary that installs the Conway array;
@@ -1372,6 +1388,7 @@ public final class LedgerAccountingProvider {
     // fee pot and a rollback would silently move it (L-CKPT).
     undo.pots().ifPresent(p -> ledger.restorePots(p, undo.rewardFeeSnapshot()));
     ledger.seedPoolDeposit(undo.poolDeposit());
+    seedLedgerKeyDeposit(); // from the rawProtocol restored above
     ledger.seedGovActionLifetime(undo.govActionLifetime());
     if (preConwayState != null && undo.preConwaySnapshot() != null) {
       preConwayState.restore(undo.preConwaySnapshot());

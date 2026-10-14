@@ -31,22 +31,28 @@ import java.util.OptionalLong;
  * eras/conway/impl/cddl/data/conway.cddl:661-696}): {@code 8} {@code n_opt} ({@code uint}), {@code
  * 9} pool pledge influence ({@code nonnegative_interval}), {@code 10} expansion rate and {@code 11}
  * treasury growth rate ({@code unit_interval}), all tag-30 rationals; {@code 29} is {@code
- * govActionLifetime}, an {@code epoch_interval}. Every other key is typed and ignored. An enacted
- * update has already passed the proposal decoder and RATIFY, so a map this cannot read is reported
- * to the caller, which keeps the values it has.
+ * govActionLifetime}, an {@code epoch_interval}; {@code 5} is {@code keyDeposit}, a {@code coin}
+ * ({@code conway.cddl:667}; X38). Every other key is typed and ignored. An enacted update has
+ * already passed the proposal decoder and RATIFY, so a map this cannot read is reported to the
+ * caller, which keeps the values it has.
  *
  * @param nOpt update key 8
  * @param a0 update key 9
  * @param rho update key 10
  * @param tau update key 11
  * @param govActionLifetime update key 29
+ * @param keyDeposit update key 5, the raw 64 bits of the coin
  */
 public record EnactedParamUpdate(
     OptionalLong nOpt,
     Optional<Ratio> a0,
     Optional<Ratio> rho,
     Optional<Ratio> tau,
-    OptionalLong govActionLifetime) {
+    OptionalLong govActionLifetime,
+    OptionalLong keyDeposit) {
+
+  /** CDDL key 5: {@code coin ; key deposit}. */
+  static final int KEY_DEPOSIT_KEY = 5;
 
   static final int N_OPT_KEY = 8;
   static final int A0_KEY = 9;
@@ -55,6 +61,16 @@ public record EnactedParamUpdate(
 
   /** CDDL key 29: {@code epoch_interval ; governance action validity period}. */
   static final int GOV_ACTION_LIFETIME_KEY = 29;
+
+  /** Without the key deposit — the shape before X38: an update that does not set key 5. */
+  public EnactedParamUpdate(
+      OptionalLong nOpt,
+      Optional<Ratio> a0,
+      Optional<Ratio> rho,
+      Optional<Ratio> tau,
+      OptionalLong govActionLifetime) {
+    this(nOpt, a0, rho, tau, govActionLifetime, OptionalLong.empty());
+  }
 
   /** Whether this update sets any of the reward-formula parameters. */
   public boolean touchesRewardParams() {
@@ -92,7 +108,8 @@ public record EnactedParamUpdate(
     CborReader r = new CborReader(MemorySegment.ofArray(protocolParamUpdate));
     Collector fields = new Collector();
     PParamUpdateGrammar.read(r, PParamUpdateGrammar.Rules.STORED, fields);
-    return new EnactedParamUpdate(fields.nOpt, fields.a0, fields.rho, fields.tau, fields.lifetime);
+    return new EnactedParamUpdate(
+        fields.nOpt, fields.a0, fields.rho, fields.tau, fields.lifetime, fields.keyDeposit);
   }
 
   /** Keeps the σ keys the typed reader reports. */
@@ -102,6 +119,7 @@ public record EnactedParamUpdate(
     Optional<Ratio> rho = Optional.empty();
     Optional<Ratio> tau = Optional.empty();
     OptionalLong lifetime = OptionalLong.empty();
+    OptionalLong keyDeposit = OptionalLong.empty();
 
     @Override
     public void word(long key, long value) {
@@ -109,6 +127,8 @@ public record EnactedParamUpdate(
         nOpt = OptionalLong.of(value);
       } else if (key == GOV_ACTION_LIFETIME_KEY) {
         lifetime = OptionalLong.of(value);
+      } else if (key == KEY_DEPOSIT_KEY) {
+        keyDeposit = OptionalLong.of(value);
       }
     }
 

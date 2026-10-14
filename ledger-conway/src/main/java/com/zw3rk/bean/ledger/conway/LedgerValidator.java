@@ -5023,9 +5023,10 @@ public final class LedgerValidator implements AdmissionRules {
    * <p>A15: an account the state holds as registered without naming its deposit ({@link
    * CertState#DEPOSIT_UNKNOWN}) is judged. Upstream records {@code ppKeyDeposit} at every
    * registration ({@code Conway/Rules/Deleg.hs:242, :304}; {@code Shelley/Rules/Deleg.hs:307-308}),
-   * so the account holds one; bean's fold keeps only a coin the certificate carries. Its refund is
-   * priced at the {@code keyDeposit} parameter, the same reading {@link
-   * #shelleyDeregistrationRefunds} takes on the chain-valid arm.
+   * so the account holds one. bean's fold records it too (X38: the {@code keyDeposit} in force at a
+   * tag-0 registration), but a state can still lack it (a fold that did not know the parameter, a
+   * point-in-time reconstruction). Its refund is then priced at the {@code keyDeposit} parameter,
+   * the same reading {@link #shelleyDeregistrationRefunds} takes on the chain-valid arm.
    */
   private boolean requirePricedValueConservation(Transaction tx) {
     requireAssetConservation(tx);
@@ -5061,8 +5062,9 @@ public final class LedgerValidator implements AdmissionRules {
           } else if (certState == null) {
             return false; // whether the account exists, and what it deposited, is unknown
           } else if (certState.isStakeRegistered(u.stake())) {
-            // A15: a registered account whose deposit the state cannot name (a registration
-            // folded without its coin) deposited the keyDeposit of its day. It is priced at
+            // A15: a registered account whose deposit the state cannot name (a tag-0 registration
+            // folded while σ did not know the parameter, X38) deposited the keyDeposit of its day.
+            // It is priced at
             // today's, as the chain-valid arm prices it (shelleyDeregistrationRefunds): exact
             // while the parameter has not changed since. Returning unjudged here left the whole
             // comparison out, so the transaction's coins did not have to balance.

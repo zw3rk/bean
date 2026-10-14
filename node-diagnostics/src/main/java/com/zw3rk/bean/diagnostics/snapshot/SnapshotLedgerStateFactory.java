@@ -229,6 +229,10 @@ public final class SnapshotLedgerStateFactory {
       ls.seedLiveFeePot(SnapshotLoader.loadUtxosFees(snapshotStateBytes));
       ls.seedRewardParams(SnapshotLoader.loadRewardParams(snapshotStateBytes));
       ls.seedPoolDeposit(SnapshotLoader.loadProtocolParams(snapshotStateBytes).poolDeposit());
+      // X38: the keyDeposit in force at the snapshot point, which a tag-0 registration records as
+      // its account's deposit from here on (σ follows an enacted change, and the checkpoint keeps
+      // it). Not on a checkpoint resume: that state carries its own.
+      ls.seedKeyDeposit(SnapshotLoader.loadProtocolParams(snapshotStateBytes).keyDeposit());
       // spsDeposit, when this era's StakePoolState carries the uint. Absent → poolDeposit at reap.
       ls.seedPoolDeposits(SnapshotLoader.loadPoolDeposits(snapshotStateBytes));
       // A retirement certified before the snapshot is not in the replayed blocks. POOLREAP refunds
