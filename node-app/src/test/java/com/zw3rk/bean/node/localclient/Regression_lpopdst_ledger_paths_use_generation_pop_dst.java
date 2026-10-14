@@ -186,7 +186,11 @@ final class Regression_lpopdst_ledger_paths_use_generation_pop_dst {
             .writeBool(true)
             .writeNull()
             .toByteArray();
-    return new Mempool(utxo, null, -1, 1 << 20).admit(standalone, true);
+    // At protocol major 12: below decoder version 12 a tag-19 certificate does not decode (X23),
+    // so the mempool reads one, and runs its rule, only at a Dijkstra tip.
+    Mempool mempool = new Mempool(utxo, null, -1, 1 << 20);
+    mempool.setProtocolMajor(12);
+    return mempool.admit(standalone, true);
   }
 
   /** {@code {0: inputs, 1: outputs, 2: fee, 4: [[19, pool, bls_pubkey, pop]]}}. */

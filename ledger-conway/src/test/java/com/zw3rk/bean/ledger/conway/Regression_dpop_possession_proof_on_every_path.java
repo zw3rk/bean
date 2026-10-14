@@ -89,13 +89,21 @@ final class Regression_dpop_possession_proof_on_every_path {
   void theMempoolRejectsAnInvalidProof() {
     // The Mempool builds its own LedgerValidator: only the process-wide seam can reach it.
     LeiosKeyRegistrationRule.install(ONLY_GOOD);
-    Mempool.Result bad = new Mempool(utxo(), null, -1, 1 << 20).admit(standalone(BAD_POP), true);
+    Mempool.Result bad = mempoolAtADijkstraTip().admit(standalone(BAD_POP), true);
     Mempool.Rejected rejected = assertInstanceOf(Mempool.Rejected.class, bad);
-    assertTrue(
-        rejected.reason().contains("BlsKeyPossessionProofInvalidPOOL"), rejected.reason());
+    assertTrue(rejected.reason().contains("BlsKeyPossessionProofInvalidPOOL"), rejected.reason());
     assertInstanceOf(
-        Mempool.Accepted.class,
-        new Mempool(utxo(), null, -1, 1 << 20).admit(standalone(GOOD_POP), true));
+        Mempool.Accepted.class, mempoolAtADijkstraTip().admit(standalone(GOOD_POP), true));
+  }
+
+  /**
+   * A mempool at protocol major 12. Below decoder version 12 a tag-19 certificate does not decode
+   * (X23), so the mempool reads one, and runs its rule, only at a Dijkstra tip.
+   */
+  private static Mempool mempoolAtADijkstraTip() {
+    Mempool mempool = new Mempool(utxo(), null, -1, 1 << 20);
+    mempool.setProtocolMajor(12);
+    return mempool;
   }
 
   @Test
