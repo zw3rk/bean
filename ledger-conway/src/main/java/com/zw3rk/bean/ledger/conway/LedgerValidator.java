@@ -1462,6 +1462,9 @@ public final class LedgerValidator implements AdmissionRules {
     requireInputs(tx); // BadInputsUTxO (spend∪ref) + InputSetEmptyUTxO
     requireNetwork(tx); // WrongNetwork (outputs + withdrawal reward accounts)
     requireOutputAddresses(tx, true); // L-NET-POINTER: the tightening is monitored
+    // C11: upstream does not decode a proposal whose return account is no account address, so the
+    // block is refused on the chain-invalid arm too, where no GOV rule runs.
+    requireProposalReturnAccounts(tx);
     requireBodyNetworkId(tx); // tx-body network id
     requireMinUtxo(tx); // BabbageOutputTooSmallUTxO
     // D-AUX: UTXOW's auxiliary-data binding. Unconditional, because UTXOW sits above UTXOS where
@@ -2944,6 +2947,8 @@ public final class LedgerValidator implements AdmissionRules {
    * GOV (stateless subset of the Conway GOV rule): for each governance proposal the tx submits,
    *
    * <ul>
+   *   <li>the deposit-return reward account must be an account address, which upstream's decoder
+   *       requires before any rule runs, see {@link #requireProposalReturnAccounts};
    *   <li>a {@code HardForkInitiation} must propose the successor of the version it follows ({@code
    *       ProposalCantFollow}) — judged when the enacted version and hard-fork root are known, see
    *       {@link #requireHardForkSuccessor};
@@ -2971,6 +2976,7 @@ public final class LedgerValidator implements AdmissionRules {
     if (tx.governanceProposals().isEmpty()) {
       return;
     }
+    requireProposalReturnAccounts(tx); // C11: what the decoder refuses, ahead of every rule
     CertState afterCertificates = certStateAfterCertificates(tx);
     if (certStateRequired && afterCertificates == null) {
       throw new ValidationException(
@@ -3071,6 +3077,40 @@ public final class LedgerValidator implements AdmissionRules {
             }
           }
         }
+      }
+    }
+  }
+
+  /**
+   * C11: the deposit-return account of every proposal the transaction tables must be an account
+   * address, exactly 29 bytes with header {@code e0}, {@code e1}, {@code f0} or {@code f1} ({@link
+   * Addresses#isAccountAddress}).
+   *
+   * <p>Upstream has no rule for this because it cannot hold anything else: {@code pProcReturnAddr}
+   * is an {@code AccountAddress} (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:535-540}) and its decoder
+   * fails on any other bytes ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:913-916, :930-932, :938-955}), so the
+   * transaction does not decode, whatever its {@code is_valid} flag. The relays' {@code
+   * cardano-ledger-conway-1.22.1.0} decodes it the same way ({@code Procedures.hs:487-492}, {@code
+   * Address.hs:906-909, :923-925, :931-948}).
+   *
+   * <p>bean keeps the account as the bytes it read, and every later step skipped the ones that name
+   * no credential: the registration rule had nothing to look up, value conservation still priced
+   * the deposit, and the fold tracks a refund only for an account {@link
+   * Addresses#rewardAccountCredential} can read. Such a deposit left the UTxO and reached no
+   * account and no pot. Judged without an expected network too: the shape is the decoder's.
+   */
+  private void requireProposalReturnAccounts(Transaction tx) {
+    for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
+      byte[] account = proposal.rewardAccount();
+      if (!Addresses.isAccountAddress(account)) {
+        throw new ValidationException(
+            "proposal return account is not an account address (29 bytes, header e0, e1, f0 or"
+                + " f1): "
+                + (account == null ? "none" : account.length + " bytes " + HEX.formatHex(account))
+                + " in tx "
+                + id(tx));
       }
     }
   }

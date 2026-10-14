@@ -461,6 +461,24 @@ public final class Addresses {
     return new Credential(type == 15, hash); // type 15 ⇒ script, type 14 ⇒ key
   }
 
+  /**
+   * Whether {@code account} is an account (reward) address as upstream's decoder reads one: exactly
+   * 29 bytes, a header for which {@code headerIsAccountAddress} holds ({@code header .&. 0b11101110
+   * == 0b11100000}, so {@code e0}, {@code e1}, {@code f0} or {@code f1}: bit 4 is the kind of the
+   * credential, bit 0 the network) and the 28-byte credential hash.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:930-932} and {@code
+   * decodeAccountAddressT} at {@code :938-955}, which ends with {@code ensureBufIsConsumed}. The
+   * relays' {@code cardano-ledger-conway-1.22.1.0} has the same at {@code :923-925} and {@code
+   * :931-948}. The decoder has no version gate.
+   *
+   * <p>Narrower than {@link #rewardAccountCredential}, which takes any network nibble.
+   */
+  public static boolean isAccountAddress(byte[] account) {
+    return account != null && account.length == 29 && (account[0] & 0b1110_1110) == 0b1110_0000;
+  }
+
   /** As {@link #stakeCredentialOf(byte[])} but reading directly from a segment. */
   public static Credential stakeCredentialOf(MemorySegment seg, long offset, long length) {
     if (length < BASE_ADDRESS_LEN) {
