@@ -302,4 +302,69 @@ final class Phase2GenesisSoakTest {
     assertEquals(0, soak.conwayScriptTxs(), "both blocks empty — no script txs");
     assertEquals(0, soak.dangerous(), "no dangerous divergence");
   }
+
+  /**
+   * N37. A phase-2-failed (is_valid=false) tx consumes its collateral inputs and creates its
+   * collateral return at index #regular-outputs: cardano-ledger a8202cd7f3
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/Collateral.hs:43-61 (collOuts, mkCollateralTxIn);
+   * identical in conway-1.22.1.0.
+   */
+  @Test
+  void failedTxConsumesCollateralAndCreatesTheReturn() {
+    Phase2GenesisSoak soak = new Phase2GenesisSoak(null, null, 0);
+    Transaction.Input col = new Transaction.Input(Blake2b.hash256(new byte[] {31}), 0);
+    soak.seed(
+        col,
+        LedgerValidator.entryOf(
+            new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(5_000_000))));
+    byte[] txId = Blake2b.hash256(new byte[] {32});
+    Transaction.Output ret =
+        new Transaction.Output(filled(29, 0x11), Transaction.Value.ada(3_000_000));
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(),
+            List.of(new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1_000_000))),
+            0,
+            0,
+            0,
+            com.zw3rk.bean.ledger.conway.Certificates.NONE,
+            new Transaction.Collateral(List.of(col), ret, 2_000_000));
+
+    soak.checkConwayBlock(
+        new ConwayBlockBody(List.of(blockTx(tx, redeemerOnlyWitnessSet(), false))));
+
+    assertEquals(null, soak.carried(col), "collateral input is spent");
+    assertEquals(
+        3_000_000L, soak.carried(new Transaction.Input(txId, 1)).coin(), "return at index 1");
+    assertEquals(null, soak.carried(new Transaction.Input(txId, 0)), "regular output not created");
+  }
+
+  /** N37 neighbour: a valid tx keeps its collateral untouched and creates its regular outputs. */
+  @Test
+  void validTxLeavesCollateralAlone() {
+    Phase2GenesisSoak soak = new Phase2GenesisSoak(null, null, 0);
+    Transaction.Input col = new Transaction.Input(Blake2b.hash256(new byte[] {33}), 0);
+    soak.seed(
+        col,
+        LedgerValidator.entryOf(
+            new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(5_000_000))));
+    byte[] txId = Blake2b.hash256(new byte[] {34});
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(),
+            List.of(new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1_000_000))),
+            0,
+            0,
+            0,
+            com.zw3rk.bean.ledger.conway.Certificates.NONE,
+            new Transaction.Collateral(List.of(col), null, 0));
+
+    soak.checkConwayBlock(
+        new ConwayBlockBody(List.of(blockTx(tx, redeemerOnlyWitnessSet(), true))));
+
+    assertEquals(5_000_000L, soak.carried(col).coin(), "collateral untouched");
+    assertEquals(1_000_000L, soak.carried(new Transaction.Input(txId, 0)).coin());
+  }
 }

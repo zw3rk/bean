@@ -934,8 +934,11 @@ public final class Phase2GenesisSoak {
       // Produce this tx's outputs into the working view (for later txs in the block) and the
       // carried
       // map (for later blocks). A phase-2-failed (is_valid=false) tx does NOT create its regular
-      // outputs (only its collateral return), so its outputs must not become spendable — skip them.
-      if (bt.valid()) {
+      // outputs; it consumes its collateral inputs and creates only its collateral return, at
+      // index #regular-outputs (Babbage/Collateral.hs collOuts + mkCollateralTxIn).
+      if (!bt.valid()) {
+        applyCollateral(bt.tx(), working);
+      } else {
         consumeInputs(bt.tx());
         List<Transaction.Output> outs = bt.tx().outputs();
         for (int i = 0; i < outs.size(); i++) {
@@ -1091,6 +1094,30 @@ public final class Phase2GenesisSoak {
         utxo.put(new Transaction.Input(bt.tx().txId(), i), LedgerValidator.entryOf(outs.get(i)));
       }
     }
+  }
+
+  /**
+   * Fold a phase-2-failed tx into the working view and the carried map: remove its collateral
+   * inputs and add its collateral-return output (if any) at {@code (txId, #regular outputs)}.
+   */
+  private void applyCollateral(Transaction tx, Map<Transaction.Input, UtxoEntry> working) {
+    Transaction.Collateral col = tx.collateral();
+    for (Transaction.Input in : col.inputs()) {
+      utxo.remove(in);
+      working.remove(in);
+    }
+    Transaction.Output ret = col.returnOutput();
+    if (ret != null) {
+      Transaction.Input in = new Transaction.Input(tx.txId(), tx.outputs().size());
+      UtxoEntry e = LedgerValidator.entryOf(ret);
+      working.put(in, e);
+      utxo.put(in, e);
+    }
+  }
+
+  /** The carried entry at {@code in}, or null — for tests. */
+  UtxoEntry carried(Transaction.Input in) {
+    return utxo.get(in);
   }
 
   /** Remove a valid tx's spent inputs from the carried full-output map (keeps it bounded). */
