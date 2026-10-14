@@ -1005,10 +1005,23 @@ public final class ConwayTx {
               double margin = readUnitIntervalAsDouble(r, word64RatioTerms);
               byte[] rewardAccount = readRewardAccount(r); // exactly 29 bytes (N8)
               List<byte[]> owners = new ArrayList<>();
+              // sppOwners is a Set (KeyHash Staking) (State/StakePool.hs:461, a8202cd7f3), read by
+              // decodeSet (Decoding/Decoder.hs:942-952; cardano-ledger-conway-1.22.1.0: :917-927):
+              // from decoder version 9 a repeated owner fails the decode, below it the repeat is
+              // dropped (Set.fromList). The same split decodeInputs makes; the owners are compared
+              // as decoded hashes, so two spellings of one hash are one owner (Q4).
+              Set<String> seenOwners = new HashSet<>();
               forEachSetItem(
                   r,
                   () -> {
                     byte[] owner = ConwayCbor.readHash(r, 28, "pool owner key-hash");
+                    if (!seenOwners.add(HexFormat.of().formatHex(owner))) {
+                      if (preConway) {
+                        return; // pre-Conway decodeSet collapses duplicates
+                      }
+                      throw new IllegalStateException(
+                          "duplicate pool owner in set (Conway sets enforce no duplicates)");
+                    }
                     witnesses.add(owner);
                     owners.add(owner);
                   });

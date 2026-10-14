@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import java.math.BigInteger;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Map;
 
@@ -228,11 +229,23 @@ public final class RewardsCalculator {
     return new Result(rewards, treasuryTax, deltaReserves, feePot, poolRewards);
   }
 
-  /** Owner stake: the stake of the pool's owners that delegate to this very pool. */
+  /**
+   * Owner stake: the stake of the pool's owners that delegate to this very pool, each owner once.
+   *
+   * <p>The owners are a set upstream ({@code sppOwners :: Set (KeyHash Staking)}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:461} at {@code a8202cd7f3}), and
+   * the sum has one term per element ({@code spssSelfDelegatedOwnersStake} over {@code Set.elems
+   * selfDelegatedOwners}, {@code State/SnapShots.hs:209-214}; {@code
+   * cardano-ledger-conway-1.22.1.0}: {@code StakePool.hs:428}, {@code SnapShots.hs:200-205}). bean
+   * keeps the owners as the list a registration named, and below decoder version 9 a registration
+   * may name one twice ({@code decodeSet} is {@code Set.fromList} there, {@code
+   * Decoding/Decoder.hs:942-952}), so the list is summed as the set it stands for. Adding an owner
+   * once per entry put the operator's relative stake above the pool's and paid more than the pot.
+   */
   private static long ownerStake(
       PoolParameters pp, String poolId, StakeSnapshot stakeDist, HexFormat hex) {
     long total = 0;
-    for (Credential owner : pp.owners()) {
+    for (Credential owner : new HashSet<>(pp.owners())) {
       byte[] pool = stakeDist.delegations().get(owner);
       if (pool != null && hex.formatHex(pool).equals(poolId)) {
         total += stakeDist.stake().getOrDefault(owner, 0L);
