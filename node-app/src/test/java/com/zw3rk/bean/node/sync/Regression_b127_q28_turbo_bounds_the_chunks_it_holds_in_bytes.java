@@ -131,4 +131,64 @@ final class Regression_b127_q28_turbo_bounds_the_chunks_it_holds_in_bytes {
       assertEquals(2, new TurboChunkSync(src, store, 2).run(0).chunksApplied());
     }
   }
+
+  /**
+   * An HTTP body may weigh up to 256 MiB, so a run on a mirror must reserve that much per fetch
+   * before the body is known; a local directory keeps the Mithril-sized assumption.
+   */
+  @Test
+  void aMirrorRunAssumesTheLargestBodyTheSourceAccepts() {
+    assertTrue(TurboChunkSyncMain.expectedChunkBytes(true) >= 256L << 20);
+    assertEquals(
+        TurboChunkSync.DEFAULT_EXPECTED_CHUNK_BYTES, TurboChunkSyncMain.expectedChunkBytes(false));
+  }
+
+  /** Bodies larger than the default assumption stay within the budget when it is pessimistic. */
+  @Test
+  void bodiesLargerThanTheDefaultAssumptionStayWithinTheBudget(@TempDir Path dir) throws Exception {
+    List<byte[]> c = chain(8);
+    byte[][] chunks = new byte[8][];
+    long total = 0;
+    for (int i = 0; i < 8; i++) {
+      // pad each chunk body (trailing zero bytes are not a block) is not decodable, so use blocks
+      chunks[i] = chunkOf(List.of(c.get(i)));
+      total = Math.max(total, chunks[i].length);
+    }
+    CountDownLatch oldest = new CountDownLatch(1);
+    AtomicInteger others = new AtomicInteger();
+    long body = total;
+    ChunkSource src =
+        new ChunkSource() {
+          @Override
+          public long chunkCount() {
+            return 8;
+          }
+
+          @Override
+          public byte[] fetchChunk(long index) {
+            if (index == 0) {
+              try {
+                oldest.await();
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            } else {
+              others.incrementAndGet();
+            }
+            return chunks[(int) index];
+          }
+        };
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("t.db"))) {
+      ChainStore store = new ChainStore(new MultiEraReplay(2_000_000L), db);
+      // the assumption is the largest body: two bodies fit, so one other fetch may run
+      TurboChunkSync turbo = new TurboChunkSync(src, store, 4, body * 2, body);
+      Thread t = new Thread(() -> turbo.run(0));
+      t.start();
+      Thread.sleep(500);
+      assertTrue(others.get() <= 1, "fetches past the oldest: " + others.get());
+      oldest.countDown();
+      t.join(30_000);
+      assertEquals(8, db.size());
+    }
+  }
 }

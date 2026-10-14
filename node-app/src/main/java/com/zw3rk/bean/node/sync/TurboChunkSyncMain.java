@@ -43,7 +43,11 @@ import java.util.HexFormat;
  *   --db &lt;file&gt;          the ImmutableDb to build (resumable via --from-chunk)
  *   --fold-checkpoint &lt;file&gt;  where the fold's UTxO is kept across runs (default: &lt;db&gt;.fold)
  *   --from-chunk &lt;i&gt;     resume: start at chunk i (default 0)  ·  --fetch &lt;n&gt; parallel fetchers (1..64)
- *   --max-buffer-mb &lt;n&gt;  bytes the chunks in flight may reserve (default 512, at most 4096)
+ *   --max-buffer-mb &lt;n&gt;  bytes the chunks in flight may hold (default 512, at most 4096). A
+ *                            --mirror fetch reserves 256 MiB (the largest body accepted) until its
+ *                            body is known, so a mirror run fetches about n/256 chunks at once:
+ *                            raise n (and --fetch) for speed; held bytes stay within n plus the
+ *                            next chunk to apply
  *   --genesis-hash &lt;hex&gt;  the network's Byron genesis hash (ByronGenesisHash of the node config)
  * </pre>
  *
@@ -60,6 +64,16 @@ public final class TurboChunkSyncMain {
   private static final int MAX_FETCH = 64;
 
   private TurboChunkSyncMain() {}
+
+  /**
+   * Q28: what admission assumes a chunk weighs before it is fetched. A local directory holds real
+   * chunks. A mirror is untrusted and {@link HttpChunkSource} accepts a body up to 256 MiB (its
+   * {@code MAX_CHUNK_BYTES}; keep the two equal), so each fetch reserves that much and the bytes
+   * held never exceed {@code --max-buffer-mb} plus the next chunk to apply.
+   */
+  static long expectedChunkBytes(boolean mirror) {
+    return mirror ? 256L << 20 : TurboChunkSync.DEFAULT_EXPECTED_CHUNK_BYTES;
+  }
 
   public static void main(String[] args) throws Exception {
     Path dir = null;
@@ -150,11 +164,7 @@ public final class TurboChunkSyncMain {
       try {
         r =
             new TurboChunkSync(
-                    source,
-                    store,
-                    fetch,
-                    maxBufferMb << 20,
-                    TurboChunkSync.DEFAULT_EXPECTED_CHUNK_BYTES)
+                    source, store, fetch, maxBufferMb << 20, expectedChunkBytes(mirror != null))
                 .run(fromChunk);
       } finally {
         // C7: keep the fold for the next run (nothing is written when a batch was refused). A
