@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.genesis;
 
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
+import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.DijkstraW41Parameters;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
@@ -72,9 +73,13 @@ import java.util.Optional;
  * eight, or the eight without the nine, is refused by name. Before this a w41 file was read as w36
  * with no error, because the reader counted only the Leios keys.
  *
- * <p>bean models only what it consumes. The ref-script cost parameters, {@code minPoolMargin} and
- * the PlutusV4 cost model are read by nothing here, so they are not modelled and their absence or
- * renaming cannot stop bean from booting; the nine Leios values are, and they are strict.
+ * <p>bean models only what it consumes. The ref-script cost parameters and {@code minPoolMargin}
+ * are read by nothing here, so they are not modelled and their absence or renaming cannot stop bean
+ * from booting; the nine Leios values are, and they are strict. The PlutusV4 cost model is modelled
+ * under rc-2026w41 only ({@link W41GenesisParams#plutusV4CostModel}): read strictly and converted
+ * to the cost models the Conway to Dijkstra translation leaves ({@link
+ * W41GenesisParams#costModelsAtTranslation}), which no boot path applies yet; a w36 document reads
+ * as before.
  *
  * <p>DIJKSTRA-PP31-FROMGENESIS: the two reference-script CAPS are modelled. {@code
  * maxRefScriptSizePerBlock} (update key 34, served index 31) bounds a block body and {@code
@@ -118,7 +123,14 @@ public record DijkstraGenesis(
    * Read and range-checked here; no ledger rule consumes them. {@link #pparamsValues} gives the
    * initial protocol parameters they seed.
    *
+   * <p>Beside the eight, the PlutusV4 cost model: a key of the w36 document too, which bean reads
+   * only under rc-2026w41 (Plutus V4 is that generation's ledger language). {@link
+   * #costModelsAtTranslation} gives the Dijkstra cost models it seeds upstream; bean does not apply
+   * them to its parameters yet.
+   *
    * @param perasBootstrapRound empty for the genesis's {@code null}
+   * @param plutusV4CostModel the {@code plutusV4CostModel} vector: exactly {@link
+   *     #PLUTUS_V4_COST_MODEL_PARAMS} {@code Int64} values, in PlutusV3's parameter-name order
    */
   public record W41GenesisParams(
       long perasMinCandidateBlockAge,
@@ -128,7 +140,59 @@ public record DijkstraGenesis(
       java.util.OptionalLong perasBootstrapRound,
       Ratio perasQuorumThresholdSafetyMargin,
       long refInputsCostPerMultiAssetPolicy,
-      long refInputsCostPerDatumByte) {
+      long refInputsCostPerDatumByte,
+      List<Long> plutusV4CostModel) {
+
+    /**
+     * {@code costModelInitParamCount PlutusV4}: the number of values a genesis {@code
+     * plutusV4CostModel} must carry, 251 at cardano-ledger {@code 505fa722}, {@code d93c6546}, the
+     * pin {@code a8202cd7f3} ({@code libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/
+     * CostModels.hs:233-241}) and the relays' {@code cardano-ledger-conway-1.22.1.0} ({@code
+     * :231-239}). Upstream's comment says it will change until the Dijkstra hard fork.
+     */
+    public static final int PLUTUS_V4_COST_MODEL_PARAMS = 251;
+
+    /** Keeps the cost-model vector immutable and checks its length. */
+    public W41GenesisParams {
+      plutusV4CostModel = List.copyOf(plutusV4CostModel);
+      if (plutusV4CostModel.size() != PLUTUS_V4_COST_MODEL_PARAMS) {
+        throw new IllegalArgumentException(
+            "plutusV4CostModel must carry "
+                + PLUTUS_V4_COST_MODEL_PARAMS
+                + " values, got "
+                + plutusV4CostModel.size());
+      }
+    }
+
+    /**
+     * The Dijkstra {@code cost_models} the Conway to Dijkstra translation leaves: the Conway cost
+     * models {@code conwayCostModels} with this genesis's PlutusV4 vector under language 3, which
+     * replaces a language-3 vector the Conway map may already hold and keeps every other language
+     * byte for byte. That is {@code upgradeDijkstraPParams}'s {@code dppCostModels} (cardano-ledger
+     * {@code 505fa722} {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:616-626}:
+     * {@code updateCostModels old (CostModelsUpdate . mkCostModels $ Map.singleton PlutusV4 new)};
+     * {@code d93c6546} and the pin {@code a8202cd7f3} {@code :495-505}), through {@link
+     * CostModels#updateEncoded}, bean's {@code updateCostModels}.
+     *
+     * <p><b>Not applied yet: no boot path calls this.</b> bean has no Conway to Dijkstra parameter
+     * translation. A snapshot boot takes the cost models, language 3 included, from the Dijkstra
+     * parameters of the snapshot, which the Haskell node has already translated ({@code
+     * SnapshotLoader.loadProtocolParams} and {@code protocolParamsFromArray}, index 15, through
+     * {@link CostModels#decode}, which keeps every {@code Word8} language). A from-genesis boot
+     * seeds no genesis cost model for any language: {@code ShelleyGenesis.protocolParams}, the base
+     * of its mempool and Leios EB gate, carries {@link CostModels#EMPTY}, and {@code
+     * ConwayGenesis.conwayPParams}, RATIFY's array, an empty map; phase 2 there costs every
+     * language with the variant-E default. Seeding this map into those parameters under rc-2026w41
+     * is the wire-in named for Plutus V4 step L5.
+     *
+     * @param conwayCostModels the Conway {@code cost_models} map as encoded in the parameters
+     * @return the encoded Dijkstra {@code cost_models} map, languages in ascending order
+     */
+    public byte[] costModelsAtTranslation(byte[] conwayCostModels) {
+      long[] v4 = plutusV4CostModel.stream().mapToLong(Long::longValue).toArray();
+      byte[] update = new CostModels(Map.of(CostModels.PLUTUS_V4, v4)).encodeCbor();
+      return CostModels.updateEncoded(conwayCostModels, update);
+    }
 
     /**
      * These values as the initial rc-2026w41 protocol parameters: {@code upgradeDijkstraPParams}
@@ -242,8 +306,8 @@ public record DijkstraGenesis(
 
   /**
    * Keys upstream reads that bean models no value for (the pin and w41 {@code PParams.hs} {@code
-   * FromJSON}: {@code maxPledgeLeverage} optional, {@code minPoolMargin}, {@code
-   * plutusV4CostModel}); they are known, so not warned about.
+   * FromJSON}: {@code maxPledgeLeverage} optional, {@code minPoolMargin}, and {@code
+   * plutusV4CostModel} before rc-2026w41, which models it); they are known, so not warned about.
    */
   private static final List<String> OTHER_KNOWN_KEYS =
       List.of("maxPledgeLeverage", "minPoolMargin", "plutusV4CostModel");
@@ -365,7 +429,48 @@ public record DijkstraGenesis(
             : java.util.OptionalLong.of(word(m, "perasBootstrapRound", 0xFFFF_FFFFL)),
         unitRatio(m, "perasQuorumThresholdSafetyMargin"),
         word(m, "refInputsCostPerMultiAssetPolicy", Long.MAX_VALUE),
-        word(m, "refInputsCostPerDatumByte", Long.MAX_VALUE));
+        word(m, "refInputsCostPerDatumByte", Long.MAX_VALUE),
+        plutusV4CostModel(m));
+  }
+
+  /**
+   * {@code plutusV4CostModel} as rc-2026w41 reads it: {@code parseCostModelAsArray False PlutusV4
+   * =<< o .: "plutusV4CostModel"} (cardano-ledger {@code 505fa722} {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:450}). The key is required; the value
+   * is a JSON array (the {@code Array} the parser takes, never the object form) of {@code Int64}
+   * values, an integral JSON number within that range ({@code parseJSON :: [Int64]}); and since the
+   * parse is not lenient, exactly {@link W41GenesisParams#PLUTUS_V4_COST_MODEL_PARAMS} of them
+   * ({@code guardNumberOfParameters}, {@code libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/
+   * CostModels.hs:188-203}).
+   */
+  private static List<Long> plutusV4CostModel(Map<?, ?> m) {
+    String key = "plutusV4CostModel";
+    if (!m.containsKey(key)) {
+      throw new IllegalArgumentException(
+          "dijkstra-genesis: '" + key + "' is required (upstream parses it with '.:')");
+    }
+    if (!(m.get(key) instanceof List<?> values)) {
+      throw new IllegalArgumentException(
+          "dijkstra-genesis: expected a JSON array for '" + key + "', got " + m.get(key));
+    }
+    if (values.size() != W41GenesisParams.PLUTUS_V4_COST_MODEL_PARAMS) {
+      throw new IllegalArgumentException(
+          "dijkstra-genesis: '"
+              + key
+              + "' must carry exactly "
+              + W41GenesisParams.PLUTUS_V4_COST_MODEL_PARAMS
+              + " parameters (costModelInitParamCount PlutusV4), got "
+              + values.size());
+    }
+    List<Long> out = new java.util.ArrayList<>(values.size());
+    for (Object v : values) {
+      if (!(v instanceof Long n)) {
+        throw new IllegalArgumentException(
+            "dijkstra-genesis: '" + key + "' values must be Int64 whole numbers, got " + v);
+      }
+      out.add(n);
+    }
+    return out;
   }
 
   /** A reference-script cap: its value, or {@code -1} (unset) when the document omits it. */

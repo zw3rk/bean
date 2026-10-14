@@ -30,8 +30,8 @@ import java.util.TreeMap;
 
 /**
  * The deployed Plutus cost models from the protocol parameters: a map from Plutus language id
- * ({@code 0 = PlutusV1}, {@code 1 = PlutusV2}, {@code 2 = PlutusV3}) to that language's <b>flat,
- * ordered</b> cost-parameter vector.
+ * ({@code 0 = PlutusV1}, {@code 1 = PlutusV2}, {@code 2 = PlutusV3}, and from the Dijkstra era
+ * {@code 3 = PlutusV4}) to that language's <b>flat, ordered</b> cost-parameter vector.
  *
  * <p>Conway CDDL: {@code cost_models = { ? 0 : [ 166* int ], ? 1 : [ 175* int ], ? 2 : [ 233* int ]
  * }}. The values are signed ints per the CDDL (non-negative in practice). The flat vector is mapped
@@ -50,6 +50,17 @@ public record CostModels(Map<Integer, long[]> byLanguage) {
 
   public static final int PLUTUS_V2 = 1;
   public static final int PLUTUS_V3 = 2;
+
+  /**
+   * PlutusV4, the fourth constructor of cardano-ledger's {@code Language} (a derived {@code Enum},
+   * so its wire value is 3): {@code libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/
+   * Language.hs:273-279} at {@code 505fa722}, the same at the pin {@code a8202cd7f3} ({@code
+   * :273-279}) and in the relays' {@code cardano-ledger-conway-1.22.1.0} ({@code :225-231}). A
+   * Dijkstra cost-model map carries it from the Conway to Dijkstra translation on ({@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:616-626}); its vector is named and
+   * shaped by PlutusV3's parameter names ({@code Plutus/CostModels.hs:266, :289}).
+   */
+  public static final int PLUTUS_V4 = 3;
 
   /** No deployed cost models (pre-Conway snapshots, or none present). */
   public static final CostModels EMPTY = new CostModels(Map.of());
@@ -124,7 +135,8 @@ public record CostModels(Map<Integer, long[]> byLanguage) {
     }
     // BEAN-AR-20260818-14: grow to fit the DATA, never to fit the header's claim. A 9-byte definite
     // array header could ask for 2^31 longs — a multi-GiB allocation demanded before a single
-    // element is read, and `(int) len` wraps negative for counts >= 2^31 (NegativeArraySizeException
+    // element is read, and `(int) len` wraps negative for counts >= 2^31
+    // (NegativeArraySizeException
     // rather than a clean rejection). Only reachable from a corrupted or hostile snapshot file
     // today, because governance updates keep cost_models verbatim, but a length header is attacker
     // data wherever it comes from.
