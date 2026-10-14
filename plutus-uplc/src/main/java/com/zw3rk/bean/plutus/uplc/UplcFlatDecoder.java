@@ -80,11 +80,28 @@ public final class UplcFlatDecoder {
    * @param protocolMajor the major protocol version the script is being validated under, as the
    *     plutus release reads its tables at it ({@link PlutusRules#protocolVersion} of the
    *     ledger's): the builtin, Plutus Core version and decode-bound tables are read at this
-   *     version
+   *     version; the Plutus Core version table is plutus 1.68's ({@link PlutusRules#LEGACY_1_68})
    * @return the decoded AST program (names are de Bruijn indices)
    */
   public static UplcAst.Program decode(
       byte[] bytes, CostModelParamOrder.PlutusLanguage language, int protocolMajor) {
+    return decode(bytes, language, protocolMajor, PlutusRules.LEGACY_1_68);
+  }
+
+  /**
+   * As {@link #decode(byte[], CostModelParamOrder.PlutusLanguage, int)}, reading the Plutus Core
+   * version table of the release {@code rules} ({@link PlcVersionAvailability#isAvailable(
+   * UplcAst.Version, CostModelParamOrder.PlutusLanguage, int, PlutusRules)}): plutus 1.71.0.0 lets
+   * every language declare 1.2.0 from protocol version 12, 1.68.0.0 never.
+   *
+   * @param rules the plutus release whose Plutus Core version table applies
+   */
+  public static UplcAst.Program decode(
+      byte[] bytes,
+      CostModelParamOrder.PlutusLanguage language,
+      int protocolMajor,
+      PlutusRules rules) {
+    java.util.Objects.requireNonNull(rules, "rules");
     // Run the recursive-descent decode on a worker with a large, FIXED stack so the explicit
     // MAX_TERM_DEPTH cap (not the caller's -Xss) bounds nesting. The flat term decoder recurses per
     // Delay/Lambda/Apply/Force/Constr/Case; on a default ~512 KiB stack a ~5 KiB adversarial script
@@ -92,7 +109,8 @@ public final class UplcFlatDecoder {
     // evaluator's budget ever runs — a cheap phase-2 DoS, and -Xss-dependent ⇒ a consensus
     // divergence. The big worker stack guarantees the cap fires first, failing closed with a clean
     // exception. (lode/research/fuzzing/uplc-attack-surface.md U-1.)
-    return DeepStack.run("uplc-flat-decode", () -> decodeProgram(bytes, language, protocolMajor));
+    return DeepStack.run(
+        "uplc-flat-decode", () -> decodeProgram(bytes, language, protocolMajor, rules));
   }
 
   /**
@@ -123,7 +141,10 @@ public final class UplcFlatDecoder {
   static final int MAX_CONSTANT_TYPE_SIZE = 32;
 
   private static UplcAst.Program decodeProgram(
-      byte[] bytes, CostModelParamOrder.PlutusLanguage language, int protocolMajor) {
+      byte[] bytes,
+      CostModelParamOrder.PlutusLanguage language,
+      int protocolMajor,
+      PlutusRules rules) {
     FlatReader r = new FlatReader(bytes);
     r.language = language;
     r.protocolMajor = protocolMajor;
@@ -137,8 +158,10 @@ public final class UplcFlatDecoder {
     // try/catch. Ungated (language == null) this is the tooling path, exactly as for builtins.
     // Without it a script declaring 2.0.0 / 0.0.0 / 999.0.0 — rejected upstream at every protocol
     // version — decoded and evaluated in bean, and a V1/V2 1.1.0 script was additionally granted
-    // Constr/Case on a pre-vanRossem chain. See PlcVersionAvailability for the pinned table.
-    if (language != null && !PlcVersionAvailability.isAvailable(version, language, protocolMajor)) {
+    // Constr/Case on a pre-vanRossem chain. See PlcVersionAvailability for the pinned table, which
+    // is the release's: 1.2.0 exists only in plutus 1.71's.
+    if (language != null
+        && !PlcVersionAvailability.isAvailable(version, language, protocolMajor, rules)) {
       throw new IllegalArgumentException(
           "flat: Plutus Core language version "
               + version.major()

@@ -60,6 +60,28 @@ import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
  * so membership is a {@code >=} comparison against the introducing PV, exactly as {@link
  * BuiltinAvailability#isAvailable} does for builtins.
  *
+ * <p><b>The table is the plutus release's ({@link PlutusRules}).</b> plutus 1.68.0.0 ({@code
+ * 0768946c}, the live Leios testnet) has the same PlutusV1-V3 rows ({@code Versions.hs:362-382})
+ * and knows no other version ({@code PlutusCore/Version.hs:75-76}: {@code knownVersions =
+ * [plcVersion100, plcVersion110]}); so does every release the pinned and the relays' cardano-ledger
+ * link. plutus 1.71.0.0 ({@code 261766ad}, rc-2026w41) adds Plutus Core 1.2.0 at {@code dijkstraPV}
+ * (12) for every language ({@code Versions.hs:362-385}):
+ *
+ * <pre>
+ *       PlutusV1 -&gt; ... , (dijkstraPV, Set.fromList [plcVersion120])
+ *       PlutusV2 -&gt; ... , (dijkstraPV, Set.fromList [plcVersion120])
+ *       PlutusV3 -&gt;
+ *         Map.fromList
+ *           [ (changPV, Set.fromList [plcVersion100, plcVersion110])
+ *           , (dijkstraPV, Set.fromList [plcVersion120])
+ *           ]
+ * </pre>
+ *
+ * with {@code dijkstraPV = 12} ({@code ProtocolVersions.hs:90-91}) and {@code plcVersion120 =
+ * Version 1 2 0} ({@code PlutusCore/Version.hs:71-72, 80-81}). Its PlutusV4 row is not bean's: the
+ * ledger runs PlutusV4 through PlutusV3's entry points. The methods without a {@link PlutusRules}
+ * read 1.68's table, the rules of every caller that names no release.
+ *
  * <p><b>Enforcement point and failure class.</b> Upstream checks this in {@code mkTermToEvaluate}
  * ({@code PlutusLedgerApi/Common/Eval.hs:118-121}):
  *
@@ -101,18 +123,40 @@ public final class PlcVersionAvailability {
   /** Upstream {@code vanRossemPV}. */
   private static final int VAN_ROSSEM_PV = 11;
 
+  /** Upstream {@code dijkstraPV} (plutus 1.71.0.0 {@code ProtocolVersions.hs:90-91}). */
+  private static final int DIJKSTRA_PV = 12;
+
   /**
    * The sentinel "not available at any released protocol version" — upstream {@code futurePV =
-   * MajorProtocolVersion maxBound}. Returned for every version outside {@code knownVersions}
-   * ({@code PlutusCore/Version.hs:76}: {@code [plcVersion100, plcVersion110]}).
+   * MajorProtocolVersion maxBound}. Returned for every version outside the release's {@code
+   * knownVersions} (1.68 {@code PlutusCore/Version.hs:76}: {@code [plcVersion100, plcVersion110]};
+   * 1.71 {@code :81} adds {@code plcVersion120}).
    */
   public static final int NEVER = Integer.MAX_VALUE;
 
   /**
    * The major protocol version at which {@code version} first becomes declarable by a {@code
-   * language} script, or {@link #NEVER} if no released protocol version admits it.
+   * language} script under plutus 1.68's table, or {@link #NEVER} if no released protocol version
+   * admits it.
    */
   public static int introducedIn(UplcAst.Version version, PlutusLanguage language) {
+    return introducedIn(version, language, PlutusRules.LEGACY_1_68);
+  }
+
+  /**
+   * The major protocol version at which {@code version} first becomes declarable by a {@code
+   * language} script under {@code rules}' table, or {@link #NEVER} if no protocol version of that
+   * release admits it.
+   */
+  public static int introducedIn(
+      UplcAst.Version version, PlutusLanguage language, PlutusRules rules) {
+    java.util.Objects.requireNonNull(rules, "rules");
+    if (version.equals(UplcAst.Version.V1_2_0)) {
+      return switch (rules) {
+        case LEGACY_1_68 -> NEVER; // not in 1.68's knownVersions
+        case DIJKSTRA_1_71 -> DIJKSTRA_PV; // the same row for V1, V2 and V3
+      };
+    }
     boolean v100 = version.major() == 1 && version.minor() == 0 && version.patch() == 0;
     boolean v110 = version.major() == 1 && version.minor() == 1 && version.patch() == 0;
     if (!v100 && !v110) {
@@ -127,14 +171,25 @@ public final class PlcVersionAvailability {
 
   /**
    * Whether a {@code language} script may declare {@code version} at major protocol version {@code
-   * protocolMajor} — upstream {@code v `Set.member` plcVersionsAvailableIn ll pv}.
+   * protocolMajor} under plutus 1.68's table — upstream {@code v `Set.member`
+   * plcVersionsAvailableIn ll pv}.
    *
    * <p>{@link #NEVER} is treated as unreachable rather than as an ordinary bound, so an unknown
    * version cannot become available by passing an absurd protocol version.
    */
   public static boolean isAvailable(
       UplcAst.Version version, PlutusLanguage language, int protocolMajor) {
-    int introduced = introducedIn(version, language);
+    return isAvailable(version, language, protocolMajor, PlutusRules.LEGACY_1_68);
+  }
+
+  /**
+   * Whether a {@code language} script may declare {@code version} at major protocol version {@code
+   * protocolMajor} under {@code rules}' table, {@code protocolMajor} being the version that release
+   * reads its tables at ({@link PlutusRules#protocolVersion}).
+   */
+  public static boolean isAvailable(
+      UplcAst.Version version, PlutusLanguage language, int protocolMajor, PlutusRules rules) {
+    int introduced = introducedIn(version, language, rules);
     return introduced != NEVER && protocolMajor >= introduced;
   }
 }

@@ -45,6 +45,14 @@ public final class UplcAst {
   public record Version(int major, int minor, int patch) {
     public static final Version V1_0_0 = new Version(1, 0, 0);
     public static final Version V1_1_0 = new Version(1, 1, 0);
+
+    /**
+     * Plutus Core 1.2.0: plutus 1.71.0.0 ({@code 261766ad}) {@code PlutusCore/Version.hs:71-81}
+     * ({@code plcVersion120 = Version 1 2 0}, the {@code latestVersion}, in {@code knownVersions}).
+     * Its flat format is 1.1.0's; which ledger language may declare it at which protocol version is
+     * {@link PlcVersionAvailability}'s.
+     */
+    public static final Version V1_2_0 = new Version(1, 2, 0);
   }
 
   // ---- Term (sealed hierarchy) ------------------------------------------------
