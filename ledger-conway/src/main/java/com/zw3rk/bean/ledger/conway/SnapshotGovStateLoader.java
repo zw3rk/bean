@@ -88,6 +88,12 @@ public final class SnapshotGovStateLoader {
   /**
    * The decoded seed: the tabled proposals + votes, the committee, the expiry epochs, the roots,
    * and the pre-computed ratification distributions (DRep stake + expiry, per-pool active stake).
+   *
+   * <p>{@code committeeElected} is the committee's {@code StrictMaybe} tag: {@code SJust} for an
+   * elected committee, even one with no member left, {@code SNothing} after a motion of no
+   * confidence. RATIFY reads the tag, not the member count ({@code isElectedCommittee = isSJust
+   * ensCommittee}, cardano-ledger {@code a8202cd7f3} {@code Conway/Governance/Internal.hs:371,
+   * :502}).
    */
   public record SnapshotGovState(
       GovState govState,
@@ -97,7 +103,33 @@ public final class SnapshotGovStateLoader {
       List<Optional<GovActionId>> roots,
       DRepStakeDistribution dRepDistribution,
       Map<Credential, Long> dRepExpiry,
-      Map<Credential, Long> poolStakes) {
+      Map<Credential, Long> poolStakes,
+      boolean committeeElected) {
+
+    /**
+     * A seed whose committee is elected exactly when it has members: what a caller that builds the
+     * seed by hand, without the snapshot's {@code StrictMaybe} tag, has to go by.
+     */
+    public SnapshotGovState(
+        GovState govState,
+        Map<Credential, Long> committeeMembers,
+        Ratio committeeThreshold,
+        Map<GovActionId, Long> expiresAfter,
+        List<Optional<GovActionId>> roots,
+        DRepStakeDistribution dRepDistribution,
+        Map<Credential, Long> dRepExpiry,
+        Map<Credential, Long> poolStakes) {
+      this(
+          govState,
+          committeeMembers,
+          committeeThreshold,
+          expiresAfter,
+          roots,
+          dRepDistribution,
+          dRepExpiry,
+          poolStakes,
+          !committeeMembers.isEmpty());
+    }
 
     /**
      * The per-purpose enacted-action chain ({@link GovRelation}) from the 4 decoded roots. Upstream
@@ -164,7 +196,8 @@ public final class SnapshotGovStateLoader {
         roots,
         new DRepStakeDistribution(dRepDistr),
         dRepExpiry,
-        poolStakes);
+        poolStakes,
+        committeePresent == 1);
   }
 
   /**

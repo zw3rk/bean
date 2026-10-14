@@ -289,7 +289,11 @@ final class LedgerAccountingGovernanceState {
         snapshotVoteDelegation,
         snapshot.govRelation(),
         true,
-        !snapshot.committeeMembers().isEmpty(),
+        // T20: elected is the snapshot committee's StrictMaybe tag (isElectedCommittee = isSJust
+        // ensCommittee, cardano-ledger a8202cd7f3 Conway/Governance/Internal.hs:371, :502). An
+        // elected committee with no member left used to come back unelected, so RATIFY picked the
+        // no-confidence thresholds where the chain picks the normal ones.
+        snapshot.committeeElected(),
         snapshot.committeeThreshold(),
         members,
         currentEpoch,
