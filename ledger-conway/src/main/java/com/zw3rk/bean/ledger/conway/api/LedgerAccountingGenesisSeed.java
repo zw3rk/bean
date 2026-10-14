@@ -989,10 +989,32 @@ final class LedgerAccountingGenesisSeed {
         "byron-genesis: expected a number or numeric string balance");
   }
 
+  /**
+   * The whole number {@code 1 / f} of an active-slot coefficient {@code f} that is the reciprocal
+   * of one.
+   *
+   * <p>V7: the reward update reads the coefficient as the exact rational of the genesis ({@code
+   * expectedBlocks = floor ((1 - d) * unboundRational (activeSlotVal asc) * slotsPerEpoch)},
+   * cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/LedgerState/PulsingReward.hs:127-129}; the same
+   * lines at {@code cardano-ledger-conway-1.22.1.0}). The provider's configuration carries it as
+   * this whole number, which is exact only for a reciprocal. Any other coefficient is refused: the
+   * truncated quotient this used to return (6 for {@code 0.15}, which is 3/20) made the fold expect
+   * a different number of blocks than the chain, and so draw a different monetary expansion. {@code
+   * PraosParams.rewardSlotCoeffInverse} refuses the same coefficients for the node.
+   */
   private static long slotCoeffInverse(double activeSlotsCoeff) {
-    BigDecimal coefficient = BigDecimal.valueOf(activeSlotsCoeff);
-    return BigInteger.TEN.pow(coefficient.scale()).longValueExact()
-        / coefficient.unscaledValue().longValueExact();
+    Ratio coefficient = exactRatio(activeSlotsCoeff);
+    if (!coefficient.numerator().equals(BigInteger.ONE)) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: activeSlotsCoeff "
+              + activeSlotsCoeff
+              + " is "
+              + coefficient
+              + ", not the reciprocal of a whole number; the accounting fold cannot carry it"
+              + " exactly and refuses it");
+    }
+    return coefficient.denominator().longValueExact();
   }
 
   /**
