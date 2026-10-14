@@ -307,7 +307,7 @@ final class Regression_t5_snapshot_seed_ratifies_the_pulser_proposals_first {
     pulser.forEach(w::writeEncoded);
     w.writeMapHeader(1).writeEncoded(credentialed(DREP)).writeUInt(STAKE);
     writeDRepStates(w);
-    w.writeMapHeader(0);
+    w.writeMapHeader(1).writeBytes(POOL).writeUInt(STAKE); // psPoolDistr: the one pool's mark
     w.writeNull(); // the pulser's RatifyState is not read by the seed
     return w.toByteArray();
   }
