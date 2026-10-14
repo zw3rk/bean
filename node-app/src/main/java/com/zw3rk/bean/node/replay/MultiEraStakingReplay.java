@@ -175,6 +175,23 @@ public final class MultiEraStakingReplay {
       CommitteeAuthSink committeeSink,
       TxLevelProjection levels,
       CoinUtxoMap utxo) {
+    return applyBlock(ls, rawBlock, committeeSink, levels, utxo, true);
+  }
+
+  /**
+   * As {@link #applyBlock(LedgerState, byte[], CommitteeAuthSink, TxLevelProjection, CoinUtxoMap)},
+   * counting the block toward its producer's tally only when {@code blockMade}. X25: a block in an
+   * overlay slot of its epoch is not a block made ({@code incrBlocks}, cardano-ledger {@code
+   * a8202cd7f3} {@code Shelley/BlockBody/Internal.hs:294-308}; {@code :289-296} at {@code
+   * cardano-ledger-conway-1.22.1.0}); the caller knows the epoch's {@code d} and decides.
+   */
+  public static int applyBlock(
+      LedgerState ls,
+      byte[] rawBlock,
+      CommitteeAuthSink committeeSink,
+      TxLevelProjection levels,
+      CoinUtxoMap utxo,
+      boolean blockMade) {
     SegwitBlock block = SegwitBlock.decode(rawBlock);
     Era era =
         block
@@ -198,7 +215,9 @@ public final class MultiEraStakingReplay {
     // Count this block toward its producer's per-epoch tally (nesBcur): the producer's pool id is
     // Blake2b-224(issuer cold vkey). Praos eras (Babbage/Conway, major ≥ 7) read it via the Praos
     // header decode; the TPraos eras (Shelley→Alonzo, major 2–6) via the TPraos header's issuer.
-    ls.recordBlock(HEX.formatHex(issuerPoolId(block, era)));
+    if (blockMade) {
+      ls.recordBlock(HEX.formatHex(issuerPoolId(block, era)));
+    }
 
     // Fold the transactions from the raw tx-bodies segment (segment 0). A phase-2-INVALID one (named
     // by the invalid_transactions segment, present only Alonzo+) folds its COLLATERAL instead of its

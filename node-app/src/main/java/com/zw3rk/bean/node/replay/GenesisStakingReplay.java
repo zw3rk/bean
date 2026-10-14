@@ -284,7 +284,12 @@ public final class GenesisStakingReplay {
     advanceEpochTo(point.slot(), crossingBlockIsDijkstra(point, rawBlock));
     unpricedCollateral +=
         MultiEraStakingReplay.applyBlock(
-            ledgerState, rawBlock, committeeAuthSink(), TxLevelProjection.active(), utxoCoins);
+            ledgerState,
+            rawBlock,
+            committeeAuthSink(),
+            TxLevelProjection.active(),
+            utxoCoins,
+            !isOverlaySlot(point.slot()));
     governance.applyBlock(point, rawBlock);
     recordProposalTabling(point.slot());
     // Fold pre-Conway pparam updates only while still pre-Conway (the `update` field is gone from
@@ -729,6 +734,31 @@ public final class GenesisStakingReplay {
       return Ratio.ZERO;
     }
     return decentralisationFrom.floorEntry(operatingEpoch - 1).getValue();
+  }
+
+  /**
+   * Whether {@code slot} is an overlay slot of its epoch, so a block in it is not a block made
+   * (X25). The node tests {@code isOverlaySlot firstSlot (pp ^. ppDG) slot} with the parameters of
+   * the block's own epoch and leaves {@code BlocksMade} alone for an overlay block (cardano-ledger
+   * {@code a8202cd7f3}, {@code Shelley/Rules/Bbody.hs:239, :249}, {@code
+   * Shelley/BlockBody/Internal.hs:294-308}, {@code Slot.hs:117-130}; {@code
+   * cardano-ledger-conway-1.22.1.0}: {@code Shelley/Rules/Bbody.hs:260-261}, {@code
+   * Internal.hs:289-296}, {@code BHeaderView.hs:45-58}). The {@code d} in force for the epoch is
+   * the one an update adopted for it or before, 0 from Babbage on ({@link
+   * #decentralisationRewarding}'s sources). Without the reward tick no {@code d} is tracked and
+   * nothing reads the count: every block counts, as before.
+   */
+  private boolean isOverlaySlot(long slot) {
+    if (chainRewardParams == null || epochs == null) {
+      return false;
+    }
+    long epoch = epochs.epochOf(slot);
+    if (epoch >= babbageFirstEpoch) {
+      return false;
+    }
+    Ratio d = decentralisationFrom.floorEntry(epoch).getValue();
+    return d.numerator().signum() > 0
+        && OverlayLeadership.isOverlaySlot(slot, epochs.firstSlotOf(epoch), d);
   }
 
   /**
