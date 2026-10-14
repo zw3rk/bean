@@ -201,9 +201,17 @@ final class MithrilSnapshotVerification {
     }
     bindBeaconToSnapshot(chain.get(0), manifest, chainFile, policy);
     bindDigestsToCertificate(chain.get(0), chainFile, policy);
+    // Say which key the chain was checked against: "pinned" only when it was compared with Bean's
+    // bundled root.
     LOG.log(
         System.Logger.Level.INFO,
-        "✓ Mithril certificate chain verified to the pinned genesis vkey");
+        pinnedNetwork != null
+            ? "✓ Mithril certificate chain verified to Bean's bundled "
+                + pinnedNetwork
+                + " genesis key (pinned)"
+            : "✓ Mithril certificate chain verified to the genesis key in "
+                + genesisVkeyFile
+                + " (NOT pinned: not compared with a bundled trust root)");
   }
 
   static void requirePinnedRoot(byte[] actual, String network, String rootName) throws IOException {
