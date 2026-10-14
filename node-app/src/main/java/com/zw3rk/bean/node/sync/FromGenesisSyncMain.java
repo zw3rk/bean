@@ -66,7 +66,8 @@ import java.util.List;
  * CertifiedChunkDigests}). The fetched blocks are then held per immutable chunk; the chunk's files
  * are rebuilt from them and must equal the certified ones before its blocks are stored ({@link
  * CertifiedChunkStore}); a mismatch stops the run. The fold's rules stay on as a second check. The
- * run ends at the certified tip: the node's own follow takes the rest.
+ * run ends at the certified tip: the node's own follow takes the rest. A network with no Mithril
+ * aggregator (magic 164, a devnet) is refused before anything is opened: nothing is imported there.
  *
  * <p><b>An empty {@code --db} takes only the chain's first block as its first block (P23), and a
  * Byron chain start must name the configured genesis hash (X9).</b> See {@link #byronGenesisHash}.
@@ -155,6 +156,11 @@ public final class FromGenesisSyncMain {
       if (digestsFile != null && digestsUrl != null) {
         throw new IllegalArgumentException("at most one of --digests-file or --digests-url");
       }
+      // C7: the certified list is the authority, and a network without an aggregator has none.
+      if (CertifiedChunkDigests.mithrilNetwork(magic).isEmpty()) {
+        throw new IllegalArgumentException(
+            CertifiedChunkDigests.noAggregator("network magic " + magic));
+      }
       return new Options(
           peersArg,
           magic,
@@ -221,16 +227,14 @@ public final class FromGenesisSyncMain {
 
   /**
    * C7: the Mithril network of {@code o}'s magic, whose certified list the chunks are checked
-   * against.
-   *
-   * @throws IllegalArgumentException when the network has no Mithril aggregator
+   * against ({@link Options#parse} refuses a magic that has none).
    */
   static String mithrilNetwork(Options o) {
     return CertifiedChunkDigests.mithrilNetwork(o.magic())
         .orElseThrow(
             () ->
                 new IllegalArgumentException(
-                    "network magic " + o.magic() + " has no Mithril-certified digest list"));
+                    CertifiedChunkDigests.noAggregator("network magic " + o.magic())));
   }
 
   /**

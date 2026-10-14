@@ -155,6 +155,8 @@ public final class TurboChunkSyncMain {
       if (digestsFile != null && digestsUrl != null) {
         throw new IllegalArgumentException("at most one of --digests-file or --digests-url");
       }
+      // C7: the certified list is the authority, and a network without an aggregator has none.
+      CertifiedChunkDigests.requireMithrilNetwork(network);
       return new Options(
           dir,
           mirror,

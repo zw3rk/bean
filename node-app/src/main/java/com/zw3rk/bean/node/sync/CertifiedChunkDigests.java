@@ -132,6 +132,31 @@ public final class CertifiedChunkDigests {
     return Optional.ofNullable(MITHRIL_NETWORKS.get(magic));
   }
 
+  /**
+   * {@code network} when it has a Mithril aggregator (mainnet, preprod, preview).
+   *
+   * @throws IllegalArgumentException naming why the import tools import nothing there
+   */
+  public static String requireMithrilNetwork(String network) {
+    if (network == null || !MITHRIL_NETWORKS.containsValue(network)) {
+      throw new IllegalArgumentException(noAggregator("network '" + network + "'"));
+    }
+    return network;
+  }
+
+  /**
+   * Why an import tool refuses a network without a Mithril aggregator, and what to use instead. The
+   * owner's ruling (2026-10-14, "Stop at the certified tip"): with no certified list there is
+   * nothing to import.
+   */
+  public static String noAggregator(String network) {
+    return network
+        + " has no Mithril aggregator: the import tools take only chunks that match the"
+        + " Mithril-certified digest list, so they import nothing here. Run the node itself on"
+        + " this network: it follows its peers from genesis and judges every block with the"
+        + " ledger rules.";
+  }
+
   /** The aggregator's digest-list endpoint of {@code network}. */
   public static String defaultDigestsUrl(String network) {
     return CertifiedRoots.defaultAggregator(network) + "/artifact/cardano-database/digests";
