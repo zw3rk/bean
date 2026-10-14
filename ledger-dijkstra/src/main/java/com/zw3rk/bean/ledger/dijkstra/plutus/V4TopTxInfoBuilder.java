@@ -1,0 +1,420 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.dijkstra.plutus;
+
+import static com.zw3rk.bean.ledger.conway.ScriptDataBuilder.b;
+import static com.zw3rk.bean.ledger.conway.ScriptDataBuilder.credential;
+
+import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
+import com.zw3rk.bean.ledger.conway.ScriptDataBuilder;
+import com.zw3rk.bean.ledger.conway.SlotTime;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraTransaction;
+import com.zw3rk.bean.ledger.dijkstra.RequiredTopLevelGuards;
+import com.zw3rk.bean.ledger.dijkstra.plutus.V4TxInfoBuilder.Account;
+import com.zw3rk.bean.ledger.dijkstra.plutus.V4TxInfoBuilder.ContextError;
+import com.zw3rk.bean.ledger.dijkstra.plutus.V4TxInfoBuilder.Level;
+import com.zw3rk.bean.ledger.dijkstra.plutus.V4TxInfoBuilder.Pointer;
+import com.zw3rk.bean.ledger.dijkstra.plutus.V4TxInfoBuilder.Redeemer;
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.TreeMap;
+import java.util.TreeSet;
+
+/**
+ * The {@code TopTxInfo} a top-level guarding Plutus V4 script receives in its {@code GuardingScript
+ * [ix, Just topTxInfo]}: Plutus V4 step L4 of the w41 work (J4).
+ *
+ * <p>The rule is cardano-ledger {@code 505fa72260632fca6df33e18e18719730bf9a460} (rc-2026w41),
+ * {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxInfo.hs} (below {@code TxInfo.hs}):
+ * {@code transGuardingTopTxInfo} ({@code :819-925}), which {@code scriptPurposeToScriptInfo} calls
+ * for a guarding purpose of the top-level transaction only ({@code :798-807}; inside a
+ * sub-transaction the info is {@code Nothing}). It fills the four fields of plutus 1.71's {@code
+ * PV4.TopTxInfo}, whose bytes {@link PlutusV4Data#topTxInfo} and {@link
+ * PlutusV4Data.TopTxInfoSimplified} write:
+ *
+ * <ol start="0">
+ *   <li>{@code topTxInfoSubTransactions}: each sub-transaction's V4 {@code TxInfo}, {@code
+ *       txInfoSubTxIx = Just i}, in {@code sub_transactions} order; each is built from that
+ *       sub-transaction's own level as {@code mkDijkstraStAnnSubTx} builds it, the inputs resolved
+ *       in the transaction's original UTxO ({@code
+ *       eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra.hs:134-153, 185-202}). The first that does
+ *       not translate fails the whole translation with {@code SubTxContextError txId err} ({@code
+ *       :844-856}, Dijkstra context error 17).
+ *   <li>{@code topTxInfoDatums}: {@code Map TxId Datum}, for each level (the sub-transactions and
+ *       the top) whose {@code required_top_level_guards} names the running script's hash ({@code
+ *       ScriptHashObj}) with a datum, its id and that datum ({@code :836-843, 861-863, 922}).
+ *   <li>{@code topTxInfoStartingAccountBalanceIntervals}: the top body's {@code
+ *       starting_account_balance_intervals} (key 27), translated as {@code
+ *       txInfoAccountBalanceIntervals} is ({@code :865-866}).
+ *   <li>{@code topTxInfoSimplified}: the batch, the sub-transactions in order and then the top
+ *       ({@code foldMapBatch f = foldMap f subTxs <> f ltiTx}, {@code :868-869}; an {@code OMap}
+ *       folds in insertion order, {@code libs/cardano-data/src/Data/OMap/Strict.hs:407-410}),
+ *       aggregated field by field ({@code :890-918}):
+ *       <ul>
+ *         <li>ids, top last; inputs, reference inputs, outputs, certificates, guards and proposals:
+ *             the concatenation of the batch's {@code TxInfo} fields (a repeat stays);
+ *         <li>mints and burns: per level the positive, respectively negative, quantities ({@code
+ *             filterMultiAsset}, {@code eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:901-912}),
+ *             summed over the batch ({@code Semigroup MultiAsset}, {@code :174-176}), so a mint and
+ *             a burn of one asset are not netted;
+ *         <li>withdrawals and direct deposits: one entry per account, the amounts summed ({@code
+ *             Map.unionWith (<>)}, {@code libs/cardano-ledger-core/src/Cardano/Ledger/
+ *             Address.hs:984-985, 1001-1002}), keyed by credential in {@code AccountAddress} order;
+ *         <li>the validity interval: the latest lower and the earliest upper bound ({@code
+ *             Semigroup ValidityInterval}, {@code
+ *             eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs:138-145}), then translated;
+ *         <li>required top-level guards: the set of every level's keys, in {@code Credential}
+ *             order, the datums dropped;
+ *         <li>redeemer hashes: the set of the script hashes of every level's redeemer purposes,
+ *             ascending;
+ *         <li>data: the union of the witness datums, one per hash, ascending;
+ *         <li>votes: the union, a later level's vote on the same action replacing an earlier one
+ *             ({@code Map.unionWith (flip Map.union)}, {@code
+ *             eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:438-440});
+ *         <li>the current treasury amount: the first given ({@code F.asum}); donations: the sum.
+ *       </ul>
+ * </ol>
+ *
+ * <p><b>Generation.</b> A rule of {@link LeiosPrototype#W41} (plutus 1.71) only: the pin {@code
+ * a8202cd7f3} and the live testnet's {@code d93c6546} never build a {@code TopTxInfo} ({@code
+ * GuardingScript ix Nothing}, "TODO TopTxInfo should be set"), and the latter runs no V4 script. A
+ * top level decoded under an earlier generation is refused.
+ *
+ * <p>No production caller yet: Dijkstra phase 2 (L5) builds a top-level guard's {@code
+ * ScriptContext} with it.
+ */
+public final class V4TopTxInfoBuilder {
+
+  private V4TopTxInfoBuilder() {}
+
+  /**
+   * One level as its {@code LedgerTxInfo} holds it: the level ({@link Level}) and {@code
+   * ltiScriptHashesUsed}, the script hash of each of its purposes whose needed script is a provided
+   * Plutus script ({@code toScriptHashByPurpose}, {@code Dijkstra.hs:147, 199}).
+   */
+  public record LevelInfo(Level level, Map<Pointer, byte[]> scriptHashesUsed) {
+
+    public LevelInfo {
+      Objects.requireNonNull(level, "level");
+      scriptHashesUsed = Map.copyOf(scriptHashesUsed);
+    }
+  }
+
+  /**
+   * A {@code TopTxInfo}: its four fields, each as {@link PlutusV4Data#topTxInfo} takes it.
+   *
+   * @param subTransactions {@code [TxInfo]}, the sub-transactions' (the top's is not listed)
+   * @param datums {@code Map TxId Datum}, in {@code TxId} order
+   * @param startingAccountBalanceIntervals {@code AccountBalanceIntervals}
+   * @param simplified the {@code TopTxInfoSimplified}
+   */
+  public record TopTxInfo(
+      List<PlutusV4Data.TxInfo> subTransactions,
+      List<byte[][]> datums,
+      List<byte[][]> startingAccountBalanceIntervals,
+      PlutusV4Data.TopTxInfoSimplified simplified) {
+
+    public TopTxInfo {
+      subTransactions = List.copyOf(subTransactions);
+      datums = List.copyOf(datums);
+      startingAccountBalanceIntervals = List.copyOf(startingAccountBalanceIntervals);
+      Objects.requireNonNull(simplified, "simplified");
+    }
+
+    /** The {@code TopTxInfo} {@code Data}. */
+    public byte[] toData() {
+      List<byte[]> subs = new ArrayList<>(subTransactions.size());
+      for (PlutusV4Data.TxInfo info : subTransactions) {
+        subs.add(info.toData());
+      }
+      return PlutusV4Data.topTxInfo(
+          subs, datums, startingAccountBalanceIntervals, simplified.toData());
+    }
+  }
+
+  /**
+   * The {@code TopTxInfo} of a top-level guarding script ({@code transGuardingTopTxInfo}).
+   *
+   * @param top the top level (its body of {@link LeiosPrototype#W41} or later)
+   * @param topTxInfo the top level's V4 {@code TxInfo}, {@link V4TxInfoBuilder#txInfo} of {@code
+   *     top} (upstream passes it in, built once for every script of the transaction)
+   * @param subTransactions the sub-transaction levels in {@code sub_transactions} order, the one at
+   *     position {@code i} with {@code subTxIx = i} ({@code DijkstraTxLevels.indexedLevels})
+   * @param utxo the transaction's original UTxO, in which every level's inputs are resolved
+   * @param slotTime the slot schedule of the validity intervals
+   * @param guardingScriptHash the running guard's script hash
+   * @throws ContextError {@code SubTxContextError} when a sub-transaction does not translate
+   * @throws IllegalStateException for a top level of an earlier generation
+   * @throws IllegalArgumentException when the levels are not the transaction's, in order
+   */
+  public static TopTxInfo topTxInfo(
+      LevelInfo top,
+      PlutusV4Data.TxInfo topTxInfo,
+      List<LevelInfo> subTransactions,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      byte[] guardingScriptHash) {
+    DijkstraTransaction topBody = top.level().body();
+    if (!topBody.prototype().atLeast(LeiosPrototype.W41)) {
+      throw new IllegalStateException(
+          "the Plutus V4 TopTxInfo is a prototype-2026w41 rule (plutus 1.71); this level was"
+              + " decoded under "
+              + topBody.prototype());
+    }
+    Objects.requireNonNull(guardingScriptHash, "guardingScriptHash");
+    if (top.level().subTxIx().isPresent()
+        || topTxInfo.subTxIx().isPresent()
+        || !Arrays.equals(topTxInfo.id(), topBody.txId())) {
+      throw new IllegalArgumentException("the top level and its TxInfo must be the top's");
+    }
+    for (int i = 0; i < subTransactions.size(); i++) {
+      if (!subTransactions.get(i).level().subTxIx().equals(OptionalLong.of(i))) {
+        throw new IllegalArgumentException(
+            "sub-transaction " + i + " must be the level with subTxIx " + i);
+      }
+    }
+
+    // topTxInfoSubTransactions (TxInfo.hs:844-856): in order, the first failure is the result.
+    List<PlutusV4Data.TxInfo> subInfos = new ArrayList<>(subTransactions.size());
+    for (LevelInfo sub : subTransactions) {
+      try {
+        subInfos.add(V4TxInfoBuilder.txInfo(sub.level(), utxo, slotTime, sub.scriptHashesUsed()));
+      } catch (ContextError err) {
+        throw new ContextError(sub.level().body().txId(), err);
+      }
+    }
+
+    // The batch: the sub-transactions in order, then the top (foldMapBatch, :868-873).
+    List<LevelInfo> batch = new ArrayList<>(subTransactions);
+    batch.add(top);
+    List<PlutusV4Data.TxInfo> batchInfos = new ArrayList<>(subInfos);
+    batchInfos.add(topTxInfo);
+
+    return new TopTxInfo(
+        subInfos,
+        guardDatums(batch, guardingScriptHash),
+        V4TxInfoBuilder.accountBalanceIntervals(topBody.startingAccountBalanceIntervalsDecoded()),
+        simplified(batch, batchInfos, slotTime));
+  }
+
+  // ---- topTxInfoDatums ----------------------------------------------------------------------
+
+  /**
+   * {@code batchGuardDatums} ({@code :836-843, 861-863}): each level whose required top-level
+   * guards name {@code ScriptHashObj guardingScriptHash} with a datum gives {@code txId ↦ datum};
+   * {@code transMap Conway.transTxId transDatum} lists them in {@code TxId} order ({@code :922}).
+   */
+  private static List<byte[][]> guardDatums(List<LevelInfo> batch, byte[] guardingScriptHash) {
+    Credential guard = Credential.scriptHash(guardingScriptHash);
+    List<byte[][]> out = new ArrayList<>();
+    for (LevelInfo l : batch) {
+      DijkstraTransaction body = l.level().body();
+      for (RequiredTopLevelGuards.Entry e :
+          body.requiredTopLevelGuardsDecoded()
+              .map(RequiredTopLevelGuards::entries)
+              .orElse(List.of())) {
+        if (e.credential().equals(guard) && e.datum().isPresent()) {
+          out.add(new byte[][] {body.txId(), e.datum().get()});
+        }
+      }
+    }
+    out.sort((x, y) -> Arrays.compareUnsigned(x[0], y[0]));
+    List<byte[][]> data = new ArrayList<>(out.size());
+    for (byte[][] entry : out) {
+      data.add(new byte[][] {b(entry[0]), entry[1]});
+    }
+    return data;
+  }
+
+  // ---- topTxInfoSimplified ------------------------------------------------------------------
+
+  private static PlutusV4Data.TopTxInfoSimplified simplified(
+      List<LevelInfo> batch, List<PlutusV4Data.TxInfo> batchInfos, SlotTime slotTime) {
+    List<byte[]> ids = new ArrayList<>();
+    List<byte[]> inputs = new ArrayList<>();
+    List<byte[]> referenceInputs = new ArrayList<>();
+    List<byte[]> outputs = new ArrayList<>();
+    List<byte[]> txCerts = new ArrayList<>();
+    List<byte[]> guards = new ArrayList<>();
+    List<byte[]> proposals = new ArrayList<>();
+    Optional<BigInteger> currentTreasuryAmount = Optional.empty();
+    BigInteger donations = BigInteger.ZERO;
+    for (PlutusV4Data.TxInfo info : batchInfos) {
+      ids.add(info.id());
+      inputs.addAll(info.inputs());
+      referenceInputs.addAll(info.referenceInputs());
+      outputs.addAll(info.outputs());
+      txCerts.addAll(info.txCerts());
+      guards.addAll(info.guards());
+      proposals.addAll(info.proposalProcedures());
+      if (currentTreasuryAmount.isEmpty()) {
+        currentTreasuryAmount = info.currentTreasuryAmount();
+      }
+      donations = donations.add(info.treasuryDonation());
+    }
+
+    Map<AssetId, BigInteger> mints = new HashMap<>();
+    Map<AssetId, BigInteger> burns = new HashMap<>();
+    List<List<Account>> withdrawals = new ArrayList<>();
+    List<List<Account>> directDeposits = new ArrayList<>();
+    OptionalLong lower = OptionalLong.empty();
+    OptionalLong upper = OptionalLong.empty();
+    TreeSet<Credential> requiredGuards = new TreeSet<>(V4TxInfoBuilder.CREDENTIAL_ORDER);
+    TreeSet<byte[]> redeemerHashes = new TreeSet<>(Arrays::compareUnsigned);
+    List<byte[]> datums = new ArrayList<>();
+    Map<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> votes = new HashMap<>();
+    for (LevelInfo l : batch) {
+      DijkstraTransaction body = l.level().body();
+      Transaction tx = body.conway();
+      // filterBatchMintsWith (> 0) and (< 0), then the MultiAsset sum (:880-882)
+      tx.mint()
+          .quantities()
+          .forEach(
+              (asset, quantity) -> {
+                if (quantity.signum() > 0) {
+                  mints.merge(asset, quantity, BigInteger::add);
+                } else if (quantity.signum() < 0) {
+                  burns.merge(asset, quantity, BigInteger::add);
+                }
+              });
+      withdrawals.add(V4TxInfoBuilder.withdrawals(tx));
+      directDeposits.add(V4TxInfoBuilder.directDeposits(body));
+      lower = latest(lower, tx.validityInterval().start());
+      upper = earliest(upper, tx.validityInterval().end());
+      body.requiredTopLevelGuardsDecoded()
+          .ifPresent(g -> g.entries().forEach(e -> requiredGuards.add(e.credential())));
+      for (Redeemer r : l.level().redeemers()) {
+        byte[] sh = l.scriptHashesUsed().get(r.pointer());
+        if (sh == null) {
+          // The level's TxInfo translated, so every purpose has its hash (:972-975).
+          throw new IllegalArgumentException(
+              "a redeemer without a script hash in a level whose TxInfo translated: "
+                  + r.pointer());
+        }
+        redeemerHashes.add(sh);
+      }
+      datums.addAll(l.level().witnessDatums());
+      // VotingProcedures: Map.unionWith (flip Map.union), the later level's vote wins
+      tx.governance()
+          .votes()
+          .forEach(
+              (voter, cast) -> votes.computeIfAbsent(voter, v -> new HashMap<>()).putAll(cast));
+    }
+    List<Governance.Voter> voters = new ArrayList<>(votes.keySet());
+    voters.sort(VOTER_ORDER);
+    List<byte[]> requiredGuardData = new ArrayList<>(requiredGuards.size());
+    for (Credential c : requiredGuards) {
+      requiredGuardData.add(credential(c));
+    }
+
+    return new PlutusV4Data.TopTxInfoSimplified(
+        ids,
+        inputs,
+        referenceInputs,
+        outputs,
+        ScriptDataBuilder.mintValueV3(new MultiAsset(mints)),
+        ScriptDataBuilder.mintValueV3(new MultiAsset(burns)),
+        txCerts,
+        V4TxInfoBuilder.accountAmounts(sumByAccount(withdrawals)),
+        V4TxInfoBuilder.accountAmounts(sumByAccount(directDeposits)),
+        V4TxInfoBuilder.validRange(new Transaction.ValidityInterval(lower, upper), slotTime),
+        guards,
+        requiredGuardData,
+        new ArrayList<>(redeemerHashes),
+        ScriptContextBuilder.datumMap(datums),
+        V4TxInfoBuilder.votes(votes, voters),
+        proposals,
+        currentTreasuryAmount,
+        donations);
+  }
+
+  /**
+   * {@code Withdrawals} and {@code DirectDeposits} folded over the batch: {@code Map.unionWith
+   * (<>)} over {@code Map AccountAddress Coin}, one entry per account in {@code AccountAddress}
+   * order with the amounts summed.
+   */
+  private static List<Account> sumByAccount(List<List<Account>> perLevel) {
+    TreeMap<Account, BigInteger> sums = new TreeMap<>(V4TxInfoBuilder.ACCOUNT_ORDER);
+    for (List<Account> level : perLevel) {
+      for (Account a : level) {
+        sums.merge(a, a.coin(), BigInteger::add);
+      }
+    }
+    List<Account> out = new ArrayList<>(sums.size());
+    sums.forEach((a, coin) -> out.add(new Account(a.network(), a.credential(), coin)));
+    return out;
+  }
+
+  /**
+   * The lower bound of {@code ValidityInterval}'s {@code <>}: {@code (max <$> b1 <*> b2) <|> b1 <|>
+   * b2}, a missing bound being no bound. A {@code SlotNo} is a {@code Word64}.
+   */
+  private static OptionalLong latest(OptionalLong a, OptionalLong b) {
+    if (a.isEmpty() || b.isEmpty()) {
+      return a.isEmpty() ? b : a;
+    }
+    return Long.compareUnsigned(a.getAsLong(), b.getAsLong()) >= 0 ? a : b;
+  }
+
+  /** The upper bound: {@code (min <$> h1 <*> h2) <|> h1 <|> h2}. */
+  private static OptionalLong earliest(OptionalLong a, OptionalLong b) {
+    if (a.isEmpty() || b.isEmpty()) {
+      return a.isEmpty() ? b : a;
+    }
+    return Long.compareUnsigned(a.getAsLong(), b.getAsLong()) <= 0 ? a : b;
+  }
+
+  /**
+   * The ledger's {@code Ord Voter} (derived; {@code CommitteeVoter < DRepVoter < StakePoolVoter},
+   * then the credential, {@code ScriptHashObj < KeyHashObj}, then the hash): {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:351-355}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:98-101}. The order {@code
+   * ScriptContextBuilder.sortedVoters} sorts one body's voters by, needed here for the union of
+   * several bodies' voters.
+   */
+  static final Comparator<Governance.Voter> VOTER_ORDER =
+      Comparator.<Governance.Voter>comparingInt(V4TopTxInfoBuilder::voterRank)
+          .thenComparingInt(v -> isScript(v) ? 0 : 1)
+          .thenComparing(Governance.Voter::hash, Arrays::compareUnsigned);
+
+  private static int voterRank(Governance.Voter v) {
+    return switch (v.role()) {
+      case CC_HOT_KEY, CC_HOT_SCRIPT -> 0;
+      case DREP_KEY, DREP_SCRIPT -> 1;
+      case POOL_KEY -> 2;
+    };
+  }
+
+  private static boolean isScript(Governance.Voter v) {
+    return v.role() == Governance.Role.CC_HOT_SCRIPT || v.role() == Governance.Role.DREP_SCRIPT;
+  }
+}

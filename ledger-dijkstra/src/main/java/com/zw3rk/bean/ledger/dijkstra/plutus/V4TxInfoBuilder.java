@@ -45,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -116,8 +117,8 @@ import java.util.Set;
  * testnet's {@code d93c6546} has no V4 script on chain ({@code eraMaxLanguage = PlutusV3}) and an
  * older {@code PV4.TxInfo} shape. A level decoded under an earlier generation is refused.
  *
- * <p>No production caller yet: the {@code TopTxInfo} of a top-level guard (L4) and Dijkstra phase 2
- * (L5) build on it.
+ * <p>No production caller yet: the {@code TopTxInfo} of a top-level guard ({@link
+ * V4TopTxInfoBuilder}, L4) and Dijkstra phase 2 (L5) build on it.
  */
 public final class V4TxInfoBuilder {
 
@@ -236,6 +237,12 @@ public final class V4TxInfoBuilder {
       REDEEMER_POINTER_POINTS_TO_NOTHING("RedeemerPointerPointsToNothing", 16),
       /** Conway: an input is also a reference input. Under tag 16. */
       REFERENCE_INPUTS_NOT_DISJOINT_FROM_INPUTS("ReferenceInputsNotDisjointFromInputs", 16),
+      /**
+       * Dijkstra tag 17: a sub-transaction's V4 {@code TxInfo}, which a top-level guard's {@code
+       * TopTxInfo} lists, does not translate ({@code TxInfo.hs:844-856}); {@link #subTxId} and
+       * {@link #subTxError} say which and why.
+       */
+      SUB_TX_CONTEXT_ERROR("SubTxContextError", 17),
       /** Dijkstra tag 18: an input or an output at a pointer address. */
       POINTER_PRESENT_IN_OUTPUT("PointerPresentInOutput", 18),
       /** Dijkstra tag 24: a redeemer's purpose has no Plutus script hash. */
@@ -264,15 +271,46 @@ public final class V4TxInfoBuilder {
     }
 
     private final Reason reason;
+    private final byte[] subTxId;
 
     ContextError(Reason reason, String detail) {
       super(reason.upstreamName() + ": " + detail);
       this.reason = reason;
+      this.subTxId = null;
+    }
+
+    /**
+     * {@code SubTxContextError subTxId err} ({@code TxInfo.hs:848}, encoded {@code [17, txId,
+     * err]}, {@code :277}): the sub-transaction {@code subTxId} failed with {@code err}, its own
+     * context error (the cause).
+     */
+    ContextError(byte[] subTxId, ContextError err) {
+      super(
+          Reason.SUB_TX_CONTEXT_ERROR.upstreamName()
+              + ": "
+              + HexFormat.of().formatHex(subTxId)
+              + ": "
+              + err.getMessage(),
+          err);
+      this.reason = Reason.SUB_TX_CONTEXT_ERROR;
+      this.subTxId = subTxId.clone();
     }
 
     /** The upstream constructor this failure is. */
     public Reason reason() {
       return reason;
+    }
+
+    /** For {@link Reason#SUB_TX_CONTEXT_ERROR}: the id of the sub-transaction that failed. */
+    public Optional<byte[]> subTxId() {
+      return Optional.ofNullable(subTxId).map(byte[]::clone);
+    }
+
+    /** For {@link Reason#SUB_TX_CONTEXT_ERROR}: that sub-transaction's own context error. */
+    public Optional<ContextError> subTxError() {
+      return reason == Reason.SUB_TX_CONTEXT_ERROR
+          ? Optional.of((ContextError) getCause())
+          : Optional.empty();
     }
   }
 
@@ -542,7 +580,7 @@ public final class V4TxInfoBuilder {
    * libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:183-190} and {@code
    * BaseTypes.hs:885-888}, {@code Credential.hs:98-101}, all derived {@code Ord}.
    */
-  private record Account(int network, Credential credential, BigInteger coin) {
+  record Account(int network, Credential credential, BigInteger coin) {
 
     static Account of(byte[] rewardAccount, BigInteger coin) {
       if (rewardAccount.length != 29) {
@@ -558,16 +596,16 @@ public final class V4TxInfoBuilder {
   }
 
   /** The ledger's {@code Ord Credential}: a script hash first, then the hash bytes ascending. */
-  private static final Comparator<Credential> CREDENTIAL_ORDER =
+  static final Comparator<Credential> CREDENTIAL_ORDER =
       Comparator.<Credential>comparingInt(c -> c.isScript() ? 0 : 1)
           .thenComparing(Credential::hash, Arrays::compareUnsigned);
 
-  private static final Comparator<Account> ACCOUNT_ORDER =
+  static final Comparator<Account> ACCOUNT_ORDER =
       Comparator.comparingInt(Account::network)
           .thenComparing(Account::credential, CREDENTIAL_ORDER);
 
   /** The withdrawals in the ledger's {@code Map AccountAddress} order. */
-  private static List<Account> withdrawals(Transaction tx) {
+  static List<Account> withdrawals(Transaction tx) {
     List<Account> out = new ArrayList<>();
     for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
       out.add(Account.of(w.rewardAccount(), u64(w.coin())));
@@ -577,7 +615,7 @@ public final class V4TxInfoBuilder {
   }
 
   /** The direct deposits (body key 25) in the ledger's {@code Map AccountAddress} order. */
-  private static List<Account> directDeposits(DijkstraTransaction body) {
+  static List<Account> directDeposits(DijkstraTransaction body) {
     List<Account> out = new ArrayList<>();
     for (DirectDeposits.Entry e :
         body.directDepositsDecoded().map(DirectDeposits::entries).orElse(List.of())) {
@@ -588,7 +626,7 @@ public final class V4TxInfoBuilder {
   }
 
   /** {@code Map Credential Lovelace} ({@code transMap transAccountAddressToCredential ...}). */
-  private static List<byte[][]> accountAmounts(List<Account> accounts) {
+  static List<byte[][]> accountAmounts(List<Account> accounts) {
     List<byte[][]> out = new ArrayList<>(accounts.size());
     for (Account a : accounts) {
       out.add(new byte[][] {credential(a.credential()), iBig(a.coin())});
@@ -603,12 +641,18 @@ public final class V4TxInfoBuilder {
    * 3.
    */
   private static List<byte[][]> accountBalanceIntervals(DijkstraTransaction body) {
+    return accountBalanceIntervals(body.accountBalanceIntervalsDecoded());
+  }
+
+  /**
+   * {@link #accountBalanceIntervals(DijkstraTransaction)} of a decoded field: key 26, or the top's
+   * starting intervals (key 27, {@code TxInfo.hs:865-866}), which translate the same way.
+   */
+  static List<byte[][]> accountBalanceIntervals(Optional<AccountBalanceIntervals> field) {
     record Bound(Account account, AccountBalanceIntervals.Interval interval) {}
     List<Bound> bounds = new ArrayList<>();
     for (AccountBalanceIntervals.Entry e :
-        body.accountBalanceIntervalsDecoded()
-            .map(AccountBalanceIntervals::entries)
-            .orElse(List.of())) {
+        field.map(AccountBalanceIntervals::entries).orElse(List.of())) {
       if (!(e.account() instanceof AccountBalanceIntervals.RewardAccountKey key)) {
         // A credential key is the prototype-2026w35 spelling, refused at decode from w36 on.
         throw new IllegalStateException(
@@ -645,7 +689,7 @@ public final class V4TxInfoBuilder {
    * bound and {@code invalidHereafter} the exclusive upper bound, each the begin-of-slot POSIX
    * time, {@code Nothing} when absent.
    */
-  private static byte[] validRange(Transaction.ValidityInterval vi, SlotTime slotTime) {
+  static byte[] validRange(Transaction.ValidityInterval vi, SlotTime slotTime) {
     return PlutusV4Data.posixTimeRange(
         vi.start().isPresent()
             ? OptionalLong.of(slotTime.posixMillis(vi.start().getAsLong()))
@@ -722,10 +766,15 @@ public final class V4TxInfoBuilder {
    * each action in {@code GovActionId} order, the action id a V4 {@code List}.
    */
   private static List<byte[][]> votes(Transaction tx) {
-    Map<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> votes =
-        tx.governance().votes();
+    return votes(tx.governance().votes(), ScriptContextBuilder.sortedVoters(tx));
+  }
+
+  /** {@link #votes(Transaction)} of a votes map whose voters are given in the ledger's order. */
+  static List<byte[][]> votes(
+      Map<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> votes,
+      List<Governance.Voter> sortedVoters) {
     List<byte[][]> out = new ArrayList<>();
-    for (Governance.Voter voter : ScriptContextBuilder.sortedVoters(tx)) {
+    for (Governance.Voter voter : sortedVoters) {
       Map<Governance.GovActionId, Governance.Vote> inner = votes.get(voter);
       List<Governance.GovActionId> ids = new ArrayList<>(inner.keySet());
       ids.sort(ScriptContextBuilder.GOV_ACTION_ID_ORDER);
