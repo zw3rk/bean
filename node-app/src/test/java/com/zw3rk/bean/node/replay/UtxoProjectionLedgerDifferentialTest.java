@@ -105,10 +105,10 @@ import org.junit.jupiter.api.Test;
  * what is under test here, the state transition is. (c) It says nothing about the σ/staking folds in
  * {@link GenesisStakingReplay} / {@link MultiEraStakingReplay}, which are a separate shadow of a
  * separate part of the ledger (they have their own differential — {@code
- * DijkstraSubTransactionStakingFoldTest}). (d) The Dijkstra sub-transaction cases below are now
- * <em>split</em>: {@link UtxoBlockDiff} is pinned as AGREEMENT (it folds every level, each under
- * its own TxId), while {@link UtxoProjection} is still pinned as a known DIVERGENCE — surface #9 of
- * {@code lode/plan/dijkstra-sub-transaction-fold.md}, deliberately left quarantined.
+ * DijkstraSubTransactionStakingFoldTest}). (d) The Dijkstra sub-transaction cases below pin both
+ * {@link UtxoBlockDiff} and {@link UtxoProjection} as AGREEMENT: each folds every level, each under
+ * its own TxId (surface #9 of {@code lode/plan/dijkstra-sub-transaction-fold.md}; the projection
+ * was taught the levels by defect P29 and stays quarantined).
  *
  * <p><b>Teeth:</b> change {@link UtxoProjection}'s collateral-return index from {@code
  * outputs.size()} to anything else, or make it consume regular inputs on a phase-2-invalid
@@ -315,21 +315,22 @@ final class UtxoProjectionLedgerDifferentialTest {
   }
 
   /**
-   * <b>PINNED DIVERGENCE — {@link UtxoProjection} is still blind to sub-transactions, on purpose.</b>
+   * <b>{@link UtxoProjection} folds every Dijkstra sub-transaction level</b>, as the production
+   * fold above does with the very same block (defect P29).
    *
-   * <p>Surface #9 of {@code lode/plan/dijkstra-sub-transaction-fold.md} §3 is the one fold the
-   * D-series increment deliberately did NOT teach: this projection is already marked "QUARANTINE —
-   * off the production path (T11/F3)", nothing reachable from {@code FullNodeMain} calls it, and
-   * the plan's step 8 leaves the choice between teaching it and formally retiring it to a later
-   * pass. Until that choice is made, the blindness is pinned here rather than left unstated — the
-   * case above shows what the production fold does with the very same block, so the gap between the
-   * two is a measured fact and not an assumption.
+   * <p>Surface #9 of {@code lode/plan/dijkstra-sub-transaction-fold.md} §3 was the one fold the
+   * D-series increment did not teach, and this case pinned that blindness. The projection is still
+   * marked "QUARANTINE — off the production path (T11/F3)" and nothing reachable from {@code
+   * FullNodeMain} calls it; it now decodes a Dijkstra block under {@code DijkstraTxLevels} and
+   * folds a hierarchy level by level (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/SubUtxo.hs:258-265}), so the two folds
+   * agree.
    *
-   * <p><b>Teeth:</b> teach {@code UtxoProjection} the levels and this fails, pointing at the
-   * decision that was deferred. Update it then; do not delete it.
+   * <p><b>Teeth:</b> delete the level loop from {@code UtxoProjection.applyDijkstraBlock} and the
+   * sub level's spend and create both disappear.
    */
   @Test
-  void theQuarantinedProjectionStillOmitsDijkstraSubTransactionLevels() {
+  void theQuarantinedProjectionFoldsDijkstraSubTransactionLevels() {
     byte[] address = enterpriseAddress();
     byte[] parentInputTxId = filled(32, 0xA1);
     byte[] subInputTxId = filled(32, 0xB2);
@@ -354,12 +355,15 @@ final class UtxoProjectionLedgerDifferentialTest {
     assertTrue(
         utxo.containsKey(new Transaction.Input(parentTxId, 0)),
         "the PARENT level's output is produced");
-    assertTrue(
-        utxo.containsKey(new Transaction.Input(subInputTxId, 0)),
-        "DIVERGENCE (deferred, surface #9): the SUB level's input survives — no spend was applied");
     assertFalse(
+        utxo.containsKey(new Transaction.Input(subInputTxId, 0)),
+        "the SUB level's input is consumed (P29)");
+    assertTrue(
         utxo.containsKey(new Transaction.Input(Blake2b.hash256(subBody), 0)),
-        "DIVERGENCE (deferred, surface #9): the SUB level's output is missing");
+        "the SUB level's output is produced under the SUB body's own id (P29)");
+    assertFalse(
+        utxo.containsKey(new Transaction.Input(parentTxId, 1)),
+        "and never under the parent's id");
   }
 
   // ---------------------------------------------------------------------------------------------
