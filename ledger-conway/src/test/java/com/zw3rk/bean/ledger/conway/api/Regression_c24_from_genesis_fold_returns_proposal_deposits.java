@@ -75,6 +75,13 @@ final class Regression_c24_from_genesis_fold_returns_proposal_deposits {
     LedgerAccountingProvider restored =
         LedgerAccountingProvider.restore(chain.identity, chain.provider.checkpoint());
 
+    // P34: a block more than one epoch later crosses no boundary, so every epoch has a block.
+    List<LedgerAccountingProvider.Block> epochs = new ArrayList<>();
+    for (long epoch = CONWAY_EPOCH + 1; epoch < removalEpoch - 1; epoch++) {
+      LedgerAccountingProvider.Block filler = chain.block(epoch);
+      chain.applyBuilt(filler);
+      epochs.add(filler);
+    }
     LedgerAccountingProvider.Block quietBlock = chain.block(removalEpoch - 1);
     chain.applyBuilt(quietBlock);
     LedgerAccountingProvider.Frontier beforeRemoval = chain.provider.state().frontier();
@@ -97,6 +104,7 @@ final class Regression_c24_from_genesis_fold_returns_proposal_deposits {
     assertArrayEquals(refunded, chain.provider.checkpoint(), "replay pays it exactly once");
 
     // The provider restored from the mid-life checkpoint reaches the same state.
+    epochs.forEach(restored::apply);
     restored.apply(quietBlock);
     restored.apply(removalBlock);
     assertEquals(GOV_ACTION_DEPOSIT, chain.rewardsOf(restored));
@@ -295,8 +303,20 @@ final class Regression_c24_from_genesis_fold_returns_proposal_deposits {
           bodies);
     }
 
+    /**
+     * Apply a block at {@code epoch} carrying {@code bodies}, after one empty block in each epoch
+     * between the tip's and {@code epoch}: a block more than one epoch after the fold's epoch
+     * crosses no boundary (P34). The result holds the boundaries of all of them.
+     */
     LedgerAccountingProvider.ApplyResult apply(long epoch, byte[]... bodies) {
-      return applyBuilt(block(epoch, bodies));
+      List<LedgerAccountingProvider.BoundaryResult> crossed = new ArrayList<>();
+      for (long skipped = tipEpoch + 1; skipped < epoch; skipped++) {
+        crossed.addAll(applyBuilt(block(skipped)).boundaries());
+      }
+      LedgerAccountingProvider.ApplyResult last = applyBuilt(block(epoch, bodies));
+      crossed.addAll(last.boundaries());
+      return new LedgerAccountingProvider.ApplyResult(
+          last.state(), crossed, last.withdrawals(), last.transactions());
     }
 
     LedgerAccountingProvider.ApplyResult applyBuilt(LedgerAccountingProvider.Block block) {

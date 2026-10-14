@@ -614,7 +614,18 @@ public final class LedgerAccountingProvider {
       }
       List<BoundaryResult> boundaryResults = new ArrayList<>();
       List<RewardDelta> rewardDeltas = new ArrayList<>();
-      while (ledger.currentEpoch() >= 0 && ledger.currentEpoch() < block.epoch()) {
+      // P34: in a Shelley-based era a tick that is not to the next epoch changes nothing: no
+      // boundary, no reward update, no protocol-parameter update, no era translation (NEWEPOCH,
+      // `if eNo /= succ eNoL then pure src`, cardano-ledger a8202cd7f3
+      // Shelley/Rules/NewEpoch.hs:155 and Conway/Rules/NewEpoch.hs:161;
+      // cardano-ledger-conway-1.22.1.0 :158 and :165). The fold stays in its epoch, as the node's
+      // ledger does. It used to cross one boundary per skipped epoch, the first of them already
+      // in the block's era. A Byron fold keeps its own loop.
+      boolean skipsAnEpoch =
+          !"BYRON".equals(era)
+              && ledger.currentEpoch() >= 0
+              && block.epoch() > Math.addExact(ledger.currentEpoch(), 1L);
+      while (!skipsAnEpoch && ledger.currentEpoch() >= 0 && ledger.currentEpoch() < block.epoch()) {
         long completedEpoch = ledger.currentEpoch();
         Map<String, Long> completedBlocks = ledger.blocksThisEpoch();
         Optional<Pots> completedPots = ledger.pots();
