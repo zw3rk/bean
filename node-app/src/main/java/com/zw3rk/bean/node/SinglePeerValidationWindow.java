@@ -142,13 +142,7 @@ public final class SinglePeerValidationWindow {
             anchor,
             ledgerBranch,
             headers::epochOfSlot,
-            (validator, block) -> {
-              try {
-                return validator.check(block.slot(), block.body());
-              } catch (RuntimeException rejected) {
-                return false;
-              }
-            });
+            (validator, block) -> accepts(validator, block.slot(), block.body()));
     if (outcome == AnchoredBranchLedger.Outcome.CLOSURE_NOT_HELD) {
       return Prepared.closureNotHeld();
     }
@@ -163,6 +157,21 @@ public final class SinglePeerValidationWindow {
     return Prepared.valid(
         () -> headers.commitCandidate(validatedHeaders),
         () -> headers.restoreLiveState(previousHeaders));
+  }
+
+  /**
+   * Whether a block is acceptable to the branch judge. Same outcome as the linear follow, which
+   * adopts a block unless {@link BlockValidator#check} throws. Under enforcement a {@code false}
+   * return without a throw means every divergence was monitor-only (a stale {@code
+   * ProposalDepositIncorrect}), so the block is acceptable; a monitor-only validator keeps
+   * reporting any divergence as invalid.
+   */
+  static boolean accepts(BlockValidator validator, long slot, ConwayBlockBody body) {
+    try {
+      return validator.check(slot, body) || validator.enforcing();
+    } catch (RuntimeException rejected) {
+      return false;
+    }
   }
 
   private static boolean hasExactSuccession(
