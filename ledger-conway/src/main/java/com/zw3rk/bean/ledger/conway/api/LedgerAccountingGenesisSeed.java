@@ -386,19 +386,21 @@ final class LedgerAccountingGenesisSeed {
    * :655}) over the JSON reader of {@code InjectionData} ({@code Genesis.hs:833-846}): no {@code
    * extraConfig}, or one whose {@code initialFunds} has neither {@code "data"} nor {@code "file"},
    * leaves the top-level block the source; {@code "data"} over an empty top-level block is the
-   * source; both populated is an error there and is refused here. {@code
-   * cardano-ledger-conway-1.22.1.0} has no {@code extraConfig} and reads the top-level block only
-   * ({@code Genesis.hs:391-409}, {@code Transition.hs:275-279, :502}); the owner ruled on
-   * 2026-10-13 that the seed reads what either revision reads. node-app reads the same two layouts
-   * by the same resolution ({@code ShelleyGenesisInjection}); the two readers must stay in step.
+   * source; both populated is an error there, and here the top-level block, which the release reads
+   * (see {@link #initialFundsSource}). {@code cardano-ledger-conway-1.22.1.0} has no {@code
+   * extraConfig} and reads the top-level block only ({@code Genesis.hs:391-409}, {@code
+   * Transition.hs:275-279, :502}); the owner ruled on 2026-10-13 that the seed reads what either
+   * revision reads. node-app reads the same two layouts by the same resolution ({@code
+   * ShelleyGenesisInjection}); the two readers must stay in step.
    *
-   * <p><b>Refused.</b> An injection from a {@code "file"}: the seed is built from the text of the
-   * genesis and cannot read a file beside it, and skipping it would leave the funds in the
-   * reserves. A key that is not the hexadecimal of an address the strict decoder reads ({@code
-   * parseAddr}, {@code libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:256-261, :589-602};
-   * {@link Addresses#outputAddressViolation} at the Conway rules is that decoder). A coin that is
-   * not a whole, non-negative number. Any fund at all when the network id is {@code Mainnet}
-   * ({@code Transition.hs:647-648}; {@code :279, :316-318} at the release).
+   * <p><b>Refused.</b> An injection from a {@code "file"} over an empty top-level block: the seed
+   * is built from the text of the genesis and cannot read a file beside it, and skipping it would
+   * leave the funds in the reserves. A key that is not the hexadecimal of an address the strict
+   * decoder reads ({@code parseAddr}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:256-261, :589-602}; {@link
+   * Addresses#outputAddressViolation} at the Conway rules is that decoder). A coin that is not a
+   * whole, non-negative number. Any fund at all when the network id is {@code Mainnet} ({@code
+   * Transition.hs:647-648}; {@code :279, :316-318} at the release).
    *
    * <p><b>Not modelled.</b> The pseudo input hashes the address as the genesis spells it. That is
    * {@code serialiseAddr} of the decoded address for every address written the way the ledger
@@ -430,13 +432,22 @@ final class LedgerAccountingGenesisSeed {
     return outputs;
   }
 
-  /** The block the initial funds are read from: see {@link #parseShelleyInitialFunds}. */
+  /**
+   * The block the initial funds are read from: see {@link #parseShelleyInitialFunds}.
+   *
+   * <p>X17: a populated top-level block is the source whatever {@code extraConfig.initialFunds}
+   * holds. {@code a8202cd7f3} refuses such a genesis when the injection names data or a file
+   * ({@code InjectionConflictingSources}, {@code Transition.hs:496-516}), and {@code
+   * cardano-ledger-conway-1.22.1.0} never reads {@code extraConfig} and registers the top-level
+   * block ({@code Genesis.hs:391-409}; {@code Transition.hs:275-279, :482-523}); the owner ruled
+   * that bean accepts what either revision accepts, so it takes what the release registers.
+   */
   private static Map<String, Object> initialFundsSource(Map<String, Object> genesis) {
     Object topLevel = genesis.get("initialFunds");
     Map<String, Object> legacy =
         topLevel == null ? Map.of() : asObject(topLevel, "shelley-genesis field 'initialFunds'");
     Object extraConfig = genesis.get("extraConfig");
-    if (extraConfig == null) {
+    if (extraConfig == null || !legacy.isEmpty()) {
       return legacy;
     }
     Object injection =
@@ -454,11 +465,6 @@ final class LedgerAccountingGenesisSeed {
     if (file != null && data != null) {
       throw new IllegalArgumentException(
           "shelley-genesis: extraConfig.initialFunds cannot specify both \"file\" and \"data\"");
-    }
-    if (!legacy.isEmpty()) {
-      throw new IllegalArgumentException(
-          "shelley-genesis: both initialFunds and extraConfig.initialFunds are populated; use"
-              + " only one source");
     }
     if (file != null) {
       throw new IllegalArgumentException(

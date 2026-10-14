@@ -178,44 +178,41 @@ final class ShelleyGenesisInjectionTest {
 
   // ---- the conflict rule -----------------------------------------------------------------------
 
-  // (-) both sources populated for one block ⇒ throw. cardano-ledger raises
-  // InjectionConflictingSources here without comparing them, and so do we: there is no defensible
-  // way to pick, and picking wrong seeds the wrong UTxO.
+  // (+) both sources populated for one block ⇒ the legacy block (X17). cardano-ledger a8202cd7f3
+  // raises InjectionConflictingSources here; cardano-ledger-conway-1.22.1.0, which the relays run,
+  // never reads extraConfig and registers the legacy block. The owner ruled that bean accepts what
+  // either revision accepts, so it reads what the release reads.
   @Test
-  void bothSourcesPopulatedForInitialFundsThrows() {
+  void bothSourcesPopulatedForInitialFundsReadTheLegacyBlock() {
     String json =
         "{\"initialFunds\": {\""
             + ADDRESS
             + "\": 1}, \"extraConfig\": {\"initialFunds\": {\"data\": {\""
             + ADDRESS
             + "\": 2}}}}";
-    IllegalArgumentException e =
-        assertThrows(IllegalArgumentException.class, () -> ShelleyGenesisInjection.parse(json));
-    assertTrue(
-        e.getMessage().contains("use only one source"), "names the conflict: " + e.getMessage());
-    assertTrue(e.getMessage().contains("initialFunds"), "names the block: " + e.getMessage());
+    assertEquals(Map.of(ADDRESS, 1L), ShelleyGenesisInjection.parse(json).initialFunds());
+    String file =
+        "{\"initialFunds\": {\""
+            + ADDRESS
+            + "\": 1}, \"extraConfig\": {\"initialFunds\": {\"file\": [\"f.json\"],"
+            + " \"hash\": \"00\"}}}";
+    assertEquals(Map.of(ADDRESS, 1L), ShelleyGenesisInjection.parse(file).initialFunds());
   }
 
-  // (-) the same rule for the staking blocks, each against its own legacy path.
+  // (+) the same rule for the staking blocks, each against its own legacy path.
   @Test
-  void bothSourcesPopulatedForStakePoolsThrows() {
+  void bothSourcesPopulatedForStakePoolsReadTheLegacyBlock() {
     String json =
         "{\"staking\": {\"pools\": {\""
             + POOL
             + "\": {\"vrf\": \""
             + VRF
             + "\"}}}, \"extraConfig\": {\"stakePools\": {\"data\": {\""
-            + POOL
+            + CREDENTIAL
             + "\": {\"vrf\": \""
             + VRF
             + "\"}}}}}";
-    IllegalArgumentException e =
-        assertThrows(IllegalArgumentException.class, () -> ShelleyGenesisInjection.parse(json));
-    assertTrue(
-        e.getMessage().contains("staking.pools"), "names the legacy path: " + e.getMessage());
-    assertTrue(
-        e.getMessage().contains("extraConfig.stakePools"),
-        "names the injected path: " + e.getMessage());
+    assertEquals(Map.of(POOL, VRF), ShelleyGenesisInjection.parse(json).stakePoolVrfKeyHashes());
   }
 
   // ---- fail loudly instead of degrading --------------------------------------------------------

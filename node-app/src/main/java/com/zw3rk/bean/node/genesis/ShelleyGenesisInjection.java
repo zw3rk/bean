@@ -63,10 +63,13 @@ import java.util.Optional;
  *       "data"} nor {@code "file"} ({@code NoInjection}) ⇒ the legacy block is the source;
  *   <li>{@code extraConfig.<block>.data} present and the legacy block empty ⇒ the injected data is
  *       the source;
- *   <li>{@code extraConfig.<block>.data} present <em>and</em> the legacy block non-empty ⇒ <b>throw
- *       </b>. Upstream throws {@code InjectionConflictingSources} here without even comparing the
- *       two, and so do we: with two populated sources there is no defensible way to pick, and
- *       guessing would seed the wrong UTxO or the wrong σ.
+ *   <li>the legacy block non-empty ⇒ the legacy block, whatever {@code extraConfig.<block>} holds.
+ *       cardano-ledger {@code a8202cd7f3} throws {@code InjectionConflictingSources} when the
+ *       injection names data or a file ({@code Transition.hs:496-516}); {@code
+ *       cardano-ledger-conway-1.22.1.0}, which the relays run, never reads {@code extraConfig} and
+ *       registers the legacy block ({@code Genesis.hs:391-409}, {@code Transition.hs:275-279,
+ *       :482-523}). The owner ruled (2026-10-13) that bean accepts what either revision accepts, so
+ *       it reads what the release reads (X17).
  * </ol>
  *
  * <p>Everything else that does not match either layout <b>throws</b> rather than degrading to an
@@ -122,20 +125,12 @@ public record ShelleyGenesisInjection(
             resolve(
                 extraConfig,
                 "initialFunds",
-                objectOrEmpty(genesis, "initialFunds", "initialFunds"),
-                "initialFunds")),
+                objectOrEmpty(genesis, "initialFunds", "initialFunds"))),
         poolIds(
             resolve(
-                extraConfig,
-                "stakeCredentials",
-                objectOrEmpty(staking, "stake", "staking.stake"),
-                "staking.stake")),
+                extraConfig, "stakeCredentials", objectOrEmpty(staking, "stake", "staking.stake"))),
         vrfKeyHashes(
-            resolve(
-                extraConfig,
-                "stakePools",
-                objectOrEmpty(staking, "pools", "staking.pools"),
-                "staking.pools")));
+            resolve(extraConfig, "stakePools", objectOrEmpty(staking, "pools", "staking.pools"))));
   }
 
   /**
@@ -163,8 +158,7 @@ public record ShelleyGenesisInjection(
         resolve(
             optionalObject(genesis, "extraConfig", "extraConfig"),
             "stakePools",
-            objectOrEmpty(staking, "pools", "staking.pools"),
-            "staking.pools");
+            objectOrEmpty(staking, "pools", "staking.pools"));
     Map<String, PoolParameters> out = new LinkedHashMap<>(pools.size());
     for (Map.Entry<?, ?> e : pools.entrySet()) {
       if (e.getValue() instanceof Map<?, ?> params) {
@@ -254,10 +248,9 @@ public record ShelleyGenesisInjection(
    * Pick the source for one block: the {@code extraConfig} injection when it carries data, else the
    * legacy block. See the class doc — this is {@code resolveInjectionSource} verbatim.
    */
-  private static Map<?, ?> resolve(
-      Map<?, ?> extraConfig, String name, Map<?, ?> legacy, String legacyPath) {
-    if (extraConfig == null) {
-      return legacy;
+  private static Map<?, ?> resolve(Map<?, ?> extraConfig, String name, Map<?, ?> legacy) {
+    if (extraConfig == null || !legacy.isEmpty()) {
+      return legacy; // X17: a populated legacy block is what the relays' release reads
     }
     String path = "extraConfig." + name;
     Map<?, ?> injection = optionalObject(extraConfig, name, path);
@@ -279,14 +272,6 @@ public record ShelleyGenesisInjection(
     }
     if (data == null) {
       return legacy; // NoInjection: an InjectionData object with neither "data" nor "file"
-    }
-    if (!legacy.isEmpty()) {
-      throw new IllegalArgumentException(
-          "shelley-genesis: both "
-              + legacyPath
-              + " and "
-              + path
-              + ".data are populated; use only one source");
     }
     return data;
   }

@@ -196,26 +196,18 @@ final class Regression_e4_shelley_initial_funds_leave_the_reserves {
 
   /**
    * What the seed cannot register is refused, and not skipped: skipping leaves the funds in the
-   * reserves. Both sources populated ({@code Transition.hs:508-514}); an injection from a file,
-   * which a seed built from the text of the genesis cannot read ({@code Genesis.hs:798-801}); a key
-   * that is not an address ({@code parseAddr}, {@code
-   * libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:256-261, :589-602}); a coin that is not
-   * a whole non-negative number; funds on a genesis whose network id is Mainnet ({@code
-   * Transition.hs:647-648}; {@code cardano-ledger-conway-1.22.1.0} {@code Transition.hs:279,
-   * :316-318}).
+   * reserves. An injection from a file over an empty top-level block, which a seed built from the
+   * text of the genesis cannot read ({@code Genesis.hs:798-801}); a key that is not an address
+   * ({@code parseAddr}, {@code libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:256-261,
+   * :589-602}); a coin that is not a whole non-negative number; funds on a genesis whose network id
+   * is Mainnet ({@code Transition.hs:647-648}; {@code cardano-ledger-conway-1.22.1.0} {@code
+   * Transition.hs:279, :316-318}).
    */
   @Test
   void initialFundsTheSeedCannotRegisterAreRefused() {
-    String base = HEX.formatHex(BASE_ADDRESS);
     String enterprise = HEX.formatHex(ENTERPRISE_ADDRESS);
     List<String> refused =
         List.of(
-            // both sources
-            "\"initialFunds\": {\""
-                + base
-                + "\": 1}, \"extraConfig\": {\"initialFunds\": {\"data\": {\""
-                + enterprise
-                + "\": 2}}}",
             // a hash-verified file
             "\"initialFunds\": {}, \"extraConfig\": {\"initialFunds\": {\"file\":"
                 + " [\"funds.json\"], \"hash\": \""
