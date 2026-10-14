@@ -1794,8 +1794,9 @@ public final class ConwayTx {
 
   /**
    * As {@link #decodeWitnessSet(byte[])}, at {@code protocolMajor}. From PV 9 a present redeemer
-   * container must be non-empty. At PV 12 the list form is refused. Below PV 9 the historical
-   * decoder is unchanged. The list form stays legal on this Conway decoder below PV 12.
+   * container must be non-empty, and so must a present vkey-witness or Plutus-script field. At PV
+   * 12 the list form of the redeemers is refused, and a vkey witness held twice. Below PV 9 the
+   * historical decoder is unchanged. The list form stays legal on this Conway decoder below PV 12.
    */
   public static WitnessSet decodeWitnessSet(byte[] witnessBytes, int protocolMajor) {
     CborReader r =
@@ -1933,6 +1934,13 @@ public final class ConwayTx {
             case 0 -> { // vkey witnesses
               // decodeRecordNamed "WitVKey" (const 2) (Keys/WitVKey.hs:106-110, a8202cd7f3).
               StrictCborReader sr = new StrictCborReader(r);
+              // From PV 12 the field holds no witness twice (A7): addrWitsSetDecoder is then
+              // decodeNonEmptySetLikeEnforceNoDuplicates (Alonzo/TxWits.hs:616-627), and two
+              // witnesses are one element when key and signature are equal (WitVKey.hs:61,
+              // :71-81). Below 12 it is Set.fromList, which keeps one of them: no failure, and
+              // the copies kept here verify alike. The same key under another signature is a
+              // second element at every version.
+              Set<String> seen = protocolMajor >= 12 ? new HashSet<>() : null;
               forEachSetItem(
                   r,
                   () -> {
@@ -1942,8 +1950,18 @@ public final class ConwayTx {
                     byte[] vkey = ConwayCbor.readHash(r, 32, "vkey witness key");
                     byte[] signature = ConwayCbor.readHash(r, 64, "vkey witness signature");
                     sr.readRecordEnd(indef);
+                    if (seen != null
+                        && !seen.add(
+                            HexFormat.of().formatHex(vkey)
+                                + ':'
+                                + HexFormat.of().formatHex(signature))) {
+                      throw new IllegalStateException(
+                          "duplicate vkey witness in set (from PV 12 the set enforces no"
+                              + " duplicates)");
+                    }
                     vkeyWitnesses.add(new WitnessSet.VkeyWitness(vkey, signature));
                   });
+              requireNonEmptyField(protocolMajor, vkeyWitnesses.isEmpty(), "vkey witnesses");
             }
             case 1 -> { // native_scripts
               forEachSetItem(
@@ -1967,6 +1985,7 @@ public final class ConwayTx {
                       plutusV1.add(
                           new WitnessSet.PlutusScript(
                               WitnessSet.PlutusScript.Language.V1, bytes(r.readByteString()))));
+              requireNonEmptyField(protocolMajor, plutusV1.isEmpty(), "Plutus V1 scripts");
             }
             case 4 -> { // plutus_data (set / list)
               forEachSetItem(r, () -> plutusDatums.add(bytes(r.readRawItem())));
@@ -1985,6 +2004,7 @@ public final class ConwayTx {
                       plutusV2.add(
                           new WitnessSet.PlutusScript(
                               WitnessSet.PlutusScript.Language.V2, bytes(r.readByteString()))));
+              requireNonEmptyField(protocolMajor, plutusV2.isEmpty(), "Plutus V2 scripts");
             }
             case 7 -> { // plutus_v3_script (set)
               forEachSetItem(
@@ -1993,6 +2013,7 @@ public final class ConwayTx {
                       plutusV3.add(
                           new WitnessSet.PlutusScript(
                               WitnessSet.PlutusScript.Language.V3, bytes(r.readByteString()))));
+              requireNonEmptyField(protocolMajor, plutusV3.isEmpty(), "Plutus V3 scripts");
             }
             // F4: the witness_set is a SparseKeyed map in the node — an unknown key is rejected,
             // not
@@ -2010,6 +2031,25 @@ public final class ConwayTx {
         plutusV3,
         plutusDatums,
         redeemers);
+  }
+
+  /**
+   * From PV 9 a vkey-witness field and a Plutus-script field that are present are not empty (A7).
+   * Key 0 is then {@code addrWitsSetDecoder}, {@code decodeNonEmptyList} below decoder version 12
+   * and {@code decodeNonEmptySetLikeEnforceNoDuplicates} from it ({@code Alonzo/TxWits.hs:616-627}
+   * at {@code a8202cd7f3}; {@code "Empty list found, expected non-empty"}, {@code
+   * Decoding/Decoder.hs:545-550}); keys 3, 6 and 7 are {@code scriptDecoderV9} ({@code
+   * TxWits.hs:737-754}, {@code "Empty list of scripts is not allowed"}). {@code
+   * cardano-ledger-conway-1.22.1.0} has the same rules ({@code TxWits.hs:610-625, :700-722}). Below
+   * PV 9 the readers are {@code decodeList} and {@code scriptDecoder}, which take an empty list, so
+   * the historical decoder is unchanged. The field is empty in each of its spellings: a definite or
+   * an indefinite list, under the set tag or not.
+   */
+  private static void requireNonEmptyField(int protocolMajor, boolean empty, String field) {
+    if (empty && protocolMajor >= 9) {
+      throw new IllegalStateException(
+          "the " + field + " field is present and empty (not allowed from PV 9)");
+    }
   }
 
   /**
