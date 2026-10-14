@@ -25,6 +25,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -364,8 +365,15 @@ final class ScriptPurposePlanTest {
         "followed-block validation rejects through the same plan");
   }
 
+  /**
+   * The six Conway script purposes, redeemer tags 0 to 5. The plan judges a Conway transaction,
+   * which never carries the Dijkstra guarding tag 6.
+   */
+  private static final EnumSet<WitnessSet.Redeemer.Tag> CONWAY_PURPOSES =
+      EnumSet.range(WitnessSet.Redeemer.Tag.SPEND, WitnessSet.Redeemer.Tag.PROPOSE);
+
   static Stream<WitnessSet.Redeemer.Tag> everyPurpose() {
-    return Stream.of(WitnessSet.Redeemer.Tag.values());
+    return CONWAY_PURPOSES.stream();
   }
 
   @ParameterizedTest
@@ -566,7 +574,7 @@ final class ScriptPurposePlanTest {
   private static AllPurposes allPurposes() {
     EnumMap<WitnessSet.Redeemer.Tag, WitnessSet.PlutusScript> scripts =
         new EnumMap<>(WitnessSet.Redeemer.Tag.class);
-    for (WitnessSet.Redeemer.Tag tag : WitnessSet.Redeemer.Tag.values()) {
+    for (WitnessSet.Redeemer.Tag tag : CONWAY_PURPOSES) {
       scripts.put(tag, script(30 + tag.ordinal()));
     }
     Transaction.Input spent = input(30);
@@ -629,7 +637,7 @@ final class ScriptPurposePlanTest {
             List.of(output(10)));
     List<WitnessSet.PlutusScript> plutus = List.copyOf(scripts.values());
     List<WitnessSet.Redeemer> redeemers =
-        Stream.of(WitnessSet.Redeemer.Tag.values()).map(tag -> redeemer(tag, 0)).toList();
+        CONWAY_PURPOSES.stream().map(tag -> redeemer(tag, 0)).toList();
     WitnessSet ws =
         new WitnessSet(List.of(), List.of(), List.of(), List.of(), plutus, List.of(), redeemers);
     return new AllPurposes(tx, ws, utxo);
