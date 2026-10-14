@@ -79,6 +79,10 @@ public final class CostModelFromFlat {
    * remainderInteger} between B and D, and between C and E) — the <em>leaf names</em>, hence the
    * on-chain wire order, are identical, so the same flat vector folds onto any of them and only the
    * applied cost <em>function</em> changes.
+   *
+   * <p>plutus 1.71.0.0 ({@code 261766ad}) adds a post-Dijkstra row ({@code pv ≥ dijkstraPV(12)}):
+   * V1/V2 → {@link #VARIANT_F}, V3 (and V4, which the ledger runs as V3) → {@link #VARIANT_G}. They
+   * cost as D and E and differ from them only in builtin semantics.
    */
   public enum CostModelTemplate {
     /** Pre-Chang (PV&lt;9): PlutusV1 (Alonzo+) / PlutusV2 (Babbage+) original shape. */
@@ -102,7 +106,26 @@ public final class CostModelFromFlat {
     /** vanRossem+ (PV≥11): the PlutusV1/V2 shape on Conway PV11. */
     VARIANT_D("/cost-model/builtinCostModelD.json", "/cost-model/cekMachineCostsE.json"),
     /** PlutusV3 vanRossem+ (PV≥11): the variant-E shape — bijection with the V3 ParamName order. */
-    VARIANT_E("/cost-model/builtinCostModelE.json", "/cost-model/cekMachineCostsE.json");
+    VARIANT_E("/cost-model/builtinCostModelE.json", "/cost-model/cekMachineCostsE.json"),
+    /**
+     * Post-Dijkstra (PV≥12) PlutusV1/V2 under plutus 1.71. Costed exactly as variant D: plutus
+     * {@code 261766ad} {@code
+     * plutus-core/plutus-core/src/PlutusCore/Evaluation/Machine/ExBudgetingDefaults.hs:158} ({@code
+     * cekCostModelForVariant DefaultFunSemanticsVariantF = cekCostModelVariantD}); upstream's
+     * {@code cekMachineCostsD.json} and {@code cekMachineCostsE.json} are byte-identical. Its
+     * semantics are D's except that no integer argument is bounded ({@code ensurableInteger} is D/E
+     * only) and every bytestring bound of {@code ensurableByteString} applies ({@link
+     * #boundsByteStringArguments()}).
+     */
+    VARIANT_F("/cost-model/builtinCostModelD.json", "/cost-model/cekMachineCostsE.json"),
+    /**
+     * Post-Dijkstra (PV≥12) PlutusV3 — and PlutusV4, which the ledger evaluates as PlutusV3 — under
+     * plutus 1.71. Costed exactly as variant E ({@code ExBudgetingDefaults.hs:159}, {@code
+     * cekCostModelForVariant DefaultFunSemanticsVariantG = cekCostModelVariantE}), so {@code
+     * divideInteger}/{@code modInteger} keep E's {@code above_and_below_diagonal} shape; semantics
+     * as {@link #VARIANT_F} is to D.
+     */
+    VARIANT_G("/cost-model/builtinCostModelE.json", "/cost-model/cekMachineCostsE.json");
 
     private final String builtinsResource;
     private final String machineResource;
@@ -141,11 +164,15 @@ public final class CostModelFromFlat {
      * check for it false-rejects an accepted tx (the from-genesis soak's 422 V2-SPEND
      * CONS_BYTESTRING safe-direction failures). See {@code
      * Regression_consbytestring_wrap_mod256_pre_variant_c}.
+     *
+     * <p>plutus 1.71 ({@code 261766ad} {@code Builtins.hs:1319-1320}) keeps the split after
+     * Dijkstra: {@code DefaultFunSemanticsVariantF -> consByteStringMeaning_V1} (wrap), {@code
+     * DefaultFunSemanticsVariantG -> consByteStringMeaning_V2} (strict).
      */
     public boolean consByteStringWrapsByte() {
       return switch (this) {
-        case VARIANT_A, VARIANT_B, VARIANT_D -> true; // consByteStringMeaning_V1
-        case VARIANT_C, VARIANT_E -> false; // consByteStringMeaning_V2 (strict)
+        case VARIANT_A, VARIANT_B, VARIANT_D, VARIANT_F -> true; // consByteStringMeaning_V1
+        case VARIANT_C, VARIANT_E, VARIANT_G -> false; // consByteStringMeaning_V2 (strict)
       };
     }
 
@@ -195,11 +222,16 @@ public final class CostModelFromFlat {
      * <p>So the bound is <b>van Rossem and later only</b> (variants D/E = PV≥11). Applying it
      * earlier would false-reject a script the deployed chain evaluates — the mirror-image error of
      * not applying it at all. (AR2-07.)
+     *
+     * <p>plutus 1.71 ({@code 261766ad} {@code Builtins.hs:1919-1925, 1992-1998}) keys the same
+     * {@code scalarMulE} on {@code ensurableByteString}, which is true for D, E, F and G ({@code
+     * :2813-2820}), so the post-Dijkstra variants keep the bound.
      */
     public boolean scalarMulEnforcesScalarBound() {
       return switch (this) {
         case VARIANT_A, VARIANT_B, VARIANT_C -> false; // ensurable = False → BLS12_381.G*.scalarMul
-        case VARIANT_D, VARIANT_E -> true; // ensurable = True → BLS12_381.G*.scalarMulE
+        case VARIANT_D, VARIANT_E, VARIANT_F, VARIANT_G ->
+            true; // ensurable = True → BLS12_381.G*.scalarMulE
       };
     }
 
@@ -227,11 +259,52 @@ public final class CostModelFromFlat {
      * Constr (-1) args}; bean rejected it unconditionally, which false-rejects a script the
      * deployed chain evaluates. From van Rossem on, the {@code Word64} unlifting refuses both a
      * negative index and one at or above {@code 2^64}, which bean accepted.
+     *
+     * <p>plutus 1.71 ({@code 261766ad} {@code Builtins.hs:1763-1769}) keys the {@code Word64} arm
+     * on {@code ensurableByteString} (D, E, F, G), so the post-Dijkstra variants keep it.
      */
     public boolean constrDataIndexMustFitWord64() {
       return switch (this) {
         case VARIANT_A, VARIANT_B, VARIANT_C -> false; // ensurable = False → Integer index
-        case VARIANT_D, VARIANT_E -> true; // ensurable = True → Word64 index
+        case VARIANT_D, VARIANT_E, VARIANT_F, VARIANT_G -> true; // ensurable = True → Word64 index
+      };
+    }
+
+    /**
+     * Whether the bytestring bounds of plutus's {@code ensurableByteString} variants apply: every
+     * bytestring argument a builtin unlifts as {@code CByteString} fails the evaluation when it is
+     * longer than 65,536 bytes, and {@code writeBits} fails on an input longer than 4,096 bytes
+     * ({@link Builtins#evaluateBuiltin(UplcAst.BuiltinFunction, List, CostModelTemplate)} lists the
+     * arguments).
+     *
+     * <p>plutus 1.71.0.0 ({@code 261766ad}) {@code
+     * plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs:2813-2820}:
+     *
+     * <pre>
+     *   ensurableByteString = \case
+     *     DefaultFunSemanticsVariantD -&gt; True
+     *     DefaultFunSemanticsVariantE -&gt; True
+     *     DefaultFunSemanticsVariantF -&gt; True
+     *     DefaultFunSemanticsVariantG -&gt; True
+     *     _ -&gt; False
+     * </pre>
+     *
+     * with the bound in {@code Universe.hs:931-941} ({@code readKnown} of {@code CByteString}:
+     * {@code B.length s > maxBoundByteString} is an operational unlifting error) and {@code
+     * Universe/Cardano.hs:17-18} ({@code maxBoundByteString = 65536}). No builtin result is typed
+     * {@code CByteString}, so results are not bounded.
+     *
+     * <p><b>True for F and G only.</b> Upstream applies the same bounds to D and E (protocol
+     * version 11; plutus 1.68 and bean's cited {@code 252301cb} already key them on {@code
+     * ensurable}), and bean does not: that is a separate protocol-version-11 backlog item, kept out
+     * of this switch so that no verdict at protocol version 11 or on the live Leios testnet changes
+     * here.
+     */
+    public boolean boundsByteStringArguments() {
+      return switch (this) {
+        case VARIANT_A, VARIANT_B, VARIANT_C -> false; // ensurableByteString = False
+        case VARIANT_D, VARIANT_E -> false; // upstream True: protocol-version-11 backlog
+        case VARIANT_F, VARIANT_G -> true; // ensurableByteString = True
       };
     }
 
@@ -244,6 +317,13 @@ public final class CostModelFromFlat {
      * ({@link PlutusRules#protocolVersion}), not necessarily the ledger's: the phase-2 path maps
      * the ledger's through the release the generation runs, so a rule that only a later release has
      * at a protocol version is never selected by that protocol version alone.
+     *
+     * <p>The post-Dijkstra row ({@code protocolMajor ≥ 12}: V1/V2 → F, V3 → G) is plutus 1.71's
+     * ({@code 261766ad} {@code
+     * plutus-ledger-api/src/PlutusLedgerApi/V1/EvaluationContext.hs:58-63}, the same in {@code V2},
+     * {@code V3/EvaluationContext.hs:51-57}, table {@code Common/ProtocolVersions.hs:127-148}).
+     * plutus 1.68 has no such row, and {@link PlutusRules#LEGACY_1_68} reads its tables at no more
+     * than 11, so only {@link PlutusRules#DIJKSTRA_1_71} (generation W41) reaches it.
      */
     public static CostModelTemplate forLanguageAndProtocol(
         CostModelParamOrder.PlutusLanguage language, int protocolMajor) {
@@ -254,8 +334,11 @@ public final class CostModelFromFlat {
         // folds onto either with no maxBound padding); they differ only on the legacy
         // integer-division + equalsByteString cost-function shapes. Pre-vanRossem (Conway PV9/PV10)
         // the deployed shape is variant C (divideInteger/modInteger below the diagonal cost the
-        // constant); at PV11+ it is variant E.
-        return protocolMajor < VAN_ROSSEM_PV ? VARIANT_C : VARIANT_E;
+        // constant); at PV11 it is variant E, and from dijkstraPV (12) variant G (E's costs).
+        if (protocolMajor < VAN_ROSSEM_PV) {
+          return VARIANT_C;
+        }
+        return protocolMajor < DIJKSTRA_PV ? VARIANT_E : VARIANT_G;
       }
       // V1/V2: upstream PlutusLedgerApi.V{1,2}.EvaluationContext toSemVar.
       if (protocolMajor < CHANG_PV) {
@@ -264,7 +347,7 @@ public final class CostModelFromFlat {
       if (protocolMajor < VAN_ROSSEM_PV) {
         return VARIANT_B;
       }
-      return VARIANT_D;
+      return protocolMajor < DIJKSTRA_PV ? VARIANT_D : VARIANT_F;
     }
   }
 
@@ -273,6 +356,13 @@ public final class CostModelFromFlat {
 
   /** vanRossem HF major protocol version (intra-Conway) — upstream {@code vanRossemPV}. */
   public static final int VAN_ROSSEM_PV = 11;
+
+  /**
+   * Dijkstra HF major protocol version — plutus {@code dijkstraPV} ({@code 261766ad} {@code
+   * plutus-ledger-api/src/PlutusLedgerApi/Common/ProtocolVersions.hs:89-91}), from which plutus
+   * 1.71 selects the post-Dijkstra semantics variants F and G.
+   */
+  public static final int DIJKSTRA_PV = 12;
 
   /**
    * The two reconstructed cost-model halves: the CEK machine step costs and the per-builtin cost

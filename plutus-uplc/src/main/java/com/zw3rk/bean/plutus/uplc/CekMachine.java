@@ -967,7 +967,8 @@ public final class CekMachine {
    * upstream's two PV thresholds coincide exactly. {@code PlutusLedgerApi.V{1,2}.EvaluationContext}
    * takes variant D at {@code pv >= vanRossemPV} (A below Chang, B between) and {@code V3} takes
    * variant E at {@code pv >= vanRossemPV} (C below) — while the caser is installed at precisely
-   * {@code pv >= vanRossemPV} for all three languages. So "caser available" ⟺ "variant is D or E"
+   * {@code pv >= vanRossemPV} for all three languages (plutus 1.71 adds F and G above it, with the
+   * caser still installed). So "caser available" ⟺ "variant is D, E, F or G"
    * for every model folded from a deployed vector at its protocol version. The phase-2 path now
    * also hands the machine the protocol version ({@link MachineParameters}); the decision stays on
    * the variant so that an evaluation without a deployed model (the variant-E default) keeps its
@@ -983,6 +984,8 @@ public final class CekMachine {
             : CostModelFromFlat.CostModelTemplate.VARIANT_E;
     return switch (variant) {
       case VARIANT_D, VARIANT_E -> true; // vanRossem+ (PV >= 11)
+      // dijkstraPV+ (PV >= 12, plutus 1.71): the caser stays installed (Eval.hs:144-148)
+      case VARIANT_F, VARIANT_G -> true;
       case VARIANT_A, VARIANT_B, VARIANT_C -> false; // pre-vanRossem: unavailableCaserBuiltin
     };
   }

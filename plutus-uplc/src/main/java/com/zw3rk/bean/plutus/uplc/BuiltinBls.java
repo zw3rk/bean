@@ -54,7 +54,7 @@ final class BuiltinBls {
     Builtins.checkArgCount(Builtins.builtinName("bls12_381_G1_scalarMul"), args, 2);
     BigInteger s = Builtins.getInteger(args, 0, "bls12_381_G1_scalarMul");
     // AR2-07: the 512-byte scalar bound is variant-keyed upstream (scalarMulE for the "ensurable"
-    // variants D/E = PV>=11, the unbounded scalarMul before that) — see
+    // variants D-G = PV>=11, the unbounded scalarMul before that) — see
     // CostModelTemplate.scalarMulEnforcesScalarBound() for the pinned source. blst reduces the
     // scalar modulo the group order, so without the check an out-of-bound scalar SUCCEEDS where
     // van Rossem fails it.

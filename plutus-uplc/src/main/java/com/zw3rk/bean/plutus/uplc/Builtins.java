@@ -63,9 +63,10 @@ public final class Builtins {
    * bls12_381_G{1,2}_scalarMul}'s 512-byte scalar bound, which upstream enables only for the
    * "ensurable" variants D/E (see {@link
    * CostModelFromFlat.CostModelTemplate#scalarMulEnforcesScalarBound()}). The {@link CekMachine}
-   * threads
-   * this from the active {@link CostModel}'s variant so a pre-Conway V1/V2 script is evaluated with
-   * the wrapping denotation the chain accepted.
+   * threads this from the active {@link CostModel}'s variant so a pre-Conway V1/V2 script is
+   * evaluated with the wrapping denotation the chain accepted. Under the post-Dijkstra variants F
+   * and G the bytestring bounds of {@link #checkByteStringBounds} apply as well (see {@link
+   * CostModelFromFlat.CostModelTemplate#boundsByteStringArguments()}).
    *
    * @param builtin the builtin function to evaluate
    * @param args the value arguments (already evaluated constants)
@@ -76,6 +77,9 @@ public final class Builtins {
       List<UplcAst.Const> args,
       CostModelFromFlat.CostModelTemplate variant) {
 
+    if (variant.boundsByteStringArguments()) {
+      checkByteStringBounds(builtin, args);
+    }
     return switch (builtin) {
       // ---- Integer arithmetic (0-9) ----
       case ADD_INTEGER -> addInteger(args);
@@ -218,6 +222,126 @@ public final class Builtins {
       default ->
           throw new UnsupportedOperationException("builtin " + builtin + " not yet implemented");
     };
+  }
+
+  // ===========================================================================
+  // ensurableByteString bounds (semantics variants F and G)
+  // ===========================================================================
+
+  /** plutus {@code maxBoundByteString} ({@code PlutusCore/Default/Universe/Cardano.hs:17-18}). */
+  static final int MAX_BOUND_BYTE_STRING = 65_536;
+
+  /** plutus {@code Bitwise.maximumInputLength} ({@code PlutusCore/Bitwise.hs:81-82}). */
+  static final int WRITE_BITS_MAX_INPUT_LENGTH = 4_096;
+
+  /**
+   * The bytestring bounds plutus 1.71.0.0 ({@code 261766ad}) applies under an {@code
+   * ensurableByteString} semantics variant, in {@code
+   * plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs}. Each builtin below unlifts the
+   * listed arguments as {@code CByteString}, whose {@code readKnown} fails the evaluation
+   * ("ByteString overflow") when the bytestring is longer than 65,536 bytes ({@code
+   * Universe.hs:931-941}):
+   *
+   * <ul>
+   *   <li>both arguments: {@code appendByteString} {@code :1245-1248}, {@code equalsByteString}
+   *       {@code :1363-1366}, {@code lessThanByteString} {@code :1378-1381}, {@code
+   *       lessThanEqualsByteString} {@code :1393-1396};
+   *   <li>the bytestring of {@code consByteString} {@code :1278-1280, 1299-1301} (its byte is an
+   *       unbounded {@code Integer} under F and a {@code Word8} under G), of {@code
+   *       sliceByteString} {@code :1322-1324}, {@code indexByteString} {@code :1344-1346}, {@code
+   *       byteStringToInteger} {@code :2122-2124};
+   *   <li>the message (only) of {@code verifyEd25519Signature} {@code :1455-1458} and {@code
+   *       verifySchnorrSecp256k1Signature} {@code :1500-1503}, and of {@code
+   *       bls12_381_G{1,2}_hashToGroup} {@code :1952-1955, 2026-2029} (not the DST);
+   *   <li>the input of {@code sha2_256} {@code :1410}, {@code sha3_256} {@code :1425}, {@code
+   *       blake2b_256} {@code :1440}, {@code keccak_256} {@code :2078}, {@code blake2b_224} {@code
+   *       :2093}, {@code ripemd_160} {@code :2316}, {@code decodeUtf8} {@code :1607}, {@code
+   *       complementByteString} {@code :2186}, {@code readBit} {@code :2203}, {@code countSetBits}
+   *       {@code :2286}, {@code findFirstSetBit} {@code :2301};
+   *   <li>both bytestrings of {@code andByteString}, {@code orByteString}, {@code xorByteString}
+   *       {@code :2138-2172}.
+   * </ul>
+   *
+   * <p>{@code writeBits} ({@code :2217-2232}) instead fails when its input is longer than {@code
+   * Bitwise.maximumInputLength} (4,096 bytes). No result is a {@code CByteString}, and every other
+   * bytestring argument ({@code lengthOfByteString}, {@code bData}, {@code shiftByteString}, the
+   * keys and signatures, …) is unbounded. The other {@code ensurableByteString} arms ({@code
+   * constrData}, {@code bls12_381_G{1,2}_scalarMul}) are their builtins' own variant checks, and
+   * {@code shift/rotateByteString}'s {@code Int} amount is enforced for every variant in {@link
+   * BuiltinBitwise}.
+   *
+   * <p>Upstream unlifts the arguments when the builtin is saturated, before its denotation runs, so
+   * the bound is checked here before the dispatch; an argument of the wrong type is left to the
+   * builtin, which fails it as it always has.
+   */
+  private static void checkByteStringBounds(
+      UplcAst.BuiltinFunction builtin, List<UplcAst.Const> args) {
+    switch (builtin) {
+      case APPEND_BYTESTRING,
+          EQUALS_BYTESTRING,
+          LESS_THAN_BYTESTRING,
+          LESS_THAN_EQUALS_BYTESTRING -> {
+        boundedByteString(builtin, args, 0);
+        boundedByteString(builtin, args, 1);
+      }
+      case CONS_BYTESTRING,
+          VERIFY_ED25519_SIGNATURE,
+          VERIFY_SCHNORR_SECP256K1_SIGNATURE,
+          BYTE_STRING_TO_INTEGER ->
+          boundedByteString(builtin, args, 1);
+      case SLICE_BYTESTRING -> boundedByteString(builtin, args, 2);
+      case INDEX_BYTESTRING,
+          SHA2_256,
+          SHA3_256,
+          BLAKE2B_256,
+          KECCAK_256,
+          BLAKE2B_224,
+          RIPEMD_160,
+          DECODE_UTF8,
+          BLS12_381_G1_HASH_TO_GROUP,
+          BLS12_381_G2_HASH_TO_GROUP,
+          COMPLEMENT_BYTE_STRING,
+          READ_BIT,
+          COUNT_SET_BITS,
+          FIND_FIRST_SET_BIT ->
+          boundedByteString(builtin, args, 0);
+      case AND_BYTE_STRING, OR_BYTE_STRING, XOR_BYTE_STRING -> {
+        boundedByteString(builtin, args, 1);
+        boundedByteString(builtin, args, 2);
+      }
+      case WRITE_BITS -> {
+        if (!args.isEmpty()
+            && args.get(0) instanceof UplcAst.Const.ByteStringValue(var bytes)
+            && bytes.length > WRITE_BITS_MAX_INPUT_LENGTH) {
+          throw new CekMachine.CekException(
+              "writeBits: input too long (maximum is "
+                  + WRITE_BITS_MAX_INPUT_LENGTH
+                  + " bytes), length "
+                  + bytes.length);
+        }
+      }
+      default -> {
+        // no CByteString argument
+      }
+    }
+  }
+
+  /** Fail when argument {@code idx}, if it is a bytestring, is longer than 65,536 bytes. */
+  private static void boundedByteString(
+      UplcAst.BuiltinFunction builtin, List<UplcAst.Const> args, int idx) {
+    if (idx < args.size()
+        && args.get(idx) instanceof UplcAst.Const.ByteStringValue(var bytes)
+        && bytes.length > MAX_BOUND_BYTE_STRING) {
+      throw new CekMachine.CekException(
+          builtin
+              + ": ByteString overflow, argument "
+              + idx
+              + " has "
+              + bytes.length
+              + " bytes (maximum "
+              + MAX_BOUND_BYTE_STRING
+              + ")");
+    }
   }
 
   // ===========================================================================
