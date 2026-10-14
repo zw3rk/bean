@@ -872,6 +872,15 @@ final class GovernanceBoot {
               "snapshot pulser unavailable (checkpoint format-3 fields stay empty): " + e);
         }
       }
+      // X18: a chain with eras before Conway tracks its DRep expiries from the Conway translation,
+      // at protocol major 9 (fromGenesisGovState). The RATIFY monitor's parameters, which hand the
+      // enacted major forward to this tracker at every boundary, start there at 9 too.
+      if (governanceTracker != null
+          && snapshotStateBytes == null
+          && !governanceTracker.govState().drepActivity().tracked()) {
+        governanceTracker.trackDRepActivityFromConwayTranslation(
+            () -> genesisPParams.updateAndGet(GovernanceBoot::atConwayTranslationMajor));
+      }
     }
     seedCommitteeHotKeys(governanceTracker, resumedCommitteeHotKeys, govSeed);
     if (governanceTracker != null) {
@@ -1103,9 +1112,11 @@ final class GovernanceBoot {
    * Conway (its Shelley genesis protocol major is at least 9) is folded from its first block under
    * the Conway rules, so nothing is registered and no epoch was dormant: {@link
    * com.zw3rk.bean.ledger.conway.DRepActivity#EMPTY}, tracked from there. Everything else
-   * tracks no expiry: a snapshot boot whose governance seed did not decode does not know the DReps
-   * registered before it, and a chain with earlier eras would count every pre-Conway boundary as a
-   * dormant epoch, which upstream starts counting at the Conway translation.
+   * starts untracked. A snapshot boot whose governance seed did not decode does not know the DReps
+   * registered before it, and stays so. A fold from genesis of a chain with earlier eras becomes
+   * tracked at its Conway translation, where upstream starts the {@code VState} from {@code def}
+   * (X18, {@link GovernanceTracker#trackDRepActivityFromConwayTranslation}, armed in {@link
+   * #buildGovernance}); starting it here would count every pre-Conway boundary as a dormant epoch.
    */
   static GovState fromGenesisGovState(
       byte[] snapshotStateBytes, Optional<ShelleyGenesis> shelleyGenesis) {
@@ -1116,6 +1127,34 @@ final class GovernanceBoot {
     return startsInConway
         ? GovState.EMPTY.withDRepActivity(com.zw3rk.bean.ledger.conway.DRepActivity.EMPTY)
         : GovState.EMPTY;
+  }
+
+  /**
+   * X18: the Conway parameters a fold from genesis holds at the Conway translation: {@code pp} at
+   * protocol version 9.0 when its major is below 9. A chain enters Conway when its parameters reach
+   * major 9 (the first major of the era, whose bootstrap phase is {@code pvMajor == 9}:
+   * cardano-ledger {@code a8202cd7f3} {@code Conway/Era.hs:257-258}, the relays' {@code
+   * cardano-ledger-conway-1.22.1.0} {@code :175-176}); the fold learns no pre-Conway update, so
+   * these parameters still carried the Shelley genesis major there. Unchanged when the major is
+   * already 9 or more, and when {@code pp} is null or unreadable.
+   */
+  static byte[] atConwayTranslationMajor(byte[] pp) {
+    if (pp == null) {
+      return null;
+    }
+    try {
+      return Enact.protocolVersionOf(pp).major() >= VoteDelegationState.CONWAY_GENESIS_MAJOR
+          ? pp
+          : Enact.applyHardFork(
+              pp, new Governance.ProtocolVersion(VoteDelegationState.CONWAY_GENESIS_MAJOR, 0));
+    } catch (RuntimeException unreadable) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "governance: the from-genesis parameters are unreadable; their protocol version stays"
+              + " as it is at the Conway translation: "
+              + unreadable);
+      return pp;
+    }
   }
 
   /**
@@ -1527,12 +1566,13 @@ final class GovernanceBoot {
    *
    * <p><b>DRep expiry.</b> The governance fold tracks every DRep's {@code drepExpiry} and the
    * dormant-epoch counter ({@code DRepActivity}), seeded from the snapshot's {@code VState} ({@link
-   * #withSnapshotDRepActivity}) or tracked from the first block of a chain that starts in Conway
-   * ({@link #fromGenesisGovState}); the monitor freezes them with each pulser and tallies {@code
-   * reCurrentEpoch > drepExpiry} ({@code RatifyMonitor.assemble}). What this seed supplies in
-   * {@link #recurringRatifyInputs} is only the fallback for a state that tracks none: every DRep
-   * NOT expired, each Yes proven live (L-RATFRZ). That pair under-ratifies, which costs a late
-   * deposit return and an uncredited treasury withdrawal; it is not a safe resting state.
+   * #withSnapshotDRepActivity}) or tracked from the first block of a chain that starts in Conway,
+   * or from the Conway translation of one with earlier eras ({@link #fromGenesisGovState}); the
+   * monitor freezes them with each pulser and tallies {@code reCurrentEpoch > drepExpiry} ({@code
+   * RatifyMonitor.assemble}). What this seed supplies in {@link #recurringRatifyInputs} is only the
+   * fallback for a state that tracks none: every DRep NOT expired, each Yes proven live (L-RATFRZ).
+   * That pair under-ratifies, which costs a late deposit return and an uncredited treasury
+   * withdrawal; it is not a safe resting state.
    */
   static RatifySeed buildRatifySeed(
       SnapshotLedgerStateFactory.GovernanceSeed govSeed,

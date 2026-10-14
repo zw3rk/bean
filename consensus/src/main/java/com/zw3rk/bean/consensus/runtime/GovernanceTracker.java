@@ -210,6 +210,95 @@ public final class GovernanceTracker implements BlockSink {
   private boolean activityHole;
 
   /**
+   * X18: run at the Conway translation by a tracker armed with {@link
+   * #trackDRepActivityFromConwayTranslation}; null when this tracker is not armed.
+   */
+  private Runnable onConwayTranslation;
+
+  /**
+   * X18: the first block an armed tracker folded, where it decided whether its chain was translated
+   * into Conway; null before that block, and again after an exact rollback below it.
+   */
+  private LedgerPoint conwayEntry;
+
+  /**
+   * X18: whether {@link #conwayEntry} is the Conway translation. From there on the DRep rules fold
+   * at major 9 or the enacted major, whichever is higher ({@link #dRepRulesMajor}).
+   */
+  private boolean translatedIntoConway;
+
+  /**
+   * X18: track the DRep expiries of a chain folded from genesis from its Conway translation on.
+   *
+   * <p>Upstream builds the Conway certificate state from {@code def} at the translation
+   * (cardano-ledger {@code a8202cd7f3} {@code Conway/Translation.hs:156-163}; the relays' {@code
+   * cardano-ledger-conway-1.22.1.0} {@code :153-160}): no DRep, {@code vsNumDormantEpochs = 0}
+   * ({@code State/VState.hs:75-76} in both). The hard-fork combinator translates and then ticks in
+   * the new era, so the Conway EPOCH rule counts the entry boundary ({@code Rules/Epoch.hs:201-205}
+   * at {@code :345}; relays {@code :204-208} at {@code :348}). The era begins at protocol major 9,
+   * the bootstrap phase ({@code Conway/Era.hs:257-258}; relays {@code :175-176}), in which a {@code
+   * reg_drep} does not subtract the dormant counter ({@code Rules/GovCert.hs:278-292}; relays
+   * {@code :281-295}).
+   *
+   * <p>This tracker folds Conway and later blocks only, and the follow does not deliver the blocks
+   * of earlier eras, so the first block it folds is the chain's first Conway block. When that block
+   * is past epoch 0, the chain was translated into Conway at the boundary into its epoch: before
+   * anything of that block is folded (the Endorser Block closure and the epoch tick included), the
+   * DRep activity becomes {@link DRepActivity#EMPTY} in that block's undo record and {@code
+   * onTranslation} runs; from then on the DRep rules fold at major 9 or the enacted major,
+   * whichever is higher. The tick then counts the entry boundary on the empty state. A first block
+   * in epoch 0 is a chain that starts in Conway, and nothing changes. A tracked seed is left alone.
+   * A rollback below the translation block puts the untracked state back, and the block's re-fold
+   * translates again.
+   *
+   * <p>Call before the first fold, on a fold from genesis only: a snapshot boot whose seed did not
+   * decode is untracked too and must stay so.
+   *
+   * @param onTranslation run once per translation, inside that block's fold before its tick; it
+   *     must not throw
+   */
+  public synchronized void trackDRepActivityFromConwayTranslation(Runnable onTranslation) {
+    this.onConwayTranslation = java.util.Objects.requireNonNull(onTranslation, "onTranslation");
+  }
+
+  /** X18: the first block an armed tracker folds decides whether it is the Conway translation. */
+  private void enterConway(LedgerPoint point) {
+    conwayEntry = point;
+    DRepActivity before = govState.drepActivity();
+    long epoch = activityEpoch(point.slot());
+    translatedIntoConway = !before.tracked() && epoch > 0;
+    if (!translatedIntoConway) {
+      return;
+    }
+    putDRepActivity(before, DRepActivity.EMPTY);
+    LOG.log(
+        System.Logger.Level.INFO,
+        "governance: the chain enters Conway at slot "
+            + point.slot()
+            + " (epoch "
+            + epoch
+            + "): DRep expiries are tracked from this block on, at protocol major "
+            + VoteDelegationState.CONWAY_GENESIS_MAJOR
+            + " or later");
+    try {
+      onConwayTranslation.run();
+    } catch (RuntimeException e) { // never stall the fold on it
+      LOG.log(System.Logger.Level.WARNING, "governance: the Conway translation hook failed: " + e);
+    }
+  }
+
+  /**
+   * The protocol major the DRep expiry rules fold at: the enacted one, and from a Conway
+   * translation on at least 9 (see {@link #trackDRepActivityFromConwayTranslation}). A fold from
+   * genesis learns no pre-Conway update, so without this it kept the Shelley genesis major there.
+   */
+  private int dRepRulesMajor() {
+    return translatedIntoConway
+        ? Math.max(protocolMajor, VoteDelegationState.CONWAY_GENESIS_MAJOR)
+        : protocolMajor;
+  }
+
+  /**
    * WS39: where this LIVE tracker reports the prune and major it is told after its fold, so the
    * settled checkpointer's own tracker is told the same at the same point. Null elsewhere.
    */
@@ -570,6 +659,9 @@ public final class GovernanceTracker implements BlockSink {
       return;
     }
     ConwayBlockBody body = ConwayShapedBody.of(block);
+    if (onConwayTranslation != null && conwayEntry == null) {
+      enterConway(point); // X18: before the closure and the tick, like the translation upstream
+    }
     // Collect the valid-tx governance + delegations, then fold them in a SINGLE batched copy of the
     // backing maps (GovState/VoteDelegationState.applyAll) rather than one copy per tx — once per
     // side of the tick. The per-tx copy is O(map) per tx → O(map·txs) per epoch, which OOMs the
@@ -753,8 +845,9 @@ public final class GovernanceTracker implements BlockSink {
 
   /**
    * Fold one batch's DRep expiry rules ({@link DRepActivity#applyTx}) into the open window, in
-   * transaction order, under the protocol major this window folds delegations at. The state from
-   * before the window's first change is the window's undo.
+   * transaction order, under the protocol major this window folds delegations at (at least 9 from a
+   * Conway translation on, {@link #dRepRulesMajor}). The state from before the window's first
+   * change is the window's undo.
    *
    * <p>A tracked state stops tracking, loudly, when the batch cannot be folded exactly: a
    * transaction of the window was dropped, or the batch moves an expiry and this tracker has no
@@ -787,8 +880,9 @@ public final class GovernanceTracker implements BlockSink {
                 + activityParam
                 + "); DRep expiries are no longer tracked");
       } else {
+        int major = dRepRulesMajor();
         for (DRepActivity.TxActivity act : acts) {
-          after = after.applyTx(act, epoch, activityParam, protocolMajor);
+          after = after.applyTx(act, epoch, activityParam, major);
         }
       }
     }
@@ -1427,12 +1521,16 @@ public final class GovernanceTracker implements BlockSink {
       drepSetOverrides.putAll(c.priorDrepDelegs());
       committeeOverrides.putAll(c.priorCommitteeHot());
     }
+    // X18: whether the state below is the one at the target. Only a reorg deeper than the bounded
+    // history is not; it keeps the Conway translation decided, so it stays untracked (seed below).
+    boolean exactAtTarget = true;
     if (history.isEmpty() && (historyFloor == null || point.slot() < historyFloor.slot())) {
       // Nothing survives and the target is below everything the deltas reach. Either no checkpoint
       // was ever dropped, so the state before the oldest one is the seed; or the target is below
       // the newest dropped one (a reorg deeper than our bounded history — already refused
       // upstream) and the merged overrides are incomplete for that depth. Restore the seed state
       // directly, exactly as before #28.
+      exactAtTarget = historyFloor == null;
       govState = seedGovState;
       delegationState = seedDelegationState;
       committeeHotKeys = new java.util.LinkedHashMap<>(seedCommitteeHotKeys);
@@ -1464,6 +1562,11 @@ public final class GovernanceTracker implements BlockSink {
     if (majorBase != null) {
       protocolMajor = majorBase;
       delegationState = delegationState.withEnactedMajor(majorBase);
+    }
+    if (exactAtTarget && conwayEntry != null && point.slot() < conwayEntry.slot()) {
+      // X18: the block that decided the Conway translation is undone; its re-fold decides again.
+      conwayEntry = null;
+      translatedIntoConway = false;
     }
     currentPoint = point;
     // Any not-yet-committed delta was captured against the now-superseded pre-rollback state.
