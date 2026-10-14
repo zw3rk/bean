@@ -185,8 +185,8 @@ public final class Phase2Validator {
         // Evaluate within the redeemer's DECLARED budget (restricting mode): a script that
         // overruns its declared exUnits aborts (BudgetExhausted, caught below → failed), exactly
         // as the node fails such a script. A Plutus validator SUCCEEDS iff it evaluates without
-        // error within budget — the ledger does NOT inspect the result value (real validators
-        // return unit, not Bool). exUnitsSteps is the CPU dimension, exUnitsMem the memory.
+        // error within budget AND its result is one its language accepts (requireValidResult:
+        // V3 must end in unit). exUnitsSteps is the CPU dimension, exUnitsMem the memory.
         ExBudget declared = new ExBudget(redeemer.exUnitsSteps(), redeemer.exUnitsMem());
         // Charge against the chain's DEPLOYED per-protocol-version cost model for this script's
         // language when the active pparams carry one; else fall back to the default variant-E model
@@ -194,6 +194,7 @@ public final class Phase2Validator {
         // must be costed with exactly the model the deployed protocol version dictates (A4).
         CostModel cost = costModelFor(script.language(), pparams, declared, protocolMajor);
         CekMachine.EvalResult result = CekMachine.evaluateWithinBudget(applied, cost);
+        requireValidResult(script.language(), result.value());
         totalCpu += result.budget().cpu();
         totalMem += result.budget().memory();
       } catch (Throwable e) {
@@ -221,6 +222,59 @@ public final class Phase2Validator {
     }
 
     return new Result(allValid, errors, new ExBudget(totalCpu, totalMem), failed);
+  }
+
+  /**
+   * The result check every successful evaluation passes through: plutus-ledger-api's {@code
+   * processLogsAndErrors} (plutus 1.68.0.0 {@code 0768946c}, {@code
+   * PlutusLedgerApi/Common/Eval.hs:298-308}; the same lines at 1.56.0.0, at {@code 252301cb} and at
+   * 1.71.0.0 {@code :313-323}), called by both {@code evaluateScriptRestricting} and {@code
+   * evaluateScriptCounting}:
+   *
+   * <pre>{@code
+   * UPLC.CekSuccessConstant (Some (ValueOf DefaultUniUnit ())) -> pure ()
+   * UPLC.CekSuccessConstant {} -> handleOldVersions
+   * UPLC.CekSuccessNonConstant {} -> handleOldVersions
+   * where
+   *   handleOldVersions = unless (ll == PlutusV1 || ll == PlutusV2) $ throwError InvalidReturnValue
+   * }</pre>
+   *
+   * <p>So a PlutusV1 or PlutusV2 script may end in any value, and every other language must end in
+   * the unit constant: another constant, or a non-constant (a lambda, a delay, a constructor, a
+   * partially applied builtin), fails the script. cardano-ledger evaluates a V3 script through
+   * {@code PV3.evaluateScriptRestricting} ({@code a8202cd7f3} {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Language.hs:568-571}; {@code :523-526} in
+   * cardano-ledger-conway-1.22.1.0's tree), which passes {@code PlutusV3} as the ledger language,
+   * and maps the {@code Left} to a failed script ({@code
+   * Cardano/Ledger/Plutus/Evaluate.hs:376-380}; {@code :388-392}).
+   *
+   * @throws InvalidReturnValue when the language requires unit and {@code value} is not unit
+   */
+  static void requireValidResult(
+      WitnessSet.PlutusScript.Language language, CekMachine.CekValue value) {
+    if (language == WitnessSet.PlutusScript.Language.V1
+        || language == WitnessSet.PlutusScript.Language.V2) {
+      return;
+    }
+    if (value instanceof CekMachine.CekValue.Con con
+        && con.value() instanceof UplcAst.Const.UnitValue) {
+      return;
+    }
+    throw new InvalidReturnValue();
+  }
+
+  /**
+   * Upstream's {@code EvaluationError} constructor {@code InvalidReturnValue}: the evaluation
+   * finished, but the result is not one the script's language accepts. The message is upstream's
+   * {@code Pretty} text ({@code PlutusLedgerApi/Common/Eval.hs:77-80} at {@code 0768946c}).
+   */
+  static final class InvalidReturnValue extends RuntimeException {
+    InvalidReturnValue() {
+      super(
+          "InvalidReturnValue: The evaluation finished but the result value is not valid. Plutus V3"
+              + " scripts must return BuiltinUnit. Returning any other value is considered a"
+              + " failure.");
+    }
   }
 
   /**
@@ -289,7 +343,9 @@ public final class Phase2Validator {
         // genuine evaluation error (a real phase-2 failure) surfaces. Same deployed/PV-correct cost
         // model as the restricting path (the per-builtin costs are budget-mode-independent).
         CostModel counting = costModelFor(script.language(), pparams, null, protocolMajor);
-        CekMachine.evaluateWithinBudget(applied, counting);
+        // Upstream's evaluateScriptCounting runs the same result check as the restricting mode.
+        requireValidResult(
+            script.language(), CekMachine.evaluateWithinBudget(applied, counting).value());
       } catch (RuntimeException e) {
         return false; // a real evaluation error (NOT a budget overrun — counting never overruns)
       }
