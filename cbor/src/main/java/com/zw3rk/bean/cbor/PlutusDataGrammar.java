@@ -58,8 +58,12 @@ import java.util.Arrays;
  *
  * <p>This class is the grammar of the transaction paths only. The script-constant check of {@code
  * plutus-uplc} ({@code PlutusDataValidator}) is a separate implementation.
+ *
+ * <p>Public for {@link #checkWhole}: an era decoder outside this package that holds one {@code
+ * Data} value as bytes judges it by this grammar and no other (the datums of a Dijkstra body's
+ * {@code required_top_level_guards}).
  */
-final class PlutusDataGrammar {
+public final class PlutusDataGrammar {
 
   private PlutusDataGrammar() {}
 
@@ -81,7 +85,7 @@ final class PlutusDataGrammar {
   }
 
   /** Refuse {@code bytes} unless they are exactly one {@code Data} value ({@code decodeFull'}). */
-  static void checkWhole(MemorySegment bytes) {
+  public static void checkWhole(MemorySegment bytes) {
     long limit = bytes.byteSize();
     long end = end(bytes, 0, limit);
     if (end != limit) {

@@ -16,7 +16,9 @@
  */
 package com.zw3rk.bean.ledger.dijkstra;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.PlutusDataGrammar;
 import com.zw3rk.bean.ledger.conway.Credential;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -97,15 +99,25 @@ public record RequiredTopLevelGuards(List<Entry> entries) {
    * throws ({@link DijkstraCredentials} enforces its arity and type tag), and the raw item must be
    * consumed in full.
    *
-   * <p>A <b>repeated</b> {@code credential} key is rejected, matching key 25 ({@link DirectDeposits})
-   * and the top-level body key rule. Upstream decodes this field with {@code decodeMap decCBOR
-   * (decodeNullStrictMaybe decCBOR)} (cardano-ledger {@link PinnedCddl#COMMIT}, {@code
-   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs}:424-431), and {@code decodeMap} at
-   * decoder version ≥ 9 is {@code decodeMapLikeEnforceNoDuplicates} — a duplicate key is a decode
-   * FAILURE, not last-wins ({@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/
-   * Decoder.hs}:784-799). Dijkstra decodes at version 12. Accepting one let a repeated credential
-   * silently drop the first datum, so {@link #malformedKeyHashGuardDatums} judged the wrong half of
-   * a body the node never admits at all.
+   * <p>A <b>repeated</b> {@code credential} key is rejected, matching key 25 ({@link
+   * DirectDeposits}) and the top-level body key rule. Upstream decodes this field with {@code
+   * decodeMap decCBOR (decodeNullStrictMaybe decCBOR)} (cardano-ledger {@link PinnedCddl#COMMIT},
+   * {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs}:424-431), and {@code
+   * decodeMap} at decoder version ≥ 9 is {@code decodeMapLikeEnforceNoDuplicates} — a duplicate key
+   * is a decode FAILURE, not last-wins ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/ Decoder.hs}:784-799). Dijkstra
+   * decodes at version 12. Accepting one let a repeated credential silently drop the first datum,
+   * so {@link #malformedKeyHashGuardDatums} judged the wrong half of a body the node never admits
+   * at all.
+   *
+   * <p>A datum is {@code nil} or one Plutus {@code Data} value (P20). The value decoder is {@code
+   * decodeNullStrictMaybe decCBOR} over {@code Data era} (cardano-ledger {@code a8202cd7f3}, {@code
+   * TxBody.hs}:433-439; {@code cardano-ledger-conway-1.22.1.0}, {@code :408-414}), and {@code Data}
+   * decodes with plutus-core's own decoder ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Data.hs}:99-113; {@code :89-97}), so a text
+   * string, a byte string of more than 64 bytes in one chunk or a foreign tag fails the decode of
+   * the body whatever the credential. {@link PlutusDataGrammar} is that decoder's grammar, the one
+   * every other datum of a transaction is read by.
    */
   public static RequiredTopLevelGuards decode(byte[] rawGuards) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawGuards));
@@ -126,7 +138,16 @@ public record RequiredTopLevelGuards(List<Entry> entries) {
         r.readNull(); // plutus_data = nil
         datum = Optional.empty();
       } else {
-        datum = Optional.of(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+        MemorySegment item = r.readRawItem();
+        try {
+          PlutusDataGrammar.checkWhole(item);
+        } catch (CborException notData) {
+          throw new IllegalStateException(
+              "required_top_level_guards (body key 24) datum is neither nil nor plutus_data: "
+                  + notData.getMessage(),
+              notData);
+        }
+        datum = Optional.of(item.toArray(ValueLayout.JAVA_BYTE));
       }
       entries.add(new Entry(credential, datum));
     }
