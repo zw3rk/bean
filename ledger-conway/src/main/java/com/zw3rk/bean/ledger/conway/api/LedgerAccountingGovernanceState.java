@@ -373,38 +373,60 @@ final class LedgerAccountingGovernanceState {
     // place, the vote counted again as soon as the DRep registered anew and had stake delegated.
     GovState nextGov =
         govState.applyTx(txId, governance).withoutDRepVotes(unregisteredDReps(delegations, events));
-    VoteDelegationState foldedDelegation = voteDelegation.applyTx(delegations);
-    Map<Credential, DRep> votes = new LinkedHashMap<>(foldedDelegation.delegations());
-    Set<Credential> registered = new LinkedHashSet<>(foldedDelegation.registeredDReps());
-    // Q19: the fold above applied the transaction's certificates in certificate order, as CERTS
-    // does (cardano-ledger a8202cd7f3, Conway/Rules/Certs.hs:251-255), so it has the last word on
-    // every staker one of them names. The events are the same certificates in two lists with no
-    // order between a vote delegation and a DRep unregistration: laid over the fold, a
-    // VoteDelegated put back the delegation that the unreg_drep after it had cleared with the
-    // DRep's other delegators (Conway/Rules/GovCert.hs:234-254). They still speak for a staker
-    // the fold did not see, which is a caller that hands in events alone.
+    // Q5: the certificates fold by the rules of the protocol version in force. In the bootstrap
+    // phase a re-delegation adds the account to the new DRep's drepDelegs and leaves it in the old
+    // one's (cardano-ledger a8202cd7f3, Conway/Rules/Deleg.hs:291, :335, :359-368), and unreg_drep
+    // clears every account of its drepDelegs (Conway/Rules/GovCert.hs:245-254). This used to fold
+    // every certificate as a version-10 move and then rebuild the sets one-to-one from the account
+    // map, so the old DRep's unregistration left a re-delegated account delegated.
+    //
+    // Q19: the fold applies the transaction's certificates in certificate order, as CERTS does
+    // (Conway/Rules/Certs.hs:251-255), so it has the last word on every staker one of them names.
+    // The events are the same certificates in two lists with no order between a vote delegation
+    // and a DRep unregistration: laid over the fold, a VoteDelegated put back the delegation that
+    // the unreg_drep after it had cleared with the DRep's other delegators. They still speak for a
+    // staker the fold did not see, which is a caller that hands in events alone: those are folded
+    // as certificates of their own, after the transaction's, so the delegator sets follow them.
     Set<Credential> folded = stakersFoldedIn(delegations);
+    List<DelegationCerts.VoteDelegation> unseenVotes = new ArrayList<>();
+    List<Credential> unseenClears = new ArrayList<>();
+    List<DelegationCerts.CertificateStep> unseen = new ArrayList<>();
     for (var vote : events.vote()) {
       if (vote instanceof VoteDelegated delegated) {
         Credential staker = internal(delegated.credential());
         if (!folded.contains(staker)) {
-          votes.put(staker, internal(delegated.drep()));
+          DelegationCerts.VoteDelegation cast =
+              new DelegationCerts.VoteDelegation(staker, internal(delegated.drep()));
+          unseenVotes.add(cast);
+          unseen.add(new DelegationCerts.CertificateStep.Delegate(cast));
         }
       } else if (vote instanceof VoteDelegationCleared cleared) {
         Credential staker = internal(cleared.credential());
         if (!folded.contains(staker)) {
-          votes.remove(staker);
+          unseenClears.add(staker);
+          unseen.add(new DelegationCerts.CertificateStep.DeregisterStake(staker));
         }
       }
     }
+    // A DRep the events alone register or unregister changes the registered set and nothing else,
+    // as it always did here: the last event of a credential decides.
+    Map<Credential, Boolean> registeredByEvent = new LinkedHashMap<>();
     for (var drep : events.drep()) {
       if (drep instanceof DRepRegistered registeredEvent) {
-        registered.add(internal(registeredEvent.credential()));
+        registeredByEvent.put(internal(registeredEvent.credential()), true);
       } else if (drep instanceof DRepUnregistered unregisteredEvent) {
-        registered.remove(internal(unregisteredEvent.credential()));
+        registeredByEvent.put(internal(unregisteredEvent.credential()), false);
       }
     }
-    VoteDelegationState nextDelegation = VoteDelegationState.restore(votes, registered);
+    VoteDelegationState nextDelegation =
+        voteDelegation
+            .applyAll(List.of(delegations), protocolMajor)
+            .applyAll(
+                List.of(
+                    new DelegationCerts.TxDelegations(
+                        unseenVotes, List.of(), List.of(), List.of(), unseenClears, unseen)),
+                protocolMajor)
+            .withRestored(Map.of(), registeredByEvent, Map.of());
 
     if (!supplementalAvailable) {
       if (genesisPending()) {
@@ -560,11 +582,26 @@ final class LedgerAccountingGovernanceState {
       nextGov = nextGov.withDRepActivity(nextGov.drepActivity().afterDormantEpoch());
     }
 
+    // Q5: the boundary that enters protocol version 10 rebuilds the delegator sets and removes
+    // every delegation to a DRep that is not registered (updateDRepDelegations, cardano-ledger
+    // a8202cd7f3, Conway/Rules/HardFork.hs:75-76, :82-105; HARDFORK runs when the major rises,
+    // Conway/Rules/Epoch.hs:371-375). This state never ran it, so a bootstrap delegation to an
+    // unregistered credential counted for it as soon as it registered.
+    VoteDelegationState nextDelegation = voteDelegation;
+    if (outcome.pparams() != null
+        && protocolMajorOf(outcome.pparams()) == VoteDelegationState.POST_BOOTSTRAP_MAJOR
+        && protocolMajorOf(rawProtocol) < VoteDelegationState.POST_BOOTSTRAP_MAJOR) {
+      nextDelegation =
+          voteDelegation
+              .migrateIntoProtocolVersion10()
+              .withEnactedMajor(VoteDelegationState.POST_BOOTSTRAP_MAJOR);
+    }
+
     CommitteeEvolution committee = evolveCommittee(outcome.enactedIds());
     LedgerAccountingGovernanceState next =
         new LedgerAccountingGovernanceState(
             nextGov,
-            voteDelegation,
+            nextDelegation,
             outcome.enacted(),
             true,
             committee.present(),
@@ -1009,6 +1046,20 @@ final class LedgerAccountingGovernanceState {
             throw new IllegalArgumentException(label + " must be non-negative");
           }
         });
+  }
+
+  /** The protocol major of a Conway parameter array: the first item of field 12. */
+  private static long protocolMajorOf(byte[] rawProtocol) {
+    CborReader reader = new CborReader(MemorySegment.ofArray(rawProtocol));
+    long arity = reader.readArrayHeader();
+    if (arity >= 0 && arity <= 12) {
+      throw new IllegalArgumentException("protocol parameters do not contain a protocol version");
+    }
+    for (int index = 0; index < 12; index++) {
+      reader.skipValue();
+    }
+    requireArray(reader, 2, "protocol version");
+    return reader.readUInt();
   }
 
   private static long committeeMinSize(byte[] rawProtocol) {
