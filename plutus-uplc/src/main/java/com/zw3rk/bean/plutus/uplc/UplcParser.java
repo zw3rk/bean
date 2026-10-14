@@ -855,10 +855,10 @@ public final class UplcParser {
         case UplcAst.Type.ListOf(var element) when value instanceof UplcAst.Const.ProtoList list ->
             new UplcAst.Const.ProtoList(element, ofType(list.elements(), element));
         case UplcAst.Type.ArrayOf(var element) when value instanceof UplcAst.Const.ProtoList list ->
-            new UplcAst.Const.ProtoArray(ofType(list.elements(), element));
+            new UplcAst.Const.ProtoArray(element, ofType(list.elements(), element));
         case UplcAst.Type.ArrayOf(var element)
             when value instanceof UplcAst.Const.ProtoArray array ->
-            new UplcAst.Const.ProtoArray(ofType(array.elements(), element));
+            new UplcAst.Const.ProtoArray(element, ofType(array.elements(), element));
         case UplcAst.Type.PairOf(var first, var second)
             when value instanceof UplcAst.Const.ProtoPair pair ->
             new UplcAst.Const.ProtoPair(ofType(pair.fst(), first), ofType(pair.snd(), second));

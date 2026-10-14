@@ -577,10 +577,12 @@ public final class UplcFlatDecoder {
                     "flat: decoding BLS12-381 MlResult constants is not supported");
             case VALUE -> valueFromProtoList(decodeConstant(r)); // nested list-of-pairs constant
           };
-      // The list keeps the element type it was decoded with, also when it has no elements.
+      // The list and the array keep the element type they were decoded with, also when they have
+      // no elements.
       case UplcAst.Type.ListOf(var elem) ->
           new UplcAst.Const.ProtoList(elem, decodeConstList(r, elem));
-      case UplcAst.Type.ArrayOf(var elem) -> new UplcAst.Const.ProtoArray(decodeConstList(r, elem));
+      case UplcAst.Type.ArrayOf(var elem) ->
+          new UplcAst.Const.ProtoArray(elem, decodeConstList(r, elem));
       case UplcAst.Type.PairOf(var a, var b) ->
           new UplcAst.Const.ProtoPair(decodeConstValue(r, a), decodeConstValue(r, b));
     };

@@ -263,10 +263,15 @@ public final class UplcFlatEncoder {
           buildTypeTags(elementOf(elems), tags);
         }
       }
-      case UplcAst.Const.ProtoArray(var elems) -> {
+      case UplcAst.Const.ProtoArray(var elementType, var elems) -> {
         tags.add(7);
         tags.add(12);
-        buildTypeTags(elementOf(elems), tags);
+        // As for a list: the array's own element type, which an empty array has too.
+        if (elementType != null) {
+          typeTags(elementType, tags);
+        } else {
+          buildTypeTags(elementOf(elems), tags);
+        }
       }
       case UplcAst.Const.ProtoPair(var fst, var snd) -> {
         tags.add(7);
@@ -316,8 +321,8 @@ public final class UplcFlatEncoder {
   }
 
   /**
-   * A representative element to read the (uniform) element type from; INTEGER for an empty array,
-   * and for an empty list that has no element type.
+   * A representative element to read the (uniform) element type from; INTEGER for an empty array or
+   * list that has no element type.
    */
   private static UplcAst.Const elementOf(List<UplcAst.Const> elems) {
     return elems.isEmpty() ? new UplcAst.Const.IntegerValue(BigInteger.ZERO) : elems.get(0);
@@ -338,7 +343,7 @@ public final class UplcFlatEncoder {
       case UplcAst.Const.Bls12_381_G2_Element(var e) -> w.writeChunkedBytes(e);
       case UplcAst.Const.Bls12_381_MlResult(var e) -> w.writeChunkedBytes(e);
       case UplcAst.Const.ProtoList(var _, var elems) -> encodeConstList(w, elems);
-      case UplcAst.Const.ProtoArray(var elems) -> encodeConstList(w, elems);
+      case UplcAst.Const.ProtoArray(var _, var elems) -> encodeConstList(w, elems);
       case UplcAst.Const.ProtoPair(var fst, var snd) -> {
         encodeConstValue(w, fst);
         encodeConstValue(w, snd);

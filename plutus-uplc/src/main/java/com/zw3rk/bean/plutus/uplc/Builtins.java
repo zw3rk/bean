@@ -518,12 +518,14 @@ public final class Builtins {
 
   /**
    * Whether the constant {@code c} is of type {@code type}, compared structurally: a pair by both
-   * of its components, a list by its element type.
+   * of its components, a list and an array by their element type (upstream's {@code geqL} on {@code
+   * DefaultUniProtoArray `DefaultUniApply` a}, plutus-core PlutusCore/Default/Universe.hs :179-182
+   * at 1.67.0.0, compares the element types, not the elements).
    *
-   * <p>Two constants do not record their whole type, and for those the answer is {@code true}
-   * wherever the missing part would decide: a list built in Java without an element type, and an
-   * empty array (an array's element type is read off its first element). The check then accepts
-   * rather than refuses a head the reference evaluator may accept.
+   * <p>A list or an array built in Java without an element type does not record its whole type; for
+   * such a list the answer is {@code true}, and such an array's element type is read off its first
+   * element ({@code true} when it has none). The check then accepts rather than refuses a head the
+   * reference evaluator may accept. No script reaches either.
    */
   private static boolean isOfType(UplcAst.Const c, UplcAst.Type type) {
     return switch (type) {
@@ -545,7 +547,9 @@ public final class Builtins {
               && (list.elementType() == null || list.elementType().equals(element));
       case UplcAst.Type.ArrayOf(var element) ->
           c instanceof UplcAst.Const.ProtoArray array
-              && (array.elements().isEmpty() || isOfType(array.elements().get(0), element));
+              && (array.elementType() != null
+                  ? array.elementType().equals(element)
+                  : array.elements().isEmpty() || isOfType(array.elements().get(0), element));
       case UplcAst.Type.PairOf(var first, var second) ->
           c instanceof UplcAst.Const.ProtoPair pair
               && isOfType(pair.fst(), first)
@@ -577,6 +581,8 @@ public final class Builtins {
           list.elementType() == null
               ? "(list ?)"
               : new UplcAst.Type.ListOf(list.elementType()).toString();
+      case UplcAst.Const.ProtoArray array when array.elementType() != null ->
+          new UplcAst.Type.ArrayOf(array.elementType()).toString();
       case UplcAst.Const.ProtoArray array ->
           array.elements().isEmpty()
               ? "(array ?)"
@@ -988,8 +994,11 @@ public final class Builtins {
 
   private static UplcAst.Const listToArray(List<UplcAst.Const> args) {
     checkArgCount(builtinName("listToArray"), args, 1);
-    // CIP-138: convert a list to a distinct Array constant (constant-time index).
-    return new UplcAst.Const.ProtoArray(getProtoList(args, 0, "listToArray").elements());
+    // CIP-138: convert a list to a distinct Array constant (constant-time index). The array has the
+    // element type of the list (upstream `fromValueOf (DefaultUniArray uniA)`, plutus-core
+    // PlutusCore/Default/Builtins.hs:2381-2389 at 1.67.0.0), also when the list is empty.
+    var list = getProtoList(args, 0, "listToArray");
+    return new UplcAst.Const.ProtoArray(list.elementType(), list.elements());
   }
 
   private static UplcAst.Const indexArray(List<UplcAst.Const> args) {

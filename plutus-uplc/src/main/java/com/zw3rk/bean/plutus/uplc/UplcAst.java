@@ -199,10 +199,19 @@ public final class UplcAst {
      * A built-in {@code Array a} (CIP-138, {@code DefaultUniProtoArray}) — a distinct type from
      * {@link ProtoList} with constant-time indexing.
      *
-     * <p>Unlike a list, an array does not record its element type: where one is needed it is read
-     * off the first element, so the element type of an <em>empty</em> array is not known.
+     * <p>{@code elementType} is the element type {@code a}, as for a {@link ProtoList}: the type is
+     * part of the array, so that an empty array is typed too, and {@code mkCons} compares it with
+     * the element type of a list of arrays as upstream compares the two type tags. An array
+     * constant takes it from the script (the flat decoder and the textual parser), {@code
+     * listToArray} from its list. {@code null} is left for an array built in Java with the
+     * one-argument constructor, which no script sees; its type is then read off its first element.
      */
-    record ProtoArray(List<Const> elements) implements Const {}
+    record ProtoArray(Type elementType, List<Const> elements) implements Const {
+      /** An array without an element type: for Java code that never hands the array to a script. */
+      public ProtoArray(List<Const> elements) {
+        this(null, elements);
+      }
+    }
 
     record ProtoPair(Const fst, Const snd) implements Const {}
 
