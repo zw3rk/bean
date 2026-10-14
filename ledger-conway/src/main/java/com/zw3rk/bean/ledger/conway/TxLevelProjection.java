@@ -80,6 +80,29 @@ public interface TxLevelProjection {
   boolean isHierarchy(byte[] rawBody);
 
   /**
+   * Does a fold fold, through {@link #levelsOf}, a transaction of a Dijkstra block that {@link
+   * ConwayBlockBody} kept as raw parts ({@code decoded() == false}: the Conway decoder refused it
+   * and {@link #requireEraDecodes} read it)? A raw-parts transaction this answers {@code false} for
+   * is skipped by the folds and counted by the σ-fold census, which keeps forging vetoed.
+   *
+   * <p>True for a hierarchy ({@link #isHierarchy}), which is all the default claims, so {@link
+   * #CONWAY} and every projection that does not override this claim exactly what they claimed
+   * before. The Dijkstra implementation also claims, from {@code rc-2026w41} on, a single-level
+   * transaction whose Dijkstra novelty is only in its witness set (a guarding redeemer, or Plutus
+   * V4 witness scripts): its body is Conway-shaped and folds as one level, exactly as
+   * cardano-ledger applies it.
+   *
+   * <p>Cheap and total by the same contract as {@link #isHierarchy}: it never throws.
+   *
+   * @param rawBody the verbatim {@code transaction_body}
+   * @param rawWitnessSet the verbatim {@code transaction_witness_set}, or {@code null} when the
+   *     caller holds a bare body
+   */
+  default boolean claimsRawParts(byte[] rawBody, byte[] rawWitnessSet) {
+    return isHierarchy(rawBody);
+  }
+
+  /**
    * The fold-ordered levels of {@code rawBody}: <b>sub levels first, in wire order, then the
    * parent</b>. Never empty. A body with no sub-transactions projects to exactly one level —
    * itself, {@link TxLevel#feeBearing} {@code true}.

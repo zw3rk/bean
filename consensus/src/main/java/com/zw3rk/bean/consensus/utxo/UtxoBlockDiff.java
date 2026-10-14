@@ -200,8 +200,9 @@ public final class UtxoBlockDiff {
     if (levels.isHierarchy(envelope.rawBody())) {
       if (!envelope.valid()) {
         throw new IllegalStateException(
-            "Endorser-Block closure entry carries is_valid=false, which no Dijkstra transaction rule"
-                + " admits (phase-2 invalidity is a block-level invalid_transactions index set)");
+            "Endorser-Block closure entry carries is_valid=false, which no Dijkstra transaction"
+                + " rule admits (phase-2 invalidity is a block-level invalid_transactions index"
+                + " set)");
       }
       applyLevels(levels.levelsOf(envelope.rawBody()), true, diff);
       return;
@@ -214,8 +215,9 @@ public final class UtxoBlockDiff {
       ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(ebTx);
       if (!decoded.valid()) {
         throw new IllegalStateException(
-            "Endorser-Block closure entry carries is_valid=false, which no Dijkstra transaction rule"
-                + " admits (phase-2 invalidity is a block-level invalid_transactions index set)");
+            "Endorser-Block closure entry carries is_valid=false, which no Dijkstra transaction"
+                + " rule admits (phase-2 invalidity is a block-level invalid_transactions index"
+                + " set)");
       }
       tx = decoded.body();
       rawBody = decoded.rawBody();
@@ -334,17 +336,20 @@ public final class UtxoBlockDiff {
 
   /**
    * {@link #applyTx(ConwayBlockBody.BlockTransaction, Map)} under an explicit {@link
-   * TxLevelProjection}: a transaction the projection calls a hierarchy is folded level by level,
-   * everything else exactly as before.
+   * TxLevelProjection}: a transaction the projection calls a hierarchy, or a raw-parts transaction
+   * it claims ({@link TxLevelProjection#claimsRawParts}), is folded level by level, everything else
+   * exactly as before.
    */
   static void applyTx(
       ConwayBlockBody.BlockTransaction bt,
       Map<UtxoKey, UtxoLookup> diff,
       TxLevelProjection levels) {
-    if (levels.isHierarchy(bt.bodyBytes())) {
-      // A Dijkstra sub_transactions hierarchy (body key 23). The Conway decoder refuses this body
-      // whole — ConwayBlockBody CONTAINS that refusal, so bt.decoded() is false and bt.tx() is an
-      // inert placeholder — but the projection can read every level off the verbatim bytes. Fold
+    if (levels.isHierarchy(bt.bodyBytes())
+        || (!bt.decoded() && levels.claimsRawParts(bt.bodyBytes(), bt.witnessBytes()))) {
+      // A Dijkstra sub_transactions hierarchy (body key 23), or from rc-2026w41 on a single-level
+      // transaction whose only Dijkstra novelty is its witness set (one level). The Conway decoder
+      // refuses it — ConwayBlockBody CONTAINS that refusal, so bt.decoded() is false and bt.tx() is
+      // an inert placeholder — but the projection can read every level off the verbatim bytes. Fold
       // them; the branch below is unreachable for this transaction.
       List<TxLevelProjection.TxLevel> hierarchy;
       try {

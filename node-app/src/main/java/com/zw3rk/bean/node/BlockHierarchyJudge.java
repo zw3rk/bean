@@ -63,7 +63,12 @@ import java.util.Optional;
  * TxLevelProjection#levelsOf} of the projection the UTxO and σ folds use, so an accepted hierarchy
  * leaves exactly the outputs, under each level's own id, that the folds create, and one that
  * projection will not fold is judged but not applied, as the folds do not apply it ({@link
- * #judge}).
+ * #judge}). The transactions judged here are the raw-parts transactions that projection claims
+ * ({@link TxLevelProjection#claimsRawParts}): every hierarchy, and from rc-2026w41 on a
+ * single-level transaction whose only Dijkstra novelty is its witness set (a guarding redeemer, or
+ * Plutus V4 witness scripts), which is one level. It is an ordinary transaction of the era
+ * (cardano-ledger pin {@code a8202cd7f3} {@code Dijkstra/Rules/Bbody.hs:358-366} runs LEDGERS over
+ * every transaction; {@code 1.22.1.0} {@code :342-345}), so it is judged by the same rules.
  *
  * <p><b>The leg's state.</b> One judge per leg, built only for a leg that carries a hierarchy (a
  * leg without one is judged exactly as before). It shares the leg's UTxO overlay and reward-account
@@ -147,12 +152,16 @@ final class BlockHierarchyJudge {
     this.generation = generation;
   }
 
-  /** Whether {@code bt} is a hierarchy of {@code levels}: kept as raw parts and carrying key 23. */
+  /**
+   * Whether {@code bt} is judged here: kept as raw parts and claimed by {@code levels} ({@link
+   * TxLevelProjection#claimsRawParts}), a hierarchy or, from rc-2026w41 on, a single-level
+   * transaction whose only novelty is its witness set.
+   */
   static boolean isHierarchy(ConwayBlockBody.BlockTransaction bt, TxLevelProjection levels) {
-    return !bt.decoded() && levels.isHierarchy(bt.bodyBytes());
+    return !bt.decoded() && levels.claimsRawParts(bt.bodyBytes(), bt.witnessBytes());
   }
 
-  /** Whether any transaction of {@code bodies} is a hierarchy of {@code levels}. */
+  /** Whether any transaction of {@code bodies} is judged here ({@link #isHierarchy}). */
   static boolean anyHierarchy(List<ConwayBlockBody> bodies, TxLevelProjection levels) {
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
@@ -165,22 +174,34 @@ final class BlockHierarchyJudge {
   }
 
   /**
-   * What a leg's credential unions (reward accounts, certificate state) must name for {@code bt}:
-   * the transaction itself when it decoded, the Conway projection of every level when it is a
-   * hierarchy ({@link DijkstraLedgerValidator#levelProjections}, exactly what validation reads),
-   * and nothing for any other transaction kept as raw parts, which no rule here judges. A hierarchy
-   * that does not decode names nothing: {@link #judge} refuses it.
+   * {@link #judgedTransactions(ConwayBlockBody.BlockTransaction, TxLevelProjection,
+   * LeiosPrototype)} under the armed generation, which is the judge's in production.
    */
   static List<Transaction> judgedTransactions(
       ConwayBlockBody.BlockTransaction bt, TxLevelProjection levels) {
+    return judgedTransactions(bt, levels, LeiosPrototype.active());
+  }
+
+  /**
+   * What a leg's credential unions (reward accounts, certificate state) must name for {@code bt}:
+   * the transaction itself when it decoded, the Conway projection of every level when it is judged
+   * here ({@link #isHierarchy}; {@link DijkstraLedgerValidator#levelProjections}, exactly what
+   * validation reads), and nothing for any other transaction kept as raw parts, which no rule here
+   * judges. One that does not decode names nothing: {@link #judge} refuses it.
+   *
+   * @param generation the generation the leg's judge decodes under, so that the union names what
+   *     {@link #judge} will read
+   */
+  static List<Transaction> judgedTransactions(
+      ConwayBlockBody.BlockTransaction bt, TxLevelProjection levels, LeiosPrototype generation) {
     if (bt.decoded()) {
       return List.of(bt.tx());
     }
-    if (!levels.isHierarchy(bt.bodyBytes())) {
+    if (!isHierarchy(bt, levels)) {
       return List.of();
     }
     try {
-      return DijkstraLedgerValidator.levelProjections(decode(bt));
+      return DijkstraLedgerValidator.levelProjections(decode(bt, generation));
     } catch (RuntimeException undecodable) {
       return List.of();
     }
@@ -203,7 +224,8 @@ final class BlockHierarchyJudge {
   }
 
   /**
-   * Judge the hierarchy {@code bt} at {@code slot}. When it is accepted its levels are applied to
+   * Judge the hierarchy {@code bt} at {@code slot} (or the claimed single-level transaction {@code
+   * bt}, which is one level; {@link #isHierarchy}). When it is accepted its levels are applied to
    * the leg's UTxO overlay (and, through the validator, its account effects to the pass overlay),
    * and the certificate and governance state it leaves are handed to {@code conway}.
    *
@@ -345,14 +367,10 @@ final class BlockHierarchyJudge {
     }
   }
 
-  /** The transaction as the Dijkstra decoder reads it: {@code [body, witness_set, aux / nil]}. */
-  private static DijkstraTx.DecodedTransaction decode(ConwayBlockBody.BlockTransaction bt) {
-    return decode(bt, LeiosPrototype.active());
-  }
-
   /**
-   * {@link #decode(ConwayBlockBody.BlockTransaction)} under {@code generation}, which decides the
-   * body keys it admits and, for a guarding redeemer, whether the transaction is judged (J4).
+   * The transaction as the Dijkstra decoder reads it, {@code [body, witness_set, aux / nil]}, under
+   * {@code generation}, which decides the body keys it admits and, for a guarding redeemer, whether
+   * the transaction is judged (J4).
    */
   static DijkstraTx.DecodedTransaction decode(
       ConwayBlockBody.BlockTransaction bt, LeiosPrototype generation) {

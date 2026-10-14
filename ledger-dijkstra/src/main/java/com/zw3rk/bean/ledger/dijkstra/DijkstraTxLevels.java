@@ -16,9 +16,15 @@
  */
 package com.zw3rk.bean.ledger.dijkstra;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
+import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 
@@ -32,19 +38,57 @@ import java.util.OptionalLong;
  * Dijkstra body without sub-transactions — takes the caller's existing single-level path unchanged.
  * That is deliberate and load-bearing: the Dijkstra decoder is <em>not</em> a drop-in replacement
  * for the Conway one (it rejects certificate tags 0/1, which Conway and every pre-Dijkstra chain
- * block accept), so routing bodies through it that do not need it would refuse history. The
- * hierarchy case is the only case this projection claims.
+ * block accept), so routing bodies through it that do not need it would refuse history. Beside the
+ * hierarchy, {@link #claimsRawParts} claims, from rc-2026w41 on, only single-level transactions the
+ * Conway decoder already refused and this decoder read (a guarding redeemer or Plutus V4 witness
+ * scripts).
  *
- * <p>Stateless and thread-safe; {@link #INSTANCE} is the only instance anything should hold.
+ * <p><b>The generation.</b> {@link #INSTANCE} decodes under this process's armed {@code
+ * LeiosPrototype} ({@link LeiosPrototype#active()}), read at every call: it is the instance the
+ * boot sequence arms. {@link #of(LeiosPrototype)} fixes the generation instead, for a caller that
+ * judges a generation it cannot arm ({@link LeiosPrototype#W41} until its rules are all
+ * implemented); in production the two decode alike.
+ *
+ * <p>Stateless and thread-safe; production holds {@link #INSTANCE}.
  *
  * @see DijkstraLedgerValidator#conwayLevels(DijkstraTx.DecodedTransaction)
  */
 public final class DijkstraTxLevels implements TxLevelProjection {
 
-  /** The single instance. */
-  public static final DijkstraTxLevels INSTANCE = new DijkstraTxLevels();
+  /** The instance of the armed generation, the one the boot sequence arms. */
+  public static final DijkstraTxLevels INSTANCE = new DijkstraTxLevels(null);
 
-  private DijkstraTxLevels() {}
+  /** One instance per fixed generation, so that arming the same one twice is idempotent. */
+  private static final Map<LeiosPrototype, DijkstraTxLevels> FIXED = fixedInstances();
+
+  /** The generation this instance decodes under, or {@code null} for the armed one. */
+  private final LeiosPrototype fixed;
+
+  private DijkstraTxLevels(LeiosPrototype fixed) {
+    this.fixed = fixed;
+  }
+
+  private static Map<LeiosPrototype, DijkstraTxLevels> fixedInstances() {
+    Map<LeiosPrototype, DijkstraTxLevels> instances = new EnumMap<>(LeiosPrototype.class);
+    for (LeiosPrototype generation : LeiosPrototype.values()) {
+      instances.put(generation, new DijkstraTxLevels(generation));
+    }
+    return instances;
+  }
+
+  /**
+   * The projection that decodes under {@code generation} whatever this process armed. Used where a
+   * generation is judged that cannot be armed yet ({@link LeiosPrototype#W41}); the same instance
+   * for the same generation.
+   */
+  public static DijkstraTxLevels of(LeiosPrototype generation) {
+    return FIXED.get(java.util.Objects.requireNonNull(generation, "generation"));
+  }
+
+  /** The generation this projection decodes under now. */
+  public LeiosPrototype generation() {
+    return fixed != null ? fixed : LeiosPrototype.active();
+  }
 
   /** True exactly for a top-level {@code transaction_body} carrying {@code sub_transactions}. */
   @Override
@@ -53,18 +97,71 @@ public final class DijkstraTxLevels implements TxLevelProjection {
   }
 
   /**
+   * A hierarchy, or, from {@link LeiosPrototype#W41} on, a single-level transaction whose only
+   * Dijkstra novelty is in its witness set: a guarding redeemer ({@code redeemer_tag} 6) or Plutus
+   * V4 witness scripts (key 8), beside a body of Conway's keys alone (0 to 22). Such a transaction
+   * is applied as any other: BBODY runs LEDGERS over every transaction (cardano-ledger pin {@code
+   * a8202cd7f3} {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Bbody.hs:358-366};
+   * {@code cardano-ledger-conway-1.22.1.0} {@code :342-345}), and its UTXO spends the inputs and
+   * creates the outputs, or takes the collateral ({@code Dijkstra/Rules/Utxo.hs:456-457}; relays
+   * {@code :284-285}). Its scripts need PlutusV4, which runs from rc-2026w41 only ({@code 505fa722}
+   * {@code Dijkstra/Scripts.hs:485}; {@code PlutusV3} at the pin {@code :469} and at the relays
+   * {@code :367}), so before W41 nothing here changes: the owner's ruling of 2026-10-14 keeps the
+   * w36 deferral. A body with a Dijkstra-only key (23 to 27) is not claimed by this rule.
+   */
+  @Override
+  public boolean claimsRawParts(byte[] rawBody, byte[] rawWitnessSet) {
+    if (isHierarchy(rawBody)) {
+      return true;
+    }
+    LeiosPrototype generation = generation();
+    if (rawWitnessSet == null || !generation.atLeast(LeiosPrototype.W41)) {
+      return false;
+    }
+    DijkstraWitnessSet.Novelty novelty = DijkstraWitnessSet.recognise(rawWitnessSet, generation);
+    return (novelty == DijkstraWitnessSet.Novelty.GUARDING_REDEEMER
+            || novelty == DijkstraWitnessSet.Novelty.PLUTUS_V4_SCRIPTS)
+        && conwayBodyKeysOnly(rawBody);
+  }
+
+  /** The largest {@code transaction_body} key the Conway decoder reads (key 22, the donation). */
+  private static final long LAST_CONWAY_BODY_KEY = 22;
+
+  /** Whether every top-level key of {@code rawBody} is a Conway one; false when it is no map. */
+  private static boolean conwayBodyKeysOnly(byte[] rawBody) {
+    try {
+      CborReader r =
+          new CborReader(
+              MemorySegment.ofArray(TxPartGrammar.normalize(rawBody, TxPartGrammar.Part.BODY)));
+      long n = r.readMapHeader();
+      boolean indef = n < 0;
+      for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+        long key = r.readUInt();
+        if (key < 0 || key > LAST_CONWAY_BODY_KEY) {
+          return false;
+        }
+        r.skipValue();
+      }
+      return true;
+    } catch (RuntimeException notAWellFormedBody) {
+      return false;
+    }
+  }
+
+  /**
    * Sub levels first in wire order, then the parent — {@link
    * DijkstraLedgerValidator#conwayLevels(byte[], DijkstraTransaction)}.
    *
-   * <p>The body is decoded with the Dijkstra decoder under this process's armed {@code
-   * LeiosPrototype}, which is what makes the sub-transaction set, its distinctness rule and the
-   * level-aware key sets available at all. A body this decoder refuses, or a hierarchy bean will
-   * not fold (a sub-level withdrawal, or sub-level certificates/governance — see {@code
-   * conwayLevels}), throws, and the caller counts it exactly as it counts a body it cannot decode.
+   * <p>The body is decoded with the Dijkstra decoder under this projection's {@link #generation},
+   * which is what makes the sub-transaction set, its distinctness rule and the level-aware key sets
+   * available at all. A body this decoder refuses, or a hierarchy bean will not fold (a sub-level
+   * withdrawal, or sub-level certificates/governance — see {@code conwayLevels}), throws, and the
+   * caller counts it exactly as it counts a body it cannot decode.
    */
   @Override
   public List<TxLevel> levelsOf(byte[] rawBody) {
-    return DijkstraLedgerValidator.conwayLevels(rawBody, DijkstraTx.decodeBody(rawBody));
+    return DijkstraLedgerValidator.conwayLevels(
+        rawBody, DijkstraTx.decodeBody(rawBody, generation()));
   }
 
   /**
@@ -74,8 +171,8 @@ public final class DijkstraTxLevels implements TxLevelProjection {
    * block body through it, {@code Dijkstra/BlockBody/Internal.hs:198-201}), as far as bean's
    * Dijkstra decoder goes.
    *
-   * <p>The body is decoded at the top level under this process's armed {@code LeiosPrototype}, and
-   * every field {@link DijkstraTransaction} keeps raw is decoded too: the guards (key 14), the
+   * <p>The body is decoded at the top level under this projection's {@link #generation}, and every
+   * field {@link DijkstraTransaction} keeps raw is decoded too: the guards (key 14), the
    * sub-transactions (key 23: each sub body at the sub level, each sub witness set), and keys 24 to
    * 27. Then the witness set is typed ({@link DijkstraTx#typeWitnessSet}); a witness set that
    * carries a Dijkstra novelty the typed decoder defers is read by {@link
@@ -90,13 +187,14 @@ public final class DijkstraTxLevels implements TxLevelProjection {
   @Override
   public void requireEraDecodes(
       byte[] rawBody, byte[] rawWitnessSet, RuntimeException conwayRefusal) {
-    DijkstraTransaction body = DijkstraTx.decodeBody(rawBody);
+    LeiosPrototype generation = generation();
+    DijkstraTransaction body = DijkstraTx.decodeBody(rawBody, generation);
     decodeRawFields(body);
     // Each sub-transaction: its body at the sub level and its witness set (SubTransaction), then
     // the fields its body keeps raw.
     body.subTransactionsDecoded()
         .ifPresent(subs -> subs.forEach(sub -> decodeRawFields(sub.body())));
-    DijkstraTx.typeWitnessSet(rawWitnessSet);
+    DijkstraTx.typeWitnessSet(rawWitnessSet, generation);
   }
 
   /**
@@ -139,6 +237,6 @@ public final class DijkstraTxLevels implements TxLevelProjection {
 
   @Override
   public String toString() {
-    return "DijkstraTxLevels";
+    return fixed == null ? "DijkstraTxLevels" : "DijkstraTxLevels(" + fixed + ")";
   }
 }

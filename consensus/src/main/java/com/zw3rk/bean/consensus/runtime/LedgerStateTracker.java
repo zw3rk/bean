@@ -732,11 +732,13 @@ public final class LedgerStateTracker
       ConwayBlockBody body =
           providedBody != null ? providedBody : ConwayShapedBody.of(block, false, txLevels());
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-        if (!bt.decoded() && !txLevels().isHierarchy(bt.bodyBytes())) {
+        if (!bt.decoded() && !txLevels().claimsRawParts(bt.bodyBytes(), bt.witnessBytes())) {
           // A transaction of a Dijkstra block that the Dijkstra decoder reads and bean's
-          // Conway-shaped fold cannot hold, and that is NOT a hierarchy either (a sub_transactions
-          // hierarchy is folded, level by level, by applyTxBody below): a Dijkstra novelty such as
-          // a guard-script witness set or a direct-deposit body. It is not a decode failure — a
+          // Conway-shaped fold cannot hold, and that the projection does not claim either (a
+          // sub_transactions hierarchy is folded, level by level, by applyTxBody below, and from
+          // rc-2026w41 on so is a single-level transaction whose only novelty is its witness set,
+          // whose body applyTxBody reads as one level): a Dijkstra novelty such as a guarding
+          // redeemer before rc-2026w41 or a direct-deposit body. It is not a decode failure — a
           // transaction no era decoder reads refuses the block in ConwayBlockBody#pair and never
           // reaches this loop — so the block stands, and σ must know what it is missing: nothing
           // of this transaction — its certificates, registrations, pool params, withdrawals, fee

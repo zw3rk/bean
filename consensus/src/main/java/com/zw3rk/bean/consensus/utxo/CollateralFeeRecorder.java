@@ -249,7 +249,9 @@ public final class CollateralFeeRecorder implements BlockSink {
     List<CollateralFeeStore.Fee> fees = new ArrayList<>();
     List<String> unresolved = new ArrayList<>();
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      if (levels.isHierarchy(bt.bodyBytes())) {
+      // A hierarchy, or a raw-parts transaction the projection claims: as UtxoBlockDiff.applyTx.
+      if (levels.isHierarchy(bt.bodyBytes())
+          || (!bt.decoded() && levels.claimsRawParts(bt.bodyBytes(), bt.witnessBytes()))) {
         List<TxLevelProjection.TxLevel> hierarchy;
         try {
           hierarchy = levels.levelsOf(bt.bodyBytes());
