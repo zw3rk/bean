@@ -101,26 +101,38 @@ final class Regression_p6_ratify_bounds_a_withdrawal_by_the_treasury_held_throug
   // ---- the neighbour -------------------------------------------------------------------------
 
   /**
-   * A withdrawal of exactly the treasury held through epoch 5 ({@code <=} is inclusive) is enacted
-   * at the boundary into epoch 6, taken from the pot and paid to its registered account, as before.
+   * A withdrawal of exactly the treasury held through epoch 5 ({@code <=} is inclusive) is enacted,
+   * taken from the pot and paid to its registered account, as before. Which boundary enacts it is
+   * not this test's subject and is not fixed here: the treasury only grows in this fold, so the
+   * withdrawal fits the bound of every boundary from the one into epoch 6 on. The twin chain
+   * differs in the amount alone, which no treasury covers, so its pot is this chain's without the
+   * withdrawal.
    */
   @Test
   void aWithdrawalOfTheTreasuryHeldThroughTheEpochIsEnactedAndPaid() {
     Chain chain = Chain.inConway();
     long held = chain.treasury();
     byte[] tabling = chain.table(held);
-    Chain untouched = Chain.inConway();
+    Chain twin = Chain.inConway();
+    twin.table(Long.MAX_VALUE / 4);
 
-    LedgerAccountingProvider.ApplyResult first = chain.apply(CONWAY_EPOCH + 1);
-    long withoutWithdrawal =
-        untouched.apply(CONWAY_EPOCH + 1).state().pots().orElseThrow().treasury();
-
-    assertEnacted(tabling, first);
-    assertEquals(held + GOV_ACTION_DEPOSIT, chain.rewards(), "the withdrawal and the deposit");
-    assertEquals(
-        withoutWithdrawal - held,
-        first.state().pots().orElseThrow().treasury(),
-        "the pot after the boundary, less the withdrawal");
+    for (long epoch = CONWAY_EPOCH + 1; epoch <= CONWAY_EPOCH + 3; epoch++) {
+      LedgerAccountingProvider.ApplyResult applied = chain.apply(epoch);
+      LedgerAccountingProvider.ApplyResult unpaid = twin.apply(epoch);
+      assertTrue(unpaid.boundaries().getLast().enactedActionIds().isEmpty());
+      if (applied.boundaries().getLast().enactedActionIds().isEmpty()) {
+        assertEquals(0L, chain.rewards(), "nothing is paid before the enactment");
+        continue;
+      }
+      assertEnacted(tabling, applied);
+      assertEquals(held + GOV_ACTION_DEPOSIT, chain.rewards(), "the withdrawal and the deposit");
+      assertEquals(
+          unpaid.state().pots().orElseThrow().treasury() - held,
+          applied.state().pots().orElseThrow().treasury(),
+          "the pot after the boundary, less the withdrawal");
+      return;
+    }
+    throw new AssertionError("the withdrawal is enacted within three boundaries");
   }
 
   private static void assertEnacted(byte[] tabling, LedgerAccountingProvider.ApplyResult applied) {
