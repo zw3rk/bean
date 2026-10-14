@@ -123,82 +123,6 @@ final class PlutusConformance171Test {
    */
   private static final Map<String, String> EXCLUDED = Map.of();
 
-  /**
-   * Why the {@link #FLAT_EXCLUDED} cases are left out of the flat route. Their program or their
-   * result carries a {@code value} constant, and bean's flat decoder does not read upstream's
-   * encoding of one: plutus 1.71.0.0 encodes a Value as {@code Flat.encode} of its nested map, a
-   * flat list of currencies each with a flat list of (token, quantity) pairs and no type tags
-   * ({@code plutus-core/plutus-core/src/PlutusCore/Value.hs:229-240}, built through {@code
-   * buildValueWith}, {@code :692-757}; the same at 1.68.0.0 {@code :217-228} and 1.63.0.0 {@code
-   * :209-220}), while {@code UplcFlatDecoder} reads a nested typed constant there (its "provisional
-   * tag" 13). That decoder is the phase-2 decoder of every protocol version, so the fix changes
-   * verdicts on the live networks and is not part of this step; the textual route judges these
-   * cases' evaluation and budget, and all of them pass there.
-   */
-  static final String FLAT_VALUE_CONSTANT =
-      "bean's flat decoder does not read plutus's Value constant encoding (Value.hs:229-240)";
-
-  /** The flat-route exclusions: the 57 cases whose program or result carries a Value constant. */
-  private static final Set<String> FLAT_EXCLUDED =
-      Set.of(
-          "builtin/semantics/insertCoin/key-too-long-1",
-          "builtin/semantics/insertCoin/key-too-long-2",
-          "builtin/semantics/insertCoin/long-key-zero-1",
-          "builtin/semantics/insertCoin/long-key-zero-2",
-          "builtin/semantics/insertCoin/multi-ccy-empty",
-          "builtin/semantics/insertCoin/multi-ccy-nonempty",
-          "builtin/semantics/insertCoin/multi-token",
-          "builtin/semantics/insertCoin/negative-empty",
-          "builtin/semantics/insertCoin/no-overflow",
-          "builtin/semantics/insertCoin/no-underflow",
-          "builtin/semantics/insertCoin/overflow",
-          "builtin/semantics/insertCoin/positive-empty",
-          "builtin/semantics/insertCoin/positive-nonempty",
-          "builtin/semantics/insertCoin/underflow",
-          "builtin/semantics/insertCoin/zero-positive",
-          "builtin/semantics/lookupCoin/absent",
-          "builtin/semantics/lookupCoin/present",
-          "builtin/semantics/scaleValue/by-neg",
-          "builtin/semantics/scaleValue/by-pos",
-          "builtin/semantics/scaleValue/by-zero",
-          "builtin/semantics/scaleValue/no-overflow",
-          "builtin/semantics/scaleValue/no-underflow",
-          "builtin/semantics/scaleValue/overflow",
-          "builtin/semantics/scaleValue/underflow",
-          "builtin/semantics/unValueData/empty",
-          "builtin/semantics/unValueData/max-key-len",
-          "builtin/semantics/unValueData/multi-currency",
-          "builtin/semantics/unValueData/multi-token",
-          "builtin/semantics/unValueData/negative-quantity",
-          "builtin/semantics/unValueData/single-entry",
-          "builtin/semantics/unionValue/cancel-01",
-          "builtin/semantics/unionValue/cancel-02",
-          "builtin/semantics/unionValue/combine",
-          "builtin/semantics/unionValue/no-overflow",
-          "builtin/semantics/unionValue/no-underflow",
-          "builtin/semantics/unionValue/overflow",
-          "builtin/semantics/unionValue/underflow",
-          "builtin/semantics/unionValue/unitl",
-          "builtin/semantics/unionValue/unitr",
-          "builtin/semantics/valueContains/ccy-missing",
-          "builtin/semantics/valueContains/multi-insufficient",
-          "builtin/semantics/valueContains/multi-sufficient",
-          "builtin/semantics/valueContains/neg-empty",
-          "builtin/semantics/valueContains/neg-neg-eq",
-          "builtin/semantics/valueContains/neg-neg-gt",
-          "builtin/semantics/valueContains/neg-neg-lt",
-          "builtin/semantics/valueContains/neg-pos",
-          "builtin/semantics/valueContains/pos-empty",
-          "builtin/semantics/valueContains/pos-neg",
-          "builtin/semantics/valueContains/reflexive",
-          "builtin/semantics/valueContains/token-missing",
-          "builtin/semantics/valueData/empty",
-          "builtin/semantics/valueData/multi-currency",
-          "builtin/semantics/valueData/multi-token",
-          "builtin/semantics/valueData/negative-quantity",
-          "builtin/semantics/valueData/roundtrip-from-value",
-          "builtin/semantics/valueData/single-entry");
-
   /** The protocol version upstream's runner selects the caser at ({@code newestPV}). */
   private static final int NEWEST_PV = 12;
 
@@ -242,10 +166,12 @@ final class PlutusConformance171Test {
   }
 
   /**
-   * (+) The second route: each of the 906 cases with a flat encoding but the {@link #FLAT_EXCLUDED}
-   * 57, decoded from its {@code .flat} bytes by bean's flat decoder, reaches the same value and
-   * budget as the textual golden; its {@code .flat.expected} carries the same failure marker, or
-   * decodes to a program of the expected Plutus Core version.
+   * (+) The second route: each of the 906 cases with a flat encoding, decoded from its {@code
+   * .flat} bytes by bean's flat decoder, reaches the same value and budget as the textual golden;
+   * its {@code .flat.expected} carries the same failure marker, or decodes to a program of the
+   * expected Plutus Core version. The 57 cases whose program or result carries a {@code value}
+   * constant read it as plutus encodes it ({@code
+   * plutus-core/plutus-core/src/PlutusCore/Value.hs:229-240} at this revision, X64).
    */
   @TestFactory
   List<DynamicTest> everyCaseFromItsFlatEncodingMatchesUpstream() throws IOException {
@@ -253,7 +179,7 @@ final class PlutusConformance171Test {
     CostModelFromFlat.CostModelParts parameters = costParameters();
     return cases(corpus).stream()
         .filter(Case::hasFlat)
-        .filter(c -> !EXCLUDED.containsKey(c.path()) && !FLAT_EXCLUDED.contains(c.path()))
+        .filter(c -> !EXCLUDED.containsKey(c.path()))
         .map(
             c ->
                 DynamicTest.dynamicTest(
@@ -279,12 +205,6 @@ final class PlutusConformance171Test {
     cases.forEach(c -> paths.add(c.path()));
     for (String excluded : EXCLUDED.keySet()) {
       assertTrue(paths.contains(excluded), "exclusion names no case: " + excluded);
-    }
-    assertEquals(57, FLAT_EXCLUDED.size(), "flat-route exclusions");
-    for (String excluded : FLAT_EXCLUDED) {
-      assertTrue(
-          cases.stream().anyMatch(c -> c.path().equals(excluded) && c.hasFlat()),
-          "flat exclusion (" + FLAT_VALUE_CONSTANT + ") names no flat case: " + excluded);
     }
     String readme = Files.readString(release().resolve("README.md"));
     assertTrue(readme.contains(REVISION), "README.md names the vendored revision " + REVISION);
@@ -331,14 +251,16 @@ final class PlutusConformance171Test {
   /**
    * Load a program and evaluate it as upstream's runner does: a load failure is a parse/decode
    * error; a machine failure ({@link CekMachine.CekException}) is an evaluation failure; anything
-   * else thrown is a defect of the evaluator and fails the test.
+   * else thrown is a defect and fails the test. The parser, the flat decoder and the free-variable
+   * check report a malformed program with an {@link IllegalArgumentException}, so only that counts
+   * as a parse/decode error: a crash of the loader cannot pass as one.
    */
   static Outcome evaluate(
       Supplier<UplcAst.Program> load, CostModelFromFlat.CostModelParts parameters) {
     UplcAst.Program program;
     try {
       program = load.get();
-    } catch (RuntimeException e) {
+    } catch (IllegalArgumentException e) {
       return new Outcome.Failure(PARSE_ERROR);
     }
     CostModel cost = new CostModel(parameters, null, CostModelTemplate.VARIANT_G);

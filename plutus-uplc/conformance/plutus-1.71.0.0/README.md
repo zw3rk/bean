@@ -32,7 +32,8 @@ and copy the two trees above over these.
 - two routes: the `.uplc` text (the gate, 1009 cases) and the `.flat` bytes through bean's flat
   decoder (906 cases).
 
-Excluded cases: none.
+Excluded cases: none, on either route (the flat route reads a `value` constant as plutus encodes it
+since X64).
 
 The `252301cb` corpus in `../uplc/evaluation/` stays the oracle of `ConformanceTest` (999 cases,
 variant E, no machine parameters); this corpus does not replace it.
