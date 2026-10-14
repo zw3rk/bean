@@ -300,7 +300,8 @@ final class LedgerValidatorStructuredRejectTest {
     byte[] txId = Blake2b.hash256(new byte[] {21});
     ProtocolParams pp =
         new ProtocolParams(0, 0, 0, 0, 0, 0, Ratio.ZERO, 0, 0, 0, 0, 0, 100_000_000_000L);
-    byte[] rewardAccount = filled(29, 0x00); // testnet header nibble 0
+    byte[] rewardAccount = filled(29, 0x00);
+    rewardAccount[0] = (byte) 0xE0; // a key account address, testnet (network bit 0)
     Governance.ProposalProcedure proposal =
         new Governance.ProposalProcedure(
             1, // wrong deposit (!= govActionDeposit) — but balanced so conservation passes first

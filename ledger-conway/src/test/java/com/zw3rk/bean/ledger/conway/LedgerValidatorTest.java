@@ -1320,10 +1320,12 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction.Output mainnetOut =
         new Transaction.Output(filled(29, 0x61), Transaction.Value.ada(1000));
+    byte[] mainnetReturn = filled(29, 0x01);
+    mainnetReturn[0] = (byte) 0xE1; // a key account address, mainnet (network bit 1)
     Governance.ProposalProcedure proposal =
         new Governance.ProposalProcedure(
             0,
-            filled(29, 0x01), // mainnet proposal return account
+            mainnetReturn, // mainnet proposal return account
             new Governance.GovAction.TreasuryWithdrawals(
                 List.of(filled(29, 0xE0)), 1000)); // testnet
     Transaction tx =
