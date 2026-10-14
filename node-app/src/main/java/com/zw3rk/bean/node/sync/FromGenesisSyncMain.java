@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.sync;
 
 import com.zw3rk.bean.node.NativeCrypto;
+import com.zw3rk.bean.node.mithril.ImmutableChunkInfo;
 import com.zw3rk.bean.node.mithril.history.GenesisAnchors;
 import com.zw3rk.bean.node.n2n.PeerDiscovery;
 import com.zw3rk.bean.node.n2n.PeerEndpoint;
@@ -31,8 +32,9 @@ import java.util.HexFormat;
 import java.util.List;
 
 /**
- * Drive {@link FromGenesisSync} — the trustless from-genesis N2N sync (M8-net). Builds a validated
- * {@link ImmutableDb} from a peer with no Mithril snapshot.
+ * Drive {@link FromGenesisSync} — the from-genesis N2N sync (M8-net). Builds a validated {@link
+ * ImmutableDb} from peers, chunk by chunk, each chunk checked against the Mithril-certified digest
+ * list before it is stored.
  *
  * <pre>
  *   --host &lt;h&gt; --port &lt;p&gt; --magic &lt;m&gt;   peer + network (default mainnet backbone)
@@ -50,7 +52,21 @@ import java.util.List;
  *                                      &lt;db&gt;.fold beside the store)
  *   --expected-utxo &lt;n&gt;                sizing hint of the fold's off-heap UTxO table (default
  *                                      16000000, 1.6 GB up front; the table grows when needed)
+ *   --digests-file &lt;f&gt;                 the network's digest list, read from a file (it is
+ *                                      certified all the same)
+ *   --digests-url &lt;url&gt;                fetch the digest list from this URL (default: the
+ *                                      network's aggregator)
+ *   --aggregator &lt;url&gt;                 the aggregator that certifies the list (default: the
+ *                                      network's public one)
  * </pre>
+ *
+ * <p><b>Authority: the Mithril-certified digest list (C7, owner ruling 2026-10-14).</b> Before the
+ * store is opened and before any peer is contacted, the network's digest list is certified against
+ * a CardanoDatabase certificate that verifies to the bundled Mithril genesis key ({@link
+ * CertifiedChunkDigests}). The fetched blocks are then held per immutable chunk; the chunk's files
+ * are rebuilt from them and must equal the certified ones before its blocks are stored ({@link
+ * CertifiedChunkStore}); a mismatch stops the run. The fold's rules stay on as a second check. The
+ * run ends at the certified tip: the node's own follow takes the rest.
  *
  * <p><b>An empty {@code --db} takes only the chain's first block as its first block (P23), and a
  * Byron chain start must name the configured genesis hash (X9).</b> See {@link #byronGenesisHash}.
@@ -80,7 +96,10 @@ public final class FromGenesisSyncMain {
       Path byronGenesis,
       Path shelleyGenesis,
       Path foldCheckpoint,
-      int expectedUtxo) {
+      int expectedUtxo,
+      Path digestsFile,
+      String digestsUrl,
+      String aggregator) {
 
     static Options parse(String[] args) {
       String peersArg =
@@ -104,6 +123,9 @@ public final class FromGenesisSyncMain {
       Path shelleyGenesis = null;
       Path foldCheckpoint = null;
       int expectedUtxo = 16_000_000; // mainnet's live UTxO is about 11 million outputs
+      Path digestsFile = null;
+      String digestsUrl = null;
+      String aggregator = null;
       for (int i = 0; i < args.length; i++) {
         switch (args[i]) {
           case "--peers" -> peersArg = args[++i]; // comma-separated host:port[,host:port...]
@@ -121,11 +143,17 @@ public final class FromGenesisSyncMain {
           case "--shelley-genesis" -> shelleyGenesis = Path.of(args[++i]);
           case "--fold-checkpoint" -> foldCheckpoint = Path.of(args[++i]);
           case "--expected-utxo" -> expectedUtxo = Integer.parseInt(args[++i]);
+          case "--digests-file" -> digestsFile = Path.of(args[++i]);
+          case "--digests-url" -> digestsUrl = args[++i];
+          case "--aggregator" -> aggregator = args[++i];
           default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
         }
       }
       if (genesisHash != null && genesisHash.length != 32) {
         throw new IllegalArgumentException("--genesis-hash is 32 bytes (64 hex characters)");
+      }
+      if (digestsFile != null && digestsUrl != null) {
+        throw new IllegalArgumentException("at most one of --digests-file or --digests-url");
       }
       return new Options(
           peersArg,
@@ -142,7 +170,10 @@ public final class FromGenesisSyncMain {
           byronGenesis,
           shelleyGenesis,
           foldCheckpoint != null ? foldCheckpoint : foldCheckpointBeside(dbPath),
-          expectedUtxo);
+          expectedUtxo,
+          digestsFile,
+          digestsUrl,
+          aggregator);
     }
   }
 
@@ -188,9 +219,70 @@ public final class FromGenesisSyncMain {
         o.foldCheckpoint());
   }
 
+  /**
+   * C7: the Mithril network of {@code o}'s magic, whose certified list the chunks are checked
+   * against.
+   *
+   * @throws IllegalArgumentException when the network has no Mithril aggregator
+   */
+  static String mithrilNetwork(Options o) {
+    return CertifiedChunkDigests.mithrilNetwork(o.magic())
+        .orElseThrow(
+            () ->
+                new IllegalArgumentException(
+                    "network magic " + o.magic() + " has no Mithril-certified digest list"));
+  }
+
+  /**
+   * C7: the store the tool fills — {@link #openStore}'s validating store behind the per-chunk check
+   * against {@code certified} ({@link CertifiedChunkStore}).
+   */
+  static CertifiedChunkStore openCertifiedStore(
+      Options o, ImmutableDb db, CertifiedChunkDigests certified) {
+    return new CertifiedChunkStore(
+        openStore(o, db), db, certified, ImmutableChunkInfo.forNetwork(mithrilNetwork(o)));
+  }
+
+  /** How the import ended, for the operator: at the certified tip, or with blocks not stored. */
+  static String endLine(CertifiedChunkStore store) {
+    if (store.certifiedTipReached()) {
+      return "[from-genesis] stopped at the certified tip: chunk "
+          + store.lastCertifiedChunk()
+          + " is the newest chunk the Mithril-certified list covers and it is stored. The node's"
+          + " own follow takes the rest (it syncs from its peers and judges every block with the"
+          + " ledger rules).";
+    }
+    if (store.heldBlocks() > 0) {
+      return "[from-genesis] "
+          + store.heldBlocks()
+          + " fetched block(s) of chunk "
+          + store.heldChunk()
+          + " are not stored: the run ended before that chunk was complete, so it could not be"
+          + " checked. The next run fetches them again.";
+    }
+    return "[from-genesis] every fetched chunk was checked and stored";
+  }
+
   public static void main(String[] args) throws Exception {
     Options o = Options.parse(args);
     long magic = o.magic();
+    String network = mithrilNetwork(o);
+
+    // Segwit witness verify must use cardano-node's accept set: fail loudly, never fall back
+    // silently to BouncyCastle (CRY-1/POOLCRY-1), as FullNodeMain does. Armed before the digest
+    // list is certified, so the certificate chain's Ed25519 check runs on the same backend.
+    NativeCrypto.requireLibsodiumEd25519();
+    NativeCrypto.installLibsodiumBlake2b();
+
+    // C7: certify the digest list before the store is opened and before any peer is contacted. A
+    // list that does not certify throws here, and nothing was fetched or written.
+    CertifiedChunkDigests certified =
+        CertifiedChunkDigests.load(network, o.digestsFile(), o.digestsUrl(), o.aggregator());
+    System.out.printf(
+        "[from-genesis] %s: the certified list covers chunks 0..%d; each chunk is checked against"
+            + " it before it is stored%n",
+        network, certified.chunkCount() - 1);
+
     long byronSlotsPerEpoch = o.byronSlotsPerEpoch();
     long max = o.max();
     int unit = o.unit();
@@ -236,11 +328,6 @@ public final class FromGenesisSyncMain {
       peers = pool;
     }
 
-    // Segwit witness verify must use cardano-node's accept set: fail loudly, never fall back
-    // silently to BouncyCastle (CRY-1/POOLCRY-1), as FullNodeMain does.
-    NativeCrypto.requireLibsodiumEd25519();
-    NativeCrypto.installLibsodiumBlake2b();
-
     byte[] genesisHash = byronGenesisHash(o);
     System.out.printf(
         "[from-genesis] peers=%s magic=%d unit=%d fetchConns=%d db=%s max=%s genesisHash=%s%n",
@@ -255,7 +342,8 @@ public final class FromGenesisSyncMain {
             : "not configured (a Byron chain start is checked by shape only)");
     long start = System.nanoTime();
     try (ImmutableDb db = new ImmutableDb(dbPath, sealPolicy)) {
-      ChainStore store = openStore(o, db);
+      CertifiedChunkStore certifiedStore = openCertifiedStore(o, db, certified);
+      ChainStore store = certifiedStore.chainStore();
       System.out.printf(
           "[from-genesis] value rule: %s (%s)%n",
           store.replay().deposits(),
@@ -285,10 +373,14 @@ public final class FromGenesisSyncMain {
             retention.windowSlots().getAsLong());
       }
       FromGenesisSync sync =
-          new FromGenesisSync(peers, magic, byronSlotsPerEpoch, store, unit, fetchConns);
-      FromGenesisSync.Result r;
+          new FromGenesisSync(peers, magic, byronSlotsPerEpoch, certifiedStore, unit, fetchConns);
       try {
-        r = sync.run(max);
+        sync.run(max);
+      } catch (RuntimeException e) {
+        // C7: reaching the certified tip ends the import; every other failure is one.
+        if (!certifiedStore.certifiedTipReached()) {
+          throw e;
+        }
       } finally {
         // Stop the pruner before the db closes, on every path (success or throw).
         if (prunerThread != null) {
@@ -306,18 +398,24 @@ public final class FromGenesisSyncMain {
               System.Logger.Level.WARNING,
               "[from-genesis] the fold checkpoint was not written: " + e);
         }
+        String timers = certifiedStore.timerLine();
+        if (!timers.isEmpty()) {
+          System.out.println("[from-genesis] " + timers);
+        }
       }
       double secs = (System.nanoTime() - start) / 1e9;
       System.out.printf(
-          "[from-genesis] done: stored=%d in %.1fs (%.0f blk/s) chainLinkViol=%d witnessViol=%d"
-              + " storeTip=%d%n",
-          r.blocksStored(),
+          "[from-genesis] done: stored=%d in %.1fs (%.0f blk/s) chunks=%d chainLinkViol=%d"
+              + " witnessViol=%d storeTip=%d%n",
+          certifiedStore.storedBlocks(),
           secs,
-          r.blocksStored() / Math.max(secs, 1e-9),
-          r.chainLinkViolations(),
-          r.witnessViolations(),
+          certifiedStore.storedBlocks() / Math.max(secs, 1e-9),
+          certifiedStore.chunksStored(),
+          certifiedStore.chainLinkViolations(),
+          certifiedStore.witnessViolations(),
           db.size());
-      if (r.chainLinkViolations() != 0 || r.witnessViolations() != 0) {
+      System.out.println(endLine(certifiedStore));
+      if (certifiedStore.chainLinkViolations() != 0 || certifiedStore.witnessViolations() != 0) {
         LOG.log(System.Logger.Level.WARNING, "[from-genesis] FAILED — validation violations");
         System.exit(1);
       }

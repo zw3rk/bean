@@ -31,6 +31,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * The authority of the two import tools (C7, owner ruling 2026-10-14, "Yes, on by default"): the
@@ -79,6 +80,10 @@ public final class CertifiedChunkDigests {
     }
   }
 
+  /** The networks with a public Mithril aggregator and a bundled Mithril genesis key, by magic. */
+  private static final Map<Long, String> MITHRIL_NETWORKS =
+      Map.of(764824073L, "mainnet", 1L, "preprod", 2L, "preview");
+
   private final Map<String, String> digests;
   private final long chunkCount;
 
@@ -120,6 +125,11 @@ public final class CertifiedChunkDigests {
                 digestsUrl != null ? digestsUrl : defaultDigestsUrl(network));
     return certify(
         json, MithrilHistoryBackfillMain.liveCertifier(roots, BackfillTimers.disabled()));
+  }
+
+  /** The Mithril network name of a network magic, or empty when it has no aggregator. */
+  public static Optional<String> mithrilNetwork(long magic) {
+    return Optional.ofNullable(MITHRIL_NETWORKS.get(magic));
   }
 
   /** The aggregator's digest-list endpoint of {@code network}. */
