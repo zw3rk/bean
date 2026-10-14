@@ -331,8 +331,9 @@ public final class Governance {
    * map of {@code voting_procedures}, a voter or an action in one voter's map, or in the members an
    * {@code update_committee} adds ({@link #duplicateKeys}), a committee quorum above 1 ({@code
    * BaseTypes.hs:366-379, :559-561}), a treasury withdrawal to an address that is not an account
-   * address ({@code Address.hs:930-932, :938-955}) and a proposal procedure whose value is already
-   * in {@code proposal_procedures} ({@code OSet/Strict.hs:109-110}). {@link #LENIENT} is every
+   * address ({@code Address.hs:930-932, :938-955}), a proposal procedure whose value is already in
+   * {@code proposal_procedures} ({@code OSet/Strict.hs:109-110}) and a definite governance action
+   * that is not the size of its variant ({@code Procedures.hs:927-976}). {@link #LENIENT} is every
    * other reader (the sigma and governance folds, the metadata archive, the ledger snapshot): it
    * re-reads what the verdict has admitted, or stored data, so it takes the widest form of each
    * field and never throws on a value the verdict reader or a stock node could have stored.
@@ -728,9 +729,16 @@ public final class Governance {
       case 6 -> action = new GovAction.InfoAction();
       default -> throw new AssertionError("checked governance action discriminant " + tag);
     }
-    // decodeRecordSum "GovAction" / Summands "GovAction" (Procedures.hs:927-976): the break right
-    // after the fields of an indefinite array; a definite one has its unmodelled fields skipped, to
-    // leave the reader correctly positioned.
+    // decodeRecordSum "GovAction" / Summands "GovAction" (Procedures.hs:927-976, a8202cd7f3;
+    // cardano-ledger-conway-1.22.1.0 :855-869): the break right after the fields of an indefinite
+    // array, and a definite header equal to the variant's size (matchSize, Decoder.hs:660-665,
+    // :1358-1365). The verdict reader refuses another definite length (A11): the walk closes the
+    // actions too, and a body read without the walk gets the same verdict. The other readers skip
+    // what a definite array holds beyond its fields, to stay positioned on stored data.
+    if (rules.verdict() && n >= 0 && n != read) {
+      throw new TxFieldRefused(
+          "gov_action " + tag + " has " + n + " elements, expected " + read + " (matchSize)");
+    }
     RecordFraming.end(r, n, read);
     return action;
   }

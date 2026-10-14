@@ -876,7 +876,12 @@ public final class TxPartGrammar {
 
     /**
      * A governance-action record-sum (Procedures.hs:927-976): the previous-action ids, a parameter
-     * update (tag 0) and a constitution (tag 5) hold records.
+     * update (tag 0) and a constitution (tag 5) hold records. Every known tag is closed at its size
+     * ({@code Summands "GovAction"} below decoder version 12 and {@code decodeRecordSum} from it
+     * both end in {@code matchSize} or the break, {@code Decoding/Decoder.hs:660-665, :690-698} at
+     * {@code a8202cd7f3}): treasury withdrawals (tag 2) are 3 and the info action (tag 6) is 1
+     * ({@code Procedures.hs:941, :945, :961, :975}; {@code cardano-ledger-conway-1.22.1.0}: {@code
+     * :864, :868}), though neither holds a record (A11).
      */
     private void govAction() {
       if (r.peekMajorType() != 4) {
@@ -918,7 +923,13 @@ public final class TxPartGrammar {
           record(2, this::anchor, this::skip); // constitution = [anchor, script_hash / null]
           size = 3;
         }
-        default -> { // 2 treasury withdrawals, 6 info, unknown: no record inside
+        case 2 -> { // [2, withdrawals, policy_hash / null]
+          skip();
+          skip();
+          size = 3;
+        }
+        case 6 -> size = 1; // [6]
+        default -> { // unknown: the typed decoder refuses the tag
           rest(n, 1);
           return;
         }
