@@ -365,7 +365,7 @@ final class LedgerStateEventProjectionPoolDRepTest {
         .writeArrayHeader(2)
         .writeUInt(1)
         .writeUInt(4)
-        .writeBytes(filled(29, 0x7b))
+        .writeBytes(rewardAccount())
         .writeArrayHeader(1)
         .writeBytes(filled(28, 0x7c))
         .writeArrayHeader(1)
@@ -376,6 +376,13 @@ final class LedgerStateEventProjectionPoolDRepTest {
         .writeText(metadataUrl)
         .writeBytes(metadataHash)
         .toByteArray();
+  }
+
+  /** A key reward account of the test network: header {@code e0}, then 28 bytes of {@code 7b}. */
+  private static byte[] rewardAccount() {
+    byte[] account = filled(29, 0x7b);
+    account[0] = (byte) 0xe0;
+    return account;
   }
 
   private static byte[] poolRetirement(byte[] pool, long epoch) {

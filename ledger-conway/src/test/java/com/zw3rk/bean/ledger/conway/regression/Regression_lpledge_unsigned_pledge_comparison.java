@@ -20,12 +20,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Rewards;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
-import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import org.junit.jupiter.api.Test;
@@ -45,16 +45,15 @@ import org.junit.jupiter.api.Test;
  * nesRu}, and the error compounds through the σ snapshots.
  *
  * <p>The saturation term diverges the same way and in the opposite direction: {@code
- * optimalRewardExact} caps the relative pledge at {@code z0 = 1/nOpt}, and {@code
- * Ratio.of(−1, totalStake)} is a small <em>negative</em> rational rather than a ratio far above
- * {@code z0}.
+ * optimalRewardExact} caps the relative pledge at {@code z0 = 1/nOpt}, and {@code Ratio.of(−1,
+ * totalStake)} is a small <em>negative</em> rational rather than a ratio far above {@code z0}.
  *
  * <p><b>The decode is not the bug and must not be "fixed".</b> {@code coin} is a {@code uint} in
  * the CDDL and upstream decodes it through {@code Word64 → Integer}; the network accepts such a
  * registration certificate and so must bean, or a canonical block false-rejects. The raw bits are
- * also what bean re-emits ({@code StakingQueryCodec:373}, {@code
- * LedgerStateCheckpointCodec:270} both {@code writeUInt} them, which round-trips the bit pattern).
- * So the representation stays a 64-bit {@code long} and the <em>readings</em> become unsigned.
+ * also what bean re-emits ({@code StakingQueryCodec:373}, {@code LedgerStateCheckpointCodec:270}
+ * both {@code writeUInt} them, which round-trips the bit pattern). So the representation stays a
+ * 64-bit {@code long} and the <em>readings</em> become unsigned.
  */
 final class Regression_lpledge_unsigned_pledge_comparison {
 
@@ -147,7 +146,8 @@ final class Regression_lpledge_unsigned_pledge_comparison {
             + " vacuous");
   }
 
-  // ---- (+) every real pledge is untouched --------------------------------------------------------
+  // ---- (+) every real pledge is untouched
+  // --------------------------------------------------------
 
   @Test
   void anOrdinaryMetPledgeStillEarnsItsPot() {
@@ -187,7 +187,8 @@ final class Regression_lpledge_unsigned_pledge_comparison {
     }
   }
 
-  // ---- harness -----------------------------------------------------------------------------------
+  // ---- harness
+  // -----------------------------------------------------------------------------------
 
   /** A minimal Conway {@code pool_registration} certificate set carrying exactly {@code pledge}. */
   private static PoolParameters decodePoolRegistrationWithPledge(long pledge) {
@@ -200,7 +201,9 @@ final class Regression_lpledge_unsigned_pledge_comparison {
     w.writeUInt(pledge); // the raw 64 bits under test
     w.writeUInt(340_000_000L); // cost
     w.writeTag(30).writeArrayHeader(2).writeUInt(3).writeUInt(100); // margin 3/100
-    w.writeBytes(new byte[29]); // reward_account (stake address)
+    byte[] rewardAccount = new byte[29];
+    rewardAccount[0] = (byte) 0xe0; // a key stake address of the test network
+    w.writeBytes(rewardAccount); // reward_account (stake address)
     w.writeArrayHeader(0); // owners
     w.writeArrayHeader(0); // relays
     w.writeNull(); // pool_metadata
