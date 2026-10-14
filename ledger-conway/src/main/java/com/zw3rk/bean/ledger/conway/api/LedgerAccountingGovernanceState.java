@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway.api;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepActivity;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
@@ -597,7 +598,7 @@ final class LedgerAccountingGovernanceState {
       throw new IllegalArgumentException("ratifyTreasury must be non-negative");
     }
     Inputs inputs =
-        inputs(ledger, rawProtocol, enteredEpoch, ratifyTreasury)
+        ratifyInputs(ledger, rawProtocol, enteredEpoch, ratifyTreasury)
             .orElseThrow(
                 () ->
                     new IllegalStateException(
@@ -861,6 +862,116 @@ final class LedgerAccountingGovernanceState {
     return ledger.pots().map(Pots::treasury).orElse(0L);
   }
 
+  /**
+   * X22: the inputs the boundary into {@code epoch} ratifies by, assembled by the node's own code:
+   * {@link LiveRatifyInputs#assemble(VoteDelegationState, java.util.function.ToLongFunction, Map,
+   * LiveRatifyInputs.PulserLedger, java.util.function.Predicate, CommitteeState,
+   * java.util.function.ToLongFunction, long)} with a pulser ledger, the call the node's RATIFY
+   * monitor makes. So the deposits of the proposals the pulser froze ({@link #frozenProposals}) are
+   * voting stake, of the return account's DRep and of the pool it delegates to, and a pool that did
+   * not vote counts by the same default-vote rule.
+   *
+   * <p>Upstream the pulser freezes {@code dpProposalDeposits = proposalsDeposits props} with its
+   * proposals (cardano-ledger {@code a8202cd7f3} {@code Conway/Governance.hs:511}; {@code
+   * Conway/Governance/Proposals.hs:566-577}), and {@code computeDRepDistr} adds them to the DRep's
+   * and the pool's stake ({@code Conway/Governance/DRepPulser.hs:215-232}). The projection used to
+   * build its inputs with an overload that counts no deposit, so the coin a proposer locked stopped
+   * voting while its proposal was tabled.
+   *
+   * <p>A snapshot seed's first boundary keeps the pulser's own DRep distribution, which upstream
+   * computed with the deposits already.
+   */
+  private Optional<Inputs> ratifyInputs(
+      LedgerState ledger, byte[] rawProtocol, long epoch, long treasury) {
+    long ratifyEpoch = epoch - 1;
+    var poolDistribution = ledger.poolDistributionForEpoch(epoch);
+    if (poolDistribution.isEmpty()) {
+      return Optional.empty();
+    }
+    Map<Credential, Long> poolStakes = new LinkedHashMap<>();
+    poolDistribution
+        .orElseThrow()
+        .pools()
+        .forEach(pool -> poolStakes.put(Credential.keyHash(pool.poolId()), pool.totalStake()));
+    CommitteeState committee = committeeState(ratifyEpoch, committeeMinSize(rawProtocol));
+    ensureProposalExpiries();
+    DRepActivity activity = govState.drepActivity();
+    Inputs assembled =
+        LiveRatifyInputs.assemble(
+            voteDelegation,
+            ledger::setSnapshotStakeOf,
+            poolStakes,
+            pulserLedger(ledger, proposalDeposits(frozenProposals)),
+            seededDrepDistribution == null
+                ? credential -> activity.expiredAt(credential, ratifyEpoch)
+                : credential -> pulserDRepExpired(credential, ratifyEpoch),
+            committee,
+            action -> proposalExpiry.get(action),
+            treasury);
+    if (seededDrepDistribution == null) {
+      return Optional.of(assembled);
+    }
+    return Optional.of(
+        new Inputs(
+            seededDrepDistribution,
+            assembled.dRepExpired(),
+            assembled.spoStakes(),
+            assembled.totalActiveStake(),
+            committee,
+            assembled.expiresAfter(),
+            treasury));
+  }
+
+  /**
+   * The ledger as the node's RATIFY monitor reads it beside the stake ({@code
+   * GovernanceBoot.pulserLedger} over the same {@link LedgerState} methods): an account's pool is
+   * its stake delegation, a pool's reward account that of its current registration.
+   *
+   * @param deposits the deposits the pulser counts, per return credential
+   */
+  private static LiveRatifyInputs.PulserLedger pulserLedger(
+      LedgerState ledger, Map<Credential, Long> deposits) {
+    Map<Credential, Long> frozenDeposits = Map.copyOf(deposits);
+    return new LiveRatifyInputs.PulserLedger() {
+      @Override
+      public Map<Credential, Long> proposalDeposits() {
+        return frozenDeposits;
+      }
+
+      @Override
+      public Optional<Credential> stakePoolOf(Credential account) {
+        return ledger.delegatedPool(account).map(hex -> Credential.keyHash(HEX.parseHex(hex)));
+      }
+
+      @Override
+      public Optional<Credential> rewardAccountOf(Credential pool) {
+        return ledger
+            .currentPoolParametersOf(HEX.formatHex(pool.hash()))
+            .map(PoolParameters::rewardAccount);
+      }
+    };
+  }
+
+  /**
+   * Upstream {@code proposalsDeposits} (cardano-ledger {@code a8202cd7f3} {@code
+   * Conway/Governance/Proposals.hs:566-577}): the deposit of every proposal of {@code gov}, summed
+   * per return credential.
+   */
+  private static Map<Credential, Long> proposalDeposits(GovState gov) {
+    Map<Credential, Long> deposits = new LinkedHashMap<>();
+    for (Governance.ProposalProcedure proposal : gov.tabledProposals().values()) {
+      Credential returned = Addresses.rewardAccountCredential(proposal.rewardAccount());
+      if (returned != null) {
+        deposits.merge(returned, proposal.deposit(), Math::addExact);
+      }
+    }
+    return deposits;
+  }
+
+  /**
+   * The ratios {@link #actionTally} shows: the live state at {@code epoch}, without the pulser's
+   * deposits. A view, not a decision; the boundary ratifies by {@link #ratifyInputs}.
+   */
   private Optional<Inputs> inputs(
       LedgerState ledger, byte[] rawProtocol, long epoch, long treasury) {
     // BEAN-AR2-20260818-10: `epoch` is the epoch being ENTERED, and it serves two different jobs
