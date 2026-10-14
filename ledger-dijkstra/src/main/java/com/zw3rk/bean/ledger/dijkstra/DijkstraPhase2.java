@@ -614,12 +614,21 @@ public final class DijkstraPhase2 {
       if (language == WitnessSet.PlutusScript.Language.V4) {
         return List.of(v4Context(used, redeemer));
       }
+      if (legacyTransaction == null) {
+        legacyTransaction = DijkstraLedgerValidator.conwayProjection(transaction);
+      }
+      // A V1/V2 context checks the Conway-only fields before the Dijkstra ones: upstream's V1 and
+      // V2 toPlutusTxInfo call Conway.guardConwayFeaturesForPlutusV1V2 first, then
+      // guardDijkstraFeaturesForPlutusV1toV3 (505fa722 eras/dijkstra/impl/src/Cardano/Ledger/
+      // Dijkstra/TxInfo.hs:341-342, :400-401; the pin a8202cd7f3 :328-329, :394-395). The context
+      // error travels as DijkstraContextError 16 (the ScriptContextBuilder.ContextError catch).
+      if (language == WitnessSet.PlutusScript.Language.V1
+          || language == WitnessSet.PlutusScript.Language.V2) {
+        ScriptContextBuilder.guardConwayFeaturesForPlutusV1V2(legacyTransaction);
+      }
       Optional<LegacyRefusal> refusal = legacyRefusal(transaction.body());
       if (refusal.isPresent()) {
         throw new LegacyRefused(refusal.get());
-      }
-      if (legacyTransaction == null) {
-        legacyTransaction = DijkstraLedgerValidator.conwayProjection(transaction);
       }
       return Phase2Validator.legacyArguments(
           language,
