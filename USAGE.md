@@ -261,3 +261,39 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   above 600 000 bytes ends that Leios mini-protocol.
 - The w36-line wire the live testnet runs is unchanged and ignores the setting. Until bean speaks
   rc-2026w41 on a network, the setting has no effect.
+
+## Snapshot trust: pinned Mithril roots (FullNodeMain `--snapshot`)
+
+Every boot with `--snapshot <dir>/ledger/<slot>` verifies the Mithril files beside the snapshot before
+it loads it: the ancillary manifest (`ancillary_manifest.json`, signed by `ancillary.vkey` or the file
+`--mithril-ancillary-vkey` names) over `state` and `tables`, the certificate chain
+(`certificate-chain.json`) back to its genesis certificate (`genesis.vkey`), the chain's beacon against
+the manifest, and the digests (`cardano-database-digests.json`) against the signed Merkle root.
+
+On mainnet, preprod and preview under the enforce posture (the default), both keys are pinned: they
+must equal Bean's bundled keys (`node-app/src/main/resources/mithril/vkeys/<net>/`), and producers and
+followers alike refuse a layout that lacks any of those files. The refusal names the missing files.
+Followers there also refuse `--insecure-snapshot` unless `BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT=1`.
+Fetch a complete layout with Bean's downloader, then boot with `--snapshot <dir>/ledger/<slot>`:
+
+```
+nix develop -c gradle :node-app:downloadSnapshot -PsnapshotArgs="--network <mainnet|preprod|preview> --db <dir>"
+```
+
+The posture banner's `snapshot :` row names the policy, whether the snapshot was verified, and whether
+the roots were pinned.
+
+**When Mithril changes its genesis or ancillary key**, every new snapshot is refused with `Mithril
+genesis.vkey does not equal Bean's bundled <net> trust root` (or `ancillary.vkey`) until a Bean release
+ships the new key. Until then, boot with the pin off:
+
+- `-Dcardano.bean.snapshot-roots.enforce=false` is the kill-switch (any other value keeps the pin on).
+  The chain and manifest are then checked against the `genesis.vkey` and `ancillary.vkey` in the
+  snapshot directory, so put Mithril's new keys there yourself, from
+  `mithril-infra/configuration/<release-mainnet|release-preprod|pre-release-preview>/` in the Mithril
+  repository, checked against Mithril's announcement. The downloader writes Bean's bundled keys, and
+  after an ancillary key change it stops at its own manifest check, after it has written every other
+  file. With the pin off a public follower is WARN_ONLY again (a missing file is a log line); a
+  producer stays STRICT. Remove the property once Bean ships the new key.
+- `BEAN_ENFORCE_VALIDATION=0` (`--monitor`) also turns the pin off, but it turns off follow-path
+  validation too; do not use it for this.
