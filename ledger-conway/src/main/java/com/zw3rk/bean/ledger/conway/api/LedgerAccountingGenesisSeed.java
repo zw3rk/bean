@@ -1252,12 +1252,12 @@ final class LedgerAccountingGenesisSeed {
       throw new IllegalArgumentException(
           "conway-genesis: unsupported committee credential " + encoded);
     }
+    // A23: either case. parseCredential reads the hash with Base16.decode, which takes A-F and
+    // a-f alike (libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:173-188 at a8202cd7f3).
     if (hash.length() != 56
-        || hash.chars().anyMatch(character -> Character.digit(character, 16) < 0)
-        || !hash.equals(hash.toLowerCase(java.util.Locale.ROOT))) {
+        || hash.chars().anyMatch(character -> Character.digit(character, 16) < 0)) {
       throw new IllegalArgumentException(
-          "conway-genesis: committee credential must use 56 lowercase hexadecimal digits: "
-              + encoded);
+          "conway-genesis: committee credential must use 56 hexadecimal digits: " + encoded);
     }
     byte[] decoded;
     try {
