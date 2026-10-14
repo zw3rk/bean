@@ -691,7 +691,8 @@ public final class ConwayTx {
             case 13 -> collateralInputs.addAll(decodeInputs(r, preConway)); // collateral inputs
             // required_signers: Set (KeyHash Guard), each a 28-byte hash (Conway/TxBody.hs:134,
             // a8202cd7f3; DecCBOR.hs:547-553).
-            case 14 -> requiredSigners.addAll(decodeKeyHashes(r, preConway));
+            case 14 ->
+                requiredSigners.addAll(decodeKeyHashes(r, preConway, guardCredentials(rules)));
             case 15 -> { // network_id (0 testnet / 1 mainnet)
               long declaredNetwork = r.readUInt();
               if (declaredNetwork != 0 && declaredNetwork != 1) {
@@ -859,8 +860,18 @@ public final class ConwayTx {
    * drops the repeat. The same split {@link #decodeInputs} makes. An element is compared as
    * decoded, its kind and its hash, so two spellings of one hash are one signer; a script
    * credential counts, though it adds no witness need.
+   *
+   * <p><b>A credential is a Dijkstra guard (Q9).</b> Before Dijkstra the field is a set of key
+   * hashes, {@code Set (KeyHash Guard)} ({@code Conway/TxBody.hs:134}; {@code
+   * Alonzo/TxBody.hs:168}, {@code Babbage/TxBody.hs:138}), read by {@code decodeSet decCBOR}
+   * ({@code Decoding/DecCBOR.hs:469-471}): a {@code KeyHash} is a byte string, so an array element
+   * fails the decode. Only Dijkstra's {@code decodeGuards} reads a credential ({@code
+   * Dijkstra/TxBody.hs:1418-1438}). {@code cardano-ledger-conway-1.22.1.0} has the same ({@code
+   * Conway/TxBody.hs:134}, {@code DecCBOR.hs:401-403}, {@code Dijkstra/TxBody.hs:1348-1368}). So an
+   * array element is read only when {@code credentials} (see {@link #guardCredentials}).
    */
-  private static List<byte[]> decodeKeyHashes(CborReader r, boolean preConway) {
+  private static List<byte[]> decodeKeyHashes(
+      CborReader r, boolean preConway, boolean credentials) {
     List<byte[]> hashes = new ArrayList<>();
     Set<String> seen = new HashSet<>();
     forEachSetItem(
@@ -877,9 +888,12 @@ public final class ConwayTx {
           // A Dijkstra guard credential: decodeRecordSum "Credential", either spelling
           // (Credential.hs:327-343, d93c6546). Only the Dijkstra body reaches this arm upstream;
           // Conway reads Set (KeyHash Guard) and refuses any array in required_signers
-          // (Conway/TxBody.hs:134, a8202cd7f3). This arm has no era signal, so a Conway body is
-          // over-accepted in both spellings: the definite one is older, the indefinite one is new
-          // here. Listed as a follow-up (needs the era at this site).
+          // (Conway/TxBody.hs:134, a8202cd7f3), and so does this reader before Dijkstra (Q9).
+          if (!credentials) {
+            throw new IllegalStateException(
+                "required_signers element is an array: a credential is a Dijkstra guard (decoder"
+                    + " version 12); before it every element is a key hash");
+          }
           long items = r.readArrayHeader();
           if (items >= 0 && items != 2) {
             throw new IllegalStateException(
@@ -900,6 +914,17 @@ public final class ConwayTx {
           // kind == 1: script-authorized, contributes no vkey witness. Deliberately dropped.
         });
     return hashes;
+  }
+
+  /**
+   * Whether a {@code required_signers} element may be a credential array (Q9): the verdict reader
+   * of a Dijkstra transaction (decoder version 12, whose rules bound a hard fork at major 13,
+   * {@link Governance.Rules#verdict}), or the re-read of an admitted or stored body ({@link
+   * Governance.Rules#LENIENT}), which takes the widest form of each field. The verdict reader below
+   * version 12 (Shelley to Conway) reads key hashes only.
+   */
+  private static boolean guardCredentials(Governance.Rules rules) {
+    return !rules.verdict() || rules.maxHardForkMajor() > 12;
   }
 
   /**

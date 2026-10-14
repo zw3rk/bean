@@ -21,12 +21,16 @@ import static com.zw3rk.bean.ledger.conway.ConwayCborDatasetWrappers.cat;
 import static com.zw3rk.bean.ledger.conway.ConwayCborDatasetWrappers.hex;
 import static com.zw3rk.bean.ledger.conway.ConwayCborDatasetWrappers.list1;
 import static com.zw3rk.bean.ledger.conway.ConwayCborDatasetWrappers.rewardAccount;
+import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.DIJKSTRA;
 import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.GOOD_ANCHOR;
 import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.assertBounded;
+import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.assertWireAccepted;
+import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.assertWireRefused;
 import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.bodyPair;
 import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.h;
 import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.proposal;
 
+import com.zw3rk.bean.ledger.conway.TailFieldFixtures.Pair;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -79,12 +83,16 @@ final class ScriptAndBodyHashBoundTest {
             "-",
             bodyWith(14, list1(h(28))),
             bodyWith(14, list1(h(27)))));
-    assertBounded(
+    // A credential element is a Dijkstra guard (Q9): before decoder version 12 an array element is
+    // refused whatever its hash, so the hash bound is asserted where the credential is read.
+    Pair credential =
         bodyPair(
             "required_signers credential hash 27",
             "-",
             bodyWith(14, list1(cat(hex("8200"), h(28)))),
-            bodyWith(14, list1(cat(hex("8200"), h(27))))));
+            bodyWith(14, list1(cat(hex("8200"), h(27)))));
+    assertWireAccepted(credential.ok(), DIJKSTRA);
+    assertWireRefused(credential.bad(), DIJKSTRA);
     assertBounded(bodyPair("script_data_hash 31", "-", bodyWith(11, h(32)), bodyWith(11, h(31))));
     assertBounded(bodyPair("auxiliary_data_hash 31", "-", bodyWith(7, h(32)), bodyWith(7, h(31))));
   }
