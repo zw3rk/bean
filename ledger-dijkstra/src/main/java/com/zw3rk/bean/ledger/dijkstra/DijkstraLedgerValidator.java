@@ -123,21 +123,19 @@ import java.util.Set;
  * Both keys (at the top level <em>and inside every sub-transaction body</em>) are now decoded and
  * checked for every phase-1 rule bean can enforce — see {@link
  * #validateDirectDepositsAndIntervals}. In short: {@code direct_deposits} gets the reward-account
- * <b>network-id check</b> ({@code WrongNetworkInDirectDeposit}) and is correctly <em>excluded</em>
- * from value conservation (it is not a conservation term in Dijkstra — verified against {@code
- * UTxO.hs}); its account-state debit is deferred (bean does not track account state). {@code
- * account_balance_intervals} gets its <b>structural</b> check (well-formed interval, both bounds
- * not nil) while the state-dependent balance-bound — which is not even wired in the reference
- * ledger at the pinned commit — is deferred. Neither is a false-reject risk: bean accepts exactly
- * what the reference UTXO rule does.
+ * <b>network-id check</b> ({@code WrongNetworkInDirectDeposit}); from {@code prototype-2026w36} on
+ * it is also produced value of its level and is paid into the account after the level's
+ * certificates (E17, {@link #appliedDirectDeposits}). {@code account_balance_intervals} gets its
+ * <b>structural</b> check (well-formed interval, both bounds not nil) while the state-dependent
+ * balance-bound — which is not even wired in the reference ledger at the pinned commit — is
+ * deferred. Neither is a false-reject risk: bean accepts exactly what the reference UTXO rule does.
  *
  * <h2>Deferred Dijkstra-only features</h2>
  *
  * Plutus V4 evaluation (phase-2 / M5), guarding-redeemer (Plutus guard) evaluation, ref-script
- * fee-tier protocol parameters (34-37), and the state-dependent {@code direct_deposits}
- * account-state debit + {@code account_balance_intervals} balance-bound remain out of scope. A
- * Dijkstra witness-set novelty the reused Conway decoder cannot type defers the whole transaction
- * (below).
+ * fee-tier protocol parameters (34-37), and the state-dependent {@code account_balance_intervals}
+ * balance-bound remain out of scope. A Dijkstra witness-set novelty the reused Conway decoder
+ * cannot type defers the whole transaction (below).
  *
  * <p>// CLAUDE: adapt on CDDL freeze — the ref-script fee-tier pparams (34
  * maxRefScriptSizePerBlock, 35 maxRefScriptSizePerTx, 36 refScriptCostStride, 37
@@ -946,10 +944,17 @@ public final class DijkstraLedgerValidator {
     // BEAN-AR-20260819-19: every rule has passed, so this transaction is ACCEPTED — fold its
     // reward-account effects into the pass. Last, and only here, so a hierarchy rejected by any
     // rule above leaves no trace in the overlay (the same discipline as Conway's applyTransaction,
-    // which folds after spendAndProduce). Parent-only, because upstream's LEDGER discards
-    // certStateAfterSubLedgers on the valid path (Ledger.hs:455 returns certStateAfterCERTS, which
-    // is derived from the ORIGINAL certState at :390 — a sub-transaction's certificates never reach
-    // the next transaction's accounts).
+    // which folds after spendAndProduce). Every level, sub levels first in wire order and then the
+    // parent, as SUBLEDGERS and then ENTITIES fold the accounts (d93c6546 Rules/Ledger.hs:402,
+    // :431, ENTITIES seeded from certStateAfterSubLedgers). A sub level's withdrawal is refused
+    // above and its certificates are refused by conwayLevels
+    // (requireNoUnadjudicatedSubLevelEffects)
+    // before anything is applied, so of a sub level only its direct deposits are folded (E17).
+    if (pinnedAccounts != null) {
+      for (Transaction subConway : subConways) {
+        pinnedAccounts.applyDirectDeposits(subConway);
+      }
+    }
     recordAccountEffects(parentConway);
   }
 
@@ -1082,6 +1087,11 @@ public final class DijkstraLedgerValidator {
       }
       consumed = consumed.add(ValueConservation.consumedBig(resolvedInputCoin, level, keyDeposit));
       produced = produced.add(ValueConservation.producedBig(level, keyDeposit));
+      // E17: each level's direct deposits are produced value of that level (localProducedValue,
+      // UTxO.hs:145 at a8202cd7f3 / d93c6546); a level carries them from w36 on only.
+      for (Transaction.DirectDeposit deposit : level.directDeposits()) {
+        produced = produced.add(ValueConservation.u64(deposit.coin()));
+      }
     }
 
     boolean poolDepositsPriced = !subPoolRegistration && certState != null && pparams != null;
@@ -1422,7 +1432,38 @@ public final class DijkstraLedgerValidator {
         requiredScriptWitnesses,
         conway.hasGovernanceActions(),
         conway.governance(),
-        conway.currentTreasuryValuePresent());
+        conway.currentTreasuryValuePresent(),
+        appliedDirectDeposits(body));
+  }
+
+  /**
+   * The {@code direct_deposits} (body key 25) of {@code body} that its generation applies, as the
+   * Conway projection carries them (E17): every entry from {@code prototype-2026w36} on, none
+   * before.
+   *
+   * <p>From w36 on a direct deposit is produced value of its level and is paid into the account
+   * after the level's certificates: cardano-ledger {@code 1587f21a} (the w36 ledger), the pin
+   * {@code a8202cd7f3} and the Leios testnet's {@code d93c6546} all have {@code localProducedValue}
+   * end with {@code inject (fold (unDirectDeposits ...))} ({@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/UTxO.hs:145}) and ENTITIES / SUBENTITIES apply
+   * {@code applyDirectDeposits} after CERTS / SUBCERTS ({@code d93c6546}, {@code
+   * Rules/Entities.hs:306-310}, {@code Rules/SubEntities.hs:275-277}). The w35 ledger {@code
+   * f3104f00} has neither: it checks the deposit's network only ({@code Rules/Utxo.hs:304}), so a
+   * w35 projection carries none and nothing about a w35 transaction changes. {@code
+   * cardano-ledger-conway-1.22.1.0} has no direct-deposit rule at all; the owner's ruling of
+   * 2026-10-14 is to follow {@code d93c6546} for the Dijkstra era.
+   */
+  private static List<Transaction.DirectDeposit> appliedDirectDeposits(DijkstraTransaction body) {
+    if (body.prototype() != LeiosPrototype.W36) {
+      return List.of();
+    }
+    return body.directDepositsDecoded()
+        .map(
+            deposits ->
+                deposits.entries().stream()
+                    .map(e -> new Transaction.DirectDeposit(e.rewardAccount(), e.coin()))
+                    .toList())
+        .orElse(List.of());
   }
 
   /**
@@ -1442,15 +1483,15 @@ public final class DijkstraLedgerValidator {
    * network is configured ({@code networkId >= 0}), exactly as Conway checks withdrawal / proposal
    * reward accounts ({@code account[0] & 0x0F}).
    *
-   * <p>{@code direct_deposits} is deliberately <b>NOT</b> folded into value conservation: it is not
-   * a conservation term in Dijkstra (verified against {@code UTxO.hs} — none of {@code
-   * getConsumedDijkstraValue} / {@code dijkstraProducedValue} / {@code dijkstraSubTxProducedValue}
-   * / {@code getProducedDijkstraValue} reference {@code directDepositsTxBodyL}, and {@code
-   * dijkstraTotalDepositsTxBody} sums only certificate + proposal deposits). The deposited coin is
-   * applied to <em>account state</em> by the post-UTXO state update; bean's validator does not
-   * track account/reward state, so that application is the cross-module D-series increment,
-   * deferred here exactly as Conway defers the pool-deposit carve-out — it would be a false-reject
-   * to balance it against the tx value.
+   * <p>What else {@code direct_deposits} does depends on the generation (E17). Under {@code
+   * prototype-2026w35} (ledger {@code f3104f00}) nothing: it is no conservation term and no account
+   * is credited. From {@code prototype-2026w36} on (ledger {@code 1587f21a}, the pin {@code
+   * a8202cd7f3}, the Leios testnet's {@code d93c6546}) the coin is produced value of the level that
+   * declares it ({@code UTxO.hs:145}, {@code localProducedValue}) and ENTITIES / SUBENTITIES pay it
+   * into the account after the level's certificates ({@code d93c6546} {@code
+   * Rules/Entities.hs:306-310}, {@code Rules/SubEntities.hs:275-277}). The Conway projection
+   * carries the entries in that case only ({@link #appliedDirectDeposits}), so Conway's
+   * conservation, the aggregate, the pass overlay and the stake fold all read them from there.
    *
    * <h2>account_balance_intervals (key 26) — structural check enforced; balance-bound deferred</h2>
    *
@@ -1502,14 +1543,11 @@ public final class DijkstraLedgerValidator {
     // C13: key 27 is the same type and is kept by decodeBody as one raw item, so it is decoded
     // here for the same reason (TxBody.hs:454-461 at a8202cd7f3). A sub level never carries it.
     body.startingAccountBalanceIntervalsDecoded();
-    // CLAUDE: adapt on CDDL freeze — the DEFERRED (state-dependent) halves of 25/26 are
-    // assert-absent, NOT enforced, at PinnedCddl.COMMIT: (a) direct_deposits' account-state debit
-    // (bean tracks no account/reward state), and (b) account_balance_intervals' balance-bound
-    // `lower <= resultingBalance < upper` (which is not even wired in the reference UTXO/SubUtxo/
-    // Utxos rules at the pin — its only consumer is guardDijkstraFeaturesForPlutusV1toV3). A tx
-    // merely CARRYING 25/26 must therefore still validate (no false-reject) — pinned by
-    // DijkstraDeferredSetTest. When account/reward state lands, wire both deferred halves here and
-    // re-check this deferral on each re-pin (a new consumer of key 26 in a rule would change it).
+    // CLAUDE: adapt on CDDL freeze — the DEFERRED (state-dependent) half of 26 is assert-absent,
+    // NOT enforced: account_balance_intervals' balance-bound `lower <= resultingBalance < upper`.
+    // A w35 tx merely CARRYING 25/26 must therefore still validate (no false-reject) — pinned by
+    // DijkstraDeferredSetTest. Key 25's account-state half is applied from w36 on (E17,
+    // appliedDirectDeposits); its registered-account check (DirectDepositAccountsMissing) is not.
   }
 
   /**

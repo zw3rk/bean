@@ -21,8 +21,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * A read-only view of the live <b>reward-account</b> (upstream: <em>accounts</em>) state — the facts
- * the withdrawal drain rule needs about a transaction's staking credentials (#204).
+ * A read-only view of the live <b>reward-account</b> (upstream: <em>accounts</em>) state — the
+ * facts the withdrawal drain rule needs about a transaction's staking credentials (#204).
  *
  * <p>This is the resolver cardano-ledger calls {@code lookupAccountState}, but taken for <b>all</b>
  * of a transaction's withdrawals at once. That is deliberate: a transaction may withdraw from
@@ -30,9 +30,9 @@ import java.util.Set;
  * per-credential getter would let a followed block land between two lookups and yield a torn view —
  * half the accounts pre-block, half post-block — so the interface exposes only the batch form.
  *
- * <p><b>Threading.</b> {@link LedgerState} is explicitly <em>not</em> synchronized ("confinement and
- * locking are the caller's responsibility"), while the mempool is driven by many protocol threads.
- * The production implementation is therefore the owner of the ledger state — {@code
+ * <p><b>Threading.</b> {@link LedgerState} is explicitly <em>not</em> synchronized ("confinement
+ * and locking are the caller's responsibility"), while the mempool is driven by many protocol
+ * threads. The production implementation is therefore the owner of the ledger state — {@code
  * LedgerStateTracker}, whose methods are all {@code synchronized} — which resolves the whole batch
  * under one acquisition of its monitor. Implementing this directly on a raw {@link LedgerState} is
  * sound only where that state is genuinely confined (tests, single-threaded fixtures).
@@ -70,14 +70,16 @@ public interface RewardAccountView {
   /**
    * The account facts the withdrawal drain rule reads, and the only thing it is allowed to read.
    *
-   * <p>Two things implement it: a frozen {@link Accounts} snapshot, and an {@link Overlay} over one.
-   * The rule is written against this interface precisely so it cannot tell them apart — a
+   * <p>Two things implement it: a frozen {@link Accounts} snapshot, and an {@link Overlay} over
+   * one. The rule is written against this interface precisely so it cannot tell them apart — a
    * single-transaction admission judges against the snapshot, a multi-transaction pass against the
    * overlay, and the verdict logic is the same code in both cases (#204).
    */
   interface AccountFacts {
 
-    /** Whether these facts can answer for {@code credential} at all — see {@link Accounts#covers}. */
+    /**
+     * Whether these facts can answer for {@code credential} at all — see {@link Accounts#covers}.
+     */
     boolean covers(Credential credential);
 
     /** Whether {@code credential} is a registered account — the rule's membership test. */
@@ -94,16 +96,16 @@ public interface RewardAccountView {
    * An atomic snapshot of the requested reward accounts.
    *
    * <p>{@code registeredBalances} carries one entry per <b>registered</b> credential mapped to its
-   * balance in lovelace. A credential that is <em>absent from the map</em> is not registered — which
-   * is a different thing from being registered with a zero balance, and the distinction is exactly
-   * what the drain rule turns on: a 0-lovelace withdrawal from a registered empty account is valid,
-   * while any withdrawal from an unregistered account is a missing-account failure.
+   * balance in lovelace. A credential that is <em>absent from the map</em> is not registered —
+   * which is a different thing from being registered with a zero balance, and the distinction is
+   * exactly what the drain rule turns on: a 0-lovelace withdrawal from a registered empty account
+   * is valid, while any withdrawal from an unregistered account is a missing-account failure.
    *
-   * <p>{@code queried} records which credentials this snapshot actually resolved, so "absent because
-   * unregistered" stays distinguishable from "absent because never asked about". Without it, reusing
-   * one snapshot across a whole pass would silently answer <em>unregistered</em> for any credential
-   * the pass forgot to include in its union — a wrong rejection dressed up as a rule verdict. {@link
-   * #covers} makes that a detectable programming error instead.
+   * <p>{@code queried} records which credentials this snapshot actually resolved, so "absent
+   * because unregistered" stays distinguishable from "absent because never asked about". Without
+   * it, reusing one snapshot across a whole pass would silently answer <em>unregistered</em> for
+   * any credential the pass forgot to include in its union — a wrong rejection dressed up as a rule
+   * verdict. {@link #covers} makes that a detectable programming error instead.
    */
   record Accounts(Set<Credential> queried, Map<Credential, Long> registeredBalances, long version)
       implements AccountFacts {
@@ -152,12 +154,14 @@ public interface RewardAccountView {
    * {@code prototype-2026w36} — see {@link #applyValidated}), and registration/de-registration
    * change whether an account exists at all, which is the rule's membership test. Rewards are
    * credited at epoch boundaries, never by a transaction, and both withdrawal arithmetics only
-   * lower a balance, so nothing in a pass can raise one.
+   * lower a balance. The one transaction effect that raises a balance is a Dijkstra direct deposit
+   * ({@code prototype-2026w36} on, {@link Transaction#directDeposits()}), paid in after the
+   * certificates.
    *
    * <p>Mutable and <b>not</b> thread-safe: it belongs to one pass on one thread, over an immutable
-   * base that was resolved atomically. Its {@link #version} stays the base snapshot's: the overlay's
-   * own accumulated effects are not ledger transitions, so the version continues to identify the
-   * chain instant the pass is judging against (#204).
+   * base that was resolved atomically. Its {@link #version} stays the base snapshot's: the
+   * overlay's own accumulated effects are not ledger transitions, so the version continues to
+   * identify the chain instant the pass is judging against (#204).
    */
   final class Overlay implements AccountFacts {
 
@@ -236,9 +240,9 @@ public interface RewardAccountView {
      * transaction the pass accepts, in order, so the next one is judged against the state it will
      * actually meet on-chain.
      *
-     * <p>Certificates are applied <em>after</em> the transaction, never during it: upstream runs the
-     * withdrawal rule ahead of DELEGS, so a transaction that registers a credential and withdraws
-     * from it in one go is judged against the pre-transaction (unregistered) state.
+     * <p>Certificates are applied <em>after</em> the transaction, never during it: upstream runs
+     * the withdrawal rule ahead of DELEGS, so a transaction that registers a credential and
+     * withdraws from it in one go is judged against the pre-transaction (unregistered) state.
      */
     public void applyValidated(Transaction tx) {
       boolean subtract = withdrawalPrototype() == LeiosPrototype.W36;
@@ -266,6 +270,42 @@ public interface RewardAccountView {
           }
         }
       }
+      // E17: direct deposits are paid in AFTER the certificates (see applyDirectDeposits).
+      applyDirectDeposits(tx);
+    }
+
+    /**
+     * Pay {@code tx}'s Dijkstra direct deposits ({@link Transaction#directDeposits()}, body key 25,
+     * {@code prototype-2026w36} on) into the accounts registered now. {@link #applyValidated} calls
+     * it after the certificates; a caller that folds a level whose certificates it does not apply
+     * calls it alone.
+     *
+     * <p>ENTITIES applies {@code applyDirectDeposits} to the accounts after CERTS (cardano-ledger
+     * {@code d93c6546}, {@code Rules/Entities.hs:306-310}; {@code a8202cd7f3}, {@code :299-303}),
+     * and {@code updateAccountBalances} adjusts a registered account only ({@code
+     * State/Account.hs:297-327}). An account the pass's snapshot does not cover reads as
+     * unregistered and is skipped: no rule of the pass reads its balance, because every account a
+     * pass withdraws from is covered.
+     */
+    public void applyDirectDeposits(Transaction tx) {
+      for (Transaction.DirectDeposit deposit : tx.directDeposits()) {
+        Credential c = Addresses.rewardAccountCredential(deposit.rewardAccount());
+        if (c != null && isRegistered(c)) {
+          balances.put(c, creditedBalance(balanceOf(c), deposit.coin()));
+        }
+      }
+    }
+
+    /**
+     * {@code balance + coin}, the coin read unsigned, held at {@link Long#MAX_VALUE} rather than
+     * wrapped: a deposit is paid for in value conservation, so no valid sum comes near it.
+     */
+    private static long creditedBalance(long balance, long coin) {
+      if (coin < 0) {
+        return Long.MAX_VALUE;
+      }
+      long sum = balance + coin;
+      return sum < balance ? Long.MAX_VALUE : sum;
     }
 
     private void register(Credential c) {

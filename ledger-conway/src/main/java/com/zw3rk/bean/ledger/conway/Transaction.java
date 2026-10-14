@@ -33,7 +33,9 @@ import java.util.OptionalLong;
  * unsigned wire value, {@code -1} when absent, with {@link #currentTreasuryValuePresent()} telling
  * the two apart), and the <em>key-credential</em> hashes that must witness the tx beyond its spent
  * inputs and explicit required_signers — the reward-account, certificate and pool-owner authorizers
- * (script credentials are script-authorized and excluded here). Datums are not yet modelled.
+ * (script credentials are script-authorized and excluded here). Datums are not yet modelled. A
+ * Dijkstra body projected onto this record also carries its {@code direct_deposits} (key 25) when
+ * its generation applies them ({@link DirectDeposit}); every other transaction carries none.
  */
 public record Transaction(
     byte[] txId,
@@ -55,10 +57,62 @@ public record Transaction(
     List<byte[]> requiredScriptWitnesses,
     boolean hasGovernanceActions,
     Governance.TxGovernance governance,
-    boolean currentTreasuryValuePresent) {
+    boolean currentTreasuryValuePresent,
+    List<DirectDeposit> directDeposits) {
   /** Defensive copy: the caller's txId array is not shared. */
   public Transaction {
     txId = txId.clone();
+    directDeposits = directDeposits == null ? List.of() : List.copyOf(directDeposits);
+  }
+
+  /**
+   * The 20-field form with no {@code direct_deposits}: every Conway transaction, and every
+   * projection of a Dijkstra body whose generation does not apply them (see {@link
+   * #directDeposits()}). The decoder ({@link ConwayTx}) uses it.
+   */
+  public Transaction(
+      byte[] txId,
+      List<Input> inputs,
+      List<Output> outputs,
+      long fee,
+      long withdrawals,
+      long donation,
+      Certificates certificates,
+      Collateral collateral,
+      List<byte[]> requiredSigners,
+      ValidityInterval validityInterval,
+      MultiAsset mint,
+      List<Input> referenceInputs,
+      int networkId,
+      long currentTreasuryValue,
+      List<byte[]> requiredKeyWitnesses,
+      List<Withdrawal> withdrawalEntries,
+      List<byte[]> requiredScriptWitnesses,
+      boolean hasGovernanceActions,
+      Governance.TxGovernance governance,
+      boolean currentTreasuryValuePresent) {
+    this(
+        txId,
+        inputs,
+        outputs,
+        fee,
+        withdrawals,
+        donation,
+        certificates,
+        collateral,
+        requiredSigners,
+        validityInterval,
+        mint,
+        referenceInputs,
+        networkId,
+        currentTreasuryValue,
+        requiredKeyWitnesses,
+        withdrawalEntries,
+        requiredScriptWitnesses,
+        hasGovernanceActions,
+        governance,
+        currentTreasuryValuePresent,
+        List.of());
   }
 
   /**
@@ -233,6 +287,30 @@ public record Transaction(
   public record Withdrawal(byte[] rewardAccount, long coin) {
     /** Defensive copy: the caller's account array is not shared. */
     public Withdrawal {
+      rewardAccount = rewardAccount.clone();
+    }
+
+    @Override
+    public byte[] rewardAccount() {
+      return rewardAccount.clone();
+    }
+  }
+
+  /**
+   * One {@code direct_deposits} entry (Dijkstra body key 25): a 29-byte {@code rewardAccount} and
+   * the {@code coin} paid into it.
+   *
+   * <p>A transaction carries these only where its generation applies them: from {@code
+   * prototype-2026w36} on, the coin is produced value of the level that declares it and is added to
+   * the account's balance after the level's certificates (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/UTxO.hs:145} and {@code
+   * Rules/Entities.hs:299-303}; the Leios testnet's {@code d93c6546}, {@code UTxO.hs:145} and
+   * {@code Rules/Entities.hs:306-310}). Conway has no such field, so a Conway transaction carries
+   * none.
+   */
+  public record DirectDeposit(byte[] rewardAccount, long coin) {
+    /** Defensive copy: the caller's account array is not shared. */
+    public DirectDeposit {
       rewardAccount = rewardAccount.clone();
     }
 

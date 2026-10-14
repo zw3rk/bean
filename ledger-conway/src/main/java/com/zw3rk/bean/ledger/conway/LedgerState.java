@@ -1664,6 +1664,47 @@ public final class LedgerState implements RewardAccountView {
         }
       }
     }
+    applyDirectDeposits(tx);
+  }
+
+  /**
+   * E17: pay a valid transaction's Dijkstra {@code direct_deposits} (body key 25) into the reward
+   * balances — the reward half of σ. Present only where the transaction's generation applies them
+   * ({@link Transaction#directDeposits()}, {@code prototype-2026w36} on).
+   *
+   * <p>Upstream credits AFTER the level's certificates, and only an account registered then:
+   * ENTITIES runs {@code applyDirectDeposits} on the accounts after CERTS (cardano-ledger {@code
+   * d93c6546}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Entities.hs:306-310};
+   * SUBENTITIES after SUBCERTS, {@code Rules/SubEntities.hs:275-277}), and {@code
+   * updateAccountBalances} adjusts a registered account only ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/State/Account.hs:297-327}). A fold site applies the
+   * stake certificates after this method, so the registration the certificates leave is computed
+   * here from the transaction's own certificates, in order. A registration or de-registration
+   * leaves the balance map as it is, so the credit lands on the same entry either way.
+   */
+  private void applyDirectDeposits(Transaction tx) {
+    for (Transaction.DirectDeposit deposit : tx.directDeposits()) {
+      Credential c = Addresses.rewardAccountCredential(deposit.rewardAccount());
+      if (c != null && deposit.coin() != 0L && registeredAfterCertificates(tx, c)) {
+        mergeReward(c, deposit.coin());
+      }
+    }
+  }
+
+  /** Whether {@code c} is a registered account once {@code tx}'s certificates have applied. */
+  private boolean registeredAfterCertificates(Transaction tx, Credential c) {
+    boolean registered = registeredStake.contains(c);
+    for (Cert cert : tx.certificates().certs()) {
+      switch (cert) {
+        case Cert.RegStaking reg -> registered |= c.equals(reg.stake());
+        case Cert.RegDeleg reg -> registered |= c.equals(reg.stake());
+        case Cert.UnRegStaking unreg -> registered &= !c.equals(unreg.stake());
+        default -> {
+          // No other certificate registers or de-registers a stake credential.
+        }
+      }
+    }
+    return registered;
   }
 
   /**

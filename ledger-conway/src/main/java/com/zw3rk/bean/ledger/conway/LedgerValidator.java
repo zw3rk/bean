@@ -5133,6 +5133,14 @@ public final class LedgerValidator implements AdmissionRules {
     for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
       produced = produced.add(u64(proposal.deposit()));
     }
+    // E17: a Dijkstra direct deposit (body key 25) is produced value of the level that declares it
+    // — localProducedValue ends with `inject (fold (unDirectDeposits ...))` (cardano-ledger
+    // a8202cd7f3 and d93c6546, eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/UTxO.hs:145) — and is
+    // then paid into the account. A transaction carries one only where its generation applies it
+    // (Transaction.DirectDeposit); a Conway transaction carries none.
+    for (Transaction.DirectDeposit deposit : tx.directDeposits()) {
+      produced = produced.add(u64(deposit.coin()));
+    }
     // HE-B4: account each pool registration's deposit (reached only with a live CertState +
     // pparams,
     // per the carve-out above). A FIRST registration — the pool is not yet in CertState — pays
