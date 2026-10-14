@@ -244,6 +244,9 @@ final class CostModelFromFlatTest {
       case VARIANT_C -> "/cost-model/builtinCostModelC.json";
       case VARIANT_D -> "/cost-model/builtinCostModelD.json";
       case VARIANT_E -> "/cost-model/builtinCostModelE.json";
+      // A variant with no builtin-shape file of its own (the post-Dijkstra F and G reuse D's and
+      // E's) is never compared here.
+      default -> throw new IllegalArgumentException("no vendored builtin shape of its own: " + t);
     };
   }
 
