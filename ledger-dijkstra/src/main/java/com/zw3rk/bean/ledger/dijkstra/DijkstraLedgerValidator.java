@@ -580,6 +580,9 @@ public final class DijkstraLedgerValidator {
       // registrations of the closure transactions already applied, which a fresh per-transaction
       // resolution cannot (two closure transactions would each see the original balance and both
       // look like complete drains).
+      //
+      // Q20: ahead of applyTransaction, which folds an accepted transaction into the pass overlay.
+      requireNoPointerInCollateralReturn(conway);
       conwayValidator.applyTransaction(conway, witnessSet);
       return;
     }
@@ -1576,10 +1579,10 @@ public final class DijkstraLedgerValidator {
    * #requireNoUncheckedWithdrawals} — stale since BEAN-AR-20260818-28 ({@code 43fa6139d}) admitted
    * a <em>parent</em>-level withdrawal via the network-blind drain rule; a sub level's withdrawal
    * is admitted from {@code prototype-2026w36} on (E16), so the half is live at every level. {@code
-   * validateOutputBootAddrAttrsTooBig} and the Dijkstra-only {@code
-   * validateNoPtrInCollateralReturn} are not implemented on <em>either</em> bean path (the
-   * single-level Conway path does not run them either), so they stay out of scope here rather than
-   * becoming a sub-tx-only divergence.
+   * validateOutputBootAddrAttrsTooBig} arrives with {@link AdmissionRules#requireOutputRules} (Q8).
+   * The Dijkstra-only {@code validateNoPtrInCollateralReturn} is {@link
+   * #requireNoPointerInCollateralReturn}, run here for the top level and on the single-level path
+   * (Q20).
    *
    * <p><b>Collateral (N18).</b> The top level also runs Conway's collateral rule family ({@link
    * LedgerValidator#requireCollateralRules}: at least one collateral input in the UTxO, every one
@@ -1621,6 +1624,8 @@ public final class DijkstraLedgerValidator {
     // rule to Rules/Cert.hs and repeats it in Rules/SubCert.hs), so every level is checked.
     requireLeiosKeyRegistrations(level);
     if (topLevel) {
+      // Q20: the top transaction's collateral return (a sub_transaction_body has no key 16).
+      requireNoPointerInCollateralReturn(level);
       // The whole-transaction caps: ex-units + the collateral-input count. SubUtxo.hs runs neither
       // at a sub level, and a sub_transaction_body cannot carry collateral at all.
       levelValidator.requireTransactionCaps(level, levelWits);
@@ -1632,6 +1637,38 @@ public final class DijkstraLedgerValidator {
       }
     }
     requireStatelessGovernance(levelValidator, level);
+  }
+
+  /**
+   * {@code PtrPresentInCollateralReturn} (Q20): the collateral return of a Dijkstra transaction may
+   * not pay to an address whose stake reference is a pointer.
+   *
+   * <p>The top transaction's UTXO runs it, with or without sub-transactions (cardano-ledger {@code
+   * a8202cd7f3}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs:250-261}, run
+   * at {@code :445}; the Leios testnet's {@code d93c6546}, {@code :245-256}, run at {@code :403};
+   * {@code cardano-ledger-conway-1.22.1.0}, {@code :242-253}, run at {@code :283}):
+   *
+   * <pre>{@code
+   * SJust collateralReturn <- pure $ txBody ^. collateralReturnTxBodyL
+   * Addr _ _ (StakeRefPtr {}) <- pure $ collateralReturn ^. addrTxOutL
+   * }</pre>
+   *
+   * A pointer address is CIP-19 header type 4 or 5 (bits 7..5 = {@code 010}). Such an address
+   * either decodes to {@code StakeRefPtr} or does not decode at all, so refusing every one refuses
+   * nothing upstream accepts. From protocol major 9 a pointer that fits its fields is a valid
+   * output address ({@code Addresses.outputAddressViolation}), so no other rule refuses it here.
+   */
+  private static void requireNoPointerInCollateralReturn(Transaction tx) {
+    Transaction.Output collateralReturn = tx.collateral().returnOutput();
+    if (collateralReturn == null) {
+      return;
+    }
+    byte[] address = collateralReturn.address();
+    if (address != null && address.length > 0 && (address[0] & 0xE0) == 0x40) {
+      throw new ValidationException(
+          "collateral return pays to a pointer address (PtrPresentInCollateralReturn) in tx "
+              + idHex(tx.txId()));
+    }
   }
 
   /**
