@@ -328,8 +328,8 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   /**
    * Wire the ENACTED protocol major (the served pparams) for upstream's {@code ObsoleteNode}
    * envelope check (K-OBSOLETE; see {@link HeaderMonitor#obsoleteNode}). While it exceeds {@link
-   * HeaderMonitor#MAX_SUPPORTED_PROTOCOL_MAJOR} every header is refused, as upstream refuses them,
-   * so the follow holds at the last block bean can validate.
+   * HeaderMonitor#supportedProtocolMajor()} every header is refused, as upstream refuses them, so
+   * the follow holds at the last block bean can validate.
    */
   public void setEnactedProtocolMajor(java.util.function.LongSupplier source) {
     this.enactedProtocolMajor = source;
@@ -521,7 +521,7 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
                 "[multipeer] OBSOLETE NODE: the chain has enacted protocol major %d but bean"
                     + " supports at most %d (slot %d) — refusing every header; upgrade bean"
                     + " (K-OBSOLETE)",
-                enactedMajor, HeaderMonitor.MAX_SUPPORTED_PROTOCOL_MAJOR, slot));
+                enactedMajor, HeaderMonitor.supportedProtocolMajor(), slot));
       }
       return false;
     }

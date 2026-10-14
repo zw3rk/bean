@@ -358,9 +358,10 @@ public record NodeConfig(
   /** LF1: the one boot banner line that says whether the Leios prototype is on. */
   static String leiosBanner(boolean leios) {
     return leios
-        ? "🌿 Leios prototype: ON (--leios) — the Dijkstra era and the Leios prototype are enabled"
-        : "🌿 Leios prototype: off — a Conway node (--leios or BEAN_LEIOS=1 enables the Dijkstra"
-            + " era and the Leios prototype)";
+        ? "🌿 Leios prototype: ON (--leios) — the Dijkstra era and the Leios prototype are"
+            + " enabled; protocol-major ceiling 12"
+        : "🌿 Leios prototype: off — a Conway node, protocol-major ceiling 11 (--leios or"
+            + " BEAN_LEIOS=1 enables the Dijkstra era and the Leios prototype)";
   }
 
   /**

@@ -107,12 +107,44 @@ public enum Era {
    * Dijkstra — the next era (protocol major 12). Wire identity is known and frozen. Its blocks and
    * transactions are decoded through Conway-shaped routes; the <em>native</em> codecs are pending
    * the ledger CDDL freeze and the M-06/M-07 gate, so {@link #codecsImplemented} is {@code false}
-   * (a release declaration, not a dispatch input: see the class note). The producer can nevertheless <b>forge</b> the arm-8 Leios ranking block (a
-   * Praos header + the four Conway body segments + two {@code StrictMaybe}-null leios/peras cert
-   * segments), so {@link #forgeImplemented} is {@code true} — this is what lets the block-producer
-   * keep forging across the Conway→Dijkstra hard fork rather than refusing (T1.1/T1.2).
+   * (a release declaration, not a dispatch input: see the class note). The producer can
+   * nevertheless <b>forge</b> the arm-8 Leios ranking block (a Praos header + the four Conway body
+   * segments + two {@code StrictMaybe}-null leios/peras cert segments), so {@link
+   * #forgeImplemented} is {@code true} — this is what lets the block-producer keep forging across
+   * the Conway→Dijkstra hard fork rather than refusing (T1.1/T1.2). Since LF1 it is {@link
+   * #forgeable} only in a process that runs the Dijkstra era ({@code --leios}, {@link
+   * #enableDijkstra}).
    */
   DIJKSTRA("Dijkstra", 7, 8, 12, 12, false, true);
+
+  /**
+   * LF1: whether this process runs the Dijkstra era — the node's {@code --leios} flag (owner ruling
+   * 2026-10-14: the flag gates the Dijkstra era and the Leios prototype together). Set once by the
+   * node's boot, before any header validator or forge loop is built ({@link #enableDijkstra}). One
+   * process-wide value rather than a parameter threaded to each site, because every site that
+   * judges the ceiling — the header monitor, each multi-peer header validator, the producer-spine
+   * gate, each forge loop — reads it through this registry, so no wiring path can be missed.
+   *
+   * <p>Default {@code true}: a tool or test that never boots the node keeps today's ceiling (12).
+   * The node always sets it from the flag.
+   *
+   * <p><b>Retire or default it on with the real fork.</b> Off, the ceiling is Conway's 11, as for
+   * the stock node without {@code ExperimentalHardForksEnabled} (cardano-node 11.0.1 {@code
+   * cardano-node/src/Cardano/Node/Protocol/Cardano.hs:183-185}): a chain that enacts 12 halts the
+   * follow with {@code ObsoleteNode}. The release that carries a real Dijkstra hard fork must
+   * default this on, or retire the flag, or every node without {@code --leios} stops at the fork.
+   */
+  private static volatile boolean dijkstraEnabled = true;
+
+  /** LF1: set whether this process runs the Dijkstra era ({@code --leios}); see the field. */
+  public static void enableDijkstra(boolean enabled) {
+    dijkstraEnabled = enabled;
+  }
+
+  /** LF1: whether this process runs the Dijkstra era ({@code --leios}). */
+  public static boolean dijkstraEnabled() {
+    return dijkstraEnabled;
+  }
 
   private final String displayName;
   private final int telescopeIndex;
@@ -190,12 +222,41 @@ public enum Era {
   }
 
   /**
-   * The highest protocol major any forge-implemented era serves — the producer-spine refuse
-   * ceiling. Derived from the registry ({@link #forgeImplemented}), so it tracks new forgeable eras
-   * automatically: today Dijkstra's {@link #protocolMajorHigh} (12). An enacted major above this is
-   * a genuine "bean too old to forge" condition; at or below it, the era is forgeable.
+   * LF1: whether the producer may forge this era in this process — {@link #forgeImplemented} and,
+   * for Dijkstra, a process that runs the Dijkstra era ({@code --leios}, {@link #enableDijkstra}).
+   * The forge's era gate reads this, so a forge at major 12 without the flag refuses as {@code
+   * ERA_NOT_FORGEABLE}.
+   */
+  public boolean forgeable() {
+    return forgeImplemented && (this != DIJKSTRA || dijkstraEnabled);
+  }
+
+  /**
+   * The highest protocol major any {@linkplain #forgeable forgeable} era serves — the
+   * producer-spine refuse ceiling and the header side's {@code ObsoleteNode} ceiling. Derived from
+   * the registry, so it tracks new forgeable eras automatically: Dijkstra's {@link
+   * #protocolMajorHigh} (12) in a process that runs the Dijkstra era, else Conway's (11), as the
+   * stock node's {@code cardanoProtocolVersion} is 12 only under {@code
+   * ExperimentalHardForksEnabled} (LF1). An enacted major above this is a genuine "bean too old"
+   * condition; at or below it, the era is forgeable.
    */
   public static int highestForgeableProtocolMajor() {
+    int max = -1;
+    for (Era e : values()) {
+      if (e.forgeable() && e.protocolMajorHigh > max) {
+        max = e.protocolMajorHigh;
+      }
+    }
+    return max;
+  }
+
+  /**
+   * LF1: the highest protocol major any {@linkplain #forgeImplemented forge-implemented} era serves
+   * — this build's ceiling, the one a process running the Dijkstra era has, whatever {@link
+   * #enableDijkstra} says now (12). A constant, so it is safe in a {@code static final}; the
+   * ceiling in force is {@link #highestForgeableProtocolMajor}.
+   */
+  public static int highestImplementedProtocolMajor() {
     int max = -1;
     for (Era e : values()) {
       if (e.forgeImplemented && e.protocolMajorHigh > max) {

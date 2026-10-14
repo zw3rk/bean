@@ -279,23 +279,36 @@ public final class HeaderMonitor {
   public static final int MAX_KES_EVOLUTIONS = 62;
 
   /**
-   * The highest protocol major bean can follow and forge: the top of the last era bean forges
-   * (Dijkstra, 12), from the {@link Era} registry. It is upstream's {@code MaxMajorProtVer}: one
-   * value that ouroboros-consensus takes from {@code cardanoProtocolVersion} for both the forged
-   * header and the {@code ObsoleteNode} envelope check. It was a compiled 11 while bean forged 12
-   * on magic-164 (K-OBSOLETE). An ENACTED major above it halts the follow ({@link
-   * #setEnactedProtocolMajor}); a header that only SIGNALS a higher major is normal (CONS-10).
+   * The highest protocol major this BUILD can follow and forge: the top of the last era bean forges
+   * (Dijkstra, 12), from the {@link Era} registry — the ceiling of a node run with {@code --leios}.
+   * It was a compiled 11 while bean forged 12 on magic-164 (K-OBSOLETE). The ceiling in force is
+   * {@link #supportedProtocolMajor()}, which is 11 without the flag (LF1).
    */
-  public static final long MAX_SUPPORTED_PROTOCOL_MAJOR = Era.highestForgeableProtocolMajor();
+  public static final long MAX_SUPPORTED_PROTOCOL_MAJOR = Era.highestImplementedProtocolMajor();
+
+  /**
+   * The highest protocol major THIS PROCESS follows and forges — upstream's {@code
+   * MaxMajorProtVer}: one value that ouroboros-consensus takes from {@code cardanoProtocolVersion}
+   * for both the forged header and the {@code ObsoleteNode} envelope check. LF1: 12 with {@code
+   * --leios}, else 11, as the stock node's is 12 only under {@code ExperimentalHardForksEnabled}
+   * (cardano-node 11.0.1 {@code cardano-node/src/Cardano/Node/Protocol/Cardano.hs:183-185}). An
+   * ENACTED major above it halts the follow ({@link #setEnactedProtocolMajor}); a header that only
+   * SIGNALS a higher major is normal (CONS-10). The flag must be defaulted on, or retired, in the
+   * release that carries a real Dijkstra hard fork (see {@link Era#enableDijkstra}).
+   */
+  static long supportedProtocolMajor() {
+    return Era.highestForgeableProtocolMajor();
+  }
 
   /**
    * Upstream's {@code ObsoleteNode} condition ({@code envelopeCheck} in ouroboros-consensus {@code
    * Shelley/Protocol/EnvelopeChecks.hs}): the ledger this header extends has ENACTED a protocol
-   * major above what this node supports, so the node cannot validate the chain any more. It is
-   * decided by the enacted version, never by the header's own (signalled) major.
+   * major above what this node supports ({@link #supportedProtocolMajor()}), so the node cannot
+   * validate the chain any more. It is decided by the enacted version, never by the header's own
+   * (signalled) major.
    */
   static boolean obsoleteNode(long enactedMajor) {
-    return enactedMajor > MAX_SUPPORTED_PROTOCOL_MAJOR;
+    return enactedMajor > supportedProtocolMajor();
   }
 
   /**
@@ -680,9 +693,10 @@ public final class HeaderMonitor {
             System.Logger.Level.ERROR,
             String.format(
                 "[hdrmon] OBSOLETE NODE: the chain has enacted protocol major %d but bean supports"
-                    + " at most %d (slot %d) — upgrade bean; %s (K-OBSOLETE)",
+                    + " at most %d (slot %d) — upgrade bean, or run --leios on a Leios network;"
+                    + " %s (K-OBSOLETE)",
                 enactedMajor,
-                MAX_SUPPORTED_PROTOCOL_MAJOR,
+                supportedProtocolMajor(),
                 slot,
                 enforce ? "refusing every header until then" : "monitor mode, not refusing"));
       }
@@ -693,7 +707,7 @@ public final class HeaderMonitor {
             "ObsoleteNode: enacted protocol major "
                 + enactedMajor
                 + " exceeds bean's supported "
-                + MAX_SUPPORTED_PROTOCOL_MAJOR);
+                + supportedProtocolMajor());
       }
     }
 
@@ -748,16 +762,17 @@ public final class HeaderMonitor {
     // needs
     // the enacted version from the ledger, deferred here. (An earlier version flagged this as a
     // divergence; on Preview, which signals PV12 over enacted PV11, that was a false positive.)
-    if (protocolMajor > MAX_SUPPORTED_PROTOCOL_MAJOR && futureProtocolVersions == 0) {
+    long supportedMajor = supportedProtocolMajor();
+    if (protocolMajor > supportedMajor && futureProtocolVersions == 0) {
       LOG.log(
           System.Logger.Level.INFO,
           String.format(
-              "[hdrmon] note: headers signal protocol version %d (> bean's supported %d) at slot %d —"
-                  + " hard-fork signalling; not a divergence while the ENACTED version stays supported"
-                  + " (CONS-10)",
-              protocolMajor, MAX_SUPPORTED_PROTOCOL_MAJOR, slot));
+              "[hdrmon] note: headers signal protocol version %d (> bean's supported %d) at slot %d"
+                  + " — hard-fork signalling; not a divergence while the ENACTED version stays"
+                  + " supported (CONS-10)",
+              protocolMajor, supportedMajor, slot));
     }
-    if (protocolMajor > MAX_SUPPORTED_PROTOCOL_MAJOR) {
+    if (protocolMajor > supportedMajor) {
       futureProtocolVersions++;
     }
 

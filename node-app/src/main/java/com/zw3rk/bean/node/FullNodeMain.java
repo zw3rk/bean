@@ -492,6 +492,9 @@ public final class FullNodeMain {
     hooks.onStage("config");
     BootConfigStage.BootConfig bootConfig = BootConfigStage.resolve(args);
     final NodeConfig cfg = bootConfig.cfg();
+    // LF1: the Dijkstra era runs only with --leios. Set before any header validator or forge loop
+    // is built, so every ceiling they read is 11 without the flag and 12 with it (Era#forgeable).
+    com.zw3rk.bean.network.protocols.era.Era.enableDijkstra(cfg.leios());
     final int listenPort = bootConfig.listenPort();
     final java.util.List<Path> poolKeysDirs = bootConfig.poolKeysDirs();
     final Path socket = bootConfig.socket();

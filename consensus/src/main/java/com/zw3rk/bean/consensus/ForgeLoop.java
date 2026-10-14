@@ -1086,8 +1086,10 @@ public final class ForgeLoop {
     //     peer rejects (A-ERA-FORGE). The producer-spine gate refuses a too-new ENACTED major only
     //     when served pparams exist; this check covers every path, because it judges the major
     //     actually signed.
+    //     LF1: Dijkstra (12) is forgeable only in a process that runs the Dijkstra era
+    //     (--leios); without it the forge ceiling is Conway's 11 (Era#forgeable).
     int protocolMajor = protocolMajorForForge.getAsInt();
-    Optional<Era> forgeEra = Era.forProtocolMajor(protocolMajor).filter(Era::forgeImplemented);
+    Optional<Era> forgeEra = Era.forProtocolMajor(protocolMajor).filter(Era::forgeable);
     if (forgeEra.isEmpty()) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -1097,7 +1099,13 @@ public final class ForgeLoop {
               poolLabel,
               slot,
               protocolMajor,
-              Era.forProtocolMajor(protocolMajor).map(Era::displayName).orElse("no known era")));
+              Era.forProtocolMajor(protocolMajor)
+                  .map(
+                      e ->
+                          e.forgeImplemented()
+                              ? e.displayName() + ", which needs --leios"
+                              : e.displayName())
+                  .orElse("no known era")));
       lastDecision = new ForgeDecision(slot, OutcomeReason.ERA_NOT_FORGEABLE);
       return Optional.empty();
     }

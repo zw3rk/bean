@@ -227,6 +227,10 @@ which: `🌿 Leios prototype: ON (--leios) …` or `🌿 Leios prototype: off �
   stay accepted.
 - With it, a public network magic (mainnet 764824073, PreProd 1, Preview 2) stops the boot.
   `BEAN_ALLOW_PUBLIC_NETWORK_LEIOS=1` overrides that for a deliberate dev/test run only.
+- The protocol-major ceiling is 11 without the flag and 12 with it, for following and forging: a
+  chain that enacts 12 on a node without `--leios` stops the follow with `OBSOLETE NODE`
+  (`ObsoleteNode` under enforce), and a forge at 12 is refused (`ERA_NOT_FORGEABLE`). The release
+  that carries a real Dijkstra hard fork must default the flag on or retire it.
 - The Leios testnet (magic 164) launchers must pass `--leios`.
 
 Mempool capacity, in bytes:
