@@ -391,7 +391,14 @@ final class LedgerAccountingGenesisSeedCodecTest {
                 new LedgerAccountingProvider.BodyTransaction(
                     secondBody, true, LedgerStateEventProjection.BodyFormat.PRE_CONWAY))));
 
-    assertEquals(20L, restored.state().pots().orElseThrow().fees(), "7 + 13 lovelace fees");
+    assertEquals(
+        13L,
+        restored.state().pots().orElseThrow().fees(),
+        "the Shelley fee: the translation from Byron starts with an empty fee pot");
+    assertEquals(
+        45_000_000_000_000_000L - 30_000_000_000_000_500L + 7L,
+        restored.state().pots().orElseThrow().reserves(),
+        "the 7 lovelace of Byron fees left the UTxO and are in the reserves");
     assertEquals("SHELLEY", restored.state().era());
     assertEquals(continuedPoint, restored.state().tip().orElseThrow());
   }

@@ -745,6 +745,9 @@ public final class LedgerAccountingProvider {
                 completed,
                 emitted));
       }
+      if ("BYRON".equals(era) && blockEra != null && !"BYRON".equals(blockEra)) {
+        absorbByronFees();
+      }
       if (preConwayState != null) {
         // The tick to this block's slot: a genesis re-delegation whose slot has come signs from
         // here on (adoptGenesisDelegs, after NEWEPOCH; Shelley/Rules/Tick.hs:178-179 at
@@ -1156,6 +1159,27 @@ public final class LedgerAccountingProvider {
             configuration.epochLength(),
             configuration.maxLovelaceSupply())
         .orElse(null);
+  }
+
+  /**
+   * P12: the translation from Byron, at the first block of a later era. The first Shelley state has
+   * an empty fee pot and holds in its reserves everything the maximum supply leaves once the UTxO
+   * is counted ({@code utxosFees = Coin 0} and {@code reserves = maxLovelaceSupply <-> sumCoinUTxO
+   * utxoShelley}, cardano-ledger {@code a8202cd7f3}, {@code
+   * Shelley/API/ByronTranslation.hs:137-139, :166}; the same lines at {@code
+   * cardano-ledger-conway-1.22.1.0}). A Byron fee left the UTxO and went nowhere else, so the fees
+   * the fold accrued through Byron move into the reserves, and the frozen fee snapshot of the first
+   * Shelley epoch is empty ({@code esSnapshots = emptySnapShots}, {@code :149}). Not journaled by
+   * the ledger: {@code LocalUndo} carries the prior pots and the prior snapshot.
+   */
+  private void absorbByronFees() {
+    Optional<Pots> held = ledger.pots();
+    if (held.isEmpty()) {
+      return;
+    }
+    Pots pots = held.orElseThrow();
+    ledger.restorePots(
+        new Pots(pots.treasury(), Math.addExact(pots.reserves(), pots.fees()), 0L), 0L);
   }
 
   private void transferPendingTreasuryDonation() {
