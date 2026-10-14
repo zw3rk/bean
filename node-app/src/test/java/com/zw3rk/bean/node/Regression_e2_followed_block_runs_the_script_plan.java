@@ -67,7 +67,7 @@ final class Regression_e2_followed_block_runs_the_script_plan {
   /** A PlutusV3 validator that succeeds on any arguments. */
   private static final WitnessSet.PlutusScript VALIDATOR =
       new WitnessSet.PlutusScript(
-          WitnessSet.PlutusScript.Language.V3, HexFormat.of().parseHex("46010100248001"));
+          WitnessSet.PlutusScript.Language.V3, HexFormat.of().parseHex("450101002499"));
 
   // ---- the defect ---------------------------------------------------------------------------
 

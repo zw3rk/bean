@@ -102,7 +102,7 @@ final class Regression_from_genesis_phase2_per_epoch_cost_model {
 
   private static WitnessSet.PlutusScript trivialV3Validator() {
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V3, java.util.HexFormat.of().parseHex("46010100248001"));
+        WitnessSet.PlutusScript.Language.V3, java.util.HexFormat.of().parseHex("450101002499"));
   }
 
   private static WitnessSet plutusWitnessSet(WitnessSet.PlutusScript validator) {

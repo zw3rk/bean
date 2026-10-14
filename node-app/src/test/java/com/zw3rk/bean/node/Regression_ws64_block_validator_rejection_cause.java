@@ -105,7 +105,7 @@ final class Regression_ws64_block_validator_rejection_cause {
 
   private static WitnessSet.PlutusScript trivialV3Validator() {
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V3, HexFormat.of().parseHex("46010100248001"));
+        WitnessSet.PlutusScript.Language.V3, HexFormat.of().parseHex("450101002499"));
   }
 
   @Test

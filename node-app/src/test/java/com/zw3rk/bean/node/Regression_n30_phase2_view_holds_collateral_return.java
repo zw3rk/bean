@@ -58,10 +58,10 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_n30_phase2_view_holds_collateral_return {
 
-  /** {@code (lam x (con integer 0))}: succeeds whatever it is applied to. */
+  /** {@code (lam x (con unit ()))}: succeeds whatever it is applied to. */
   private static final WitnessSet.PlutusScript VALIDATOR =
       new WitnessSet.PlutusScript(
-          WitnessSet.PlutusScript.Language.V3, HexFormat.of().parseHex("46010100248001"));
+          WitnessSet.PlutusScript.Language.V3, HexFormat.of().parseHex("450101002499"));
 
   /** Enterprise, script payment credential, testnet. */
   private static final byte[] SCRIPT_ADDRESS = scriptAddress();

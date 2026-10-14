@@ -121,14 +121,16 @@ final class Regression_v3_enacted_pv_not_header_pv {
   // A V3 SPEND validator that ignores its single ScriptContext arg and divides a 1-word dividend by
   // a many-word divisor — BELOW the diagonal, where variant C (const_above_diagonal, the constant)
   // and variant E (above_and_below_diagonal, the quadratic) diverge. Same construction as the V2
-  // B↔D regression, but PlutusV3 + 1-arg.
+  // B↔D regression, but PlutusV3 + 1-arg; the quotient is discarded so the script ends in unit, as
+  // a V3 script must (X54).
   private static final String HUGE_DIVISOR =
       "987654321098765432109876543210987654321098765432109876543210"
           + "987654321098765432109876543210987654321098765432109876543210";
   private static final String V3_DIV_SPEND =
-      "(program 1.1.0 (lam c [ [ (builtin divideInteger) (con integer 3) ] (con integer "
+      "(program 1.1.0 (lam c [ (lam q (con unit ())) [ [ (builtin divideInteger) (con integer 3) ]"
+          + " (con integer "
           + HUGE_DIVISOR
-          + ") ]))";
+          + ") ] ]))";
 
   @Test
   void v3DivisionTxMatchesUnderEnactedPv10ButSafeDirectsUnderHeaderPv11() {

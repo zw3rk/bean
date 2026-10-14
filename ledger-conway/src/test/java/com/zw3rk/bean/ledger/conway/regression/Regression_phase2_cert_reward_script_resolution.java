@@ -49,15 +49,23 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_phase2_cert_reward_script_resolution {
 
-  /** A trivial V3 validator {@code (lam ctx (con integer k))} — ignores its context and succeeds. */
+  /**
+   * A trivial V3 validator {@code (lam ctx [(lam k (con unit ())) (con integer k)])} — ignores its
+   * context and succeeds: it ends in unit, as a V3 script must (X54); {@code k} only gives each
+   * script its own hash.
+   */
   private static WitnessSet.PlutusScript v3Script(int k) {
     UplcAst.Program p =
         new UplcAst.Program(
             new UplcAst.Version(1, 1, 0),
             new UplcAst.Term.Lambda(
                 UplcAst.Name.deBruijn(0),
-                new UplcAst.Term.Constant(
-                    new UplcAst.Const.IntegerValue(BigInteger.valueOf(k)))));
+                new UplcAst.Term.Apply(
+                    new UplcAst.Term.Lambda(
+                        UplcAst.Name.deBruijn(0),
+                        new UplcAst.Term.Constant(new UplcAst.Const.UnitValue())),
+                    new UplcAst.Term.Constant(
+                        new UplcAst.Const.IntegerValue(BigInteger.valueOf(k))))));
     return new WitnessSet.PlutusScript(
         WitnessSet.PlutusScript.Language.V3,
         new CborWriter().writeBytes(UplcFlatEncoder.encode(p)).toByteArray());

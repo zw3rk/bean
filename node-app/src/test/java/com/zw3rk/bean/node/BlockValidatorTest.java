@@ -283,11 +283,12 @@ final class BlockValidatorTest {
   }
 
   /**
-   * A trivial V3 validator {@code (lam x (con integer 0))} — ignores its arg; canonical uplc flat.
+   * A trivial V3 validator {@code (lam x (con unit ()))} — ignores its arg and ends in unit, as a
+   * V3 script must (X54); canonical uplc flat.
    */
   private static WitnessSet.PlutusScript trivialV3Validator() {
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V3, HexFormat.of().parseHex("46010100248001"));
+        WitnessSet.PlutusScript.Language.V3, HexFormat.of().parseHex("450101002499"));
   }
 
   @Test

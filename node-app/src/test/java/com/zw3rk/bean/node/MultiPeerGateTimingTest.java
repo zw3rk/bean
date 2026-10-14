@@ -51,7 +51,7 @@ import org.junit.jupiter.api.Test;
 final class MultiPeerGateTimingTest {
 
   private static final byte[] ISSUER = SyntheticConwayChain.filled(32, 0x41);
-  private static final byte[] TRIVIAL_V3 = HexFormat.of().parseHex("46010100248001");
+  private static final byte[] TRIVIAL_V3 = HexFormat.of().parseHex("450101002499");
   private static final byte[] COLLATERAL_SEED = SyntheticConwayChain.filled(32, 0x3C);
   private static final byte[] COLLATERAL_VKEY = Ed25519.derivePublicKey(COLLATERAL_SEED);
   private static final Transaction.Input SCRIPT_INPUT =

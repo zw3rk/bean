@@ -72,7 +72,7 @@ final class Regression_e2_block_path_enforces_the_script_plan_by_default {
   /** A PlutusV3 validator that succeeds on any arguments. */
   private static final WitnessSet.PlutusScript VALIDATOR =
       new WitnessSet.PlutusScript(
-          WitnessSet.PlutusScript.Language.V3, HexFormat.of().parseHex("46010100248001"));
+          WitnessSet.PlutusScript.Language.V3, HexFormat.of().parseHex("450101002499"));
 
   /** A PlutusV2 script. The plan refuses before phase-2 would run it, so its body is never read. */
   private static final WitnessSet.PlutusScript V2_SCRIPT =
