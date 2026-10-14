@@ -1077,8 +1077,47 @@ final class LedgerAccountingGenesisSeed {
     return number(object, key).doubleValue();
   }
 
+  /**
+   * A whole-number genesis field as the number it names. J11: cardano-ledger reads these fields as
+   * {@code Word64}, {@code Word32}, {@code Word16}, {@code CompactForm Coin} ({@code Word64}) or
+   * {@code Coin} ({@code Integer}) ({@code eras/shelley/impl/src/Cardano/Ledger/Shelley/
+   * Genesis.hs:313, :317-318, :403-425, :494-512}; {@code Shelley/PParams.hs:98-131}; {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs:93-106, :148-150} at {@code a8202cd7f3}),
+   * and aeson refuses a fraction for every one of them while reading {@code 2e6} as {@code
+   * 2000000}. A spelling with a fraction is refused here too, and so is a whole number beyond the
+   * signed 64-bit integer the seed holds, as its plain spelling already is: neither is truncated.
+   */
   private static long longField(Map<String, Object> object, String key) {
-    return number(object, key).longValue();
+    Number number = number(object, key);
+    if (number instanceof Long whole) {
+      return whole;
+    }
+    try {
+      return exactLong((BigDecimal) number);
+    } catch (ArithmeticException inexact) {
+      throw new IllegalArgumentException(
+          "genesis: '" + key + "' must be a whole number within a signed 64-bit integer: " + number,
+          inexact);
+    }
+  }
+
+  /**
+   * The whole number {@code decimal} names, or an {@link ArithmeticException} when it has a
+   * fraction or does not fit a signed 64-bit integer. The bound is checked on the digit count
+   * before any power of ten is formed, so an exponent of any size costs nothing.
+   */
+  private static long exactLong(BigDecimal decimal) {
+    BigDecimal stripped = decimal.stripTrailingZeros();
+    if (stripped.signum() == 0) {
+      return 0L;
+    }
+    if (stripped.scale() > 0) {
+      throw new ArithmeticException("not a whole number");
+    }
+    if (stripped.precision() - stripped.scale() > 19) {
+      throw new ArithmeticException("outside a signed 64-bit integer");
+    }
+    return stripped.toBigIntegerExact().longValueExact();
   }
 
   private static long exactNonNegativeInteger(Object value, String description) {
