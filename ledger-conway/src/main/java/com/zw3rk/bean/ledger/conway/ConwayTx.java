@@ -1666,6 +1666,15 @@ public final class ConwayTx {
    * (decoder version 2..8) the same field went through {@code decodeIsListByKey}, which builds the
    * map without failing, so a multi-era replay <em>collapses</em> the repeat instead of rejecting —
    * the same era-split {@link #decodeInputs} already makes for {@code set<transaction_input>}.
+   *
+   * <p><b>The collapse keeps the last coin (V1).</b> At decoder versions 2 to 8 {@code
+   * decodeMapByKey} is {@code Map.fromList <$> decodeCollection}, the pairs in wire order, and
+   * {@code Map.fromList} keeps the last value of a repeated key (cardano-ledger {@code a8202cd7f3},
+   * {@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:762-768,
+   * :800-820}; {@code Withdrawals}, {@code libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:
+   * 980-982}; {@code cardano-ledger-conway-1.22.1.0}: {@code Decoder.hs:737-743, :775-795}, {@code
+   * Address.hs:973-975}). The repeat replaces the coin of the account's entry, which keeps its
+   * first position and its one witness; this reader used to keep the first coin.
    */
   private static long sumWithdrawals(
       CborReader r,
@@ -1674,16 +1683,21 @@ public final class ConwayTx {
       boolean preConway) {
     long total = 0;
     // Reward accounts are byte strings whose Java equality is reference-based: dedupe on content,
-    // exactly as decodeInputs does for (tx_id, index).
-    Set<String> seen = new HashSet<>();
+    // exactly as decodeInputs does for (tx_id, index). The value is the account's index in
+    // `entries`, for the pre-Conway last-wins replacement.
+    Map<String, Integer> seen = new HashMap<>();
     long n = r.readMapHeader();
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
       byte[] account = readRewardAccount(r);
       long coin = r.readUInt();
-      if (!seen.add(HexFormat.of().formatHex(account))) {
+      Integer earlier = seen.putIfAbsent(HexFormat.of().formatHex(account), entries.size());
+      if (earlier != null) {
         if (preConway) {
-          continue; // pre-Conway decodeIsListByKey builds the map without failing
+          // pre-Conway decodeIsListByKey builds the map without failing, and the last coin wins
+          total += coin - entries.get(earlier).coin();
+          entries.set(earlier, new Transaction.Withdrawal(account, coin));
+          continue;
         }
         throw new IllegalStateException(
             "duplicate reward account in withdrawals map (Conway maps enforce no duplicates)");
