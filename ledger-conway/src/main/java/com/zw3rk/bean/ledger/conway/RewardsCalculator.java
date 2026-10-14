@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import java.math.BigInteger;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -74,8 +75,18 @@ public final class RewardsCalculator {
   public static final int FORGO_PREFILTER_MAJOR = 7;
 
   /**
+   * The first protocol major that pays every reward a credential earns. Below it a credential is
+   * paid one of its rewards ({@code hardforkAllegraAggregatedRewards pv = pvMajor pv >
+   * natVersion @2}, cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-232}; {@code
+   * cardano-ledger-conway-1.22.1.0} {@code :129-130}).
+   */
+  public static final int AGGREGATED_REWARDS_MAJOR = 3;
+
+  /**
    * {@link #compute(StakeSnapshot, Map, Map, Pots, long, RewardParams, long, long, long, int, Set)}
-   * by the rules of Babbage and later: every reward is computed whoever is registered.
+   * by the rules of Babbage and later: every reward is computed whoever is registered, and every
+   * reward of a credential is paid.
    */
   public static Result compute(
       StakeSnapshot stakeDist,
@@ -120,8 +131,20 @@ public final class RewardsCalculator {
    * rs''}, {@code PulsingReward.hs:265}); this calculator draws only what it pays ({@code
    * totalRewardsPaid} below). A pool whose leader reward is dropped still pays its delegators. The
    * credential's registration at the boundary still decides between its account and the treasury
-   * ({@link LedgerState#applyRewardUpdate}). {@code cardano-ledger-conway-1.22.1.0} has the same
-   * rules at the same lines.
+   * ({@link LedgerState#applyRewardUpdate}).
+   *
+   * <p><b>T4, one reward per credential, through protocol major 2.</b> {@code filterRewards} keeps
+   * {@code Set.deleteFindMin} of each credential's rewards ({@code Shelley/Rewards.hs:170-181}),
+   * and the update sums what it keeps ({@code sumRewards}, {@code :163}, {@code :186-191}; {@code
+   * deltaR2} above), so the coin of the others stays in the reserves; the application filters the
+   * same way ({@code Shelley/LedgerState/IncrementalStake.hs:111-117, :160-169}). The order of
+   * {@code Reward} puts a leader reward before a member reward and then the smaller pool id first;
+   * the amount takes no part ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Rewards.hs:80-83}), so a leader reward of zero is
+   * kept before a positive member reward. The kept reward is attributed to the pool it was earned
+   * from in {@code poolRewards}.
+   *
+   * <p>{@code cardano-ledger-conway-1.22.1.0} has both rules at the same lines.
    *
    * @param protocolMajor the protocol major in force during the rewarded epoch
    * @param registeredAtPulserStart the stake credentials registered when the reward pulser of this
@@ -143,6 +166,8 @@ public final class RewardsCalculator {
 
     // T3: below major 7 a reward to a credential unregistered at the pulser start is not computed.
     boolean prefilter = protocolMajor < FORGO_PREFILTER_MAJOR && registeredAtPulserStart != null;
+    // T4: below major 3, the one reward kept for each credential so far, by upstream's Ord Reward.
+    Map<Credential, Kept> kept = protocolMajor < AGGREGATED_REWARDS_MAJOR ? new HashMap<>() : null;
     HexFormat hex = HexFormat.of();
 
     // Epoch-level pot: monetary expansion (capped by efficiency) plus fees, less
@@ -231,6 +256,10 @@ public final class RewardsCalculator {
         if (prefilter && !registeredAtPulserStart.contains(pp.rewardAccount())) {
           continue; // T3: no leader reward; the pool's delegators are still paid from its pot
         }
+        if (kept != null) {
+          keep(kept, pp.rewardAccount(), new Kept(true, poolId, leader));
+          continue; // T4: paid below if it sorts first among the credential's rewards
+        }
         rewards.merge(pp.rewardAccount(), leader, Long::sum);
         poolRewards.merge(poolId, leader, Long::sum); // task #76: attribute the leader share
       }
@@ -267,8 +296,19 @@ public final class RewardsCalculator {
         if (prefilter && !registeredAtPulserStart.contains(cred)) {
           continue; // T3: no member reward
         }
+        if (kept != null) {
+          keep(kept, cred, new Kept(false, poolId, member));
+          continue; // T4: paid below if it sorts first among the credential's rewards
+        }
         rewards.merge(cred, member, Long::sum);
         poolRewards.merge(poolId, member, Long::sum); // task #76: attribute the member share
+      }
+    }
+    if (kept != null) {
+      // T4: what filterRewards delivers below Allegra, attributed to the pool it was earned from.
+      for (Map.Entry<Credential, Kept> e : kept.entrySet()) {
+        rewards.put(e.getKey(), e.getValue().amount());
+        poolRewards.merge(e.getValue().poolId(), e.getValue().amount(), Long::sum);
       }
     }
 
@@ -296,6 +336,31 @@ public final class RewardsCalculator {
     long totalRewardsPaid = sum(rewards.values());
     long deltaReserves = incentives + totalRewardsPaid - availableRewards;
     return new Result(rewards, treasuryTax, deltaReserves, feePot, poolRewards);
+  }
+
+  /** One reward of a credential below Allegra: upstream's {@code Reward}. */
+  private record Kept(boolean leader, String poolId, long amount) {
+
+    /**
+     * Whether this reward sorts before {@code other} in upstream's {@code Ord Reward}: a leader
+     * reward before a member reward, then the smaller pool id, compared as unsigned bytes ({@code
+     * KeyHash} orders by its hash bytes); the amount takes no part.
+     */
+    boolean before(Kept other) {
+      if (leader != other.leader) {
+        return leader;
+      }
+      HexFormat hex = HexFormat.of();
+      return Arrays.compareUnsigned(hex.parseHex(poolId), hex.parseHex(other.poolId)) < 0;
+    }
+  }
+
+  /** Keep {@code reward} for {@code credential} when it is the minimum of its rewards so far. */
+  private static void keep(Map<Credential, Kept> kept, Credential credential, Kept reward) {
+    Kept held = kept.get(credential);
+    if (held == null || reward.before(held)) {
+      kept.put(credential, reward);
+    }
   }
 
   /**

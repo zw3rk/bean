@@ -191,6 +191,12 @@ final class PreBabbageRewardChain {
    * relay.
    */
   static byte[] poolRegistration(byte[] pool, Credential rewardAccount, Credential owner) {
+    return poolRegistration(pool, rewardAccount, owner, 340_000_000L);
+  }
+
+  /** {@link #poolRegistration(byte[], Credential, Credential)} with a cost of its own. */
+  static byte[] poolRegistration(
+      byte[] pool, Credential rewardAccount, Credential owner, long cost) {
     byte[] reward = new byte[29];
     reward[0] = (byte) 0xE0;
     System.arraycopy(rewardAccount.hash(), 0, reward, 1, 28);
@@ -200,7 +206,7 @@ final class PreBabbageRewardChain {
         .writeBytes(pool)
         .writeBytes(bytes(32, pool[0] ^ 0x5A))
         .writeUInt(0)
-        .writeUInt(340_000_000L)
+        .writeUInt(cost)
         .writeTag(30)
         .writeArrayHeader(2)
         .writeUInt(0)

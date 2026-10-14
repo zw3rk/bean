@@ -34,8 +34,20 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
- * T3: the reward calculator under the protocol major of the rewarded epoch. The calculator had no
- * protocol version and applied no registration prefilter.
+ * T3 and T4: the reward calculator under the protocol major of the rewarded epoch. The calculator
+ * had no protocol version and applied neither rule.
+ *
+ * <p><b>T4, one reward per credential through protocol major 2.</b> cardano-ledger {@code
+ * a8202cd7f3}, {@code eras/shelley/impl/src/Cardano/Ledger/Shelley/Rewards.hs:170-181}: {@code
+ * filterRewards} keeps {@code Set.deleteFindMin} of each credential's rewards unless {@code
+ * hardforkAllegraAggregatedRewards pv} ({@code pvMajor pv > natVersion @2}, {@code
+ * Shelley/Era.hs:231-232}); {@code sumRewards} counts what it keeps ({@code Rewards.hs:163,
+ * :186-191}) and {@code deltaR2 = oldr <-> sumRewards protVer rs''} returns the rest to the
+ * reserves ({@code Shelley/LedgerState/PulsingReward.hs:265}). {@code Ord Reward} puts a leader
+ * reward before a member reward and then the smaller pool id first ({@code
+ * libs/cardano-ledger-core/src/Cardano/Ledger/Rewards.hs:80-83}). {@code
+ * cardano-ledger-conway-1.22.1.0} has the same rules ({@code Era.hs:129-130}, the other lines as
+ * above).
  *
  * <p><b>T3, the registration prefilter through protocol major 6.</b> cardano-ledger {@code
  * a8202cd7f3}: a leader reward is kept only if {@code hardforkBabbageForgoRewardPrefilter (pr ^.
@@ -115,6 +127,56 @@ final class Regression_t3_t4_rewards_follow_the_protocol_version_of_their_epoch 
         2_000_000L,
         protocolMajor,
         registered);
+  }
+
+  // ---- T4: fails before the fix --------------------------------------------------------------
+
+  /**
+   * Both pools pay their leader reward to one account. In protocol version 2 the account is paid
+   * the leader reward of the smaller pool id, 11 750, and the 13 500 of the other pool stay in the
+   * reserves: the reserves lose {@code 100 000 - (80 000 - 66 500) = 86 500}.
+   */
+  @Test
+  void inVersion2TwoPoolsWithOneRewardAccountPayItOneLeaderReward() {
+    RewardsCalculator.Result r = compute(LOW_REWARD, LOW_REWARD, 2, EVERYONE);
+
+    assertEquals(
+        Map.of(LOW_REWARD, 11_750L, LOW_MEMBER, 20_250L, HIGH_MEMBER, 34_500L), r.rewards());
+    assertEquals(Map.of(LOW_HEX, 32_000L, HIGH_HEX, 34_500L), r.poolRewards());
+    assertEquals(86_500L, r.deltaReserves(), "the ignored reward is not drawn from the reserves");
+    assertEquals(20_000L, r.deltaTreasury());
+  }
+
+  /**
+   * The reward account of LOW is a delegator of HIGH. In protocol version 2 it is paid its leader
+   * reward and not its member reward, although the member reward is the larger: the order of
+   * rewards does not read the amount.
+   */
+  @Test
+  void inVersion2ALeaderRewardIsKeptBeforeAMemberReward() {
+    RewardsCalculator.Result r = compute(HIGH_MEMBER, HIGH_REWARD, 2, EVERYONE);
+
+    assertEquals(
+        Map.of(HIGH_MEMBER, 11_750L, LOW_MEMBER, 20_250L, HIGH_REWARD, 13_500L), r.rewards());
+    assertEquals(100_000L - (80_000L - 45_500L), r.deltaReserves());
+  }
+
+  // ---- T4: the neighbour ---------------------------------------------------------------------
+
+  /** From protocol version 3 every reward of a credential is paid, as before. */
+  @Test
+  void fromVersion3EveryRewardOfACredentialIsPaid() {
+    for (int major : new int[] {3, 4, 6}) {
+      RewardsCalculator.Result shared = compute(LOW_REWARD, LOW_REWARD, major, EVERYONE);
+      assertEquals(
+          Map.of(LOW_REWARD, 25_250L, LOW_MEMBER, 20_250L, HIGH_MEMBER, 34_500L),
+          shared.rewards(),
+          "major " + major);
+      assertEquals(100_000L, shared.deltaReserves(), "major " + major);
+
+      RewardsCalculator.Result both = compute(HIGH_MEMBER, HIGH_REWARD, major, EVERYONE);
+      assertEquals(46_250L, both.rewards().get(HIGH_MEMBER), "major " + major);
+    }
   }
 
   // ---- T3: fails before the fix --------------------------------------------------------------
