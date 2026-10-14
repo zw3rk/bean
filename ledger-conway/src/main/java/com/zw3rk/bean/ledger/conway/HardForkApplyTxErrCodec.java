@@ -275,46 +275,7 @@ public final class HardForkApplyTxErrCodec {
           return decodeDelegFailure(r, delegTag, delegLen);
         }
         if (certTag == 2) { // PoolFailure → ShelleyPoolPredFailure [poolTag, …]
-          long poolLen = r.readArrayHeader();
-          long poolTag = r.readUInt();
-          if (poolTag == 0 && poolLen == 2) { // StakePoolNotRegisteredOnKeyPOOL [0, KeyHash]
-            return Optional.of(
-                new ConwayApplyTxErr.PoolNotRegistered(CborSegments.bytes(r.readByteString())));
-          }
-          if (poolTag == 3 && poolLen == 3) { // StakePoolCostTooLowPOOL [3, declared, minimum]
-            long declared = r.readUInt();
-            long minimum = r.readUInt();
-            return Optional.of(new ConwayApplyTxErr.StakePoolCostTooLow(declared, minimum));
-          }
-          if (poolTag == 1
-              && poolLen == 4) { // StakePoolRetirementWrongEpochPOOL [1, cur, decl, inv]
-            long currentEpoch = r.readUInt();
-            long declaredEpoch = r.readUInt();
-            long firstInvalidEpoch = r.readUInt();
-            return Optional.of(
-                new ConwayApplyTxErr.StakePoolRetirementWrongEpoch(
-                    currentEpoch, declaredEpoch, firstInvalidEpoch));
-          }
-          if (poolTag == 5 && poolLen == 3) { // PoolMedataHashTooBig [5, poolKeyHash, size]
-            byte[] poolKeyHash = CborSegments.bytes(r.readByteString());
-            long size = r.readUInt();
-            return Optional.of(new ConwayApplyTxErr.PoolMetadataHashTooBig(poolKeyHash, size));
-          }
-          if (poolTag == 4
-              && poolLen == 4) { // WrongNetworkPOOL [4, expectedNet, suppliedNet, pool]
-            long expectedNetId = r.readUInt();
-            long suppliedNetId = r.readUInt();
-            byte[] poolKeyHash = CborSegments.bytes(r.readByteString());
-            return Optional.of(
-                new ConwayApplyTxErr.WrongNetworkPool(expectedNetId, suppliedNetId, poolKeyHash));
-          }
-          if (poolTag == 6 && poolLen == 3) { // VRFKeyHashAlreadyRegistered [6, poolId, vrfKeyHash]
-            byte[] poolKeyHash = CborSegments.bytes(r.readByteString());
-            byte[] vrfKeyHash = CborSegments.bytes(r.readByteString());
-            return Optional.of(
-                new ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered(poolKeyHash, vrfKeyHash));
-          }
-          return Optional.empty();
+          return readPoolFailure(r, false);
         }
         if (certTag == 3) { // GovCertFailure → ConwayGovCertPredFailure [govcertTag, …]
           long govcertLen = r.readArrayHeader();
@@ -717,11 +678,12 @@ public final class HardForkApplyTxErrCodec {
           encodeUtxowTwoSets(w, 12, nsd.notAllowed(), nsd.allowed());
       case ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered vrf -> {
         beginPoolFailure(w);
-        w.writeArrayHeader(3)
-            .writeUInt(6)
-            .writeBytes(vrf.poolKeyHash())
-            .writeBytes(vrf.vrfKeyHash());
+        writePoolFailure(w, vrf, false);
       }
+      case ConwayApplyTxErr.BlsKeyInvalidProofOfPossession pop ->
+          throw new IllegalArgumentException(
+              "BlsKeyInvalidProofOfPossession exists only in rc-2026w41's DijkstraPoolPredFailure"
+                  + " and has no Conway POOL encoding: see encodePoolFailure");
       case ConwayApplyTxErr.MissingScripts ms -> encodeUtxowHashSet(w, 3, ms.scriptHashes());
       case ConwayApplyTxErr.FailingNativeScripts fns ->
           encodeUtxowHashSet(w, 4, fns.scriptHashes());
@@ -805,12 +767,7 @@ public final class HardForkApplyTxErrCodec {
       }
       case ConwayApplyTxErr.WrongNetworkPool wnp -> {
         beginPoolFailure(w);
-        // [4, expectedNetId, suppliedNetId, poolKeyHash].
-        w.writeArrayHeader(4)
-            .writeUInt(4)
-            .writeUInt(wnp.expectedNetId())
-            .writeUInt(wnp.suppliedNetId())
-            .writeBytes(wnp.poolKeyHash());
+        writePoolFailure(w, wnp, false);
       }
       case ConwayApplyTxErr.ProposalCantFollow pcf -> {
         w.writeArrayHeader(2).writeUInt(3); // ConwayGovFailure
@@ -884,27 +841,19 @@ public final class HardForkApplyTxErrCodec {
       }
       case ConwayApplyTxErr.PoolNotRegistered pnr -> {
         beginPoolFailure(w);
-        w.writeArrayHeader(2).writeUInt(0).writeBytes(pnr.poolKeyHash()); // [0, KeyHash]
+        writePoolFailure(w, pnr, false);
       }
       case ConwayApplyTxErr.StakePoolCostTooLow sct -> {
         beginPoolFailure(w);
-        w.writeArrayHeader(3).writeUInt(3).writeUInt(sct.declared()).writeUInt(sct.minimum());
+        writePoolFailure(w, sct, false);
       }
       case ConwayApplyTxErr.StakePoolRetirementWrongEpoch re -> {
         beginPoolFailure(w);
-        // [1, gtExpected=current, ltSupplied=declared, ltExpected=firstInvalid].
-        w.writeArrayHeader(4)
-            .writeUInt(1)
-            .writeUInt(re.currentEpoch())
-            .writeUInt(re.declaredEpoch())
-            .writeUInt(re.firstInvalidEpoch());
+        writePoolFailure(w, re, false);
       }
       case ConwayApplyTxErr.PoolMetadataHashTooBig mh -> {
         beginPoolFailure(w);
-        w.writeArrayHeader(3)
-            .writeUInt(5)
-            .writeBytes(mh.poolKeyHash())
-            .writeUInt(mh.computedSize());
+        writePoolFailure(w, mh, false);
       }
       case ConwayApplyTxErr.DRepAlreadyRegistered dar -> writeGovCertCred(w, 0, dar.drep());
       case ConwayApplyTxErr.DRepNotRegistered dnr -> writeGovCertCred(w, 1, dnr.drep());
@@ -1373,6 +1322,236 @@ public final class HardForkApplyTxErrCodec {
     w.writeArrayHeader(2).writeUInt(2); // ConwayCertsFailure
     w.writeArrayHeader(2).writeUInt(1); // CertFailure
     w.writeArrayHeader(2).writeUInt(1); // DelegFailure
+  }
+
+  /**
+   * LF4 (rc-2026w41 step 7b): one POOL predicate failure on its own, in the shape {@code
+   * generation}'s Dijkstra POOL rule encodes it.
+   *
+   * <ul>
+   *   <li><b>Before {@link LeiosPrototype#W41}</b> — {@code ShelleyPoolPredFailure}'s flat encoder,
+   *       which the Dijkstra POOL rule of the w36 line used ({@code d93c6546}) and which the
+   *       envelope of {@link #encode} carries for every era today: {@code [1, gtExpected,
+   *       ltSupplied, ltExpected]}, {@code [3, supplied, expected]}, {@code [4, expected, supplied,
+   *       pool]} (cardano-ledger {@code eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/
+   *       Pool.hs:153-170}, the same lines at {@code d93c6546} and {@code 505fa722}).
+   *   <li><b>{@link LeiosPrototype#W41}</b> — {@code DijkstraPoolPredFailure} (cardano-ledger
+   *       {@code 505fa722}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/
+   *       Pool.hs:99-148}): each {@code Mismatch} nested as {@code [supplied, expected]}, so {@code
+   *       [1, [declared, current], [declared, limit]]}, {@code [3, [declared, minimum]]}, {@code
+   *       [4, [supplied, expected], pool]}; tags 0, 5 and 6 as before; and the new {@code [7, pool,
+   *       [blsPubKey96, possessionProof48]]}.
+   * </ul>
+   *
+   * Only the POOL failure is written, without the era envelope around it: bean's {@link #encode}
+   * still wraps every failure in the Conway envelope, and the Dijkstra one is a separate step.
+   *
+   * @throws IllegalArgumentException when {@code failure} is not a POOL failure, or has no encoding
+   *     in {@code generation}'s shape ({@code BlsKeyInvalidProofOfPossession} before W41)
+   */
+  public static byte[] encodePoolFailure(ConwayApplyTxErr failure, LeiosPrototype generation) {
+    CborWriter w = new CborWriter();
+    writePoolFailure(w, failure, generation.atLeast(LeiosPrototype.W41));
+    return w.toByteArray();
+  }
+
+  /**
+   * The inverse of {@link #encodePoolFailure}: read one POOL predicate failure in {@code
+   * generation}'s shape, refusing a tag, a list length or a mismatch shape that shape does not
+   * have. Empty when the bytes are not such a failure, or carry trailing bytes.
+   */
+  public static Optional<ConwayApplyTxErr> decodePoolFailure(
+      byte[] bytes, LeiosPrototype generation) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(bytes));
+      Optional<ConwayApplyTxErr> failure =
+          readPoolFailure(r, generation.atLeast(LeiosPrototype.W41));
+      return r.hasRemaining() ? Optional.empty() : failure;
+    } catch (RuntimeException malformed) {
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * Write one POOL failure array: the Shelley flat shape, or, when {@code dijkstraW41}, the
+   * rc-2026w41 {@code DijkstraPoolPredFailure} shape (see {@link #encodePoolFailure}).
+   */
+  private static void writePoolFailure(CborWriter w, ConwayApplyTxErr f, boolean dijkstraW41) {
+    switch (f) {
+      case ConwayApplyTxErr.PoolNotRegistered pnr ->
+          w.writeArrayHeader(2).writeUInt(0).writeBytes(pnr.poolKeyHash()); // [0, KeyHash]
+      case ConwayApplyTxErr.StakePoolRetirementWrongEpoch re -> {
+        if (dijkstraW41) {
+          // [1, Mismatch RelGT EpochNo, Mismatch RelLTEQ EpochNo], each [supplied, expected]
+          // (Rules/Pool.hs:103-107, :316-326 at 505fa722): supplied is the declared epoch.
+          w.writeArrayHeader(3).writeUInt(1);
+          w.writeArrayHeader(2).writeUInt(re.declaredEpoch()).writeUInt(re.currentEpoch());
+          w.writeArrayHeader(2).writeUInt(re.declaredEpoch()).writeUInt(re.firstInvalidEpoch());
+        } else {
+          // [1, gtExpected=current, ltSupplied=declared, ltExpected=firstInvalid].
+          w.writeArrayHeader(4)
+              .writeUInt(1)
+              .writeUInt(re.currentEpoch())
+              .writeUInt(re.declaredEpoch())
+              .writeUInt(re.firstInvalidEpoch());
+        }
+      }
+      case ConwayApplyTxErr.StakePoolCostTooLow sct -> {
+        if (dijkstraW41) {
+          // [3, Mismatch RelGTEQ Coin] = [3, [supplied, expected]] (Rules/Pool.hs:108-109).
+          w.writeArrayHeader(2).writeUInt(3);
+          w.writeArrayHeader(2).writeUInt(sct.declared()).writeUInt(sct.minimum());
+        } else {
+          w.writeArrayHeader(3).writeUInt(3).writeUInt(sct.declared()).writeUInt(sct.minimum());
+        }
+      }
+      case ConwayApplyTxErr.WrongNetworkPool wnp -> {
+        if (dijkstraW41) {
+          // [4, Mismatch RelEQ Network, pool] = [4, [supplied, expected], pool] (:110-111).
+          w.writeArrayHeader(3).writeUInt(4);
+          w.writeArrayHeader(2).writeUInt(wnp.suppliedNetId()).writeUInt(wnp.expectedNetId());
+          w.writeBytes(wnp.poolKeyHash());
+        } else {
+          // [4, expectedNetId, suppliedNetId, poolKeyHash].
+          w.writeArrayHeader(4)
+              .writeUInt(4)
+              .writeUInt(wnp.expectedNetId())
+              .writeUInt(wnp.suppliedNetId())
+              .writeBytes(wnp.poolKeyHash());
+        }
+      }
+      case ConwayApplyTxErr.PoolMetadataHashTooBig mh ->
+          w.writeArrayHeader(3)
+              .writeUInt(5)
+              .writeBytes(mh.poolKeyHash())
+              .writeUInt(mh.computedSize());
+      case ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered vrf ->
+          w.writeArrayHeader(3)
+              .writeUInt(6)
+              .writeBytes(vrf.poolKeyHash())
+              .writeBytes(vrf.vrfKeyHash());
+      case ConwayApplyTxErr.BlsKeyInvalidProofOfPossession pop -> {
+        if (!dijkstraW41) {
+          throw new IllegalArgumentException(
+              "BlsKeyInvalidProofOfPossession has no POOL encoding before rc-2026w41");
+        }
+        // [7, pool, BlsKey] with EncCBOR BlsKey = [vk, proof] (Rules/Pool.hs:116-117;
+        // libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:517-521).
+        w.writeArrayHeader(3).writeUInt(7).writeBytes(pop.poolKeyHash());
+        w.writeArrayHeader(2).writeBytes(pop.blsPubKey()).writeBytes(pop.possessionProof());
+      }
+      default -> throw new IllegalArgumentException("not a POOL predicate failure: " + f);
+    }
+  }
+
+  /**
+   * Read one POOL failure array, the inverse of {@link #writePoolFailure}: the Shelley flat shape,
+   * or, when {@code dijkstraW41}, the {@code DijkstraPoolPredFailure} shape, whose decoder fixes
+   * the list length of each tag ({@code decodeRecordSum}, {@code Rules/Pool.hs:119-148} at {@code
+   * 505fa722}). Empty for a tag or a length the shape does not have.
+   */
+  private static Optional<ConwayApplyTxErr> readPoolFailure(CborReader r, boolean dijkstraW41) {
+    long poolLen = r.readArrayHeader();
+    long poolTag = r.readUInt();
+    if (poolTag == 0 && poolLen == 2) { // StakePoolNotRegisteredOnKeyPOOL [0, KeyHash]
+      return Optional.of(
+          new ConwayApplyTxErr.PoolNotRegistered(CborSegments.bytes(r.readByteString())));
+    }
+    if (poolTag == 5 && poolLen == 3) { // PoolMedataHashTooBig [5, poolKeyHash, size]
+      byte[] poolKeyHash = CborSegments.bytes(r.readByteString());
+      long size = r.readUInt();
+      return Optional.of(new ConwayApplyTxErr.PoolMetadataHashTooBig(poolKeyHash, size));
+    }
+    if (poolTag == 6 && poolLen == 3) { // VRFKeyHashAlreadyRegistered [6, poolId, vrfKeyHash]
+      byte[] poolKeyHash = CborSegments.bytes(r.readByteString());
+      byte[] vrfKeyHash = CborSegments.bytes(r.readByteString());
+      return Optional.of(
+          new ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered(poolKeyHash, vrfKeyHash));
+    }
+    return dijkstraW41
+        ? readDijkstraPoolFailure(r, poolTag, poolLen)
+        : readShelleyPool(r, poolTag, poolLen);
+  }
+
+  /** The tags whose Shelley flat shape differs from the Dijkstra one: 1, 3 and 4. */
+  private static Optional<ConwayApplyTxErr> readShelleyPool(
+      CborReader r, long poolTag, long poolLen) {
+    if (poolTag == 3 && poolLen == 3) { // StakePoolCostTooLowPOOL [3, declared, minimum]
+      long declared = r.readUInt();
+      long minimum = r.readUInt();
+      return Optional.of(new ConwayApplyTxErr.StakePoolCostTooLow(declared, minimum));
+    }
+    if (poolTag == 1 && poolLen == 4) { // StakePoolRetirementWrongEpochPOOL [1, cur, decl, inv]
+      long currentEpoch = r.readUInt();
+      long declaredEpoch = r.readUInt();
+      long firstInvalidEpoch = r.readUInt();
+      return Optional.of(
+          new ConwayApplyTxErr.StakePoolRetirementWrongEpoch(
+              currentEpoch, declaredEpoch, firstInvalidEpoch));
+    }
+    if (poolTag == 4 && poolLen == 4) { // WrongNetworkPOOL [4, expectedNet, suppliedNet, pool]
+      long expectedNetId = r.readUInt();
+      long suppliedNetId = r.readUInt();
+      byte[] poolKeyHash = CborSegments.bytes(r.readByteString());
+      return Optional.of(
+          new ConwayApplyTxErr.WrongNetworkPool(expectedNetId, suppliedNetId, poolKeyHash));
+    }
+    return Optional.empty();
+  }
+
+  /**
+   * Tags 1, 3, 4 and 7 of {@code DijkstraPoolPredFailure} (cardano-ledger {@code 505fa722}, {@code
+   * Rules/Pool.hs:125-147}). A retirement failure whose two mismatches supply different epochs has
+   * no {@link ConwayApplyTxErr.StakePoolRetirementWrongEpoch}, which carries one declared epoch, so
+   * it reads as unmodelled (empty); the rule itself always supplies the same epoch twice ({@code
+   * :316-326}).
+   */
+  private static Optional<ConwayApplyTxErr> readDijkstraPoolFailure(
+      CborReader r, long poolTag, long poolLen) {
+    if (poolTag == 1 && poolLen == 3) { // [1, [declared, current], [declared, limit]]
+      long[] gt = readMismatch(r);
+      long[] lt = readMismatch(r);
+      return gt[0] != lt[0]
+          ? Optional.empty()
+          : Optional.of(new ConwayApplyTxErr.StakePoolRetirementWrongEpoch(gt[1], gt[0], lt[1]));
+    }
+    if (poolTag == 3 && poolLen == 2) { // [3, [declared, minimum]]
+      long[] cost = readMismatch(r);
+      return Optional.of(new ConwayApplyTxErr.StakePoolCostTooLow(cost[0], cost[1]));
+    }
+    if (poolTag == 4 && poolLen == 3) { // [4, [supplied, expected], pool]
+      long[] network = readMismatch(r);
+      byte[] poolKeyHash = CborSegments.bytes(r.readByteString());
+      return Optional.of(
+          new ConwayApplyTxErr.WrongNetworkPool(network[1], network[0], poolKeyHash));
+    }
+    if (poolTag == 7 && poolLen == 3) { // [7, pool, [blsPubKey, possessionProof]]
+      byte[] poolKeyHash = CborSegments.bytes(r.readByteString());
+      if (r.readArrayHeader() != 2) {
+        return Optional.empty(); // decodeRecordNamed "BlsKey" (const 2)
+      }
+      byte[] blsPubKey = CborSegments.bytes(r.readByteString());
+      byte[] possessionProof = CborSegments.bytes(r.readByteString());
+      if (blsPubKey.length != PoolParameters.LEIOS_PUBKEY_SIZE
+          || possessionProof.length != PoolParameters.LEIOS_POSSESSION_PROOF_SIZE) {
+        return Optional.empty(); // decodeFixedSized: 96 and 48 bytes exactly
+      }
+      return Optional.of(
+          new ConwayApplyTxErr.BlsKeyInvalidProofOfPossession(
+              poolKeyHash, blsPubKey, possessionProof));
+    }
+    return Optional.empty();
+  }
+
+  /**
+   * {@code DecCBOR (Mismatch r a)}: {@code RecD Mismatch <! From <! From}, {@code [supplied,
+   * expected]}.
+   */
+  private static long[] readMismatch(CborReader r) {
+    if (r.readArrayHeader() != 2) {
+      throw new IllegalArgumentException("a Mismatch is [supplied, expected]");
+    }
+    return new long[] {r.readUInt(), r.readUInt()};
   }
 
   /** Write the {@code ConwayCertsFailure(2) → CertFailure(1) → PoolFailure(2)} envelope prefix. */

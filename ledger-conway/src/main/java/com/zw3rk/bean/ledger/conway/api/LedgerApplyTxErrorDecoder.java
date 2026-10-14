@@ -550,6 +550,34 @@ public final class LedgerApplyTxErrorDecoder {
     }
   }
 
+  /**
+   * rc-2026w41's POOL tag 7: a pool registration whose BLS proof of possession does not verify. It
+   * has no Conway encoding, so {@link #decodeFirst} does not produce it today.
+   */
+  public record BlsKeyInvalidProofOfPossession(
+      byte[] poolKeyHash, byte[] blsPubKey, byte[] possessionProof) implements Failure {
+    public BlsKeyInvalidProofOfPossession {
+      poolKeyHash = copy(poolKeyHash);
+      blsPubKey = copy(blsPubKey);
+      possessionProof = copy(possessionProof);
+    }
+
+    @Override
+    public byte[] poolKeyHash() {
+      return copy(poolKeyHash);
+    }
+
+    @Override
+    public byte[] blsPubKey() {
+      return copy(blsPubKey);
+    }
+
+    @Override
+    public byte[] possessionProof() {
+      return copy(possessionProof);
+    }
+  }
+
   public record TooManyCollateralInputs(long maximum, long counted) implements Failure {}
 
   public record BootstrapAddrAttrsTooBig(List<LedgerApplyTxErrorProjection.Output> outputs)
@@ -737,9 +765,7 @@ public final class LedgerApplyTxErrorDecoder {
       case ConwayApplyTxErr.WithdrawalsMissingAccounts f ->
           new WithdrawalsMissingAccounts(
               f.withdrawals().stream()
-                  .map(
-                      e ->
-                          new WithdrawalsMissingAccounts.Entry(e.rewardAccount(), e.declared()))
+                  .map(e -> new WithdrawalsMissingAccounts.Entry(e.rewardAccount(), e.declared()))
                   .toList());
       case ConwayApplyTxErr.IncompleteWithdrawals f ->
           new IncompleteWithdrawals(
@@ -812,6 +838,8 @@ public final class LedgerApplyTxErrorDecoder {
           new NotAllowedSupplementalDatums(f.notAllowed(), f.allowed());
       case ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered f ->
           new StakePoolVrfKeyAlreadyRegistered(f.poolKeyHash(), f.vrfKeyHash());
+      case ConwayApplyTxErr.BlsKeyInvalidProofOfPossession f ->
+          new BlsKeyInvalidProofOfPossession(f.poolKeyHash(), f.blsPubKey(), f.possessionProof());
       case ConwayApplyTxErr.TooManyCollateralInputs f ->
           new TooManyCollateralInputs(f.maximum(), f.counted());
       case ConwayApplyTxErr.BootstrapAddrAttrsTooBig f ->

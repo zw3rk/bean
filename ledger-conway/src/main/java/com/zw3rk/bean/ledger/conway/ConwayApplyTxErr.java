@@ -97,6 +97,7 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.MissingRequiredDatums,
         ConwayApplyTxErr.NotAllowedSupplementalDatums,
         ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered,
+        ConwayApplyTxErr.BlsKeyInvalidProofOfPossession,
         ConwayApplyTxErr.TooManyCollateralInputs,
         ConwayApplyTxErr.BootstrapAddrAttrsTooBig,
         ConwayApplyTxErr.ExtraneousRedeemers,
@@ -301,8 +302,8 @@ public sealed interface ConwayApplyTxErr
    * {@code ConwayWithdrawalsMissingAccounts} (LEDGER Sum 8) — the transaction withdraws from a
    * reward account that does not exist: the staking credential is not registered (or the account
    * address is on the wrong network). Upstream {@code withdrawalsThatDoNotDrainAccounts} classifies
-   * a withdrawal this way when {@code lookupAccountState} returns {@code Nothing}, i.e. registration
-   * — <b>not</b> a non-zero balance — is the membership test.
+   * a withdrawal this way when {@code lookupAccountState} returns {@code Nothing}, i.e.
+   * registration — <b>not</b> a non-zero balance — is the membership test.
    *
    * <p>Carries the offending withdrawals as {@code (29-byte rewardAccount, declared coin)} pairs,
    * mirroring upstream's {@code Withdrawals} map argument.
@@ -326,8 +327,8 @@ public sealed interface ConwayApplyTxErr
   }
 
   /**
-   * {@code ConwayIncompleteWithdrawals} (LEDGER Sum 9) — the transaction withdraws an amount that is
-   * not the reward account's <em>entire</em> balance. Cardano requires a withdrawal to drain the
+   * {@code ConwayIncompleteWithdrawals} (LEDGER Sum 9) — the transaction withdraws an amount that
+   * is not the reward account's <em>entire</em> balance. Cardano requires a withdrawal to drain the
    * account exactly; upstream reports each offender as a {@code Mismatch RelEQ Coin} whose supplied
    * side is the declared withdrawal and whose expected side is the account's actual balance.
    *
@@ -357,8 +358,9 @@ public sealed interface ConwayApplyTxErr
   }
 
   /**
-   * {@code ExceededBalancesInWithdrawals} — the Dijkstra {@code prototype-2026w36} sibling of {@link
-   * IncompleteWithdrawals}: a transaction withdraws <em>more</em> than its reward account holds.
+   * {@code ExceededBalancesInWithdrawals} — the Dijkstra {@code prototype-2026w36} sibling of
+   * {@link IncompleteWithdrawals}: a transaction withdraws <em>more</em> than its reward account
+   * holds.
    *
    * <p>cardano-ledger {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0} moved the withdrawal check
    * from Dijkstra's LEDGER rule to the new ENTITIES rule and split it by {@code plutusLegacyMode}
@@ -768,6 +770,25 @@ public sealed interface ConwayApplyTxErr
     public StakePoolVrfKeyAlreadyRegistered {
       poolKeyHash = poolKeyHash.clone();
       vrfKeyHash = vrfKeyHash.clone();
+    }
+  }
+
+  /**
+   * {@code DijkstraPoolPredFailure.BlsKeyInvalidProofOfPossession} (POOL Sum 7, rc-2026w41 only:
+   * cardano-ledger {@code 505fa722}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/
+   * Pool.hs:92-96}) — a pool registration's {@code bls_key} carries a proof of possession that does
+   * not verify against its key ({@code :252-261}). Carries the pool's 28-byte key hash and the
+   * registered {@code BlsKey}: the 96-byte compressed G2 key and the 48-byte G1 proof.
+   *
+   * <p>It exists only in the Dijkstra POOL failure type, so it has no Shelley POOL encoding; {@link
+   * HardForkApplyTxErrCodec#encodePoolFailure} writes it under {@link LeiosPrototype#W41}.
+   */
+  record BlsKeyInvalidProofOfPossession(
+      byte[] poolKeyHash, byte[] blsPubKey, byte[] possessionProof) implements ConwayApplyTxErr {
+    public BlsKeyInvalidProofOfPossession {
+      poolKeyHash = poolKeyHash.clone();
+      blsPubKey = blsPubKey.clone();
+      possessionProof = possessionProof.clone();
     }
   }
 
