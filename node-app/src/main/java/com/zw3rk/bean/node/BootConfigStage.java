@@ -25,8 +25,10 @@ import static com.zw3rk.bean.node.PeerDiscoveryWiring.resolveLedgerPeerTarget;
 
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
+import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
+import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
 import com.zw3rk.bean.node.genesis.ConwayGenesis;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
@@ -51,18 +53,40 @@ final class BootConfigStage {
 
   /**
    * Boot step: arm the Dijkstra transaction-level projection for this process. It must run before
-   * the first fold site is built. Moved verbatim from {@link FullNodeMain#run}.
+   * the first fold site is built. Moved verbatim from {@link FullNodeMain#run}; since LF2 {@link
+   * #resolve} runs it only with {@code --leios}.
    */
   static void armTransactionLevelProjection() {
     // HOW THIS NODE FOLDS A TRANSACTION'S LEVELS. `consensus` and `ledger-dijkstra` are both
     // ADR-0009 layer 4, so a consensus fold may not call the Dijkstra decoder; it calls the
     // ledger-conway TxLevelProjection seam instead, and this is where the composition root supplies
-    // the Dijkstra implementation. Armed unconditionally and for every network: the projection
-    // claims ONLY bodies that actually carry sub_transactions (body key 23), which exist on no
-    // pre-Dijkstra chain, so a Conway/preprod/preview follow is byte-identical either way. Without
-    // this line a Dijkstra hierarchy is contained rather than folded — the follow survives, but σ
-    // carries a counted hole and forging stays quarantined (the 2026-09-16 magic-164 posture).
+    // the Dijkstra implementation. Armed in a process that runs the Dijkstra era (--leios): the
+    // projection claims ONLY bodies that actually carry sub_transactions (body key 23), which exist
+    // on no pre-Dijkstra chain. Without --leios the node is a Conway node and keeps the Conway
+    // identity (LF2). Without this line on a Dijkstra chain a hierarchy is contained rather than
+    // folded — the follow survives, but σ carries a counted hole and forging stays quarantined (the
+    // 2026-09-16 magic-164 posture).
     TxLevelProjection.arm(DijkstraTxLevels.INSTANCE);
+  }
+
+  /**
+   * LF2 (step 5): without {@code --leios} there is no BLS verifier, so a tag-19 certificate ({@code
+   * bls_key_registration_cert}) must be refused, never admitted unverified ({@link
+   * LeiosKeyRegistrationRule#require} admits one with no verifier installed). A Conway node has no
+   * such certificate: {@code decodeRecordSum "ConwayTxCert"} stops at tag 18 ({@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:719-726, 728-764} at cardano-ledger {@code
+   * a8202cd7f3}; {@code :647-654, 656-692} at {@code cardano-ledger-conway-1.22.1.0}). X23 (batch
+   * b190) refuses it in the certificate decoder below decoder version 12, and the intake refuses
+   * Dijkstra data without the flag (LF2 step 7); this verdict closes the rule paths for whatever
+   * reaches them regardless of either (mempool admission, block apply, forge retention, dry-run).
+   */
+  static void installTag19RefusalWithoutLeios() {
+    LeiosKeyRegistrationRule.install(
+        (blsPubKey, blsPop) -> {
+          throw new ValidationException(
+              "bls_key_registration_cert (tag 19) is a Dijkstra-era certificate; this node runs"
+                  + " without --leios, has no BLS verifier and refuses every one");
+        });
   }
 
   /** The context this stage hands to the stages after it. */
@@ -113,8 +137,8 @@ final class BootConfigStage {
       com.zw3rk.bean.node.sync.SyncTimers syncTimers) {}
 
   /**
-   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
-   * the threads they start and the lines they log are unchanged.
+   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
+   * threads they start and the lines they log are unchanged.
    */
   static BootConfig resolve(String[] args) throws Exception {
     NodeConfig cfg = NodeConfig.parse(args);
@@ -162,23 +186,36 @@ final class BootConfigStage {
     // generation while the config still says the other.
     Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis =
         com.zw3rk.bean.node.genesis.DijkstraGenesis.readSibling(shelleyGenesisFile);
-    LeiosPrototype leiosPrototype =
-        LeiosPrototype.resolveOverride(System.getProperty(LeiosPrototype.PROPERTY))
-            .orElseGet(
-                () ->
-                    dijkstraGenesis
-                        .map(com.zw3rk.bean.node.genesis.DijkstraGenesis::prototype)
-                        .orElse(LeiosPrototype.W35));
-    LeiosPrototype.arm(leiosPrototype);
-    // D-POP: the tag-19 proof-of-possession check every LedgerValidator in this process runs —
-    // mempool admission, block apply, forge retention, dry-run — and every DijkstraLedgerValidator
-    // without its own. ledger-conway cannot depend on the BLS binding, so the composition root
-    // supplies it, once, before any validator is built. It resolves the PoP tag and probes the BLS
-    // backend here, so a bad -Dcardano.bean.leios.pop.dst or a missing backend stops the boot
-    // instead of escaping applyBlockTransaction on the first tag-19 certificate.
-    final com.zw3rk.bean.crypto.BlsVote.PopDst leiosPopDst =
-        com.zw3rk.bean.node.leios.LeiosPopVerifier.installProcessWide();
-    BootConfigStage.armTransactionLevelProjection();
+    // LF2 (step 5, gate G4): the generation, the BLS round trip and the Dijkstra level projection
+    // are armed only in a process that runs the Dijkstra era (--leios). Without it nothing is
+    // armed: every reader of LeiosPrototype.active() falls back to W35, the Conway rules (LF1
+    // refuses -Dcardano.bean.leios.prototype without --leios), the level projection stays the
+    // Conway identity, and no BLS backend is needed.
+    final LeiosPrototype leiosPrototype;
+    final com.zw3rk.bean.crypto.BlsVote.PopDst leiosPopDst;
+    if (cfg.leios()) {
+      leiosPrototype =
+          LeiosPrototype.resolveOverride(System.getProperty(LeiosPrototype.PROPERTY))
+              .orElseGet(
+                  () ->
+                      dijkstraGenesis
+                          .map(com.zw3rk.bean.node.genesis.DijkstraGenesis::prototype)
+                          .orElse(LeiosPrototype.W35));
+      LeiosPrototype.arm(leiosPrototype);
+      // D-POP: the tag-19 proof-of-possession check every LedgerValidator in this process runs —
+      // mempool admission, block apply, forge retention, dry-run — and every
+      // DijkstraLedgerValidator without its own. ledger-conway cannot depend on the BLS binding, so
+      // the composition root supplies it, once, before any validator is built. It resolves the PoP
+      // tag and probes the BLS backend here, so a bad -Dcardano.bean.leios.pop.dst or a missing
+      // backend stops the boot instead of escaping applyBlockTransaction on the first tag-19
+      // certificate.
+      leiosPopDst = com.zw3rk.bean.node.leios.LeiosPopVerifier.installProcessWide();
+      BootConfigStage.armTransactionLevelProjection();
+    } else {
+      leiosPrototype = LeiosPrototype.W35; // what LeiosPrototype.active() answers unarmed
+      leiosPopDst = null;
+      installTag19RefusalWithoutLeios();
+    }
     // S_RB and the slot length have no Leios-genesis key: the maximum ranking-block body is the
     // shelley genesis maxBlockBodySize, and the period lengths are MILLISECONDS that only the
     // shelley genesis slotLength can turn into the slot counts LeiosParams holds.
@@ -206,15 +243,19 @@ final class BootConfigStage {
         dijkstraGenesis.map(RefScriptCapSchedule::of).orElse(null);
     LOG.log(
         System.Logger.Level.WARNING,
-        "🌿 leios wire: "
-            + leiosPrototype
-            + " pop_dst="
-            + leiosPopDst
-            + " ("
-            + dijkstraGenesis
-                .map(g -> g.describe(slotLengthMs, maxRankingBlockBodySize))
-                .orElse("no dijkstra-genesis beside the shelley genesis")
-            + ")");
+        cfg.leios()
+            ? "🌿 leios wire: "
+                + leiosPrototype
+                + " pop_dst="
+                + leiosPopDst
+                + " ("
+                + dijkstraGenesis
+                    .map(g -> g.describe(slotLengthMs, maxRankingBlockBodySize))
+                    .orElse("no dijkstra-genesis beside the shelley genesis")
+                + ")"
+            : "🌿 leios: off (no --leios) — no generation armed (readers use W35, the Conway"
+                + " rules), no BLS verifier, the Conway transaction-level projection; a tag-19"
+                + " certificate is refused");
     Path leadershipIcal = cfg.leadershipIcal();
     boolean enforceValidation = cfg.enforceValidation();
     boolean enforceExactChainExtensions =
