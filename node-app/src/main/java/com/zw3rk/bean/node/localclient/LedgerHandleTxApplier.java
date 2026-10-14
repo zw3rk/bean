@@ -42,11 +42,10 @@ import java.util.List;
  * <ol>
  *   <li><b>decode</b> the standalone Dijkstra transaction ({@link DijkstraTx#decodeTransaction});
  *   <li><b>validate</b> it phase-1 against the handle's UTxO view, as of this applier's {@code
- *       slot} — {@link DijkstraLedgerValidator}
- *       resolves each input through a {@link DijkstraLedgerValidator.UtxoView} adapted from {@link
- *       LedgerHandle#lookup} (raw Conway TxOut bytes → {@link UtxoEntry} via {@link
- *       ConwayTx#decodeTxOutEntry}, exactly as {@link RawUtxoEntryView} does for the off-heap
- *       base);
+ *       slot} — {@link DijkstraLedgerValidator} resolves each input through a {@link
+ *       DijkstraLedgerValidator.UtxoView} adapted from {@link LedgerHandle#lookup} (raw Conway
+ *       TxOut bytes → {@link UtxoEntry} via {@link ConwayTx#decodeTxOutEntry}, exactly as {@link
+ *       RawUtxoEntryView} does for the off-heap base);
  *   <li>on success, <b>extend</b> the handle with the transaction's forward diff: {@code
  *       state.apply(UtxoBlockDiff.ofValidLevels(DijkstraLedgerValidator.conwayLevels(decoded)),
  *       slot)} — a new O(1)-forkable successor layer at this applier's {@code slot}.
@@ -189,8 +188,10 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     List<Transaction> projected = new ArrayList<>(closure.size());
     for (byte[] txBytes : closure) {
       try {
-        projected.add(
-            DijkstraLedgerValidator.conwayProjection(DijkstraTx.decodeTransaction(txBytes)));
+        // Every level: from prototype-2026w36 on a sub-transaction withdraws too (E16), and an
+        // account the union omits is a caller bug the overlay reports, never a verdict.
+        projected.addAll(
+            DijkstraLedgerValidator.levelProjections(DijkstraTx.decodeTransaction(txBytes)));
       } catch (CborException
           | IllegalStateException
           | IllegalArgumentException
@@ -245,7 +246,8 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
       validator.setRewardAccounts(rewardAccounts);
     }
     // L-SLOT: the validity interval is a UTXO rule at EVERY level — cardano-ledger 1587f21a,
-    // Dijkstra/Rules/Utxo.hs:374 (`validateOutsideValidityIntervalUTxO slot txBody`, the first check
+    // Dijkstra/Rules/Utxo.hs:374 (`validateOutsideValidityIntervalUTxO slot txBody`, the first
+    // check
     // of dijkstraUtxoTransition) and Dijkstra/Rules/SubUtxo.hs:232 for each sub level, both reading
     // the one `slot` of their environment. The Dijkstra validator had no slot at all, so Gate B
     // admitted expired and not-yet-valid transactions the network rejects. This applier has always
@@ -273,7 +275,8 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // ACCEPTED (a double-spend the network rejects), and a sub level's outputs were never created,
     // so a later entry spending one was FALSE-REJECTED. conwayLevels is the same projection
     // DijkstraTxLevels (the armed TxLevelProjection) hands the live fold, so decide and apply now
-    // run one code path; a hierarchy that projection refuses (a sub-level withdrawal, or sub-level
+    // run one code path; a hierarchy that projection refuses (a w35 sub-level withdrawal, or
+    // sub-level
     // certificates/governance) throws here exactly as the live fold refuses to fold it.
     var diff = UtxoBlockDiff.ofValidLevels(DijkstraLedgerValidator.conwayLevels(decoded));
 

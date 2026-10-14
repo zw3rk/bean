@@ -392,6 +392,23 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
+   * The Conway projection of every level of {@code decoded}: its sub-transactions in wire order,
+   * then the top transaction ({@link #conwayProjection}). A pass driver builds its credential union
+   * ({@link LedgerValidator#openAccountsPass}) over these, because from {@code prototype-2026w36}
+   * on a sub level withdraws too (E16). Unlike {@link #conwayLevels} it refuses nothing: a union
+   * that names an account too many costs a lookup, while the verdict stays with {@link #validate}.
+   */
+  public static List<Transaction> levelProjections(DijkstraTx.DecodedTransaction decoded) {
+    List<SubTransaction> subs = decoded.body().subTransactionsDecoded().orElse(List.of());
+    List<Transaction> levels = new ArrayList<>(subs.size() + 1);
+    for (SubTransaction sub : subs) {
+      levels.add(withGuards(sub.body()));
+    }
+    levels.add(withGuards(decoded.body()));
+    return List.copyOf(levels);
+  }
+
+  /**
    * The <b>fold-ordered levels</b> of {@code decoded} — the D-series apply counterpart of {@link
    * #conwayProjection}, and the {@code ledger-dijkstra} half of the {@link TxLevelProjection} seam.
    * Sub levels first, in wire order, then the parent; a transaction with no {@code
@@ -411,15 +428,16 @@ public final class DijkstraLedgerValidator {
    * updateUTxOStateNoFees}); a {@code sub_transaction_body} cannot carry key 2 at all, so this is
    * stated rather than inferred from a zero.
    *
-   * <p><b>A sub-level withdrawal is refused, not folded.</b> At the pin, {@code drainAccounts}
-   * occurs exactly once in the whole Dijkstra era — at the parent ({@code Rules/Ledger.hs:417}) —
-   * while a sub level's withdrawal still counts toward aggregate {@code consumed}. No compensating
-   * debit was found, upstream or at HEAD. Folding one would credit an account upstream never
-   * debits, so this projection refuses the hierarchy exactly as {@code
-   * requireNoUncheckedWithdrawals} refuses it on the decide side ({@code #204}, {@code
-   * Regression_204_subtx_withdrawal_fails_closed}). The refusal reaches a fold site as the same
-   * counted, quarantining drop an undecodable body already takes — loud, never a silent partial
-   * apply.
+   * <p><b>A sub-level withdrawal is folded from {@code prototype-2026w36} on, and refused before
+   * it.</b> The Leios testnet's ledger ({@code d93c6546}) takes it from the account in SUBENTITIES
+   * ({@code Rules/SubEntities.hs:264}, {@code applyWithdrawals}) before the next level runs, so the
+   * level carries it and a fold site's per-level {@code LedgerState.applyTransaction} takes it in
+   * the same order (E16). The w35 ledger ({@code f3104f00}) admits it when delegated to a DRep
+   * ({@code Rules/SubLedger.hs:257}) and never takes it from the account, so a w35 hierarchy that
+   * carries one is refused exactly as {@code requireNoUncheckedWithdrawals} refuses it on the
+   * decide side ({@code #204}, {@code Regression_204_subtx_withdrawal_fails_closed}). The refusal
+   * reaches a fold site as the same counted, quarantining drop an undecodable body already takes —
+   * loud, never a silent partial apply.
    *
    * <p><b>Sub-level certificates (key 4) and governance (keys 19/20) are refused the same way</b>,
    * because the pin and upstream HEAD disagree about whether a valid parent keeps or discards them
@@ -446,7 +464,10 @@ public final class DijkstraLedgerValidator {
     List<TxLevelProjection.TxLevel> levels = new ArrayList<>(subs.size() + 1);
     for (SubTransaction sub : subs) {
       Transaction subConway = withGuards(sub.body());
-      requireNoUncheckedWithdrawals(subConway, "sub-transaction");
+      if (parent.prototype() != LeiosPrototype.W36) {
+        // E16: from w36 on a sub level's withdrawal is folded, and taken from its account.
+        requireNoUncheckedWithdrawals(subConway, "sub-transaction");
+      }
       requireNoUnadjudicatedSubLevelEffects(sub.rawBody());
       levels.add(
           new TxLevelProjection.TxLevel(
@@ -603,7 +624,9 @@ public final class DijkstraLedgerValidator {
 
   /**
    * #204: refuse a withdrawal on the sub-transaction path, where the drain rule cannot yet be
-   * evaluated. See the call site for why this is a refusal rather than a silent skip.
+   * evaluated. See the call site for why this is a refusal rather than a silent skip. Since E16 it
+   * runs for {@code prototype-2026w35} only: from w36 on {@link #requireHierarchyWithdrawals}
+   * judges a sub level's withdrawal as the Leios testnet's ledger does.
    *
    * <p><b>BEAN-AR-20260818-28 — where to start when implementing this.</b> The semantics are NOT
    * unspecified upstream, which is worth recording because the refusal reads as if they were. At
@@ -831,8 +854,8 @@ public final class DijkstraLedgerValidator {
     // recordAccountEffects call at the end of this method; without it two closure transactions each
     // drain the same account and both pass, and an ENFORCE fold accepts a chain-invalid EB.
     //
-    // Sub-transaction withdrawals stay refused: those DO need the sequenced overlay, because each
-    // SUBLEDGER sees the state left by the preceding one.
+    // Sub-transaction withdrawals need the sequenced state, because each SUBLEDGER sees the state
+    // left by the preceding one: requireHierarchyWithdrawals (w36 on) threads it level by level.
     //
     // The parent's MODE is computed over an ASYMMETRIC pair of sets, and getting either half wrong
     // is a consensus defect in one direction or the other:
@@ -853,13 +876,22 @@ public final class DijkstraLedgerValidator {
     // drain whenever sub-transactions exist is not the answer either; that falsely rejects the
     // network-valid non-legacy hierarchy partial withdrawal. The provided set is therefore actually
     // computed over the hierarchy, against the parent's needed set.
-    LedgerValidator parentDrainValidator = parentValidatorFor(parentConway, parent.prototype());
-    parentDrainValidator.requireWithdrawals(
-        parentConway,
-        parentDrainValidator.withdrawalRuleFor(
-            parentConway, parentWits, subProvidedScripts(parentConway, subs)));
-    for (SubTransaction sub : subs) {
-      requireNoUncheckedWithdrawals(withGuards(sub.body()), "sub-transaction");
+    //
+    // E16: from prototype-2026w36 on a sub-transaction may withdraw too, and the levels are judged
+    // in order against one account state — requireHierarchyWithdrawals. prototype-2026w35 (ledger
+    // f3104f00) admits a sub-level withdrawal when delegated to a DRep (Rules/SubLedger.hs:257) and
+    // never takes it from the account, so under w35 a sub-level withdrawal stays refused.
+    if (parent.prototype() == LeiosPrototype.W36) {
+      requireHierarchyWithdrawals(parentConway, parentWits, subs);
+    } else {
+      LedgerValidator parentDrainValidator = parentValidatorFor(parentConway, parent.prototype());
+      parentDrainValidator.requireWithdrawals(
+          parentConway,
+          parentDrainValidator.withdrawalRuleFor(
+              parentConway, parentWits, subProvidedScripts(parentConway, subs)));
+      for (SubTransaction sub : subs) {
+        requireNoUncheckedWithdrawals(withGuards(sub.body()), "sub-transaction");
+      }
     }
 
     // Per-level UTXO + UTXOW for the parent (without single-tx conservation — that is aggregated).
@@ -950,14 +982,182 @@ public final class DijkstraLedgerValidator {
     // which folds after spendAndProduce). Every level, sub levels first in wire order and then the
     // parent, as SUBLEDGERS and then ENTITIES fold the accounts (d93c6546 Rules/Ledger.hs:402,
     // :431, ENTITIES seeded from certStateAfterSubLedgers). A sub level's withdrawal is refused
-    // above, and conwayLevels refuses its certificates before anything is applied, so of a sub
-    // level only its direct deposits are folded (E17).
+    // under w35, and conwayLevels refuses its certificates before anything is applied, so of a sub
+    // level its withdrawals (w36 on, E16) and its direct deposits (E17) are folded.
     if (pinnedAccounts != null) {
       for (Transaction subConway : subConways) {
+        pinnedAccounts.applyWithdrawals(subConway);
         pinnedAccounts.applyDirectDeposits(subConway);
       }
     }
     recordAccountEffects(parentConway);
+  }
+
+  /**
+   * The withdrawal rules of a {@code prototype-2026w36} hierarchy (E16), as the Leios testnet's
+   * ledger runs them (cardano-ledger {@code d93c6546}): the sub-transactions first, in order, then
+   * the top transaction, all against the accounts as they stood before the transaction ({@code
+   * originalAccounts}) and as the earlier levels leave them.
+   *
+   * <ul>
+   *   <li><b>Each sub level</b> (SUBENTITIES, {@code Rules/SubEntities.hs:258-277}): every account
+   *       it withdraws from is registered before the transaction ({@code
+   *       SubWithdrawalAccountsMissingFromOriginal}) and now ({@code
+   *       SubWithdrawalAccountsMissing}); the amount is then taken from the account ({@code
+   *       applyWithdrawals}), and the level's direct deposits are paid in.
+   *   <li><b>The top level</b> (ENTITIES, {@code Rules/Entities.hs:286-301}): its accounts are
+   *       registered now and, in Plutus legacy mode, each withdrawal drains its account as the sub
+   *       levels leave it ({@code validateWithdrawalsAgainstCurrentAccounts}, {@code :387-406}).
+   *       And per account, against the balance before the transaction: outside legacy mode the
+   *       withdrawals of every level together, in legacy mode those of the sub levels, are at most
+   *       that balance ({@code validateWithdrawalsAgainstOriginalAccounts}, {@code :341-385};
+   *       {@code Withdrawals} sum on union, {@code Address.hs:984-985}).
+   * </ul>
+   *
+   * A wrong-network withdrawal is refused at every level by {@link #requireLevelAdmissionRules}.
+   * The accounts are the pinned pass overlay when there is one, else one lookup of every account
+   * the hierarchy withdraws from; with neither wired a withdrawal-bearing hierarchy is refused, as
+   * on every other path (#204). Nothing here changes the pass overlay: the levels' effects are
+   * folded into it only once the whole transaction is accepted.
+   *
+   * <p>The pin {@code a8202cd7f3} keeps the batch rule in UTXO instead ({@code
+   * validateBatchWithdrawals}, {@code Rules/Utxo.hs:265-289}); {@code d93c6546}'s head commit
+   * reverted that. {@code cardano-ledger-conway-1.22.1.0} admits a sub-level withdrawal delegated
+   * to a DRep and never takes it from the account. By the owner's ruling of 2026-10-14 the Dijkstra
+   * era follows {@code d93c6546}.
+   */
+  private void requireHierarchyWithdrawals(
+      Transaction parentConway, WitnessSet parentWits, List<SubTransaction> subs) {
+    List<Transaction> subConways = new ArrayList<>(subs.size());
+    boolean anyWithdrawal = !parentConway.withdrawalEntries().isEmpty();
+    for (SubTransaction sub : subs) {
+      Transaction subConway = withGuards(sub.body());
+      subConways.add(subConway);
+      anyWithdrawal |= !subConway.withdrawalEntries().isEmpty();
+    }
+    if (!anyWithdrawal) {
+      return;
+    }
+    RewardAccountView.AccountFacts original = originalAccounts(parentConway, subConways);
+    RewardAccountView.Overlay current = new RewardAccountView.Overlay(original);
+    current.setWithdrawalPrototype(LeiosPrototype.W36);
+    for (Transaction sub : subConways) {
+      requireSubLevelWithdrawalAccounts(sub, original, current, parentConway);
+      current.applyWithdrawals(sub);
+      current.applyDirectDeposits(sub);
+    }
+    boolean legacy =
+        !parentConway.withdrawalEntries().isEmpty()
+            && LedgerValidator.plutusLegacyMode(
+                parentConway, parentWits, resolveInputs(parentConway), providedScriptsOf(subs));
+    LedgerValidator.requireWithdrawals(
+        parentConway,
+        current,
+        legacy
+            ? LedgerValidator.WithdrawalRule.EXACT_DRAIN
+            : LedgerValidator.WithdrawalRule.UP_TO_BALANCE);
+    List<Transaction> batch = new ArrayList<>(subConways);
+    if (!legacy) {
+      batch.add(parentConway);
+    }
+    requireBatchWithinOriginalBalances(batch, original, parentConway);
+  }
+
+  /**
+   * The accounts the hierarchy is judged against: the pinned pass overlay, else one lookup of every
+   * account any level withdraws from. Refuses when neither is wired (#204).
+   */
+  private RewardAccountView.AccountFacts originalAccounts(
+      Transaction parentConway, List<Transaction> subConways) {
+    if (pinnedAccounts != null) {
+      return pinnedAccounts;
+    }
+    if (rewardAccounts == null) {
+      throw new ValidationException(
+          "withdrawal present but no reward-account state is wired, so the drain rule cannot be"
+              + " enforced — refusing to validate tx "
+              + idHex(parentConway.txId())
+              + " unchecked");
+    }
+    Set<com.zw3rk.bean.ledger.conway.Credential> union = new java.util.LinkedHashSet<>();
+    for (Transaction level : allLevels(parentConway, subConways)) {
+      for (Transaction.Withdrawal w : level.withdrawalEntries()) {
+        com.zw3rk.bean.ledger.conway.Credential c =
+            com.zw3rk.bean.ledger.conway.Addresses.rewardAccountCredential(w.rewardAccount());
+        if (c != null) {
+          union.add(c);
+        }
+      }
+    }
+    return rewardAccounts.lookup(union);
+  }
+
+  /**
+   * SUBENTITIES' membership tests for one sub level: every account it withdraws from is registered
+   * before the transaction and as the earlier levels leave it (cardano-ledger {@code d93c6546},
+   * {@code Rules/SubEntities.hs:261-262}).
+   */
+  private static void requireSubLevelWithdrawalAccounts(
+      Transaction sub,
+      RewardAccountView.AccountFacts original,
+      RewardAccountView.AccountFacts current,
+      Transaction parentConway) {
+    for (Transaction.Withdrawal w : sub.withdrawalEntries()) {
+      com.zw3rk.bean.ledger.conway.Credential c =
+          com.zw3rk.bean.ledger.conway.Addresses.rewardAccountCredential(w.rewardAccount());
+      if (c != null && !original.covers(c)) {
+        throw new IllegalStateException(
+            "reward-account snapshot does not cover an account withdrawn from by a sub-transaction"
+                + " of tx "
+                + idHex(parentConway.txId())
+                + " — the caller's credential union is incomplete");
+      }
+      if (c == null || !original.isRegistered(c) || !current.isRegistered(c)) {
+        throw new ValidationException(
+            "sub-transaction withdrawal from an unregistered reward account"
+                + " (SubWithdrawalAccountsMissingFromOriginal / SubWithdrawalAccountsMissing) in"
+                + " tx "
+                + idHex(parentConway.txId()));
+      }
+    }
+  }
+
+  /**
+   * ENTITIES' batch bound: per registered account, the withdrawals of {@code levels} together are
+   * at most its balance before the transaction ({@code WithdrawalAmountsExceedingOriginalBalance},
+   * cardano-ledger {@code d93c6546}, {@code Rules/Entities.hs:341-385}). Summed unbounded, as
+   * {@code Coin} is; an account that is not registered is left to the membership rules.
+   */
+  private static void requireBatchWithinOriginalBalances(
+      List<Transaction> levels, RewardAccountView.AccountFacts original, Transaction parentConway) {
+    Map<com.zw3rk.bean.ledger.conway.Credential, BigInteger> sums =
+        new java.util.LinkedHashMap<>();
+    for (Transaction level : levels) {
+      for (Transaction.Withdrawal w : level.withdrawalEntries()) {
+        com.zw3rk.bean.ledger.conway.Credential c =
+            com.zw3rk.bean.ledger.conway.Addresses.rewardAccountCredential(w.rewardAccount());
+        if (c != null) {
+          sums.merge(c, ValueConservation.u64(w.coin()), BigInteger::add);
+        }
+      }
+    }
+    for (Map.Entry<com.zw3rk.bean.ledger.conway.Credential, BigInteger> e : sums.entrySet()) {
+      if (!original.isRegistered(e.getKey())) {
+        continue;
+      }
+      BigInteger balance = ValueConservation.u64(original.balanceOf(e.getKey()));
+      if (e.getValue().compareTo(balance) > 0) {
+        throw new ValidationException(
+            "the withdrawals of the hierarchy from "
+                + e.getKey()
+                + " total "
+                + e.getValue()
+                + ", more than its balance "
+                + balance
+                + " before the transaction (WithdrawalAmountsExceedingOriginalBalance) in tx "
+                + idHex(parentConway.txId()));
+      }
+    }
   }
 
   /**
@@ -1346,8 +1546,8 @@ public final class DijkstraLedgerValidator {
    * arrives with {@link AdmissionRules#requireOutputRules} (DRY-6). It was once skipped as "covered
    * for free" because every withdrawal was refused outright by {@link
    * #requireNoUncheckedWithdrawals} — stale since BEAN-AR-20260818-28 ({@code 43fa6139d}) admitted
-   * a <em>parent</em>-level withdrawal via the network-blind drain rule. Sub levels still refuse
-   * withdrawals outright (#204), so for them the withdrawal half is vacuous. {@code
+   * a <em>parent</em>-level withdrawal via the network-blind drain rule; a sub level's withdrawal
+   * is admitted from {@code prototype-2026w36} on (E16), so the half is live at every level. {@code
    * validateOutputBootAddrAttrsTooBig} and the Dijkstra-only {@code validateBatchCollateral} /
    * {@code validateNoPtrInCollateralReturn} are not implemented on <em>either</em> bean path (the
    * single-level Conway path does not run them either), so they stay out of scope here rather than

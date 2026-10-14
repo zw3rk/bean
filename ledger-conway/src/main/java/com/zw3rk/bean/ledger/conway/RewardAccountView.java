@@ -165,7 +165,7 @@ public interface RewardAccountView {
    */
   final class Overlay implements AccountFacts {
 
-    private final Accounts base;
+    private final AccountFacts base;
     private final Map<Credential, Long> balances = new java.util.HashMap<>();
     private final Set<Credential> registered = new java.util.HashSet<>();
     private final Set<Credential> deregistered = new java.util.HashSet<>();
@@ -183,7 +183,13 @@ public interface RewardAccountView {
      */
     private LeiosPrototype withdrawalPrototype;
 
-    public Overlay(Accounts base) {
+    /**
+     * An overlay over account facts — a snapshot, or another overlay. The second is how a Dijkstra
+     * hierarchy is judged level by level inside a pass (E16): a scratch overlay over the pass
+     * overlay carries the effects of the transaction's own earlier levels, and is discarded, while
+     * the pass overlay receives the transaction's effects only once it is accepted.
+     */
+    public Overlay(AccountFacts base) {
       this.base = java.util.Objects.requireNonNull(base, "base");
     }
 
@@ -245,6 +251,28 @@ public interface RewardAccountView {
      * withdraws from it in one go is judged against the pre-transaction (unregistered) state.
      */
     public void applyValidated(Transaction tx) {
+      applyWithdrawals(tx);
+      for (Cert cert : tx.certificates().certs()) {
+        switch (cert) {
+          case Cert.RegStaking reg -> register(reg.stake());
+          case Cert.RegDeleg reg -> register(reg.stake());
+          case Cert.UnRegStaking unreg -> deregister(unreg.stake());
+          default -> {
+            // Pool, DRep, committee and MIR certificates do not change reward-account membership.
+          }
+        }
+      }
+      // E17: direct deposits are paid in AFTER the certificates (see applyDirectDeposits).
+      applyDirectDeposits(tx);
+    }
+
+    /**
+     * Take {@code tx}'s withdrawals from their accounts, with the generation's arithmetic (see the
+     * comment inside). {@link #applyValidated} calls it before the certificates; a caller that
+     * folds a level whose certificates it does not apply — a Dijkstra sub level (E16) — calls it
+     * alone.
+     */
+    public void applyWithdrawals(Transaction tx) {
       boolean subtract = withdrawalPrototype() == LeiosPrototype.W36;
       for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
         Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
@@ -260,18 +288,6 @@ public interface RewardAccountView {
           balances.put(c, subtract ? Math.max(0L, balanceOf(c) - w.coin()) : 0L);
         }
       }
-      for (Cert cert : tx.certificates().certs()) {
-        switch (cert) {
-          case Cert.RegStaking reg -> register(reg.stake());
-          case Cert.RegDeleg reg -> register(reg.stake());
-          case Cert.UnRegStaking unreg -> deregister(unreg.stake());
-          default -> {
-            // Pool, DRep, committee and MIR certificates do not change reward-account membership.
-          }
-        }
-      }
-      // E17: direct deposits are paid in AFTER the certificates (see applyDirectDeposits).
-      applyDirectDeposits(tx);
     }
 
     /**
