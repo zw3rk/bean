@@ -37,10 +37,10 @@ import java.util.concurrent.atomic.AtomicReference;
  *       maxRefScriptSizePerTx}, {@code refScriptCostMultiplier}, {@code refScriptCostStride}).
  *   <li><b>w36</b> — the same four plus {@code minPoolMargin}, {@code plutusV4CostModel} and the
  *       <b>nine required Leios parameters</b>, of which {@code leiosCommitteeSize} is the sentinel
- *       this class keys on (cardano-ledger {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0},
- *       {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:361-379} — the {@code
- *       FromJSON (UpgradeDijkstraPParams Identity era)} instance parses it with {@code .:}, i.e.
- *       REQUIRED, so a w36 genesis always has it and a w35 genesis never does).
+ *       this class keys on (cardano-ledger {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
+ *       eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:361-379} — the {@code FromJSON
+ *       (UpgradeDijkstraPParams Identity era)} instance parses it with {@code .:}, i.e. REQUIRED,
+ *       so a w36 genesis always has it and a w35 genesis never does).
  *   <li><b>w41</b> — the w36 document plus <b>eight more required parameters</b> ({@code
  *       perasMinCandidateBlockAge}, {@code perasHealingFactor}, {@code perasCertBoost}, {@code
  *       perasTargetCommitteeSize}, {@code perasBootstrapRound}, {@code
@@ -150,7 +150,9 @@ public enum LeiosPrototype {
     if (armed != null) {
       return armed;
     }
-    return resolveOverride(System.getProperty(PROPERTY)).orElse(W35);
+    LeiosPrototype override = resolveOverride(System.getProperty(PROPERTY)).orElse(W35);
+    refuseIfNotSupported(override);
+    return override;
   }
 
   /**
@@ -162,15 +164,7 @@ public enum LeiosPrototype {
     if (prototype == null) {
       throw new IllegalArgumentException("the Leios prototype generation must not be null");
     }
-    if (RECOGNISED_NOT_SUPPORTED.contains(prototype)) {
-      throw new IllegalStateException(
-          "the Leios prototype generation "
-              + prototype
-              + " (rc-2026w41) is recognised, not yet supported by this build: its Leios"
-              + " mini-protocol tags, header checks, protocol parameters and ledger rules are not"
-              + " implemented, and running the w36 rules on a w41 network would fork off it."
-              + " Refusing to start");
-    }
+    refuseIfNotSupported(prototype);
     LeiosPrototype previous = ARMED.compareAndExchange(null, prototype);
     if (previous != null && previous != prototype) {
       throw new IllegalStateException(
@@ -179,6 +173,19 @@ public enum LeiosPrototype {
               + " and cannot be re-armed as "
               + prototype
               + " — one process speaks one wire generation");
+    }
+  }
+
+  /** The refusal shared by {@link #arm} and the unarmed {@link #active()} override branch. */
+  private static void refuseIfNotSupported(LeiosPrototype prototype) {
+    if (RECOGNISED_NOT_SUPPORTED.contains(prototype)) {
+      throw new IllegalStateException(
+          "the Leios prototype generation "
+              + prototype
+              + " (rc-2026w41) is recognised, not yet supported by this build: its Leios"
+              + " mini-protocol tags, header checks, protocol parameters and ledger rules are not"
+              + " implemented, and running the w36 rules on a w41 network would fork off it."
+              + " Refusing to start");
     }
   }
 

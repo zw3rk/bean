@@ -58,10 +58,10 @@ import java.util.Optional;
  *
  * <p>The document is upstream's {@code UpgradeDijkstraPParams} (cardano-ledger {@code
  * 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
- * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Genesis.hs} wrapping {@code
- * PParams.hs:337-379}); all nine Leios keys are parsed there with {@code .:}, i.e. REQUIRED. So
- * their presence as a GROUP is the generation, and a file carrying some but not all of them is a
- * corrupt config rather than a w35 file — this reader says so instead of guessing.
+ * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Genesis.hs} wrapping {@code PParams.hs:337-379});
+ * all nine Leios keys are parsed there with {@code .:}, i.e. REQUIRED. So their presence as a GROUP
+ * is the generation, and a file carrying some but not all of them is a corrupt config rather than a
+ * w35 file — this reader says so instead of guessing.
  *
  * <p>rc-2026w41 adds a second group the same way: cardano-ledger {@code
  * 505fa72260632fca6df33e18e18719730bf9a460} {@code PParams.hs:442-468} parses the eight w41 keys
@@ -77,11 +77,11 @@ import java.util.Optional;
  *
  * <p>DIJKSTRA-PP31-FROMGENESIS: the two reference-script CAPS are modelled. {@code
  * maxRefScriptSizePerBlock} (update key 34, served index 31) bounds a block body and {@code
- * maxRefScriptSizePerTx} (key 35, index 32) a transaction; upstream's {@code upgradeDijkstraPParams}
- * seeds both from this file. A from-genesis node has no other source for them, so without them its
- * forge budget and admission fell back to Conway's constants. Each is {@link
- * ProtocolParams#MAX_REF_SCRIPT_SIZE_PER_BLOCK_UNSET} ({@code -1}) when the file omits it, which
- * keeps that fallback; a value that is present must be a non-negative number.
+ * maxRefScriptSizePerTx} (key 35, index 32) a transaction; upstream's {@code
+ * upgradeDijkstraPParams} seeds both from this file. A from-genesis node has no other source for
+ * them, so without them its forge budget and admission fell back to Conway's constants. Each is
+ * {@link ProtocolParams#MAX_REF_SCRIPT_SIZE_PER_BLOCK_UNSET} ({@code -1}) when the file omits it,
+ * which keeps that fallback; a value that is present must be a non-negative number.
  */
 public record DijkstraGenesis(
     Optional<LeiosGenesisParams> leios,
@@ -185,7 +185,10 @@ public record DijkstraGenesis(
       return Optional.empty();
     }
     try {
-      return Optional.of(parse(Files.readString(file)));
+      String json = Files.readString(file);
+      DijkstraGenesis genesis = parse(json);
+      warnAboutUnknownKeys(file, json);
+      return Optional.of(genesis);
     } catch (RuntimeException e) {
       throw new IllegalArgumentException("unusable " + file + ": " + e.getMessage(), e);
     }
@@ -210,6 +213,43 @@ public record DijkstraGenesis(
     return W35_KEYS.stream().anyMatch(m::containsKey)
         ? Optional.of(LeiosPrototype.W35)
         : Optional.empty();
+  }
+
+  private static final System.Logger LOG = System.getLogger(DijkstraGenesis.class.getName());
+
+  /**
+   * Keys upstream reads that bean models no value for (the pin and w41 {@code PParams.hs} {@code
+   * FromJSON}: {@code maxPledgeLeverage} optional, {@code minPoolMargin}, {@code
+   * plutusV4CostModel}); they are known, so not warned about.
+   */
+  private static final List<String> OTHER_KNOWN_KEYS =
+      List.of("maxPledgeLeverage", "minPoolMargin", "plutusV4CostModel");
+
+  /**
+   * Owner ruling 2026-10-14, "Warn, keep running": a key bean does not know is ignored, as every
+   * Haskell revision's {@code FromJSON} ignores an extra key, and ONE warning names it. Called once
+   * per boot read, after a successful parse.
+   */
+  private static void warnAboutUnknownKeys(Path file, String json) {
+    Map<?, ?> m = (Map<?, ?>) DiagnosticsJson.parse(json);
+    List<String> unknown =
+        m.keySet().stream()
+            .map(String::valueOf)
+            .filter(
+                k ->
+                    !LEIOS_KEYS.contains(k)
+                        && !W41_KEYS.contains(k)
+                        && !W35_KEYS.contains(k)
+                        && !OTHER_KNOWN_KEYS.contains(k))
+            .sorted()
+            .toList();
+    if (!unknown.isEmpty()) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          file
+              + " carries keys this build does not know, ignored as the Haskell node ignores them: "
+              + unknown);
+    }
   }
 
   /** The w35 document's keys: upstream's ref-script parameters (see the class doc). */
@@ -293,7 +333,7 @@ public record DijkstraGenesis(
   private static W41GenesisParams w41Params(Map<?, ?> m) {
     Object round = m.get("perasBootstrapRound");
     return new W41GenesisParams(
-        word(m, "perasMinCandidateBlockAge", Long.MAX_VALUE),
+        word(m, "perasMinCandidateBlockAge", 0xFFFF_FFFFL),
         positiveRatio(m, "perasHealingFactor"),
         (int) word(m, "perasCertBoost", 0xFFFFL),
         (int) word(m, "perasTargetCommitteeSize", 0xFFFFL),
@@ -307,7 +347,9 @@ public record DijkstraGenesis(
 
   /** A reference-script cap: its value, or {@code -1} (unset) when the document omits it. */
   private static long optionalCap(Map<?, ?> m, String key) {
-    return m.containsKey(key) ? nonNegative(m, key) : ProtocolParams.MAX_REF_SCRIPT_SIZE_PER_TX_UNSET;
+    return m.containsKey(key)
+        ? nonNegative(m, key)
+        : ProtocolParams.MAX_REF_SCRIPT_SIZE_PER_TX_UNSET;
   }
 
   /**
@@ -453,8 +495,7 @@ public record DijkstraGenesis(
     }
     BigDecimal scaled = d.stripTrailingZeros();
     int scale = Math.max(scaled.scale(), 0);
-    return new Ratio(
-        scaled.movePointRight(scale).toBigIntegerExact(), BigInteger.TEN.pow(scale));
+    return new Ratio(scaled.movePointRight(scale).toBigIntegerExact(), BigInteger.TEN.pow(scale));
   }
 
   private static Map<?, ?> object(Map<?, ?> m, String key) {

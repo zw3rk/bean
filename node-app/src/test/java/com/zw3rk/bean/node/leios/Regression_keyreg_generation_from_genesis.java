@@ -54,11 +54,11 @@ import org.junit.jupiter.api.io.TempDir;
  * remembered {@code -Dcardano.bean.leios.pop.dst=pop}. On the W36 chain that registers a proof the
  * network rejects and seats the pool KEYLESS, with no error anywhere.
  *
- * <p>Now: {@code --prototype w35|w36}, {@code --dijkstra-genesis FILE}, or {@code
- * --shelley-genesis FILE} (its sibling {@code dijkstra-genesis.json}, the node's own convention)
- * decide it. A Dijkstra genesis that names no generation the tool knows, or that is corrupt, is
- * refused rather than defaulted to W35; an explicit {@code --prototype} that contradicts the genesis
- * is refused. With no Leios context at all the tool behaves as before.
+ * <p>Now: {@code --prototype w35|w36}, {@code --dijkstra-genesis FILE}, or {@code --shelley-genesis
+ * FILE} (its sibling {@code dijkstra-genesis.json}, the node's own convention) decide it. A
+ * Dijkstra genesis that names no generation the tool knows, or that is corrupt, is refused rather
+ * than defaulted to W35; an explicit {@code --prototype} that contradicts the genesis is refused.
+ * With no Leios context at all the tool behaves as before.
  */
 final class Regression_keyreg_generation_from_genesis {
 
@@ -128,23 +128,25 @@ final class Regression_keyreg_generation_from_genesis {
 
   @Test
   void aMissingGivenGenesisIsRefused(@TempDir Path root) throws Exception {
-    Run r =
-        run(poolDir(root, 31), "--dijkstra-genesis", root.resolve("absent.json").toString());
+    Run r = run(poolDir(root, 31), "--dijkstra-genesis", root.resolve("absent.json").toString());
     assertNotEquals(0, r.status(), r.out());
   }
 
   @Test
   void aPrototypeContradictingTheGenesisIsRefused(@TempDir Path root) throws Exception {
     Path genesis = resource(root, "synthetic-dijkstra-genesis-w36.json", "dijkstra-genesis.json");
-    Run r =
-        run(
-            poolDir(root, 37),
-            "--prototype",
-            "w35",
-            "--dijkstra-genesis",
-            genesis.toString());
+    Run r = run(poolDir(root, 37), "--prototype", "w35", "--dijkstra-genesis", genesis.toString());
     assertNotEquals(0, r.status(), r.out());
     assertFalse(r.out().contains("certificate           "), r.out());
+  }
+
+  /** LF4b (4): the usage and error strings name w41, which the tool accepts. */
+  @Test
+  void theUsageNamesW41(@TempDir Path root) throws Exception {
+    Run r = run(poolDir(root, 43), "--prototype", "bogus");
+    assertNotEquals(0, r.status(), r.out());
+    assertTrue(r.err().contains("w35|w36|w41"), r.err());
+    assertTrue(r.err().contains("must be w35, w36 or w41"), r.err());
   }
 
   // ---- (+) no Leios context: unchanged ----------------------------------------------------------

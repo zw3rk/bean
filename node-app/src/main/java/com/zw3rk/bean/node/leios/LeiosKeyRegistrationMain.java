@@ -38,7 +38,7 @@ import java.util.Locale;
  * cardano-ledger#6048) from its key directory.
  *
  * <pre>
- *   bean-leios-key-cert --pool-keys DIR [--pubkey HEX96] [--out FILE] [--prototype w35|w36]
+ *   bean-leios-key-cert --pool-keys DIR [--pubkey HEX96] [--out FILE] [--prototype w35|w36|w41]
  *                       [--dijkstra-genesis FILE | --shelley-genesis FILE]
  * </pre>
  *
@@ -68,7 +68,7 @@ import java.util.Locale;
  *
  * <p><b>Which tag.</b> The proof is created under the proof-of-possession domain-separation tag of
  * the network's Leios generation, which is printed: W35 → SIGNING_SUITE, W36 → POP_SUITE. The
- * generation comes from {@code --prototype w35|w36}, or from the network's {@code
+ * generation comes from {@code --prototype w35|w36|w41}, or from the network's {@code
  * dijkstra-genesis.json} ({@code --dijkstra-genesis FILE}, or the sibling of {@code
  * --shelley-genesis FILE}); see {@link #resolvePopDst}. A genesis that names no known generation,
  * or that contradicts {@code --prototype}, is refused rather than defaulted to W35 — a wrong tag
@@ -130,15 +130,15 @@ public final class LeiosKeyRegistrationMain {
         }
         case "--prototype" -> {
           if (++i >= args.length) {
-            return usage(err, "--prototype needs w35 or w36");
+            return usage(err, "--prototype needs w35, w36 or w41");
           }
           try {
             explicitPrototype = LeiosPrototype.resolveOverride(args[i]).orElse(null);
           } catch (IllegalArgumentException bad) {
-            return usage(err, "--prototype must be w35 or w36, got " + args[i]);
+            return usage(err, "--prototype must be w35, w36 or w41, got " + args[i]);
           }
           if (explicitPrototype == null) {
-            return usage(err, "--prototype must be w35 or w36, got a blank value");
+            return usage(err, "--prototype must be w35, w36 or w41, got a blank value");
           }
         }
         case "--dijkstra-genesis" -> {
@@ -222,8 +222,8 @@ public final class LeiosKeyRegistrationMain {
       out.println();
       out.println(
           "WARNING: the proof above uses the PRE-cardano-base#695 domain-separation tag. That is"
-              + " correct for a W35 network and WRONG on W36. Re-run with --prototype w36, or with"
-              + " the network's dijkstra-genesis.json, if this network is W36.");
+              + " correct for a W35 network and WRONG on W36. Re-run with --prototype w36 (or w41),"
+              + " or with the network's dijkstra-genesis.json, if this network is W36.");
     }
 
     if (outFile != null) {
@@ -313,7 +313,7 @@ public final class LeiosKeyRegistrationMain {
                             dijkstraGenesis
                                 + " names no Leios generation this tool knows (neither the w36"
                                 + " Leios parameters nor the w35 ref-script parameters). Refusing"
-                                + " to default to w35: pass --prototype w35|w36 with a genesis"
+                                + " to default to w35: pass --prototype w35|w36|w41 with a genesis"
                                 + " that agrees"));
       } catch (IllegalArgumentException refused) {
         throw new IllegalArgumentException(
@@ -340,7 +340,7 @@ public final class LeiosKeyRegistrationMain {
     err.println(problem);
     err.println(
         "usage: bean-leios-key-cert --pool-keys DIR [--pubkey HEX96] [--out FILE]"
-            + " [--prototype w35|w36] [--dijkstra-genesis FILE | --shelley-genesis FILE]");
+            + " [--prototype w35|w36|w41] [--dijkstra-genesis FILE | --shelley-genesis FILE]");
     return 1;
   }
 }
