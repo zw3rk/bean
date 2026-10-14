@@ -315,8 +315,8 @@ public final class LeiosObservationSession implements AutoCloseable {
   /** Bounded FIFO duplicate suppression; its state is owned and discarded by one queue source. */
   static final class OfferFetchPolicy {
     private final int maximumRemembered;
-    private final ArrayDeque<ByteKey> order = new ArrayDeque<>();
-    private final Set<ByteKey> remembered = new HashSet<>();
+    private final ArrayDeque<OfferKey> order = new ArrayDeque<>();
+    private final Set<OfferKey> remembered = new HashSet<>();
 
     OfferFetchPolicy(int maximumRemembered) {
       if (maximumRemembered < 1) {
@@ -337,7 +337,10 @@ public final class LeiosObservationSession implements AutoCloseable {
             case LeiosBlockNotify.Done ignored ->
                 throw new ProtocolException("observer cannot fetch Done");
           };
-      ByteKey key = new ByteKey(candidate.objectId());
+      // A slot-less BlockTxsOffer must not suppress a later BlockOffer for the same hash: only the
+      // BlockOffer carries the announce slot, so the two are remembered separately.
+      OfferKey key =
+          new OfferKey(new ByteKey(candidate.objectId()), candidate.observedSlot().isPresent());
       if (!remembered.add(key)) {
         return Optional.empty();
       }
@@ -349,15 +352,20 @@ public final class LeiosObservationSession implements AutoCloseable {
     }
 
     synchronized void forget(byte[] objectId) {
-      ByteKey key = new ByteKey(objectId);
-      remembered.remove(key);
-      order.remove(key);
+      ByteKey hash = new ByteKey(objectId);
+      for (boolean slotted : new boolean[] {false, true}) {
+        OfferKey key = new OfferKey(hash, slotted);
+        remembered.remove(key);
+        order.remove(key);
+      }
     }
 
     synchronized int rememberedOffers() {
       return order.size();
     }
   }
+
+  private record OfferKey(ByteKey hash, boolean slotted) {}
 
   private static final class ByteKey {
     private final byte[] bytes;
@@ -383,6 +391,12 @@ public final class LeiosObservationSession implements AutoCloseable {
 
   static List<Observation> blockObservations(
       long slot, byte[] expectedHash, LeiosFetch.Block block) {
+    return blockObservations(OptionalLong.of(slot), expectedHash, block);
+  }
+
+  /** An empty slot stays empty: a fetch triggered by a slot-less offer has no announce slot. */
+  static List<Observation> blockObservations(
+      OptionalLong slot, byte[] expectedHash, LeiosFetch.Block block) {
     EndorserBlock endorserBlock = block.eb();
     byte[] actualHash = endorserBlock.id();
     if (!Arrays.equals(expectedHash, actualHash)) {
@@ -396,7 +410,7 @@ public final class LeiosObservationSession implements AutoCloseable {
         new Observation(
             EXPERIMENTAL_VERSION,
             Kind.ENDORSER_BLOCK,
-            OptionalLong.of(slot),
+            slot,
             actualHash,
             Encoding.CANONICAL_REENCODED,
             OptionalInt.of(transactions.size()),
@@ -405,7 +419,7 @@ public final class LeiosObservationSession implements AutoCloseable {
       observations.add(
           observation(
               Kind.TRANSACTION,
-              OptionalLong.of(slot),
+              slot,
               references.get(index).txHash(),
               Encoding.OPAQUE_RECEIVED,
               transactions.get(index)));
@@ -582,7 +596,7 @@ public final class LeiosObservationSession implements AutoCloseable {
                     () -> new CborException("fetch returned an unrequested endorser block"));
         unresolved.remove(requested);
         for (Observation observation :
-            blockObservations(requested.fetchSlot(), actualHash, block)) {
+            blockObservations(requested.observedSlot(), actualHash, block)) {
           emit(observation);
         }
       }

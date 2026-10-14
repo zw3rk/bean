@@ -197,6 +197,49 @@ final class LeiosObservationSessionTest {
         policy.firstFetch(first).isEmpty(), "the oldest hash is fetchable after bounded eviction");
   }
 
+  /**
+   * Bean-local observer rule, no ledger rule (nothing to cite at the pin or in the relays): an
+   * endorser block learned from a slot-less BlockTxsOffer is observed without a slot, and a later
+   * BlockOffer for the same hash is still fetched, with its real announce slot.
+   */
+  @Test
+  void blockOfferAfterBlockTxsOfferIsStillFetchedAtItsAnnounceSlot() {
+    LeiosObservationSession.OfferFetchPolicy policy =
+        new LeiosObservationSession.OfferFetchPolicy(8);
+    byte[] hash = filled(32, 5);
+
+    assertTrue(policy.firstFetch(new LeiosBlockNotify.BlockTxsOffer(hash, 3)).isPresent());
+    LeiosObservationSession.OfferFetch second =
+        policy.firstFetch(new LeiosBlockNotify.BlockOffer(9, hash, 1)).orElseThrow();
+    assertEquals(java.util.OptionalLong.of(9), second.observedSlot());
+    assertTrue(policy.firstFetch(new LeiosBlockNotify.BlockOffer(9, hash, 1)).isEmpty());
+
+    EndorserBlock block = new EndorserBlock(List.of(new EndorserBlock.TxRef(filled(32, 1), 11)));
+    List<LeiosObservationSession.Observation> slotless =
+        LeiosObservationSession.blockObservations(
+            java.util.OptionalLong.empty(),
+            block.id(),
+            new LeiosFetch.Block(block, List.of(filled(3, 7))));
+    assertTrue(slotless.stream().allMatch(o -> o.slot().isEmpty()), "never a fabricated slot 0");
+  }
+
+  /**
+   * Valid neighbour: BlockOffer first, then BlockTxsOffer, still yields the single slotted fetch.
+   */
+  @Test
+  void blockTxsOfferAfterBlockOfferDoesNotFetchTwiceForTheSlot() {
+    LeiosObservationSession.OfferFetchPolicy policy =
+        new LeiosObservationSession.OfferFetchPolicy(8);
+    byte[] hash = filled(32, 6);
+    assertEquals(
+        java.util.OptionalLong.of(4),
+        policy
+            .firstFetch(new LeiosBlockNotify.BlockOffer(4, hash, 1))
+            .orElseThrow()
+            .observedSlot());
+    assertTrue(policy.firstFetch(new LeiosBlockNotify.BlockOffer(4, hash, 1)).isEmpty());
+  }
+
   @Test
   void partialBlockFetchesRemainObservableWithoutRejectingTheEndorserBlock() {
     EndorserBlock block =
