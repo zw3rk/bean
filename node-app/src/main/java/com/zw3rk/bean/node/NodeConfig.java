@@ -87,6 +87,10 @@ public record NodeConfig(
     long relayHealthTimeoutSeconds,
     // Co-located instances (T1.3 #49): the root dir for this node's db/ + snapshots (--db-dir).
     Path dbDir,
+    // LF1 --leios (env BEAN_LEIOS=1): the Dijkstra era AND the Leios prototype, together (owner
+    // ruling 2026-10-14). Off (the default) ⇒ a Conway node. bean's form of the stock node's
+    // ExperimentalHardForksEnabled. Every Leios sub-switch below needs it (see parse).
+    boolean leios,
     // M9 (Leios): --leios-produce enables live EB/vote/cert production on a Dijkstra/Leios net.
     boolean leiosProduce,
     LeiosWire leiosWire,
@@ -274,6 +278,85 @@ public record NodeConfig(
   }
 
   private static final System.Logger LOG = System.getLogger(NodeConfig.class.getName());
+
+  /**
+   * LF1: the system properties that only act with the Leios prototype on, so setting one without
+   * {@code --leios} stops the boot. Read from the code: the generation override ({@link
+   * com.zw3rk.bean.ledger.conway.LeiosPrototype#PROPERTY}), Gate B's enforce switch ({@code
+   * FoldSinkStage}), the two certificate enforce switches ({@code EbFoldingBlockSink}) and the
+   * vote-time closure check's mode ({@link FullNodeMain#VOTE_VALIDATE_PROP}).
+   */
+  static final List<String> LEIOS_ONLY_PROPERTIES =
+      List.of(
+          com.zw3rk.bean.ledger.conway.LeiosPrototype.PROPERTY,
+          "cardano.bean.leios.eb.enforce",
+          "cardano.bean.leios.cert.enforce",
+          "cardano.bean.leios.cert.structural.enforce",
+          FullNodeMain.VOTE_VALIDATE_PROP);
+
+  /**
+   * LF1: the dev/test override that lets {@code --leios} run on a public Cardano network magic,
+   * shaped like {@code BEAN_ALLOW_PUBLIC_PRODUCER_PROTOCOL_MAJOR_OVERRIDE} ({@link
+   * ProducerWiring#validateProtocolMajorOverride}).
+   */
+  static final String ALLOW_PUBLIC_NETWORK_LEIOS_ENV = "BEAN_ALLOW_PUBLIC_NETWORK_LEIOS";
+
+  /**
+   * LF1: refuse the Leios sub-switches given without {@code --leios}. Each of them acts only with
+   * the prototype on, so honouring one on a Conway node would half-switch the prototype on, and
+   * ignoring it would let an operator believe a setting is in force that is not. {@code
+   * --leios-wire none} and a Conway {@code --protocol-major} are not in {@code given}: they ask for
+   * nothing the flag gates.
+   *
+   * @param given the sub-switches the command line, environment and system properties set, each as
+   *     the operator wrote it
+   */
+  static void requireLeiosForSubSwitches(boolean leios, List<String> given) {
+    if (leios || given.isEmpty()) {
+      return;
+    }
+    throw new IllegalArgumentException(
+        "Leios sub-switch given without --leios: "
+            + String.join(", ", given)
+            + ". It acts only with the Dijkstra era and the Leios prototype on: add --leios (or"
+            + " BEAN_LEIOS=1) on a Leios network, or remove it.");
+  }
+
+  /**
+   * LF1: refuse {@code --leios} on a public Cardano network magic (mainnet 764824073, PreProd 1,
+   * Preview 2), none of which has a Dijkstra era; the stock node leaves {@code
+   * ExperimentalHardForksEnabled} off there. {@link #ALLOW_PUBLIC_NETWORK_LEIOS_ENV} overrides it
+   * for a deliberate dev/test run and says so at WARNING.
+   */
+  static void refuseLeiosOnPublicNetwork(long networkMagic, boolean allowOverride) {
+    if (!NetworkTarget.isPublicCardanoMagic(networkMagic)) {
+      return;
+    }
+    if (allowOverride) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "🌿 WARNING: allowing --leios on public network magic=%d because %s is set (dev/test"
+                  + " only)",
+              networkMagic, ALLOW_PUBLIC_NETWORK_LEIOS_ENV));
+      return;
+    }
+    throw new IllegalArgumentException(
+        "--leios is refused on a public Cardano network (magic "
+            + networkMagic
+            + "): it has no Dijkstra era and no Leios prototype. Remove --leios (and BEAN_LEIOS),"
+            + " or set "
+            + ALLOW_PUBLIC_NETWORK_LEIOS_ENV
+            + "=1 only for a deliberate dev/test run.");
+  }
+
+  /** LF1: the one boot banner line that says whether the Leios prototype is on. */
+  static String leiosBanner(boolean leios) {
+    return leios
+        ? "🌿 Leios prototype: ON (--leios) — the Dijkstra era and the Leios prototype are enabled"
+        : "🌿 Leios prototype: off — a Conway node (--leios or BEAN_LEIOS=1 enables the Dijkstra"
+            + " era and the Leios prototype)";
+  }
 
   /**
    * The boot banner line for the multi-peer header pipeline depth in force. The default (16) is the
@@ -483,6 +566,11 @@ public record NodeConfig(
     // colliding. null ⇒ FullNodeMain falls back to its historical `db/<network>` default, so an
     // existing deployment that omits the flag is byte-identical.
     Path dbDir = null;
+    // LF1 --leios (env BEAN_LEIOS=1): the Dijkstra era and the Leios prototype, default OFF. The
+    // sub-switches that only act with it on are collected as the operator wrote them, so a boot
+    // without the flag can refuse them by name (requireLeiosForSubSwitches, after argv).
+    boolean leios = isEnvTrue(System.getenv("BEAN_LEIOS"));
+    List<String> leiosSubSwitches = new ArrayList<>();
     // --leios-produce (M9 T2 live): turn this producer into a full Ouroboros Leios participant —
     // forge Endorser Blocks from the mempool, serve + diffuse them, cast committee votes, aggregate
     // a quorum certificate, and embed it on-chain in the Dijkstra ranking block
@@ -519,6 +607,15 @@ public record NodeConfig(
             System.getenv("BEAN_LEIOS_HEADER_MODE"));
     if (isEnvTrue(System.getenv("BEAN_LEIOS_HEADER_V2"))) {
       leiosHeaderMode = com.zw3rk.bean.consensus.LeiosHeaderMode.V2; // legacy env → v2
+    }
+    if (leiosProduce) {
+      leiosSubSwitches.add("BEAN_LEIOS_PRODUCE");
+    }
+    if (trimToNull(System.getenv("BEAN_LEIOS_HEADER_MODE")) != null) {
+      leiosSubSwitches.add("BEAN_LEIOS_HEADER_MODE");
+    }
+    if (isEnvTrue(System.getenv("BEAN_LEIOS_HEADER_V2"))) {
+      leiosSubSwitches.add("BEAN_LEIOS_HEADER_V2");
     }
     // --tip-sink-api-key (env BEAN_TIP_SINK_API_KEY, preferred): read the secret from the
     // environment by default, NOT argv — a CLI arg is visible to any local user via `ps`/
@@ -562,7 +659,14 @@ public record NodeConfig(
             poolKeysDirs.add(Path.of(d));
           }
         }
-        case "--protocol-major" -> producerProtocolMajor = Integer.parseInt(args[++i]);
+        case "--protocol-major" -> {
+          producerProtocolMajor = Integer.parseInt(args[++i]);
+          // A Dijkstra major (or above) is a Leios sub-switch; a Conway major is not.
+          if (producerProtocolMajor
+              >= com.zw3rk.bean.network.protocols.era.Era.DIJKSTRA.protocolMajorLow()) {
+            leiosSubSwitches.add("--protocol-major " + producerProtocolMajor);
+          }
+        }
         case "--admission-mode" -> admissionMode = AdmissionMode.parse(args[++i]);
         case "--forge-spin-to-boundary" -> forgeSpinToBoundary = true;
         case "--forge-spin-pre-boundary-ms" ->
@@ -589,15 +693,30 @@ public record NodeConfig(
         case "--dns-timeout-ms" -> setPropertyOnce("bean.dns.lookup.timeout.ms", args[++i]);
         case "--dns-nonblocking" -> setPropertyOnce("bean.dns.nonblocking", "true");
         case "--db-dir" -> dbDir = Path.of(args[++i]);
-        case "--leios-produce" -> leiosProduce = true;
-        case "--leios-wire" -> leiosWire = LeiosWire.valueOf(args[++i].trim().toUpperCase());
+        case "--leios" -> leios = true;
+        case "--leios-produce" -> {
+          leiosProduce = true;
+          leiosSubSwitches.add("--leios-produce");
+        }
+        case "--leios-wire" -> {
+          leiosWire = LeiosWire.valueOf(args[++i].trim().toUpperCase());
+          // `none` is the flag-off wire itself (what every non-Leios launcher and boot harness
+          // passes), so it asks for nothing the flag gates.
+          if (leiosWire != LeiosWire.NONE) {
+            leiosSubSwitches.add("--leios-wire " + args[i].trim());
+          }
+        }
         case "--abandon-equal-height-fork" -> abandonEqualHeightFork = true;
         case "--churn-interval-seconds" -> churnIntervalSeconds = Integer.parseInt(args[++i]);
-        case "--leios-header-mode" ->
-            leiosHeaderMode = com.zw3rk.bean.consensus.LeiosHeaderMode.parse(args[++i]);
+        case "--leios-header-mode" -> {
+          leiosHeaderMode = com.zw3rk.bean.consensus.LeiosHeaderMode.parse(args[++i]);
+          leiosSubSwitches.add("--leios-header-mode " + args[i].trim());
+        }
         // #167 legacy alias: --leios-header-v2 == --leios-header-mode v2.
-        case "--leios-header-v2" ->
-            leiosHeaderMode = com.zw3rk.bean.consensus.LeiosHeaderMode.V2;
+        case "--leios-header-v2" -> {
+          leiosHeaderMode = com.zw3rk.bean.consensus.LeiosHeaderMode.V2;
+          leiosSubSwitches.add("--leios-header-v2");
+        }
         case "--tip-sink-api-key" -> tipSinkApiKey = args[++i];
         case "--tip-sink-node-id" -> tipSinkNodeId = args[++i];
         case "--tip-sink-platform" -> tipSinkPlatform = args[++i];
@@ -640,6 +759,21 @@ public record NodeConfig(
         relayHealthTimeoutSeconds,
         1L,
         86_400L);
+    // LF1: the Leios gate, after argv so it judges the final command line. A sub-switch without the
+    // flag stops the boot by name; the flag on a public magic stops it unless overridden.
+    for (String property : LEIOS_ONLY_PROPERTIES) {
+      if (System.getProperty(property) != null) {
+        leiosSubSwitches.add("-D" + property);
+      }
+    }
+    requireLeiosForSubSwitches(leios, leiosSubSwitches);
+    if (leios) {
+      NetworkTarget leiosTarget =
+          targetSpec != null ? NetworkTarget.fromSpec(targetSpec) : NetworkTarget.resolve(network);
+      refuseLeiosOnPublicNetwork(
+          leiosTarget.magic(), isEnvTrue(System.getenv(ALLOW_PUBLIC_NETWORK_LEIOS_ENV)));
+    }
+    LOG.log(leios ? System.Logger.Level.WARNING : System.Logger.Level.INFO, leiosBanner(leios));
     LOG.log(System.Logger.Level.INFO, followPipelineDepthBanner(followPipelineDepth));
     return new NodeConfig(
         network,
@@ -682,6 +816,7 @@ public record NodeConfig(
         relayHealth,
         relayHealthTimeoutSeconds,
         dbDir,
+        leios,
         leiosProduce,
         leiosWire,
         abandonEqualHeightFork,
