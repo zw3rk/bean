@@ -371,6 +371,140 @@ public final class Phase2Validator {
   }
 
   /**
+   * One script run by {@link #evaluateWithArguments}: whether it passed, the budget it spent (zero
+   * when it did not finish), and why it failed (empty when it passed).
+   */
+  public record ScriptRun(boolean passed, ExBudget budget, String error) {}
+
+  /**
+   * The evaluate-with-context entry of Dijkstra phase 2 (Plutus V4 step L5): run ONE Plutus script
+   * applied to {@code arguments}, the {@code Data} values its language's calling convention takes,
+   * already built by the caller (PlutusV4: the one V4 {@code ScriptContext}; PlutusV1 to V3: {@link
+   * #legacyArguments}), under the plutus release of {@code generation} ({@link #plutusRules}) and
+   * within the redeemer's declared execution units (restricting mode), as cardano-ledger's {@code
+   * evalPlutusScripts} runs each collected script ({@code 505fa722} {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Evaluate.hs:184-203}).
+   *
+   * <p>The script passes iff its flat program decodes for its language at the plutus protocol
+   * version, it evaluates without error within the budget, and its result is one its language
+   * accepts ({@link #requireValidResult}). A PlutusV4 script is decoded and evaluated as PlutusV3
+   * ({@link #evaluatorLanguage}; {@code Language.hs:582-601}), so it must end in unit: Plutus V4
+   * step E5, met by the shared result check.
+   *
+   * <p>Unlike {@link #evaluateScripts}, the cost model is never the variant-E default: a language
+   * with no deployed vector is the collect failure {@code NoCostModel} ({@code
+   * Alonzo/Plutus/Evaluate.hs:155}), which the caller reports before any script runs, so calling
+   * this without one is a caller error.
+   *
+   * @throws IllegalStateException when {@code pparams} deploys no cost model for the language
+   */
+  public static ScriptRun evaluateWithArguments(
+      WitnessSet.PlutusScript script,
+      List<byte[]> arguments,
+      long exUnitsMem,
+      long exUnitsSteps,
+      ProtocolParams pparams,
+      int protocolMajor,
+      LeiosPrototype generation) {
+    if (!hasCostModel(script.language(), pparams)) {
+      throw new IllegalStateException(
+          "NoCostModel: no deployed cost model for Plutus" + script.language());
+    }
+    PlutusRules rules = plutusRules(generation);
+    int plutusMajor = rules.protocolVersion(protocolMajor);
+    ExBudget declared = new ExBudget(exUnitsSteps, exUnitsMem);
+    try {
+      UplcAst.Program program =
+          UplcFlatDecoder.decode(
+              scriptFlat(script.cbor(), script.language()),
+              decodeLanguage(script.language()),
+              plutusMajor,
+              rules);
+      UplcAst.Term applied = program.term();
+      for (byte[] argument : arguments) {
+        applied =
+            new UplcAst.Term.Apply(
+                applied, new UplcAst.Term.Constant(new UplcAst.Const.DataValue(argument)));
+      }
+      CostModel cost = costModelFor(script.language(), pparams, declared, plutusMajor);
+      CekMachine.EvalResult result =
+          CekMachine.evaluateWithinBudget(
+              applied,
+              cost,
+              new CekMachine.MachineParameters(rules, plutusMajor, program.version()));
+      requireValidResult(script.language(), result.value());
+      return new ScriptRun(true, result.budget(), "");
+    } catch (Throwable e) {
+      // Fail closed on any throwable, as evaluateScripts does (C1 / PLUTUS-3).
+      return new ScriptRun(
+          false, ExBudget.ZERO, e.getMessage() == null ? e.toString() : e.getMessage());
+    }
+  }
+
+  /** Whether {@code pparams} deploy a cost-model vector for {@code language}'s cost model id. */
+  public static boolean hasCostModel(
+      WitnessSet.PlutusScript.Language language, ProtocolParams pparams) {
+    return pparams != null
+        && pparams.costModels().forLanguage(costModelLanguageId(language)).isPresent();
+  }
+
+  /**
+   * The arguments a PlutusV1, V2 or V3 script is applied to, exactly as {@link
+   * ScriptContextBuilder#apply} applies them: a V1/V2 spending script takes (datum, redeemer,
+   * context), any other V1/V2 script (redeemer, context), a V3 script the context alone; an absent
+   * datum or redeemer is unit. For {@link #evaluateWithArguments}.
+   *
+   * @throws ScriptContextBuilder.ContextError for a translation the ledger refuses
+   * @throws IllegalArgumentException for PlutusV4, whose context the Dijkstra builders make
+   */
+  public static List<byte[]> legacyArguments(
+      WitnessSet.PlutusScript.Language language,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet witnessSet,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      int protocolMajor) {
+    if (language == WitnessSet.PlutusScript.Language.V4) {
+      throw new IllegalArgumentException(
+          "a PlutusV4 script's ScriptContext is the Dijkstra one (ledger-dijkstra"
+              + " V4TxInfoBuilder)");
+    }
+    byte[] redeemerData = orUnit(redeemer.redeemerCbor());
+    byte[] spendingDatum =
+        ScriptContextBuilder.resolveSpendingDatum(redeemer, tx, utxo, witnessSet);
+    byte[] context =
+        ScriptContextBuilder.buildContext(
+            language, redeemer, tx, witnessSet, utxo, slotTime, protocolMajor);
+    if (language == WitnessSet.PlutusScript.Language.V3) {
+      return List.of(context);
+    }
+    return redeemer.tag() == WitnessSet.Redeemer.Tag.SPEND
+        ? List.of(orUnit(spendingDatum), redeemerData, context)
+        : List.of(redeemerData, context);
+  }
+
+  /**
+   * {@code getSpendingDatum} of a spending redeemer ({@code getBabbageSpendingDatum},
+   * cardano-ledger {@code a8202cd7f3} {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/UTxO.hs:96-102}): the spent output's inline datum,
+   * or the witness datum its hash names; {@code null} otherwise, and for every other purpose. The
+   * datum {@link ScriptContextBuilder} puts in a V3 {@code SpendingScript}, here for the V4 one.
+   */
+  public static byte[] spendingDatum(
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      WitnessSet witnessSet) {
+    return ScriptContextBuilder.resolveSpendingDatum(redeemer, tx, utxo, witnessSet);
+  }
+
+  /** {@code Data} unit ({@code Constr 0 []}) for an absent datum or redeemer, as the builder's. */
+  private static byte[] orUnit(byte[] data) {
+    return data != null ? data : ScriptDataBuilder.constr(0, List.of());
+  }
+
+  /**
    * The plutus release whose rules phase 2 follows under the Leios prototype {@code generation}:
    * plutus 1.71.0.0 from rc-2026w41 on, plutus 1.68.0.0 before (the live testnet, and every process
    * that arms no later generation). cardano-ledger hands plutus its own protocol version unchanged
@@ -782,6 +916,14 @@ public final class Phase2Validator {
           // (the from-genesis Preprod phase-2 soak's "no Plutus script found (tag=PROPOSE)" safe-
           // direction divergences; Regression_phase2_propose_guardrail_script_resolution).
           resolveByHash(proposalGuardrailHash(redeemer, tx), allScripts, tx, utxo);
+      case GUARD ->
+          // The validator's hash is the script-hash credential at the redeemer's index in the
+          // Dijkstra body's guards (dijkstraRedeemerPointerInverse, cardano-ledger 505fa722
+          // eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:1298-1317). A Conway
+          // Transaction does not carry the guards, so this path resolves none and the redeemer
+          // fails closed; Dijkstra phase 2 (ledger-dijkstra DijkstraPhase2) resolves it from the
+          // Dijkstra body and evaluates through evaluateWithArguments.
+          null;
     };
   }
 

@@ -141,7 +141,7 @@ public final class V4TxInfoBuilder {
     PROPOSING,
     GUARDING;
 
-    /** The Conway-shaped redeemer tag of the typed witness set (tags 0 to 5). */
+    /** The redeemer tag of the typed witness set (tags 0 to 6). */
     public static Tag of(WitnessSet.Redeemer.Tag tag) {
       return switch (tag) {
         case SPEND -> SPENDING;
@@ -150,6 +150,7 @@ public final class V4TxInfoBuilder {
         case REWARD -> WITHDRAWING;
         case VOTE -> VOTING;
         case PROPOSE -> PROPOSING;
+        case GUARD -> GUARDING;
       };
     }
   }
@@ -399,6 +400,71 @@ public final class V4TxInfoBuilder {
    */
   public static byte[] scriptPurpose(
       Pointer pointer, DijkstraTransaction body, Map<Pointer, byte[]> scriptHashesUsed) {
+    int ix = indexOf(pointer);
+    Object item = item(pointer, body);
+    byte[] sh = scriptHashesUsed.get(pointer);
+    if (sh == null) {
+      throw new ContextError(
+          ContextError.Reason.SCRIPT_HASH_NOT_FOUND_FOR_PURPOSE, describe(pointer));
+    }
+    return switch (pointer.tag()) {
+      case SPENDING -> PlutusV4Data.spending(sh, txOutRef((Transaction.Input) item));
+      case MINTING -> PlutusV4Data.minting(sh, (byte[]) item);
+      case CERTIFYING -> PlutusV4Data.certifying(sh, ix, txCert((Cert) item));
+      case WITHDRAWING -> PlutusV4Data.withdrawing(sh, credential(((Account) item).credential()));
+      case VOTING ->
+          PlutusV4Data.voting(sh, ScriptContextBuilder.plutusVoter((Governance.Voter) item));
+      case PROPOSING ->
+          PlutusV4Data.proposing(sh, ix, proposal((Governance.ProposalProcedure) item));
+      case GUARDING -> PlutusV4Data.guarding(sh, ix);
+    };
+  }
+
+  /**
+   * The V4 {@code ScriptInfo} of the running script whose redeemer is {@code pointer}: {@code
+   * scriptPurposeToScriptInfo} ({@code TxInfo.hs:773-807}), which takes the purpose's fields
+   * without the script hash (the {@code ScriptContext} carries it as field 3) and adds the spending
+   * datum to {@code SpendingScript} and the {@code TopTxInfo} to {@code GuardingScript}.
+   *
+   * @param spendingDatum {@code getSpendingDatum} for a spending pointer (the inline datum, or the
+   *     witness datum the output's hash names), else empty
+   * @param topTxInfo for a guarding pointer of the top-level transaction its {@code TopTxInfo}
+   *     ({@link V4TopTxInfoBuilder}), inside a sub-transaction empty ({@code withBothTxLevels},
+   *     {@code :802-806})
+   * @throws ContextError {@code RedeemerPointerPointsToNothing} when the pointer resolves to
+   *     nothing (as {@link #scriptPurpose}, which upstream runs first)
+   */
+  public static byte[] scriptInfo(
+      Pointer pointer,
+      DijkstraTransaction body,
+      Optional<byte[]> spendingDatum,
+      Optional<byte[]> topTxInfo) {
+    int ix = indexOf(pointer);
+    Object item = item(pointer, body);
+    return switch (pointer.tag()) {
+      case SPENDING ->
+          PlutusV4Data.spendingScript(txOutRef((Transaction.Input) item), spendingDatum);
+      case MINTING -> PlutusV4Data.mintingScript((byte[]) item);
+      case CERTIFYING -> PlutusV4Data.certifyingScript(ix, txCert((Cert) item));
+      case WITHDRAWING -> PlutusV4Data.withdrawingScript(credential(((Account) item).credential()));
+      case VOTING ->
+          PlutusV4Data.votingScript(ScriptContextBuilder.plutusVoter((Governance.Voter) item));
+      case PROPOSING ->
+          PlutusV4Data.proposingScript(ix, proposal((Governance.ProposalProcedure) item));
+      case GUARDING -> PlutusV4Data.guardingScript(ix, topTxInfo);
+    };
+  }
+
+  /**
+   * The body item a redeemer {@code pointer} names ({@code dijkstraRedeemerPointerInverse}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:1298-1317}): an input, a policy, a
+   * certificate, an account, a voter, a proposal or a script-hash guard.
+   *
+   * @throws ContextError {@code RedeemerPointerPointsToNothing} when it names nothing (Babbage
+   *     {@code TxInfo.hs:206-210}); a guarding pointer at a key-hash guard is one ({@code
+   *     GuardsScriptHashView}, {@code TxBody.hs:1261-1273})
+   */
+  private static Object item(Pointer pointer, DijkstraTransaction body) {
     Transaction tx = body.conway();
     int ix = indexOf(pointer);
     // redeemerPointerInverse: SNothing -> RedeemerPointerPointsToNothing (Babbage
@@ -420,22 +486,7 @@ public final class V4TxInfoBuilder {
       throw new ContextError(
           ContextError.Reason.REDEEMER_POINTER_POINTS_TO_NOTHING, describe(pointer));
     }
-    byte[] sh = scriptHashesUsed.get(pointer);
-    if (sh == null) {
-      throw new ContextError(
-          ContextError.Reason.SCRIPT_HASH_NOT_FOUND_FOR_PURPOSE, describe(pointer));
-    }
-    return switch (pointer.tag()) {
-      case SPENDING -> PlutusV4Data.spending(sh, txOutRef((Transaction.Input) item));
-      case MINTING -> PlutusV4Data.minting(sh, (byte[]) item);
-      case CERTIFYING -> PlutusV4Data.certifying(sh, ix, txCert((Cert) item));
-      case WITHDRAWING -> PlutusV4Data.withdrawing(sh, credential(((Account) item).credential()));
-      case VOTING ->
-          PlutusV4Data.voting(sh, ScriptContextBuilder.plutusVoter((Governance.Voter) item));
-      case PROPOSING ->
-          PlutusV4Data.proposing(sh, ix, proposal((Governance.ProposalProcedure) item));
-      case GUARDING -> PlutusV4Data.guarding(sh, ix);
-    };
+    return item;
   }
 
   // ---- inputs and outputs ---------------------------------------------------

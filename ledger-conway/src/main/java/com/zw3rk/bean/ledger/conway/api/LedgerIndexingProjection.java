@@ -450,6 +450,7 @@ public final class LedgerIndexingProjection {
           case REWARD -> RedeemerPurpose.REWARD;
           case VOTE -> RedeemerPurpose.VOTE;
           case PROPOSE -> RedeemerPurpose.PROPOSE;
+          case GUARD -> RedeemerPurpose.GUARD;
         },
         redeemer.index(),
         cbor == null ? new byte[0] : cbor,
@@ -979,14 +980,16 @@ public final class LedgerIndexingProjection {
     }
   }
 
-  /** Stable redeemer purposes in their Conway wire order. */
+  /** Stable redeemer purposes in their wire order: the six Conway tags, then Dijkstra's tag 6. */
   public enum RedeemerPurpose {
     SPEND,
     MINT,
     CERT,
     REWARD,
     VOTE,
-    PROPOSE
+    PROPOSE,
+    /** Dijkstra guarding redeemer, wire tag 6 ({@code WitnessSet.Redeemer.Tag.GUARD}). */
+    GUARD
   }
 
   /** One exact redeemer payload and execution-unit budget. */

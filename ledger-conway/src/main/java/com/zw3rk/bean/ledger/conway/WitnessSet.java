@@ -348,7 +348,7 @@ public record WitnessSet(
      * The redeemer tag, in the Conway {@code redeemer_tag} wire order (0 spend, 1 mint, 2 cert, 3
      * reward, 4 voting, 5 proposing) — which is also the V3 {@code PlutusPurpose}/{@code
      * ScriptInfo} constructor order and the {@code RdmrPtr} {@code Ord} used to order the redeemers
-     * map.
+     * map — then the Dijkstra guarding tag 6 ({@link #GUARD}).
      */
     public enum Tag {
       SPEND,
@@ -356,7 +356,18 @@ public record WitnessSet(
       CERT,
       REWARD,
       VOTE,
-      PROPOSE
+      PROPOSE,
+
+      /**
+       * Dijkstra {@code redeemer_tag} 6, the guarding purpose: its index is the position of a
+       * script-hash credential in the body's {@code guards} ({@code DijkstraGuarding}, the seventh
+       * {@code DijkstraPlutusPurpose} constructor, cardano-ledger {@code 505fa722} {@code
+       * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Scripts.hs:122-129, 173-182}; the pin {@code
+       * a8202cd7f3} {@code :125, :177}). Only the Dijkstra decode of {@link LeiosPrototype#W41}
+       * yields it ({@link ConwayTx#decodeWitnessSet(byte[], int, LeiosPrototype)}); a Conway
+       * transaction never carries it.
+       */
+      GUARD
     }
   }
 }

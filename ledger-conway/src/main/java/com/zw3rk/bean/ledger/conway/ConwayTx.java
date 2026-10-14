@@ -2054,11 +2054,33 @@ public final class ConwayTx {
    * stays legal on this Conway decoder below PV 12.
    */
   public static WitnessSet decodeWitnessSet(byte[] witnessBytes, int protocolMajor) {
+    return decodeWitnessSet(witnessBytes, protocolMajor, false);
+  }
+
+  /**
+   * As {@link #decodeWitnessSet(byte[], int)}, for a transaction of the Leios prototype {@code
+   * generation}: from {@link LeiosPrototype#W41} at protocol version 12 or later a redeemer tag 6
+   * is a guarding redeemer ({@link WitnessSet.Redeemer.Tag#GUARD}), as the Dijkstra purpose decoder
+   * reads it (cardano-ledger {@code 505fa722} {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Scripts.hs:173-182}, {@code 6 ->
+   * DijkstraGuarding}). Before W41 tag 6 stays refused, the owner's deferral of 2026-10-14 (no W36
+   * transaction can carry a valid guarding redeemer), and below 12 it is not a Conway tag ({@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Scripts.hs:292-300} at the pin {@code a8202cd7f3}).
+   * Witness-set key 8 is not read here: it stays an unknown key of this Conway decoder.
+   */
+  public static WitnessSet decodeWitnessSet(
+      byte[] witnessBytes, int protocolMajor, LeiosPrototype generation) {
+    return decodeWitnessSet(
+        witnessBytes, protocolMajor, protocolMajor >= 12 && generation.atLeast(LeiosPrototype.W41));
+  }
+
+  private static WitnessSet decodeWitnessSet(
+      byte[] witnessBytes, int protocolMajor, boolean guardingRedeemers) {
     CborReader r =
         new CborReader(
             MemorySegment.ofArray(
                 TxPartGrammar.normalize(witnessBytes, TxPartGrammar.Part.WITNESS_SET)));
-    WitnessSet decoded = decodeWitnessSet(r, protocolMajor);
+    WitnessSet decoded = decodeWitnessSet(r, protocolMajor, guardingRedeemers);
     // The witness set is one item (the node's decodeFull is total). A reader that stopped early —
     // a record whose break was left behind ends a list, then the map, one level too soon — must not
     // pass with the rest of the set silently dropped (a script or a witness lost).
@@ -2172,6 +2194,11 @@ public final class ConwayTx {
   }
 
   private static WitnessSet decodeWitnessSet(CborReader r, int protocolMajor) {
+    return decodeWitnessSet(r, protocolMajor, false);
+  }
+
+  private static WitnessSet decodeWitnessSet(
+      CborReader r, int protocolMajor, boolean guardingRedeemers) {
     List<WitnessSet.VkeyWitness> vkeyWitnesses = new ArrayList<>();
     List<WitnessSet.BootstrapWitness> bootstrapWitnesses = new ArrayList<>();
     boolean[] bootstrapWitnessesPresent = {false};
@@ -2251,7 +2278,7 @@ public final class ConwayTx {
                 throw new IllegalStateException(
                     "List encoding of redeemers not supported starting with PV 12");
               }
-              decodeRedeemers(r, redeemers, protocolMajor >= 9);
+              decodeRedeemers(r, redeemers, protocolMajor >= 9, guardingRedeemers);
             }
             case 6 -> { // plutus_v2_script (set)
               readPlutusScripts(r, protocolMajor, WitnessSet.PlutusScript.Language.V2, plutusV2);
@@ -2434,9 +2461,16 @@ public final class ConwayTx {
    * tag-258-wrapped legacy list must fail to decode here too — the natural {@link
    * com.zw3rk.bean.cbor.CborException} from {@link CborReader#readArrayHeader()} finding a tag
    * where it expects an array header does exactly that, with no special-cased rejection needed.
+   *
+   * <p>{@code guardingRedeemers}: tag 6 is the Dijkstra guarding purpose ({@link
+   * #decodeWitnessSet(byte[], int, LeiosPrototype)}); otherwise it is refused, as tags 7 and above
+   * always are.
    */
   private static void decodeRedeemers(
-      CborReader r, List<WitnessSet.Redeemer> out, boolean requireNonEmpty) {
+      CborReader r,
+      List<WitnessSet.Redeemer> out,
+      boolean requireNonEmpty,
+      boolean guardingRedeemers) {
     // (tag<<32 | index) -> redeemer, last-wins, preserving first-seen iteration position (the
     // downstream ScriptContext + eval re-sort by RdmrPtr Ord anyway). A LinkedHashMap keeps the
     // result deterministic; replacing the value on a duplicate key is exactly Map.fromList
@@ -2471,7 +2505,7 @@ public final class ConwayTx {
         sr.readRecordEnd(valueIndef);
         long mem = units[0];
         long steps = units[1];
-        byPtr.put(ptrKey(tag, index), redeemer(tag, index, data, mem, steps));
+        byPtr.put(ptrKey(tag, index), redeemer(tag, index, data, mem, steps, guardingRedeemers));
       }
     } else { // legacy array form. Legal below PV 12. NO tag accepted here (WS51 M3) — a tag token
       // falls straight through to readArrayHeader() below, which refuses it.
@@ -2493,7 +2527,7 @@ public final class ConwayTx {
         sr.readRecordEnd(redeemerIndef);
         long mem = units[0];
         long steps = units[1];
-        byPtr.put(ptrKey(tag, index), redeemer(tag, index, data, mem, steps));
+        byPtr.put(ptrKey(tag, index), redeemer(tag, index, data, mem, steps, guardingRedeemers));
       }
     }
     out.addAll(byPtr.values());
@@ -2523,7 +2557,7 @@ public final class ConwayTx {
   }
 
   private static WitnessSet.Redeemer redeemer(
-      int tag, int index, byte[] data, long mem, long steps) {
+      int tag, int index, byte[] data, long mem, long steps, boolean guardingRedeemers) {
     WitnessSet.Redeemer.Tag t =
         switch (tag) {
           case 0 -> WitnessSet.Redeemer.Tag.SPEND;
@@ -2532,6 +2566,14 @@ public final class ConwayTx {
           case 3 -> WitnessSet.Redeemer.Tag.REWARD;
           case 4 -> WitnessSet.Redeemer.Tag.VOTE; // Conway voting redeemer
           case 5 -> WitnessSet.Redeemer.Tag.PROPOSE; // Conway proposing redeemer
+          // Dijkstra guarding redeemer, from W41 at PV 12 only (decodeWitnessSet(byte[], int,
+          // LeiosPrototype)); every other decode still refuses it.
+          case 6 -> {
+            if (!guardingRedeemers) {
+              throw new IllegalStateException("unknown redeemer tag " + tag);
+            }
+            yield WitnessSet.Redeemer.Tag.GUARD;
+          }
           default -> throw new IllegalStateException("unknown redeemer tag " + tag);
         };
     // A redeemer carries no datum of its own — the datum comes from the spent output, resolved at
@@ -2541,7 +2583,7 @@ public final class ConwayTx {
 
   /**
    * A {@code RdmrPtr} dedup key from a redeemer's {@code (tag, index)} — the node's {@code Map
-   * RdmrPtr} key. {@code tag} is 0..5 and {@code index} a small non-negative wire integer, so
+   * RdmrPtr} key. {@code tag} is 0..6 and {@code index} a small non-negative wire integer, so
    * {@code (tag << 32) | index} is collision-free across the valid domain.
    */
   private static long ptrKey(int tag, int index) {

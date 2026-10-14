@@ -441,6 +441,35 @@ public final class ScriptPurposePlan {
 
   private record Need(Pointer pointer, byte[] hash, Transaction.Input input) {}
 
+  /** One script need: the purpose's redeemer pointer and the hash of the script it needs. */
+  public record ScriptNeed(WitnessSet.Redeemer.Tag tag, int index, byte[] hash) {
+    public ScriptNeed {
+      hash = hash.clone();
+    }
+
+    @Override
+    public byte[] hash() {
+      return hash.clone();
+    }
+  }
+
+  /**
+   * The script needs of {@code tx} as this plan computes them — upstream {@code
+   * getConwayScriptsNeeded} — in the plan's order: spending, minting, certifying, withdrawing,
+   * voting, proposing. Dijkstra phase 2 reads them for a Dijkstra body's Conway projection and adds
+   * the guarding needs ({@code getDijkstraScriptsNeeded = getConwayScriptsNeeded <> guarding},
+   * cardano-ledger {@code 505fa722} {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/
+   * UTxO.hs:188-199}).
+   */
+  public static List<ScriptNeed> scriptsNeeded(
+      Transaction tx, Map<Transaction.Input, UtxoEntry> utxo) {
+    List<ScriptNeed> out = new ArrayList<>();
+    for (Need need : scriptNeeds(tx, utxo)) {
+      out.add(new ScriptNeed(need.pointer().tag(), need.pointer().index(), need.hash()));
+    }
+    return List.copyOf(out);
+  }
+
   /**
    * L-DISJ: UTXO {@code BabbageNonDisjointRefInputs}. Spending and reference inputs must be
    * disjoint, but only at protocol majors 9 and 10. cardano-ledger {@code a8202cd7f3}, {@code

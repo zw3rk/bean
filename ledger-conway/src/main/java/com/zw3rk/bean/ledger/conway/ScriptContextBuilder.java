@@ -119,7 +119,15 @@ public final class ScriptContextBuilder {
       /** Babbage tag 6 — a PlutusV1 context saw reference inputs. <b>Babbage only.</b> */
       REFERENCE_INPUTS_NOT_SUPPORTED("ReferenceInputsNotSupported"),
       /** Conway tag 9 — a Conway-only certificate has no legacy {@code DCert} form. */
-      CERTIFICATE_NOT_SUPPORTED("CertificateNotSupported");
+      CERTIFICATE_NOT_SUPPORTED("CertificateNotSupported"),
+      /**
+       * Babbage tag 2 — a redeemer pointer resolves to nothing in the body ({@code
+       * Babbage.transTxRedeemers}, cardano-ledger {@code a8202cd7f3} {@code
+       * eras/babbage/impl/src/Cardano/Ledger/Babbage/TxInfo.hs:206-213, 298-299}). Raised here only
+       * for a Dijkstra guarding redeemer ({@link WitnessSet.Redeemer.Tag#GUARD}) in a PlutusV1-V3
+       * context, see {@code guardingInLegacyContext}.
+       */
+      REDEEMER_POINTER_POINTS_TO_NOTHING("RedeemerPointerPointsToNothing");
 
       private final String upstreamName;
 
@@ -366,7 +374,24 @@ public final class ScriptContextBuilder {
       // Voting/proposing are Conway (PlutusV3) purposes — a V1/V2 script is never run for them.
       case VOTE, PROPOSE ->
           throw new IllegalStateException("voting/proposing redeemer with a PlutusV1/V2 script");
+      case GUARD -> throw guardingInLegacyContext(redeemer);
     };
+  }
+
+  /**
+   * A Dijkstra guarding redeemer reached a PlutusV1-V3 context. Dijkstra phase 2 refuses every
+   * V1-V3 script of a transaction with a script-hash guard first ({@code
+   * GuardScriptHashesNotSupported}, cardano-ledger {@code 505fa722} {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxInfo.hs:486-519}), so a guarding pointer that
+   * still arrives here names a key-hash guard: {@code dijkstraRedeemerPointerInverse} resolves it
+   * to nothing ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:1265-1270,
+   * 1316-1317}) and the redeemers translation fails with {@code RedeemerPointerPointsToNothing}
+   * ({@code eras/babbage/impl/src/Cardano/Ledger/Babbage/TxInfo.hs:206-213}).
+   */
+  private static ContextError guardingInLegacyContext(WitnessSet.Redeemer redeemer) {
+    return contextError(
+        ContextError.Reason.REDEEMER_POINTER_POINTS_TO_NOTHING,
+        "guarding redeemer " + redeemer.index() + " in a PlutusV1-V3 context");
   }
 
   /**
@@ -489,6 +514,7 @@ public final class ScriptContextBuilder {
       // VotingScript=Constr 4 [Voter], ProposingScript=Constr 5 [Integer idx, ProposalProcedure].
       case VOTE -> constr(4, List.of(voterAt(tx, redeemer.index())));
       case PROPOSE -> constr(5, List.of(i(redeemer.index()), proposalAt(tx, redeemer.index())));
+      case GUARD -> throw guardingInLegacyContext(redeemer);
     };
   }
 
@@ -572,6 +598,7 @@ public final class ScriptContextBuilder {
       // Voting=Constr 4 [Voter], Proposing=Constr 5 [Integer idx, ProposalProcedure] (B5a/B5b).
       case VOTE -> constr(4, List.of(voterAt(tx, redeemer.index())));
       case PROPOSE -> constr(5, List.of(i(redeemer.index()), proposalAt(tx, redeemer.index())));
+      case GUARD -> throw guardingInLegacyContext(redeemer);
     };
   }
 
