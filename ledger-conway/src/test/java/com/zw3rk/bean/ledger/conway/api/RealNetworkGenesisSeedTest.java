@@ -54,26 +54,27 @@ final class RealNetworkGenesisSeedTest {
 
   @ParameterizedTest(name = "{0}")
   @CsvSource({
-    // The provider= hashes pin the accounting checkpoint of governance format 3 (T5: the frozen
-    // proposal set); a format bump moves them while the totals and the seed hash stay.
+    // The provider= hashes pin the accounting checkpoint of governance format 4 (X36: the frozen
+    // pulser beside T5's frozen proposal set); a format bump moves them while the totals and the
+    // seed hash stay.
     // network, alonzo file, networkId, magic, transitionEpoch, beforeEpochSlots,
     // afterEpochSlots, expected
     "mainnet, mainnet, 1, 764824073, 208, 21600, 432000,"
         + " reserves=13887515255000000 treasury=0 outputs=14505 lovelace=31112484745000000"
         + " seed=072fceb0e271d51bf53f21cf28c0860d5241eb3a6b8d1501d2cf39cfaff45aad"
-        + " provider=de6fe1a5b0bd940d37fb2a8acaf88f23feb06c1e60ec534dee2133d01afd79d4",
+        + " provider=9b61007ae3bb71a94d88bb7d6a0c212bc314b186f02060b15820d7d8de21fb5d",
     "preprod, preprod, 0, 1, 4, 21600, 432000,"
         + " reserves=15000000000000000 treasury=0 outputs=1 lovelace=30000000000000000"
         + " seed=aaab8269ce826acb27590726c1fe0930ea56ec74225ae5756ff6a5a1e552f2ed"
-        + " provider=6c09a514231608a950c86ed1787b0e57d1e9fbf1ad10ab0a7d1babaf58d79b38",
+        + " provider=70cd2facf51178ca4a8d863b33f9fe5213eafa4aa3bcf962fe78e24b0f508f1f",
     "preview, preview, 0, 2, 0, 86400, 86400,"
         + " reserves=15000000000000000 treasury=0 outputs=1 lovelace=30000000000000000"
         + " seed=b93485bb6134741bc154f5981e991061d6040ad8979738ad62b1e97158673a83"
-        + " provider=f0e1198f6efdb83ddc48f3eab94a60155b964173eae6fe548715063d2d023a37",
+        + " provider=ef2d17e58fff7acddefea4912ec95baccbe4f7deaf12bdb1eb6e6ed8bbcdc7c6",
     "leios-164, preview, 0, 164, 0, 21600, 21600,"
         + " reserves=14999999100000000 treasury=0 outputs=2 lovelace=30000000900000000"
         + " seed=723efe3114fac1cb08f5e55cc3d8412368b8458c229448e5af0700e54a12a23b"
-        + " provider=65aa9a1bb12116cad22a7d19343a55406e65059350a87cbdc83f91c5971d3dff",
+        + " provider=1b6eda3c159d3df3694c830b421564c4aeba50ef161e8ced71ea1e556086faec",
   })
   void theRealGenesisFilesSeedAsBefore(
       String network,
