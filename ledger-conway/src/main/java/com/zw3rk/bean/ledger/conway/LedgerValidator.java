@@ -2819,16 +2819,26 @@ public final class LedgerValidator implements AdmissionRules {
    * #applyBlockTransaction}); this method lets the mempool mirror that ordering. Side-effect-free
    * (it only validates), like the sibling public {@link #requireFeeAndSize}/{@link
    * #requireValidityInterval} admission checks.
+   *
+   * <p>A21: {@code maxTxExUnits} is a pair of 64-bit unsigned words (an {@code ExUnits} of {@code
+   * Natural}s within {@code maxBound @Word64}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ExUnits.hs:120-130} at {@code a8202cd7f3},
+   * {@code :115-125} at {@code cardano-ledger-conway-1.22.1.0}); one at or above {@code 2^63} is a
+   * negative {@code long} here and is compared unsigned, as the ledger compares {@code totExUnits}
+   * with it point-wise as {@code Natural}s ({@code Alonzo/Rules/Utxo.hs:472-479}, {@code
+   * ExUnits.hs:152-153}; {@code Utxo.hs:475-481}, {@code ExUnits.hs:146-147}). The redeemers'
+   * units, each below {@code 2^63} ({@code ExUnits.hs:208-228}; {@code :192-205}), are summed as
+   * unsigned words; a sum past {@code 2^64 - 1} passes every limit and is reported as {@code 2^64 -
+   * 1}. A limit of zero still means none here.
    */
   public void requireExUnits(Transaction tx, WitnessSet witnessSet) {
     if (witnessSet.redeemers().isEmpty()) {
       return;
     }
-    if (pparams != null && (pparams.maxTxExUnitsMem() < 0 || pparams.maxTxExUnitsSteps() < 0)) {
-      throw new ValidationException("protocol execution-unit limits must be non-negative");
-    }
     long mem = 0;
     long steps = 0;
+    boolean memBeyondWord = false;
+    boolean stepsBeyondWord = false;
     for (WitnessSet.Redeemer rd : witnessSet.redeemers()) {
       if (rd.exUnitsMem() < 0 || rd.exUnitsSteps() < 0) {
         throw new ValidationException(
@@ -2839,33 +2849,39 @@ public final class LedgerValidator implements AdmissionRules {
                 + " steps) in tx "
                 + id(tx));
       }
-      try {
-        mem = Math.addExact(mem, rd.exUnitsMem());
-        steps = Math.addExact(steps, rd.exUnitsSteps());
-      } catch (ArithmeticException overflow) {
-        throw new ValidationException(
-            "tx execution units exceed the signed exact aggregate domain in tx " + id(tx));
-      }
+      long nextMem = mem + rd.exUnitsMem();
+      long nextSteps = steps + rd.exUnitsSteps();
+      memBeyondWord |= Long.compareUnsigned(nextMem, mem) < 0;
+      stepsBeyondWord |= Long.compareUnsigned(nextSteps, steps) < 0;
+      mem = nextMem;
+      steps = nextSteps;
     }
-    if (pparams == null || (pparams.maxTxExUnitsMem() <= 0 && pparams.maxTxExUnitsSteps() <= 0)) {
-      return;
-    }
-    if ((pparams.maxTxExUnitsMem() > 0 && mem > pparams.maxTxExUnitsMem())
-        || (pparams.maxTxExUnitsSteps() > 0 && steps > pparams.maxTxExUnitsSteps())) {
+    long maxMem = pparams == null ? 0L : pparams.maxTxExUnitsMem();
+    long maxSteps = pparams == null ? 0L : pparams.maxTxExUnitsSteps();
+    boolean memOver = maxMem != 0 && (memBeyondWord || Long.compareUnsigned(mem, maxMem) > 0);
+    boolean stepsOver =
+        maxSteps != 0 && (stepsBeyondWord || Long.compareUnsigned(steps, maxSteps) > 0);
+    if (memOver || stepsOver) {
+      long providedMem = memBeyondWord ? -1L : mem;
+      long providedSteps = stepsBeyondWord ? -1L : steps;
       // ExUnitsTooBigUTxO (UTXO Sum 14): Mismatch ExUnits → provided (mem,steps) vs max (#102).
       throw new ValidationException(
           "tx execution units ("
-              + mem
+              + Long.toUnsignedString(providedMem)
               + " mem, "
-              + steps
+              + Long.toUnsignedString(providedSteps)
               + " steps) exceed maxTxExUnits ("
-              + pparams.maxTxExUnitsMem()
+              + Long.toUnsignedString(maxMem)
               + " mem, "
-              + pparams.maxTxExUnitsSteps()
+              + Long.toUnsignedString(maxSteps)
               + " steps, ExUnitsTooBigUTxO) in tx "
               + id(tx),
           new ConwayApplyTxErr.ExecutionUnitsTooLarge(
-              mem, steps, pparams.maxTxExUnitsMem(), pparams.maxTxExUnitsSteps()));
+              providedMem, providedSteps, maxMem, maxSteps));
+    }
+    if (memBeyondWord || stepsBeyondWord) {
+      throw new ValidationException(
+          "tx execution units exceed a 64-bit unsigned word in tx " + id(tx));
     }
   }
 

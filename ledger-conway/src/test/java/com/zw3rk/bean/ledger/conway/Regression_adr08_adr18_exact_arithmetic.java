@@ -117,18 +117,19 @@ final class Regression_adr08_adr18_exact_arithmetic {
         ValidationException.class,
         () -> validator.requireExUnits(tx, redeemers(1_000, 2_000, 1, 0)),
         "max + 1 must be rejected");
+    // A21: a limit is a 64-bit unsigned word; 2^63 is a negative long and still a limit.
     assertThrows(
         ValidationException.class,
         () ->
-            new LedgerValidator(new HashMap<>(), limits(-1, 2_000))
-                .requireExUnits(tx, redeemers(1, 1, 1, 1)),
-        "a negative modeled memory limit must not disable the memory check");
+            new LedgerValidator(new HashMap<>(), limits(Long.MIN_VALUE, 2_000))
+                .requireExUnits(tx, redeemers(Long.MAX_VALUE, 1, 2, 1)),
+        "a memory limit of 2^63 (a negative long) must not disable the memory check");
     assertThrows(
         ValidationException.class,
         () ->
-            new LedgerValidator(new HashMap<>(), limits(1_000, -1))
-                .requireExUnits(tx, redeemers(1, 1, 1, 1)),
-        "a negative modeled CPU limit must not disable the CPU check");
+            new LedgerValidator(new HashMap<>(), limits(1_000, Long.MIN_VALUE))
+                .requireExUnits(tx, redeemers(1, Long.MAX_VALUE, 1, 2)),
+        "a CPU limit of 2^63 (a negative long) must not disable the CPU check");
   }
 
   @Test
@@ -322,7 +323,8 @@ final class Regression_adr08_adr18_exact_arithmetic {
   @Test
   void exactCollateralEqualityAtSignedBoundaryStillApplies() {
     Transaction.Input collateralInput = input(5);
-    Transaction.Input regular = input(6); // AR4-03: a real spend input (bad-inputs is unconditional)
+    Transaction.Input regular =
+        input(6); // AR4-03: a real spend input (bad-inputs is unconditional)
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(collateralInput, UtxoEntry.ofCoin(Long.MAX_VALUE));
     utxo.put(regular, UtxoEntry.ofCoin(2_000_000));
