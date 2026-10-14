@@ -39,6 +39,7 @@ import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.TickedLedgerView;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
@@ -1383,7 +1384,7 @@ public final class BlockValidator {
       return List.of("block: NOT JUDGED: " + leg.unjudgeable());
     }
     try {
-      return divergencesInAccountsPass(leg.validator(), body, slot);
+      return divergencesInAccountsPass(leg.validator(), leg.hierarchies(), body, slot);
     } finally {
       closeLeg(leg.validator());
     }
@@ -1434,15 +1435,21 @@ public final class BlockValidator {
     // WS74: the parameters and major of the leg's epoch (see rulesForSlot); every block of a leg is
     // in that one epoch.
     Rules rules = rulesForSlot(firstSlot);
+    // P8: a Dijkstra transaction hierarchy (body key 23) is judged by BlockHierarchyJudge, so the
+    // leg's state is resolved for its levels too. Without one this is the decoded transactions.
+    TxLevelProjection levels = TxLevelProjection.active();
+    boolean hierarchies = BlockHierarchyJudge.anyHierarchy(bodies, levels);
     List<Transaction> transactions = new ArrayList<>();
     for (ConwayBlockBody body : bodies) {
-      transactions.addAll(decodedTransactions(body));
+      for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+        transactions.addAll(BlockHierarchyJudge.judgedTransactions(bt, levels));
+      }
     }
     // FS-J2: null unless the leg starts in an epoch the state behind the wired views has not
     // entered. Then the views below are the state AFTER the transition into that epoch.
-    BoundaryViews boundary = boundaryViews(firstSlot, bodies, transactions, rules, gov);
+    BoundaryViews boundary = boundaryViews(firstSlot, bodies, transactions, rules, gov, levels);
     if (boundary != null && boundary.unjudgeable != null) {
-      return new Leg(null, 0, boundary.unjudgeable);
+      return new Leg(null, 0, boundary.unjudgeable, null);
     }
     LedgerValidator validator =
         new LedgerValidator(view, rules.params(), networkId, govResolver, slotTime);
@@ -1497,24 +1504,49 @@ public final class BlockValidator {
         hardForkBase == null || legInStateEpoch(firstSlot)
             ? hardForkBase
             : hardForkBase.beforeBoundary());
+    CertState legCertState = null;
     if (boundary != null && boundary.certState != null) {
-      validator.setCertState(boundary.certState);
+      legCertState = boundary.certState;
+      validator.setCertState(legCertState);
     } else if (validationCertStateSource != null) {
-      validator.setCertState(
+      legCertState =
           validationCertStateSource.snapshot(
               CertStateSource.credentialsFor(transactions),
-              CertStateSource.poolIdsFor(transactions)));
+              CertStateSource.poolIdsFor(transactions));
+      validator.setCertState(legCertState);
     }
     // #204 — see setRewardAccounts
-    validator.setRewardAccounts(boundary != null ? boundary.accounts : rewardAccounts);
+    RewardAccountView legAccounts = boundary != null ? boundary.accounts : rewardAccounts;
+    validator.setRewardAccounts(legAccounts);
     // #204: one reward-account instant for the whole leg, overlaid so each transaction is judged
     // against what the earlier ones did, in this block and in the blocks before it. The validator
     // folds a transaction's drains and registrations in as it accepts it, so a transaction bean
     // rejects contributes nothing — which can cascade a genuine divergence onto a later dependent
     // transaction, exactly as the UTxO side already cascades when a rejected transaction produces
     // no outputs.
-    validator.beginAccountsPass(transactions);
-    return new Leg(validator, boundary == null ? 0 : boundary.abstained, null);
+    if (!hierarchies) {
+      validator.beginAccountsPass(transactions);
+      return new Leg(validator, boundary == null ? 0 : boundary.abstained, null, null);
+    }
+    // P8: the same pass, built here (beginAccountsPass is exactly this) so the hierarchy judge
+    // pins the same overlay and the two see each other's drains in block order.
+    RewardAccountView.Overlay accountsPass =
+        LedgerValidator.openAccountsPass(legAccounts, transactions);
+    validator.pinAccounts(accountsPass);
+    BlockHierarchyJudge judge =
+        new BlockHierarchyJudge(
+            levels,
+            view,
+            rules.params(),
+            networkId,
+            legAccounts,
+            accountsPass,
+            boundary != null ? boundary.vrf : poolVrfKeyHashSource,
+            validationCertStateRequired,
+            govStateRequired,
+            legCertState,
+            gov);
+    return new Leg(validator, boundary == null ? 0 : boundary.abstained, null, judge);
   }
 
   /**
@@ -1524,8 +1556,14 @@ public final class BlockValidator {
    * @param abstained rule judgements the epoch boundary before the leg kept from being made (see
    *     {@link #boundaryAbstained()})
    * @param unjudgeable non-null when no verdict can be formed for the leg at all
+   * @param hierarchies P8: the judge of the leg's Dijkstra transaction hierarchies; null when the
+   *     leg carries none
    */
-  private record Leg(LedgerValidator validator, int abstained, String unjudgeable) {}
+  private record Leg(
+      LedgerValidator validator,
+      int abstained,
+      String unjudgeable,
+      BlockHierarchyJudge hierarchies) {}
 
   /** The views a leg past an unfolded epoch transition is judged against (see {@link #openLeg}). */
   private static final class BoundaryViews {
@@ -1629,7 +1667,8 @@ public final class BlockValidator {
       List<ConwayBlockBody> bodies,
       List<Transaction> transactions,
       Rules rules,
-      GovState gov) {
+      GovState gov,
+      TxLevelProjection levels) {
     java.util.function.LongUnaryOperator epochs = epochOfSlot;
     OptionalLong held = stateEpoch();
     if (epochs == null || held.isEmpty() || held.getAsLong() < 0) {
@@ -1642,7 +1681,9 @@ public final class BlockValidator {
     }
     // What the leg touches. The withdrawal union is over every decoded transaction, as the account
     // pass builds it; the declared amounts, the votes and the declared treasury values are of the
-    // chain-valid transactions only, the ones those rules run on.
+    // chain-valid transactions only, the ones those rules run on. P8: a Dijkstra transaction
+    // hierarchy contributes every level (BlockHierarchyJudge#judgedTransactions), each counted as
+    // one transaction here.
     Set<Credential> withdrawing = new LinkedHashSet<>();
     Map<Credential, Long> declaredTotals = new LinkedHashMap<>();
     List<TickedLedgerView.VrfQuery> vrfQueries = new ArrayList<>();
@@ -1651,34 +1692,41 @@ public final class BlockValidator {
     int keyWithdrawals = 0;
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-        if (!bt.decoded()) {
-          continue;
-        }
-        Transaction tx = bt.tx();
-        boolean keyWithdrawal = false;
-        for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
-          Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
-          if (c == null) {
-            continue;
+        for (Transaction tx : BlockHierarchyJudge.judgedTransactions(bt, levels)) {
+          boolean keyWithdrawal = false;
+          for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
+            Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
+            if (c == null) {
+              continue;
+            }
+            withdrawing.add(c);
+            if (bt.valid()) {
+              declaredTotals.merge(c, Math.max(0L, w.coin()), BlockValidator::saturatingSum);
+              keyWithdrawal |= !c.isScript();
+            }
           }
-          withdrawing.add(c);
+          // P8: the account pass also names a Dijkstra level's direct-deposit accounts
+          // (LedgerValidator.openAccountsPass), so they are read with the same state. A decoded
+          // transaction carries none.
+          for (Transaction.DirectDeposit deposit : tx.directDeposits()) {
+            Credential c = Addresses.rewardAccountCredential(deposit.rewardAccount());
+            if (c != null) {
+              withdrawing.add(c);
+            }
+          }
+          for (Cert cert : tx.certificates().certs()) {
+            if (cert instanceof Cert.PoolRegister registration) {
+              vrfQueries.add(
+                  new TickedLedgerView.VrfQuery(
+                      HEX.formatHex(registration.vrfKeyHash()),
+                      HEX.formatHex(registration.poolId())));
+            }
+          }
           if (bt.valid()) {
-            declaredTotals.merge(c, Math.max(0L, w.coin()), BlockValidator::saturatingSum);
-            keyWithdrawal |= !c.isScript();
+            votes += tx.governance().votes().isEmpty() ? 0 : 1;
+            treasuryDeclared += tx.currentTreasuryValuePresent() ? 1 : 0;
+            keyWithdrawals += keyWithdrawal ? 1 : 0;
           }
-        }
-        for (Cert cert : tx.certificates().certs()) {
-          if (cert instanceof Cert.PoolRegister registration) {
-            vrfQueries.add(
-                new TickedLedgerView.VrfQuery(
-                    HEX.formatHex(registration.vrfKeyHash()),
-                    HEX.formatHex(registration.poolId())));
-          }
-        }
-        if (bt.valid()) {
-          votes += tx.governance().votes().isEmpty() ? 0 : 1;
-          treasuryDeclared += tx.currentTreasuryValuePresent() ? 1 : 0;
-          keyWithdrawals += keyWithdrawal ? 1 : 0;
         }
       }
     }
@@ -2052,7 +2100,8 @@ public final class BlockValidator {
     LedgerValidator validator = leg.validator();
     try {
       for (BranchBlock b : branch) {
-        for (String d : divergencesInAccountsPass(validator, b.body(), b.slot())) {
+        for (String d :
+            divergencesInAccountsPass(validator, leg.hierarchies(), b.body(), b.slot())) {
           all.add(where(b) + ": " + d);
         }
       }
@@ -2209,6 +2258,7 @@ public final class BlockValidator {
     int abstained = 0;
     String unjudgeable = null;
     LedgerValidator validator = null;
+    BlockHierarchyJudge hierarchies = null;
     try {
       for (int i = 0; i < legLength; i++) {
         BranchBlock b = branch.get(i);
@@ -2235,8 +2285,9 @@ public final class BlockValidator {
           }
           validator = leg.validator();
           abstained = leg.abstained();
+          hierarchies = leg.hierarchies();
         }
-        for (String d : divergencesInAccountsPass(validator, b.body(), b.slot())) {
+        for (String d : divergencesInAccountsPass(validator, hierarchies, b.body(), b.slot())) {
           phase1.add(where(b) + ": " + d);
         }
         if (timing != null) {
@@ -2274,17 +2325,6 @@ public final class BlockValidator {
   }
 
   /**
-   * The decoded transactions of {@code body}, in block order — the ones there is anything to
-   * validate about. See {@link #undecodableSkipped}.
-   */
-  private static List<Transaction> decodedTransactions(ConwayBlockBody body) {
-    return body.transactions().stream()
-        .filter(ConwayBlockBody.BlockTransaction::decoded)
-        .map(ConwayBlockBody.BlockTransaction::tx)
-        .toList();
-  }
-
-  /**
    * Whether {@code bt} is a transaction {@link ConwayBlockBody} contained because this era's
    * decoder refused it — in which case every check in this validator must SKIP it, loudly.
    *
@@ -2299,6 +2339,11 @@ public final class BlockValidator {
    * <p>Skipping here is not a licence to forge: the σ fold counts the same transaction into the
    * {@code SigmaFoldCensus}, which keeps {@code sigmaDependentStateReady()} false and leadership
    * vetoed for as long as the node runs.
+   *
+   * <p><b>Not a hierarchy (P8).</b> A Dijkstra {@code sub_transactions} hierarchy is kept as raw
+   * parts too, but the folds apply it level by level, so the phase-1 pass judges it by the Dijkstra
+   * rules ({@link BlockHierarchyJudge}) and never reaches this skip. The other passes (phase-2, the
+   * GOV-state monitor) still skip it: bean has no phase-2 evaluator for a hierarchy.
    */
   private static boolean undecodableSkipped(ConwayBlockBody.BlockTransaction bt, long slot) {
     if (bt.decoded()) {
@@ -2316,9 +2361,14 @@ public final class BlockValidator {
     return true;
   }
 
-  /** The per-transaction divergence loop, inside the block's reward-account pass. */
+  /**
+   * The per-transaction divergence loop, inside the block's reward-account pass.
+   *
+   * @param hierarchies P8: the leg's judge of Dijkstra transaction hierarchies, or null when the
+   *     leg carries none
+   */
   private List<String> divergencesInAccountsPass(
-      LedgerValidator validator, ConwayBlockBody body, long slot) {
+      LedgerValidator validator, BlockHierarchyJudge hierarchies, ConwayBlockBody body, long slot) {
     validator.beginBlock();
     // T2: verify every transaction's vkey witnesses in ONE parallel batch up front. Witness
     // verification is pure (a signature over the txid), independent of the sequential UTxO
@@ -2329,7 +2379,9 @@ public final class BlockValidator {
     List<Witnessing.TxWitnesses> witnessBatch = new ArrayList<>();
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (!bt.decoded()) {
-        continue; // no decoded transaction to witness-check — see #undecodableSkipped
+        // No decoded transaction to witness-check. A hierarchy's levels are witness-checked by its
+        // judge, level by level (P8) — see #undecodableSkipped.
+        continue;
       }
       witnessBatch.add(new Witnessing.TxWitnesses(bt.tx(), bt.witnessSet()));
     }
@@ -2343,11 +2395,23 @@ public final class BlockValidator {
       out.add("block: " + rejected.getMessage());
     }
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      if (hierarchies != null && hierarchies.claims(bt)) {
+        // P8: a Dijkstra transaction hierarchy is judged by the Dijkstra rules, and what it
+        // accepts is applied to the state the next transaction meets.
+        String refused = hierarchies.judge(bt, slot, validator);
+        if (refused != null) {
+          out.add(HEX.formatHex(bt.tx().txId()) + ": " + refused);
+        }
+        continue;
+      }
       if (undecodableSkipped(bt, slot)) {
         continue;
       }
       try {
         validator.applyBlockTransaction(bt, slot);
+        if (hierarchies != null) {
+          hierarchies.conwayAccepted(bt);
+        }
       } catch (ValidationException rejected) {
         out.add(HEX.formatHex(bt.tx().txId()) + ": " + rejected.getMessage());
       }

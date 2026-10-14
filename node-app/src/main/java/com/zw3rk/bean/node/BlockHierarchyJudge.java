@@ -1,0 +1,350 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.CertState;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RewardAccountView;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.ValidationException;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * P8: the block-path judge of a Dijkstra {@code sub_transactions} hierarchy (top-level body key
+ * 23), for one leg of {@link BlockValidator}.
+ *
+ * <p><b>Why it exists.</b> The Conway decoder refuses key 23, so {@link ConwayBlockBody} keeps such
+ * a transaction of a Dijkstra block as raw parts ({@code decoded() == false}) once the Dijkstra
+ * decoder has read it. {@link BlockValidator} skipped every such transaction on every pass, so a
+ * block whose hierarchy was unbalanced or unwitnessed raised no divergence and was adopted, while
+ * the armed {@link TxLevelProjection} folded every level of it into the UTxO. This judge runs the
+ * Dijkstra rules on it instead ({@link DijkstraLedgerValidator#validate}: every level's inputs and
+ * witnesses, native scripts, guards, aggregate value conservation, the parent's fee and
+ * collateral), so an enforcing validator refuses the block, and applies what it accepts to the
+ * leg's state so the next transaction is judged against it.
+ *
+ * <p><b>The rule.</b> BBODY applies LEDGERS to every transaction of the block and one failure fails
+ * the block; for a Dijkstra transaction LEDGER runs SUBLEDGERS over every sub-transaction and then
+ * UTXOW on the top transaction, whose UTXO judges conservation over the whole hierarchy
+ * (cardano-ledger {@code a8202cd7f3}: {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/
+ * Bbody.hs:344,363}, {@code Rules/Ledger.hs:401-414, 471-482}, {@code Rules/Utxo.hs:402-409},
+ * {@code UTxO.hs:90-117}; {@code cardano-ledger-conway-1.22.1.0}: {@code Dijkstra/Rules/
+ * Bbody.hs:342-345}, {@code Rules/Ledger.hs:416-425}, {@code Rules/Utxo.hs:280-285}, {@code
+ * UTxO.hs:60-113}). The owner's reference for the Dijkstra era, the Leios testnet's ledger {@code
+ * d93c6546}, has the same shape ({@code Rules/Ledger.hs:388-472}, {@code Rules/Utxo.hs:363}).
+ *
+ * <p><b>Decide and fold run one projection.</b> The levels applied here are {@link
+ * TxLevelProjection#levelsOf} of the projection the UTxO and σ folds use, so an accepted hierarchy
+ * leaves exactly the outputs, under each level's own id, that the folds create, and one that
+ * projection will not fold is judged but not applied, as the folds do not apply it ({@link
+ * #judge}).
+ *
+ * <p><b>The leg's state.</b> One judge per leg, built only for a leg that carries a hierarchy (a
+ * leg without one is judged exactly as before). It shares the leg's UTxO overlay and reward-account
+ * pass overlay with the leg's Conway {@link LedgerValidator}, so both see each other's spends,
+ * outputs, drains and registrations in block order. The certificate and governance state are held
+ * by the Conway validator privately, so this judge keeps a copy advanced the way that validator
+ * advances its own ({@link #conwayAccepted}, mirroring {@code
+ * LedgerValidator#recordCertificateEffects} and {@code #recordGovernanceEffects}), judges each
+ * hierarchy against it, and hands the result back to the Conway validator once a hierarchy is
+ * accepted.
+ *
+ * <p><b>A chain-invalid hierarchy</b> ({@code is_valid = false}) consumes the parent's collateral
+ * only. It is judged by the same {@link DijkstraLedgerValidator#validate}, against a scratch
+ * account overlay so that it drains nothing in the pass, and its collateral is judged whatever its
+ * redeemers (see {@link #judge}). That validator has no is_valid parameter, so its ENTITIES rules
+ * (the withdrawal amounts and accounts, the direct-deposit accounts) and the batch reference-script
+ * cap, which LEDGER runs only for a valid transaction ({@code a8202cd7f3} {@code
+ * Dijkstra/Rules/Ledger.hs:419-466}, ENTITIES at {@code :431}; {@code d93c6546} alike), also bind
+ * on that arm here. That is stricter than the network on the invalid arm, which the P8 report
+ * lists.
+ */
+final class BlockHierarchyJudge {
+
+  private static final System.Logger LOG = System.getLogger(BlockHierarchyJudge.class.getName());
+
+  private final TxLevelProjection levels;
+  private final Map<Transaction.Input, UtxoEntry> view;
+  private final ProtocolParams params;
+  private final int networkId;
+  private final RewardAccountView accounts;
+  private final RewardAccountView.Overlay accountsPass;
+  private final LedgerValidator.PoolVrfKeyHashSource vrf;
+  private final boolean certStateRequired;
+  private final boolean govStateRequired;
+
+  /** The leg's certificate state as the Conway validator holds it: base, then accepted effects. */
+  private CertState certState;
+
+  /** The leg's governance state, likewise. */
+  private GovState govState;
+
+  /**
+   * @param view the leg's UTxO overlay, the very map the leg's Conway validator spends from
+   * @param accounts the reward-account view the leg's Conway validator was wired with
+   * @param accountsPass the pass overlay pinned into the leg's Conway validator, or null
+   * @param certState the certificate state the leg's Conway validator was wired with, or null
+   * @param govState the governance state the leg's Conway validator was wired with, or null
+   */
+  BlockHierarchyJudge(
+      TxLevelProjection levels,
+      Map<Transaction.Input, UtxoEntry> view,
+      ProtocolParams params,
+      int networkId,
+      RewardAccountView accounts,
+      RewardAccountView.Overlay accountsPass,
+      LedgerValidator.PoolVrfKeyHashSource vrf,
+      boolean certStateRequired,
+      boolean govStateRequired,
+      CertState certState,
+      GovState govState) {
+    this.levels = levels;
+    this.view = view;
+    this.params = params;
+    this.networkId = networkId;
+    this.accounts = accounts;
+    this.accountsPass = accountsPass;
+    this.vrf = vrf;
+    this.certStateRequired = certStateRequired;
+    this.govStateRequired = govStateRequired;
+    this.certState = certState;
+    this.govState = govState;
+  }
+
+  /** Whether {@code bt} is a hierarchy of {@code levels}: kept as raw parts and carrying key 23. */
+  static boolean isHierarchy(ConwayBlockBody.BlockTransaction bt, TxLevelProjection levels) {
+    return !bt.decoded() && levels.isHierarchy(bt.bodyBytes());
+  }
+
+  /** Whether any transaction of {@code bodies} is a hierarchy of {@code levels}. */
+  static boolean anyHierarchy(List<ConwayBlockBody> bodies, TxLevelProjection levels) {
+    for (ConwayBlockBody body : bodies) {
+      for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+        if (isHierarchy(bt, levels)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * What a leg's credential unions (reward accounts, certificate state) must name for {@code bt}:
+   * the transaction itself when it decoded, the Conway projection of every level when it is a
+   * hierarchy ({@link DijkstraLedgerValidator#levelProjections}, exactly what validation reads),
+   * and nothing for any other transaction kept as raw parts, which no rule here judges. A hierarchy
+   * that does not decode names nothing: {@link #judge} refuses it.
+   */
+  static List<Transaction> judgedTransactions(
+      ConwayBlockBody.BlockTransaction bt, TxLevelProjection levels) {
+    if (bt.decoded()) {
+      return List.of(bt.tx());
+    }
+    if (!levels.isHierarchy(bt.bodyBytes())) {
+      return List.of();
+    }
+    try {
+      return DijkstraLedgerValidator.levelProjections(decode(bt));
+    } catch (RuntimeException undecodable) {
+      return List.of();
+    }
+  }
+
+  /** Whether this judge decides {@code bt}. */
+  boolean claims(ConwayBlockBody.BlockTransaction bt) {
+    return isHierarchy(bt, levels);
+  }
+
+  /**
+   * The leg's Conway validator accepted {@code bt}: advance the certificate and governance state as
+   * it advanced its own. A chain-invalid transaction changes neither (it reaches neither CERTS nor
+   * GOV).
+   */
+  void conwayAccepted(ConwayBlockBody.BlockTransaction bt) {
+    if (bt.valid()) {
+      record(bt.tx());
+    }
+  }
+
+  /**
+   * Judge the hierarchy {@code bt} at {@code slot}. When it is accepted its levels are applied to
+   * the leg's UTxO overlay (and, through the validator, its account effects to the pass overlay),
+   * and the certificate and governance state it leaves are handed to {@code conway}.
+   *
+   * <p>A hierarchy the folds' projection will not fold ({@link TxLevelProjection#levelsOf} refuses
+   * it: today a sub level carrying certificates or governance, which batch b200 is to fold) is
+   * judged all the same, against a scratch account overlay, and is not applied: the UTxO and σ
+   * folds skip it whole and the σ-fold census counts it, as before. It is not refused for that
+   * alone, because the ledger the Dijkstra era follows applies it.
+   *
+   * @return null when accepted, else why it is refused; a refused hierarchy changes nothing
+   */
+  String judge(ConwayBlockBody.BlockTransaction bt, long slot, LedgerValidator conway) {
+    // The levels the folds will apply, first, so that a hierarchy they will not fold records
+    // nothing in the pass overlay while it is judged.
+    List<TxLevelProjection.TxLevel> hierarchy;
+    RuntimeException unfoldable = null;
+    try {
+      hierarchy = levels.levelsOf(bt.bodyBytes());
+    } catch (RuntimeException refused) {
+      hierarchy = null;
+      unfoldable = refused;
+    }
+    try {
+      DijkstraTx.DecodedTransaction decoded = decode(bt);
+      validatorFor(bt.valid() && hierarchy != null).validate(decoded, slot);
+      if (!bt.valid()) {
+        // The invalid arm consumes the parent's collateral and creates its collateral return, so
+        // the collateral is judged whatever the redeemers, as LedgerValidator#applyInvalid judges
+        // a chain-invalid transaction's. Upstream takes a chain-invalid transaction only when a
+        // script fails (ValidationTagMismatch PassedUnexpectedly: a8202cd7f3
+        // Alonzo/Rules/Utxos.hs:229-238; 1.22.1.0 :273), so only with redeemers, where it judges
+        // the collateral too (validateBatchCollateral, Dijkstra/Rules/Utxo.hs:297-315).
+        new LedgerValidator(view, params, networkId)
+            .requireCollateralRules(DijkstraLedgerValidator.conwayProjection(decoded));
+      }
+    } catch (ValidationException refused) {
+      return refused.getMessage();
+    } catch (RuntimeException unjudged) {
+      // Not a rule verdict (a decode or state-coverage failure): nothing was judged, and an
+      // enforcing caller must not take a block it could not check.
+      return "NOT JUDGED: the Dijkstra transaction hierarchy could not be judged: " + unjudged;
+    }
+    if (hierarchy == null) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "⚠ slot "
+              + slot
+              + ": transaction hierarchy "
+              + HexFormat.of().formatHex(bt.tx().txId())
+              + " passes phase-1 but bean does not fold it ("
+              + unfoldable.getMessage()
+              + "): the UTxO and σ folds skip it whole and the σ-fold census counts it");
+      return null;
+    }
+    apply(hierarchy, bt.valid());
+    if (bt.valid()) {
+      for (TxLevelProjection.TxLevel level : hierarchy) {
+        record(level.tx());
+      }
+      if (certState != null) {
+        conway.setCertState(certState);
+      }
+      if (govState != null) {
+        conway.setGovState(govState);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * A validator over the leg's state. {@code applied}: the hierarchy's account effects go to the
+   * pass overlay; otherwise (chain-invalid, which drains nothing, or not folded) to a scratch one.
+   */
+  private DijkstraLedgerValidator validatorFor(boolean applied) {
+    DijkstraLedgerValidator validator =
+        new DijkstraLedgerValidator(
+            input -> Optional.ofNullable(view.get(input)), params, networkId);
+    validator.setCertState(certState);
+    validator.setGovState(govState);
+    validator.setPoolVrfKeyHashSource(vrf);
+    if (certStateRequired) {
+      validator.requireCertState();
+    }
+    if (govStateRequired) {
+      validator.requireGovState();
+    }
+    if (accountsPass != null) {
+      validator.pinAccounts(applied ? accountsPass : new RewardAccountView.Overlay(accountsPass));
+    } else {
+      validator.setRewardAccounts(accounts);
+    }
+    return validator;
+  }
+
+  /**
+   * Apply accepted levels to the leg's UTxO overlay as the UTxO fold does ({@code
+   * UtxoBlockDiff.applyLevels}): valid, every level spends its inputs and creates its outputs under
+   * its own id; invalid, the parent's collateral is consumed and its collateral return created at
+   * the index after its outputs.
+   */
+  private void apply(List<TxLevelProjection.TxLevel> hierarchy, boolean valid) {
+    if (valid) {
+      for (TxLevelProjection.TxLevel level : hierarchy) {
+        for (Transaction.Input input : level.tx().inputs()) {
+          view.remove(input);
+        }
+        List<Transaction.Output> outputs = level.tx().outputs();
+        for (int i = 0; i < outputs.size(); i++) {
+          view.put(new Transaction.Input(level.txId(), i), LedgerValidator.entryOf(outputs.get(i)));
+        }
+      }
+      return;
+    }
+    TxLevelProjection.TxLevel parent = hierarchy.get(hierarchy.size() - 1);
+    Transaction.Collateral collateral = parent.tx().collateral();
+    if (collateral == null || collateral.isEmpty()) {
+      return;
+    }
+    for (Transaction.Input input : collateral.inputs()) {
+      view.remove(input);
+    }
+    if (collateral.returnOutput() != null) {
+      view.put(
+          new Transaction.Input(parent.txId(), parent.tx().outputs().size()),
+          LedgerValidator.entryOf(collateral.returnOutput()));
+    }
+  }
+
+  /** A transaction's CERTS and GOV effects, as {@code LedgerValidator} records them. */
+  private void record(Transaction tx) {
+    if (certState != null && params != null && !tx.certificates().isEmpty()) {
+      certState =
+          certState.applyCertificates(
+              tx.certificates(), params.keyDeposit(), params.poolDeposit(), 0L);
+    }
+    if (govState != null && !tx.governance().isEmpty()) {
+      govState = govState.applyTx(tx.txId(), tx.governance());
+    }
+  }
+
+  /** The transaction as the Dijkstra decoder reads it: {@code [body, witness_set, aux / nil]}. */
+  private static DijkstraTx.DecodedTransaction decode(ConwayBlockBody.BlockTransaction bt) {
+    CborWriter tx =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeEncoded(bt.bodyBytes())
+            .writeEncoded(bt.witnessBytes());
+    if (bt.auxBytes() == null) {
+      tx.writeNull();
+    } else {
+      tx.writeEncoded(bt.auxBytes());
+    }
+    return DijkstraTx.decodeTransaction(tx.toByteArray());
+  }
+}
