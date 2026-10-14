@@ -64,6 +64,19 @@ final class StorageStage {
 
   private StorageStage() {}
 
+  /**
+   * LF1: whether a snapshot-less (from-genesis) boot arms the full-validation mempool. Its own
+   * condition, no longer the Leios wire alone: that coupling would leave every devnet without
+   * {@code --leios} (whose wire is {@code NONE}) on a witness-only mempool, admitting transactions
+   * no ledger rule checked — the stock node checks every one ({@code validateNewTransaction},
+   * {@code Mempool/Impl/Common.hs:363-364} at {@code release-ouroboros-consensus-3.0.1.0}). A node
+   * without {@code --leios} always arms it; a {@code --leios} node keeps today's rule (armed unless
+   * its wire is {@code NONE}), so no Leios run changes.
+   */
+  static boolean armsFromGenesisMempool(NodeConfig cfg) {
+    return !cfg.leios() || cfg.leiosWire() != NodeConfig.LeiosWire.NONE;
+  }
+
   /** The context this stage hands to the stages after it. */
   record BootStorage(
       PendingHeaderBuffer announceBuffer,
@@ -263,10 +276,9 @@ final class StorageStage {
               bootConfig.vrfKeyBinding());
       blockValidator = v.blockValidator();
       headerMonitor = v.headerMonitor();
-    } else if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE
-        && snapshotUtxo != null
-        && shelleyGenesis.isPresent()) {
-      // WP6 — the snapshot-less from-genesis Leios path: arm full Conway/Dijkstra phase-1
+    } else if (armsFromGenesisMempool(cfg) && snapshotUtxo != null && shelleyGenesis.isPresent()) {
+      // WP6 — the snapshot-less from-genesis path (any devnet since LF1; see
+      // armsFromGenesisMempool): arm full Conway/Dijkstra phase-1
       // validation from the GENESIS-seeded pparams + the live folded UTxO view, mirroring the
       // snapshot path above. Without this the mempool stays relaxed forever and the EB producer
       // refuses to forge (LeiosProducerNotifier gates on isFullValidationEnabled). The pparams are
@@ -287,8 +299,9 @@ final class StorageStage {
       // DUAL STATE (RB + EB-tx) — the same authoritative state the fold produces, not the bare RB
       // tip. A mempool tx spending an EB-produced output is admitted; one double-spending an
       // EB-consumed input is rejected (pinned by Regression_leios_mempool_dual_state_admission).
-      // Off-Leios (leiosWire == NONE) this branch is not taken and the snapshot path arms the plain
-      // tip view — unchanged. The live dual-state realization is the multi-fork sink's published
+      // Off-Leios the fold publishes the plain tip view, so the same arm validates against it. The
+      // snapshot path arms the plain tip view — unchanged. The live dual-state realization is the
+      // multi-fork sink's published
       // view (§6.3), not the D2 LeiosDualLedgerState unit, which stays the tested-only seam.
       if (armFromGenesisMempool(
           mempool,
