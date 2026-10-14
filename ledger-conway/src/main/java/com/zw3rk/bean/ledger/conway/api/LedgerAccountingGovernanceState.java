@@ -880,8 +880,18 @@ final class LedgerAccountingGovernanceState {
       } else if (action instanceof GovAction.UpdateCommittee update) {
         present = true;
         update.removed().forEach(members::remove);
+        // Q18: ENACT changes only the term of a member it adds (Map.union membersToAdd, cardano-
+        // ledger a8202cd7f3 Conway/Rules/Enact.hs:108-111, :118-131). The hot key or resignation
+        // of a member already seated is the VState's, kept for every member of the new committee
+        // (Map.intersection, Conway/Rules/Epoch.hs:347, :423-427). It used to be dropped here, so
+        // the member's later votes no longer counted.
         for (Governance.CommitteeMember added : update.added()) {
-          members.put(added.coldCredential(), new Member(Optional.empty(), added.epoch(), false));
+          Member seated = members.get(added.coldCredential());
+          members.put(
+              added.coldCredential(),
+              seated == null
+                  ? new Member(Optional.empty(), added.epoch(), false)
+                  : new Member(seated.hot(), added.epoch(), seated.resigned()));
         }
         threshold = new Ratio(update.quorum().numerator(), update.quorum().denominator());
       }
