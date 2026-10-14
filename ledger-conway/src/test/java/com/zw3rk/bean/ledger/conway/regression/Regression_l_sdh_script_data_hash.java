@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
@@ -103,8 +104,28 @@ final class Regression_l_sdh_script_data_hash {
       CostModels costModels) {
 
     ConwayTx.DecodedTransaction decoded() {
-      return ConwayTx.decodeTransaction(cbor);
+      return decodeAt(cbor, protocolMajor);
     }
+  }
+
+  /**
+   * The transaction with its witness set read at its own protocol major. The envelope and the body
+   * are read as {@link ConwayTx#decodeTransaction(byte[])} reads them. A Babbage witness set may
+   * hold a field the Conway reader refuses: the protocol-8 preprod transaction {@code a4ad2ec0…} of
+   * the fixture carries an empty Plutus V2 script list, legal below decoder version 9 ({@code
+   * scriptDecoder}, {@code Alonzo/TxWits.hs:756-764} at {@code a8202cd7f3}) and refused from it
+   * ({@code scriptDecoderV9}, {@code :744-754}).
+   */
+  private static ConwayTx.DecodedTransaction decodeAt(byte[] cbor, int protocolMajor) {
+    TxEnvelope.Parts parts = TxEnvelope.read(cbor);
+    return new ConwayTx.DecodedTransaction(
+        ConwayTx.decodeBody(
+            parts.body(), false, ConwayTx.BodyLevel.TOP_LEVEL, TxEnvelope.DIJKSTRA_DECODER_VERSION),
+        ConwayTx.decodeWitnessSet(parts.witnessSet(), protocolMajor),
+        parts.body(),
+        parts.witnessSet(),
+        parts.auxiliaryData(),
+        parts.valid());
   }
 
   private static List<RealTx> realTxs() throws IOException {
@@ -125,7 +146,7 @@ final class Regression_l_sdh_script_data_hash {
   private static RealTx parse(String line) {
     String[] f = line.split("\t", -1);
     byte[] cbor = HEX.parseHex(f[3]);
-    ConwayTx.DecodedTransaction d = ConwayTx.decodeTransaction(cbor);
+    ConwayTx.DecodedTransaction d = decodeAt(cbor, Integer.parseInt(f[2]));
     Map<String, Language> supplied = new HashMap<>();
     for (List<WitnessSet.PlutusScript> scripts :
         List.of(
