@@ -45,13 +45,13 @@ import org.junit.jupiter.api.io.TempDir;
  * closure. That is the class contract, stated in its own javadoc: "a rejection publishes no partial
  * overlay or handle".
  *
- * <p><b>The specific hole this pins.</b> There are two refusal sites in {@code apply}, and only one
- * of them is {@code validator.validate}. The second is {@code
- * DijkstraLedgerValidator.conwayLevels}, which runs {@code requireNoUnadjudicatedSubLevelEffects} —
- * a guard reached from {@code conwayLevels} and from nowhere else. {@code validate} walks the sub
- * levels too, but only for {@code requireNoUncheckedWithdrawals}; it never runs the
- * certificates/governance guard. So a hierarchy whose parent is entirely valid but whose SUB level
- * carries body key 4 (or 19/20) passes validation in full and is refused at the level projection.
+ * <p><b>The specific hole this pins.</b> There are two refusal sites in {@code apply}: {@code
+ * validator.validate} and {@code DijkstraLedgerValidator.conwayLevels}, which runs {@code
+ * requireNoUnadjudicatedSubLevelEffects} for a {@code prototype-2026w35} hierarchy (the process
+ * default this test runs under). Since X42 {@code validate} makes the same refusal first, and since
+ * T15 a {@code prototype-2026w36} sub level's certificates and governance are folded rather than
+ * refused; before X42 a w35 hierarchy whose parent was entirely valid but whose SUB level carried
+ * body key 4 (or 19/20) passed validation in full and was refused at the level projection.
  *
  * <p>Between those two points sat the overlay fold. {@code certState.applyCertificates} and {@code
  * govState.applyTx} ran on the parent's own certificates and proposals BEFORE {@code conwayLevels}
