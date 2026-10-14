@@ -859,11 +859,23 @@ public final class LeiosProducerService {
       List<byte[]> committeeKeys,
       List<LocalPool> localPools,
       long sourceEpoch,
+      long firstEpoch,
       long generation) {
+
+    /**
+     * The epochs this committee CONTENT is valid for run from {@code firstEpoch} (the epoch it was
+     * first installed for) to {@code sourceEpoch} (the epoch it was last re-derived for). A
+     * byte-identical re-derivation relabels {@code sourceEpoch} and keeps {@code firstEpoch}, so a
+     * certificate for a parent of an earlier epoch in that range still verifies at a peer.
+     */
+    boolean validForEpoch(long epoch) {
+      return firstEpoch <= epoch && epoch <= sourceEpoch;
+    }
 
     /** The same committee, stamped with the generation {@link #refreshCommittee} installs it as. */
     CommitteeState withGeneration(long generation) {
-      return new CommitteeState(committee, committeeKeys, localPools, sourceEpoch, generation);
+      return new CommitteeState(
+          committee, committeeKeys, localPools, sourceEpoch, firstEpoch, generation);
     }
 
     /**
@@ -873,7 +885,8 @@ public final class LeiosProducerService {
      * on it would keep {@link #certifyFor} and the vote cast refusing every slot in the new epoch.
      */
     CommitteeState withSourceEpoch(long sourceEpoch) {
-      return new CommitteeState(committee, committeeKeys, localPools, sourceEpoch, generation);
+      return new CommitteeState(
+          committee, committeeKeys, localPools, sourceEpoch, firstEpoch, generation);
     }
 
     /**
@@ -1687,7 +1700,12 @@ public final class LeiosProducerService {
     // only place that knows what the predecessor was.
     return Optional.of(
         new CommitteeState(
-            committee, List.copyOf(committeeKeys), List.copyOf(locals), sourceEpoch, 0L));
+            committee,
+            List.copyOf(committeeKeys),
+            List.copyOf(locals),
+            sourceEpoch,
+            sourceEpoch,
+            0L));
   }
 
   /**
@@ -3015,7 +3033,8 @@ public final class LeiosProducerService {
    * [signers_bitfield, aggregate]} cert iff (a) the parent IS an announcing RB we observed, (b)
    * {@code slot − parentSlot > } {@link LeiosParams#minCertificationGap()}, (c) the announced EB's
    * closure is held, (d) the τ-weight cert is assembled <b>under the committee generation in
-   * force</b>, and (e) that committee was derived <b>for the epoch {@code slot} falls in</b>; else
+   * force</b>, and (e) that committee was derived <b>for the epoch {@code parentSlot} (the
+   * announcing parent) falls in</b>, the committee a peer verifying the certificate uses; else
    * empty (⇒ a nil cert slot, a plain RB).
    *
    * <p><b>(e) is THE INVARIANT</b> (see {@link CommitteeState}), and it is what the generation
@@ -3070,8 +3089,13 @@ public final class LeiosProducerService {
     try {
       CommitteeState inForce = committeeState;
       long generation = inForce.generation();
-      // THE INVARIANT: the committee may only speak for slots inside the epoch it was derived for.
-      epochOk = inForce.sourceEpoch() == slotToEpoch.applyAsLong(slot);
+      // THE INVARIANT, certify side: peers verify a CertRB against the committee of the ANNOUNCING
+      // PARENT's epoch (LeiosLedgerCertVerifier.verify; prototype Forker.applyBlock reads the
+      // committee of the parent ledger state), so that is the epoch the committee must be for —
+      // not the epoch of the certifying slot, which differs at the first slot after a boundary.
+      // A relabelled identical committee keeps verifying for the earlier epochs it was installed
+      // for, so the test is the committee's validity RANGE, not its latest label alone.
+      epochOk = inForce.validForEpoch(slotToEpoch.applyAsLong(parentSlot));
       RbContext ctx = byRbHash.get(java.util.HexFormat.of().formatHex(parentHash));
       announcer = ctx != null;
       // The gap is a compiled constant under prototype-2026w35 and a GOVERNED quantity from
@@ -3120,8 +3144,8 @@ public final class LeiosProducerService {
         reason =
             "committee-epoch="
                 + inForce.sourceEpoch()
-                + "!=slot-epoch="
-                + slotToEpoch.applyAsLong(slot);
+                + "!=parent-epoch="
+                + slotToEpoch.applyAsLong(parentSlot);
         result = Optional.empty();
       } else {
         reason = "EMBED";

@@ -195,10 +195,10 @@ final class Regression_leios_committee_epoch_binding {
     long nextEpochSlot = LAST_SLOT_OF_EPOCH_0 + 1; // 86_400 — gap 20 > 10, but epoch 1
     assertEquals(EPOCH_1, EPOCHS.epochOf(nextEpochSlot), "fixture: the leader slot is in epoch 1");
     assertTrue(
-        svc.certifyFor(nextEpochSlot, rbX, announceSlot).isEmpty(),
-        "the committee in force was derived for epoch 0, so its seat table is not the one a peer"
-            + " validating an epoch-1 block uses — embedding this certificate forges a block every"
-            + " peer rejects, and the refresher's 15-second poll leaves that window wide open");
+        svc.certifyFor(nextEpochSlot, rbX, announceSlot).isPresent(),
+        "peers verify a CertRB against the committee of the ANNOUNCING PARENT's epoch (0), which is"
+            + " the committee in force (LeiosLedgerCertVerifier.verify; prototype cbd10033"
+            + " Forker.applyBlock), so the certificate is valid at the first slot of epoch 1");
 
     assertTrue(
         svc.contextFor(rbX).hasCertificate(),
@@ -220,8 +220,8 @@ final class Regression_leios_committee_epoch_binding {
    * passes; the epoch-0 producer must stay silent.
    *
    * <p>Why this matters as much as certification: a vote names its seat by index alone. Seats are
-   * ordered by descending stake and stake moves at every boundary, so a vote cast under the previous
-   * epoch's table resolves, at a peer on the current one, to a different pool's key.
+   * ordered by descending stake and stake moves at every boundary, so a vote cast under the
+   * previous epoch's table resolves, at a peer on the current one, to a different pool's key.
    */
   @Test
   @DisplayName("(-) a vote must not be cast under a committee derived for a different epoch")
@@ -278,7 +278,8 @@ final class Regression_leios_committee_epoch_binding {
    * must NOT produce a second vote.
    */
   @Test
-  @DisplayName("(+) an identical committee re-derived for a new epoch relabels, and keeps everything")
+  @DisplayName(
+      "(+) an identical committee re-derived for a new epoch relabels, and keeps everything")
   void anIdenticalCommitteeReDerivedForANewEpochKeepsItsState() {
     LeiosProducerService svc = serviceForEpoch(EPOCH_0);
     List<DemoLeiosNotify.Vote> diffused = new CopyOnWriteArrayList<>();
