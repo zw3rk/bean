@@ -136,6 +136,12 @@ final class LeiosNotifyTestnetIT {
           case DemoLeiosNotify.RequestNext ignored -> {
             /* consumer-only message; ignore if echoed */
           }
+          case DemoLeiosNotify.Quit ignored -> {
+            /* rc-2026w41 only; the W36 decoder used here never yields it */
+          }
+          case DemoLeiosNotify.Canceled ignored -> {
+            /* rc-2026w41 only; the W36 decoder used here never yields it */
+          }
         }
       }
       System.out.printf(
