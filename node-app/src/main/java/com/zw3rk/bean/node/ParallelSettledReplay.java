@@ -106,9 +106,10 @@ public final class ParallelSettledReplay {
    *
    * <p>Reads the local {@link ChainDb} in contiguous block-number order ({@link ChainDb#next} then
    * {@link ChainDb#atNumber}) into bounded batches; decodes each batch in parallel; applies each batch
-   * serially in chain order via {@link BlockSink#applyDecoded}. Blocks at or below {@code resumeFrom}'s
-   * slot are skipped without decoding (an older snapshot's residue below the current base is not
-   * re-folded), exactly as the serial driver does.
+   * serially in chain order via {@link BlockSink#applyDecoded}. Blocks up to and including {@code
+   * resumeFrom} in chain order are skipped without decoding (an older snapshot's residue below the
+   * current base is not re-folded), with the serial driver's filter ({@link
+   * SettledSinkReplay#aboveResume}).
    *
    * @param chainDb the durable chain store (settled ImmutableDb + the — at boot, empty or reloaded —
    *     volatile fragment)
@@ -141,12 +142,16 @@ public final class ParallelSettledReplay {
     try {
       List<StoredBlock> batch = new ArrayList<>(BATCH_BLOCKS);
       Optional<StoredBlock> cursor = SettledSinkReplay.readOrStop(() -> chainDb.next(null), -1L);
+      boolean metResume = false; // the walk has passed resumeFrom itself
       while (cursor.isPresent()) {
         StoredBlock b = cursor.get();
-        // next(null) yields the oldest block we hold; walk forward by contiguous block number to the
-        // chain-store tip. Below-resumeFrom blocks are counted for the walk but never decoded/applied
-        // (an older snapshot's residue), matching SettledSinkReplay.
-        if (b.slotNo() > resumeFrom.slot()) {
+        // next(null) yields the oldest block we hold; walk forward by contiguous block number to
+        // the chain-store tip. Blocks up to and including resumeFrom are counted for the walk but
+        // never decoded/applied (an older snapshot's residue), with SettledSinkReplay's filter: an
+        // EBB's same-slot successor is above an EBB resume point.
+        boolean above = SettledSinkReplay.aboveResume(b, resumeFrom, metResume);
+        metResume = metResume || SettledSinkReplay.isResumePoint(b, resumeFrom);
+        if (above) {
           if (!announced) {
             LOG.log(
                 System.Logger.Level.INFO,

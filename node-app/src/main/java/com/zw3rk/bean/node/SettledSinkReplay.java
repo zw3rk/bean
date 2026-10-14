@@ -24,6 +24,7 @@ import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import com.zw3rk.bean.storage.StorageException;
+import java.util.Arrays;
 import java.util.Optional;
 
 /**
@@ -106,8 +107,9 @@ public final class SettledSinkReplay {
    * <p>Iterates by contiguous block number across the settled + volatile stores ({@link
    * ChainDb#next} then {@link ChainDb#atNumber}), one read per block — a pure read of the trusted
    * local store; the live follow has not started, so no concurrent writer touches the sink. Blocks
-   * at or below {@code resumeFrom}'s slot are skipped without decoding them (an older snapshot's
-   * residue below the current base is not re-folded).
+   * up to and including {@code resumeFrom} in chain order are skipped without decoding them (an
+   * older snapshot's residue below the current base is not re-folded); see {@link #aboveResume} for
+   * the one block at {@code resumeFrom}'s slot that is folded.
    *
    * @param chainDb the durable chain store (settled {@link com.zw3rk.bean.storage.ImmutableDb}
    *     + the — at boot, empty — volatile fragment)
@@ -153,9 +155,12 @@ public final class SettledSinkReplay {
     // #78 nonce checkpoint keys off) and the follow re-follows the last-k tail. Either way we fold
     // exactly what is on local disk — never re-fetching it from the network.
     Optional<StoredBlock> cursor = readOrStop(() -> chainDb.next(null), -1L);
+    boolean metResume = false; // the walk has passed resumeFrom itself
     while (cursor.isPresent()) {
       StoredBlock b = cursor.get();
-      if (b.slotNo() > resumeFrom.slot()) {
+      boolean above = aboveResume(b, resumeFrom, metResume);
+      metResume = metResume || isResumePoint(b, resumeFrom);
+      if (above) {
         if (!announced) {
           LOG.log(
               System.Logger.Level.INFO,
@@ -206,6 +211,31 @@ public final class SettledSinkReplay {
               sink.appliedPoint().map(p -> Long.toString(p.slot())).orElse("<tip>")));
     }
     return folded;
+  }
+
+  /**
+   * Whether {@code b}, met while walking the store in chain order, lies strictly above {@code
+   * resumeFrom}. {@code metResume} says the walk has already passed {@code resumeFrom} itself.
+   *
+   * <p>A higher slot is above. So is any block after {@code resumeFrom} in the store, even at the
+   * same slot: a Byron epoch-boundary block and the main block after it share one slot (the (EBB,
+   * main) transition alone may reuse it, ouroboros-consensus
+   * Byron/Ledger/HeaderValidation.hs:48-52), and the chain rule folds that main block as the
+   * transition after the boundary block (cardano-ledger a8202cd7f3
+   * eras/byron/chain/executable-spec/src/Byron/Spec/Chain/STS/Rule/Chain.hs:137-167; the same at
+   * cardano-ledger-conway-1.22.1.0). A slot test alone dropped it when resuming from the EBB. A
+   * resume point the store does not hold (an unstored snapshot base, origin) is never met, and
+   * blocks at or below its slot stay skipped as before.
+   *
+   * <p>Package-private: {@link ParallelSettledReplay} applies the same filter.
+   */
+  static boolean aboveResume(StoredBlock b, LedgerPoint resumeFrom, boolean metResume) {
+    return metResume || b.slotNo() > resumeFrom.slot();
+  }
+
+  /** Whether {@code b} is {@code resumeFrom} itself: the same slot and header hash. */
+  static boolean isResumePoint(StoredBlock b, LedgerPoint resumeFrom) {
+    return b.slotNo() == resumeFrom.slot() && Arrays.equals(b.hash(), resumeFrom.hash());
   }
 
   /**
