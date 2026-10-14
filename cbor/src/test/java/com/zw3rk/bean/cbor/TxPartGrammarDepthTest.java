@@ -237,7 +237,8 @@ final class TxPartGrammarDepthTest {
         Arguments.of(
             "proposal gov action body",
             Part.BODY,
-            "a1" + "14" + "81" + "84" + COIN + ADDR + "8206" + deep + anchor),
+            // [2, withdrawals, null]: the deep item where a treasury action holds its withdrawals
+            "a1" + "14" + "81" + "84" + COIN + ADDR + "8302" + deep + "f6" + anchor),
         Arguments.of(
             "redeemer data",
             Part.WITNESS_SET,
