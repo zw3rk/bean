@@ -188,8 +188,16 @@ final class BootConfigStage {
     // REQUIRED Leios parameters to it that w35 does not have. An explicit
     // -Dcardano.bean.leios.prototype outranks it, for the interval where a node must speak one
     // generation while the config still says the other.
+    //
+    // LF2 (gate G4): only a process that runs the Dijkstra era (--leios) reads it. Without the flag
+    // nothing is taken from it: the Leios parameters are W35's compiled ones either way, and the
+    // reference-script caps stay Conway's constants (200 KiB per transaction, 1 MiB per block;
+    // Conway/PParams.hs:982-983 at cardano-ledger a8202cd7f3, :980-981 at
+    // cardano-ledger-conway-1.22.1.0), never the Dijkstra genesis's update keys 34 and 35.
     Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis =
-        com.zw3rk.bean.node.genesis.DijkstraGenesis.readSibling(shelleyGenesisFile);
+        cfg.leios()
+            ? com.zw3rk.bean.node.genesis.DijkstraGenesis.readSibling(shelleyGenesisFile)
+            : Optional.empty();
     // LF2 (step 5, gate G4): the generation, the BLS round trip and the Dijkstra level projection
     // are armed only in a process that runs the Dijkstra era (--leios). Without it nothing is
     // armed: every reader of LeiosPrototype.active() falls back to W35, the Conway rules (LF1
