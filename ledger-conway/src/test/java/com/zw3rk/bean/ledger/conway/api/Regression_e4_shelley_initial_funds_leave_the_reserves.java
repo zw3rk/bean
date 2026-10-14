@@ -381,7 +381,7 @@ final class Regression_e4_shelley_initial_funds_leave_the_reserves {
         new CborReader(
             MemorySegment.ofArray(
                 LedgerAccountingCheckpointCodec.unwrap(provider.checkpoint()).payload()));
-    assertEquals(20L, payload.readArrayHeader());
+    assertEquals(21L, payload.readArrayHeader());
     for (int index = 0; index < 13; index++) {
       payload.skipValue();
     }

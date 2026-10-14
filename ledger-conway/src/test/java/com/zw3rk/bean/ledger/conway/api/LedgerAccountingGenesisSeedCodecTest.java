@@ -651,7 +651,7 @@ final class LedgerAccountingGenesisSeedCodecTest {
     LedgerAccountingCheckpointCodec.Decoded decoded =
         LedgerAccountingCheckpointCodec.unwrap(providerCheckpoint);
     CborReader payload = new CborReader(MemorySegment.ofArray(decoded.payload()));
-    assertEquals(20L, payload.readArrayHeader());
+    assertEquals(21L, payload.readArrayHeader());
     for (int index = 0; index < 16; index++) {
       payload.skipValue();
     }

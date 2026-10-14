@@ -148,7 +148,7 @@ final class EnactedUpdateFold {
     LedgerAccountingCheckpointCodec.Decoded decoded =
         LedgerAccountingCheckpointCodec.unwrap(provider.checkpoint());
     CborReader payload = new CborReader(MemorySegment.ofArray(decoded.payload()));
-    assertEquals(20L, payload.readArrayHeader());
+    assertEquals(21L, payload.readArrayHeader());
     for (int index = 0; index < 10; index++) {
       payload.skipValue();
     }
