@@ -46,8 +46,8 @@ import java.util.Optional;
  * enacted governance actions were never returned on the from-genesis producer.
  *
  * <p>The document shape (cardano-node's Conway genesis; only the fields RATIFY reads are modelled,
- * everything else — the constitution, the Plutus v3 cost model, {@code minFeeRefScriptCostPerByte} —
- * is ignored here because no rule in {@code RatifyLoop} consults it):
+ * everything else — the constitution, the Plutus v3 cost model, {@code minFeeRefScriptCostPerByte}
+ * — is ignored here because no rule in {@code RatifyLoop} consults it):
  *
  * <pre>
  *   "poolVotingThresholds":  { "motionNoConfidence": …, "committeeNormal": …, … }
@@ -149,10 +149,10 @@ public record ConwayGenesis(
   }
 
   /**
-   * Read {@code conway-genesis.json} from beside the given shelley genesis — the musashi /
-   * {@code create-testnet-data} convention the node already uses for {@code dijkstra-genesis.json}.
-   * Absent or unreadable yields {@link Optional#empty()}; a present-but-unparsable file throws, so
-   * a corrupt governance seed is loud rather than silently degrading RATIFY.
+   * Read {@code conway-genesis.json} from beside the given shelley genesis — the musashi / {@code
+   * create-testnet-data} convention the node already uses for {@code dijkstra-genesis.json}. Absent
+   * or unreadable yields {@link Optional#empty()}; a present-but-unparsable file throws, so a
+   * corrupt governance seed is loud rather than silently degrading RATIFY.
    */
   public static Optional<ConwayGenesis> readSibling(Path shelleyGenesisFile) throws IOException {
     if (shelleyGenesisFile == null) {
@@ -176,7 +176,7 @@ public record ConwayGenesis(
           members.put(credential((String) e.getKey()), ((Number) e.getValue()).longValue());
         }
       }
-      threshold = rational(committee.get("threshold"));
+      threshold = unitInterval(committee.get("threshold"));
     }
     return new ConwayGenesis(
         members,
@@ -207,8 +207,8 @@ public record ConwayGenesis(
   /**
    * The Conway positional {@code PParams} array RATIFY reads, at the given protocol version.
    *
-   * <p>Every field {@code RatifyLoop} consults comes from genesis: the two threshold groups (indices
-   * 22/23, {@code RatifyThresholds.decode}), {@code committeeMinSize} (24), {@code
+   * <p>Every field {@code RatifyLoop} consults comes from genesis: the two threshold groups
+   * (indices 22/23, {@code RatifyThresholds.decode}), {@code committeeMinSize} (24), {@code
    * govActionLifetime} (26), {@code govActionDeposit} (27), {@code dRepDeposit} (28), {@code
    * dRepActivity} (29), and the protocol version (12, which decides the CIP-1694 bootstrap phase).
    * The remaining slots — cost models, execution prices, the fee scalars — are the node's built-in
@@ -257,7 +257,9 @@ public record ConwayGenesis(
   private static byte[] thresholdArray(List<Ratio> thresholds) {
     CborWriter w = new CborWriter().writeArrayHeader(thresholds.size());
     for (Ratio t : thresholds) {
-      w.writeTag(30).writeArrayHeader(2).writeUInt(t.numerator().longValueExact())
+      w.writeTag(30)
+          .writeArrayHeader(2)
+          .writeUInt(t.numerator().longValueExact())
           .writeUInt(t.denominator().longValueExact());
     }
     return w.toByteArray();
@@ -276,25 +278,67 @@ public record ConwayGenesis(
               if (v == null) {
                 throw new IllegalArgumentException("conway-genesis threshold group misses " + k);
               }
-              return rational(v);
+              return unitInterval(v);
             })
         .toList();
   }
 
-  /** A {@code {numerator, denominator}} object or a JSON decimal → the exact {@link Ratio}. */
-  private static Ratio rational(Object value) {
-    if (value instanceof Map<?, ?> r) {
-      return Ratio.of(
-          ((Number) r.get("numerator")).longValue(), ((Number) r.get("denominator")).longValue());
+  private static final BigInteger WORD64_MAX =
+      BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+
+  /** Decimal places a JSON threshold may carry: {@code maxDecimalsWord64}. */
+  private static final int MAX_DECIMALS_WORD64 = 19;
+
+  /**
+   * A {@code {numerator, denominator}} object or a JSON decimal → the exact {@link Ratio}, read as
+   * the Haskell {@code UnitInterval} (a {@code BoundedRatio Word64}) {@code FromJSON}:
+   * cardano-ledger a8202cd7f3 {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:438-466} (:403-431 in conway-1.22.1.0,
+   * same text). A decimal is negative, "too precise" (more than 19 places) or "too big" (exponent
+   * above 19) and refused; the reduced numerator and denominator must fit a Word64 and the value
+   * must lie in [0, 1] ({@code boundRational}, :355-380).
+   *
+   * <p>A fractional JSON number reaches here as a {@link Double} (the shared JSON reader), so a
+   * decimal is exact up to the shortest digits that identify that double.
+   */
+  public static Ratio unitInterval(Object value) {
+    Ratio r;
+    if (value instanceof Map<?, ?> m) {
+      Object n = m.get("numerator");
+      Object d = m.get("denominator");
+      if (!(n instanceof Number) || !(d instanceof Number)) {
+        throw new IllegalArgumentException("conway-genesis: not a rational: " + value);
+      }
+      BigInteger den = BigInteger.valueOf(((Number) d).longValue());
+      if (den.signum() == 0) {
+        throw new IllegalArgumentException("conway-genesis: zero denominator: " + value);
+      }
+      r = new Ratio(BigInteger.valueOf(((Number) n).longValue()), den);
+    } else if (value instanceof Number n) {
+      BigDecimal d = new BigDecimal(n.toString()).stripTrailingZeros();
+      if (d.signum() < 0) {
+        throw new IllegalArgumentException("conway-genesis: threshold is negative: " + value);
+      }
+      if (d.scale() > MAX_DECIMALS_WORD64) {
+        throw new IllegalArgumentException("conway-genesis: threshold too precise: " + value);
+      }
+      if (-d.scale() > MAX_DECIMALS_WORD64) {
+        throw new IllegalArgumentException("conway-genesis: threshold too big: " + value);
+      }
+      r =
+          d.scale() <= 0
+              ? new Ratio(d.toBigIntegerExact(), BigInteger.ONE)
+              : new Ratio(d.unscaledValue(), BigInteger.TEN.pow(d.scale()));
+    } else {
+      throw new IllegalArgumentException("conway-genesis: not a rational: " + value);
     }
-    if (value instanceof Number n) {
-      BigDecimal d = new BigDecimal(n.toString());
-      return d.scale() <= 0
-          ? Ratio.of(d.longValueExact(), 1L)
-          : Ratio.of(
-              d.unscaledValue().longValueExact(), BigInteger.TEN.pow(d.scale()).longValueExact());
+    if (r.numerator().signum() < 0
+        || r.numerator().compareTo(WORD64_MAX) > 0
+        || r.denominator().compareTo(WORD64_MAX) > 0
+        || r.compareTo(Ratio.ONE) > 0) {
+      throw new IllegalArgumentException("conway-genesis: threshold outside [0, 1]: " + value);
     }
-    throw new IllegalArgumentException("conway-genesis: not a rational: " + value);
+    return r;
   }
 
   private static long uint(Map<?, ?> root, String key, long fallback) {

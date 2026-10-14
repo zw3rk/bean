@@ -19,8 +19,7 @@ package com.zw3rk.bean.node.replay;
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Ratio;
-import java.math.BigDecimal;
-import java.math.BigInteger;
+import com.zw3rk.bean.node.genesis.ConwayGenesis;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -102,19 +101,7 @@ public record ConwayGenesisCommittee(Map<Credential, Long> members, Ratio thresh
    * conway-1.22.1.0) reads it with {@code o .: "threshold"}, which fails when it is missing.
    */
   private static Ratio parseThreshold(Object threshold) {
-    if (threshold instanceof Map<?, ?> r) {
-      long num = ((Number) r.get("numerator")).longValue();
-      long den = ((Number) r.get("denominator")).longValue();
-      return Ratio.of(num, den);
-    }
-    if (threshold instanceof Number n) {
-      BigDecimal d = new BigDecimal(n.toString());
-      return d.scale() <= 0
-          ? Ratio.of(d.longValueExact(), 1L)
-          : Ratio.of(
-              d.unscaledValue().longValueExact(), BigInteger.TEN.pow(d.scale()).longValueExact());
-    }
-    throw new IllegalArgumentException("conway-genesis committee: threshold is not a rational");
+    return ConwayGenesis.unitInterval(threshold);
   }
 
   private static Map<?, ?> asObject(Object o) {
