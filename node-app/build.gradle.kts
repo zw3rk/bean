@@ -211,6 +211,11 @@ tasks.register<Test>("bootHarnessTest") {
         // FS-W3: boots the production composition for the catch-up parity harness.
         includeTestsMatching("*Regression_fs_w3_parity_harness*")
     }
+    // The harnesses boot fixture snapshots of a public network with --insecure-snapshot. Since F4
+    // (pinned roots on by default) a public follower takes that flag only with the documented
+    // dev/test override, which this test JVM sets; the refusal itself is unit-tested in
+    // MithrilSnapshotVerificationTest and Regression_f4_pinned_snapshot_roots_default_on.
+    environment("BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT", "1")
     // Same daemon-vs-forked-JVM gotcha as tasks.test: forward the native paths the boot needs.
     listOf(
             "cardano.bean.libsodium.path",
