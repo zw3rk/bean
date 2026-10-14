@@ -197,15 +197,7 @@ public final class LedgerAccountingProvider {
       ChainIdentity identity, Configuration configuration, GenesisInputs genesisInputs) {
     Objects.requireNonNull(genesisInputs, "genesisInputs");
     requireIdentityGenesis(identity, genesisInputs);
-    LedgerAccountingGenesisSeed.Seeded seed =
-        LedgerAccountingGenesisSeed.seed(
-            "BYRON",
-            genesisInputs.byronJson(),
-            genesisInputs.shelleyJson(),
-            genesisInputs.alonzoJson(),
-            genesisInputs.conwayJson(),
-            configuration,
-            internalSchedule(genesisInputs.epochSchedule()));
+    LedgerAccountingGenesisSeed.Seeded seed = seedGenesis(configuration, genesisInputs);
     byte[] genesisCheckpoint = LedgerAccountingGenesisSeed.encode(seed);
     LedgerAccountingProvider provider =
         new LedgerAccountingProvider(
@@ -1609,6 +1601,7 @@ public final class LedgerAccountingProvider {
         genesisInputs.shelleyJson(),
         genesisInputs.alonzoJson(),
         genesisInputs.conwayJson(),
+        genesisInputs.requiresNetworkMagic(),
         configuration,
         internalSchedule(genesisInputs.epochSchedule()));
   }
@@ -1979,9 +1972,13 @@ public final class LedgerAccountingProvider {
                 + " does not match Byron genesis protocolMagic "
                 + genesisMagic);
       }
+      // T19: RequiresMagic is a genesis input and is bound as a tenth item; RequiresNoMagic
+      // keeps the nine-item digest every existing identity was derived with.
+      boolean requiresMagic =
+          genesisInputs.requiresNetworkMagic() == RequiresNetworkMagic.REQUIRES_MAGIC;
       CborWriter identity =
           new CborWriter()
-              .writeArrayHeader(9)
+              .writeArrayHeader(requiresMagic ? 10 : 9)
               .writeText("bean-ledger-accounting-chain-identity-v1")
               .writeText(Objects.requireNonNull(network, "network"))
               .writeUInt(networkId)
@@ -1997,6 +1994,9 @@ public final class LedgerAccountingProvider {
           .writeUInt(schedule.transitionSlot())
           .writeUInt(schedule.beforeEpochSlots())
           .writeUInt(schedule.afterEpochSlots());
+      if (requiresMagic) {
+        identity.writeText("RequiresMagic");
+      }
       return new ChainIdentity(network, networkId, networkMagic, sha256(identity.toByteArray()));
     }
 
@@ -2145,13 +2145,56 @@ public final class LedgerAccountingProvider {
     }
   }
 
-  /** Exact immutable genesis inputs used to create and later prove a provider checkpoint. */
+  /**
+   * The Byron {@code RequiresNetworkMagic} setting of the node configuration, which is not part of
+   * any genesis document: cardano-node reads it from the configuration key {@code
+   * RequiresNetworkMagic}, {@code RequiresNoMagic} when the key is absent ({@code
+   * cardano-node/src/Cardano/Node/Configuration/POM.hs:598-599}), into the Byron {@code
+   * configReqNetMagic} ({@code Cardano/Node/Protocol/Byron.hs:92-99}; cardano-ledger {@code
+   * eras/byron/ledger/impl/src/Cardano/Chain/Genesis/Config.hs:81, :106-110} at {@code a8202cd7f3}
+   * and at {@code cardano-ledger-conway-1.22.1.0}).
+   *
+   * <p>T19: it decides the network magic of the AVVM redeem addresses of the genesis UTxO, {@code
+   * makeNetworkMagic (configProtocolMagic config)} ({@code Chain/UTxO/GenesisUTxO.hs:22-28}, {@code
+   * Chain/Common/NetworkMagic.hs:80-83}, both revisions): with {@code RequiresMagic} each address
+   * carries the protocol magic as its attribute 2, with {@code RequiresNoMagic} it carries none.
+   */
+  public enum RequiresNetworkMagic {
+    REQUIRES_NO_MAGIC,
+    REQUIRES_MAGIC;
+
+    /**
+     * The setting a node configuration's {@code RequiresNetworkMagic} value names, {@code null}
+     * when the key is absent. The words are those of the setting's JSON reader ({@code
+     * eras/byron/crypto/src/Cardano/Crypto/ProtocolMagic.hs:136-150}, both revisions); any other
+     * value is refused.
+     */
+    public static RequiresNetworkMagic fromNodeConfig(String value) {
+      if (value == null) {
+        return REQUIRES_NO_MAGIC;
+      }
+      return switch (value) {
+        case "RequiresNoMagic", "NMMustBeNothing" -> REQUIRES_NO_MAGIC;
+        case "RequiresMagic", "NMMustBeJust" -> REQUIRES_MAGIC;
+        default ->
+            throw new IllegalArgumentException(
+                "RequiresNetworkMagic must be RequiresNoMagic or RequiresMagic: " + value);
+      };
+    }
+  }
+
+  /**
+   * Exact immutable genesis inputs used to create and later prove a provider checkpoint: the four
+   * genesis documents, the epoch schedule, and the node configuration's {@link
+   * RequiresNetworkMagic} (T19), which the Byron genesis UTxO depends on.
+   */
   public record GenesisInputs(
       String byronJson,
       String shelleyJson,
       String alonzoJson,
       String conwayJson,
-      EpochSchedule epochSchedule) {
+      EpochSchedule epochSchedule,
+      RequiresNetworkMagic requiresNetworkMagic) {
 
     public GenesisInputs {
       byronJson = requireJson(byronJson, "byronJson");
@@ -2159,6 +2202,26 @@ public final class LedgerAccountingProvider {
       alonzoJson = requireJson(alonzoJson, "alonzoJson");
       conwayJson = requireJson(conwayJson, "conwayJson");
       Objects.requireNonNull(epochSchedule, "epochSchedule");
+      Objects.requireNonNull(requiresNetworkMagic, "requiresNetworkMagic");
+    }
+
+    /**
+     * The inputs of a node whose configuration does not set {@code RequiresNetworkMagic}: {@link
+     * RequiresNetworkMagic#REQUIRES_NO_MAGIC}, as cardano-node reads it then.
+     */
+    public GenesisInputs(
+        String byronJson,
+        String shelleyJson,
+        String alonzoJson,
+        String conwayJson,
+        EpochSchedule epochSchedule) {
+      this(
+          byronJson,
+          shelleyJson,
+          alonzoJson,
+          conwayJson,
+          epochSchedule,
+          RequiresNetworkMagic.REQUIRES_NO_MAGIC);
     }
 
     private static String requireJson(String value, String label) {

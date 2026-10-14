@@ -45,6 +45,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.OptionalLong;
 import java.util.zip.CRC32;
 
 /**
@@ -338,10 +339,38 @@ final class LedgerAccountingGenesisSeed {
   }
 
   /**
+   * The {@code NetworkMagic} of the genesis redeem addresses, {@code makeNetworkMagic
+   * (configProtocolMagic config)} ({@code
+   * eras/byron/ledger/impl/src/Cardano/Chain/UTxO/GenesisUTxO.hs:27-28}; {@code
+   * Chain/Common/NetworkMagic.hs:80-83}; {@code Chain/Genesis/Config.hs:106-110}, at {@code
+   * a8202cd7f3} and at {@code cardano-ledger-conway-1.22.1.0}): {@code NetworkMainOrStage} (empty)
+   * under {@code RequiresNoMagic}, {@code NetworkTestnet protocolMagic} under {@code
+   * RequiresMagic}.
+   */
+  static OptionalLong networkMagic(
+      LedgerAccountingProvider.RequiresNetworkMagic requiresNetworkMagic, long protocolMagic) {
+    return switch (requiresNetworkMagic) {
+      case REQUIRES_NO_MAGIC -> OptionalLong.empty();
+      case REQUIRES_MAGIC -> OptionalLong.of(protocolMagic);
+    };
+  }
+
+  /**
    * Derive the exact live Byron genesis UTxO from both funding maps, omitting zero-valued
-   * placeholders.
+   * placeholders, on a network whose node configuration does not require the network magic.
    */
   static Map<InputRef, Long> parseByronGenesisUtxo(String json) {
+    return parseByronGenesisUtxo(json, OptionalLong.empty());
+  }
+
+  /**
+   * Derive the exact live Byron genesis UTxO from both funding maps, omitting zero-valued
+   * placeholders. {@code networkMagic} is the {@code NetworkMagic} of the AVVM redeem addresses:
+   * empty for {@code NetworkMainOrStage}, the protocol magic for {@code NetworkTestnet} ({@link
+   * #networkMagic}).
+   */
+  static Map<InputRef, Long> parseByronGenesisUtxo(String json, OptionalLong networkMagic) {
+    Objects.requireNonNull(networkMagic, "networkMagic");
     Map<String, Object> genesis = asObject(JsonParser.parse(json), "byron-genesis");
     Map<InputRef, Long> liveUtxo = new LinkedHashMap<>();
     for (Map.Entry<String, Object> balance :
@@ -364,7 +393,7 @@ final class LedgerAccountingGenesisSeed {
         throw new IllegalArgumentException(
             "byron-genesis: invalid avvmDistr redeem public key: " + balance.getKey(), malformed);
       }
-      addGenesisEntry(liveUtxo, deriveByronAvvmAddress(redeemPublicKey), coin);
+      addGenesisEntry(liveUtxo, deriveByronAvvmAddress(redeemPublicKey, networkMagic), coin);
     }
     return immutableLiveUtxo(liveUtxo);
   }
@@ -573,14 +602,42 @@ final class LedgerAccountingGenesisSeed {
       String conwayJson,
       LedgerAccountingProvider.Configuration configuration,
       LedgerAccountingPreConwayState.EpochSchedule epochSchedule) {
+    return seed(
+        initialEra,
+        byronJson,
+        shelleyJson,
+        alonzoJson,
+        conwayJson,
+        LedgerAccountingProvider.RequiresNetworkMagic.REQUIRES_NO_MAGIC,
+        configuration,
+        epochSchedule);
+  }
+
+  /**
+   * {@link #seed(String, String, String, String, String, LedgerAccountingProvider.Configuration,
+   * LedgerAccountingPreConwayState.EpochSchedule)} under the node configuration's {@code
+   * RequiresNetworkMagic}, which decides the AVVM redeem addresses of the Byron genesis UTxO (T19,
+   * {@link #parseByronGenesisUtxo(String, OptionalLong)}).
+   */
+  static Seeded seed(
+      String initialEra,
+      String byronJson,
+      String shelleyJson,
+      String alonzoJson,
+      String conwayJson,
+      LedgerAccountingProvider.RequiresNetworkMagic requiresNetworkMagic,
+      LedgerAccountingProvider.Configuration configuration,
+      LedgerAccountingPreConwayState.EpochSchedule epochSchedule) {
     String era = requireInitialEra(initialEra);
+    Objects.requireNonNull(requiresNetworkMagic, "requiresNetworkMagic");
     Objects.requireNonNull(configuration, "configuration");
     Objects.requireNonNull(epochSchedule, "epochSchedule");
 
     ShelleyParams shelley = parseShelley(shelleyJson);
     requireMatchingConfiguration(configuration, shelley);
-    parseByronProtocolMagic(byronJson);
-    Map<InputRef, Long> liveUtxo = parseByronGenesisUtxo(byronJson);
+    long protocolMagic = parseByronProtocolMagic(byronJson);
+    Map<InputRef, Long> liveUtxo =
+        parseByronGenesisUtxo(byronJson, networkMagic(requiresNetworkMagic, protocolMagic));
     if (epochSchedule.transitionEpoch() == 0L) {
       liveUtxo = withShelleyInitialFunds(liveUtxo, parseShelleyInitialFunds(shelleyJson));
     }
@@ -910,13 +967,47 @@ final class LedgerAccountingGenesisSeed {
     }
   }
 
-  /** Derive the canonical CRC-protected Byron redeem address for one AVVM public key. */
+  /**
+   * Derive the canonical CRC-protected Byron redeem address for one AVVM public key, on {@code
+   * NetworkMainOrStage}.
+   */
   static byte[] deriveByronAvvmAddress(byte[] redeemPublicKey) {
+    return deriveByronAvvmAddress(redeemPublicKey, OptionalLong.empty());
+  }
+
+  /**
+   * Derive the canonical CRC-protected Byron redeem address for one AVVM public key, {@code
+   * makeRedeemAddress networkMagic key} ({@code
+   * eras/byron/ledger/impl/src/Cardano/Chain/Common/Address.hs:255-264, :291-299} at {@code
+   * a8202cd7f3} and at {@code cardano-ledger-conway-1.22.1.0}).
+   *
+   * <p>T19: the attributes are empty on {@code NetworkMainOrStage} ({@code networkMagic} empty) and
+   * the map {@code {2: serialize magic}} on {@code NetworkTestnet magic} ({@code
+   * Chain/Common/AddrAttributes.hs:89-119}, the magic a {@code Word32}). They are hashed into the
+   * root and written beside it, so the genesis input of the address differs between the two.
+   */
+  static byte[] deriveByronAvvmAddress(byte[] redeemPublicKey, OptionalLong networkMagic) {
     Objects.requireNonNull(redeemPublicKey, "redeemPublicKey");
+    Objects.requireNonNull(networkMagic, "networkMagic");
     if (redeemPublicKey.length != 32) {
       throw new IllegalArgumentException(
           "redeem public key must be 32 bytes: " + redeemPublicKey.length);
     }
+    CborWriter attributesWriter = new CborWriter();
+    if (networkMagic.isEmpty()) {
+      attributesWriter.writeMapHeader(0);
+    } else {
+      long magic = networkMagic.getAsLong();
+      if (magic < 0L || magic > 0xFFFF_FFFFL) {
+        throw new IllegalArgumentException(
+            "byron-genesis: protocolMagic " + magic + " is not a 32-bit network magic");
+      }
+      attributesWriter
+          .writeMapHeader(1)
+          .writeUInt(2L)
+          .writeBytes(new CborWriter().writeUInt(magic).toByteArray());
+    }
+    byte[] attributes = attributesWriter.toByteArray();
     byte[] addressPrime =
         new CborWriter()
             .writeArrayHeader(3)
@@ -924,14 +1015,14 @@ final class LedgerAccountingGenesisSeed {
             .writeArrayHeader(2)
             .writeUInt(2L)
             .writeBytes(redeemPublicKey)
-            .writeMapHeader(0)
+            .writeEncoded(attributes)
             .toByteArray();
     byte[] root = Blake2b.hash224(Sha3.hash256(addressPrime));
     byte[] payload =
         new CborWriter()
             .writeArrayHeader(3)
             .writeBytes(root)
-            .writeMapHeader(0)
+            .writeEncoded(attributes)
             .writeUInt(2L)
             .toByteArray();
     CRC32 crc = new CRC32();
