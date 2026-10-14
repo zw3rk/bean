@@ -25,8 +25,6 @@ import static com.zw3rk.bean.ledger.conway.ScriptDataBuilder.list;
 import static com.zw3rk.bean.ledger.conway.ScriptDataBuilder.map;
 import static com.zw3rk.bean.ledger.conway.ScriptDataBuilder.nothing;
 
-import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.ScriptDataBuilder;
 import java.math.BigInteger;
@@ -69,9 +67,9 @@ import java.util.OptionalLong;
  * ColdCommitteeCredential}, {@code HotCommitteeCredential}, {@code DRepCredential} are their {@code
  * Credential}; {@code AccountBalanceIntervals} is its map; {@code TxId}, {@code ScriptHash}, {@code
  * CurrencySymbol}, {@code TokenName}, {@code PubKeyHash} and {@code DatumHash} are a bare {@code
- * B}; {@code Lovelace} and {@code POSIXTime} a bare {@code I}). The primitives are {@link
- * ScriptDataBuilder}'s, so the bytes are bean's {@code Data} representation, the same the V1-V3
- * contexts use.
+ * B}; {@code Lovelace} and {@code POSIXTime} a bare {@code I}). The primitives, and the reused
+ * sums, are {@link ScriptDataBuilder}'s, so the bytes are bean's {@code Data} representation, the
+ * same the V1-V3 contexts use.
  *
  * <p>Argument convention. A scalar field ({@code TxId}, a hash, {@code Integer}, {@code Lovelace})
  * is passed as its Java value: bytes, {@code long} for an index, version or time, {@link
@@ -85,14 +83,18 @@ import java.util.OptionalLong;
  * in {@code ScriptContextBuilder}).
  *
  * <p>No production caller yet: Plutus V4 step L2 of the w41 work (J4). The level {@code TxInfo}
- * (L3), the {@code TopTxInfo} of a top-level guard (L4) and Dijkstra phase 2 (L5) build on it, all
- * gated on {@code LeiosPrototype.W41}.
+ * ({@link V4TxInfoBuilder}, L3), the {@code TopTxInfo} of a top-level guard (L4) and Dijkstra phase
+ * 2 (L5) build on it, all gated on {@code LeiosPrototype.W41}.
  */
 public final class PlutusV4Data {
 
   private PlutusV4Data() {}
 
   // ---- reused V1-V3 sums ---------------------------------------------------
+
+  // DRep, Delegatee, Voter and Vote are the V3 sums, unchanged in V4: ScriptDataBuilder's drep,
+  // delegStake, committeeVoter, vote and their siblings, which the V3 context uses too. A ledger
+  // Credential is ScriptDataBuilder.credential.
 
   /** {@code PubKeyCredential} = {@code Constr 0 [B hash]} ({@code V1/Credential.hs:75}). */
   public static byte[] pubKeyCredential(byte[] keyHash) {
@@ -102,65 +104,6 @@ public final class PlutusV4Data {
   /** {@code ScriptCredential} = {@code Constr 1 [B hash]} ({@code V1/Credential.hs:75}). */
   public static byte[] scriptCredential(byte[] scriptHash) {
     return constr(1, List.of(b(scriptHash)));
-  }
-
-  /** A ledger {@link Credential}; also every newtype over it (account id, committee, DRep). */
-  public static byte[] credential(Credential credential) {
-    return ScriptDataBuilder.credential(credential);
-  }
-
-  /** {@code DRep} = {@code Constr 0 [DRepCredential]} ({@code V3/Contexts.hs}, reused). */
-  public static byte[] drep(byte[] drepCredential) {
-    return constr(0, List.of(drepCredential));
-  }
-
-  /** {@code DRepAlwaysAbstain} = {@code Constr 1 []}. */
-  public static byte[] drepAlwaysAbstain() {
-    return constr(1, List.of());
-  }
-
-  /** {@code DRepAlwaysNoConfidence} = {@code Constr 2 []}. */
-  public static byte[] drepAlwaysNoConfidence() {
-    return constr(2, List.of());
-  }
-
-  /** {@code DelegStake} = {@code Constr 0 [B poolId]}. */
-  public static byte[] delegStake(byte[] poolId) {
-    return constr(0, List.of(b(poolId)));
-  }
-
-  /** {@code DelegVote} = {@code Constr 1 [DRep]}. */
-  public static byte[] delegVote(byte[] drep) {
-    return constr(1, List.of(drep));
-  }
-
-  /** {@code DelegStakeVote} = {@code Constr 2 [B poolId, DRep]}. */
-  public static byte[] delegStakeVote(byte[] poolId, byte[] drep) {
-    return constr(2, List.of(b(poolId), drep));
-  }
-
-  /** {@code CommitteeVoter} = {@code Constr 0 [HotCommitteeCredential]}. */
-  public static byte[] committeeVoter(byte[] hotCredential) {
-    return constr(0, List.of(hotCredential));
-  }
-
-  /** {@code DRepVoter} = {@code Constr 1 [DRepCredential]}. */
-  public static byte[] drepVoter(byte[] drepCredential) {
-    return constr(1, List.of(drepCredential));
-  }
-
-  /** {@code StakePoolVoter} = {@code Constr 2 [B poolId]}. */
-  public static byte[] stakePoolVoter(byte[] poolId) {
-    return constr(2, List.of(b(poolId)));
-  }
-
-  /** {@code Vote}: {@code VoteNo} = {@code Constr 0}, {@code VoteYes} = 1, {@code Abstain} = 2. */
-  public static byte[] vote(Governance.Vote vote) {
-    return switch (vote) {
-      case NO -> constr(0, List.of());
-      case YES -> constr(1, List.of());
-      case ABSTAIN -> constr(2, List.of());
-    };
   }
 
   // ---- list-encoded products -----------------------------------------------

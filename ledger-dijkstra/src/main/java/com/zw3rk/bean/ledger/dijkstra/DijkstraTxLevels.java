@@ -17,7 +17,10 @@
 package com.zw3rk.bean.ledger.dijkstra;
 
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.OptionalLong;
 
 /**
  * The Dijkstra implementation of {@link TxLevelProjection} — the object {@code node-app} arms so
@@ -94,6 +97,35 @@ public final class DijkstraTxLevels implements TxLevelProjection {
     body.subTransactionsDecoded()
         .ifPresent(subs -> subs.forEach(sub -> decodeRawFields(sub.body())));
     DijkstraTx.typeWitnessSet(rawWitnessSet);
+  }
+
+  /**
+   * One level of a transaction with its sub-transaction index: empty for the top-level transaction,
+   * {@code i} for the sub-transaction at position {@code i} of {@code sub_transactions} (and that
+   * sub-transaction, with its witness set).
+   */
+  public record IndexedLevel(
+      DijkstraTransaction body, OptionalLong subTxIx, Optional<SubTransaction> subTransaction) {}
+
+  /**
+   * The levels of a top-level body with their index, sub levels first in wire order and then the
+   * parent ({@link #levelsOf}'s order). The index is what the Plutus V4 {@code TxInfo} threads as
+   * {@code txInfoSubTxIx}: cardano-ledger {@code 505fa722} numbers the sub-transactions {@code
+   * zipWith … [TxIx 0 ..] (toList (txBody ^. subTransactionsTxBodyL))} ({@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra.hs:134-139}, the {@code OMap} in wire order) and
+   * gives each its {@code LedgerSubTxInfo txIx}; the top level is {@code LedgerTopTxInfo}, {@code
+   * Nothing} ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxInfo.hs:615-618}). A body
+   * without sub-transactions is one level, the top.
+   */
+  public static List<IndexedLevel> indexedLevels(DijkstraTransaction top) {
+    List<IndexedLevel> levels = new ArrayList<>();
+    List<SubTransaction> subs = top.subTransactionsDecoded().orElse(List.of());
+    for (int i = 0; i < subs.size(); i++) {
+      levels.add(
+          new IndexedLevel(subs.get(i).body(), OptionalLong.of(i), Optional.of(subs.get(i))));
+    }
+    levels.add(new IndexedLevel(top, OptionalLong.empty(), Optional.empty()));
+    return levels;
   }
 
   /** Decode the Dijkstra-only fields a {@link DijkstraTransaction} keeps as raw CBOR. */
