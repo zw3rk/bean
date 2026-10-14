@@ -802,12 +802,18 @@ final class DijkstraLedgerValidatorTest {
     byte[] parentIn = filled(32, 0xA1);
     byte[] subIn = filled(32, 0xB2);
 
+    // The required guard is the signing key's hash, which the parent lists in its own guards (key
+    // 14) and signs for: a required guard the parent does not list is MissingRequiredGuards
+    // (Utxow.hs:309-314 at a8202cd7f3), which is not what this test is about.
+    byte[] guardKeyHash = Blake2b.hash224(vkey);
     byte[] subBody =
-        subTransactionBodyWithGuardDatum(subIn, 0, address, 500_000, 0, filled(28, 0x24), null);
+        subTransactionBodyWithGuardDatum(subIn, 0, address, 500_000, 0, guardKeyHash, null);
     byte[] subBodyId = Blake2b.hash256(subBody);
     byte[] subTx = subTransaction(subBody, vkeyWitnessSet(vkey, subBodyId));
 
-    byte[] rawBody = bodyWithSubTransaction(parentIn, 0, address, 800_000, 200_000, subTx);
+    byte[] rawBody =
+        bodyWithSubTransactionAndKeyHashGuard(
+            parentIn, 0, address, 800_000, 200_000, subTx, guardKeyHash);
     byte[] parentId = Blake2b.hash256(rawBody);
     byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, parentId));
 
@@ -818,6 +824,46 @@ final class DijkstraLedgerValidatorTest {
 
     DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(utxo));
     assertDoesNotThrow(() -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+  }
+
+  /**
+   * {@link #bodyWithSubTransaction} with a {@code guards} (key 14) set holding the one bare {@code
+   * addr_keyhash} {@code guardKeyHash}: keys 0, 1, 2, 14, 23 in ascending order.
+   */
+  private static byte[] bodyWithSubTransactionAndKeyHashGuard(
+      byte[] inputTxId,
+      long index,
+      byte[] address,
+      long coin,
+      long fee,
+      byte[] subTx,
+      byte[] guardKeyHash) {
+    return new CborWriter()
+        .writeMapHeader(5)
+        .writeUInt(0) // inputs
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(inputTxId)
+        .writeUInt(index)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(1)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(address)
+        .writeUInt(1)
+        .writeUInt(coin)
+        .writeUInt(2) // fee
+        .writeUInt(fee)
+        .writeUInt(14) // guards = nonempty_set<addr_keyhash>
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeBytes(guardKeyHash)
+        .writeUInt(23) // sub_transactions
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeEncoded(subTx)
+        .toByteArray();
   }
 
   @Test
