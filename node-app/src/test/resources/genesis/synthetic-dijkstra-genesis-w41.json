@@ -1,0 +1,29 @@
+{
+  "maxRefScriptSizePerBlock": 1048576,
+  "maxRefScriptSizePerTx": 204800,
+  "refScriptCostMultiplier": 1.2,
+  "refScriptCostStride": 25600,
+  "maxPledgeLeverage": null,
+  "minPoolMargin": 0,
+  "plutusV4CostModel": [0, 0, 0],
+  "leiosAnnouncementPeriodLength": 1000,
+  "leiosVotePeriodLength": 4000,
+  "leiosDiffusionPeriodLength": 40000,
+  "leiosCommitteeSize": 500,
+  "leiosQuorumStakeThreshold": 0.75,
+  "maxEndorserBlockReferencesSize": 65536,
+  "maxEndorserBlockTxsSize": 12000000,
+  "maxEndorserBlockExecutionUnits": {
+    "memory": 62000000,
+    "steps": 20000000000
+  },
+  "maxRefScriptSizePerEndorserBlock": 1048576,
+  "perasMinCandidateBlockAge": 0,
+  "perasHealingFactor": 1,
+  "perasCertBoost": 0,
+  "perasTargetCommitteeSize": 0,
+  "perasBootstrapRound": null,
+  "perasQuorumThresholdSafetyMargin": 0,
+  "refInputsCostPerMultiAssetPolicy": 0,
+  "refInputsCostPerDatumByte": 0
+}

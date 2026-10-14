@@ -76,7 +76,10 @@ public final class LeiosPopDst {
     }
     return switch (prototype) {
       case W35 -> BlsVote.PopDst.SIGNING_SUITE;
-      case W36 -> BlsVote.PopDst.POP_SUITE;
+      // rc-2026w41 keeps the w36 tag: cardano-base c1e1ed8d Internal.hs:267-269 builds it as
+      // "BLS_POP_" <> curveSchemeName <> "_XMD:SHA-256_SSWU_RO_POP_", and :254-258 names the same
+      // two curve spellings fbfb3f05's popDST (:255-259) spells out.
+      case W36, W41 -> BlsVote.PopDst.POP_SUITE;
     };
   }
 }

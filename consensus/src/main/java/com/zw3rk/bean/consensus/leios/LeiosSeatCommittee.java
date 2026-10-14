@@ -290,7 +290,9 @@ public final class LeiosSeatCommittee {
     Objects.requireNonNull(prototype, "prototype");
     return switch (prototype) {
       case W35 -> select(distribution, COVERAGE_NUMERATOR, COVERAGE_DENOMINATOR);
-      case W36 -> selectTopByCount(distribution, params.committeeSize());
+      // rc-2026w41 keeps the w36 cutoff: libs/cardano-ledger-core/.../State/LeiosCommittee.hs is
+      // byte-identical at cardano-ledger 505fa722 and d93c6546 (seatedLeiosCandidates, :89-97).
+      case W36, W41 -> selectTopByCount(distribution, params.committeeSize());
     };
   }
 

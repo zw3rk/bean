@@ -41,6 +41,15 @@ import java.util.concurrent.atomic.AtomicReference;
  *       {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:361-379} — the {@code
  *       FromJSON (UpgradeDijkstraPParams Identity era)} instance parses it with {@code .:}, i.e.
  *       REQUIRED, so a w36 genesis always has it and a w35 genesis never does).
+ *   <li><b>w41</b> — the w36 document plus <b>eight more required parameters</b> ({@code
+ *       perasMinCandidateBlockAge}, {@code perasHealingFactor}, {@code perasCertBoost}, {@code
+ *       perasTargetCommitteeSize}, {@code perasBootstrapRound}, {@code
+ *       perasQuorumThresholdSafetyMargin}, {@code refInputsCostPerMultiAssetPolicy}, {@code
+ *       refInputsCostPerDatumByte}): cardano-ledger {@code
+ *       505fa72260632fca6df33e18e18719730bf9a460}, {@code PParams.hs:442-468}, all {@code .:}. The
+ *       live w40a line ({@code d93c6546}, {@code :361-379}) has none of them, so their presence as
+ *       a group is the only clean w41 marker (the handshake, header bytes and block body are the
+ *       same; {@code reports/leios-w41-delta.md} §6.1).
  * </ul>
  *
  * <h2>Where the generation is (and is NOT) consulted</h2>
@@ -89,7 +98,27 @@ public enum LeiosPrototype {
    * transaction-body keys 24 and 27 admissible, {@code account_balance_intervals} keyed by {@code
    * reward_account} with a third bare-{@code coin} interval arm.
    */
-  W36;
+  W36,
+
+  /**
+   * {@code rc-2026w41} — the next generation of the respin line (cardano-ledger {@code 505fa722},
+   * ouroboros-consensus {@code 5cc95f4c}). Same block body, transactions, committee rule ({@code
+   * seatedLeiosCandidates}, {@code LeiosCommittee.hs} identical to {@code d93c6546}) and BLS tags
+   * as w36; it changes the Leios mini-protocol tags and limits, the header checks, eight new
+   * protocol parameters and several ledger rules ({@code reports/leios-w41-delta.md} §2-5).
+   *
+   * <p><b>Recognised, not yet supported.</b> {@link #arm(LeiosPrototype)} refuses it, so a node
+   * whose genesis or override names w41 stops at boot instead of running the w36 wire against a w41
+   * network. The refusal goes when the w41 rules are implemented (the delta's batch 9).
+   */
+  W41;
+
+  /**
+   * The generations {@link #arm(LeiosPrototype)} refuses: recognised (a genesis or override naming
+   * one is read correctly) but not implemented. Emptied as each is implemented.
+   */
+  private static final java.util.Set<LeiosPrototype> RECOGNISED_NOT_SUPPORTED =
+      java.util.EnumSet.of(W41);
 
   /**
    * Whether this generation is {@code other} or a later one: {@code W36.atLeast(W36)} and every
@@ -101,9 +130,10 @@ public enum LeiosPrototype {
   }
 
   /**
-   * The operator override. {@code w35} / {@code w36}; unset (the normal case) lets the genesis
-   * decide. Anything else is a hard error rather than a silent fallback — a typo here decides which
-   * wire bean speaks, and the failure would otherwise show up as an unexplained chain stall.
+   * The operator override. {@code w35} / {@code w36} / {@code w41}; unset (the normal case) lets
+   * the genesis decide. Anything else is a hard error rather than a silent fallback — a typo here
+   * decides which wire bean speaks, and the failure would otherwise show up as an unexplained chain
+   * stall.
    */
   public static final String PROPERTY = "cardano.bean.leios.prototype";
 
@@ -125,11 +155,21 @@ public enum LeiosPrototype {
 
   /**
    * Arm the generation for this process. Idempotent for the same value; a conflicting re-arm throws
-   * rather than silently re-pointing a running node at a different wire.
+   * rather than silently re-pointing a running node at a different wire. A generation this build
+   * recognises but does not implement ({@link #W41}) is refused before anything is armed.
    */
   public static void arm(LeiosPrototype prototype) {
     if (prototype == null) {
       throw new IllegalArgumentException("the Leios prototype generation must not be null");
+    }
+    if (RECOGNISED_NOT_SUPPORTED.contains(prototype)) {
+      throw new IllegalStateException(
+          "the Leios prototype generation "
+              + prototype
+              + " (rc-2026w41) is recognised, not yet supported by this build: its Leios"
+              + " mini-protocol tags, header checks, protocol parameters and ledger rules are not"
+              + " implemented, and running the w36 rules on a w41 network would fork off it."
+              + " Refusing to start");
     }
     LeiosPrototype previous = ARMED.compareAndExchange(null, prototype);
     if (previous != null && previous != prototype) {
@@ -156,12 +196,30 @@ public enum LeiosPrototype {
    * {@link #W36}, absent ⇒ {@link #W35}. See the class doc for why that key is the sentinel.
    */
   public static LeiosPrototype forDijkstraGenesis(boolean hasLeiosCommitteeSize) {
-    return hasLeiosCommitteeSize ? W36 : W35;
+    return forDijkstraGenesis(hasLeiosCommitteeSize, false);
   }
 
   /**
-   * Parse a {@link #PROPERTY} value: {@code null}/blank ⇒ no override; {@code w35}/{@code w36} (any
-   * case, surrounding blanks ignored) ⇒ that generation; anything else throws.
+   * The generation a {@code dijkstra-genesis.json} declares, given whether it carries the nine
+   * Leios parameters and whether it carries the eight w41 parameters: neither ⇒ {@link #W35}, the
+   * nine alone ⇒ {@link #W36}, both ⇒ {@link #W41}. The eight without the nine is neither
+   * generation's document (w41 requires both groups) and throws.
+   */
+  public static LeiosPrototype forDijkstraGenesis(
+      boolean hasLeiosCommitteeSize, boolean hasW41Parameters) {
+    if (hasW41Parameters && !hasLeiosCommitteeSize) {
+      throw new IllegalArgumentException(
+          "a dijkstra-genesis with the rc-2026w41 parameters but without the Leios parameters"
+              + " declares no generation: rc-2026w41 requires both");
+    }
+    return hasW41Parameters ? W41 : hasLeiosCommitteeSize ? W36 : W35;
+  }
+
+  /**
+   * Parse a {@link #PROPERTY} value: {@code null}/blank ⇒ no override; {@code w35}/{@code
+   * w36}/{@code w41} (any case, surrounding blanks ignored) ⇒ that generation; anything else
+   * throws. A {@code w41} override is read, and then refused by {@link #arm(LeiosPrototype)} like a
+   * w41 genesis.
    */
   public static Optional<LeiosPrototype> resolveOverride(String value) {
     if (value == null || value.isBlank()) {
@@ -170,12 +228,13 @@ public enum LeiosPrototype {
     return switch (value.trim().toLowerCase(Locale.ROOT)) {
       case "w35", "2026w35", "prototype-2026w35" -> Optional.of(W35);
       case "w36", "2026w36", "prototype-2026w36" -> Optional.of(W36);
+      case "w41", "2026w41", "rc-2026w41" -> Optional.of(W41);
       default ->
           throw new IllegalArgumentException(
               "-D"
                   + PROPERTY
-                  + " must be \"w35\" (the deployed magic-164 generation) or \"w36\" (the respin),"
-                  + " but was \""
+                  + " must be \"w35\" (the deployed magic-164 generation), \"w36\" (the respin)"
+                  + " or \"w41\" (rc-2026w41), but was \""
                   + value
                   + "\"");
     };

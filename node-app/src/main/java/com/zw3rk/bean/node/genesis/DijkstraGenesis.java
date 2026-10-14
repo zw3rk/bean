@@ -49,6 +49,11 @@ import java.util.Optional;
  *          leiosDiffusionPeriodLength, leiosCommitteeSize, leiosQuorumStakeThreshold,
  *          maxEndorserBlockReferencesSize, maxEndorserBlockTxsSize,
  *          maxEndorserBlockExecutionUnits, maxRefScriptSizePerEndorserBlock)
+ *
+ *   w41  … the w36 document, plus EIGHT more required parameters (perasMinCandidateBlockAge,
+ *          perasHealingFactor, perasCertBoost, perasTargetCommitteeSize, perasBootstrapRound,
+ *          perasQuorumThresholdSafetyMargin, refInputsCostPerMultiAssetPolicy,
+ *          refInputsCostPerDatumByte)
  * </pre>
  *
  * <p>The document is upstream's {@code UpgradeDijkstraPParams} (cardano-ledger {@code
@@ -57,6 +62,14 @@ import java.util.Optional;
  * PParams.hs:337-379}); all nine Leios keys are parsed there with {@code .:}, i.e. REQUIRED. So
  * their presence as a GROUP is the generation, and a file carrying some but not all of them is a
  * corrupt config rather than a w35 file — this reader says so instead of guessing.
+ *
+ * <p>rc-2026w41 adds a second group the same way: cardano-ledger {@code
+ * 505fa72260632fca6df33e18e18719730bf9a460} {@code PParams.hs:442-468} parses the eight w41 keys
+ * with {@code .:} ({@code perasBootstrapRound} is a {@code StrictMaybe Word32}: the key is
+ * required, its value may be {@code null}), and the live w40a line ({@code d93c6546} {@code
+ * :361-379}) has none of them. All eight together with the nine Leios keys declare w41; some of the
+ * eight, or the eight without the nine, is refused by name. Before this a w41 file was read as w36
+ * with no error, because the reader counted only the Leios keys.
  *
  * <p>bean models only what it consumes. The ref-script cost parameters, {@code minPoolMargin} and
  * the PlutusV4 cost model are read by nothing here, so they are not modelled and their absence or
@@ -71,7 +84,10 @@ import java.util.Optional;
  * keeps that fallback; a value that is present must be a non-negative number.
  */
 public record DijkstraGenesis(
-    Optional<LeiosGenesisParams> leios, long maxRefScriptSizePerBlock, long maxRefScriptSizePerTx) {
+    Optional<LeiosGenesisParams> leios,
+    long maxRefScriptSizePerBlock,
+    long maxRefScriptSizePerTx,
+    Optional<W41GenesisParams> w41) {
 
   /** The file name, resolved as a sibling of the shelley genesis. */
   public static final String FILE_NAME = "dijkstra-genesis.json";
@@ -93,6 +109,26 @@ public record DijkstraGenesis(
       long maxEndorserBlockExecutionUnitsSteps,
       long maxRefScriptSizePerEndorserBlock) {}
 
+  /**
+   * The eight rc-2026w41 parameters, in their genesis units (update keys 49-56, appended to the
+   * served {@code PParams} array as entries 46-53). Upstream types, {@code PParams.hs:427-434} at
+   * {@code 505fa722}: {@code SlotInterval}, {@code PositiveInterval}, {@code Word16}, {@code
+   * Word16}, {@code StrictMaybe Word32}, {@code UnitInterval}, {@code Coin}, {@code CoinPerByte}.
+   * Read and range-checked here; no rule consumes them yet (the delta's batch 7a seeds the initial
+   * protocol parameters from them).
+   *
+   * @param perasBootstrapRound empty for the genesis's {@code null}
+   */
+  public record W41GenesisParams(
+      long perasMinCandidateBlockAge,
+      Ratio perasHealingFactor,
+      int perasCertBoost,
+      int perasTargetCommitteeSize,
+      java.util.OptionalLong perasBootstrapRound,
+      Ratio perasQuorumThresholdSafetyMargin,
+      long refInputsCostPerMultiAssetPolicy,
+      long refInputsCostPerDatumByte) {}
+
   /** The sentinel key whose presence declares {@code prototype-2026w36}. */
   private static final String SENTINEL = "leiosCommitteeSize";
 
@@ -109,9 +145,25 @@ public record DijkstraGenesis(
           "maxEndorserBlockExecutionUnits",
           "maxRefScriptSizePerEndorserBlock");
 
+  /**
+   * The eight keys upstream added in rc-2026w41 (cardano-ledger {@code 505fa722} {@code
+   * PParams.hs:460-467}). All present (with the nine Leios keys) or all absent; anything else
+   * throws.
+   */
+  private static final List<String> W41_KEYS =
+      List.of(
+          "perasMinCandidateBlockAge",
+          "perasHealingFactor",
+          "perasCertBoost",
+          "perasTargetCommitteeSize",
+          "perasBootstrapRound",
+          "perasQuorumThresholdSafetyMargin",
+          "refInputsCostPerMultiAssetPolicy",
+          "refInputsCostPerDatumByte");
+
   /** The generation this genesis declares. See {@link LeiosPrototype}. */
   public LeiosPrototype prototype() {
-    return LeiosPrototype.forDijkstraGenesis(leios.isPresent());
+    return LeiosPrototype.forDijkstraGenesis(leios.isPresent(), w41.isPresent());
   }
 
   /**
@@ -142,16 +194,17 @@ public record DijkstraGenesis(
   /**
    * The generation a {@code dijkstra-genesis.json} document <em>positively</em> declares, or empty
    * when it names none this reader knows. Unlike {@link #prototype()}, which reads "no Leios keys"
-   * as w35, this demands evidence either way: the nine Leios keys declare w36, and the w35 document
-   * (upstream's four ref-script parameters) declares w35. A document with neither is not a w35
-   * genesis, and a caller that must not guess — the tag-19 registration tool — refuses it.
+   * as w35, this demands evidence either way: the nine Leios keys declare w36 (w41 with the eight
+   * w41 keys), and the w35 document (upstream's four ref-script parameters) declares w35. A
+   * document with neither is not a w35 genesis, and a caller that must not guess — the tag-19
+   * registration tool — refuses it.
    *
    * @throws IllegalArgumentException when the document is corrupt, exactly as {@link #parse}
    */
   public static Optional<LeiosPrototype> recognisedPrototype(String json) {
     DijkstraGenesis genesis = parse(json);
     if (genesis.leios().isPresent()) {
-      return Optional.of(LeiosPrototype.W36);
+      return Optional.of(genesis.prototype());
     }
     Map<?, ?> m = (Map<?, ?>) DiagnosticsJson.parse(json);
     return W35_KEYS.stream().anyMatch(m::containsKey)
@@ -181,8 +234,27 @@ public record DijkstraGenesis(
     long perBlock = optionalCap(m, "maxRefScriptSizePerBlock");
     long perTx = optionalCap(m, "maxRefScriptSizePerTx");
     long present = LEIOS_KEYS.stream().filter(m::containsKey).count();
+    long presentW41 = W41_KEYS.stream().filter(m::containsKey).count();
+    if (presentW41 != 0 && presentW41 != W41_KEYS.size()) {
+      throw new IllegalArgumentException(
+          "dijkstra-genesis carries "
+              + presentW41
+              + " of the "
+              + W41_KEYS.size()
+              + " rc-2026w41 parameters, which are all required together (upstream parses each"
+              + " with '.:'): missing "
+              + W41_KEYS.stream().filter(k -> !m.containsKey(k)).toList());
+    }
+    if (presentW41 != 0 && present == 0) {
+      throw new IllegalArgumentException(
+          "dijkstra-genesis carries the rc-2026w41 parameters but none of the "
+              + LEIOS_KEYS.size()
+              + " Leios parameters, which rc-2026w41 requires too: missing "
+              + LEIOS_KEYS);
+    }
     if (present == 0) {
-      return new DijkstraGenesis(Optional.empty(), perBlock, perTx); // prototype-2026w35
+      return new DijkstraGenesis(
+          Optional.empty(), perBlock, perTx, Optional.empty()); // prototype-2026w35
     }
     if (present != LEIOS_KEYS.size()) {
       throw new IllegalArgumentException(
@@ -209,7 +281,28 @@ public record DijkstraGenesis(
                 nonNegative(exUnits, "steps"),
                 nonNegative(m, "maxRefScriptSizePerEndorserBlock"))),
         perBlock,
-        perTx);
+        perTx,
+        presentW41 == 0 ? Optional.empty() : Optional.of(w41Params(m)));
+  }
+
+  /**
+   * The eight w41 values, each checked against its upstream type ({@link W41GenesisParams}).
+   * Numbers only: like the Leios quorum, a rational is read from its JSON decimal, not from
+   * upstream's alternative {@code {numerator, denominator}} object.
+   */
+  private static W41GenesisParams w41Params(Map<?, ?> m) {
+    Object round = m.get("perasBootstrapRound");
+    return new W41GenesisParams(
+        word(m, "perasMinCandidateBlockAge", Long.MAX_VALUE),
+        positiveRatio(m, "perasHealingFactor"),
+        (int) word(m, "perasCertBoost", 0xFFFFL),
+        (int) word(m, "perasTargetCommitteeSize", 0xFFFFL),
+        round == null
+            ? java.util.OptionalLong.empty()
+            : java.util.OptionalLong.of(word(m, "perasBootstrapRound", 0xFFFF_FFFFL)),
+        unitRatio(m, "perasQuorumThresholdSafetyMargin"),
+        word(m, "refInputsCostPerMultiAssetPolicy", Long.MAX_VALUE),
+        word(m, "refInputsCostPerDatumByte", Long.MAX_VALUE));
   }
 
   /** A reference-script cap: its value, or {@code -1} (unset) when the document omits it. */
@@ -255,7 +348,8 @@ public record DijkstraGenesis(
     LeiosGenesisParams p = leios.get();
     LeiosParams params = leiosParams(slotLengthMs, sizeRb);
     return String.format(
-        "prototype-2026w36 · L_hdr=%d L_vote=%d L_diff=%d slots (%d/%d/%d ms @ %d ms/slot),"
+        (w41.isPresent() ? "rc-2026w41" : "prototype-2026w36")
+            + " · L_hdr=%d L_vote=%d L_diff=%d slots (%d/%d/%d ms @ %d ms/slot),"
             + " N_c=%d, τ=%s/%s, S_EB=%d B, S_EB-tx=%d B, cert gap=%d slots",
         params.lHdr(),
         params.lVote(),
@@ -284,6 +378,59 @@ public record DijkstraGenesis(
           "dijkstra-genesis: '" + key + "' must not be negative, got " + value);
     }
     return value;
+  }
+
+  /**
+   * An integral JSON number in {@code [0, max]}: a {@code Word16}, {@code Word32}, slot count or
+   * coin upstream. A fractional number is refused rather than truncated, as Aeson's integral
+   * parsers refuse it.
+   */
+  private static long word(Map<?, ?> m, String key, long max) {
+    Object v = m.get(key);
+    if (!(v instanceof Long n)) {
+      throw new IllegalArgumentException(
+          "dijkstra-genesis: expected a whole number for '" + key + "', got " + v);
+    }
+    if (n < 0 || n > max) {
+      throw new IllegalArgumentException(
+          "dijkstra-genesis: '" + key + "' must be in [0, " + max + "], got " + n);
+    }
+    return n;
+  }
+
+  /** A {@code UnitInterval}: an exact rational in {@code [0, 1]}, zero allowed. */
+  private static Ratio unitRatio(Map<?, ?> m, String key) {
+    BigDecimal d = decimal(m, key);
+    if (d.signum() < 0 || d.compareTo(BigDecimal.ONE) > 0) {
+      throw new IllegalArgumentException(
+          "dijkstra-genesis: '" + key + "' is a unit_interval in [0,1], got " + d);
+    }
+    return ratioOf(d);
+  }
+
+  /** A {@code PositiveInterval}: an exact rational above zero. */
+  private static Ratio positiveRatio(Map<?, ?> m, String key) {
+    BigDecimal d = decimal(m, key);
+    if (d.signum() <= 0) {
+      throw new IllegalArgumentException(
+          "dijkstra-genesis: '" + key + "' is a positive_interval, above 0, got " + d);
+    }
+    return ratioOf(d);
+  }
+
+  private static BigDecimal decimal(Map<?, ?> m, String key) {
+    Object v = m.get(key);
+    if (!(v instanceof Number n)) {
+      throw new IllegalArgumentException(
+          "dijkstra-genesis: expected a number for '" + key + "', got " + v);
+    }
+    return new BigDecimal(n.toString());
+  }
+
+  private static Ratio ratioOf(BigDecimal d) {
+    BigDecimal scaled = d.stripTrailingZeros();
+    int scale = Math.max(scaled.scale(), 0);
+    return new Ratio(scaled.movePointRight(scale).toBigIntegerExact(), BigInteger.TEN.pow(scale));
   }
 
   /** A JSON decimal read as the EXACT rational the ledger compares with — never as a double. */
