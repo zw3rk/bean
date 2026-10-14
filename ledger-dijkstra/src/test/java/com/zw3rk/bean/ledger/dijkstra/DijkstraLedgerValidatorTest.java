@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.dijkstra;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -1124,12 +1125,12 @@ final class DijkstraLedgerValidatorTest {
   }
 
   @Test
-  void defersTransactionWhoseWitnessSetCarriesScriptRequireGuardArm() {
-    // (deferred, recognised) A witness set carrying the Dijkstra script_require_guard native arm
-    // (tag 6) cannot be typed by the reused Conway decoder (it knows native-script tags 0-5). The
-    // validator must DEFER the whole tx with an EXPLICIT reason naming the recognised novelty — not
-    // mis-validate or fail opaquely. (Full native guard-script satisfaction against the body guards
-    // set is phase-2.) The Conway-shape is otherwise valid, so the deferral is the sole outcome.
+  void aTransactionWhoseWitnessSetCarriesScriptRequireGuardArmIsJudgedNotDeferred() {
+    // T14: a witness set carrying the Dijkstra script_require_guard native arm (tag 6) is typed at
+    // decoder version 12 (Scripts.hs:292-315 at a8202cd7f3), so the validator no longer defers the
+    // transaction: it runs the rules. Here the witness set lacks the spent input's vkey witness, so
+    // the rules refuse it, and the refusal is not the deferral. Satisfaction of the arm against the
+    // body's guards is Regression_t14_require_guard_native_script.
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
     byte[] inputTxId = filled(32, 0xAB);
@@ -1153,8 +1154,8 @@ final class DijkstraLedgerValidatorTest {
     ValidationException e =
         assertThrows(
             ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
-    assertTrue(
-        e.getMessage().contains("deferred") && e.getMessage().contains("script_require_guard"),
-        "expected an explicit script_require_guard deferral, was: " + e.getMessage());
+    assertFalse(
+        e.getMessage().contains("deferred"),
+        "the script_require_guard arm is no longer deferred, was: " + e.getMessage());
   }
 }

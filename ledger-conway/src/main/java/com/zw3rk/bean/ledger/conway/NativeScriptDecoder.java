@@ -88,10 +88,30 @@ final class NativeScriptDecoder {
    * a8202cd7f3}; the same at {@code d93c6546}), else {@link TxFieldRefused}.
    */
   static NativeScript decodeChecked(CborReader r) {
-    return decode(r, true);
+    return decode(r, true, false);
+  }
+
+  /** The first decoder version whose native scripts carry {@code script_require_guard} (T14). */
+  private static final int DIJKSTRA_DECODER_VERSION = 12;
+
+  /**
+   * {@link #decodeChecked(CborReader)} at {@code decoderVersion}. From the Dijkstra decoder version
+   * a {@code script_require_guard = (6, credential)} arm is read as {@link
+   * NativeScript.RequireGuard} ({@code DijkstraNativeScriptRaw}, cardano-ledger {@code a8202cd7f3},
+   * {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Scripts.hs:292-315}, tag 6 at {@code
+   * :312-314}; {@code d93c6546} the same; {@code cardano-ledger-conway-1.22.1.0} {@code :250-260});
+   * below it tag 6 stays unknown, as Conway's {@code TimelockRaw} has no such arm.
+   */
+  static NativeScript decodeChecked(CborReader r, int decoderVersion) {
+    return decode(r, true, decoderVersion >= DIJKSTRA_DECODER_VERSION);
   }
 
   private static NativeScript decode(CborReader r, boolean checkKeyHashSize) {
+    return decode(r, checkKeyHashSize, false);
+  }
+
+  private static NativeScript decode(
+      CborReader r, boolean checkKeyHashSize, boolean requireGuardArm) {
     Deque<Frame> stack = new ArrayDeque<>();
     stack.push(new Frame(ROOT, 0, 1, false)); // the root frame captures exactly one script
     NativeScript justBuilt = null; // a completed sub-script awaiting attachment to its parent
@@ -143,7 +163,8 @@ final class NativeScriptDecoder {
       int tag = (int) rawTag;
       // decodeRecordSum: a definite header must equal the record's size (matchSize,
       // Decoding/Decoder.hs:690-698 at a8202cd7f3): 3 for [3, n, scripts], else 2.
-      if (declared >= 0 && tag >= 0 && tag <= 5 && declared != (tag == 3 ? 3 : 2)) {
+      boolean knownTag = tag <= 5 || (requireGuardArm && tag == 6);
+      if (declared >= 0 && knownTag && declared != (tag == 3 ? 3 : 2)) {
         throw new CborException(
             "native_script tag " + tag + " has " + declared + " fields (record size mismatch)");
       }
@@ -186,9 +207,42 @@ final class NativeScriptDecoder {
             requireBreak(r);
           }
         }
+        case 6 -> {
+          if (!requireGuardArm) {
+            // Conway has no tag 6: the Dijkstra witness-set path relies on this exception to
+            // recognise the novelty when it decodes at a Conway version.
+            throw new IllegalStateException("unknown native_script tag " + tag);
+          }
+          justBuilt = new NativeScript.RequireGuard(readGuardCredential(r));
+          if (headIndef) {
+            requireBreak(r);
+          }
+        }
         default -> throw new IllegalStateException("unknown native_script tag " + tag);
       }
     }
+  }
+
+  /**
+   * A {@code credential = [0, addr_keyhash] / [1, script_hash]}: {@code decodeRecordSum
+   * "Credential"} (cardano-ledger {@code d93c6546}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:327-343}) — a definite header of 2,
+   * or an indefinite one closed right after its two fields — over a 28-byte hash.
+   */
+  private static Credential readGuardCredential(CborReader r) {
+    long arity = r.readArrayHeader();
+    if (arity >= 0 && arity != 2) {
+      throw new CborException("credential must be a 2-element [type, hash], got " + arity);
+    }
+    long type = r.readUInt();
+    if (type != 0 && type != 1) {
+      throw new CborException("credential type must be 0 or 1, was " + Long.toUnsignedString(type));
+    }
+    byte[] hash = ConwayCbor.readHash(r, 28, "guard credential hash");
+    if (arity < 0) {
+      requireBreak(r);
+    }
+    return new Credential(type == 1, hash);
   }
 
   /** The break that closes an indefinite script head; anything else is "Excess terms in array". */

@@ -69,6 +69,18 @@ public sealed interface NativeScript {
   record InvalidHereafter(long slot) implements NativeScript {}
 
   /**
+   * T14: Dijkstra's {@code script_require_guard = (6, credential)}, satisfied when {@code
+   * credential} is one of the transaction's {@code guards} (body key 14): cardano-ledger {@code
+   * a8202cd7f3}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Scripts.hs:598}, {@code
+   * RequireGuard cred -> cred `OSet.member` guards}, evaluated by {@code
+   * validateDijkstraNativeScript} with the level's own {@code guardsTxBodyL} ({@code
+   * Dijkstra/Tx.hs:343-352}); the Leios testnet's {@code d93c6546} and {@code
+   * cardano-ledger-conway-1.22.1.0} the same. Only the Dijkstra decoder version reads it ({@link
+   * NativeScriptDecoder#decodeChecked(CborReader, int)}).
+   */
+  record RequireGuard(Credential credential) implements NativeScript {}
+
+  /**
    * Whether this script is satisfied by the given set of signer key-hashes (hex-encoded) and the
    * transaction's validity interval. A timelock requires the corresponding interval bound to be
    * present and tight enough; an absent bound cannot satisfy it (cardano-ledger {@code
@@ -76,6 +88,18 @@ public sealed interface NativeScript {
    */
   default boolean satisfied(
       Set<String> signerKeyHashHex, OptionalLong validityStart, OptionalLong validityEnd) {
+    return satisfied(signerKeyHashHex, validityStart, validityEnd, Set.of());
+  }
+
+  /**
+   * {@link #satisfied(Set, OptionalLong, OptionalLong)} with the transaction's {@code guards},
+   * which a {@link RequireGuard} reads (T14). A transaction with no guards satisfies no guard arm.
+   */
+  default boolean satisfied(
+      Set<String> signerKeyHashHex,
+      OptionalLong validityStart,
+      OptionalLong validityEnd,
+      Set<Credential> guards) {
     // Iterative post-order evaluation (CBOR-DEPTH): a recursive fold over a deeply-nested script
     // would StackOverflow on the validation thread — an Error that escapes the
     // catch(RuntimeException)
@@ -111,9 +135,9 @@ public sealed interface NativeScript {
             // longs — a huge threshold is unsatisfiable, a negative one trivially satisfied.
             case MOf m -> m.scripts().stream().filter(sat::get).count() >= m.required();
             // invalid_before slot: tx is invalid before `slot`, so its start must be >= slot.
-            // UNSIGNED: SlotNo is Word64 and the decoder reads these with readUInt(), which — unlike
-            // the readInt() guarding the MOf threshold above — admits the full unsigned range, so a
-            // script-authored slot >= 2^63 arrives as a negative long. cardano-ledger's
+            // UNSIGNED: SlotNo is Word64 and the decoder reads these with readUInt(), which —
+            // unlike the readInt() guarding the MOf threshold above — admits the full unsigned
+            // range, so a script-authored slot >= 2^63 arrives as a negative long. cardano-ledger's
             // `lockStart `lteNegInfty` txStart` compares Word64s, so a signed `<=` here inverts the
             // verdict on exactly those values: the maxBound case makes bean reject a block the
             // network accepted, and the 2^63 case makes bean satisfy a script the network refuses.
@@ -125,10 +149,35 @@ public sealed interface NativeScript {
             case InvalidHereafter h ->
                 validityEnd.isPresent()
                     && Long.compareUnsigned(validityEnd.getAsLong(), h.slot()) <= 0;
+            case RequireGuard g -> guards.contains(g.credential());
           };
       sat.put(n, ok);
     }
     return sat.get(this);
+  }
+
+  /**
+   * T14: whether a {@link RequireGuard} arm occurs anywhere in this script, the only arm whose
+   * verdict reads the transaction's guards. Iterative for the same reason as {@link #satisfied}
+   * (CBOR-DEPTH).
+   */
+  default boolean readsGuards() {
+    Deque<NativeScript> toVisit = new ArrayDeque<>();
+    toVisit.push(this);
+    while (!toVisit.isEmpty()) {
+      switch (toVisit.pop()) {
+        case RequireGuard g -> {
+          return true;
+        }
+        case All a -> a.scripts().forEach(toVisit::push);
+        case Any a -> a.scripts().forEach(toVisit::push);
+        case MOf m -> m.scripts().forEach(toVisit::push);
+        default -> {
+          /* a leaf other than RequireGuard */
+        }
+      }
+    }
+    return false;
   }
 
   /** The native-script hash (address credential): {@code Blake2b-224(0x00 ‖ scriptCbor)}. */
@@ -150,6 +199,15 @@ public sealed interface NativeScript {
    */
   static NativeScript decodeChecked(byte[] scriptCbor) {
     return NativeScriptDecoder.decodeChecked(new CborReader(MemorySegment.ofArray(scriptCbor)));
+  }
+
+  /**
+   * {@link #decodeChecked(byte[])} at {@code decoderVersion}: from the Dijkstra decoder version
+   * (12) a {@link RequireGuard} arm is read, below it tag 6 is unknown (T14).
+   */
+  static NativeScript decodeChecked(byte[] scriptCbor, int decoderVersion) {
+    return NativeScriptDecoder.decodeChecked(
+        new CborReader(MemorySegment.ofArray(scriptCbor)), decoderVersion);
   }
 
   /**

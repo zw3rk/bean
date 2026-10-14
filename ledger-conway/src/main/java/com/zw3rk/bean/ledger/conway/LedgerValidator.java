@@ -212,14 +212,14 @@ public final class LedgerValidator implements AdmissionRules {
    */
   ScriptPurposePlan.Plan followScriptPlan(Transaction tx, WitnessSet witnesses) {
     if (scriptPlanEnforce) {
-      return ScriptPurposePlan.enforce(tx, witnesses, utxo, true, protocolMajor);
+      return ScriptPurposePlan.enforce(tx, witnesses, utxo, true, protocolMajor, Set.of(), guards);
     }
     if (!ScriptPurposePlan.countConfigured()) {
       return null;
     }
     scriptPlanJudged++;
     try {
-      ScriptPurposePlan.build(tx, witnesses, utxo, protocolMajor);
+      ScriptPurposePlan.build(tx, witnesses, utxo, protocolMajor, Set.of(), guards);
     } catch (ValidationException violation) {
       scriptPlanDivergences++;
       scriptPlanDetails.add(violation.getMessage());
@@ -722,6 +722,24 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void setHierarchyScripts(Map<String, NativeScript> scripts) {
     witnesses.setHierarchyNativeScripts(scripts);
+  }
+
+  /** See {@link #setGuards}. */
+  private Set<Credential> guards = Set.of();
+
+  /**
+   * T14: the guards (Dijkstra body key 14) of the transaction this validator judges. A native
+   * script's {@code script_require_guard} arm is satisfied when its credential is one of them
+   * (cardano-ledger {@code a8202cd7f3}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/
+   * Scripts.hs:598}; {@code validateDijkstraNativeScript} reads the level's own {@code
+   * guardsTxBodyL}, {@code Dijkstra/Tx.hs:343-352}). Unset, a transaction has no guards, as every
+   * Conway transaction. Both native-script evaluators read them: the witness rule and the
+   * script-purpose plan ({@link ScriptPurposePlan#build(Transaction, WitnessSet, Map, int, Set,
+   * Set)}).
+   */
+  public void setGuards(Set<Credential> guards) {
+    this.guards = guards == null ? Set.of() : Set.copyOf(guards);
+    witnesses.setGuards(this.guards);
   }
 
   /**
@@ -3622,7 +3640,8 @@ public final class LedgerValidator implements AdmissionRules {
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SCRIPT_PLAN);
-    ScriptPurposePlan.enforce(tx, witnessSet, utxo, scriptPlanEnforce, protocolMajor);
+    ScriptPurposePlan.enforce(
+        tx, witnessSet, utxo, scriptPlanEnforce, protocolMajor, Set.of(), guards);
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
     witnesses.requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
     witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
@@ -3721,7 +3740,13 @@ public final class LedgerValidator implements AdmissionRules {
     requireInputs(tx);
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
     ScriptPurposePlan.enforce(
-        tx, witnessSet, utxo, scriptPlanEnforce, protocolMajor, hierarchySupplementalDatumHashes);
+        tx,
+        witnessSet,
+        utxo,
+        scriptPlanEnforce,
+        protocolMajor,
+        hierarchySupplementalDatumHashes,
+        guards);
     if (!witnesses.judgesHierarchyLevel()) {
       // A19: a hierarchy level leaves both to requireHierarchyScriptWitnesses
       // (setHierarchyScripts).

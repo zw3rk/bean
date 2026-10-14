@@ -107,13 +107,13 @@ final class DijkstraIndefiniteRecordsTest {
   }
 
   @Test
-  void indefiniteGuardScriptAfterAnIndefiniteLeafIsRecognisedAsANovelty() {
+  void indefiniteGuardScriptAfterAnIndefiniteLeafIsRecognisedAndTyped() {
     // {1: [[_ 0, h] , [_ 6, [1, h]]]}: Conway's native-script decoder refuses tag 6; the Dijkstra
     // scan must read past the first script's break to find the guard arm, not stumble on it.
     String ws = "a1 01 82 9f 00 " + h28("11") + " ff 9f 06 82 01 " + h28("22") + " ff";
     assertEquals(
         DijkstraWitnessSet.Novelty.SCRIPT_REQUIRE_GUARD, DijkstraWitnessSet.recognise(hex(ws)));
-    assertTrue(tx(ws).witnessSet().isEmpty(), "a recognised novelty is deferred, not refused");
+    assertTrue(tx(ws).witnessSet().isPresent(), "the guard arm is typed (T14), not refused");
   }
 
   @Test

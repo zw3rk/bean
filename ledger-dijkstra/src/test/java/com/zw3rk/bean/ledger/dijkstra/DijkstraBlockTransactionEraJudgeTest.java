@@ -258,9 +258,9 @@ final class DijkstraBlockTransactionEraJudgeTest {
   }
 
   @Test
-  void aWellFormedGuardArmWitnessSetIsKeptAsADeferredNovelty() {
+  void aWellFormedGuardArmWitnessSetIsDecoded() {
     ConwayBlockBody.BlockTransaction kept = only(MIN_BODY, "a1 01 81 " + GUARD);
-    assertFalse(kept.decoded(), "the typed witness decode cannot hold a guard arm");
+    assertTrue(kept.decoded(), "from decoder version 12 the typed witness decode reads it (T14)");
     assertFalse(DIJKSTRA.isHierarchy(kept.bodyBytes()));
   }
 

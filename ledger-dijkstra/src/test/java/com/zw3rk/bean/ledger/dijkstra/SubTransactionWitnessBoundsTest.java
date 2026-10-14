@@ -72,9 +72,9 @@ final class SubTransactionWitnessBoundsTest {
   }
 
   @Test
-  void aWellSizedGuardWitnessSetIsDeferredNotRefused() {
+  void aWellSizedGuardWitnessSetIsTypedNotRefused() {
     var subs = assertDoesNotThrow(() -> decode(cat(hex("a10181"), guard(28))));
-    assertTrue(subs.get(0).witnessSet().isEmpty(), "control: the novelty is deferred");
+    assertTrue(subs.get(0).witnessSet().isPresent(), "control: the guard arm is typed (T14)");
     assertDoesNotThrow(() -> decode(cat(hex("a2008182"), h(32), h(64), hex("0181"), guard(28))));
   }
 

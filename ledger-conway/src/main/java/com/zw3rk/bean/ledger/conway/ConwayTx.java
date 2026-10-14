@@ -2225,7 +2225,9 @@ public final class ConwayTx {
                     byte[] raw = bytes(r.readRawItem());
                     nativeScripts.add(
                         new WitnessSet.NativeScriptWitness(
-                            NativeScript.hashOf(raw), NativeScript.decodeChecked(raw), raw));
+                            NativeScript.hashOf(raw),
+                            NativeScript.decodeChecked(raw, protocolMajor),
+                            raw));
                   });
               requireNonEmptyField(protocolMajor, nativeScripts.isEmpty(), "native scripts");
             }

@@ -668,6 +668,7 @@ public final class DijkstraLedgerValidator {
       requirePoolBlsKeyPossession(body.prototype(), conway, decoded.rawBody()); // LF4: POOL tag 7
       Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(conway);
       LedgerValidator conwayValidator = conwayValidator(resolved, body.prototype());
+      conwayValidator.setGuards(guardCredentials(body)); // T14
       // UTXO Sum 2 — inInterval (SlotOf Γ) (ValidIntervalOf tx). Ahead of the fee rule, as
       // dijkstraUtxoTransition runs it (Utxo.hs:374, before validateFeeTooSmallUTxO at :396).
       // applyTransaction below never runs it: its only caller with a slot is the BLOCK path
@@ -975,6 +976,7 @@ public final class DijkstraLedgerValidator {
     }
     LedgerValidator parentValidator =
         conwayValidator(parentResolved, parent.prototype(), parentState);
+    parentValidator.setGuards(guardCredentials(parent)); // T14
     parentValidator.setHierarchyScripts(hierarchyScripts);
     // UTXO Sum 2 at the top level, ahead of the fee rule exactly as dijkstraUtxoTransition orders
     // them (Utxo.hs:374 then :396). Each sub level gets its own, below.
@@ -1030,6 +1032,7 @@ public final class DijkstraLedgerValidator {
       requireState(subConway, subState.gov());
       Map<Transaction.Input, UtxoEntry> subResolved = resolveInputs(subConway);
       LedgerValidator subValidator = conwayValidator(subResolved, parent.prototype(), subState);
+      subValidator.setGuards(guardCredentials(sub.body())); // T14: the level's own guards
       subValidator.setHierarchyScripts(hierarchyScripts);
       // SUBUTXO Sum 2 — dijkstraSubUtxoTransition's FIRST check (SubUtxo.hs:232 @ 1587f21a, :238 @
       // 9edd1c66): every sub level's own [invalid_before, invalid_hereafter) is judged against the
@@ -1970,6 +1973,17 @@ public final class DijkstraLedgerValidator {
 
   private static byte[] parentLevelId(Transaction parent) {
     return parent.txId();
+  }
+
+  /**
+   * T14: the guards (body key 14) of one level, which its native scripts' {@code
+   * script_require_guard} arms read: {@code validateDijkstraNativeScript} evaluates with {@code tx
+   * ^. bodyTxL . guardsTxBodyL} of the transaction being judged (cardano-ledger {@code a8202cd7f3},
+   * {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Tx.hs:343-352}).
+   */
+  private static Set<com.zw3rk.bean.ledger.conway.Credential> guardCredentials(
+      DijkstraTransaction body) {
+    return body.guardsDecoded().map(guards -> Set.copyOf(guards.credentials())).orElse(Set.of());
   }
 
   /**

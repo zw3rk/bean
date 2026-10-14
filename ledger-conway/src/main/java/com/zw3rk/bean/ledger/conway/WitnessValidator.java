@@ -80,6 +80,13 @@ final class WitnessValidator {
   private Map<String, NativeScript> hierarchyNativeScripts;
 
   /**
+   * T14: the guards (Dijkstra body key 14) of the transaction this validator judges, which a {@link
+   * NativeScript.RequireGuard} arm reads; empty for a Conway transaction. See {@link
+   * LedgerValidator#setGuards}.
+   */
+  private Set<Credential> guards = Set.of();
+
+  /**
    * Wire the state the UTXOW rules share with the UTXO rules: the (mutable) UTxO the transaction is
    * validated against, and the expected network id ({@code -1} to skip the bootstrap-address
    * network check).
@@ -102,6 +109,11 @@ final class WitnessValidator {
   /** See {@link LedgerValidator#setHierarchyScripts}, which owns the public contract. */
   void setHierarchyNativeScripts(Map<String, NativeScript> scripts) {
     this.hierarchyNativeScripts = scripts == null ? null : Map.copyOf(scripts);
+  }
+
+  /** See {@link LedgerValidator#setGuards}, which owns the public contract. */
+  void setGuards(Set<Credential> guards) {
+    this.guards = guards == null ? Set.of() : Set.copyOf(guards);
   }
 
   /** Whether this level belongs to a hierarchy, whose script equality is judged once (A19). */
@@ -175,7 +187,10 @@ final class WitnessValidator {
         NativeScript script = nativeByHash.get(hex.formatHex(cred.hash()));
         if (script != null
             && !script.satisfied(
-                nativeScriptSigners, tx.validityInterval().start(), tx.validityInterval().end())) {
+                nativeScriptSigners,
+                tx.validityInterval().start(),
+                tx.validityInterval().end(),
+                guards)) {
           // ScriptWitnessNotValidatingUTXOW (UTXOW Sum 4): the native script(s) that do not
           // validate — by their 28-byte script hash (#102).
           throw new ValidationException(
@@ -492,7 +507,7 @@ final class WitnessValidator {
       NativeScript script = nativeByHash.get(hash);
       if (script != null
           && !script.satisfied(
-              signers, tx.validityInterval().start(), tx.validityInterval().end())) {
+              signers, tx.validityInterval().start(), tx.validityInterval().end(), guards)) {
         // ScriptWitnessNotValidatingUTXOW (UTXOW Sum 4): the failing native policy/credential
         // script by its 28-byte hash (#102).
         throw new ValidationException(

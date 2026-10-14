@@ -70,11 +70,13 @@ final class DijkstraWitnessSetNativeScriptRecordsTest {
         witnessSet);
   }
 
-  private static void deferred(String witnessSet) {
+  /** T14: from decoder version 12 the typed decode reads the guard arm; the scan accepts it too. */
+  private static void typed(String witnessSet) {
     assertDoesNotThrow(() -> DijkstraWitnessSet.requireFixedSizes(hex(witnessSet)), witnessSet);
     assertTrue(
-        assertDoesNotThrow(() -> DijkstraTx.typeWitnessSet(hex(witnessSet)), witnessSet).isEmpty(),
-        "the guard arm is still deferred, not typed: " + witnessSet);
+        assertDoesNotThrow(() -> DijkstraTx.typeWitnessSet(hex(witnessSet)), witnessSet)
+            .isPresent(),
+        "the guard arm is typed: " + witnessSet);
   }
 
   // ---- (-) the defect --------------------------------------------------------------------------
@@ -118,30 +120,30 @@ final class DijkstraWitnessSetNativeScriptRecordsTest {
   // ---- (+) the valid neighbours ----------------------------------------------------------------
 
   @Test
-  void aWellFormedGuardWitnessSetIsStillDeferred() {
-    deferred("a1 01 81 " + GUARD);
-    deferred("a1 01 82 " + GUARD + PUBKEY);
-    deferred("a1 01 82 " + PUBKEY + GUARD);
-    deferred("a1 01 81 82 06 82 01 " + H28); // a script-hash credential
-    deferred("a1 01 d9 0102 81 " + GUARD); // the set tag
-    deferred("a2 00 81 82 " + H32 + H64 + " 01 81 " + GUARD); // beside a vkey witness
+  void aWellFormedGuardWitnessSetIsTyped() {
+    typed("a1 01 81 " + GUARD);
+    typed("a1 01 82 " + GUARD + PUBKEY);
+    typed("a1 01 82 " + PUBKEY + GUARD);
+    typed("a1 01 81 82 06 82 01 " + H28); // a script-hash credential
+    typed("a1 01 d9 0102 81 " + GUARD); // the set tag
+    typed("a2 00 81 82 " + H32 + H64 + " 01 81 " + GUARD); // beside a vkey witness
   }
 
   @Test
-  void nestedAndTimeLockScriptsBesideAGuardArmAreStillDeferred() {
-    deferred("a1 01 81 82 01 82 " + GUARD + " 83 03 01 81 " + PUBKEY); // all [guard, 1 of [key]]
-    deferred("a1 01 82 " + GUARD + " 82 04 05"); // invalid_before
-    deferred("a1 01 82 " + GUARD + " 82 05 1b ffffffffffffffff"); // invalid_hereafter 2^64 - 1
-    deferred("a1 01 82 " + GUARD + " 83 03 20 80"); // m = -1 is an Int
-    deferred("a1 01 82 " + GUARD + " 82 02 80"); // any of nothing
+  void nestedAndTimeLockScriptsBesideAGuardArmAreTyped() {
+    typed("a1 01 81 82 01 82 " + GUARD + " 83 03 01 81 " + PUBKEY); // all [guard, 1 of [key]]
+    typed("a1 01 82 " + GUARD + " 82 04 05"); // invalid_before
+    typed("a1 01 82 " + GUARD + " 82 05 1b ffffffffffffffff"); // invalid_hereafter 2^64 - 1
+    typed("a1 01 82 " + GUARD + " 83 03 20 80"); // m = -1 is an Int
+    typed("a1 01 82 " + GUARD + " 82 02 80"); // any of nothing
   }
 
   @Test
-  void theIndefiniteSpellingsAreStillDeferred() {
-    deferred("a1 01 81 9f 06 82 00 " + H28 + " ff"); // the arm as an indefinite record
-    deferred("a1 01 9f " + GUARD + " ff"); // the set as an indefinite list
-    deferred("a1 01 81 82 01 9f " + GUARD + " ff"); // an indefinite sub-script list
-    deferred("bf 01 81 " + GUARD + " ff"); // the witness set as an indefinite map
+  void theIndefiniteSpellingsAreTyped() {
+    typed("a1 01 81 9f 06 82 00 " + H28 + " ff"); // the arm as an indefinite record
+    typed("a1 01 9f " + GUARD + " ff"); // the set as an indefinite list
+    typed("a1 01 81 82 01 9f " + GUARD + " ff"); // an indefinite sub-script list
+    typed("bf 01 81 " + GUARD + " ff"); // the witness set as an indefinite map
   }
 
   /** A witness set with no Dijkstra novelty never reaches the scan: the typed decode judges it. */

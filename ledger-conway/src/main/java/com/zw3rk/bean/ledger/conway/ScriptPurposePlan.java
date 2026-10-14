@@ -174,7 +174,25 @@ public final class ScriptPurposePlan {
       boolean enforce,
       int protocolMajor,
       Set<String> extraSupplementalDatumHashes) {
-    return enforce ? build(tx, witnesses, utxo, protocolMajor, extraSupplementalDatumHashes) : null;
+    return enforce(
+        tx, witnesses, utxo, enforce, protocolMajor, extraSupplementalDatumHashes, Set.of());
+  }
+
+  /**
+   * {@link #enforce(Transaction, WitnessSet, Map, boolean, int, Set)} for a transaction with {@code
+   * guards}: see {@link #build(Transaction, WitnessSet, Map, int, Set, Set)}.
+   */
+  public static Plan enforce(
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      boolean enforce,
+      int protocolMajor,
+      Set<String> extraSupplementalDatumHashes,
+      Set<Credential> guards) {
+    return enforce
+        ? build(tx, witnesses, utxo, protocolMajor, extraSupplementalDatumHashes, guards)
+        : null;
   }
 
   /** {@link #build(Transaction, WitnessSet, Map, int)} with no protocol version (fixtures). */
@@ -209,6 +227,26 @@ public final class ScriptPurposePlan {
       Map<Transaction.Input, UtxoEntry> utxo,
       int protocolMajor,
       Set<String> extraSupplementalDatumHashes) {
+    return build(tx, witnesses, utxo, protocolMajor, extraSupplementalDatumHashes, Set.of());
+  }
+
+  /**
+   * {@link #build(Transaction, WitnessSet, Map, int, Set)} for a transaction with {@code guards}
+   * (Dijkstra body key 14), which a needed native script's {@link NativeScript.RequireGuard} arm
+   * reads (T14). Upstream evaluates a native script the same way for every script purpose: {@code
+   * validateDijkstraNativeScript} with the judged transaction's {@code guardsTxBodyL}
+   * (cardano-ledger {@code a8202cd7f3}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/
+   * Tx.hs:343-352}; {@code RequireGuard cred -> cred `OSet.member` guards}, {@code
+   * Dijkstra/Scripts.hs:598}), so the plan reads the guards the witness rule reads ({@link
+   * LedgerValidator#setGuards}). Empty for every Conway transaction.
+   */
+  public static Plan build(
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      int protocolMajor,
+      Set<String> extraSupplementalDatumHashes,
+      Set<Credential> guards) {
     requireDisjointInputs(tx, protocolMajor);
 
     // WS74-B: every pass below reads only the read set, so resolve it once (see readSet) instead
@@ -299,7 +337,7 @@ public final class ScriptPurposePlan {
         }
       } else if (!provider
           .nativeScript()
-          .satisfied(signers, tx.validityInterval().start(), tx.validityInterval().end())) {
+          .satisfied(signers, tx.validityInterval().start(), tx.validityInterval().end(), guards)) {
         throw new ValidationException(
             "native script not satisfied for " + need.pointer() + " in tx " + id(tx),
             new ConwayApplyTxErr.FailingNativeScripts(List.of(need.hash())));

@@ -49,6 +49,7 @@ import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.Witnessing;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -2577,6 +2578,18 @@ public final class BlockValidator {
       if (undecodableSkipped(bt, slot)) {
         continue;
       }
+      Set<Credential> guards;
+      try {
+        guards = guardsRead(bt);
+      } catch (RuntimeException unreadable) {
+        out.add(
+            HEX.formatHex(bt.tx().txId())
+                + ": NOT JUDGED: its native scripts read its guards (body key 14), and the"
+                + " Dijkstra decoder does not read its body: "
+                + unreadable);
+        continue;
+      }
+      validator.setGuards(guards);
       try {
         validator.applyBlockTransaction(bt, slot);
         if (hierarchies != null) {
@@ -2584,10 +2597,48 @@ public final class BlockValidator {
         }
       } catch (ValidationException rejected) {
         out.add(HEX.formatHex(bt.tx().txId()) + ": " + rejected.getMessage());
+      } finally {
+        validator.setGuards(Set.of());
       }
     }
     validator.endBlock();
     return out;
+  }
+
+  /**
+   * T14: the guards (Dijkstra body key 14) a single-level transaction's native scripts are judged
+   * against. A {@code script_require_guard = (6, credential)} arm is satisfied when its credential
+   * is one of the guards of the transaction being judged: {@code RequireGuard cred -> cred
+   * `OSet.member` guards}, evaluated by {@code validateDijkstraNativeScript} with {@code tx ^.
+   * bodyTxL . guardsTxBodyL} (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Scripts.hs:598}, {@code Dijkstra/Tx.hs:343-352};
+   * {@code cardano-ledger-conway-1.22.1.0} {@code :496}, {@code :304-312}; the Leios testnet's
+   * {@code d93c6546} the same).
+   *
+   * <p>The arm types only where a Dijkstra block's witness sets are decoded (version 12), and a
+   * single-level transaction is not claimed by {@link BlockHierarchyJudge}, so the leg's Conway
+   * validator judges it and must be handed that transaction's guards. The Conway projection of key
+   * 14 keeps only the key-hash guards, as required signers, so they are read here by the Dijkstra
+   * decoder, as {@code DijkstraLedgerValidator} reads them. A transaction none of whose native
+   * scripts has the arm reads no guards, so its body is not decoded a second time: empty.
+   *
+   * @throws RuntimeException when the arm occurs and the Dijkstra decoder refuses the body
+   */
+  private static Set<Credential> guardsRead(ConwayBlockBody.BlockTransaction bt) {
+    boolean readsGuards = false;
+    for (WitnessSet.NativeScriptWitness witness : bt.witnessSet().nativeScripts()) {
+      if (witness.script() != null && witness.script().readsGuards()) {
+        readsGuards = true;
+        break;
+      }
+    }
+    if (!readsGuards) {
+      return Set.of();
+    }
+    return DijkstraTx.decodeBody(bt.bodyBytes())
+        .guardsDecoded()
+        .<Set<Credential>>map(guards -> Set.copyOf(guards.credentials()))
+        .orElse(Set.of());
   }
 
   /**

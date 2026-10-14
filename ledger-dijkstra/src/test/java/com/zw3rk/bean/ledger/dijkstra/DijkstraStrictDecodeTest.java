@@ -78,9 +78,9 @@ final class DijkstraStrictDecodeTest {
   }
 
   @Test
-  void genuineNoveltyStillDecodesWithAnEmptyTypedWitnessSet() {
-    // (+) The deferral path is unchanged for a RECOGNISED novelty: a script_require_guard native arm
-    // (tag 6) still decodes to an empty typed witness set with the verbatim bytes preserved.
+  void aGuardArmNowDecodesToATypedWitnessSet() {
+    // (+) T14: a script_require_guard native arm (tag 6) is typed at decoder version 12, with the
+    // verbatim bytes preserved and the raw scan still recognising the arm.
     byte[] rawBody = DijkstraTestWire.conwayShapedBody(
         DijkstraTestWire.filled(32, 0xAB), 0, ADDRESS, 1_000_000, 170_000);
     byte[] rawWits =
@@ -97,7 +97,7 @@ final class DijkstraStrictDecodeTest {
     byte[] tx = DijkstraTestWire.tx3(rawBody, rawWits);
 
     DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(tx);
-    assertTrue(decoded.witnessSet().isEmpty(), "a recognised novelty stays untyped, not rejected");
+    assertTrue(decoded.witnessSet().isPresent(), "the guard arm is typed (T14), not rejected");
     assertEquals(
         DijkstraWitnessSet.Novelty.SCRIPT_REQUIRE_GUARD,
         DijkstraWitnessSet.recognise(decoded.rawWitnessSet()));
