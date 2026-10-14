@@ -565,20 +565,42 @@ final class WitnessValidator {
 
   /**
    * TX-10 (extraneous script witnesses): every script <em>provided</em> in the witness set must be
-   * needed (cardano-ledger {@code ExtraneousScriptWitnessesUTXOW}). Reference scripts are supplied
-   * through the UTxO, not the witness set, so they never count as "provided" here (matching
-   * Babbage+) — this check needs no reference-script guard. It needs the <em>complete</em>
-   * needed-set: all six Conway {@code getScriptsNeeded} sources are now computed — spending,
-   * minting, rewarding, certifying, and the (strictly decoded) voting/proposing governance needs —
-   * so the check is exact for every tx, governance included. A governance shape bean does not
-   * recognise is rejected at decode (the strict voter/gov_action parse throws), so it can never
-   * reach here with a silently-incomplete needed-set.
+   * needed and not provided by reference (cardano-ledger {@code ExtraneousScriptWitnessesUTXOW}).
+   * Upstream judges the witness set against the needed scripts the transaction's resolved inputs do
+   * not carry as reference scripts ({@code a8202cd7f3}, {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs:215-223, :367-369}; the same at
+   * cardano-ledger-conway-1.22.1.0, {@code :219-227, :351-353}):
+   *
+   * <pre>{@code
+   * neededNonRefs = sNeeded `Set.difference` sRefs
+   * extra = sReceived `Set.difference` neededNonRefs
+   * }</pre>
+   *
+   * with {@code sRefs} the hashes of the reference scripts on the resolved {@code referenceInputs ∪
+   * inputs} ({@code getReferenceScripts}, {@code Babbage/UTxO.hs:150-166}). A witness script whose
+   * hash a resolved input also carries is therefore extraneous ({@link #referenceScriptHashes}; an
+   * entry that carries a reference script without its hash names none, so it refuses nothing).
+   *
+   * <p>It needs the <em>complete</em> needed-set: all six Conway {@code getScriptsNeeded} sources
+   * are now computed — spending, minting, rewarding, certifying, and the (strictly decoded)
+   * voting/proposing governance needs — so the check is exact for every tx, governance included. A
+   * governance shape bean does not recognise is rejected at decode (the strict voter/gov_action
+   * parse throws), so it can never reach here with a silently-incomplete needed-set.
    */
   void requireNoExtraneousScriptWitnesses(
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
     Set<String> needed = neededScriptHashes(tx, spentInputs);
+    // sRefs is read only for a witness script that is needed, so a transaction without one costs
+    // no further UTxO lookup here.
+    Set<String> references = null;
     for (String hash : providedScriptHashes(witnessSet)) {
-      if (!needed.contains(hash)) {
+      if (needed.contains(hash) && references == null) {
+        List<Transaction.Input> read = new ArrayList<>(spentInputs);
+        read.addAll(tx.referenceInputs());
+        references = referenceScriptHashes(read, utxo);
+      }
+      boolean byReference = references != null && references.contains(hash);
+      if (!needed.contains(hash) || byReference) {
         StringBuilder diag = new StringBuilder(" [needed=").append(needed).append(" spent=");
         for (Transaction.Input in : spentInputs) {
           UtxoEntry e = utxo.get(in);
@@ -596,11 +618,12 @@ final class WitnessValidator {
               .append(' ');
         }
         diag.append("refIns=").append(tx.referenceInputs().size()).append(']');
-        // ExtraneousScriptWitnessesUTXOW (UTXOW Sum 9): the provided script hash(es) not needed
-        // (#102).
+        // ExtraneousScriptWitnessesUTXOW (UTXOW Sum 9): the provided script hash(es) not needed,
+        // or needed but provided by reference (#102, X66).
         throw new ValidationException(
             "extraneous script witness ("
                 + hash
+                + (byReference ? ", also provided by reference" : "")
                 + ") in tx "
                 + id(tx)
                 + " (ExtraneousScriptWitnessesUTXOW)"
@@ -826,9 +849,9 @@ final class WitnessValidator {
    * whole hierarchy, and with their scope unchanged:
    *
    * <ul>
-   *   <li><b>extraneous</b>: a script some level witnesses that no level needs ({@link
-   *       #requireNoExtraneousScriptWitnesses}; a witness that also comes by reference is not
-   *       refused, as there);
+   *   <li><b>extraneous</b>: a script some level witnesses that no level needs, or that some
+   *       level's resolved read inputs also carry as a reference script ({@code extra = sReceived \
+   *       (sNeeded \ sRefs)}, {@link #requireNoExtraneousScriptWitnesses});
    *   <li><b>missing</b>: a script a level needs that no level witnesses and no level's resolved
    *       read inputs carry as a reference script ({@link #requireScriptWitnessesPresent}). It is
    *       not judged for a level that may draw on a reference script ({@link
@@ -879,10 +902,11 @@ final class WitnessValidator {
       }
     }
     for (String hash : received) {
-      if (!needed.contains(hash)) {
+      if (!needed.contains(hash) || references.contains(hash)) {
         throw new ValidationException(
             "extraneous script witness ("
                 + hash
+                + (references.contains(hash) ? ", also provided by reference" : "")
                 + ") in tx "
                 + id(top)
                 + " (ExtraneousScriptWitnessesUTXOW, across the sub-transaction hierarchy)",
@@ -906,6 +930,25 @@ final class WitnessValidator {
             new ConwayApplyTxErr.MissingScripts(List.of(HEX.parseHex(hash))));
       }
     }
+  }
+
+  /**
+   * {@code sRefs}: the hex hashes of the reference scripts the resolved {@code inputs} carry
+   * ({@code keysSet (getReferenceScripts utxo inputs)}, cardano-ledger {@code a8202cd7f3} {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/UTxO.hs:150-166}). An unresolved input, and an
+   * entry whose reference script bean holds without its hash, contribute none.
+   */
+  private static Set<String> referenceScriptHashes(
+      List<Transaction.Input> inputs, Map<Transaction.Input, UtxoEntry> utxo) {
+    Set<String> hashes = new HashSet<>();
+    for (Transaction.Input input : inputs) {
+      UtxoEntry entry = utxo.get(input);
+      byte[] hash = entry == null ? null : referenceScriptHashOf(entry);
+      if (hash != null) {
+        hashes.add(HEX.formatHex(hash));
+      }
+    }
+    return hashes;
   }
 
   /** The hash of the reference script {@code entry} carries, or null when it names none. */
