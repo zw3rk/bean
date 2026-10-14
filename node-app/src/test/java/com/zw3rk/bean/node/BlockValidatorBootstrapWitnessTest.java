@@ -78,11 +78,6 @@ final class BlockValidatorBootstrapWitnessTest {
                     new WitnessSet.BootstrapWitness.Valid(
                         a.vkey(), b.signature(), a.chainCode(), a.attributesCbor()))),
             new RejectionCase(
-                "malformed witness",
-                validAddress,
-                List.of(
-                    new WitnessSet.BootstrapWitness.Malformed(new byte[] {(byte) 0x80}, "bad"))),
-            new RejectionCase(
                 "bad signature",
                 validAddress,
                 List.of(
@@ -101,6 +96,18 @@ final class BlockValidatorBootstrapWitnessTest {
                 Addresses.decodePaymentAddress(bootstrapAddress(a.addressRoot(), 2)),
                 List.of(a)),
             new RejectionCase("wrong bootstrap network", validAddress, List.of(a), 0));
+
+    // X16: a key-2 item that is not a bootstrap witness fails the block decode; the block never
+    // reaches the validator (decodeRecordNamed "BootstrapWitness" (const 4), cardano-ledger
+    // a8202cd7f3 Keys/Bootstrap.hs:109-113).
+    assertThrows(
+        RuntimeException.class,
+        () ->
+            body(
+                spend,
+                List.of(
+                    new WitnessSet.BootstrapWitness.Malformed(new byte[] {(byte) 0x80}, "bad"))),
+        "malformed witness");
 
     for (RejectionCase testCase : cases) {
       Map<Transaction.Input, UtxoEntry> live = bootstrapBase(testCase.address());
@@ -287,21 +294,27 @@ final class BlockValidatorBootstrapWitnessTest {
         "the witnessed spend is followed with the gate off");
   }
 
+  /**
+   * X16: a block whose key 2 holds an item that is not a bootstrap witness does not decode, with
+   * the gate off too. The gate-off acceptance of an address whose authorization is unavailable is
+   * unchanged.
+   */
   @Test
-  void defaultOffIgnoresMalformedKey2AndUnavailableAddressAuthorizationOnFollow() {
+  void malformedKey2RefusesTheBlockAndDefaultOffIgnoresUnavailableAddressAuthorizationOnFollow() {
     DecodedSpend spend = spend(INPUT, null);
     List<WitnessSet.BootstrapWitness> malformedWitness =
         List.of(new WitnessSet.BootstrapWitness.Malformed(new byte[] {0}, "bad"));
+    assertThrows(RuntimeException.class, () -> body(spend, malformedWitness));
 
     Map<Transaction.Input, UtxoEntry> malformedLive =
         bootstrapBase(Addresses.decodePaymentAddress(new byte[] {(byte) 0x82}));
     BlockValidator malformed = new BlockValidator(malformedLive, null, 1, true);
-    assertTrue(malformed.check(10, body(spend, malformedWitness)));
+    assertTrue(malformed.check(10, body(spend, List.of())));
 
     Map<Transaction.Input, UtxoEntry> legacyLive = new HashMap<>();
     legacyLive.put(INPUT, new UtxoEntry(1_000, null, MultiAsset.EMPTY));
     BlockValidator legacy = new BlockValidator(legacyLive, null, 1, true);
-    assertTrue(legacy.check(10, body(spend, malformedWitness)));
+    assertTrue(legacy.check(10, body(spend, List.of())));
   }
 
   private static ConwayBlockBody body(

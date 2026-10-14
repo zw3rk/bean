@@ -94,8 +94,8 @@ class ConwayIndefiniteWitnessesTest {
       WitnessSet ws = decode("a1 02 81 " + w);
       assertInstanceOf(WitnessSet.BootstrapWitness.Valid.class, ws.bootstrapWitnesses().get(0));
     }
-    WitnessSet bad = decode("a1 02 81 9f " + fields + " 00 ff");
-    assertInstanceOf(WitnessSet.BootstrapWitness.Malformed.class, bad.bootstrapWitnesses().get(0));
+    // X16: an excess term fails the witness set; the item is not kept as a malformed witness.
+    assertThrows(RuntimeException.class, () -> decode("a1 02 81 9f " + fields + " 00 ff"));
   }
 
   // ---- native scripts ----

@@ -152,8 +152,9 @@ public record WitnessSet(
   }
 
   /**
-   * A decoded witness-set key-2 item. Malformed items remain represented while the owner gate is
-   * off, so merely preserving the formerly-discarded field does not change established acceptance.
+   * A witness-set key-2 item. The decoder yields only {@link Valid}: an item that is not the
+   * four-field bootstrap witness record fails the witness set ({@code ConwayTx}, X16). {@link
+   * Malformed} is built only by hand, and the witness rules still judge it.
    */
   public sealed interface BootstrapWitness
       permits BootstrapWitness.Valid, BootstrapWitness.Malformed {

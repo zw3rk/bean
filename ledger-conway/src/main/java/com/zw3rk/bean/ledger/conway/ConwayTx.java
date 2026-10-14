@@ -2081,7 +2081,7 @@ public final class ConwayTx {
                             NativeScript.hashOf(raw), NativeScript.decodeChecked(raw), raw));
                   });
             }
-            case 2 -> { // bootstrap_witness (set) — preserve every typed/malformed key-2 item.
+            case 2 -> { // bootstrap_witness (set): every item decodes, or the set does not
               bootstrapWitnessesPresent[0] = true;
               forEachSetItem(
                   r, () -> bootstrapWitnesses.add(decodeBootstrapWitness(bytes(r.readRawItem()))));
@@ -2161,42 +2161,44 @@ public final class ConwayTx {
   }
 
   /**
-   * Decode one bootstrap witness in isolation. A malformed item remains discriminated in the typed
-   * witness list instead of changing acceptance while the owner gate is off.
+   * Decode one bootstrap witness, the bytes of one item of witness-set key 2.
+   *
+   * <p><b>An item that does not decode fails the witness set (X16).</b> Upstream reads it with
+   * {@code decodeRecordNamed "BootstrapWitness" (const 4)}: four fields, a key, a signature, a
+   * chain code and the attributes ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Keys/Bootstrap.hs:109-113} at {@code a8202cd7f3};
+   * {@code cardano-ledger-conway-1.22.1.0}: {@code :85-88}), and a witness set holding an item that
+   * decoder fails does not decode, which fails the block ({@code
+   * Alonzo/BlockBody/Internal.hs:221-230}). This reader used to keep such an item as {@code
+   * BootstrapWitness.Malformed} for a later, default-off rule to judge, so with the default posture
+   * the transaction was applied. The owner ruled on 2026-10-13 that every transaction decode error
+   * refuses the block; the exception now propagates.
    */
   private static WitnessSet.BootstrapWitness decodeBootstrapWitness(byte[] raw) {
-    try {
-      CborReader witness = new CborReader(MemorySegment.ofArray(raw));
-      // decodeRecordNamed "BootstrapWitness" (const 4) (Keys/Bootstrap.hs:111-116, a8202cd7f3),
-      // either spelling; a wrong arity throws and marks the witness Malformed below.
-      StrictCborReader sr = new StrictCborReader(witness);
-      boolean indef = sr.readRecordHeader(4);
-      byte[] vkey = bytes(witness.readByteString());
-      byte[] signature = bytes(witness.readByteString());
-      byte[] chainCode = bytes(witness.readByteString());
-      // At the pinned pre-PV12 decoder version, ChainCode accepts any byte-string length and the
-      // exact bytes enter bootstrapWitKeyHash. A future PV>=12 decoder must add the 32-byte check.
-      byte[] attributes = bytes(witness.readByteString());
-      sr.readRecordEnd(indef);
-      if (witness.hasRemaining()) {
-        throw new IllegalStateException("trailing bytes after bootstrap witness");
-      }
-      if (vkey.length != 32) {
-        throw new IllegalStateException(
-            "bootstrap witness vkey must be 32 bytes, got " + vkey.length);
-      }
-      if (signature.length != 64) {
-        throw new IllegalStateException(
-            "bootstrap witness signature must be 64 bytes, got " + signature.length);
-      }
-      return new WitnessSet.BootstrapWitness.Valid(vkey, signature, chainCode, attributes);
-    } catch (RuntimeException malformed) {
-      return new WitnessSet.BootstrapWitness.Malformed(
-          raw,
-          malformed.getMessage() == null
-              ? malformed.getClass().getSimpleName()
-              : malformed.getMessage());
+    CborReader witness = new CborReader(MemorySegment.ofArray(raw));
+    // decodeRecordNamed "BootstrapWitness" (const 4) (Keys/Bootstrap.hs:109-113, a8202cd7f3),
+    // either spelling; a wrong arity throws.
+    StrictCborReader sr = new StrictCborReader(witness);
+    boolean indef = sr.readRecordHeader(4);
+    byte[] vkey = bytes(witness.readByteString());
+    byte[] signature = bytes(witness.readByteString());
+    byte[] chainCode = bytes(witness.readByteString());
+    // At the pinned pre-PV12 decoder version, ChainCode accepts any byte-string length and the
+    // exact bytes enter bootstrapWitKeyHash. A future PV>=12 decoder must add the 32-byte check.
+    byte[] attributes = bytes(witness.readByteString());
+    sr.readRecordEnd(indef);
+    if (witness.hasRemaining()) {
+      throw new IllegalStateException("trailing bytes after bootstrap witness");
     }
+    if (vkey.length != 32) {
+      throw new IllegalStateException(
+          "bootstrap witness vkey must be 32 bytes, got " + vkey.length);
+    }
+    if (signature.length != 64) {
+      throw new IllegalStateException(
+          "bootstrap witness signature must be 64 bytes, got " + signature.length);
+    }
+    return new WitnessSet.BootstrapWitness.Valid(vkey, signature, chainCode, attributes);
   }
 
   /**

@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -198,17 +199,36 @@ final class BootstrapWitnessMempoolTest {
     assertTrue(enabledAbsent.add(new Mempool.Tx(spend.transaction(), absent, 100)));
   }
 
+  /**
+   * X16: a key-2 item that is not a bootstrap witness fails the witness set ({@code
+   * decodeRecordNamed "BootstrapWitness" (const 4)}, cardano-ledger {@code a8202cd7f3} {@code
+   * Keys/Bootstrap.hs:109-113}), so the decoder no longer yields a {@code Malformed} item. The
+   * gate-off posture of the mempool toward a witness set that holds one, built here by hand, and
+   * toward an address whose authorization is unavailable is unchanged.
+   */
   @Test
   void defaultOffIgnoresMalformedKey2AndUnavailableAddressAuthorization() {
     DecodedSpend spend = validSpend();
+    assertThrows(
+        RuntimeException.class,
+        () ->
+            ConwayTx.decodeWitnessSet(
+                new CborWriter()
+                    .writeMapHeader(1)
+                    .writeUInt(2)
+                    .writeArrayHeader(1)
+                    .writeUInt(0)
+                    .toByteArray()));
     WitnessSet malformedWitnesses =
-        ConwayTx.decodeWitnessSet(
-            new CborWriter()
-                .writeMapHeader(1)
-                .writeUInt(2)
-                .writeArrayHeader(1)
-                .writeUInt(0)
-                .toByteArray());
+        new WitnessSet(
+            List.of(),
+            List.of(new WitnessSet.BootstrapWitness.Malformed(new byte[] {0}, "bad")),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of());
     Addresses.PaymentAddress malformedAddress =
         Addresses.decodePaymentAddress(new byte[] {(byte) 0x82});
 

@@ -12,8 +12,6 @@ transaction_witness_set/invalid-zap-1/00017-1d1d71a5b4d0fda7	REJECT	ACCEPT	-	UNT
 transaction_witness_set/invalid-zap-1/00020-61932a3902776e54	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-1/00021-bb0b33fe33c19f25	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-1/00024-9c5056f23c62feed	REJECT	ACCEPT	-	UNTRIAGED
-transaction_witness_set/invalid-zap-1/00028-d7d4bd537b444251	REJECT	ACCEPT	-	UNTRIAGED
-transaction_witness_set/invalid-zap-1/00033-c7f73a076764943c	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-1/00037-f93982c3f683e067	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-1/00041-46c8935091030695	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-1/00047-5be0e8f2916d5708	REJECT	ACCEPT	-	UNTRIAGED
@@ -31,9 +29,7 @@ transaction_witness_set/invalid-zap-2/00018-b8e711aa38d66e7d	REJECT	ACCEPT	-	UNT
 transaction_witness_set/invalid-zap-2/00021-13ad631d1a568acc	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-2/00023-103a1c290d4eee37	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-2/00029-cd989651f3dc5cfd	REJECT	ACCEPT	-	UNTRIAGED
-transaction_witness_set/invalid-zap-2/00044-c0d620fb0d32ca1c	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-2/00056-dda0ab1e455f7731	REJECT	ACCEPT	-	UNTRIAGED
-transaction_witness_set/invalid-zap-2/00058-705ab16b72d828a2	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-2/00065-4c0e8b3a54ce91c9	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-2/00066-eb609a3e25dc0e93	REJECT	ACCEPT	-	UNTRIAGED
 transaction_witness_set/invalid-zap-2/00069-ebfc435c637b66de	REJECT	ACCEPT	-	UNTRIAGED

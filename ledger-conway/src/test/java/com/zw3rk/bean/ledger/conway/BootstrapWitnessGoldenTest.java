@@ -106,8 +106,13 @@ final class BootstrapWitnessGoldenTest {
     assertArrayEquals(new byte[] {(byte) 0x00, 1, 2}, malformedShelley.raw());
   }
 
+  /**
+   * X16: a key-2 item that is not the four-field bootstrap witness record fails the witness set
+   * ({@code decodeRecordNamed "BootstrapWitness" (const 4)}, cardano-ledger {@code a8202cd7f3}
+   * {@code Keys/Bootstrap.hs:109-113}). It used to be kept as {@code BootstrapWitness.Malformed}.
+   */
   @Test
-  void malformedKey2ItemsRemainTypedUntilTheOwnerGateJudgesThem() {
+  void aMalformedKey2ItemFailsTheWitnessSet() {
     byte[] witnessSet =
         new CborWriter()
             .writeMapHeader(1)
@@ -116,11 +121,7 @@ final class BootstrapWitnessGoldenTest {
             .writeUInt(0)
             .toByteArray();
 
-    WitnessSet.BootstrapWitness.Malformed malformed =
-        assertInstanceOf(
-            WitnessSet.BootstrapWitness.Malformed.class,
-            ConwayTx.decodeWitnessSet(witnessSet).bootstrapWitnesses().get(0));
-    assertArrayEquals(new byte[] {0}, malformed.raw());
+    assertThrows(RuntimeException.class, () -> ConwayTx.decodeWitnessSet(witnessSet));
   }
 
   @Test
