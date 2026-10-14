@@ -875,13 +875,25 @@ public final class StakeDelegationCerts {
    * libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:938-955}, {@code ensureBufIsConsumed} at
    * {@code :953}), at every decoder version; {@code cardano-ledger-conway-1.22.1.0} has the same
    * decoder ({@code Address.hs:931-948}). Copying bytes 1 to 28 of a longer string stored a
-   * credential the certificate does not name. The header's other bits are not judged here.
+   * credential the certificate does not name.
+   *
+   * <p>The header is an account address's (Q16): {@code decodeAccountAddressT} fails unless {@code
+   * headerIsAccountAddress}, {@code header .&. 0b11101110 == 0b11100000}, so {@code e0}, {@code
+   * e1}, {@code f0} or {@code f1} ({@code Address.hs:930-932, :944-947} at {@code a8202cd7f3};
+   * {@code :923-925, :937-940} at {@code cardano-ledger-conway-1.22.1.0}; {@link
+   * Addresses#isAccountAddress}). Bit 4 of any other header was read as the kind of credential, so
+   * the payment key of an enterprise address became the pool's reward credential.
    */
   private static Credential readRewardAccount(CborReader r) {
     byte[] addr = CborSegments.bytes(r.readByteString());
     if (addr.length != 29) {
       throw new IllegalStateException(
           "pool reward_account must be 29 bytes (header + hash28), got " + addr.length);
+    }
+    if (!Addresses.isAccountAddress(addr)) {
+      throw new IllegalStateException(
+          "pool reward_account is not an account address (header e0, e1, f0 or f1): header "
+              + String.format("%02x", addr[0] & 0xff));
     }
     boolean isScript = (addr[0] & 0x10) != 0;
     byte[] hash = new byte[28];

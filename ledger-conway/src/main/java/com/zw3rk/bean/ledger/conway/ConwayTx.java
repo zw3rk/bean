@@ -1178,7 +1178,7 @@ public final class ConwayTx {
               long pledge = r.readUInt();
               long cost = r.readUInt();
               double margin = readUnitIntervalAsDouble(r, word64RatioTerms);
-              byte[] rewardAccount = readRewardAccount(r); // exactly 29 bytes (N8)
+              byte[] rewardAccount = readPoolRewardAccount(r); // an account address (N8, Q16)
               List<byte[]> owners = new ArrayList<>();
               // sppOwners is a Set (KeyHash Staking) (State/StakePool.hs:461, a8202cd7f3), read by
               // decodeSet (Decoding/Decoder.hs:942-952; cardano-ledger-conway-1.22.1.0: :917-927):
@@ -1777,6 +1777,28 @@ public final class ConwayTx {
     if (account.length != 29) {
       throw new IllegalStateException(
           "reward_account must be 29 bytes (header + hash28), got " + account.length);
+    }
+    return account;
+  }
+
+  /**
+   * Read a pool registration's reward account: 29 bytes ({@link #readRewardAccount}) whose header
+   * is an account address's, {@code e0}, {@code e1}, {@code f0} or {@code f1} (Q16). {@code
+   * sppAccountAddress} is an {@code AccountAddress}, decoded by {@code fromCborAccountAddress},
+   * whose {@code decodeAccountAddressT} fails unless {@code header .&. 0b11101110 == 0b11100000}
+   * (cardano-ledger {@code a8202cd7f3}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:387-389, :930-932, :944-947}; {@code
+   * cardano-ledger-conway-1.22.1.0}: {@code :387-389, :923-925, :937-940}), at every decoder
+   * version. So a registration whose account is, say, an enterprise address does not decode, and
+   * nor does its block. The stake fold's reader ({@code StakeDelegationCerts}) applies the same
+   * rule.
+   */
+  private static byte[] readPoolRewardAccount(CborReader r) {
+    byte[] account = readRewardAccount(r);
+    if (!Addresses.isAccountAddress(account)) {
+      throw new IllegalStateException(
+          "pool reward_account is not an account address (header e0, e1, f0 or f1): header "
+              + String.format("%02x", account[0] & 0xff));
     }
     return account;
   }
