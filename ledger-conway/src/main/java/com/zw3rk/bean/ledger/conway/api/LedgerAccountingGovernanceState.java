@@ -1146,11 +1146,15 @@ final class LedgerAccountingGovernanceState {
       }
       members.add(new CommitteeMember(member.hot(), counts));
     }
+    // P32: the minimum is a Word16 compared as a natural number (cardano-ledger a8202cd7f3
+    // Conway/PParams.hs:696, Conway/Governance/Internal.hs:466-471). minimumSize holds the raw 64
+    // bits of the array's uint, so one at or above 2^63 is negative here and a signed >= found
+    // every committee healthy. Unsigned, it is met by no member count, as RatifyLoop compares it.
     return new CommitteeState(
         List.copyOf(members),
         committeeThreshold,
         committeePresent,
-        committeePresent && active >= minimumSize);
+        committeePresent && Long.compareUnsigned(active, minimumSize) >= 0);
   }
 
   private CommitteeEvolution evolveCommittee(List<GovActionId> enacted) {
@@ -1363,6 +1367,10 @@ final class LedgerAccountingGovernanceState {
     return reader.readUInt();
   }
 
+  /**
+   * {@code committeeMinSize}, index 24: the raw 64 bits of the uint, past 2^63 negative. Compare it
+   * unsigned ({@link #committeeState}).
+   */
   private static long committeeMinSize(byte[] rawProtocol) {
     CborReader reader = new CborReader(MemorySegment.ofArray(rawProtocol));
     long arity = reader.readArrayHeader();

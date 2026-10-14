@@ -182,6 +182,15 @@ public final class SnapshotLoader {
    * The {@code committee_min_size} protocol parameter (Conway PParams positional array index 24) —
    * the minimum number of <em>active</em> committee members for the committee to be able to act
    * (governance "health"). Defaults to 0 for a pre-Conway-fee snapshot whose array stops short.
+   *
+   * <p>P32: the value is a {@code Word16} ({@code cppCommitteeMinSize}, cardano-ledger {@code
+   * a8202cd7f3} {@code Conway/PParams.hs:696}), which {@code DecCBOR (PParams era)} reads with
+   * {@code decodeWord16} ({@code Core/PParams.hs:210-217}, {@code
+   * Binary/Decoding/Decoder.hs:1664}), so a parameter array with a larger one is no Conway state.
+   * Its callers compare the result signed against a member count, where a uint at or above 2^63
+   * reads negative and is met by every committee; it is refused here instead.
+   *
+   * @throws IllegalArgumentException when index 24 is past the {@code Word16} range
    */
   public static long loadCommitteeMinSize(byte[] pparamsArray) {
     CborReader r = new CborReader(MemorySegment.ofArray(pparamsArray));
@@ -192,8 +201,16 @@ public final class SnapshotLoader {
     for (int i = 0; i < 24; i++) {
       r.skipValue();
     }
-    return r.readUInt(); // idx 24: committeeMinSize
+    long minSize = r.readUInt(); // idx 24: committeeMinSize
+    if (minSize < 0 || minSize > MAX_WORD16) {
+      throw new IllegalArgumentException(
+          "committeeMinSize " + Long.toUnsignedString(minSize) + " is not a Word16");
+    }
+    return minSize;
   }
+
+  /** The largest {@code Word16}. */
+  private static final long MAX_WORD16 = 0xFFFFL;
 
   /**
    * The {@code govActionLifetime} protocol parameter (Conway PParams positional array index 26) —

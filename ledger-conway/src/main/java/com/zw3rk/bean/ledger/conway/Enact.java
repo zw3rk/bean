@@ -90,6 +90,19 @@ public final class Enact {
   /** The {@code protocol_param_update} key of {@code costModels}. */
   public static final int COST_MODELS_UPDATE_KEY = 18;
 
+  /** The {@code protocol_param_update} key of {@code committeeMinSize}, a {@code Word16}. */
+  public static final int COMMITTEE_MIN_SIZE_UPDATE_KEY = 27;
+
+  /** Whether {@code item} is one CBOR unsigned integer of at most {@code 0xFFFF}. */
+  private static boolean isWord16(byte[] item) {
+    CborReader r = new CborReader(MemorySegment.ofArray(item));
+    if (r.peekMajorType() != 0) {
+      return false;
+    }
+    long value = r.readUInt();
+    return value >= 0 && value <= 0xFFFFL;
+  }
+
   /**
    * The PParams positional-array index a {@code protocol_param_update} map key maps to, or {@code
    * -1} for keys that do not correspond to an updatable parameter (12–15, which the non-updatable
@@ -125,7 +138,8 @@ public final class Enact {
    * :1206-1210}).
    *
    * @throws IllegalArgumentException when the update carries a key that is not an updatable
-   *     parameter, or a key twice: neither is a map {@code DecCBOR (PParamsUpdate era)} decodes
+   *     parameter, a key twice, or a {@code committeeMinSize} (key 27) that is not a {@code
+   *     Word16}: none is a map {@code DecCBOR (PParamsUpdate era)} decodes
    */
   public static byte[] applyParameterChange(byte[] pparamsArray, byte[] protocolParamUpdate) {
     List<byte[]> fields = decodeArrayItems(pparamsArray);
@@ -159,6 +173,15 @@ public final class Enact {
         throw new IllegalArgumentException("protocol_param_update carries key " + key + " twice");
       }
       seen.set((int) key);
+      if (key == COMMITTEE_MIN_SIZE_UPDATE_KEY && !isWord16(value)) {
+        // P32: committeeMinSize is a Word16 (cardano-ledger a8202cd7f3 Conway/PParams.hs:696,
+        // Dijkstra/PParams.hs:175), and DecCBOR (PParamsUpdate era) reads it with decodeWord16
+        // (Core/PParams.hs:295-297; Binary/Decoding/Decoder.hs:1664), so no node decodes an update
+        // with a larger one. Installed, a uint at or above 2^63 read back as a negative minimum
+        // that every committee met.
+        throw new IllegalArgumentException(
+            "protocol_param_update key " + key + " (committeeMinSize) is not a Word16");
+      }
       if (idx < fields.size()) {
         // A6: an update that names cost models changes the languages it names and keeps the rest.
         // Writing the update's map over the slot dropped every language it did not name.
