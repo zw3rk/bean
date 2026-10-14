@@ -841,6 +841,15 @@ final class LedgerAccountingGenesisSeed {
   /**
    * Decode and structurally validate one Base58 Byron address while preserving its original CBOR
    * bytes for the genesis transaction-id hash.
+   *
+   * <p>J12: the address must be one the Byron decoder reads, a public-key ({@code 0}) or redeem
+   * ({@code 2}) address whose attributes are a map of byte strings with a 32-bit network magic
+   * under key 2 ({@code decodeAddressBase58}, {@code
+   * eras/byron/ledger/impl/src/Cardano/Chain/Common/Address.hs:233-243}; {@code
+   * Common/AddrAttributes.hs:121-143}; {@code Common/AddrSpendingData.hs:108-113} at {@code
+   * a8202cd7f3}, the same at {@code cardano-ledger-conway-1.22.1.0}). {@link
+   * Addresses#decodePaymentAddress} is the ledger's reader of that rule, and a balance at an
+   * address it does not read as a bootstrap address is refused rather than funded.
    */
   static byte[] decodeByronAddress(String base58) {
     byte[] address = decodeBase58(base58);
@@ -878,6 +887,14 @@ final class LedgerAccountingGenesisSeed {
       Math.toIntExact(decodedPayload.readUInt());
       if (decodedPayload.hasRemaining()) {
         throw new IllegalArgumentException("trailing bytes in Byron address payload");
+      }
+      Addresses.PaymentAddress decoded = Addresses.decodePaymentAddress(address);
+      if (!(decoded instanceof Addresses.PaymentAddress.Bootstrap)) {
+        throw new IllegalArgumentException(
+            "Byron address is not a public-key or redeem address with map attributes: "
+                + (decoded instanceof Addresses.PaymentAddress.Malformed malformed
+                    ? malformed.reason()
+                    : decoded));
       }
       return address;
     } catch (IllegalArgumentException malformed) {
