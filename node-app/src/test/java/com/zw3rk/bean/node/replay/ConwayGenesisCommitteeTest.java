@@ -31,7 +31,8 @@ import org.junit.jupiter.api.Test;
  */
 final class ConwayGenesisCommitteeTest {
 
-  // The single script-hash committee member + 2/3 threshold of the real Preview conway-genesis.json.
+  // The single script-hash committee member + 2/3 threshold of the real Preview
+  // conway-genesis.json.
   @Test
   void parsesScriptHashMemberAndRationalThreshold() {
     String json =
@@ -75,5 +76,43 @@ final class ConwayGenesisCommitteeTest {
     ConwayGenesisCommittee c = ConwayGenesisCommittee.parse("{ \"foo\": 1 }");
     assertTrue(c.members().isEmpty());
     assertEquals(Ratio.ZERO, c.threshold());
+  }
+
+  /**
+   * Q29. A present committee without a threshold is refused: cardano-ledger a8202cd7f3
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:654 ({@code o .:
+   * "threshold"}); the same read is at :588 in conway-1.22.1.0.
+   */
+  @Test
+  void committeeWithoutThresholdIsRefused() {
+    String json =
+        """
+        { "committee": {
+            "members": { "keyHash-11111111111111111111111111111111111111111111111111111111": 42 } } }
+        """;
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class, () -> ConwayGenesisCommittee.parse(json));
+  }
+
+  /**
+   * Q29. A decimal threshold is the exact rational the node parser reads ({@code
+   * ConwayGenesis.rational}), not a value rounded to six places.
+   */
+  @Test
+  void decimalThresholdIsExact() {
+    String json =
+        """
+        { "committee": { "members": {}, "threshold": 0.6666666666666666 } }
+        """;
+    assertEquals(
+        Ratio.of(6666666666666666L, 10_000_000_000_000_000L),
+        ConwayGenesisCommittee.parse(json).threshold());
+  }
+
+  /** Q29 neighbour: a short decimal still parses. */
+  @Test
+  void shortDecimalThresholdParses() {
+    String json = "{ \"committee\": { \"members\": {}, \"threshold\": 0.5 } }";
+    assertEquals(Ratio.of(5, 10), ConwayGenesisCommittee.parse(json).threshold());
   }
 }

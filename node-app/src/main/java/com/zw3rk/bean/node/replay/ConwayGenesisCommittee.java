@@ -16,9 +16,11 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -35,25 +37,25 @@ import java.util.Map;
  *   }
  * </pre>
  *
- * <p>This carries the cold credentials + their term-expiry epoch + the acceptance threshold. Hot-key
- * authorizations are <em>not</em> in genesis — committee members authorize a hot credential later
- * via {@code AuthorizeCommitteeHot} actions (folded over the chain), so the {@code CommitteeState}
- * that feeds RATIFY is assembled from this membership plus the folded hot authorizations.
+ * <p>This carries the cold credentials + their term-expiry epoch + the acceptance threshold.
+ * Hot-key authorizations are <em>not</em> in genesis — committee members authorize a hot credential
+ * later via {@code AuthorizeCommitteeHot} actions (folded over the chain), so the {@code
+ * CommitteeState} that feeds RATIFY is assembled from this membership plus the folded hot
+ * authorizations.
  *
  * @param members cold credential → term-expiry epoch
  * @param threshold the committee's acceptance quorum (a unit-interval rational)
- *
- * <p><b>QUARANTINE — off the production path (Bean Hardening Plan T11, finding F3).</b> Nothing
- * reachable from {@code FullNodeMain} calls this class; it is driven by {@link GenesisStakingReplay} / {@link GenesisStakingReplayMain}, driven only by {@code main()} drivers. Its output is
- * a parsed genesis committee for those drivers — a <b>harness result, not consensus evidence</b>: the node never consults it to
- * accept, reject, forge or serve anything, and a divergence here cannot by itself corrupt node
- * state.
- *
- * <p>Keep it that way. This package is a <em>second</em> implementation of ledger semantics that
- * has to track Conway/Dijkstra rule changes by hand, in the module with no ledger test depth, so
- * wiring it into a follow or resume path puts a shadow ledger on the consensus path — the exact
- * hazard F3 names. If a production path needs this rule, take it from {@code ledger-conway} (or
- * {@code ledger-dijkstra}) instead of reaching in here.
+ *     <p><b>QUARANTINE — off the production path (Bean Hardening Plan T11, finding F3).</b> Nothing
+ *     reachable from {@code FullNodeMain} calls this class; it is driven by {@link
+ *     GenesisStakingReplay} / {@link GenesisStakingReplayMain}, driven only by {@code main()}
+ *     drivers. Its output is a parsed genesis committee for those drivers — a <b>harness result,
+ *     not consensus evidence</b>: the node never consults it to accept, reject, forge or serve
+ *     anything, and a divergence here cannot by itself corrupt node state.
+ *     <p>Keep it that way. This package is a <em>second</em> implementation of ledger semantics
+ *     that has to track Conway/Dijkstra rule changes by hand, in the module with no ledger test
+ *     depth, so wiring it into a follow or resume path puts a shadow ledger on the consensus path —
+ *     the exact hazard F3 names. If a production path needs this rule, take it from {@code
+ *     ledger-conway} (or {@code ledger-dijkstra}) instead of reaching in here.
  */
 public record ConwayGenesisCommittee(Map<Credential, Long> members, Ratio threshold) {
 
@@ -93,7 +95,12 @@ public record ConwayGenesisCommittee(Map<Credential, Long> members, Ratio thresh
     };
   }
 
-  /** A {@code {numerator, denominator}} object or a bare number → a {@link Ratio}. */
+  /**
+   * A {@code {numerator, denominator}} object or a JSON decimal → the exact {@link Ratio}, as the
+   * node parser {@code ConwayGenesis.rational} reads it. A present committee must carry a numeric
+   * threshold: cardano-ledger {@code Conway/Governance/Procedures.hs:654} (a8202cd7f3; :588 in
+   * conway-1.22.1.0) reads it with {@code o .: "threshold"}, which fails when it is missing.
+   */
   private static Ratio parseThreshold(Object threshold) {
     if (threshold instanceof Map<?, ?> r) {
       long num = ((Number) r.get("numerator")).longValue();
@@ -101,10 +108,13 @@ public record ConwayGenesisCommittee(Map<Credential, Long> members, Ratio thresh
       return Ratio.of(num, den);
     }
     if (threshold instanceof Number n) {
-      // A decimal threshold (e.g. 0.66) — approximate to a rational over a fixed denominator.
-      return Ratio.of(Math.round(n.doubleValue() * 1_000_000L), 1_000_000L);
+      BigDecimal d = new BigDecimal(n.toString());
+      return d.scale() <= 0
+          ? Ratio.of(d.longValueExact(), 1L)
+          : Ratio.of(
+              d.unscaledValue().longValueExact(), BigInteger.TEN.pow(d.scale()).longValueExact());
     }
-    return Ratio.ZERO;
+    throw new IllegalArgumentException("conway-genesis committee: threshold is not a rational");
   }
 
   private static Map<?, ?> asObject(Object o) {
