@@ -53,12 +53,20 @@ final class BootStageOrderBootHarnessTest {
       Files.write(genesis, in.readAllBytes());
     }
     String[] args = {
-      "--network", "leios",
-      "--db-dir", dir.toString(),
-      "--socket", dir.resolve("node.socket").toString(),
-      "--shelley-genesis", genesis.toString(),
-      "--leios-wire", "none",
-      "--peers", "127.0.0.1:3001",
+      "--network",
+      "leios",
+      "--db-dir",
+      dir.toString(),
+      "--socket",
+      dir.resolve("node.socket").toString(),
+      "--shelley-genesis",
+      genesis.toString(),
+      // LF2: the Dijkstra level projection is armed only in a process that runs the Dijkstra era.
+      "--leios",
+      "--leios-wire",
+      "none",
+      "--peers",
+      "127.0.0.1:3001",
     };
     List<String> stages = new ArrayList<>();
     TxLevelProjection[] atLedgerStage = new TxLevelProjection[1];
