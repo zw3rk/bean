@@ -132,6 +132,9 @@ public final class Phase2Validator {
     if (redeemers.isEmpty()) {
       return new Result(true, List.of(), ExBudget.ZERO, new BitSet());
     }
+    if (plan != null) {
+      requireCollectableLegacyContexts(tx, plan);
+    }
 
     // Evaluate each redeemer
     List<String> errors = new ArrayList<>();
@@ -233,6 +236,43 @@ public final class Phase2Validator {
     }
 
     return new Result(allValid, errors, new ExBudget(totalCpu, totalMem), failed);
+  }
+
+  /**
+   * Script collection's refusal of a PlutusV1/V2 context in a transaction with a Conway-only body
+   * field ({@link ScriptContextBuilder#guardConwayFeaturesForPlutusV1V2}), on the enforcing path:
+   * when {@code plan} uses a PlutusV1 or V2 script, the context error is a {@code CollectErrors
+   * [BadTranslation …]} failure of the UTXOS rule on both {@code is_valid} arms (cardano-ledger
+   * {@code a8202cd7f3} {@code eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxos.hs:143,
+   * :206}; {@code cardano-ledger-conway-1.22.1.0} {@code :181-193, :251-267}), so the transaction
+   * is refused before any script runs and no collateral is taken. Without a plan (the monitor path)
+   * the same error reaches the redeemer's catch below and fails that redeemer, as every other
+   * context error there does.
+   *
+   * @throws ValidationException when a PlutusV1/V2 script is used and the guard refuses
+   */
+  private static void requireCollectableLegacyContexts(
+      Transaction tx, ScriptPurposePlan.Plan plan) {
+    for (ScriptPurposePlan.Purpose purpose : plan.plutusPurposes()) {
+      WitnessSet.PlutusScript.Language language = purpose.provider().plutus().language();
+      if (language == WitnessSet.PlutusScript.Language.V1
+          || language == WitnessSet.PlutusScript.Language.V2) {
+        try {
+          ScriptContextBuilder.guardConwayFeaturesForPlutusV1V2(tx);
+        } catch (ScriptContextBuilder.ContextError e) {
+          throw new ValidationException(
+              "CollectErrors [BadTranslation ("
+                  + e.getMessage()
+                  + ")] for the Plutus"
+                  + language
+                  + " script of "
+                  + purpose.tag()
+                  + " "
+                  + purpose.index());
+        }
+        return;
+      }
+    }
   }
 
   /**

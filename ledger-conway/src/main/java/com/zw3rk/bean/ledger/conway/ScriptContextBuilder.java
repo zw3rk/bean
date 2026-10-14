@@ -127,7 +127,20 @@ public final class ScriptContextBuilder {
        * for a Dijkstra guarding redeemer ({@link WitnessSet.Redeemer.Tag#GUARD}) in a PlutusV1-V3
        * context, see {@code guardingInLegacyContext}.
        */
-      REDEEMER_POINTER_POINTS_TO_NOTHING("RedeemerPointerPointsToNothing");
+      REDEEMER_POINTER_POINTS_TO_NOTHING("RedeemerPointerPointsToNothing"),
+      /**
+       * Conway tag 12 — a PlutusV1/V2 context in a transaction with {@code voting_procedures}. This
+       * and the next three are {@link #guardConwayFeaturesForPlutusV1V2}'s.
+       */
+      VOTING_PROCEDURES_FIELD_NOT_SUPPORTED("VotingProceduresFieldNotSupported"),
+      /**
+       * Conway tag 13 — a PlutusV1/V2 context in a transaction with {@code proposal_procedures}.
+       */
+      PROPOSAL_PROCEDURES_FIELD_NOT_SUPPORTED("ProposalProceduresFieldNotSupported"),
+      /** Conway tag 14 — a PlutusV1/V2 context in a transaction with a non-zero donation. */
+      TREASURY_DONATION_FIELD_NOT_SUPPORTED("TreasuryDonationFieldNotSupported"),
+      /** Conway tag 11 — a PlutusV1/V2 context in a transaction declaring the treasury value. */
+      CURRENT_TREASURY_FIELD_NOT_SUPPORTED("CurrentTreasuryFieldNotSupported");
 
       private final String upstreamName;
 
@@ -307,14 +320,18 @@ public final class ScriptContextBuilder {
     List<Transaction.Input> sortedRefInputs = sortedInputs(tx.referenceInputs());
 
     return switch (lang) {
-      case V1 ->
-          scriptContextV1V2(
-              txInfoV1(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime, protocolMajor),
-              purposeV1V2(redeemer, sortedInputs, tx));
-      case V2 ->
-          scriptContextV1V2(
-              txInfoV2(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime, protocolMajor),
-              purposeV1V2(redeemer, sortedInputs, tx));
+      case V1 -> {
+        guardConwayFeaturesForPlutusV1V2(tx); // the first step of the V1 TxInfo
+        yield scriptContextV1V2(
+            txInfoV1(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime, protocolMajor),
+            purposeV1V2(redeemer, sortedInputs, tx));
+      }
+      case V2 -> {
+        guardConwayFeaturesForPlutusV1V2(tx); // the first step of the V2 TxInfo
+        yield scriptContextV1V2(
+            txInfoV2(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime, protocolMajor),
+            purposeV1V2(redeemer, sortedInputs, tx));
+      }
       case V3 ->
           scriptContextV3(
               txInfoV3(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime, protocolMajor),
@@ -343,6 +360,49 @@ public final class ScriptContextBuilder {
           throw new IllegalStateException(
               "the PlutusV4 ScriptContext is not built by this builder (Plutus V4 steps L2-L4)");
     };
+  }
+
+  /**
+   * A PlutusV1 or PlutusV2 script has no view of the Conway-only body fields, so the ledger refuses
+   * to translate its context when the transaction carries one: cardano-ledger's {@code
+   * guardConwayFeaturesForPlutusV1V2} ({@code a8202cd7f3} {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:368-397}, the first step of the V1 and V2
+   * {@code toPlutusTxInfo} at {@code :423, :467}; {@code cardano-ledger-conway-1.22.1.0} the same
+   * at {@code :352-381, :405, :442}; the Dijkstra V1/V2 contexts call it too, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxInfo.hs:328, :394}). It checks, in this order:
+   * {@code voting_procedures} not empty ({@code VotingProceduresFieldNotSupported}, Conway context
+   * error 12), {@code proposal_procedures} not empty ({@code ProposalProceduresFieldNotSupported},
+   * 13), {@code treasury_donation} not zero ({@code TreasuryDonationFieldNotSupported}, 14), and
+   * {@code current_treasury_value} declared, whatever its value ({@code
+   * CurrentTreasuryFieldNotSupported}, 11; tags at {@code :247-264}).
+   *
+   * <p>Like every context error this is a script-collection failure ({@code CollectErrors
+   * [BadTranslation …]}), not a failing script: it refuses the transaction on both {@code is_valid}
+   * arms. {@link Phase2Validator} raises it as such on its enforcing path.
+   *
+   * @throws ContextError for the first Conway-only field {@code tx} carries
+   */
+  public static void guardConwayFeaturesForPlutusV1V2(Transaction tx) {
+    if (!tx.governance().votes().isEmpty()) {
+      throw contextError(
+          ContextError.Reason.VOTING_PROCEDURES_FIELD_NOT_SUPPORTED,
+          tx.governance().votes().size() + " voter(s) in a PlutusV1/V2 context");
+    }
+    if (!tx.governanceProposals().isEmpty()) {
+      throw contextError(
+          ContextError.Reason.PROPOSAL_PROCEDURES_FIELD_NOT_SUPPORTED,
+          tx.governanceProposals().size() + " proposal(s) in a PlutusV1/V2 context");
+    }
+    if (tx.donation() != 0) { // a u64: any non-zero bit pattern is a non-zero donation
+      throw contextError(
+          ContextError.Reason.TREASURY_DONATION_FIELD_NOT_SUPPORTED,
+          Long.toUnsignedString(tx.donation()) + " lovelace in a PlutusV1/V2 context");
+    }
+    if (tx.currentTreasuryValuePresent()) {
+      throw contextError(
+          ContextError.Reason.CURRENT_TREASURY_FIELD_NOT_SUPPORTED,
+          Long.toUnsignedString(tx.currentTreasuryValue()) + " lovelace in a PlutusV1/V2 context");
+    }
   }
 
   /** Plutus {@code Data} unit (Constr 0 []) — the placeholder for an absent datum/redeemer Data. */
