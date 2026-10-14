@@ -961,9 +961,9 @@ final class LedgerAccountingGovernanceStateTest {
 
   private static List<byte[]> topLevelFields(byte[] encoded) {
     CborReader reader = new CborReader(MemorySegment.ofArray(encoded));
-    assertEquals(13L, reader.readArrayHeader());
-    List<byte[]> fields = new ArrayList<>(13);
-    for (int index = 0; index < 13; index++) {
+    assertEquals(15L, reader.readArrayHeader());
+    List<byte[]> fields = new ArrayList<>(15);
+    for (int index = 0; index < 15; index++) {
       fields.add(reader.readRawItem().toArray(ValueLayout.JAVA_BYTE));
     }
     assertFalse(reader.hasRemaining());
