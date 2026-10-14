@@ -1902,9 +1902,10 @@ public final class ConwayTx {
 
   /**
    * As {@link #decodeWitnessSet(byte[])}, at {@code protocolMajor}. From PV 9 a present redeemer
-   * container must be non-empty, and so must a present vkey-witness or Plutus-script field. At PV
-   * 12 the list form of the redeemers is refused, and a vkey witness held twice. Below PV 9 the
-   * historical decoder is unchanged. The list form stays legal on this Conway decoder below PV 12.
+   * container must be non-empty, and so must a present vkey-witness or Plutus-script field, and a
+   * Plutus-script field holds no script twice. At PV 12 the list form of the redeemers is refused,
+   * and a vkey witness held twice. Below PV 9 the historical decoder is unchanged. The list form
+   * stays legal on this Conway decoder below PV 12.
    */
   public static WitnessSet decodeWitnessSet(byte[] witnessBytes, int protocolMajor) {
     CborReader r =
@@ -2087,12 +2088,7 @@ public final class ConwayTx {
                   r, () -> bootstrapWitnesses.add(decodeBootstrapWitness(bytes(r.readRawItem()))));
             }
             case 3 -> { // plutus_v1_script (set)
-              forEachSetItem(
-                  r,
-                  () ->
-                      plutusV1.add(
-                          new WitnessSet.PlutusScript(
-                              WitnessSet.PlutusScript.Language.V1, bytes(r.readByteString()))));
+              readPlutusScripts(r, protocolMajor, WitnessSet.PlutusScript.Language.V1, plutusV1);
               requireNonEmptyField(protocolMajor, plutusV1.isEmpty(), "Plutus V1 scripts");
             }
             case 4 -> { // plutus_data (set / list)
@@ -2106,21 +2102,11 @@ public final class ConwayTx {
               decodeRedeemers(r, redeemers, protocolMajor >= 9);
             }
             case 6 -> { // plutus_v2_script (set)
-              forEachSetItem(
-                  r,
-                  () ->
-                      plutusV2.add(
-                          new WitnessSet.PlutusScript(
-                              WitnessSet.PlutusScript.Language.V2, bytes(r.readByteString()))));
+              readPlutusScripts(r, protocolMajor, WitnessSet.PlutusScript.Language.V2, plutusV2);
               requireNonEmptyField(protocolMajor, plutusV2.isEmpty(), "Plutus V2 scripts");
             }
             case 7 -> { // plutus_v3_script (set)
-              forEachSetItem(
-                  r,
-                  () ->
-                      plutusV3.add(
-                          new WitnessSet.PlutusScript(
-                              WitnessSet.PlutusScript.Language.V3, bytes(r.readByteString()))));
+              readPlutusScripts(r, protocolMajor, WitnessSet.PlutusScript.Language.V3, plutusV3);
               requireNonEmptyField(protocolMajor, plutusV3.isEmpty(), "Plutus V3 scripts");
             }
             // F4: the witness_set is a SparseKeyed map in the node — an unknown key is rejected,
@@ -2158,6 +2144,42 @@ public final class ConwayTx {
       throw new IllegalStateException(
           "the " + field + " field is present and empty (not allowed from PV 9)");
     }
+  }
+
+  /**
+   * Read a Plutus-script witness field (key 3, 6 or 7) of {@code language} into {@code out}.
+   *
+   * <p><b>From PV 9 the field holds no script twice (E7).</b> Its reader is then {@code
+   * scriptDecoderV9}, {@code decodeMapLikeEnforceNoDuplicates} keyed by the script hash, which
+   * fails when the map is smaller than the number of scripts read (cardano-ledger {@code
+   * a8202cd7f3}, {@code eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:733-754}; {@code
+   * Decoding/Decoder.hs:824-846, :1033-1053}; {@code cardano-ledger-conway-1.22.1.0}: {@code
+   * TxWits.hs:700-722}, {@code Decoder.hs:799-821, :1008-1028}). The hash covers the language tag
+   * and the bytes ({@link WitnessSet.PlutusScript#scriptHash}), so within one field two scripts are
+   * one element exactly when their bytes are equal, and the bytes are compared. Below PV 9 the
+   * reader is {@code scriptDecoder}, {@code Map.fromList} ({@code TxWits.hs:756-764}), which keeps
+   * one of them without failing; the copies kept here have one hash, so the historical decoder is
+   * unchanged.
+   */
+  private static void readPlutusScripts(
+      CborReader r,
+      int protocolMajor,
+      WitnessSet.PlutusScript.Language language,
+      List<WitnessSet.PlutusScript> out) {
+    Set<java.nio.ByteBuffer> seen = protocolMajor >= 9 ? new HashSet<>() : null;
+    forEachSetItem(
+        r,
+        () -> {
+          byte[] script = bytes(r.readByteString());
+          if (seen != null && !seen.add(java.nio.ByteBuffer.wrap(script))) {
+            throw new IllegalStateException(
+                "Plutus "
+                    + language
+                    + " script held twice in the witness set (from PV 9 the"
+                    + " field enforces no duplicates)");
+          }
+          out.add(new WitnessSet.PlutusScript(language, script));
+        });
   }
 
   /**
