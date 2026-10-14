@@ -391,13 +391,21 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     }
   }
 
-  /** Decode exactly the Conway projections whose certificate membership the closure can inspect. */
+  /**
+   * Decode exactly the Conway projections whose certificate membership the closure can inspect.
+   *
+   * <p>T15: every level of a hierarchy, sub levels and parent. From {@code prototype-2026w36} on a
+   * sub level's certificates and proposals are judged against the snapshot this union names (SUBGOV
+   * runs Conway's GOV over the whole account state, cardano-ledger a8202cd7f3 {@code
+   * Dijkstra/Rules/SubLedger.hs:265-283}, {@code Conway/Rules/Gov.hs:504-508}), and a credential or
+   * pool the snapshot was not asked for reads as unregistered.
+   */
   private static List<Transaction> projectedTransactions(List<byte[]> closure) {
     List<Transaction> projected = new ArrayList<>(closure.size());
     for (byte[] txBytes : closure) {
       try {
-        projected.add(
-            DijkstraLedgerValidator.conwayProjection(DijkstraTx.decodeTransaction(txBytes)));
+        projected.addAll(
+            DijkstraLedgerValidator.levelProjections(DijkstraTx.decodeTransaction(txBytes)));
       } catch (CborException
           | IllegalStateException
           | IllegalArgumentException
