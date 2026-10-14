@@ -31,6 +31,7 @@ import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
@@ -138,6 +139,12 @@ public final class GenesisStakingReplayMain {
     // With the genesis itself, so the reward parameters follow the chain's pre-Conway updates in
     // every mode of this driver, the reward-only and the external-seed one included (N28).
     replay.enableRewards(shelley, genesisPots);
+    // P37: the replay's coin map starts from the genesis outputs, as the import fold does, and
+    // folds the Byron blocks below, so it holds the whole UTxO and prices every forfeited
+    // collateral (the fees pot the reward update reads).
+    replay.seedGenesisUtxo(
+        GenesisFoldSeed.of(
+            byron, ShelleyGenesisInjection.parse(Files.readString(shelleyGenesisFile))));
 
     if (conwayGenesisFile != null && ratifyFromEpoch != Long.MAX_VALUE) {
       ConwayGenesisCommittee committee =
@@ -188,10 +195,13 @@ public final class GenesisStakingReplayMain {
       }
       MemorySegment seg = MemorySegment.ofArray(Files.readAllBytes(p));
       for (ImmutableChunk.BlockSlice slice : ImmutableChunk.blockSlices(seg)) {
-        if (slice.eraTag() < 2) {
-          continue; // Byron (arm 0/1): no stake/gov — the staking ledger starts at Shelley
-        }
         byte[] raw = slice.raw().toArray(ValueLayout.JAVA_BYTE);
+        if (slice.eraTag() < 2) {
+          // Byron (arm 0/1): no stake/gov — the staking ledger starts at Shelley. Only its UTxO
+          // moves, into the coin map that prices a later collateral (P37).
+          replay.applyByronBlock(raw);
+          continue;
+        }
         LedgerPoint point = pointOf(slice.eraTag(), raw);
         replay.applyBlock(point, raw);
         long epoch = epochs.epochOf(point.slot());
@@ -235,11 +245,15 @@ public final class GenesisStakingReplayMain {
             : String.format(
                 " | RATIFY enacted=%d pparams=%s", c.enactedIds().size(), HEX.formatHex(c.pparams()));
     System.out.printf(
-        "[genesis-ratify] epoch %d: stakeCreds=%d pools=%d tabledProposals=%d%s%n",
+        "[genesis-ratify] epoch %d: stakeCreds=%d pools=%d tabledProposals=%d utxo=%d"
+            + " (%d bytes off-heap) unpricedCollateral=%d%s%n",
         epoch,
         ledger.stakeCredentialCount(),
         ledger.registeredPoolCount(),
         governance.govState().tabledCount(),
+        replay.utxoSize(),
+        replay.utxoOffHeapBytes(),
+        replay.unpricedCollateral(),
         ratify);
   }
 }

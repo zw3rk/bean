@@ -231,4 +231,25 @@ public final class GenesisFoldSeed {
     }
     return byron.size() + shelleyFunds.size();
   }
+
+  /**
+   * Put the same genesis outputs' coins into {@code utxo}, the coin map of the from-genesis staking
+   * replay (P37): it prices a collateral input from it.
+   *
+   * @param chainStartsInByron whether the chain's first block is a Byron block; the Shelley {@code
+   *     initialFunds} are outputs only when it is not
+   * @return the number of outputs put
+   */
+  public int seedInto(CoinUtxoMap utxo, boolean chainStartsInByron) {
+    for (Entry e : byron) {
+      utxo.put(e.txId(), 0, e.coin());
+    }
+    if (chainStartsInByron) {
+      return byron.size();
+    }
+    for (Entry e : shelleyFunds) {
+      utxo.put(e.txId(), 0, e.coin());
+    }
+    return byron.size() + shelleyFunds.size();
+  }
 }

@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.replay;
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
+import com.zw3rk.bean.ledger.byron.ByronTx;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
@@ -41,6 +42,7 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.RewardsCalculator;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.VoteTally;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.RatifyMonitor;
@@ -228,6 +230,17 @@ public final class GenesisStakingReplay {
    */
   private boolean updateQuorumKnown;
 
+  // P37: the coin of every output the replay has folded, in the import fold's coin map. It prices
+  // the collateral a phase-2-invalid transaction forfeits (MultiEraStakingReplay). It holds the
+  // whole UTxO when the driver seeds the genesis outputs (seedGenesisUtxo) and folds the Byron
+  // blocks (applyByronBlock); otherwise an output from before the first folded block is missing,
+  // and a collateral that spends one is priced from its declared total_collateral or not at all
+  // (unpricedCollateral). Grows on demand; 48 bytes a slot, off-heap.
+  private final CoinUtxoMap utxoCoins = new CoinUtxoMap(1 << 10);
+  private GenesisFoldSeed genesisUtxo; // seeds utxoCoins at the first folded block; null = none
+  private boolean utxoStarted; // a block was folded: the genesis outputs are in (or never will be)
+  private long unpricedCollateral;
+
   public GenesisStakingReplay(
       LedgerState ledgerState, GovernanceTracker governance, EpochSchedule epochs) {
     this.ledgerState = ledgerState;
@@ -262,13 +275,16 @@ public final class GenesisStakingReplay {
    * transactions), then fold its stake and governance state.
    */
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    startUtxo(false);
     // BEAN-AR-20260818-30: observe the era BEFORE crossing the boundary. advanceEpochTo is what
     // drains the pending pre-Conway updates, so learning "this is a Conway block" afterwards is too
     // late — the update the hard fork should have dropped has already been applied. N28: the same
     // holds for Babbage, whose first epoch is where the reward tick stops reading a d.
     observeEraTransitions(point, rawBlock);
     advanceEpochTo(point.slot(), crossingBlockIsDijkstra(point, rawBlock));
-    MultiEraStakingReplay.applyBlock(ledgerState, rawBlock, committeeAuthSink());
+    unpricedCollateral +=
+        MultiEraStakingReplay.applyBlock(
+            ledgerState, rawBlock, committeeAuthSink(), TxLevelProjection.active(), utxoCoins);
     governance.applyBlock(point, rawBlock);
     recordProposalTabling(point.slot());
     // Fold pre-Conway pparam updates only while still pre-Conway (the `update` field is gone from
@@ -280,6 +296,71 @@ public final class GenesisStakingReplay {
     if (updateQuorumKnown && epochs != null && conwayFirstEpoch == Long.MAX_VALUE) {
       foldPreConwayUpdates(rawBlock);
     }
+  }
+
+  /**
+   * P37: the genesis outputs the replay's coin map starts with ({@link GenesisFoldSeed}, the import
+   * fold's seed): the Byron balances, and the Shelley {@code initialFunds} when the chain does not
+   * start in Byron. They go in at the first block folded, which says whether it does ({@link
+   * #applyByronBlock} or {@link #applyBlock}). Without them a collateral that spends a genesis
+   * output is not priced from the map.
+   *
+   * @throws IllegalStateException after a block was folded: the outputs would arrive too late
+   */
+  public void seedGenesisUtxo(GenesisFoldSeed seed) {
+    if (utxoStarted) {
+      throw new IllegalStateException("the genesis outputs seed the UTxO before the first block");
+    }
+    this.genesisUtxo = seed;
+  }
+
+  /**
+   * P37: fold a Byron block into the replay's coin map, its transactions' inputs spent and outputs
+   * created (Byron has no stake, no pots and no epoch tick here; {@link #seedGenesis}). A later
+   * transaction may name a Byron output as its collateral (a bootstrap address is key-locked), so a
+   * replay that skipped these blocks could not price it.
+   */
+  public void applyByronBlock(byte[] rawBlock) {
+    startUtxo(true);
+    for (ByronTx tx : ByronTx.decodeBlockTxs(rawBlock)) {
+      for (ByronTx.Input in : tx.inputs()) {
+        utxoCoins.remove(in.txId(), in.index());
+      }
+      List<ByronTx.Output> outputs = tx.outputs();
+      for (int j = 0; j < outputs.size(); j++) {
+        utxoCoins.put(tx.txId(), j, outputs.get(j).coin());
+      }
+    }
+  }
+
+  /** Put the genesis outputs in at the first folded block, once. */
+  private void startUtxo(boolean firstBlockIsByron) {
+    if (utxoStarted) {
+      return;
+    }
+    utxoStarted = true;
+    if (genesisUtxo != null) {
+      genesisUtxo.seedInto(utxoCoins, firstBlockIsByron);
+    }
+  }
+
+  /**
+   * The phase-2-invalid transactions whose forfeited collateral the replay could not price (P37): a
+   * collateral input not in its coin map and no declared {@code total_collateral}. Each accrued
+   * nothing to the fees pot. 0 on a replay seeded with the genesis outputs that folds every block.
+   */
+  public long unpricedCollateral() {
+    return unpricedCollateral;
+  }
+
+  /** The outputs in the replay's coin map. */
+  public int utxoSize() {
+    return utxoCoins.size();
+  }
+
+  /** The off-heap bytes of the replay's coin map (48 a slot). */
+  public long utxoOffHeapBytes() {
+    return utxoCoins.offHeapBytes();
   }
 
   /**

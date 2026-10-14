@@ -153,6 +153,28 @@ public final class MultiEraStakingReplay {
    */
   public static void applyBlock(
       LedgerState ls, byte[] rawBlock, CommitteeAuthSink committeeSink, TxLevelProjection levels) {
+    applyBlock(ls, rawBlock, committeeSink, levels, null);
+  }
+
+  /**
+   * As {@link #applyBlock(LedgerState, byte[], CommitteeAuthSink, TxLevelProjection)}, also moving
+   * the coin of every output the block spends and creates in {@code utxo} (P37), the import fold's
+   * coin map ({@link CoinUtxoMap}): a valid transaction spends its inputs and creates its outputs,
+   * a phase-2-invalid one spends its collateral and creates its collateral return. The map prices
+   * the collateral a phase-2-invalid transaction forfeits (see {@link #applyInvalidTxCollateral}).
+   * {@code null} carries no coins, as the shorter forms do.
+   *
+   * @return the phase-2-invalid transactions of this block whose forfeited collateral could not be
+   *     priced: a collateral input not in {@code utxo} (or no map) and no declared {@code
+   *     total_collateral}. Each accrued nothing to the fees pot. 0 on a replay whose map holds the
+   *     whole UTxO.
+   */
+  public static int applyBlock(
+      LedgerState ls,
+      byte[] rawBlock,
+      CommitteeAuthSink committeeSink,
+      TxLevelProjection levels,
+      CoinUtxoMap utxo) {
     SegwitBlock block = SegwitBlock.decode(rawBlock);
     Era era =
         block
@@ -221,13 +243,17 @@ public final class MultiEraStakingReplay {
     // A pre-Conway body cannot carry sub_transactions (body key 23 arrived with Dijkstra), so the
     // projection is not consulted at all there — the pre-Conway path stays exactly as it is.
     TxLevelProjection levelsHere = preConway ? TxLevelProjection.CONWAY : levels;
+    int unpriced = 0;
     for (int i = 0; i < bodies.size(); i++) {
       if (invalid.contains(i)) {
-        applyInvalidTxCollateral(ls, bodies.get(i), preConway, levelsHere);
+        if (!applyInvalidTxCollateral(ls, bodies.get(i), preConway, levelsHere, utxo)) {
+          unpriced++;
+        }
       } else {
-        applyTxBody(ls, bodies.get(i), preConway, committeeSink, levelsHere);
+        applyTxBody(ls, bodies.get(i), preConway, committeeSink, levelsHere, utxo);
       }
     }
+    return unpriced;
   }
 
   /**
@@ -242,18 +268,30 @@ public final class MultiEraStakingReplay {
    * boot-replayed mark/set/go snapshots diverge from live-follow on any chain containing a
    * phase-2-failed transaction and marginal leadership blocks false-reject (#158/#159).
    *
-   * <p>The forfeited collateral also accrues to the fees pot (cardano-ledger's UTXOS {@code IsValid
-   * False} arm adds {@code collAdaBalance} to {@code utxosFees}); with no UTxO view here the declared
-   * {@code total_collateral} (body key 17) is the designed substitute — see {@link
-   * LedgerState#accrueCollateralFees}, which under-accrues rather than guessing when the field is
-   * absent. Its regular inputs/outputs, certificates, withdrawals and stated fee are NOT applied —
-   * a phase-2-invalid transaction contributes none of them.
+   * <p>P37: the forfeited collateral also accrues to the fees pot. The node adds {@code
+   * collAdaBalance txBody utxoDel}, the coin of the collateral inputs found in the UTxO less the
+   * collateral return's coin, to {@code utxosFees} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Babbage/Rules/Utxo.hs:489-499}, {@code Babbage/Collateral.hs:30-41}; Alonzo, which has no
+   * return, {@code Alonzo/Rules/Utxo.hs:789-797}; {@code cardano-ledger-conway-1.22.1.0}: {@code
+   * :497-507}, the same {@code Collateral.hs}, {@code :601-609}). It reads no {@code
+   * total_collateral} (body key 17); key 17 is only checked equal to that balance when present.
+   * This replay prices the collateral the same way, from {@code utxo}, the coin of every output it
+   * carries. Without a map, or when a collateral input is not in it, the declared key 17 is the
+   * amount (equal by that check); with neither, nothing accrues and the transaction is counted as
+   * not priced. Its regular inputs/outputs, certificates, withdrawals and stated fee are NOT
+   * applied — a phase-2-invalid transaction contributes none of them.
    *
    * <p>Errors are handled exactly as {@link #applyTxBody} does: recorded into the σ-fold census
    * (clean drop vs PARTIAL) so a boot-time σ hole stays visible, never swallowed.
+   *
+   * @return {@code false} when the forfeited collateral could not be priced (it accrued nothing)
    */
-  private static void applyInvalidTxCollateral(
-      LedgerState ls, byte[] bodyBytes, boolean preConway, TxLevelProjection levels) {
+  private static boolean applyInvalidTxCollateral(
+      LedgerState ls,
+      byte[] bodyBytes,
+      boolean preConway,
+      TxLevelProjection levels,
+      CoinUtxoMap utxo) {
     final int mark = ls.undoMark();
     boolean mutated = false;
     try {
@@ -271,7 +309,14 @@ public final class MultiEraStakingReplay {
       }
       mutated = true; // everything below mutates; a throw past here cannot be treated as a no-op
       ls.applyInvalidTransactionCollateral(tx);
-      ls.accrueCollateralFees(tx);
+      long forfeited = utxo == null ? NOT_PRICED : spendCollateral(utxo, tx);
+      if (forfeited != NOT_PRICED) {
+        ls.accrueFees(forfeited);
+      } else if (tx.collateral().totalPresent()) {
+        ls.accrueCollateralFees(tx); // key 17, which the node requires equal to the balance
+      } else {
+        return false;
+      }
     } catch (RuntimeException e) {
       recordDrop(
           ls,
@@ -281,6 +326,57 @@ public final class MultiEraStakingReplay {
           mark,
           mutated,
           e);
+    }
+    return true;
+  }
+
+  /** {@link #spendCollateral}'s answer when the map cannot price the collateral. */
+  private static final long NOT_PRICED = -1L;
+
+  /**
+   * P37: move a phase-2-invalid transaction's collateral in {@code utxo} (its collateral inputs
+   * spent, its collateral return created at index = the number of regular outputs, {@code
+   * mkCollateralTxIn}, {@code Babbage/Collateral.hs:52-60}) and return {@code collAdaBalance}: the
+   * coin of the inputs less the return's coin. {@link #NOT_PRICED} when an input is not in the map
+   * (the map does not hold the whole UTxO) or the balance would be negative, which no block the
+   * node accepted carries.
+   */
+  private static long spendCollateral(CoinUtxoMap utxo, Transaction tx) {
+    Transaction.Collateral collateral = tx.collateral();
+    long taken = 0;
+    boolean allFound = true;
+    for (Transaction.Input in : collateral.inputs()) {
+      long coin = utxo.remove(in.txId(), in.index());
+      if (coin == CoinUtxoMap.NOT_FOUND) {
+        allFound = false;
+      } else {
+        taken = Math.addExact(taken, coin);
+      }
+    }
+    long returned = 0;
+    Transaction.Output back = collateral.returnOutput();
+    if (back != null) {
+      returned = back.value().coin();
+      utxo.put(tx.txId(), tx.outputs().size(), returned);
+    }
+    return allFound && taken >= returned ? taken - returned : NOT_PRICED;
+  }
+
+  /**
+   * P37: move a valid transaction (or one level of a hierarchy) in {@code utxo}: its inputs spent,
+   * its outputs created under its own id. The same transition the import fold applies ({@code
+   * MultiEraReplay}). A no-op without a map.
+   */
+  private static void moveCoins(CoinUtxoMap utxo, Transaction tx) {
+    if (utxo == null) {
+      return;
+    }
+    for (Transaction.Input in : tx.inputs()) {
+      utxo.remove(in.txId(), in.index());
+    }
+    List<Transaction.Output> outputs = tx.outputs();
+    for (int j = 0; j < outputs.size(); j++) {
+      utxo.put(tx.txId(), j, outputs.get(j).value().coin());
     }
   }
 
@@ -317,9 +413,10 @@ public final class MultiEraStakingReplay {
       byte[] bodyBytes,
       boolean preConway,
       CommitteeAuthSink committeeSink,
-      TxLevelProjection levels) {
+      TxLevelProjection levels,
+      CoinUtxoMap utxo) {
     if (levels.isHierarchy(bodyBytes)) {
-      applyHierarchy(ls, bodyBytes, committeeSink, levels);
+      applyHierarchy(ls, bodyBytes, committeeSink, levels, utxo);
       return;
     }
     final int mark = ls.undoMark();
@@ -329,6 +426,7 @@ public final class MultiEraStakingReplay {
       StakeDelegationCerts.TxStakeCerts certs = StakeDelegationCerts.fromTxBody(bodyBytes);
       mutated = true; // everything below mutates; a throw past here cannot be treated as a no-op
       ls.applyTransaction(tx);
+      moveCoins(utxo, tx);
       ls.accrueFees(tx.fee());
       // A valid transaction's treasury donation (body key 22) joins the pending pot the boundary
       // moves into the treasury (Conway Rules/Utxo.hs:216-223); mirrors LedgerStateTracker.
@@ -372,7 +470,11 @@ public final class MultiEraStakingReplay {
    * runs unjournalled, so a mutation-phase failure is honestly recorded as {@code PARTIAL}.
    */
   private static void applyHierarchy(
-      LedgerState ls, byte[] bodyBytes, CommitteeAuthSink committeeSink, TxLevelProjection levels) {
+      LedgerState ls,
+      byte[] bodyBytes,
+      CommitteeAuthSink committeeSink,
+      TxLevelProjection levels,
+      CoinUtxoMap utxo) {
     final int mark = ls.undoMark();
     boolean mutated = false;
     try {
@@ -385,6 +487,7 @@ public final class MultiEraStakingReplay {
       for (int i = 0; i < hierarchy.size(); i++) {
         TxLevelProjection.TxLevel level = hierarchy.get(i);
         ls.applyTransaction(level.tx());
+        moveCoins(utxo, level.tx());
         if (level.feeBearing()) {
           ls.accrueFees(level.tx().fee());
         }
