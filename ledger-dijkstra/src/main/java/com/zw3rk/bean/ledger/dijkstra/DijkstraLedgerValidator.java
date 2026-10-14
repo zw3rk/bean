@@ -525,8 +525,9 @@ public final class DijkstraLedgerValidator {
    * carries them and a fold site applies them level by level, in this order. The w35 ledger ({@code
    * f3104f00}) discards a valid parent's sub-level certificate state ({@code Rules/Ledger.hs:390},
    * {@code :414}, {@code :455}), which bean does not fold, so a w35 hierarchy that carries one is
-   * refused here as {@link #requireNoUnadjudicatedSubLevelEffects} describes. A
-   * <em>parent</em>-level certificate or governance action folds in every generation.
+   * refused here as {@link #requireNoUnadjudicatedSubLevelEffects} describes, and by {@link
+   * #validate} too (X42). A <em>parent</em>-level certificate or governance action folds in every
+   * generation.
    */
   public static List<TxLevelProjection.TxLevel> conwayLevels(
       DijkstraTx.DecodedTransaction decoded) {
@@ -769,7 +770,8 @@ public final class DijkstraLedgerValidator {
    * <b>Refuse a {@code prototype-2026w35} sub level that carries certificates (key 4) or governance
    * (keys 19/20)</b> — the same fail-closed move {@link #requireNoUncheckedWithdrawals} makes for a
    * w35 sub-level withdrawal: {@link #conwayLevels} throws, the fold site counts the hierarchy into
-   * the σ census and quarantines forging, and nothing is applied in part.
+   * the σ census and quarantines forging, and nothing is applied in part. {@link #validate} makes
+   * the same refusal before it folds the transaction into a pass overlay (X42), so the two agree.
    *
    * <p><b>Why w35 only.</b> The ledger the w35 generation ran ({@code f3104f00}) threads the sub
    * levels' certificate state through SUBLEDGERS but discards it on a valid parent: {@code
@@ -1059,6 +1061,14 @@ public final class DijkstraLedgerValidator {
         parent.prototype(), parentConway, parentWits, parentResolved, subs, subConways);
     // Q22: every level's direct deposits pay into accounts registered after its certificates.
     requireDirectDepositAccounts(parentConway, subConways);
+    // X42: the refusal conwayLevels makes of a w35 sub level's certificates or governance, made
+    // here too, after every rule and before the fold below, so validate and the level projection
+    // agree, and a hierarchy the closure applier would refuse there leaves nothing in the pass.
+    if (parent.prototype() != LeiosPrototype.W36) {
+      for (SubTransaction sub : subs) {
+        requireNoUnadjudicatedSubLevelEffects(sub.rawBody());
+      }
+    }
 
     // BEAN-AR-20260819-19: every rule has passed, so this transaction is ACCEPTED — fold its
     // reward-account effects into the pass. Last, and only here, so a hierarchy rejected by any
@@ -1067,8 +1077,9 @@ public final class DijkstraLedgerValidator {
     // parent, as SUBLEDGERS and then ENTITIES fold the accounts (d93c6546 Rules/Ledger.hs:402,
     // :431, ENTITIES seeded from certStateAfterSubLedgers): each level's withdrawals, then its
     // certificates, then its direct deposits (SUBENTITIES, Rules/SubEntities.hs:262-275): from w36
-    // on, withdrawals (E16), registrations (T15) and deposits (E17). A w35 sub level's withdrawal
-    // is refused and its certificates are not folded (conwayLevels refuses them).
+    // on, withdrawals (E16), registrations (T15) and deposits (E17). A w35 sub level's withdrawal,
+    // certificates and governance are refused above, so of a w35 sub level only its deposits
+    // remain, and a w35 projection carries none.
     if (pinnedAccounts != null) {
       for (Transaction subConway : subConways) {
         if (parent.prototype() == LeiosPrototype.W36) {

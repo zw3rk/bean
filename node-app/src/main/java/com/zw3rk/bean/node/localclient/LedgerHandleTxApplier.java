@@ -293,9 +293,10 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // against a state without the sub levels' registrations, pools and proposals.
     //
     // ORDER MATTERS, and it is the class contract: "a rejection publishes no partial overlay or
-    // handle". conwayLevels above can still refuse (a w35 hierarchy whose sub level carries a
-    // withdrawal, certificates or governance), so the levels are computed before any overlay
-    // advances: the refusal lands while the handle and both overlays are still untouched.
+    // handle". conwayLevels above refuses a w35 hierarchy whose sub level carries a withdrawal,
+    // certificates or governance; validate() refuses the same hierarchy first (#204, X42), and the
+    // levels are computed before any overlay advances all the same, so a refusal from either lands
+    // while the handle and both overlays are still untouched.
     //
     // L-PARTIAL: the same contract covers the handle and the two overlays against each other. Every
     // successor is computed into a local first and the fields are assigned only once nothing below
