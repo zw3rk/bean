@@ -119,6 +119,13 @@ public final class TurboChunkSync {
         // Each chunk's blocks validated + stored in one batch — the store's shard-parallel fold +
         // witness check run across all cores (the chunk is all-segwit for the deep eras).
         List<ImmutableChunk.Block> blocks = ImmutableChunk.blocks(chunk);
+        if (blocks.isEmpty()) {
+          // P33: an announced chunk holds blocks. An empty body decodes to no block, links to
+          // nothing and fails nothing, so a source could end the chain at any chunk boundary and
+          // the run would still report every index as applied. Refuse it as a truncation.
+          throw new IllegalStateException(
+              "chunk " + idx + " is empty (" + chunk.length + " bytes): the source is truncated");
+        }
         List<byte[]> raw = new ArrayList<>(blocks.size());
         for (ImmutableChunk.Block b : blocks) {
           raw.add(b.raw());
