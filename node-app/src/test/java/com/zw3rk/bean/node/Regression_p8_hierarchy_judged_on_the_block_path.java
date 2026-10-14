@@ -29,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.TickedLedgerView;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -105,6 +106,7 @@ final class Regression_p8_hierarchy_judged_on_the_block_path {
   @AfterEach
   void restore() {
     TxLevelProjection.resetForTesting();
+    LeiosPrototype.resetForTesting();
     Era.enableDijkstra(true);
   }
 
@@ -322,6 +324,10 @@ final class Regression_p8_hierarchy_judged_on_the_block_path {
    */
   @Test
   void aBalancedHierarchyWithASubLevelCertificateIsNotRefused() {
+    // The rule this case states is the w36 one (d93c6546 applies sub-level certificates); an
+    // unarmed
+    // generation falls back to w35, which refuses them (b200, X42).
+    LeiosPrototype.arm(LeiosPrototype.W36);
     byte[] stakeKeyHash = Blake2b.hash224(Ed25519.derivePublicKey(SEED));
     byte[] sub =
         DijkstraSubTxWire.body(
