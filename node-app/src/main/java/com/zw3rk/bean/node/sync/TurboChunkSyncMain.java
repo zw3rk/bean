@@ -42,7 +42,8 @@ import java.util.HexFormat;
  *                            of a chain that does not start in Byron
  *   --db &lt;file&gt;          the ImmutableDb to build (resumable via --from-chunk)
  *   --fold-checkpoint &lt;file&gt;  where the fold's UTxO is kept across runs (default: &lt;db&gt;.fold)
- *   --from-chunk &lt;i&gt;     resume: start at chunk i (default 0)  ·  --fetch &lt;n&gt; parallel fetchers
+ *   --from-chunk &lt;i&gt;     resume: start at chunk i (default 0)  ·  --fetch &lt;n&gt; parallel fetchers (1..64)
+ *   --max-buffer-mb &lt;n&gt;  bytes the chunks in flight may reserve (default 512, at most 4096)
  *   --genesis-hash &lt;hex&gt;  the network's Byron genesis hash (ByronGenesisHash of the node config)
  * </pre>
  *
@@ -55,6 +56,9 @@ public final class TurboChunkSyncMain {
 
   private static final System.Logger LOG = System.getLogger(TurboChunkSyncMain.class.getName());
 
+  /** The most parallel fetchers a run takes (Q28). */
+  private static final int MAX_FETCH = 64;
+
   private TurboChunkSyncMain() {}
 
   public static void main(String[] args) throws Exception {
@@ -64,6 +68,7 @@ public final class TurboChunkSyncMain {
     int pad = 5;
     long fromChunk = 0;
     int fetch = 8;
+    long maxBufferMb = TurboChunkSync.DEFAULT_MAX_BUFFERED_BYTES >> 20;
     Path byronGenesis = null;
     Path shelleyGenesis = null;
     Path foldCheckpoint = null;
@@ -77,6 +82,7 @@ public final class TurboChunkSyncMain {
         case "--pad" -> pad = Integer.parseInt(args[++i]);
         case "--from-chunk" -> fromChunk = Long.parseLong(args[++i]);
         case "--fetch" -> fetch = Integer.parseInt(args[++i]);
+        case "--max-buffer-mb" -> maxBufferMb = Long.parseLong(args[++i]);
         case "--byron-genesis" -> byronGenesis = Path.of(args[++i]);
         case "--shelley-genesis" -> shelleyGenesis = Path.of(args[++i]);
         case "--fold-checkpoint" -> foldCheckpoint = Path.of(args[++i]);
@@ -87,6 +93,14 @@ public final class TurboChunkSyncMain {
     }
     if ((dir == null) == (mirror == null)) {
       throw new IllegalArgumentException("exactly one of --dir or --mirror is required");
+    }
+    // Q28: the fetchers hold chunks in memory; an unbounded count or budget is a heap bound the
+    // mirror controls.
+    if (fetch < 1 || fetch > MAX_FETCH) {
+      throw new IllegalArgumentException("--fetch is 1.." + MAX_FETCH);
+    }
+    if (maxBufferMb < 1 || maxBufferMb > 4096) {
+      throw new IllegalArgumentException("--max-buffer-mb is 1..4096");
     }
     if (genesisHash != null && genesisHash.length != 32) {
       throw new IllegalArgumentException("--genesis-hash is 32 bytes (64 hex characters)");
@@ -134,7 +148,14 @@ public final class TurboChunkSyncMain {
 
       TurboChunkSync.Result r;
       try {
-        r = new TurboChunkSync(source, store, fetch).run(fromChunk);
+        r =
+            new TurboChunkSync(
+                    source,
+                    store,
+                    fetch,
+                    maxBufferMb << 20,
+                    TurboChunkSync.DEFAULT_EXPECTED_CHUNK_BYTES)
+                .run(fromChunk);
       } finally {
         // C7: keep the fold for the next run (nothing is written when a batch was refused). A
         // checkpoint that cannot be written must not hide how the run ended: the next start

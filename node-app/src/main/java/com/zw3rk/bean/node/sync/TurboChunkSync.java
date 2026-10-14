@@ -24,6 +24,8 @@ import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Turbo bulk-chunk sync (M8-net #29) — the answer to the ChainSync header limit. Instead of a
@@ -40,19 +42,49 @@ import java.util.concurrent.atomic.AtomicReference;
  *   ChunkSource ──▶ fetch pool (N threads, parallel) ──▶ reorder buffer ──▶ ChainStore (validate+store)
  * </pre>
  *
- * A permit semaphore bounds the chunks held in memory. Resumable: start at the chunk index after
- * what is already stored.
+ * A permit semaphore bounds the chunks held in memory, and a byte budget bounds what they weigh.
+ * Resumable: start at the chunk index after what is already stored.
  */
 public final class TurboChunkSync {
+
+  /** Default bound on the bytes the in-flight chunks reserve (Q28). */
+  public static final long DEFAULT_MAX_BUFFERED_BYTES = 512L << 20;
+
+  /** Default size assumed for a chunk before it is fetched (a Mithril chunk is ~25 MB). */
+  public static final long DEFAULT_EXPECTED_CHUNK_BYTES = 32L << 20;
 
   private final ChunkSource source;
   private final ChainStore store;
   private final int fetchThreads;
+  private final long maxBufferedBytes;
+  private final long expectedChunkBytes;
 
   public TurboChunkSync(ChunkSource source, ChainStore store, int fetchThreads) {
+    this(source, store, fetchThreads, DEFAULT_MAX_BUFFERED_BYTES, DEFAULT_EXPECTED_CHUNK_BYTES);
+  }
+
+  /**
+   * @param maxBufferedBytes the bytes the chunks in flight may reserve (Q28): a fetch of a chunk
+   *     other than the next one to apply starts only while the reserved bytes plus {@code
+   *     expectedChunkBytes} stay within it. The next chunk to apply is always admitted, so a slow
+   *     oldest chunk cannot stall the run. A body larger than expected is counted when it arrives,
+   *     so the overshoot is at most one body per fetcher.
+   * @param expectedChunkBytes what a chunk is assumed to weigh until it has been fetched
+   */
+  public TurboChunkSync(
+      ChunkSource source,
+      ChainStore store,
+      int fetchThreads,
+      long maxBufferedBytes,
+      long expectedChunkBytes) {
+    if (fetchThreads < 1 || maxBufferedBytes < 1 || expectedChunkBytes < 1) {
+      throw new IllegalArgumentException("fetchThreads, maxBufferedBytes and chunk size are > 0");
+    }
     this.source = source;
     this.store = store;
     this.fetchThreads = fetchThreads;
+    this.maxBufferedBytes = maxBufferedBytes;
+    this.expectedChunkBytes = expectedChunkBytes;
   }
 
   /** What one turbo run accomplished. */
@@ -68,6 +100,12 @@ public final class TurboChunkSync {
     AtomicReference<Throwable> failure = new AtomicReference<>();
     // Bound chunks held in memory (each ~25 MB): produced-but-unapplied ≤ this.
     Semaphore inFlight = new Semaphore(2 * fetchThreads + 2);
+    // Q28: and bound them in bytes. `reserved` is guarded by `budget`; `nextApply` is the chunk the
+    // consumer applies next (always admitted).
+    ReentrantLock budget = new ReentrantLock();
+    Condition changed = budget.newCondition();
+    long[] reserved = {0};
+    long[] nextApply = {startChunk};
 
     List<Thread> fetchers = new ArrayList<>();
     for (int i = 0; i < fetchThreads; i++) {
@@ -81,7 +119,24 @@ public final class TurboChunkSync {
                       while ((idx = nextToFetch.getAndIncrement()) < total
                           && failure.get() == null) {
                         inFlight.acquire();
+                        budget.lockInterruptibly();
+                        try {
+                          while (idx != nextApply[0]
+                              && reserved[0] + expectedChunkBytes > maxBufferedBytes) {
+                            changed.await();
+                          }
+                          reserved[0] += expectedChunkBytes;
+                        } finally {
+                          budget.unlock();
+                        }
                         byte[] chunk = source.fetchChunk(idx);
+                        budget.lock();
+                        try {
+                          reserved[0] += chunk.length - expectedChunkBytes;
+                          changed.signalAll();
+                        } finally {
+                          budget.unlock();
+                        }
                         synchronized (lock) {
                           ready.put(idx, chunk);
                           lock.notifyAll();
@@ -136,6 +191,14 @@ public final class TurboChunkSync {
         }
         if (!raw.isEmpty()) {
           store.applyAndStore(raw);
+        }
+        budget.lock();
+        try {
+          reserved[0] -= chunk.length;
+          nextApply[0] = idx + 1;
+          changed.signalAll();
+        } finally {
+          budget.unlock();
         }
         inFlight.release();
       }
