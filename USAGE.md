@@ -221,8 +221,8 @@ which: `🌿 Leios prototype: ON (--leios) …` or `🌿 Leios prototype: off �
 
 - Without it, a switch that only acts with the prototype on stops the boot and names itself and the
   flag: `--leios-wire cip|demo`, `--leios-produce` / `BEAN_LEIOS_PRODUCE`, `--leios-header-mode` /
-  `BEAN_LEIOS_HEADER_MODE`, `--leios-header-v2` / `BEAN_LEIOS_HEADER_V2`, `--protocol-major` 12 or
-  above, and `-Dcardano.bean.leios.prototype`, `.eb.enforce`, `.cert.enforce`,
+  `BEAN_LEIOS_HEADER_MODE`, `--leios-header-v2` / `BEAN_LEIOS_HEADER_V2`,
+  `--leios-min-offer-lead`, `--protocol-major` 12 or above, and `-Dcardano.bean.leios.prototype`, `.eb.enforce`, `.cert.enforce`,
   `.cert.structural.enforce`, `.vote.validate`. `--leios-wire none` and a Conway `--protocol-major`
   stay accepted.
 - Without it the Leios wire is `none`: no `eb-txs` store under the database directory, no
@@ -247,3 +247,17 @@ Mempool capacity, in bytes:
   change of `maxBlockBodySize` takes effect at the next restart; the stock node follows it live.
 - Default with `--leios` on a Leios wire: the Leios sizing, `max(24 090 112, 2 × (S_RB + S_EB-tx))`.
 - The boot logs the value in force and where it came from (`🌿 mempool capacity …`).
+
+Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
+
+- `--leios-min-offer-lead <slots>` (N ≥ 0; default 3600, the stock node's) is the stock node's
+  `LeiosMinOfferLead`. bean offers an endorser block to an rc-2026w41 peer only while the block's
+  slot is at least this many slots above its own immutable tip. Set the network's value: a network
+  whose immutable tip trails the chain by fewer slots than the lead never offers anything (the
+  rc-2026w41 devnet uses 30). It is a node setting, not a protocol parameter.
+- On such a link bean also announces an endorser block (its announcing header) before it offers it,
+  offers each part at most once, and states the size of the reference list. A peer that offers
+  without announcing, offers twice, offers below bean's immutable tip, or claims a size of 0 or
+  above 600 000 bytes ends that Leios mini-protocol.
+- The w36-line wire the live testnet runs is unchanged and ignores the setting. Until bean speaks
+  rc-2026w41 on a network, the setting has no effect.

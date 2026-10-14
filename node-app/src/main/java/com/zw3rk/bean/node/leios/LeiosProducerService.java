@@ -33,6 +33,7 @@ import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosAnnounce;
 import com.zw3rk.bean.network.protocols.leios.LeiosCert;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.LeiosVote;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
@@ -349,6 +350,14 @@ public final class LeiosProducerService {
    * forge thread reads it, the wiring thread sets it once at start-up.
    */
   private volatile LeiosRelayStore demoStore;
+
+  /**
+   * The LeiosNotify generation the demo wire speaks ({@link #setDemoWireGeneration}). Under {@link
+   * WireGeneration#W41} this producer publishes its own announcing headers into {@link #demoStore}
+   * ({@link #announceForgedBlock}), which a W41 subscriber must see before any offer. W36 by
+   * default: the store then gets no announcement, as before.
+   */
+  private volatile WireGeneration demoWire = WireGeneration.W36;
 
   /** Per-announcing-RB respin context (tally + cert). Created at most once per RB hash. */
   private final ConcurrentHashMap<String, RbContext> byRbHash = new ConcurrentHashMap<>();
@@ -2053,6 +2062,72 @@ public final class LeiosProducerService {
       demoStore.setEbTxObserver(countingDemoObserver(this.ebTxObserver));
     }
     return demoStore;
+  }
+
+  /**
+   * Select the LeiosNotify generation of the demo wire; {@link WireGeneration#W36} until called.
+   * Call once at wiring, with the generation the demo responders speak.
+   */
+  public void setDemoWireGeneration(WireGeneration wire) {
+    this.demoWire = java.util.Objects.requireNonNull(wire, "wire");
+  }
+
+  /**
+   * rc-2026w41: publish the announcing header of a block this node just forged into the demo store,
+   * so every W41 subscriber is sent the announcement, then the offers of this EB, which {@link
+   * #prepareOverflow} deposited before the header existed. Upstream's forge does the same in that
+   * order: the announcement, then the body, then the closure ({@code onForgedLeiosEb},
+   * ouroboros-consensus {@code 5cc95f4c}, {@code LeiosDemoLogic.hs:2385-2447}), and a peer offers
+   * only what it announced on that connection ({@code NodeToNode.hs:886-895}).
+   *
+   * <p>The message carries the header as {@code MsgLeiosBlockAnnouncement} does, {@code [eraIdx,
+   * #6.24(header)]} ({@code encodeNodeToNode} of the header, {@code NodeToNode.hs:1070-1077,
+   * 1089-1090} at {@code 5cc95f4c}). Does nothing under {@link WireGeneration#W36}, without the
+   * demo wire, or for a block whose header announces no EB. Never throws: the forge must not depend
+   * on it.
+   *
+   * @param rawBlock the forged block, the bare {@code cardanoBlock} arm
+   * @return whether an announcement was published
+   */
+  public boolean announceForgedBlock(byte[] rawBlock) {
+    LeiosRelayStore ds = this.demoStore;
+    if (ds == null || demoWire != WireGeneration.W41) {
+      return false;
+    }
+    try {
+      com.zw3rk.bean.network.protocols.blockfetch.BlockView view =
+          com.zw3rk.bean.network.protocols.blockfetch.BlockView.decode(rawBlock);
+      if (!view.isDijkstra()) {
+        return false;
+      }
+      byte[] header = view.headerCbor();
+      Optional<byte[]> field =
+          com.zw3rk.bean.consensus.PraosHeader.decode(header).leiosAnnouncement();
+      if (field.isEmpty()) {
+        return false; // a plain RB announces nothing
+      }
+      com.zw3rk.bean.cbor.CborReader r =
+          new com.zw3rk.bean.cbor.CborReader(
+              java.lang.foreign.MemorySegment.ofArray(field.get()));
+      r.readArrayHeader(); // [announced_eb(hash32), announced_eb_size(uint32)]
+      byte[] ebHash = com.zw3rk.bean.cbor.CborSegments.bytes(r.readByteString());
+      long ebSize = r.readUInt();
+      byte[] eraTagged =
+          new com.zw3rk.bean.cbor.CborWriter()
+              .writeArrayHeader(2)
+              .writeUInt(com.zw3rk.bean.network.protocols.chainsync.BlockHeader.DIJKSTRA_ERA)
+              .writeTag(24)
+              .writeBytes(header)
+              .toByteArray();
+      return ds.putAnnouncement(
+          new DemoLeiosNotify.BlockAnnouncement(
+              new DemoLeiosNotify.Announcement(ebHash, ebSize), eraTagged));
+    } catch (RuntimeException failed) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 could not publish this node's Leios announcement on LeiosNotify: " + failed);
+      return false;
+    }
   }
 
   /**

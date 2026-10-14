@@ -43,6 +43,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyConsumer;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferDiscipline;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
@@ -544,9 +545,13 @@ public final class LeiosFollowMain {
       java.util.concurrent.ConcurrentHashMap<String, Integer> votesByRb,
       LeiosVoteVerifier voteVerifier,
       LeiosRelayStore relayStore) {
+    // One call is one connection: its offer state lives here. This diagnostic follower keeps no
+    // immutable tip, so the too-old rule is not applied.
+    LeiosOfferDiscipline.Receiver offers =
+        new LeiosOfferDiscipline.Receiver(LeiosOfferDiscipline.ORIGIN);
     while (running.get()) {
       LeiosNotifyConsumer.requestNext(notify, wire);
-      switch (LeiosNotifyConsumer.reply(notify.receiveItem(), wire)) {
+      switch (LeiosNotifyConsumer.reply(notify.receiveItem(), wire, offers)) {
         case DemoLeiosNotify.BlockOffer o -> {
           LOG.log(
               System.Logger.Level.INFO,

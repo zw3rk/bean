@@ -121,6 +121,9 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
    * tip-holder of its own block instantly, so the announcement observation must too. Idempotent
    * with the heal's later re-delivery ({@code onRbAnnouncement} is {@code computeIfAbsent} per RB
    * hash). Best-effort like the adoption path.
+   *
+   * <p>Under rc-2026w41 the forger also announces the block's EB on LeiosNotify here, before any
+   * offer of it ({@link LeiosProducerService#announceForgedBlock}); under W36 that is a no-op.
    */
   public static void observeForged(
       LeiosProducerService svc, long slot, byte[] headerHash, byte[] rawBlock) {
@@ -128,6 +131,7 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
       return;
     }
     observe(svc, slot, headerHash, rawBlock);
+    svc.announceForgedBlock(rawBlock);
   }
 
   /**

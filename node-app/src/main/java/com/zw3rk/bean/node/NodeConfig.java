@@ -155,7 +155,12 @@ public record NodeConfig(
     // -Dcardano.bean.mempool.bytes, else the stock node's default (2 × the block's transaction
     // capacity), else the Leios sizing for a --leios node on a Leios wire. See
     // FullNodeMain.mempoolCapacityBytes.
-    long mempoolCapacityBytes) {
+    long mempoolCapacityBytes,
+    // LF4 --leios-min-offer-lead <slots>: upstream's LeiosMinOfferLead node setting (rc-2026w41).
+    // An rc-2026w41 LeiosNotify subscriber is offered an endorser block only while its slot is at
+    // least this many slots above this node's immutable tip. Default 3600, the consensus default;
+    // a short-horizon test network sets its own (the release notes use 30). A Leios sub-switch.
+    long leiosMinOfferLead) {
 
   /**
    * The Leios wire bean opens on a follow link. {@code NONE} = open no Leios mini-protocols (forge
@@ -639,6 +644,10 @@ public record NodeConfig(
     String mithrilPartyId = System.getenv("BEAN_MITHRIL_PARTY_ID");
     // LF1 --mempool-capacity-bytes <N> (exact bytes, N >= 1): 0 ⇒ not given (see the record field).
     long mempoolCapacityBytes = 0;
+    // LF4 --leios-min-offer-lead <slots> (N >= 0): see the record field.
+    long leiosMinOfferLead =
+        com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferDiscipline
+            .DEFAULT_MIN_OFFER_LEAD;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -738,6 +747,11 @@ public record NodeConfig(
             mempoolCapacityBytes =
                 requireRange(
                     "--mempool-capacity-bytes", Long.parseLong(args[++i]), 1L, Long.MAX_VALUE);
+        case "--leios-min-offer-lead" -> {
+          leiosMinOfferLead =
+              requireRange("--leios-min-offer-lead", Long.parseLong(args[++i]), 0L, Long.MAX_VALUE);
+          leiosSubSwitches.add("--leios-min-offer-lead " + args[i].trim());
+        }
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -848,7 +862,8 @@ public record NodeConfig(
         mithrilSign,
         mithrilAggregator,
         mithrilPartyId,
-        mempoolCapacityBytes);
+        mempoolCapacityBytes,
+        leiosMinOfferLead);
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */

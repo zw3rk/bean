@@ -251,6 +251,14 @@ final class ProductionStage {
         cfg.leiosWire() == NodeConfig.LeiosWire.DEMO
             ? (leiosProducer != null ? leiosProducer.enableDemoWire() : new LeiosRelayStore())
             : null;
+    if (demoLeiosStore != null) {
+      // LF4 (rc-2026w41): an rc-2026w41 subscriber is offered an EB only while its slot is at least
+      // --leios-min-offer-lead above our immutable tip. The durable immutable tip is a cheap
+      // lock-free read and never ahead of the live one, so it errs towards offering. A w36
+      // subscriber reads neither.
+      demoLeiosStore.setOfferLead(
+          () -> chainDb.immutable().tipSlot().orElse(0L), cfg.leiosMinOfferLead());
+    }
     // B3.4b: publish the demo store to the EB-fold source — the dedicated EB fetch (below)
     // deposits
     // the relay's EBs into it, and EbFoldingBlockSink folds them (by slot) at RB adoption.
