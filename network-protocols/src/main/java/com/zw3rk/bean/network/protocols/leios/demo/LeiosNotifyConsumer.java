@@ -85,6 +85,20 @@ public final class LeiosNotifyConsumer {
     };
   }
 
+  /**
+   * {@link #reply(byte[], WireGeneration)}, and under {@link WireGeneration#W41} the reply is also
+   * held to the offer discipline through {@code offers}, this connection's state ({@link
+   * LeiosOfferDiscipline.Receiver}): an offer that is too old, repeated, of a size outside 1..600
+   * 000, or not announced on this connection is refused. W36 reads it exactly as before.
+   *
+   * @throws ProtocolException on a W41 violation
+   */
+  public static DemoLeiosNotify reply(
+      byte[] item, WireGeneration wire, LeiosOfferDiscipline.Receiver offers) {
+    DemoLeiosNotify message = reply(item, wire);
+    return wire == WireGeneration.W41 ? offers.accept(message) : message;
+  }
+
   /** {@link #quit(MuxChannel, WireGeneration, int)} with no request outstanding. */
   public static void quit(MuxChannel notify, WireGeneration wire) {
     quit(notify, wire, 0);

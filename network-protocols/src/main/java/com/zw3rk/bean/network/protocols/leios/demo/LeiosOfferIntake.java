@@ -137,8 +137,8 @@ public final class LeiosOfferIntake {
    *
    * <p>Each intake link is its own route, and each gets its own {@code link=} label (this
    * connection's {@code Mux.peerLabel()}), so a {@code serve}/{@code recv} join on {@code (rb,
-   * seat)} times our own vote's round trip <b>per peer</b> instead of averaging thirteen peers
-   * into one number.
+   * seat)} times our own vote's round trip <b>per peer</b> instead of averaging thirteen peers into
+   * one number.
    */
   static void run(
       LeiosClosureSource source,
@@ -193,6 +193,9 @@ public final class LeiosOfferIntake {
           MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
           // Once per dial, never per vote; unarmed this rebinds to Hop.OFF itself.
           LeiosVoteTrace.Hop connectionHop = voteHop.on(mux.peerLabel());
+          // Once per dial too: the offer rules are per connection and span the batches below.
+          LeiosOfferDiscipline.Receiver offers =
+              new LeiosOfferDiscipline.Receiver(LeiosOfferDiscipline.ORIGIN);
           while (running.getAsBoolean()) {
             drain(
                 notify,
@@ -203,7 +206,8 @@ public final class LeiosOfferIntake {
                 NOTIFICATIONS_PER_BATCH,
                 activity,
                 connectionHop,
-                wire);
+                wire,
+                offers);
           }
           LeiosNotifyConsumer.quit(notify, wire);
         }
@@ -227,8 +231,8 @@ public final class LeiosOfferIntake {
    * The exact {@code hop=recv} probe production uses on an intake link: armed from {@code
    * -Dcardano.bean.leios.vote.trace.seats} alone, sinking to this class's log.
    *
-   * <p>Read here for the same reason {@link DemoLeiosNotifyServer} reads it in its constructor,
-   * and named for the same reason: a probe plumbed through but never armed at the call site looks
+   * <p>Read here for the same reason {@link DemoLeiosNotifyServer} reads it in its constructor, and
+   * named for the same reason: a probe plumbed through but never armed at the call site looks
    * deployed and measures nothing.
    */
   static LeiosVoteTrace.Hop productionVoteHop() {
@@ -280,7 +284,9 @@ public final class LeiosOfferIntake {
   /**
    * As above, reading {@code wire}'s LeiosNotify ({@link LeiosNotifyConsumer#reply}): under {@link
    * WireGeneration#W41} a {@code MsgDone} without our {@code MsgQuit}, or a {@code MsgCanceled}
-   * before it, throws. A batch never ends the protocol; {@link #run} does.
+   * before it, throws. A batch never ends the protocol; {@link #run} does. The W41 offer rules see
+   * only this batch here; a caller that drains one connection in several batches passes that
+   * connection's {@link LeiosOfferDiscipline.Receiver} to the overload below, as {@link #run} does.
    */
   public static Stats drain(
       MuxChannel notify,
@@ -292,6 +298,35 @@ public final class LeiosOfferIntake {
       LeiosEbFollower.NotifyActivity activity,
       LeiosVoteTrace.Hop voteHop,
       WireGeneration wire) {
+    return drain(
+        notify,
+        source,
+        store,
+        book,
+        voteGate,
+        maxNotifications,
+        activity,
+        voteHop,
+        wire,
+        new LeiosOfferDiscipline.Receiver(LeiosOfferDiscipline.ORIGIN));
+  }
+
+  /**
+   * As above, holding a W41 producer's offers to the offer discipline through {@code offers}, the
+   * connection's state ({@link LeiosNotifyConsumer#reply(byte[], WireGeneration,
+   * LeiosOfferDiscipline.Receiver)}): an offer that breaks it throws before it reaches the book.
+   */
+  public static Stats drain(
+      MuxChannel notify,
+      LeiosClosureSource source,
+      LeiosRelayStore store,
+      LeiosOfferBook book,
+      LeiosVoteDedupGate voteGate,
+      int maxNotifications,
+      LeiosEbFollower.NotifyActivity activity,
+      LeiosVoteTrace.Hop voteHop,
+      WireGeneration wire,
+      LeiosOfferDiscipline.Receiver offers) {
     int bodyOffers = 0;
     int closureOffers = 0;
     int votesAdmitted = 0;
@@ -307,7 +342,7 @@ public final class LeiosOfferIntake {
               "🌿 offer-intake: " + activity.peerLabel + " delivered its first notification");
         }
       }
-      switch (LeiosNotifyConsumer.reply(item, wire)) {
+      switch (LeiosNotifyConsumer.reply(item, wire, offers)) {
         case DemoLeiosNotify.BlockOffer offer -> {
           // NO FETCH. The peer holds the body; that fact is the whole payload of this link.
           book.recordBody(offer.point(), source);

@@ -1292,7 +1292,8 @@ public final class LeiosEbFollower {
         null,
         LeiosVoteDedupGate.DISABLED,
         LeiosVoteTrace.Hop.OFF,
-        WireGeneration.W36);
+        WireGeneration.W36,
+        null);
   }
 
   /**
@@ -1323,7 +1324,8 @@ public final class LeiosEbFollower {
         null,
         LeiosVoteDedupGate.DISABLED,
         LeiosVoteTrace.Hop.OFF,
-        WireGeneration.W36);
+        WireGeneration.W36,
+        null);
   }
 
   /** As above, also touching {@code activity} per drained notification (watchdog + rotation). */
@@ -1404,7 +1406,8 @@ public final class LeiosEbFollower {
         activity,
         voteGate,
         voteHop,
-        WireGeneration.W36);
+        WireGeneration.W36,
+        null);
   }
 
   /**
@@ -1413,6 +1416,8 @@ public final class LeiosEbFollower {
    * {@code MsgQuit}, or a {@code MsgCanceled} before it, throws. {@code puller} is nullable here
    * (null ⇒ the legacy inline pull). Only the LeiosNotify half takes the generation: the LeiosFetch
    * requests on {@code fetch} stay on the W36 table until the follower's fetch path is threaded.
+   * The W41 offer rules see only this call; a caller that follows one connection over several
+   * calls passes that connection's {@link LeiosOfferDiscipline.Receiver} to the overload below.
    */
   static Stats followInto(
       MuxChannel notify,
@@ -1425,6 +1430,36 @@ public final class LeiosEbFollower {
       LeiosVoteDedupGate voteGate,
       LeiosVoteTrace.Hop voteHop,
       WireGeneration wire) {
+    return followInto(
+        notify,
+        fetch,
+        store,
+        maxNotifications,
+        replyTimeoutNanos,
+        puller,
+        activity,
+        voteGate,
+        voteHop,
+        wire,
+        new LeiosOfferDiscipline.Receiver(LeiosOfferDiscipline.ORIGIN));
+  }
+
+  /**
+   * As above, holding a W41 producer's offers to the offer discipline through {@code offers}, the
+   * connection's state: an offer that breaks it throws before anything is fetched for it.
+   */
+  static Stats followInto(
+      MuxChannel notify,
+      MuxChannel fetch,
+      LeiosRelayStore store,
+      int maxNotifications,
+      long replyTimeoutNanos,
+      LeiosClosurePuller puller,
+      NotifyActivity activity,
+      LeiosVoteDedupGate voteGate,
+      LeiosVoteTrace.Hop voteHop,
+      WireGeneration wire,
+      LeiosOfferDiscipline.Receiver offers) {
     return followIntoImpl(
         notify,
         fetch,
@@ -1435,10 +1470,14 @@ public final class LeiosEbFollower {
         activity,
         voteGate,
         voteHop,
-        wire);
+        wire,
+        java.util.Objects.requireNonNull(offers, "offers"));
   }
 
-  /** Shared drain loop; {@code puller} is nullable — null ⇒ the legacy inline WP4 pull. */
+  /**
+   * Shared drain loop; {@code puller} is nullable — null ⇒ the legacy inline WP4 pull. {@code
+   * offers} is read only under {@link WireGeneration#W41}; the W36 callers pass {@code null}.
+   */
   private static Stats followIntoImpl(
       MuxChannel notify,
       MuxChannel fetch,
@@ -1449,7 +1488,8 @@ public final class LeiosEbFollower {
       NotifyActivity activity,
       LeiosVoteDedupGate voteGate,
       LeiosVoteTrace.Hop voteHop,
-      WireGeneration wire) {
+      WireGeneration wire,
+      LeiosOfferDiscipline.Receiver offers) {
     int ebs = 0;
     int txBatches = 0;
     int votes = 0;
@@ -1480,7 +1520,7 @@ public final class LeiosEbFollower {
                   + " delivered its first notification");
         }
       }
-      switch (LeiosNotifyConsumer.reply(item, wire)) {
+      switch (LeiosNotifyConsumer.reply(item, wire, offers)) {
         case DemoLeiosNotify.BlockOffer offer -> {
           DemoLeiosFetch.Block eb = fetchBlockOrNull(fetch, offer.point(), bodyReplyTimeoutNanos);
           if (eb == null) {

@@ -17,12 +17,14 @@
 package com.zw3rk.bean.network.protocols.leios.demo;
 
 import com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -72,6 +74,14 @@ import java.util.function.LongSupplier;
  * DemoLeiosFetch.Block#references}), so a {@code TxBitmaps} request selects exactly the right
  * transactions (LSB-first within each chunk — the convention verified against the live relay).
  * Thread-safe: follower threads write while server threads read.
+ *
+ * <p><b>rc-2026w41 offer discipline.</b> A subscription taken with {@link
+ * #notificationSource(WireGeneration)} at {@link WireGeneration#W41} holds its offers to {@link
+ * LeiosOfferDiscipline}: an EB is offered on that connection only after its announcement ({@link
+ * #putAnnouncement}) went out on it, each part at most once, sized by its reference list, and only
+ * while {@link LeiosOfferDiscipline#mayOffer} holds against {@link #setOfferLead}. A W41
+ * subscription is seeded with votes only. A {@link WireGeneration#W36} subscription, what {@link
+ * #notificationSource()} hands out, is exactly what it always was: it never sees an announcement.
  */
 public final class LeiosRelayStore implements LeiosServable {
 
@@ -346,9 +356,17 @@ public final class LeiosRelayStore implements LeiosServable {
     /** Backlog weight: 1, or one per vote in a vote batch. */
     private final long weight;
 
+    /** For an announcement, the point it announces; {@code null} for every other notification. */
+    private final DemoPoint announced;
+
     private NotificationNode(DemoLeiosNotify notification, Runnable delivery) {
+      this(notification, delivery, null);
+    }
+
+    private NotificationNode(DemoLeiosNotify notification, Runnable delivery, DemoPoint announced) {
       this.notification = notification;
       this.delivery = delivery;
+      this.announced = announced;
       this.weight =
           notification instanceof DemoLeiosNotify.Votes v ? Math.max(1, v.votes().size()) : 1;
     }
@@ -462,6 +480,70 @@ public final class LeiosRelayStore implements LeiosServable {
       ebTxObserver.onEbTxs(point.slot(), point.ebHash(), stored);
     }
     driveDelivery();
+  }
+
+  /** The immutable tip and the lead a W41 offer is held to ({@link #setOfferLead}). */
+  private record OfferLead(java.util.function.LongSupplier immutableTipSlot, long minOfferLead) {}
+
+  private volatile OfferLead offerLead =
+      new OfferLead(LeiosOfferDiscipline.ORIGIN, LeiosOfferDiscipline.DEFAULT_MIN_OFFER_LEAD);
+
+  /**
+   * Set what a W41 subscription holds an offer to: an EB is offered only while {@code ebSlot >=
+   * immutableTipSlot + minOfferLead} ({@link LeiosOfferDiscipline#mayOffer}; upstream {@code
+   * LeiosMinOfferLead}). Until called, the tip is Origin and the lead is {@link
+   * LeiosOfferDiscipline#DEFAULT_MIN_OFFER_LEAD}. A W36 subscription reads neither.
+   *
+   * @param immutableTipSlot this node's immutable tip slot, read when an offer is decided; 0 (or
+   *     less) at Origin. It must be cheap: it runs on the serving thread.
+   * @param minOfferLead the lead, in slots, at least 0
+   */
+  public void setOfferLead(java.util.function.LongSupplier immutableTipSlot, long minOfferLead) {
+    if (minOfferLead < 0) {
+      throw new IllegalArgumentException("LeiosMinOfferLead must be at least 0: " + minOfferLead);
+    }
+    this.offerLead =
+        new OfferLead(
+            java.util.Objects.requireNonNull(immutableTipSlot, "immutableTipSlot"), minOfferLead);
+  }
+
+  /**
+   * The points already announced through {@link #putAnnouncement}, oldest first, so each is
+   * published once. Bounded like the EB retention. Guarded by the instance monitor.
+   */
+  private final java.util.LinkedHashSet<DemoPoint> announcedPoints =
+      new java.util.LinkedHashSet<>();
+
+  /**
+   * Publish the announcement of an EB — the announcing ranking-block header, era-tagged as {@code
+   * MsgLeiosBlockAnnouncement} carries it — to every W41 subscriber, once per announced point. A
+   * W41 subscriber sends it on, then offers whichever parts of that EB this store already holds;
+   * parts deposited later are offered as they arrive. A W36 subscriber never sees it.
+   *
+   * <p>Appended under the store monitor, like {@link #putEb}'s offer, so a subscriber that reads
+   * the announcement sees every body and closure deposited before it.
+   *
+   * @return whether it was published: false when it announces no EB, its header does not decode
+   *     ({@link LeiosOfferDiscipline#announcedPoint}), or the point was announced already
+   */
+  public boolean putAnnouncement(DemoLeiosNotify.BlockAnnouncement announcement) {
+    Optional<DemoPoint> point = LeiosOfferDiscipline.announcedPoint(announcement);
+    if (point.isEmpty()) {
+      return false;
+    }
+    synchronized (this) {
+      if (!announcedPoints.add(point.get())) {
+        return false;
+      }
+      if (announcedPoints.size() > MAX_RETAINED_EBS) {
+        java.util.Iterator<DemoPoint> oldest = announcedPoints.iterator();
+        oldest.next();
+        oldest.remove();
+      }
+      appendNode(new NotificationNode(announcement, null, point.get()));
+    }
+    driveDelivery();
+    return true;
   }
 
   /**
@@ -632,7 +714,11 @@ public final class LeiosRelayStore implements LeiosServable {
    * acquires a lock, so appending under a caller's own lock can never close a cycle.
    */
   private NotificationNode append(DemoLeiosNotify notification, Runnable delivery) {
-    NotificationNode node = new NotificationNode(notification, delivery);
+    return appendNode(new NotificationNode(notification, delivery));
+  }
+
+  /** {@link #append}, for a node already built. */
+  private NotificationNode appendNode(NotificationNode node) {
     NotificationNode previous = logTail.getAndSet(node);
     previous.next.complete(node);
     dropLaggingSubscriptions(appendedWeight.addAndGet(node.weight));
@@ -883,16 +969,32 @@ public final class LeiosRelayStore implements LeiosServable {
    * #SEED_OFFER_EBS} bounds the EB seed by count for the same reason.
    */
   public synchronized DemoLeiosNotifyServer.Source notificationSource() {
+    return notificationSource(WireGeneration.W36);
+  }
+
+  /**
+   * {@link #notificationSource()} for a subscriber that speaks {@code wire}'s LeiosNotify. {@link
+   * WireGeneration#W36} is that method exactly. {@link WireGeneration#W41} holds every offer to
+   * {@link LeiosOfferDiscipline} on this connection (see the class doc) and seeds votes only: an
+   * offer needs its announcement on the same connection first, and upstream replays no earlier
+   * announcement or offer to a new peer ({@code dupTChan} in {@code subscribeEbNotifications},
+   * {@code Storage/LeiosDB/Impl/InMemory.hs:151-152}; an empty queue at {@code insertPeerCentral},
+   * {@code LeiosDemoLogic/Announcements.hs:295-306}), whose receive bound (600 s) an old one could
+   * exceed.
+   */
+  public synchronized DemoLeiosNotifyServer.Source notificationSource(WireGeneration wire) {
     subscriptionsOpened.incrementAndGet();
     Queue<DemoLeiosNotify> seed = new ArrayDeque<>();
-    List<DemoPoint> recent =
-        ebOrder.subList(Math.max(0, ebOrder.size() - SEED_OFFER_EBS), ebOrder.size());
-    for (DemoPoint p : recent) {
-      DemoLeiosFetch.Block eb = ebs.get(p);
-      if (eb != null) {
-        seed.add(new DemoLeiosNotify.BlockOffer(p, eb.totalTxBytes()));
-        if (haveTxs.contains(p)) {
-          seed.add(new DemoLeiosNotify.BlockTxsOffer(p));
+    if (wire == WireGeneration.W36) {
+      List<DemoPoint> recent =
+          ebOrder.subList(Math.max(0, ebOrder.size() - SEED_OFFER_EBS), ebOrder.size());
+      for (DemoPoint p : recent) {
+        DemoLeiosFetch.Block eb = ebs.get(p);
+        if (eb != null) {
+          seed.add(new DemoLeiosNotify.BlockOffer(p, eb.totalTxBytes()));
+          if (haveTxs.contains(p)) {
+            seed.add(new DemoLeiosNotify.BlockTxsOffer(p));
+          }
         }
       }
     }
@@ -907,7 +1009,7 @@ public final class LeiosRelayStore implements LeiosServable {
           seed.add(v.notification());
         }
       }
-      Subscription sub = new Subscription(seed, logTail.get(), appendedWeight.get());
+      Subscription sub = new Subscription(seed, logTail.get(), appendedWeight.get(), wire);
       subscriptions.add(new java.lang.ref.WeakReference<>(sub));
       return sub;
     }
@@ -986,6 +1088,15 @@ public final class LeiosRelayStore implements LeiosServable {
     };
   }
 
+  /** A W41 offer part: the body ({@code MsgLeiosBlockOffer}). */
+  private static final int OFFERED_BODY = 1;
+
+  /** A W41 offer part: the closure ({@code MsgLeiosBlockTxsOffer}). */
+  private static final int OFFERED_CLOSURE = 2;
+
+  /** One part of one EB, to offer on a W41 connection. */
+  private record HeldPart(DemoPoint point, int part) {}
+
   /**
    * A downstream peer's notification subscription: the held-EB seed, then a cursor over the shared
    * log. Single-threaded by contract — {@link DemoLeiosNotifyServer} calls {@link #next} and {@link
@@ -1005,10 +1116,33 @@ public final class LeiosRelayStore implements LeiosServable {
 
     private final AtomicBoolean released = new AtomicBoolean();
 
-    private Subscription(Queue<DemoLeiosNotify> seed, NotificationNode cursor, long baseline) {
+    /** The LeiosNotify this subscriber speaks; {@link WireGeneration#W41} adds the discipline. */
+    private final WireGeneration wire;
+
+    /**
+     * W41: every point announced on this connection, with the parts offered on it ({@code
+     * OFFERED_BODY}, {@code OFFERED_CLOSURE}); upstream's {@code olnAnnounced}. Pruned to the
+     * immutable tip and bounded. Serving thread only.
+     */
+    private final TreeMap<DemoPoint, Integer> announcedHere =
+        new TreeMap<>(LeiosOfferDiscipline.POINT_ORDER);
+
+    /** W41: the slot {@link #announcedHere} is pruned up to. */
+    private long prunedTo;
+
+    /**
+     * W41: offers of the parts this store already held when their announcement went out on this
+     * connection, sent before the next log entry (upstream re-emits them from the database when an
+     * announcement arrives, {@code writeEbPoint}, {@code LeiosDemoLogic.hs:1827-1832}).
+     */
+    private final ArrayDeque<HeldPart> heldOffers = new ArrayDeque<>();
+
+    private Subscription(
+        Queue<DemoLeiosNotify> seed, NotificationNode cursor, long baseline, WireGeneration wire) {
       this.seed = seed;
       this.cursor = cursor;
       this.consumed = baseline;
+      this.wire = java.util.Objects.requireNonNull(wire, "wire");
     }
 
     /** Count the release exactly once, whether it comes from drop() or close(). */
@@ -1044,6 +1178,24 @@ public final class LeiosRelayStore implements LeiosServable {
         }
         return seeded;
       }
+      while (true) {
+        HeldPart held = heldOffers.poll();
+        if (held != null) {
+          DemoLeiosNotify offer = offer(held.point(), held.part());
+          if (offer != null) {
+            return offer;
+          }
+          continue;
+        }
+        DemoLeiosNotify presented = present(take());
+        if (presented != null) {
+          return presented;
+        }
+      }
+    }
+
+    /** The next log entry, blocking until there is one. */
+    private NotificationNode take() throws InterruptedException {
       NotificationNode current = cursor;
       if (dropped) {
         throw new DemoLeiosNotifyServer.SubscriptionDroppedException();
@@ -1071,7 +1223,99 @@ public final class LeiosRelayStore implements LeiosServable {
       if (node.notification instanceof DemoLeiosNotify.Votes votes) {
         votesServed.addAndGet(votes.votes().size());
       }
-      return node.notification;
+      return node;
+    }
+
+    /**
+     * What this subscriber is sent for {@code node}, or {@code null} for nothing. W36: every
+     * notification as it is, except an announcement, which that wire never carried from here. W41:
+     * an announcement once per point, and an offer only as {@link #offer} allows.
+     */
+    private DemoLeiosNotify present(NotificationNode node) {
+      DemoLeiosNotify notification = node.notification;
+      if (wire == WireGeneration.W36) {
+        return notification instanceof DemoLeiosNotify.BlockAnnouncement ? null : notification;
+      }
+      return switch (notification) {
+        case DemoLeiosNotify.BlockAnnouncement announcement ->
+            announce(node.announced, announcement);
+        case DemoLeiosNotify.BlockOffer o -> offer(o.point(), OFFERED_BODY);
+        case DemoLeiosNotify.BlockTxsOffer t -> offer(t.point(), OFFERED_CLOSURE);
+        default -> notification;
+      };
+    }
+
+    /**
+     * W41: send an announcement the first time its point comes up on this connection, and queue
+     * offers of the parts already held (upstream's queue view records the point as announced in the
+     * step that enqueues the announcement, {@code NodeToNode.hs:794-806}). An announcement below
+     * the immutable tip is not sent: it is far older than the 600 s a receiver accepts ({@code
+     * maxAnnouncementAgeRecv}, {@code LeiosDemoLogic.hs:2079-2080, 2326-2327}), and this store has
+     * no wall clock to apply upstream's 300 s send bound with.
+     */
+    private DemoLeiosNotify announce(
+        DemoPoint point, DemoLeiosNotify.BlockAnnouncement announcement) {
+      prune();
+      if (point == null || point.slot() < prunedTo || announcedHere.containsKey(point)) {
+        return null;
+      }
+      announcedHere.put(point, 0);
+      while (announcedHere.size() > MAX_RETAINED_EBS) {
+        announcedHere.pollFirstEntry();
+      }
+      if (ebs.containsKey(point)) {
+        heldOffers.add(new HeldPart(point, OFFERED_BODY));
+      }
+      if (haveTxs.contains(point)) {
+        heldOffers.add(new HeldPart(point, OFFERED_CLOSURE));
+      }
+      return announcement;
+    }
+
+    /**
+     * W41: the offer of {@code part} of {@code point}, or {@code null} when it may not go out: its
+     * announcement did not go out on this connection, this part was offered on it already, the lead
+     * does not hold, or the store no longer holds the part. Upstream drops such an offer ({@code
+     * offer}, {@code NodeToNode.hs:886-895}). A body offer states the reference-list size.
+     */
+    private DemoLeiosNotify offer(DemoPoint point, int part) {
+      prune();
+      Integer parts = announcedHere.get(point);
+      if (parts == null || (parts & part) != 0) {
+        return null;
+      }
+      OfferLead lead = offerLead;
+      if (!LeiosOfferDiscipline.mayOffer(
+          point.slot(), lead.immutableTipSlot().getAsLong(), lead.minOfferLead())) {
+        return null;
+      }
+      DemoLeiosNotify message;
+      if (part == OFFERED_BODY) {
+        DemoLeiosFetch.Block eb = ebs.get(point);
+        if (eb == null) {
+          return null; // evicted since: an offer would promise a body this store cannot serve
+        }
+        message = new DemoLeiosNotify.BlockOffer(point, LeiosOfferDiscipline.offeredSize(eb));
+      } else {
+        if (!haveTxs.contains(point)) {
+          return null;
+        }
+        message = new DemoLeiosNotify.BlockTxsOffer(point);
+      }
+      announcedHere.put(point, parts | part); // recorded as it goes out, as upstream's recordOffer
+      return message;
+    }
+
+    /**
+     * W41: drop what lies below the immutable tip ({@code pruneAnnounced}, {@code
+     * NodeToNode.hs:867-876}). Nothing there is offered anyway: the lead holds offers above it.
+     */
+    private void prune() {
+      long tip = offerLead.immutableTipSlot().getAsLong();
+      if (tip > prunedTo) {
+        prunedTo = tip;
+        announcedHere.headMap(LeiosOfferDiscipline.floor(tip)).clear();
+      }
     }
 
     @Override

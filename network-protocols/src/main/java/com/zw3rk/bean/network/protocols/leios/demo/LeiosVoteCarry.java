@@ -56,10 +56,14 @@ public final class LeiosVoteCarry {
   /** As above, speaking {@code wire}'s LeiosNotify ({@link LeiosNotifyConsumer}). */
   public static void drain(
       MuxChannel notify, VoteSink sink, BooleanSupplier running, WireGeneration wire) {
+    // One drain is one connection, so it holds that connection's offer state. This link reads no
+    // immutable tip, so the too-old rule waits for the caller that has one.
+    LeiosOfferDiscipline.Receiver offers =
+        new LeiosOfferDiscipline.Receiver(LeiosOfferDiscipline.ORIGIN);
     try {
       while (running.getAsBoolean()) {
         LeiosNotifyConsumer.requestNext(notify, wire);
-        DemoLeiosNotify message = LeiosNotifyConsumer.reply(notify.receiveItem(), wire);
+        DemoLeiosNotify message = LeiosNotifyConsumer.reply(notify.receiveItem(), wire, offers);
         switch (message) {
           case DemoLeiosNotify.Votes votes -> sink.accept(votes.votes());
           case DemoLeiosNotify.Done ignored -> {
