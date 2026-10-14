@@ -97,14 +97,18 @@ public final class LeiosParamsSchedule {
    */
   public synchronized void enact(long epoch, List<byte[]> protocolParamUpdates) {
     LeiosParams before = paramsFor(epoch);
+    // Fold into a candidate first: an update set bean cannot convert (a 0 ms period, τ = 0/1)
+    // throws here and leaves both the stored lists and the parameters in force as they were, so it
+    // cannot poison every later enactment.
+    TreeMap<Long, List<byte[]>> candidate = new TreeMap<>(enacted);
     if (protocolParamUpdates.isEmpty()) {
-      enacted.remove(epoch);
+      candidate.remove(epoch);
     } else {
-      enacted.put(epoch, List.copyOf(protocolParamUpdates));
+      candidate.put(epoch, List.copyOf(protocolParamUpdates));
     }
     TreeMap<Long, LeiosGenesisParams> next = new TreeMap<>();
     LeiosGenesisParams p = genesis;
-    for (Map.Entry<Long, List<byte[]>> e : enacted.entrySet()) {
+    for (Map.Entry<Long, List<byte[]>> e : candidate.entrySet()) {
       LeiosGenesisParams q = p;
       for (byte[] update : e.getValue()) {
         q = applyUpdate(q, update);
@@ -115,6 +119,8 @@ public final class LeiosParamsSchedule {
       }
     }
     derive(p); // an enacted set bean cannot convert must fail here, not at a vote
+    enacted.clear();
+    enacted.putAll(candidate);
     inForce = next;
     LeiosParams after = paramsFor(epoch);
     if (!after.equals(before)) {
