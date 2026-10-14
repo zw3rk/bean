@@ -927,19 +927,18 @@ public final class LedgerStateTracker
    * Shelley/Rules/Utxo.hs:602}), so the fee is taken from the fee-bearing level rather than summed
    * — a zero default would be right today and a silent double-count the day a projection changed.
    *
-   * <p><b>What this deliberately does NOT do:</b> it never drains a sub level's withdrawal. At the
-   * pin {@code drainAccounts} occurs exactly once in the Dijkstra era, at the parent ({@code
-   * Rules/Ledger.hs:417}), with no compensating debit for a sub level's — so the projection refuses
-   * such a hierarchy outright (#204) and this fold never sees one. The armed Dijkstra projection
-   * refuses a sub level carrying certificates (key 4) or governance (keys 19/20) for the same
-   * fail-closed reason — the pin discards those effects on a valid parent and upstream HEAD applies
-   * them, and bean does not know which rev the network runs — so the per-level certificate
-   * application below is reached, in production, only for the PARENT level, which is unambiguous.
-   * The loop stays level-generic because a test projection may legitimately project such levels,
-   * and because lifting the refusal must not then require changing the fold. And it does not
-   * reproduce the upstream survival of SUBCERTS/SUBGOV past an {@code is_valid=false} parent: that
-   * arm is unreachable in bean (a hierarchy needing phase-2 is deferred wholesale) and reads like
-   * an upstream defect, so it stays deferred rather than being implemented from a reading.
+   * <p><b>Sub-level withdrawals and certificates, by generation.</b> From {@code prototype-2026w36}
+   * on a sub level's withdrawal is taken inside {@code applyTransaction} (E16), and its
+   * certificates are applied below, before the next level runs (T15): the Leios testnet's ledger
+   * {@code d93c6546}, the pin {@code a8202cd7f3} and {@code cardano-ledger-conway-1.22.1.0} all
+   * carry a sub level's certificate state into the next level and the parent ({@code
+   * Rules/Ledger.hs:401-467}; the relays {@code :421-424}). The {@code prototype-2026w35} ledger
+   * ({@code f3104f00}) neither takes a sub-level withdrawal nor keeps a valid parent's sub-level
+   * certificate state ({@code Rules/Ledger.hs:390}, {@code :414}, {@code :455}), so the projection
+   * refuses such a w35 hierarchy (#204) and this fold counts it instead. It does not reproduce the
+   * upstream survival of SUBCERTS/SUBGOV past an {@code is_valid=false} parent: that arm is
+   * unreachable in bean (a hierarchy needing phase-2 is deferred wholesale), so it stays deferred
+   * rather than being implemented from a reading.
    *
    * <p>Mutation only: the caller decodes the levels and their certificates first and raises its
    * {@code mutated} flag immediately before calling, so a decode failure leaves the state untouched

@@ -26,6 +26,7 @@ import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
@@ -275,38 +276,44 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // ACCEPTED (a double-spend the network rejects), and a sub level's outputs were never created,
     // so a later entry spending one was FALSE-REJECTED. conwayLevels is the same projection
     // DijkstraTxLevels (the armed TxLevelProjection) hands the live fold, so decide and apply now
-    // run one code path; a hierarchy that projection refuses (a w35 sub-level withdrawal, or
-    // sub-level
-    // certificates/governance) throws here exactly as the live fold refuses to fold it.
-    var diff = UtxoBlockDiff.ofValidLevels(DijkstraLedgerValidator.conwayLevels(decoded));
+    // run one code path; a hierarchy that projection refuses (a w35 sub-level withdrawal, or w35
+    // sub-level certificates/governance) throws here exactly as the live fold refuses to fold it.
+    List<TxLevelProjection.TxLevel> levels = DijkstraLedgerValidator.conwayLevels(decoded);
+    var diff = UtxoBlockDiff.ofValidLevels(levels);
 
     // Carry certificate/governance effects through the closure just like UTxO and rewards. The
     // next transaction must validate against earlier accepted entries in the same EB.
     //
+    // T15: EVERY level's, sub levels first in wire order and then the parent, each governance
+    // action keyed by its own level's id. From prototype-2026w36 on the network carries a sub
+    // level's certificate and governance state into the next level and into the parent
+    // (cardano-ledger d93c6546 and a8202cd7f3 Rules/Ledger.hs:401-467, SubLedger.hs:261-301;
+    // cardano-ledger-conway-1.22.1.0 Rules/Ledger.hs:421-424), and validate() judged each level
+    // against exactly that state. Folding the parent alone left the next closure entry judged
+    // against a state without the sub levels' registrations, pools and proposals.
+    //
     // ORDER MATTERS, and it is the class contract: "a rejection publishes no partial overlay or
-    // handle". conwayLevels above runs requireNoUnadjudicatedSubLevelEffects, which validate() does
-    // NOT run (it is reached only from conwayLevels), so a hierarchy whose parent is valid but
-    // whose SUB level carries certificates or governance passes validation and is refused HERE. If
-    // these overlays advanced before that refusal, the applier would carry the refused
-    // transaction's parent-level certificates and proposals while its UTxO handle did not — every
-    // later closure entry would then be judged against effects of a transaction that was never
-    // applied. Computing the levels first makes the refusal land while both are still untouched.
+    // handle". conwayLevels above can still refuse (a w35 hierarchy whose sub level carries a
+    // withdrawal, certificates or governance), so the levels are computed before any overlay
+    // advances: the refusal lands while the handle and both overlays are still untouched.
     //
     // L-PARTIAL: the same contract covers the handle and the two overlays against each other. Every
     // successor is computed into a local first and the fields are assigned only once nothing below
     // can throw, so a throw from state.apply or from either overlay fold leaves all three as they
     // were.
-    Transaction projected = DijkstraLedgerValidator.conwayProjection(decoded);
     LedgerHandle next = state.apply(diff, slot);
     CertState nextCertState = certState;
-    if (certState != null && pparams != null && !projected.certificates().isEmpty()) {
-      nextCertState =
-          certState.applyCertificates(
-              projected.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
-    }
     GovState nextGovState = govState;
-    if (govState != null && !projected.governance().isEmpty()) {
-      nextGovState = govState.applyTx(projected.txId(), projected.governance());
+    for (TxLevelProjection.TxLevel level : levels) {
+      Transaction projected = level.tx();
+      if (nextCertState != null && pparams != null && !projected.certificates().isEmpty()) {
+        nextCertState =
+            nextCertState.applyCertificates(
+                projected.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
+      }
+      if (nextGovState != null && !projected.governance().isEmpty()) {
+        nextGovState = nextGovState.applyTx(projected.txId(), projected.governance());
+      }
     }
     certState = nextCertState;
     govState = nextGovState;

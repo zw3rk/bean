@@ -85,9 +85,11 @@ public interface TxLevelProjection {
    * itself, {@link TxLevel#feeBearing} {@code true}.
    *
    * @throws RuntimeException if the body cannot be projected — including a hierarchy bean refuses
-   *     to fold (see the Dijkstra implementation's sub-level withdrawal refusal). Callers catch
-   *     this into the same containment/census path they already use for an undecodable body: a
-   *     refusal must be loud and counted, never a silent partial fold.
+   *     to fold (see the Dijkstra implementation's refusal of a {@code prototype-2026w35} sub level
+   *     that withdraws or carries certificates or governance; from {@code prototype-2026w36} on
+   *     those levels are projected and folded). Callers catch this into the same containment/census
+   *     path they already use for an undecodable body: a refusal must be loud and counted, never a
+   *     silent partial fold.
    */
   List<TxLevel> levelsOf(byte[] rawBody);
 

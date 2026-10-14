@@ -726,9 +726,8 @@ public final class GovernanceTracker implements BlockSink {
         // and 20 off a body bean could not decode would table governance out of bytes it does not
         // understand. Count the hole instead — the same posture, and the same reasoning, as the σ
         // fold's census. A Dijkstra sub_transactions hierarchy is NOT this case: the Conway
-        // decoder refuses it, but its governance is the PARENT level's alone (conwayLevels in
-        // DijkstraLedgerValidator refuses body keys 4/19/20 on a sub level), and the parent is
-        // exactly what Governance.fromTxBody reads.
+        // decoder refuses it, but the level projection reads it, and collectTxGovernance reads its
+        // governance level by level (T15).
         recordDrop("RB tx (body bean cannot decode)", "slot " + point.slot(), bt.decodeFailure());
         continue;
       }
@@ -1006,8 +1005,60 @@ public final class GovernanceTracker implements BlockSink {
    * only difference is {@code where}, which names the fold a drop came from so the counter is
    * actionable. A failure is caught and counted per side, never propagated: the governance view
    * feeds future enactment, not block validity, so a counted hole beats a wedged follower.
+   *
+   * <p><b>A Dijkstra {@code sub_transactions} hierarchy is read level by level</b> (T15): each sub
+   * level in wire order, then the parent, each under its own body's id — the order and the ids the
+   * armed {@link TxLevelProjection} gives the σ and UTxO folds. From {@code prototype-2026w36} on
+   * the network applies a sub level's proposals, votes and DRep / vote-delegation / committee
+   * certificates before the next level and the parent run: SUBLEDGERS is a sequential fold whose
+   * SUBLEDGER runs SUBCERTS and SUBGOV, the latter in a {@code GovEnv} carrying the sub level's own
+   * {@code txIdTxBody}, and the parent's GOV starts from the proposals SUBLEDGERS leaves
+   * (cardano-ledger {@code d93c6546} and {@code a8202cd7f3}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/SubLedgers.hs:138-140}, {@code
+   * Rules/SubLedger.hs:261-301}, {@code Rules/Ledger.hs:401-467}; {@code
+   * cardano-ledger-conway-1.22.1.0}, {@code Rules/SubLedger.hs:266-306}, {@code
+   * Rules/Ledger.hs:421-424}). A hierarchy the projection refuses to fold (a {@code
+   * prototype-2026w35} sub level with a withdrawal, certificates or governance) is read at the
+   * parent alone, as before.
    */
   private void collectTxGovernance(
+      java.util.List<GovState.TxGov> govs,
+      java.util.List<DelegationCerts.TxDelegations> dels,
+      java.util.List<DRepActivity.TxActivity> acts,
+      java.util.List<DRepVoteCleanup> cleanups,
+      byte[] bodyBytes,
+      String where,
+      long epoch,
+      long lifetime) {
+    for (byte[] levelBody : levelBodies(bodyBytes)) {
+      collectLevelGovernance(govs, dels, acts, cleanups, levelBody, where, epoch, lifetime);
+    }
+  }
+
+  /**
+   * The bodies {@link #collectTxGovernance} reads, in fold order: a hierarchy's levels as the armed
+   * {@link TxLevelProjection} gives them, else (and for a hierarchy it refuses) the body itself.
+   */
+  private static java.util.List<byte[]> levelBodies(byte[] bodyBytes) {
+    TxLevelProjection projection = TxLevelProjection.active();
+    if (!projection.isHierarchy(bodyBytes)) {
+      return java.util.List.of(bodyBytes);
+    }
+    java.util.List<TxLevelProjection.TxLevel> levels;
+    try {
+      levels = projection.levelsOf(bodyBytes);
+    } catch (RuntimeException refused) {
+      return java.util.List.of(bodyBytes);
+    }
+    java.util.List<byte[]> bodies = new java.util.ArrayList<>(levels.size());
+    for (TxLevelProjection.TxLevel level : levels) {
+      bodies.add(level.rawBody());
+    }
+    return bodies;
+  }
+
+  /** One level of {@link #collectTxGovernance}: the governance and certificates of one body. */
+  private void collectLevelGovernance(
       java.util.List<GovState.TxGov> govs,
       java.util.List<DelegationCerts.TxDelegations> dels,
       java.util.List<DRepActivity.TxActivity> acts,

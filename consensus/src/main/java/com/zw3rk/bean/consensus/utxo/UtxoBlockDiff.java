@@ -351,11 +351,11 @@ public final class UtxoBlockDiff {
         hierarchy = levels.levelsOf(bt.bodyBytes());
       } catch (RuntimeException refused) {
         // The projection refuses this hierarchy (a malformed body, or a fail-closed sub-level
-        // refusal: a withdrawal, or certificates/governance whose pin-vs-HEAD semantics bean cannot
-        // adjudicate — see DijkstraLedgerValidator#conwayLevels). Skip it whole, exactly as
-        // the contained-transaction branch below does, and for the same reason: half-applying a
-        // hierarchy drifts this sink away from the σ fold, which counts and quarantines on the very
-        // same refusal.
+        // refusal: a prototype-2026w35 sub level's withdrawal, certificates or governance, which
+        // that generation does not fold — see DijkstraLedgerValidator#conwayLevels). Skip it whole,
+        // exactly as the contained-transaction branch below does, and for the same reason:
+        // half-applying a hierarchy drifts this sink away from the σ fold, which counts and
+        // quarantines on the very same refusal.
         LOG.log(
             System.Logger.Level.WARNING,
             "utxo-fold: skipping a multi-level transaction bean refuses to fold (its inputs stay"

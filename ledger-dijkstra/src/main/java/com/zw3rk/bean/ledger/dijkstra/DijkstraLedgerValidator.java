@@ -334,21 +334,32 @@ public final class DijkstraLedgerValidator {
    */
   private LedgerValidator conwayValidator(
       Map<Transaction.Input, UtxoEntry> resolved, LeiosPrototype prototype) {
+    return conwayValidator(resolved, prototype, new LevelState(certState, govState));
+  }
+
+  /**
+   * {@link #conwayValidator(Map, LeiosPrototype)} judging one level of a hierarchy against {@code
+   * state}: the certificate and governance state the earlier levels leave (T15, {@link
+   * #levelStates}).
+   */
+  private LedgerValidator conwayValidator(
+      Map<Transaction.Input, UtxoEntry> resolved, LeiosPrototype prototype, LevelState state) {
+    GovState levelGov = state.gov();
     LedgerValidator validator =
         new LedgerValidator(
             resolved,
             pparams,
             networkId,
             id ->
-                govState == null
+                levelGov == null
                     ? Optional.empty()
-                    : govState.proposal(id).map(Governance.ProposalProcedure::action));
+                    : levelGov.proposal(id).map(Governance.ProposalProcedure::action));
     if (pinnedAccounts != null) {
       validator.pinAccounts(pinnedAccounts);
     } else {
       validator.setRewardAccounts(rewardAccounts);
     }
-    validator.setCertState(certState);
+    validator.setCertState(state.certs());
     validator.setPoolVrfKeyHashSource(poolVrfKeyHashSource); // WS47
     validator.setWithdrawalPrototype(prototype);
     // WS76 (F4): the Dijkstra era is exactly protocol 12 (Era.hs: ProtVerLow = ProtVerHigh = 12).
@@ -362,7 +373,69 @@ public final class DijkstraLedgerValidator {
     return conwayValidator(Map.of(), prototype).protocolMajor();
   }
 
+  /**
+   * The certificate and governance state one level of a transaction is judged against. Either half
+   * is {@code null} when this validator has none wired.
+   */
+  private record LevelState(CertState certs, GovState gov) {}
+
+  /**
+   * The state each level of a hierarchy is judged against (T15): entry {@code i} for sub level
+   * {@code i}, and the last entry, after every sub level, for the parent. The first is the wired
+   * state; each next one adds the certificates and the governance of one more sub level, in wire
+   * order.
+   *
+   * <p>cardano-ledger {@code d93c6546} (the Leios testnet) runs the sub levels as a sequential
+   * SUBLEDGERS fold ({@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/SubLedgers.hs:138-140}) in which each
+   * SUBLEDGER applies its certificates — SUBCERTS, one SUBCERT per certificate in order, each a
+   * DELEG, POOL or GOVCERT ({@code Rules/SubCerts.hs:141-143}, {@code Rules/SubCert.hs:186-204}) —
+   * and then its proposals and votes (SUBGOV) to the state the previous one left ({@code
+   * Rules/SubLedger.hs:261-301}). The parent's ENTITIES (its CERTS) and GOV start from that state:
+   * {@code certStateAfterSubLedgers} and the proposals of {@code utxoStateAfterSubLedgers} ({@code
+   * Rules/Ledger.hs:401-467}). The pin {@code a8202cd7f3} has the same lines. {@code
+   * cardano-ledger-conway-1.22.1.0} runs the parent's Conway LEDGER on the state after SUBLEDGERS
+   * ({@code Rules/Ledger.hs:421-424}), whose sub levels run SUBCERTS and SUBGOV in turn ({@code
+   * Rules/SubLedger.hs:266-306}). Under {@code prototype-2026w35} every entry is the wired state:
+   * that ledger ({@code f3104f00}) judges the parent against the state before the transaction
+   * ({@code Rules/Ledger.hs:390}, {@code :414}), and bean refuses a w35 sub level that carries
+   * certificates or governance ({@link #requireNoUnadjudicatedSubLevelEffects}).
+   *
+   * <p>The folds are the ones the rest of bean uses for one transaction: {@link
+   * CertState#applyCertificates} as {@code LedgerValidator} and {@code LedgerHandleTxApplier} fold
+   * an accepted transaction (and, like them, only with protocol parameters), and {@link
+   * GovState#applyTx} keyed by the level's own id ({@code Rules/SubLedger.hs:277-283}: the {@code
+   * GovEnv} of a sub level carries its own {@code txIdTxBody}).
+   */
+  private List<LevelState> levelStates(List<Transaction> subConways, LeiosPrototype prototype) {
+    List<LevelState> states = new ArrayList<>(subConways.size() + 1);
+    CertState certs = certState;
+    GovState gov = govState;
+    states.add(new LevelState(certs, gov));
+    for (Transaction sub : subConways) {
+      if (prototype != LeiosPrototype.W36) {
+        states.add(new LevelState(certs, gov));
+        continue;
+      }
+      if (certs != null && pparams != null && !sub.certificates().isEmpty()) {
+        certs =
+            certs.applyCertificates(
+                sub.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
+      }
+      if (gov != null && !sub.governance().isEmpty()) {
+        gov = gov.applyTx(sub.txId(), sub.governance());
+      }
+      states.add(new LevelState(certs, gov));
+    }
+    return List.copyOf(states);
+  }
+
   private void requireState(Transaction tx) {
+    requireState(tx, govState);
+  }
+
+  /** {@link #requireState(Transaction)} with the votes resolved in {@code levelGov} (T15). */
+  private void requireState(Transaction tx, GovState levelGov) {
     if (certStateRequired
         && certState == null
         && (tx.certificates().poolRegistration() || !tx.governanceProposals().isEmpty())) {
@@ -372,7 +445,7 @@ public final class DijkstraLedgerValidator {
     if (govStateRequired) {
       for (Map<Governance.GovActionId, Governance.Vote> votes : tx.governance().votes().values()) {
         for (Governance.GovActionId id : votes.keySet()) {
-          if (govState == null || govState.proposal(id).isEmpty()) {
+          if (levelGov == null || levelGov.proposal(id).isEmpty()) {
             throw new ValidationException("governance action does not exist");
           }
         }
@@ -440,12 +513,20 @@ public final class DijkstraLedgerValidator {
    * reaches a fold site as the same counted, quarantining drop an undecodable body already takes —
    * loud, never a silent partial apply.
    *
-   * <p><b>Sub-level certificates (key 4) and governance (keys 19/20) are refused the same way</b>,
-   * because the pin and upstream HEAD disagree about whether a valid parent keeps or discards them
-   * and bean does not know which rev magic-164 runs. See {@link
-   * #requireNoUnadjudicatedSubLevelEffects} for the coordinates and for what has to happen before
-   * the refusal can be lifted. A <em>parent</em>-level certificate or governance action is not
-   * ambiguous and folds unchanged.
+   * <p><b>Sub-level certificates (key 4) and governance (keys 19/20) are folded from {@code
+   * prototype-2026w36} on, and refused before it</b> (T15). The Leios testnet's ledger ({@code
+   * d93c6546}), the pin {@code a8202cd7f3} and {@code cardano-ledger-conway-1.22.1.0} all carry a
+   * sub level's certificate and governance state into the next level and into the parent: each
+   * SUBLEDGER runs SUBCERTS (DELEG/POOL/GOVCERT, {@code Rules/SubCert.hs:186-204}) and SUBGOV on
+   * the state the previous one left ({@code Rules/SubLedgers.hs:138-140}, {@code
+   * Rules/SubLedger.hs:261-301}), and ENTITIES and GOV of the parent start from {@code
+   * certStateAfterSubLedgers} and the proposals after SUBLEDGERS ({@code Rules/Ledger.hs:401-467};
+   * the relays: {@code Rules/Ledger.hs:421-424}, {@code Rules/SubLedger.hs:266-306}). So the level
+   * carries them and a fold site applies them level by level, in this order. The w35 ledger ({@code
+   * f3104f00}) discards a valid parent's sub-level certificate state ({@code Rules/Ledger.hs:390},
+   * {@code :414}, {@code :455}), which bean does not fold, so a w35 hierarchy that carries one is
+   * refused here as {@link #requireNoUnadjudicatedSubLevelEffects} describes. A
+   * <em>parent</em>-level certificate or governance action folds in every generation.
    */
   public static List<TxLevelProjection.TxLevel> conwayLevels(
       DijkstraTx.DecodedTransaction decoded) {
@@ -468,8 +549,9 @@ public final class DijkstraLedgerValidator {
       if (parent.prototype() != LeiosPrototype.W36) {
         // E16: from w36 on a sub level's withdrawal is folded, and taken from its account.
         requireNoUncheckedWithdrawals(subConway, "sub-transaction");
+        // T15: from w36 on a sub level's certificates and governance are folded too.
+        requireNoUnadjudicatedSubLevelEffects(sub.rawBody());
       }
-      requireNoUnadjudicatedSubLevelEffects(sub.rawBody());
       levels.add(
           new TxLevelProjection.TxLevel(
               sub.body().txId(),
@@ -684,93 +766,27 @@ public final class DijkstraLedgerValidator {
   private static final int SUB_BODY_KEY_PROPOSAL_PROCEDURES = 20;
 
   /**
-   * <b>Refuse a sub level that carries certificates (key 4) or governance (keys 19/20)</b> — the
-   * same fail-closed move {@link #requireNoUncheckedWithdrawals} makes, for the same reason, at the
-   * same place: {@link #conwayLevels} throws, the fold site counts the hierarchy into the σ census
-   * and quarantines forging, and nothing is applied in part.
+   * <b>Refuse a {@code prototype-2026w35} sub level that carries certificates (key 4) or governance
+   * (keys 19/20)</b> — the same fail-closed move {@link #requireNoUncheckedWithdrawals} makes for a
+   * w35 sub-level withdrawal: {@link #conwayLevels} throws, the fold site counts the hierarchy into
+   * the σ census and quarantines forging, and nothing is applied in part.
    *
-   * <h2>Why: bean does not know which semantics the deployed network runs</h2>
-   *
-   * <p>The two candidate readings disagree about whether a sub level's certificate effects survive
-   * at all, and both are real revisions of the same upstream file:
-   *
-   * <ul>
-   *   <li><b>The pin — discard.</b> cardano-ledger {@code
-   *       9edd1c664054803348e5f9edfa13529e4e844284}, {@code
-   *       eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Ledger.hs} {@code
-   *       dijkstraLedgerTransition}: {@code :390} destructures the <em>original</em> state ({@code
-   *       let LedgerState _ certState = ledgerState}), {@code :414} seeds the parent's CERTS from
-   *       that original {@code certState}, and {@code :455} returns {@code certStateAfterCERTS}.
-   *       {@code certStateAfterSubLedgers} is read only by the {@code IsValid False} arm at {@code
-   *       :445}. SUBCERTS does thread the state ({@code Rules/SubLedger.hs:259-267}), but on a
-   *       <em>valid</em> parent the result is dropped. So at the pin a sub level's certificates
-   *       have no effect on the ledger the next transaction meets.
-   *   <li><b>Upstream HEAD — apply.</b> Commit {@code b5ebf702c} changed that seed to {@code
-   *       certStateAfterSubLedgers}, so sub-level certificate effects survive into the parent's
-   *       CERTS and into the returned state. {@code b5ebf702c} is <em>not</em> an ancestor of the
-   *       pin.
-   * </ul>
-   *
-   * <p>bean's fold applies them ({@code LedgerStateTracker.applyHierarchy} / {@code
-   * MultiEraStakingReplay.applyHierarchy} call {@code applyStakeCerts} per level) — i.e. it matches
-   * HEAD. The repository says magic-164 runs the pin. Nobody has established which rev the deployed
-   * network actually runs, and guessing wrong is a <b>silent</b> divergence: applying effects the
-   * network discards (or discarding effects it applies) moves the registered/delegated set, which
-   * moves σ per pool, with no census entry, no log line and a fold that "succeeds". Refusing is the
-   * loud alternative — counted, quarantining, never wrong-but-quiet.
-   *
-   * <p>Governance (keys 19/20) rides the same ambiguity: a sub level's proposals and votes are
-   * carried by {@code Rules/SubLedger.hs}'s GOV in the same {@code certStateAfterSubLedgers} the
-   * valid arm drops at the pin, and bean's fold keys them off the level's own id inside {@code
-   * LedgerState.applyTransaction}. Same unknown, same refusal.
-   *
-   * <p><b>This is deliberately temporary.</b> It must be revisited the moment the rev magic-164
-   * actually runs is established: if that rev is at or past {@code b5ebf702c}, delete this refusal
-   * (the fold is already right); if it is at or before the pin, the fold must be changed to discard
-   * sub-level certificate and governance effects on a valid parent — and only then. Implementing
-   * either semantics now would be a guess with a silent failure mode, which is the one thing this
-   * refusal exists to prevent.
+   * <p><b>Why w35 only.</b> The ledger the w35 generation ran ({@code f3104f00}) threads the sub
+   * levels' certificate state through SUBLEDGERS but discards it on a valid parent: {@code
+   * Rules/Ledger.hs:390} reads the ORIGINAL {@code certState}, {@code :414} seeds the parent's
+   * CERTS from it and {@code :455} returns {@code certStateAfterCERTS}. bean does not fold that
+   * discard. From {@code prototype-2026w36} on — the Leios testnet's ledger {@code d93c6546}, the
+   * pin {@code a8202cd7f3} and {@code cardano-ledger-conway-1.22.1.0} alike — the sub levels' state
+   * is APPLIED: ENTITIES and GOV of the parent start from {@code certStateAfterSubLedgers} ({@code
+   * Rules/Ledger.hs:401-467} at both {@code d93c6546} and the pin; the relays run the parent's
+   * Conway LEDGER on the state after SUBLEDGERS, {@code Rules/Ledger.hs:421-424}), and bean folds
+   * it level by level (T15: {@link #validateWithSubTransactions}, {@code LedgerHandleTxApplier},
+   * and the fold sites behind {@link TxLevelProjection}).
    *
    * <p><b>Presence, not content.</b> The keys are read straight off the sub body's top-level map,
    * exactly as {@code DijkstraTx.decodeBody} enforces the sub level's fee/collateral asymmetry "by
-   * PRESENCE". An empty {@code certificates} set is still a refusal — over-refusing costs a
-   * counted, recoverable drop, while under-refusing is the silent divergence. A body this scan
-   * cannot walk throws too, which is the same refusal by a different route.
-   *
-   * <p>Only <em>sub</em> levels are ambiguous. The parent's CERTS runs and is returned under BOTH
-   * readings ({@code :414}/{@code :455}), so a parent-level certificate or governance action folds
-   * unchanged — {@link #conwayLevels} never calls this for the parent level.
-   */
-  /**
-   * Refuse a Dijkstra sub-transaction carrying certificate or governance effects (body keys 4, 19,
-   * 20) rather than fold them on a guess (#204).
-   *
-   * <p><b>Which upstream behaviour is correct is no longer open (resolved 2026-09-17).</b> The
-   * question was whether a VALID parent discards or applies its sub levels' certificate state,
-   * because the two candidate cardano-ledger revisions disagree:
-   *
-   * <ul>
-   *   <li>{@code 9edd1c664} — {@code Dijkstra/Rules/Ledger.hs} feeds CERTS from the ORIGINAL {@code
-   *       certState} on the valid branch and returns {@code certStateAfterCERTS}, so the sub
-   *       levels' certificate state is DISCARDED.
-   *   <li>{@code 1587f21a} — the same rule feeds ENTITIES from {@code certStateAfterSubLedgers} and
-   *       returns {@code certStateAfterENTITIES}, so it is APPLIED. The invalid branch carries it
-   *       in both revisions.
-   * </ul>
-   *
-   * <p>magic-164 runs the second. Evidence chain: {@code ouroboros-leios} {@code origin/main}
-   * (11be7159, 2026-09-16) pins {@code cardano-node-leios} at {@code 7e336741}, whose {@code
-   * cabal.project} pins {@code IntersectMBO/cardano-ledger} at {@code 1587f21a} — which has {@code
-   * b5ebf702c} (the "applies it" change) as an ancestor and does NOT have {@code 9edd1c664}. That
-   * is documentary evidence from the testnet's own configuration repository, not an observation of
-   * the running binary, so confirm against a node version trace before relying on it for a
-   * consensus-affecting flip.
-   *
-   * <p><b>The refusal stands anyway</b>, because bean has not implemented the sub-level certificate
-   * fold — knowing the target semantics is not the same as folding to them. What has changed is
-   * that this is now a missing FEATURE with a known specification, not an unanswerable question.
-   * Implementing it (apply the sub levels' certificate state on both branches, ENTITIES threaded
-   * from the sub-ledger result) is the work that removes this guard.
+   * PRESENCE". An empty {@code certificates} set is still a refusal. A body this scan cannot walk
+   * throws too, which is the same refusal by a different route.
    */
   private static void requireNoUnadjudicatedSubLevelEffects(byte[] rawSubBody) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawSubBody));
@@ -786,9 +802,9 @@ public final class DijkstraLedgerValidator {
         throw new ValidationException(
             "certificates/governance (body key "
                 + key
-                + ") on a Dijkstra sub-transaction: bean does not yet fold sub-level certificate"
-                + " state, and folding it wrongly would be a SILENT sigma divergence, so the"
-                + " hierarchy is refused rather than folded on a guess (#204)");
+                + ") on a prototype-2026w35 Dijkstra sub-transaction: that generation discards a"
+                + " valid parent's sub-level certificate state, which bean does not fold, so the"
+                + " hierarchy is refused rather than folded wrongly (#204)");
       }
       r.skipValue();
     }
@@ -906,7 +922,16 @@ public final class DijkstraLedgerValidator {
     // Reference inputs are resolved too (the witness deferral reads them); collateral is absent in
     // Dijkstra sub-tx hierarchies but the parent may carry it, so resolve it as Conway does.
     Map<Transaction.Input, UtxoEntry> parentResolved = resolveInputs(parentConway);
-    requireState(parentConway);
+    // T15: each level is judged against the certificate and governance state the earlier levels
+    // leave, sub levels in wire order and then the parent (levelStates). The last entry is the
+    // parent's: SUBLEDGERS runs first (cardano-ledger d93c6546 Rules/Ledger.hs:401-467).
+    List<Transaction> subLevels = new ArrayList<>(subs.size());
+    for (SubTransaction sub : subs) {
+      subLevels.add(withGuards(sub.body()));
+    }
+    List<LevelState> levelStates = levelStates(subLevels, parent.prototype());
+    LevelState parentState = levelStates.get(subs.size());
+    requireState(parentConway, parentState.gov());
     // A19: the scripts the whole hierarchy provides, which every level's native scripts are
     // evaluated from, and the inputs of every level, which the one missing/extraneous-script test
     // below resolves. Each sub-transaction's witness set is typed here, ahead of the per-level
@@ -925,7 +950,8 @@ public final class DijkstraLedgerValidator {
           .forEach(hierarchyScripts::putIfAbsent);
       subWitnessSets.add(subWits);
     }
-    LedgerValidator parentValidator = conwayValidator(parentResolved, parent.prototype());
+    LedgerValidator parentValidator =
+        conwayValidator(parentResolved, parent.prototype(), parentState);
     parentValidator.setHierarchyScripts(hierarchyScripts);
     // UTXO Sum 2 at the top level, ahead of the fee rule exactly as dijkstraUtxoTransition orders
     // them (Utxo.hs:374 then :396). Each sub level gets its own, below.
@@ -941,7 +967,8 @@ public final class DijkstraLedgerValidator {
     // path never reaches. Without the call below, attaching ANY sub-transaction turned the parent's
     // min-UTxO / maxValueSize / network-id rules off, so a parent that was rejected standalone was
     // accepted the moment it carried key 23. Run them here, for the parent AND for every sub level.
-    requireLevelAdmissionRules(parentValidator, parentConway, parentWits, true);
+    requireLevelAdmissionRules(
+        parentValidator, parentConway, parentWits, true, parentState.certs());
     // N18, the gate of the pin and of the Leios testnet's ledger: validateBatchCollateral asks the
     // top transaction for collateral when it or any of its sub-transactions has redeemers
     // (Utxo.hs:297-315 at a8202cd7f3, :270-278 at d93c6546). The top transaction's own redeemers
@@ -966,10 +993,11 @@ public final class DijkstraLedgerValidator {
       // can decide with no state (a key-hash guard credential must carry a nil datum).
       validateRequiredTopLevelGuardDatums(sub.body(), false);
       WitnessSet subWits = subWitnessSets.get(i);
-      Transaction subConway = withGuards(sub.body());
-      requireState(subConway);
+      Transaction subConway = subLevels.get(i);
+      LevelState subState = levelStates.get(i);
+      requireState(subConway, subState.gov());
       Map<Transaction.Input, UtxoEntry> subResolved = resolveInputs(subConway);
-      LedgerValidator subValidator = conwayValidator(subResolved, parent.prototype());
+      LedgerValidator subValidator = conwayValidator(subResolved, parent.prototype(), subState);
       subValidator.setHierarchyScripts(hierarchyScripts);
       // SUBUTXO Sum 2 — dijkstraSubUtxoTransition's FIRST check (SubUtxo.hs:232 @ 1587f21a, :238 @
       // 9edd1c66): every sub level's own [invalid_before, invalid_hereafter) is judged against the
@@ -986,7 +1014,7 @@ public final class DijkstraLedgerValidator {
           sub.rawBody(), sub.rawAuxiliaryData(), DIJKSTRA_PROTOCOL_MAJOR);
       // The sub level's own share of the admission rules (SubUtxo.hs runs the output rules at every
       // level; the fee/size, ex-unit and collateral rules are the parent's alone — see below).
-      requireLevelAdmissionRules(subValidator, subConway, subWits, false);
+      requireLevelAdmissionRules(subValidator, subConway, subWits, false, subState.certs());
       batchRefScriptsSize += subValidator.referenceScriptsSize(subConway);
       subConways.add(subConway);
     }
@@ -1037,13 +1065,18 @@ public final class DijkstraLedgerValidator {
     // rule above leaves no trace in the overlay (the same discipline as Conway's applyTransaction,
     // which folds after spendAndProduce). Every level, sub levels first in wire order and then the
     // parent, as SUBLEDGERS and then ENTITIES fold the accounts (d93c6546 Rules/Ledger.hs:402,
-    // :431, ENTITIES seeded from certStateAfterSubLedgers). A sub level's withdrawal is refused
-    // under w35, and conwayLevels refuses its certificates before anything is applied, so of a sub
-    // level its withdrawals (w36 on, E16) and its direct deposits (E17) are folded.
+    // :431, ENTITIES seeded from certStateAfterSubLedgers): each level's withdrawals, then its
+    // certificates, then its direct deposits (SUBENTITIES, Rules/SubEntities.hs:262-275): from w36
+    // on, withdrawals (E16), registrations (T15) and deposits (E17). A w35 sub level's withdrawal
+    // is refused and its certificates are not folded (conwayLevels refuses them).
     if (pinnedAccounts != null) {
       for (Transaction subConway : subConways) {
-        pinnedAccounts.applyWithdrawals(subConway);
-        pinnedAccounts.applyDirectDeposits(subConway);
+        if (parent.prototype() == LeiosPrototype.W36) {
+          pinnedAccounts.applyValidated(subConway);
+        } else {
+          pinnedAccounts.applyWithdrawals(subConway);
+          pinnedAccounts.applyDirectDeposits(subConway);
+        }
       }
     }
     recordAccountEffects(parentConway);
@@ -1060,7 +1093,9 @@ public final class DijkstraLedgerValidator {
    *       it withdraws from is registered before the transaction ({@code
    *       SubWithdrawalAccountsMissingFromOriginal}) and now ({@code
    *       SubWithdrawalAccountsMissing}); the amount is then taken from the account ({@code
-   *       applyWithdrawals}), and the level's direct deposits are paid in.
+   *       applyWithdrawals}), the level's certificates register and deregister accounts (SUBCERTS,
+   *       T15), and the level's direct deposits are paid in. "Now" is therefore the accounts as the
+   *       earlier levels' withdrawals and certificates leave them, and so is the parent's.
    *   <li><b>The top level</b> (ENTITIES, {@code Rules/Entities.hs:286-301}): its accounts are
    *       registered now and, in Plutus legacy mode, each withdrawal drains its account as the sub
    *       levels leave it ({@code validateWithdrawalsAgainstCurrentAccounts}, {@code :387-406}).
@@ -1099,8 +1134,9 @@ public final class DijkstraLedgerValidator {
     current.setWithdrawalPrototype(LeiosPrototype.W36);
     for (Transaction sub : subConways) {
       requireSubLevelWithdrawalAccounts(sub, original, current, parentConway);
-      current.applyWithdrawals(sub);
-      current.applyDirectDeposits(sub);
+      // Withdrawals, then the level's certificates (SUBCERTS, T15), then its deposits: the
+      // accounts the next level and the parent meet (Rules/SubEntities.hs:262-277).
+      current.applyValidated(sub);
     }
     boolean legacy =
         !parentConway.withdrawalEntries().isEmpty()
@@ -1486,8 +1522,9 @@ public final class DijkstraLedgerValidator {
    *       {@code a8202cd7f3}, {@code Dijkstra/UTxO.hs:115-128}, {@code Rules/Utxo.hs:402-409}),
    *       while {@code cardano-ledger-conway-1.22.1.0} prices each level on its own against the
    *       pool set left by the sub levels ({@code Dijkstra/UTxO.hs:84-88}, {@code :148-151}, {@code
-   *       Rules/Ledger.hs:421-424}); the two disagree about a sub-level registration, and {@link
-   *       #requireNoUnadjudicatedSubLevelEffects} refuses to fold such a hierarchy anyway.
+   *       Rules/Ledger.hs:421-424}); the two disagree about a sub-level registration, so bean keeps
+   *       the lower bound below for it. A w36 sub level that registers a pool is folded (T15); a
+   *       w35 one is refused ({@link #requireNoUnadjudicatedSubLevelEffects}).
    * </ul>
    *
    * Native-asset conservation is unaffected either way.
@@ -1652,9 +1689,14 @@ public final class DijkstraLedgerValidator {
    * themselves are the stable part.
    */
   private void requireLeiosKeyRegistrations(Transaction level) {
+    requireLeiosKeyRegistrations(level, certState);
+  }
+
+  /** {@link #requireLeiosKeyRegistrations(Transaction)} against {@code levelCerts} (T15). */
+  private void requireLeiosKeyRegistrations(Transaction level, CertState levelCerts) {
     LeiosKeyRegistrationRule.require(
         level,
-        certState == null ? null : certState::isPoolRegistered,
+        levelCerts == null ? null : levelCerts::isPoolRegistered,
         leiosPopVerifier != null ? leiosPopVerifier : LeiosKeyRegistrationRule.installed());
   }
 
@@ -1733,13 +1775,18 @@ public final class DijkstraLedgerValidator {
    * checkable as the refactor it is.
    */
   private void requireLevelAdmissionRules(
-      LedgerValidator levelValidator, Transaction level, WitnessSet levelWits, boolean topLevel) {
+      LedgerValidator levelValidator,
+      Transaction level,
+      WitnessSet levelWits,
+      boolean topLevel,
+      CertState levelCerts) {
     // The Conway originals, not copies of them: min-UTxO, maxValueSize, output/withdrawal/
     // collateral-return network, the structural address check and the body's network_id.
     levelValidator.requireOutputRules(level);
     // CERT / SUBCERT: upstream registers a Leios voting key through BOTH paths (#6048 adds the
-    // rule to Rules/Cert.hs and repeats it in Rules/SubCert.hs), so every level is checked.
-    requireLeiosKeyRegistrations(level);
+    // rule to Rules/Cert.hs and repeats it in Rules/SubCert.hs), so every level is checked —
+    // against the pools the earlier levels leave registered (T15, levelStates).
+    requireLeiosKeyRegistrations(level, levelCerts);
     if (topLevel) {
       // Q20: the top transaction's collateral return (a sub_transaction_body has no key 16).
       requireNoPointerInCollateralReturn(level);

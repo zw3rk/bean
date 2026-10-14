@@ -478,12 +478,12 @@ public final class MultiEraStakingReplay {
    * ({@code Rules/SubUtxo.hs:276}), the stake certificates ({@code Rules/SubLedger.hs:259}) and the
    * committee certificates. The fee is taken once, from the fee-bearing (parent) level — a {@code
    * sub_transaction_body} cannot carry key 2 and its UTXO rule is fee-free ({@code
-   * Shelley/Rules/Utxo.hs:602}). Sub-level withdrawals are never drained; the projection refuses a
-   * hierarchy that carries one (#204), and the refusal lands in the census below. It refuses a
-   * hierarchy whose sub levels carry certificates (key 4) or governance (keys 19/20) too — the pin
-   * discards those on a valid parent and upstream HEAD applies them, so folding either way would be
-   * a silent σ divergence (see {@code DijkstraLedgerValidator#requireNoUnadjudicatedSubLevelEffects}
-   * for the coordinates). In production only the PARENT level's certificates reach the fold below.
+   * Shelley/Rules/Utxo.hs:602}). From {@code prototype-2026w36} on a sub level's withdrawal (E16)
+   * and its certificates (T15) are folded with it, before the next level, as the live tracker folds
+   * them; the projection refuses a {@code prototype-2026w35} hierarchy whose sub level carries
+   * either (that ledger, {@code f3104f00}, keeps neither on a valid parent), and the refusal lands
+   * in the census below (see {@code DijkstraLedgerValidator#requireNoUnadjudicatedSubLevelEffects}
+   * for the coordinates).
    *
    * <p>Decode-then-mutate and counted-not-swallowed, exactly like {@link #applyTxBody}. The replay
    * runs unjournalled, so a mutation-phase failure is honestly recorded as {@code PARTIAL}.
