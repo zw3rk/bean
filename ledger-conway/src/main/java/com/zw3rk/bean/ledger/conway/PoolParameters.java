@@ -190,6 +190,17 @@ public record PoolParameters(
    *       nothing.
    * </ul>
    *
+   * <p><b>This reader has no version gate; the walk has it (Q2).</b> Upstream peeks only under
+   * {@code ifDecoderVersionAtLeast (natVersion @12)}: below that the token after {@code
+   * vrf_keyhash} is the pledge, and an array or a null there fails the certificate ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:694-719} at {@code a8202cd7f3};
+   * {@code cardano-ledger-conway-1.22.1.0} has no slot at all, {@code :552-573}). That refusal is
+   * made by {@code TxPartGrammar}'s certificate walk, which runs at the decoder version of every
+   * wire and block boundary. This reader is reached with a part the walk has admitted (so a slot it
+   * finds is a Dijkstra one), with stored data, or with a body no version is known for, and reads
+   * the slot wherever it stands: the block-body decoder types a segregated Dijkstra block's
+   * transactions at the Conway major, and those carry the key.
+   *
    * <p>bean does not <em>use</em> the on-chain Leios key yet — upstream's committee still derives
    * each pool's voting key from its pool id, and no era rule validates the possession proof — but
    * the bytes are captured verbatim, like {@code relays}/{@code metadata}, so the N2C {@code

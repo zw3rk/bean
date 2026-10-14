@@ -996,7 +996,8 @@ public final class ConwayTx {
               // consume it before pledge, else every later field shifts by one. This pass collects
               // witnesses only, so the captured key bytes are discarded here — the fold reader in
               // StakeDelegationCerts is the one that carries them onto the PoolParameters. See
-              // PoolParameters#readOptionalLeiosKey and lode/research/leios/w30-delta.md.
+              // PoolParameters#readOptionalLeiosKey and lode/research/leios/w30-delta.md. Below
+              // decoder version 12 the slot does not exist: the part walk refuses it there (Q2).
               int leiosKeyFields = PoolParameters.readOptionalLeiosKey(r).consumed();
               // Pool params (script-invisible — captured for pool_dim, Workstream A):
               long pledge = r.readUInt();
@@ -1229,10 +1230,11 @@ public final class ConwayTx {
    * several projections, and the segregated shape itself is <em>not</em> a Conway marker — the
    * magic-164 legacy Leios ranking block is a six-segment segregated Dijkstra body. Threading an
    * era flag through all of those and getting one of them wrong reintroduces the outage on the one
-   * chain that will actually carry these certificates, which is a far worse trade. bean already
-   * accepts the sibling Dijkstra-only shape ({@code pool_params.leios_key}) in the same decoder for
-   * the same reason. The pre-Conway arm above is gated because <em>that</em> era signal is explicit
-   * and reliable.
+   * chain that will actually carry these certificates, which is a far worse trade. The sibling
+   * Dijkstra-only shape ({@code pool_params.leios_key}) is read by this decoder without a gate for
+   * the same reason; its gate is in the part walk, which knows the decoder version ({@code
+   * TxPartGrammar}, Q2). The pre-Conway arm above is gated because <em>that</em> era signal is
+   * explicit and reliable.
    */
   private static void decodeLeiosKeyRegistration(
       CborReader r, long rest, List<byte[]> witnesses, List<Cert> certs) {

@@ -707,7 +707,8 @@ public final class TxPartGrammar {
     /**
      * A certificate record-sum. Tags 15, 16 and 18 carry an {@code anchor / null}
      * (Conway/TxCert.hs:747-763; Dijkstra reuses the decoder, Dijkstra/TxCert.hs:239-250 at {@code
-     * d93c6546}); every other certificate is skipped as an item.
+     * d93c6546}); tag 3 has a field that exists from decoder version 12 only ({@link
+     * #poolRegistration}); every other certificate is skipped as an item.
      */
     private void certificate() {
       if (r.peekMajorType() != 4) {
@@ -721,7 +722,10 @@ public final class TxPartGrammar {
       }
       long tag = r.readUInt();
       int size;
-      if (tag == 15) { // [15, cold_credential, anchor / null]
+      if (tag == 3) {
+        poolRegistration(n);
+        return;
+      } else if (tag == 15) { // [15, cold_credential, anchor / null]
         skip();
         nullable(this::anchor);
         size = 3;
@@ -739,6 +743,45 @@ public final class TxPartGrammar {
         return;
       }
       closeSum(n, size, "certificate " + tag);
+    }
+
+    /**
+     * {@code pool_registration = [3, operator, vrf_keyhash, ? leios_key / nil, pledge, …]}, the tag
+     * already read. The {@code leios_key} slot exists from decoder version 12: {@code
+     * decodeStakePoolParamsFlat} peeks for it (a list is the key, a null an empty slot) only under
+     * {@code ifDecoderVersionAtLeast (natVersion @12)}; below that the token after {@code
+     * vrf_keyhash} is the pledge, a {@code Coin}, which an array or a null fails ({@code
+     * libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:694-719} at {@code
+     * a8202cd7f3}). The tag the relays run, {@code cardano-ledger-conway-1.22.1.0}, has no slot at
+     * any version ({@code StakePool.hs:552-573}), so below 12 the two agree.
+     *
+     * <p>The gate sits in the walk because the walk runs at the decoder version of the boundary: a
+     * Conway block or wire transaction that carries the slot is refused, a Dijkstra one (either
+     * block shape, an Endorser Block closure entry) keeps it. The typed readers ({@code
+     * PoolParameters.readOptionalLeiosKey}) read the slot wherever it stands; they see only parts
+     * this walk has admitted. Any other token in the position is theirs to refuse. {@link
+     * #normalize} never refuses.
+     */
+    private void poolRegistration(long n) {
+      long read = 1; // the tag
+      for (; read < 3; read++) { // operator, vrf_keyhash
+        if (n >= 0 ? read >= n : r.atBreak()) {
+          rest(n, read); // a short certificate: the typed decoder refuses it
+          return;
+        }
+        typed();
+      }
+      if (!any() && version < RECORD_FIELDS_INSIDE_VERSION && (n >= 0 ? read < n : !r.atBreak())) {
+        int major = r.peekMajorType();
+        if (major == 4 || major == 7) {
+          throw new Refused(
+              "pool_registration holds "
+                  + (major == 4 ? "an array" : "a simple value")
+                  + " after vrf_keyhash: the leios_key slot exists from decoder version 12, below"
+                  + " it this position is the pledge");
+        }
+      }
+      rest(n, read);
     }
 
     /** {@code update = [proposed_protocol_parameter_updates, epoch]} (Shelley/PParams.hs:267). */
