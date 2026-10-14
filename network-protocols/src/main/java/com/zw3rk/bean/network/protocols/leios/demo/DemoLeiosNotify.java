@@ -21,6 +21,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -63,6 +64,26 @@ import java.util.List;
  * leios_announcement} {@code [659c6a28…56ce0, 46335]} equals the {@code MsgLeiosBlockOffer} that
  * follows it. Both shapes decode here — a peer still speaking the pre-w32 pair is accepted
  * unchanged.
+ *
+ * <p><b>Tag table per wire generation.</b> The table above is {@link WireGeneration#W36}, what
+ * {@link #encode()} and {@link #decode(byte[])} speak. rc-2026w41 ({@link WireGeneration#W41};
+ * ouroboros-consensus {@code 5cc95f4c}, {@code LeiosDemoOnlyTestNotify.hs:297-336} encoder, {@code
+ * :353-396} decoder) renumbers every message from 0 and adds two:
+ *
+ * <pre>
+ *   [0]                              MsgDone          (now the SERVER's: StQuit → StDone)
+ *   [1]                              MsgQuit          (consumer: StIdle → StQuit)
+ *   [2]                              MsgCanceled      (producer: StBusy → StIdle)
+ *   [3]                              MsgLeiosNotificationRequestNext
+ *   [4, [eraIdx, #6.24(rbHeader)]]   MsgLeiosBlockAnnouncement   (the header form only)
+ *   [5, point, word32 size]          MsgLeiosBlockOffer
+ *   [6, point]                       MsgLeiosBlockTxsOffer
+ *   [7, [* vote]]                    MsgLeiosVotes
+ * </pre>
+ *
+ * The W41 decoder keys on {@code (tag, list length)} as upstream's does, so a known tag with the
+ * wrong length is refused. {@link Quit} and {@link Canceled} have no W36 encoding. This codec is
+ * stateless: which side may send which message is the protocol driver's concern.
  */
 public sealed interface DemoLeiosNotify {
 
@@ -178,9 +199,9 @@ public sealed interface DemoLeiosNotify {
    * {@code BlockHeader.decode} for the announcing slot/issuer, and Blake2b-256 it for the {@code
    * announcing_rb_hash} the committee votes bind. It is {@link #NO_HEADER} (empty) for the pre-w32
    * pair form, which carried no header. {@code announcement} is the announced EB, read from the
-   * header's {@code leios_announcement} on the w32 form; it is {@link Announcement#NONE} — an
-   * empty {@code ebHash} — when the announcing header announced no EB ({@code leios_announcement =
-   * nil}, or a 10-field pre-Leios header_body).
+   * header's {@code leios_announcement} on the w32 form; it is {@link Announcement#NONE} — an empty
+   * {@code ebHash} — when the announcing header announced no EB ({@code leios_announcement = nil},
+   * or a 10-field pre-Leios header_body).
    */
   record BlockAnnouncement(Announcement announcement, byte[] rbHeader) implements DemoLeiosNotify {
 
@@ -236,19 +257,52 @@ public sealed interface DemoLeiosNotify {
     }
   }
 
+  /**
+   * {@code MsgDone}. Under {@link WireGeneration#W36} the consumer sends it ({@code [5]}, {@code
+   * StIdle → StDone}); under {@link WireGeneration#W41} the producer sends it ({@code [0]}, {@code
+   * StQuit → StDone}) to answer {@link Quit}.
+   */
   record Done() implements DemoLeiosNotify {}
 
+  /**
+   * {@code MsgQuit [1]}, rc-2026w41 only: the consumer asks to end the protocol ({@code StIdle →
+   * StQuit}). It has no W36 encoding.
+   */
+  record Quit() implements DemoLeiosNotify {}
+
+  /**
+   * {@code MsgCanceled [2]}, rc-2026w41 only: after {@link Quit}, the producer answers a still
+   * outstanding {@link RequestNext} with no content ({@code StBusy → StIdle}). It has no W36
+   * encoding.
+   */
+  record Canceled() implements DemoLeiosNotify {}
+
+  /** Encode on the {@link WireGeneration#W36} table, the wire bean has always spoken. */
   default byte[] encode() {
+    return encode(WireGeneration.W36);
+  }
+
+  /**
+   * Encode on {@code wire}'s tag table.
+   *
+   * @throws IllegalArgumentException for a message {@code wire} does not have: {@link Quit} or
+   *     {@link Canceled} under W36, the pre-w32 announcement pair under W41
+   */
+  default byte[] encode(WireGeneration wire) {
+    int key = key(this, wire);
     CborWriter w = new CborWriter();
     switch (this) {
-      case RequestNext ignored -> w.writeArrayHeader(1).writeUInt(0);
+      case RequestNext ignored -> w.writeArrayHeader(1).writeUInt(key);
       case BlockAnnouncement m -> {
-        w.writeArrayHeader(2).writeUInt(1);
+        w.writeArrayHeader(2).writeUInt(key);
         if (m.hasRbHeader()) {
           // w32: re-emit the announcing ranking-block header verbatim — it is the era-tagged
           // [eraIdx, #6.24(header)] item, and the header bytes inside are hashed (the votes' rb
           // hash), so they must not be re-encoded.
           w.writeEncoded(m.rbHeader());
+        } else if (wire == WireGeneration.W41) {
+          throw new IllegalArgumentException(
+              "LeiosNotify announcement: the pre-w32 [ebHash, ebSize] pair has no W41 encoding");
         } else {
           w.writeArrayHeader(2)
               .writeBytes(m.announcement().ebHash())
@@ -256,78 +310,189 @@ public sealed interface DemoLeiosNotify {
         }
       }
       case BlockOffer m -> {
-        w.writeArrayHeader(3).writeUInt(2);
+        w.writeArrayHeader(3).writeUInt(key);
         m.point().encode(w);
         w.writeUInt(m.ebSize());
       }
       case BlockTxsOffer m -> {
-        w.writeArrayHeader(2).writeUInt(3);
+        w.writeArrayHeader(2).writeUInt(key);
         m.point().encode(w);
       }
       case Votes m -> {
-        w.writeArrayHeader(2).writeUInt(4);
+        w.writeArrayHeader(2).writeUInt(key);
         w.writeArrayHeader(m.votes().size());
         for (Vote v : m.votes()) {
-          w.writeArrayHeader(3).writeBytes(v.rbHash()).writeUInt(v.voterId()).writeBytes(
-              v.signature());
+          w.writeArrayHeader(3)
+              .writeBytes(v.rbHash())
+              .writeUInt(v.voterId())
+              .writeBytes(v.signature());
         }
       }
-      case Done ignored -> w.writeArrayHeader(1).writeUInt(5);
+      case Done ignored -> w.writeArrayHeader(1).writeUInt(key);
+      case Quit ignored -> w.writeArrayHeader(1).writeUInt(key);
+      case Canceled ignored -> w.writeArrayHeader(1).writeUInt(key);
     }
     return w.toByteArray();
   }
 
+  /**
+   * {@code m}'s tag on {@code wire}'s table: W36 = ouroboros-consensus {@code 7db3f7c0} / {@code
+   * cbd10033} {@code LeiosDemoOnlyTestNotify.hs:263-290}; W41 = {@code 5cc95f4c} {@code :303-336}.
+   */
+  private static int key(DemoLeiosNotify m, WireGeneration wire) {
+    return switch (wire) {
+      case W36 ->
+          switch (m) {
+            case RequestNext ignored -> 0;
+            case BlockAnnouncement ignored -> 1;
+            case BlockOffer ignored -> 2;
+            case BlockTxsOffer ignored -> 3;
+            case Votes ignored -> 4;
+            case Done ignored -> 5;
+            case Quit ignored ->
+                throw new IllegalArgumentException("LeiosNotify MsgQuit has no W36 encoding");
+            case Canceled ignored ->
+                throw new IllegalArgumentException("LeiosNotify MsgCanceled has no W36 encoding");
+          };
+      case W41 ->
+          switch (m) {
+            case Done ignored -> 0;
+            case Quit ignored -> 1;
+            case Canceled ignored -> 2;
+            case RequestNext ignored -> 3;
+            case BlockAnnouncement ignored -> 4;
+            case BlockOffer ignored -> 5;
+            case BlockTxsOffer ignored -> 6;
+            case Votes ignored -> 7;
+          };
+    };
+  }
+
+  /** Decode on the {@link WireGeneration#W36} table. */
   static DemoLeiosNotify decode(byte[] bytes) {
     return decode(new DemoCbor(bytes));
   }
 
+  /** Decode on {@code wire}'s table. */
+  static DemoLeiosNotify decode(byte[] bytes, WireGeneration wire) {
+    return decode(new DemoCbor(bytes), wire);
+  }
+
+  /** Decode on the {@link WireGeneration#W36} table. */
   static DemoLeiosNotify decode(DemoCbor r) {
+    return decode(r, WireGeneration.W36);
+  }
+
+  /** Decode on {@code wire}'s table; see the class doc. */
+  static DemoLeiosNotify decode(DemoCbor r, WireGeneration wire) {
+    return switch (wire) {
+      case W36 -> decodeW36(r);
+      case W41 -> decodeW41(r);
+    };
+  }
+
+  /** The W36 decoder, unchanged: it reads the tag and ignores the list length. */
+  private static DemoLeiosNotify decodeW36(DemoCbor r) {
     r.readArrayLen();
     int key = Math.toIntExact(r.readUInt());
     return switch (key) {
       case 0 -> new RequestNext();
-      case 1 -> {
-        // Both shapes are 2-element arrays; they differ in the first element — a byte string
-        // (the pre-w32 ebHash) versus a uint (the w32 ns8 era index). One token of lookahead
-        // separates them, so a mixed fleet mid-respin decodes either without a flag.
-        int start = r.position();
-        r.readArrayLen();
-        if (r.peekMajor() == 2) {
-          byte[] ebHash = r.readBytes(); // pre-w32: [ebHash, ebSize]
-          long ebSize = r.readUInt();
-          yield new BlockAnnouncement(new Announcement(ebHash, ebSize));
-        }
-        r.readUInt(); // w32: [eraIdx, #6.24(rbHeader)] — the era index
-        long tag = r.readTag();
-        if (tag != 24) {
-          throw new IllegalStateException(
-              "LeiosNotify announcement: expected the CBOR-in-CBOR tag 24 but found " + tag);
-        }
-        r.readBytes(); // the header, consumed to advance past it
-        byte[] rbHeader = r.slice(start, r.position());
-        yield new BlockAnnouncement(announcedEb(rbHeader), rbHeader);
-      }
+      case 1 -> readAnnouncement(r, true);
       case 2 -> {
         DemoPoint p = DemoPoint.decode(r);
         long sz = r.readUInt();
         yield new BlockOffer(p, sz);
       }
       case 3 -> new BlockTxsOffer(DemoPoint.decode(r));
-      case 4 -> {
-        long n = requireDeclaredCount(r.readArrayLen(), MAX_VOTES, "LeiosNotify vote");
-        List<Vote> votes = new ArrayList<>((int) n);
-        for (long i = 0; i < n; i++) {
-          r.readArrayLen(); // 3: [rbHash, voterId, signature]
-          byte[] rbHash = r.readBytes();
-          int voterId = Math.toIntExact(r.readUInt());
-          byte[] sig = r.readBytes();
-          votes.add(new Vote(rbHash, voterId, sig));
-        }
-        yield new Votes(votes);
-      }
+      case 4 -> readVotes(r);
       case 5 -> new Done();
       default -> throw new IllegalStateException("unexpected LeiosNotify key " + key);
     };
+  }
+
+  /**
+   * The W41 decoder: as upstream's ({@code 5cc95f4c} {@code LeiosDemoOnlyTestNotify.hs:353-396}),
+   * it accepts a tag only with its own list length, and only a definite-length list.
+   */
+  private static DemoLeiosNotify decodeW41(DemoCbor r) {
+    long length = r.readArrayLen();
+    long key = r.readUInt();
+    if (length != w41Length(key)) {
+      throw new IllegalStateException(
+          "unexpected LeiosNotify key (" + key + ", length " + length + ") on the W41 wire");
+    }
+    return switch ((int) key) {
+      case 0 -> new Done();
+      case 1 -> new Quit();
+      case 2 -> new Canceled();
+      case 3 -> new RequestNext();
+      case 4 -> readAnnouncement(r, false);
+      case 5 -> {
+        DemoPoint p = DemoPoint.decode(r);
+        long sz = r.readUInt();
+        yield new BlockOffer(p, sz);
+      }
+      case 6 -> new BlockTxsOffer(DemoPoint.decode(r));
+      case 7 -> readVotes(r);
+      default -> throw new IllegalStateException("unexpected LeiosNotify key " + key);
+    };
+  }
+
+  /**
+   * The list length W41 gives {@code key}, or -2 for a key it does not have (-1 is the reader's
+   * indefinite-length marker, which no W41 message uses).
+   */
+  private static long w41Length(long key) {
+    if (key >= 0 && key <= 3) {
+      return 1;
+    }
+    if (key == 4 || key == 6 || key == 7) {
+      return 2;
+    }
+    return key == 5 ? 3 : -2;
+  }
+
+  /**
+   * The announcement payload. Both W36 shapes are 2-element arrays; they differ in the first
+   * element — a byte string (the pre-w32 ebHash) versus a uint (the w32 ns8 era index). One token
+   * of lookahead separates them, so a mixed fleet mid-respin decodes either without a flag. W41 has
+   * the header form only ({@code encodeNodeToNode} of the header).
+   */
+  private static BlockAnnouncement readAnnouncement(DemoCbor r, boolean preW32PairAllowed) {
+    int start = r.position();
+    r.readArrayLen();
+    if (r.peekMajor() == 2) {
+      if (!preW32PairAllowed) {
+        throw new IllegalStateException(
+            "LeiosNotify announcement: the pre-w32 [ebHash, ebSize] pair is not a W41 shape");
+      }
+      byte[] ebHash = r.readBytes(); // pre-w32: [ebHash, ebSize]
+      long ebSize = r.readUInt();
+      return new BlockAnnouncement(new Announcement(ebHash, ebSize));
+    }
+    r.readUInt(); // w32: [eraIdx, #6.24(rbHeader)] — the era index
+    long tag = r.readTag();
+    if (tag != 24) {
+      throw new IllegalStateException(
+          "LeiosNotify announcement: expected the CBOR-in-CBOR tag 24 but found " + tag);
+    }
+    r.readBytes(); // the header, consumed to advance past it
+    byte[] rbHeader = r.slice(start, r.position());
+    return new BlockAnnouncement(announcedEb(rbHeader), rbHeader);
+  }
+
+  /** The {@code [* vote]} payload of {@code MsgLeiosVotes}, the same at every generation. */
+  private static Votes readVotes(DemoCbor r) {
+    long n = requireDeclaredCount(r.readArrayLen(), MAX_VOTES, "LeiosNotify vote");
+    List<Vote> votes = new ArrayList<>((int) n);
+    for (long i = 0; i < n; i++) {
+      r.readArrayLen(); // 3: [rbHash, voterId, signature]
+      byte[] rbHash = r.readBytes();
+      int voterId = Math.toIntExact(r.readUInt());
+      byte[] sig = r.readBytes();
+      votes.add(new Vote(rbHash, voterId, sig));
+    }
+    return new Votes(votes);
   }
 
   /**

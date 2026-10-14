@@ -16,7 +16,12 @@
  */
 package com.zw3rk.bean.network.protocols.leios;
 
-/** Shared decoded-resource limits for the pre-freeze Linear Leios wire. */
+/**
+ * Shared decoded-resource limits for the pre-freeze Linear Leios wire, per {@link WireGeneration}.
+ *
+ * <p>The un-suffixed constants are the {@link WireGeneration#W36} values, the limits bean has
+ * always applied; the {@code W41_} constants are the rc-2026w41 values.
+ */
 public final class LeiosResourceLimits {
 
   private LeiosResourceLimits() {}
@@ -25,9 +30,9 @@ public final class LeiosResourceLimits {
    * Maximum transactions or references in one Endorser Block.
    *
    * <p>Derived by pinned upstream revision {@code
-   * ouroboros-consensus@e013c2003613af1bf675350572fa0b6752ae56ea} in {@code
-   * LeiosDemoTypes.hs}: a 500,000-byte EB budget divided by the 36-byte minimum reference, after
-   * message and sequence overhead.
+   * ouroboros-consensus@e013c2003613af1bf675350572fa0b6752ae56ea} in {@code LeiosDemoTypes.hs}: a
+   * 500,000-byte EB budget divided by the 36-byte minimum reference, after message and sequence
+   * overhead.
    */
   public static final int MAX_TXS_PER_EB = 13_888;
 
@@ -47,4 +52,151 @@ public final class LeiosResourceLimits {
    * against the real committee bound at the wire freeze.
    */
   public static final int MAX_VOTES_PER_MESSAGE = 65_536;
+
+  /**
+   * rc-2026w41 {@code maxLeiosEbBytesSize}: the design ceiling on one EB's reference list
+   * (ouroboros-consensus {@code 5cc95f4c}, {@code LeiosDemoOnlyTestFetch.hs:217-218}).
+   */
+  public static final int W41_MAX_EB_BYTES = 600_000;
+
+  /**
+   * rc-2026w41 {@code maxLeiosTxsRequestBytesSize}: the transaction bytes one {@code
+   * MsgLeiosBlockTxs} may carry ({@code LeiosDemoOnlyTestFetch.hs:231-232} at {@code 5cc95f4c}).
+   */
+  public static final int W41_MAX_TXS_REQUEST_BYTES = 500_000;
+
+  /**
+   * {@code encodeLeiosEbMaxFramingSize}: the widest EB map header, {@code cborIntBytesSize
+   * (maxBound :: Word32)} = 5 ({@code Leios/Types.hs:256-257} at {@code 5cc95f4c}).
+   */
+  private static final int EB_MAX_FRAMING_BYTES = 5;
+
+  /**
+   * {@code encodeLeiosEbItemSize 0}: the smallest reference, a 32-byte hash as a byte string (2 +
+   * 32) and a one-byte size ({@code Leios/Types.hs:222-226} at {@code 5cc95f4c}).
+   */
+  private static final int EB_MIN_ITEM_BYTES = 35;
+
+  /**
+   * rc-2026w41 {@code maxTxsPerEb = (maxLeiosEbBytesSize - framing) div minItemSize} = 17,142
+   * ({@code LeiosDemoTypes.hs:2640-2650} at {@code 5cc95f4c}).
+   */
+  public static final int W41_MAX_TXS_PER_EB =
+      (W41_MAX_EB_BYTES - EB_MAX_FRAMING_BYTES) / EB_MIN_ITEM_BYTES;
+
+  /**
+   * rc-2026w41 {@code maxBitmapEntries maxTxs = (maxTxs + 63) div 64} = 268; a chunk index must be
+   * below it ({@code LeiosDemoOnlyTestFetch.hs:455-456, 488-490} at {@code 5cc95f4c}).
+   */
+  public static final int W41_MAX_BITMAP_ENTRIES = (W41_MAX_TXS_PER_EB + 63) / 64;
+
+  /**
+   * rc-2026w41 byte limit of the {@code StBusy StBlock} state, so of one {@code MsgLeiosBlock}:
+   * {@code addSafetyMargin maxLeiosEbBytesSize} = 660,000 ({@code
+   * LeiosDemoOnlyTestFetch.hs:234-246} at {@code 5cc95f4c}; {@code addSafetyMargin x = x + x div
+   * 10}, ouroboros-network {@code 96ee6e0e} {@code
+   * cardano-diffusion/lib/Cardano/Network/NodeToNode.hs:327-328}).
+   */
+  public static final int W41_MAX_BLOCK_MESSAGE_BYTES = W41_MAX_EB_BYTES + W41_MAX_EB_BYTES / 10;
+
+  /**
+   * rc-2026w41 byte limit of the {@code StBusy StBlockTxs} state, so of one {@code
+   * MsgLeiosBlockTxs}: {@code addSafetyMargin maxLeiosTxsRequestBytesSize} = 550,000 (same lines).
+   */
+  public static final int W41_MAX_BLOCK_TXS_MESSAGE_BYTES =
+      W41_MAX_TXS_REQUEST_BYTES + W41_MAX_TXS_REQUEST_BYTES / 10;
+
+  /**
+   * The most references (or transactions) one EB message may carry under <em>any</em> wire
+   * generation: the bound a decoded or constructed record is held to before a generation is known.
+   * Each generation's own, smaller-or-equal bound is applied when a message is encoded or decoded.
+   */
+  public static final int MAX_TXS_PER_EB_ANY_WIRE = Math.max(MAX_TXS_PER_EB, W41_MAX_TXS_PER_EB);
+
+  /** The most bitmap entries any wire generation admits; see {@link #MAX_TXS_PER_EB_ANY_WIRE}. */
+  public static final int MAX_BITMAP_ENTRIES_ANY_WIRE =
+      Math.max(MAX_BITMAP_ENTRIES, W41_MAX_BITMAP_ENTRIES);
+
+  /** No per-message codec byte cap: the generation leaves the bound to the mux ingress limit. */
+  public static final int NO_MESSAGE_BYTE_CAP = Integer.MAX_VALUE;
+
+  /**
+   * The LeiosNotify / LeiosFetch wire a peer speaks: its tag tables and its decoded-resource
+   * limits. Leios has no version negotiation for these two mini-protocols, so the caller picks the
+   * generation from the network's armed Leios generation; it is never read off the wire.
+   *
+   * <ul>
+   *   <li>{@link #W36}: the wire of every generation before rc-2026w41 (the prototype-2026w35 and
+   *       w36 respin lines; ouroboros-consensus {@code 7db3f7c0}, whose LeiosNotify and LeiosFetch
+   *       tags {@code cbd10033} keeps). Its limits are the ones bean has always applied.
+   *   <li>{@link #W41}: rc-2026w41 (ouroboros-consensus {@code 5cc95f4c}): both protocols renumber
+   *       their tags from 0, LeiosNotify gains {@code MsgQuit} and {@code MsgCanceled}, and
+   *       LeiosFetch takes the 600 kB ceiling: at most {@value #W41_MAX_TXS_PER_EB} and at least
+   *       one reference per EB, bitmap chunks below {@value #W41_MAX_BITMAP_ENTRIES}, and {@value
+   *       #W41_MAX_BLOCK_MESSAGE_BYTES} / {@value #W41_MAX_BLOCK_TXS_MESSAGE_BYTES} bytes per
+   *       {@code MsgLeiosBlock} / {@code MsgLeiosBlockTxs}.
+   * </ul>
+   */
+  public enum WireGeneration {
+    W36(MAX_TXS_PER_EB, 0, MAX_BITMAP_ENTRIES, NO_MESSAGE_BYTE_CAP, NO_MESSAGE_BYTE_CAP),
+    W41(
+        W41_MAX_TXS_PER_EB,
+        1,
+        W41_MAX_BITMAP_ENTRIES,
+        W41_MAX_BLOCK_MESSAGE_BYTES,
+        W41_MAX_BLOCK_TXS_MESSAGE_BYTES);
+
+    private final int maxTxsPerEb;
+    private final int minTxsPerEb;
+    private final int maxBitmapEntries;
+    private final int maxBlockMessageBytes;
+    private final int maxBlockTxsMessageBytes;
+
+    WireGeneration(
+        int maxTxsPerEb,
+        int minTxsPerEb,
+        int maxBitmapEntries,
+        int maxBlockMessageBytes,
+        int maxBlockTxsMessageBytes) {
+      this.maxTxsPerEb = maxTxsPerEb;
+      this.minTxsPerEb = minTxsPerEb;
+      this.maxBitmapEntries = maxBitmapEntries;
+      this.maxBlockMessageBytes = maxBlockMessageBytes;
+      this.maxBlockTxsMessageBytes = maxBlockTxsMessageBytes;
+    }
+
+    /** The most references in one EB, and the most transactions in one {@code MsgLeiosBlockTxs}. */
+    public int maxTxsPerEb() {
+      return maxTxsPerEb;
+    }
+
+    /**
+     * The fewest references in one EB: 1 under W41 (an empty EB is refused, {@code
+     * LeiosDemoTypes.hs:1272-1279} at {@code 5cc95f4c}); 0 under W36, as {@code 7db3f7c0}'s decoder
+     * and bean always accepted it.
+     */
+    public int minTxsPerEb() {
+      return minTxsPerEb;
+    }
+
+    /** The most entries in one {@code TxBitmaps} map. */
+    public int maxBitmapEntries() {
+      return maxBitmapEntries;
+    }
+
+    /** The largest bitmap chunk index: one below {@link #maxBitmapEntries()}. */
+    public int maxBitmapChunk() {
+      return maxBitmapEntries - 1;
+    }
+
+    /** The most bytes one {@code MsgLeiosBlock} may take, or {@link #NO_MESSAGE_BYTE_CAP}. */
+    public int maxBlockMessageBytes() {
+      return maxBlockMessageBytes;
+    }
+
+    /** The most bytes one {@code MsgLeiosBlockTxs} may take, or {@link #NO_MESSAGE_BYTE_CAP}. */
+    public int maxBlockTxsMessageBytes() {
+      return maxBlockTxsMessageBytes;
+    }
+  }
 }

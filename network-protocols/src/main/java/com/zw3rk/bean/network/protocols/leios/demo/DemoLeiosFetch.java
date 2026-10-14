@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -46,19 +47,41 @@ import java.util.List;
  * bitmap.) A zero bitmap is a protocol error upstream — never emit an empty chunk. Decoded with the
  * lenient {@link DemoCbor}; encoded with bean's canonical {@code CborWriter} (cborg's word16/word64
  * decoders accept canonical shorter ints). See {@code lode/research/leios/respin-wire-2026-07.md}.
+ *
+ * <p><b>Tag table and limits per wire generation.</b> The table above, and the {@code MAX_*}
+ * constants below, are {@link WireGeneration#W36}: what {@link #encode()} and {@link
+ * #decode(byte[])} speak. rc-2026w41 ({@link WireGeneration#W41}; ouroboros-consensus {@code
+ * 5cc95f4c}, {@code LeiosDemoOnlyTestFetch.hs:299-328} encoder, {@code :346-395} decoder) renumbers
+ * the tags from 0, with the same payloads:
+ *
+ * <pre>
+ *   [0]                                       MsgDone   (still the consumer's)
+ *   [1, point]                                MsgLeiosBlockRequest
+ *   [2, eb]                                   MsgLeiosBlock
+ *   [3, point, bitmaps]                       MsgLeiosBlockTxsRequest
+ *   [4, point, bitmaps, [* tx]]               MsgLeiosBlockTxs
+ * </pre>
+ *
+ * The W41 decoder accepts a tag only with its own list length, and applies the 600 kB ceiling
+ * ({@link WireGeneration#W41}): 1 to 17,142 references per EB, at most 17,142 transactions per
+ * reply, bitmap chunks below 268, and at most 660,000 / 550,000 bytes per {@code MsgLeiosBlock} /
+ * {@code MsgLeiosBlockTxs}. A record is held only to the largest bound of any generation ({@link
+ * LeiosResourceLimits#MAX_TXS_PER_EB_ANY_WIRE}); {@link #encode(WireGeneration)} and {@link
+ * #decode(byte[], WireGeneration)} apply the generation's own. {@link #selectFirst} and {@link
+ * #selectIndices} stay in the W36 domain.
  */
 public sealed interface DemoLeiosFetch {
 
   /** Mux mini-protocol number on the testnet. */
   int MINI_PROTOCOL_ID = 19;
 
-  /** Pinned upstream decoded-resource ceiling for one EB. */
+  /** Pinned upstream decoded-resource ceiling for one EB (W36). */
   int MAX_BLOCK_REFERENCES = LeiosResourceLimits.MAX_TXS_PER_EB;
 
-  /** Pinned upstream decoded-resource ceiling for one EB transaction reply. */
+  /** Pinned upstream decoded-resource ceiling for one EB transaction reply (W36). */
   int MAX_BLOCK_TRANSACTIONS = LeiosResourceLimits.MAX_TXS_PER_EB;
 
-  /** Strictly ascending bitmap entries in the pinned upstream chunk domain. */
+  /** Strictly ascending bitmap entries in the pinned upstream chunk domain (W36). */
   int MAX_BITMAPS = LeiosResourceLimits.MAX_BITMAP_ENTRIES;
 
   /** One transaction reference inside an EB: its hash and serialized byte size. */
@@ -99,7 +122,10 @@ public sealed interface DemoLeiosFetch {
    */
   record Block(List<TxRef> references, byte[] ebBytes) implements DemoLeiosFetch {
     public Block {
-      requireCollectionSize(references.size(), MAX_BLOCK_REFERENCES, "LeiosFetch EB reference");
+      requireCollectionSize(
+          references.size(),
+          LeiosResourceLimits.MAX_TXS_PER_EB_ANY_WIRE,
+          "LeiosFetch EB reference");
       references = List.copyOf(references);
       ebBytes = ebBytes.clone();
     }
@@ -203,7 +229,7 @@ public sealed interface DemoLeiosFetch {
   /** {@code [2, point, bitmaps]} — request the EB's transactions selected by {@code bitmaps}. */
   record BlockTxsRequest(DemoPoint point, List<ChunkBitmap> bitmaps) implements DemoLeiosFetch {
     public BlockTxsRequest {
-      validateBitmaps(bitmaps);
+      validateBitmaps(bitmaps, LeiosResourceLimits.MAX_BITMAP_ENTRIES_ANY_WIRE);
       bitmaps = List.copyOf(bitmaps);
     }
   }
@@ -212,8 +238,9 @@ public sealed interface DemoLeiosFetch {
   record BlockTxs(DemoPoint point, List<ChunkBitmap> bitmaps, List<byte[]> txs)
       implements DemoLeiosFetch {
     public BlockTxs {
-      validateBitmaps(bitmaps);
-      requireCollectionSize(txs.size(), MAX_BLOCK_TRANSACTIONS, "LeiosFetch transaction");
+      validateBitmaps(bitmaps, LeiosResourceLimits.MAX_BITMAP_ENTRIES_ANY_WIRE);
+      requireCollectionSize(
+          txs.size(), LeiosResourceLimits.MAX_TXS_PER_EB_ANY_WIRE, "LeiosFetch transaction");
       bitmaps = List.copyOf(bitmaps);
       List<byte[]> copy = new ArrayList<>(txs.size());
       for (byte[] t : txs) {
@@ -223,7 +250,7 @@ public sealed interface DemoLeiosFetch {
     }
   }
 
-  /** {@code [9]} — end the protocol. */
+  /** {@code [9]} (W36) / {@code [0]} (W41) — end the protocol; the consumer sends it. */
   record Done() implements DemoLeiosFetch {}
 
   /** Select transaction indices {@code 0 .. count-1} for download (MSB-first within each chunk). */
@@ -269,7 +296,7 @@ public sealed interface DemoLeiosFetch {
    * offsets ascending within each chunk).
    */
   static List<Integer> selectedIndices(List<ChunkBitmap> bitmaps) {
-    validateBitmaps(bitmaps);
+    validateBitmaps(bitmaps, LeiosResourceLimits.MAX_BITMAP_ENTRIES_ANY_WIRE);
     List<Integer> indices = new ArrayList<>();
     for (ChunkBitmap cb : bitmaps) {
       for (int j = 0; j < 64; j++) {
@@ -281,81 +308,235 @@ public sealed interface DemoLeiosFetch {
     return indices;
   }
 
+  /** Encode on the {@link WireGeneration#W36} table, the wire bean has always spoken. */
   default byte[] encode() {
+    return encode(WireGeneration.W36);
+  }
+
+  /**
+   * Encode on {@code wire}'s tag table, refusing what {@code wire}'s decoder would refuse by count:
+   * the EB reference range, the reply's transaction count and the bitmap domain.
+   */
+  default byte[] encode(WireGeneration wire) {
+    int key = key(this, wire);
     CborWriter w = new CborWriter();
     switch (this) {
       case BlockRequest m -> {
-        w.writeArrayHeader(2).writeUInt(0);
+        w.writeArrayHeader(2).writeUInt(key);
         m.point().encode(w);
       }
       case Block m -> {
-        w.writeArrayHeader(2).writeUInt(1);
+        requireReferenceCount(m.references().size(), wire);
+        w.writeArrayHeader(2).writeUInt(key);
         w.writeEncoded(m.ebBytes()); // verbatim eb map — preserves the hashable bytes
       }
       case BlockTxsRequest m -> {
-        w.writeArrayHeader(3).writeUInt(2);
+        w.writeArrayHeader(3).writeUInt(key);
         m.point().encode(w);
-        encodeBitmaps(w, m.bitmaps());
+        encodeBitmaps(w, m.bitmaps(), wire);
       }
       case BlockTxs m -> {
-        w.writeArrayHeader(4).writeUInt(3);
+        requireCollectionSize(m.txs().size(), wire.maxTxsPerEb(), "LeiosFetch transaction");
+        w.writeArrayHeader(4).writeUInt(key);
         m.point().encode(w);
-        encodeBitmaps(w, m.bitmaps());
+        encodeBitmaps(w, m.bitmaps(), wire);
         w.writeArrayHeader(m.txs().size());
         for (byte[] tx : m.txs()) {
           w.writeBytes(tx); // tx = bytes(raw cbor) — cbor-in-cbor
         }
       }
-      case Done ignored -> w.writeArrayHeader(1).writeUInt(9);
+      case Done ignored -> w.writeArrayHeader(1).writeUInt(key);
     }
     return w.toByteArray();
   }
 
+  /**
+   * {@code m}'s tag on {@code wire}'s table: W36 = ouroboros-consensus {@code 7db3f7c0} {@code
+   * LeiosDemoOnlyTestFetch.hs:262-285} (kept at {@code cbd10033} {@code :275-298}); W41 = {@code
+   * 5cc95f4c} {@code :305-328}.
+   */
+  private static int key(DemoLeiosFetch m, WireGeneration wire) {
+    return switch (wire) {
+      case W36 ->
+          switch (m) {
+            case BlockRequest ignored -> 0;
+            case Block ignored -> 1;
+            case BlockTxsRequest ignored -> 2;
+            case BlockTxs ignored -> 3;
+            case Done ignored -> 9;
+          };
+      case W41 ->
+          switch (m) {
+            case Done ignored -> 0;
+            case BlockRequest ignored -> 1;
+            case Block ignored -> 2;
+            case BlockTxsRequest ignored -> 3;
+            case BlockTxs ignored -> 4;
+          };
+    };
+  }
+
+  /** Decode on the {@link WireGeneration#W36} table. */
   static DemoLeiosFetch decode(byte[] bytes) {
     return decode(new DemoCbor(bytes));
   }
 
+  /** Decode on {@code wire}'s table, with {@code wire}'s limits. */
+  static DemoLeiosFetch decode(byte[] bytes, WireGeneration wire) {
+    return decode(new DemoCbor(bytes), wire);
+  }
+
+  /** Decode on the {@link WireGeneration#W36} table. */
   static DemoLeiosFetch decode(DemoCbor r) {
+    return decode(r, WireGeneration.W36);
+  }
+
+  /**
+   * Decode on {@code wire}'s table, with {@code wire}'s limits; a message larger than {@code wire}
+   * allows for its kind is refused once read, as ouroboros-network's {@code runDecoderWithLimit}
+   * refuses a message whose consumed bytes exceed the state's limit.
+   */
+  static DemoLeiosFetch decode(DemoCbor r, WireGeneration wire) {
+    int start = r.position();
+    DemoLeiosFetch message =
+        switch (wire) {
+          case W36 -> decodeW36(r);
+          case W41 -> decodeW41(r);
+        };
+    requireMessageBytes(message, r.position() - start, wire);
+    return message;
+  }
+
+  /** The W36 decoder, unchanged: it reads the tag and ignores the list length. */
+  private static DemoLeiosFetch decodeW36(DemoCbor r) {
     r.readArrayLen();
     int key = Math.toIntExact(r.readUInt());
     return switch (key) {
       case 0 -> new BlockRequest(DemoPoint.decode(r));
-      case 1 -> {
-        int ebStart = r.position(); // capture the verbatim eb-map bytes for hashing
-        long n = r.readMapLen(); // eb = map { txHash => size }
-        requireDeclaredCount(n, MAX_BLOCK_REFERENCES, "LeiosFetch EB reference");
-        List<TxRef> refs = new ArrayList<>((int) Math.min(n, 1 << 16));
-        for (long i = 0; i < n; i++) {
-          byte[] hash = r.readBytes();
-          if (hash.length != 32) {
-            throw new IllegalStateException(
-                "LeiosFetch transaction id must be exactly 32 bytes, got " + hash.length);
-          }
-          long size = r.readUInt();
-          refs.add(new TxRef(hash, size));
-        }
-        yield new Block(refs, r.slice(ebStart, r.position()));
-      }
-      case 2 -> new BlockTxsRequest(DemoPoint.decode(r), decodeBitmaps(r));
-      case 3 -> {
-        DemoPoint p = DemoPoint.decode(r);
-        List<ChunkBitmap> bitmaps = decodeBitmaps(r);
-        long n = r.readArrayLen();
-        requireDeclaredCount(n, MAX_BLOCK_TRANSACTIONS, "LeiosFetch transaction");
-        List<byte[]> txs = new ArrayList<>((int) Math.min(n, 1 << 16));
-        for (long i = 0; i < n; i++) {
-          txs.add(r.readBytes()); // tx = bytes(raw cbor)
-        }
-        yield new BlockTxs(p, bitmaps, txs);
-      }
+      case 1 -> readBlock(r, WireGeneration.W36);
+      case 2 -> new BlockTxsRequest(DemoPoint.decode(r), decodeBitmaps(r, WireGeneration.W36));
+      case 3 -> readBlockTxs(r, WireGeneration.W36);
       case 9 -> new Done();
       default -> throw new IllegalStateException("unexpected LeiosFetch key " + key);
     };
   }
 
+  /**
+   * The W41 decoder: as upstream's ({@code 5cc95f4c} {@code LeiosDemoOnlyTestFetch.hs:346-395}), it
+   * accepts a tag only with its own list length, and only a definite-length list.
+   */
+  private static DemoLeiosFetch decodeW41(DemoCbor r) {
+    long length = r.readArrayLen();
+    long key = r.readUInt();
+    if (length != w41Length(key)) {
+      throw new IllegalStateException(
+          "unexpected LeiosFetch key (" + key + ", length " + length + ") on the W41 wire");
+    }
+    return switch ((int) key) {
+      case 0 -> new Done();
+      case 1 -> new BlockRequest(DemoPoint.decode(r));
+      case 2 -> readBlock(r, WireGeneration.W41);
+      case 3 -> new BlockTxsRequest(DemoPoint.decode(r), decodeBitmaps(r, WireGeneration.W41));
+      case 4 -> readBlockTxs(r, WireGeneration.W41);
+      default -> throw new IllegalStateException("unexpected LeiosFetch key " + key);
+    };
+  }
+
+  /**
+   * The list length W41 gives {@code key}, or -2 for a key it does not have (-1 is the reader's
+   * indefinite-length marker, which no W41 message uses).
+   */
+  private static long w41Length(long key) {
+    if (key >= 0 && key <= 4) {
+      return key == 0 ? 1 : key <= 2 ? 2 : key;
+    }
+    return -2;
+  }
+
+  /** The {@code eb} payload of {@code MsgLeiosBlock}: {@code { txHash => size }}, verbatim. */
+  private static Block readBlock(DemoCbor r, WireGeneration wire) {
+    int ebStart = r.position(); // capture the verbatim eb-map bytes for hashing
+    long n = r.readMapLen(); // eb = map { txHash => size }
+    requireDeclaredCount(n, wire.maxTxsPerEb(), "LeiosFetch EB reference");
+    if (n < wire.minTxsPerEb()) {
+      throw new IllegalStateException(
+          "LeiosFetch EB reference count "
+              + n
+              + " not in ["
+              + wire.minTxsPerEb()
+              + ", "
+              + wire.maxTxsPerEb()
+              + "]");
+    }
+    List<TxRef> refs = new ArrayList<>((int) Math.min(n, 1 << 16));
+    for (long i = 0; i < n; i++) {
+      byte[] hash = r.readBytes();
+      if (hash.length != 32) {
+        throw new IllegalStateException(
+            "LeiosFetch transaction id must be exactly 32 bytes, got " + hash.length);
+      }
+      long size = r.readUInt();
+      refs.add(new TxRef(hash, size));
+    }
+    return new Block(refs, r.slice(ebStart, r.position()));
+  }
+
+  /** The {@code point, bitmaps, [* tx]} payload of {@code MsgLeiosBlockTxs}. */
+  private static BlockTxs readBlockTxs(DemoCbor r, WireGeneration wire) {
+    DemoPoint p = DemoPoint.decode(r);
+    List<ChunkBitmap> bitmaps = decodeBitmaps(r, wire);
+    long n = r.readArrayLen();
+    requireDeclaredCount(n, wire.maxTxsPerEb(), "LeiosFetch transaction");
+    List<byte[]> txs = new ArrayList<>((int) Math.min(n, 1 << 16));
+    for (long i = 0; i < n; i++) {
+      txs.add(r.readBytes()); // tx = bytes(raw cbor)
+    }
+    return new BlockTxs(p, bitmaps, txs);
+  }
+
+  /** {@code wire}'s EB reference range, on the encode side. */
+  private static void requireReferenceCount(int count, WireGeneration wire) {
+    requireCollectionSize(count, wire.maxTxsPerEb(), "LeiosFetch EB reference");
+    if (count < wire.minTxsPerEb()) {
+      throw new IllegalArgumentException(
+          "LeiosFetch EB reference count "
+              + count
+              + " not in ["
+              + wire.minTxsPerEb()
+              + ", "
+              + wire.maxTxsPerEb()
+              + "]");
+    }
+  }
+
+  /**
+   * {@code wire}'s per-message byte limit: W41's {@code byteLimitsLeiosFetch} ({@code 5cc95f4c}
+   * {@code LeiosDemoOnlyTestFetch.hs:234-246}) bounds {@code MsgLeiosBlock} and {@code
+   * MsgLeiosBlockTxs}; W36 sets none here.
+   */
+  private static void requireMessageBytes(DemoLeiosFetch message, int bytes, WireGeneration wire) {
+    int cap =
+        switch (message) {
+          case Block ignored -> wire.maxBlockMessageBytes();
+          case BlockTxs ignored -> wire.maxBlockTxsMessageBytes();
+          default -> LeiosResourceLimits.NO_MESSAGE_BYTE_CAP;
+        };
+    if (bytes > cap) {
+      throw new IllegalStateException(
+          "LeiosFetch "
+              + message.getClass().getSimpleName()
+              + " message of "
+              + bytes
+              + " bytes exceeds the "
+              + wire
+              + " limit of "
+              + cap);
+    }
+  }
+
   /** Encode TxBitmaps as an indefinite CBOR map {@code { word16 chunk => word64 bitmap }}. */
-  private static void encodeBitmaps(CborWriter w, List<ChunkBitmap> bitmaps) {
-    validateBitmaps(bitmaps);
+  private static void encodeBitmaps(CborWriter w, List<ChunkBitmap> bitmaps, WireGeneration wire) {
+    validateBitmaps(bitmaps, wire.maxBitmapEntries());
     w.beginIndefiniteMap();
     for (ChunkBitmap cb : bitmaps) {
       w.writeUInt(cb.chunk()).writeUInt(cb.bitmap());
@@ -363,22 +544,26 @@ public sealed interface DemoLeiosFetch {
     w.writeBreak();
   }
 
-  /** Decode an indefinite (or definite) {@code { word16 => word64 }} TxBitmaps map. */
-  private static List<ChunkBitmap> decodeBitmaps(DemoCbor r) {
+  /**
+   * Decode an indefinite (or definite) {@code { word16 => word64 }} TxBitmaps map in {@code wire}'s
+   * domain.
+   */
+  private static List<ChunkBitmap> decodeBitmaps(DemoCbor r, WireGeneration wire) {
+    int maxEntries = wire.maxBitmapEntries();
     List<ChunkBitmap> out = new ArrayList<>();
     long n = r.readMapLen();
     if (n < 0) { // indefinite
       while (!r.tryBreak()) {
-        if (out.size() >= MAX_BITMAPS) {
+        if (out.size() >= maxEntries) {
           throw new IllegalStateException(
-              "LeiosFetch bitmap limit exceeded: more than " + MAX_BITMAPS);
+              "LeiosFetch bitmap limit exceeded: more than " + maxEntries);
         }
-        addValidatedBitmap(out, Math.toIntExact(r.readUInt()), r.readUInt());
+        addValidatedBitmap(out, Math.toIntExact(r.readUInt()), r.readUInt(), maxEntries);
       }
     } else {
-      requireDeclaredCount(n, MAX_BITMAPS, "LeiosFetch bitmap");
+      requireDeclaredCount(n, maxEntries, "LeiosFetch bitmap");
       for (long i = 0; i < n; i++) {
-        addValidatedBitmap(out, Math.toIntExact(r.readUInt()), r.readUInt());
+        addValidatedBitmap(out, Math.toIntExact(r.readUInt()), r.readUInt(), maxEntries);
       }
     }
     return out;
@@ -396,30 +581,30 @@ public sealed interface DemoLeiosFetch {
     }
   }
 
-  private static void addValidatedBitmap(List<ChunkBitmap> out, int chunk, long bitmap) {
-    validateBitmap(out.isEmpty() ? -1 : out.getLast().chunk(), chunk, bitmap);
+  private static void addValidatedBitmap(
+      List<ChunkBitmap> out, int chunk, long bitmap, int maxEntries) {
+    validateBitmap(out.isEmpty() ? -1 : out.getLast().chunk(), chunk, bitmap, maxEntries);
     out.add(new ChunkBitmap(chunk, bitmap));
   }
 
-  private static void validateBitmaps(List<ChunkBitmap> bitmaps) {
-    requireCollectionSize(bitmaps.size(), MAX_BITMAPS, "LeiosFetch bitmap");
+  /** At most {@code maxEntries} nonzero bitmaps, chunks strictly ascending and below it. */
+  private static void validateBitmaps(List<ChunkBitmap> bitmaps, int maxEntries) {
+    requireCollectionSize(bitmaps.size(), maxEntries, "LeiosFetch bitmap");
     int previous = -1;
     for (ChunkBitmap bitmap : bitmaps) {
-      validateBitmap(previous, bitmap.chunk(), bitmap.bitmap());
+      validateBitmap(previous, bitmap.chunk(), bitmap.bitmap(), maxEntries);
       previous = bitmap.chunk();
     }
   }
 
-  private static void validateBitmap(int previous, int chunk, long bitmap) {
+  private static void validateBitmap(int previous, int chunk, long bitmap, int maxEntries) {
+    int maxChunk = maxEntries - 1;
     if (bitmap == 0) {
       throw new IllegalStateException("LeiosFetch bitmap must be nonzero");
     }
-    if (chunk < 0 || chunk > LeiosResourceLimits.MAX_BITMAP_CHUNK) {
+    if (chunk < 0 || chunk > maxChunk) {
       throw new IllegalStateException(
-          "LeiosFetch bitmap chunk limit exceeded: "
-              + chunk
-              + " > "
-              + LeiosResourceLimits.MAX_BITMAP_CHUNK);
+          "LeiosFetch bitmap chunk limit exceeded: " + chunk + " > " + maxChunk);
     }
     if (chunk <= previous) {
       throw new IllegalStateException("LeiosFetch bitmap chunks must be strictly ascending");
