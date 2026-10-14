@@ -146,6 +146,66 @@ public final class ScriptDataBuilder {
     return constr(0, List.of(credential(payment), maybeStaking(stake, pointer)));
   }
 
+  // ---- DRep / Delegatee / Voter / Vote -------------------------------------
+
+  // The four V3 sums of plutus 1.71 (261766ad) PlutusLedgerApi/V3/Contexts.hs:633-681
+  // (makeIsDataSchemaIndexed, the indices below). PlutusV4 reuses them unchanged, so the V3 context
+  // (ScriptContextBuilder) and the V4 one share these encoders. Each takes its fields as Data.
+
+  /** {@code DRep} = {@code Constr 0 [DRepCredential]}; the credential is its {@code Data}. */
+  public static byte[] drep(byte[] drepCredential) {
+    return constr(0, List.of(drepCredential));
+  }
+
+  /** {@code DRepAlwaysAbstain} = {@code Constr 1 []}. */
+  public static byte[] drepAlwaysAbstain() {
+    return constr(1, List.of());
+  }
+
+  /** {@code DRepAlwaysNoConfidence} = {@code Constr 2 []}. */
+  public static byte[] drepAlwaysNoConfidence() {
+    return constr(2, List.of());
+  }
+
+  /** {@code DelegStake} = {@code Constr 0 [B poolId]}. */
+  public static byte[] delegStake(byte[] poolId) {
+    return constr(0, List.of(b(poolId)));
+  }
+
+  /** {@code DelegVote} = {@code Constr 1 [DRep]}; the {@code DRep} is its {@code Data}. */
+  public static byte[] delegVote(byte[] drep) {
+    return constr(1, List.of(drep));
+  }
+
+  /** {@code DelegStakeVote} = {@code Constr 2 [B poolId, DRep]}. */
+  public static byte[] delegStakeVote(byte[] poolId, byte[] drep) {
+    return constr(2, List.of(b(poolId), drep));
+  }
+
+  /** {@code CommitteeVoter} = {@code Constr 0 [HotCommitteeCredential]}. */
+  public static byte[] committeeVoter(byte[] hotCredential) {
+    return constr(0, List.of(hotCredential));
+  }
+
+  /** {@code DRepVoter} = {@code Constr 1 [DRepCredential]}. */
+  public static byte[] drepVoter(byte[] drepCredential) {
+    return constr(1, List.of(drepCredential));
+  }
+
+  /** {@code StakePoolVoter} = {@code Constr 2 [B poolId]}. */
+  public static byte[] stakePoolVoter(byte[] poolId) {
+    return constr(2, List.of(b(poolId)));
+  }
+
+  /** {@code Vote}: {@code VoteNo} = {@code Constr 0}, {@code VoteYes} = 1, {@code Abstain} = 2. */
+  public static byte[] vote(Governance.Vote vote) {
+    return switch (vote) {
+      case NO -> constr(0, List.of());
+      case YES -> constr(1, List.of());
+      case ABSTAIN -> constr(2, List.of());
+    };
+  }
+
   // ---- Value ---------------------------------------------------------------
 
   /**
@@ -155,9 +215,20 @@ public final class ScriptDataBuilder {
    * includeAda=false} omits the ada entry entirely (the V3 {@code MintValue} shape).
    */
   public static byte[] value(long coin, MultiAsset assets, boolean includeAda) {
+    return value(BigInteger.valueOf(coin), assets, includeAda);
+  }
+
+  /**
+   * {@link #value(long, MultiAsset, boolean)} with the ada quantity as an unbounded integer, for a
+   * caller that holds a {@code coin} as its unsigned 64-bit magnitude ({@code
+   * ValueConservation.u64}): a coin of 2^63 or more is a positive {@code I}, as upstream's {@code
+   * Coin} (an {@code Integer}) gives it.
+   */
+  public static byte[] value(BigInteger coin, MultiAsset assets, boolean includeAda) {
     List<byte[][]> outer = new ArrayList<>();
     if (includeAda) {
-      outer.add(new byte[][] {b(EMPTY), map(List.<byte[][]>of(new byte[][] {b(EMPTY), i(coin)}))});
+      outer.add(
+          new byte[][] {b(EMPTY), map(List.<byte[][]>of(new byte[][] {b(EMPTY), iBig(coin)}))});
     }
     // Group asset quantities by policy id, both levels ascending by unsigned bytes (Plutus
     // consensus order) — via the shared MultiAsset.grouped combinator (one O(n log n) pass, where
@@ -348,7 +419,7 @@ public final class ScriptDataBuilder {
    *   <li>{@code pool_voting_thresholds} / {@code drep_voting_thresholds} → {@code List [ratio…]}.
    * </ul>
    */
-  static byte[] changedParameters(byte[] raw) {
+  public static byte[] changedParameters(byte[] raw) {
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
     List<byte[][]> entries = new ArrayList<>();
     forEachMapEntry(

@@ -517,7 +517,7 @@ public final class ScriptContextBuilder {
    * Distinct mint policy ids in the ledger's {@code Set ScriptHash} order. Package-visible so the
    * script-purpose plan and ScriptContext cannot assign different redeemer indexes.
    */
-  static List<byte[]> sortedMintPolicies(Transaction tx) {
+  public static List<byte[]> sortedMintPolicies(Transaction tx) {
     List<byte[]> policies = new ArrayList<>();
     for (AssetId aid : tx.mint().quantities().keySet()) {
       if (policies.stream().noneMatch(p -> Arrays.equals(p, aid.policyId()))) {
@@ -651,42 +651,47 @@ public final class ScriptContextBuilder {
         return Arrays.compareUnsigned(a.hash(), b.hash());
       };
 
-  /** Ledger {@code Map Voter} order, shared by redeemer planning and ScriptContext translation. */
-  static List<Governance.Voter> sortedVoters(Transaction tx) {
+  /**
+   * Ledger {@code Map Voter} order, shared by redeemer planning and the V3 and V4 ScriptContext
+   * translations.
+   */
+  public static List<Governance.Voter> sortedVoters(Transaction tx) {
     List<Governance.Voter> voters = new ArrayList<>(tx.governance().votes().keySet());
     voters.sort(VOTER_ORDER);
     return voters;
   }
 
   /** {@code Ord GovActionId}: by transaction id bytes, then the action index. */
-  private static final Comparator<Governance.GovActionId> GOV_ACTION_ID_ORDER =
+  public static final Comparator<Governance.GovActionId> GOV_ACTION_ID_ORDER =
       Comparator.<Governance.GovActionId, byte[]>comparing(
               Governance.GovActionId::txId, (x, y) -> Arrays.compareUnsigned(x, y))
           .thenComparingInt(Governance.GovActionId::index);
 
-  /** A Plutus {@code Voter}: Committee=0[cred], DRep=1[cred], StakePool=2[PubKeyHash]. */
-  private static byte[] plutusVoter(Governance.Voter v) {
+  /**
+   * A Plutus {@code Voter}: Committee=0[cred], DRep=1[cred], StakePool=2[PubKeyHash]. The V3 sum,
+   * which PlutusV4 reuses ({@link ScriptDataBuilder#committeeVoter}).
+   */
+  public static byte[] plutusVoter(Governance.Voter v) {
     return switch (v.role()) {
-      case CC_HOT_KEY -> constr(0, List.of(credential(Credential.keyHash(v.hash()))));
-      case CC_HOT_SCRIPT -> constr(0, List.of(credential(Credential.scriptHash(v.hash()))));
-      case DREP_KEY -> constr(1, List.of(credential(Credential.keyHash(v.hash()))));
-      case DREP_SCRIPT -> constr(1, List.of(credential(Credential.scriptHash(v.hash()))));
-      case POOL_KEY -> constr(2, List.of(b(v.hash())));
+      case CC_HOT_KEY -> committeeVoter(credential(Credential.keyHash(v.hash())));
+      case CC_HOT_SCRIPT -> committeeVoter(credential(Credential.scriptHash(v.hash())));
+      case DREP_KEY -> drepVoter(credential(Credential.keyHash(v.hash())));
+      case DREP_SCRIPT -> drepVoter(credential(Credential.scriptHash(v.hash())));
+      case POOL_KEY -> stakePoolVoter(v.hash());
     };
   }
 
-  /** A Plutus {@code GovernanceActionId} = {@code Constr 0 [TxId(bare), idx]}. */
-  private static byte[] plutusGovActionId(Governance.GovActionId id) {
+  /** A Plutus V3 {@code GovernanceActionId} = {@code Constr 0 [TxId(bare), idx]}. */
+  public static byte[] plutusGovActionId(Governance.GovActionId id) {
     return constr(0, List.of(b(id.txId()), i(id.index())));
   }
 
-  /** A Plutus {@code Vote}: VoteNo=0, VoteYes=1, Abstain=2. */
-  private static byte[] plutusVote(Governance.Vote vote) {
-    return switch (vote) {
-      case NO -> constr(0, List.of());
-      case YES -> constr(1, List.of());
-      case ABSTAIN -> constr(2, List.of());
-    };
+  /**
+   * A Plutus {@code Vote}: VoteNo=0, VoteYes=1, Abstain=2. The V3 sum, which PlutusV4 reuses
+   * ({@link ScriptDataBuilder#vote}).
+   */
+  public static byte[] plutusVote(Governance.Vote vote) {
+    return vote(vote);
   }
 
   /**
@@ -774,7 +779,7 @@ public final class ScriptContextBuilder {
   /**
    * A Plutus V3 {@code GovernanceAction} (Constr 0-6), grounded in plutus {@code V3/Contexts.hs}.
    */
-  private static byte[] governanceAction(Governance.GovAction a) {
+  public static byte[] governanceAction(Governance.GovAction a) {
     return switch (a) {
       case Governance.GovAction.ParameterChange pc ->
           constr(
@@ -822,15 +827,15 @@ public final class ScriptContextBuilder {
     return h.isPresent() ? just(b(h.get())) : nothing();
   }
 
-  /** Plutus {@code ProtocolVersion} = {@code Constr 0 [I major, I minor]}. */
-  private static byte[] protocolVersion(Governance.ProtocolVersion pv) {
+  /** Plutus V3 {@code ProtocolVersion} = {@code Constr 0 [I major, I minor]}. */
+  public static byte[] protocolVersion(Governance.ProtocolVersion pv) {
     return constr(0, List.of(i(pv.major()), i(pv.minor())));
   }
 
   /**
    * The committee quorum: a Plutus {@code Rational} = the tuple {@code Constr 0 [I num, I den]}.
    */
-  private static byte[] committeeQuorum(Governance.UnitInterval q) {
+  public static byte[] committeeQuorum(Governance.UnitInterval q) {
     return constr(0, List.of(iBig(q.numerator()), iBig(q.denominator())));
   }
 
@@ -1178,21 +1183,27 @@ public final class ScriptContextBuilder {
     return coin.isPresent() && !bootstrap ? just(i(coin.getAsLong())) : nothing();
   }
 
-  /** A {@code Delegatee}: DelegStake=0[pool], DelegVote=1[DRep], DelegStakeVote=2[pool, DRep]. */
-  private static byte[] delegatee(Cert.Delegatee d) {
+  /**
+   * A {@code Delegatee}: DelegStake=0[pool], DelegVote=1[DRep], DelegStakeVote=2[pool, DRep]. The
+   * V3 sum, which PlutusV4 reuses ({@link ScriptDataBuilder#delegStake}).
+   */
+  public static byte[] delegatee(Cert.Delegatee d) {
     return switch (d) {
-      case Cert.Delegatee.Stake s -> constr(0, List.of(b(s.poolId())));
-      case Cert.Delegatee.Vote v -> constr(1, List.of(drep(v.drep())));
-      case Cert.Delegatee.StakeVote sv -> constr(2, List.of(b(sv.poolId()), drep(sv.drep())));
+      case Cert.Delegatee.Stake s -> delegStake(s.poolId());
+      case Cert.Delegatee.Vote v -> delegVote(drep(v.drep()));
+      case Cert.Delegatee.StakeVote sv -> delegStakeVote(sv.poolId(), drep(sv.drep()));
     };
   }
 
-  /** A {@code DRep}: DRep=0[Credential], AlwaysAbstain=1, AlwaysNoConfidence=2. */
-  private static byte[] drep(Cert.DRep d) {
+  /**
+   * A {@code DRep}: DRep=0[Credential], AlwaysAbstain=1, AlwaysNoConfidence=2. The V3 sum, which
+   * PlutusV4 reuses ({@link ScriptDataBuilder#drep}).
+   */
+  public static byte[] drep(Cert.DRep d) {
     return switch (d) {
-      case Cert.DRep.Cred c -> constr(0, List.of(credential(c.credential())));
-      case Cert.DRep.AlwaysAbstain ignored -> constr(1, List.of());
-      case Cert.DRep.AlwaysNoConfidence ignored -> constr(2, List.of());
+      case Cert.DRep.Cred c -> ScriptDataBuilder.drep(credential(c.credential()));
+      case Cert.DRep.AlwaysAbstain ignored -> drepAlwaysAbstain();
+      case Cert.DRep.AlwaysNoConfidence ignored -> drepAlwaysNoConfidence();
     };
   }
 
@@ -1353,8 +1364,11 @@ public final class ScriptContextBuilder {
     return d != null && d.hash() != null ? just(b(d.hash())) : nothing();
   }
 
-  /** V2/V3 {@code OutputDatum}: NoOutputDatum / OutputDatumHash / inline OutputDatum. */
-  private static byte[] outputDatumFor(Transaction.Output.OutputDatum d) {
+  /**
+   * V2/V3 {@code OutputDatum}: NoOutputDatum / OutputDatumHash / inline OutputDatum. PlutusV4
+   * reuses the V2 sum unchanged.
+   */
+  public static byte[] outputDatumFor(Transaction.Output.OutputDatum d) {
     if (d == null) {
       return noOutputDatum();
     }
@@ -1420,8 +1434,13 @@ public final class ScriptContextBuilder {
    * {@code Regression_duplicate_witness_datum_dedup}.
    */
   private static List<DatumEntry> sortedDatums(WitnessSet ws) {
-    Map<String, DatumEntry> byHash = new LinkedHashMap<>(ws.plutusDatums().size());
-    for (byte[] datum : ws.plutusDatums()) {
+    return sortedDatums(ws.plutusDatums());
+  }
+
+  /** {@link #sortedDatums(WitnessSet)} over the witness set's {@code plutus_data} list. */
+  private static List<DatumEntry> sortedDatums(List<byte[]> plutusDatums) {
+    Map<String, DatumEntry> byHash = new LinkedHashMap<>(plutusDatums.size());
+    for (byte[] datum : plutusDatums) {
       byte[] hash = Blake2b.hash256(datum);
       byHash.putIfAbsent(HexFormat.of().formatHex(hash), new DatumEntry(hash, datum));
     }
@@ -1444,8 +1463,17 @@ public final class ScriptContextBuilder {
 
   /** V2/V3 {@code txInfoData}: {@code Map DatumHash Datum}, ascending by hash. */
   private static List<byte[][]> datumMap(WitnessSet ws) {
+    return datumMap(ws.plutusDatums());
+  }
+
+  /**
+   * {@code txInfoData} from a witness set's {@code plutus_data} list: {@code Map DatumHash Datum},
+   * one entry per hash, ascending by hash — the ledger's {@code TxDats} map ({@code
+   * transTxWitsDatums}), which PlutusV4 fills the same way.
+   */
+  public static List<byte[][]> datumMap(List<byte[]> plutusDatums) {
     List<byte[][]> out = new ArrayList<>();
-    for (DatumEntry e : sortedDatums(ws)) {
+    for (DatumEntry e : sortedDatums(plutusDatums)) {
       out.add(new byte[][] {b(e.hash()), e.datum()});
     }
     return out;
