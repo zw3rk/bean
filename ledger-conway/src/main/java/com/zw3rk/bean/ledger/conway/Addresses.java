@@ -318,6 +318,78 @@ public final class Addresses {
     return networkId;
   }
 
+  /**
+   * Q8: the size of the attributes of the Byron (bootstrap) address {@code address}, upstream's
+   * {@code bootstrapAddressAttrsSize}, or {@code -1} when the bytes are not a Byron address that
+   * decodes.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:334-340}:
+   *
+   * <pre>{@code
+   * bootstrapAddressAttrsSize (BootstrapAddress addr) =
+   *   maybe 0 payloadLen derivationPath + Byron.unknownAttributesLength attrs
+   * }</pre>
+   *
+   * The Byron attributes are a map from a one-byte key to a byte string ({@code
+   * eras/byron/ledger/impl/src/Cardano/Chain/Common/Attributes.hs:213-235}), and {@code
+   * AddrAttributes.hs:121-143} knows two keys:
+   *
+   * <ul>
+   *   <li>key 1, the HD derivation path: its value is the CBOR of a byte string, the {@code
+   *       HDAddressPayload} ({@code :178-179}), and what counts is the length of that inner
+   *       payload;
+   *   <li>key 2, the network magic: a known attribute, so it does not count.
+   * </ul>
+   *
+   * Every other key is an unknown attribute and counts the length of its value ({@code
+   * unknownAttributesLength}, {@code Attributes.hs:140-142}). The relays' {@code
+   * cardano-ledger-conway-1.22.1.0} has the same function at the same lines, and identical Byron
+   * files.
+   *
+   * <p>Upstream does not decode an address whose key-1 value is not one byte string read whole, so
+   * it never measures one. Here such a value counts its own length, which is larger than any
+   * payload it could hold: an address measured over the bound this way is one upstream refuses too,
+   * and nothing else about that value is judged here.
+   */
+  public static long bootstrapAttributesSize(byte[] address) {
+    if (address == null
+        || address.length == 0
+        || (address[0] & 0xff) != 0x82
+        || !(decodeBootstrapAddress(address) instanceof PaymentAddress.Bootstrap bootstrap)) {
+      return -1;
+    }
+    CborReader reader = new CborReader(MemorySegment.ofArray(bootstrap.attributesCbor()));
+    long entries = reader.readMapHeader();
+    long size = 0;
+    for (long index = 0; entries < 0 ? !reader.tryReadBreak() : index < entries; index++) {
+      long key = reader.readUInt();
+      byte[] value = CborSegments.bytes(reader.readByteString());
+      if (key == 1) {
+        size += derivationPathPayloadLength(value);
+      } else if (key != 2) {
+        size += value.length;
+      }
+    }
+    return size;
+  }
+
+  /** The length of the byte string {@code value} is the CBOR of, or of {@code value} itself. */
+  private static long derivationPathPayloadLength(byte[] value) {
+    try {
+      CborReader payload = new CborReader(MemorySegment.ofArray(value));
+      if (payload.peekMajorType() == 2) {
+        long length = payload.readByteString().byteSize();
+        if (!payload.hasRemaining()) {
+          return length;
+        }
+      }
+    } catch (RuntimeException notAByteString) {
+      // counted whole, below
+    }
+    return value.length;
+  }
+
   private static PaymentAddress.Malformed malformed(byte[] raw, String reason) {
     return new PaymentAddress.Malformed(raw == null ? new byte[0] : raw, reason);
   }

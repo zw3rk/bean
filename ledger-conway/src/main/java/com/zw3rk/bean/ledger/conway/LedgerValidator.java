@@ -2933,8 +2933,13 @@ public final class LedgerValidator implements AdmissionRules {
    * check refused (a pre-Babbage address with trailing bytes, which upstream accepts below PV7) is
    * accepted. When no enacted major is wired, {@link #protocolMajor} is the compiled-in default
    * (PV11), so an unwired replay of pre-Babbage history keeps the old verdicts plus the counter.
+   *
+   * <p>Q8: every caller of this rule owes UTXO's bound on the attributes of a Byron address as
+   * well, so it is judged from here ({@link #requireBootstrapAttributeSizes}), on either path and
+   * with or without an expected network.
    */
   private void requireOutputAddresses(Transaction tx, boolean blockPath) {
+    requireBootstrapAttributeSizes(tx);
     if (networkId < 0) {
       return;
     }
@@ -2947,6 +2952,48 @@ public final class LedgerValidator implements AdmissionRules {
     if (tx.collateral().returnOutput() != null) {
       requireOutputAddress(
           tx, tx.collateral().returnOutput().address(), "collateral return address", blockPath);
+    }
+  }
+
+  /** {@code bootstrapAddressAttrsSize addr > 64}: the most a Byron output address may carry. */
+  static final int MAX_BOOTSTRAP_ATTRIBUTES_SIZE = 64;
+
+  /**
+   * Q8: {@code OutputBootAddrAttrsTooBig} (UTXO Sum 10). No created output, and no collateral
+   * return, may pay to a Byron (bootstrap) address whose attributes measure more than 64 bytes
+   * ({@link Addresses#bootstrapAttributesSize}).
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code validateOutputBootAddrAttrsTooBig} ({@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:551-564}), which every era from
+   * Shelley runs; Babbage, Conway and Dijkstra give it the outputs and the collateral return
+   * ({@code eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:399-407}, {@code
+   * allSizedOutputsTxBodyF}; {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/
+   * Utxo.hs:434}). It is a UTXO rule, so it binds before the {@code is_valid} split and has no
+   * version gate. The relays' {@code cardano-ledger-conway-1.22.1.0} has the same rule ({@code
+   * Shelley/Rules/Utxo.hs:548-561}, {@code Babbage/Rules/Utxo.hs:406-414}).
+   *
+   * <p>Upstream reports every such output in one failure, so this does too.
+   */
+  private void requireBootstrapAttributeSizes(Transaction tx) {
+    List<ConwayApplyTxErr.OutputTooBig.Output> tooBig = new ArrayList<>();
+    for (Transaction.Output output : tx.outputs()) {
+      if (Addresses.bootstrapAttributesSize(output.address()) > MAX_BOOTSTRAP_ATTRIBUTES_SIZE) {
+        tooBig.add(structuredOutput(output));
+      }
+    }
+    Transaction.Output returned = tx.collateral().returnOutput();
+    if (returned != null
+        && Addresses.bootstrapAttributesSize(returned.address()) > MAX_BOOTSTRAP_ATTRIBUTES_SIZE) {
+      tooBig.add(structuredOutput(returned));
+    }
+    if (!tooBig.isEmpty()) {
+      throw new ValidationException(
+          tooBig.size()
+              + " output(s) pay to a Byron address whose attributes exceed "
+              + MAX_BOOTSTRAP_ATTRIBUTES_SIZE
+              + " bytes (OutputBootAddrAttrsTooBig) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.BootstrapAddrAttrsTooBig(tooBig));
     }
   }
 
