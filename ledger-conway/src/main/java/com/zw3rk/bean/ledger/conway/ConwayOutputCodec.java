@@ -221,11 +221,12 @@ final class ConwayOutputCodec {
    * 120-126}; {@code Alonzo/Scripts.hs:695-702, :728-759}): a record of exactly two fields, a type
    * of 0..4, and no byte after the script. A script that does not read throws (the transaction-part
    * walk has already refused it on every wire, block and forge path, so this is the typed read's
-   * own check). The typed reader does not model the Dijkstra guard script (native tag 6) nor Plutus
-   * V4: for those it carries the hash and no script, which is the {@code type 4} behaviour of old.
-   * {@code atRest} is the stored-output read ({@link #decodeTxOutEntry}): it never throws, it
-   * returns {@link RefScript#NONE}, and it counts and logs the script it cannot read (the bytes
-   * were accepted earlier, by this or by another node).
+   * own check). The typed reader does not model the Dijkstra guard script (native tag 6): for it it
+   * carries the hash and no script. A type-4 script is a PlutusV4 script (X50; {@code
+   * Dijkstra/Scripts.hs:471-476}), which only Dijkstra data carries: the walk refuses type 4 below
+   * decoder version 12. {@code atRest} is the stored-output read ({@link #decodeTxOutEntry}): it
+   * never throws, it returns {@link RefScript#NONE}, and it counts and logs the script it cannot
+   * read (the bytes were accepted earlier, by this or by another node).
    */
   private static RefScript decodeReferenceScript(CborReader r, boolean atRest) {
     // Peel tag 24 + the byte string off the reader (always consumed, so the caller stays aligned).
@@ -284,12 +285,16 @@ final class ConwayOutputCodec {
     tagged[0] = (byte) type; // 0=native, 1..4=PlutusV1..V4 — the script-hash language tag
     System.arraycopy(scriptBytes, 0, tagged, 1, scriptBytes.length);
     byte[] hash = com.zw3rk.bean.crypto.Blake2b.hash224(tagged);
+    // X50: type 4 is PlutusV4. The ledger decodes [4, bytes] as SPlutusV4 from decoder version 12
+    // and the Dijkstra era takes it (a8202cd7f3 and d93c6546: Alonzo/Scripts.hs:756,
+    // Dijkstra/Scripts.hs:471-476); the walk refuses type 4 below 12, as Conway does.
     WitnessSet.PlutusScript.Language lang =
         switch (type) {
           case 1 -> WitnessSet.PlutusScript.Language.V1;
           case 2 -> WitnessSet.PlutusScript.Language.V2;
           case 3 -> WitnessSet.PlutusScript.Language.V3;
-          default -> null; // 0 = native (timelock), 4 = V4: hash carried, no phase-2 script
+          case 4 -> WitnessSet.PlutusScript.Language.V4;
+          default -> null; // 0 = native (timelock): hash carried, no phase-2 script
         };
     WitnessSet.NativeScriptWitness nativeScript = null;
     if (type == 0) {

@@ -374,7 +374,36 @@ public final class ScriptPurposePlan {
               extraDatums.stream().map(HEX::parseHex).toList(),
               allowedDatumHashes.stream().sorted().map(HEX::parseHex).toList()));
     }
+    deferPlutusV4Runs(tx, purposes);
     return new Plan(purposes);
+  }
+
+  /**
+   * X50: a PlutusV4 script (a type-4 reference script of Dijkstra data) is a provider like any
+   * Plutus script, found and bound above: the Dijkstra ledger takes the reference scripts of the
+   * read set, of any language, as provided (cardano-ledger {@code a8202cd7f3}, {@code
+   * Babbage/UTxO.hs:143-166}; {@code Dijkstra/Rules/Utxow.hs:276-277}, {@code
+   * Babbage/Rules/Utxow.hs:215-223}). The purpose it serves then runs it in phase 2 ({@code
+   * Dijkstra/TxInfo.hs:296-306}), which bean does not do yet (Plutus V4 steps L2-L4 build its
+   * ScriptContext). So, once every phase-1 rule above has passed, such a transaction is deferred
+   * with that reason instead of judged: no ledger failure stands for a script bean has not run (no
+   * structured error), and an enforcing caller does not take it. A V4 reference script no purpose
+   * needs is only present and defers nothing.
+   */
+  private static void deferPlutusV4Runs(Transaction tx, List<Purpose> purposes) {
+    for (Purpose purpose : purposes) {
+      if (purpose.isPlutus()
+          && purpose.provider().plutus().language() == WitnessSet.PlutusScript.Language.V4) {
+        throw new ValidationException(
+            "Plutus V4 evaluation not yet validated (deferred): PlutusV4 script "
+                + HEX.formatHex(purpose.scriptHash())
+                + " must run for "
+                + new Pointer(purpose.tag(), purpose.index())
+                + " in tx "
+                + id(tx)
+                + " (Plutus V4 steps L2-L4)");
+      }
+    }
   }
 
   /**

@@ -361,10 +361,12 @@ final class ReferenceScriptGateCallersTest {
 
   /**
    * Dijkstra only: the guard script (native tag 6) and Plutus V4 are valid at decoder version 12.
-   * The typed reader carries their hash and no script; the wire refuses both below 12.
+   * The typed reader carries the guard script's hash and no script, and reads Plutus V4 as a
+   * PlutusV4 script (X50: cardano-ledger {@code a8202cd7f3} and {@code d93c6546}, {@code
+   * Alonzo/Scripts.hs:756}, {@code Dijkstra/Scripts.hs:471-476}); the wire refuses both below 12.
    */
   @Test
-  void theGuardScriptAndPlutusV4AreCarriedByHashAtVersion12AndRefusedBelow() {
+  void theGuardScriptIsCarriedByHashAndPlutusV4IsTypedAtVersion12AndBothAreRefusedBelow() {
     byte[] guardScript = cat(hex("8206"), cat(hex("8200"), bstr(KH1)));
     byte[] guard = nativeContent(guardScript);
     byte[] v4Bytes = filled(10, 0x33);
@@ -378,7 +380,9 @@ final class ReferenceScriptGateCallersTest {
     assertNull(g.referenceNativeScript());
     assertArrayEquals(Blake2b.hash224(cat(hex("00"), guardScript)), g.referenceScriptHash());
     UtxoEntry p = ConwayTx.decodeTxOutEntry(outputWith(v4));
-    assertNull(p.referenceScript());
+    assertNotNull(p.referenceScript());
+    assertEquals(WitnessSet.PlutusScript.Language.V4, p.referenceScript().language());
+    assertArrayEquals(v4Bytes, p.referenceScript().cbor());
     assertArrayEquals(Blake2b.hash224(cat(hex("04"), v4Bytes)), p.referenceScriptHash());
     // The typed body reader (no version) does not throw on them.
     assertDoesNotThrow(() -> ConwayTx.decodeBody(bodyWithOutputs(outputWith(guard)), false));
