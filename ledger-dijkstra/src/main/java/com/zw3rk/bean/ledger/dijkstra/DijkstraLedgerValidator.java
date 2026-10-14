@@ -581,8 +581,10 @@ public final class DijkstraLedgerValidator {
       // resolution cannot (two closure transactions would each see the original balance and both
       // look like complete drains).
       //
-      // Q20: ahead of applyTransaction, which folds an accepted transaction into the pass overlay.
+      // Q20, Q22: ahead of applyTransaction, which folds an accepted transaction into the pass
+      // overlay.
       requireNoPointerInCollateralReturn(conway);
+      requireDirectDepositAccounts(conway, List.of());
       conwayValidator.applyTransaction(conway, witnessSet);
       return;
     }
@@ -991,6 +993,8 @@ public final class DijkstraLedgerValidator {
     // Q6: in Plutus legacy mode the top transaction must also conserve on its own.
     requireLegacyModeConservation(
         parent.prototype(), parentConway, parentWits, parentResolved, subs, subConways);
+    // Q22: every level's direct deposits pay into accounts registered after its certificates.
+    requireDirectDepositAccounts(parentConway, subConways);
 
     // BEAN-AR-20260819-19: every rule has passed, so this transaction is ACCEPTED — fold its
     // reward-account effects into the pass. Last, and only here, so a hierarchy rejected by any
@@ -1077,6 +1081,83 @@ public final class DijkstraLedgerValidator {
       batch.add(parentConway);
     }
     requireBatchWithinOriginalBalances(batch, original, parentConway);
+  }
+
+  /**
+   * {@code DirectDepositAccountsMissing} (Q22): every direct deposit pays into an account that is
+   * registered once its level's withdrawals and certificates have applied — the sub-transactions in
+   * wire order, each against the accounts the earlier ones leave, then the top transaction.
+   *
+   * <p>cardano-ledger {@code d93c6546}: SUBENTITIES runs {@code
+   * validateMissingAccountsInDirectDeposits directDeposits network accountsAfterSubCerts} after the
+   * level's withdrawals and SUBCERTS ({@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/SubEntities.hs:264-275}), and ENTITIES the
+   * same against {@code accountsAfterCerts} for the top transaction, seeded from {@code
+   * certStateAfterSubLedgers} ({@code Rules/Entities.hs:297-308}, the rule at {@code :326-335},
+   * {@code Rules/Ledger.hs:430-441}); it fails unless every deposit names a registered credential
+   * ({@code libs/cardano-ledger-core/src/Cardano/Ledger/State/Account.hs:337-353}). The pin {@code
+   * a8202cd7f3} is the same, as {@code MissingAccountsInDirectDeposits} ({@code Entities.hs:301},
+   * {@code :319-327}; {@code SubEntities.hs:274}). The w35 ledger {@code f3104f00} has no such
+   * rule, and a w35 projection carries no deposits ({@link #appliedDirectDeposits}); the relays'
+   * {@code cardano-ledger-conway-1.22.1.0} has no direct-deposit rule. By the owner's ruling of
+   * 2026-10-14 the Dijkstra era follows {@code d93c6546}.
+   *
+   * <p>The accounts are the pinned pass overlay, whose union names every deposit's account ({@link
+   * LedgerValidator#openAccountsPass}), else one lookup of the deposits' accounts. With neither
+   * wired the rule is not judged, as bean's other account-membership rules (DELEG, GOVCERT) are not
+   * on an unarmed validator; the ledger-bearing Gate B always wires the accounts. The scratch
+   * overlay is discarded: the pass overlay receives the transaction's effects only once it is
+   * accepted.
+   */
+  private void requireDirectDepositAccounts(
+      Transaction parentConway, List<Transaction> subConways) {
+    Set<com.zw3rk.bean.ledger.conway.Credential> credentials = new java.util.LinkedHashSet<>();
+    for (Transaction level : allLevels(parentConway, subConways)) {
+      for (Transaction.DirectDeposit deposit : level.directDeposits()) {
+        com.zw3rk.bean.ledger.conway.Credential c =
+            com.zw3rk.bean.ledger.conway.Addresses.rewardAccountCredential(
+                deposit.rewardAccount());
+        if (c != null) {
+          credentials.add(c);
+        }
+      }
+    }
+    if (credentials.isEmpty()) {
+      return;
+    }
+    RewardAccountView.AccountFacts base =
+        pinnedAccounts != null
+            ? pinnedAccounts
+            : rewardAccounts != null ? rewardAccounts.lookup(credentials) : null;
+    if (base == null) {
+      return;
+    }
+    RewardAccountView.Overlay current = new RewardAccountView.Overlay(base);
+    current.setWithdrawalPrototype(LeiosPrototype.W36);
+    List<Transaction> inOrder = new ArrayList<>(subConways);
+    inOrder.add(parentConway);
+    for (Transaction level : inOrder) {
+      // Withdrawals, then certificates, then the deposits; the deposits change no membership, so
+      // membership after applyValidated is membership after the level's certificates.
+      current.applyValidated(level);
+      for (Transaction.DirectDeposit deposit : level.directDeposits()) {
+        com.zw3rk.bean.ledger.conway.Credential c =
+            com.zw3rk.bean.ledger.conway.Addresses.rewardAccountCredential(
+                deposit.rewardAccount());
+        if (c != null && !current.covers(c)) {
+          throw new IllegalStateException(
+              "reward-account snapshot does not cover an account paid a direct deposit by tx "
+                  + idHex(parentConway.txId())
+                  + " — the caller's credential union is incomplete");
+        }
+        if (c == null || !current.isRegistered(c)) {
+          throw new ValidationException(
+              "direct deposit into an unregistered reward account (DirectDepositAccountsMissing /"
+                  + " MissingAccountsInDirectDeposits) in tx "
+                  + idHex(parentConway.txId()));
+        }
+      }
+    }
   }
 
   /**
@@ -1928,7 +2009,8 @@ public final class DijkstraLedgerValidator {
     // NOT enforced: account_balance_intervals' balance-bound `lower <= resultingBalance < upper`.
     // A w35 tx merely CARRYING 25/26 must therefore still validate (no false-reject) — pinned by
     // DijkstraDeferredSetTest. Key 25's account-state half is applied from w36 on (E17,
-    // appliedDirectDeposits); its registered-account check (DirectDepositAccountsMissing) is not.
+    // appliedDirectDeposits), and its registered-account check (DirectDepositAccountsMissing,
+    // Q22) is requireDirectDepositAccounts: it needs the accounts after the level's certificates.
   }
 
   /**

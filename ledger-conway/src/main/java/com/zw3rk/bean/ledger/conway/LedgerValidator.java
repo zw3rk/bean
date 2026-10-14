@@ -1180,9 +1180,10 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
-   * Resolve the reward accounts every transaction in {@code txs} withdraws from, in <b>one</b>
-   * batch against {@code view}, and return a fresh pass overlay over the result — or {@code null}
-   * when there is no view wired or nothing withdraws (both leave the per-transaction fail-closed
+   * Resolve the reward accounts every transaction in {@code txs} withdraws from or, from Dijkstra
+   * {@code prototype-2026w36} on, pays a direct deposit into (Q22), in <b>one</b> batch against
+   * {@code view}, and return a fresh pass overlay over the result — or {@code null} when there is
+   * no view wired or no transaction names an account (both leave the per-transaction fail-closed
    * path in charge).
    *
    * <p>This is the union builder, factored out so that a driver whose validators are necessarily
@@ -1202,6 +1203,15 @@ public final class LedgerValidator implements AdmissionRules {
         Credential credential = Addresses.rewardAccountCredential(w.rewardAccount());
         if (credential != null) {
           union.add(credential); // a malformed account is a rule verdict, not something to resolve
+        }
+      }
+      // Q22: a Dijkstra direct deposit (prototype-2026w36 on) asks whether its account is
+      // registered once the level's certificates apply, which an earlier transaction of the pass
+      // can change; a Conway transaction carries none.
+      for (Transaction.DirectDeposit deposit : tx.directDeposits()) {
+        Credential credential = Addresses.rewardAccountCredential(deposit.rewardAccount());
+        if (credential != null) {
+          union.add(credential);
         }
       }
     }
