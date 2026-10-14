@@ -236,12 +236,24 @@ public final class GenesisStakingReplay {
   }
 
   /**
-   * Seed the empty genesis epoch state: epoch 0 with empty mark/set/go snapshots, so {@link
-   * #applyBlock} can rotate snapshots across boundaries from the very first block. (A from-genesis
-   * replay starts with no stake; the snapshots fill as blocks are folded and boundaries rotate.)
+   * Seed the empty genesis epoch state: the epoch of the Byron to Shelley hard fork with empty
+   * mark/set/go snapshots, so {@link #applyBlock} can rotate snapshots across boundaries from the
+   * very first block. (A from-genesis replay starts with no stake; the snapshots fill as blocks are
+   * folded and boundaries rotate.)
+   *
+   * <p>X24: the epoch is the schedule's first Shelley epoch, not 0. The drivers skip the Byron
+   * blocks, and a Byron ledger state has no pots and no reward update: the node builds the first
+   * Shelley state in the epoch the fork enters, with {@code nesEL = epochNo}, {@code nesRu =
+   * SNothing}, empty snapshots, treasury 0 and the reserves left by the UTxO (cardano-ledger {@code
+   * a8202cd7f3}, {@code Shelley/API/ByronTranslation.hs:103-109, :137-149}; the same text in {@code
+   * cardano-ledger-conway-1.22.1.0}), and a boundary with no update applies none ({@code
+   * Shelley/Rules/NewEpoch.hs:158-159}; {@code :161-162}). Seeded at 0, the first Shelley block
+   * crossed every Byron boundary as a Shelley one, each with a reward update under the genesis
+   * {@code d}. A network without a Byron prefix (Preview) still starts at 0.
    */
   public void seedGenesis() {
-    ledgerState.seedSnapshots(EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, 0L);
+    long shelleyFirstEpoch = epochs == null ? 0L : epochs.shelleyFirstEpoch();
+    ledgerState.seedSnapshots(EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, EMPTY_SNAPSHOT, shelleyFirstEpoch);
   }
 
   /**
