@@ -696,8 +696,16 @@ public final class LedgerAccountingProvider {
         List<LedgerGovernanceProjection.ActionId> expired = List.of();
         boolean installed = false;
         if (governanceState.supplementalAvailable()) {
+          // P6: RATIFY is bounded by the treasury held through the completed epoch (upstream's
+          // ensTreasury, frozen when the pulser was created), not by the pot after the tick and
+          // the donation transfer above. Without pots the bound is 0 and a withdrawal stalls.
           LedgerAccountingGovernanceState.Boundary governanceBoundary =
-              governanceState.enact(ledger, rawProtocol, completedEpoch + 1, true);
+              governanceState.enact(
+                  ledger,
+                  rawProtocol,
+                  completedEpoch + 1,
+                  true,
+                  completedPots.map(Pots::treasury).orElse(0L));
           governanceState = governanceBoundary.state();
           govState = governanceState.govState();
           voteDelegation = governanceState.voteDelegation();

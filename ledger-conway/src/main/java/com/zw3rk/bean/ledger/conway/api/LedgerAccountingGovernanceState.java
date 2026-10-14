@@ -479,7 +479,33 @@ final class LedgerAccountingGovernanceState {
         seededDrepDistribution);
   }
 
+  /**
+   * {@link #enact(LedgerState, byte[], long, boolean, long)} for a caller whose {@code ledger} has
+   * not crossed the boundary yet: the treasury RATIFY is bounded by is then the ledger's own.
+   */
   Boundary enact(LedgerState ledger, byte[] rawProtocol, long enteredEpoch, boolean install) {
+    Objects.requireNonNull(ledger, "ledger");
+    return enact(ledger, rawProtocol, enteredEpoch, install, treasuryOf(ledger));
+  }
+
+  /**
+   * Ratify and enact at the boundary into {@code enteredEpoch}.
+   *
+   * @param ratifyTreasury the treasury held through the completed epoch: the bound of RATIFY's
+   *     {@code withdrawalCanWithdraw}. Upstream that is {@code ensTreasury}, set from the epoch
+   *     state when the pulser is created at the end of the previous boundary (cardano-ledger {@code
+   *     a8202cd7f3}, {@code Conway/Governance.hs:505-509}; {@code Conway/Rules/Ratify.hs:292-295,
+   *     :340}), so it holds neither this boundary's reward update ({@code
+   *     Conway/Rules/NewEpoch.hs:168-175}) nor the donations of the completed epoch ({@code
+   *     Conway/Rules/Epoch.hs:354}). The enacted withdrawals are still taken from the pot {@code
+   *     ledger} holds now ({@code Epoch.hs:239}).
+   */
+  Boundary enact(
+      LedgerState ledger,
+      byte[] rawProtocol,
+      long enteredEpoch,
+      boolean install,
+      long ratifyTreasury) {
     Objects.requireNonNull(ledger, "ledger");
     Objects.requireNonNull(rawProtocol, "rawProtocol");
     if (!supplementalAvailable) {
@@ -488,8 +514,11 @@ final class LedgerAccountingGovernanceState {
     if (enteredEpoch < 0) {
       throw new IllegalArgumentException("enteredEpoch must be non-negative");
     }
+    if (ratifyTreasury < 0) {
+      throw new IllegalArgumentException("ratifyTreasury must be non-negative");
+    }
     Inputs inputs =
-        inputs(ledger, rawProtocol, enteredEpoch)
+        inputs(ledger, rawProtocol, enteredEpoch, ratifyTreasury)
             .orElseThrow(
                 () ->
                     new IllegalStateException(
@@ -587,7 +616,7 @@ final class LedgerAccountingGovernanceState {
     if (govState.proposal(internalId).isEmpty()) {
       return Optional.empty();
     }
-    Optional<Inputs> inputs = inputs(ledger, rawProtocol, currentEpoch);
+    Optional<Inputs> inputs = inputs(ledger, rawProtocol, currentEpoch, treasuryOf(ledger));
     if (inputs.isEmpty()) {
       return Optional.empty();
     }
@@ -700,7 +729,19 @@ final class LedgerAccountingGovernanceState {
     return decoded;
   }
 
-  private Optional<Inputs> inputs(LedgerState ledger, byte[] rawProtocol, long epoch) {
+  /**
+   * L-RAT: the treasury of {@code ledger}, or 0 when it has no pots seeded yet. The bound RATIFY
+   * enforces (withdrawalCanWithdraw) is only as good as the pot handed to it, so this fails CLOSED:
+   * a 0 treasury stalls a withdrawal (recoverable, it is re-ratified next boundary), while the
+   * Long.MAX_VALUE this used to inherit enacted every withdrawal that cleared its thresholds — an
+   * over-draw the network does not make, which is a consensus divergence.
+   */
+  private static long treasuryOf(LedgerState ledger) {
+    return ledger.pots().map(Pots::treasury).orElse(0L);
+  }
+
+  private Optional<Inputs> inputs(
+      LedgerState ledger, byte[] rawProtocol, long epoch, long treasury) {
     // BEAN-AR2-20260818-10: `epoch` is the epoch being ENTERED, and it serves two different jobs
     // here. The stake snapshot is keyed by the entering epoch and stays as-is. The RATIFY rules
     // below — committee term and DRep expiry — are upstream `reCurrentEpoch` comparisons, and
@@ -720,12 +761,6 @@ final class LedgerAccountingGovernanceState {
         .forEach(pool -> poolStakes.put(Credential.keyHash(pool.poolId()), pool.totalStake()));
     CommitteeState committee = committeeState(ratifyEpoch, committeeMinSize(rawProtocol));
     ensureProposalExpiries();
-    // L-RAT: the treasury bound RATIFY enforces (withdrawalCanWithdraw) is only as good as the pot
-    // handed to it. Fail CLOSED when the ledger has no pots seeded yet: a 0 treasury stalls a
-    // withdrawal (recoverable, it is re-ratified next boundary), while the Long.MAX_VALUE this used
-    // to inherit enacted every withdrawal that cleared its thresholds — an over-draw the network
-    // does not make, which is a consensus divergence.
-    long treasury = ledger.pots().map(Pots::treasury).orElse(0L);
     if (seededDrepDistribution == null) {
       DRepActivity activity = govState.drepActivity();
       return Optional.of(
