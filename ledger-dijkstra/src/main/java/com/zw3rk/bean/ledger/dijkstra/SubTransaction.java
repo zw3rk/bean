@@ -129,6 +129,16 @@ public record SubTransaction(
    * isSubTransactionBody=true}), which enforces the strict-subset key set by presence — rejecting
    * the fee (key 2), collateral (13/16/17) and nested sub_transactions (key 23) and permitting key
    * 24. The witness set is typed via Conway when it carries no Dijkstra novelty.
+   *
+   * <p><b>The third element is {@code nil} or auxiliary data (P19).</b> Upstream reads it with
+   * {@code decodeNullStrictMaybe decCBOR} (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Tx.hs:179-184}; {@code
+   * cardano-ledger-conway-1.22.1.0}, {@code :152-157}), and the auxiliary-data decoder picks its
+   * form by the first token: a map, a list or a tag, and {@code fail "Failed to decode
+   * AlonzoTxAuxData"} for every other token ({@code decodeTxAuxDataByTokenType}, {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxAuxData.hs:302-313}; {@code :237-248}). So an
+   * integer or a string in that slot fails the decode of the sub-transaction. What the map, the
+   * list or the tagged item holds is not judged here.
    */
   private static SubTransaction decodeOne(byte[] subTxCbor, LeiosPrototype prototype) {
     CborReader r = new CborReader(MemorySegment.ofArray(subTxCbor));
@@ -145,10 +155,16 @@ public record SubTransaction(
     byte[] rawBody = CborSegments.bytes(r.readRawItem());
     byte[] rawWitnessSet = CborSegments.bytes(r.readRawItem());
     byte[] rawAuxiliaryData = null;
-    if (r.peekMajorType() == 7) {
+    int auxiliaryMajorType = r.peekMajorType();
+    if (auxiliaryMajorType == 7) {
       r.readNull(); // auxiliary_data = nil
-    } else {
+    } else if (auxiliaryMajorType == 4 || auxiliaryMajorType == 5 || auxiliaryMajorType == 6) {
       rawAuxiliaryData = CborSegments.bytes(r.readRawItem());
+    } else {
+      throw new IllegalStateException(
+          "sub_transaction auxiliary_data must be nil, a map, a list or a tagged item (Failed to"
+              + " decode AlonzoTxAuxData), got CBOR major type "
+              + auxiliaryMajorType);
     }
     if (n < 0 && !r.tryReadBreak()) {
       throw new IllegalStateException("excess terms in an indefinite-length sub_transaction");
