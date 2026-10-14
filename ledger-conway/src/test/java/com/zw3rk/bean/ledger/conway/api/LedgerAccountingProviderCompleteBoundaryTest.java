@@ -485,7 +485,7 @@ final class LedgerAccountingProviderCompleteBoundaryTest {
   }
 
   @Test
-  void newlyEmittedProviderCheckpointUsesVersionThree() {
+  void newlyEmittedProviderCheckpointUsesVersionFour() {
     CborReader wrapper =
         new CborReader(
             MemorySegment.ofArray(
@@ -493,7 +493,7 @@ final class LedgerAccountingProviderCompleteBoundaryTest {
 
     assertEquals(4L, wrapper.readArrayHeader());
     assertEquals("bean-ledger-accounting-provider", wrapper.readTextString());
-    assertEquals(3L, wrapper.readUInt());
+    assertEquals(4L, wrapper.readUInt());
   }
 
   private static LedgerAccountingProvider provider(
