@@ -4962,6 +4962,55 @@ public final class LedgerValidator implements AdmissionRules {
     return true;
   }
 
+  /**
+   * E9: what the transaction's Shelley deregistrations (certificate tag 1, which carries no refund
+   * coin) put on the consumed side.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code shelleyTotalRefundsTxCerts} ({@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:633-660}; Conway reaches it through
+   * {@code conwayTotalRefundsTxCerts}, {@code Conway/TxCert.hs:884-893}) walks the certificates in
+   * order. A deregistration of a credential this transaction registered refunds {@code
+   * ppKeyDeposit} and takes the credential out of that set; any other refunds {@code lookupDeposit
+   * cred}, the deposit the account recorded when it registered. The relays' {@code
+   * cardano-ledger-conway-1.22.1.0} has the same fold ({@code Shelley/TxCert.hs:629-656}).
+   *
+   * <p>The account's record is read from the {@link CertState} as it stands before this
+   * transaction. Where it names no amount (no state wired, {@link CertState#DEPOSIT_UNKNOWN}, a
+   * credential it does not hold), the refund is priced at the parameter, as every tag-1
+   * deregistration was before: exact while {@code keyDeposit} has not changed since the
+   * registration. A deregistration with a refund coin (tag 8) is not priced here: {@link
+   * #requireCertificateDeposits} checks its coin against the same record and {@code
+   * explicitRefunds} carries it.
+   *
+   * <p>A {@link Certificates} summary that counts more tag-1 deregistrations than its list holds (a
+   * synthetic summary without the list) has the remainder priced at the parameter.
+   */
+  private BigInteger shelleyDeregistrationRefunds(Certificates certs, BigInteger keyDeposit) {
+    BigInteger refunds = BigInteger.ZERO;
+    int listed = 0;
+    Set<Credential> registeredHere = new HashSet<>();
+    for (Cert c : certs.certs()) {
+      switch (c) {
+        case Cert.RegStaking r -> registeredHere.add(r.stake());
+        case Cert.RegDeleg r -> registeredHere.add(r.stake());
+        case Cert.UnRegStaking u -> {
+          boolean byThisTransaction = registeredHere.remove(u.stake());
+          if (u.refund().isEmpty()) {
+            OptionalLong recorded =
+                byThisTransaction ? OptionalLong.empty() : recordedStakeDeposit(u.stake());
+            refunds = refunds.add(recorded.isPresent() ? u64(recorded.getAsLong()) : keyDeposit);
+            listed++;
+          }
+        }
+        default -> {
+          // No other certificate registers or deregisters a stake credential.
+        }
+      }
+    }
+    int unlisted = Math.max(0, certs.keyDeregistrations() - listed);
+    return refunds.add(keyDeposit.multiply(BigInteger.valueOf(unlisted)));
+  }
+
   private void requireValueConservation(Transaction tx) {
     requireAssetConservation(tx); // native assets are independent of ADA deposits
     Certificates certs = tx.certificates();
@@ -5051,8 +5100,7 @@ public final class LedgerValidator implements AdmissionRules {
       if (pparams != null) {
         BigInteger keyDeposit = u64(pparams.keyDeposit());
         produced = produced.add(keyDeposit.multiply(BigInteger.valueOf(certs.keyRegistrations())));
-        consumed =
-            consumed.add(keyDeposit.multiply(BigInteger.valueOf(certs.keyDeregistrations())));
+        consumed = consumed.add(shelleyDeregistrationRefunds(certs, keyDeposit));
       }
     }
     if (!consumed.equals(produced)) {
