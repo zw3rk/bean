@@ -657,7 +657,7 @@ public final class ConwayTx {
             case 13 -> collateralInputs.addAll(decodeInputs(r, preConway)); // collateral inputs
             // required_signers: Set (KeyHash Guard), each a 28-byte hash (Conway/TxBody.hs:134,
             // a8202cd7f3; DecCBOR.hs:547-553).
-            case 14 -> requiredSigners.addAll(decodeKeyHashes(r));
+            case 14 -> requiredSigners.addAll(decodeKeyHashes(r, preConway));
             case 15 -> { // network_id (0 testnet / 1 mainnet)
               long declaredNetwork = r.readUInt();
               if (declaredNetwork != 0 && declaredNetwork != 1) {
@@ -815,15 +815,29 @@ public final class ConwayTx {
    * more a vkey-witness need here than a script-locked input is — the same exclusion the
    * certificate walk applies. Returning it would manufacture a witness requirement no signature can
    * ever satisfy and false-reject the transaction.
+   *
+   * <p><b>A signer named twice (E6).</b> The field is a set: {@code Set (KeyHash Guard)} read by
+   * {@code decodeSet} ({@code Conway/TxBody.hs:134, :227-232}, {@code Decoding/Decoder.hs:942-952}
+   * at {@code a8202cd7f3}; {@code cardano-ledger-conway-1.22.1.0}: {@code Decoder.hs:917-927}), and
+   * in Dijkstra an {@code OSet (Credential Guard)} read by {@code decodeOSet} ({@code
+   * Dijkstra/TxBody.hs:1422-1438}, {@code OSet/Strict.hs:109-110}). From decoder version 9 both
+   * fail the decode when an element repeats; below it {@code decodeSet} is {@code Set.fromList} and
+   * drops the repeat. The same split {@link #decodeInputs} makes. An element is compared as
+   * decoded, its kind and its hash, so two spellings of one hash are one signer; a script
+   * credential counts, though it adds no witness need.
    */
-  private static List<byte[]> decodeKeyHashes(CborReader r) {
+  private static List<byte[]> decodeKeyHashes(CborReader r, boolean preConway) {
     List<byte[]> hashes = new ArrayList<>();
+    Set<String> seen = new HashSet<>();
     forEachSetItem(
         r,
         () -> {
           if (r.peekMajorType() != 4) {
-            hashes.add(
-                ConwayCbor.readHash(r, 28, "required_signers key hash")); // bare addr_keyhash
+            byte[] hash =
+                ConwayCbor.readHash(r, 28, "required_signers key hash"); // bare addr_keyhash
+            if (firstRequiredSigner(seen, 0, hash, preConway)) {
+              hashes.add(hash);
+            }
             return;
           }
           // A Dijkstra guard credential: decodeRecordSum "Credential", either spelling
@@ -842,15 +856,33 @@ public final class ConwayTx {
           long kind = r.readUInt();
           byte[] hash = ConwayCbor.readHash(r, 28, "required_signers credential hash");
           RecordFraming.end(r, items, 2);
-          if (kind == 0) {
-            hashes.add(hash); // key credential — a real vkey-witness need
-          } else if (kind != 1) {
+          if (kind != 0 && kind != 1) {
             throw new IllegalStateException(
                 "required_signers credential type must be 0 (key) or 1 (script) but is " + kind);
+          }
+          if (firstRequiredSigner(seen, kind, hash, preConway) && kind == 0) {
+            hashes.add(hash); // key credential — a real vkey-witness need
           }
           // kind == 1: script-authorized, contributes no vkey witness. Deliberately dropped.
         });
     return hashes;
+  }
+
+  /**
+   * Record one {@code required_signers} element. True the first time the element is seen. A repeat
+   * is refused from Conway on and reported as not first in a pre-Conway body, whose decoder drops
+   * it (see {@link #decodeKeyHashes}).
+   */
+  private static boolean firstRequiredSigner(
+      Set<String> seen, long kind, byte[] hash, boolean preConway) {
+    if (seen.add(kind + ":" + HexFormat.of().formatHex(hash))) {
+      return true;
+    }
+    if (preConway) {
+      return false; // pre-Conway decodeSet collapses duplicates
+    }
+    throw new IllegalStateException(
+        "duplicate required signer in set (Conway sets enforce no duplicates)");
   }
 
   /**
