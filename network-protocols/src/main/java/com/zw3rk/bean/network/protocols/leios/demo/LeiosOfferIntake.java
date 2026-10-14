@@ -24,6 +24,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.relay.DiffusionTimeouts;
 import java.util.List;
 import java.util.function.BooleanSupplier;
@@ -147,6 +148,23 @@ public final class LeiosOfferIntake {
       BooleanSupplier running,
       Tuning tuning,
       LeiosVoteTrace.Hop voteHop) {
+    run(source, store, book, voteGate, running, tuning, voteHop, WireGeneration.W36);
+  }
+
+  /**
+   * As above, speaking {@code wire}'s LeiosNotify ({@link LeiosNotifyConsumer}). This link is
+   * notify-only, so the generation covers all of it. Under {@link WireGeneration#W41} a stopped
+   * intake ends the protocol with {@code MsgQuit} → {@code MsgDone} before it closes the bearer.
+   */
+  static void run(
+      LeiosClosureSource source,
+      LeiosRelayStore store,
+      LeiosOfferBook book,
+      LeiosVoteDedupGate voteGate,
+      BooleanSupplier running,
+      Tuning tuning,
+      LeiosVoteTrace.Hop voteHop,
+      WireGeneration wire) {
     String peerLabel = source.host() + ":" + source.port();
     while (running.getAsBoolean()) {
       LeiosEbFollower.NotifyActivity activity = new LeiosEbFollower.NotifyActivity(peerLabel);
@@ -184,8 +202,10 @@ public final class LeiosOfferIntake {
                 voteGate,
                 NOTIFICATIONS_PER_BATCH,
                 activity,
-                connectionHop);
+                connectionHop,
+                wire);
           }
+          LeiosNotifyConsumer.quit(notify, wire);
         }
       } catch (RuntimeException disconnected) {
         // connection ended (MuxException is a RuntimeException) — back off and redial. An intake
@@ -245,12 +265,39 @@ public final class LeiosOfferIntake {
       int maxNotifications,
       LeiosEbFollower.NotifyActivity activity,
       LeiosVoteTrace.Hop voteHop) {
+    return drain(
+        notify,
+        source,
+        store,
+        book,
+        voteGate,
+        maxNotifications,
+        activity,
+        voteHop,
+        WireGeneration.W36);
+  }
+
+  /**
+   * As above, reading {@code wire}'s LeiosNotify ({@link LeiosNotifyConsumer#reply}): under {@link
+   * WireGeneration#W41} a {@code MsgDone} without our {@code MsgQuit}, or a {@code MsgCanceled}
+   * before it, throws. A batch never ends the protocol; {@link #run} does.
+   */
+  public static Stats drain(
+      MuxChannel notify,
+      LeiosClosureSource source,
+      LeiosRelayStore store,
+      LeiosOfferBook book,
+      LeiosVoteDedupGate voteGate,
+      int maxNotifications,
+      LeiosEbFollower.NotifyActivity activity,
+      LeiosVoteTrace.Hop voteHop,
+      WireGeneration wire) {
     int bodyOffers = 0;
     int closureOffers = 0;
     int votesAdmitted = 0;
     int announcements = 0;
     for (int i = 0; i < maxNotifications; i++) {
-      notify.send(new DemoLeiosNotify.RequestNext().encode());
+      LeiosNotifyConsumer.requestNext(notify, wire);
       byte[] item = notify.receiveItem();
       if (activity != null) {
         activity.lastNanos.set(System.nanoTime());
@@ -260,7 +307,7 @@ public final class LeiosOfferIntake {
               "🌿 offer-intake: " + activity.peerLabel + " delivered its first notification");
         }
       }
-      switch (DemoLeiosNotify.decode(item)) {
+      switch (LeiosNotifyConsumer.reply(item, wire)) {
         case DemoLeiosNotify.BlockOffer offer -> {
           // NO FETCH. The peer holds the body; that fact is the whole payload of this link.
           book.recordBody(offer.point(), source);
@@ -288,6 +335,7 @@ public final class LeiosOfferIntake {
           }
         }
         case DemoLeiosNotify.Done ignored -> {
+          // W36 only: under W41 a Done without our MsgQuit does not reach here.
           return new Stats(bodyOffers, closureOffers, votesAdmitted, announcements);
         }
         default -> announcements++; // BlockAnnouncement: awareness already arrives via ChainSync

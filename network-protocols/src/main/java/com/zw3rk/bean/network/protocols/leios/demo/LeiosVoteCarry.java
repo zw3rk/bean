@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 
@@ -27,9 +28,12 @@ import java.util.function.BooleanSupplier;
  * {@link DemoLeiosNotify.Votes} batch to a {@link VoteSink}; every other notification kind
  * (announcement / EB offer / tx offer) is silently ignored — this drain carries votes only.
  *
- * <p>Never verifies a vote (a relay cannot — see the plan §1.7); it only shapes and forwards. It
- * never throws to the caller: a peer's {@code Done} or a dropped bearer ({@link MuxException}) both
- * return quietly, so the caller's accept/serve loop can move on to the next connection.
+ * <p>Never verifies a vote (a relay cannot — see the plan §1.7); it only shapes and forwards. A
+ * peer's {@code Done} (W36) or a dropped bearer ({@link MuxException}) both return quietly, so the
+ * caller's accept/serve loop can move on to the next connection. Under {@link WireGeneration#W41}
+ * the drain ends with {@code MsgQuit} → {@code MsgDone} when {@code running} goes false, and a
+ * message that breaks the W41 discipline ({@link LeiosNotifyConsumer}) throws, as a message that
+ * does not decode always has.
  */
 public final class LeiosVoteCarry {
 
@@ -46,20 +50,27 @@ public final class LeiosVoteCarry {
    * Done}, the bearer drops, or {@code running} goes false.
    */
   public static void drain(MuxChannel notify, VoteSink sink, BooleanSupplier running) {
+    drain(notify, sink, running, WireGeneration.W36);
+  }
+
+  /** As above, speaking {@code wire}'s LeiosNotify ({@link LeiosNotifyConsumer}). */
+  public static void drain(
+      MuxChannel notify, VoteSink sink, BooleanSupplier running, WireGeneration wire) {
     try {
       while (running.getAsBoolean()) {
-        notify.send(new DemoLeiosNotify.RequestNext().encode());
-        DemoLeiosNotify message = DemoLeiosNotify.decode(notify.receiveItem());
+        LeiosNotifyConsumer.requestNext(notify, wire);
+        DemoLeiosNotify message = LeiosNotifyConsumer.reply(notify.receiveItem(), wire);
         switch (message) {
           case DemoLeiosNotify.Votes votes -> sink.accept(votes.votes());
           case DemoLeiosNotify.Done ignored -> {
-            return;
+            return; // W36 only: under W41 a Done without our MsgQuit does not reach here
           }
           default -> {
             // BlockAnnouncement / BlockOffer / BlockTxsOffer: this link carries votes only.
           }
         }
       }
+      LeiosNotifyConsumer.quit(notify, wire);
     } catch (MuxException gone) {
       // the bearer dropped — the caller's accept/dial loop re-establishes it
     }

@@ -38,9 +38,11 @@ import com.zw3rk.bean.network.protocols.handshake.PeerConnectionException;
 import com.zw3rk.bean.network.protocols.handshake.PeerConnector;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyConsumer;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
@@ -291,7 +293,10 @@ public final class LeiosFollowMain {
     // Now that chain-sync is established, start the EB-layer consumers (LeiosNotify/Fetch),
     // depositing each verified EB/txs/vote into the relay store for onward serving (Level 1) and,
     // when a voting key is configured, casting + diffusing our own committee vote (Level 2).
-    startEbLayer(mux, relayStore, voteCaster, voteVerifier, rbHashBySlot, running);
+    // This diagnostic follower reads no genesis, so it has no armed Leios generation: it speaks the
+    // w36-line LeiosNotify the live testnet runs. rc-2026w41 reaches it with the generation itself.
+    startEbLayer(
+        mux, relayStore, voteCaster, voteVerifier, rbHashBySlot, running, WireGeneration.W36);
 
     while (running.get()) {
       ChainSyncMessage msg = cs.requestNext();
@@ -348,7 +353,7 @@ public final class LeiosFollowMain {
   /**
    * A queued LeiosFetch job: fetch the EB body, and (when {@code wantTxs}) its transaction bodies.
    */
-  private record FetchJob(DemoPoint point, boolean wantTxs) {}
+  record FetchJob(DemoPoint point, boolean wantTxs) {}
 
   /**
    * Follow the EB layer: log LeiosNotify offers/votes and download via LeiosFetch. A {@code
@@ -362,7 +367,8 @@ public final class LeiosFollowMain {
       LeiosVoteCaster voteCaster,
       LeiosVoteVerifier voteVerifier,
       java.util.concurrent.ConcurrentHashMap<Long, byte[]> rbHashBySlot,
-      AtomicBoolean running) {
+      AtomicBoolean running,
+      WireGeneration wire) {
     LinkedBlockingQueue<FetchJob> toFetch = new LinkedBlockingQueue<>();
     // Tally committee votes per announcing-RB hash (the respin vote binding; real BLS12-381 G1 —
     // here we only track + forward, quorum/cert assembly is the producer service's job).
@@ -376,65 +382,7 @@ public final class LeiosFollowMain {
               MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
               LOG.log(System.Logger.Level.INFO, "  · EB-layer: LeiosNotify(18) consumer started");
               try {
-                while (running.get()) {
-                  notify.send(new DemoLeiosNotify.RequestNext().encode());
-                  switch (DemoLeiosNotify.decode(notify.receiveItem())) {
-                    case DemoLeiosNotify.BlockOffer o -> {
-                      LOG.log(
-                          System.Logger.Level.INFO,
-                          String.format(
-                              "  ⊕ EB offer slot=%d size=%d", o.point().slot(), o.ebSize()));
-                      toFetch.offer(new FetchJob(o.point(), false));
-                    }
-                    case DemoLeiosNotify.BlockTxsOffer to -> {
-                      LOG.log(
-                          System.Logger.Level.INFO,
-                          String.format("  ⊞ EB tx-offer slot=%d", to.point().slot()));
-                      toFetch.offer(new FetchJob(to.point(), true));
-                    }
-                    case DemoLeiosNotify.Votes v -> {
-                      for (DemoLeiosNotify.Vote vote : v.votes()) {
-                        votesByRb.merge(hex(vote.rbHash()), 1, Integer::sum);
-                        // (a) Confirm the scheme against the live wire: a candidate pool whose
-                        // DERIVED voting key verifies this vote (over the respin 34-byte
-                        // 0x5820‖rbHash preimage) proves bean signs exactly as the network does
-                        // (and reveals which pool owns this voter_id).
-                        if (!voteVerifier.isEmpty()) {
-                          voteVerifier
-                              .whichPool(vote.rbHash(), vote.signature())
-                              .ifPresentOrElse(
-                                  pool ->
-                                      LOG.log(
-                                          System.Logger.Level.INFO,
-                                          String.format(
-                                              "  🔎 ✓ live vote voterId=%d verified — scheme"
-                                                  + " matches; pool=%s",
-                                              vote.voterId(), hex(pool))),
-                                  () ->
-                                      LOG.log(
-                                          System.Logger.Level.INFO,
-                                          String.format(
-                                              "  🔎 · live vote voterId=%d not matched by any"
-                                                  + " candidate pool",
-                                              vote.voterId())));
-                        }
-                      }
-                      relayStore.putVotes(v.votes()); // forward to downstream peers (relay)
-                      LOG.log(
-                          System.Logger.Level.INFO,
-                          String.format(
-                              "  ✎ %d vote(s) over %d RB(s)", v.votes().size(), votesByRb.size()));
-                    }
-                    case DemoLeiosNotify.Done ignored -> {
-                      LOG.log(
-                          System.Logger.Level.INFO, "  · EB-layer: LeiosNotify producer sent Done");
-                      return;
-                    }
-                    default -> {
-                      /* announcement */
-                    }
-                  }
-                }
+                consumeNotify(notify, wire, running, toFetch, votesByRb, voteVerifier, relayStore);
               } catch (MuxException closed) {
                 // connection ended — the outer loop reconnects
               } catch (Throwable t) {
@@ -578,6 +526,79 @@ public final class LeiosFollowMain {
                 // connection ended — the outer loop reconnects
               }
             });
+  }
+
+  /**
+   * The EB layer's LeiosNotify consumer: request, log and route each notification until {@code
+   * running} goes false (or, under W36, the producer sends {@code Done}). Offers become {@link
+   * FetchJob}s, votes are tallied, checked against {@code voteVerifier} and forwarded to {@code
+   * relayStore}. Speaks {@code wire}'s LeiosNotify ({@link LeiosNotifyConsumer}): under {@link
+   * WireGeneration#W41} a {@code MsgDone} without our {@code MsgQuit}, or a {@code MsgCanceled}
+   * before it, throws, and a stop ends the protocol with {@code MsgQuit} → {@code MsgDone}.
+   */
+  static void consumeNotify(
+      MuxChannel notify,
+      WireGeneration wire,
+      AtomicBoolean running,
+      LinkedBlockingQueue<FetchJob> toFetch,
+      java.util.concurrent.ConcurrentHashMap<String, Integer> votesByRb,
+      LeiosVoteVerifier voteVerifier,
+      LeiosRelayStore relayStore) {
+    while (running.get()) {
+      LeiosNotifyConsumer.requestNext(notify, wire);
+      switch (LeiosNotifyConsumer.reply(notify.receiveItem(), wire)) {
+        case DemoLeiosNotify.BlockOffer o -> {
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format("  ⊕ EB offer slot=%d size=%d", o.point().slot(), o.ebSize()));
+          toFetch.offer(new FetchJob(o.point(), false));
+        }
+        case DemoLeiosNotify.BlockTxsOffer to -> {
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format("  ⊞ EB tx-offer slot=%d", to.point().slot()));
+          toFetch.offer(new FetchJob(to.point(), true));
+        }
+        case DemoLeiosNotify.Votes v -> {
+          for (DemoLeiosNotify.Vote vote : v.votes()) {
+            votesByRb.merge(hex(vote.rbHash()), 1, Integer::sum);
+            // (a) Confirm the scheme against the live wire: a candidate pool whose DERIVED voting
+            // key verifies this vote (over the respin 34-byte 0x5820‖rbHash preimage) proves bean
+            // signs exactly as the network does (and reveals which pool owns this voter_id).
+            if (!voteVerifier.isEmpty()) {
+              voteVerifier
+                  .whichPool(vote.rbHash(), vote.signature())
+                  .ifPresentOrElse(
+                      pool ->
+                          LOG.log(
+                              System.Logger.Level.INFO,
+                              String.format(
+                                  "  🔎 ✓ live vote voterId=%d verified — scheme matches; pool=%s",
+                                  vote.voterId(), hex(pool))),
+                      () ->
+                          LOG.log(
+                              System.Logger.Level.INFO,
+                              String.format(
+                                  "  🔎 · live vote voterId=%d not matched by any candidate pool",
+                                  vote.voterId())));
+            }
+          }
+          relayStore.putVotes(v.votes()); // forward to downstream peers (relay)
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format("  ✎ %d vote(s) over %d RB(s)", v.votes().size(), votesByRb.size()));
+        }
+        case DemoLeiosNotify.Done ignored -> {
+          // W36 only: under W41 a Done without our MsgQuit does not reach here.
+          LOG.log(System.Logger.Level.INFO, "  · EB-layer: LeiosNotify producer sent Done");
+          return;
+        }
+        default -> {
+          /* announcement */
+        }
+      }
+    }
+    LeiosNotifyConsumer.quit(notify, wire);
   }
 
   private static String hex(byte[] b) {

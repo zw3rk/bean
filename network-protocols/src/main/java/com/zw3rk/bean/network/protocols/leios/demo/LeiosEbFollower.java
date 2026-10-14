@@ -27,6 +27,7 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.relay.DiffusionTimeouts;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -1290,7 +1291,8 @@ public final class LeiosEbFollower {
         null,
         null,
         LeiosVoteDedupGate.DISABLED,
-        LeiosVoteTrace.Hop.OFF);
+        LeiosVoteTrace.Hop.OFF,
+        WireGeneration.W36);
   }
 
   /**
@@ -1320,7 +1322,8 @@ public final class LeiosEbFollower {
         puller,
         null,
         LeiosVoteDedupGate.DISABLED,
-        LeiosVoteTrace.Hop.OFF);
+        LeiosVoteTrace.Hop.OFF,
+        WireGeneration.W36);
   }
 
   /** As above, also touching {@code activity} per drained notification (watchdog + rotation). */
@@ -1400,7 +1403,39 @@ public final class LeiosEbFollower {
         puller,
         activity,
         voteGate,
-        voteHop);
+        voteHop,
+        WireGeneration.W36);
+  }
+
+  /**
+   * As above, reading {@code notify} on {@code wire}'s LeiosNotify ({@link
+   * LeiosNotifyConsumer#reply}): under {@link WireGeneration#W41} a {@code MsgDone} without our
+   * {@code MsgQuit}, or a {@code MsgCanceled} before it, throws. {@code puller} is nullable here
+   * (null ⇒ the legacy inline pull). Only the LeiosNotify half takes the generation: the LeiosFetch
+   * requests on {@code fetch} stay on the W36 table until the follower's fetch path is threaded.
+   */
+  static Stats followInto(
+      MuxChannel notify,
+      MuxChannel fetch,
+      LeiosRelayStore store,
+      int maxNotifications,
+      long replyTimeoutNanos,
+      LeiosClosurePuller puller,
+      NotifyActivity activity,
+      LeiosVoteDedupGate voteGate,
+      LeiosVoteTrace.Hop voteHop,
+      WireGeneration wire) {
+    return followIntoImpl(
+        notify,
+        fetch,
+        store,
+        maxNotifications,
+        replyTimeoutNanos,
+        puller,
+        activity,
+        voteGate,
+        voteHop,
+        wire);
   }
 
   /** Shared drain loop; {@code puller} is nullable — null ⇒ the legacy inline WP4 pull. */
@@ -1413,7 +1448,8 @@ public final class LeiosEbFollower {
       LeiosClosurePuller puller,
       NotifyActivity activity,
       LeiosVoteDedupGate voteGate,
-      LeiosVoteTrace.Hop voteHop) {
+      LeiosVoteTrace.Hop voteHop,
+      WireGeneration wire) {
     int ebs = 0;
     int txBatches = 0;
     int votes = 0;
@@ -1432,7 +1468,7 @@ public final class LeiosEbFollower {
             ? replyTimeoutNanos
             : Math.min(replyTimeoutNanos, STANDING_OFFER_PULL_BUDGET_NANOS);
     for (int i = 0; i < maxNotifications; i++) {
-      notify.send(new DemoLeiosNotify.RequestNext().encode());
+      LeiosNotifyConsumer.requestNext(notify, wire);
       byte[] item = notify.receiveItem();
       if (activity != null) {
         activity.lastNanos.set(System.nanoTime()); // the inactivity watchdog's heartbeat
@@ -1444,7 +1480,7 @@ public final class LeiosEbFollower {
                   + " delivered its first notification");
         }
       }
-      switch (DemoLeiosNotify.decode(item)) {
+      switch (LeiosNotifyConsumer.reply(item, wire)) {
         case DemoLeiosNotify.BlockOffer offer -> {
           DemoLeiosFetch.Block eb = fetchBlockOrNull(fetch, offer.point(), bodyReplyTimeoutNanos);
           if (eb == null) {
@@ -1567,6 +1603,7 @@ public final class LeiosEbFollower {
           }
         }
         case DemoLeiosNotify.Done ignored -> {
+          // W36 only: under W41 a Done without our MsgQuit does not reach here.
           return new Stats(ebs, txBatches, votes, verifiedTxs);
         }
         default -> {
