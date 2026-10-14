@@ -21,6 +21,7 @@ import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -99,6 +100,12 @@ final class BlockHierarchyJudge {
   private final boolean certStateRequired;
   private final boolean govStateRequired;
 
+  /**
+   * The generation a hierarchy is decoded under: the armed one in production; a test may judge a
+   * leg under {@link LeiosPrototype#W41}, which cannot be armed yet (J4).
+   */
+  private final LeiosPrototype generation;
+
   /** The leg's certificate state as the Conway validator holds it: base, then accepted effects. */
   private CertState certState;
 
@@ -111,6 +118,7 @@ final class BlockHierarchyJudge {
    * @param accountsPass the pass overlay pinned into the leg's Conway validator, or null
    * @param certState the certificate state the leg's Conway validator was wired with, or null
    * @param govState the governance state the leg's Conway validator was wired with, or null
+   * @param generation the generation the leg is judged under (the armed one in production)
    */
   BlockHierarchyJudge(
       TxLevelProjection levels,
@@ -123,7 +131,8 @@ final class BlockHierarchyJudge {
       boolean certStateRequired,
       boolean govStateRequired,
       CertState certState,
-      GovState govState) {
+      GovState govState,
+      LeiosPrototype generation) {
     this.levels = levels;
     this.view = view;
     this.params = params;
@@ -135,6 +144,7 @@ final class BlockHierarchyJudge {
     this.govStateRequired = govStateRequired;
     this.certState = certState;
     this.govState = govState;
+    this.generation = generation;
   }
 
   /** Whether {@code bt} is a hierarchy of {@code levels}: kept as raw parts and carrying key 23. */
@@ -217,7 +227,7 @@ final class BlockHierarchyJudge {
       unfoldable = refused;
     }
     try {
-      DijkstraTx.DecodedTransaction decoded = decode(bt);
+      DijkstraTx.DecodedTransaction decoded = decode(bt, generation);
       // LF4: the chain's is_valid, which from rc-2026w41 on decides whether conservation binds.
       validatorFor(bt.valid() && hierarchy != null).validate(decoded, slot, bt.valid());
       if (!bt.valid()) {
@@ -337,6 +347,15 @@ final class BlockHierarchyJudge {
 
   /** The transaction as the Dijkstra decoder reads it: {@code [body, witness_set, aux / nil]}. */
   private static DijkstraTx.DecodedTransaction decode(ConwayBlockBody.BlockTransaction bt) {
+    return decode(bt, LeiosPrototype.active());
+  }
+
+  /**
+   * {@link #decode(ConwayBlockBody.BlockTransaction)} under {@code generation}, which decides the
+   * body keys it admits and, for a guarding redeemer, whether the transaction is judged (J4).
+   */
+  static DijkstraTx.DecodedTransaction decode(
+      ConwayBlockBody.BlockTransaction bt, LeiosPrototype generation) {
     CborWriter tx =
         new CborWriter()
             .writeArrayHeader(3)
@@ -347,6 +366,6 @@ final class BlockHierarchyJudge {
     } else {
       tx.writeEncoded(bt.auxBytes());
     }
-    return DijkstraTx.decodeTransaction(tx.toByteArray());
+    return DijkstraTx.decodeTransaction(tx.toByteArray(), generation);
   }
 }

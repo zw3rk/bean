@@ -49,6 +49,8 @@ import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.Witnessing;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
@@ -535,12 +537,21 @@ public final class BlockValidator {
    * LF4 (rc-2026w41 step 7b): the Leios generation whose BBODY rules {@link #judgeBlockBodySize}
    * applies, or {@code null} to read the armed one ({@link LeiosPrototype#active()}) per block. Set
    * by tests only: {@link LeiosPrototype#W41} cannot be armed until every w41 rule is implemented.
+   * J4 (Plutus V4 step L6): it is also the generation a Dijkstra transaction the Conway decoder
+   * keeps as raw parts is decoded under, on the phase-2 pass ({@link #dijkstraPhase2}) and by the
+   * hierarchy judge ({@link BlockHierarchyJudge}), see {@link #judgedGeneration}.
    */
   private volatile LeiosPrototype bbodyGeneration;
 
-  /** Judge received blocks under {@code generation}'s BBODY rules ({@code null}: the armed one). */
+  /** Judge received blocks under {@code generation}'s rules ({@code null}: the armed one). */
   void setLeiosPrototype(LeiosPrototype generation) {
     this.bbodyGeneration = generation;
+  }
+
+  /** The generation received blocks are judged under: the one set, else the armed one. */
+  private LeiosPrototype judgedGeneration() {
+    LeiosPrototype generation = bbodyGeneration;
+    return generation != null ? generation : LeiosPrototype.active();
   }
 
   /**
@@ -1368,6 +1379,7 @@ public final class BlockValidator {
     fork.bootstrapWitnessEnforce = bootstrapWitnessEnforce;
     fork.ratifyEnact = ratifyEnact;
     fork.slotTime = slotTime;
+    fork.bbodyGeneration = bbodyGeneration; // J4: null (the armed one) outside tests
     fork.rewardAccounts = accounts;
     fork.govStateSource = govState == null ? null : () -> govState;
     fork.govStateRequired = govStateRequired;
@@ -1716,7 +1728,8 @@ public final class BlockValidator {
             validationCertStateRequired,
             govStateRequired,
             legCertState,
-            gov);
+            gov,
+            judgedGeneration());
     return new Leg(validator, boundary == null ? 0 : boundary.abstained, null, judge);
   }
 
@@ -2513,8 +2526,9 @@ public final class BlockValidator {
    *
    * <p><b>Not a hierarchy (P8).</b> A Dijkstra {@code sub_transactions} hierarchy is kept as raw
    * parts too, but the folds apply it level by level, so the phase-1 pass judges it by the Dijkstra
-   * rules ({@link BlockHierarchyJudge}) and never reaches this skip. The other passes (phase-2, the
-   * GOV-state monitor) still skip it: bean has no phase-2 evaluator for a hierarchy.
+   * rules ({@link BlockHierarchyJudge}) and never reaches this skip. The GOV-state monitor still
+   * skips it. The phase-2 pass skips it before rc-2026w41 and evaluates it from that generation on
+   * ({@link #dijkstraPhase2}, J4).
    */
   private static boolean undecodableSkipped(ConwayBlockBody.BlockTransaction bt, long slot) {
     if (bt.decoded()) {
@@ -2675,7 +2689,10 @@ public final class BlockValidator {
     Map<Transaction.Input, UtxoEntry> working = new OverlayUtxoMap(view);
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (!bt.decoded()) {
-        continue; // nothing decoded to evaluate — see #undecodableSkipped
+        // Before rc-2026w41 nothing decoded to evaluate (see #undecodableSkipped); from it, the
+        // Dijkstra transaction is evaluated by the Dijkstra rules (J4).
+        dijkstraPhase2(bt, rules, working, out);
+        continue;
       }
       if (bt.witnessSet().hasPlutus()) {
         String id = HEX.formatHex(bt.tx().txId());
@@ -2722,6 +2739,137 @@ public final class BlockValidator {
       }
     }
     return out;
+  }
+
+  /**
+   * J4, Plutus V4 step L6: the phase-2 divergence of a Dijkstra transaction the Conway decoder
+   * keeps as raw parts — a {@code sub_transactions} hierarchy, or a witness set with a guarding
+   * redeemer or PlutusV4 key 8 — under {@link LeiosPrototype#W41} or later. Before that generation
+   * it is skipped, as before: no PlutusV4 script runs on the w36 line (owner's ruling of
+   * 2026-10-14), and the J4 deferral stays.
+   *
+   * <p>The rule: UTXOS collects the top-level transaction's Plutus scripts and runs them; a
+   * collection failure is {@code CollectErrors} whatever {@code is_valid}, a script failure under
+   * {@code is_valid = true} is {@code ValidationTagMismatch FailedUnexpectedly}, all scripts
+   * passing under {@code is_valid = false} is {@code ValidationTagMismatch PassedUnexpectedly}
+   * (cardano-ledger pin {@code a8202cd7f3}, {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxos.hs:143-156, :206-216}, called for
+   * Dijkstra by {@code eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Utxos.hs:248}; {@code
+   * cardano-ledger-conway-1.22.1.0} {@code Babbage/Rules/Utxos.hs:177-193, :245-267}, {@code
+   * Conway/Rules/Utxos.hs:254-258, :282}). The scripts collected are the top level's alone ({@code
+   * plutusScriptsWithContextDijkstraStAnnTx}, pin {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/UTxO.hs:238-250}; {@code 505fa722} {@code
+   * :258-270}). {@link DijkstraPhase2} is that rule at rc-2026w41.
+   *
+   * <p>Like the Conway arm above it is monitor-only unless {@link #phase2Enforce}; a collection
+   * failure is reported here as well. Then the transaction's outputs enter the working view, as the
+   * Conway arm's do: valid, every level's outputs under its own id ({@link
+   * DijkstraLedgerValidator#conwayLevels}); invalid, the top level's collateral return.
+   */
+  private void dijkstraPhase2(
+      ConwayBlockBody.BlockTransaction bt,
+      Rules rules,
+      Map<Transaction.Input, UtxoEntry> working,
+      List<String> out) {
+    LeiosPrototype generation = judgedGeneration();
+    if (!generation.atLeast(LeiosPrototype.W41)) {
+      return;
+    }
+    String id = HEX.formatHex(bt.tx().txId());
+    DijkstraTx.DecodedTransaction decoded;
+    try {
+      decoded = BlockHierarchyJudge.decode(bt, generation);
+    } catch (RuntimeException undecodable) {
+      out.add(
+          id
+              + ": phase-2 NOT JUDGED: the Dijkstra decoder refuses it under "
+              + generation
+              + ": "
+              + undecodable
+              + " (is_valid="
+              + bt.valid()
+              + ")");
+      return;
+    }
+    try {
+      DijkstraPhase2.Result r =
+          DijkstraPhase2.evaluate(decoded, working, rules.params(), slotTime, rules.major());
+      if (!r.collected()) {
+        List<String> errors = new ArrayList<>();
+        for (DijkstraPhase2.CollectError e : r.collectErrors()) {
+          errors.add(
+              e.failure()
+                  + " "
+                  + e.tag()
+                  + "#"
+                  + e.index()
+                  + (e.contextErrorTag().isPresent()
+                      ? " (context error " + e.contextErrorTag().getAsInt() + ")"
+                      : "")
+                  + ": "
+                  + e.detail());
+        }
+        out.add(
+            id
+                + ": bean CollectErrors (phase 1, whatever is_valid="
+                + bt.valid()
+                + ") — "
+                + String.join("; ", errors));
+      } else if (r.valid() != bt.valid()) {
+        List<String> failed = new ArrayList<>();
+        for (DijkstraPhase2.ScriptRun run : r.runs()) {
+          if (!run.passed()) {
+            failed.add(
+                run.tag() + "#" + run.index() + " Plutus" + run.language() + ": " + run.error());
+          }
+        }
+        out.add(
+            id
+                + ": bean phase-2 "
+                + (r.valid() ? "VALID" : "INVALID")
+                + " but is_valid="
+                + bt.valid()
+                + (failed.isEmpty() ? "" : " — " + String.join("; ", failed)));
+      }
+    } catch (RuntimeException e) {
+      out.add(id + ": phase-2 threw " + e + " (is_valid=" + bt.valid() + ")");
+    }
+    produceLevels(decoded, bt.valid(), working);
+  }
+
+  /**
+   * The outputs a Dijkstra transaction leaves in the phase-2 working view: valid, every level's
+   * outputs under its own id; invalid, the top level's collateral return at the index after its
+   * outputs (Babbage {@code collOuts}). A hierarchy the level projection will not fold adds
+   * nothing.
+   */
+  private static void produceLevels(
+      DijkstraTx.DecodedTransaction decoded,
+      boolean valid,
+      Map<Transaction.Input, UtxoEntry> working) {
+    List<TxLevelProjection.TxLevel> levels;
+    try {
+      levels = DijkstraLedgerValidator.conwayLevels(decoded);
+    } catch (RuntimeException unfoldable) {
+      return;
+    }
+    if (valid) {
+      for (TxLevelProjection.TxLevel level : levels) {
+        List<Transaction.Output> outputs = level.tx().outputs();
+        for (int i = 0; i < outputs.size(); i++) {
+          working.put(
+              new Transaction.Input(level.txId(), i), LedgerValidator.entryOf(outputs.get(i)));
+        }
+      }
+      return;
+    }
+    TxLevelProjection.TxLevel top = levels.get(levels.size() - 1);
+    Transaction.Output collateralReturn = top.tx().collateral().returnOutput();
+    if (collateralReturn != null) {
+      working.put(
+          new Transaction.Input(top.txId(), top.tx().outputs().size()),
+          LedgerValidator.entryOf(collateralReturn));
+    }
   }
 
   /**

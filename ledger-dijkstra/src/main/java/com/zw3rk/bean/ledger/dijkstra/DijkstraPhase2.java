@@ -120,8 +120,10 @@ import java.util.OptionalLong;
  * cardano-ledger-conway-1.22.1.0} stubs V4 and lacks the V1-V3 refusals; neither runs on a network
  * bean follows with V4 scripts.
  *
- * <p>No production caller yet: Plutus V4 step L6 wires it into the block path, the monitor and the
- * mempool and retires the J4 deferral for W41.
+ * <p>Plutus V4 step L6 wires it into the block path's phase-2 pass ({@code BlockValidator} in
+ * {@code node-app}), for every rc-2026w41 transaction the Conway decoder keeps as raw parts; {@link
+ * DijkstraLedgerValidator} judges the same transactions' phase 1. The mempool does not admit such a
+ * transaction (its Conway decoder refuses it), so it has no caller there.
  */
 public final class DijkstraPhase2 {
 
