@@ -539,6 +539,8 @@ public final class DijkstraLedgerValidator {
     // keeps every existing Conway-shaped-Dijkstra behaviour (and the increment-2 guards path)
     // exact.
     if (body.subTransactions().isEmpty()) {
+      // P7: the top transaction's own key 24 (prototype-2026w36) names guards it must carry too.
+      requireRequiredTopLevelGuardsAreGuards(body, List.of());
       requireState(conway);
       requireLeiosKeyRegistrations(conway);
       Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(conway);
@@ -916,6 +918,10 @@ public final class DijkstraLedgerValidator {
       batchRefScriptsSize += subValidator.referenceScriptsSize(subConway);
       subConways.add(subConway);
     }
+
+    // P7: MissingRequiredGuards, judged once on the top transaction's UTXOW over the parent's and
+    // every sub-transaction's key 24. After the sub loop, as UTXOW runs after SUBLEDGERS.
+    requireRequiredTopLevelGuardsAreGuards(parent, subs);
 
     // RUL-81 — Dijkstra/Rules/Ledger.hs validateAllRefScriptSize (:315-330, run at :397): the whole
     // batch against the governed maxRefScriptSizePerTx (pparam 35), not one level against Conway's
@@ -1549,6 +1555,59 @@ public final class DijkstraLedgerValidator {
                         + idHex(body));
               }
             });
+  }
+
+  /**
+   * {@code MissingRequiredGuards} (P7): every credential the top transaction or any of its
+   * sub-transactions names in {@code required_top_level_guards} (body key 24) must be one of the
+   * top transaction's {@code guards} (body key 14). A sub-transaction's key 24 is how it demands a
+   * guard of the transaction that carries it; the guard is then witnessed as the top transaction's
+   * own ({@link #withGuards}), so a required guard the top transaction does not list is never
+   * witnessed at all.
+   *
+   * <p>The rule, judged once, on the top transaction's UTXOW (cardano-ledger {@code a8202cd7f3},
+   * {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxow.hs:309-314}; the revision the
+   * Leios testnet runs, {@code d93c6546}, the same lines):
+   *
+   * <pre>{@code
+   * let requiredGuards = Map.keysSet (txBody ^. requiredTopLevelGuardsL)
+   *       <> foldMap (Map.keysSet . (^. bodyTxL . requiredTopLevelGuardsL)) subTxs
+   *     topLevelGuards = OSet.toSet (txBody ^. guardsTxBodyL)
+   *     missingGuards  = requiredGuards `Set.difference` topLevelGuards
+   * runTestOnSignal $ failureOnNonEmptySet missingGuards MissingRequiredGuards
+   * }</pre>
+   *
+   * A credential is compared whole, its kind (key hash or script hash) included. The relays' {@code
+   * cardano-ledger-conway-1.22.1.0} runs no rule on a sub-transaction and has no such test; the
+   * owner's ruling of 2026-10-14 is to follow {@code d93c6546} for the Dijkstra era.
+   */
+  private static void requireRequiredTopLevelGuardsAreGuards(
+      DijkstraTransaction top, List<SubTransaction> subs) {
+    Set<com.zw3rk.bean.ledger.conway.Credential> missing = new java.util.LinkedHashSet<>();
+    top.requiredTopLevelGuardsDecoded().ifPresent(g -> addCredentials(g, missing));
+    for (SubTransaction sub : subs) {
+      sub.body().requiredTopLevelGuardsDecoded().ifPresent(g -> addCredentials(g, missing));
+    }
+    if (missing.isEmpty()) {
+      return;
+    }
+    top.guardsDecoded().ifPresent(guards -> guards.credentials().forEach(missing::remove));
+    if (!missing.isEmpty()) {
+      throw new ValidationException(
+          "required_top_level_guards name "
+              + missing.size()
+              + " credential(s) the transaction's guards do not list (MissingRequiredGuards): "
+              + missing
+              + " in tx "
+              + idHex(top));
+    }
+  }
+
+  private static void addCredentials(
+      RequiredTopLevelGuards guards, Set<com.zw3rk.bean.ledger.conway.Credential> into) {
+    for (RequiredTopLevelGuards.Entry entry : guards.entries()) {
+      into.add(entry.credential());
+    }
   }
 
   /**
