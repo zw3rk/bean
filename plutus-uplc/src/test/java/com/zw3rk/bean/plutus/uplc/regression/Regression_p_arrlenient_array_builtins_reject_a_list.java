@@ -17,6 +17,7 @@
 package com.zw3rk.bean.plutus.uplc.regression;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -125,9 +126,10 @@ final class Regression_p_arrlenient_array_builtins_reject_a_list {
   /** {@code listToArray} is the converse: it takes a list, and must still accept one. */
   @Test
   void listToArrayStillTakesAList() {
+    var result = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.LIST_TO_ARRAY, List.of(list()));
     assertEquals(
-        array(),
-        Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.LIST_TO_ARRAY, List.of(list())),
+        array().elements(),
+        assertInstanceOf(UplcAst.Const.ProtoArray.class, result).elements(),
         "listToArray must still convert a list into an array");
   }
 
