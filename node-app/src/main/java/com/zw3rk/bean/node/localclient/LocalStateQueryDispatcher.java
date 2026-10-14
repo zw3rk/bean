@@ -740,6 +740,41 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
             .toByteArray();
   }
 
+  /**
+   * This dispatcher serves only the current tip's state, so an Acquire of a specific point is
+   * accepted only when it names that tip ({@code []} at origin, else {@code [slot, hash]}). An
+   * older slot is {@code PointTooOld}; anything else is {@code PointNotOnChain}
+   * (ouroboros-consensus {@code AcquireFailure}; codes per local-state-query.cddl).
+   */
+  @Override
+  public AcquireOutcome acquire(byte[] pointCbor) {
+    Optional<Tip> tip = state.tip();
+    long slot;
+    byte[] hash;
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(pointCbor));
+      long n = r.readArrayHeader();
+      if (n == 0) {
+        return tip.isEmpty() ? AcquireOutcome.ACQUIRED : AcquireOutcome.POINT_TOO_OLD;
+      }
+      if (n != 2) {
+        return AcquireOutcome.POINT_NOT_ON_CHAIN;
+      }
+      slot = r.readUInt();
+      hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    } catch (RuntimeException malformed) {
+      return AcquireOutcome.POINT_NOT_ON_CHAIN;
+    }
+    if (tip.isEmpty()) {
+      return AcquireOutcome.POINT_NOT_ON_CHAIN;
+    }
+    long tipSlot = tip.get().point().slotNo();
+    if (slot == tipSlot && java.util.Arrays.equals(hash, tip.get().point().hash())) {
+      return AcquireOutcome.ACQUIRED;
+    }
+    return slot < tipSlot ? AcquireOutcome.POINT_TOO_OLD : AcquireOutcome.POINT_NOT_ON_CHAIN;
+  }
+
   /** {@code Point}: GenesisPoint {@code []}, or {@code [slot, hash]} at the chain tip. */
   private byte[] chainPoint() {
     Optional<Tip> tip = state.tip();

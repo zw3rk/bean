@@ -31,4 +31,37 @@ public interface LocalStateQueryHandler {
    * turns that into a protocol error (tearing down just this connection).
    */
   byte[] answer(byte[] queryCbor);
+
+  /** The outcome of an {@code MsgAcquire}/{@code MsgReAcquire} for a specific point. */
+  enum AcquireOutcome {
+    /** The point is the state this handler serves. */
+    ACQUIRED(-1),
+    /** The point is older than the state this handler serves ({@code AcquireFailurePointTooOld}). */
+    POINT_TOO_OLD(0),
+    /** The point is not on the served chain ({@code AcquireFailurePointNotOnChain}). */
+    POINT_NOT_ON_CHAIN(1);
+
+    private final int failureCode;
+
+    AcquireOutcome(int failureCode) {
+      this.failureCode = failureCode;
+    }
+
+    /** The {@code MsgFailure} code, or {@code -1} for {@link #ACQUIRED}. */
+    public int failureCode() {
+      return failureCode;
+    }
+  }
+
+  /**
+   * Decide whether the state at {@code pointCbor} (one CBOR point, {@code []} or {@code [slot,
+   * hash]}) can be acquired. The server answers {@code MsgAcquired} only for {@link
+   * AcquireOutcome#ACQUIRED}; every {@link #answer} then reads the one state this handler serves,
+   * so a handler that keeps only the tip must refuse any other point rather than answer from the
+   * wrong state. The volatile-tip acquire never reaches here. The default accepts every point (a
+   * handler with no notion of a served point, such as a test double).
+   */
+  default AcquireOutcome acquire(byte[] pointCbor) {
+    return AcquireOutcome.ACQUIRED;
+  }
 }

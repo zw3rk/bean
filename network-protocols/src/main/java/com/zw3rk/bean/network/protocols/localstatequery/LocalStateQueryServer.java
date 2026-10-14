@@ -32,8 +32,10 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
  *   Idle     --Done--&gt;                               --&gt; done
  * </pre>
  *
- * <p>We acquire the current chain tip immediately (we keep no historical states to fail against),
- * so Acquire always succeeds with {@code MsgAcquired}. A client such as {@code cardano-cli query}
+ * <p>We keep only the current state: the volatile-tip acquire succeeds with {@code MsgAcquired},
+ * and an acquire of a specific point succeeds only if {@link LocalStateQueryHandler#acquire}
+ * accepts it, else it is answered with {@code MsgFailure} (point too old / not on chain) so no
+ * query is ever answered from a state the client did not ask for. A client such as {@code cardano-cli query}
  * runs Acquire, one or more Query/Result rounds, then Release and Done.
  *
  * <p><b>A query bean cannot serve is a fatal protocol event, not a business error (fixes the
@@ -69,6 +71,27 @@ public final class LocalStateQueryServer {
     this.handler = handler;
   }
 
+  /**
+   * Answer an Acquire/ReAcquire: {@code MsgAcquired} when the point (or the volatile tip, {@code
+   * null}) is the state the handler serves, else {@code MsgFailure} with the reason. Both leave the
+   * client in the state the pinned protocol prescribes ({@code StAcquiring -> StAcquired} or {@code
+   * StIdle}); a failed ReAcquire releases the earlier acquisition.
+   *
+   * @return whether a state is now acquired
+   */
+  private boolean acquire(byte[] pointCbor) {
+    LocalStateQueryHandler.AcquireOutcome outcome =
+        pointCbor == null
+            ? LocalStateQueryHandler.AcquireOutcome.ACQUIRED
+            : handler.acquire(pointCbor);
+    if (outcome == LocalStateQueryHandler.AcquireOutcome.ACQUIRED) {
+      channel.send(LocalStateQuery.acquired());
+      return true;
+    }
+    channel.send(LocalStateQuery.failure(outcome.failureCode()));
+    return false;
+  }
+
   /** Serve queries until the client sends {@code MsgDone} or the channel closes. */
   public void run() {
     boolean acquired = false;
@@ -94,14 +117,8 @@ public final class LocalStateQueryServer {
       }
       try {
         switch (message) {
-          case LocalStateQueryMessage.Acquire ignored -> {
-            channel.send(LocalStateQuery.acquired());
-            acquired = true;
-          }
-          case LocalStateQueryMessage.ReAcquire ignored -> {
-            channel.send(LocalStateQuery.acquired());
-            acquired = true;
-          }
+          case LocalStateQueryMessage.Acquire a -> acquired = acquire(a.pointCbor());
+          case LocalStateQueryMessage.ReAcquire a -> acquired = acquire(a.pointCbor());
           case LocalStateQueryMessage.Query q -> {
             if (!acquired) {
               throw new ProtocolException("LocalStateQuery: Query before Acquire");
