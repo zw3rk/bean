@@ -364,20 +364,21 @@ final class MithrilSnapshotVerification {
    * refusal, with the command that fetches a complete layout, instead of one missing file per boot
    * attempt. It refuses nothing the checks after it would accept: each file is looked for in the
    * snapshot directory and up to three parents, which includes every place those checks read it
-   * from.
+   * from, and a symbolic link to a regular file counts as present (the digests binding reads
+   * through one; the other checks refuse one with their own message).
    */
   static void requireCompleteLayout(Path snapshotDir, Path vkeyOverride, String network) {
     java.util.List<String> missing = new java.util.ArrayList<>();
     for (java.util.Map.Entry<String, String> artifact : REQUIRED_ARTIFACTS) {
-      if (findUpwards(snapshotDir, artifact.getKey(), 3) == null) {
+      if (!presentUpwards(snapshotDir, artifact.getKey())) {
         missing.add(artifact.getKey() + " (" + artifact.getValue() + ")");
       }
     }
     if (vkeyOverride != null) {
-      if (!Files.isRegularFile(vkeyOverride, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+      if (!Files.isRegularFile(vkeyOverride)) {
         missing.add(vkeyOverride + " (the ancillary key named by --mithril-ancillary-vkey)");
       }
-    } else if (findUpwards(snapshotDir, DEFAULT_VKEY, 3) == null) {
+    } else if (!presentUpwards(snapshotDir, DEFAULT_VKEY)) {
       missing.add(DEFAULT_VKEY + " (the ancillary manifest's key)");
     }
     if (!missing.isEmpty()) {
@@ -389,6 +390,20 @@ final class MithrilSnapshotVerification {
               + ". "
               + fetchHint(network));
     }
+  }
+
+  /**
+   * Whether {@code name} is a regular file, links followed, in {@code start} or up to three
+   * ancestor directories: the range of {@link #findUpwards} with {@code maxUp = 3}.
+   */
+  private static boolean presentUpwards(Path start, String name) {
+    Path dir = start;
+    for (int up = 0; up <= 3 && dir != null; up++, dir = dir.getParent()) {
+      if (Files.isRegularFile(dir.resolve(name))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

@@ -168,6 +168,22 @@ final class Regression_f4_strict_snapshot_refusal_is_actionable {
   }
 
   @Test
+  void aDigestsListReachedThroughALinkIsNotRefusedAsMissing(@TempDir Path dir) throws Exception {
+    // The digests binding reads the file through a symbolic link; the completeness check before it
+    // must not call such a file missing, or STRICT would refuse a layout it accepted before.
+    Path ledger = MithrilTestLayout.write(dir.resolve("db"));
+    Path digests = dir.resolve("db/cardano-database-digests.json");
+    Path shared = Files.move(digests, dir.resolve("shared-digests.json"));
+    Files.createSymbolicLink(digests, shared);
+
+    var verified =
+        assertDoesNotThrow(
+            () -> MithrilSnapshotVerification.verify(ledger, null, VerificationPolicy.STRICT));
+
+    assertTrue(verified.authenticated());
+  }
+
+  @Test
   void warnOnlyStillLoadsAnIncompleteLayout(@TempDir Path dir) throws Exception {
     Path ledger = MithrilTestLayout.write(dir);
     Files.delete(dir.resolve("certificate-chain.json"));
