@@ -20,6 +20,7 @@ import static com.zw3rk.bean.ledger.conway.ScriptDataBuilder.*;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.plutus.uplc.UplcAst;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -920,30 +921,72 @@ public final class ScriptContextBuilder {
   }
 
   /**
-   * The committee quorum: a Plutus {@code Rational} = the tuple {@code Constr 0 [I num, I den]}.
+   * The committee quorum: a Plutus {@code Rational} = the tuple {@code Constr 0 [I num, I den]}, in
+   * lowest terms. Upstream hands the script {@code transBoundedRational threshold} = {@code
+   * PV3.fromHaskellRatio . unboundRational} (cardano-ledger {@code a8202cd7f3} {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:710}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/TxInfo.hs:118-119}; the same lines at {@code
+   * cardano-ledger-conway-1.22.1.0}, {@code TxInfo.hs:675}), the ratio the decoder built as {@code
+   * n % d} ({@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Plain.hs:159-168}), which
+   * divides both terms by their greatest common divisor. bean keeps the written terms, so it
+   * reduces here: a quorum written {@code 2/4} reaches the script as {@code 1/2}.
    */
   public static byte[] committeeQuorum(Governance.UnitInterval q) {
-    return constr(0, List.of(iBig(q.numerator()), iBig(q.denominator())));
+    BigInteger gcd = q.numerator().gcd(q.denominator());
+    BigInteger num = gcd.signum() == 0 ? q.numerator() : q.numerator().divide(gcd);
+    BigInteger den = gcd.signum() == 0 ? q.denominator() : q.denominator().divide(gcd);
+    return constr(0, List.of(iBig(num), iBig(den)));
   }
 
+  /**
+   * The ledger's derived {@code Ord Credential}: {@code ScriptHashObj} before {@code KeyHashObj},
+   * then the hash (cardano-ledger {@code a8202cd7f3} {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:98-101}; {@code :92-95} at {@code
+   * cardano-ledger-conway-1.22.1.0}): the order of a {@code Set} or {@code Map} of credentials.
+   */
+  private static final Comparator<Credential> LEDGER_CREDENTIAL_ORDER =
+      Comparator.<Credential>comparingInt(c -> c.isScript() ? 0 : 1)
+          .thenComparing(Credential::hash, Arrays::compareUnsigned);
+
+  /**
+   * {@code Set.toList ccToRemove}: the removed cold credentials in {@link
+   * #LEDGER_CREDENTIAL_ORDER}, not in the order the transaction wrote them ({@code
+   * Conway/TxInfo.hs:708}; relays {@code :673}).
+   */
   private static List<byte[]> removedMembersList(List<Credential> removed) {
-    List<byte[]> out = new ArrayList<>(removed.size());
-    for (Credential c : removed) {
+    List<Credential> sorted = new ArrayList<>(removed);
+    sorted.sort(LEDGER_CREDENTIAL_ORDER);
+    List<byte[]> out = new ArrayList<>(sorted.size());
+    for (Credential c : sorted) {
       out.add(credential(c));
     }
     return out;
   }
 
+  /**
+   * {@code transMap … ccToAdd}: the added members in {@link #LEDGER_CREDENTIAL_ORDER} of their cold
+   * credential, the order of {@code Map.toList} ({@code Conway/TxInfo.hs:709, :726-728}; relays
+   * {@code :674, :691-693}).
+   */
   private static List<byte[][]> addedMembersMap(List<Governance.CommitteeMember> added) {
-    List<byte[][]> out = new ArrayList<>(added.size());
-    for (Governance.CommitteeMember m : added) {
+    List<Governance.CommitteeMember> sorted = new ArrayList<>(added);
+    sorted.sort(
+        Comparator.comparing(Governance.CommitteeMember::coldCredential, LEDGER_CREDENTIAL_ORDER));
+    List<byte[][]> out = new ArrayList<>(sorted.size());
+    for (Governance.CommitteeMember m : sorted) {
       out.add(new byte[][] {credential(m.coldCredential()), i(m.epoch())});
     }
     return out;
   }
 
   /**
-   * Plutus {@code Map Credential Lovelace} of treasury withdrawals (per-account, in wire order).
+   * Plutus {@code Map Credential Lovelace} of treasury withdrawals: {@code transMap
+   * transAccountAddress transCoinToLovelace withdrawals} ({@code Conway/TxInfo.hs:700-703}; relays
+   * {@code :665-668}), so in the order of the ledger's {@code Map AccountAddress Coin}: the derived
+   * {@code Ord AccountAddress} compares the network first ({@code Testnet < Mainnet}, the low
+   * nibble of the header, {@code libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:183-190},
+   * {@code BaseTypes.hs:885-888}), then the credential ({@link #LEDGER_CREDENTIAL_ORDER}); the key
+   * keeps only the credential ({@code Plutus/TxInfo.hs:157-158}).
    *
    * <p>The coin is emitted through its exact <em>unsigned</em> 64-bit magnitude: a {@code coin} is
    * a uint64 held in a signed {@code long}, so one ≥ 2^63 reads negative and {@code i(long)} would
@@ -952,8 +995,16 @@ public final class ScriptContextBuilder {
    */
   private static List<byte[][]> treasuryWithdrawalsMap(
       Governance.GovAction.TreasuryWithdrawals tw) {
-    List<byte[][]> out = new ArrayList<>(tw.rewardAccounts().size());
+    List<Integer> order = new ArrayList<>(tw.rewardAccounts().size());
     for (int k = 0; k < tw.rewardAccounts().size(); k++) {
+      order.add(k);
+    }
+    order.sort(
+        Comparator.<Integer>comparingInt(k -> tw.rewardAccounts().get(k)[0] & 0x0F)
+            .thenComparing(
+                k -> accountCredential(tw.rewardAccounts().get(k)), LEDGER_CREDENTIAL_ORDER));
+    List<byte[][]> out = new ArrayList<>(order.size());
+    for (int k : order) {
       out.add(
           new byte[][] {
             credential(accountCredential(tw.rewardAccounts().get(k))),
