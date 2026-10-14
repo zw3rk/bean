@@ -213,10 +213,11 @@ public final class CekMachine {
    * plutus 1.68.0.0 ({@code 0768946c}) as {@code toMachineParameters pv} ({@code Eval.hs:127-134}).
    *
    * <p>They reach the machine's one protocol-dependent decision, {@code case} on a builtin constant
-   * ({@link #handleReturn}). That decision is still keyed on the cost model's semantics variant,
-   * which agrees with the protocol version for every deployed cost model ({@link
-   * #caseOnConstantsAvailable}), so passing them changes no result; the rules 1.71 adds at protocol
-   * version 12 read them there.
+   * ({@link #handleReturn}). Whether it is available at all is still keyed on the cost model's
+   * semantics variant, which agrees with the protocol version for every deployed cost model ({@link
+   * #caseOnConstantsAvailable}). What they add is the {@code Data} arm that 1.71 installs at
+   * protocol version 12 for a Plutus Core 1.2.0 program ({@link #caseOnDataAvailable}); under every
+   * other combination they change no result.
    *
    * @param rules the plutus release whose rules apply
    * @param protocolMajor the protocol version {@code rules} reads its tables at, as {@link
@@ -339,7 +340,8 @@ public final class CekMachine {
    * As {@link #evaluateWithinBudget(UplcAst.Term, CostModel)}, under explicit machine {@code
    * parameters}: the plutus release, the protocol version it reads its tables at and the program's
    * Plutus Core version — the phase-2 path, which knows all three. The results are those of the
-   * two-argument form (see {@link MachineParameters}).
+   * two-argument form, except that {@code case} on a {@code Data} constant succeeds where plutus
+   * 1.71 allows it (see {@link MachineParameters}).
    *
    * @param term the UPLC term to evaluate (in de Bruijn form)
    * @param cost a fresh restricting-mode cost model carrying the declared {@code exUnits} ceiling
@@ -520,7 +522,8 @@ public final class CekMachine {
   /**
    * Handle a value being returned against the top-of-stack frame, under the machine {@code
    * parameters} ({@code null} when none were given). They reach the {@code case} on a builtin
-   * constant below, the decision upstream's caser makes from them ({@link MachineParameters}).
+   * constant below, the decision upstream's caser makes from them ({@link MachineParameters},
+   * {@link #caseOnDataAvailable}).
    */
   static CekState handleReturn(
       CekValue value,
@@ -628,13 +631,14 @@ public final class CekMachine {
             //   \pv -> if pv < vanRossemPV then unavailableCaserBuiltin (getMajorProtocolVersion pv)
             //                              else CaserBuiltin caseBuiltin
             // so below PV11 casing ANY builtin constant is an evaluation failure, even though V3
-            // may declare UPLC 1.1.0 from Chang (PV9).
+            // may declare UPLC 1.1.0 from Chang (PV9). A Data scrutinee is case-able only where
+            // plutus 1.71 installs the full caser (caseOnDataAvailable).
             if (!caseOnConstantsAvailable(costModel)) {
               yield new CekState.Error(
                   "'case' on values of built-in types is not supported in protocol version "
                       + "< 11 (vanRossem)");
             }
-            ConstCase cc = reflectConstForCase(c);
+            ConstCase cc = reflectConstForCase(c, caseOnDataAvailable(parameters));
             if (cc == null) {
               yield new CekState.Error(
                   "Case scrutinee must be a constructor, got: " + value.getClass().getSimpleName());
@@ -983,15 +987,68 @@ public final class CekMachine {
     };
   }
 
+  /** plutus {@code dijkstraPV} ({@code PlutusLedgerApi/Common/ProtocolVersions.hs:90-91}). */
+  private static final int DIJKSTRA_PV = 12;
+
+  /**
+   * Whether {@code case} on a {@code Data} constant is available: upstream's caser being the full
+   * {@code caseBuiltin} rather than {@code caseBuiltinNoData}. plutus 1.71.0.0 ({@code 261766ad})
+   * {@code PlutusLedgerApi/Common/Eval.hs:144-148}:
+   *
+   * <pre>
+   * defaultCaserBuiltinFor pv plcVersion
+   *   | pv &lt; vanRossemPV = unavailableCaserBuiltin $ getMajorProtocolVersion pv
+   *   | pv &lt; dijkstraPV || plcVersion &lt; plcVersion120 = CaserBuiltin caseBuiltinNoData
+   *   | otherwise = CaserBuiltin caseBuiltin
+   * </pre>
+   *
+   * so only under that release, at protocol version 12 or later, for a program that declares Plutus
+   * Core 1.2.0 or later. plutus 1.68.0.0 ({@code 0768946c}) has no Data arm in any row, and an
+   * evaluation without {@code parameters} (the bare conformance / diagnostics path, and every
+   * caller before the release reached the machine) keeps the caser without one.
+   */
+  private static boolean caseOnDataAvailable(MachineParameters parameters) {
+    return parameters != null
+        && parameters.rules() == PlutusRules.DIJKSTRA_1_71
+        && parameters.protocolMajor() >= DIJKSTRA_PV
+        && atLeast(parameters.programVersion(), UplcAst.Version.V1_2_0);
+  }
+
+  /** {@code version >= floor} in plutus's {@code Ord Version} (major, then minor, then patch). */
+  private static boolean atLeast(UplcAst.Version version, UplcAst.Version floor) {
+    if (version.major() != floor.major()) return version.major() > floor.major();
+    if (version.minor() != floor.minor()) return version.minor() > floor.minor();
+    return version.patch() >= floor.patch();
+  }
+
   private record ConstCase(java.math.BigInteger tag, List<CekValue> fields, int maxCtors) {}
 
   /**
    * Reflect a builtin constant as a constructor (UPLC 1.1.0 case-on-constants): Bool False/True →
    * tag 0/1; Unit → 0; Integer i → i (unbounded); a pair → tag 0 with [fst, snd]; a list → cons
-   * (tag 0, [head, tail]) or nil (tag 1). Other constant types are not case-able → {@code null}.
+   * (tag 0, [head, tail]) or nil (tag 1); when {@code dataAvailable}, a {@code Data.Constr} → its
+   * tag (unbounded) with one field, its arguments as a {@code (list data)}. Other constant types
+   * are not case-able → {@code null}.
    */
-  private static ConstCase reflectConstForCase(UplcAst.Const c) {
+  private static ConstCase reflectConstForCase(UplcAst.Const c, boolean dataAvailable) {
     return switch (c) {
+      // plutus 1.71.0.0 `caseBuiltinData` (PlutusCore/Default/Universe.hs:1035-1050): only
+      // `Data.Constr tag fields`, the branch applied to ONE argument, `someValueOf (DefaultUniList
+      // DefaultUniData) fields`; the range check 0 <= tag < #branches is the caller's (maxCtors -1,
+      // as for Integer). Any other Data shape is a HeadError ("Casing on data only supports
+      // Data.Constr values") -> null, an evaluation failure.
+      case UplcAst.Const.DataValue(var cbor) when dataAvailable -> {
+        if (Builtins.classifyData(cbor) != 1) { // 1 = Constr (BuiltinCbor.classifyData)
+          yield null;
+        }
+        UplcAst.Const.ProtoPair constr = Builtins.decodeCborConstr(cbor);
+        java.math.BigInteger tag = ((UplcAst.Const.IntegerValue) constr.fst()).value();
+        List<UplcAst.Const> args = ((UplcAst.Const.ProtoList) constr.snd()).elements();
+        yield new ConstCase(
+            tag,
+            List.of(new CekValue.Con(new UplcAst.Const.ProtoList(UplcAst.Type.DATA, args))),
+            -1);
+      }
       case UplcAst.Const.BoolValue(boolean b) ->
           new ConstCase(b ? java.math.BigInteger.ONE : java.math.BigInteger.ZERO, List.of(), 2);
       case UplcAst.Const.UnitValue() -> new ConstCase(java.math.BigInteger.ZERO, List.of(), 1);
