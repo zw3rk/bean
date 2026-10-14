@@ -17,7 +17,9 @@
 package com.zw3rk.bean.node.sync;
 
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
@@ -172,8 +174,14 @@ public final class PeerScoreboard<P> {
 
   /** All known peers, best score first. */
   public List<P> ranked() {
-    return board.keySet().stream()
-        .sorted(Comparator.comparingDouble(this::score).reversed())
+    // Score each peer ONCE and sort the snapshot: a live comparator re-reads stats that fetch
+    // workers replace mid-sort, which can break the comparator contract and throw.
+    Map<P, Double> snapshot = new LinkedHashMap<>();
+    for (P peer : board.keySet()) {
+      snapshot.put(peer, score(peer));
+    }
+    return snapshot.keySet().stream()
+        .sorted(Comparator.comparingDouble((P peer) -> snapshot.get(peer)).reversed())
         .toList();
   }
 
