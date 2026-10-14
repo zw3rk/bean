@@ -502,6 +502,14 @@ final class LedgerAccountingPreConwayState {
         .writeUInt(params.maxCollateralInputs());
   }
 
+  /**
+   * The Alonzo genesis parameters of a checkpoint. A21: the four execution-unit limits are 64-bit
+   * unsigned words ({@code ExUnits}, a {@code Natural} within {@code maxBound @Word64}: {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ExUnits.hs:120-130} at {@code a8202cd7f3};
+   * {@code :115-125} at {@code cardano-ledger-conway-1.22.1.0}), so every unsigned integer the
+   * encoder wrote is read back as its bit pattern; one at or above {@code 2^63} is not refused as
+   * negative.
+   */
   private static AlonzoGenesisParams readAlonzoParams(CborReader reader) {
     requireArray(reader, 11, "Alonzo genesis parameters");
     long coinsPerUtxoWord = requireNonNegative(reader.readUInt(), "coinsPerUtxoWord");
@@ -514,10 +522,10 @@ final class LedgerAccountingPreConwayState {
         costModels,
         priceMem,
         priceSteps,
-        requireNonNegative(reader.readUInt(), "maxTxExUnitsMem"),
-        requireNonNegative(reader.readUInt(), "maxTxExUnitsSteps"),
-        requireNonNegative(reader.readUInt(), "maxBlockExUnitsMem"),
-        requireNonNegative(reader.readUInt(), "maxBlockExUnitsSteps"),
+        reader.readUInt(),
+        reader.readUInt(),
+        reader.readUInt(),
+        reader.readUInt(),
         requireNonNegative(reader.readUInt(), "maxValueSize"),
         requireNonNegative(reader.readUInt(), "collateralPercentage"),
         requireNonNegative(reader.readUInt(), "maxCollateralInputs"));

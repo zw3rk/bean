@@ -56,8 +56,12 @@ public final class BlockPacker {
       return maxBlockBodySize > 0;
     }
 
+    /**
+     * A21: each execution-unit limit is a 64-bit unsigned word (one at or above {@code 2^63} is a
+     * negative {@code long}); zero means none.
+     */
     boolean hasExUnitLimit() {
-      return maxBlockExUnitsMem > 0 || maxBlockExUnitsSteps > 0;
+      return maxBlockExUnitsMem != 0 || maxBlockExUnitsSteps != 0;
     }
   }
 
@@ -105,9 +109,13 @@ public final class BlockPacker {
         continue;
       }
       ExUnits exUnits = declaredExUnits(tx);
-      long nextMem = Math.addExact(exUnitsMem, exUnits.mem);
-      long nextSteps = Math.addExact(exUnitsSteps, exUnits.steps);
-      if (exceedsExUnits(effective, nextMem, nextSteps)) {
+      long nextMem = exUnitsMem + exUnits.mem;
+      long nextSteps = exUnitsSteps + exUnits.steps;
+      // A21: units are summed as 64-bit unsigned words; a sum past 2^64 - 1 is past every limit.
+      if (exUnits.beyondWord
+          || Long.compareUnsigned(nextMem, exUnitsMem) < 0
+          || Long.compareUnsigned(nextSteps, exUnitsSteps) < 0
+          || exceedsExUnits(effective, nextMem, nextSteps)) {
         droppedForExUnits++;
         continue;
       }
@@ -146,7 +154,13 @@ public final class BlockPacker {
     }
 
     return new Packed<>(
-        selected, selectedRaw, bodySize, exUnitsMem, exUnitsSteps, droppedForSize, droppedForExUnits);
+        selected,
+        selectedRaw,
+        bodySize,
+        exUnitsMem,
+        exUnitsSteps,
+        droppedForSize,
+        droppedForExUnits);
   }
 
   private static long bodySize(List<RawTx> txs, long extraBodyBytes) {
@@ -166,24 +180,42 @@ public final class BlockPacker {
     return (long) tx.body().length + tx.witnessSet().length + auxiliary;
   }
 
+  /**
+   * Whether the block's units {@code mem} and {@code steps} pass a set limit, every value a 64-bit
+   * unsigned word (A21): the ledger compares a block's units with {@code maxBlockExUnits}
+   * point-wise as {@code Natural}s ({@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Bbody.hs:167-169}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ExUnits.hs:152-153} at {@code a8202cd7f3};
+   * {@code Bbody.hs:246-248}, {@code ExUnits.hs:146-147} at {@code
+   * cardano-ledger-conway-1.22.1.0}).
+   */
   private static boolean exceedsExUnits(Limits limits, long mem, long steps) {
     if (!limits.hasExUnitLimit()) {
       return false;
     }
-    return (limits.maxBlockExUnitsMem() > 0 && mem > limits.maxBlockExUnitsMem())
-        || (limits.maxBlockExUnitsSteps() > 0 && steps > limits.maxBlockExUnitsSteps());
+    return (limits.maxBlockExUnitsMem() != 0
+            && Long.compareUnsigned(mem, limits.maxBlockExUnitsMem()) > 0)
+        || (limits.maxBlockExUnitsSteps() != 0
+            && Long.compareUnsigned(steps, limits.maxBlockExUnitsSteps()) > 0);
   }
 
+  /** The units a transaction's redeemers declare, summed as 64-bit unsigned words. */
   private static ExUnits declaredExUnits(RawTx tx) {
     WitnessSet witnessSet = ConwayTx.decodeWitnessSet(tx.witnessSet());
     long mem = 0;
     long steps = 0;
+    boolean beyondWord = false;
     for (WitnessSet.Redeemer redeemer : witnessSet.redeemers()) {
-      mem = Math.addExact(mem, redeemer.exUnitsMem());
-      steps = Math.addExact(steps, redeemer.exUnitsSteps());
+      long nextMem = mem + redeemer.exUnitsMem();
+      long nextSteps = steps + redeemer.exUnitsSteps();
+      beyondWord |=
+          Long.compareUnsigned(nextMem, mem) < 0 || Long.compareUnsigned(nextSteps, steps) < 0;
+      mem = nextMem;
+      steps = nextSteps;
     }
-    return new ExUnits(mem, steps);
+    return new ExUnits(mem, steps, beyondWord);
   }
 
-  private record ExUnits(long mem, long steps) {}
+  /** Summed units; {@code beyondWord} when a sum passed {@code 2^64 - 1} and wrapped. */
+  private record ExUnits(long mem, long steps, boolean beyondWord) {}
 }

@@ -267,10 +267,10 @@ final class LedgerAccountingGenesisSeed {
         HardForkPParams.emptyCostModels(),
         ratioObject(obj(prices, "prMem")),
         ratioObject(obj(prices, "prSteps")),
-        longField(transactionUnits, "exUnitsMem"),
-        longField(transactionUnits, "exUnitsSteps"),
-        longField(blockUnits, "exUnitsMem"),
-        longField(blockUnits, "exUnitsSteps"),
+        word64Field(transactionUnits, "exUnitsMem"),
+        word64Field(transactionUnits, "exUnitsSteps"),
+        word64Field(blockUnits, "exUnitsMem"),
+        word64Field(blockUnits, "exUnitsSteps"),
         longField(genesis, "maxValueSize"),
         longField(genesis, "collateralPercentage"),
         longField(genesis, "maxCollateralInputs"));
@@ -1157,7 +1157,9 @@ final class LedgerAccountingGenesisSeed {
    * libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs:93-106, :148-150} at {@code a8202cd7f3}),
    * and aeson refuses a fraction for every one of them while reading {@code 2e6} as {@code
    * 2000000}. A spelling with a fraction is refused here too, and so is a whole number beyond the
-   * signed 64-bit integer the seed holds, as its plain spelling already is: neither is truncated.
+   * signed 64-bit integer the seed holds, in any spelling, by the name of its field (A21: the plain
+   * spelling used to stop the JSON reader instead): neither is truncated. The execution-unit limits
+   * are words of 64 bits read by {@link #word64Field}.
    */
   private static long longField(Map<String, Object> object, String key) {
     Number number = number(object, key);
@@ -1171,6 +1173,39 @@ final class LedgerAccountingGenesisSeed {
           "genesis: '" + key + "' must be a whole number within a signed 64-bit integer: " + number,
           inexact);
     }
+  }
+
+  /**
+   * An execution-unit limit of the Alonzo genesis, as the bit pattern of the 64-bit unsigned word
+   * it names: a limit at or above {@code 2^63} is a negative {@code long}, and every reader of it
+   * reads it unsigned (owner ruling 2026-10-14, "carry unsigned 64-bit").
+   *
+   * <p>A21: cardano-ledger reads {@code exUnitsMem} and {@code exUnitsSteps} as a {@code Natural}
+   * within {@code [minBound @Word64, maxBound @Word64]} ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ExUnits.hs:120-130} at {@code a8202cd7f3};
+   * {@code :115-125} at {@code cardano-ledger-conway-1.22.1.0}), and aeson's {@code Natural} reader
+   * refuses a fraction and a negative number ({@code parseIntegral}, {@code parseNatural}). A whole
+   * number in any spelling within that word is taken; anything else is refused with the name of the
+   * field. {@link #longField} capped these at a signed word and took a negative one.
+   */
+  private static long word64Field(Map<String, Object> object, String key) {
+    Number number = number(object, key);
+    BigInteger whole;
+    if (number instanceof Long signed) {
+      whole = BigInteger.valueOf(signed);
+    } else {
+      BigDecimal stripped = ((BigDecimal) number).stripTrailingZeros();
+      if (stripped.scale() > 0 || stripped.precision() - stripped.scale() > 20) {
+        throw new IllegalArgumentException(
+            "genesis: '" + key + "' must be a whole number within a 64-bit word: " + number);
+      }
+      whole = stripped.toBigIntegerExact();
+    }
+    if (whole.signum() < 0 || whole.compareTo(WORD64_MAX) > 0) {
+      throw new IllegalArgumentException(
+          "genesis: '" + key + "' must be a whole number within a 64-bit word: " + number);
+    }
+    return whole.longValue();
   }
 
   /**
@@ -1440,7 +1475,12 @@ final class LedgerAccountingGenesisSeed {
       }
       try {
         if (text.indexOf('.') < 0 && text.indexOf('e') < 0 && text.indexOf('E') < 0) {
-          return Long.parseLong(text);
+          try {
+            return Long.parseLong(text);
+          } catch (NumberFormatException beyondSignedWord) {
+            // A21: a whole number past a signed word is read exactly; the field's reader decides.
+            return new BigDecimal(text);
+          }
         }
         return new BigDecimal(text);
       } catch (NumberFormatException e) {
