@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.HeaderSlotBound;
 import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.consensus.VrfKeyBinding;
+import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -42,6 +43,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.LongFunction;
 
 /**
  * Praos block-header validation wired into the follow loop in <b>monitor mode</b> (CONS-1). For
@@ -153,7 +155,8 @@ public final class HeaderMonitor {
       long currentEpoch,
       long lastFoldedSlot,
       Map<String, Long> ocertCounters,
-      long maxProtocolMajor) {}
+      long maxProtocolMajor,
+      HeaderValidator.LeiosPredecessor leiosPredecessor) {}
 
   private record Checkpoint(LedgerPoint point, ValidationState state) {}
 
@@ -250,6 +253,20 @@ public final class HeaderMonitor {
   // K-OBSOLETE: the ENACTED protocol major of the ledger the followed headers extend, or null when
   // this network serves no enacted pparams (then there is no accept-side ObsoleteNode check).
   private java.util.function.LongSupplier enactedProtocolMajor;
+
+  // LF4 (rc-2026w41, step 6): the Leios parameters in force per epoch for the Leios header checks
+  // (HeaderValidator.leiosHeaderChecks); see setLeiosParams. Read only for a Dijkstra header under
+  // the rc-2026w41 rules.
+  private LongFunction<LeiosParams> leiosParams;
+
+  // The state the last folded header leaves for the Leios header checks of the next one
+  // (upstream's praosStateLastSlot + praosStateLeiosAnnouncement); part of every checkpoint, so a
+  // rollback or a candidate branch starts from the state at its anchor. UNKNOWN until the first
+  // fold.
+  private HeaderValidator.LeiosPredecessor leiosPredecessor =
+      HeaderValidator.LeiosPredecessor.UNKNOWN;
+
+  private long leiosHeaderViolations; // headers that failed a Leios header check (LF4)
 
   /**
    * Cap on tracked divergent header hashes — a healthy chain records none; bounds a pathological
@@ -508,11 +525,13 @@ public final class HeaderMonitor {
     this.liveDistribution = source.liveDistribution;
     this.enforce = source.enforce;
     this.enactedProtocolMajor = source.enactedProtocolMajor;
+    this.leiosParams = source.leiosParams;
     this.nonces = state.nonces();
     this.currentEpoch = state.currentEpoch();
     this.lastFoldedSlot = state.lastFoldedSlot();
     this.ocertCounters = new HashMap<>(state.ocertCounters());
     this.maxProtocolMajor = state.maxProtocolMajor();
+    this.leiosPredecessor = state.leiosPredecessor();
     this.nonceVerifyStateFile = null;
     this.nonceVerifySlot = -1L;
   }
@@ -564,6 +583,30 @@ public final class HeaderMonitor {
   /** The enacted protocol major the ObsoleteNode check reads, or -1 when unwired or unreadable. */
   long enactedProtocolMajor() {
     return enactedMajorOrUnknown(enactedProtocolMajor);
+  }
+
+  /**
+   * Wire the Leios parameters in force per epoch for the rc-2026w41 Leios header checks (LF4, w41
+   * step 6): {@code paramsForEpoch} answers for the epoch of a header's slot, as upstream's ledger
+   * view is forecast for the header's own slot. Production passes the governed schedule ({@code
+   * LeiosParamsSchedule::paramsFor}). Unwired, every Dijkstra header read under the rc-2026w41
+   * rules fails the checks ({@code PARAMETERS_UNKNOWN}); W35/W36 never read it.
+   */
+  void setLeiosParams(LongFunction<LeiosParams> paramsForEpoch) {
+    this.leiosParams = paramsForEpoch;
+  }
+
+  /** The Leios parameters in force at {@code slot}, or {@code null} when none can be had. */
+  private LeiosParams leiosParamsAt(long slot) {
+    LongFunction<LeiosParams> source = leiosParams;
+    if (source == null) {
+      return null;
+    }
+    try {
+      return source.apply(epochs.epochOf(slot));
+    } catch (RuntimeException unavailable) {
+      return null; // judged as unknown parameters: refused, never admitted unjudged
+    }
   }
 
   /**
@@ -708,6 +751,31 @@ public final class HeaderMonitor {
                 + enactedMajor
                 + " exceeds bean's supported "
                 + supportedProtocolMajor());
+      }
+    }
+
+    // LF4 (rc-2026w41, step 6): Praos2's Leios header checks — LeiosEbTooBig, then
+    // LeiosCertWithoutAnnouncement / LeiosCertTooYoung against the predecessor this monitor folded
+    // — before the KES and VRF checks, as upstream runs them (ouroboros-consensus 5cc95f4c
+    // PolyPraos.hs:608-615). Dijkstra headers under the rc-2026w41 rules only; every other header
+    // passes unjudged. Before the tick, so the enforce refusal has nothing to unwind. Monitor mode
+    // logs, flags and folds it (the block is adopted anyway); the verdict is false either way, so a
+    // candidate branch carrying such a header is refused (validateCandidate).
+    HeaderValidator.LeiosHeaderVerdict leios =
+        HeaderValidator.leiosHeaderChecks(header, leiosPredecessor, this::leiosParamsAt);
+    if (leios.refused()) {
+      leiosHeaderViolations++;
+      flagDivergentHeader(raw);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[hdrmon] DIVERGENCE (Leios header check %s): header at slot %d — %s (LF4)",
+              leios.failure().upstreamName(), slot, leios.detail()));
+      if (enforce) {
+        throw new HeaderValidationException(
+            slot,
+            raw,
+            "Leios header check " + leios.failure().upstreamName() + ": " + leios.detail());
       }
     }
 
@@ -1003,12 +1071,13 @@ public final class HeaderMonitor {
             epochs.firstSlotOf(currentEpoch + 1),
             randomnessStabilisationWindow);
     lastFoldedSlot = slot;
+    leiosPredecessor = leios.next(); // LF4: this header is the next one's predecessor
     recordCheckpoint(header);
     maybeVerifyNonces(slot);
     // Monitor posture controls whether a live follow throws; it must never change the verdict a
     // speculative branch receives. In particular, a valid crypto proof cannot mask a skipped or
     // replayed opcert counter while SinglePeerValidationWindow is deciding whether to adopt.
-    return ok && opcertValid;
+    return ok && opcertValid && !leios.refused();
   }
 
   /**
@@ -1111,7 +1180,12 @@ public final class HeaderMonitor {
 
   private ValidationState validationState() {
     return new ValidationState(
-        nonces, currentEpoch, lastFoldedSlot, Map.copyOf(ocertCounters), maxProtocolMajor);
+        nonces,
+        currentEpoch,
+        lastFoldedSlot,
+        Map.copyOf(ocertCounters),
+        maxProtocolMajor,
+        leiosPredecessor);
   }
 
   private void restoreValidationState(ValidationState state) {
@@ -1121,6 +1195,7 @@ public final class HeaderMonitor {
     ocertCounters.clear();
     ocertCounters.putAll(state.ocertCounters());
     maxProtocolMajor = state.maxProtocolMajor();
+    leiosPredecessor = state.leiosPredecessor();
   }
 
   private void recordCheckpoint(BlockHeader header) {
@@ -1303,6 +1378,14 @@ public final class HeaderMonitor {
   /** Operational-cert counter-rule violations logged so far (CONS-5; zero on a healthy chain). */
   public long ocertViolationCount() {
     return ocertViolations;
+  }
+
+  /**
+   * Headers that failed an rc-2026w41 Leios header check so far (LF4; zero on a healthy chain, and
+   * always zero outside rc-2026w41).
+   */
+  public long leiosHeaderViolationCount() {
+    return leiosHeaderViolations;
   }
 
   /** The highest protocol major version seen on the followed chain (CONS-10; -1 before any). */

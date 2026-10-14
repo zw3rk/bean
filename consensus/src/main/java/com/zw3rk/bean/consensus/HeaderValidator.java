@@ -18,6 +18,7 @@ package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
@@ -30,6 +31,7 @@ import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Optional;
+import java.util.function.LongFunction;
 
 /**
  * Praos block-header validation — the verify side that pairs with {@link BlockForge}. Given a
@@ -55,6 +57,10 @@ import java.util.Optional;
  * to say "no entry": a pool can be in the distribution with a stake of zero, and the leader value
  * is not what refuses an absent issuer. (Placed with the Praos pieces; a consensus module is the
  * eventual home.)
+ *
+ * <p>The rc-2026w41 Leios header checks ({@link #leiosHeaderChecks}) are a separate entry point:
+ * they read the predecessor's state, which only a caller that applies headers in chain order keeps,
+ * so the follow-path validators run them before calling {@link #verify}.
  */
 public final class HeaderValidator {
 
@@ -526,5 +532,206 @@ public final class HeaderValidator {
   /** A slot with the high bit set (a {@code Word64} above 2^63-1) is malformed here. */
   private static Optional<PraosHeaderCodec.Header> accept(PraosHeaderCodec.Header h) {
     return h.slot() < 0 ? Optional.empty() : Optional.of(h);
+  }
+
+  // ──────────── rc-2026w41: the Leios header checks of Praos2 (LF4, w41 step 6) ────────────
+
+  /**
+   * What upstream's {@code Praos2} chain-dependent state keeps of the last applied header for the
+   * Leios header checks of the next one: that header's slot ({@code praosStateLastSlot}) and
+   * whether it announced an endorser block ({@code praosStateLeiosAnnouncement}). Every applied
+   * header replaces the announcement, and a header without one clears it (ouroboros-consensus
+   * {@code 5cc95f4c} {@code
+   * ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/PolyPraos.hs:657-660},
+   * {@code reupdateChainDepStatePolyPraos}). A Conway header leaves no announcement: crossing into
+   * Dijkstra starts the state with none ({@code Praos2.hs:189-200}, {@code translateChainDepState}
+   * sets {@code praosStateLeiosAnnouncement = Praos2HasLeios SNothing}).
+   *
+   * @param known {@code false} for a validator that has applied no header since it was seeded:
+   *     bean's seeds (a snapshot's {@code PraosState}, a nonce checkpoint) do not carry the
+   *     announcement, so the predecessor of the first header after a seed is not known, and the two
+   *     checks that read it are not judged for that one header (see {@link #leiosHeaderChecks})
+   * @param slot the last applied header's slot
+   * @param announced whether that header announced an endorser block
+   */
+  public record LeiosPredecessor(boolean known, long slot, boolean announced) {
+
+    /** The state of a validator that has applied no header since it was seeded. */
+    public static final LeiosPredecessor UNKNOWN = new LeiosPredecessor(false, -1L, false);
+
+    /** The state a header at {@code slot} leaves once applied. */
+    public static LeiosPredecessor after(long slot, boolean announced) {
+      return new LeiosPredecessor(true, slot, announced);
+    }
+  }
+
+  /** Why a header failed {@link #leiosHeaderChecks}: upstream's three, and two of bean's own. */
+  public enum LeiosHeaderFailure {
+    /** The header announces an endorser block larger than the protocol parameters allow. */
+    EB_TOO_BIG("LeiosEbTooBig"),
+    /** The header sets its cert bit, but its predecessor announced no endorser block. */
+    CERT_WITHOUT_ANNOUNCEMENT("LeiosCertWithoutAnnouncement"),
+    /** The header sets its cert bit too soon after its predecessor's announcement. */
+    CERT_TOO_YOUNG("LeiosCertTooYoung"),
+    /**
+     * bean's own: the Leios parameters in force at the header's slot are not known to this
+     * validator (no source wired), so the header cannot be judged. It is refused, never admitted
+     * unjudged.
+     */
+    PARAMETERS_UNKNOWN("bean: no Leios parameters for the header's slot"),
+    /** bean's own: the bytes are not an rc-2026w41 Dijkstra header. */
+    MALFORMED("bean: not an rc-2026w41 Dijkstra header");
+
+    private final String upstreamName;
+
+    LeiosHeaderFailure(String upstreamName) {
+      this.upstreamName = upstreamName;
+    }
+
+    /** The upstream constructor name of {@code PolyPraosValidationErr}, or bean's description. */
+    public String upstreamName() {
+      return upstreamName;
+    }
+  }
+
+  /**
+   * The verdict of {@link #leiosHeaderChecks} on one header.
+   *
+   * @param failure why the header is refused, or {@code null} when it passed (or was not judged)
+   * @param detail the numbers behind a refusal, empty otherwise
+   * @param next the state this header leaves for its successor once applied
+   */
+  public record LeiosHeaderVerdict(
+      LeiosHeaderFailure failure, String detail, LeiosPredecessor next) {
+
+    /** Whether the header is refused. */
+    public boolean refused() {
+      return failure != null;
+    }
+  }
+
+  /**
+   * The Leios header checks of {@code rc-2026w41}, which upstream runs in {@code
+   * updateChainDepState} before the KES and VRF checks, for {@code Praos2} (Dijkstra) headers only
+   * (ouroboros-consensus {@code 5cc95f4c} {@code
+   * ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/PolyPraos.hs:608-615}).
+   * A caller runs them before the cryptographic chain, as upstream does. In upstream's order:
+   *
+   * <ol>
+   *   <li>{@code LeiosEbTooBig} ({@code leiosContextFreeHeaderChecks}, {@code :684-703}): the
+   *       header announces an endorser block whose size is strictly above {@code
+   *       maxEndorserBlockReferencesSize} of the ledger view forecast for the header's own slot
+   *       ({@code Praos2.hs:153-154}); equal is allowed.
+   *   <li>{@code LeiosCertWithoutAnnouncement} ({@code leiosHeaderChecks}, {@code :741-762}): the
+   *       cert bit is set and the predecessor's state holds no announcement, or is at Origin.
+   *   <li>{@code LeiosCertTooYoung} ({@code :743-757}): the cert bit is set and the header's slot
+   *       is below {@code minCertificationSlot} of the predecessor's slot, {@code announcingSlot +
+   *       ceil((3·announcement + vote + diffusion) / slotLength)} in milliseconds ({@code
+   *       ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Leios/Types.hs:292-310}),
+   *       which is {@link LeiosParams#minCertificationGap()} after it; equal is allowed.
+   * </ol>
+   *
+   * <p>So a block may certify only its direct parent's announcement, and only that many slots
+   * later. The checks run for a Dijkstra header read under {@link PraosHeaderCodec.Rules#W41} (the
+   * armed rc-2026w41 generation); every other header (Conway, which runs {@code Praos}, and every
+   * header under the w35/w36 rules, whose consensus {@code cbd10033} has the checks only as a TODO,
+   * {@code Protocol/Praos.hs:527-536}) passes unjudged and asks for no parameter. Conway leaves no
+   * announcement in the state.
+   *
+   * <p>Two refusals are bean's own: parameters that are not known for the header's slot ({@code
+   * paramsAtSlot} answers {@code null}) refuse the header rather than admit it unjudged, and bytes
+   * that are not an rc-2026w41 Dijkstra header are refused. A predecessor that is not {@link
+   * LeiosPredecessor#known() known} (the first header after a seed) leaves the cert bit unjudged:
+   * bean's seeds do not carry the announcement.
+   *
+   * @param header the header to judge
+   * @param predecessor the state the last applied header left ({@link LeiosPredecessor})
+   * @param paramsAtSlot the Leios parameters in force at a slot, or {@code null} when unknown
+   */
+  public static LeiosHeaderVerdict leiosHeaderChecks(
+      BlockHeader header, LeiosPredecessor predecessor, LongFunction<LeiosParams> paramsAtSlot) {
+    if (!leiosHeaderChecksApply(header)) {
+      return new LeiosHeaderVerdict(null, "", leiosPredecessorAfter(header));
+    }
+    PraosHeaderCodec.Header h;
+    try {
+      h =
+          PraosHeaderCodec.read(
+              reader(header.rawHeader()), BlockHeader.DIJKSTRA_ERA, PraosHeaderCodec.Rules.W41);
+    } catch (CborException e) {
+      return new LeiosHeaderVerdict(
+          LeiosHeaderFailure.MALFORMED,
+          String.valueOf(e.getMessage()),
+          LeiosPredecessor.after(header.slot(), false));
+    }
+    boolean announces = h.announcedHash() != null;
+    LeiosPredecessor next = LeiosPredecessor.after(h.slot(), announces);
+    LeiosParams params = paramsAtSlot == null ? null : paramsAtSlot.apply(h.slot());
+    if (params == null) {
+      return new LeiosHeaderVerdict(
+          LeiosHeaderFailure.PARAMETERS_UNKNOWN,
+          "no Leios parameters are known for slot " + h.slot(),
+          next);
+    }
+    // 1. LeiosEbTooBig: `when (announced > maxEbBodySize)`.
+    if (announces && h.announcedSize() > params.sizeEb()) {
+      return new LeiosHeaderVerdict(
+          LeiosHeaderFailure.EB_TOO_BIG,
+          "announced size "
+              + h.announcedSize()
+              + " > maxEndorserBlockReferencesSize "
+              + params.sizeEb(),
+          next);
+    }
+    if (!h.leiosCertified() || !predecessor.known()) {
+      return new LeiosHeaderVerdict(null, "", next);
+    }
+    // 2. LeiosCertWithoutAnnouncement: the predecessor announced nothing (Origin is the same).
+    if (!predecessor.announced()) {
+      return new LeiosHeaderVerdict(
+          LeiosHeaderFailure.CERT_WITHOUT_ANNOUNCEMENT,
+          "the predecessor at slot " + predecessor.slot() + " announced no endorser block",
+          next);
+    }
+    // 3. LeiosCertTooYoung: `when (slot < earliestAllowed)`.
+    long gap = params.minCertificationGap();
+    long earliest =
+        predecessor.slot() > Long.MAX_VALUE - gap ? Long.MAX_VALUE : predecessor.slot() + gap;
+    if (h.slot() < earliest) {
+      return new LeiosHeaderVerdict(
+          LeiosHeaderFailure.CERT_TOO_YOUNG,
+          "announcing slot "
+              + predecessor.slot()
+              + ", header slot "
+              + h.slot()
+              + ", earliest certifying slot "
+              + earliest,
+          next);
+    }
+    return new LeiosHeaderVerdict(null, "", next);
+  }
+
+  /**
+   * The state {@code header} leaves for its successor once applied, without judging it: for a
+   * trusted header (a fast-forward over the stored chain). Outside the rc-2026w41 Dijkstra headers
+   * the announcement is never read, and the state says none.
+   */
+  public static LeiosPredecessor leiosPredecessorAfter(BlockHeader header) {
+    if (!leiosHeaderChecksApply(header)) {
+      return LeiosPredecessor.after(header.slot(), false);
+    }
+    try {
+      PraosHeaderCodec.Header h =
+          PraosHeaderCodec.read(
+              reader(header.rawHeader()), BlockHeader.DIJKSTRA_ERA, PraosHeaderCodec.Rules.W41);
+      return LeiosPredecessor.after(h.slot(), h.announcedHash() != null);
+    } catch (CborException e) {
+      return LeiosPredecessor.after(header.slot(), false);
+    }
+  }
+
+  /** Whether the Leios header checks judge {@code header}: Dijkstra, under the w41 rules. */
+  private static boolean leiosHeaderChecksApply(BlockHeader header) {
+    return header.isDijkstra() && PraosHeaderCodec.rules() == PraosHeaderCodec.Rules.W41;
   }
 }

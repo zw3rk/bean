@@ -128,7 +128,12 @@ public record LeiosParams(
    * ouroboros-consensus/src/ouroboros-consensus/LeiosDemoTypes.hs:2145-2159}). The two differ
    * whenever a period is not a whole number of slots, and the gap is the one that decides whether a
    * certifying block is accepted, so it is derived the upstream way rather than from {@link
-   * #reservationTtl()}.
+   * #reservationTtl()}. rc-2026w41 ({@code 5cc95f4c}) keeps the formula ({@code
+   * certificationGapOfPeriods}, {@code LeiosDemoTypes.hs:2658-2676}) and makes it a header check:
+   * {@code LeiosCertTooYoung} refuses a certifying header below {@code minCertificationSlot} = the
+   * announcing slot plus this gap, the equal slot accepted ({@code
+   * ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Leios/Types.hs:292-310}; bean:
+   * {@code HeaderValidator.leiosHeaderChecks}).
    *
    * <p>{@code sizeRb} has no Leios-genesis key: the maximum ranking-block body is the Shelley
    * genesis {@code maxBlockBodySize}, which the caller supplies. {@code sigmaC} is left at

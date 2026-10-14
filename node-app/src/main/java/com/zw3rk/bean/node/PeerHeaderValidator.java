@@ -22,6 +22,7 @@ import com.zw3rk.bean.consensus.HeaderSlotBound;
 import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.consensus.LeaderElection;
 import com.zw3rk.bean.consensus.VrfKeyBinding;
+import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.Nonce;
@@ -44,6 +45,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongFunction;
 
 /**
  * A <b>per-candidate, rollback-able, enforce-mode</b> Praos header validator — the verifier each
@@ -168,7 +170,8 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       long prevEpoch,
       String issuerHex,
       boolean hadPrevCounter,
-      long prevCounter) {}
+      long prevCounter,
+      HeaderValidator.LeiosPredecessor prevLeios) {}
 
   private static final System.Logger LOG = System.getLogger(PeerHeaderValidator.class.getName());
 
@@ -335,6 +338,40 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     this.enactedProtocolMajor = source;
   }
 
+  // LF4 (rc-2026w41, step 6): the Leios parameters in force per epoch, for the Leios header checks
+  // (HeaderValidator.leiosHeaderChecks). Unwired (null) under rc-2026w41 refuses every Dijkstra
+  // header (PARAMETERS_UNKNOWN), so a boot that forgets the wiring cannot admit headers unjudged.
+  // Read only for a Dijkstra header under the rc-2026w41 rules; W35/W36 never read it.
+  private LongFunction<LeiosParams> leiosParams;
+
+  // The state the last applied header leaves for the Leios header checks of the next one
+  // (upstream's praosStateLastSlot + praosStateLeiosAnnouncement). UNKNOWN until this validator
+  // applies (or fast-forwards through) a header; restored on rollback from the undo journal.
+  private HeaderValidator.LeiosPredecessor leiosPredecessor =
+      HeaderValidator.LeiosPredecessor.UNKNOWN;
+
+  /**
+   * Wire the Leios parameters in force per epoch (LF4, w41 step 6): {@code paramsForEpoch} answers
+   * for the epoch of a header's slot, as upstream's ledger view is forecast for the header's own
+   * slot. Production passes the governed schedule ({@code LeiosParamsSchedule::paramsFor}).
+   */
+  public void setLeiosParams(LongFunction<LeiosParams> paramsForEpoch) {
+    this.leiosParams = paramsForEpoch;
+  }
+
+  /** The Leios parameters in force at {@code slot}, or {@code null} when none can be had. */
+  private LeiosParams leiosParamsAt(long slot) {
+    LongFunction<LeiosParams> source = leiosParams;
+    if (source == null) {
+      return null;
+    }
+    try {
+      return source.apply(epochs.epochOf(slot));
+    } catch (RuntimeException unavailable) {
+      return null; // judged as unknown parameters: refused, never admitted unjudged
+    }
+  }
+
   /** The undo journal's depth in headers (k for a production validator, KGP-RESIDUE). */
   int maxHistory() {
     return maxHistory;
@@ -481,6 +518,10 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       }
       tickTo(epochs.epochOf(h.slot()));
       opcertCounters.put(HEX.formatHex(h.issuerVkeyHash()), h.opcertCounter());
+      if (h.slot() > lastFoldedSlot) {
+        // LF4: the trusted header is the predecessor of the next one (folded only once, as η).
+        leiosPredecessor = HeaderValidator.leiosPredecessorAfter(h);
+      }
       foldBlock(h);
     }
   }
@@ -523,6 +564,34 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
                     + " (K-OBSOLETE)",
                 enactedMajor, HeaderMonitor.supportedProtocolMajor(), slot));
       }
+      return false;
+    }
+
+    // LF4 (rc-2026w41, step 6): Praos2's Leios header checks — LeiosEbTooBig, then
+    // LeiosCertWithoutAnnouncement / LeiosCertTooYoung against the predecessor this validator
+    // applied — before the KES and VRF checks, as upstream runs them (ouroboros-consensus 5cc95f4c
+    // PolyPraos.hs:608-615). Dijkstra headers under the rc-2026w41 rules only; every other header
+    // passes unjudged. Before the tick, so a refusal has nothing to undo. A re-delivered header
+    // (at or before the last folded slot, see foldBlock) is not this state's successor: its
+    // predecessor is not known here, and it leaves the state as it is.
+    boolean redelivered = slot <= lastFoldedSlot;
+    HeaderValidator.LeiosHeaderVerdict leios =
+        HeaderValidator.leiosHeaderChecks(
+            header,
+            redelivered ? HeaderValidator.LeiosPredecessor.UNKNOWN : leiosPredecessor,
+            this::leiosParamsAt);
+    if (leios.refused()) {
+      violations.record(
+          new ProtocolViolation(
+              "issuer:" + issuerHex,
+              ProtocolViolationType.HEADER_CRYPTO,
+              "header slot "
+                  + slot
+                  + " failed the Leios header check "
+                  + leios.failure().upstreamName()
+                  + " ("
+                  + leios.detail()
+                  + ")"));
       return false;
     }
 
@@ -690,7 +759,18 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // Admit: advance the opcert counter, fold the block into the nonce, and record the undo step.
     opcertCounters.put(issuerHex, counter);
     foldBlock(header);
-    steps.addLast(new Step(slot, prevNonces, prevEpoch, issuerHex, m != null, m == null ? 0L : m));
+    steps.addLast(
+        new Step(
+            slot,
+            prevNonces,
+            prevEpoch,
+            issuerHex,
+            m != null,
+            m == null ? 0L : m,
+            leiosPredecessor));
+    if (!redelivered) {
+      leiosPredecessor = leios.next();
+    }
     while (steps.size() > maxHistory) {
       steps.removeFirst(); // drop the oldest
       // BEAN-AR-20260818-15: remember that we dropped, because the comment this replaces ("reorgs
@@ -863,6 +943,7 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       Step s = steps.removeLast();
       nonces = s.prevNonces();
       currentEpoch = s.prevEpoch();
+      leiosPredecessor = s.prevLeios();
       if (s.hadPrevCounter()) {
         opcertCounters.put(s.issuerHex(), s.prevCounter());
       } else {
