@@ -1012,7 +1012,8 @@ final class ProducerWiring {
       // below — and withhold any child whose parent fell past the budget (M-FORGEDEP).
       // Recheck immediately before packing. The list above may have been copied before the rebuild.
       int major = protocolMajor.getAsInt();
-      Mempool.ForgeValidationState parentState = mempool.forgeValidationState();
+      // X45: for this slot, so a declared treasury is judged in the block's own epoch.
+      Mempool.ForgeValidationState parentState = mempool.forgeValidationState(slot);
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
         capturedEbOverflow.set(List.of());
         submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
