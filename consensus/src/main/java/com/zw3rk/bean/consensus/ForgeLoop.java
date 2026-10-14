@@ -830,16 +830,15 @@ public final class ForgeLoop {
 
   /**
    * The live per-forge verdict: whether the next Dijkstra forge emits the 12-field Leios {@code
-   * header_body}. In {@link LeiosHeaderMode#AUTO} this reads the detector verdict; {@code
-   * V1}/{@code V2} force it. Read once per Dijkstra forge (a volatile read of the mode + a supplier
-   * call), so a mid-run auto-switch or an override takes effect on the very next forged block.
+   * header_body}. Up to w36, {@link LeiosHeaderMode#AUTO} reads the detector verdict and {@code
+   * V1}/{@code V2} force it; under rc-2026w41 the era decides (always 12) and {@code V1} throws
+   * ({@link LeiosHeaderMode#dijkstraForgeIsTwelveFields}). Read once per Dijkstra forge (a volatile
+   * read of the mode + a supplier call), so a mid-run auto-switch or an override takes effect on
+   * the very next forged block.
    */
   private boolean forgeLeiosHeaderV2() {
-    return switch (leiosHeaderMode) {
-      case V1 -> false;
-      case V2 -> true;
-      case AUTO -> leiosHeaderAutoVerdict.getAsBoolean();
-    };
+    return leiosHeaderMode.dijkstraForgeIsTwelveFields(
+        leiosPrototype.get(), leiosHeaderAutoVerdict);
   }
 
   /**

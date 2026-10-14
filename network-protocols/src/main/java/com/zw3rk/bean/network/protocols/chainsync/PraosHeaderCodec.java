@@ -62,9 +62,9 @@ import com.zw3rk.bean.network.protocols.era.Era;
  * </ul>
  *
  * <p><b>Conway</b> is the ledger's {@code Praos.Header}: {@code header} a record of 2, {@code
- * header_body} a record of exactly 10 ({@code decodeRecordNamed}, {@code :204-226}); a definite
- * 12-field body is also read, because the Leios node decodes its Conway-era headers with the
- * consensus type below, which takes 10 or 12 (not narrowed here, see the task ruling R5).
+ * header_body} a record of exactly 10 ({@code decodeRecordNamed}, {@code :204-226}); up to w36 a
+ * definite 12-field body is also read, because the Leios node decodes its Conway-era headers with
+ * the consensus type below, which takes 10 or 12 (not narrowed here, see the task ruling R5).
  * <b>Dijkstra</b> is the header type the Leios testnet node runs, ouroboros-consensus {@code
  * 7db3f7c0} {@code Protocol/Praos/Header.hs:249-298}: {@code header_body} is a <em>definite</em>
  * array of 10 or 12 ({@code decodeListLen}); the outer header is {@code RecD}, which takes {@code
@@ -78,15 +78,75 @@ import com.zw3rk.bean.network.protocols.era.Era;
  * <p>The KES signature is checked upstream over the canonical re-encoding of the decoded body
  * ({@code getSignableRepresentation = serialize'}, {@code :115-119}); {@link Header#canonicalBody}
  * is that encoding.
+ *
+ * <p><b>Leios generation rc-2026w41 ({@link Rules#W41}).</b> The rules above are those of every
+ * Conway header and of the w35/w36 Leios node. Under {@code rc-2026w41} (ouroboros-consensus {@code
+ * 5cc95f4c}, cardano-ledger {@code 505fa722}) each era has its own header type ({@code
+ * Shelley/HFEras.hs:81-85} at {@code 5cc95f4c}): Conway is the ledger's {@code Praos.Header} alone
+ * (a {@code header_body} of exactly 10, the 12-field form is no longer read), and Dijkstra is the
+ * ledger's {@code Leios.Header} ({@code libs/cardano-protocol/src/Cardano/Protocol/Leios/
+ * BlockHeader.hs:308-344} at {@code 505fa722}): the header and its body are {@code
+ * decodeRecordNamed} records of exactly 2 and 12 (definite, or indefinite with exactly that many
+ * items); field 10 is {@code BlockHeaderVersionInfo}, a record of two {@code Word32} with no {@code
+ * MaxVersion} bound ({@code Cardano/Ledger/Block.hs:147-166}); field 12 is {@code
+ * EbReferencesAnnouncement}, a record of a {@code SafeHash} (a byte string of exactly 32 bytes,
+ * chunked accepted at version 12) and a {@code Word32} ({@code Block.hs:168-189}, {@code
+ * DecCBOR.hs:555-561}); and the KES signature covers the body's original bytes as received ({@code
+ * getSignableRepresentation = originalBytes}, {@code Leios/BlockHeader.hs:164-165}), reported by
+ * {@link Header#signedOverReceivedBody}.
  */
 public final class PraosHeaderCodec {
 
   private PraosHeaderCodec() {}
 
   /**
+   * Which Leios generation's header rules a read applies. The wire does not say which one it is
+   * (the w41 Dijkstra header bytes equal the w36 ones, {@code reports/leios-w41-delta.md} §3.1), so
+   * the rules follow the generation the node armed ({@link #useRules}).
+   */
+  public enum Rules {
+    /**
+     * Every header bean has read so far: every Conway header (the public networks), and the
+     * Dijkstra headers of the w35 and w36 Leios node (ouroboros-consensus {@code 7db3f7c0}). The
+     * default of every process.
+     */
+    UP_TO_W36,
+
+    /**
+     * {@code rc-2026w41}: Conway headers of exactly 10 fields; Dijkstra headers are the ledger's
+     * {@code Leios.Header} (see the class note).
+     */
+    W41
+  }
+
+  /**
+   * The rules {@link #read(CborReader, int)} applies. One process-wide value, like {@link
+   * Era#dijkstraEnabled()}: every header reader of the process (ChainSync, BlockFetch, the
+   * validating gate, the Leios sinks) reads through this codec, so no reader can be missed. The
+   * node's boot sets it from the armed Leios generation; a tool or test that never boots keeps
+   * {@link Rules#UP_TO_W36}.
+   */
+  private static volatile Rules rules = Rules.UP_TO_W36;
+
+  /** Set the header rules of this process; set once by the node's boot (see {@link #rules()}). */
+  public static void useRules(Rules newRules) {
+    if (newRules == null) {
+      throw new IllegalArgumentException("the header rules must not be null");
+    }
+    rules = newRules;
+  }
+
+  /** The header rules of this process: {@link Rules#UP_TO_W36} until the boot sets them. */
+  public static Rules rules() {
+    return rules;
+  }
+
+  /**
    * The highest protocol major a header may carry: upstream's {@code MaxVersion} ({@code
    * Cardano/Ledger/BaseTypes/Version.hs:63}, 13 at both bean pins, cardano-ledger {@code
-   * a8202cd7f3} and {@code d93c6546}). It moves with the pin.
+   * a8202cd7f3} and {@code d93c6546}, and at {@code 505fa722}). It moves with the pin. A Dijkstra
+   * header read under {@link Rules#W41} carries {@code BlockHeaderVersionInfo} instead, which has
+   * no such bound.
    */
   public static final int MAX_PROTOCOL_MAJOR = 13;
 
@@ -111,6 +171,10 @@ public final class PraosHeaderCodec {
    * @param announcedHash the announced EB hash, or {@code null} (nil, or a 10-field body)
    * @param announcedSize the announced EB size; meaningful when {@code announcedHash != null}
    * @param announcementRaw the verbatim {@code [hash, size]} item, or {@code null}
+   * @param signedOverReceivedBody whether the KES signature covers {@link #bodyBytes} as received
+   *     and nothing else: a Dijkstra header read under {@link Rules#W41} ({@code Leios.Header},
+   *     {@code getSignableRepresentation = originalBytes}). Otherwise upstream signs the canonical
+   *     re-encoding, {@link #canonicalBody}.
    */
   public record Header(
       byte[] headerBytes,
@@ -135,7 +199,8 @@ public final class PraosHeaderCodec {
       byte[] announcedHash,
       long announcedSize,
       byte[] announcementRaw,
-      byte[] kesSignature) {
+      byte[] kesSignature,
+      boolean signedOverReceivedBody) {
 
     /**
      * The canonical re-encoding of the header body: definite arrays, minimal integer heads,
@@ -178,33 +243,60 @@ public final class PraosHeaderCodec {
   }
 
   /**
-   * Read one header at the cursor of {@code source}, advancing it past the header.
+   * Read one header at the cursor of {@code source} under this process's {@linkplain #rules()
+   * rules}, advancing it past the header.
    *
    * @param eraIndex {@link BlockHeader#CONWAY_ERA} or {@link BlockHeader#DIJKSTRA_ERA}
    * @throws CborException on any byte sequence the Haskell decoder refuses
    */
   public static Header read(CborReader source, int eraIndex) {
+    return read(source, eraIndex, rules);
+  }
+
+  /**
+   * Read one header at the cursor of {@code source} under the given generation's {@code
+   * headerRules}, advancing it past the header.
+   *
+   * @param eraIndex {@link BlockHeader#CONWAY_ERA} or {@link BlockHeader#DIJKSTRA_ERA}
+   * @throws CborException on any byte sequence the Haskell decoder of that generation refuses
+   */
+  public static Header read(CborReader source, int eraIndex, Rules headerRules) {
     boolean dijkstra = eraIndex == Era.DIJKSTRA.telescopeIndex();
+    boolean w41 = headerRules == Rules.W41;
+    // Under w41 a Dijkstra header is the ledger's Leios.Header (Leios/BlockHeader.hs:308-344 at
+    // 505fa722), not the w36 consensus header type.
+    boolean leiosHeader = dijkstra && w41;
     int v = decoderVersion(eraIndex);
     StrictCborReader s = new StrictCborReader(source);
     long headerStart = source.position();
 
     // The outer header.
     boolean headerIndefinite = false;
-    if (dijkstra) {
+    if (dijkstra && !w41) {
       long n = source.readArrayHeader();
       if (n != 2 && !(n < 0 && source.tryReadBreak())) {
         throw new CborException("header must be [header_body, body_signature]");
       }
     } else {
-      headerIndefinite = s.readRecordHeader(2);
+      headerIndefinite = s.readRecordHeader(2); // decodeRecordNamed "HeaderRaw" (const 2)
     }
 
     long bodyStart = source.position();
     boolean bodyIndefinite = false;
     boolean twelve = false;
     long bodyFields = source.readArrayHeader();
-    if (bodyFields < 0) {
+    if (w41) {
+      // decodeRecordNamed "HeaderBody": const 10 for Praos.Header (Conway), const 12 for
+      // Leios.Header (Dijkstra). Definite with exactly that count, or indefinite and then exactly
+      // that many items before the break (readRecordEnd below).
+      int expected = dijkstra ? LEIOS_FIELDS : PRAOS_FIELDS;
+      if (bodyFields >= 0 && bodyFields != expected) {
+        throw new CborException(
+            "header_body must have " + expected + " fields under rc-2026w41, got " + bodyFields);
+      }
+      bodyIndefinite = bodyFields < 0;
+      twelve = dijkstra;
+    } else if (bodyFields < 0) {
       // decodeRecordNamed's indefinite form, with exactly 10 items then the break. The consensus
       // decoder of the Leios node is definite-only ("TODO: support indef length lists").
       if (dijkstra) {
@@ -259,9 +351,11 @@ public final class PraosHeaderCodec {
     byte[] sigma = s.readFixedBytes(Ed25519.SIGNATURE_SIZE, v, "ocert sigma");
     s.readRecordEnd(ocertIndefinite);
 
+    // protocol_version, or under w41 in Dijkstra header_version_info: two Word32, and only the
+    // ProtVer major is a Version bounded by MaxVersion.
     boolean versionIndefinite = s.readRecordHeader(2);
     long major = s.readUInt32Exact();
-    if (major > MAX_PROTOCOL_MAJOR) {
+    if (!leiosHeader && major > MAX_PROTOCOL_MAJOR) {
       throw new CborException(
           "protocol major " + major + " is above the maximum version " + MAX_PROTOCOL_MAJOR);
     }
@@ -278,10 +372,19 @@ public final class PraosHeaderCodec {
         source.readNull();
       } else {
         long annStart = source.position();
-        s.readArrayHeaderExact(2); // enforceSize "EbAnnouncement" 2
-        // The hash is read with plain cborg decodeBytes: definite at every version, any length.
-        announcedHash = CborSegments.bytes(source.readByteStringDefinite());
-        announcedSize = s.readUInt32Exact();
+        if (leiosHeader) {
+          // decodeRecordNamed "EbReferencesAnnouncement" (const 2): a SafeHash, which is
+          // PackedBytes 32 over the versioned decodeBytes, and a Word32.
+          boolean annIndefinite = s.readRecordHeader(2);
+          announcedHash = s.readFixedBytes(HASH_SIZE, v, "eb_references_announcement hash");
+          announcedSize = s.readUInt32Exact();
+          s.readRecordEnd(annIndefinite);
+        } else {
+          s.readArrayHeaderExact(2); // enforceSize "EbAnnouncement" 2
+          // The hash is read with plain cborg decodeBytes: definite at every version, any length.
+          announcedHash = CborSegments.bytes(source.readByteStringDefinite());
+          announcedSize = s.readUInt32Exact();
+        }
         announcementRaw = source.copyBytes(annStart, source.position());
       }
     }
@@ -315,7 +418,8 @@ public final class PraosHeaderCodec {
         announcedHash,
         announcedSize,
         announcementRaw,
-        signature);
+        signature,
+        leiosHeader);
   }
 
   /**

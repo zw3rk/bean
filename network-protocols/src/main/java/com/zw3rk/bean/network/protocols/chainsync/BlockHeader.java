@@ -34,6 +34,12 @@ import java.util.Optional;
  * <p>Non-Conway eras (e.g. Byron near origin) are recognised by their index but not parsed — M1
  * only follows the Conway tip.
  *
+ * <p>{@link #protocolMajor} is header field 10's first number. For a Dijkstra header read under the
+ * rc-2026w41 rules ({@link PraosHeaderCodec.Rules#W41}) that field is {@code
+ * BlockHeaderVersionInfo}: the highest major the producer can fork into, any {@code Word32}, not
+ * the block's protocol version (cardano-ledger {@code 505fa722} {@code
+ * libs/cardano-ledger-core/src/Cardano/Ledger/Block.hs:147-166}).
+ *
  * <p><b>Mutability warning:</b> the {@code byte[]} accessors ({@link #prevHash}, {@link
  * #issuerVkeyHash}, {@link #vrfOutput}, {@link #bodyHash}, {@link #rawHeader}) return the record's
  * internal reference, not a copy. Do not mutate the returned arrays.

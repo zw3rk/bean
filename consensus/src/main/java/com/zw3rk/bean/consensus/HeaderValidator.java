@@ -400,10 +400,20 @@ public final class HeaderValidator {
    * accepted, while the canonical form removes the refusal of headers every upstream node accepts.
    * (Accepting the wire slice is wider than upstream; narrowing it waits for an oracle run against
    * a Haskell node.) For a canonical body the two are equal, and the signature is checked once.
+   *
+   * <p>A Dijkstra header read under rc-2026w41 ({@link
+   * PraosHeaderCodec.Header#signedOverReceivedBody}) is the ledger's {@code Leios.Header}, whose
+   * body is memoized and signed over its original bytes ({@code getSignableRepresentation =
+   * originalBytes}, cardano-ledger {@code 505fa722} {@code
+   * libs/cardano-protocol/src/Cardano/Protocol/Leios/BlockHeader.hs:164-165}): the wire slice is
+   * its only signable form, and the canonical re-encoding is not tried.
    */
   private static boolean kesSignatureValid(PraosHeaderCodec.Header d, int keyPeriod) {
     if (Sum6Kes.verify(d.hotVkey(), keyPeriod, d.bodyBytes(), d.kesSignature())) {
       return true;
+    }
+    if (d.signedOverReceivedBody()) {
+      return false;
     }
     byte[] canonical = d.canonicalBody();
     return !Arrays.equals(canonical, d.bodyBytes())

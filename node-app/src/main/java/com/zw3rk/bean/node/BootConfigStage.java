@@ -213,7 +213,15 @@ final class BootConfigStage {
                       dijkstraGenesis
                           .map(com.zw3rk.bean.node.genesis.DijkstraGenesis::prototype)
                           .orElse(LeiosPrototype.W35));
+      // LF4 (w41 batch 5): under rc-2026w41 the era decides the forged header shape, so an
+      // override that contradicts it stops the boot here; the codec then reads every header with
+      // the armed generation's rules.
+      cfg.leiosHeaderMode().requireConsistentWith(leiosPrototype);
       LeiosPrototype.arm(leiosPrototype);
+      com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.useRules(
+          leiosPrototype.atLeast(LeiosPrototype.W41)
+              ? com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.W41
+              : com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.UP_TO_W36);
       // D-POP: the tag-19 proof-of-possession check every LedgerValidator in this process runs —
       // mempool admission, block apply, forge retention, dry-run — and every
       // DijkstraLedgerValidator without its own. ledger-conway cannot depend on the BLS binding, so
