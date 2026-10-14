@@ -1003,17 +1003,39 @@ final class BootServices {
                 : "OFF (set -Dcardano.bean.chain-extension.enforce=true under enforce mode)"));
     LOG.log(
         System.Logger.Level.INFO,
-        " script-plan: "
-            + (ScriptPurposePlan.enforcementConfigured()
-                ? "ENFORCE (owner-gated script/reference/redeemer/datum checks)"
-                : "OFF (set -D"
-                    + ScriptPurposePlan.ENFORCE_PROPERTY
-                    + "=true only after settled-history clearance)"));
+        " script-plan: " + scriptPlanPosture(enforceValidation, blockValidator));
     // HE-B5: and the honest list of rules bean decodes but does not yet enforce.
     // F-DEFERRED: report the node's OWN posture, not a hand-maintained constant. The gov-state
     // and CertState wiring already ran (wireLedgerStateIntoMempool + requireGovState), so a rule
     // this node actually enforces no longer appears in its own honesty banner.
     DeferredRules.print(DeferredRules.Posture.observe(blockValidator));
+  }
+
+  /**
+   * E2: the banner's script-plan row, read from the wired block validator, never from the property
+   * alone. The plan refuses a followed block only under enforce mode with the validator's switch on
+   * (its default; {@code -Dcardano.bean.script-plan.enforce=false} is the kill-switch).
+   */
+  static String scriptPlanPosture(boolean enforceValidation, BlockValidator blockValidator) {
+    if (blockValidator == null) {
+      return "OFF (no block validator: followed blocks are not judged)";
+    }
+    if (enforceValidation && blockValidator.scriptPlanEnforce()) {
+      return "ENFORCE (a followed block missing a redeemer, datum or script is refused; -D"
+          + ScriptPurposePlan.ENFORCE_PROPERTY
+          + "=false only counts)";
+    }
+    String why =
+        enforceValidation
+            ? "-D" + ScriptPurposePlan.ENFORCE_PROPERTY + "=false"
+            : "monitor posture";
+    return ScriptPurposePlan.countConfigured()
+        ? "COUNT (" + why + ": a failure is counted, the block is adopted)"
+        : "OFF ("
+            + why
+            + " and -D"
+            + ScriptPurposePlan.COUNT_PROPERTY
+            + "=false: a failure is neither counted nor refused)";
   }
 
   static RelayHealthCheck.Endpoint relayHealthEndpoint(Relay relay) {

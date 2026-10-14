@@ -180,12 +180,18 @@ public final class BlockValidator {
   // followed block. The plan is where UTXOW's redeemer, datum and script completeness live
   // (hasExactSetOfRedeemers, missingRequiredDatums) and where the validity tag is compared with
   // the scripts' verdict; counted only, a block that spends a Plutus-locked output with no
-  // redeemer is adopted. OFF unless -Dcardano.bean.script-plan.enforce=true: this is the WS65
-  // owner gate (ScriptPurposePlan), held until the plan has been counted over settled history, so
-  // by default nothing is judged differently. The default of the block path is decided on this
-  // line and nowhere else; setScriptPlanEnforce is the explicit seam, forks inherit the value,
-  // and the general posture stays the outer gate (see openLeg).
-  private boolean scriptPlanEnforce = ScriptPurposePlan.enforcementConfigured();
+  // redeemer is adopted. ON unless -Dcardano.bean.script-plan.enforce=false, the kill-switch the
+  // mempool reads too: the owner's ruling of 2026-10-14 ("count first, then flip") after the plan
+  // counted no disagreement over mainnet epochs 644 to 661. The default of the block path is
+  // decided here and nowhere else; setScriptPlanEnforce is the explicit seam, forks inherit the
+  // value, and the general posture stays the outer gate (see openLeg).
+  private boolean scriptPlanEnforce = scriptPlanEnforceDefault();
+
+  /** {@link #scriptPlanEnforce}'s default: true unless the property is set to {@code false}. */
+  private static boolean scriptPlanEnforceDefault() {
+    String value = System.getProperty(ScriptPurposePlan.ENFORCE_PROPERTY);
+    return value == null || Boolean.parseBoolean(value);
+  }
 
   // HE-B1 flip: when the recurring enactment is APPLYING (the served govActionDeposit tracks the
   // network), the ProposalDepositIncorrect carve-out below is removed and the check is enforced
@@ -1618,11 +1624,11 @@ public final class BlockValidator {
     LedgerValidator validator =
         new LedgerValidator(view, rules.params(), networkId, govResolver, slotTime);
     validator.setBootstrapWitnessEnforce(bootstrapWitnessEnforce);
-    // E2: with the switch on, the script-purpose plan is a phase-1 rule of an enforcing leg, so a
-    // missing redeemer, datum or script, an unsatisfied native script and a validity tag the
-    // scripts contradict are divergences that reject. Only ever raised: with the switch off, or
-    // in monitor posture, the validator keeps its own default (counting, unless the owner
-    // property is set) and applies the transaction as the chain says.
+    // E2: with the switch on (the default), the script-purpose plan is a phase-1 rule of an
+    // enforcing leg, so a missing redeemer, datum or script, an unsatisfied native script and a
+    // validity tag the scripts contradict are divergences that reject. Only ever raised: with the
+    // switch off, or in monitor posture, the validator keeps its own default (counting, unless
+    // the property is set to true) and applies the transaction as the chain says.
     if (enforce && scriptPlanEnforce) {
       validator.setScriptPlanEnforce(true);
     }

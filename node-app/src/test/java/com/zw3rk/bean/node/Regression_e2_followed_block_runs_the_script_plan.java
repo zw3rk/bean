@@ -54,9 +54,9 @@ import org.junit.jupiter.api.Test;
  * <p>bean's block path builds the script-purpose plan, which is where these rules live, counts a
  * failure and applies the transaction: with no redeemer there is no script to run, so phase-2 finds
  * nothing to disagree with the validity tag about. {@link BlockValidator#setScriptPlanEnforce}
- * makes the plan a rule of an enforcing validator. Its default is the WS65 owner gate ({@link
- * ScriptPurposePlan#ENFORCE_PROPERTY}, off until the plan has been counted over settled history),
- * so every case here sets the switch itself.
+ * makes the plan a rule of an enforcing validator. It is on by default since the owner's ruling of
+ * 2026-10-14 ({@link ScriptPurposePlan#ENFORCE_PROPERTY} set to {@code false} is the kill-switch);
+ * every case here sets the switch itself.
  */
 final class Regression_e2_followed_block_runs_the_script_plan {
 
@@ -137,13 +137,14 @@ final class Regression_e2_followed_block_runs_the_script_plan {
   }
 
   /**
-   * The default is the owner's gate and nothing else: a validator nobody switched is on exactly
-   * when {@link ScriptPurposePlan#ENFORCE_PROPERTY} is set, which it is not in the shipped posture.
+   * The default is the owner's ruling and nothing else: a validator nobody switched is on unless
+   * {@link ScriptPurposePlan#ENFORCE_PROPERTY} is set to {@code false}, the kill-switch.
    */
   @Test
-  void theDefaultIsTheOwnerGate() {
+  void theDefaultIsOnUnlessTheKillSwitchIsSet() {
+    String killSwitch = System.getProperty(ScriptPurposePlan.ENFORCE_PROPERTY);
     assertEquals(
-        ScriptPurposePlan.enforcementConfigured(),
+        killSwitch == null || Boolean.parseBoolean(killSwitch),
         new BlockValidator(utxo(), null, -1, true).scriptPlanEnforce());
   }
 

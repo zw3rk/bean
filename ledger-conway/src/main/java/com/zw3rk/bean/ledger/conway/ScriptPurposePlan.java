@@ -40,12 +40,15 @@ import java.util.Set;
  *
  * <p>Building a plan is side-effect free; only {@link #enforce} changes acceptance. L-DISJ-ENABLE
  * (WS65, 2026-10-01, owner decision): {@link #ENFORCE_PROPERTY} is a kill-switch for {@link
- * Mempool}'s own admission/forge posture (default-on there — see that field); the follow/block path
- * ({@link LedgerValidator#followScriptPlan}) stays COUNT-ONLY, governed independently by {@link
- * #COUNT_PROPERTY} (also now default-on). {@link #enforcementConfigured()} below keeps its original
- * pure opt-in shape for every OTHER caller (the block path's own {@code scriptPlanEnforce} field,
- * {@code Phase2Validator}'s public overload, diagnostics/dry-run tools) — those must stay off until
- * their own soak evidence is in.
+ * Mempool}'s own admission/forge posture (default-on there — see that field). E2 (owner ruling
+ * 2026-10-14, after the count over mainnet epochs 644 to 661): it is the same kill-switch for the
+ * node's enforcing block validator ({@code BlockValidator.scriptPlanEnforce}, default-on), which
+ * raises the plan on the {@link LedgerValidator} of each leg it judges. A {@link LedgerValidator}
+ * nobody raised ({@link LedgerValidator#followScriptPlan}) stays COUNT-ONLY, governed independently
+ * by {@link #COUNT_PROPERTY} (also default-on). {@link #enforcementConfigured()} below keeps its
+ * original pure opt-in shape for every OTHER caller ({@link LedgerValidator}'s own {@code
+ * scriptPlanEnforce} field, {@code Phase2Validator}'s public overload, diagnostics/dry-run tools) —
+ * those must stay off until their own soak evidence is in.
  */
 public final class ScriptPurposePlan {
 
