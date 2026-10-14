@@ -271,8 +271,8 @@ class Regression_builtin_flat_tags {
             List.of(
                 new UplcAst.Const.IntegerValue(BigInteger.ONE),
                 new UplcAst.Const.IntegerValue(BigInteger.TWO)));
-    if (roundTripConst(array) instanceof UplcAst.Const.ProtoArray(var elems)) {
-      assertEquals(2, elems.size());
+    if (roundTripConst(array) instanceof UplcAst.Const.ProtoArray roundTripped) {
+      assertEquals(2, roundTripped.elements().size());
     } else {
       fail("array constant (DefaultUni tag 12) did not round-trip to a ProtoArray");
     }
