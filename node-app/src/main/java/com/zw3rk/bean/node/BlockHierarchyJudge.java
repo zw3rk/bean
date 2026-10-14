@@ -77,12 +77,13 @@ import java.util.Optional;
  * <p><b>A chain-invalid hierarchy</b> ({@code is_valid = false}) consumes the parent's collateral
  * only. It is judged by the same {@link DijkstraLedgerValidator#validate}, against a scratch
  * account overlay so that it drains nothing in the pass, and its collateral is judged whatever its
- * redeemers (see {@link #judge}). That validator has no is_valid parameter, so its ENTITIES rules
- * (the withdrawal amounts and accounts, the direct-deposit accounts) and the batch reference-script
- * cap, which LEDGER runs only for a valid transaction ({@code a8202cd7f3} {@code
- * Dijkstra/Rules/Ledger.hs:419-466}, ENTITIES at {@code :431}; {@code d93c6546} alike), also bind
- * on that arm here. That is stricter than the network on the invalid arm, which the P8 report
- * lists.
+ * redeemers (see {@link #judge}). That validator reads the chain's is_valid for one rule only: from
+ * rc-2026w41 on, value conservation binds on the valid arm alone (cardano-ledger {@code 505fa722},
+ * {@code Dijkstra/Rules/Utxo.hs:369-387}; LF4). So its ENTITIES rules (the withdrawal amounts and
+ * accounts, the direct-deposit accounts) and the batch reference-script cap, which LEDGER runs only
+ * for a valid transaction ({@code a8202cd7f3} {@code Dijkstra/Rules/Ledger.hs:419-466}, ENTITIES at
+ * {@code :431}; {@code d93c6546} alike), also bind on that arm here. That is stricter than the
+ * network on the invalid arm, which the P8 report lists.
  */
 final class BlockHierarchyJudge {
 
@@ -217,7 +218,8 @@ final class BlockHierarchyJudge {
     }
     try {
       DijkstraTx.DecodedTransaction decoded = decode(bt);
-      validatorFor(bt.valid() && hierarchy != null).validate(decoded, slot);
+      // LF4: the chain's is_valid, which from rc-2026w41 on decides whether conservation binds.
+      validatorFor(bt.valid() && hierarchy != null).validate(decoded, slot, bt.valid());
       if (!bt.valid()) {
         // The invalid arm consumes the parent's collateral and creates its collateral return, so
         // the collateral is judged whatever the redeemers, as LedgerValidator#applyInvalid judges

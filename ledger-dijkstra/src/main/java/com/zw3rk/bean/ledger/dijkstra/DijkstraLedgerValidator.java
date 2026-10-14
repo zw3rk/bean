@@ -609,6 +609,25 @@ public final class DijkstraLedgerValidator {
    * #validate(DijkstraTx.DecodedTransaction)}.
    */
   public void validate(DijkstraTx.DecodedTransaction decoded, long slot) {
+    validate(decoded, slot, decoded.valid());
+  }
+
+  /**
+   * {@link #validate(DijkstraTx.DecodedTransaction, long)} for a transaction the chain marks {@code
+   * phase2Valid} (a block transaction's {@code is_valid}).
+   *
+   * <p>LF4 (rc-2026w41 step 7b): cardano-ledger {@code 505fa722} judges both value-conservation
+   * checks of UTXO, the aggregate and the legacy-mode one, only for a phase-2-valid transaction
+   * ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs:369-387}: {@code when (tx
+   * ^. isPhase2ValidTxL == Phase2Valid)}). The w36 line ({@code d93c6546}, {@code :360-378}), the
+   * pin ({@code a8202cd7f3}, {@code :402-423}) and the relays ({@code
+   * cardano-ledger-conway-1.22.1.0}, {@code :280-285}) judge them on both arms. So under {@link
+   * LeiosPrototype#W41} or later a chain-invalid hierarchy is not held to conservation, and every
+   * earlier generation is judged as before. The flag gates only the hierarchy's conservation: a
+   * single-level chain-invalid transaction is judged on {@link LedgerValidator}'s block path, whose
+   * invalid arm consumes the collateral alone.
+   */
+  public void validate(DijkstraTx.DecodedTransaction decoded, long slot, boolean phase2Valid) {
     DijkstraTransaction body = decoded.body();
     validateDirectDepositsAndIntervals(body);
     WitnessSet witnessSet = requireTypedWitnessSet(decoded);
@@ -674,7 +693,7 @@ public final class DijkstraLedgerValidator {
       return;
     }
 
-    validateWithSubTransactions(decoded, conway, witnessSet, slot);
+    validateWithSubTransactions(decoded, conway, witnessSet, slot, phase2Valid);
   }
 
   /**
@@ -844,7 +863,8 @@ public final class DijkstraLedgerValidator {
       DijkstraTx.DecodedTransaction decoded,
       Transaction parentConway,
       WitnessSet parentWits,
-      long slot) {
+      long slot,
+      boolean phase2Valid) {
     DijkstraTransaction parent = decoded.body();
     List<SubTransaction> subs = parent.subTransactionsDecoded().orElseThrow();
 
@@ -1058,11 +1078,15 @@ public final class DijkstraLedgerValidator {
     // by more than one level, else bean would accept-what-the-node-rejects.
     requireNoCrossLevelDoubleSpend(parentConway, subConways);
 
-    // Aggregate value conservation across the parent and every sub-transaction.
-    requireAggregateConservation(parentConway, subConways);
-    // Q6: in Plutus legacy mode the top transaction must also conserve on its own.
-    requireLegacyModeConservation(
-        parent.prototype(), parentConway, parentWits, parentResolved, subs, subConways);
+    // LF4: from rc-2026w41 on, both conservation checks bind on the phase-2-valid arm only
+    // (Rules/Utxo.hs:369-387 at 505fa722); every earlier generation judges them on both arms.
+    if (phase2Valid || !parent.prototype().atLeast(LeiosPrototype.W41)) {
+      // Aggregate value conservation across the parent and every sub-transaction.
+      requireAggregateConservation(parentConway, subConways);
+      // Q6: in Plutus legacy mode the top transaction must also conserve on its own.
+      requireLegacyModeConservation(
+          parent.prototype(), parentConway, parentWits, parentResolved, subs, subConways);
+    }
     // Q22: every level's direct deposits pay into accounts registered after its certificates.
     requireDirectDepositAccounts(parentConway, subConways);
     // X42: the refusal conwayLevels makes of a w35 sub level's certificates or governance, made
@@ -1452,7 +1476,7 @@ public final class DijkstraLedgerValidator {
       List<SubTransaction> subs,
       List<Transaction> subConways) {
     // w41 (cardano-ledger 505fa722, Rules/Utxo.hs:369-387): both conservation checks run only for a
-    // phase-2-valid transaction. Key that on the generation when LeiosPrototype gains W41.
+    // phase-2-valid transaction; the caller gates that (validateWithSubTransactions, LF4).
     if (!prototype.atLeast(LeiosPrototype.W36)
         || !LedgerValidator.plutusLegacyMode(
             parentConway, parentWits, parentResolved, providedScriptsOf(subs))) {
