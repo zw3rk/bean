@@ -32,23 +32,28 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * Recognition of the two Dijkstra witness-set novelties the reused Conway witness decoder cannot
- * type (per the pinned CDDL @ {@link PinnedCddl#COMMIT}):
+ * Recognition of the Dijkstra witness-set novelties the reused Conway witness decoder cannot type
+ * (per the pinned CDDL @ {@link PinnedCddl#COMMIT}, and from rc-2026w41 @ {@link
+ * PinnedCddl#W41_COMMIT}):
  *
  * <ul>
  *   <li>the {@code script_require_guard} native-script arm {@code [6, credential]} — a 7th {@code
- *       native_script} variant Conway's {@code NativeScriptDecoder} rejects (it knows tags 0-5);
+ *       native_script} variant, which Conway's {@code NativeScriptDecoder} types from decoder
+ *       version 12 (T14) and still rejects below it;
  *   <li>the {@code guarding} redeemer ({@code redeemer_tag} 6) — a 7th redeemer purpose Conway's
- *       redeemer decoder rejects (it knows tags 0-5).
+ *       redeemer decoder rejects (it knows tags 0-5);
+ *   <li>from {@link LeiosPrototype#W41}, witness-set key 8 ({@code plutus_v4_script}) — a key
+ *       Conway's witness decoder rejects (it knows keys 0-7).
  * </ul>
  *
- * <p>Conway's witness decode <em>throws</em> on either, which {@link DijkstraTx#decodeTransaction}
- * already turns into an empty typed witness set (the verbatim bytes are always preserved). This
- * scanner lets the validator <em>recognise</em> which novelty is present — so the deferral is an
- * explicit, documented decision (full native guard-script evaluation against the body {@code
- * guards} set, and Plutus guard evaluation, are phase-2) rather than an opaque decode failure. The
- * scan is read-only: it inspects only the native-script tags (witness-set key 1) and the redeemer
- * tags (key 5), skipping every value it does not need.
+ * <p>When Conway's witness decode <em>throws</em> beside one of them, {@link
+ * DijkstraTx#decodeTransaction} turns that into an empty typed witness set (the verbatim bytes are
+ * always preserved). This scanner lets the validator <em>recognise</em> which novelty is present —
+ * so the deferral is an explicit, documented decision (full native guard-script evaluation against
+ * the body {@code guards} set, and Plutus guard evaluation, are phase-2) rather than an opaque
+ * decode failure. The scan is read-only: it inspects only the native-script tags (witness-set key
+ * 1), the redeemer tags (key 5) and, from W41, whether key 8 is present, skipping every value it
+ * does not need.
  *
  * <p><b>Plutus V4 — no witness-set key at the w36 CDDL.</b> At {@link PinnedCddl#COMMIT} the {@code
  * transaction_witness_set} carries the <em>same</em> keys as Conway (0-7: vkey, native, bootstrap,
@@ -63,15 +68,12 @@ import java.util.Set;
  * PinnedCddl#W41_COMMIT}, {@code dijkstra.cddl:871}) adds {@code ? 8 :
  * nonempty_set<plutus_v4_script>}, and that ledger makes PlutusV4 the era's highest language
  * ({@code eraMaxLanguage}, {@code Dijkstra/Scripts.hs:485}). Under {@link LeiosPrototype#W41}
- * {@link #requireFixedSizes(byte[], LeiosPrototype)} reads key 8 as that decoder does. The
+ * {@link #recognise(byte[], LeiosPrototype)} reports key 8 as {@link Novelty#PLUTUS_V4_SCRIPTS},
+ * which the validator defers to phase-2 like a guarding redeemer, and {@link
+ * #requireFixedSizes(byte[], LeiosPrototype)} reads key 8 as that decoder does. The
  * reference-script and auxiliary-data V4 readers are the same at both revisions ({@code
  * Alonzo/Scripts.hs}, {@code Alonzo/TxAuxData.hs}, {@code Babbage/TxOut.hs} have no diff between
  * {@code d93c6546} and {@code 505fa722}).
- *
- * <p>// CLAUDE: adapt on CDDL freeze — rc-2026w41 has added key 8. What remains is a {@code
- * PLUTUS_V4} novelty in {@link #recognise} (from W41 only) and its route to the same explicit
- * phase-2 deferral, in {@code DijkstraTx#typeWitnessSet} and {@code DijkstraLedgerValidator}. (V4
- * <em>evaluation</em> is M5/phase-2 regardless.)
  */
 public final class DijkstraWitnessSet {
 
@@ -84,7 +86,12 @@ public final class DijkstraWitnessSet {
     /** A {@code script_require_guard} native-script arm (tag 6) — a native guard obligation. */
     SCRIPT_REQUIRE_GUARD,
     /** A {@code guarding} redeemer (redeemer_tag 6) — a Plutus guard (phase-2). */
-    GUARDING_REDEEMER
+    GUARDING_REDEEMER,
+    /**
+     * Plutus V4 scripts in witness-set key 8, from {@link LeiosPrototype#W41} only — Plutus V4 is
+     * phase-2 (M5). Before W41 key 8 is an unknown key and is not recognised.
+     */
+    PLUTUS_V4_SCRIPTS
   }
 
   // The keys/tags are compared as `long`, exactly as `readUInt` returns them: a `(int)` narrowing
@@ -99,14 +106,27 @@ public final class DijkstraWitnessSet {
   private static final long REDEEMER_TAG_GUARDING = 6;
 
   /**
-   * Recognise the Dijkstra novelty (if any) in a raw witness set. Returns {@link
-   * Novelty#GUARDING_REDEEMER} when any redeemer carries tag 6 (checked first — a guarding redeemer
-   * implies Plutus, the stronger deferral), else {@link Novelty#SCRIPT_REQUIRE_GUARD} when any
-   * native script carries the {@code [6, credential]} arm, else {@link Novelty#NONE}. A malformed
-   * witness set is reported as {@link Novelty#NONE} (the reused Conway decode will reject it for
-   * the right reason); this scanner only classifies the Dijkstra extensions.
+   * Recognise the Dijkstra novelty (if any) in a raw witness set, under the process's {@link
+   * LeiosPrototype#active()} generation. See {@link #recognise(byte[], LeiosPrototype)}.
    */
   public static Novelty recognise(byte[] rawWitnessSet) {
+    return recognise(rawWitnessSet, LeiosPrototype.active());
+  }
+
+  /**
+   * Recognise the Dijkstra novelty (if any) in a raw witness set of the generation {@code
+   * prototype}. Returns {@link Novelty#GUARDING_REDEEMER} when any redeemer carries tag 6 (checked
+   * first — a guarding redeemer implies Plutus, the stronger deferral), else {@link
+   * Novelty#PLUTUS_V4_SCRIPTS} when the witness set has key 8 and {@code prototype} reads it
+   * ({@link #hasPlutusV4WitnessKey}; Plutus too), else {@link Novelty#SCRIPT_REQUIRE_GUARD} when
+   * any native script carries the {@code [6, credential]} arm, else {@link Novelty#NONE}. A
+   * malformed witness set is reported as {@link Novelty#NONE} (the reused Conway decode will reject
+   * it for the right reason); this scanner only classifies the Dijkstra extensions. Whether key 8
+   * itself is well formed is {@link #requireFixedSizes(byte[], LeiosPrototype)}'s question.
+   */
+  public static Novelty recognise(byte[] rawWitnessSet, LeiosPrototype prototype) {
+    boolean plutusV4Key = hasPlutusV4WitnessKey(prototype);
+    boolean plutusV4 = false;
     boolean requireGuard = false;
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(rawWitnessSet));
@@ -122,12 +142,18 @@ public final class DijkstraWitnessSet {
           if (scanRedeemers(r)) {
             return Novelty.GUARDING_REDEEMER; // Plutus guard — the stronger (phase-2) deferral
           }
+        } else if (key == KEY_PLUTUS_V4_SCRIPTS && plutusV4Key) {
+          plutusV4 = true;
+          r.skipValue(); // read by requireFixedSizes, not here
         } else {
           r.skipValue(); // any other witness key is irrelevant to recognition
         }
       }
     } catch (RuntimeException malformed) {
       return Novelty.NONE; // not our concern — the Conway decode reports the real error
+    }
+    if (plutusV4) {
+      return Novelty.PLUTUS_V4_SCRIPTS;
     }
     return requireGuard ? Novelty.SCRIPT_REQUIRE_GUARD : Novelty.NONE;
   }

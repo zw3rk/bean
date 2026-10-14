@@ -180,7 +180,7 @@ public record SubTransaction(
     // the upstream level-aware sparse decoder (Dijkstra/TxBody.hs @ PinnedCddl#COMMIT).
     DijkstraTransaction body = DijkstraTx.decodeBody(rawBody, true, prototype);
     return new SubTransaction(
-        body, typeWitnessSet(rawWitnessSet), rawBody, rawWitnessSet, rawAuxiliaryData);
+        body, typeWitnessSet(rawWitnessSet, prototype), rawBody, rawWitnessSet, rawAuxiliaryData);
   }
 
   /**
@@ -191,9 +191,11 @@ public record SubTransaction(
    * recognised novelty</em> is a genuinely malformed witness set and is re-thrown, not silently
    * turned into an empty typed witness set with a "Dijkstra novelty" deferral reason.)
    */
-  private static Optional<WitnessSet> typeWitnessSet(byte[] rawWitnessSet) {
+  private static Optional<WitnessSet> typeWitnessSet(
+      byte[] rawWitnessSet, LeiosPrototype prototype) {
     // One method for the top-level and the sub-transaction witness set: the list refusal, the
-    // rethrow of a bounded-field refusal and the fixed-size check before a deferral are shared.
-    return DijkstraTx.typeWitnessSet(rawWitnessSet);
+    // rethrow of a bounded-field refusal and the fixed-size check before a deferral are shared,
+    // under the generation the sub-transaction is decoded at.
+    return DijkstraTx.typeWitnessSet(rawWitnessSet, prototype);
   }
 }

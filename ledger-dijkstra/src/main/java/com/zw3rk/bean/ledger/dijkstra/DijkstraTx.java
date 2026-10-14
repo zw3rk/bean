@@ -168,7 +168,7 @@ public final class DijkstraTx {
     }
     return new DecodedTransaction(
         decodeBody(envelope.body(), prototype),
-        typeWitnessSet(envelope.witnessSet()),
+        typeWitnessSet(envelope.witnessSet(), prototype),
         envelope.body(),
         envelope.witnessSet(),
         envelope.auxiliaryData(),
@@ -221,8 +221,26 @@ public final class DijkstraTx {
    * and was later rejected with the misleading reason "unsupported witness-set construct", which
    * reads as a deferred feature rather than the decode error it is. The accept/reject verdict is
    * unchanged (both paths reject); only the diagnosis is now truthful.
+   *
+   * <p>Under the process's {@link LeiosPrototype#active()} generation; see {@link
+   * #typeWitnessSet(byte[], LeiosPrototype)}.
    */
   static Optional<WitnessSet> typeWitnessSet(byte[] rawWitnessSet) {
+    return typeWitnessSet(rawWitnessSet, LeiosPrototype.active());
+  }
+
+  /**
+   * {@link #typeWitnessSet(byte[])} for a transaction of the generation {@code prototype}. From
+   * {@link LeiosPrototype#W41} witness-set key 8, {@code plutus_v4_script}, is a field
+   * (cardano-ledger {@code 505fa722}, {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:664}) the Conway decoder cannot type: it
+   * is recognised ({@link DijkstraWitnessSet.Novelty#PLUTUS_V4_SCRIPTS}), read as that decoder
+   * reads it ({@link DijkstraWitnessSet#requireFixedSizes(byte[], LeiosPrototype)}), and deferred.
+   * Before W41 key 8 stays an unknown key and is refused, as at the pin {@code a8202cd7f3} and at
+   * {@code d93c6546} ({@code TxWits.hs:649-650}, {@code _ -> Nothing}) and at the relays' {@code
+   * cardano-ledger-conway-1.22.1.0} ({@code :652}, {@code invalidField}).
+   */
+  static Optional<WitnessSet> typeWitnessSet(byte[] rawWitnessSet, LeiosPrototype prototype) {
     // PV12 list refusal stays outside the novelty catch, so a list container is not deferred as a
     // guarding redeemer (a8202cd7f3, Alonzo/TxWits.hs:552-583). A malformed witness set throws;
     // CborException is not swallowed. Non-empty is ConwayTx.decodeRedeemers, which this calls next.
@@ -232,12 +250,13 @@ public final class DijkstraTx {
           ConwayTx.decodeWitnessSet(rawWitnessSet, TxEnvelope.DIJKSTRA_DECODER_VERSION));
     } catch (IllegalStateException | CborException malformedOrNovel) {
       if (malformedOrNovel instanceof TxFieldRefused
-          || DijkstraWitnessSet.recognise(rawWitnessSet) == DijkstraWitnessSet.Novelty.NONE) {
+          || DijkstraWitnessSet.recognise(rawWitnessSet, prototype)
+              == DijkstraWitnessSet.Novelty.NONE) {
         throw malformedOrNovel; // genuinely malformed — not a Dijkstra novelty
       }
       // The deferral must not hide a field the Haskell type bounds: a vkey, a signature or a key or
       // guard credential hash of the wrong size fails the decode, novelty or not.
-      DijkstraWitnessSet.requireFixedSizes(rawWitnessSet);
+      DijkstraWitnessSet.requireFixedSizes(rawWitnessSet, prototype);
       return Optional.empty(); // a recognised Dijkstra witness novelty (deferred by the validator)
     }
   }

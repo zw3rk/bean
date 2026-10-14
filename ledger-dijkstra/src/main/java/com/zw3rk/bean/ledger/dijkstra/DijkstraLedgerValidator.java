@@ -152,13 +152,15 @@ import java.util.Set;
  * 34, 36 and 37 remain at their defaults.
  *
  * <p>A Dijkstra witness-set novelty the reused Conway decoder cannot type — a {@code guarding}
- * redeemer (redeemer_tag 6) or, in a later CDDL, a Plutus V4 witness-set key — makes the typed
+ * redeemer (redeemer_tag 6) or, from rc-2026w41, the Plutus V4 witness-set key 8 — makes the typed
  * Conway witness decode {@link Optional#empty()}; this increment requires each level's typed
  * witness set to be present (a Conway-typed witness set, optionally carrying a {@code
- * script_require_guard} native arm), so such a transaction is deferred (full Plutus guard
- * evaluation is phase-2). At the pinned CDDL the {@code transaction_witness_set} has no V4 key
- * (keys 0-7, as Conway); a {@code plutus_v4_script} appears only in a reference / aux-data {@code
- * script}, both phase-1-deferred. CDDL pinned: {@link PinnedCddl#COMMIT}.
+ * script_require_guard} native arm), so such a transaction is deferred (full Plutus guard and
+ * Plutus V4 evaluation is phase-2). At the w36 CDDL the {@code transaction_witness_set} has no V4
+ * key (keys 0-7, as Conway); a {@code plutus_v4_script} appears only in a reference / aux-data
+ * {@code script}, both phase-1-deferred. The rc-2026w41 CDDL adds {@code ? 8 :
+ * nonempty_set<plutus_v4_script>}. CDDL pinned: {@link PinnedCddl#COMMIT}; for {@link
+ * LeiosPrototype#W41}, {@link PinnedCddl#W41_COMMIT}.
  */
 public final class DijkstraLedgerValidator {
 
@@ -1998,10 +2000,11 @@ public final class DijkstraLedgerValidator {
       return typed.get();
     }
     String reason =
-        switch (DijkstraWitnessSet.recognise(sub.rawWitnessSet())) {
+        switch (DijkstraWitnessSet.recognise(sub.rawWitnessSet(), sub.body().prototype())) {
           case SCRIPT_REQUIRE_GUARD ->
               "script_require_guard native arm (guard-script satisfaction is deferred)";
           case GUARDING_REDEEMER -> "guarding redeemer (Plutus guard — phase-2/M5)";
+          case PLUTUS_V4_SCRIPTS -> "Plutus V4 witness scripts, key 8 (Plutus V4 — phase-2/M5)";
           case NONE -> "unsupported witness-set construct";
         };
     throw new ValidationException(
@@ -2358,10 +2361,11 @@ public final class DijkstraLedgerValidator {
       return typed.get();
     }
     String reason =
-        switch (DijkstraWitnessSet.recognise(decoded.rawWitnessSet())) {
+        switch (DijkstraWitnessSet.recognise(decoded.rawWitnessSet(), decoded.body().prototype())) {
           case SCRIPT_REQUIRE_GUARD ->
               "script_require_guard native arm (guard-script satisfaction is deferred)";
           case GUARDING_REDEEMER -> "guarding redeemer (Plutus guard — phase-2/M5)";
+          case PLUTUS_V4_SCRIPTS -> "Plutus V4 witness scripts, key 8 (Plutus V4 — phase-2/M5)";
           case NONE -> "unsupported witness-set construct";
         };
     throw new ValidationException(
