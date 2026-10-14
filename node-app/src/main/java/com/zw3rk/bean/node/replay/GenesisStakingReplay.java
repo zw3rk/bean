@@ -201,6 +201,33 @@ public final class GenesisStakingReplay {
   private long rewardEpochLength;
   private long rewardMaxSupply; // 0 = reward-bearing tick disabled
 
+  // The reward parameters across the eras (N28). The reward update applied at the boundary out of
+  // epoch e is computed under the parameters of epoch e - 1 (upstream's prevPParams), so the five
+  // values seeded from the Shelley genesis have to follow the chain:
+  //   - an adopted pre-Conway update sets nOpt/a0/rho/tau/d (keys 8-12) from its effect epoch on.
+  //     rho, tau, a0 and nOpt are staged in the ledger for that epoch (stageRewardParams, which
+  //     keeps the ledger's d); d is kept here by the epoch it is in force from and handed to the
+  //     ledger before each reward update (decentralisationRewarding).
+  //   - from the first Babbage-or-later epoch on there is no d: it is 0.
+  // chainRewardParams is the seed with every adopted update overlaid: the full set that
+  // stageRewardParams takes. null = the reward tick is disabled. decentralisationFrom holds one
+  // entry per adopted change of d plus the seed's (at Long.MIN_VALUE), so it is bounded by the
+  // chain's own updates.
+  private RewardParams chainRewardParams;
+  private final NavigableMap<Long, Ratio> decentralisationFrom = new TreeMap<>();
+
+  /**
+   * The epoch of the first block of the Babbage era or a later one that this replay folded, or
+   * {@code Long.MAX_VALUE} until one is seen. Read off the block, like {@link #conwayFirstEpoch}.
+   */
+  private long babbageFirstEpoch = Long.MAX_VALUE;
+
+  /**
+   * Whether {@link #updateQuorum} is known, so a block's pre-Conway update proposals can be
+   * tallied: set by the self-contained seed and by {@link #enableRewards(ShelleyGenesis, Pots)}.
+   */
+  private boolean updateQuorumKnown;
+
   public GenesisStakingReplay(
       LedgerState ledgerState, GovernanceTracker governance, EpochSchedule epochs) {
     this.ledgerState = ledgerState;
@@ -225,8 +252,9 @@ public final class GenesisStakingReplay {
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
     // BEAN-AR-20260818-30: observe the era BEFORE crossing the boundary. advanceEpochTo is what
     // drains the pending pre-Conway updates, so learning "this is a Conway block" afterwards is too
-    // late — the update the hard fork should have dropped has already been applied.
-    observeConwayTransition(point, rawBlock);
+    // late — the update the hard fork should have dropped has already been applied. N28: the same
+    // holds for Babbage, whose first epoch is where the reward tick stops reading a d.
+    observeEraTransitions(point, rawBlock);
     advanceEpochTo(point.slot(), crossingBlockIsDijkstra(point, rawBlock));
     MultiEraStakingReplay.applyBlock(ledgerState, rawBlock, committeeAuthSink());
     governance.applyBlock(point, rawBlock);
@@ -234,10 +262,10 @@ public final class GenesisStakingReplay {
     // Fold pre-Conway pparam updates only while still pre-Conway (the `update` field is gone from
     // Conway on). Gating on the epoch avoids the extra block decode foldPreConwayUpdates does on
     // every Conway+ block — which otherwise ~doubles the (Conway-heavy) replay's decode cost.
-    // The gate is the ERA (observeConwayTransition ran above, so a Conway block has already set
+    // The gate is the ERA (observeEraTransitions ran above, so a Conway block has already set
     // conwayFirstEpoch), not the arming epoch: a replay armed from the first boundary
     // (bootstrapEpoch -1, firstRatifyEpoch 0) must still record every pre-Conway update.
-    if (seedState != null && epochs != null && conwayFirstEpoch == Long.MAX_VALUE) {
+    if (updateQuorumKnown && epochs != null && conwayFirstEpoch == Long.MAX_VALUE) {
       foldPreConwayUpdates(rawBlock);
     }
   }
@@ -247,7 +275,8 @@ public final class GenesisStakingReplay {
    * <b>effect</b> in (the genesis-key → proposed-pparam-update map, merged across the blocks that
    * share an effective epoch). The genesis-quorum winner is applied at that epoch's boundary
    * ({@link #advanceEpochTo}). A no-op for Conway+ blocks (which carry no {@code update} field —
-   * governance replaced it) and when the recurring enactment is not armed.
+   * governance replaced it) and while the genesis quorum is not known: neither the self-contained
+   * seed nor {@link #enableRewards(ShelleyGenesis, Pots)} armed it.
    *
    * <p><b>Effective epoch = {@code voteEpoch + 1}, in both submission windows.</b> The update's
    * {@code epoch} field is the epoch the proposal <em>votes in</em>, not the epoch it takes effect
@@ -263,8 +292,8 @@ public final class GenesisStakingReplay {
    * the proposal waits, not in when it lands.
    */
   private void foldPreConwayUpdates(byte[] rawBlock) {
-    if (seedState == null) {
-      return; // recurring enactment not armed (no self-contained seed to refine)
+    if (!updateQuorumKnown) {
+      return; // no genesis quorum to tally with: no seed to refine, no reward parameters to follow
     }
     SegwitBlock block = SegwitBlock.decode(rawBlock);
     if (block.blockArm() >= 7) {
@@ -489,6 +518,10 @@ public final class GenesisStakingReplay {
         // Reward-bearing tick: compute the epoch's reward update from the pre-tick state (go
         // snapshot + nesBprev + pots), then tick — applying it and freezing the new mark with the
         // credited rewards. computeRewardUpdate returns empty before the pots/params are seeded.
+        if (chainRewardParams != null) {
+          // N28: the d this update is computed under, in place of the genesis d for ever.
+          ledgerState.setDecentralisation(decentralisationRewarding(ledgerState.currentEpoch()));
+        }
         RewardsCalculator.Result update =
             ledgerState
                 .computeRewardUpdate(rewardSlotCoeffInverse, rewardEpochLength, rewardMaxSupply)
@@ -548,22 +581,86 @@ public final class GenesisStakingReplay {
     }
   }
 
-  private void observeConwayTransition(LedgerPoint point, byte[] rawBlock) {
+  private void observeEraTransitions(LedgerPoint point, byte[] rawBlock) {
     if (conwayFirstEpoch != Long.MAX_VALUE || epochs == null) {
-      return;
+      return; // Conway seen: Babbage, which precedes it, was recorded no later than then
     }
     try {
       com.zw3rk.bean.network.protocols.era.Era era =
           com.zw3rk.bean.consensus.SegwitBlock.decode(rawBlock).era().orElse(null);
-      if (era != null
+      if (era == null) {
+        return;
+      }
+      // N28: the first Babbage-or-later epoch, from which the reward tick has no d to read. A
+      // network that starts in Conway records both forks on its first block.
+      if (babbageFirstEpoch == Long.MAX_VALUE
           && era.protocolMajorLow()
-              >= com.zw3rk.bean.network.protocols.era.Era.CONWAY.protocolMajorLow()) {
+              >= com.zw3rk.bean.network.protocols.era.Era.BABBAGE.protocolMajorLow()) {
+        babbageFirstEpoch = epochs.epochOf(point.slot());
+      }
+      if (era.protocolMajorLow()
+          >= com.zw3rk.bean.network.protocols.era.Era.CONWAY.protocolMajorLow()) {
         conwayFirstEpoch = epochs.epochOf(point.slot());
       }
     } catch (RuntimeException undecodable) {
-      // Not a reason to fail the replay: leaving conwayFirstEpoch unset simply keeps the previous
+      // Not a reason to fail the replay: leaving the fork epochs unset simply keeps the previous
       // behaviour for this block rather than guessing a fork epoch.
     }
+  }
+
+  /**
+   * The decentralisation parameter {@code d} of the reward update computed while {@code
+   * operatingEpoch} is the current epoch, the one applied at the boundary out of it (N28).
+   *
+   * <p>That update reads the <em>previous</em> protocol parameters, those of {@code operatingEpoch
+   * - 1} (cardano-ledger {@code a8202cd7f3}, {@code Shelley/LedgerState/PulsingReward.hs:120-138}:
+   * {@code pr = es ^. prevPParamsEpochStateL}, {@code d = unboundRational (pr ^. ppDG)}; a boundary
+   * sets them with {@code prevPParamsEpochStateL .~ pp}, {@code Shelley/Rules/Epoch.hs:182-183}).
+   * So it is the {@code d} in force during {@code operatingEpoch - 1}: the seed's, or the one the
+   * latest pre-Conway update adopted at or before that epoch set (key 12, {@code
+   * Shelley/PParams.hs:462}).
+   *
+   * <p>In a Babbage or later epoch it is 0, whatever the Alonzo value was: Babbage's parameters
+   * have no {@code d} ({@code ppDG = to (const minBound)}, {@code Babbage/PParams.hs:199}, the same
+   * in Conway and Dijkstra), and the hard fork translates the previous parameters with the current
+   * ones ({@code Babbage/Translation.hs:161-162}). The boundary of the hard fork itself is not such
+   * an epoch's: its update was computed in the last epoch of the old era and is carried over
+   * ({@code nesRu = nesRu nes}, {@code Babbage/Translation.hs:56}).
+   *
+   * <p>The same in {@code cardano-ledger-conway-1.22.1.0}: {@code PulsingReward.hs:120-138}, {@code
+   * Epoch.hs:183-184}, {@code Shelley/PParams.hs:446}, {@code Babbage/PParams.hs:198}, {@code
+   * Babbage/Translation.hs:158-159, :56}.
+   */
+  private Ratio decentralisationRewarding(long operatingEpoch) {
+    if (operatingEpoch >= babbageFirstEpoch) {
+      return Ratio.ZERO;
+    }
+    return decentralisationFrom.floorEntry(operatingEpoch - 1).getValue();
+  }
+
+  /**
+   * Put the reward-formula half of a pre-Conway update adopted for {@code epochInForce} in force
+   * (N28): {@code nOpt}, {@code a0}, {@code rho}, {@code tau} and {@code d}, update keys 8 to 12
+   * ({@link PreConwayPParamUpdate.RewardParamDelta}). An update that sets none of them, and a
+   * replay without the reward tick, change nothing.
+   *
+   * <p>{@code rho}, {@code tau}, {@code a0} and {@code nOpt} are staged in the ledger for {@code
+   * epochInForce} ({@link LedgerState#stageRewardParams}), which is what makes the update of the
+   * boundary out of {@code epochInForce} still read the old values and the next one the new; the
+   * ledger keeps its own {@code d} there, so {@code d} is recorded for {@link
+   * #decentralisationRewarding}.
+   */
+  private void adoptRewardParams(long epochInForce, byte[] ppupdate) {
+    if (chainRewardParams == null) {
+      return; // no reward tick: nothing reads them
+    }
+    PreConwayPParamUpdate.RewardParamDelta delta = PreConwayPParamUpdate.rewardParamDelta(ppupdate);
+    if (delta.isEmpty()) {
+      return;
+    }
+    chainRewardParams = delta.overlay(chainRewardParams);
+    ledgerState.stageRewardParams(epochInForce, chainRewardParams);
+    delta.decentralisation().ifPresent(d -> decentralisationFrom.put(epochInForce, d));
   }
 
   private void applyPreConwayUpdatesAt(long epoch) {
@@ -623,9 +720,11 @@ public final class GenesisStakingReplay {
               new PreConwayPParamUpdate.Proposals(adopted.getValue(), adopted.getKey() - 1),
               updateQuorum)
           .ifPresent(
-              ppupdate ->
-                  preConwayScalarUpdates.putAll(
-                      PreConwayPParamUpdate.scalarDelta(ppupdate, PRECONWAY_UPDATE_KEY)));
+              ppupdate -> {
+                preConwayScalarUpdates.putAll(
+                    PreConwayPParamUpdate.scalarDelta(ppupdate, PRECONWAY_UPDATE_KEY));
+                adoptRewardParams(adopted.getKey(), ppupdate);
+              });
     }
   }
 
@@ -636,6 +735,12 @@ public final class GenesisStakingReplay {
    * the genesis money pots + reward parameters (rho/tau/a0/nOpt/d). Without this the tick rotates
    * snapshots only (rewards stay zero). The reward constants are the network's {@code 1/f}, epoch
    * length, and max ADA supply.
+   *
+   * <p>The seeded parameters are those of the first epoch only (N28): {@code d} is 0 from the first
+   * Babbage-or-later epoch on, and an adopted pre-Conway update replaces the values it sets. This
+   * form does not know the genesis quorum, so it follows those updates only when the self-contained
+   * seed ({@link #enableSelfContainedRatify}) arms their fold; {@link
+   * #enableRewards(ShelleyGenesis, Pots)} arms it by itself.
    */
   public void enableRewards(
       long slotCoeffInverse,
@@ -648,6 +753,28 @@ public final class GenesisStakingReplay {
     this.rewardSlotCoeffInverse = slotCoeffInverse;
     this.rewardEpochLength = epochLength;
     this.rewardMaxSupply = maxSupply;
+    this.chainRewardParams = rewardParams;
+    decentralisationFrom.clear();
+    if (rewardParams != null) {
+      decentralisationFrom.put(Long.MIN_VALUE, rewardParams.d()); // in force until an update
+    }
+  }
+
+  /**
+   * As {@link #enableRewards(long, long, long, RewardParams, Pots)} with the reward constants and
+   * the first epoch's reward parameters of {@code shelley}, and with its update quorum: the replay
+   * then tallies the pre-Conway update proposals of the blocks it folds, so the reward parameters
+   * follow every update the genesis keys adopted (N28), with or without the self-contained seed.
+   */
+  public void enableRewards(ShelleyGenesis shelley, Pots genesisPots) {
+    enableRewards(
+        shelley.slotCoeffInverse(),
+        shelley.epochLength(),
+        shelley.maxLovelaceSupply(),
+        shelley.rewardParams(),
+        genesisPots);
+    this.updateQuorum = shelley.updateQuorum();
+    this.updateQuorumKnown = true;
   }
 
   /**
@@ -751,6 +878,7 @@ public final class GenesisStakingReplay {
     this.seedState = derived;
     this.seedBaseArray = baseArray == null ? null : baseArray.clone();
     this.updateQuorum = shelley.updateQuorum();
+    this.updateQuorumKnown = true;
     byte[] seed = serializeSeed(derived);
     long govActionLifetime = derived.scalar("govActionLifetime").orElse(30L);
     // The committee membership + quorum come from the same conway-genesis; the hot keys are folded

@@ -19,12 +19,16 @@ package com.zw3rk.bean.node.replay;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.conway.CostModels;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RewardParams;
+import com.zw3rk.bean.ledger.conway.UpdateProposals;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 /**
  * The pre-Conway protocol-parameter update mechanism (P2 of #47/#50) — the Shelley→Babbage PPUP
@@ -48,10 +52,11 @@ import java.util.Optional;
  * actual per-era maps — the index sets differ Shelley vs Alonzo vs Babbage).
  *
  * <p><b>QUARANTINE — off the production path (Bean Hardening Plan T11, finding F3).</b> Nothing
- * reachable from {@code FullNodeMain} calls this class; it is driven by {@link GenesisStakingReplay} / {@link ChainDerivedCostModels}, driven only by {@code main()} drivers. Its output is
- * a parameter-update tally for those drivers — a <b>harness result, not consensus evidence</b>: the node never consults it to
- * accept, reject, forge or serve anything, and a divergence here cannot by itself corrupt node
- * state.
+ * reachable from {@code FullNodeMain} calls this class; it is driven by {@link
+ * GenesisStakingReplay} / {@link ChainDerivedCostModels}, driven only by {@code main()} drivers.
+ * Its output is a parameter-update tally for those drivers — a <b>harness result, not consensus
+ * evidence</b>: the node never consults it to accept, reject, forge or serve anything, and a
+ * divergence here cannot by itself corrupt node state.
  *
  * <p>Keep it that way. This package is a <em>second</em> implementation of ledger semantics that
  * has to track Conway/Dijkstra rule changes by hand, in the module with no ledger test depth, so
@@ -80,6 +85,13 @@ public final class PreConwayPParamUpdate {
    * languages").
    */
   private static final int COST_MODELS_KEY = 18;
+
+  // The protocol_param_update keys of the reward-formula parameters (see RewardParamDelta).
+  private static final int N_OPT_KEY = 8;
+  private static final int A0_KEY = 9;
+  private static final int RHO_KEY = 10;
+  private static final int TAU_KEY = 11;
+  private static final int DECENTRALISATION_KEY = 12;
 
   /**
    * The {@code update} field: each genesis key's raw {@code protocol_param_update}, + the update's
@@ -173,6 +185,81 @@ public final class PreConwayPParamUpdate {
   }
 
   /**
+   * The reward-formula parameters a {@code protocol_param_update} sets, each absent unless the
+   * update sets it (defect N28): the five values of {@link RewardParams}, which the reward update
+   * reads from the protocol parameters and nowhere else.
+   *
+   * <p>Keys, cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/PParams.hs}: {@code 8} {@code nOpt} ({@code
+   * :426}), {@code 9} {@code a0} ({@code :435}), {@code 10} {@code rho} ({@code :444}), {@code 11}
+   * {@code tau} ({@code :453}) and {@code 12} {@code d} ({@code :462}); the same keys at {@code
+   * :414}, {@code :422}, {@code :430}, {@code :438} and {@code :446} in {@code
+   * cardano-ledger-conway-1.22.1.0}. Alonzo keeps all five and Babbage drops {@code d}: from
+   * Babbage on the getter is the constant zero ({@code Babbage/PParams.hs:199}; {@code :198}).
+   *
+   * @param nOpt update key 8
+   * @param a0 update key 9
+   * @param rho update key 10
+   * @param tau update key 11
+   * @param decentralisation update key 12, {@code d}
+   */
+  public record RewardParamDelta(
+      OptionalLong nOpt,
+      Optional<Ratio> a0,
+      Optional<Ratio> rho,
+      Optional<Ratio> tau,
+      Optional<Ratio> decentralisation) {
+
+    /** Whether the update sets none of the five. */
+    public boolean isEmpty() {
+      return nOpt.isEmpty()
+          && a0.isEmpty()
+          && rho.isEmpty()
+          && tau.isEmpty()
+          && decentralisation.isEmpty();
+    }
+
+    /** {@code base} with every reward-formula parameter this update sets replaced. */
+    public RewardParams overlay(RewardParams base) {
+      return new RewardParams(
+          rho.orElse(base.rho()),
+          tau.orElse(base.tau()),
+          a0.orElse(base.a0()),
+          nOpt.orElse(base.nOpt()),
+          decentralisation.orElse(base.d()));
+    }
+  }
+
+  /**
+   * The {@link RewardParamDelta} of a {@code protocol_param_update}. The update is read by the
+   * typed reader of the ledger half ({@link UpdateProposals#decodeParamsUpdate}), so a ratio is the
+   * exact reduced {@link Ratio} the node holds, in either list form.
+   *
+   * @throws RuntimeException when the map is not a {@code protocol_param_update} of a pre-Conway
+   *     era; the node refuses the transaction that carries such a map
+   */
+  public static RewardParamDelta rewardParamDelta(byte[] ppupdate) {
+    UpdateProposals.ParamsUpdate update = UpdateProposals.decodeParamsUpdate(ppupdate);
+    // The kind of a value follows from its key (UpdateProposals.classify): 8 is an unsigned
+    // integer, 9 to 12 are ratios.
+    OptionalLong nOpt =
+        update
+            .value(N_OPT_KEY)
+            .map(value -> OptionalLong.of(((UpdateProposals.ParamValue.Uint) value).value()))
+            .orElseGet(OptionalLong::empty);
+    return new RewardParamDelta(
+        nOpt,
+        ratioOf(update, A0_KEY),
+        ratioOf(update, RHO_KEY),
+        ratioOf(update, TAU_KEY),
+        ratioOf(update, DECENTRALISATION_KEY));
+  }
+
+  private static Optional<Ratio> ratioOf(UpdateProposals.ParamsUpdate update, int key) {
+    return update.value(key).map(value -> ((UpdateProposals.ParamValue.Rational) value).ratio());
+  }
+
+  /**
    * The {@code cost_models} ({@code costmdls}) carried by a {@code protocol_param_update}, or empty
    * if it proposes no cost-model change (no key {@value #COST_MODELS_KEY}). This is the pre-Conway
    * (Shelley→Babbage) counterpart of the Conway governance {@code ParameterChange} cost-model fold:
@@ -183,8 +270,8 @@ public final class PreConwayPParamUpdate {
    * value is a map {@code { language_id => [int64...] }}: Alonzo {@code {* language => cost_model}}
    * with {@code language = 0} (PlutusV1, {@code cost_model = [166*166 int64]}); Babbage {@code {? 0
    * : [166 int64], ? 1 : [175 int64]}} (V1 + V2). This is byte-identically the form {@link
-   * CostModels#decode} reads (and {@link CostModels#encodeCbor} writes), so the
-   * extraction reuses it — handling both definite- and indefinite-length maps/vectors.
+   * CostModels#decode} reads (and {@link CostModels#encodeCbor} writes), so the extraction reuses
+   * it — handling both definite- and indefinite-length maps/vectors.
    */
   public static Optional<CostModels> costModelsDelta(byte[] ppupdate) {
     CborReader r = new CborReader(MemorySegment.ofArray(ppupdate));

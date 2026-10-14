@@ -135,12 +135,9 @@ public final class GenesisStakingReplayMain {
     GovernanceTracker governance = GovernanceTracker.forMonotonicReplay();
     GenesisStakingReplay replay = new GenesisStakingReplay(ledger, governance, epochs);
     replay.seedGenesis();
-    replay.enableRewards(
-        shelley.slotCoeffInverse(),
-        shelley.epochLength(),
-        shelley.maxLovelaceSupply(),
-        shelley.rewardParams(),
-        genesisPots);
+    // With the genesis itself, so the reward parameters follow the chain's pre-Conway updates in
+    // every mode of this driver, the reward-only and the external-seed one included (N28).
+    replay.enableRewards(shelley, genesisPots);
 
     if (conwayGenesisFile != null && ratifyFromEpoch != Long.MAX_VALUE) {
       ConwayGenesisCommittee committee =
