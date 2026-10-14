@@ -193,6 +193,29 @@ public final class ChainStore implements SyncStore {
     return nextBlockNo;
   }
 
+  /**
+   * Resume a batch that a killed run stored in part (P38): the blocks of {@code blocks} that are
+   * already stored are dropped, so the rest continues from the stored tip. A batch whose first
+   * block links onto the tip, or that holds no stored tip, is returned as it is; the chain-link
+   * check of {@link #applyAndStore} still judges what remains, so a batch that neither links nor
+   * contains the tip is refused as before.
+   */
+  public List<byte[]> dropStoredPrefix(List<byte[]> blocks) {
+    if (lastHash == null || blocks.isEmpty()) {
+      return blocks;
+    }
+    List<Meta> metas = blocks.parallelStream().map(this::decodeMeta).toList();
+    if (Arrays.equals(metas.get(0).prevHash(), lastHash)) {
+      return blocks;
+    }
+    for (int i = 0; i < metas.size(); i++) {
+      if (Arrays.equals(metas.get(i).hash(), lastHash)) {
+        return blocks.subList(i + 1, blocks.size());
+      }
+    }
+    return blocks;
+  }
+
   /** The {@code cardanoBlock} arm of a Byron epoch boundary block. */
   private static final int BYRON_BOUNDARY_ARM = 0;
 

@@ -130,7 +130,13 @@ public final class TurboChunkSync {
         for (ImmutableChunk.Block b : blocks) {
           raw.add(b.raw());
         }
-        store.applyAndStore(raw);
+        if (idx == startChunk) {
+          // P38: a run killed mid-chunk left a stored prefix of this chunk; continue after it.
+          raw = store.dropStoredPrefix(raw);
+        }
+        if (!raw.isEmpty()) {
+          store.applyAndStore(raw);
+        }
         inFlight.release();
       }
     } catch (Throwable t) {
