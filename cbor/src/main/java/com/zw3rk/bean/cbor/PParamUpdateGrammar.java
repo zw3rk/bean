@@ -40,7 +40,10 @@ import java.util.BitSet;
  *       0-11, 16-33} ({@code eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs:863-895}; {@code
  *       ppGovProtocolVersion}, key 14, has {@code ppUpdate = Nothing}, {@code :1348-1355}),
  *       Dijkstra {@code 0-11, 16-48} at the Leios pin ({@code
- *       eras/dijkstra/impl/src/Cardano/Ledger/ Dijkstra/PParams.hs:612-659, :661-867});
+ *       eras/dijkstra/impl/src/Cardano/Ledger/ Dijkstra/PParams.hs:612-659, :661-867}), and {@code
+ *       0-11, 16-56} on an rc-2026w41 network ({@code 505fa722} {@code :741-795, :1008-1121});
+ *       neither the pin nor the relays' {@code cardano-ledger-conway-1.22.1.0} (keys to 37) has
+ *       49-56, so only {@link Rules#DIJKSTRA_W41} and {@link Rules#STORED_W41} read them;
  *   <li>every value in the type of its field (table in {@link #read}).
  * </ul>
  *
@@ -69,9 +72,21 @@ public final class PParamUpdateGrammar {
     }
 
     /**
+     * The rules of the decoder at {@code decoderVersion} on a network of the Leios generation that
+     * {@code rc2026w41} says: {@link #DIJKSTRA_W41} for a Dijkstra decoder on an rc-2026w41 (or
+     * later) network, else {@link #forDecoderVersion(int)}. A Conway decoder has no Dijkstra keys
+     * at any generation.
+     */
+    public static Rules forDecoderVersion(int decoderVersion, boolean rc2026w41) {
+      Rules rules = forDecoderVersion(decoderVersion);
+      return rc2026w41 && rules == DIJKSTRA ? DIJKSTRA_W41 : rules;
+    }
+
+    /**
      * The rules for an update read back from bean's own state, whose era is not known: the widest
      * key set and the widest ratio terms, so nothing a verdict accepted is refused. A reader of
-     * stored data is not a verdict.
+     * stored data is not a verdict. Its key set is the w36 line's; an rc-2026w41 node reads at
+     * {@link #STORED_W41}.
      */
     public static final Rules STORED = new Rules(48, false);
 
@@ -80,6 +95,12 @@ public final class PParamUpdateGrammar {
 
     /** Decoder version 12. */
     public static final Rules DIJKSTRA = new Rules(48, true);
+
+    /** Decoder version 12 on an rc-2026w41 network: the Dijkstra key set and keys 49-56. */
+    public static final Rules DIJKSTRA_W41 = new Rules(56, true);
+
+    /** {@link #STORED} on an rc-2026w41 node: its ratio terms, the rc-2026w41 key set. */
+    public static final Rules STORED_W41 = new Rules(56, false);
   }
 
   /** What a caller observes, and how it frames the two-field records of the update. */
@@ -153,7 +174,13 @@ public final class PParamUpdateGrammar {
    *       {@code Word64}, each at most {@code maxBound Int64} ({@code ExUnits.hs:208-244});
    *   <li>25 {@code PoolVotingThresholds}: five {@code UnitInterval}; 26 {@code
    *       DRepVotingThresholds}: ten, in a {@code decodeRecordNamed} array of either length form at
-   *       every version ({@code Conway/PParams.hs:367-375, :520-533}).
+   *       every version ({@code Conway/PParams.hs:367-375, :520-533});
+   *   <li>rc-2026w41 ({@code 505fa722} {@code Dijkstra/PParams.hs:1008-1121}): 49 {@code
+   *       SlotInterval}, a {@code Word32} (cardano-base {@code c1e1ed8d} {@code
+   *       Cardano/Slotting/Slot.hs:56-57}); 50 {@code PositiveInterval}; 51, 52 {@code Word16}; 53
+   *       {@code StrictMaybe Word32} under {@code decodeNullStrictMaybe}, {@code null} or the value
+   *       ({@code :1072-1079}); 54 {@code UnitInterval}; 55 {@code Coin}, 56 {@code CoinPerByte}:
+   *       {@code Word64} ({@code Coin.hs:108-112, :193-194, :220-222}).
    * </ul>
    *
    * @throws TxPartGrammar.Refused when the bytes are not an update the decoder at {@code rules}
@@ -217,8 +244,33 @@ public final class PParamUpdateGrammar {
           ratio(r, rules, sink, key, Bounds.NON_NEGATIVE);
         }
       }
+      // rc-2026w41 (505fa722 Dijkstra/PParams.hs:1008-1121); only rules with maxKey 56 reach here.
+      case 49 -> sink.word(key, word(r, 32, "SlotInterval")); // perasMinCandidateBlockAge
+      case 50 -> ratio(r, rules, sink, key, Bounds.POSITIVE); // perasHealingFactor
+      case 51, 52 -> sink.word(key, word(r, 16, "Word16")); // perasCertBoost, …CommitteeSize
+      case 53 -> { // perasBootstrapRound: decodeNullStrictMaybe decodeWord32 (:1072-1079)
+        if (r.peekMajorType() == 7) {
+          nullValue(r);
+        } else {
+          sink.word(key, word(r, 32, "Word32"));
+        }
+      }
+      case 54 -> ratio(r, rules, sink, key, Bounds.UNIT); // perasQuorumThresholdSafetyMargin
+      case 55, 56 -> sink.word(key, word(r, 64, "coin")); // Coin, CoinPerByte: decodeWord64
       default -> throw new AssertionError("checked key " + key);
     }
+  }
+
+  /**
+   * {@code decodeNull} of {@code decodeNullStrictMaybe}: the null simple value and nothing else
+   * ({@code Decoding/Decoder.hs:625-632} at {@code 505fa722}).
+   */
+  private static void nullValue(CborReader r) {
+    if (r.copyBytes(r.position(), r.position() + 1)[0] != (byte) 0xF6) {
+      throw new TxPartGrammar.Refused(
+          "protocol_param_update: expected null or an unsigned integer");
+    }
+    r.readNull();
   }
 
   /** An unsigned integer below {@code 2^bits} ({@code decodeWord16/32/64}); the raw 64 bits. */
