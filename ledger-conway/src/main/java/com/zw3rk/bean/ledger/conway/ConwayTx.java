@@ -615,7 +615,8 @@ public final class ConwayTx {
                         requiredKeyWitnesses,
                         requiredScriptWitnesses,
                         preConway,
-                        word64RatioTerms);
+                        word64RatioTerms,
+                        rules.verdict());
             case 5 -> // {reward_account => coin}
                 withdrawals[0] =
                     sumWithdrawals(r, requiredKeyWitnesses, withdrawalEntries, preConway);
@@ -954,12 +955,61 @@ public final class ConwayTx {
         });
   }
 
+  /**
+   * The size of a certificate, its tag included, where the constructor fixes it; {@code -1} for a
+   * pool registration (10, or 11 with the {@code leios_key} slot) and for tag 19, which this reader
+   * tolerates in any shape. {@code decodeRecordSum "ConwayTxCert"} with {@code
+   * conwayTxCertDelegDecoder} ({@code eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:719-777}
+   * at {@code a8202cd7f3}), {@code shelleyTxCertDelegDecoder} and {@code poolTxCertDecoder} ({@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:490-518}), and before Conway {@code
+   * decodeRecordSum "ShelleyTxCert"} for tags 5 and 6 ({@code :475-487}). {@code
+   * cardano-ledger-conway-1.22.1.0} has the same sizes ({@code Conway/TxCert.hs:647-705}, {@code
+   * Shelley/TxCert.hs:472-515}).
+   */
+  private static int certificateSize(int tag) {
+    return switch (tag) {
+      case 0, 1, 6 -> 2;
+      case 2, 4, 7, 8, 9, 14, 15, 17, 18 -> 3;
+      case 5, 10, 11, 12, 16 -> 4;
+      case 13 -> 5;
+      default -> -1;
+    };
+  }
+
+  /** The {@code matchSize} failure of a definite certificate that is not its constructor's size. */
+  private static void requireCertificateSize(int tag, long declared, long size) {
+    if (declared >= 0 && declared != size) {
+      throw new IllegalStateException(
+          "certificate "
+              + tag
+              + " has "
+              + declared
+              + " elements, expected "
+              + size
+              + " (matchSize)");
+    }
+  }
+
+  /**
+   * Decode the certificates of a body.
+   *
+   * <p>{@code exactSize} is the verdict reader's rule (A8): a certificate is a record-sum, so a
+   * definite array must be the size of its constructor ({@code matchSize}, {@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:660-665, :1358-1365}
+   * at {@code a8202cd7f3}; {@code cardano-ledger-conway-1.22.1.0}: {@code :635-640, :1235-1242})
+   * and an indefinite one must end on the break. The size is compared before a field is read, so a
+   * short certificate is refused where it stands and not on the bytes of the next one. Without
+   * {@code exactSize}, the re-read of a stored or admitted body, a definite array keeps the
+   * leniency it had: what it holds beyond the fields is skipped, and the anchor slot of tags 15, 16
+   * and 18 may be missing.
+   */
   private static Certificates decodeCertificates(
       CborReader r,
       List<byte[]> witnesses,
       List<byte[]> scriptWitnesses,
       boolean preConway,
-      boolean word64RatioTerms) {
+      boolean word64RatioTerms,
+      boolean exactSize) {
     int[] keyRegs = {0};
     int[] keyDeregs = {0};
     boolean[] poolReg = {false};
@@ -977,6 +1027,9 @@ public final class ConwayTx {
           // narrowing (C-CRIT-01); CborException is the reject the decode paths already propagate.
           int tag = new StrictCborReader(r).readSmallTag(MAX_CERTIFICATE_TAG);
           long rest = fields - 1;
+          if (exactSize && certificateSize(tag) >= 0) {
+            requireCertificateSize(tag, fields, certificateSize(tag));
+          }
           switch (tag) {
             case 0 -> { // stake_registration => +keyDeposit (no required witness)
               keyRegs[0]++;
@@ -1025,6 +1078,11 @@ public final class ConwayTx {
               // PoolParameters#readOptionalLeiosKey and lode/research/leios/w30-delta.md. Below
               // decoder version 12 the slot does not exist: the part walk refuses it there (Q2).
               int leiosKeyFields = PoolParameters.readOptionalLeiosKey(r).consumed();
+              if (exactSize) {
+                // 1 + 9 parameters, plus the slot when it is there (poolTxCertDecoder,
+                // Shelley/TxCert.hs:509-512; decodeStakePoolParamsFlat, StakePool.hs:694-710).
+                requireCertificateSize(tag, fields, 10 + leiosKeyFields);
+              }
               // Pool params (script-invisible — captured for pool_dim, Workstream A):
               long pledge = r.readUInt();
               long cost = r.readUInt();
@@ -1189,7 +1247,7 @@ public final class ConwayTx {
                 throw new IllegalStateException(
                     "certificate tag 5 (genesis_key_delegation) is not valid in Conway");
               }
-              RecordFraming.skipRest(r, fields, 1);
+              skipUnmodelledCertificate(r, fields, 4, exactSize);
             }
             case 6 -> {
               // move_instantaneous_rewards [6, {pot, {credential => coin}}] — Shelley→Babbage only
@@ -1199,7 +1257,7 @@ public final class ConwayTx {
                 throw new IllegalStateException(
                     "certificate tag 6 (move_instantaneous_rewards) is not valid in Conway");
               }
-              RecordFraming.skipRest(r, fields, 1);
+              skipUnmodelledCertificate(r, fields, 2, exactSize);
             }
             case 19 -> {
               // bls_key_registration_cert = (19, pool_keyhash, bls_pubkey, bls_possession_proof)
@@ -1219,6 +1277,24 @@ public final class ConwayTx {
           }
         });
     return new Certificates(keyRegs[0], keyDeregs[0], poolReg[0], deposits[0], refunds[0], certs);
+  }
+
+  /**
+   * Skip the fields of a certificate this pass does not model (the pre-Conway tags 5 and 6), the
+   * tag already read. With {@code exactSize} the {@code size - 1} fields are skipped and the record
+   * closed: a definite header was compared with {@code size} before, an indefinite array must break
+   * here. Without it, whatever the array holds is skipped.
+   */
+  private static void skipUnmodelledCertificate(
+      CborReader r, long declared, int size, boolean exactSize) {
+    if (!exactSize) {
+      RecordFraming.skipRest(r, declared, 1);
+      return;
+    }
+    for (int i = 1; i < size; i++) {
+      r.skipValue();
+    }
+    RecordFraming.end(r, declared, size);
   }
 
   /**
