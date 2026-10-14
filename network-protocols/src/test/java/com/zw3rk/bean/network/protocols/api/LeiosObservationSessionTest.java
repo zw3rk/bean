@@ -224,7 +224,9 @@ final class LeiosObservationSessionTest {
   }
 
   /**
-   * Valid neighbour: BlockOffer first, then BlockTxsOffer, still yields the single slotted fetch.
+   * Valid neighbour (bean-local observer rule, nothing to cite at the pin or in the relays): a
+   * BlockOffer followed by the BlockTxsOffer that normally accompanies it for the same endorser
+   * block yields the single slotted fetch; the slot-less offer is not fetched a second time.
    */
   @Test
   void blockTxsOfferAfterBlockOfferDoesNotFetchTwiceForTheSlot() {
@@ -237,7 +239,70 @@ final class LeiosObservationSessionTest {
             .firstFetch(new LeiosBlockNotify.BlockOffer(4, hash, 1))
             .orElseThrow()
             .observedSlot());
-    assertTrue(policy.firstFetch(new LeiosBlockNotify.BlockOffer(4, hash, 1)).isEmpty());
+    assertTrue(policy.firstFetch(new LeiosBlockNotify.BlockTxsOffer(hash, 1)).isEmpty());
+    assertEquals(1, policy.rememberedOffers());
+  }
+
+  /**
+   * Bean-local observer rule: a slot-less offer upgraded by a BlockOffer keeps one window entry,
+   * and a batch holding both requests for one hash asks the peer for that hash once, slotted.
+   */
+  @Test
+  void aBatchNeverRequestsOneHashTwiceAndKeepsTheSlottedRequest() {
+    byte[] hash = filled(32, 8);
+    LeiosObservationSession.OfferFetch slotless =
+        new LeiosObservationSession.OfferFetch(java.util.OptionalLong.empty(), 0L, hash);
+    LeiosObservationSession.OfferFetch slotted =
+        new LeiosObservationSession.OfferFetch(java.util.OptionalLong.of(9), 9L, hash);
+    byte[] other = filled(32, 9);
+    LeiosObservationSession.OfferFetch otherFetch =
+        new LeiosObservationSession.OfferFetch(java.util.OptionalLong.empty(), 0L, other);
+
+    List<LeiosObservationSession.OfferFetch> collapsed =
+        LeiosObservationSession.collapseByHash(List.of(slotless, otherFetch, slotted));
+
+    assertEquals(2, collapsed.size());
+    assertEquals(java.util.OptionalLong.of(9), collapsed.get(0).observedSlot());
+    assertArrayEquals(hash, collapsed.get(0).objectId());
+    assertArrayEquals(other, collapsed.get(1).objectId());
+    assertEquals(
+        java.util.OptionalLong.of(9),
+        LeiosObservationSession.collapseByHash(List.of(slotted, slotless)).get(0).observedSlot());
+  }
+
+  /**
+   * Bean-local observer rule: a block fetched for a slot-less offer is observed without a slot
+   * (never slot 0), one fetched for a BlockOffer carries its announce slot, and a request the peer
+   * did not answer is returned as unresolved.
+   */
+  @Test
+  void resolvedBlocksCarryTheSlotOfTheirOfferAndNeverSlotZero() {
+    EndorserBlock a = new EndorserBlock(List.of(new EndorserBlock.TxRef(filled(32, 1), 11)));
+    EndorserBlock b = new EndorserBlock(List.of(new EndorserBlock.TxRef(filled(32, 2), 12)));
+    EndorserBlock c = new EndorserBlock(List.of(new EndorserBlock.TxRef(filled(32, 3), 13)));
+    List<LeiosObservationSession.OfferFetch> requests =
+        List.of(
+            new LeiosObservationSession.OfferFetch(java.util.OptionalLong.empty(), 0L, a.id()),
+            new LeiosObservationSession.OfferFetch(java.util.OptionalLong.of(7), 7L, b.id()),
+            new LeiosObservationSession.OfferFetch(java.util.OptionalLong.empty(), 0L, c.id()));
+    List<LeiosObservationSession.Observation> seen = new java.util.ArrayList<>();
+
+    List<LeiosObservationSession.OfferFetch> unresolved =
+        LeiosObservationSession.resolveBlocks(
+            requests,
+            List.of(
+                new LeiosFetch.Block(b, List.of(filled(3, 7))),
+                new LeiosFetch.Block(a, List.of(filled(3, 7)))),
+            seen::add);
+
+    assertEquals(1, unresolved.size());
+    assertArrayEquals(c.id(), unresolved.getFirst().objectId());
+    assertEquals(4, seen.size());
+    // b is answered first (EB + one tx), then a.
+    assertEquals(java.util.OptionalLong.of(7), seen.get(0).slot());
+    assertEquals(java.util.OptionalLong.of(7), seen.get(1).slot());
+    assertTrue(seen.get(2).slot().isEmpty(), "slot-less offer must not be labelled slot 0");
+    assertTrue(seen.get(3).slot().isEmpty(), "slot-less offer must not be labelled slot 0");
   }
 
   @Test

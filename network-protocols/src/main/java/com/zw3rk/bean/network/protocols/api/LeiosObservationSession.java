@@ -35,13 +35,11 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
-import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -312,11 +310,18 @@ public final class LeiosObservationSession implements AutoCloseable {
     }
   }
 
-  /** Bounded FIFO duplicate suppression; its state is owned and discarded by one queue source. */
+  /**
+   * Bounded FIFO duplicate suppression; its state is owned and discarded by one queue source. One
+   * window entry per endorser-block hash records whether its announce slot is known. A slot-less
+   * BlockTxsOffer is dropped once the hash is remembered in any form (it adds nothing, and a second
+   * request for one hash would draw a duplicate reply). A BlockOffer is dropped only if the hash is
+   * already remembered with its slot; otherwise it upgrades the entry and is admitted, so the real
+   * announce slot is fetched.
+   */
   static final class OfferFetchPolicy {
     private final int maximumRemembered;
-    private final ArrayDeque<OfferKey> order = new ArrayDeque<>();
-    private final Set<OfferKey> remembered = new HashSet<>();
+    private final ArrayDeque<ByteKey> order = new ArrayDeque<>();
+    private final java.util.Map<ByteKey, Boolean> remembered = new java.util.HashMap<>();
 
     OfferFetchPolicy(int maximumRemembered) {
       if (maximumRemembered < 1) {
@@ -337,13 +342,17 @@ public final class LeiosObservationSession implements AutoCloseable {
             case LeiosBlockNotify.Done ignored ->
                 throw new ProtocolException("observer cannot fetch Done");
           };
-      // A slot-less BlockTxsOffer must not suppress a later BlockOffer for the same hash: only the
-      // BlockOffer carries the announce slot, so the two are remembered separately.
-      OfferKey key =
-          new OfferKey(new ByteKey(candidate.objectId()), candidate.observedSlot().isPresent());
-      if (!remembered.add(key)) {
-        return Optional.empty();
+      ByteKey key = new ByteKey(candidate.objectId());
+      boolean slotted = candidate.observedSlot().isPresent();
+      Boolean known = remembered.get(key);
+      if (known != null) {
+        if (known || !slotted) {
+          return Optional.empty();
+        }
+        remembered.put(key, Boolean.TRUE);
+        return Optional.of(candidate);
       }
+      remembered.put(key, slotted);
       order.addLast(key);
       while (order.size() > maximumRemembered) {
         remembered.remove(order.removeFirst());
@@ -352,20 +361,15 @@ public final class LeiosObservationSession implements AutoCloseable {
     }
 
     synchronized void forget(byte[] objectId) {
-      ByteKey hash = new ByteKey(objectId);
-      for (boolean slotted : new boolean[] {false, true}) {
-        OfferKey key = new OfferKey(hash, slotted);
-        remembered.remove(key);
-        order.remove(key);
-      }
+      ByteKey key = new ByteKey(objectId);
+      remembered.remove(key);
+      order.remove(key);
     }
 
     synchronized int rememberedOffers() {
       return order.size();
     }
   }
-
-  private record OfferKey(ByteKey hash, boolean slotted) {}
 
   private static final class ByteKey {
     private final byte[] bytes;
@@ -387,6 +391,45 @@ public final class LeiosObservationSession implements AutoCloseable {
     public int hashCode() {
       return Arrays.hashCode(bytes);
     }
+  }
+
+  /**
+   * One request per hash: a batch may hold a slot-less and a slotted fetch of the same block, and
+   * the server answers once per requested hash. The slotted request wins, at the position of the
+   * hash's first request.
+   */
+  static List<OfferFetch> collapseByHash(List<OfferFetch> batch) {
+    java.util.Map<ByteKey, OfferFetch> byHash = new java.util.LinkedHashMap<>();
+    for (OfferFetch fetch : batch) {
+      byHash.merge(
+          new ByteKey(fetch.objectId()),
+          fetch,
+          (kept, next) -> kept.observedSlot().isPresent() ? kept : next);
+    }
+    return new ArrayList<>(byHash.values());
+  }
+
+  /**
+   * Matches fetched blocks to their requests and hands each block's observations, labelled with the
+   * request's own observed slot (empty stays empty, never slot 0), to the sink. Returns the
+   * requests no block answered.
+   */
+  static List<OfferFetch> resolveBlocks(
+      List<OfferFetch> requests,
+      List<LeiosFetch.Block> blocks,
+      java.util.function.Consumer<Observation> sink) {
+    List<OfferFetch> unresolved = new ArrayList<>(requests);
+    for (LeiosFetch.Block block : blocks) {
+      byte[] actualHash = block.eb().id();
+      OfferFetch requested =
+          unresolved.stream()
+              .filter(offer -> Arrays.equals(offer.objectId(), actualHash))
+              .findFirst()
+              .orElseThrow(() -> new CborException("fetch returned an unrequested endorser block"));
+      unresolved.remove(requested);
+      blockObservations(requested.observedSlot(), actualHash, block).forEach(sink);
+    }
+    return unresolved;
   }
 
   static List<Observation> blockObservations(
@@ -583,24 +626,10 @@ public final class LeiosObservationSession implements AutoCloseable {
     }
 
     private void fetchBatch(LeiosFetchClient fetch, List<OfferFetch> batch) {
-      List<byte[]> hashes = batch.stream().map(OfferFetch::objectId).toList();
+      List<OfferFetch> requests = collapseByHash(batch);
+      List<byte[]> hashes = requests.stream().map(OfferFetch::objectId).toList();
       List<LeiosFetch.Block> blocks = fetch.fetchBlocks(hashes);
-      List<OfferFetch> unresolved = new ArrayList<>(batch);
-      for (LeiosFetch.Block block : blocks) {
-        byte[] actualHash = block.eb().id();
-        OfferFetch requested =
-            unresolved.stream()
-                .filter(offer -> Arrays.equals(offer.objectId(), actualHash))
-                .findFirst()
-                .orElseThrow(
-                    () -> new CborException("fetch returned an unrequested endorser block"));
-        unresolved.remove(requested);
-        for (Observation observation :
-            blockObservations(requested.observedSlot(), actualHash, block)) {
-          emit(observation);
-        }
-      }
-      for (OfferFetch missing : unresolved) {
+      for (OfferFetch missing : resolveBlocks(requests, blocks, this::emit)) {
         offers.forget(missing.objectId());
       }
     }
