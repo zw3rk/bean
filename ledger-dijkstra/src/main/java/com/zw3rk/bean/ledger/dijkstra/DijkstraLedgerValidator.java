@@ -522,6 +522,11 @@ public final class DijkstraLedgerValidator {
     // rule verdict, so a novel transaction still reports the novelty rather than a rule failure.
     LedgerValidator.requireAuxiliaryData(
         decoded.rawBody(), decoded.rawAuxiliaryData(), DIJKSTRA_PROTOCOL_MAJOR);
+    // P17: the top-level body's own required_top_level_guards (key 24, admitted at this level under
+    // prototype-2026w36). UTXOW judges that map on the top transaction whether or not it carries
+    // sub-transactions (Utxow.hs:317 at a8202cd7f3), so it is read here, ahead of the branch, and
+    // each sub-transaction body's map in the sub loop.
+    validateRequiredTopLevelGuardDatums(body, true);
 
     // Fold the Dijkstra guards (body key 14) into the embedded Conway transaction as witness
     // obligations, then reuse Conway's UTXOW unchanged. The Conway txId on the embedded transaction
@@ -892,7 +897,7 @@ public final class DijkstraLedgerValidator {
       validateDirectDepositsAndIntervals(sub.body());
       // a sub-tx body's 24 (required_top_level_guards) gets the SubMalformedGuardDatums subset bean
       // can decide with no state (a key-hash guard credential must carry a nil datum).
-      validateRequiredTopLevelGuardDatums(sub.body());
+      validateRequiredTopLevelGuardDatums(sub.body(), false);
       WitnessSet subWits = requireTypedSubWitnessSet(sub);
       Transaction subConway = withGuards(sub.body());
       requireState(subConway);
@@ -1502,24 +1507,32 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
-   * Validate a sub-transaction body's {@code required_top_level_guards} (key 24) — the {@code
-   * SubMalformedGuardDatums} subset bean can decide with no external state (cardano-ledger Dijkstra
-   * {@code Rules/SubUtxow.hs} {@code validateGuardDatums} @ {@link PinnedCddl#COMMIT}).
+   * Validate a body's {@code required_top_level_guards} (key 24) — the subset of {@code
+   * validateGuardDatums} bean can decide with no external state. The reference runs the one
+   * function at both levels (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxow.hs:461-490}): UTXOW on the top-level
+   * body, failing {@code MalformedGuardDatums} ({@code :317}), and SUBUTXOW on each sub-transaction
+   * body, failing {@code SubMalformedGuardDatums} ({@code Rules/SubUtxow.hs:269}). {@code topLevel}
+   * says which of the two this call is.
+   *
+   * <p>The top-level body carries the key under {@code prototype-2026w36} only ({@link
+   * DijkstraTx#decodeBody}); the relays' {@code cardano-ledger-conway-1.22.1.0} reads it in a
+   * sub-transaction body alone ({@code Dijkstra/TxBody.hs:408-414}), so there a top-level body that
+   * carries it does not decode, whatever its datums (P17).
    *
    * <p>{@code validateGuardDatums} requires a key-hash <em>or</em> native-script guard credential
    * to carry <b>no</b> datum, and a Plutus-script guard credential to carry one. Distinguishing
    * native-script from Plutus-script needs the provided-scripts map (a Plutus guard path bean
    * already <em>defers</em> via the witness-set novelty recognition), so bean enforces only the one
    * branch decidable from the body alone: a <b>key-hash</b> guard credential must carry a nil
-   * datum. A key-hash entry with a non-nil datum is {@code SubMalformedGuardDatums} — rejected
-   * here. The script-credential branch (native-vs-Plutus) stays with the deferred Plutus guard
-   * path.
+   * datum. A key-hash entry with a non-nil datum is rejected here, at either level. The
+   * script-credential branch (native-vs-Plutus) stays with the deferred Plutus guard path.
    *
    * <p>// CLAUDE: adapt on CDDL freeze — when the provided-scripts / Plutus guard path lands,
    * extend this to the full {@code validateGuardDatums} (native-script ⇒ nil, Plutus-script ⇒
    * datum) by resolving each script-hash credential's language from the provided scripts.
    */
-  private void validateRequiredTopLevelGuardDatums(DijkstraTransaction body) {
+  private void validateRequiredTopLevelGuardDatums(DijkstraTransaction body, boolean topLevel) {
     body.requiredTopLevelGuardsDecoded()
         .ifPresent(
             guards -> {
@@ -1527,10 +1540,12 @@ public final class DijkstraLedgerValidator {
                   guards.malformedKeyHashGuardDatums();
               if (!bad.isEmpty()) {
                 throw new ValidationException(
-                    "required_top_level_guards key-hash credential carries a forbidden datum"
-                        + " (SubMalformedGuardDatums; "
+                    "required_top_level_guards key-hash credential carries a forbidden datum ("
+                        + (topLevel ? "MalformedGuardDatums" : "SubMalformedGuardDatums")
+                        + "; "
                         + bad.size()
-                        + " offending credential(s)) in sub-tx "
+                        + " offending credential(s)) in "
+                        + (topLevel ? "tx " : "sub-tx ")
                         + idHex(body));
               }
             });
