@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.era.DijkstraIntake;
@@ -101,6 +102,13 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   private final EpochSchedule epochScheduleOverride;
 
+  /**
+   * The Leios generation of the network, read only for a parameter array whose shape exists in one
+   * generation alone: the 54-entry rc-2026w41 Dijkstra array is served in its stock form only from
+   * {@link LeiosPrototype#W41} ({@link #protocolParameters()}). Defaults to the armed generation.
+   */
+  private final Supplier<LeiosPrototype> generation;
+
   /** A stub node (genesis tip, empty UTxO, default pparams). */
   public LocalStateQueryDispatcher(long networkMagic) {
     this(networkMagic, NodeQueryState.GENESIS);
@@ -151,11 +159,32 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       Supplier<Era> currentEra,
       Long systemStartMs,
       EpochSchedule epochScheduleOverride) {
+    this(
+        networkMagic,
+        state,
+        currentEra,
+        systemStartMs,
+        epochScheduleOverride,
+        LeiosPrototype::active);
+  }
+
+  /**
+   * As above, with the Leios {@code generation} given rather than read from {@link
+   * LeiosPrototype#active()}: package-private, for tests of the generation-selected replies.
+   */
+  LocalStateQueryDispatcher(
+      long networkMagic,
+      NodeQueryState state,
+      Supplier<Era> currentEra,
+      Long systemStartMs,
+      EpochSchedule epochScheduleOverride,
+      Supplier<LeiosPrototype> generation) {
     this.networkMagic = networkMagic;
     this.state = state;
     this.currentEra = currentEra;
     this.systemStartMs = systemStartMs;
     this.epochScheduleOverride = epochScheduleOverride;
+    this.generation = generation;
   }
 
   /** The epoch schedule this dispatcher derives GetEpochNo/GetGenesisConfig/GetEraHistory from. */
@@ -451,14 +480,26 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * com.zw3rk.bean.ledger.conway.StockShapes#protocolParameters}). Bean holds the snapshot's
    * array with each enacted update spliced in as the transaction's bytes. A value that is not a
    * Conway (31) or Dijkstra (46) parameter array has no stock form here and is served as held.
+   *
+   * <p>LF4 (w41 step 7a): on an rc-2026w41 network the Dijkstra array has 54 entries
+   * (cardano-ledger {@code 505fa722} {@code Dijkstra/PParams.hs:741-795}), served in its stock form
+   * only when the {@link #generation} is {@link LeiosPrototype#W41}; before that generation it is
+   * served as held, as before. The generation is read only for such an array.
    */
   private byte[] protocolParameters() {
     byte[] real = state.protocolParametersCbor();
     byte[] held = real != null ? real : ConwayProtocolParams.pparams();
-    if (!com.zw3rk.bean.ledger.conway.StockShapes.isProtocolParameters(held)) {
-      return held;
+    if (com.zw3rk.bean.ledger.conway.StockShapes.isProtocolParameters(held)) {
+      return com.zw3rk.bean.ledger.conway.StockShapes.protocolParameters(held);
     }
-    return com.zw3rk.bean.ledger.conway.StockShapes.protocolParameters(held);
+    if (!com.zw3rk.bean.ledger.conway.StockShapes.isProtocolParameters(
+        held, LeiosPrototype.W41)) {
+      return held; // no stock form at any generation: served as held, as before
+    }
+    LeiosPrototype armed = generation.get();
+    return com.zw3rk.bean.ledger.conway.StockShapes.isProtocolParameters(held, armed)
+        ? com.zw3rk.bean.ledger.conway.StockShapes.protocolParameters(held, armed)
+        : held;
   }
 
   /** {@code EpochNo} (bare uint) — the epoch of the current tip, or {@code 0} at genesis. */
