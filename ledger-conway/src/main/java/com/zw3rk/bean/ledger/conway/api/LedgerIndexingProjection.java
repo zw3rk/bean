@@ -504,8 +504,13 @@ public final class LedgerIndexingProjection {
             case V1 -> ScriptLanguage.PLUTUS_V1;
             case V2 -> ScriptLanguage.PLUTUS_V2;
             case V3 -> ScriptLanguage.PLUTUS_V3;
+            // The projection names no PlutusV4 script language; such a reference script keeps
+            // its hash only, as the projection served it before V4 was a ledger language.
+            case V4 -> null;
           };
-      referenceScript = new Script(language, decoded.scriptHash(), decoded.cbor());
+      if (language != null) {
+        referenceScript = new Script(language, decoded.scriptHash(), decoded.cbor());
+      }
     }
     byte[] referenceScriptHash =
         referenceScript == null ? output.referenceScriptHash() : referenceScript.hash();

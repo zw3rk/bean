@@ -244,7 +244,7 @@ final class Regression_a1_pointer_address_staking_ptr_in_script_context {
 
   /** (−) A created output at a pointer address carries its pointer, in every Plutus version. */
   @ParameterizedTest
-  @EnumSource(WitnessSet.PlutusScript.Language.class)
+  @EnumSource(value = WitnessSet.PlutusScript.Language.class, names = {"V1", "V2", "V3"})
   void aCreatedPointerOutputCarriesItsStakingPtr(WitnessSet.PlutusScript.Language language) {
     Transaction tx =
         tx(
@@ -266,7 +266,7 @@ final class Regression_a1_pointer_address_staking_ptr_in_script_context {
    * read from the stored output bytes, the other built from an output a transaction created.
    */
   @ParameterizedTest
-  @EnumSource(WitnessSet.PlutusScript.Language.class)
+  @EnumSource(value = WitnessSet.PlutusScript.Language.class, names = {"V1", "V2", "V3"})
   void aResolvedPointerOutputCarriesItsStakingPtr(WitnessSet.PlutusScript.Language language) {
     boolean v1 = language == WitnessSet.PlutusScript.Language.V1;
     Transaction tx = tx(List.of(), !v1); // a V1 context has no reference-input field
@@ -312,7 +312,7 @@ final class Regression_a1_pointer_address_staking_ptr_in_script_context {
    * {@code Nothing}, created or resolved ({@code transStakeReference}'s other two arms).
    */
   @ParameterizedTest
-  @EnumSource(WitnessSet.PlutusScript.Language.class)
+  @EnumSource(value = WitnessSet.PlutusScript.Language.class, names = {"V1", "V2", "V3"})
   void baseAndEnterpriseAddressesKeepTheirStakeEncodings(
       WitnessSet.PlutusScript.Language language) {
     String pay = "cc".repeat(28);

@@ -53,12 +53,12 @@ import java.util.Set;
  * </ol>
  *
  * <p><b>Language views.</b> {@code getLanguageView} differs by language ({@code
- * Cardano.Ledger.Alonzo.PParams}): PlutusV2/V3 are direct — key = the bare language tag ({@code
- * 0x01}/{@code 0x02}), value = the cost-model parameters as a <em>definite</em> CBOR array.
- * PlutusV1 is "double-bagged" for bug-compatibility — key = the tag wrapped in a CBOR byte-string
- * ({@code 0x41 0x00}), value = an <em>indefinite</em> cost-model array wrapped again in a CBOR
- * byte-string. The map is sorted by key bytes <b>shortLex</b> (shorter first, then lexicographic),
- * so V2/V3's 1-byte keys precede V1's 2-byte key.
+ * Cardano.Ledger.Alonzo.PParams}): PlutusV2/V3/V4 are direct — key = the bare language tag ({@code
+ * 0x01}/{@code 0x02}/{@code 0x03}), value = the cost-model parameters as a <em>definite</em> CBOR
+ * array. PlutusV1 is "double-bagged" for bug-compatibility — key = the tag wrapped in a CBOR
+ * byte-string ({@code 0x41 0x00}), value = an <em>indefinite</em> cost-model array wrapped again in
+ * a CBOR byte-string. The map is sorted by key bytes <b>shortLex</b> (shorter first, then
+ * lexicographic), so V2/V3/V4's 1-byte keys precede V1's 2-byte key.
  *
  * <p><b>Status (HE-C3, L-SDH).</b> {@link #scriptDataHash(byte[], Set, CostModels, int)} computes
  * the hash straight from a transaction's original witness-set bytes, the language set its needed
@@ -72,13 +72,18 @@ public final class ScriptIntegrity {
   private ScriptIntegrity() {}
 
   /**
-   * The CBOR language tag: PlutusV1=0, PlutusV2=1, PlutusV3=2 (cardano-ledger {@code Language}).
+   * The CBOR language tag: PlutusV1=0, PlutusV2=1, PlutusV3=2, PlutusV4=3 (cardano-ledger {@code
+   * Language}). PlutusV4's view is {@code latestLangDepView} like V2 and V3: the bare tag {@code
+   * 0x03} and the cost model as a definite list (cardano-ledger {@code 505fa722}, {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PParams.hs:553, :568}; the same lines at the pin
+   * {@code a8202cd7f3}, {@code :564, :579} in the relays' {@code cardano-ledger-conway-1.22.1.0}).
    */
   private static long langTag(Language lang) {
     return switch (lang) {
-      case V1 -> 0;
-      case V2 -> 1;
-      case V3 -> 2;
+      case V1 -> CostModels.PLUTUS_V1;
+      case V2 -> CostModels.PLUTUS_V2;
+      case V3 -> CostModels.PLUTUS_V3;
+      case V4 -> CostModels.PLUTUS_V4;
     };
   }
 

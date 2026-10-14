@@ -764,6 +764,7 @@ final class WitnessValidator {
   private static boolean isLegacyLanguage(WitnessSet.PlutusScript script) {
     return switch (script.language()) {
       case V1, V2, V3 -> true;
+      case V4 -> false;
     };
   }
 

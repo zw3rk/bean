@@ -97,18 +97,20 @@ public final class LedgerSnapshot {
 
   // The v2 per-entry reference-script tuple [tag, scriptCbor, scriptHash, refScriptSize]: tag 0
   // none,
-  // 1 PlutusV1, 2 PlutusV2, 3 PlutusV3, 4 native. New tag-4 entries retain the native body; older
-  // v2 snapshots used an empty body and remain readable as hash-only. Carrying the body is what
-  // lets
+  // 1 PlutusV1, 2 PlutusV2, 3 PlutusV3, 4 native, 5 PlutusV4. New tag-4 entries retain the native
+  // body; older v2 snapshots used an empty body and remain readable as hash-only. Carrying the body
+  // is what lets
   // a reference script created on the live chain survive bean's own snapshot save → resume
-  // (HE-C1); without it a post-resume validator cannot evaluate that reference provider.
+  // (HE-C1); without it a post-resume validator cannot evaluate that reference provider. PlutusV4
+  // (the fourth Plutus language, ordinal 3) cannot take ordinal + 1 = 4, the native tag, so it is
+  // tag 5: V1 to V3 keep tags 1 to 3.
   private static void writeRefScript(CborWriter w, UtxoEntry entry) {
     WitnessSet.PlutusScript rs = entry.referenceScript();
     WitnessSet.NativeScriptWitness nativeScript = entry.referenceNativeScript();
     byte[] hash = entry.referenceScriptHash();
     w.writeArrayHeader(4);
     if (rs != null) {
-      w.writeUInt(rs.language().ordinal() + 1L); // V1→1, V2→2, V3→3
+      w.writeUInt(refScriptTag(rs.language())); // V1→1, V2→2, V3→3, V4→5
       w.writeBytes(rs.cbor());
       w.writeBytes(hash != null ? hash : rs.scriptHash());
       w.writeUInt(entry.refScriptSize());
@@ -198,7 +200,7 @@ public final class LedgerSnapshot {
   // entry with its reference script (HE-C1). Mirrors {@link #writeRefScript}.
   private static UtxoEntry readEntryV2(CborReader r, long coin, Credential cred, MultiAsset ma) {
     r.readArrayHeader(); // [tag, cbor, hash, size]
-    int tag = new StrictCborReader(r).readSmallTag(4);
+    int tag = new StrictCborReader(r).readSmallTag(TAG_PLUTUS_V4);
     byte[] scriptCbor = CborSegments.bytes(r.readByteString());
     byte[] scriptHash = CborSegments.bytes(r.readByteString());
     // A LENGTH: every writer emits an int refScriptSize >= 0, so a non-negative int is lossless.
@@ -225,7 +227,28 @@ public final class LedgerSnapshot {
                     scriptHash, NativeScript.decode(scriptCbor), scriptCbor);
         yield new UtxoEntry(coin, cred, null, ma, null, nativeScript, scriptHash, null, size);
       }
+      case TAG_PLUTUS_V4 ->
+          new UtxoEntry(
+              coin,
+              cred,
+              null,
+              ma,
+              new WitnessSet.PlutusScript(WitnessSet.PlutusScript.Language.V4, scriptCbor),
+              scriptHash,
+              null,
+              size);
       default -> throw new IllegalStateException("unknown reference-script tag " + tag);
+    };
+  }
+
+  /** The v2 reference-script tuple tag of a PlutusV4 script ({@link #writeRefScript}). */
+  private static final int TAG_PLUTUS_V4 = 5;
+
+  /** A Plutus reference script's v2 tuple tag: V1 to V3 are 1 to 3, V4 is 5 (4 is native). */
+  private static long refScriptTag(WitnessSet.PlutusScript.Language language) {
+    return switch (language) {
+      case V1, V2, V3 -> language.ordinal() + 1L;
+      case V4 -> TAG_PLUTUS_V4;
     };
   }
 

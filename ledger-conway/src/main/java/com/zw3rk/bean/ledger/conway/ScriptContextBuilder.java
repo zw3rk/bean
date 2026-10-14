@@ -245,7 +245,9 @@ public final class ScriptContextBuilder {
         yield applyAll(program.term(), dataArg(redeemerData), ctxArg);
       }
       // V3: a single argument — the whole ScriptContext (redeemer + spending datum live inside it).
-      case V3 -> applyAll(program.term(), ctxArg);
+      // V4 likewise: the ledger applies the one V4 ScriptContext (cardano-ledger 505fa722,
+      // Language.hs:582-601, mkTermToEvaluate ... . pure . PV3.toData . unPlutusV4Args).
+      case V3, V4 -> applyAll(program.term(), ctxArg);
     };
   }
 
@@ -324,6 +326,14 @@ public final class ScriptContextBuilder {
                   tx,
                   resolveSpendingDatum(redeemer, tx, utxo, ws),
                   protocolMajor));
+      // The PlutusV4 ScriptContext (a list-encoded record with a 19-field TxInfo, Plutus V4
+      // specification section 3) is not built here: it is the Dijkstra context of steps L2 to L4.
+      // Until then no V4 script reaches phase 2 (the Dijkstra validator defers witness-set key 8,
+      // and a type-4 reference script is carried as a hash only), so this arm is a guard, never a
+      // path.
+      case V4 ->
+          throw new IllegalStateException(
+              "the PlutusV4 ScriptContext is not built by this builder (Plutus V4 steps L2-L4)");
     };
   }
 

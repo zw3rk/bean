@@ -274,8 +274,8 @@ public record WitnessSet(
   }
 
   /**
-   * A Plutus script (V1, V2, or V3). Carries the raw UPLC program bytes. The script hash (its
-   * address credential) is {@code Blake2b-224(languageTag ‖ scriptCbor)}.
+   * A Plutus script (V1 to V4). Carries the raw UPLC program bytes. The script hash (its address
+   * credential) is {@code Blake2b-224(languageTag ‖ scriptCbor)}.
    */
   public record PlutusScript(Language language, byte[] cbor) {
     /** Defensively copies the script bytes at construction and exposure. */
@@ -288,10 +288,28 @@ public record WitnessSet(
       return cbor.clone();
     }
 
+    /**
+     * The ledger language, in cardano-ledger's {@code Language} order: the {@code ordinal} is the
+     * wire value ({@code PlutusV1 = 0} to {@code PlutusV4 = 3}, a derived {@code Enum}), so V1 to
+     * V3 keep ordinals 0 to 2 (cardano-ledger {@code 505fa722}, {@code
+     * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Language.hs:273-279}; the pin {@code
+     * a8202cd7f3} {@code :273-279}; the relays' {@code cardano-ledger-conway-1.22.1.0} {@code
+     * :225-231}).
+     */
     public enum Language {
       V1,
       V2,
-      V3
+      V3,
+
+      /**
+       * PlutusV4: script tag 4 and hash prefix {@code 0x04} ({@code plutusLanguageTag _ = 0x04},
+       * {@code Language.hs:586} at {@code 505fa722} and the pin, {@code :541} at the relays),
+       * decodable from protocol version 12 ({@code guardPlutus}, {@code :643-651}), cost-model
+       * language 3 ({@link CostModels#PLUTUS_V4}). The ledger runs it through PlutusV3's
+       * deserialiser, evaluator and parameter names ({@code :582-601}); only its script context
+       * differs. In bean a Dijkstra ledger language of rc-2026w41.
+       */
+      V4
     }
 
     /** Compute the script hash (Blake2b-224 prefixed with the language tag). */
@@ -301,6 +319,7 @@ public record WitnessSet(
             case V1 -> 1;
             case V2 -> 2;
             case V3 -> 3;
+            case V4 -> 4;
           };
       byte[] tagged = new byte[cbor.length + 1];
       tagged[0] = tag;

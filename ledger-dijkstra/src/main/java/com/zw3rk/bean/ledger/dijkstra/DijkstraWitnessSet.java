@@ -24,11 +24,14 @@ import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.TxFieldRefused;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -69,11 +72,12 @@ import java.util.Set;
  * nonempty_set<plutus_v4_script>}, and that ledger makes PlutusV4 the era's highest language
  * ({@code eraMaxLanguage}, {@code Dijkstra/Scripts.hs:485}). Under {@link LeiosPrototype#W41}
  * {@link #recognise(byte[], LeiosPrototype)} reports key 8 as {@link Novelty#PLUTUS_V4_SCRIPTS},
- * which the validator defers to phase-2 like a guarding redeemer, and {@link
- * #requireFixedSizes(byte[], LeiosPrototype)} reads key 8 as that decoder does. The
- * reference-script and auxiliary-data V4 readers are the same at both revisions ({@code
- * Alonzo/Scripts.hs}, {@code Alonzo/TxAuxData.hs}, {@code Babbage/TxOut.hs} have no diff between
- * {@code d93c6546} and {@code 505fa722}).
+ * which the validator defers to phase-2 like a guarding redeemer, {@link #requireFixedSizes(byte[],
+ * LeiosPrototype)} reads key 8 as that decoder does, and {@link #plutusV4Scripts} types its items
+ * as {@link WitnessSet.PlutusScript.Language#V4} scripts. The reference-script and auxiliary-data
+ * V4 readers are the same at both revisions ({@code Alonzo/Scripts.hs}, {@code
+ * Alonzo/TxAuxData.hs}, {@code Babbage/TxOut.hs} have no diff between {@code d93c6546} and {@code
+ * 505fa722}).
  */
 public final class DijkstraWitnessSet {
 
@@ -351,7 +355,7 @@ public final class DijkstraWitnessSet {
    * equal); and not empty ({@code "Empty list of scripts is not allowed"}, {@code TxWits.hs:767}).
    * The Dijkstra era makes a V4 script of any bytes ({@code Dijkstra/Scripts.hs:487-492}).
    */
-  private static void requirePlutusV4Scripts(CborReader r) {
+  private static List<WitnessSet.PlutusScript> requirePlutusV4Scripts(CborReader r) {
     if (r.peekMajorType() == 6) {
       long tag = r.readTag();
       if (tag != 258) {
@@ -360,17 +364,55 @@ public final class DijkstraWitnessSet {
       }
     }
     long count = r.readArrayHeader();
-    Set<ByteBuffer> scripts = new HashSet<>();
+    Set<ByteBuffer> seen = new HashSet<>();
+    List<WitnessSet.PlutusScript> scripts = new ArrayList<>();
     for (long i = 0; count < 0 ? !r.tryReadBreak() : i < count; i++) {
-      if (!scripts.add(ByteBuffer.wrap(CborSegments.bytes(r.readByteString())))) {
+      byte[] script = CborSegments.bytes(r.readByteString());
+      if (!seen.add(ByteBuffer.wrap(script))) {
         throw new IllegalStateException(
             "Plutus V4 script held twice in the witness set (key 8 enforces no duplicates)");
       }
+      scripts.add(new WitnessSet.PlutusScript(WitnessSet.PlutusScript.Language.V4, script));
     }
     if (scripts.isEmpty()) {
       throw new IllegalStateException(
           "Empty list of scripts is not allowed (witness-set key 8, plutus_v4_script)");
     }
+    return List.copyOf(scripts);
+  }
+
+  /**
+   * The Plutus V4 scripts of a witness set of the generation {@code prototype}, typed: each item of
+   * key 8 as a {@link WitnessSet.PlutusScript.Language#V4} script, its bytes the {@code
+   * PlutusBinary} the item carries, so its hash is {@code Blake2b-224(0x04 ‖ bytes)}
+   * (cardano-ledger {@code 505fa722} {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Language.hs:586}, {@code :201-205}). Key 8
+   * is read as {@link #requireFixedSizes(byte[], LeiosPrototype)} reads it, and the same refusals
+   * apply (a tag other than 258, an item that is not a byte string, a script twice, an empty list).
+   * In wire order.
+   *
+   * <p>Empty when the witness set has no key 8, and before {@link LeiosPrototype#W41}, where key 8
+   * is not a field ({@link #hasPlutusV4WitnessKey}). This types the scripts only: a transaction
+   * that carries them is still deferred by the validator ({@link Novelty#PLUTUS_V4_SCRIPTS}) until
+   * Plutus V4 evaluates (the J4 deferral, owner ruling 2026-10-14).
+   *
+   * @throws CborException or {@link IllegalStateException} when key 8 is malformed, or the witness
+   *     set is not a map
+   */
+  public static List<WitnessSet.PlutusScript> plutusV4Scripts(
+      byte[] rawWitnessSet, LeiosPrototype prototype) {
+    if (!hasPlutusV4WitnessKey(prototype)) {
+      return List.of();
+    }
+    CborReader r = new CborReader(MemorySegment.ofArray(rawWitnessSet));
+    long n = r.readMapHeader();
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+      if (r.readUInt() == KEY_PLUTUS_V4_SCRIPTS) {
+        return requirePlutusV4Scripts(r);
+      }
+      r.skipValue();
+    }
+    return List.of();
   }
 
   /**

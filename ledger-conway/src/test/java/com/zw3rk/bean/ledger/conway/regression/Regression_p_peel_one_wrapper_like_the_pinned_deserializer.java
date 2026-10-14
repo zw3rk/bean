@@ -60,6 +60,14 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_p_peel_one_wrapper_like_the_pinned_deserializer {
 
+  /**
+   * The languages this regression evaluates: V1 to V3. PlutusV4 (rc-2026w41) unwraps as V3 does
+   * ({@code Phase2Validator.scriptFlat}), but it has no script context before Plutus V4 steps L2
+   * to L4, so it cannot be evaluated here yet.
+   */
+  private static final List<Language> LEGACY_LANGUAGES =
+      List.of(Language.V1, Language.V2, Language.V3);
+
   /** A trivial validator that ignores its arguments and succeeds. */
   private static byte[] flat(Language lang) {
     UplcAst.Term body = new UplcAst.Term.Constant(new UplcAst.Const.UnitValue());
@@ -139,21 +147,21 @@ final class Regression_p_peel_one_wrapper_like_the_pinned_deserializer {
 
   @Test
   void oneWrapperRunsForEveryLanguage() {
-    for (Language lang : Language.values()) {
+    for (Language lang : LEGACY_LANGUAGES) {
       assertRuns(mint(lang, wrap(flat(lang))));
     }
   }
 
   @Test
   void twoWrappersAreRefused() {
-    for (Language lang : Language.values()) {
+    for (Language lang : LEGACY_LANGUAGES) {
       assertRefused(mint(lang, wrap(wrap(flat(lang)))));
     }
   }
 
   @Test
   void rawFlatWithNoWrapperIsRefused() {
-    for (Language lang : Language.values()) {
+    for (Language lang : LEGACY_LANGUAGES) {
       assertRefused(mint(lang, flat(lang)));
     }
   }

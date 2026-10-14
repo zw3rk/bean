@@ -432,10 +432,9 @@ public final class Phase2Validator {
     if (deployed.isEmpty()) {
       return new CostModel(limit); // variant-E default (no deployed model)
     }
-    CostModelParamOrder.PlutusLanguage order =
-        CostModelParamOrder.PlutusLanguage.forId(langId)
-            .orElseThrow(
-                () -> new IllegalStateException("no param order for language id " + langId));
+    // The vector is the language's own (PlutusV4: cost model 3); its names and template are those
+    // of the profile that evaluates it (PlutusV4: PlutusV3's, evaluatorLanguage).
+    CostModelParamOrder.PlutusLanguage order = decodeLanguage(language);
     // Select the structural template the deployed protocol version dictates (V3=E always; V1/V2
     // step A→B→D at the Chang/vanRossem boundaries). The flat vector supplies coefficients; the
     // template supplies the cost-function shape — and the V1/V2 templates DO carry the legacy
@@ -454,19 +453,37 @@ public final class Phase2Validator {
 
   /**
    * Map a witness-set Plutus language to its on-chain {@code cost_models} language id ({@code
-   * V1=0}, {@code V2=1}, {@code V3=2}) — the same ids as {@link CostModels#PLUTUS_V1} … and {@link
-   * CostModelParamOrder.PlutusLanguage}.
+   * V1=0}, {@code V2=1}, {@code V3=2}, {@code V4=3}) — the same ids as {@link CostModels#PLUTUS_V1}
+   * … {@link CostModels#PLUTUS_V4}; V1 to V3 are also {@link CostModelParamOrder.PlutusLanguage}'s.
    */
   private static int costModelLanguageId(WitnessSet.PlutusScript.Language language) {
     return switch (language) {
       case V1 -> CostModels.PLUTUS_V1;
       case V2 -> CostModels.PLUTUS_V2;
       case V3 -> CostModels.PLUTUS_V3;
+      case V4 -> CostModels.PLUTUS_V4;
     };
   }
 
   /**
-   * The script's ledger language as the decoder's builtin-availability gate names it.
+   * The language whose plutus profile evaluates a script of {@code language}: itself, except that
+   * the ledger runs PlutusV4 as PlutusV3 — {@code PV3.deserialiseScript}, {@code
+   * PV3.evaluateScriptRestricting}, and PlutusV3's parameter names and evaluation context for cost
+   * model 3 (cardano-ledger {@code 505fa722}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Language.hs:582-601}, {@code
+   * Plutus/CostModels.hs:266, :289}; the same lines at the pin {@code a8202cd7f3} and {@code
+   * d93c6546}). Only the cost-model VECTOR is the language's own ({@link #costModelLanguageId}).
+   */
+  private static WitnessSet.PlutusScript.Language evaluatorLanguage(
+      WitnessSet.PlutusScript.Language language) {
+    return language == WitnessSet.PlutusScript.Language.V4
+        ? WitnessSet.PlutusScript.Language.V3
+        : language;
+  }
+
+  /**
+   * The script's ledger language as the decoder's builtin-availability gate names it (PlutusV4 as
+   * PlutusV3, {@link #evaluatorLanguage}).
    *
    * <p>Upstream applies {@code builtinsAvailableIn ll pv} inside script deserialisation, so a script
    * naming a builtin its (language, protocol-version) pair does not yet enable is rejected there. The
@@ -475,7 +492,7 @@ public final class Phase2Validator {
    */
   private static CostModelParamOrder.PlutusLanguage decodeLanguage(
       WitnessSet.PlutusScript.Language language) {
-    int id = costModelLanguageId(language);
+    int id = costModelLanguageId(evaluatorLanguage(language));
     return CostModelParamOrder.PlutusLanguage.forId(id)
         .orElseThrow(() -> new IllegalStateException("no param order for language id " + id));
   }
@@ -900,7 +917,9 @@ public final class Phase2Validator {
       throw new IllegalArgumentException("script: byte string runs past the end of the script");
     }
     int end = (int) (start + length);
-    if (end != bytes.length && language == WitnessSet.PlutusScript.Language.V3) {
+    // V3 refuses a remainder, and so does V4, which the ledger deserialises as V3
+    // (evaluatorLanguage).
+    if (end != bytes.length && evaluatorLanguage(language) == WitnessSet.PlutusScript.Language.V3) {
       throw new IllegalArgumentException(
           "script: " + (bytes.length - end) + " byte(s) after the script (RemainderError)");
     }
