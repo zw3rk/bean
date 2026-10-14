@@ -2081,11 +2081,14 @@ public final class ConwayTx {
                         new WitnessSet.NativeScriptWitness(
                             NativeScript.hashOf(raw), NativeScript.decodeChecked(raw), raw));
                   });
+              requireNonEmptyField(protocolMajor, nativeScripts.isEmpty(), "native scripts");
             }
             case 2 -> { // bootstrap_witness (set): every item decodes, or the set does not
               bootstrapWitnessesPresent[0] = true;
               forEachSetItem(
                   r, () -> bootstrapWitnesses.add(decodeBootstrapWitness(bytes(r.readRawItem()))));
+              requireNonEmptyField(
+                  protocolMajor, bootstrapWitnesses.isEmpty(), "bootstrap witnesses");
             }
             case 3 -> { // plutus_v1_script (set)
               readPlutusScripts(r, protocolMajor, WitnessSet.PlutusScript.Language.V1, plutusV1);
@@ -2093,6 +2096,7 @@ public final class ConwayTx {
             }
             case 4 -> { // plutus_data (set / list)
               forEachSetItem(r, () -> plutusDatums.add(bytes(r.readRawItem())));
+              requireNonEmptyField(protocolMajor, plutusDatums.isEmpty(), "Plutus data");
             }
             case 5 -> { // redeemers. PV12 refuses a non-map here; the list form stays legal below.
               if (protocolMajor >= 12 && r.peekMajorType() != 5) {
@@ -2138,6 +2142,12 @@ public final class ConwayTx {
    * PV 9 the readers are {@code decodeList} and {@code scriptDecoder}, which take an empty list, so
    * the historical decoder is unchanged. The field is empty in each of its spellings: a definite or
    * an indefinite list, under the set tag or not.
+   *
+   * <p>The native-script, bootstrap-witness and datum fields (keys 1, 2 and 4) have the same rule
+   * (J2): {@code nativeScriptsDecoder} ({@code TxWits.hs:689-705}), {@code setOrListWitsDecoder}
+   * ({@code :629-635}, {@code addrWitsSetDecoder} from 9) and the {@code TxDatsRaw} reader ({@code
+   * :337-356}) are a non-empty list from decoder version 9 and {@code decodeList} below it; the
+   * relays' tag has the same ({@code TxWits.hs:329-348, :610-648, :663-679}).
    */
   private static void requireNonEmptyField(int protocolMajor, boolean empty, String field) {
     if (empty && protocolMajor >= 9) {
