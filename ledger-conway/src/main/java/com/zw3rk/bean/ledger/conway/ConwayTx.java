@@ -221,6 +221,18 @@ public final class ConwayTx {
    * #6.259({0 ==> metadata, …})}; the bare map of Shelley; element 0 of the Allegra {@code
    * [metadata, scripts]} array). The walk is iterative (depth-safe — CBOR-DEPTH) since a metadatum
    * may nest maps/arrays arbitrarily within the transaction size.
+   *
+   * <p><b>What is not auxiliary data, or not a metadatum, is refused (T1).</b> The rule used to
+   * return normally for an item of another shape and for a token it did not know, so a tag around a
+   * byte string kept the string from the bound. Upstream reads none of them (cardano-ledger {@code
+   * a8202cd7f3}): auxiliary data is a map, a list or a tag, {@code _ -> fail "Failed to decode
+   * AlonzoTxAuxData"} ({@code eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxAuxData.hs: 302-313});
+   * the tag is 259 over a keyed map ({@code :221-227, :258-260}); and a metadatum is an integer of
+   * major type 0 or 1, a byte string, a text string, a list or a map, {@code _ -> decodeError
+   * "Unsupported token type"} ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Metadata.hs:154-220}), which leaves out a tag (a
+   * bignum too), a simple value and a float. {@code cardano-ledger-conway-1.22.1.0} has the same
+   * rules ({@code Alonzo/TxAuxData.hs:220-223, :237-248}; {@code Metadata.hs:124-183}).
    */
   public static void requireValidMetadata(byte[] rawAux) {
     if (rawAux == null) {
@@ -232,9 +244,14 @@ public final class ConwayTx {
                 TxPartGrammar.normalize(rawAux, TxPartGrammar.Part.AUXILIARY_DATA)));
     switch (r.peekMajorType()) {
       case 6 -> { // Alonzo+ : #6.259({ 0 ==> metadata, 1 ==> native, 2.. ==> plutus })
-        r.readTag();
+        long tag = r.readTag();
+        if (tag != 259) {
+          throw new IllegalStateException(
+              "auxiliary_data tag must be 259, found " + Long.toUnsignedString(tag));
+        }
         if (r.peekMajorType() != 5) {
-          return; // not the expected tagged-map shape; the aux-hash check already vetted structure
+          throw new IllegalStateException(
+              "auxiliary_data under tag 259 is not a map (major type " + r.peekMajorType() + ")");
         }
         forEachMapEntry(
             r,
@@ -253,17 +270,20 @@ public final class ConwayTx {
           walkMetadataLeaves(r); // element 0 is the metadata map
         }
       }
-      default -> {
-        /* unknown auxiliary-data shape: nothing to size-check */
-      }
+      default ->
+          throw new IllegalStateException(
+              "auxiliary_data is neither a map, a list nor a tag (major type "
+                  + r.peekMajorType()
+                  + ")");
     }
   }
 
   /**
    * Walk exactly one metadata item (the {@code {label => metadatum}} map) iteratively, asserting
    * every text/byte-string leaf — in keys and values, at any nesting depth — is at most {@link
-   * #MAX_METADATUM_BYTES} bytes. Frames track items still to read at each container level ({@code
-   * [remaining, isMap]}; {@code remaining == -1} is an indefinite container).
+   * #MAX_METADATUM_BYTES} bytes, and that every token is one a metadatum has (an integer, a string,
+   * a list or a map). Frames track items still to read at each container level ({@code [remaining,
+   * isMap]}; {@code remaining == -1} is an indefinite container).
    */
   private static void walkMetadataLeaves(CborReader r) {
     Deque<long[]> stack = new ArrayDeque<>();
@@ -313,7 +333,13 @@ public final class ConwayTx {
             stack.push(new long[] {n, 1});
           }
         }
-        default -> r.skipValue(); // int (major 0/1) leaf, or anything else: consume as a scalar
+        case 0, 1 -> r.skipValue(); // an integer leaf, any width
+        // A tag (a bignum included), a simple value or a float: no metadatum has one
+        // (decodeMetadatum, Metadata.hs:219 at a8202cd7f3). Skipping it as a scalar let a tag carry
+        // a string past the bound above (T1).
+        default ->
+            throw new IllegalStateException(
+                "unsupported token in a metadatum (major type " + r.peekMajorType() + ")");
       }
     }
   }
