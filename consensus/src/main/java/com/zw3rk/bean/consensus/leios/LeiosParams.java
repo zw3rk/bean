@@ -16,6 +16,9 @@
  */
 package com.zw3rk.bean.consensus.leios;
 
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
+
 /**
  * The Linear Leios protocol parameters (CIP-0164 §10) and the timing arithmetic they imply. Values
  * are governance-tunable; the <em>arithmetic</em> here (the equivocation window, the EB
@@ -186,6 +189,59 @@ public record LeiosParams(
         quorumDen,
         committeeSize,
         ceilDiv(totalMs, slotLengthMs));
+  }
+
+  /**
+   * As {@link #fromDijkstraGenesis(long, long, long, long, long, long, long, long, long, long)},
+   * for the Leios generation {@code generation}.
+   *
+   * <p>From {@link LeiosPrototype#W41} (rc-2026w41) a {@code maxEndorserBlockReferencesSize} above
+   * {@code maxLeiosEbBytesSize} = {@value LeiosResourceLimits#W41_MAX_EB_BYTES} is refused: an EB
+   * filled to it could not cross the LeiosFetch wire. Upstream fails hard where such a parameter is
+   * first learned, at start-up or when an update is adopted ({@code guardLeiosWireLimit},
+   * ouroboros-consensus {@code 5cc95f4c}, {@code
+   * ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Mempool.hs:876-899};
+   * {@code maxLeiosEbBytesSize}, {@code
+   * ouroboros-consensus/src/ouroboros-consensus/LeiosDemoOnlyTestFetch.hs:200-218}); the value
+   * itself is accepted. Earlier generations are not checked here.
+   *
+   * @throws IllegalArgumentException for a W41 parameter above the wire limit
+   */
+  public static LeiosParams fromDijkstraGenesis(
+      LeiosPrototype generation,
+      long announcementPeriodMs,
+      long votePeriodMs,
+      long diffusionPeriodMs,
+      long committeeSize,
+      long quorumNum,
+      long quorumDen,
+      long maxEndorserBlockReferencesSize,
+      long maxEndorserBlockTxsSize,
+      long sizeRb,
+      long slotLengthMs) {
+    if (generation.atLeast(LeiosPrototype.W41)
+        && maxEndorserBlockReferencesSize > LeiosResourceLimits.W41_MAX_EB_BYTES) {
+      throw new IllegalArgumentException(
+          "maxEndorserBlockReferencesSize ("
+              + maxEndorserBlockReferencesSize
+              + ") exceeds the LeiosFetch message limit ("
+              + LeiosResourceLimits.W41_MAX_EB_BYTES
+              + "): under "
+              + generation
+              + " an endorser block filled to it could not cross the wire"
+              + " (guardLeiosWireLimit) — refusing the parameter");
+    }
+    return fromDijkstraGenesis(
+        announcementPeriodMs,
+        votePeriodMs,
+        diffusionPeriodMs,
+        committeeSize,
+        quorumNum,
+        quorumDen,
+        maxEndorserBlockReferencesSize,
+        maxEndorserBlockTxsSize,
+        sizeRb,
+        slotLengthMs);
   }
 
   /** {@code (a + b - 1) / b} for non-negative {@code a} and positive {@code b}. */
