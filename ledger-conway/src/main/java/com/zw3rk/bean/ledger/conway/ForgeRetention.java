@@ -111,8 +111,11 @@ final class ForgeRetention {
             : new LedgerValidator(forgeUtxo, parentState.pparams(), parentState.networkId());
     // The DRep set the packed subset is judged against: the tip, then each kept transaction.
     CertState.DRepRegistrations dreps = null;
+    // X45: whether the forging slot's epoch starts after the ledger state's; computed once, on the
+    // first packed transaction that declares a treasury.
+    Boolean treasuryAhead = null;
     if (parentStateValidator != null) {
-      parentStateValidator.setTreasury(parentState.treasury());
+      parentStateValidator.setTreasury(treasuryOfForgeEpoch(parentState));
       parentStateValidator.setDRepDelegations(parentState.drepDelegations());
       parentStateValidator.setProtocolMajor(parentState.protocolMajor());
       parentStateValidator.setPoolVrfKeyHashSource(parentState.poolVrfKeyHashSource()); // WS47
@@ -239,6 +242,22 @@ final class ForgeRetention {
         continue;
       }
       if (parentStateValidator != null) {
+        if (tx.transaction().currentTreasuryValuePresent()) {
+          if (treasuryAhead == null) {
+            treasuryAhead = forgeEpochTreasuryNotYetHeld(parentState);
+          }
+          if (treasuryAhead) {
+            LOG.log(
+                System.Logger.Level.WARNING,
+                "⚒️  dropping packed tx "
+                    + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                    + " before signing: it declares current_treasury_value, and the block is in"
+                    + " epoch "
+                    + parentState.forgeEpoch()
+                    + ", whose treasury the ledger state does not hold yet (X45)");
+            continue;
+          }
+        }
         try {
           parentStateValidator.recheckTreasuryValue(tx.transaction());
           parentStateValidator.recheckWithdrawalsDelegated(tx.transaction());
@@ -283,6 +302,41 @@ final class ForgeRetention {
       kept.add(tx);
     }
     return kept;
+  }
+
+  /**
+   * X45: the treasury a declared {@code current_treasury_value} in the packed body is compared
+   * with. LEDGER compares it with the {@code casTreasury} of the state ticked to the block's slot
+   * (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Ledger.hs:377-380, 458-470}; the
+   * account state comes from the ticked state through {@code mkBbodyEnv}, {@code
+   * Shelley/API/Validation.hs:213-223}), so the view is asked for the forging slot's epoch whatever
+   * epoch the validator asks for. Unchanged when that epoch is not known.
+   */
+  private static LedgerValidator.TreasuryView treasuryOfForgeEpoch(
+      Mempool.ForgeValidationState parentState) {
+    LedgerValidator.TreasuryView treasury = parentState.treasury();
+    long forgeEpoch = parentState.forgeEpoch();
+    return treasury == null || forgeEpoch < 0
+        ? treasury
+        : asked -> treasury.treasuryInEpoch(forgeEpoch);
+  }
+
+  /**
+   * X45: true when the treasury view holds a treasury, but not the forging slot's epoch's: the
+   * ledger state has not crossed the boundary into the block's epoch (it does so only when it
+   * applies that epoch's first block), and every boundary moves the treasury. The held set's
+   * declarations were judged against the old epoch's treasury, so they are left out of the body;
+   * they stay in the mempool, and the revalidation after the crossing block judges them against the
+   * new treasury. False when the epoch is not known or the view holds no treasury at all (the rule
+   * is inert there, as at admission).
+   */
+  private static boolean forgeEpochTreasuryNotYetHeld(Mempool.ForgeValidationState parentState) {
+    LedgerValidator.TreasuryView treasury = parentState.treasury();
+    long forgeEpoch = parentState.forgeEpoch();
+    return treasury != null
+        && forgeEpoch >= 0
+        && treasury.treasuryInEpoch(forgeEpoch).isEmpty()
+        && treasury.treasuryInEpoch(-1L).isPresent();
   }
 
   /**

@@ -636,7 +636,10 @@ public final class Mempool {
 
   /**
    * Parent state pinned for one final forge-subset validation pass. {@code networkId} is the
-   * mempool's own expected network (L-NET), or {@code -1} in the no-network test mode.
+   * mempool's own expected network (L-NET), or {@code -1} in the no-network test mode. {@code
+   * forgeEpoch} is the epoch of the forging slot ({@link #forgeValidationState(long)}), or {@code
+   * -1} when it is not known; a declared {@code current_treasury_value} is then judged against the
+   * current treasury, as before X45.
    */
   public record ForgeValidationState(
       Map<Transaction.Input, UtxoEntry> base,
@@ -651,7 +654,8 @@ public final class Mempool {
       int protocolMajor,
       LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
       RegistrationRefusals registrationRefusals,
-      LedgerValidator.HardForkBase hardForkBase) {
+      LedgerValidator.HardForkBase hardForkBase,
+      long forgeEpoch) {
 
     /**
      * Callers that predate the treasury, DRep, and major fields. A null view skips that re-check.
@@ -680,7 +684,8 @@ public final class Mempool {
           Phase2Validator.DEFAULT_PROTOCOL_MAJOR,
           null,
           null, // no mempool to count a registration refusal on
-          null);
+          null,
+          -1L);
     }
 
     /**
@@ -703,7 +708,27 @@ public final class Mempool {
           registrationRefusals,
           // Q10: the base stays the parent state's. Under a new major it no longer names the
           // version the validator judges under, and the successor test is silent.
-          hardForkBase);
+          hardForkBase,
+          forgeEpoch);
+    }
+
+    /** X45: this parent state for a forge in {@code epoch}, everything else unchanged. */
+    ForgeValidationState inForgeEpoch(long epoch) {
+      return new ForgeValidationState(
+          base,
+          pparams,
+          certState,
+          certStateRequired,
+          govState,
+          govStateRequired,
+          networkId,
+          treasury,
+          drepDelegations,
+          protocolMajor,
+          poolVrfKeyHashSource,
+          registrationRefusals,
+          hardForkBase,
+          epoch);
     }
   }
 
@@ -2128,7 +2153,24 @@ public final class Mempool {
         sources.protocolMajor(),
         poolVrfKeyHashSource,
         registrationRefusals,
-        sources.hardForkBase() == null ? null : sources.hardForkBase().get());
+        sources.hardForkBase() == null ? null : sources.hardForkBase().get(),
+        -1L);
+  }
+
+  /**
+   * X45: {@link #forgeValidationState()} for a block forged at {@code slot}, carrying that slot's
+   * epoch, so the forge re-check judges a declared {@code current_treasury_value} against the
+   * treasury in force in the block's own epoch ({@link ForgeRetention#retainForgeable}). Upstream
+   * the forge ticks the ledger to its slot before it takes the mempool snapshot
+   * (ouroboros-consensus {@code 0ce94ef21}, {@code NodeKernel.hs:674-701}: {@code applyChainTick},
+   * then {@code getSnapshotFor}), and LEDGER compares the declared value with the ticked state's
+   * {@code casTreasury} (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Ledger.hs:377-380,
+   * 458-470}). Without an epoch map the epoch is not known, and the state is the no-argument one.
+   */
+  public ForgeValidationState forgeValidationState(long slot) {
+    ForgeValidationState state = forgeValidationState();
+    java.util.function.LongUnaryOperator epochs = epochOfSlot; // volatile, wired once
+    return state == null || epochs == null ? state : state.inForgeEpoch(epochs.applyAsLong(slot));
   }
 
   /**
