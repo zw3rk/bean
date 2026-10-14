@@ -87,6 +87,13 @@ final class WitnessValidator {
   private Set<Credential> guards = Set.of();
 
   /**
+   * J4 (Plutus V4 step L6): the hex hashes of the PlutusV4 scripts the witness set carries in key
+   * 8, which {@link WitnessSet} does not hold; empty for every transaction before rc-2026w41. See
+   * {@link LedgerValidator#setPlutusV4WitnessScripts}.
+   */
+  private Set<String> plutusV4WitnessHashes = Set.of();
+
+  /**
    * Wire the state the UTXOW rules share with the UTXO rules: the (mutable) UTxO the transaction is
    * validated against, and the expected network id ({@code -1} to skip the bootstrap-address
    * network check).
@@ -114,6 +121,11 @@ final class WitnessValidator {
   /** See {@link LedgerValidator#setGuards}, which owns the public contract. */
   void setGuards(Set<Credential> guards) {
     this.guards = guards == null ? Set.of() : Set.copyOf(guards);
+  }
+
+  /** See {@link LedgerValidator#setPlutusV4WitnessScripts}, which owns the public contract. */
+  void setPlutusV4WitnessHashes(Set<String> hashes) {
+    this.plutusV4WitnessHashes = hashes == null ? Set.of() : Set.copyOf(hashes);
   }
 
   /** Whether this level belongs to a hierarchy, whose script equality is judged once (A19). */
@@ -828,6 +840,19 @@ final class WitnessValidator {
       List<Transaction> levels,
       List<WitnessSet> witnessSets,
       Map<Transaction.Input, UtxoEntry> utxo) {
+    requireHierarchyScriptWitnesses(levels, witnessSets, List.of(), utxo);
+  }
+
+  /**
+   * {@link #requireHierarchyScriptWitnesses(List, List, Map)} where the level at index {@code i}
+   * also witnesses the PlutusV4 scripts of hex hashes {@code plutusV4WitnessHashes.get(i)} (its key
+   * 8, from rc-2026w41; a missing index witnesses none).
+   */
+  static void requireHierarchyScriptWitnesses(
+      List<Transaction> levels,
+      List<WitnessSet> witnessSets,
+      List<Set<String>> plutusV4WitnessHashes,
+      Map<Transaction.Input, UtxoEntry> utxo) {
     Transaction top = levels.get(0);
     Set<String> needed = new HashSet<>();
     Set<String> received = new HashSet<>();
@@ -837,6 +862,9 @@ final class WitnessValidator {
       Transaction level = levels.get(i);
       needed.addAll(neededScriptHashes(level, level.inputs(), utxo));
       received.addAll(providedScriptHashesOf(witnessSets.get(i)));
+      if (i < plutusV4WitnessHashes.size()) {
+        received.addAll(plutusV4WitnessHashes.get(i));
+      }
       for (Transaction.Input input : level.readInputs()) {
         UtxoEntry entry = utxo.get(input);
         if (entry == null) {
@@ -894,9 +922,17 @@ final class WitnessValidator {
     return null;
   }
 
-  /** The hex-encoded hashes of every script supplied in the witness set (native + Plutus). */
+  /**
+   * The hex-encoded hashes of every script supplied in the witness set (native + Plutus), its
+   * PlutusV4 key 8 included ({@link #plutusV4WitnessHashes}): every key of the witness set's
+   * scripts map is a witness script ({@code addScriptsTxWitsRaw} for keys 1, 3, 6, 7 and 8,
+   * cardano-ledger {@code 505fa722} {@code eras/alonzo/impl/src/Cardano/Ledger/Alonzo/
+   * TxWits.hs:657-664}).
+   */
   private Set<String> providedScriptHashes(WitnessSet witnessSet) {
-    return providedScriptHashesOf(witnessSet);
+    Set<String> hashes = providedScriptHashesOf(witnessSet);
+    hashes.addAll(plutusV4WitnessHashes);
+    return hashes;
   }
 
   /** {@link #providedScriptHashes}, static. */

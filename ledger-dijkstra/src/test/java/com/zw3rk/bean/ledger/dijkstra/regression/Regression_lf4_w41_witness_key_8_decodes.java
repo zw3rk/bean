@@ -25,13 +25,17 @@ import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.validator;
 import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.witnessSet;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.ValidationException;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraWitnessSet;
 import com.zw3rk.bean.ledger.dijkstra.SubTransaction;
@@ -58,10 +62,14 @@ import org.junit.jupiter.api.Test;
  * cardano-ledger-conway-1.22.1.0} {@code txWitnessField n = invalidField n} ({@code :652}):
  * refused.
  *
- * <p>bean defers Plutus V4 (evaluation is phase-2, M5), as it defers a guarding redeemer: the typed
- * witness set is empty, its bytes are kept, and the validator names the novelty. The generation is
- * the one the transaction is decoded at ({@code DijkstraTx.decodeTransaction(tx, prototype)}), at
- * the top level and in every sub-transaction.
+ * <p>The Conway decoder does not type key 8: the typed witness set is empty and its bytes are kept.
+ * Since Plutus V4 step L6 (J4) the validator types it under W41 and judges the transaction: key 8's
+ * scripts are witness scripts like any other, so one that no level needs is extraneous ({@code
+ * babbageMissingScripts}, {@code 505fa722} {@code
+ * eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs:215-223}, over the scripts map key 8
+ * joins, {@code Alonzo/TxWits.hs:664}). The generation is the one the transaction is decoded at
+ * ({@code DijkstraTx.decodeTransaction(tx, prototype)}), at the top level and in every
+ * sub-transaction.
  */
 final class Regression_lf4_w41_witness_key_8_decodes {
 
@@ -204,19 +212,22 @@ final class Regression_lf4_w41_witness_key_8_decodes {
     }
   }
 
-  /** (+) W41: the validator defers a key-8 transaction and names Plutus V4, at either level. */
+  /**
+   * (−) W41: the validator judges a key-8 transaction, at either level: the PlutusV4 script no
+   * level needs is an extraneous witness script, not a deferral.
+   */
   @Test
-  void theValidatorDefersKey8AndNamesIt() {
+  void theValidatorJudgesKey8AtEitherLevel() {
     byte[] tx = withKey8(scriptSet(V4_SCRIPT));
-    ValidationException deferred =
+    ValidationException refused =
         assertThrows(
             ValidationException.class,
             () ->
                 validator(utxo())
                     .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W41), -1L, true));
-    assertTrue(deferred.getMessage().contains("Plutus V4"), deferred.getMessage());
+    assertExtraneousV4Script(refused);
 
-    ValidationException subDeferred =
+    ValidationException subRefused =
         assertThrows(
             ValidationException.class,
             () ->
@@ -225,7 +236,22 @@ final class Regression_lf4_w41_witness_key_8_decodes {
                         DijkstraTx.decodeTransaction(subWithKey8(), LeiosPrototype.W41),
                         -1L,
                         true));
-    assertTrue(subDeferred.getMessage().contains("Plutus V4"), subDeferred.getMessage());
+    assertExtraneousV4Script(subRefused);
+  }
+
+  private static void assertExtraneousV4Script(ValidationException refused) {
+    assertFalse(refused.getMessage().contains("deferred"), refused.getMessage());
+    ConwayApplyTxErr.ExtraneousScripts extraneous =
+        assertInstanceOf(
+            ConwayApplyTxErr.ExtraneousScripts.class,
+            refused.structuredError().orElse(null),
+            refused.getMessage());
+    assertEquals(
+        HexFormat.of()
+            .formatHex(
+                new WitnessSet.PlutusScript(WitnessSet.PlutusScript.Language.V4, V4_SCRIPT)
+                    .scriptHash()),
+        HexFormat.of().formatHex(extraneous.scriptHashes().get(0)));
   }
 
   /**

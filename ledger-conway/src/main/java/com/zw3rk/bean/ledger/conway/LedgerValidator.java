@@ -763,6 +763,44 @@ public final class LedgerValidator implements AdmissionRules {
     WitnessValidator.requireHierarchyScriptWitnesses(levels, witnessSets, utxo);
   }
 
+  /**
+   * {@link #requireHierarchyScriptWitnesses(List, List, Map)} where the level at index {@code i}
+   * also witnesses the PlutusV4 scripts {@code plutusV4WitnessScripts.get(i)} (see {@link
+   * #setPlutusV4WitnessScripts}).
+   */
+  public static void requireHierarchyScriptWitnesses(
+      List<Transaction> levels,
+      List<WitnessSet> witnessSets,
+      List<? extends Collection<WitnessSet.PlutusScript>> plutusV4WitnessScripts,
+      Map<Transaction.Input, UtxoEntry> utxo) {
+    List<Set<String>> hashes = new ArrayList<>(plutusV4WitnessScripts.size());
+    for (Collection<WitnessSet.PlutusScript> level : plutusV4WitnessScripts) {
+      hashes.add(scriptHashesOf(level));
+    }
+    WitnessValidator.requireHierarchyScriptWitnesses(levels, witnessSets, hashes, utxo);
+  }
+
+  /**
+   * J4 (Plutus V4 step L6): the PlutusV4 scripts the judged transaction's witness set carries in
+   * key 8 ({@code ? 8 : nonempty_set<plutus_v4_script>}, rc-2026w41 only), which {@link WitnessSet}
+   * does not hold. The TX-10 missing- and extraneous-script tests count them as witness scripts, as
+   * upstream's scripts map holds every witness-set script key (cardano-ledger {@code 505fa722},
+   * {@code eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:657-664}, read by {@code
+   * babbageMissingScripts}, {@code eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/
+   * Utxow.hs:215-223}). Unset (every transaction before rc-2026w41), there are none.
+   */
+  public void setPlutusV4WitnessScripts(Collection<WitnessSet.PlutusScript> scripts) {
+    witnesses.setPlutusV4WitnessHashes(scripts == null ? Set.of() : scriptHashesOf(scripts));
+  }
+
+  private static Set<String> scriptHashesOf(Collection<WitnessSet.PlutusScript> scripts) {
+    Set<String> hashes = new HashSet<>();
+    for (WitnessSet.PlutusScript script : scripts) {
+      hashes.add(HexFormat.of().formatHex(script.scriptHash()));
+    }
+    return hashes;
+  }
+
   public void setScriptPlanEnforce(boolean enforce) {
     this.scriptPlanEnforce = enforce;
   }

@@ -72,11 +72,10 @@ import org.junit.jupiter.api.Test;
  * Dijkstra/Scripts.hs:485}; {@code PlutusV3} at the live testnet's {@code d93c6546}, {@code :469}),
  * so the owner's ruling of 2026-10-14 keeps the J4 deferral for w36 and lifts it for W41.
  *
- * <p>The guarding script here is a PlutusV4 reference script on a reference input; the witness set
- * carries the vkey witness and the guarding redeemer, and no key 8 (a PlutusV4 witness script stays
- * deferred in this step). The validator has no protocol parameters, so the fee, size and
- * minimum-UTxO rules are off; phase 2 is not this validator's (the block path's {@code
- * BlockValidator} runs {@code DijkstraPhase2}).
+ * <p>The guarding script is a PlutusV4 reference script on a reference input, or a PlutusV4 witness
+ * script (key 8); the witness set carries the vkey witness and the guarding redeemer. The validator
+ * has no protocol parameters, so the fee, size and minimum-UTxO rules are off; phase 2 is not this
+ * validator's (the block path's {@code BlockValidator} runs {@code DijkstraPhase2}).
  */
 final class Regression_j4_w41_guarding_redeemer_is_judged {
 
@@ -124,13 +123,14 @@ final class Regression_j4_w41_guarding_redeemer_is_judged {
 
   /** Key 8: {@link #GUARD_SCRIPT} as a witness script. */
   private static Field plutusV4Witness() {
+    return plutusV4Witness(GUARD_SCRIPT);
+  }
+
+  /** Key 8: {@code script} as a witness script. */
+  private static Field plutusV4Witness(WitnessSet.PlutusScript script) {
     return new Field(
         8,
-        new CborWriter()
-            .writeTag(258)
-            .writeArrayHeader(1)
-            .writeBytes(GUARD_SCRIPT.cbor())
-            .toByteArray());
+        new CborWriter().writeTag(258).writeArrayHeader(1).writeBytes(script.cbor()).toByteArray());
   }
 
   /** The parent's input, the sub-transaction's, the collateral and the reference input. */
@@ -217,18 +217,45 @@ final class Regression_j4_w41_guarding_redeemer_is_judged {
   }
 
   /**
-   * (+) W41: a witness set that also carries key 8 stays deferred in this step, and the reason
-   * names Plutus V4, not the guarding redeemer, which is typed.
+   * (−) W41: the guarding script as a PlutusV4 witness script (key 8) instead of a reference script
+   * is a witness script like any other ({@code 505fa722} {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:664}): judged and accepted, at the top
+   * level and in a sub-transaction.
    */
   @Test
-  void w41KeepsAPlutusV4WitnessScriptDeferred() {
+  void w41JudgesAPlutusV4WitnessGuardScript() {
     byte[] body = parentBody(guard(), collateral());
-    byte[] tx = transaction(body, witnessSet(body, guardingRedeemer(), plutusV4Witness()), null);
-    ValidationException deferred =
+    byte[] top = transaction(body, witnessSet(body, guardingRedeemer(), plutusV4Witness()), null);
+    assertDoesNotThrow(() -> judge(LeiosPrototype.W41, top));
+
+    byte[] sub = HierarchyWire.body(inputs(SUB_IN), outputs(SUB_COIN), guard());
+    byte[] subTx = transaction(sub, witnessSet(sub, guardingRedeemer(), plutusV4Witness()), null);
+    byte[] parent = parentBody(subTransactions(subTx), collateral());
+    assertDoesNotThrow(
+        () -> judge(LeiosPrototype.W41, transaction(parent, witnessSet(parent), null)));
+  }
+
+  /**
+   * (−) W41: a PlutusV4 witness script that no level needs is extraneous ({@code
+   * ExtraneousScriptWitnessesUTXOW}, {@code babbageMissingScripts}, {@code 505fa722} {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs:215-223}), not deferred: here the
+   * guard is served by the reference script and the witness script is another, which nothing needs.
+   */
+  @Test
+  void w41RefusesAnUnneededPlutusV4WitnessScript() {
+    WitnessSet.PlutusScript unneeded =
+        new WitnessSet.PlutusScript(
+            WitnessSet.PlutusScript.Language.V4, HexFormat.of().parseHex("4701000022220012"));
+    byte[] body = parentBody(guard(), collateral(), referenceInput());
+    byte[] tx =
+        transaction(body, witnessSet(body, guardingRedeemer(), plutusV4Witness(unneeded)), null);
+    ValidationException refused =
         assertThrows(ValidationException.class, () -> judge(LeiosPrototype.W41, tx));
-    assertTrue(deferred.getMessage().contains("deferred"), deferred.getMessage());
-    assertTrue(deferred.getMessage().contains("Plutus V4"), deferred.getMessage());
-    assertFalse(deferred.getMessage().contains("guarding redeemer"), deferred.getMessage());
+    assertFalse(refused.getMessage().contains("deferred"), refused.getMessage());
+    assertInstanceOf(
+        ConwayApplyTxErr.ExtraneousScripts.class,
+        refused.structuredError().orElse(null),
+        refused.getMessage());
   }
 
   // ---- the w36 line and earlier: deferred, unchanged ------------------------------------------

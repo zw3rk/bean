@@ -72,12 +72,12 @@ import java.util.Set;
  * nonempty_set<plutus_v4_script>}, and that ledger makes PlutusV4 the era's highest language
  * ({@code eraMaxLanguage}, {@code Dijkstra/Scripts.hs:485}). Under {@link LeiosPrototype#W41}
  * {@link #recognise(byte[], LeiosPrototype)} reports key 8 as {@link Novelty#PLUTUS_V4_SCRIPTS},
- * which the validator defers to phase-2 like a guarding redeemer, {@link #requireFixedSizes(byte[],
- * LeiosPrototype)} reads key 8 as that decoder does, and {@link #plutusV4Scripts} types its items
- * as {@link WitnessSet.PlutusScript.Language#V4} scripts. The reference-script and auxiliary-data
- * V4 readers are the same at both revisions ({@code Alonzo/Scripts.hs}, {@code
- * Alonzo/TxAuxData.hs}, {@code Babbage/TxOut.hs} have no diff between {@code d93c6546} and {@code
- * 505fa722}).
+ * which the validator judges under W41 like a guarding redeemer (J4), {@link
+ * #requireFixedSizes(byte[], LeiosPrototype)} reads key 8 as that decoder does, and {@link
+ * #plutusV4Scripts} types its items as {@link WitnessSet.PlutusScript.Language#V4} scripts. The
+ * reference-script and auxiliary-data V4 readers are the same at both revisions ({@code
+ * Alonzo/Scripts.hs}, {@code Alonzo/TxAuxData.hs}, {@code Babbage/TxOut.hs} have no diff between
+ * {@code d93c6546} and {@code 505fa722}).
  */
 public final class DijkstraWitnessSet {
 
@@ -392,9 +392,8 @@ public final class DijkstraWitnessSet {
    * In wire order.
    *
    * <p>Empty when the witness set has no key 8, and before {@link LeiosPrototype#W41}, where key 8
-   * is not a field ({@link #hasPlutusV4WitnessKey}). This types the scripts only: a transaction
-   * that carries them is still deferred by the validator ({@link Novelty#PLUTUS_V4_SCRIPTS}) until
-   * Plutus V4 evaluates (the J4 deferral, owner ruling 2026-10-14).
+   * is not a field ({@link #hasPlutusV4WitnessKey}). The validator counts them as witness scripts
+   * and the block path's phase 2 runs them (J4, Plutus V4 step L6).
    *
    * @throws CborException or {@link IllegalStateException} when key 8 is malformed, or the witness
    *     set is not a map
