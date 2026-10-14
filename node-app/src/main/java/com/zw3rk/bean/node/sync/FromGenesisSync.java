@@ -1343,16 +1343,21 @@ public final class FromGenesisSync {
     if (candidates.isEmpty()) {
       return List.of();
     }
+    // One live read per candidate: workers update scores while this sorts, and a key that moves
+    // mid-sort can make TimSort throw "Comparison method violates its general contract".
+    java.util.Map<P, Double> snap = new java.util.HashMap<>();
     List<P> scored = new ArrayList<>();
     List<P> unscored = new ArrayList<>();
     for (P p : candidates) {
-      if (scoreboard.score(p) > 0.0) {
+      double sc = scoreboard.score(p);
+      snap.put(p, sc);
+      if (sc > 0.0) {
         scored.add(p);
       } else {
         unscored.add(p);
       }
     }
-    scored.sort(Comparator.comparingDouble((P p) -> scoreboard.score(p)).reversed());
+    scored.sort(Comparator.comparingDouble((P p) -> snap.get(p)).reversed());
     if (unscored.size() > 1) {
       Collections.rotate(unscored, -Math.floorMod((int) rotation, unscored.size()));
     }
