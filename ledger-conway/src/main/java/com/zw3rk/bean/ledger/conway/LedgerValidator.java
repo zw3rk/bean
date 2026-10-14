@@ -3084,7 +3084,8 @@ public final class LedgerValidator implements AdmissionRules {
    *   <li>the deposit-return reward account must be on the expected network ({@code
    *       ProposalProcedureNetworkIdMismatch}), its network being the header's low nibble;
    *   <li>the deposit-return reward account's stake credential must be registered after applying
-   *       this transaction's certificates ({@code ProposalReturnAccountDoesNotExist});
+   *       this transaction's certificates ({@code ProposalReturnAccountDoesNotExist}), except in
+   *       the Conway bootstrap phase, protocol major 9 (X39; {@code Conway/Rules/Gov.hs:504});
    *   <li>a treasury-withdrawals action's withdrawals must sum to a positive coin ({@code
    *       ZeroTreasuryWithdrawals}) and each target must be on the expected network ({@code
    *       TreasuryWithdrawalsNetworkIdMismatch}).
@@ -3101,8 +3102,11 @@ public final class LedgerValidator implements AdmissionRules {
       return;
     }
     requireProposalReturnAccounts(tx); // C11: what the decoder refuses, ahead of every rule
+    // X39: GOV tests the return account `unless (hardforkConwayBootstrapPhase ...)`, i.e. not at
+    // major 9 (cardano-ledger a8202cd7f3 Conway/Rules/Gov.hs:504-508; relays :515-519).
+    boolean returnAccountsJudged = protocolMajor != CONWAY_BOOTSTRAP_MAJOR;
     CertState afterCertificates = certStateAfterCertificates(tx);
-    if (certStateRequired && afterCertificates == null) {
+    if (returnAccountsJudged && certStateRequired && afterCertificates == null) {
       throw new ValidationException(
           "certificate state unavailable: ProposalReturnAccountDoesNotExist cannot be checked in tx"
               + " "
@@ -3163,8 +3167,9 @@ public final class LedgerValidator implements AdmissionRules {
                 + id(tx),
             new ConwayApplyTxErr.ProposalNetworkMismatch(account, networkId));
       }
-      if (!GovStateChecks.unregisteredReturnAccounts(List.of(proposal), afterCertificates)
-          .isEmpty()) {
+      if (returnAccountsJudged
+          && !GovStateChecks.unregisteredReturnAccounts(List.of(proposal), afterCertificates)
+              .isEmpty()) {
         throw new ValidationException(
             "proposal return account stake credential is not registered "
                 + "(ProposalReturnAccountDoesNotExist) in tx "
