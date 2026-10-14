@@ -28,9 +28,12 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.UnaryOperator;
 
 /**
@@ -61,14 +64,32 @@ import java.util.function.UnaryOperator;
  * missing/stale bundle only costs the fast-resume, never correctness (the resume falls back to the
  * fresh fold). Every failure is swallowed and logged; boot/shutdown must never be wedged by it.
  *
- * <p>Not thread-safe: {@link #advance} is driven from the single periodic {@code
- * overlay-checkpoint} task + the {@code node-shutdown} hook. It only ever reads the settled store
- * and folds forward, so it never contends with the volatile fork choice.
+ * <p><b>One owner of the fold at a time (X13).</b> Two threads drive it: the periodic {@code
+ * overlay-checkpoint} task ({@link #advance}) and the {@code node-shutdown} hook ({@link
+ * #advanceAtShutdown}). Every pass holds {@link #passLock}, so a stop that arrives mid-pass never
+ * puts a second thread into the settled pair (which would tell it a block twice). The shutdown pass
+ * waits for a running pass at most {@link #SHUTDOWN_WAIT} and then writes the final checkpoint. It
+ * only ever reads the settled store and folds forward, so it never contends with the volatile fork
+ * choice.
  */
 public final class SettledLedgerCheckpointer {
 
   private static final System.Logger LOG =
       System.getLogger(SettledLedgerCheckpointer.class.getName());
+
+  /**
+   * How long the shutdown pass waits for a running pass before it gives up the final checkpoint. At
+   * the tip a pass folds about a minute of settled blocks, and an epoch boundary's σ fold takes
+   * seconds; the hook still has to persist and close the stores after this step, inside the stop
+   * timeout of the service manager (systemd's default is 90 s).
+   */
+  public static final Duration SHUTDOWN_WAIT = Duration.ofSeconds(30);
+
+  /**
+   * Held for a whole pass: guards the trackers, the fold cursor, {@link #settledSink} and {@link
+   * #lastFolded}.
+   */
+  private final ReentrantLock passLock = new ReentrantLock();
 
   private final LedgerStateTracker settledTracker;
   private final GovernanceTracker settledGov;
@@ -242,8 +263,59 @@ public final class SettledLedgerCheckpointer {
     return advanceBounded(chainDb, maxBlocksScanned, maxImmutableBytesScanned).writtenSlot();
   }
 
-  /** Run one bounded best-effort pass and retain its consumed input counters for aggregation. */
+  /**
+   * Run one bounded best-effort pass and retain its consumed input counters for aggregation. Waits
+   * for a pass another thread is running.
+   */
   public AdvanceResult advanceBounded(
+      ChainDb chainDb, long maxBlocksScanned, long maxImmutableBytesScanned) {
+    passLock.lock();
+    try {
+      return pass(chainDb, maxBlocksScanned, maxImmutableBytesScanned);
+    } finally {
+      passLock.unlock();
+    }
+  }
+
+  /**
+   * The {@code node-shutdown} hook's final pass: waits for a running pass at most {@link
+   * #SHUTDOWN_WAIT}, then runs as {@link #advance}. When the wait runs out it writes nothing and
+   * logs a WARNING, so a stuck pass cannot hang the stop; the bundle on disk stays the last one
+   * written.
+   *
+   * @return the settled slot the bundle now covers, or empty if nothing was written by this pass
+   */
+  public Optional<Long> advanceAtShutdown(ChainDb chainDb) {
+    return advanceAtShutdown(chainDb, SHUTDOWN_WAIT);
+  }
+
+  /** As {@link #advanceAtShutdown(ChainDb)}, waiting at most {@code maxWait}. */
+  Optional<Long> advanceAtShutdown(ChainDb chainDb, Duration maxWait) {
+    boolean owner;
+    try {
+      owner = passLock.tryLock(maxWait.toNanos(), TimeUnit.NANOSECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      owner = false;
+    }
+    if (!owner) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "[ledger-checkpoint] final settled checkpoint skipped: a running pass still holds the"
+              + " settled fold after "
+              + maxWait.toMillis()
+              + " ms; the stop goes on and the bundle on disk stays the last one written");
+      return Optional.empty();
+    }
+    try {
+      return pass(chainDb, Long.MAX_VALUE, Long.MAX_VALUE).writtenSlot();
+    } finally {
+      passLock.unlock();
+    }
+  }
+
+  /** One pass; the caller holds {@link #passLock}. */
+  private AdvanceResult pass(
       ChainDb chainDb, long maxBlocksScanned, long maxImmutableBytesScanned) {
     if (maxBlocksScanned < 1 || maxImmutableBytesScanned < 1) {
       throw new IllegalArgumentException("settled scan limits must be positive");

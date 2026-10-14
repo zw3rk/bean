@@ -239,10 +239,12 @@ final class ServeStage {
                                 // tip (best-effort; self-gated on the #78 η checkpoint, so
                                 // never a torn set). A SIGKILL/OOM that skips this hook just
                                 // leaves a stale/absent bundle ⇒ the next boot fresh-folds.
+                                // X13: waits (bounded) for a periodic pass that is still folding,
+                                // never folds alongside it.
                                 SettledLedgerCheckpointer finalLedgerCk =
                                     ledgerCheckpointerRef.get();
                                 if (finalLedgerCk != null) {
-                                  finalLedgerCk.advance(chainDb);
+                                  finalLedgerCk.advanceAtShutdown(chainDb);
                                 }
                               }),
                           new ShutdownStep(
