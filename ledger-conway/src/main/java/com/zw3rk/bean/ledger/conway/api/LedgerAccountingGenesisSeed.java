@@ -157,7 +157,7 @@ final class LedgerAccountingGenesisSeed {
     return new ShelleyParams(
         longField(genesis, "maxLovelaceSupply"),
         longField(genesis, "epochLength"),
-        slotCoeffInverse(doubleField(genesis, "activeSlotsCoeff")),
+        slotCoeffInverse(ratioField(genesis, "activeSlotsCoeff")),
         rewardParams);
   }
 
@@ -215,7 +215,7 @@ final class LedgerAccountingGenesisSeed {
   static PreConwayConfig parsePreConwayConfig(String shelleyJson) {
     Map<String, Object> genesis = asObject(JsonParser.parse(shelleyJson), "shelley-genesis");
     long securityParam = longField(genesis, "securityParam");
-    Ratio activeSlotCoeff = exactRatio(doubleField(genesis, "activeSlotsCoeff"));
+    Ratio activeSlotCoeff = ratioField(genesis, "activeSlotsCoeff");
     long updateQuorum = longField(genesis, "updateQuorum");
     if (updateQuorum <= 0L) {
       throw new IllegalArgumentException(
@@ -776,7 +776,7 @@ final class LedgerAccountingGenesisSeed {
     for (String name : order) {
       thresholds.add(
           requireUnitInterval(
-              exactRatio(doubleField(group, name)), "conway-genesis: " + groupName + "." + name));
+              ratioField(group, name), "conway-genesis: " + groupName + "." + name));
     }
     return thresholds;
   }
@@ -1020,35 +1020,71 @@ final class LedgerAccountingGenesisSeed {
    * a different number of blocks than the chain, and so draw a different monetary expansion. {@code
    * PraosParams.rewardSlotCoeffInverse} refuses the same coefficients for the node.
    */
-  private static long slotCoeffInverse(double activeSlotsCoeff) {
-    Ratio coefficient = exactRatio(activeSlotsCoeff);
+  private static long slotCoeffInverse(Ratio coefficient) {
     if (!coefficient.numerator().equals(BigInteger.ONE)) {
       throw new IllegalArgumentException(
           "shelley-genesis: activeSlotsCoeff "
-              + activeSlotsCoeff
-              + " is "
               + coefficient
-              + ", not the reciprocal of a whole number; the accounting fold cannot carry it"
+              + " is not the reciprocal of a whole number; the accounting fold cannot carry it"
               + " exactly and refuses it");
+    }
+    if (coefficient.denominator().bitLength() > 63) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: activeSlotsCoeff "
+              + coefficient
+              + " has a reciprocal beyond the signed 64-bit integer the accounting fold carries");
     }
     return coefficient.denominator().longValueExact();
   }
 
+  /** The largest term of a ratio cardano-ledger holds: {@code maxBound :: Word64}. */
+  private static final BigInteger WORD64_MAX =
+      BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+
+  /** {@code maxDecimalsWord64}, the widest decimal exponent of such a ratio. */
+  private static final int MAX_DECIMALS_WORD64 = 19;
+
   /**
-   * The exact ratio named by the shortest decimal spelling of {@code value}: its digits over ten to
-   * its scale. A whole number of ten million or more is spelled in scientific form and carries a
-   * negative scale ({@code 1.0E7} is {@code 10 × 10^6}); rescaled to zero it is that whole number
-   * over one, which is how cardano-ledger reads a JSON number with a positive decimal exponent
-   * ({@code coeff * 10 ^ exp10 % 1}, {@code
-   * libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:454-456} at {@code a8202cd7f3}). Both
-   * terms stay within a signed 64-bit integer, as before: a wider one fails the conversion.
+   * The exact ratio a genesis JSON number names, read as cardano-ledger reads a {@code BoundedRatio
+   * b Word64} from a number: {@code fromScientificBoundedRatioWord64} ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:445-466} at {@code a8202cd7f3}; {@code
+   * :410-431} at {@code cardano-ledger-conway-1.22.1.0}). The normalised decimal {@code coeff ×
+   * 10^exp10} is refused when {@code exp10} is below {@code -19} or above {@code 19}; otherwise it
+   * is the reduced {@code coeff % 10^-exp10} or {@code coeff × 10^exp10 % 1}, refused when a
+   * reduced term exceeds {@code maxBound :: Word64} ({@code fromRationalBoundedRatio}, {@code
+   * :349-361}; {@code :333-345}). The sign and the type's bounds are left to the caller, which
+   * names the field. A whole number of ten million or more ({@code 1.0E7}) is that number over one.
+   *
+   * <p>L4: this used to rebuild the ratio from the {@code double} of the decimal, whose shortest
+   * spelling of {@code 1e-18} has scale 19, and formed ten to that scale in a signed 64-bit
+   * integer; it threw on a value the ledger reads as {@code 1 % 10^18}, and read a decimal with
+   * more significant digits than a {@code double} holds as its rounding.
    */
-  private static Ratio exactRatio(double value) {
-    BigDecimal decimal = BigDecimal.valueOf(value);
-    int scale = Math.max(decimal.scale(), 0);
-    return Ratio.of(
-        decimal.setScale(scale).unscaledValue().longValueExact(),
-        BigInteger.TEN.pow(scale).longValueExact());
+  private static Ratio ratioField(Map<String, Object> object, String key) {
+    Number number = number(object, key);
+    BigDecimal decimal =
+        number instanceof BigDecimal exact ? exact : BigDecimal.valueOf(number.longValue());
+    BigDecimal normal = decimal.stripTrailingZeros();
+    int exp10 = -normal.scale();
+    if (exp10 < -MAX_DECIMALS_WORD64 || exp10 > MAX_DECIMALS_WORD64) {
+      throw new IllegalArgumentException(
+          "genesis: '"
+              + key
+              + "' is "
+              + (exp10 < 0 ? "too precise" : "too big")
+              + " for a ratio of 64-bit words: "
+              + number);
+    }
+    Ratio ratio =
+        exp10 <= 0
+            ? new Ratio(normal.unscaledValue(), BigInteger.TEN.pow(-exp10))
+            : new Ratio(normal.unscaledValue().multiply(BigInteger.TEN.pow(exp10)), BigInteger.ONE);
+    if (ratio.numerator().abs().compareTo(WORD64_MAX) > 0
+        || ratio.denominator().compareTo(WORD64_MAX) > 0) {
+      throw new IllegalArgumentException(
+          "genesis: '" + key + "' does not fit a ratio of 64-bit words: " + number);
+    }
+    return ratio;
   }
 
   /**
@@ -1058,7 +1094,7 @@ final class LedgerAccountingGenesisSeed {
    * negative value fails closed here too: the reward calculation divides the pot by {@code 1 + a0}.
    */
   private static Ratio pledgeInfluence(Map<String, Object> protocol) {
-    Ratio a0 = exactRatio(doubleField(protocol, "a0"));
+    Ratio a0 = ratioField(protocol, "a0");
     if (a0.numerator().signum() < 0) {
       throw new IllegalArgumentException("shelley-genesis: a0 must be non-negative: " + a0);
     }
@@ -1074,7 +1110,7 @@ final class LedgerAccountingGenesisSeed {
    * treasury takes.
    */
   private static Ratio expansionShare(Map<String, Object> protocol, String name) {
-    return requireUnitInterval(exactRatio(doubleField(protocol, name)), "shelley-genesis: " + name);
+    return requireUnitInterval(ratioField(protocol, name), "shelley-genesis: " + name);
   }
 
   /**
@@ -1086,12 +1122,7 @@ final class LedgerAccountingGenesisSeed {
    */
   private static Ratio decentralisation(Map<String, Object> protocol) {
     return requireUnitInterval(
-        exactRatio(doubleField(protocol, "decentralisationParam")),
-        "shelley-genesis: decentralisationParam");
-  }
-
-  private static double doubleField(Map<String, Object> object, String key) {
-    return number(object, key).doubleValue();
+        ratioField(protocol, "decentralisationParam"), "shelley-genesis: decentralisationParam");
   }
 
   /**
