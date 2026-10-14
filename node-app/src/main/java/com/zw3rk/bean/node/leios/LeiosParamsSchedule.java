@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.leios;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.PParamUpdateGrammar;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.genesis.DijkstraGenesis.LeiosGenesisParams;
 import java.lang.foreign.MemorySegment;
@@ -61,16 +62,33 @@ public final class LeiosParamsSchedule {
   private final long slotLengthMs;
   private final long sizeRb;
 
+  /** The armed Leios generation: it decides which parameter values the conversion refuses. */
+  private final LeiosPrototype generation;
+
   /** Entering epoch → the enacted {@code protocol_param_update} maps, in enactment order. */
   private final TreeMap<Long, List<byte[]>> enacted = new TreeMap<>();
 
   /** Entering epoch → the raw parameters in force from that epoch (derived from the above). */
   private TreeMap<Long, LeiosGenesisParams> inForce = new TreeMap<>();
 
+  /** The {@code prototype-2026w36} schedule. */
   public LeiosParamsSchedule(LeiosGenesisParams genesis, long slotLengthMs, long sizeRb) {
+    this(genesis, slotLengthMs, sizeRb, LeiosPrototype.W36);
+  }
+
+  /**
+   * The schedule of the Leios generation {@code generation}. Under {@link LeiosPrototype#W41} a
+   * {@code maxEndorserBlockReferencesSize} above 600,000 is refused ({@link
+   * LeiosParams#fromDijkstraGenesis(LeiosPrototype, long, long, long, long, long, long, long, long,
+   * long, long)}): in the genesis, this constructor throws, so the node does not start; in an
+   * enacted update, {@link #enact} throws and keeps the parameters in force.
+   */
+  public LeiosParamsSchedule(
+      LeiosGenesisParams genesis, long slotLengthMs, long sizeRb, LeiosPrototype generation) {
     this.genesis = genesis;
     this.slotLengthMs = slotLengthMs;
     this.sizeRb = sizeRb;
+    this.generation = java.util.Objects.requireNonNull(generation, "generation");
     derive(genesis); // validates the genesis conversion once, up front
   }
 
@@ -135,6 +153,7 @@ public final class LeiosParamsSchedule {
 
   private LeiosParams derive(LeiosGenesisParams p) {
     return LeiosParams.fromDijkstraGenesis(
+        generation,
         p.announcementPeriodMs(),
         p.votePeriodMs(),
         p.diffusionPeriodMs(),

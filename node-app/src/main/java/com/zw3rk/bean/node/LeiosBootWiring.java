@@ -415,6 +415,11 @@ final class LeiosBootWiring {
    * L-GOVPARAM: the per-epoch governed-parameter schedule, or {@code null} where nothing is
    * governed ({@code prototype-2026w35}, or a genesis stating no Leios parameters) — exactly the
    * cases {@link #resolveLeiosParams} answers with the compiled values.
+   *
+   * <p>The schedule is built for {@code prototype}, so under rc-2026w41 a genesis {@code
+   * maxEndorserBlockReferencesSize} above 600,000 throws here and the node does not start, and an
+   * enacted update above it is refused ({@code guardLeiosWireLimit}; see {@link
+   * com.zw3rk.bean.node.leios.LeiosParamsSchedule}).
    */
   static com.zw3rk.bean.node.leios.LeiosParamsSchedule leiosScheduleFor(
       LeiosPrototype prototype,
@@ -426,7 +431,7 @@ final class LeiosBootWiring {
       return null;
     }
     return new com.zw3rk.bean.node.leios.LeiosParamsSchedule(
-        dijkstraGenesis.get().leios().get(), slotLengthMs, maxRankingBlockBodySize);
+        dijkstraGenesis.get().leios().get(), slotLengthMs, maxRankingBlockBodySize, prototype);
   }
 
   /**

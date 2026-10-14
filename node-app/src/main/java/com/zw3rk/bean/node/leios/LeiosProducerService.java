@@ -354,8 +354,10 @@ public final class LeiosProducerService {
   /**
    * The LeiosNotify generation the demo wire speaks ({@link #setDemoWireGeneration}). Under {@link
    * WireGeneration#W41} this producer publishes its own announcing headers into {@link #demoStore}
-   * ({@link #announceForgedBlock}), which a W41 subscriber must see before any offer. W36 by
-   * default: the store then gets no announcement, as before.
+   * ({@link #announceForgedBlock}), which a W41 subscriber must see before any offer, and forges
+   * each EB within the reference capacity of {@code maxEndorserBlockReferencesSize} ({@link
+   * #announceOverflow}). W36 by default: the store then gets no announcement and the forge reads no
+   * reference bound, as before.
    */
   private volatile WireGeneration demoWire = WireGeneration.W36;
 
@@ -2066,7 +2068,8 @@ public final class LeiosProducerService {
 
   /**
    * Select the LeiosNotify generation of the demo wire; {@link WireGeneration#W36} until called.
-   * Call once at wiring, with the generation the demo responders speak.
+   * Call once at wiring, with the generation the demo responders speak. Under {@link
+   * WireGeneration#W41} the EB forge also bounds the reference list ({@link #announceOverflow}).
    */
   public void setDemoWireGeneration(WireGeneration wire) {
     this.demoWire = java.util.Objects.requireNonNull(wire, "wire");
@@ -3026,6 +3029,15 @@ public final class LeiosProducerService {
    * can pull the closure in the same round-trip. The announced hash is the wire EB-body hash
    * ({@code Blake2b256} over the fixed-width demo encoding) and the announced size is the upstream
    * STRUCTURED {@code leiosEbBytesSize} formula — not the wire-body byte length.
+   *
+   * <p>Under the rc-2026w41 wire ({@link #setDemoWireGeneration}) the EB holds the longest prefix
+   * whose reference list fits the reference capacity of {@code maxEndorserBlockReferencesSize} in
+   * force at {@code slot}, clamped to 600,000 bytes ({@code leiosEndorserBlockCapacity},
+   * ouroboros-consensus {@code 5cc95f4c}, {@code
+   * ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Mempool.hs:846-871};
+   * see {@link com.zw3rk.bean.consensus.leios.EbForge#forge(WireGeneration, List, long, long,
+   * boolean)}), so a W41 peer's {@code LeiosEbTooBig} header check and its 600 kB fetch limit
+   * accept it.
    */
   public Optional<byte[]> announceOverflow(long slot, List<Mempool.Tx> overflow) {
     Optional<PreparedAnnouncement> prepared = prepareOverflow(slot, overflow);
@@ -3064,9 +3076,17 @@ public final class LeiosProducerService {
     if (overflow.isEmpty()) {
       return Optional.empty(); // nothing beyond the RB body — no EB, nil announcement
     }
+    // rc-2026w41: the reference list also stays within maxEndorserBlockReferencesSize (S_EB) in
+    // force at the slot, clamped to the 600 kB wire ceiling (EbForge.forge). W36 reads no S_EB.
+    LeiosParams inForce = paramsAt(slot);
     Optional<EndorserBlock> forged =
         notifier.forgeFrom(
-            slot, overflow, paramsAt(slot).reservationExpirySlot(slot), paramsAt(slot).sizeEbTx());
+            slot,
+            overflow,
+            inForce.reservationExpirySlot(slot),
+            inForce.sizeEbTx(),
+            demoWire,
+            inForce.sizeEb());
     if (forged.isEmpty()) {
       return Optional.empty(); // relaxed mempool / every candidate over budget — no announcement
     }

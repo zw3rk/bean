@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.TransactionRef;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -152,6 +153,23 @@ public final class LeiosProducerNotifier {
    */
   public synchronized Optional<EndorserBlock> forgeFrom(
       long slot, List<Mempool.Tx> candidates, long deadlineSlot, long maxEbTxBytes) {
+    return forgeFrom(slot, candidates, deadlineSlot, maxEbTxBytes, WireGeneration.W36, 0L);
+  }
+
+  /**
+   * As {@link #forgeFrom(long, List, long, long)} under the Leios wire generation {@code wire}:
+   * under {@link WireGeneration#W41} the EB's reference list also stays within the reference
+   * capacity of {@code maxReferencesBytes}, the {@code maxEndorserBlockReferencesSize} in force in
+   * {@code slot}'s epoch ({@link EbForge#forge(WireGeneration, List, long, long, boolean)}). Under
+   * {@link WireGeneration#W36} {@code maxReferencesBytes} is not read.
+   */
+  public synchronized Optional<EndorserBlock> forgeFrom(
+      long slot,
+      List<Mempool.Tx> candidates,
+      long deadlineSlot,
+      long maxEbTxBytes,
+      WireGeneration wire,
+      long maxReferencesBytes) {
     if (!mempool.isFullValidationEnabled()) {
       if (warnedRelaxedMempool.compareAndSet(false, true)) {
         LOG.log(
@@ -189,7 +207,8 @@ public final class LeiosProducerNotifier {
       return Optional.empty(); // empty mempool ⇒ no EB this slot
     }
 
-    EbForge.ForgeResult result = EbForge.forge(refs, maxEbTxBytes, /* certifiesPrevious */ false);
+    EbForge.ForgeResult result =
+        EbForge.forge(wire, refs, maxEbTxBytes, maxReferencesBytes, /* certifiesPrevious */ false);
     EndorserBlock eb = result.eb();
     if (eb.referenceCount() == 0) {
       return Optional.empty(); // every candidate exceeded the budget
