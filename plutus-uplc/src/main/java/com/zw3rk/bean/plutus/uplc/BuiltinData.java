@@ -82,7 +82,8 @@ final class BuiltinData {
       List<UplcAst.Const> args, CostModelFromFlat.CostModelTemplate variant) {
     Builtins.checkArgCount(Builtins.builtinName("constrData"), args, 2);
     var tag = Builtins.getInteger(args, 0, "constrData");
-    var list = Builtins.getProtoList(args, 1, "constrData");
+    // The list is unlifted as [Data]: its type is checked before its elements, see getProtoListOf.
+    var list = Builtins.getProtoListOf(args, 1, UplcAst.Type.DATA, "constrData");
 
     if (variant.constrDataIndexMustFitWord64()
         && (tag.signum() < 0 || tag.bitLength() > 64)) {
@@ -103,7 +104,8 @@ final class BuiltinData {
 
   static UplcAst.Const mapData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("mapData"), args, 1);
-    var list = Builtins.getProtoList(args, 0, "mapData");
+    // The list is unlifted as [(Data, Data)]: its type is checked before its elements.
+    var list = Builtins.getProtoListOf(args, 0, PAIR_OF_DATA, "mapData");
 
     // The list must contain ProtoPairs of DataValues
     List<UplcAst.Const.ProtoPair> pairs = new ArrayList<>();
@@ -127,7 +129,8 @@ final class BuiltinData {
 
   static UplcAst.Const listData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("listData"), args, 1);
-    var list = Builtins.getProtoList(args, 0, "listData");
+    // The list is unlifted as [Data]: its type is checked before its elements.
+    var list = Builtins.getProtoListOf(args, 0, UplcAst.Type.DATA, "listData");
 
     // Validate that list elements are Data values
     for (int i = 0; i < list.elements().size(); i++) {

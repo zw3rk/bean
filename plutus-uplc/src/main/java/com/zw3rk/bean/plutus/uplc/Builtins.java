@@ -911,6 +911,29 @@ public final class Builtins {
     return pl;
   }
 
+  /**
+   * A list argument of a builtin that takes a list of one type ({@code [Data]}, {@code [Integer]},
+   * …), checked against that element type before any element is. Upstream unlifts such an argument
+   * with {@code readKnownConstant}, which compares the expected type tag with the constant's whole
+   * type tag and fails with "Type mismatch" when they differ (plutus-core
+   * PlutusCore/Builtin/KnownType.hs:310-323 at 1.67.0.0), so an empty list of another type fails as
+   * a non-empty one does. A list a script reaches carries its element type (see {@link
+   * UplcAst.Const.ProtoList}); one built in Java without it is not checked here.
+   */
+  static UplcAst.Const.ProtoList getProtoListOf(
+      List<UplcAst.Const> args, int idx, UplcAst.Type elementType, String name) {
+    var list = getProtoList(args, idx, name);
+    if (list.elementType() != null && !list.elementType().equals(elementType)) {
+      throw new IllegalArgumentException(
+          name
+              + ": type mismatch — expected a list of "
+              + elementType
+              + ", got a list of "
+              + list.elementType());
+    }
+    return list;
+  }
+
   private static UplcAst.Const.ProtoList getNonEmptyProtoList(
       List<UplcAst.Const> args, int idx, String name) {
     var list = getProtoList(args, idx, name);
