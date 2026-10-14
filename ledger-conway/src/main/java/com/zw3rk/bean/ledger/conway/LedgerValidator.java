@@ -4919,7 +4919,15 @@ public final class LedgerValidator implements AdmissionRules {
    * </ul>
    *
    * <p>Not judged (returns) when a price it needs is unknown: no parameters, an unset deposit
-   * parameter, or a refund or pool whose registration the wired {@link CertState} cannot name.
+   * parameter, or no {@link CertState} to say whether a deregistered account or a registered pool
+   * exists.
+   *
+   * <p>A15: an account the state holds as registered without naming its deposit ({@link
+   * CertState#DEPOSIT_UNKNOWN}) is judged. Upstream records {@code ppKeyDeposit} at every
+   * registration ({@code Conway/Rules/Deleg.hs:242, :304}; {@code Shelley/Rules/Deleg.hs:307-308}),
+   * so the account holds one; bean's fold keeps only a coin the certificate carries. Its refund is
+   * priced at the {@code keyDeposit} parameter, the same reading {@link
+   * #shelleyDeregistrationRefunds} takes on the chain-valid arm.
    */
   private boolean requirePricedValueConservation(Transaction tx) {
     requireAssetConservation(tx);
@@ -4955,11 +4963,16 @@ public final class LedgerValidator implements AdmissionRules {
           } else if (certState == null) {
             return false; // whether the account exists, and what it deposited, is unknown
           } else if (certState.isStakeRegistered(u.stake())) {
+            // A15: a registered account whose deposit the state cannot name (a registration
+            // folded without its coin) deposited the keyDeposit of its day. It is priced at
+            // today's, as the chain-valid arm prices it (shelleyDeregistrationRefunds): exact
+            // while the parameter has not changed since. Returning unjudged here left the whole
+            // comparison out, so the transaction's coins did not have to balance.
             OptionalLong recorded = certState.stakeDeposit(u.stake());
-            if (recorded.isEmpty()) {
-              return false;
+            if (recorded.isEmpty() && keyDeposit <= 0) {
+              return false; // neither a record nor a parameter to price it with
             }
-            consumed = consumed.add(u64(recorded.getAsLong()));
+            consumed = consumed.add(u64(recorded.isPresent() ? recorded.getAsLong() : keyDeposit));
           }
         }
         case Cert.PoolRegister p -> {
