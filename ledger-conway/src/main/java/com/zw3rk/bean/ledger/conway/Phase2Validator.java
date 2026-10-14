@@ -173,7 +173,8 @@ public final class Phase2Validator {
             UplcFlatDecoder.decode(
                 scriptFlat(script.cbor(), script.language()),
                 decodeLanguage(script.language()),
-                plutusMajor);
+                plutusMajor,
+                rules);
 
         // Build the ScriptContext and apply it under the language's calling convention
         // (V1/V2 spend = 3 args, mint/cert/reward = 2; V3 = 1). See ScriptContextBuilder.
@@ -339,7 +340,8 @@ public final class Phase2Validator {
             UplcFlatDecoder.decode(
                 scriptFlat(script.cbor(), script.language()),
                 decodeLanguage(script.language()),
-                plutusMajor);
+                plutusMajor,
+                rules);
         UplcAst.Term applied =
             ScriptContextBuilder.apply(
                 program,
