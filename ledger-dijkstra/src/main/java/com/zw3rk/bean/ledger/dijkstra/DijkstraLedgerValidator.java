@@ -942,6 +942,12 @@ public final class DijkstraLedgerValidator {
       // — so this is a reachable rule, not a vacuous one.
       subValidator.requireValidityInterval(subConway, slot);
       subValidator.requireInputsAndWitnesses(subConway, subWits);
+      // P16: SUBUTXOW also binds a sub-transaction's auxiliary data to the auxiliary_data_hash of
+      // its own body, as UTXOW binds the top transaction's (`runTestOnSignal $
+      // Shelley.validateMetadata pp stAnnTx`, Rules/SubUtxow.hs:254-255 at a8202cd7f3 and :255 at
+      // the Leios testnet's d93c6546, after the witness checks of :240-252).
+      LedgerValidator.requireAuxiliaryData(
+          sub.rawBody(), sub.rawAuxiliaryData(), DIJKSTRA_PROTOCOL_MAJOR);
       // The sub level's own share of the admission rules (SubUtxo.hs runs the output rules at every
       // level; the fee/size, ex-unit and collateral rules are the parent's alone — see below).
       requireLevelAdmissionRules(subValidator, subConway, subWits, false);
