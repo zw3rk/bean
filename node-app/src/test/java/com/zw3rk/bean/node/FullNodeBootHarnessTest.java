@@ -203,6 +203,7 @@ final class FullNodeBootHarnessTest {
       "--db-dir", dir.toString(),
       "--socket", dir.resolve("node.socket").toString(),
       "--shelley-genesis", genesisFile(dir).toString(),
+      "--leios",
       "--leios-wire", "cip",
       "--peers", String.join(",", configuredPeers),
     };

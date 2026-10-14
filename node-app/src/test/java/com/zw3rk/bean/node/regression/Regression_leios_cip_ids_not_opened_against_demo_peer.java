@@ -81,7 +81,8 @@ final class Regression_leios_cip_ids_not_opened_against_demo_peer {
   void leiosWireDemoParses() {
     assertEquals(
         NodeConfig.LeiosWire.DEMO,
-        NodeConfig.parse(new String[] {"--network", "leios", "--leios-wire", "demo"}).leiosWire(),
+        NodeConfig.parse(new String[] {"--network", "leios", "--leios", "--leios-wire", "demo"})
+            .leiosWire(),
         "--leios-wire demo parses to DEMO");
   }
 
