@@ -494,6 +494,20 @@ public final class BlockValidator {
     return p == null ? 0 : p.maxBlockBodySize();
   }
 
+  /**
+   * X26: the {@code maxBlockBodySize} the block at {@code slot} is judged under ({@link
+   * #rulesForSlot}), or 0 when no parameters are wired. The header's body size is bounded by the
+   * parameters of the state ticked to its slot (cardano-ledger {@code a8202cd7f3} {@code
+   * eras/shelley/impl/src/Cardano/Ledger/Chain.hs:71-80}, the forecast of {@code
+   * Conway/Rules/Tickf.hs:42-65}), so the first block of an epoch that changes the bound is
+   * measured against the new one, not the live tip's. Without an epoch map this is {@link
+   * #maxBlockBodySize()}.
+   */
+  long maxBlockBodySizeAt(long slot) {
+    ProtocolParams p = rulesForSlot(slot).params();
+    return p == null ? 0 : p.maxBlockBodySize();
+  }
+
   /** D-BSIZE: whether a {@link MonitoredRule#BLOCK_BODY_SIZE} violation rejects the block. */
   private volatile boolean blockBodySizeEnforce =
       MonitoredRule.BLOCK_BODY_SIZE.enforcementConfigured();
@@ -733,6 +747,13 @@ public final class BlockValidator {
    * live tip's gets the scheduled major when that exact epoch was scheduled ({@link
    * #scheduleProtocolParams}), else the frozen pulser's major ({@link #followFrozenPulser}). The
    * live source is read outside this object's monitor, as {@link #setEnactedProtocolMajor} does.
+   *
+   * <p>X26: beside a wired live major, an enactment recorded on entry to exactly {@code epoch}
+   * answers for it even when it is the newest. Every writer records the major before it moves the
+   * live one, so the two differ only when a rollback put the live major back to before that
+   * boundary (the one-shot's restore writes the live values alone, {@code
+   * GovernanceBoot.oneShotEnactSink}): the boundary is then ahead of the tip again, and its first
+   * block is judged under the major it enacts, as upstream ticks across it first.
    */
   int enactedProtocolMajorForEpoch(long epoch) {
     Integer decided = decidedMajor(epoch); // WS76 F2: null unless wired without the full pulser
@@ -743,8 +764,8 @@ public final class BlockValidator {
     Integer historical = null;
     synchronized (this) {
       boolean covered = recordedCovers(epoch);
-      if (!covered && pulser.applies && pulser.params != null) {
-        historical = pulser.major;
+      if (pulser.applies && pulser.params != null) {
+        historical = pulser.major; // X26: also over a rollback's restore entry, see queryPulser
       } else if (!pulser.applies || covered) {
         Scheduled ahead = covered ? null : scheduledExact(epoch);
         if (ahead != null && enactedProtocolMajor != null) {
@@ -754,6 +775,8 @@ public final class BlockValidator {
         } else if (enactedMajorByEpoch.higherKey(epoch) != null) {
           Map.Entry<Long, Integer> inForce = enactedMajorByEpoch.floorEntry(epoch);
           historical = inForce == null ? null : inForce.getValue();
+        } else if (enactedProtocolMajor != null) {
+          historical = enactedMajorByEpoch.get(epoch); // X26: the exact entry, else the live major
         }
       }
     }
@@ -902,9 +925,17 @@ public final class BlockValidator {
   }
 
   /**
-   * The frozen pulser's answer when {@code epoch} is strictly ahead of the observed tip and neither
-   * recorded history nor the snapshot schedule covers it. {@link PulserQuery#NO} leaves the
-   * historical floor in place. Does not hold this validator's monitor across the pulser call.
+   * The frozen pulser's answer when {@code epoch} is strictly ahead of the observed tip and the
+   * snapshot schedule does not cover it. {@link PulserQuery#NO} leaves the historical floor in
+   * place. Does not hold this validator's monitor across the pulser call.
+   *
+   * <p>X26: recorded history for an epoch ahead of the tip does not stop the pulser. The monitor
+   * enters an epoch before its own sink records the boundary; an entry ahead of its tip is either a
+   * rollback's restore of the array from before that boundary ({@code RatifyMonitor}'s undo
+   * re-delivers it under the boundary's key, WS59 item 3) or, within one block's fan-out, the
+   * one-shot enactor's entry for the snapshot's boundary, which is the array the pulser answers
+   * there. The boundary's first block is judged under what it enacts, as {@link #decidedMajor} does
+   * for the major. The callers keep the recorded floor when the pulser has no answer.
    */
   private PulserQuery queryPulser(long epoch) {
     Supplier<OptionalLong> tipSource = this.tipEpoch;
@@ -922,7 +953,7 @@ public final class BlockValidator {
       return PulserQuery.NO;
     }
     synchronized (this) {
-      if (recordedCovers(epoch) || scheduledExact(epoch) != null) {
+      if (scheduledExact(epoch) != null) {
         return PulserQuery.NO;
       }
     }
@@ -948,12 +979,15 @@ public final class BlockValidator {
   Optional<ProtocolParams> protocolParamsForEpoch(long epoch) {
     PulserQuery pulser = queryPulser(epoch);
     synchronized (this) {
+      if (pulser.applies && pulser.params != null) {
+        return Optional.of(pulser.params); // X26: also over a rollback's restore entry
+      }
       if (recordedCovers(epoch)) {
         Map.Entry<Long, ProtocolParams> effective = protocolParamsByEpoch.floorEntry(epoch);
         return effective == null ? Optional.empty() : Optional.of(effective.getValue());
       }
       if (pulser.applies) {
-        return pulser.params == null ? Optional.empty() : Optional.of(pulser.params);
+        return Optional.empty(); // the pulser has no answer for an epoch ahead of the tip
       }
       Scheduled ahead = scheduledExact(epoch);
       if (ahead != null) {

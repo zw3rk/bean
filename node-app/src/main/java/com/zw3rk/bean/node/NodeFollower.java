@@ -1798,7 +1798,8 @@ public final class NodeFollower {
       Point point,
       BlockValidator blockValidator) {
     FetchedBlockVerifier.VerifiedBlock verified =
-        FetchedBlockVerifier.verify(raw, expectedHeader, point, receiveBodyCeiling(blockValidator));
+        FetchedBlockVerifier.verify(
+            raw, expectedHeader, point, receiveBodyCeiling(blockValidator, point.slotNo()));
     if (blockValidator != null) {
       blockValidator.judgeBlockBodySize(verified.view(), point);
     }
@@ -1809,10 +1810,20 @@ public final class NodeFollower {
    * The receive-side body-size ceiling this follow is validating against: the live {@code
    * maxBlockBodySize}, or 0 when no parameters are wired (⇒ the ceiling is not enforced, the same
    * posture the unwired tool paths take). Re-read on every fetched block, so a governance enactment
-   * that changed it binds the next one.
+   * that changed it binds the next one. The fetch boundary reads the per-slot form below (X26).
    */
   static long receiveBodyCeiling(BlockValidator blockValidator) {
     return blockValidator == null ? 0L : blockValidator.maxBlockBodySize();
+  }
+
+  /**
+   * X26: the receive-side ceiling for the block at {@code slot}: the {@code maxBlockBodySize} that
+   * block is judged under ({@link BlockValidator#maxBlockBodySizeAt}), so the first block of an
+   * epoch that raises it, at its first crossing or after a rollback across its boundary, is not
+   * measured against the live tip's smaller bound. 0 when no parameters are wired.
+   */
+  static long receiveBodyCeiling(BlockValidator blockValidator, long slot) {
+    return blockValidator == null ? 0L : blockValidator.maxBlockBodySizeAt(slot);
   }
 
   private static DecodedBlock validateFetchedBlock(
