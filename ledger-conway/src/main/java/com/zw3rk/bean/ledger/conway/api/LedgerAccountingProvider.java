@@ -434,7 +434,8 @@ public final class LedgerAccountingProvider {
     boolean protocolComplete = r.readBool();
     GovRelation relation = LedgerAccountingProviderCheckpointCodec.readRelation(r);
     byte[] ledgerCheckpoint = CborSegments.bytes(r.readByteString());
-    Map<Credential, Long> liveStake = LedgerAccountingProviderCheckpointCodec.readCredentialLongMap(r);
+    Map<Credential, Long> liveStake =
+        LedgerAccountingProviderCheckpointCodec.readCredentialLongMap(r);
     Map<Transaction.Input, IncrementalStake.StakeRef> liveIndex =
         LedgerAccountingProviderCheckpointCodec.readLiveIndex(r);
     Map<Transaction.Input, Long> liveOutputCoins =
@@ -619,7 +620,13 @@ public final class LedgerAccountingProvider {
         Optional<Pots> completedPots = ledger.pots();
         Optional<com.zw3rk.bean.ledger.conway.PoolDistribution> distribution =
             ledger.poolDistributionForEpoch(completedEpoch);
-        RewardsCalculator.Result rewards = rewardUpdate();
+        // P12: a boundary crossed while the fold is still in Byron pays no reward update. A Byron
+        // ledger state has no pots, and the first Shelley state starts with `nesRu = SNothing`, an
+        // empty treasury and the genesis reserves (cardano-ledger a8202cd7f3,
+        // Shelley/API/ByronTranslation.hs:109, :137-148; NEWEPOCH applies an update only when one
+        // exists, Shelley/Rules/NewEpoch.hs:158-164). `era` is the era of the block before this
+        // one, so this covers every Byron boundary and the boundary into the first Shelley epoch.
+        RewardsCalculator.Result rewards = "BYRON".equals(era) ? null : rewardUpdate();
         completedBlocks.forEach((pool, count) -> lifetimeBlocks.merge(pool, count, Long::sum));
         if (rewards != null) {
           rewards
@@ -1642,13 +1649,13 @@ public final class LedgerAccountingProvider {
 
   /**
    * The accounting era a protocol major belongs to, or {@code null} for an unknown ({@code -1})
-   * major. The windows are the ones the canonical era registry ({@code
-   * network.protocols.era.Era}) publishes; ledger-conway may not depend on that module, so {@code
+   * major. The windows are the ones the canonical era registry ({@code network.protocols.era.Era})
+   * publishes; ledger-conway may not depend on that module, so {@code
    * LedgerAccountingProtocolEraTest} checks this table against it for every major.
    *
    * <p>Fails closed (A-ERA): a major whose era this provider does not implement — Dijkstra (12) or
-   * any later major — is refused. It must never fall through to Conway, which would fold a
-   * Dijkstra block with the Conway rules, silently.
+   * any later major — is refused. It must never fall through to Conway, which would fold a Dijkstra
+   * block with the Conway rules, silently.
    *
    * @throws IllegalArgumentException for a major above Conway's window
    */
@@ -1804,7 +1811,6 @@ public final class LedgerAccountingProvider {
   private static CborReader reader(byte[] value) {
     return new CborReader(MemorySegment.ofArray(value));
   }
-
 
   private static byte[] copy(byte[] value) {
     return value == null ? null : value.clone();
