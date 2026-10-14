@@ -109,7 +109,8 @@ final class BuiltinBitwise {
   static UplcAst.Const writeBits(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("writeBits"), args, 3);
     byte[] s = Builtins.getByteString(args, 0, "writeBits");
-    var positions = Builtins.getProtoList(args, 1, "writeBits");
+    // The positions are unlifted as [Integer]: the list's type is checked before its elements.
+    var positions = Builtins.getProtoListOf(args, 1, UplcAst.Type.INTEGER, "writeBits");
     boolean bitValue = Builtins.getBool(args, 2, "writeBits");
     byte[] result = new byte[s.length];
     System.arraycopy(s, 0, result, 0, s.length);
