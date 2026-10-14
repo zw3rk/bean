@@ -185,6 +185,9 @@ final class BlockValidatorBootstrapWitnessTest {
           regularBootstrapWithShelleyCollateral(bootstrap, valid.addressRoot());
       BlockValidator validator = new BlockValidator(live, null, 1, true);
       validator.setBootstrapWitnessEnforce(true);
+      // The fixture's is_valid=false transaction carries no script, which the script-purpose plan
+      // refuses on its own (E2); this test is about the bootstrap witness, so the plan is off.
+      validator.setScriptPlanEnforce(false);
       assertThrows(
           ValidationException.class,
           () -> validator.check(10, body(spend, rejected, List.of(), false)));
@@ -198,6 +201,7 @@ final class BlockValidatorBootstrapWitnessTest {
     ConwayBlockBody accepted = body(spend, List.of(valid), List.of(), false);
     BlockValidator validator = new BlockValidator(live, null, 1, true);
     validator.setBootstrapWitnessEnforce(true);
+    validator.setScriptPlanEnforce(false); // as above
     assertTrue(validator.check(10, accepted));
 
     LedgerValidator transition = new LedgerValidator(live, null, 1);
@@ -232,6 +236,10 @@ final class BlockValidatorBootstrapWitnessTest {
             shelleyRegularWithBootstrapCollateral(regularVkey, bootstrap);
         BlockValidator validator = new BlockValidator(live, null, 1, true);
         validator.setBootstrapWitnessEnforce(true);
+        // The is_valid=false half of this fixture carries no script, which the script-purpose
+        // plan refuses on its own (E2); this test is about the bootstrap witness, so the plan is
+        // off.
+        validator.setScriptPlanEnforce(false);
         assertThrows(
             ValidationException.class,
             () -> validator.check(10, body(spend, rejected, List.of(regularWitness), isValid)));
@@ -242,6 +250,7 @@ final class BlockValidatorBootstrapWitnessTest {
           new BlockValidator(
               shelleyRegularWithBootstrapCollateral(regularVkey, bootstrap), null, 1, true);
       accepting.setBootstrapWitnessEnforce(true);
+      accepting.setScriptPlanEnforce(false); // as above
       assertTrue(
           accepting.check(10, body(spend, List.of(valid), List.of(regularWitness), isValid)));
     }

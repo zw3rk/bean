@@ -107,7 +107,11 @@ final class Regression_ws65_invalid_tx_rules_enforced_by_default {
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(spent, UtxoEntry.ofCoin(FUNDED));
     utxo.put(collateral, UtxoEntry.ofCoin(COLLATERAL_COIN));
-    return new BlockValidator(utxo, pparams(), -1, true);
+    BlockValidator validator = new BlockValidator(utxo, pparams(), -1, true);
+    // The fixture's is_valid=false transaction carries no script, which the script-purpose plan
+    // refuses on its own (E2); these tests are about INVALID_TX_RULES, so the plan is off.
+    validator.setScriptPlanEnforce(false);
+    return validator;
   }
 
   @Test

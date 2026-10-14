@@ -92,7 +92,11 @@ final class Regression_ws65_script_integrity_enforced_by_default {
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(new Transaction.Input(SPEND_INPUT_ID, 0), UtxoEntry.ofCoin(1_000_000));
     utxo.put(new Transaction.Input(COLLATERAL_INPUT_ID, 0), UtxoEntry.ofCoin(5_000_000));
-    return new BlockValidator(utxo, null, -1, true);
+    BlockValidator validator = new BlockValidator(utxo, null, -1, true);
+    // The fixture carries a datum no output or reference input names, which the script-purpose
+    // plan refuses on its own (E2); these tests are about script_data_hash, so the plan is off.
+    validator.setScriptPlanEnforce(false);
+    return validator;
   }
 
   @Test
