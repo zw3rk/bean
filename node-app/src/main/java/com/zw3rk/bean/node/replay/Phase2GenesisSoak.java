@@ -30,8 +30,10 @@ import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
@@ -193,6 +195,19 @@ public final class Phase2GenesisSoak {
    * 7/8). The first Praos era, so its header carries the Praos {@code protocol_version}.
    */
   private static final int BABBAGE_ARM = Era.BABBAGE.blockArm();
+
+  /**
+   * Dijkstra's arm in the {@code cardanoBlock} union (= 8). Its blocks are not phase-2 evaluated
+   * here; their UTxO is carried level by level ({@link #carryDijkstraBlock}, P30).
+   */
+  private static final int DIJKSTRA_ARM = Era.DIJKSTRA.blockArm();
+
+  /**
+   * The level projection of a Dijkstra block, held explicitly rather than read from the process
+   * ({@link TxLevelProjection#active()}): {@link GenesisReplayMain} arms none, and the projection
+   * that judges a hierarchy at decode must be the one that folds it.
+   */
+  private static final TxLevelProjection DIJKSTRA_LEVELS = DijkstraTxLevels.INSTANCE;
 
   /**
    * The per-epoch cost-model source for the soak (ADR-0027 Incr 2.5): the {@link ProtocolParams} —
@@ -749,10 +764,12 @@ public final class Phase2GenesisSoak {
       // segments (preConway selects the lenient value domain for Shelley→Babbage).
       // The parts are read at the decoder version of the block's era (Conway 9, Dijkstra 12; WS77).
       ConwayBlockBody body =
-          ConwayBlockBody.decode(
-              bodySegments(slice.raw()),
-              arm < CONWAY_ARM,
-              TxPartGrammar.decoderVersionOfBlockArm(arm));
+          arm == DIJKSTRA_ARM
+              ? dijkstraBody(raw)
+              : ConwayBlockBody.decode(
+                  bodySegments(slice.raw()),
+                  arm < CONWAY_ARM,
+                  TxPartGrammar.decoderVersionOfBlockArm(arm));
       if (arm == ALONZO_ARM || arm == BABBAGE_ARM || arm == CONWAY_ARM) {
         // A phase-2 era (ADR-0027 — Conway was Incr 1; the pre-Conway backfill is G3):
         //   • Alonzo (arm 5)  — PlutusV1 only.
@@ -766,6 +783,10 @@ public final class Phase2GenesisSoak {
         // version — variant A for the pre-Chang PVs (Alonzo pv5/6, Babbage pv7/8) for V1/V2. The
         // recomputed is_valid is classified vs the chain's flag exactly as Conway is.
         checkBlock(body, paramsForBlock(slot), protocolMajor, arm);
+      } else if (arm == DIJKSTRA_ARM) {
+        // P30: no Dijkstra script is evaluated here, but the carried UTxO follows every level of a
+        // sub_transactions hierarchy, so a later block resolves what the hierarchy left.
+        carryDijkstraBlock(body);
       } else {
         // A pre-phase-2 segwit era (Shelley→Mary, arms 2–4): no Plutus, so just carry its outputs
         // so a later phase-2 (Alonzo+) script tx can resolve an input produced here.
@@ -827,6 +848,87 @@ public final class Phase2GenesisSoak {
       segments.add(r.copyBytes(start, r.position()));
     }
     return segments;
+  }
+
+  /**
+   * P30: the transactions of a Dijkstra block, decoded as the follow decodes them ({@code
+   * consensus.runtime.ConwayShapedBody}) under {@link #DIJKSTRA_LEVELS}: a CIP-176 non-segregated
+   * {@code block_body} (one element after the header) by {@link
+   * ConwayBlockBody#decodeNonSegregated(byte[], int, TxLevelProjection)} at the era's protocol
+   * major, a segregated ranking block by its four Conway-shaped segments at the Dijkstra decoder
+   * version. A transaction the Conway decoder refuses is judged by the Dijkstra decoder; one that
+   * neither reads refuses the block.
+   */
+  private static ConwayBlockBody dijkstraBody(byte[] block) {
+    List<byte[]> segments = SegwitBlock.decode(block).segments();
+    if (segments.size() == 1) {
+      return ConwayBlockBody.decodeNonSegregated(
+          segments.get(0), Era.DIJKSTRA.protocolMajorLow(), DIJKSTRA_LEVELS);
+    }
+    return ConwayBlockBody.decode(
+        segments.size() > 4 ? segments.subList(0, 4) : segments,
+        false,
+        TxPartGrammar.decoderVersionOfBlockArm(DIJKSTRA_ARM),
+        DIJKSTRA_LEVELS);
+  }
+
+  /**
+   * P30: carry a Dijkstra block's UTxO transition, every level of a {@code sub_transactions}
+   * hierarchy included, as the production fold does ({@code consensus.utxo.UtxoBlockDiff}).
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}: LEDGER runs the sub levels first ({@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Ledger.hs:396-402}); SUBUTXO applies
+   * {@code updateUTxOAndInstantStake} to the sub level's own body when the top transaction is
+   * phase-2 valid, and leaves the UTxO as it is when it is not ({@code Rules/SubUtxo.hs:258-265}),
+   * so each level spends its own inputs and creates its outputs under its own body's id ({@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:620-625}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/State/UTxO.hs:151-157}); an invalid parent moves
+   * only its own collateral. The Leios testnet's {@code d93c6546} is the same ({@code
+   * SubUtxo.hs:258-265}). The relays' {@code cardano-ledger-conway-1.22.1.0} has a stub SUBUTXO
+   * ({@code pure state}) in an era it does not run; the owner's ruling for Dijkstra is {@code
+   * d93c6546}.
+   *
+   * <p>A hierarchy the projection will not fold is skipped whole, and a transaction no level
+   * projection claims and the Conway decoder did not read is skipped as before, both as the
+   * production fold skips them; a hierarchy used to be skipped by the second rule (or to refuse the
+   * block, with no projection armed).
+   */
+  private void carryDijkstraBlock(ConwayBlockBody body) {
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      if (DIJKSTRA_LEVELS.isHierarchy(bt.bodyBytes())) {
+        List<TxLevelProjection.TxLevel> levels;
+        try {
+          levels = DIJKSTRA_LEVELS.levelsOf(bt.bodyBytes());
+        } catch (RuntimeException refused) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "phase2 soak: skipping a multi-level transaction bean refuses to fold: " + refused);
+          continue;
+        }
+        if (bt.valid()) {
+          for (TxLevelProjection.TxLevel level : levels) {
+            carryValid(level.tx(), level.txId());
+          }
+        } else {
+          applyCollateral(levels.get(levels.size() - 1).tx(), new HashMap<>());
+        }
+      } else if (bt.decoded()) {
+        if (bt.valid()) {
+          carryValid(bt.tx(), bt.tx().txId());
+        } else {
+          applyCollateral(bt.tx(), new HashMap<>());
+        }
+      }
+    }
+  }
+
+  /** Spend {@code tx}'s inputs and create its outputs at {@code (txId, i)} in the carried map. */
+  private void carryValid(Transaction tx, byte[] txId) {
+    consumeInputs(tx);
+    List<Transaction.Output> outs = tx.outputs();
+    for (int i = 0; i < outs.size(); i++) {
+      utxo.put(new Transaction.Input(txId, i), LedgerValidator.entryOf(outs.get(i)));
+    }
   }
 
   /**
