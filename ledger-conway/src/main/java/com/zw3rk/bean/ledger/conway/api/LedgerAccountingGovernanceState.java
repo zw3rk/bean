@@ -90,14 +90,17 @@ final class LedgerAccountingGovernanceState {
   private static final String MAGIC = "bean-ledger-accounting-governance";
 
   /**
-   * Version 2: the DRep expiries are the {@link DRepActivity} inside the embedded governance
-   * checkpoint, moved by every vote and {@code update_drep}. Field 9 holds only the snapshot
-   * pulser's copy ({@link #pulserDrepExpiry}). Version 1 kept one map there, written at
-   * registration and never moved; it is refused ({@link #decode}).
+   * Version 3: field 12 is {@link #frozenProposals}, the proposals and votes the next boundary
+   * ratifies, as an embedded governance checkpoint. Version 2 had no such field: the fold ratified
+   * its live proposals, and the set the next boundary needs cannot be rebuilt from them, so it is
+   * refused ({@link #decode}). Version 2 moved the DRep expiries into the {@link DRepActivity}
+   * inside the embedded governance checkpoint; field 9 holds only the snapshot pulser's copy
+   * ({@link #pulserDrepExpiry}). Version 1 kept one map there, written at registration and never
+   * moved; it is refused too.
    */
-  private static final int FORMAT_VERSION = 2;
+  private static final int FORMAT_VERSION = 3;
 
-  private static final int TOP_ARITY = 12;
+  private static final int TOP_ARITY = 13;
   private static final HexFormat HEX = HexFormat.of();
 
   private static final Comparator<byte[]> UNSIGNED_BYTES = Arrays::compareUnsigned;
@@ -134,6 +137,17 @@ final class LedgerAccountingGovernanceState {
   private final Map<GovActionId, Long> proposalExpiry;
   private final DRepStakeDistribution seededDrepDistribution;
 
+  /**
+   * T5: the proposals, with the votes each held, as they stood at the last boundary: the set the
+   * next boundary ratifies. Upstream the pulser created at the end of each boundary freezes them
+   * ({@code dpProposals = proposalsActions props}, cardano-ledger {@code a8202cd7f3} {@code
+   * Conway/Governance.hs:510}, from {@code Conway/Rules/Epoch.hs:376}), and the next boundary takes
+   * RATIFY's verdict from that pulser and applies it to the live proposals ({@code
+   * Epoch.hs:300-319}). A proposal tabled, or a vote cast, since the last boundary is in {@link
+   * #govState} only. A subset of {@link #govState}'s proposals; it tracks no DRep expiry.
+   */
+  private final GovState frozenProposals;
+
   private LedgerAccountingGovernanceState(
       GovState govState,
       VoteDelegationState voteDelegation,
@@ -145,7 +159,8 @@ final class LedgerAccountingGovernanceState {
       long currentEpoch,
       Map<Credential, Long> pulserDrepExpiry,
       Map<GovActionId, Long> proposalExpiry,
-      DRepStakeDistribution seededDrepDistribution) {
+      DRepStakeDistribution seededDrepDistribution,
+      GovState frozenProposals) {
     this.govState = Objects.requireNonNull(govState, "govState");
     this.voteDelegation = Objects.requireNonNull(voteDelegation, "voteDelegation");
     this.relation = Objects.requireNonNull(relation, "relation");
@@ -157,6 +172,9 @@ final class LedgerAccountingGovernanceState {
     this.pulserDrepExpiry = Map.copyOf(pulserDrepExpiry);
     this.proposalExpiry = Map.copyOf(proposalExpiry);
     this.seededDrepDistribution = seededDrepDistribution;
+    this.frozenProposals =
+        Objects.requireNonNull(frozenProposals, "frozenProposals")
+            .withDRepActivity(DRepActivity.UNTRACKED);
     validate();
   }
 
@@ -173,7 +191,8 @@ final class LedgerAccountingGovernanceState {
         -1L,
         Map.of(),
         Map.of(),
-        null);
+        null,
+        GovState.EMPTY);
   }
 
   /**
@@ -202,7 +221,8 @@ final class LedgerAccountingGovernanceState {
         -1L,
         Map.of(),
         Map.of(),
-        null);
+        null,
+        GovState.EMPTY);
   }
 
   /** Activate a pending Conway-genesis seed at the exact entered epoch. */
@@ -227,7 +247,8 @@ final class LedgerAccountingGovernanceState {
         enteredEpoch,
         pulserDrepExpiry,
         proposalExpiry,
-        seededDrepDistribution);
+        seededDrepDistribution,
+        frozenProposals);
   }
 
   /**
@@ -251,14 +272,11 @@ final class LedgerAccountingGovernanceState {
   }
 
   /**
-   * @param snapshotVoteDelegation the vote delegations of the snapshot's accounts, and as its
-   *     registered DReps the keys of the same {@code vsDReps} that {@code drepActivity} is read
-   *     from: a DRep with an expiry and no registration has its delegators' stake dropped from
-   *     every tally
-   * @param drepActivity the DRep expiries and the dormant-epoch counter at the snapshot point
-   *     ({@code vsDReps} and {@code vsNumDormantEpochs} of its {@code VState}), which the fold
-   *     continues from. The pulser's copy in {@code snapshot} is one boundary older and serves only
-   *     the boundary after the snapshot.
+   * As {@link #fromSnapshot(SnapshotGovStateLoader.SnapshotGovState, VoteDelegationState, Map,
+   * long, DRepActivity, GovState)} for a caller with no pulser proposals: the snapshot's own
+   * proposals and votes are taken as the set the next boundary ratifies, which is what they are for
+   * a snapshot taken at a boundary. A seed from a whole ledger snapshot passes its pulser's {@code
+   * psProposals}.
    */
   static LedgerAccountingGovernanceState fromSnapshot(
       SnapshotGovStateLoader.SnapshotGovState snapshot,
@@ -267,9 +285,41 @@ final class LedgerAccountingGovernanceState {
       long currentEpoch,
       DRepActivity drepActivity) {
     Objects.requireNonNull(snapshot, "snapshot");
+    return fromSnapshot(
+        snapshot,
+        snapshotVoteDelegation,
+        committeeAuthorizations,
+        currentEpoch,
+        drepActivity,
+        snapshot.govState());
+  }
+
+  /**
+   * @param snapshotVoteDelegation the vote delegations of the snapshot's accounts, and as its
+   *     registered DReps the keys of the same {@code vsDReps} that {@code drepActivity} is read
+   *     from: a DRep with an expiry and no registration has its delegators' stake dropped from
+   *     every tally
+   * @param drepActivity the DRep expiries and the dormant-epoch counter at the snapshot point
+   *     ({@code vsDReps} and {@code vsNumDormantEpochs} of its {@code VState}), which the fold
+   *     continues from. The pulser's copy in {@code snapshot} is one boundary older and serves only
+   *     the boundary after the snapshot.
+   * @param pulserProposals the proposals and votes of the snapshot's DRep pulser ({@code
+   *     psProposals}, {@link SnapshotGovStateLoader#decodePulsingProposals}): frozen at the
+   *     boundary into the snapshot's epoch, they are what the boundary after the snapshot ratifies.
+   *     Each must be one of the snapshot's live proposals.
+   */
+  static LedgerAccountingGovernanceState fromSnapshot(
+      SnapshotGovStateLoader.SnapshotGovState snapshot,
+      VoteDelegationState snapshotVoteDelegation,
+      Map<Credential, Optional<Credential>> committeeAuthorizations,
+      long currentEpoch,
+      DRepActivity drepActivity,
+      GovState pulserProposals) {
+    Objects.requireNonNull(snapshot, "snapshot");
     Objects.requireNonNull(snapshotVoteDelegation, "snapshotVoteDelegation");
     Objects.requireNonNull(committeeAuthorizations, "committeeAuthorizations");
     Objects.requireNonNull(drepActivity, "drepActivity");
+    Objects.requireNonNull(pulserProposals, "pulserProposals");
     if (currentEpoch < 0) {
       throw new IllegalArgumentException("currentEpoch must be non-negative");
     }
@@ -299,7 +349,8 @@ final class LedgerAccountingGovernanceState {
         currentEpoch,
         snapshot.dRepExpiry(),
         snapshot.expiresAfter(),
-        snapshot.dRepDistribution());
+        snapshot.dRepDistribution(),
+        pulserProposals);
   }
 
   GovState govState() {
@@ -448,7 +499,8 @@ final class LedgerAccountingGovernanceState {
           -1L,
           Map.of(),
           Map.of(),
-          null);
+          null,
+          GovState.EMPTY);
     }
 
     Map<Credential, Member> nextMembers = new LinkedHashMap<>(committeeMembers);
@@ -502,7 +554,8 @@ final class LedgerAccountingGovernanceState {
         currentEpoch,
         pulserDrepExpiry,
         nextProposalExpiry,
-        seededDrepDistribution);
+        seededDrepDistribution,
+        frozenProposals);
   }
 
   /**
@@ -549,8 +602,14 @@ final class LedgerAccountingGovernanceState {
                 () ->
                     new IllegalStateException(
                         "cannot enact without the exact epoch stake distribution"));
+    // T5: RATIFY tallies the proposals and votes frozen at the last boundary (upstream's pulser,
+    // dpProposals, cardano-ledger a8202cd7f3 Conway/Governance.hs:510), and its verdict is then
+    // applied to the live proposals below (Conway/Rules/Epoch.hs:300-319, the note above
+    // proposalsApplyEnactment). This used to tally the live proposals, so an action tabled and
+    // voted during the epoch just completed, or a vote cast during it, counted one boundary early.
     RatifyLoop.Outcome outcome =
-        GovernanceEnactment.enactForEpoch(govState, rawProtocol, relation, enteredEpoch, inputs);
+        GovernanceEnactment.enactForEpoch(
+            frozenProposals, rawProtocol, relation, enteredEpoch, inputs);
 
     // L-GOVPRUNE: the whole removal set upstream returns deposits for and drops from the tabled
     // set at this boundary — the enacted ids, the expired ids, and (for a chaining purpose) the
@@ -568,7 +627,7 @@ final class LedgerAccountingGovernanceState {
     // the proposals are removed below, because this is the last point at which the enacted ids can
     // still be resolved back to their actions.
     for (GovActionId id : outcome.enactedIds()) {
-      Governance.ProposalProcedure proposal = govState.tabledProposals().get(id);
+      Governance.ProposalProcedure proposal = frozenProposals.tabledProposals().get(id);
       if (proposal != null
           && proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals w) {
         ledger.applyEnactedTreasuryWithdrawals(w.rewardAccounts(), w.coins());
@@ -614,7 +673,10 @@ final class LedgerAccountingGovernanceState {
             enteredEpoch,
             Map.of(), // the snapshot pulser's expiries were for this boundary alone
             nextProposalExpiry,
-            null);
+            null,
+            // T5: the set the next boundary ratifies is the live one this boundary leaves, frozen
+            // here as the pulser created at the end of the boundary freezes it (Epoch.hs:376).
+            nextGov);
     // The provider owns rawProtocol. Monitor mode deliberately advances the real RATIFY state just
     // like enforce mode; install controls only whether the returned candidate replaces those bytes.
     if (install) {
@@ -715,13 +777,14 @@ final class LedgerAccountingGovernanceState {
     writeCredentialEpochs(writer, pulserDrepExpiry);
     writeActionEpochs(writer, proposalExpiry);
     writeOptionalDistribution(writer, seededDrepDistribution);
+    writer.writeBytes(GovStateCheckpointCodec.encode(frozenProposals, VoteDelegationState.EMPTY));
     return writer.toByteArray();
   }
 
   static LedgerAccountingGovernanceState decode(byte[] bytes) {
     Objects.requireNonNull(bytes, "bytes");
     CborReader reader = new CborReader(MemorySegment.ofArray(bytes));
-    requireArray(reader, TOP_ARITY, "accounting governance state");
+    long arity = reader.readArrayHeader();
     String magic = reader.readTextString();
     if (!MAGIC.equals(magic)) {
       throw new IllegalStateException("unsupported accounting governance magic: " + magic);
@@ -735,8 +798,23 @@ final class LedgerAccountingGovernanceState {
               + " never moved by a vote, an update_drep or a dormant epoch; seed the provider"
               + " again from a ledger snapshot or from genesis");
     }
+    if (version == 2L) {
+      // T5: written by a fold that ratified its live proposals at every boundary. It holds no set
+      // frozen at its last boundary, and that set cannot be rebuilt from the live one, which has
+      // every proposal and vote since mixed in; the fold behind it may also have enacted an action
+      // one boundary early already.
+      throw new IllegalStateException(
+          "accounting governance checkpoint format 2 is not resumed from: it holds no proposal"
+              + " set frozen at its last boundary, which the next boundary ratifies, and the fold"
+              + " that wrote it ratified its live proposals; a refold follows: seed the provider"
+              + " again from a ledger snapshot or from genesis and fold the blocks since");
+    }
     if (version != FORMAT_VERSION) {
       throw new IllegalStateException("unsupported accounting governance version: " + version);
+    }
+    if (arity != TOP_ARITY) {
+      throw new IllegalStateException(
+          "accounting governance state expected " + TOP_ARITY + " items, got " + arity);
     }
     boolean available = reader.readBool();
     GovStateCheckpointCodec.GovStateCheckpoint checkpoint =
@@ -749,6 +827,7 @@ final class LedgerAccountingGovernanceState {
     Map<Credential, Long> pulserDrepExpiry = readCredentialEpochs(reader);
     Map<GovActionId, Long> proposalExpiry = readActionEpochs(reader);
     DRepStakeDistribution distribution = readOptionalDistribution(reader);
+    GovState frozen = GovStateCheckpointCodec.decode(readBytes(reader)).gov();
     requireConsumed(reader);
     LedgerAccountingGovernanceState decoded =
         new LedgerAccountingGovernanceState(
@@ -762,7 +841,8 @@ final class LedgerAccountingGovernanceState {
             currentEpoch,
             pulserDrepExpiry,
             proposalExpiry,
-            distribution);
+            distribution,
+            frozen);
     if (!Arrays.equals(bytes, decoded.encode())) {
       throw new IllegalStateException(
           "accounting governance checkpoint is not canonically encoded");
@@ -876,7 +956,7 @@ final class LedgerAccountingGovernanceState {
     Ratio threshold = committeeThreshold;
     Map<Credential, Member> members = new LinkedHashMap<>(committeeMembers);
     for (GovActionId id : enacted) {
-      GovAction action = govState.proposal(id).orElseThrow().action();
+      GovAction action = frozenProposals.proposal(id).orElseThrow().action();
       if (action instanceof GovAction.NoConfidence) {
         present = false;
         threshold = Ratio.ZERO;
@@ -1021,6 +1101,18 @@ final class LedgerAccountingGovernanceState {
       if (!committeePresent && !committeeMembers.isEmpty()) {
         throw new IllegalArgumentException("an absent committee cannot carry committee members");
       }
+      // Upstream the pulser's proposals are a subset of the live ones: a proposal leaves the live
+      // set only at a boundary, and the pulser is frozen after that boundary's removals.
+      if (!govState
+          .tabledProposals()
+          .keySet()
+          .containsAll(frozenProposals.tabledProposals().keySet())) {
+        throw new IllegalArgumentException(
+            "the frozen proposals must be tabled governance actions");
+      }
+    } else if (frozenProposals.tabledCount() != 0) {
+      throw new IllegalArgumentException(
+          "unavailable supplemental state must not carry frozen proposals");
     }
     if (!supplementalAvailable) {
       if (genesisPending()) {

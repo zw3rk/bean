@@ -162,7 +162,13 @@ final class LedgerAccountingGovernanceStateTest {
                 ledger,
                 protocol())
             .isPresent());
-    Boundary boundary = tabled.enact(ledger, protocol(), 1L, false);
+    // T5: the update was tabled after the boundary that activated the committee, so the set that
+    // boundary froze does not hold it. The boundary into epoch 1 ratifies nothing; the boundary
+    // into epoch 2 ratifies the set frozen entering epoch 1.
+    Boundary frozen = tabled.enact(ledger, protocol(), 1L, false);
+    assertEquals(List.of(), frozen.enacted());
+    ledger.seedSnapshots(snapshotStake(), snapshotStake(), snapshotStake(), 1L);
+    Boundary boundary = frozen.state().enact(ledger, frozen.candidateProtocol(), 2L, false);
 
     assertEquals(List.of(updateId), boundary.enacted());
     assertEquals(Optional.of(updateId), boundary.state().relation().committee());
@@ -430,8 +436,14 @@ final class LedgerAccountingGovernanceStateTest {
     ledger.seedProposalDeposits(
         withNoConfidence.govState().tabledProposals(), Map.of(noConfidenceId, 8L));
 
-    Boundary noConfidenceBoundary =
+    // T5: the motion was tabled in epoch 1, after the boundary that froze the set the boundary into
+    // epoch 2 ratifies; the boundary into epoch 3 ratifies it.
+    Boundary motionFrozen =
         withNoConfidence.enact(ledger, updateBoundary.candidateProtocol(), 2L, false);
+    assertEquals(List.of(), motionFrozen.enacted());
+    ledger.seedSnapshots(snapshotStake(), snapshotStake(), snapshotStake(), 2L);
+    Boundary noConfidenceBoundary =
+        motionFrozen.state().enact(ledger, motionFrozen.candidateProtocol(), 3L, false);
 
     assertFalse(noConfidenceBoundary.state().committee().orElseThrow().present());
     assertEquals(Optional.of(noConfidenceId), noConfidenceBoundary.state().relation().committee());
@@ -693,6 +705,10 @@ final class LedgerAccountingGovernanceStateTest {
             0L,
             3L,
             2L); // govActionLifetime 2, tabled epoch 0 -> expiresAfter 2
+    // T5: each boundary ratifies the set the one before it froze, so the fold crosses every
+    // boundary up to the one under test.
+    LedgerAccountingGovernanceState inEpochOne =
+        withParent.enact(ledgerAt(1L), protocolMajor10(), 1L, false).state();
 
     byte[] childrenTx = bytes(32, 0x94);
     GovActionId child1Id = new GovActionId(childrenTx, 0);
@@ -708,7 +724,7 @@ final class LedgerAccountingGovernanceStateTest {
             new CborWriter().writeMapHeader(0).toByteArray(),
             Optional.empty());
     LedgerAccountingGovernanceState tabled =
-        withParent.apply(
+        inEpochOne.apply(
             childrenTx,
             new Governance.TxGovernance(
                 List.of(
@@ -730,7 +746,13 @@ final class LedgerAccountingGovernanceStateTest {
     // both children (expiresAfter 3) are not, individually. Post-bootstrap protocol (major 10) with
     // no committee: the committee gate for a ParameterChange is unhealthy -> NoVotingThreshold, so
     // none of the three can ratify regardless of votes -- exactly what isolates the expiry path.
-    Boundary boundary = tabled.enact(ledger, protocolMajor10(), 4L, false);
+    LedgerAccountingGovernanceState inEpochThree =
+        tabled
+            .enact(ledgerAt(2L), protocolMajor10(), 2L, false)
+            .state()
+            .enact(ledgerAt(3L), protocolMajor10(), 3L, false)
+            .state();
+    Boundary boundary = inEpochThree.enact(ledger, protocolMajor10(), 4L, false);
 
     assertEquals(List.of(parentId), boundary.expired(), "only the parent's own lifetime expired");
     assertTrue(boundary.state().govState().proposal(parentId).isEmpty());
@@ -939,9 +961,9 @@ final class LedgerAccountingGovernanceStateTest {
 
   private static List<byte[]> topLevelFields(byte[] encoded) {
     CborReader reader = new CborReader(MemorySegment.ofArray(encoded));
-    assertEquals(12L, reader.readArrayHeader());
-    List<byte[]> fields = new ArrayList<>(12);
-    for (int index = 0; index < 12; index++) {
+    assertEquals(13L, reader.readArrayHeader());
+    List<byte[]> fields = new ArrayList<>(13);
+    for (int index = 0; index < 13; index++) {
       fields.add(reader.readRawItem().toArray(ValueLayout.JAVA_BYTE));
     }
     assertFalse(reader.hasRemaining());

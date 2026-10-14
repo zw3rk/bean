@@ -137,13 +137,18 @@ final class LedgerAccountingSnapshotSeed {
     VoteDelegationState voteDelegation =
         VoteDelegationState.restore(
             SnapshotLoader.loadVoteDelegations(state), drepActivity.expiries().keySet());
+    // T5: the boundary after the snapshot ratifies the proposals and votes its DRep pulser froze at
+    // the boundary into the snapshot's epoch (psProposals; cardano-ledger a8202cd7f3,
+    // Conway/Governance.hs:510 and Conway/Rules/Epoch.hs:300-319). `gov.govState()` is the live
+    // set, which also holds what was tabled and voted during the snapshot's epoch.
     LedgerAccountingGovernanceState governanceState =
         LedgerAccountingGovernanceState.fromSnapshot(
             gov,
             voteDelegation,
             SnapshotGovStateLoader.decodeCommitteeAuthorizations(SnapshotLoader.rawVState(state)),
             epoch,
-            drepActivity);
+            drepActivity,
+            SnapshotGovStateLoader.decodePulsingProposals(SnapshotLoader.rawConwayGovState(state)));
     return new Seeded(
         ledger,
         rawProtocol,
