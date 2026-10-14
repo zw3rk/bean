@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.dijkstra;
 
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -28,10 +29,16 @@ import java.util.HexFormat;
  *
  * <p>Beyond the commit, the exact sha-256 of the vendored {@code dijkstra.cddl} and golden {@code
  * tx.cbor} are pinned here so a <b>stale pin</b> — a re-vendored artifact whose sha no longer
- * matches the constant, or a bumped sha with no re-vendor — fails closed at unit-test speed
- * ({@code PinnedCddlDriftTest}) instead of diverging silently on the wire. This is the unit-level
- * half of the M9.2 drift detector ({@code lode/plan/m9.2-authoritative-leios-eb-validation.md}
- * §3.4); the integration half is {@code SyntheticLeiosEbDivergenceIT}.
+ * matches the constant, or a bumped sha with no re-vendor — fails closed at unit-test speed ({@code
+ * PinnedCddlDriftTest}) instead of diverging silently on the wire. This is the unit-level half of
+ * the M9.2 drift detector ({@code lode/plan/m9.2-authoritative-leios-eb-validation.md} §3.4); the
+ * integration half is {@code SyntheticLeiosEbDivergenceIT}.
+ *
+ * <p><b>One pin per generation.</b> {@link #COMMIT} and its two shas are the pin of {@link
+ * LeiosPrototype#W35} and {@link LeiosPrototype#W36}, unchanged. {@link LeiosPrototype#W41} ({@code
+ * rc-2026w41}) has its own: {@link #W41_COMMIT}, {@link #W41_CDDL_SHA256} and {@link
+ * #W41_GOLDEN_TX_SHA256}, over a second vendored CDDL and golden transaction. The {@code
+ * LeiosPrototype} forms select the pin of a generation.
  */
 public final class PinnedCddl {
 
@@ -39,22 +46,22 @@ public final class PinnedCddl {
 
   /**
    * {@code input-output-hk/cardano-ledger} commit (2026-07-05) — the exact ledger revision the
-   * <b>deployed magic-164</b> Leios prototype network is pinned to (its {@code cabal.project}
-   * pin). Wire artifact: {@code
-   * eras/dijkstra/impl/cddl/data/dijkstra.cddl}; semantics: {@code
+   * <b>deployed magic-164</b> Leios prototype network is pinned to (its {@code cabal.project} pin).
+   * Wire artifact: {@code eras/dijkstra/impl/cddl/data/dijkstra.cddl}; semantics: {@code
    * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/}.
    *
    * <p><b>Reconciled from {@code 29c7e30…} (2026-06-20) — M9.2 P0.</b> The fragile
    * <em>transaction-level</em> grammar is <b>byte-stable</b> across the bump: the {@code git diff}
    * of {@code dijkstra.cddl} touches only the consensus-level header/block-body/certificate region
    * ({@code header_body} gained {@code leios_certified}/{@code leios_announcement}; {@code
-   * block_body} went 3-tuple→4-tuple with {@code leios_certificate}; a real {@code leios_certificate}
-   * definition landed), all already decoded by the {@code consensus} module (the deployed prototype
-   * wire — {@code NonSegregatedBlockBody}, {@code Regression_167_dijkstra_header_body_12field},
-   * {@code Regression_125_dijkstra_leios_cert_definite_list}). The {@code transaction_body} keys this
+   * block_body} went 3-tuple→4-tuple with {@code leios_certificate}; a real {@code
+   * leios_certificate} definition landed), all already decoded by the {@code consensus} module (the
+   * deployed prototype wire — {@code NonSegregatedBlockBody}, {@code
+   * Regression_167_dijkstra_header_body_12field}, {@code
+   * Regression_125_dijkstra_leios_cert_definite_list}). The {@code transaction_body} keys this
    * validator decodes — <b>14</b> guards, <b>23</b> sub_transactions, <b>25</b> direct_deposits,
-   * <b>26</b> account_balance_intervals, and the sub-body's <b>24</b> required_top_level_guards — are
-   * <b>identical</b> at both pins, and the golden {@code tx.cbor} is byte-identical too (same
+   * <b>26</b> account_balance_intervals, and the sub-body's <b>24</b> required_top_level_guards —
+   * are <b>identical</b> at both pins, and the golden {@code tx.cbor} is byte-identical too (same
    * sha-256). The bump is therefore a re-verification, not a decode change (the payoff of the seam;
    * {@code lode/plan/m9.2-authoritative-leios-eb-validation.md} §3.1).
    */
@@ -87,6 +94,75 @@ public final class PinnedCddl {
    */
   public static boolean matchesCddl(byte[] cddlBytes) {
     return CDDL_SHA256.equals(sha256Hex(cddlBytes));
+  }
+
+  /**
+   * {@code IntersectMBO/cardano-ledger} commit of the {@code rc-2026w41} Leios release
+   * (cardano-node {@code 715b8d2a}, {@code cabal.project}; {@code reports/leios-w41-delta.md},
+   * "Pins read"). Wire artifact {@code eras/dijkstra/impl/cddl/data/dijkstra.cddl}. The {@link
+   * LeiosPrototype#W41} generation is read against it; {@link LeiosPrototype#W35} and {@link
+   * LeiosPrototype#W36} keep {@link #COMMIT}.
+   *
+   * <p>Against the CDDL of {@code d93c6546}, the ledger the w36 line runs, it changes the header
+   * ({@code header_version_info}, {@code eb_references_announcement}) and adds the parameter-update
+   * keys 49 to 56 and witness-set key 8, {@code ? 8 : nonempty_set<plutus_v4_script>} ({@code
+   * dijkstra.cddl:871}). The file vendored for {@link #COMMIT} stays as it is.
+   */
+  public static final String W41_COMMIT = "505fa72260632fca6df33e18e18719730bf9a460";
+
+  /**
+   * Lower-case hex sha-256 of {@code eras/dijkstra/impl/cddl/data/dijkstra.cddl} at {@link
+   * #W41_COMMIT} (945 lines, 29,284 bytes). Vendored verbatim beside the w36 file, at {@code
+   * ledger-dijkstra/src/test/resources/golden/dijkstra-w41.cddl}; {@code PinnedCddlW41DriftTest}
+   * asserts the two agree.
+   */
+  public static final String W41_CDDL_SHA256 =
+      "a34ac77a567eb41054e8ca756a66449e95919e4dbf339b5750b0d8a87807b3d1";
+
+  /**
+   * Lower-case hex sha-256 of {@code eras/dijkstra/impl/golden/tx.cbor} at {@link #W41_COMMIT},
+   * vendored at {@code ledger-dijkstra/src/test/resources/golden/dijkstra-tx-w41.cbor}. Unlike the
+   * w36 golden it carries witness-set key 8, in the top-level witness set and in its
+   * sub-transaction's.
+   */
+  public static final String W41_GOLDEN_TX_SHA256 =
+      "0d0161f67a79e7270ef41bd3f0f7c28f33ba604238d083dc8e67e322f58df595";
+
+  /**
+   * The ledger commit {@code prototype} is read against: {@link #COMMIT} or {@link #W41_COMMIT}.
+   */
+  public static String commit(LeiosPrototype prototype) {
+    return switch (prototype) {
+      case W35, W36 -> COMMIT;
+      case W41 -> W41_COMMIT;
+    };
+  }
+
+  /**
+   * The pinned CDDL sha-256 of {@code prototype}: {@link #CDDL_SHA256} or {@link #W41_CDDL_SHA256}.
+   */
+  public static String cddlSha256(LeiosPrototype prototype) {
+    return switch (prototype) {
+      case W35, W36 -> CDDL_SHA256;
+      case W41 -> W41_CDDL_SHA256;
+    };
+  }
+
+  /** The pinned golden-transaction sha-256 of {@code prototype}. */
+  public static String goldenTxSha256(LeiosPrototype prototype) {
+    return switch (prototype) {
+      case W35, W36 -> GOLDEN_TX_SHA256;
+      case W41 -> W41_GOLDEN_TX_SHA256;
+    };
+  }
+
+  /**
+   * {@link #matchesCddl(byte[])} for the CDDL of {@code prototype}: {@code true} iff the sha-256 of
+   * {@code cddlBytes} is {@link #cddlSha256(LeiosPrototype)}. Each generation refuses the other's
+   * file.
+   */
+  public static boolean matchesCddl(byte[] cddlBytes, LeiosPrototype prototype) {
+    return cddlSha256(prototype).equals(sha256Hex(cddlBytes));
   }
 
   private static String sha256Hex(byte[] bytes) {
