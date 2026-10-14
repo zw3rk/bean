@@ -165,7 +165,6 @@ final class BuiltinBitwise {
     byte[] s = Builtins.getByteString(args, 0, "shiftByteString");
     BigInteger n = Builtins.getInteger(args, 1, "shiftByteString");
     long totalBits = (long) s.length * 8;
-    if (s.length == 0) return new UplcAst.Const.ByteStringValue(s.clone());
     // Under an Int amount it must fit a signed 64-bit integer; otherwise evaluation
     // fails (it cannot be represented). Within range, large shifts clamp to
     // total_bits (the result is all zeros either way). An unbounded amount clamps the same way.
@@ -181,6 +180,9 @@ final class BuiltinBitwise {
       shift =
           n.max(BigInteger.valueOf(-totalBits)).min(BigInteger.valueOf(totalBits)).longValueExact();
     }
+    // X58: the amount is unlifted before the denotation runs, so the empty bytestring comes back
+    // unchanged only once the amount passed (Bitwise.hs:596-608 runs after the Int unlifting).
+    if (s.length == 0) return new UplcAst.Const.ByteStringValue(s.clone());
     if (shift > totalBits) shift = totalBits;
     if (shift < -totalBits) shift = -totalBits;
     byte[] result = new byte[s.length];
@@ -222,7 +224,6 @@ final class BuiltinBitwise {
     Builtins.checkArgCount(Builtins.builtinName("rotateByteString"), args, 2);
     byte[] s = Builtins.getByteString(args, 0, "rotateByteString");
     BigInteger n = Builtins.getInteger(args, 1, "rotateByteString");
-    if (s.length == 0) return new UplcAst.Const.ByteStringValue(s.clone());
     // Under an Int amount it must fit a signed 64-bit integer; otherwise eval fails.
     if (variant.shiftAndRotateAmountIsInt()) {
       try {
@@ -232,6 +233,8 @@ final class BuiltinBitwise {
             "rotateByteString: rotation amount does not fit in a 64-bit integer");
       }
     }
+    // X58: as for shiftByteString, the empty bytestring comes back only after the amount passed.
+    if (s.length == 0) return new UplcAst.Const.ByteStringValue(s.clone());
     int totalBits = s.length * 8;
     long shift = n.mod(BigInteger.valueOf(totalBits)).longValue();
     if (shift == 0) return new UplcAst.Const.ByteStringValue(s.clone());
