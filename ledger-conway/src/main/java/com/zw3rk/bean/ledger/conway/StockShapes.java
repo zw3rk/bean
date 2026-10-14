@@ -35,6 +35,7 @@ import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.StockCbor.Shape;
 import java.lang.foreign.MemorySegment;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -45,7 +46,8 @@ import java.util.TreeMap;
  * from the stock encoders, cited per type; {@link StockCbor} has the shared rules.
  *
  * <p>Citations are cardano-ledger {@code a8202cd7f3} unless marked {@code d93c6546} (the Leios pin,
- * for the Dijkstra-only parameters bean serves on magic-164).
+ * for the Dijkstra-only parameters bean serves on magic-164) or {@code 505fa722} (rc-2026w41, whose
+ * eight added parameters are served only under {@link LeiosPrototype#W41}).
  */
 public final class StockShapes {
 
@@ -238,8 +240,105 @@ public final class StockShapes {
     return all;
   }
 
+  /**
+   * {@code EncCBOR (StrictMaybe a)}, {@code encodeStrictMaybe}: {@code []} or {@code [x]} ({@code
+   * 505fa722} {@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Encoding/EncCBOR.hs:
+   * 315-316}, {@code Encoder.hs:331-334}), read in either list form as {@code decodeMaybeVarLen}
+   * reads it ({@code Decoding/Decoder.hs:584-601}). Not the update map's {@link
+   * StockCbor#nullable}.
+   */
+  private static Shape strictMaybe(Shape value) {
+    return (in, out) -> {
+      long n = in.readArrayHeader();
+      if (n > 1) {
+        throw new CborException("too many elements in length-style decoding of Maybe");
+      }
+      boolean present = n == 1 || (n < 0 && !in.tryReadBreak());
+      byte[] item = present ? StockCbor.one(value, in) : null;
+      if (present && n < 0 && !in.tryReadBreak()) {
+        throw new CborException("too many elements in break-style decoding of Maybe");
+      }
+      out.writeArrayHeader(present ? 1 : 0);
+      if (present) {
+        out.writeEncoded(item);
+      }
+    };
+  }
+
+  /**
+   * The update tags rc-2026w41 adds, in their update-map types ({@code 505fa722} {@code
+   * Dijkstra/PParams.hs:1008-1121}): 49 {@code SlotInterval} ({@code Word32}), 50 {@code
+   * PositiveInterval}, 51-52 {@code Word16}, 53 {@code StrictMaybe Word32} as {@code
+   * encodeNullStrictMaybe} ({@code :1072-1079}), 54 {@code UnitInterval}, 55 {@code Coin}, 56
+   * {@code CoinPerByte}.
+   */
+  private static final Map<Integer, Shape> W41_PARAMETER_BY_TAG = w41Parameters();
+
+  private static Map<Integer, Shape> w41Parameters() {
+    Map<Integer, Shape> p = new TreeMap<>(PARAMETER_BY_TAG);
+    p.put(49, UINT); // perasMinCandidateBlockAge
+    p.put(50, RATIONAL); // perasHealingFactor
+    p.put(51, UINT); // perasCertBoost
+    p.put(52, UINT); // perasTargetCommitteeSize
+    p.put(53, nullable(UINT)); // perasBootstrapRound
+    p.put(54, RATIONAL); // perasQuorumThresholdSafetyMargin
+    p.put(55, UINT); // refInputsCostPerMultiAssetPolicy
+    p.put(56, UINT); // refInputsCostPerDatumByte
+    return p;
+  }
+
+  private static final Shape PPARAMS_UPDATE_W41 = StockCbor.keyed(W41_PARAMETER_BY_TAG);
+
+  /**
+   * {@code PParamsUpdate} of the network's Leios generation: {@link #PPARAMS_UPDATE}, and on an
+   * rc-2026w41 network also keys 49-56. The pin {@code a8202cd7f3} and the relays' {@code
+   * cardano-ledger-conway-1.22.1.0} have no key past 48.
+   */
+  public static Shape pparamsUpdate(LeiosPrototype generation) {
+    return generation.atLeast(LeiosPrototype.W41) ? PPARAMS_UPDATE_W41 : PPARAMS_UPDATE;
+  }
+
+  /**
+   * rc-2026w41 appends its eight parameters to the w36 array in tag order, 46 to 54 entries ({@code
+   * 505fa722} {@code Dijkstra/PParams.hs:741-795}); in the array {@code perasBootstrapRound} is
+   * {@link #strictMaybe}, not the update's {@code null}.
+   */
+  private static final Shape[] DIJKSTRA_W41_PPARAMS = dijkstraW41PParams();
+
+  private static Shape[] dijkstraW41PParams() {
+    Shape[] all = Arrays.copyOf(DIJKSTRA_PPARAMS, DIJKSTRA_PPARAMS.length + 8);
+    for (int tag = 49; tag <= 56; tag++) {
+      all[DIJKSTRA_PPARAMS.length + tag - 49] =
+          tag == 53 ? strictMaybe(UINT) : W41_PARAMETER_BY_TAG.get(tag);
+    }
+    return all;
+  }
+
+  /** The positional fields of an {@code n}-entry array at {@code generation}, else null. */
+  private static Shape[] parameterFields(long n, LeiosPrototype generation) {
+    if (n == CONWAY_PPARAMS.length) {
+      return CONWAY_PPARAMS;
+    }
+    if (n == DIJKSTRA_PPARAMS.length) {
+      return DIJKSTRA_PPARAMS;
+    }
+    if (n == DIJKSTRA_W41_PPARAMS.length && generation.atLeast(LeiosPrototype.W41)) {
+      return DIJKSTRA_W41_PPARAMS;
+    }
+    return null;
+  }
+
   /** Whether {@code held} is a Conway (31) or Dijkstra (46) parameter array, by its header. */
   public static boolean isProtocolParameters(byte[] held) {
+    return isProtocolParameters(held, LeiosPrototype.W36);
+  }
+
+  /**
+   * Whether {@code held} is a parameter array of {@code generation}, by its header: Conway (31) and
+   * Dijkstra (46) at every generation, and the rc-2026w41 Dijkstra array (54) from {@link
+   * LeiosPrototype#W41}.
+   */
+  public static boolean isProtocolParameters(byte[] held, LeiosPrototype generation) {
     if (held == null || held.length == 0) {
       return false;
     }
@@ -247,8 +346,7 @@ public final class StockShapes {
     if (r.peekMajorType() != 4) {
       return false;
     }
-    long n = r.readArrayHeader();
-    return n == CONWAY_PPARAMS.length || n == DIJKSTRA_PPARAMS.length;
+    return parameterFields(r.readArrayHeader(), generation) != null;
   }
 
   /**
@@ -257,13 +355,23 @@ public final class StockShapes {
    * 46; any other length is refused.
    */
   public static byte[] protocolParameters(byte[] held) {
+    return protocolParameters(held, LeiosPrototype.W36);
+  }
+
+  /**
+   * {@link #protocolParameters(byte[])} at {@code generation}: from {@link LeiosPrototype#W41} the
+   * 54-entry rc-2026w41 array too ({@code 505fa722} {@code Core/PParams.hs:204-209}); any other
+   * length is refused.
+   */
+  public static byte[] protocolParameters(byte[] held, LeiosPrototype generation) {
     long n = new CborReader(MemorySegment.ofArray(held)).readArrayHeader();
-    Shape[] fields =
-        n == CONWAY_PPARAMS.length
-            ? CONWAY_PPARAMS
-            : n == DIJKSTRA_PPARAMS.length ? DIJKSTRA_PPARAMS : null;
+    Shape[] fields = parameterFields(n, generation);
     if (fields == null) {
-      throw new CborException("protocol parameters of " + n + " fields (Conway 31, Dijkstra 46)");
+      throw new CborException(
+          "protocol parameters of "
+              + n
+              + " fields (Conway 31, Dijkstra 46"
+              + (generation.atLeast(LeiosPrototype.W41) ? ", rc-2026w41 Dijkstra 54)" : ")"));
     }
     return StockCbor.reencode(rec(fields), held);
   }
