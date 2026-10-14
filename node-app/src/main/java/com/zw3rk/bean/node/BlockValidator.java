@@ -16,6 +16,10 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.NonSegregatedBlockBody;
+import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.CertState;
@@ -50,6 +54,7 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.era.Era;
+import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -520,6 +525,18 @@ public final class BlockValidator {
   }
 
   /**
+   * LF4 (rc-2026w41 step 7b): the Leios generation whose BBODY rules {@link #judgeBlockBodySize}
+   * applies, or {@code null} to read the armed one ({@link LeiosPrototype#active()}) per block. Set
+   * by tests only: {@link LeiosPrototype#W41} cannot be armed until every w41 rule is implemented.
+   */
+  private volatile LeiosPrototype bbodyGeneration;
+
+  /** Judge received blocks under {@code generation}'s BBODY rules ({@code null}: the armed one). */
+  void setLeiosPrototype(LeiosPrototype generation) {
+    this.bbodyGeneration = generation;
+  }
+
+  /**
    * D-BSIZE: judge one received block against upstream BBODY's {@code WrongBlockBodySizeBBODY}
    * ({@link FetchedBlockVerifier#verifyDeclaredBodySize}). Call it once per fetched block, after
    * {@link FetchedBlockVerifier#verify} accepted it, at the follow's fetch boundary.
@@ -528,6 +545,9 @@ public final class BlockValidator {
    * logged with both sizes, and the block proceeds as the chain says. Under {@code
    * -Dcardano.bean.blockBodySize.blockEnforce=true} it throws the {@link ProtocolException}
    * instead, which the fetch path treats like any other verification failure.
+   *
+   * <p>LF4: then, for a Dijkstra block under rc-2026w41 or later, the two BBODY rules that
+   * generation adds ({@link #judgeW41BlockBody}).
    */
   public void judgeBlockBodySize(BlockView view, Point point) {
     String violation = null;
@@ -555,6 +575,150 @@ public final class BlockValidator {
               + " (monitor-only; -D"
               + MonitoredRule.BLOCK_BODY_SIZE.property()
               + "=true enforces)");
+    }
+    judgeW41BlockBody(view, point);
+  }
+
+  /**
+   * LF4 (rc-2026w41 step 7b): the two BBODY rules cardano-ledger {@code 505fa722} adds for a
+   * Dijkstra block. Neither exists at the w36 line ({@code d93c6546}), at the pin ({@code
+   * a8202cd7f3}) or at the relays ({@code cardano-ledger-conway-1.22.1.0}), so this runs under
+   * {@link LeiosPrototype#W41} or later only, and a W35/W36 block is judged exactly as before.
+   *
+   * <ul>
+   *   <li>{@code HeaderProtVerTooLow} ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/
+   *       Rules/Bbody.hs:366-378}): the header's {@code highest_supported_major_version} (field 10,
+   *       its first number) must be at least the major of the protocol parameters in force, here
+   *       the major of {@link #rulesForSlot} for the block's slot. Upstream runs it after the body
+   *       size ({@code :362}) and the body hash ({@code :364}), as here.
+   *   <li>{@code PerasCertValidationFailed} ({@code :396-400}): {@code validatePerasCert} returns
+   *       {@code False} until Peras exists ({@code BlockBody/Internal.hs:241-246}), so a block
+   *       whose {@code peras_certificate} is not {@code nil} fails.
+   * </ul>
+   *
+   * <p>An enforcing validator throws {@link ProtocolException}, which the fetch path treats like
+   * any other verification failure; a monitoring one logs the violation and lets the block through,
+   * the posture of every phase-1 rule {@link #check} judges.
+   */
+  void judgeW41BlockBody(BlockView view, Point point) {
+    if (!view.isDijkstra()) {
+      return;
+    }
+    LeiosPrototype generation = bbodyGeneration;
+    if (!(generation != null ? generation : LeiosPrototype.active()).atLeast(LeiosPrototype.W41)) {
+      return;
+    }
+    List<String> violations = new ArrayList<>(2);
+    long supplied = view.header().protocolMajor();
+    long expected = rulesForSlot(view.header().slot()).major();
+    if (supplied < expected) {
+      HeaderProtVerTooLow failure = new HeaderProtVerTooLow(supplied, expected);
+      violations.add(
+          "header highest supported major "
+              + supplied
+              + " < ledger protocol major "
+              + expected
+              + " (HeaderProtVerTooLow "
+              + HEX.formatHex(failure.toCbor())
+              + ")");
+    }
+    String peras = perasCertificateViolation(view);
+    if (peras != null) {
+      violations.add(peras);
+    }
+    if (violations.isEmpty()) {
+      return;
+    }
+    String message =
+        "Dijkstra BBODY (rc-2026w41) at " + point + ": " + String.join("; ", violations);
+    if (enforce) {
+      throw new ProtocolException(message);
+    }
+    LOG.log(System.Logger.Level.WARNING, "⚠ " + message + " (monitor-only)");
+  }
+
+  /**
+   * The {@code PerasCertValidationFailed} verdict for {@code view}, or {@code null} when its {@code
+   * peras_certificate} slot is {@code nil}. The non-segregated body is read with the decoder the
+   * consensus layer uses ({@link NonSegregatedBlockBody}), where any non-{@code nil} item is a
+   * certificate; the legacy six-segment body keeps the slot in its sixth segment.
+   */
+  private static String perasCertificateViolation(BlockView view) {
+    Optional<byte[]> certificate;
+    try {
+      List<byte[]> segments = view.bodySegments();
+      if (view.isNonSegregatedDijkstra()) {
+        certificate = NonSegregatedBlockBody.decode(segments.get(0)).perasCertificate();
+      } else {
+        certificate =
+            segments.size() >= 6 ? DijkstraBlock.strictMaybe(segments.get(5)) : Optional.empty();
+      }
+    } catch (IllegalArgumentException undecodable) {
+      return "block_body does not decode, so its peras_certificate cannot be judged: "
+          + undecodable.getMessage();
+    }
+    return certificate.isEmpty()
+        ? null
+        : "block carries a peras_certificate, which rc-2026w41 refuses until Peras exists"
+            + " (PerasCertValidationFailed)";
+  }
+
+  /**
+   * {@code DijkstraBbodyPredFailure.HeaderProtVerTooLow} (cardano-ledger {@code 505fa722}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Bbody.hs:96}): a {@code Mismatch RelGTEQ
+   * Word32} of the header's {@code highest_supported_major_version} (supplied) and the ledger's
+   * current protocol major (expected).
+   *
+   * <p>Its wire form is BBODY tag 6 over the mismatch, {@code [6, [supplied, expected]]}: {@code
+   * Sum HeaderProtVerTooLow 6 !> To mm} ({@code :128}) with {@code EncCBOR (Mismatch r a)} = {@code
+   * Rec Mismatch !> To supplied !> To expected} ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/ BaseTypes.hs:861-866}); the decoder is {@code 6 ->
+   * SumD HeaderProtVerTooLow <! From} ({@code Bbody.hs:143}) over {@code RecD Mismatch <! From <!
+   * From} ({@code BaseTypes.hs:868-873}).
+   *
+   * @param supplied the header's highest supported major, a {@code Word32}
+   * @param expected the ledger's current protocol major, a {@code Word32}
+   */
+  public record HeaderProtVerTooLow(long supplied, long expected) {
+
+    /** The BBODY predicate-failure tag ({@code Bbody.hs:128}). */
+    public static final int TAG = 6;
+
+    private static final long WORD32_MAX = 0xFFFF_FFFFL;
+
+    public HeaderProtVerTooLow {
+      if (supplied < 0 || supplied > WORD32_MAX || expected < 0 || expected > WORD32_MAX) {
+        throw new IllegalArgumentException(
+            "HeaderProtVerTooLow carries two Word32 values, got " + supplied + ", " + expected);
+      }
+    }
+
+    /** The upstream encoding, {@code [6, [supplied, expected]]}. */
+    public byte[] toCbor() {
+      return new CborWriter()
+          .writeArrayHeader(2)
+          .writeUInt(TAG)
+          .writeArrayHeader(2)
+          .writeUInt(supplied)
+          .writeUInt(expected)
+          .toByteArray();
+    }
+
+    /**
+     * Read {@code [6, [supplied, expected]]}, refusing what upstream's decoder refuses: another
+     * tag, another list length, a value outside {@code Word32}, or trailing bytes.
+     */
+    public static HeaderProtVerTooLow fromCbor(byte[] bytes) {
+      CborReader r = new CborReader(MemorySegment.ofArray(bytes));
+      if (r.readArrayHeader() != 2 || r.readUInt() != TAG || r.readArrayHeader() != 2) {
+        throw new IllegalArgumentException("not a HeaderProtVerTooLow [6, [supplied, expected]]");
+      }
+      long supplied = r.readUInt();
+      long expected = r.readUInt();
+      if (r.hasRemaining()) {
+        throw new IllegalArgumentException("trailing bytes after HeaderProtVerTooLow");
+      }
+      return new HeaderProtVerTooLow(supplied, expected);
     }
   }
 
