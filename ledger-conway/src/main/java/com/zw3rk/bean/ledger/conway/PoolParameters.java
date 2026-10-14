@@ -112,6 +112,47 @@ public record PoolParameters(
   }
 
   /**
+   * A registered {@code bls_key}: the 96-byte compressed G2 verification key and the 48-byte G1
+   * proof of possession, upstream's {@code BlsKey} ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:475-478} at cardano-ledger
+   * {@code 505fa722}). Both accessors return copies.
+   */
+  public record BlsKey(byte[] publicKey, byte[] possessionProof) {
+    public BlsKey {
+      publicKey = publicKey.clone();
+      possessionProof = possessionProof.clone();
+    }
+
+    @Override
+    public byte[] publicKey() {
+      return publicKey.clone();
+    }
+
+    @Override
+    public byte[] possessionProof() {
+      return possessionProof.clone();
+    }
+  }
+
+  /**
+   * The key of {@link #rawLeiosKey}, split into its two halves, or empty when the pool registered
+   * none. The slot was validated as {@code [bstr96, bstr48]} when it was captured ({@link
+   * #readOptionalLeiosKey}, {@link #encodeLeiosKey}); this reads it again with the same gate.
+   */
+  public Optional<BlsKey> blsKey() {
+    if (rawLeiosKey.isEmpty()) {
+      return Optional.empty();
+    }
+    byte[] raw = rawLeiosKey.get();
+    requireWellFormedLeiosKey(raw);
+    CborReader r = new CborReader(MemorySegment.ofArray(raw));
+    r.readArrayHeader();
+    byte[] publicKey = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] possessionProof = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return Optional.of(new BlsKey(publicKey, possessionProof));
+  }
+
+  /**
    * Full parameters including relays but <em>without</em> the byte-exact raw sub-CBOR (the codec
    * re-encodes {@link #relays} + a {@code null} metadata). Retained for callers/tests that do not
    * need byte-identical re-emission.

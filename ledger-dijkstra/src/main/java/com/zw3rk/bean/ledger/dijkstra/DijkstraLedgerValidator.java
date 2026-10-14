@@ -646,6 +646,7 @@ public final class DijkstraLedgerValidator {
       requireRequiredTopLevelGuardsAreGuards(body, List.of());
       requireState(conway);
       requireLeiosKeyRegistrations(conway);
+      requirePoolBlsKeyPossession(body.prototype(), conway, decoded.rawBody()); // LF4: POOL tag 7
       Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(conway);
       LedgerValidator conwayValidator = conwayValidator(resolved, body.prototype());
       // UTXO Sum 2 — inInterval (SlotOf Γ) (ValidIntervalOf tx). Ahead of the fee rule, as
@@ -971,6 +972,7 @@ public final class DijkstraLedgerValidator {
     // accepted the moment it carried key 23. Run them here, for the parent AND for every sub level.
     requireLevelAdmissionRules(
         parentValidator, parentConway, parentWits, true, parentState.certs());
+    requirePoolBlsKeyPossession(parent.prototype(), parentConway, decoded.rawBody()); // LF4
     // N18, the gate of the pin and of the Leios testnet's ledger: validateBatchCollateral asks the
     // top transaction for collateral when it or any of its sub-transactions has redeemers
     // (Utxo.hs:297-315 at a8202cd7f3, :270-278 at d93c6546). The top transaction's own redeemers
@@ -1017,6 +1019,8 @@ public final class DijkstraLedgerValidator {
       // The sub level's own share of the admission rules (SubUtxo.hs runs the output rules at every
       // level; the fee/size, ex-unit and collateral rules are the parent's alone — see below).
       requireLevelAdmissionRules(subValidator, subConway, subWits, false, subState.certs());
+      // LF4: SUBPOOL runs the same POOL rule, so a sub level's registration is judged too.
+      requirePoolBlsKeyPossession(parent.prototype(), subConway, sub.rawBody());
       batchRefScriptsSize += subValidator.referenceScriptsSize(subConway);
       subConways.add(subConway);
     }
@@ -1701,6 +1705,22 @@ public final class DijkstraLedgerValidator {
    */
   private void requireLeiosKeyRegistrations(Transaction level) {
     requireLeiosKeyRegistrations(level, certState);
+  }
+
+  /**
+   * LF4 (rc-2026w41 step 7b): POOL / SUBPOOL tag 7 {@code BlsKeyInvalidProofOfPossession} on one
+   * level ({@link LedgerValidator#requirePoolBlsKeyPossession(LeiosPrototype, Transaction, byte[],
+   * LeiosKeyRegistrationRule.PossessionProofVerifier)}), with this validator's verifier or else the
+   * process-wide one, as {@link #requireLeiosKeyRegistrations(Transaction, CertState)} picks it.
+   * Inert before {@link LeiosPrototype#W41}.
+   */
+  private void requirePoolBlsKeyPossession(
+      LeiosPrototype prototype, Transaction level, byte[] rawLevelBody) {
+    LedgerValidator.requirePoolBlsKeyPossession(
+        prototype,
+        level,
+        rawLevelBody,
+        leiosPopVerifier != null ? leiosPopVerifier : LeiosKeyRegistrationRule.installed());
   }
 
   /** {@link #requireLeiosKeyRegistrations(Transaction)} against {@code levelCerts} (T15). */

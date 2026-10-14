@@ -1490,6 +1490,9 @@ public final class LedgerValidator implements AdmissionRules {
       requirePoolRetirementEpoch(tx, slot);
       requirePoolRewardAccountNetwork(tx); // WrongNetworkPOOL: a POOL rule, so this arm only
       requirePoolMetadataHash(tx); // PoolMedataHashTooBig: a POOL rule too (E1)
+      // LF4: POOL Sum 7 BlsKeyInvalidProofOfPossession, rc-2026w41 only; upstream runs it after the
+      // metadata hash and before the VRF uniqueness (Dijkstra/Rules/Pool.hs:252-261 at 505fa722).
+      requirePoolBlsKeyPossession(tx, blockTx.bodyBytes());
       // WS47: POOL Sum 6 VRFKeyHashAlreadyRegistered — count-and-log on the follow path, like every
       // other newly-added rule pending soak evidence (MonitoredRule); a canonical block the network
       // already accepted must never be rejected here. Enforced unconditionally at admission/forge
@@ -4265,6 +4268,87 @@ public final class LedgerValidator implements AdmissionRules {
                 + " (PoolMedataHashTooBig) in tx "
                 + id(tx),
             new ConwayApplyTxErr.PoolMetadataHashTooBig(reg.poolId(), size));
+      }
+    }
+  }
+
+  /** One warning per process when a w41 pool registration's proof meets no verifier. */
+  private static final java.util.concurrent.atomic.AtomicBoolean WARNED_UNVERIFIED_POOL_BLS_KEY =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  /**
+   * LF4 (rc-2026w41 step 7b): POOL Sum 7 {@code BlsKeyInvalidProofOfPossession} on this validator's
+   * generation, with its own verifier or else the process-wide one ({@link
+   * LeiosKeyRegistrationRule#installed}). See {@link #requirePoolBlsKeyPossession(LeiosPrototype,
+   * Transaction, byte[], LeiosKeyRegistrationRule.PossessionProofVerifier)}.
+   *
+   * @param rawBody the verbatim {@code transaction_body} of {@code tx}, which carries the key the
+   *     decoded certificate does not; {@code null} leaves the rule inert
+   */
+  public void requirePoolBlsKeyPossession(Transaction tx, byte[] rawBody) {
+    requirePoolBlsKeyPossession(
+        withdrawalPrototype,
+        tx,
+        rawBody,
+        leiosPopVerifier != null ? leiosPopVerifier : LeiosKeyRegistrationRule.installed());
+  }
+
+  /**
+   * LF4 (rc-2026w41 step 7b): POOL Sum 7 {@code BlsKeyInvalidProofOfPossession} (cardano-ledger
+   * {@code 505fa722}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Pool.hs:252-261}): a pool
+   * (re-)registration whose {@code pool_params} carry a {@code bls_key} must carry a proof of
+   * possession that verifies against that key ({@code verifyPossessionProofDSIGN}); otherwise the
+   * transaction fails. POOL runs for SUBPOOL too, so every level of a hierarchy is judged.
+   *
+   * <p>The rule is new in rc-2026w41. The Leios testnet's {@code d93c6546}, the pin {@code
+   * a8202cd7f3} and the relays' {@code cardano-ledger-conway-1.22.1.0} store the key unverified
+   * (their POOL is Shelley's, {@code Shelley/Rules/Pool.hs}), so it binds under {@link
+   * LeiosPrototype#W41} or later only. The proof is checked under the w41 tag, which {@code
+   * LeiosPopDst} selects for the installed verifier ({@code BLS_POP_BLS12381G1_XMD:SHA-256_SSWU_RO
+   * _POP_} over the 96-byte key, cardano-base {@code c1e1ed8d} {@code
+   * cardano-crypto-class/src/Cardano/Crypto/DSIGN/BLS12381/Internal.hs:267-269, 589-597}).
+   *
+   * <p>The decoded {@link Cert.PoolRegister} does not carry the key, so it is read from the
+   * certificate bytes ({@link StakeDelegationCerts#fromTxBody}, the reader the folds use). With no
+   * verifier the proof is not checked and that is logged once: fail-open, as for the tag-19
+   * certificate ({@link LeiosKeyRegistrationRule}). The failure carries no structured form yet:
+   * {@link HardForkApplyTxErrCodec#encodePoolFailure} writes tag 7, but bean's reject envelope is
+   * still the Conway one, which has no tag 7.
+   */
+  public static void requirePoolBlsKeyPossession(
+      LeiosPrototype generation,
+      Transaction tx,
+      byte[] rawBody,
+      LeiosKeyRegistrationRule.PossessionProofVerifier verifier) {
+    if (!generation.atLeast(LeiosPrototype.W41)
+        || rawBody == null
+        || tx.certificates().certs().stream().noneMatch(Cert.PoolRegister.class::isInstance)) {
+      return;
+    }
+    for (StakeDelegationCerts.PoolRegistration registration :
+        StakeDelegationCerts.fromTxBody(rawBody).poolRegistrations()) {
+      Optional<PoolParameters.BlsKey> key = registration.params().blsKey();
+      if (key.isEmpty()) {
+        continue;
+      }
+      if (verifier == null) {
+        if (WARNED_UNVERIFIED_POOL_BLS_KEY.compareAndSet(false, true)) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "a pool registration's bls_key was admitted WITHOUT verifying its proof of"
+                  + " possession: no verifier is wired (BlsKeyInvalidProofOfPossession is not"
+                  + " judged). node-app installs one at boot via LeiosKeyRegistrationRule.install");
+        }
+        return;
+      }
+      if (!verifier.verifies(key.get().publicKey(), key.get().possessionProof())) {
+        throw new ValidationException(
+            "pool registration "
+                + HEX.formatHex(registration.poolId())
+                + " carries a bls_key whose proof of possession does not verify"
+                + " (BlsKeyInvalidProofOfPossession) in tx "
+                + id(tx));
       }
     }
   }

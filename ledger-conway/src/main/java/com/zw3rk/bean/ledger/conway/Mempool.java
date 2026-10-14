@@ -6038,6 +6038,9 @@ public final class Mempool {
       // network refuses — and reaps the pool locally at the next boundary, taking every delegation
       // to it out of bean's own σ denominator. Side-effect-free, so it runs beside TX-4.
       validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
+      // LF4: rc-2026w41's POOL proof-of-possession rule reads the key from the certificate bytes,
+      // which only this path holds. Inert before W41; stateless, so admission is the only check.
+      validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody());
       // The min-fee and max-size rules bind in the mempool too — otherwise we admit a transaction
       // the network will reject (and then never prune). applyTransaction omits them; enforce them
       // here, sized over the block-transaction (3-element min-fee) form, BEFORE applyTransaction
