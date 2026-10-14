@@ -78,7 +78,7 @@ import java.util.Set;
 public final class LedgerAccountingProvider {
 
   private static final int LEGACY_CHECKPOINT_PAYLOAD_ARITY = 17;
-  private static final int CHECKPOINT_PAYLOAD_ARITY = 20;
+  private static final int CHECKPOINT_PAYLOAD_ARITY = 21;
   private static final HexFormat HEX = HexFormat.of();
   private static final Comparator<byte[]> UNSIGNED_BYTES = Arrays::compareUnsigned;
   // Package-private: also referenced from LedgerAccountingProviderCheckpointCodec's map codecs.
@@ -111,6 +111,13 @@ public final class LedgerAccountingProvider {
   private long pendingTreasuryDonation;
   private LedgerAccountingPreConwayState preConwayState;
   private byte[] genesisSeedCheckpoint;
+
+  /**
+   * T3: the protocol major the next reward update rewards under and the registrations its pulser
+   * started with. Held by a fold from genesis, the only one that rewards an epoch below protocol
+   * major 7; {@code null} for a fold seeded in Conway, whose updates follow the later rules.
+   */
+  private LedgerAccountingRewardPulser rewardPulser;
 
   private LedgerAccountingProvider(
       ChainIdentity identity,
@@ -212,6 +219,11 @@ public final class LedgerAccountingProvider {
             new GovRelation(
                 Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty()));
     provider.preConwayState = seed.preConway();
+    provider.rewardPulser =
+        LedgerAccountingRewardPulser.fromGenesis(
+            genesisInputs.shelleyJson(),
+            genesisInputs.epochSchedule(),
+            protocolMajorOf(seed.rawProtocol()));
     provider.governanceState =
         LedgerAccountingGovernanceState.fromGenesis(genesisInputs.conwayJson());
     provider.genesisSeedCheckpoint = genesisCheckpoint;
@@ -450,6 +462,10 @@ public final class LedgerAccountingProvider {
         decodedCheckpoint.version() == 2
             ? null
             : LedgerAccountingProviderCheckpointCodec.readOptionalBytes(r);
+    byte[] rewardPulserCheckpoint =
+        decodedCheckpoint.version() == 2
+            ? null
+            : LedgerAccountingProviderCheckpointCodec.readOptionalBytes(r);
     requireConsumed(r, "accounting provider checkpoint payload");
     if (!rollbackFloor.equals(frontier)) {
       throw new IllegalStateException(
@@ -509,6 +525,10 @@ public final class LedgerAccountingProvider {
       }
     }
     provider.genesisSeedCheckpoint = genesisSeedCheckpoint;
+    provider.rewardPulser =
+        rewardPulserCheckpoint == null
+            ? null
+            : LedgerAccountingRewardPulser.decode(rewardPulserCheckpoint);
     return provider;
   }
 
@@ -619,6 +639,11 @@ public final class LedgerAccountingProvider {
               && block.epoch() > Math.addExact(ledger.currentEpoch(), 1L);
       while (!skipsAnEpoch && ledger.currentEpoch() >= 0 && ledger.currentEpoch() < block.epoch()) {
         long completedEpoch = ledger.currentEpoch();
+        // T3: the parameters in force during the completed epoch are the prevPParams of the next
+        // epoch, whose update rewards it (Shelley/Rules/Epoch.hs:182-183). Read before this
+        // boundary changes them.
+        int completedMajor =
+            rewardPulser == null || rawProtocol == null ? -1 : protocolMajorOf(rawProtocol);
         Map<String, Long> completedBlocks = ledger.blocksThisEpoch();
         Optional<Pots> completedPots = ledger.pots();
         Optional<com.zw3rk.bean.ledger.conway.PoolDistribution> distribution =
@@ -656,6 +681,9 @@ public final class LedgerAccountingProvider {
         txThisEpoch = 0;
         ledger.tickEpoch(rewards);
         transferPendingTreasuryDonation();
+        if (completedMajor >= 0) {
+          rewardPulser = rewardPulser.nextEpoch(completedMajor);
+        }
         List<RewardDelta> emitted =
             rewards == null
                 ? List.of()
@@ -756,6 +784,15 @@ public final class LedgerAccountingProvider {
         // here on (adoptGenesisDelegs, after NEWEPOCH; Shelley/Rules/Tick.hs:178-179 at
         // a8202cd7f3, :179-180 at cardano-ledger-conway-1.22.1.0).
         preConwayState.adoptGenesisDelegations(block.point().slot());
+      }
+      // T3: the first block of a Shelley-based epoch after its randomness stabilisation window
+      // starts the reward pulser, which reads the accounts registered before that block's
+      // transactions (Shelley/Rules/Rupd.hs:121-130, Tick.hs:275; LedgerAccountingRewardPulser).
+      String foldEra = blockEra == null ? era : blockEra;
+      if (rewardPulser != null
+          && !"BYRON".equals(foldEra)
+          && rewardPulser.startsBefore(ledger.currentEpoch(), block.point().slot())) {
+        rewardPulser = rewardPulser.started(ledger.registeredStakeCredentials());
       }
       if (block.issuerPoolId() != null) {
         ledger.recordBlock(HEX.formatHex(block.issuerPoolId()));
@@ -974,6 +1011,8 @@ public final class LedgerAccountingProvider {
     LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(
         payload, preConwayState == null ? null : preConwayState.encode());
     LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(payload, genesisSeedCheckpoint);
+    LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(
+        payload, rewardPulser == null ? null : rewardPulser.encode());
     byte[] payloadBytes = payload.toByteArray();
     LedgerAccountingCheckpointCodec.validateFrontier(frontier, lastBlockFingerprint);
     if (compareFrontierPosition(rollbackFloor, frontier) > 0) {
@@ -1156,11 +1195,22 @@ public final class LedgerAccountingProvider {
     if (configuration.slotCoefficientInverse() == 0 || configuration.epochLength() == 0) {
       return null;
     }
+    if (rewardPulser == null) {
+      return ledger
+          .computeRewardUpdate(
+              configuration.slotCoefficientInverse(),
+              configuration.epochLength(),
+              configuration.maxLovelaceSupply())
+          .orElse(null);
+    }
+    // T3: under the protocol major of the rewarded epoch and the registrations its pulser read.
     return ledger
         .computeRewardUpdate(
             configuration.slotCoefficientInverse(),
             configuration.epochLength(),
-            configuration.maxLovelaceSupply())
+            configuration.maxLovelaceSupply(),
+            rewardPulser.rewardedMajor(),
+            rewardPulser.registeredAtStart())
         .orElse(null);
   }
 
@@ -1297,6 +1347,7 @@ public final class LedgerAccountingProvider {
         ledger.poolDeposit(),
         ledger.govActionLifetime(),
         preConwayState == null ? null : preConwayState.snapshot(),
+        rewardPulser,
         Map.copyOf(priorOutputCoins),
         Set.copyOf(absentOutputCoins));
   }
@@ -1327,6 +1378,7 @@ public final class LedgerAccountingProvider {
     } else if (undo.preConwaySnapshot() == null) {
       preConwayState = null;
     }
+    rewardPulser = undo.rewardPulser();
     undo.absentOutputCoins().forEach(liveOutputCoins::remove);
     liveOutputCoins.putAll(undo.priorOutputCoins());
   }
@@ -1909,6 +1961,7 @@ public final class LedgerAccountingProvider {
       long poolDeposit,
       long govActionLifetime,
       LedgerAccountingPreConwayState.Snapshot preConwaySnapshot,
+      LedgerAccountingRewardPulser rewardPulser,
       Map<Transaction.Input, Long> priorOutputCoins,
       Set<Transaction.Input> absentOutputCoins) {
 

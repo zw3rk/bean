@@ -3053,6 +3053,25 @@ public final class LedgerState implements RewardAccountView {
    */
   public Optional<RewardsCalculator.Result> computeRewardUpdate(
       long slotCoeffInverse, long epochLength, long maxSupply) {
+    return computeRewardUpdate(
+        slotCoeffInverse, epochLength, maxSupply, RewardsCalculator.FORGO_PREFILTER_MAJOR, null);
+  }
+
+  /**
+   * {@link #computeRewardUpdate(long, long, long)} under the protocol major of the rewarded epoch
+   * (upstream's {@code prevPParams}) and the stake credentials registered when the update's reward
+   * pulser started, which the rules before protocol major 7 read ({@link
+   * RewardsCalculator#compute(StakeSnapshot, Map, Map, Pots, long, RewardParams, long, long, long,
+   * int, Set)}). This state keeps neither: a caller that folds such epochs supplies them.
+   *
+   * @param registeredAtPulserStart {@code null} when the caller did not see the pulser start
+   */
+  public Optional<RewardsCalculator.Result> computeRewardUpdate(
+      long slotCoeffInverse,
+      long epochLength,
+      long maxSupply,
+      int protocolMajor,
+      Set<Credential> registeredAtPulserStart) {
     if (snapshots == null || pots == null || rewardParams == null) {
       return Optional.empty();
     }
@@ -3070,7 +3089,9 @@ public final class LedgerState implements RewardAccountView {
             inForce,
             slotCoeffInverse,
             epochLength,
-            maxSupply));
+            maxSupply,
+            protocolMajor,
+            registeredAtPulserStart));
   }
 
   /**

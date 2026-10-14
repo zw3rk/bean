@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Orchestrates a Conway epoch reward calculation ({@code d = 0}) from a frozen stake snapshot,
@@ -64,10 +65,17 @@ public final class RewardsCalculator {
   }
 
   /**
-   * Compute the per-credential rewards. {@code stakeDist} and {@code pools} are BOTH the {@code go}
-   * snapshot's — upstream's {@code SnapShot stake delegs poolParams = ssStakeGo ss} — so {@code
-   * pools} must be the parameters frozen with that stake, never the live registration map
-   * (L-PPFREEZE); {@code blocksByPool} is {@code nesBprev}.
+   * The first protocol major that computes a reward whether or not its credential was registered
+   * when the reward pulser started. Below it such a reward is not computed at all ({@code
+   * hardforkBabbageForgoRewardPrefilter pv = pvMajor pv > natVersion @6}, cardano-ledger {@code
+   * a8202cd7f3}, {@code eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:256-257}; {@code
+   * cardano-ledger-conway-1.22.1.0} {@code :154-155}).
+   */
+  public static final int FORGO_PREFILTER_MAJOR = 7;
+
+  /**
+   * {@link #compute(StakeSnapshot, Map, Map, Pots, long, RewardParams, long, long, long, int, Set)}
+   * by the rules of Babbage and later: every reward is computed whoever is registered.
    */
   public static Result compute(
       StakeSnapshot stakeDist,
@@ -79,7 +87,62 @@ public final class RewardsCalculator {
       long slotCoeffInverse,
       long epochLength,
       long maxSupply) {
+    return compute(
+        stakeDist,
+        pools,
+        blocksByPool,
+        pots,
+        feePot,
+        rp,
+        slotCoeffInverse,
+        epochLength,
+        maxSupply,
+        FORGO_PREFILTER_MAJOR,
+        null);
+  }
 
+  /**
+   * Compute the per-credential rewards. {@code stakeDist} and {@code pools} are BOTH the {@code go}
+   * snapshot's — upstream's {@code SnapShot stake delegs poolParams = ssStakeGo ss} — so {@code
+   * pools} must be the parameters frozen with that stake, never the live registration map
+   * (L-PPFREEZE); {@code blocksByPool} is {@code nesBprev}.
+   *
+   * <p><b>T3, the registration prefilter, through protocol major 6.</b> The protocol version is
+   * that of the rewarded epoch, upstream's {@code prevPParams} ({@code pr = es ^.
+   * prevPParamsEpochStateL}, cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/LedgerState/PulsingReward.hs:120}). Below major 7
+   * a leader reward is computed only when the pool's reward account is registered when the reward
+   * pulser starts ({@code collectLRs}, {@code PulsingReward.hs:177-182}), and a member reward only
+   * when the delegator is ({@code prefilter = hardforkBabbageForgoRewardPrefilter pv || hk
+   * `Set.member` addrsRew}, {@code Shelley/Rewards.hs:310-315}; {@code addrsRew} is the account set
+   * read when the pulser starts, {@code PulsingReward.hs:118, :201}). A reward not computed is in
+   * no update, so its coin stays in the reserves ({@code deltaR2 = oldr <-> sumRewards protVer
+   * rs''}, {@code PulsingReward.hs:265}); this calculator draws only what it pays ({@code
+   * totalRewardsPaid} below). A pool whose leader reward is dropped still pays its delegators. The
+   * credential's registration at the boundary still decides between its account and the treasury
+   * ({@link LedgerState#applyRewardUpdate}). {@code cardano-ledger-conway-1.22.1.0} has the same
+   * rules at the same lines.
+   *
+   * @param protocolMajor the protocol major in force during the rewarded epoch
+   * @param registeredAtPulserStart the stake credentials registered when the reward pulser of this
+   *     update started, read only below {@link #FORGO_PREFILTER_MAJOR}; {@code null} when the
+   *     caller did not see the pulser start, and then no reward is dropped for its registration
+   */
+  public static Result compute(
+      StakeSnapshot stakeDist,
+      Map<String, PoolParameters> pools,
+      Map<String, Long> blocksByPool,
+      Pots pots,
+      long feePot,
+      RewardParams rp,
+      long slotCoeffInverse,
+      long epochLength,
+      long maxSupply,
+      int protocolMajor,
+      Set<Credential> registeredAtPulserStart) {
+
+    // T3: below major 7 a reward to a credential unregistered at the pulser start is not computed.
+    boolean prefilter = protocolMajor < FORGO_PREFILTER_MAJOR && registeredAtPulserStart != null;
     HexFormat hex = HexFormat.of();
 
     // Epoch-level pot: monetary expansion (capped by efficiency) plus fees, less
@@ -165,6 +228,9 @@ public final class RewardsCalculator {
       // every pool with stake, and a pot kept here would be paid out to its members (P11).
       if (blocksByPool.getOrDefault(poolId, 0L) > 0) {
         poolPots.put(poolId, pot);
+        if (prefilter && !registeredAtPulserStart.contains(pp.rewardAccount())) {
+          continue; // T3: no leader reward; the pool's delegators are still paid from its pot
+        }
         rewards.merge(pp.rewardAccount(), leader, Long::sum);
         poolRewards.merge(poolId, leader, Long::sum); // task #76: attribute the leader share
       }
@@ -198,6 +264,9 @@ public final class RewardsCalculator {
               poolStake.getOrDefault(poolId, 0L),
               totalStake);
       if (member > 0) {
+        if (prefilter && !registeredAtPulserStart.contains(cred)) {
+          continue; // T3: no member reward
+        }
         rewards.merge(cred, member, Long::sum);
         poolRewards.merge(poolId, member, Long::sum); // task #76: attribute the member share
       }

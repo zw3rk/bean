@@ -32,8 +32,18 @@ import java.util.Map;
 final class LedgerAccountingCheckpointCodec {
 
   private static final String MAGIC = "bean-ledger-accounting-provider";
-  private static final int VERSION = 3;
+
+  /**
+   * Format 4 adds the reward pulser of a fold from genesis ({@code LedgerAccountingRewardPulser}),
+   * T3.
+   */
+  private static final int VERSION = 4;
+
   private static final int LEGACY_VERSION = 2;
+
+  /** The format without the reward pulser: refused by {@link #unwrap}. */
+  private static final int FORMAT_WITHOUT_REWARD_PULSER = 3;
+
   private static final int WRAPPER_ARITY = 4;
 
   private LedgerAccountingCheckpointCodec() {}
@@ -58,6 +68,19 @@ final class LedgerAccountingCheckpointCodec {
       throw new IllegalStateException("unsupported accounting provider checkpoint magic: " + magic);
     }
     int version = Math.toIntExact(reader.readUInt());
+    if (version == FORMAT_WITHOUT_REWARD_PULSER) {
+      // T3: written by a fold that computed every reward update by the rules of protocol major 7
+      // and later. A fold from genesis behind it may already have paid rewards of the epochs
+      // before major 7 that the chain never paid, and it holds neither the protocol major of the
+      // epoch its next update rewards nor the registrations that update's pulser read.
+      throw new IllegalStateException(
+          "accounting provider checkpoint format 3 is not resumed from: it holds neither the"
+              + " protocol version of the epoch its next reward update rewards nor the stake"
+              + " credentials registered when that update's pulser started, and a fold from"
+              + " genesis that wrote it computed the rewards of the epochs before protocol"
+              + " version 7 by the later rules; a refold follows: seed the provider again from a"
+              + " ledger snapshot or from genesis and fold the blocks since");
+    }
     if (version != VERSION && version != LEGACY_VERSION) {
       throw new IllegalStateException(
           "unsupported accounting provider checkpoint version: " + version);
@@ -139,7 +162,6 @@ final class LedgerAccountingCheckpointCodec {
       throw new IllegalStateException("SHA-256 unavailable", impossible);
     }
   }
-
 
   private static void requireArray(CborReader reader, long expected, String label) {
     long actual = reader.readArrayHeader();
