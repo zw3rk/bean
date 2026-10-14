@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.NativeScript;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -803,8 +804,10 @@ public final class DijkstraLedgerValidator {
    *       <em>that level's own</em> body id, every key-locked input / guard witnessed, every native
    *       script satisfied). Reused verbatim from Conway via {@link
    *       LedgerValidator#requireInputsAndWitnesses} — the witnessing rule is per level ({@code
-   *       getDijkstraScriptsNeeded} unions per body; bean checks each body's needs against its own
-   *       witness set);
+   *       getDijkstraScriptsNeeded} unions per body), with each level's native scripts evaluated
+   *       from the scripts the whole hierarchy provides, and the missing/extraneous-script equality
+   *       judged once over every level (A19, {@link
+   *       LedgerValidator#requireHierarchyScriptWitnesses});
    *   <li><b>aggregate value conservation</b> — {@code consumed == produced} where consumed sums
    *       every level's resolved inputs + withdrawals + refunds ({@code getConsumedDijkstraValue =
    *       txBodyConsumedValue ⊕ Σ sub_tx consumed}) and produced sums every level's outputs +
@@ -904,7 +907,26 @@ public final class DijkstraLedgerValidator {
     // Dijkstra sub-tx hierarchies but the parent may carry it, so resolve it as Conway does.
     Map<Transaction.Input, UtxoEntry> parentResolved = resolveInputs(parentConway);
     requireState(parentConway);
+    // A19: the scripts the whole hierarchy provides, which every level's native scripts are
+    // evaluated from, and the inputs of every level, which the one missing/extraneous-script test
+    // below resolves. Each sub-transaction's witness set is typed here, ahead of the per-level
+    // rules: a deferred novelty keeps its precedence over a rule verdict.
+    List<WitnessSet> subWitnessSets = new ArrayList<>(subs.size());
+    Map<Transaction.Input, UtxoEntry> hierarchyResolved = new HashMap<>(parentResolved);
+    Map<String, NativeScript> hierarchyScripts =
+        new HashMap<>(
+            LedgerValidator.providedNativeScripts(parentConway, parentWits, parentResolved));
+    for (SubTransaction sub : subs) {
+      WitnessSet subWits = requireTypedSubWitnessSet(sub);
+      Transaction subConway = withGuards(sub.body());
+      Map<Transaction.Input, UtxoEntry> subResolved = resolveInputs(subConway);
+      hierarchyResolved.putAll(subResolved);
+      LedgerValidator.providedNativeScripts(subConway, subWits, subResolved)
+          .forEach(hierarchyScripts::putIfAbsent);
+      subWitnessSets.add(subWits);
+    }
     LedgerValidator parentValidator = conwayValidator(parentResolved, parent.prototype());
+    parentValidator.setHierarchyScripts(hierarchyScripts);
     // UTXO Sum 2 at the top level, ahead of the fee rule exactly as dijkstraUtxoTransition orders
     // them (Utxo.hs:374 then :396). Each sub level gets its own, below.
     parentValidator.requireValidityInterval(parentConway, slot);
@@ -935,18 +957,20 @@ public final class DijkstraLedgerValidator {
     // is folded with its own guards and validated against its own body id; a sub-tx witness novelty
     // Conway cannot type (guarding redeemer / Plutus V4) is deferred with an explicit reason.
     List<Transaction> subConways = new ArrayList<>(subs.size());
-    for (SubTransaction sub : subs) {
+    for (int i = 0; i < subs.size(); i++) {
+      SubTransaction sub = subs.get(i);
       // a sub-tx body's 25/26 are validated per level (network check + structural interval),
       // exactly like the top-level body (cardano-ledger applies these rules to every level)
       validateDirectDepositsAndIntervals(sub.body());
       // a sub-tx body's 24 (required_top_level_guards) gets the SubMalformedGuardDatums subset bean
       // can decide with no state (a key-hash guard credential must carry a nil datum).
       validateRequiredTopLevelGuardDatums(sub.body(), false);
-      WitnessSet subWits = requireTypedSubWitnessSet(sub);
+      WitnessSet subWits = subWitnessSets.get(i);
       Transaction subConway = withGuards(sub.body());
       requireState(subConway);
       Map<Transaction.Input, UtxoEntry> subResolved = resolveInputs(subConway);
       LedgerValidator subValidator = conwayValidator(subResolved, parent.prototype());
+      subValidator.setHierarchyScripts(hierarchyScripts);
       // SUBUTXO Sum 2 — dijkstraSubUtxoTransition's FIRST check (SubUtxo.hs:232 @ 1587f21a, :238 @
       // 9edd1c66): every sub level's own [invalid_before, invalid_hereafter) is judged against the
       // SAME environment slot as the parent's, and a violation is SubOutsideValidityIntervalUTxO.
@@ -966,6 +990,18 @@ public final class DijkstraLedgerValidator {
       batchRefScriptsSize += subValidator.referenceScriptsSize(subConway);
       subConways.add(subConway);
     }
+
+    // A19: missing and extraneous scripts, judged once over every level on the top transaction's
+    // UTXOW (cardano-ledger d93c6546 Rules/Utxow.hs:252-277; SUBUTXOW does not run them). After the
+    // sub loop, as UTXOW runs after SUBLEDGERS.
+    List<Transaction> scriptLevels = new ArrayList<>(subs.size() + 1);
+    List<WitnessSet> scriptWitnessSets = new ArrayList<>(subs.size() + 1);
+    scriptLevels.add(parentConway);
+    scriptWitnessSets.add(parentWits);
+    scriptLevels.addAll(subConways);
+    scriptWitnessSets.addAll(subWitnessSets);
+    LedgerValidator.requireHierarchyScriptWitnesses(
+        scriptLevels, scriptWitnessSets, hierarchyResolved);
 
     // P7: MissingRequiredGuards, judged once on the top transaction's UTXOW over the parent's and
     // every sub-transaction's key 24. After the sub loop, as UTXOW runs after SUBLEDGERS.

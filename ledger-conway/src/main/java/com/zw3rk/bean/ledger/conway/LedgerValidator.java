@@ -692,6 +692,44 @@ public final class LedgerValidator implements AdmissionRules {
     return WitnessValidator.plutusLegacyMode(tx, witnessSet, utxo, subLevels);
   }
 
+  /**
+   * A19: mark this validator as judging one level of a Dijkstra sub-transaction hierarchy, and give
+   * it {@code scripts}, the native scripts the whole hierarchy provides by hex script hash ({@link
+   * #providedNativeScripts} of every level).
+   *
+   * <p>In a hierarchy the missing- and extraneous-script tests are one equality over every level
+   * (cardano-ledger {@code d93c6546}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxow.hs:252-277}), so {@link
+   * #requireInputsAndWitnesses} no longer runs them per level; the caller runs {@link
+   * #requireHierarchyScriptWitnesses} once. A native script a level needs is still evaluated on
+   * that level, against its own signers and validity interval, from the scripts any level provides
+   * ({@code Utxow.hs:260}, {@code Rules/SubUtxow.hs:246}).
+   */
+  public void setHierarchyScripts(Map<String, NativeScript> scripts) {
+    witnesses.setHierarchyNativeScripts(scripts);
+  }
+
+  /**
+   * One level's share of a hierarchy's provided native scripts — see {@link #setHierarchyScripts}.
+   */
+  public static Map<String, NativeScript> providedNativeScripts(
+      Transaction tx, WitnessSet witnessSet, Map<Transaction.Input, UtxoEntry> utxo) {
+    return WitnessValidator.providedNativeScripts(tx, witnessSet, utxo);
+  }
+
+  /**
+   * A19: the missing- and extraneous-script tests of a Dijkstra hierarchy, judged once over its
+   * {@code levels} (the top transaction first), each paired with the witness set at the same index
+   * of {@code witnessSets}, against {@code utxo}, which resolves every level's inputs. See {@link
+   * WitnessValidator#requireHierarchyScriptWitnesses}.
+   */
+  public static void requireHierarchyScriptWitnesses(
+      List<Transaction> levels,
+      List<WitnessSet> witnessSets,
+      Map<Transaction.Input, UtxoEntry> utxo) {
+    WitnessValidator.requireHierarchyScriptWitnesses(levels, witnessSets, utxo);
+  }
+
   public void setScriptPlanEnforce(boolean enforce) {
     this.scriptPlanEnforce = enforce;
   }
@@ -3665,8 +3703,12 @@ public final class LedgerValidator implements AdmissionRules {
     requireInputs(tx);
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
     ScriptPurposePlan.enforce(tx, witnessSet, utxo, scriptPlanEnforce, protocolMajor);
-    witnesses.requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
-    witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
+    if (!witnesses.judgesHierarchyLevel()) {
+      // A19: a hierarchy level leaves both to requireHierarchyScriptWitnesses
+      // (setHierarchyScripts).
+      witnesses.requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
+      witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extra)
+    }
     // What makes the caller's aggregate conservation trustworthy (E3, N9): see the javadoc.
     requireCertificateDeposits(tx);
   }

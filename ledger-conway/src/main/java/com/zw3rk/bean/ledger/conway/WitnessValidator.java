@@ -74,6 +74,12 @@ final class WitnessValidator {
   private boolean bootstrapWitnessEnforce = false;
 
   /**
+   * A19: the native scripts a Dijkstra sub-transaction hierarchy provides at any of its levels, by
+   * hex script hash, or null outside a hierarchy. See {@link LedgerValidator#setHierarchyScripts}.
+   */
+  private Map<String, NativeScript> hierarchyNativeScripts;
+
+  /**
    * Wire the state the UTXOW rules share with the UTXO rules: the (mutable) UTxO the transaction is
    * validated against, and the expected network id ({@code -1} to skip the bootstrap-address
    * network check).
@@ -91,6 +97,16 @@ final class WitnessValidator {
   /** See {@link LedgerValidator#setBootstrapWitnessEnforce}, which owns the public contract. */
   void setBootstrapWitnessEnforce(boolean enforce) {
     this.bootstrapWitnessEnforce = enforce;
+  }
+
+  /** See {@link LedgerValidator#setHierarchyScripts}, which owns the public contract. */
+  void setHierarchyNativeScripts(Map<String, NativeScript> scripts) {
+    this.hierarchyNativeScripts = scripts == null ? null : Map.copyOf(scripts);
+  }
+
+  /** Whether this level belongs to a hierarchy, whose script equality is judged once (A19). */
+  boolean judgesHierarchyLevel() {
+    return hierarchyNativeScripts != null;
   }
 
   /**
@@ -432,6 +448,12 @@ final class WitnessValidator {
       if (script != null) {
         return script;
       }
+      if (hierarchyNativeScripts != null) {
+        // A19: in a Dijkstra hierarchy every level is evaluated against the scripts the whole
+        // hierarchy provides (its own reference scripts among them), the top transaction's
+        // recursive scriptsProvided (cardano-ledger d93c6546, Dijkstra.hs:125-133, :174-201).
+        return hierarchyNativeScripts.get(scriptHashHex);
+      }
       if (referenced == null) {
         referenced = new HashMap<>();
         for (Transaction.Input input : tx.readInputs()) {
@@ -730,8 +752,139 @@ final class WitnessValidator {
     };
   }
 
+  /**
+   * The native scripts one level of a Dijkstra hierarchy provides, by hex script hash: its witness
+   * set's and the reference native scripts on the resolved entries of its spending and reference
+   * inputs — that level's share of {@code getBabbageScriptsProvided} (cardano-ledger {@code
+   * d93c6546}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/UTxO.hs:166-185}).
+   */
+  static Map<String, NativeScript> providedNativeScripts(
+      Transaction tx, WitnessSet witnessSet, Map<Transaction.Input, UtxoEntry> utxo) {
+    Map<String, NativeScript> provided = new HashMap<>();
+    for (WitnessSet.NativeScriptWitness nsw : witnessSet.nativeScripts()) {
+      provided.putIfAbsent(HEX.formatHex(nsw.scriptHash()), nsw.script());
+    }
+    for (Transaction.Input input : tx.readInputs()) {
+      UtxoEntry entry = utxo.get(input);
+      WitnessSet.NativeScriptWitness reference =
+          entry == null ? null : entry.referenceNativeScript();
+      if (reference == null) {
+        continue;
+      }
+      byte[] hash =
+          reference.scriptHash() != null ? reference.scriptHash() : entry.referenceScriptHash();
+      if (hash != null) {
+        provided.putIfAbsent(HEX.formatHex(hash), reference.script());
+      }
+    }
+    return provided;
+  }
+
+  /**
+   * A19: the missing- and extraneous-script tests of a Dijkstra sub-transaction hierarchy, judged
+   * over every level together, as the top transaction's UTXOW judges them (cardano-ledger {@code
+   * d93c6546}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxow.hs:252-277};
+   * SUBUTXOW runs neither, {@code Rules/SubUtxow.hs:231-271}):
+   *
+   * <pre>{@code
+   * allScriptHashesNeeded = Set.unions (topScriptHashesNeeded : (scriptsHashesNeededStAnnTx <$> subs))
+   * witnessScripts = keysSet (top scriptTxWitsL) <> foldMap (keysSet . scriptTxWitsL) subTxs
+   * refScripts = keysSet $ getReferenceScripts originalUtxo (refInputs ∪ inputs of every level)
+   * babbageMissingScripts pp allScriptHashesNeeded refScripts witnessScripts
+   * }</pre>
+   *
+   * Each of {@code levels} is paired with its witness set at the same index; {@code utxo} resolves
+   * the inputs of every level. Both halves are the per-level rules with their sets widened to the
+   * whole hierarchy, and with their scope unchanged:
+   *
+   * <ul>
+   *   <li><b>extraneous</b>: a script some level witnesses that no level needs ({@link
+   *       #requireNoExtraneousScriptWitnesses}; a witness that also comes by reference is not
+   *       refused, as there);
+   *   <li><b>missing</b>: a script a level needs that no level witnesses and no level's resolved
+   *       read inputs carry as a reference script ({@link #requireScriptWitnessesPresent}). It is
+   *       not judged for a level that may draw on a reference script ({@link
+   *       #usesReferenceScripts}), as per level, nor for a hash while some level reads a reference
+   *       script whose hash its entry does not carry.
+   * </ul>
+   */
+  static void requireHierarchyScriptWitnesses(
+      List<Transaction> levels,
+      List<WitnessSet> witnessSets,
+      Map<Transaction.Input, UtxoEntry> utxo) {
+    Transaction top = levels.get(0);
+    Set<String> needed = new HashSet<>();
+    Set<String> received = new HashSet<>();
+    Set<String> references = new HashSet<>();
+    boolean referencesNamed = true;
+    for (int i = 0; i < levels.size(); i++) {
+      Transaction level = levels.get(i);
+      needed.addAll(neededScriptHashes(level, level.inputs(), utxo));
+      received.addAll(providedScriptHashesOf(witnessSets.get(i)));
+      for (Transaction.Input input : level.readInputs()) {
+        UtxoEntry entry = utxo.get(input);
+        if (entry == null) {
+          continue; // provides nothing
+        }
+        byte[] hash = referenceScriptHashOf(entry);
+        if (hash != null) {
+          references.add(HEX.formatHex(hash));
+        } else if (entry.refScriptSize() > 0) {
+          referencesNamed = false;
+        }
+      }
+    }
+    for (String hash : received) {
+      if (!needed.contains(hash)) {
+        throw new ValidationException(
+            "extraneous script witness ("
+                + hash
+                + ") in tx "
+                + id(top)
+                + " (ExtraneousScriptWitnessesUTXOW, across the sub-transaction hierarchy)",
+            new ConwayApplyTxErr.ExtraneousScripts(List.of(HEX.parseHex(hash))));
+      }
+    }
+    for (Transaction level : levels) {
+      if (usesReferenceScripts(level, level.inputs(), utxo)) {
+        continue; // deferred, as the per-level rule defers it
+      }
+      for (String hash : neededScriptHashes(level, level.inputs(), utxo)) {
+        if (received.contains(hash) || references.contains(hash) || !referencesNamed) {
+          continue;
+        }
+        throw new ValidationException(
+            "missing script witness ("
+                + hash
+                + ") in tx "
+                + id(top)
+                + " (MissingScriptWitnessesUTXOW, across the sub-transaction hierarchy)",
+            new ConwayApplyTxErr.MissingScripts(List.of(HEX.parseHex(hash))));
+      }
+    }
+  }
+
+  /** The hash of the reference script {@code entry} carries, or null when it names none. */
+  private static byte[] referenceScriptHashOf(UtxoEntry entry) {
+    if (entry.referenceScriptHash() != null) {
+      return entry.referenceScriptHash();
+    }
+    if (entry.referenceScript() != null) {
+      return entry.referenceScript().scriptHash();
+    }
+    if (entry.referenceNativeScript() != null) {
+      return entry.referenceNativeScript().scriptHash();
+    }
+    return null;
+  }
+
   /** The hex-encoded hashes of every script supplied in the witness set (native + Plutus). */
   private Set<String> providedScriptHashes(WitnessSet witnessSet) {
+    return providedScriptHashesOf(witnessSet);
+  }
+
+  /** {@link #providedScriptHashes}, static. */
+  private static Set<String> providedScriptHashesOf(WitnessSet witnessSet) {
     Set<String> hashes = new HashSet<>();
     for (WitnessSet.NativeScriptWitness nsw : witnessSet.nativeScripts()) {
       hashes.add(HEX.formatHex(nsw.scriptHash()));
@@ -755,6 +908,12 @@ final class WitnessValidator {
    * #requireScriptWitnessesPresent}).
    */
   private boolean usesReferenceScripts(Transaction tx, List<Transaction.Input> spentInputs) {
+    return usesReferenceScripts(tx, spentInputs, utxo);
+  }
+
+  /** {@link #usesReferenceScripts(Transaction, List)} against {@code utxo}. */
+  private static boolean usesReferenceScripts(
+      Transaction tx, List<Transaction.Input> spentInputs, Map<Transaction.Input, UtxoEntry> utxo) {
     if (!tx.referenceInputs().isEmpty()) {
       return true;
     }
