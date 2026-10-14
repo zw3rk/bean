@@ -544,7 +544,7 @@ public final class UplcFlatDecoder {
       case 9 -> UplcAst.Type.BLS12_381_G1_ELEMENT;
       case 10 -> UplcAst.Type.BLS12_381_G2_ELEMENT;
       case 11 -> UplcAst.Type.BLS12_381_ML_RESULT;
-      case 13 -> UplcAst.Type.VALUE; // CIP-153 (provisional tag; absent from the V1/V2 corpus)
+      case 13 -> UplcAst.Type.VALUE; // CIP-153, DefaultUniValue (Universe.hs:990, 1014 at 1.68)
       case 7 -> { // type application: (list a) = [7,5,a]; (pair a b) = [7,7,6,a,b]; (array a) =
         // [7,12,a]
         int ctor = tags.get(pos[0]++);
@@ -601,7 +601,7 @@ public final class UplcFlatDecoder {
             case BLS12_381_ML_RESULT ->
                 throw new IllegalArgumentException(
                     "flat: decoding BLS12-381 MlResult constants is not supported");
-            case VALUE -> valueFromProtoList(decodeConstant(r)); // nested list-of-pairs constant
+            case VALUE -> decodeValue(r);
           };
       // The list and the array keep the element type they were decoded with, also when they have
       // no elements.
@@ -672,24 +672,84 @@ public final class UplcFlatDecoder {
     }
   }
 
-  /** Reconstruct a multi-asset Value from its proto-list-of-pairs representation. */
-  private static UplcAst.Const valueFromProtoList(UplcAst.Const c) {
-    var list = (UplcAst.Const.ProtoList) c;
+  /** The longest currency symbol or token name a Value key may be ({@code Value.hs maxKeyLen}). */
+  private static final int VALUE_MAX_KEY_LENGTH = 32;
+
+  /** The bounds of a Value quantity, a signed 128-bit integer ({@code Value.hs Quantity}). */
+  private static final BigInteger VALUE_QUANTITY_MAX =
+      BigInteger.ONE.shiftLeft(127).subtract(BigInteger.ONE);
+
+  private static final BigInteger VALUE_QUANTITY_MIN = BigInteger.ONE.shiftLeft(127).negate();
+
+  /**
+   * X64: decode the body of a {@code value} constant (universe tag 13) as plutus does. Its {@code
+   * Flat} instance encodes the nested map itself, with no type tags: a flat list (a 1 bit before
+   * each element, a 0 bit after the last) of currencies, each a currency symbol (a byte string)
+   * followed by a flat list of (token name, quantity) pairs, the quantity a zigzag integer.
+   * Decoding reads the keys and quantities with their own checks and builds the Value through
+   * {@code buildValueWith}, which refuses what is not canonical (plutus 1.68.0.0 {@code
+   * plutus-core/plutus-core/src/PlutusCore/Value.hs:217-228}, {@code :564-621}; the same at
+   * 1.63.0.0 {@code :209-220}, {@code :549-606} and 1.71.0.0 {@code :229-240}, {@code :692-757}).
+   * The ledger's script decoder admits the constant in every language at every protocol version: it
+   * bounds only the size of a constant's type from protocol version 11 ({@code
+   * plutus-ledger-api/src/PlutusLedgerApi/Common/SerialisedScript.hs:195-239}, identical at
+   * 1.68.0.0 and 1.63.0.0). The Value decode refuses:
+   *
+   * <ul>
+   *   <li>a key longer than 32 bytes ({@code instance Flat K}, {@code :97-103});
+   *   <li>a quantity outside [-2^127, 2^127-1] ({@code instance Flat Quantity}, {@code :131-139});
+   *   <li>currency symbols not strictly ascending, token names of one currency not strictly
+   *       ascending (byte order, a shorter prefix first: the {@code Ord} of {@code ByteString});
+   *   <li>a currency with no tokens, and a zero quantity.
+   * </ul>
+   *
+   * <p>Any of these fails the decode, so the script does not deserialise. bean used to read a
+   * nested typed constant here, which neither reads upstream's bytes nor checks the Value.
+   */
+  private static UplcAst.Const decodeValue(FlatReader r) {
     var assets = new java.util.TreeMap<String, java.util.SortedMap<String, BigInteger>>();
-    for (var oe : list.elements()) {
-      var op = (UplcAst.Const.ProtoPair) oe;
-      String policyHex =
-          java.util.HexFormat.of().formatHex(((UplcAst.Const.ByteStringValue) op.fst()).bytes());
-      var inner = new java.util.TreeMap<String, BigInteger>();
-      for (var ie : ((UplcAst.Const.ProtoList) op.snd()).elements()) {
-        var ip = (UplcAst.Const.ProtoPair) ie;
-        inner.put(
-            java.util.HexFormat.of().formatHex(((UplcAst.Const.ByteStringValue) ip.fst()).bytes()),
-            ((UplcAst.Const.IntegerValue) ip.snd()).value());
+    byte[] previousCurrency = null;
+    while (r.readBit() == 1) {
+      byte[] currency = decodeValueKey(r);
+      if (previousCurrency != null
+          && java.util.Arrays.compareUnsigned(previousCurrency, currency) >= 0) {
+        throw new IllegalArgumentException("flat: Value currency symbols not strictly ascending");
       }
-      assets.put(policyHex, inner);
+      previousCurrency = currency;
+      var tokens = new java.util.TreeMap<String, BigInteger>();
+      byte[] previousToken = null;
+      while (r.readBit() == 1) {
+        byte[] token = decodeValueKey(r);
+        BigInteger quantity = decodeZigzag(r);
+        if (quantity.compareTo(VALUE_QUANTITY_MIN) < 0
+            || quantity.compareTo(VALUE_QUANTITY_MAX) > 0) {
+          throw new IllegalArgumentException(
+              "flat: Value quantity out of signed 128-bit integer bounds: " + quantity);
+        }
+        if (previousToken != null && java.util.Arrays.compareUnsigned(previousToken, token) >= 0) {
+          throw new IllegalArgumentException("flat: Value token names not strictly ascending");
+        }
+        if (quantity.signum() == 0) {
+          throw new IllegalArgumentException("flat: Value zero quantity");
+        }
+        previousToken = token;
+        tokens.put(java.util.HexFormat.of().formatHex(token), quantity);
+      }
+      if (tokens.isEmpty()) {
+        throw new IllegalArgumentException("flat: Value empty inner map");
+      }
+      assets.put(java.util.HexFormat.of().formatHex(currency), tokens);
     }
     return new UplcAst.Const.ValueValue(assets);
+  }
+
+  /** A Value key: a flat byte string of at most {@link #VALUE_MAX_KEY_LENGTH} bytes. */
+  private static byte[] decodeValueKey(FlatReader r) {
+    byte[] key = readChunkedBytes(r);
+    if (key.length > VALUE_MAX_KEY_LENGTH) {
+      throw new IllegalArgumentException("flat: invalid Value key of " + key.length + " bytes");
+    }
+    return key;
   }
 
   /** Decode a zigzag-encoded integer: positive n → 2n, negative n → -2n-1. */

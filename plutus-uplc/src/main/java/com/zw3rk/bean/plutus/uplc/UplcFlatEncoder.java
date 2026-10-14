@@ -348,8 +348,7 @@ public final class UplcFlatEncoder {
         encodeConstValue(w, fst);
         encodeConstValue(w, snd);
       }
-      // Value (CIP-153): encoded as a nested list-of-pairs constant (type + value).
-      case UplcAst.Const.ValueValue(var assets) -> encodeConstant(w, valueToProtoList(assets));
+      case UplcAst.Const.ValueValue(var assets) -> encodeValue(w, assets);
     }
   }
 
@@ -365,25 +364,25 @@ public final class UplcFlatEncoder {
   }
 
   /**
-   * Represent a Value as ProtoList[(ByteString policy, ProtoList[(ByteString token, Integer
-   * qty)])].
+   * A Value as plutus's {@code Flat} instance writes it ({@code Flat.encode} of the nested map,
+   * plutus 1.68.0.0 {@code plutus-core/plutus-core/src/PlutusCore/Value.hs:217-219}): a flat list
+   * of currencies in ascending order, each its symbol (a byte string) and a flat list of (token
+   * name, quantity) pairs in ascending order, with no type tags. The inverse of {@link
+   * UplcFlatDecoder}'s Value decoding. The hex keys order as the bytes do.
    */
-  private static UplcAst.Const valueToProtoList(
+  private static void encodeValue(
+      Writer w,
       java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>> assets) {
-    java.util.List<UplcAst.Const> outer = new java.util.ArrayList<>();
-    for (var pe : assets.entrySet()) {
-      java.util.List<UplcAst.Const> inner = new java.util.ArrayList<>();
-      for (var te : pe.getValue().entrySet()) {
-        inner.add(
-            new UplcAst.Const.ProtoPair(
-                new UplcAst.Const.ByteStringValue(java.util.HexFormat.of().parseHex(te.getKey())),
-                new UplcAst.Const.IntegerValue(te.getValue())));
+    for (var currency : assets.entrySet()) {
+      w.writeBit(1);
+      w.writeChunkedBytes(java.util.HexFormat.of().parseHex(currency.getKey()));
+      for (var token : currency.getValue().entrySet()) {
+        w.writeBit(1);
+        w.writeChunkedBytes(java.util.HexFormat.of().parseHex(token.getKey()));
+        w.writeZigzag(token.getValue());
       }
-      outer.add(
-          new UplcAst.Const.ProtoPair(
-              new UplcAst.Const.ByteStringValue(java.util.HexFormat.of().parseHex(pe.getKey())),
-              new UplcAst.Const.ProtoList(inner)));
+      w.writeBit(0);
     }
-    return new UplcAst.Const.ProtoList(outer);
+    w.writeBit(0);
   }
 }
