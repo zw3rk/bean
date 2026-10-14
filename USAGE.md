@@ -225,6 +225,9 @@ which: `🌿 Leios prototype: ON (--leios) …` or `🌿 Leios prototype: off �
   above, and `-Dcardano.bean.leios.prototype`, `.eb.enforce`, `.cert.enforce`,
   `.cert.structural.enforce`, `.vote.validate`. `--leios-wire none` and a Conway `--protocol-major`
   stay accepted.
+- Without it the Leios wire is `none`: no `eb-txs` store under the database directory, no
+  endorser-block sinks around the folds, no Leios mini-protocols. With it the wire defaults to
+  `cip`, as before.
 - With it, a public network magic (mainnet 764824073, PreProd 1, Preview 2) stops the boot.
   `BEAN_ALLOW_PUBLIC_NETWORK_LEIOS=1` overrides that for a deliberate dev/test run only.
 - The protocol-major ceiling is 11 without the flag and 12 with it, for following and forging: a

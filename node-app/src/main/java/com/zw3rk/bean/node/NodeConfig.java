@@ -163,10 +163,11 @@ public record NodeConfig(
    * forging). {@code CIP} = the real CIP-0164 ids (16/17/18/19) for a bean↔bean Leios network.
    * {@code DEMO} = the magic-164 prototype's 2-protocol demo wire (DemoLeiosNotify mux 18 /
    * DemoLeiosFetch mux 19), over which bean diffuses its forged EBs to the prototype (#116).
-   * Default {@code CIP} (preserves the bean↔bean devnet); the magic-164 supervisor sets {@code
-   * --leios-wire demo} for EB participation, or {@code none} to forge RBs only. NB: DEMO and CIP
-   * both use mux ids 18/19 with different semantics, so they are mutually exclusive on one link.
-   * See lode/research/leios/testnet-wire.md.
+   * Without {@code --leios} it is {@code NONE}, and any other value stops the boot (LF1); with
+   * {@code --leios} the default is {@code CIP} (the bean↔bean devnet) and the magic-164 supervisor
+   * sets {@code --leios-wire demo} for EB participation, or {@code none} to forge RBs only. NB:
+   * DEMO and CIP both use mux ids 18/19 with different semantics, so they are mutually exclusive on
+   * one link. See lode/research/leios/testnet-wire.md.
    */
   public enum LeiosWire {
     NONE,
@@ -588,7 +589,9 @@ public record NodeConfig(
     // together with --producer (it has no effect on a non-forging node). Settable via
     // BEAN_LEIOS_PRODUCE.
     boolean leiosProduce = isEnvTrue(System.getenv("BEAN_LEIOS_PRODUCE"));
-    LeiosWire leiosWire = LeiosWire.CIP; // default preserves the bean↔bean devnet; magic-164 → none
+    // LF1: null ⇒ not given; after argv it becomes NONE without --leios, CIP (the bean↔bean devnet
+    // default) with it.
+    LeiosWire leiosWire = null;
     // #171 Lever 2 --abandon-equal-height-fork (env BEAN_ABANDON_EQUAL_HEIGHT_FORK): force the
     // equal-height self-abandon ON for a producer that owns a --relay (the leios/magic-164 case).
     // OFF by default so preview/preprod keep the strict VRF tiebreak they win with the relay
@@ -779,6 +782,10 @@ public record NodeConfig(
       }
     }
     requireLeiosForSubSwitches(leios, leiosSubSwitches);
+    if (leiosWire == null) {
+      // LF1 (gate G3): no Leios wire without the flag — no eb-txs store, no Leios sinks.
+      leiosWire = leios ? LeiosWire.CIP : LeiosWire.NONE;
+    }
     if (leios) {
       NetworkTarget leiosTarget =
           targetSpec != null ? NetworkTarget.fromSpec(targetSpec) : NetworkTarget.resolve(network);

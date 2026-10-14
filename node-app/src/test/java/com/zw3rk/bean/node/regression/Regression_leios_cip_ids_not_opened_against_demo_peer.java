@@ -88,10 +88,11 @@ final class Regression_leios_cip_ids_not_opened_against_demo_peer {
 
   @Test
   void leiosWireParsesAndDefaultsToCip() {
-    // Default preserves the bean↔bean devnet behaviour.
+    // Default preserves the bean↔bean devnet behaviour — on a --leios node (LF1: without the flag
+    // the wire is NONE, pinned by Regression_lf1_wire_is_none_without_leios).
     assertEquals(
         NodeConfig.LeiosWire.CIP,
-        NodeConfig.parse(new String[] {"--network", "leios"}).leiosWire(),
+        NodeConfig.parse(new String[] {"--network", "leios", "--leios"}).leiosWire(),
         "default --leios-wire is CIP");
     // The magic-164 supervisor opts out of the CIP wire.
     assertEquals(
