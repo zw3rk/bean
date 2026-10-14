@@ -22,10 +22,14 @@ import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.cbor.TxPartGrammar;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.TxFieldRefused;
 import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * Recognition of the two Dijkstra witness-set novelties the reused Conway witness decoder cannot
@@ -46,18 +50,28 @@ import java.util.Deque;
  * scan is read-only: it inspects only the native-script tags (witness-set key 1) and the redeemer
  * tags (key 5), skipping every value it does not need.
  *
- * <p><b>Plutus V4 — no witness-set key at the pinned CDDL.</b> At {@link PinnedCddl#COMMIT} the
- * {@code transaction_witness_set} carries the <em>same</em> keys as Conway (0-7: vkey, native,
- * bootstrap, plutus_v1, plutus_data, redeemers, plutus_v2, plutus_v3) — there is <em>no</em> key 8
- * for {@code plutus_v4_script}. A {@code plutus_v4_script} appears only in the {@code script}
- * rule's arm 4 (a reference script in a {@code TxOut} or an auxiliary-data script), both of which
- * phase-1 already defers (reference scripts are not eval'd; auxiliary data is preserved raw, never
- * deeply decoded). So the reused Conway witness decode (keys 0-7) is byte-correct for the Dijkstra
- * witness set as pinned, and no V4 witness-set arm needs handling here.
+ * <p><b>Plutus V4 — no witness-set key at the w36 CDDL.</b> At {@link PinnedCddl#COMMIT} the {@code
+ * transaction_witness_set} carries the <em>same</em> keys as Conway (0-7: vkey, native, bootstrap,
+ * plutus_v1, plutus_data, redeemers, plutus_v2, plutus_v3) — there is <em>no</em> key 8 for {@code
+ * plutus_v4_script}. A {@code plutus_v4_script} appears only in the {@code script} rule's arm 4 (a
+ * reference script in a {@code TxOut} or an auxiliary-data script), both of which phase-1 already
+ * defers (reference scripts are not eval'd; auxiliary data is preserved raw, never deeply decoded).
+ * So the reused Conway witness decode (keys 0-7) is byte-correct for the w35 and w36 witness set,
+ * and no V4 witness-set arm needs handling for them.
  *
- * <p>// CLAUDE: adapt on CDDL freeze — should a later Dijkstra CDDL add a {@code plutus_v4_script}
- * witness-set key (e.g. 8), add a {@code PLUTUS_V4} novelty + a scan for that key, and route it to
- * the same explicit phase-2 deferral. (V4 <em>evaluation</em> is M5/phase-2 regardless.)
+ * <p><b>Plutus V4 — witness-set key 8 from rc-2026w41.</b> The rc-2026w41 CDDL ({@link
+ * PinnedCddl#W41_COMMIT}, {@code dijkstra.cddl:871}) adds {@code ? 8 :
+ * nonempty_set<plutus_v4_script>}, and that ledger makes PlutusV4 the era's highest language
+ * ({@code eraMaxLanguage}, {@code Dijkstra/Scripts.hs:485}). Under {@link LeiosPrototype#W41}
+ * {@link #requireFixedSizes(byte[], LeiosPrototype)} reads key 8 as that decoder does. The
+ * reference-script and auxiliary-data V4 readers are the same at both revisions ({@code
+ * Alonzo/Scripts.hs}, {@code Alonzo/TxAuxData.hs}, {@code Babbage/TxOut.hs} have no diff between
+ * {@code d93c6546} and {@code 505fa722}).
+ *
+ * <p>// CLAUDE: adapt on CDDL freeze — rc-2026w41 has added key 8. What remains is a {@code
+ * PLUTUS_V4} novelty in {@link #recognise} (from W41 only) and its route to the same explicit
+ * phase-2 deferral, in {@code DijkstraTx#typeWitnessSet} and {@code DijkstraLedgerValidator}. (V4
+ * <em>evaluation</em> is M5/phase-2 regardless.)
  */
 public final class DijkstraWitnessSet {
 
@@ -80,6 +94,7 @@ public final class DijkstraWitnessSet {
   // recognised novelty, which would let it borrow that novelty's deferral wording.
   private static final long KEY_NATIVE_SCRIPTS = 1;
   private static final long KEY_REDEEMERS = 5;
+  private static final long KEY_PLUTUS_V4_SCRIPTS = 8;
   private static final long NATIVE_SCRIPT_REQUIRE_GUARD_TAG = 6;
   private static final long REDEEMER_TAG_GUARDING = 6;
 
@@ -232,11 +247,26 @@ public final class DijkstraWitnessSet {
    * one it never saw the scripts after it, nor the arm's own record. And the witness set must end
    * where its map ends. A violation of either throws {@link CborException}.
    *
+   * <p>From {@link LeiosPrototype#W41} the Plutus V4 scripts of key 8 are read too ({@link
+   * #requirePlutusV4Scripts}). The one-argument form reads under the process's {@link
+   * LeiosPrototype#active()} generation.
+   *
    * <p>What this still does not read beside a novelty: the other witness-set keys (bootstrap
-   * witnesses, Plutus scripts, the redeemers' tags and indices, an unknown or repeated key). The
-   * typed Dijkstra witness decoder is the increment that closes that.
+   * witnesses, Plutus V1 to V3 scripts, the redeemers' tags and indices, an unknown or repeated
+   * key, and key 8 before W41). The typed Dijkstra witness decoder is the increment that closes
+   * that.
    */
   public static void requireFixedSizes(byte[] rawWitnessSet) {
+    requireFixedSizes(rawWitnessSet, LeiosPrototype.active());
+  }
+
+  /**
+   * {@link #requireFixedSizes(byte[])} under the generation {@code prototype}. From {@link
+   * LeiosPrototype#W41} it also reads witness-set key 8 ({@link #requirePlutusV4Scripts}); before
+   * it, key 8 is skipped as before.
+   */
+  public static void requireFixedSizes(byte[] rawWitnessSet, LeiosPrototype prototype) {
+    boolean plutusV4Key = hasPlutusV4WitnessKey(prototype);
     CborReader r = new CborReader(MemorySegment.ofArray(rawWitnessSet));
     long n = r.readMapHeader();
     boolean indef = n < 0;
@@ -261,12 +291,59 @@ public final class DijkstraWitnessSet {
         byte[] scripts = CborSegments.bytes(r.readRawItem());
         scanNativeScripts(new CborReader(MemorySegment.ofArray(scripts)), true);
         requireNativeScriptRecords(scripts);
+      } else if (key == KEY_PLUTUS_V4_SCRIPTS && plutusV4Key) {
+        requirePlutusV4Scripts(r);
       } else {
         r.skipValue();
       }
     }
     if (r.hasRemaining()) {
       throw new CborException("trailing bytes after transaction_witness_set");
+    }
+  }
+
+  /**
+   * Whether the witness set of {@code prototype} has key 8, {@code plutus_v4_script}: from {@link
+   * LeiosPrototype#W41}. cardano-ledger {@code 505fa722} added it ({@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:664}); at {@code d93c6546} and at the pin
+   * {@code a8202cd7f3} key 8 is {@code _ -> Nothing} ({@code :649-650}) and at the relays' {@code
+   * cardano-ledger-conway-1.22.1.0} {@code invalidField} ({@code :652}), an unknown key.
+   */
+  public static boolean hasPlutusV4WitnessKey(LeiosPrototype prototype) {
+    return prototype.atLeast(LeiosPrototype.W41);
+  }
+
+  /**
+   * Witness-set key 8 as cardano-ledger {@code 505fa722} reads it at decoder version 12: {@code
+   * alonzoPlutusScriptDecoder SPlutusV4} ({@code Alonzo/TxWits.hs:664, :748-757}), that is {@code
+   * scriptDecoderV9} ({@code :759-769}). An optional tag 258 and no other ({@code allowTag setTag},
+   * {@code Decoding/Decoder.hs:1338-1345}); a definite or indefinite list ({@code
+   * decodeListLenOrIndef}); each element a {@code PlutusBinary}, a byte string, definite or chunked
+   * ({@code decodeByteArray}, {@code Decoding/DecCBOR.hs:428-431}, {@code Decoder.hs:1379-1385});
+   * no script twice ({@code decodeMapLikeEnforceNoDuplicates} keyed by the script hash, {@code
+   * Decoder.hs:824-846}: within the field two V4 scripts have one hash exactly when their bytes are
+   * equal); and not empty ({@code "Empty list of scripts is not allowed"}, {@code TxWits.hs:767}).
+   * The Dijkstra era makes a V4 script of any bytes ({@code Dijkstra/Scripts.hs:487-492}).
+   */
+  private static void requirePlutusV4Scripts(CborReader r) {
+    if (r.peekMajorType() == 6) {
+      long tag = r.readTag();
+      if (tag != 258) {
+        throw new CborException(
+            "plutus_v4_script set tag must be 258, was " + Long.toUnsignedString(tag));
+      }
+    }
+    long count = r.readArrayHeader();
+    Set<ByteBuffer> scripts = new HashSet<>();
+    for (long i = 0; count < 0 ? !r.tryReadBreak() : i < count; i++) {
+      if (!scripts.add(ByteBuffer.wrap(CborSegments.bytes(r.readByteString())))) {
+        throw new IllegalStateException(
+            "Plutus V4 script held twice in the witness set (key 8 enforces no duplicates)");
+      }
+    }
+    if (scripts.isEmpty()) {
+      throw new IllegalStateException(
+          "Empty list of scripts is not allowed (witness-set key 8, plutus_v4_script)");
     }
   }
 
