@@ -109,7 +109,9 @@ public final class StockCbor {
   /**
    * A {@code BoundedRatio} ({@code UnitInterval}, {@code NonNegativeInterval}, {@code
    * PositiveInterval}): tag 30 over the reduced fraction (see the class doc). The tag is optional
-   * on input.
+   * on input. A term is read as {@code decodeInteger} reads it below decoder version 12 ({@link
+   * #readInteger}), a bignum included, so a value has one encoding whatever the spelling of its
+   * terms.
    */
   public static final Shape RATIONAL =
       (in, out) -> {
@@ -120,7 +122,7 @@ public final class StockCbor {
           }
         }
         BigInteger[] nd = new BigInteger[2];
-        readFields(in, 2, i -> nd[i] = in.readBigInteger());
+        readFields(in, 2, i -> nd[i] = readInteger(in));
         BigInteger gcd = nd[0].gcd(nd[1]);
         if (gcd.signum() == 0) {
           throw new CborException("rational 0/0");
@@ -133,6 +135,31 @@ public final class StockCbor {
             .writeInteger(nd[0].divide(gcd))
             .writeInteger(nd[1].divide(gcd));
       };
+
+  /**
+   * An integer as cardano-ledger's {@code decodeInteger} reads it, which is cborg's: major type 0
+   * or 1 in any width, or a bignum, the one-byte head {@code 0xC2} ({@code n}) or {@code 0xC3}
+   * ({@code -1 - n}) over a <em>definite</em> byte string of the big-endian magnitude (cborg {@code
+   * tryConsumeInteger} and {@code tryConsumeBytes}, {@code Codec/CBOR/Read.hs:1757-1885} at cborg
+   * 0.2.10.0). The terms of a ratio below decoder version 12 ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Plain.hs:159-168} at {@code a8202cd7f3});
+   * the same domain as {@link ConwayCbor#readRational(CborReader)}'s terms.
+   */
+  static BigInteger readInteger(CborReader in) {
+    if (in.peekMajorType() != 6) {
+      return in.readBigInteger(); // major type 0 or 1; any other is the reader's CborException
+    }
+    int head = in.copyBytes(in.position(), in.position() + 1)[0] & 0xFF;
+    if (head != 0xC2 && head != 0xC3) {
+      throw new CborException("expected an integer, found a tag that is not a bignum");
+    }
+    in.readTag();
+    if (in.peekMajorType() != 2) {
+      throw new CborException("a bignum must hold a byte string");
+    }
+    BigInteger magnitude = new BigInteger(1, CborSegments.bytes(in.readByteStringDefinite()));
+    return head == 0xC2 ? magnitude : magnitude.negate().subtract(BigInteger.ONE);
+  }
 
   /** {@code encodeNullStrictMaybe}: {@code null} or the value. */
   public static Shape nullable(Shape shape) {

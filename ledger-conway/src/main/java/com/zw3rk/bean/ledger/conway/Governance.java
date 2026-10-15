@@ -342,18 +342,20 @@ public final class Governance {
    * @param maxHardForkMajor the largest major version of a {@code hard_fork_initiation}: Conway 12,
    *     Dijkstra 13 ({@code BaseTypes.hs:212, :253-263}; {@code Binary/Version.hs:63, :111-115});
    *     ignored when not {@code verdict}
+   * @param word64RatioTerms whether the terms of a committee quorum are {@code Word64}, as from
+   *     decoder version 12 ({@link #readUnitInterval}); the other readers take any integer
    */
-  record Rules(boolean verdict, long maxHardForkMajor) {
+  record Rules(boolean verdict, long maxHardForkMajor, boolean word64RatioTerms) {
 
     /** Archive, fold and snapshot readers. */
-    static final Rules LENIENT = new Rules(false, 0);
+    static final Rules LENIENT = new Rules(false, 0, false);
 
     /**
      * The verdict reader of a transaction decoded at {@code decoderVersion} (9 Conway, 12
      * Dijkstra).
      */
     static Rules verdict(int decoderVersion) {
-      return new Rules(true, decoderVersion >= 12 ? 13 : 12);
+      return new Rules(true, decoderVersion >= 12 ? 13 : 12, decoderVersion >= 12);
     }
 
     ConwayCbor.AnchorUrl urlEncoding() {
@@ -815,23 +817,37 @@ public final class Governance {
   }
 
   /**
-   * {@code unit_interval = #6.30([num, den])} — a tag-30-wrapped 2-array (the denominator is a full
-   * uint64, so both components are read as {@link BigInteger}).
+   * {@code unit_interval = #6.30([num, den])}, the quorum of an {@code update_committee}: a {@code
+   * UnitInterval} ({@code eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:897,
+   * :943, :969} at {@code a8202cd7f3}), a {@code BoundedRatio UnitInterval Word64} ({@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:544-561}).
    *
-   * <p>Optional-tag tolerance is <b>correct</b> here: cardano-ledger's {@code decodeRational} is
-   * {@code allowTag 30 >> decodeRationalWithoutTag} at decoder version ≥ 9, so the node consumes
-   * tag 30 only when present. What was missing is the rest of that decoder — a <em>different</em>
-   * tag, an arity other than 2, and a zero denominator ({@code fail "Denominator cannot be zero"})
-   * all fail upstream. Enforced in place rather than through {@link ConwayCbor#readRational}
-   * because this keeps the <b>raw, unreduced</b> num/den pair: {@link Ratio} normalises by the gcd,
-   * and the committee quorum reaches the Plutus {@code txInfoProposalProcedures} encoding from
-   * here.
+   * <p>Below decoder version 12 its decoder is {@code Plain.decodeRationalWithTag} then {@code
+   * boundRational} ({@code BaseTypes.hs:387-403, :417-428}). The terms are {@code decodeInteger}'s,
+   * any integer and a bignum included ({@link #readTerm}); a zero denominator fails, and the value
+   * is {@code n % d}, reduced with the sign on the numerator ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Plain.hs:159-168}). {@code
+   * fromRationalBoundedRatio} then refuses a <em>reduced</em> term below 0 or above {@code maxBound
+   * :: Word64} ({@code BaseTypes.hs:349-361}), so {@code 30([-1, -2])} and {@code 30([big 2^64, big
+   * 2^65])} are both {@code 1 % 2}. From version 12 the decoder is {@code
+   * decodeIntegralRational @Word64}, each term a {@code Word64} ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:263-272}). At {@code
+   * cardano-ledger-conway-1.22.1.0} the rule below version 12 is the same ({@code
+   * BaseTypes.hs:371-393, :333-345}, the same {@code Plain.hs}). The lenient readers take the terms
+   * of the versions below 12, the wider domain, so they never drop what a verdict accepted.
    *
-   * <p>The verdict reader bounds the value by 1. The decoder of a {@code UnitInterval} passes the
-   * rational to {@code boundRational} and fails on {@code Nothing} ({@code BaseTypes.hs:398-403},
-   * and {@code :419-428} from decoder version 12, at {@code a8202cd7f3}); {@code
-   * fromRatioBoundedRatio} gives {@code Nothing} above {@code maxBound}, which is {@code 1 % 1}
-   * ({@code :366-379, :559-561}). The other readers keep the pair as it is written.
+   * <p>The verdict reader bounds the value by 1: {@code fromRatioBoundedRatio} gives {@code
+   * Nothing} above {@code maxBound}, which is {@code 1 % 1} ({@code BaseTypes.hs:366-379,
+   * :559-561}). The other readers keep a value above 1 as it is written.
+   *
+   * <p>A pair of {@code Word64} terms is held as written, as before: every reader of the quorum
+   * reduces it ({@link ScriptContextBuilder#committeeQuorum} by the gcd, the threshold arithmetic
+   * through {@link Ratio}). Any other spelling is held as its reduced pair, the {@code Word64}
+   * terms of the Haskell value, which the readers that take the pair as it stands need (a gcd keeps
+   * a negative sign; the governance checkpoint reads its terms back as {@code Word64}).
+   *
+   * <p>Tag 30 is read when present and a <em>different</em> tag fails; an arity other than 2 and a
+   * zero denominator ({@code fail "Denominator cannot be zero"}) fail.
    */
   private static UnitInterval readUnitInterval(CborReader r, Rules rules) {
     if (r.peekMajorType() == 6) {
@@ -841,8 +857,8 @@ public final class Governance {
       }
     }
     long n = r.readArrayHeader(); // [num, den]
-    BigInteger numerator = requireUint(r.readBigInteger(), "numerator");
-    BigInteger denominator = requireUint(r.readBigInteger(), "denominator");
+    BigInteger numerator = readTerm(r, rules, "numerator");
+    BigInteger denominator = readTerm(r, rules, "denominator");
     if (n < 0) {
       if (!r.tryReadBreak()) {
         throw new IllegalStateException("rational array carries excess terms");
@@ -853,21 +869,46 @@ public final class Governance {
     if (denominator.signum() == 0) {
       throw new IllegalStateException("rational denominator cannot be zero");
     }
-    // Both terms are uints and the denominator is not zero: the value is above 1 exactly when
-    // the numerator is the larger term.
-    if (rules.verdict() && numerator.compareTo(denominator) > 0) {
+    Ratio value = new Ratio(numerator, denominator); // n % d: reduced, the sign on the numerator
+    if (!isWord64(value.numerator()) || !isWord64(value.denominator())) {
+      throw new IllegalStateException(
+          "unit interval "
+              + numerator
+              + "/"
+              + denominator
+              + " is below zero or does not fit Word64 after reduction");
+    }
+    if (rules.verdict() && value.compareTo(Ratio.ONE) > 0) {
       throw new TxFieldRefused(
           "unit interval must be at most 1 (got " + numerator + "/" + denominator + ")");
     }
-    return new UnitInterval(numerator, denominator);
+    return isWord64(numerator) && isWord64(denominator)
+        ? new UnitInterval(numerator, denominator)
+        : new UnitInterval(value.numerator(), value.denominator());
   }
 
-  /** One {@code uint} component of a rational (upstream's {@code boundRational} floor is 0). */
-  private static BigInteger requireUint(BigInteger value, String what) {
+  /**
+   * One term of a {@code UnitInterval}: a {@code Word64} when {@link Rules#word64RatioTerms}
+   * ({@code decodeIntegralRational @Word64}), else {@code decodeInteger}'s, which is cborg's: major
+   * type 0 or 1, or a bignum ({@link StockCbor#readInteger}).
+   */
+  private static BigInteger readTerm(CborReader r, Rules rules, String what) {
+    if (!rules.word64RatioTerms()) {
+      return StockCbor.readInteger(r);
+    }
+    BigInteger value = r.readBigInteger(); // major type 0 or 1; a bignum is the reader's error
     if (value.signum() < 0) {
       throw new IllegalStateException("rational " + what + " must be a uint, was " + value);
     }
     return value;
+  }
+
+  /** {@code maxBound :: Word64}, the largest term of a {@code BoundedRatio b Word64}. */
+  private static final BigInteger WORD64_MAX =
+      BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+
+  private static boolean isWord64(BigInteger value) {
+    return value.signum() >= 0 && value.compareTo(WORD64_MAX) <= 0;
   }
 
   private static GovActionId decodeGovActionId(CborReader r) {
