@@ -18,6 +18,8 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.plutus.uplc.CostModel;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
@@ -144,19 +146,19 @@ final class Phase2CostModelSelectionTest {
   }
 
   @Test
-  void aLanguageWithoutADeployedModelFallsBackEvenIfOthersAreDeployed() {
-    // Only V3 is deployed; a V1 script must still fall back (its language has no deployed vector),
-    // independent of V3's presence — the lookup is per-language, not "any model present".
+  void aLanguageWithoutADeployedModelHasNoCostModelEvenIfOthersAreDeployed() {
+    // Only V3 is deployed; a V1 script has no cost model (its language has no deployed vector),
+    // independent of V3's presence — the lookup is per-language, not "any model present". Upstream
+    // fails script collection with NoCostModel (cardano-ledger a8202cd7f3,
+    // eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Evaluate.hs:159; cardano-ledger-conway-
+    // 1.22.1.0 :188), so no template stands in for it (X60).
     long[] v3 = CostModelFromFlat.flattenVariantE(PlutusLanguage.PLUTUS_V3);
     ProtocolParams pp = pparamsWith(new CostModels(Map.of(CostModels.PLUTUS_V3, v3)));
 
-    CostModel selected =
-        Phase2Validator.costModelFor(WitnessSet.PlutusScript.Language.V1, pp, HUGE);
-    CostModel fallback = new CostModel(HUGE);
-
-    assertEquals(
-        representativeSpend(fallback),
-        representativeSpend(selected),
-        "a V1 script with no deployed V1 model must fall back to variant-E");
+    IllegalStateException e =
+        assertThrows(
+            IllegalStateException.class,
+            () -> Phase2Validator.costModelFor(WitnessSet.PlutusScript.Language.V1, pp, HUGE));
+    assertTrue(e.getMessage().contains("NoCostModel"), e.getMessage());
   }
 }

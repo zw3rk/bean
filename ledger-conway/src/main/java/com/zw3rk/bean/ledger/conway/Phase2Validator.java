@@ -133,6 +133,7 @@ public final class Phase2Validator {
       return new Result(true, List.of(), ExBudget.ZERO, new BitSet());
     }
     if (plan != null) {
+      requireCostModels(plan, pparams);
       requireCollectableLegacyContexts(tx, plan);
     }
 
@@ -199,9 +200,10 @@ public final class Phase2Validator {
         // V3 must end in unit). exUnitsSteps is the CPU dimension, exUnitsMem the memory.
         ExBudget declared = new ExBudget(redeemer.exUnitsSteps(), redeemer.exUnitsMem());
         // Charge against the chain's DEPLOYED per-protocol-version cost model for this script's
-        // language when the active pparams carry one; else fall back to the default variant-E model
-        // (today's behaviour). The cost model → execution budget is consensus-critical, so a script
-        // must be costed with exactly the model the deployed protocol version dictates (A4).
+        // language. A language the deployed models leave out fails here (NoCostModel, X60); only
+        // when bean holds no cost models at all does the default variant-E model stand in. The
+        // cost model → execution budget is consensus-critical, so a script must be costed with
+        // exactly the model the deployed protocol version dictates (A4).
         CostModel cost = costModelFor(script.language(), pparams, declared, plutusMajor);
         CekMachine.EvalResult result =
             CekMachine.evaluateWithinBudget(
@@ -236,6 +238,49 @@ public final class Phase2Validator {
     }
 
     return new Result(allValid, errors, new ExBudget(totalCpu, totalMem), failed);
+  }
+
+  /**
+   * Script collection's refusal of a script whose language has no deployed cost model, on the
+   * enforcing path: {@code NoCostModel lang} (cardano-ledger {@code a8202cd7f3} {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Evaluate.hs:159}; {@code
+   * cardano-ledger-conway-1.22.1.0} {@code :188}), a {@code CollectErrors} failure of the UTXOS
+   * rule on both {@code is_valid} arms ({@code Babbage/Rules/Utxos.hs:143, :206}; relays {@code
+   * :181-193, :251-267}), so the transaction is refused before any script runs. The languages are
+   * reported in plan order, each once. Without a plan (the monitor path) {@link #costModelFor}
+   * fails the redeemer instead. Bean holding no cost models at all is not judged ({@link
+   * #costModelsKnown}).
+   *
+   * @throws ValidationException when a planned script's language has no deployed cost model
+   */
+  private static void requireCostModels(ScriptPurposePlan.Plan plan, ProtocolParams pparams) {
+    if (!costModelsKnown(pparams)) {
+      return;
+    }
+    List<Integer> missing = new ArrayList<>();
+    for (ScriptPurposePlan.Purpose purpose : plan.plutusPurposes()) {
+      WitnessSet.PlutusScript.Language language = purpose.provider().plutus().language();
+      int id = costModelLanguageId(language);
+      if (!hasCostModel(language, pparams) && !missing.contains(id)) {
+        missing.add(id);
+      }
+    }
+    if (!missing.isEmpty()) {
+      throw new ValidationException(
+          "CollectErrors [NoCostModel] no deployed cost model for Plutus language(s) " + missing,
+          new ConwayApplyTxErr.MissingCostModels(missing));
+    }
+  }
+
+  /**
+   * Whether bean holds the deployed cost models: parameters with a non-empty {@code cost_models}
+   * map. Bean holding none ({@code null} parameters, or an empty map) is "bean does not know them",
+   * not "the network deploys none", as for the script-integrity check ({@link
+   * LedgerValidator#scriptIntegrityMismatch}); judging the second from the first would refuse every
+   * Plutus transaction.
+   */
+  private static boolean costModelsKnown(ProtocolParams pparams) {
+    return pparams != null && !pparams.costModels().isEmpty();
   }
 
   /**
@@ -590,10 +635,17 @@ public final class Phase2Validator {
    * false-"budget exhausted" a real V1/V2 division script (observed live at Preview slot 115548977;
    * from-genesis preprod soak's ~16k safe-direction V2 divergences — see ADR-0027).
    *
-   * <p>Only when the model is absent — {@code pparams} is {@code null} (some callers pass null),
-   * pre-Conway snapshots, or pparams that never carried cost models — does it fall back to the
-   * default variant-E model (byte-identical to bean's pre-A4 behaviour; V3-shaped, the safe last
-   * resort).
+   * <p>A language the deployed cost models leave out has no model: upstream's script collection
+   * fails with {@code NoCostModel} ({@code a8202cd7f3} {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Evaluate.hs:159}; {@code
+   * cardano-ledger-conway-1.22.1.0} {@code :188}), so this throws rather than cost the script under
+   * a template (X60). Only when bean holds no cost models at all — {@code pparams} is {@code null}
+   * (some callers pass null), pre-Conway snapshots, or pparams that never carried cost models
+   * ({@link #costModelsKnown}) — does it fall back to the default variant-E model (byte-identical
+   * to bean's pre-A4 behaviour; V3-shaped, the safe last resort).
+   *
+   * @throws IllegalStateException {@code NoCostModel} when bean holds cost models and none for
+   *     {@code language}
    */
   static CostModel costModelFor(
       WitnessSet.PlutusScript.Language language,
@@ -601,12 +653,16 @@ public final class Phase2Validator {
       ExBudget limit,
       int protocolMajor) {
     int langId = costModelLanguageId(language);
-    // A null pparams (or no deployed cost models) keeps the variant-E default — several callers
-    // pass null, and the eval path uses pparams only for the cost model.
+    // A null pparams (or no cost models at all) keeps the variant-E default — several callers pass
+    // null, and the eval path uses pparams only for the cost model.
     Optional<long[]> deployed =
         pparams == null ? Optional.empty() : pparams.costModels().forLanguage(langId);
     if (deployed.isEmpty()) {
-      return new CostModel(limit); // variant-E default (no deployed model)
+      if (costModelsKnown(pparams)) {
+        throw new IllegalStateException(
+            "NoCostModel: no deployed cost model for Plutus" + language);
+      }
+      return new CostModel(limit); // variant-E default (bean holds no cost models)
     }
     // The vector is the language's own (PlutusV4: cost model 3); its names and template are those
     // of the profile that evaluates it (PlutusV4: PlutusV3's, evaluatorLanguage).
@@ -661,10 +717,10 @@ public final class Phase2Validator {
    * The script's ledger language as the decoder's builtin-availability gate names it (PlutusV4 as
    * PlutusV3, {@link #evaluatorLanguage}).
    *
-   * <p>Upstream applies {@code builtinsAvailableIn ll pv} inside script deserialisation, so a script
-   * naming a builtin its (language, protocol-version) pair does not yet enable is rejected there. The
-   * gate is only worth anything if the CONSENSUS decode passes both — decoding through the ungated
-   * overload leaves it inert, which is how it first landed.
+   * <p>Upstream applies {@code builtinsAvailableIn ll pv} inside script deserialisation, so a
+   * script naming a builtin its (language, protocol-version) pair does not yet enable is rejected
+   * there. The gate is only worth anything if the CONSENSUS decode passes both — decoding through
+   * the ungated overload leaves it inert, which is how it first landed.
    */
   private static CostModelParamOrder.PlutusLanguage decodeLanguage(
       WitnessSet.PlutusScript.Language language) {
@@ -842,8 +898,8 @@ public final class Phase2Validator {
    * same set. Where the two could differ — a missing or an extra redeemer — upstream rejects the
    * transaction anyway, so the choice only ever changes which failure is reported.
    *
-   * @param plan the authoritative purpose plan when one was built, else {@code null} (each
-   *     redeemer is then resolved exactly as {@link #evaluateScripts} resolves it)
+   * @param plan the authoritative purpose plan when one was built, else {@code null} (each redeemer
+   *     is then resolved exactly as {@link #evaluateScripts} resolves it)
    */
   public static java.util.Set<WitnessSet.PlutusScript.Language> plutusLanguagesUsed(
       Transaction tx,
@@ -1073,7 +1129,8 @@ public final class Phase2Validator {
    * content. cborg's {@code decodeBytes} accepts only the definite heads {@code 0x40..0x5b} (no
    * {@code 0x5f} indefinite form), so anything else — raw flat, another major type, an indefinite
    * or truncated byte string — fails. Bytes after the byte string are the remainder: ignored for
-   * V1/V2, refused for V3. A second wrapper is not peeled; its flat decode fails as upstream's does.
+   * V1/V2, refused for V3. A second wrapper is not peeled; its flat decode fails as upstream's
+   * does.
    *
    * @param bytes the script's bytes as the witness set or a reference script carries them
    * @throws IllegalArgumentException when upstream's deserialisation would fail
@@ -1115,7 +1172,8 @@ public final class Phase2Validator {
    * diagnostics and captures, which want a best-effort flat dump of whatever they are given. It is
    * not the consensus unwrap: evaluation uses {@link #scriptFlat}, which unwraps exactly one
    * wrapper as the pinned deserializer does (P-PEEL). The script <em>hash</em> is unaffected — it
-   * is taken over the witness bytes as they appear (see {@code WitnessSet.PlutusScript#scriptHash}).
+   * is taken over the witness bytes as they appear (see {@code
+   * WitnessSet.PlutusScript#scriptHash}).
    */
   public static byte[] peelToFlat(byte[] bytes) {
     byte[] flat = bytes;

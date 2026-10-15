@@ -238,14 +238,23 @@ final class PlutusV4LedgerLanguageTest {
     assertNotEquals(spend(Phase2Validator.costModelFor(Language.V3, pp, HUGE, 12)), v4);
   }
 
-  /** (+) Without cost model 3 a V4 script falls back to the variant-E default, as V3 does. */
+  /**
+   * (−) Without cost model 3 a V4 script has no cost model, as a V3 script without cost model 2 has
+   * none: upstream fails script collection with {@code NoCostModel} (cardano-ledger {@code
+   * a8202cd7f3} {@code eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Evaluate.hs:159}, reached
+   * from {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra.hs:157}), so neither cost model 2
+   * nor a template stands in for it (X60).
+   */
   @Test
-  void withoutCostModelThreeV4FallsBackToTheDefault() {
+  void withoutCostModelThreeAV4ScriptHasNoCostModel() {
     long[] perturbed = CostModelFromFlat.flattenVariantE(PlutusLanguage.PLUTUS_V3).clone();
     perturbed[0] += 1000;
     ProtocolParams pp = pparamsWith(new CostModels(Map.of(CostModels.PLUTUS_V3, perturbed)));
-    assertEquals(
-        spend(new CostModel(HUGE)), spend(Phase2Validator.costModelFor(Language.V4, pp, HUGE, 12)));
+    IllegalStateException e =
+        assertThrows(
+            IllegalStateException.class,
+            () -> Phase2Validator.costModelFor(Language.V4, pp, HUGE, 12));
+    assertEquals("NoCostModel: no deployed cost model for PlutusV4", e.getMessage());
   }
 
   /**
