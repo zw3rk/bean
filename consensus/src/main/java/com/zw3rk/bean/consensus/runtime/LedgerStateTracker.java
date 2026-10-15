@@ -733,22 +733,22 @@ public final class LedgerStateTracker
           providedBody != null ? providedBody : ConwayShapedBody.of(block, false, txLevels());
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
         if (!bt.decoded() && !txLevels().claimsRawParts(bt.bodyBytes(), bt.witnessBytes())) {
-          // A transaction of a Dijkstra block that the Dijkstra decoder reads and bean's
-          // Conway-shaped fold cannot hold, and that the projection does not claim either (a
-          // sub_transactions hierarchy is folded, level by level, by applyTxBody below, and from
-          // rc-2026w41 on so is a single-level transaction whose only novelty is its witness set,
-          // whose body applyTxBody reads as one level): a Dijkstra novelty such as a guarding
-          // redeemer before rc-2026w41 or a direct-deposit body. It is not a decode failure — a
-          // transaction no era decoder reads refuses the block in ConwayBlockBody#pair and never
-          // reaches this loop — so the block stands, and σ must know what it is missing: nothing
-          // of this transaction — its certificates, registrations, pool params, withdrawals, fee
-          // or input/output flow — is in the stake state, and the fold never revisits it. Count it
-          // here, with mutated=false (nothing was touched: this fold has not run a single mutation
-          // for this transaction). The census is monotone, so sigmaDependentStateReady() stays
-          // false and leadership stays vetoed until a clean refold — which is the correct posture,
-          // because σ really is wrong.
+          // A transaction of a Dijkstra block that the Dijkstra decoder reads and the projection
+          // does not claim. A body with key 23–27 is claimed and folded by applyTxBody through
+          // levelsOf; from rc-2026w41 on so is a single-level transaction whose only novelty is its
+          // witness set. What remains is a novelty the projection does not fold, such as a guarding
+          // redeemer before rc-2026w41. It is not a decode failure — a transaction no era decoder
+          // reads refuses the block in ConwayBlockBody#pair and never reaches this loop — so the
+          // block stands, and σ must know what it is missing: nothing of this transaction — its
+          // certificates, registrations, pool params, withdrawals, fee or input/output flow — is in
+          // the stake state, and the fold never revisits it. Count it here, with mutated=false
+          // (nothing was touched: this fold has not run a single mutation for this transaction).
+          // The census is monotone, so sigmaDependentStateReady() stays false and leadership stays
+          // vetoed until a clean refold — which is the correct posture, because σ really is wrong.
+          // This source is the census drop. It is not the Conway probe line, which fires first and
+          // is re-judged before anything is counted.
           recordFoldFailure(
-              "RB tx (body bean cannot decode)",
+              "RB tx (Conway refused the body; the level projection did not claim it)",
               ledgerState.undoMark(),
               false,
               bt.decodeFailure(),
@@ -850,7 +850,7 @@ public final class LedgerStateTracker
       // count a drop for exactly the shape the UTxO sink now folds, and the two halves would
       // disagree. Mirrors UtxoBlockDiff.openEnvelope, as isCborArray already mirrors its twin.
       byte[] rawBody = StandaloneTxEnvelope.body(bodyBytes);
-      if (rawBody != null && txLevels().isHierarchy(rawBody)) {
+      if (rawBody != null && txLevels().foldsAsLevels(rawBody)) {
         // Dijkstra top-level `is_valid=false` is a decode failure upstream
         // (decodeDijkstraTopTx: "Value `false` not allowed"), not a collateral fold. Failing here
         // keeps σ off the collateral branch below, matching the UTxO path.
@@ -877,9 +877,10 @@ public final class LedgerStateTracker
         rawBody = bodyBytes;
       }
       // Every branch above either proved the entry valid or threw.
-      if (txLevels().isHierarchy(rawBody)) {
-        // A Dijkstra sub_transactions hierarchy — decode every level and every level's stake
-        // certificates BEFORE touching the state (the same decode-then-mutate discipline the
+      if (txLevels().foldsAsLevels(rawBody)) {
+        // A body the projection folds through levelsOf: a sub_transactions hierarchy, or a
+        // single-level body carrying key 24, 25, 26 or 27. Decode every level and every level's
+        // stake certificates BEFORE touching the state (the same decode-then-mutate discipline the
         // single-level branch below uses), then fold them. See #applyHierarchy for the rules.
         List<TxLevelProjection.TxLevel> levels = txLevels().levelsOf(rawBody);
         List<StakeDelegationCerts.TxStakeCerts> certsPerLevel = new ArrayList<>(levels.size());
@@ -1081,7 +1082,7 @@ public final class LedgerStateTracker
     try {
       Transaction tx;
       byte[] txId;
-      if (txLevels().isHierarchy(bodyBytes)) {
+      if (txLevels().foldsAsLevels(bodyBytes)) {
         List<TxLevelProjection.TxLevel> levels = txLevels().levelsOf(bodyBytes);
         TxLevelProjection.TxLevel parent = levels.get(levels.size() - 1); // last in fold order
         tx = parent.tx();

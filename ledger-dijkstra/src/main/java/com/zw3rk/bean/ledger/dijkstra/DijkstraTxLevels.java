@@ -34,14 +34,14 @@ import java.util.OptionalLong;
  * {@code sub_transactions} hierarchy level by level.
  *
  * <p><b>Confined by construction.</b> {@link #isHierarchy} is {@code true} only for a top-level
- * body that actually carries key 23, so every other transaction — Conway, pre-Conway, and a
- * Dijkstra body without sub-transactions — takes the caller's existing single-level path unchanged.
- * That is deliberate and load-bearing: the Dijkstra decoder is <em>not</em> a drop-in replacement
- * for the Conway one (it rejects certificate tags 0/1, which Conway and every pre-Dijkstra chain
- * block accept), so routing bodies through it that do not need it would refuse history. Beside the
- * hierarchy, {@link #claimsRawParts} claims, from rc-2026w41 on, only single-level transactions the
- * Conway decoder already refused and this decoder read (a guarding redeemer or Plutus V4 witness
- * scripts).
+ * body that carries key 23, so "more than one level" stays that question. The Dijkstra decoder is
+ * <em>not</em> a drop-in replacement for the Conway one (it rejects certificate tags 0/1, which
+ * Conway and every pre-Dijkstra chain block accept), so a body that does not carry a Dijkstra-only
+ * key stays on the Conway path. {@link #foldsAsLevels} is the routing question: key 23, or a
+ * single-level body carrying key 24, 25, 26 or 27. Those keys are absent from every Conway body,
+ * so sending them through this decoder does not re-judge history. {@link #claimsRawParts} claims
+ * every such body, and from rc-2026w41 on also a single-level transaction the Conway decoder
+ * already refused whose only novelty is a guarding redeemer or Plutus V4 witness scripts.
  *
  * <p><b>The generation.</b> {@link #INSTANCE} decodes under this process's armed {@code
  * LeiosPrototype} ({@link LeiosPrototype#active()}), read at every call: it is the instance the
@@ -97,21 +97,34 @@ public final class DijkstraTxLevels implements TxLevelProjection {
   }
 
   /**
-   * A hierarchy, or, from {@link LeiosPrototype#W41} on, a single-level transaction whose only
-   * Dijkstra novelty is in its witness set: a guarding redeemer ({@code redeemer_tag} 6) or Plutus
-   * V4 witness scripts (key 8), beside a body of Conway's keys alone (0 to 22). Such a transaction
-   * is applied as any other: BBODY runs LEDGERS over every transaction (cardano-ledger pin {@code
-   * a8202cd7f3} {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Bbody.hs:358-366};
-   * {@code cardano-ledger-conway-1.22.1.0} {@code :342-345}), and its UTXO spends the inputs and
-   * creates the outputs, or takes the collateral ({@code Dijkstra/Rules/Utxo.hs:456-457}; relays
-   * {@code :284-285}). Its scripts need PlutusV4, which runs from rc-2026w41 only ({@code 505fa722}
-   * {@code Dijkstra/Scripts.hs:485}; {@code PlutusV3} at the pin {@code :469} and at the relays
-   * {@code :367}), so before W41 nothing here changes: the owner's ruling of 2026-10-14 keeps the
-   * w36 deferral. A body with a Dijkstra-only key (23 to 27) is not claimed by this rule.
+   * True when the fold must use {@link #levelsOf} rather than {@link
+   * com.zw3rk.bean.ledger.conway.ConwayTx#decodeBody}: a hierarchy (key 23), or a single-level
+   * body carrying key 24, 25, 26 or 27. Key 14 stays on the Conway path. A key at 28 or above is
+   * not routed here and stays a refusal.
+   */
+  @Override
+  public boolean foldsAsLevels(byte[] rawBody) {
+    return DijkstraTx.hasDijkstraFoldKey(rawBody);
+  }
+
+  /**
+   * A body {@link #foldsAsLevels} routes (keys 23 to 27), or, from {@link LeiosPrototype#W41} on, a
+   * single-level transaction whose only Dijkstra novelty is in its witness set: a guarding redeemer
+   * ({@code redeemer_tag} 6) or Plutus V4 witness scripts (key 8), beside a body of Conway's keys
+   * alone (0 to 22). Such a transaction is applied as any other: BBODY runs LEDGERS over every
+   * transaction (cardano-ledger pin {@code a8202cd7f3} {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Bbody.hs:358-366}; {@code
+   * cardano-ledger-conway-1.22.1.0} {@code :342-345}), and its UTXO spends the inputs and creates
+   * the outputs, or takes the collateral ({@code Dijkstra/Rules/Utxo.hs:456-457}; relays {@code
+   * :284-285}). Its scripts need PlutusV4, which runs from rc-2026w41 only ({@code 505fa722} {@code
+   * Dijkstra/Scripts.hs:485}; {@code PlutusV3} at the pin {@code :469} and at the relays {@code
+   * :367}), so before W41 the witness half changes nothing: the owner's ruling of 2026-10-14 keeps
+   * the w36 deferral. A body with a Dijkstra-only key (23 to 27) is claimed by {@link
+   * #foldsAsLevels} above, not by this witness rule.
    */
   @Override
   public boolean claimsRawParts(byte[] rawBody, byte[] rawWitnessSet) {
-    if (isHierarchy(rawBody)) {
+    if (foldsAsLevels(rawBody)) {
       return true;
     }
     LeiosPrototype generation = generation();

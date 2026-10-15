@@ -895,7 +895,7 @@ public final class Phase2GenesisSoak {
    */
   private void carryDijkstraBlock(ConwayBlockBody body) {
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      if (DIJKSTRA_LEVELS.isHierarchy(bt.bodyBytes())) {
+      if (DIJKSTRA_LEVELS.foldsAsLevels(bt.bodyBytes())) {
         List<TxLevelProjection.TxLevel> levels;
         try {
           levels = DIJKSTRA_LEVELS.levelsOf(bt.bodyBytes());

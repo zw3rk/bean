@@ -524,7 +524,7 @@ public final class ConwayTx {
         int n = Math.min(body.length, BODY_DUMP_MAX_BYTES);
         LOG.log(
             System.Logger.Level.WARNING,
-            "🔬 tx-body decode FAILED ("
+            "🔬 Conway decoder refused this tx body ("
                 + failed.getClass().getSimpleName()
                 + ": "
                 + failed.getMessage()
@@ -533,7 +533,8 @@ public final class ConwayTx {
                 + " len="
                 + body.length
                 + " head="
-                + HexFormat.of().formatHex(body, 0, n));
+                + HexFormat.of().formatHex(body, 0, n)
+                + " — a Dijkstra block re-judges the body before this is a σ drop");
         throw failed;
       }
     }

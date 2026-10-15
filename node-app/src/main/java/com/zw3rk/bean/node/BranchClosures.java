@@ -306,9 +306,11 @@ final class BranchClosures {
    *       synthetic load), and an entry carrying {@code is_valid = false}.
    * </ul>
    *
-   * <p>One kind of entry is folded and not judged: a Dijkstra {@code sub_transactions} hierarchy,
-   * which the Conway body decoder refuses. The same transaction in a ranking block is contained by
-   * {@link ConwayBlockBody} and skipped by {@link BlockValidator} in the same way.
+   * <p>One kind of entry is folded and not Conway-judged here: a body {@link
+   * TxLevelProjection#foldsAsLevels} routes (a {@code sub_transactions} hierarchy, or a single-level
+   * body carrying key 24, 25, 26 or 27). The Conway decoder refuses it, and decoding it here only
+   * logs the probe. {@link BlockHierarchyJudge} claims the same body through {@link
+   * TxLevelProjection#claimsRawParts} and validates its levels.
    */
   static ConwayBlockBody judgedTransactions(List<byte[]> closure) {
     TxLevelProjection levels = TxLevelProjection.active();
@@ -316,7 +318,7 @@ final class BranchClosures {
     List<ConwayBlockBody.BlockTransaction> transactions = new ArrayList<>(closure.size());
     for (byte[] entry : closure) {
       try {
-        if (levels.isHierarchy(StandaloneTxEnvelope.open(entry).rawBody())) {
+        if (levels.foldsAsLevels(StandaloneTxEnvelope.open(entry).rawBody())) {
           continue;
         }
         if (isCborArray(entry)) {

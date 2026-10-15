@@ -172,7 +172,7 @@ public final class UtxoProjection {
                 TxPartGrammar.decoderVersionOfBlockArm(DIJKSTRA_ARM),
                 DIJKSTRA_LEVELS);
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      if (!DIJKSTRA_LEVELS.isHierarchy(bt.bodyBytes())) {
+      if (!DIJKSTRA_LEVELS.foldsAsLevels(bt.bodyBytes())) {
         applyTransaction(utxo, bt.bodyBytes(), bt.valid());
         continue;
       }

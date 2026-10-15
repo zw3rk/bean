@@ -321,6 +321,43 @@ public final class DijkstraTx {
   }
 
   /**
+   * Does {@code body} carry a top-level key the Conway decoder refuses and the Dijkstra fold must
+   * apply — {@code sub_transactions} (23), {@code required_top_level_guards} (24), {@code
+   * direct_deposits} (25), {@code account_balance_intervals} (26), or {@code
+   * starting_account_balance_intervals} (27)?
+   *
+   * <p>The same never-throwing key scan as {@link #hasSubTransactions}. Key 14 is not in this set:
+   * Conway already reads it as {@code required_signers}, and sending every guarded body through the
+   * Dijkstra decoder would reject certificate tags 0/1 that Conway history accepts. A key at 28 or
+   * above is not claimed either: an unknown key stays a refusal, never a skip.
+   */
+  public static boolean hasDijkstraFoldKey(byte[] body) {
+    try {
+      CborReader r =
+          new CborReader(
+              MemorySegment.ofArray(TxPartGrammar.normalize(body, TxPartGrammar.Part.BODY)));
+      long n = r.readMapHeader();
+      boolean indef = n < 0;
+      long i = 0;
+      while (indef ? !r.tryReadBreak() : i < n) {
+        i++;
+        long key = r.readUInt();
+        if (key == KEY_SUB_TRANSACTIONS
+            || key == KEY_REQUIRED_TOP_LEVEL_GUARDS
+            || key == KEY_DIRECT_DEPOSITS
+            || key == KEY_ACCOUNT_BALANCE_INTERVALS
+            || key == KEY_STARTING_ACCOUNT_BALANCE_INTERVALS) {
+          return true;
+        }
+        r.skipValue();
+      }
+      return false;
+    } catch (RuntimeException notAWellFormedBody) {
+      return false;
+    }
+  }
+
+  /**
    * Decode one top-level Dijkstra {@code transaction_body}. Splits the Dijkstra-specific keys
    * (14/23/25/26) off, rejects certificate tags 0/1, rejects the sub-tx-only key 24 ({@code
    * required_top_level_guards}, valid only in a {@code sub_transaction_body}), and delegates the

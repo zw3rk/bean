@@ -186,8 +186,9 @@ public final class UtxoBlockDiff {
 
   /**
    * {@link #applyEndorserTx(byte[], Map)} under an explicit {@link TxLevelProjection}. An EB
-   * closure entry carrying {@code sub_transactions} folds level by level; the magic-164 wedge of
-   * 2026-09-16 arrived on exactly this route two hours before it arrived in a ranking block.
+   * closure entry the projection folds as levels (key 23, or a single-level body carrying key 24 to
+   * 27) folds level by level; the magic-164 key-23 wedge of 2026-09-16 arrived on exactly this
+   * route two hours before it arrived in a ranking block.
    */
   static void applyEndorserTx(
       byte[] ebTx, Map<UtxoKey, UtxoLookup> diff, TxLevelProjection levels) {
@@ -197,7 +198,7 @@ public final class UtxoBlockDiff {
     // magic-164 this payload class arrived on the EB route (2026-09-16T19:04:35Z) two hours before
     // it arrived in a ranking block, so this is not the hypothetical half of the fold.
     Envelope envelope = openEnvelope(ebTx);
-    if (levels.isHierarchy(envelope.rawBody())) {
+    if (levels.foldsAsLevels(envelope.rawBody())) {
       if (!envelope.valid()) {
         throw new IllegalStateException(
             "Endorser-Block closure entry carries is_valid=false, which no Dijkstra transaction"
@@ -346,8 +347,9 @@ public final class UtxoBlockDiff {
       TxLevelProjection levels) {
     if (levels.isHierarchy(bt.bodyBytes())
         || (!bt.decoded() && levels.claimsRawParts(bt.bodyBytes(), bt.witnessBytes()))) {
-      // A Dijkstra sub_transactions hierarchy (body key 23), or from rc-2026w41 on a single-level
-      // transaction whose only Dijkstra novelty is its witness set (one level). The Conway decoder
+      // A body the projection folds as levels (key 23, or keys 24 to 27), or from rc-2026w41 on a
+      // single-level transaction whose only Dijkstra novelty is its witness set (one level). The
+      // Conway decoder
       // refuses it — ConwayBlockBody CONTAINS that refusal, so bt.decoded() is false and bt.tx() is
       // an inert placeholder — but the projection can read every level off the verbatim bytes. Fold
       // them; the branch below is unreachable for this transaction.

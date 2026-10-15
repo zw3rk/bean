@@ -315,7 +315,7 @@ public final class MultiEraStakingReplay {
     boolean mutated = false;
     try {
       Transaction tx;
-      if (levels.isHierarchy(bodyBytes)) {
+      if (levels.foldsAsLevels(bodyBytes)) {
         // A phase-2-invalid Dijkstra hierarchy: the parent's is_valid suppresses every level's UTxO
         // effect and a sub_transaction_body cannot carry collateral, so the parent's collateral is
         // the whole of it (cardano-ledger Rules/Ledger.hs:384 → SubLedger.hs:291 →
@@ -434,7 +434,7 @@ public final class MultiEraStakingReplay {
       CommitteeAuthSink committeeSink,
       TxLevelProjection levels,
       CoinUtxoMap utxo) {
-    if (levels.isHierarchy(bodyBytes)) {
+    if (levels.foldsAsLevels(bodyBytes)) {
       applyHierarchy(ls, bodyBytes, committeeSink, levels, utxo);
       return;
     }

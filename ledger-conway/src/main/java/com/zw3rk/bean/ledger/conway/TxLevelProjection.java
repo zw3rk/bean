@@ -54,14 +54,17 @@ import java.util.concurrent.atomic.AtomicReference;
  *       unit or it false-rejects every legal hierarchy.
  * </ol>
  *
- * <h2>{@link #isHierarchy} is what keeps every existing path byte-identical</h2>
+ * <h2>{@link #foldsAsLevels} is what keeps every Conway path byte-identical</h2>
  *
- * <p>A fold site asks {@code isHierarchy(rawBody)} first and runs its existing single-level code
- * verbatim when the answer is {@code false}. So a Conway body, a pre-Conway body, and a Dijkstra
- * body <em>without</em> key 23 all take exactly the path they take today — byte for byte — and the
- * level loop is reachable only for the bodies it was written for. That is a structural property of
- * the call shape, not a claim a test has to keep proving. It is also why this seam does not carry
- * the {@code preConway} value domain: the identity case never goes through it.
+ * <p>A fold site asks {@code foldsAsLevels(rawBody)} and runs its existing single-level Conway
+ * decode when the answer is {@code false}. {@link #isHierarchy} stays the narrower question (key
+ * 23, more than one level). A single-level body can still carry a Dijkstra-only key (24 to 27)
+ * that the Conway decoder refuses; leaving that body on the Conway path counts a σ drop for a
+ * transaction the era accepted. The default of {@code foldsAsLevels} is {@code isHierarchy}, so
+ * {@link #CONWAY} and a projection that does not override it keep today's path. A Conway body, a
+ * pre-Conway body, and a Dijkstra body with none of keys 23 to 27 still never enter the level
+ * loop. That is why this seam does not carry the {@code preConway} value domain: the identity case
+ * never goes through it.
  *
  * @see AdmissionRules
  */
@@ -80,17 +83,33 @@ public interface TxLevelProjection {
   boolean isHierarchy(byte[] rawBody);
 
   /**
+   * Does a fold apply {@code rawBody} through {@link #levelsOf} rather than the Conway decoder?
+   *
+   * <p>{@link #isHierarchy} answers "more than one level" (key 23). This answers the routing
+   * question. A single-level body that carries a Dijkstra-only key (24 to 27) is one level, and the
+   * Conway decoder still refuses it; the fold has to project it or it counts a σ drop. The default
+   * is {@link #isHierarchy}, so {@link #CONWAY} and every projection that does not override this
+   * keeps today's single-level path.
+   *
+   * <p>Cheap and total by the same contract as {@link #isHierarchy}: a key scan, and it never
+   * throws. Refusal stays {@link #levelsOf}'s job.
+   */
+  default boolean foldsAsLevels(byte[] rawBody) {
+    return isHierarchy(rawBody);
+  }
+
+  /**
    * Does a fold fold, through {@link #levelsOf}, a transaction of a Dijkstra block that {@link
    * ConwayBlockBody} kept as raw parts ({@code decoded() == false}: the Conway decoder refused it
    * and {@link #requireEraDecodes} read it)? A raw-parts transaction this answers {@code false} for
    * is skipped by the folds and counted by the σ-fold census, which keeps forging vetoed.
    *
-   * <p>True for a hierarchy ({@link #isHierarchy}), which is all the default claims, so {@link
-   * #CONWAY} and every projection that does not override this claim exactly what they claimed
-   * before. The Dijkstra implementation also claims, from {@code rc-2026w41} on, a single-level
-   * transaction whose Dijkstra novelty is only in its witness set (a guarding redeemer, or Plutus
-   * V4 witness scripts): its body is Conway-shaped and folds as one level, exactly as
-   * cardano-ledger applies it.
+   * <p>True for whatever {@link #foldsAsLevels} claims, which defaults to a hierarchy ({@link
+   * #isHierarchy}), so {@link #CONWAY} and every projection that does not override this claim
+   * exactly what they claimed before. The Dijkstra implementation also claims, from {@code
+   * rc-2026w41} on, a single-level transaction whose Dijkstra novelty is only in its witness set (a
+   * guarding redeemer, or Plutus V4 witness scripts): its body is Conway-shaped and folds as one
+   * level, exactly as cardano-ledger applies it.
    *
    * <p>Cheap and total by the same contract as {@link #isHierarchy}: it never throws.
    *
@@ -99,7 +118,7 @@ public interface TxLevelProjection {
    *     caller holds a bare body
    */
   default boolean claimsRawParts(byte[] rawBody, byte[] rawWitnessSet) {
-    return isHierarchy(rawBody);
+    return foldsAsLevels(rawBody);
   }
 
   /**

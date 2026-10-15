@@ -125,6 +125,33 @@ final class TxLevelProjectionSeamTest {
   }
 
   @Test
+  void aSingleLevelDirectDepositFoldsAsLevelsAndIsNotAHierarchy() {
+    byte[] deposit =
+        DijkstraSubTxWire.body(
+            Map.of(
+                0,
+                DijkstraSubTxWire.inputSet(PARENT_INPUT, 0),
+                1,
+                DijkstraSubTxWire.outputs(DijkstraSubTxWire.txOut(ADDRESS, 2_000_000)),
+                2,
+                new CborWriter().writeUInt(200_000).toByteArray(),
+                25,
+                new CborWriter()
+                    .writeMapHeader(1)
+                    .writeBytes(DijkstraSubTxWire.rewardAddress(0x71))
+                    .writeUInt(700_000)
+                    .toByteArray()));
+    assertFalse(PROJECTION.isHierarchy(deposit), "key 25 alone has one level");
+    assertTrue(PROJECTION.foldsAsLevels(deposit), "the Conway decoder refuses key 25");
+    assertTrue(PROJECTION.claimsRawParts(deposit, null), "the fold claims the raw body");
+    assertFalse(TxLevelProjection.CONWAY.foldsAsLevels(deposit), "CONWAY stays inert");
+    List<TxLevelProjection.TxLevel> levels = PROJECTION.levelsOf(deposit);
+    assertEquals(1, levels.size(), "a key-25 body projects to the parent alone");
+    assertTrue(levels.get(0).feeBearing());
+    assertArrayEquals(Blake2b.hash256(deposit), levels.get(0).txId());
+  }
+
+  @Test
   void isHierarchyAgreesWithTheLevelCount() {
     for (byte[] fixture :
         List.of(

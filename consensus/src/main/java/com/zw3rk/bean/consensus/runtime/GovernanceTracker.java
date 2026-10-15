@@ -726,11 +726,15 @@ public final class GovernanceTracker implements BlockSink {
         // wedge on it, and the containment must stop short of hiding it here too: reading keys 19
         // and 20 off a body bean could not decode would table governance out of bytes it does not
         // understand. Count the hole instead — the same posture, and the same reasoning, as the σ
-        // fold's census. A Dijkstra sub_transactions hierarchy is NOT this case: the Conway
+        // fold's census. A body the projection folds (keys 23 to 27) is NOT this case: the Conway
         // decoder refuses it, but the level projection reads it, and collectTxGovernance reads its
         // governance level by level (T15). Nor, from rc-2026w41 on, is a single-level transaction
         // whose only novelty is its witness set: its body is Conway-shaped and read as one level.
-        recordDrop("RB tx (body bean cannot decode)", "slot " + point.slot(), bt.decodeFailure());
+        // This source is the census drop. It is not the Conway probe line.
+        recordDrop(
+            "RB tx (Conway refused the body; the level projection did not claim it)",
+            "slot " + point.slot(),
+            bt.decodeFailure());
         continue;
       }
       collectTxGovernance(
@@ -1043,7 +1047,7 @@ public final class GovernanceTracker implements BlockSink {
    */
   private static java.util.List<byte[]> levelBodies(byte[] bodyBytes) {
     TxLevelProjection projection = TxLevelProjection.active();
-    if (!projection.isHierarchy(bodyBytes)) {
+    if (!projection.foldsAsLevels(bodyBytes)) {
       return java.util.List.of(bodyBytes);
     }
     java.util.List<TxLevelProjection.TxLevel> levels;

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -26,6 +27,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
@@ -67,11 +69,15 @@ final class TxLevelProjectionArmingTest {
       Credential.keyHash(DijkstraSubTxWire.stakeKeyHash(0x72));
   private static final long PARENT_FEE = 200_000L;
   private static final long SLOT = 100L;
+  private static final long DEPOSIT = 700_000L;
+  private static final long REWARD_BALANCE = 1_000_000L;
+  private static final long OUTPUT_COIN = 2_000_000L;
 
   @BeforeEach
   @AfterEach
   void disarm() {
     TxLevelProjection.resetForTesting();
+    LeiosPrototype.resetForTesting();
   }
 
   /** (−) Unarmed, the process-wide projection is the inert Conway identity. */
@@ -114,6 +120,47 @@ final class TxLevelProjectionArmingTest {
     assertEquals(2_000_000L, state.utxoStakeOf(PARENT_STAKE), "the parent's output is in σ");
     assertEquals(1_000_000L, state.utxoStakeOf(SUB_STAKE), "the sub level's output is in σ");
     assertEquals(PARENT_FEE, state.pots().orElseThrow().fees(), "the fee is the parent's, once");
+  }
+
+  /**
+   * The magic-164 quarantine: a single-level body with a Dijkstra-only key and no key 23. The Conway
+   * decoder refuses it, {@code ConwayBlockBody} keeps the raw parts, and the production tracker
+   * (the same {@code applyBlock} {@link FromGenesisCertStateReplay} drives) must fold it. Under
+   * prototype-2026w36 the key-25 coin is credited to the registered reward account, the fee is taken
+   * once, and the census stays clean so forging is not vetoed. Keys 24, 26 and 27 take the same
+   * route; their deferred balance-bound is not a reason to drop the body.
+   */
+  @Test
+  void aSingleLevelDijkstraBodyFoldsAndTheDirectDepositIsCredited() {
+    LeiosPrototype.arm(LeiosPrototype.W36);
+    TxLevelProjection.arm(DijkstraTxLevels.INSTANCE);
+
+    byte[] depositBody = directDepositBody();
+    assertFalse(
+        DijkstraTxLevels.INSTANCE.isHierarchy(depositBody), "key 25 alone is not a hierarchy");
+    assertTrue(DijkstraTxLevels.INSTANCE.foldsAsLevels(depositBody));
+
+    LedgerState state = seeded();
+    state.seedRegisteredStake(List.of(PARENT_STAKE));
+    state.seedRewards(Map.of(PARENT_STAKE, REWARD_BALANCE));
+    LedgerStateTracker tracker = new LedgerStateTracker(state);
+    tracker.applyBlock(
+        point(),
+        DijkstraSubTxWire.dijkstraRankingBlock(
+            SLOT,
+            List.of(
+                depositBody,
+                bodyWithExtraKey(24, topLevelGuards()),
+                bodyWithExtraKey(26, rewardInterval()),
+                bodyWithExtraKey(27, rewardInterval()))));
+
+    assertTrue(
+        tracker.sigmaDependentStateReady(),
+        "a key 24-27 body must not quarantine forging: " + state.sigmaFoldCensus().statusLine());
+    assertEquals(0, state.sigmaFoldCensus().total(), state.sigmaFoldCensus().statusLine());
+    assertEquals(REWARD_BALANCE + DEPOSIT, state.rewardBalanceOf(PARENT_STAKE));
+    assertEquals(PARENT_FEE, state.pots().orElseThrow().fees(), "the fee is taken once");
+    assertEquals(OUTPUT_COIN, state.utxoStakeOf(PARENT_STAKE), "the output stake is folded");
   }
 
   /**
@@ -162,6 +209,55 @@ final class TxLevelProjectionArmingTest {
         23,
         DijkstraSubTxWire.subTransactionSet(List.of(DijkstraSubTxWire.subTransaction(subBody))));
     return DijkstraSubTxWire.dijkstraRankingBlock(SLOT, List.of(DijkstraSubTxWire.body(parent)));
+  }
+
+  /** A single-level body {0, 1, 2, 25} — direct deposit, no {@code sub_transactions}. */
+  private static byte[] directDepositBody() {
+    Map<Integer, byte[]> fields = new TreeMap<>();
+    fields.put(0, DijkstraSubTxWire.inputSet(PARENT_INPUT, 0));
+    fields.put(1, DijkstraSubTxWire.outputs(DijkstraSubTxWire.txOut(PARENT_ADDRESS, OUTPUT_COIN)));
+    fields.put(2, new CborWriter().writeUInt(PARENT_FEE).toByteArray());
+    fields.put(
+        25,
+        DijkstraSubTxWire.withdrawals(DijkstraSubTxWire.rewardAddress(0x71), DEPOSIT));
+    return DijkstraSubTxWire.body(fields);
+  }
+
+  /** {0: [], 1: [], 2: 0, key: value} for a Dijkstra-only key the Conway decoder refuses. */
+  private static byte[] bodyWithExtraKey(int key, byte[] value) {
+    return new CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0)
+        .writeArrayHeader(0)
+        .writeUInt(1)
+        .writeArrayHeader(0)
+        .writeUInt(2)
+        .writeUInt(0)
+        .writeUInt(key)
+        .writeEncoded(value)
+        .toByteArray();
+  }
+
+  /** Key 24: one key-hash credential mapped to nil. */
+  private static byte[] topLevelGuards() {
+    return new CborWriter()
+        .writeMapHeader(1)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeBytes(DijkstraSubTxWire.stakeKeyHash(0x24))
+        .writeNull()
+        .toByteArray();
+  }
+
+  /** Keys 26 and 27 under w36: one reward account mapped to a lower-bounded interval. */
+  private static byte[] rewardInterval() {
+    return new CborWriter()
+        .writeMapHeader(1)
+        .writeBytes(DijkstraSubTxWire.rewardAddress(0x71))
+        .writeArrayHeader(2)
+        .writeUInt(1_000_000)
+        .writeNull()
+        .toByteArray();
   }
 
   private static LedgerState seeded() {

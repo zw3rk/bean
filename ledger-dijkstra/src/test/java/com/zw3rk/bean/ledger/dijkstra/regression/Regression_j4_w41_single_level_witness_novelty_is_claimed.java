@@ -44,8 +44,10 @@ import org.junit.jupiter.api.Test;
  * J4, the single-level shape, at the seam: under rc-2026w41 the Dijkstra level projection claims a
  * raw-parts transaction without {@code sub_transactions} whose only Dijkstra novelty is in its
  * witness set (a guarding redeemer, or Plutus V4 witness scripts in key 8), and projects it to one
- * level, so the folds and the block-path judge apply it as any other transaction. Before W41, and
- * for a body with a Dijkstra-only key, it claims hierarchies only, as before.
+ * level, so the folds and the block-path judge apply it as any other transaction. Before W41 a
+ * Conway-shaped body is claimed only when it is a hierarchy. A body that itself carries a
+ * Dijkstra-only key (23 to 27) is claimed by {@code foldsAsLevels} in every generation, hierarchy
+ * or not.
  *
  * <p><b>The rule.</b> BBODY runs LEDGERS over every transaction (cardano-ledger pin {@code
  * a8202cd7f3} {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Bbody.hs:358-366}; {@code
@@ -133,17 +135,19 @@ final class Regression_j4_w41_single_level_witness_novelty_is_claimed {
     assertTrue(DijkstraTxLevels.of(LeiosPrototype.W36).claimsRawParts(hierarchy, null));
   }
 
-  /** (+) W41, but no witness novelty, or a body with a Dijkstra-only key: not claimed. */
+  /** (+) W41 with no witness novelty is not claimed. A Dijkstra-only body key is, and is one level. */
   @Test
-  void w41DoesNotClaimAnythingElse() {
+  void w41DoesNotClaimAConwayBodyWithoutNovelty() {
     byte[] body = guardedBody();
     assertFalse(W41.claimsRawParts(body, witnessSet(body)), "no novelty");
     assertFalse(W41.claimsRawParts(body, null), "a bare body");
     byte[] directDeposit =
         guardedBody(new Field(25, new CborWriter().writeMapHeader(0).toByteArray()));
-    assertFalse(
+    assertFalse(W41.isHierarchy(directDeposit), "key 25 alone is not a hierarchy");
+    assertTrue(W41.foldsAsLevels(directDeposit), "key 25 is folded through levelsOf");
+    assertTrue(
         W41.claimsRawParts(directDeposit, witnessSet(directDeposit, guardingRedeemer())),
-        "a Dijkstra-only body key");
+        "a Dijkstra-only body key is claimed by the level fold, not by the witness rule");
   }
 
   /** (+) One instance per generation, so arming it twice is idempotent. */
