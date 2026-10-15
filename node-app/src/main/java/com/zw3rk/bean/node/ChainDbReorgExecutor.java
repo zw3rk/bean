@@ -102,6 +102,19 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     }
 
     /**
+     * As {@link #judgeablePrefix(boolean, long[])}, for a fetched forward chunk, whose blocks may
+     * also end a leg where the state after a block depends on what its adoption obtains (X20: a
+     * certified Endorser Block closure the gate does not hold). The default is the slot cut.
+     */
+    default int judgeablePrefix(List<ReorgCoordinator.ForkBlock> chunk) {
+      long[] slots = new long[chunk.size()];
+      for (int i = 0; i < slots.length; i++) {
+        slots[i] = chunk.get(i).point().slot();
+      }
+      return judgeablePrefix(true, slots);
+    }
+
+    /**
      * MONITOR judges after adoption, on one background worker. ENFORCE and every other validator
      * stay synchronous: the default is false, so a lambda or a test double is unchanged and {@link
      * #validate} still runs on the follow thread.
@@ -678,6 +691,28 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
           chunkBytes,
           false);
     }
+    // X20: the same synchronous gate cuts the fetched chunk once more, where a block's effect on
+    // the state depends on what adopting it obtains: a certifying block whose Endorser Block
+    // closure the gate does not hold. The leg up to and including that block is judged and
+    // adopted, the adopting fold obtains the closure, and the next call judges the rest against
+    // the state that fold left. Nothing is held (owner ruling of 2026-10-14).
+    List<ReorgCoordinator.ForkBlock> chunk = built.get();
+    if (cutGate != null
+        && !cutGate.judgesAfterAdopt()
+        && !bootstrap
+        && !rollbackReorg
+        && chunk.size() > 1) {
+      int leg = cutGate.judgeablePrefix(chunk);
+      if (leg >= 1 && leg < chunk.size()) {
+        chunk = chunk.subList(0, leg);
+        suffix = suffix.subList(0, leg);
+        chunkBlocks = leg;
+        chunkBytes = 0;
+        for (BlockHeader h : suffix) {
+          chunkBytes += Math.max(0L, h.bodySize());
+        }
+      }
+    }
     // FOLLOW-5: re-validate against the tip AT COMMIT — the forge may have landed a competing block
     // on our tip during the (up to 4 s) body fetch. If the candidate is no longer Praos-preferred,
     // abort to a benign KEPT rather than roll the fresh forge off without the equal-height VRF
@@ -714,13 +749,13 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     final SyncTimers timers = syncTimers;
     if (ledgerGate != null && ledgerGate.judgesAfterAdopt()) {
       SyncTimers.Span gateSpan = timers.start();
-      monitorHandoff = ledgerGate.captureForMonitor(ancestorPoint, forwardExtend, built.get());
-      timers.stop(SyncTimers.Phase.FOLLOW_GATE, gateSpan, built.get().size());
+      monitorHandoff = ledgerGate.captureForMonitor(ancestorPoint, forwardExtend, chunk);
+      timers.stop(SyncTimers.Phase.FOLLOW_GATE, gateSpan, chunk.size());
     } else if (ledgerGate != null) {
       SyncTimers.Span gateSpan = timers.start();
       BranchLedgerValidator.Verdict verdict =
-          ledgerGate.validate(ancestorPoint, forwardExtend, built.get());
-      timers.stop(SyncTimers.Phase.FOLLOW_GATE, gateSpan, built.get().size());
+          ledgerGate.validate(ancestorPoint, forwardExtend, chunk);
+      timers.stop(SyncTimers.Phase.FOLLOW_GATE, gateSpan, chunk.size());
       if (verdict.refuse()) {
         // Refused: return WITHOUT calling coordinator.reorg, so ChainDb and every derived sink are
         // left exactly as they were. The candidate is simply not adopted.
@@ -748,8 +783,8 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     List<StoredBlock> displaced = displacedAbove(ancestorHash, ancestorBlockNo, bootstrap);
     SyncTimers.Span reorgSpan = timers.start();
     ReorgCoordinator.SwitchResult result =
-        coordinator.reorgReporting(ancestorHash, ancestorPoint, built.get(), allowDeepRollback);
-    timers.stop(SyncTimers.Phase.FOLLOW_REORG, reorgSpan, built.get().size());
+        coordinator.reorgReporting(ancestorHash, ancestorPoint, chunk, allowDeepRollback);
+    timers.stop(SyncTimers.Phase.FOLLOW_REORG, reorgSpan, chunk.size());
     if (result.rejected() != null) {
       restoreDisplaced(ancestorHash, ancestorPoint, displaced, result.rejected());
       if (allowDeepRollback && deepReanchorGuard != null && ancestorPoint != null) {

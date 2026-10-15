@@ -123,8 +123,33 @@ public final class MetricsServer implements AutoCloseable {
       long monitorDropped,
       long monitorStale,
       long monitorJudged,
-      long monitorWorkerFaults) {
+      long monitorWorkerFaults,
+      long closureHeldBack) {
     public static final GateGauges EMPTY = new GateGauges(0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    /** As the canonical constructor, with no closure held back (every gate before X20). */
+    public GateGauges(
+        long validated,
+        long divergent,
+        long phase2Divergent,
+        long unavailable,
+        long refused,
+        long monitorDropped,
+        long monitorStale,
+        long monitorJudged,
+        long monitorWorkerFaults) {
+      this(
+          validated,
+          divergent,
+          phase2Divergent,
+          unavailable,
+          refused,
+          monitorDropped,
+          monitorStale,
+          monitorJudged,
+          monitorWorkerFaults,
+          0);
+    }
 
     public static GateGauges of(MultiPeerBranchLedgerGate gate) {
       return gate == null
@@ -138,7 +163,8 @@ public final class MetricsServer implements AutoCloseable {
               gate.monitorDropped(),
               gate.monitorStale(),
               gate.monitorJudged(),
-              gate.monitorWorkerFaults());
+              gate.monitorWorkerFaults(),
+              gate.closureHeldBackBranches());
     }
   }
 
@@ -610,6 +636,12 @@ public final class MetricsServer implements AutoCloseable {
         "bean_multipeer_gate_monitor_worker_faults_total",
         "Async MONITOR worker faults (caught, never propagated; cumulative)",
         g.monitorWorkerFaults());
+    counter(
+        b,
+        "bean_multipeer_gate_closure_held_back_total",
+        "Multi-peer candidates not judged in full because a block certifies an Endorser Block"
+            + " whose closure was not held (P10/X20; cumulative, one per attempt)",
+        g.closureHeldBack());
   }
 
   /**

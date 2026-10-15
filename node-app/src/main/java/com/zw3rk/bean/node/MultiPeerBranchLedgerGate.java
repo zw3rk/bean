@@ -484,6 +484,12 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
    * was not held ({@link AnchoredBranchLedger.Outcome#CLOSURE_NOT_HELD}). Each is also counted in
    * {@link #unavailableBranches()}, and under ENFORCE in {@link #refusedBranches()}. A branch that
    * waits for its closure is counted once per attempt.
+   *
+   * <p>X20: also forward chunks whose blocks after such a block were handed to this gate and not
+   * judged: by a direct caller that did not cut the chunk ({@link #judgeablePrefix(List)}; ENFORCE
+   * then refuses, and counts it in those two counters as well), or after adoption by the MONITOR
+   * worker. A chunk the executor or the settled stage cut at that block is not counted: its rest is
+   * judged next round. Exported on {@code /metrics}.
    */
   public long closureHeldBackBranches() {
     return closureHeldBack.get();
@@ -503,6 +509,88 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     }
     return Math.max(1, validator.epochLegLength(slots));
   }
+
+  /**
+   * X20: the leading blocks of a fetched forward chunk this gate can judge in one piece: those of
+   * {@link #judgeablePrefix(boolean, long[])}, and on a node that folds certified Endorser Block
+   * closures, at most up to and including the first block whose effect on the state depends on what
+   * its adoption obtains, chiefly one that certifies a closure bean does not hold ({@link
+   * BranchClosures#forward}). Owner ruling of 2026-10-14: the executor and the settled catch-up
+   * stage adopt that leg, the adopting fold obtains the closure, and the rest is judged next round
+   * on the state it leaves; the live fold is never held. Without closures this is the slot cut.
+   */
+  @Override
+  public int judgeablePrefix(List<ReorgCoordinator.ForkBlock> chunk) {
+    long[] slots = new long[chunk.size()];
+    for (int i = 0; i < slots.length; i++) {
+      slots[i] = chunk.get(i).point().slot();
+    }
+    int leg = judgeablePrefix(true, slots);
+    BranchClosures leios = forwardClosures();
+    if (leios == null || leg < 2) {
+      return leg;
+    }
+    List<BlockValidator.BranchBlock> links = new ArrayList<>(leg);
+    for (int i = 0; i < leg; i++) {
+      ReorgCoordinator.ForkBlock fb = chunk.get(i);
+      BlockView view;
+      try {
+        view = BlockView.decode(fb.rawBlock());
+      } catch (RuntimeException undecodable) {
+        return leg; // validate reports the chunk unavailable; the cut adds nothing to that
+      }
+      links.add(
+          new BlockValidator.BranchBlock(
+              fb.point().slot(), fb.point().hash(), null, BranchClosures.linkOf(view)));
+    }
+    return Math.max(1, Math.min(leg, leios.forwardJudgeable(forwardAnchor(null, chunk), links)));
+  }
+
+  /**
+   * X20: the closures the forward judge folds. The same object the fork judge folds with ({@link
+   * AnchoredBranchLedger#closures}): present exactly where adoption folds certified closures.
+   */
+  private BranchClosures forwardClosures() {
+    return ancestors == null ? null : ancestors.closures();
+  }
+
+  /**
+   * The parent of a forward chunk: {@code ancestor}, our tip, when the caller named it; otherwise
+   * the first block's parent hash, at the slot before that block. The slot reads the work-reuse set
+   * as of the parent: every mark on our chain lies at or below it, and none of the chunk's does.
+   */
+  private static LedgerPoint forwardAnchor(
+      LedgerPoint ancestor, List<ReorgCoordinator.ForkBlock> chunk) {
+    if (ancestor != null) {
+      return ancestor;
+    }
+    ReorgCoordinator.ForkBlock first = chunk.get(0);
+    return new LedgerPoint(first.point().slot() - 1, first.stored().prevHash());
+  }
+
+  /** Log, once per chunk, the blocks past a closure that is not held which were not judged. */
+  private void noteClosureUnjudged(int unjudged, int chunkSize) {
+    closureHeldBack.incrementAndGet();
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "multi-peer gate: "
+            + unjudged
+            + " of "
+            + chunkSize
+            + " block(s) of a forward chunk were not judged: they follow a block that certifies"
+            + " an Endorser Block whose closure bean does not hold, so their state is not known"
+            + " here. Not judged, not a divergence.");
+  }
+
+  /**
+   * The verdict for a direct forward call whose chunk goes on past a block whose closure is not
+   * held: ENFORCE does not adopt what it did not judge.
+   */
+  private static final String CLOSURE_CUT_DETAIL =
+      "the chunk goes on past a block that certifies an Endorser Block whose closure bean does not"
+          + " hold, so the blocks after it cannot be judged before that block is adopted (judge the"
+          + " chunk up to that block, adopt it, then judge the rest; a bounded fetch of the closure"
+          + " was started)";
 
   /** Blocks the worker judged. A stale or dropped block is not included. */
   public long monitorJudged() {
@@ -706,9 +794,10 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
    */
   private void judgeForwardExtendAsync(MonitorJob job) {
     List<ReorgCoordinator.ForkBlock> branch = job.branch();
+    BranchClosures leios = forwardClosures();
     List<BlockValidator.BranchBlock> blocks;
     try {
-      blocks = decodeBranch(branch, false);
+      blocks = decodeBranch(branch, leios != null);
     } catch (UndecodableBranch undecodable) {
       judged.addAndGet(branch.size());
       publishVerdict(unavailableVerdict(undecodable.getMessage(), true));
@@ -717,8 +806,22 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     BlockValidator use = job.pinned();
     long started = System.nanoTime();
     BlockValidator.StaleAwareJudgement result;
+    List<BlockValidator.BranchBlock> chunk = blocks;
     try {
-      result = use.judgeBranchFromLiveTip(blocks, job.stale(), timing);
+      // X20: the closures the chunk certifies, as the adopting fold applied them. Blocks after one
+      // whose closure is not held (now, after adoption: the fold applied it body-only) are not
+      // judged; there is no next round for a chunk that is already adopted.
+      List<BranchClosures.Certified> certified = null;
+      if (leios != null) {
+        BranchClosures.Forward forward =
+            leios.forward(forwardAnchor(job.ancestor(), branch), blocks);
+        certified = forward.byBlock();
+        if (forward.judgeable() < blocks.size()) {
+          chunk = blocks.subList(0, forward.judgeable());
+          noteClosureUnjudged(blocks.size() - chunk.size(), blocks.size());
+        }
+      }
+      result = use.judgeBranchFromLiveTip(chunk, certified, job.stale(), timing);
     } catch (RuntimeException thrown) {
       // An enforcing BlockValidator signals by throwing. That is a definite rejection, not an
       // inability to judge (staleness is a SEPARATE, earlier check inside judgeBranchFromLiveTip),
@@ -737,7 +840,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     if (pastBoundary > 0) {
       noteBoundaryUnjudged(pastBoundary, blocks.size(), result.judgement().unjudgeable());
     }
-    int staleCount = blocks.size() - judgedCount - pastBoundary;
+    int staleCount = chunk.size() - judgedCount - pastBoundary;
     if (staleCount > 0) {
       stale.addAndGet(staleCount);
       LOG.log(
@@ -800,9 +903,12 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
           async);
     }
 
+    // X20: a forward chunk is judged with the certified closures of its blocks where adoption folds
+    // them, and so needs each Dijkstra header's Leios fields too.
+    BranchClosures leios = forwardExtend ? forwardClosures() : null;
     List<BlockValidator.BranchBlock> blocks;
     try {
-      blocks = decodeBranch(branch, !forwardExtend);
+      blocks = decodeBranch(branch, !forwardExtend || leios != null);
     } catch (UndecodableBranch undecodable) {
       return unavailableVerdict(undecodable.getMessage(), async);
     }
@@ -811,11 +917,24 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       return judgeFromAncestor(ancestor, branch.get(0).stored().prevHash(), blocks, async);
     }
     BlockValidator.BranchJudgement judgement;
+    List<BlockValidator.BranchBlock> chunk = blocks;
     try {
-      judgement =
-          timing == null
-              ? use.judgeBranchFromLiveTip(blocks)
-              : use.judgeBranchFromLiveTip(blocks, timing);
+      List<BranchClosures.Certified> certified = null;
+      if (leios != null) {
+        BranchClosures.Forward forward = leios.forward(forwardAnchor(ancestor, branch), blocks);
+        certified = forward.byBlock();
+        if (forward.judgeable() < blocks.size()) {
+          // The executor and the settled stage cut the chunk at that block (judgeablePrefix), so
+          // this is a direct caller that did not, or the closure left the store in between.
+          if (mode == Mode.ENFORCE) {
+            closureHeldBack.incrementAndGet();
+            return unavailableVerdict(CLOSURE_CUT_DETAIL, async);
+          }
+          chunk = blocks.subList(0, forward.judgeable());
+          noteClosureUnjudged(blocks.size() - chunk.size(), blocks.size());
+        }
+      }
+      judgement = use.judgeBranchFromLiveTip(chunk, certified, timing);
     } catch (RuntimeException thrown) {
       // An enforcing BlockValidator signals by throwing. That is a definite rejection, not an
       // inability to judge, so it maps to INVALID rather than STATE_UNAVAILABLE.
@@ -833,9 +952,9 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
             judgement.unjudgeable() != null
                 ? judgement.unjudgeable()
                 : "the chunk crosses an epoch boundary after "
-                    + (blocks.size() - judgement.pastBoundary())
+                    + (chunk.size() - judgement.pastBoundary())
                     + " of "
-                    + blocks.size()
+                    + chunk.size()
                     + " block(s); the blocks past it need the state after the boundary and cannot"
                     + " be judged before the blocks before them are folded (judge the leading leg,"
                     + " fold it, then judge the rest)",
@@ -884,9 +1003,10 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
    * divergences found" — for a block this gate cannot shape-decode: we could not form the question,
    * so we must not answer it.
    *
-   * @param fromAncestor the branch is judged from a reconstructed ancestor (a fork below the tip or
-   *     the bootstrap branch), whose judge folds certified Endorser Block closures (P10) and so
-   *     needs each Dijkstra header's Leios fields. The forward judge does not read them
+   * @param fromAncestor the branch's judge folds certified Endorser Block closures and so needs
+   *     each Dijkstra header's Leios fields: a branch judged from a reconstructed ancestor (a fork
+   *     below the tip or the bootstrap branch, P10), or a forward chunk on a node whose adoption
+   *     folds closures (X20)
    */
   private List<BlockValidator.BranchBlock> decodeBranch(
       List<ReorgCoordinator.ForkBlock> branch, boolean fromAncestor) {

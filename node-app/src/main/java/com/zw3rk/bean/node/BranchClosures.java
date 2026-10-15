@@ -18,17 +18,23 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.consensus.runtime.StandaloneTxEnvelope;
+import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.leios.LeiosEbReuseSet;
+import com.zw3rk.bean.storage.UtxoKey;
+import com.zw3rk.bean.storage.UtxoLookup;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
@@ -134,6 +140,17 @@ final class BranchClosures {
    */
   record Resolved(AnchoredBranchLedger.Outcome refusal, List<Certified> byBlock) {}
 
+  /**
+   * The closures of a forward chunk (X20).
+   *
+   * @param judgeable how many leading blocks of the chunk the judge can build the state of: all of
+   *     them, or up to and including the first block whose effect on the state depends on what its
+   *     adoption obtains (see {@link #forward})
+   * @param byBlock one entry per judgeable block, null where the block's closure is not folded by
+   *     the judge; null as a whole when no judgeable block has a closure to fold
+   */
+  record Forward(int judgeable, List<Certified> byBlock) {}
+
   private final EbFoldingBlockSink.ClosureResolver held;
   private final Function<byte[], Optional<EbFoldingBlockSink.Announced>> announcedBy;
   private final LongFunction<LeiosEbReuseSet> reuseAsOf;
@@ -142,6 +159,9 @@ final class BranchClosures {
 
   /** The Endorser Block last reported as not held, so one wait is one log line. */
   private volatile String lastReported = "";
+
+  /** As {@link #lastReported}, for the forward judge's cut (X20). */
+  private volatile String lastCutReported = "";
 
   /**
    * @param held the closure store the adopting fold reads
@@ -249,6 +269,144 @@ final class BranchClosures {
     }
     return new Resolved(null, byBlock);
   }
+
+  /**
+   * X20: the closures of a forward {@code chunk} (oldest first), which extends {@code anchor}, our
+   * tip. The forward judge folds each before it judges the next block, as {@link #resolve} does for
+   * a fork; each held closure is reduced by our chain's work-reuse set, then marked along the
+   * chunk, as the adopting fold does.
+   *
+   * <p>Unlike a fork, a forward chunk is never held back (owner ruling of 2026-10-14). Where the
+   * judge cannot know the state after a block, the chunk is judgeable up to and including that
+   * block, and the rest is judged next round on the state its adoption leaves. That is a block that
+   * certifies an Endorser Block whose closure is not held (the adopting fold fetches it and folds
+   * it or, failing that, applies the block body-only), one that certifies an Endorser Block bean
+   * cannot name, and a Dijkstra block whose Leios header fields cannot be read. A closure that is
+   * not held is handed to the fetch, so the adopting fold has a head start. Reads the store once
+   * per certifying block and never waits.
+   */
+  Forward forward(LedgerPoint anchor, List<BlockValidator.BranchBlock> chunk) {
+    List<Certified> byBlock = new ArrayList<>(chunk.size());
+    boolean any = false;
+    LeiosEbReuseSet reuse = null;
+    for (int i = 0; i < chunk.size(); i++) {
+      BlockValidator.BranchBlock block = chunk.get(i);
+      if (!certifiesOrUnknown(block.leios())) {
+        byBlock.add(null);
+        continue;
+      }
+      EbFoldingBlockSink.Announced eb = certifiedEb(anchor, chunk, i);
+      List<byte[]> closure = eb == null ? null : heldClosure(eb);
+      if (closure == null) {
+        notFolded(eb, block.slot(), i + 1 < chunk.size());
+        byBlock.add(null);
+        return new Forward(i + 1, any ? byBlock : null);
+      }
+      if (reuse == null) {
+        reuse = reuseAsOf.apply(anchor.slot());
+      }
+      LeiosEbReuseSet.Unseen unseen = reuse.unseen(closure);
+      reuse.markFolded(block.slot(), unseen.referenceHashes());
+      byBlock.add(new Certified(eb, unseen.closure(), judgedTransactions(unseen.closure())));
+      any = true;
+    }
+    return new Forward(chunk.size(), any ? byBlock : null);
+  }
+
+  /**
+   * X20: {@link Forward#judgeable} of {@link #forward} alone, for the cut of a fetched chunk. Reads
+   * only whether each closure is held; decodes none.
+   */
+  int forwardJudgeable(LedgerPoint anchor, List<BlockValidator.BranchBlock> chunk) {
+    for (int i = 0; i < chunk.size(); i++) {
+      BlockValidator.BranchBlock block = chunk.get(i);
+      if (!certifiesOrUnknown(block.leios())) {
+        continue;
+      }
+      EbFoldingBlockSink.Announced eb = certifiedEb(anchor, chunk, i);
+      if (eb == null || heldClosure(eb) == null) {
+        notFolded(eb, block.slot(), i + 1 < chunk.size());
+        return i + 1;
+      }
+    }
+    return chunk.size();
+  }
+
+  /** A Dijkstra block that certifies, or whose Leios header fields cannot be read. */
+  private static boolean certifiesOrUnknown(Link link) {
+    return link != null && (!link.readable() || link.certifies());
+  }
+
+  /**
+   * The Endorser Block chunk block {@code i} certifies: what its parent announced, read from the
+   * previous block's header or, for the first block, from the anchor's header on our chain. Null
+   * when the block's Leios header cannot be read or its parent announces nothing bean can read.
+   */
+  private EbFoldingBlockSink.Announced certifiedEb(
+      LedgerPoint anchor, List<BlockValidator.BranchBlock> chunk, int i) {
+    if (!chunk.get(i).leios().readable()) {
+      return null;
+    }
+    return i == 0 ? announcedBy.apply(anchor.hash()).orElse(null) : announcedBy(chunk.get(i - 1));
+  }
+
+  /**
+   * Start the fetch of a closure the forward judge cannot fold. Say so, once per Endorser Block,
+   * only when it {@code cuts} the chunk: a last block that certifies one is the common case of a
+   * chunk of one block, and nothing is left for a next round there.
+   */
+  private void notFolded(EbFoldingBlockSink.Announced eb, long slot, boolean cuts) {
+    if (eb != null) {
+      startFetch(eb);
+    }
+    if (!cuts) {
+      return;
+    }
+    String name = eb == null ? "slot " + slot : HexFormat.of().formatHex(eb.ebHash());
+    if (name.equals(lastCutReported)) {
+      return;
+    }
+    lastCutReported = name;
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "🌿 forward judge: the block at slot "
+            + slot
+            + (eb == null
+                ? " certifies an Endorser Block bean cannot name, or its Leios header cannot be"
+                    + " read"
+                : String.format(
+                    " certifies Endorser Block %s (announce slot %d), whose closure bean does not"
+                        + " hold (a bounded background fetch was started)",
+                    name.substring(0, Math.min(12, name.length())), eb.announceSlot()))
+            + ". The chunk is judged up to and including that block; its adoption decides the"
+            + " state after it, and the blocks after it are judged on that state next round.");
+  }
+
+  /**
+   * X20: fold a closure's UTxO effect into {@code view} as the adopting fold applies it: the net
+   * diff of {@code UtxoBlockDiff.of}, the one {@link MultiForkUtxoSink} applies with the certifying
+   * block, every entry of the closure included (a {@code sub_transactions} hierarchy, which the
+   * judge does not judge, and a transaction it refused, which a certificate licenses). An output
+   * bean cannot decode is left as it is: only a spend of it could tell, and that spend is then
+   * judged without it.
+   */
+  static void foldInto(Map<Transaction.Input, UtxoEntry> view, List<byte[]> closure) {
+    for (Map.Entry<UtxoKey, UtxoLookup> change :
+        UtxoBlockDiff.of(NO_TRANSACTIONS, closure).entrySet()) {
+      Transaction.Input input = new Transaction.Input(change.getKey().txId(), change.getKey().ix());
+      if (change.getValue() instanceof UtxoLookup.Present created) {
+        try {
+          view.put(input, ConwayTx.decodeTxOutEntry(created.value()));
+        } catch (RuntimeException undecodable) {
+          // See above: left as the judge's own pass left it.
+        }
+      } else {
+        view.remove(input);
+      }
+    }
+  }
+
+  private static final ConwayBlockBody NO_TRANSACTIONS = new ConwayBlockBody(List.of());
 
   private static EbFoldingBlockSink.Announced announcedBy(BlockValidator.BranchBlock parent) {
     return parent.leios() == null ? null : parent.leios().announces();

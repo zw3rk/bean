@@ -2384,7 +2384,7 @@ public final class BlockValidator {
       Map<Transaction.Input, UtxoEntry> ancestorView,
       List<BranchBlock> branch,
       MultiPeerGateTiming timing) {
-    return judgeLeg(ancestorView, branch, null, timing).judgement();
+    return judgeLeg(ancestorView, branch, null, null, timing).judgement();
   }
 
   /** As {@link #judgeBranch}, against the live view — forward extensions only. */
@@ -2397,6 +2397,19 @@ public final class BlockValidator {
    */
   BranchJudgement judgeBranchFromLiveTip(List<BranchBlock> branch, MultiPeerGateTiming timing) {
     return judgeBranch(liveView, branch, timing);
+  }
+
+  /**
+   * X20: as {@link #judgeBranchFromLiveTip(List, MultiPeerGateTiming)}, with the Endorser Block
+   * closures the chunk's blocks certify ({@link BranchClosures#forward}): {@code closures.get(i)}
+   * is folded before block {@code i} is judged. Null judges ranking blocks alone, exactly as the
+   * two-argument form.
+   */
+  BranchJudgement judgeBranchFromLiveTip(
+      List<BranchBlock> branch,
+      List<BranchClosures.Certified> closures,
+      MultiPeerGateTiming timing) {
+    return judgeLeg(liveView, branch, closures, null, timing).judgement();
   }
 
   /**
@@ -2416,7 +2429,19 @@ public final class BlockValidator {
 
   StaleAwareJudgement judgeBranchFromLiveTip(
       List<BranchBlock> branch, BooleanSupplier staleBeforeBlock, MultiPeerGateTiming timing) {
-    return judgeLeg(liveView, branch, staleBeforeBlock, timing);
+    return judgeLeg(liveView, branch, null, staleBeforeBlock, timing);
+  }
+
+  /**
+   * X20: as above, with the closures of {@link #judgeBranchFromLiveTip(List, List,
+   * MultiPeerGateTiming)}.
+   */
+  StaleAwareJudgement judgeBranchFromLiveTip(
+      List<BranchBlock> branch,
+      List<BranchClosures.Certified> closures,
+      BooleanSupplier staleBeforeBlock,
+      MultiPeerGateTiming timing) {
+    return judgeLeg(liveView, branch, closures, staleBeforeBlock, timing);
   }
 
   /**
@@ -2428,10 +2453,24 @@ public final class BlockValidator {
    * UTxO and the epoch's parameters only (Phase2Validator.evaluateScripts takes the transaction,
    * its witnesses, the parameters, the UTxO view, the slot clock and the major), so threading the
    * UTxO is all it needs.
+   *
+   * <p><b>Endorser Block closures</b> (X20). With {@code closures} ({@link
+   * BranchClosures#forward}), a block that certifies an Endorser Block is two steps, as adopting it
+   * is (ouroboros-consensus {@code 7db3f7c02b} {@code Forker.hs:596-664}: the closure onto the
+   * parent's state, then the block onto the state after it). The closure's transactions are judged
+   * at the announce slot, as the voters judge them ({@code LeiosVoting.hs:436-477, 514}), and the
+   * closure is then folded into the threaded UTxO by the diff the adopting fold applies ({@link
+   * BranchClosures#foldInto}). It is judged in the leg's validator, so its account, certificate and
+   * governance effects carry to the blocks after it. One exception: the closure of the first block,
+   * when its announce slot lies in the epoch before that block. It was voted on in that epoch and
+   * is applied on the parent's state, before the epoch transition the block's fold makes, so it is
+   * judged as a leg of its own in that epoch, before the block's leg is opened. Null {@code
+   * closures} is the walk of ranking blocks alone, operation for operation.
    */
   private StaleAwareJudgement judgeLeg(
       Map<Transaction.Input, UtxoEntry> ancestorView,
       List<BranchBlock> branch,
+      List<BranchClosures.Certified> closures,
       BooleanSupplier staleBeforeBlock,
       MultiPeerGateTiming timing) {
     OverlayUtxoMap threaded = new OverlayUtxoMap(ancestorView);
@@ -2444,39 +2483,53 @@ public final class BlockValidator {
     LedgerValidator validator = null;
     BlockHierarchyJudge hierarchies = null;
     try {
+      walk:
       for (int i = 0; i < legLength; i++) {
         BranchBlock b = branch.get(i);
         if (staleBeforeBlock != null && staleBeforeBlock.getAsBoolean()) {
           break;
         }
-        int redeemers = timing != null ? redeemerCount(b.body()) : 0;
-        long phase2Start = timing != null ? System.nanoTime() : 0L;
-        for (String d : phase2DivergencesOver(threaded, b.slot(), b.body())) {
-          phase2.add(where(b) + ": " + d);
-        }
-        long phase2Nanos = timing != null ? System.nanoTime() - phase2Start : 0L;
-        long phase1Start = timing != null ? System.nanoTime() : 0L;
-        if (validator == null) {
-          // Opened at the first block actually judged, after the staleness check above, so a pin
-          // that has gone stale is never read to build the leg.
-          Leg leg = openLeg(threaded, b.slot(), bodiesOf(branch, legLength));
-          if (leg.unjudgeable() != null) {
-            // FS-J2: no verdict can be formed for this leg. Nothing of it counts as judged,
-            // the phase-2 result of its first block included.
-            unjudgeable = leg.unjudgeable();
-            phase2.clear();
-            break;
+        for (LegStep step : stepsOf(branch, closures, i)) {
+          BranchBlock s = step.shown();
+          int redeemers = timing != null ? redeemerCount(s.body()) : 0;
+          long phase2Start = timing != null ? System.nanoTime() : 0L;
+          for (String d : phase2DivergencesOver(threaded, s.slot(), s.body())) {
+            phase2.add(where(s) + ": " + d);
           }
-          validator = leg.validator();
-          abstained = leg.abstained();
-          hierarchies = leg.hierarchies();
-        }
-        for (String d : divergencesInAccountsPass(validator, hierarchies, b.body(), b.slot())) {
-          phase1.add(where(b) + ": " + d);
-        }
-        if (timing != null) {
-          long phase1Nanos = System.nanoTime() - phase1Start;
-          timing.recordBlock(b.slot(), redeemers, phase1Nanos, phase2Nanos);
+          long phase2Nanos = timing != null ? System.nanoTime() - phase2Start : 0L;
+          long phase1Start = timing != null ? System.nanoTime() : 0L;
+          if (step.alone()) {
+            // X20: a leg of its own, in the epoch of its announce slot (see above).
+            for (String d : divergencesOver(threaded, s.slot(), s.body())) {
+              phase1.add(where(s) + ": " + d);
+            }
+          } else {
+            if (validator == null) {
+              // Opened at the first block actually judged, after the staleness check above, so a
+              // pin that has gone stale is never read to build the leg.
+              Leg leg = openLeg(threaded, b.slot(), legBodies(branch, legLength, closures));
+              if (leg.unjudgeable() != null) {
+                // FS-J2: no verdict can be formed for this leg. Nothing of it counts as judged,
+                // the phase-2 result of its first block included.
+                unjudgeable = leg.unjudgeable();
+                phase2.clear();
+                break walk;
+              }
+              validator = leg.validator();
+              abstained = leg.abstained();
+              hierarchies = leg.hierarchies();
+            }
+            for (String d : divergencesInAccountsPass(validator, hierarchies, s.body(), s.slot())) {
+              phase1.add(where(s) + ": " + d);
+            }
+          }
+          if (step.fold() != null) {
+            BranchClosures.foldInto(threaded, step.fold());
+          }
+          if (timing != null) {
+            long phase1Nanos = System.nanoTime() - phase1Start;
+            timing.recordBlock(s.slot(), redeemers, phase1Nanos, phase2Nanos);
+          }
         }
         judgedCount++;
       }
@@ -2492,6 +2545,67 @@ public final class BlockValidator {
     return new StaleAwareJudgement(
         new BranchJudgement(phase1, phase2, branch.size() - legLength, abstained, null),
         judgedCount);
+  }
+
+  /**
+   * X20: one step of judging a leg's block (see {@link #judgeLeg}).
+   *
+   * @param shown what is judged: the block, or the judged transactions of its closure as a block at
+   *     the announce slot (named by the certifying block's hash in a divergence line)
+   * @param alone the closure is judged as a leg of its own, in the epoch before the leg's
+   * @param fold the closure entries folded into the threaded state after the step; null for the
+   *     block itself
+   */
+  private record LegStep(BranchBlock shown, boolean alone, List<byte[]> fold) {}
+
+  /** X20: block {@code i}'s steps: its folded closure, when it has one, then the block. */
+  private List<LegStep> stepsOf(
+      List<BranchBlock> branch, List<BranchClosures.Certified> closures, int i) {
+    BranchBlock block = branch.get(i);
+    LegStep blockStep = new LegStep(block, false, null);
+    BranchClosures.Certified closure = closureOf(closures, i);
+    if (closure == null) {
+      return List.of(blockStep);
+    }
+    BranchBlock shown =
+        new BranchBlock(closure.eb().announceSlot(), block.hash(), closure.judged());
+    return List.of(
+        new LegStep(shown, closureAlone(closure, block, i), closure.toApply()), blockStep);
+  }
+
+  /** The closure folded before block {@code i}: null when it has none, or nothing to apply. */
+  private static BranchClosures.Certified closureOf(
+      List<BranchClosures.Certified> closures, int i) {
+    if (closures == null || i >= closures.size()) {
+      return null;
+    }
+    BranchClosures.Certified closure = closures.get(i);
+    return closure == null || closure.toApply().isEmpty() ? null : closure;
+  }
+
+  /** The first block's closure, announced in the epoch before the block (see {@link #judgeLeg}). */
+  private boolean closureAlone(BranchClosures.Certified closure, BranchBlock block, int i) {
+    return i == 0
+        && epochOfSlot != null
+        && epochOfSlot.applyAsLong(closure.eb().announceSlot())
+            != epochOfSlot.applyAsLong(block.slot());
+  }
+
+  /** The bodies the leg's validator is opened for: every step judged in it, in order. */
+  private List<ConwayBlockBody> legBodies(
+      List<BranchBlock> branch, int count, List<BranchClosures.Certified> closures) {
+    if (closures == null) {
+      return bodiesOf(branch, count);
+    }
+    List<ConwayBlockBody> bodies = new ArrayList<>(count);
+    for (int i = 0; i < count; i++) {
+      BranchClosures.Certified closure = closureOf(closures, i);
+      if (closure != null && !closureAlone(closure, branch.get(i), i)) {
+        bodies.add(closure.judged());
+      }
+      bodies.add(branch.get(i).body());
+    }
+    return bodies;
   }
 
   private static int redeemerCount(ConwayBlockBody body) {

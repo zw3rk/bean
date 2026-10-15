@@ -139,6 +139,14 @@ public final class AnchoredBranchLedger {
     return this;
   }
 
+  /**
+   * The closures this judge folds, or null. X20: the gate's forward judge folds the same ones, so a
+   * chunk is judged on the same state whether it extends our tip or forks below it.
+   */
+  BranchClosures closures() {
+    return closures;
+  }
+
   /** The point the UTxO sink is currently applied at — the anchor of a bootstrap branch. */
   Optional<LedgerPoint> appliedPoint() {
     return utxo == null ? Optional.empty() : utxo.appliedPoint();

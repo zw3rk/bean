@@ -100,11 +100,8 @@ public final class SettledCatchUpWiring {
     return new SettledCatchUpStore.LedgerJudge() {
       @Override
       public int judgeablePrefix(List<ReorgCoordinator.ForkBlock> chunk) {
-        long[] slots = new long[chunk.size()];
-        for (int i = 0; i < slots.length; i++) {
-          slots[i] = chunk.get(i).point().slot();
-        }
-        return gate.judgeablePrefix(true, slots);
+        // The epoch boundary, and (X20) a certified Endorser Block closure the gate does not hold.
+        return gate.judgeablePrefix(chunk);
       }
 
       @Override
