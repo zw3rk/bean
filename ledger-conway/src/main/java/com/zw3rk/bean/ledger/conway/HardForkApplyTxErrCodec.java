@@ -414,13 +414,20 @@ public final class HardForkApplyTxErrCodec {
         }
         long n = r.readArrayHeader(); // NonEmpty CollectError
         List<Integer> langs = new ArrayList<>();
+        byte[] badTranslation = null;
         for (long i = 0; i < n; i++) {
           r.readArrayHeader(); // CollectError [tag, arg]
-          if (r.readUInt() == 2) { // NoCostModel → Language
+          long collectTag = r.readUInt();
+          if (collectTag == 2) { // NoCostModel → Language
             langs.add((int) r.readUInt());
+          } else if (collectTag == 3 && n == 1) { // BadTranslation → the era's ContextError
+            badTranslation = CborSegments.bytes(r.readRawItem());
           } else {
             r.skipValue(); // other CollectError args (NoRedeemer/NoWitness/BadTranslation)
           }
+        }
+        if (badTranslation != null) {
+          return Optional.of(new ConwayApplyTxErr.BadTranslation(badTranslation));
         }
         return langs.isEmpty()
             ? Optional.empty()
@@ -567,6 +574,158 @@ public final class HardForkApplyTxErrCodec {
   /** Conway sets (enc ver &ge; 9) are prefixed with the CBOR "set" semantic tag (258). */
   private static final long SET_TAG = 258;
 
+  /**
+   * The {@link ConwayApplyTxErr.BadTranslation} a PlutusV1 or V2 script of {@code tx} meets at
+   * script collection, when {@code tx} carries a Conway-only body field: the {@code
+   * ConwayContextError} {@link ScriptContextBuilder#guardConwayFeaturesForPlutusV1V2} raises, in
+   * upstream's bytes. Empty when the guard passes, or when the field to encode cannot be read from
+   * {@code rawBody} (null for a transaction held without its bytes).
+   *
+   * <p>The rule: the PlutusV1 and V2 {@code toPlutusTxInfo} call {@code
+   * guardConwayFeaturesForPlutusV1V2} before anything else (cardano-ledger {@code a8202cd7f3}
+   * {@code eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:368-397, :423, :467}; {@code
+   * cardano-ledger-conway-1.22.1.0} {@code :352-381, :405, :442}), and its error is encoded {@code
+   * Sum … 11 !> To coin}, {@code 12 !> To votingProcedures}, {@code 13 !> To proposalProcedures},
+   * {@code 14 !> To coin} (pin {@code :255-262}; relays {@code :239-246}). The voting procedures
+   * are a {@code Map Voter (Map GovActionId VotingProcedure)} re-encoded in key order ({@code
+   * Conway/Governance/Procedures.hs:351-355, :394-405, :500-505} at the pin; relays {@code
+   * :332-336, :359-370, :458-463}); the proposals an {@code OSet}: the set tag and the list in
+   * transaction order ({@code libs/cardano-data/src/Data/OSet/Strict.hs:112-113}, both trees).
+   */
+  public static Optional<ConwayApplyTxErr> plutusV1V2ContextError(Transaction tx, byte[] rawBody) {
+    try {
+      ScriptContextBuilder.guardConwayFeaturesForPlutusV1V2(tx);
+      return Optional.empty();
+    } catch (ScriptContextBuilder.ContextError refused) {
+      CborWriter w = new CborWriter().writeArrayHeader(2);
+      switch (refused.reason()) {
+        case CURRENT_TREASURY_FIELD_NOT_SUPPORTED ->
+            w.writeUInt(11).writeUInt(tx.currentTreasuryValue()); // a Word64 coin, raw bits
+        case VOTING_PROCEDURES_FIELD_NOT_SUPPORTED -> {
+          byte[] votes = bodyField(rawBody, 19);
+          if (votes == null) {
+            return Optional.empty();
+          }
+          w.writeUInt(12).writeEncoded(StockCbor.reencode(VOTING_PROCEDURES, votes));
+        }
+        case PROPOSAL_PROCEDURES_FIELD_NOT_SUPPORTED -> {
+          byte[] proposals = bodyField(rawBody, 20);
+          if (proposals == null) {
+            return Optional.empty();
+          }
+          w.writeUInt(13).writeEncoded(StockCbor.reencode(PROPOSAL_PROCEDURES, proposals));
+        }
+        case TREASURY_DONATION_FIELD_NOT_SUPPORTED -> w.writeUInt(14).writeUInt(tx.donation());
+        default -> {
+          return Optional.empty();
+        }
+      }
+      return Optional.of(new ConwayApplyTxErr.BadTranslation(w.toByteArray()));
+    }
+  }
+
+  /**
+   * {@code Voter = [0|1|2|3|4, hash]}: committee key, committee script, DRep key, DRep script, pool
+   * ({@code Conway/Governance/Procedures.hs:394-405} at the pin).
+   */
+  private static final StockCbor.Shape VOTER =
+      StockCbor.sum(
+          new StockCbor.Shape[] {StockCbor.BYTES},
+          new StockCbor.Shape[] {StockCbor.BYTES},
+          new StockCbor.Shape[] {StockCbor.BYTES},
+          new StockCbor.Shape[] {StockCbor.BYTES},
+          new StockCbor.Shape[] {StockCbor.BYTES});
+
+  /**
+   * The derived {@code Ord Voter}: {@code CommitteeVoter < DRepVoter < StakePoolVoter}, and within
+   * a credential {@code ScriptHashObj < KeyHashObj} ({@code Procedures.hs:351-355}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:98-101}), then the hash. Over the
+   * wire tags that is 1, 0, 3, 2, 4.
+   */
+  private static final Comparator<byte[]> VOTER_ORDER =
+      (a, b) -> {
+        CborReader ra = new CborReader(MemorySegment.ofArray(a));
+        CborReader rb = new CborReader(MemorySegment.ofArray(b));
+        ra.readArrayHeader();
+        rb.readArrayHeader();
+        int byRank = Integer.compare(voterRank(ra.readUInt()), voterRank(rb.readUInt()));
+        return byRank != 0
+            ? byRank
+            : Arrays.compareUnsigned(
+                CborSegments.bytes(ra.readByteString()), CborSegments.bytes(rb.readByteString()));
+      };
+
+  private static int voterRank(long tag) {
+    return switch ((int) tag) {
+      case 1 -> 0; // CommitteeVoter (ScriptHashObj)
+      case 0 -> 1; // CommitteeVoter (KeyHashObj)
+      case 3 -> 2; // DRepVoter (ScriptHashObj)
+      case 2 -> 3; // DRepVoter (KeyHashObj)
+      default -> 4; // StakePoolVoter
+    };
+  }
+
+  /** The derived {@code Ord GovActionId}: the transaction id's bytes, then the index. */
+  private static final Comparator<byte[]> GOV_ACTION_ID_ORDER =
+      (a, b) -> {
+        CborReader ra = new CborReader(MemorySegment.ofArray(a));
+        CborReader rb = new CborReader(MemorySegment.ofArray(b));
+        ra.readArrayHeader();
+        rb.readArrayHeader();
+        int byTx =
+            Arrays.compareUnsigned(
+                CborSegments.bytes(ra.readByteString()), CborSegments.bytes(rb.readByteString()));
+        return byTx != 0 ? byTx : Long.compareUnsigned(ra.readUInt(), rb.readUInt());
+      };
+
+  /**
+   * {@code VotingProcedures}: {@code Map Voter (Map GovActionId VotingProcedure)}, each {@code
+   * VotingProcedure = [vote, anchor / null]} ({@code Procedures.hs:428-429, :500-505} at the pin).
+   */
+  private static final StockCbor.Shape VOTING_PROCEDURES =
+      StockCbor.map(
+          VOTER,
+          StockCbor.map(
+              StockShapes.GOV_ACTION_ID,
+              StockCbor.rec(StockCbor.UINT, StockCbor.nullable(StockShapes.ANCHOR)),
+              GOV_ACTION_ID_ORDER),
+          VOTER_ORDER);
+
+  /** {@code OSet ProposalProcedure}: tag 258 and the list in transaction order. */
+  private static final StockCbor.Shape PROPOSAL_PROCEDURES =
+      (in, out) -> {
+        if (in.peekMajorType() == 6) {
+          long tag = in.readTag();
+          if (tag != SET_TAG) {
+            throw new com.zw3rk.bean.cbor.CborException("expected set tag 258, found " + tag);
+          }
+        }
+        List<byte[]> items = new ArrayList<>();
+        StockCbor.forEachItem(
+            in,
+            in.readArrayHeader(),
+            () -> items.add(StockCbor.one(StockShapes.PROPOSAL_PROCEDURE, in)));
+        out.writeTag(SET_TAG);
+        StockCbor.writeList(out, items);
+      };
+
+  /** The raw value of top-level {@code transaction_body} key {@code key}, or null. */
+  private static byte[] bodyField(byte[] rawBody, long key) {
+    if (rawBody == null) {
+      return null;
+    }
+    CborReader r = ConwayTx.bodyReader(rawBody);
+    long n = r.readMapHeader();
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+      long k = r.readUInt();
+      if (k == key) {
+        return CborSegments.bytes(r.readRawItem());
+      }
+      r.skipValue();
+    }
+    return null;
+  }
+
   private static void encodeLedgerFailure(CborWriter w, ConwayApplyTxErr f) {
     switch (f) {
       case ConwayApplyTxErr.BadInputsUtxo b -> {
@@ -621,6 +780,15 @@ public final class HardForkApplyTxErrCodec {
               .writeUInt(lang); // CollectError [2=NoCostModel, Language]
         }
         endColl(w, indef);
+      }
+      case ConwayApplyTxErr.BadTranslation bt -> {
+        w.writeArrayHeader(2).writeUInt(1); // ConwayUtxowFailure
+        w.writeArrayHeader(2).writeUInt(0); // UtxoFailure
+        w.writeArrayHeader(2).writeUInt(0); // UtxosFailure
+        w.writeArrayHeader(2).writeUInt(1); // CollectErrors [1, NonEmpty CollectError]
+        w.writeArrayHeader(1); // the first script whose translation failed, alone (merge)
+        // CollectError [3=BadTranslation, ContextError] (Alonzo/Plutus/Context.hs:431 at the pin)
+        w.writeArrayHeader(2).writeUInt(3).writeEncoded(bt.contextError());
       }
       case ConwayApplyTxErr.ValidationTagMismatch vtm -> {
         w.writeArrayHeader(2).writeUInt(1); // ConwayUtxowFailure

@@ -5864,26 +5864,28 @@ public final class Mempool {
       SlotTime slotTime,
       int protocolMajor,
       boolean scriptPlanEnforce) {
+    // The plan is built apart from the evaluation, so that a phase-1 verdict evaluateScripts
+    // raises (below) is known to be script collection's, not the plan's own; the plan's refusals
+    // keep their text form here, as before.
+    ScriptPurposePlan.Plan plan;
+    try {
+      plan =
+          scriptPlanEnforce
+              ? ScriptPurposePlan.build(tx.transaction(), tx.witnessSet(), working, protocolMajor)
+              : null;
+    } catch (RuntimeException e) {
+      return Optional.of(Reject.text("phase-2 evaluation error: " + e.getMessage()));
+    }
     try {
       Phase2Validator.Result r =
-          scriptPlanEnforce
-              ? Phase2Validator.evaluateScripts(
-                  tx.transaction(),
-                  tx.witnessSet(),
-                  pparams,
-                  working,
-                  slotTime,
-                  protocolMajor, // BEAN-AR2-26: the ENACTED major, not the compiled-in constant
-                  ScriptPurposePlan.build(
-                      tx.transaction(), tx.witnessSet(), working, protocolMajor))
-              : Phase2Validator.evaluateScripts(
-                  tx.transaction(),
-                  tx.witnessSet(),
-                  pparams,
-                  working,
-                  slotTime,
-                  protocolMajor, // BEAN-AR2-26: the ENACTED major, not the compiled-in constant
-                  null);
+          Phase2Validator.evaluateScripts(
+              tx.transaction(),
+              tx.witnessSet(),
+              pparams,
+              working,
+              slotTime,
+              protocolMajor, // BEAN-AR2-26: the ENACTED major, not the compiled-in constant
+              plan);
       if (r.valid()) {
         return Optional.empty();
       }
@@ -5907,6 +5909,23 @@ public final class Mempool {
           new Reject(
               "phase-2 script validation failed: " + String.join("; ", r.errors()),
               Optional.of(new ConwayApplyTxErr.ValidationTagMismatch(tx.valid(), descriptions))));
+    } catch (ValidationException uncollectable) {
+      // X61: with a plan built, the one phase-1 verdict evaluateScripts raises is script
+      // collection's refusal of a PlutusV1/V2 context in a transaction with a Conway-only body
+      // field. Upstream answers it CollectErrors [BadTranslation <ConwayContextError>] on both
+      // is_valid arms (cardano-ledger a8202cd7f3 Babbage/Rules/Utxos.hs:143, :206; 1.22.1.0
+      // :181-193, :251-267), so the submitter gets those bytes. The verdict is unchanged.
+      Optional<ConwayApplyTxErr> structured =
+          uncollectable
+              .structuredError()
+              .or(
+                  () ->
+                      HardForkApplyTxErrCodec.plutusV1V2ContextError(
+                          tx.transaction(), tx.rawBody()));
+      return Optional.of(
+          structured.isPresent()
+              ? new Reject(uncollectable.getMessage(), structured)
+              : Reject.text("phase-2 evaluation error: " + uncollectable.getMessage()));
     } catch (RuntimeException e) {
       // An internal failure of bean's evaluator, not a verdict on the scripts. Upstream's nearest
       // neighbour is CollectErrors, which names a specific script-input collection failure; bean

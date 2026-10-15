@@ -664,6 +664,23 @@ public final class LedgerApplyTxErrorDecoder {
   }
 
   /**
+   * Script collection failed: a script's context could not be built ({@code CollectErrors
+   * [BadTranslation contextError]}). {@code contextError} is the era's {@code ContextError} as the
+   * node encoded it, e.g. {@code [14, coin]} for a treasury donation a PlutusV1/V2 script cannot
+   * see.
+   */
+  public record BadTranslation(byte[] contextError) implements Failure {
+    public BadTranslation {
+      contextError = copy(contextError);
+    }
+
+    @Override
+    public byte[] contextError() {
+      return copy(contextError);
+    }
+  }
+
+  /**
    * The {@code is_valid} tag disagreed with phase-2 evaluation. An empty {@code failures} is
    * upstream's {@code PassedUnexpectedly} (the transaction claimed invalid and every script
    * passed); a non-empty one is {@code FailedUnexpectedly}, one entry per failing script.
@@ -870,6 +887,7 @@ public final class LedgerApplyTxErrorDecoder {
       case ConwayApplyTxErr.InvalidPrevGovActionId f ->
           new InvalidPrevGovActionId(f.govActionType(), f.anchorUrl(), f.anchorHash());
       case ConwayApplyTxErr.MissingCostModels f -> new MissingCostModels(f.languages());
+      case ConwayApplyTxErr.BadTranslation f -> new BadTranslation(f.contextError());
       case ConwayApplyTxErr.ValidationTagMismatch f ->
           new ValidationTagMismatch(
               f.declaredValid(),

@@ -106,6 +106,7 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.MissingRedeemers,
         ConwayApplyTxErr.InvalidPrevGovActionId,
         ConwayApplyTxErr.MissingCostModels,
+        ConwayApplyTxErr.BadTranslation,
         ConwayApplyTxErr.ValidationTagMismatch,
         ConwayApplyTxErr.ProposalCantFollow,
         ConwayApplyTxErr.InvalidGuardrailsScriptHash {
@@ -900,6 +901,34 @@ public sealed interface ConwayApplyTxErr
   record MissingCostModels(List<Integer> languages) implements ConwayApplyTxErr {
     public MissingCostModels {
       languages = List.copyOf(languages);
+    }
+  }
+
+  /**
+   * {@code CollectError.BadTranslation} — a Plutus script's arguments cannot be translated into its
+   * {@code ScriptContext}, so script collection fails before any script runs. Nested UTXOW(1) →
+   * UtxoFailure(0) → UtxosFailure(0) → CollectErrors(1) → {@code [3, contextError]} (cardano-ledger
+   * {@code a8202cd7f3} {@code eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Context.hs:431},
+   * {@code eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Utxos.hs:120}; {@code
+   * cardano-ledger-conway-1.22.1.0} {@code Alonzo/Plutus/Evaluate.hs:106}, {@code
+   * Conway/Rules/Utxos.hs:139}). Upstream reports the first script whose translation fails, alone
+   * ({@code scriptsWithContextFromLedgerTxInfoWithResult}'s {@code merge}, {@code
+   * Alonzo/Plutus/Evaluate.hs:141-185} at the pin).
+   *
+   * <p>{@code contextError} is the era's {@code ContextError} value as upstream encodes it, for the
+   * Conway PlutusV1/V2 guard {@code [11, coin]}, {@code [12, voting_procedures]}, {@code [13,
+   * proposal_procedures]} or {@code [14, coin]} ({@code Conway/TxInfo.hs:255-262} at the pin,
+   * {@code :239-246} at the relays); {@link HardForkApplyTxErrCodec#plutusV1V2ContextError} builds
+   * it.
+   */
+  record BadTranslation(byte[] contextError) implements ConwayApplyTxErr {
+    public BadTranslation {
+      contextError = contextError.clone();
+    }
+
+    @Override
+    public byte[] contextError() {
+      return contextError.clone();
     }
   }
 

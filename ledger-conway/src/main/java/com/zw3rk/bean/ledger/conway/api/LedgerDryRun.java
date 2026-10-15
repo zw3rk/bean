@@ -28,11 +28,13 @@ import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
+import com.zw3rk.bean.ledger.conway.ScriptPurposePlan;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -397,14 +399,30 @@ public final class LedgerDryRun {
       }
 
       if (request.mode == ValidationMode.PHASE_ONE_AND_SCRIPTS) {
-        Phase2Validator.Result phaseTwo =
-            Phase2Validator.evaluateScripts(
-                transaction,
-                decoded.witnessSet(),
-                protocolParams,
-                preSpend,
-                slotTime,
-                enactedProtocolMajor(request.protocolParamsCbor()));
+        int major = enactedProtocolMajor(request.protocolParamsCbor());
+        Phase2Validator.Result phaseTwo;
+        try {
+          phaseTwo =
+              Phase2Validator.evaluateScripts(
+                  transaction, decoded.witnessSet(), protocolParams, preSpend, slotTime, major);
+        } catch (ValidationException phaseOne) {
+          // With the script-purpose plan enforced, evaluateScripts raises a phase-1 verdict: the
+          // plan's own refusal, or script collection's (X61: a PlutusV1/V2 context in a transaction
+          // with a Conway-only body field, CollectErrors [BadTranslation …] on both is_valid arms,
+          // cardano-ledger a8202cd7f3 Babbage/Rules/Utxos.hs:143, :206; 1.22.1.0 :181-193,
+          // :251-267). Both are phase one, not an internal error. Script collection's is the one
+          // left when the plan itself builds; it then carries upstream's structured error.
+          Optional<ConwayApplyTxErr> structured =
+              phaseOne
+                  .structuredError()
+                  .or(
+                      () ->
+                          planBuilds(transaction, decoded.witnessSet(), preSpend, major)
+                              ? HardForkApplyTxErrCodec.plutusV1V2ContextError(
+                                  transaction, decoded.rawBody())
+                              : Optional.empty());
+          return rejected(transactionId, Rejection.PHASE_ONE, messageOf(phaseOne), structured);
+        }
         if (!phaseTwo.valid()) {
           String details =
               phaseTwo.errors().isEmpty()
@@ -424,6 +442,20 @@ public final class LedgerDryRun {
           Rejection.INTERNAL_ERROR,
           "internal validation error: " + messageOf(internal),
           Optional.empty());
+    }
+  }
+
+  /** Whether the script-purpose plan of {@code transaction} builds (no phase-1 refusal of its). */
+  private static boolean planBuilds(
+      Transaction transaction,
+      WitnessSet witnessSet,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      int protocolMajor) {
+    try {
+      ScriptPurposePlan.build(transaction, witnessSet, utxo, protocolMajor);
+      return true;
+    } catch (RuntimeException refused) {
+      return false;
     }
   }
 
