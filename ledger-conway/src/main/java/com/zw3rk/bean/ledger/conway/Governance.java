@@ -846,8 +846,13 @@ public final class Governance {
    * terms of the Haskell value, which the readers that take the pair as it stands need (a gcd keeps
    * a negative sign; the governance checkpoint reads its terms back as {@code Word64}).
    *
-   * <p>Tag 30 is read when present and a <em>different</em> tag fails; an arity other than 2 and a
-   * zero denominator ({@code fail "Denominator cannot be zero"}) fail.
+   * <p>The verdict reader requires tag 30 at every decoder version: both decoders open with {@code
+   * assertTag 30} ({@code Plain.hs:159-161}; {@code DecCBOR.hs:263-265}), which fails with {@code
+   * "Expected tag"} when the next item is not a tag ({@code Plain.hs:180-188}); the same at {@code
+   * cardano-ledger-conway-1.22.1.0}. The optional tag of {@code decodeRational} ({@code allowTag
+   * 30}) belongs to the bare {@code Rational}, which is not this field's type. The other readers
+   * read an untagged pair, as before. A <em>different</em> tag, an arity other than 2 and a zero
+   * denominator ({@code fail "Denominator cannot be zero"}) fail for every reader.
    */
   private static UnitInterval readUnitInterval(CborReader r, Rules rules) {
     if (r.peekMajorType() == 6) {
@@ -855,6 +860,8 @@ public final class Governance {
       if (tag != 30) {
         throw new IllegalStateException("expected rational tag 30, got " + tag);
       }
+    } else if (rules.verdict()) {
+      throw new TxFieldRefused("unit interval must carry tag 30 (assertTag 30)");
     }
     long n = r.readArrayHeader(); // [num, den]
     BigInteger numerator = readTerm(r, rules, "numerator");
