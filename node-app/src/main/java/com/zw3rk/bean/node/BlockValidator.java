@@ -2462,10 +2462,25 @@ public final class BlockValidator {
    * closure is then folded into the threaded UTxO by the diff the adopting fold applies ({@link
    * BranchClosures#foldInto}). It is judged in the leg's validator, so its account, certificate and
    * governance effects carry to the blocks after it. One exception: the closure of the first block,
-   * when its announce slot lies in the epoch before that block. It was voted on in that epoch and
-   * is applied on the parent's state, before the epoch transition the block's fold makes, so it is
-   * judged as a leg of its own in that epoch, before the block's leg is opened. Null {@code
-   * closures} is the walk of ranking blocks alone, operation for operation.
+   * when its announce slot lies in the epoch before that block ({@link
+   * BranchClosures#announcedInEpochBefore}). It was voted on in that epoch and is applied on the
+   * parent's state, before the epoch transition the block's fold makes, so it is judged as a leg of
+   * its own in that epoch, before the block's leg is opened. Null {@code closures} is the walk of
+   * ranking blocks alone, operation for operation.
+   *
+   * <p>Only that closure's UTxO effect reaches the block's leg. The leg's account, certificate,
+   * DRep and treasury views are our tip's, or derived from them across the boundary ({@link
+   * #boundaryViews}), and hold none of the closure's registrations, drains, certificates or
+   * governance effects: carrying them would need the epoch transition run on the state after the
+   * closure. So a synchronous judge does not judge past that first block. The executor and the
+   * settled catch-up stage cut the chunk after it ({@link
+   * MultiPeerBranchLedgerGate#judgeablePrefix(List)}), a direct ENFORCE call of a longer chunk is
+   * refused as unavailable ({@link #firstClosureAlone}), and the blocks after it are judged next
+   * round on the state its adoption leaves. The certifying block's own body is still judged on
+   * those views; on the prototype's wire it carries no transactions ({@code Forker.hs:605-606}).
+   * <b>Limitation, MONITOR only:</b> the asynchronous worker and a direct MONITOR call judge an
+   * adopted chunk past that block on those views, so a transaction after it that depends on a
+   * non-UTxO effect of the closure can be counted as a divergence ENFORCE would not refuse.
    */
   private StaleAwareJudgement judgeLeg(
       Map<Transaction.Input, UtxoEntry> ancestorView,
@@ -2586,9 +2601,19 @@ public final class BlockValidator {
   /** The first block's closure, announced in the epoch before the block (see {@link #judgeLeg}). */
   private boolean closureAlone(BranchClosures.Certified closure, BranchBlock block, int i) {
     return i == 0
-        && epochOfSlot != null
-        && epochOfSlot.applyAsLong(closure.eb().announceSlot())
-            != epochOfSlot.applyAsLong(block.slot());
+        && BranchClosures.announcedInEpochBefore(
+            closure.eb().announceSlot(), block.slot(), epochOfSlot);
+  }
+
+  /**
+   * X20: whether {@link #judgeLeg} judges the closure of {@code branch}'s first block as a leg of
+   * its own, so that the blocks after it would be judged without that closure's account,
+   * certificate and governance effects (see there). An enforcing caller does not judge past that
+   * block.
+   */
+  boolean firstClosureAlone(List<BranchBlock> branch, List<BranchClosures.Certified> closures) {
+    BranchClosures.Certified closure = closureOf(closures, 0);
+    return closure != null && !branch.isEmpty() && closureAlone(closure, branch.get(0), 0);
   }
 
   /** The bodies the leg's validator is opened for: every step judged in it, in order. */

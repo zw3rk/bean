@@ -27,8 +27,10 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -45,11 +47,15 @@ import com.zw3rk.bean.storage.UtxoRun;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -235,10 +241,11 @@ final class Regression_x20_forward_judge_threads_certified_closures {
 
   /**
    * The judge reports a closure transaction it refuses, and the state the next block is judged on
-   * is still the one adoption produces: the fold applies a certified closure whatever bean's verdict
-   * on it ({@link EbFoldingBlockSink}, "the certificate wins"; {@code Forker.hs:821-842} applies it
-   * unvalidated). Here the entry is a bare body, which the fold applies as valid and the judge
-   * refuses for its missing witness. The next block's spend of its output is no second divergence.
+   * is still the one adoption produces: the fold applies a certified closure whatever bean's
+   * verdict on it ({@link EbFoldingBlockSink}, "the certificate wins"; {@code Forker.hs:821-842}
+   * applies it unvalidated). Here the entry is a bare body, which the fold applies as valid and the
+   * judge refuses for its missing witness. The next block's spend of its output is no second
+   * divergence.
    */
   @Test
   void aClosureTransactionTheJudgeRefusesIsStillFoldedForTheBlockAfterIt() {
@@ -438,18 +445,20 @@ final class Regression_x20_forward_judge_threads_certified_closures {
    * before. It was voted on in that epoch ({@code LeiosVoting.hs:436-477}) and is applied on the
    * parent's state before the block's fold crosses the boundary ({@code Forker.hs:596-664}), so it
    * is judged under that epoch's rules; the block after it under the new epoch's. Here the new
-   * epoch charges a fee the fixture's transactions (fee 0) do not pay.
+   * epoch charges a fee the fixture's transactions (fee 0) do not pay. The chunk of two blocks is
+   * judged by a monitoring gate: an enforcing one does not judge past that first block (see {@link
+   * #aDirectEnforcingCallPastAFirstBlocksClosureOfTheEpochBeforeIsUnavailable}).
    */
   @Test
   void theClosureOfAFirstBlockAnnouncedInTheEpochBeforeIsJudgedInThatEpoch() {
-    EpochSchedule preview = EpochSchedule.forNetwork("preview");
-    long boundary = preview.firstSlotOf(preview.epochOf(ANNOUNCE_SLOT) + 1);
+    long boundary = boundary();
     Built tip = leios(3, boundary - 1, a1.hash(), EB, false);
     Built certifier = leios(4, boundary + 10, tip.hash(), null, true);
     Built next =
         leios(
             5, boundary + 20, certifier.hash(), null, false, spend(closureOutput(), 0, -1, 1_000));
     BlockValidator v = validator();
+    EpochSchedule preview = EpochSchedule.forNetwork("preview");
     v.scheduleProtocolParams(
         preview.epochOf(boundary),
         new ProtocolParams(1_000, 1_000),
@@ -460,12 +469,150 @@ final class Regression_x20_forward_judge_threads_certified_closures {
     var alone = enforcing.validate(tip.point(), true, forkBlocks(certifier));
     assertEquals(VALID, alone.decision(), "judged under the epoch it was voted in: " + alone);
 
-    var withNext = enforcing.validate(tip.point(), true, forkBlocks(certifier, next));
+    MultiPeerBranchLedgerGate monitoring =
+        gate(v, MultiPeerBranchLedgerGate.Mode.MONITOR, closures(tip, boundary - 1));
+    var withNext = monitoring.validate(tip.point(), true, forkBlocks(certifier, next));
     assertEquals(INVALID, withNext.decision(), "the new epoch's fee applies to the next block");
+    assertFalse(withNext.refuse(), "MONITOR never refuses");
     assertTrue(withNext.detail().contains("slot " + (boundary + 20)), withNext.detail());
     assertFalse(
         withNext.detail().contains("input not found"),
         "the closure's output is there for the next block: " + withNext.detail());
+  }
+
+  // ── The first block's closure of the epoch before: that block is a leg of its own ───────────
+
+  /**
+   * The b286 review's finding 1. The closure of a chunk's first block, announced in the epoch
+   * before it, is judged in a leg of its own in that epoch (above), and only its UTxO effect was
+   * carried into the leg of the blocks after it. Their account, certificate and governance views
+   * are those of our tip, without the closure's registrations, drains and certificates, while the
+   * fold that adopts the block applies the closure first ({@code Forker.hs:596-664}). Here the
+   * closure registers {@link #K} and the next block withdraws from {@code K}'s reward account,
+   * which bean judges against the registered accounts ({@code Conway/Rules/Ledger.hs:390-398}; the
+   * withdrawal rule of the FS-J1 regression). The cut ends at that first block: it is judged alone,
+   * adopted, and the rest is judged next round on the state its adoption leaves. Was 2 (the whole
+   * chunk), and the chunk was then refused.
+   */
+  @Test
+  void theCutOfAFetchedForwardChunkEndsAtAFirstBlockWhoseClosureIsOfTheEpochBefore() {
+    EpochCrossing x = epochCrossing();
+    List<ReorgCoordinator.ForkBlock> chunk = forkBlocks(x.certifier(), x.next());
+    MultiPeerBranchLedgerGate enforcing = gate(x.validator(), ENFORCE, x.closures());
+
+    assertEquals(1, enforcing.judgeablePrefix(chunk), "the first block is a leg of its own");
+    assertEquals(
+        1,
+        SettledCatchUpWiring.ledgerJudge(enforcing).judgeablePrefix(chunk),
+        "the settled catch-up stage cuts where the gate does");
+    assertTrue(fetched.isEmpty(), "the closure is held: nothing to fetch");
+    assertEquals(0, enforcing.closureHeldBackBranches(), "a cut is a leg, not a held branch");
+  }
+
+  /**
+   * A direct enforcing caller that does not cut the chunk is not handed a verdict on blocks judged
+   * without the closure's account effects: ENFORCE refuses as unavailable, and nothing of the chunk
+   * is called divergent. Was INVALID, a false {@code WithdrawalsMissingAccounts} on the network's
+   * chain.
+   */
+  @Test
+  void aDirectEnforcingCallPastAFirstBlocksClosureOfTheEpochBeforeIsUnavailable() {
+    EpochCrossing x = epochCrossing();
+    MultiPeerBranchLedgerGate enforcing = gate(x.validator(), ENFORCE, x.closures());
+
+    var verdict = enforcing.validate(x.tip().point(), true, forkBlocks(x.certifier(), x.next()));
+
+    assertEquals(UNAVAILABLE, verdict.decision(), verdict.toString());
+    assertTrue(verdict.refuse(), "ENFORCE does not adopt what it did not judge");
+    assertFalse(verdict.detail().contains("WithdrawalsMissingAccounts"), verdict.detail());
+    assertEquals(0, enforcing.divergentBranches(), "not judged is not divergent");
+    assertEquals(0, enforcing.closureHeldBackBranches(), "the closure is held");
+  }
+
+  /**
+   * The executor's path, end to end: the block that certifies the closure of the epoch before is
+   * judged and adopted alone, nothing is held, and the next round judges the block after it on the
+   * state the adoption left, in which {@code K} is registered. Its withdrawal is VALID. Was
+   * REJECTED_INVALID on every attempt, and an enforcing node stopped at that block.
+   */
+  @Test
+  void anEnforcingExecutorAdoptsAFirstBlockWhoseClosureIsOfTheEpochBeforeAloneAndTheRestNextRound(
+      @TempDir Path dir) {
+    EpochCrossing x = epochCrossing();
+    MultiForkUtxoSink sinkAtTip =
+        new MultiForkUtxoSink(
+            new MultiForkUtxo(new MemorySettled(), "main"), "main", null, null, 8, 8);
+    for (Built b : List.of(a0, a1, x.tip())) {
+      sinkAtTip.applyBlock(b.point(), b.raw());
+    }
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 8)) {
+      for (Built b : List.of(a0, a1, x.tip())) {
+        db.addBlock(b.stored());
+      }
+      Map<String, ReorgCoordinator.ForkBlock> bodies = new HashMap<>();
+      for (Built b : List.of(x.certifier(), x.next())) {
+        bodies.put(HexFormat.of().formatHex(b.hash()), b.forkBlock());
+      }
+      ChainDbReorgExecutor executor =
+          new ChainDbReorgExecutor(
+              db,
+              new ReorgCoordinator(db, sinkAtTip),
+              headers ->
+                  Optional.of(
+                      headers.stream()
+                          .map(h -> bodies.get(HexFormat.of().formatHex(h.headerHash())))
+                          .toList()));
+      executor.setBranchLedgerValidator(
+          MultiPeerBranchLedgerGate.configure(
+              x.validator(),
+              ENFORCE,
+              false,
+              new AnchoredBranchLedger(sinkAtTip, x.validator(), null, null)
+                  .withClosures(x.closures())));
+      List<BlockHeader> candidate =
+          List.of(
+              a0.header(),
+              a1.header(),
+              x.tip().header(),
+              x.certifier().header(),
+              x.next().header());
+
+      ChainDbReorgExecutor.ExecReport first = executor.executeReport(x.tip().hash(), candidate);
+
+      assertEquals(ChainSelection.Outcome.SWITCHED, first.outcome(), first.toString());
+      assertEquals(1, first.chunkBlocks(), "the certifying block is a leg of its own");
+      assertArrayEquals(x.certifier().hash(), db.tip().orElseThrow().hash());
+
+      // What the adopting fold of the certifying block left: its closure applied, K registered.
+      live.remove(new Transaction.Input(SETTLED, 0));
+      live.put(
+          new Transaction.Input(ConwayTx.txId(x.registering()), 0),
+          ConwayTx.decodeTxOutEntry(keyTxOut(1_000)));
+      registered.add(K);
+      ChainDbReorgExecutor.ExecReport second = executor.executeReport(x.tip().hash(), candidate);
+
+      assertEquals(ChainSelection.Outcome.SWITCHED, second.outcome(), second.toString());
+      assertArrayEquals(x.next().hash(), db.tip().orElseThrow().hash(), "the rest, next round");
+    }
+  }
+
+  /**
+   * The neighbour that must not change: a closure announced in the certifying block's own epoch is
+   * judged in that block's leg, so its registration of {@code K} carries to the block after it and
+   * the chunk is judged, and cut, as one piece.
+   */
+  @Test
+  void aClosureOfTheBlocksOwnEpochCarriesItsRegistrationToTheNextBlock() {
+    long boundary = boundary();
+    Built tip = leios(3, boundary + 5, a1.hash(), EB, false);
+    EpochCrossing x = epochCrossing(tip, boundary + 5);
+    List<ReorgCoordinator.ForkBlock> chunk = forkBlocks(x.certifier(), x.next());
+    MultiPeerBranchLedgerGate enforcing = gate(x.validator(), ENFORCE, x.closures());
+
+    var verdict = enforcing.validate(tip.point(), true, chunk);
+
+    assertEquals(VALID, verdict.decision(), "K is registered for the next block: " + verdict);
+    assertEquals(2, enforcing.judgeablePrefix(chunk), "one leg");
   }
 
   /**
@@ -574,6 +721,128 @@ final class Regression_x20_forward_judge_threads_certified_closures {
   }
 
   // ── Fixture ─────────────────────────────────────────────────────────────────────────────────
+
+  private static final MultiPeerBranchLedgerGate.Mode ENFORCE =
+      MultiPeerBranchLedgerGate.Mode.ENFORCE;
+
+  /** The fixture key's stake credential: one key owns the address, the account and every rule. */
+  private static final Credential K = Credential.keyHash(KEY_HASH);
+
+  /** The stake credentials registered at our tip (each with an empty reward account). */
+  private final Set<Credential> registered = ConcurrentHashMap.newKeySet();
+
+  /** The first slot of the epoch after {@link #ANNOUNCE_SLOT}'s, on the preview schedule. */
+  private static long boundary() {
+    EpochSchedule preview = EpochSchedule.forNetwork("preview");
+    return preview.firstSlotOf(preview.epochOf(ANNOUNCE_SLOT) + 1);
+  }
+
+  /**
+   * Our tip, announcing {@link #EB}; the block that certifies it, the first of a chunk, in the
+   * epoch after {@link #ANNOUNCE_SLOT}'s; the block after that, which withdraws 0 from {@code K}'s
+   * reward account; the closure, whose one transaction ({@code registering}) spends {@link
+   * #SETTLED} and registers {@code K}; and a validator that judges against the reward accounts of
+   * {@link #registered}.
+   */
+  private record EpochCrossing(
+      Built tip,
+      Built certifier,
+      Built next,
+      byte[] registering,
+      BlockValidator validator,
+      BranchClosures closures) {}
+
+  /** {@link EpochCrossing} with our tip the last block of the epoch before the certifying one. */
+  private EpochCrossing epochCrossing() {
+    long boundary = boundary();
+    return epochCrossing(leios(3, boundary - 1, a1.hash(), EB, false), boundary - 1);
+  }
+
+  private EpochCrossing epochCrossing(Built tip, long announceSlot) {
+    long boundary = boundary();
+    byte[] registering = tx(SETTLED, regCert(K), false);
+    held.set(List.of(standalone(registering)));
+    Built certifier = leios(4, boundary + 10, tip.hash(), null, true);
+    Built next =
+        leios(
+            5,
+            boundary + 20,
+            certifier.hash(),
+            null,
+            false,
+            tx(ConwayTx.txId(registering), null, true));
+    BlockValidator v = validator();
+    v.setRewardAccounts(accountsOf(registered));
+    return new EpochCrossing(tip, certifier, next, registering, v, closures(tip, announceSlot));
+  }
+
+  /** A reward-account view over {@code registered}, each account empty. */
+  private static RewardAccountView accountsOf(Set<Credential> registered) {
+    return new RewardAccountView() {
+      @Override
+      public Accounts lookup(Collection<Credential> credentials) {
+        Set<Credential> queried = new LinkedHashSet<>();
+        Map<Credential, Long> balances = new HashMap<>();
+        for (Credential c : credentials) {
+          if (c != null) {
+            queried.add(c);
+            if (registered.contains(c)) {
+              balances.put(c, 0L);
+            }
+          }
+        }
+        return new Accounts(queried, balances, 1L);
+      }
+
+      @Override
+      public long accountsVersion() {
+        return 1L;
+      }
+    };
+  }
+
+  /** {@code reg_cert} of {@code stake}, a key-hash credential, with a deposit of 0. */
+  private static byte[] regCert(Credential stake) {
+    return new CborWriter()
+        .writeArrayHeader(3)
+        .writeUInt(7)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeBytes(stake.hash())
+        .writeUInt(0)
+        .toByteArray();
+  }
+
+  /**
+   * A transaction body spending {@code (txId, 0)} into one key-locked output of 1_000, fee 0, with
+   * {@code cert} when it is not null, and withdrawing 0 from {@code K}'s reward account when {@code
+   * withdraws}.
+   */
+  private static byte[] tx(byte[] txId, byte[] cert, boolean withdraws) {
+    CborWriter w =
+        new CborWriter()
+            .writeMapHeader(3 + (cert == null ? 0 : 1) + (withdraws ? 1 : 0))
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(txId)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeEncoded(keyTxOut(1_000))
+            .writeUInt(2)
+            .writeUInt(0);
+    if (cert != null) {
+      w.writeUInt(4).writeArrayHeader(1).writeEncoded(cert);
+    }
+    if (withdraws) {
+      byte[] account = new byte[29];
+      account[0] = (byte) 0xE0; // testnet key-hash reward account
+      System.arraycopy(KEY_HASH, 0, account, 1, 28);
+      w.writeUInt(5).writeMapHeader(1).writeBytes(account).writeUInt(0);
+    }
+    return w.toByteArray();
+  }
 
   private static List<ReorgCoordinator.ForkBlock> forkBlocks(Built... chunk) {
     return Arrays.stream(chunk).map(Built::forkBlock).toList();

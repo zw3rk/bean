@@ -39,6 +39,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.LongFunction;
+import java.util.function.LongUnaryOperator;
 
 /**
  * The Endorser Block closures a candidate branch certifies, as {@link AnchoredBranchLedger} needs
@@ -314,10 +315,16 @@ final class BranchClosures {
   }
 
   /**
-   * X20: {@link Forward#judgeable} of {@link #forward} alone, for the cut of a fetched chunk. Reads
-   * only whether each closure is held; decodes none.
+   * X20: {@link Forward#judgeable} of {@link #forward} alone, for the cut of a fetched chunk, which
+   * also ends after a first block whose held closure was announced in the epoch before that block
+   * ({@link #announcedInEpochBefore}): the judge takes that closure as a leg of its own, and the
+   * account, certificate and governance state the blocks after it are judged on exists only once
+   * that block is adopted. Reads only whether each closure is held; decodes none.
+   *
+   * @param epochOfSlot the judge's slot → epoch map; null: no closure is of another epoch
    */
-  int forwardJudgeable(LedgerPoint anchor, List<BlockValidator.BranchBlock> chunk) {
+  int forwardJudgeable(
+      LedgerPoint anchor, List<BlockValidator.BranchBlock> chunk, LongUnaryOperator epochOfSlot) {
     for (int i = 0; i < chunk.size(); i++) {
       BlockValidator.BranchBlock block = chunk.get(i);
       if (!certifiesOrUnknown(block.leios())) {
@@ -328,8 +335,25 @@ final class BranchClosures {
         notFolded(eb, block.slot(), i + 1 < chunk.size());
         return i + 1;
       }
+      if (i == 0 && announcedInEpochBefore(eb.announceSlot(), block.slot(), epochOfSlot)) {
+        return 1;
+      }
     }
     return chunk.size();
+  }
+
+  /**
+   * X20: whether the closure of an Endorser Block announced at {@code announceSlot} and certified
+   * by a block at {@code slot} lies in an earlier epoch than that block. It was voted on in its own
+   * epoch ({@code LeiosVoting.hs:436-477}) and is applied on the parent's state before the
+   * certifying block's fold crosses the epoch boundary ({@code Forker.hs:596-664}). Only the first
+   * block of a judged leg can certify one: a leg lies in one epoch, so every later block's parent,
+   * the announcer, is in the block's own epoch. False without a slot → epoch map.
+   */
+  static boolean announcedInEpochBefore(
+      long announceSlot, long slot, LongUnaryOperator epochOfSlot) {
+    return epochOfSlot != null
+        && epochOfSlot.applyAsLong(announceSlot) != epochOfSlot.applyAsLong(slot);
   }
 
   /** A Dijkstra block that certifies, or whose Leios header fields cannot be read. */

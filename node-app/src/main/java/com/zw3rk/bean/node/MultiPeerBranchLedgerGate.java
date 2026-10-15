@@ -489,7 +489,9 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
    * judged: by a direct caller that did not cut the chunk ({@link #judgeablePrefix(List)}; ENFORCE
    * then refuses, and counts it in those two counters as well), or after adoption by the MONITOR
    * worker. A chunk the executor or the settled stage cut at that block is not counted: its rest is
-   * judged next round. Exported on {@code /metrics}.
+   * judged next round. Exported on {@code /metrics}. A direct ENFORCE call refused because its
+   * first block certifies a closure of the epoch before is not counted here either: that closure is
+   * held.
    */
   public long closureHeldBackBranches() {
     return closureHeldBack.get();
@@ -517,7 +519,9 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
    * its adoption obtains, chiefly one that certifies a closure bean does not hold ({@link
    * BranchClosures#forward}). Owner ruling of 2026-10-14: the executor and the settled catch-up
    * stage adopt that leg, the adopting fold obtains the closure, and the rest is judged next round
-   * on the state it leaves; the live fold is never held. Without closures this is the slot cut.
+   * on the state it leaves; the live fold is never held. A first block that certifies a held
+   * closure announced in the epoch before it is such a leg too (see {@link
+   * BlockValidator#firstClosureAlone}). Without closures this is the slot cut.
    */
   @Override
   public int judgeablePrefix(List<ReorgCoordinator.ForkBlock> chunk) {
@@ -543,7 +547,14 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
           new BlockValidator.BranchBlock(
               fb.point().slot(), fb.point().hash(), null, BranchClosures.linkOf(view)));
     }
-    return Math.max(1, Math.min(leg, leios.forwardJudgeable(forwardAnchor(null, chunk), links)));
+    return Math.max(
+        1,
+        Math.min(
+            leg,
+            leios.forwardJudgeable(
+                forwardAnchor(null, chunk),
+                links,
+                validator == null ? null : validator.epochOfSlot())));
   }
 
   /**
@@ -591,6 +602,18 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
           + " hold, so the blocks after it cannot be judged before that block is adopted (judge the"
           + " chunk up to that block, adopt it, then judge the rest; a bounded fetch of the closure"
           + " was started)";
+
+  /**
+   * The verdict for a direct forward call whose first block certifies a closure announced in the
+   * epoch before it (see {@link BlockValidator#firstClosureAlone}): ENFORCE does not adopt blocks
+   * judged on a state that lacks that closure's account, certificate and governance effects.
+   */
+  private static final String CLOSURE_OF_EPOCH_BEFORE_DETAIL =
+      "the chunk's first block certifies an Endorser Block announced in the epoch before it, whose"
+          + " closure is applied before that block's fold crosses the epoch boundary, so the"
+          + " account, certificate and governance state the blocks after it are judged on exists"
+          + " only once that block is adopted (judge the first block alone, adopt it, then judge"
+          + " the rest)";
 
   /** Blocks the worker judged. A stale or dropped block is not included. */
   public long monitorJudged() {
@@ -932,6 +955,11 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
           }
           chunk = blocks.subList(0, forward.judgeable());
           noteClosureUnjudged(blocks.size() - chunk.size(), blocks.size());
+        } else if (mode == Mode.ENFORCE
+            && blocks.size() > 1
+            && use.firstClosureAlone(blocks, certified)) {
+          // The executor and the settled stage cut the chunk after that block as well.
+          return unavailableVerdict(CLOSURE_OF_EPOCH_BEFORE_DETAIL, async);
         }
       }
       judgement = use.judgeBranchFromLiveTip(chunk, certified, timing);
