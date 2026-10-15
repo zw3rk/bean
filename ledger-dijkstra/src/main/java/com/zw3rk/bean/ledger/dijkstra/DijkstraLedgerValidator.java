@@ -2359,9 +2359,10 @@ public final class DijkstraLedgerValidator {
    * DijkstraWitnessSet}) so the deferral reason is explicit:
    *
    * <ul>
-   *   <li>a {@code script_require_guard} native arm ({@code [6, credential]}) — a native guard
-   *       script whose {@code RequireGuard cred ∈ guards} satisfaction is not yet wired (the
-   *       body-guards obligation itself <em>is</em> validated via {@link #withGuards});
+   *   <li>a {@code script_require_guard} native arm ({@code [6, credential]}) — the Conway decoder
+   *       of the era types it (decoder version 12, T14) and its {@code RequireGuard cred ∈ guards}
+   *       is judged with the native scripts, so this arm is recognised here only beside another
+   *       construct that decoder refuses, in a malformed witness set;
    *   <li>a {@code guarding} redeemer (redeemer_tag 6) — a Plutus guard, deferred before {@link
    *       LeiosPrototype#W41} and judged from it ({@link #w41Witnesses});
    *   <li>PlutusV4 witness scripts (key 8, from {@link LeiosPrototype#W41}) — judged with it;
@@ -2389,7 +2390,8 @@ public final class DijkstraLedgerValidator {
   private static String deferralReason(byte[] rawWitnessSet, LeiosPrototype generation) {
     return switch (DijkstraWitnessSet.recognise(rawWitnessSet, generation)) {
       case SCRIPT_REQUIRE_GUARD ->
-          "script_require_guard native arm (guard-script satisfaction is deferred)";
+          "a construct the decoder refuses beside a script_require_guard native arm (the arm"
+              + " itself is typed and judged)";
       case GUARDING_REDEEMER -> "guarding redeemer (Plutus guard — phase-2/M5)";
       case PLUTUS_V4_SCRIPTS -> "Plutus V4 witness scripts, key 8 (Plutus V4 — phase-2/M5)";
       case NONE -> "unsupported witness-set construct";
