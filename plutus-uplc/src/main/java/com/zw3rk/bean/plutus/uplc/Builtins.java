@@ -608,12 +608,14 @@ public final class Builtins {
     var countBI = getInteger(args, 1, "sliceByteString");
     byte[] bs = getByteString(args, 2, "sliceByteString");
 
-    // Clamp in arbitrary precision and narrow only afterwards. Narrowing first with
-    // BigInteger.longValue() keeps only the low 64 bits, and the "start + count > length" guard then
-    // overflowed: 1 + (2^63-1) wraps to Long.MIN_VALUE, which is not greater than the length, so the
-    // clamp did not fire and new byte[(int) Long.MAX_VALUE] became new byte[-1]. The reference
-    // evaluator clamps in unbounded Integer, so crashing here flipped a script the network accepts
-    // into a failed redeemer. Same class as the readBit/writeBits index checks in BuiltinBitwise.
+    // X59: plutus takes the start and the count as Int under every semantics variant (plutus
+    // 1.68.0.0 PlutusCore/Default/Builtins.hs:1306-1320, 1.63.0.0 :1301-1315), and unlifting an Int
+    // fails outside a signed 64-bit integer (PlutusCore/Default/Universe.hs:553-574).
+    requireInt(startBI, "sliceByteString: start");
+    requireInt(countBI, "sliceByteString: count");
+    // Within that range the slice is BS.take count (BS.drop start bs). Clamp in arbitrary precision
+    // and narrow only afterwards: narrowing first, the "start + count > length" guard overflowed
+    // (1 + (2^63-1) wraps to Long.MIN_VALUE) and the result array got a negative size.
     BigInteger length = BigInteger.valueOf(bs.length);
     BigInteger start = startBI.max(BigInteger.ZERO);
     if (start.compareTo(length) >= 0) {
@@ -627,6 +629,18 @@ public final class Builtins {
     byte[] result = new byte[len];
     System.arraycopy(bs, from, result, 0, len);
     return new UplcAst.Const.ByteStringValue(result);
+  }
+
+  /**
+   * Unlift an {@code Int} argument: fail the evaluation when the integer does not fit a signed
+   * 64-bit integer, as plutus's {@code readKnownAsInteger} does ({@code
+   * PlutusCore/Default/Universe.hs:553-574} at 1.68.0.0 and 1.63.0.0).
+   */
+  private static void requireInt(BigInteger n, String what) {
+    if (n.bitLength() > 63) {
+      // The value is left out of the message: printing an integer of up to 2^262143 costs time.
+      throw new CekMachine.CekException(what + " does not fit in a 64-bit integer");
+    }
   }
 
   private static UplcAst.Const lengthOfByteString(List<UplcAst.Const> args) {

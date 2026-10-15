@@ -407,15 +407,16 @@ class BuiltinsTest {
   }
 
   /**
-   * A count that does not fit a signed long must clamp to the remaining bytes, exactly as {@link
-   * #sliceByteStringPastEnd()} does for a small over-long count.
+   * The largest count that fits a signed 64-bit integer must clamp to the remaining bytes, exactly
+   * as {@link #sliceByteStringPastEnd()} does for a small over-long count.
    *
    * <p>Narrowing the index arguments with {@code BigInteger.longValue()} kept only the low 64 bits,
    * and the {@code start + count > bs.length} guard then overflowed: {@code 1 + (2^63-1)} wraps to
    * {@code Long.MIN_VALUE}, which is not greater than the length, so the clamp did not fire and
    * {@code new byte[(int) Long.MAX_VALUE]} became {@code new byte[-1]}. The resulting
-   * NegativeArraySizeException fails the redeemer, while the reference evaluator clamps in unbounded
-   * Integer and the script succeeds — an accept/reject divergence from one builtin call.
+   * NegativeArraySizeException fails the redeemer, while the reference evaluator takes the count as
+   * an {@code Int} and runs {@code BS.take}, and the script succeeds — an accept/reject divergence
+   * from one builtin call.
    */
   @Test
   void sliceByteStringCountAboveSignedLongClampsInsteadOfCrashing() {
@@ -435,46 +436,54 @@ class BuiltinsTest {
     assertArrayEquals(expected, ((UplcAst.Const.ByteStringValue) result).bytes());
   }
 
-  /** A count at 2^64 must clamp too — the truncating narrow made it wrap to 0. */
+  /**
+   * A count at 2^64 fails: plutus takes the count as an {@code Int} under every variant (plutus
+   * 1.68.0.0 {@code PlutusCore/Default/Builtins.hs:1306-1320}), and unlifting an {@code Int}
+   * outside a signed 64-bit integer fails ({@code PlutusCore/Default/Universe.hs:553-574}). X59;
+   * the truncating narrow once made it wrap to 0.
+   */
   @Test
-  void sliceByteStringCountAtTwoToTheSixtyFourClamps() {
-    var result =
-        Builtins.evaluateBuiltin(
-            UplcAst.BuiltinFunction.SLICE_BYTESTRING,
-            List.of(
-                new UplcAst.Const.IntegerValue(BigInteger.ONE),
-                new UplcAst.Const.IntegerValue(BigInteger.TWO.pow(64)),
-                new UplcAst.Const.ByteStringValue(new byte[] {0x01, 0x02, 0x03})));
-    assertArrayEquals(new byte[] {0x02, 0x03}, ((UplcAst.Const.ByteStringValue) result).bytes());
+  void sliceByteStringCountAtTwoToTheSixtyFourFails() {
+    assertThrows(
+        CekMachine.CekException.class,
+        () ->
+            Builtins.evaluateBuiltin(
+                UplcAst.BuiltinFunction.SLICE_BYTESTRING,
+                List.of(
+                    new UplcAst.Const.IntegerValue(BigInteger.ONE),
+                    new UplcAst.Const.IntegerValue(BigInteger.TWO.pow(64)),
+                    new UplcAst.Const.ByteStringValue(new byte[] {0x01, 0x02, 0x03}))));
   }
 
   /**
-   * A start at or beyond the length yields the empty bytestring. At 2^64 the truncating narrow gave
-   * {@code longValue() == 0}, so the slice ran from offset 0 and returned the whole tail.
+   * A start at 2^64 fails, as the count does (X59). At 2^64 the truncating narrow once gave {@code
+   * longValue() == 0}, so the slice ran from offset 0 and returned the whole tail.
    */
   @Test
-  void sliceByteStringStartAtTwoToTheSixtyFourIsEmpty() {
-    var result =
-        Builtins.evaluateBuiltin(
-            UplcAst.BuiltinFunction.SLICE_BYTESTRING,
-            List.of(
-                new UplcAst.Const.IntegerValue(BigInteger.TWO.pow(64)),
-                new UplcAst.Const.IntegerValue(BigInteger.valueOf(5)),
-                new UplcAst.Const.ByteStringValue(new byte[] {0x01, 0x02, 0x03})));
-    assertArrayEquals(new byte[0], ((UplcAst.Const.ByteStringValue) result).bytes());
+  void sliceByteStringStartAtTwoToTheSixtyFourFails() {
+    assertThrows(
+        CekMachine.CekException.class,
+        () ->
+            Builtins.evaluateBuiltin(
+                UplcAst.BuiltinFunction.SLICE_BYTESTRING,
+                List.of(
+                    new UplcAst.Const.IntegerValue(BigInteger.TWO.pow(64)),
+                    new UplcAst.Const.IntegerValue(BigInteger.valueOf(5)),
+                    new UplcAst.Const.ByteStringValue(new byte[] {0x01, 0x02, 0x03}))));
   }
 
-  /** A negative count below -2^63 clamps to zero rather than wrapping positive. */
+  /** A negative count below -2^63 fails rather than wrapping positive (X59). */
   @Test
-  void sliceByteStringCountBelowSignedLongIsEmpty() {
-    var result =
-        Builtins.evaluateBuiltin(
-            UplcAst.BuiltinFunction.SLICE_BYTESTRING,
-            List.of(
-                new UplcAst.Const.IntegerValue(BigInteger.ZERO),
-                new UplcAst.Const.IntegerValue(BigInteger.TWO.pow(64).negate()),
-                new UplcAst.Const.ByteStringValue(new byte[] {0x01, 0x02, 0x03})));
-    assertArrayEquals(new byte[0], ((UplcAst.Const.ByteStringValue) result).bytes());
+  void sliceByteStringCountBelowSignedLongFails() {
+    assertThrows(
+        CekMachine.CekException.class,
+        () ->
+            Builtins.evaluateBuiltin(
+                UplcAst.BuiltinFunction.SLICE_BYTESTRING,
+                List.of(
+                    new UplcAst.Const.IntegerValue(BigInteger.ZERO),
+                    new UplcAst.Const.IntegerValue(BigInteger.TWO.pow(64).negate()),
+                    new UplcAst.Const.ByteStringValue(new byte[] {0x01, 0x02, 0x03}))));
   }
 
   @Test
