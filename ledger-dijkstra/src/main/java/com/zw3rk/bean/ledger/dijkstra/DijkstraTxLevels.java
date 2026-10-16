@@ -91,6 +91,11 @@ public final class DijkstraTxLevels implements TxLevelProjection {
     return fixed != null ? fixed : LeiosPrototype.active();
   }
 
+  @Override
+  public com.zw3rk.bean.ledger.conway.TxAdmissionSeam admissionSeam() {
+    return fixed == null ? DijkstraTxAdmission.INSTANCE : DijkstraTxAdmission.of(fixed);
+  }
+
   /** True exactly for a top-level {@code transaction_body} carrying {@code sub_transactions}. */
   @Override
   public boolean isHierarchy(byte[] rawBody) {

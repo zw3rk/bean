@@ -256,6 +256,20 @@ public final class Mempool {
      * ConwayTx#decodeTransaction(byte[], int)}.
      */
     public static Tx decode(byte[] txCbor, int protocolMajor) {
+      return decode(txCbor, protocolMajor, TxAdmissionSeam.active());
+    }
+
+    /**
+     * As {@link #decode(byte[], int)}, consulting {@code seam} first so a generation-gated
+     * admission seam can claim hierarchy, guard, or PlutusV4 transactions.
+     */
+    public static Tx decode(byte[] txCbor, int protocolMajor, TxAdmissionSeam seam) {
+      if (seam != null && protocolMajor >= DIJKSTRA_PROTOCOL_MAJOR) {
+        Optional<Tx> claimed = seam.decode(txCbor, protocolMajor);
+        if (claimed.isPresent()) {
+          return claimed.get();
+        }
+      }
       ConwayTx.DecodedTransaction d = ConwayTx.decodeTransaction(txCbor, protocolMajor);
       return new Tx(
           d.body(),
@@ -2726,7 +2740,7 @@ public final class Mempool {
       StrictWireValidation.enforceStandalone(standaloneTxCbor, strictWireEnforce && !dijkstra);
       // The redeemer-container rule is part of this decode, at the enacted major. From PV9 a
       // present container must be non-empty; at PV12 the list form is refused. Not a second walk.
-      tx = Tx.decode(standaloneTxCbor, effectiveProtocolMajor());
+      tx = Tx.decode(standaloneTxCbor, effectiveProtocolMajor(), activeTxAdmissionSeam());
     } catch (RuntimeException e) {
       return observed(
           standaloneTxCbor,
@@ -5608,6 +5622,21 @@ public final class Mempool {
     return effectiveProtocolMajor();
   }
 
+  private TxAdmissionSeam txAdmissionSeam;
+
+  /** Override the mempool admission seam on this instance (null falls back to {@link TxAdmissionSeam#active()}). */
+  public synchronized void setTxAdmissionSeam(TxAdmissionSeam seam) {
+    this.txAdmissionSeam = seam;
+  }
+
+  private TxAdmissionSeam activeTxAdmissionSeam() {
+    return txAdmissionSeam != null ? txAdmissionSeam : TxAdmissionSeam.active();
+  }
+
+  private boolean hasPlutus(Tx tx, Map<Transaction.Input, UtxoEntry> utxoView) {
+    return tx.witnessSet().hasPlutus() || activeTxAdmissionSeam().hasPlutus(tx, utxoView);
+  }
+
   private int effectiveProtocolMajor() {
     return dijkstraTip.getAsBoolean() ? DIJKSTRA_PROTOCOL_MAJOR : protocolMajor;
   }
@@ -5627,6 +5656,7 @@ public final class Mempool {
       return Optional.of(
           Reject.text("Plutus scripts/redeemers are not yet supported (phase-2 deferred to M5)"));
     }
+    TxAdmissionSeam seam = activeTxAdmissionSeam();
     // M-GOD2 (see admit): the second section commits the off-monitor verdict if its capture still
     // describes the state; the first section defers; every other caller evaluates here, as before.
     int major = effectiveProtocolMajor(); // the Dijkstra tip forces its major (captured too)
@@ -5640,10 +5670,11 @@ public final class Mempool {
       }
       phase2Reevaluations++;
     } else if (phase2DeferArmed) {
-      deferredPhase2 = Phase2Job.capture(tx, pparams, slotTime, major, scriptPlanEnforce, working);
+      deferredPhase2 =
+          Phase2Job.capture(tx, pparams, slotTime, major, scriptPlanEnforce, seam, working);
       return Optional.of(PHASE2_DEFERRED);
     }
-    return evaluatePhase2(tx, pparams, working, slotTime, major, scriptPlanEnforce);
+    return evaluatePhase2(tx, pparams, working, slotTime, major, scriptPlanEnforce, seam);
   }
 
   // ----- M-GOD2: phase-2 evaluation off the monitor -----
@@ -5695,9 +5726,7 @@ public final class Mempool {
     if (!phase2Enforce || base == null || pp == null) {
       return List.of();
     }
-    if (sequence.stream().noneMatch(tx -> tx.witnessSet().hasPlutus())) {
-      return List.of();
-    }
+    TxAdmissionSeam seam = activeTxAdmissionSeam();
     int major = effectiveProtocolMajor();
     OverlayUtxoMap view = new OverlayUtxoMap(base);
     for (Tx tx : replayed) {
@@ -5705,8 +5734,8 @@ public final class Mempool {
     }
     List<Phase2Job> jobs = new ArrayList<>();
     for (Tx tx : sequence) {
-      if (tx.witnessSet().hasPlutus()) {
-        jobs.add(Phase2Job.capture(tx, pp, st, major, scriptPlanEnforce, view));
+      if (hasPlutus(tx, view)) {
+        jobs.add(Phase2Job.capture(tx, pp, st, major, scriptPlanEnforce, seam, view));
       }
       applyDeltaTo(view, tx.transaction());
     }
@@ -5765,7 +5794,7 @@ public final class Mempool {
   }
 
   /** A deferred phase-2 evaluation: the candidate plus its {@link Phase2Capture}. */
-  private record Phase2Job(Tx tx, Phase2Capture capture) {
+  private record Phase2Job(Tx tx, Phase2Capture capture, TxAdmissionSeam seam) {
 
     /** Capture under the monitor. O(inputs) lookups; no evaluation. */
     static Phase2Job capture(
@@ -5774,6 +5803,7 @@ public final class Mempool {
         SlotTime slotTime,
         int protocolMajor,
         boolean scriptPlanEnforce,
+        TxAdmissionSeam seam,
         Map<Transaction.Input, UtxoEntry> working) {
       Transaction t = tx.transaction();
       Map<Transaction.Input, UtxoEntry> resolved = new HashMap<>();
@@ -5789,7 +5819,9 @@ public final class Mempool {
         }
       }
       return new Phase2Job(
-          tx, new Phase2Capture(pparams, slotTime, protocolMajor, scriptPlanEnforce, resolved));
+          tx,
+          new Phase2Capture(pparams, slotTime, protocolMajor, scriptPlanEnforce, resolved),
+          seam);
     }
 
     /**
@@ -5805,7 +5837,8 @@ public final class Mempool {
               view,
               capture.slotTime(),
               capture.protocolMajor(),
-              capture.scriptPlanEnforce());
+              capture.scriptPlanEnforce(),
+              seam);
       return view.stray ? null : new Phase2Verdict(tx.transaction().txId(), capture, reject);
     }
   }
@@ -5863,7 +5896,20 @@ public final class Mempool {
       Map<Transaction.Input, UtxoEntry> working,
       SlotTime slotTime,
       int protocolMajor,
-      boolean scriptPlanEnforce) {
+      boolean scriptPlanEnforce,
+      TxAdmissionSeam seam) {
+    if (seam != null && seam.claims(tx.rawBody(), tx.rawWitnessSet())) {
+      try {
+        TxAdmissionSeam.Phase2Outcome out =
+            seam.evaluatePhase2(tx, pparams, working, slotTime, protocolMajor);
+        if (out.valid()) {
+          return Optional.empty();
+        }
+        return Optional.of(new Reject(out.reason(), Optional.ofNullable(out.structured())));
+      } catch (RuntimeException e) {
+        return Optional.of(Reject.text("phase-2 evaluation error: " + e.getMessage()));
+      }
+    }
     // The plan is built apart from the evaluation, so that a phase-1 verdict evaluateScripts
     // raises (below) is known to be script collection's, not the plan's own; the plan's refusals
     // keep their text form here, as before.
@@ -5988,7 +6034,7 @@ public final class Mempool {
     // txs
     // remain unsupported (refused) as before. This is the mempool half of the M5 flip; the
     // block-follow path stays monitor-only until the zero-divergence soak (BlockValidator).
-    if (tx.witnessSet().hasPlutus()) {
+    if (hasPlutus(tx, working)) {
       AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE2); // WS74-B: default-off probe
       // LED-1 / C2 / POOL-02 (mempool DoS): enforce the cheap declared exec-units cap BEFORE
       // phase-2 CEK evaluation. Phase2Validator.evaluateScripts evaluates each redeemer within its
@@ -6047,6 +6093,32 @@ public final class Mempool {
           ? Optional.empty()
           : Optional.of(Reject.text("invalid vkey witness"));
     }
+    TxAdmissionSeam seam = activeTxAdmissionSeam();
+    if (seam.claims(tx.rawBody(), tx.rawWitnessSet())) {
+      TxAdmissionSeam.Phase1Outcome p1 =
+          seam.validatePhase1(
+              tx,
+              working,
+              pparams,
+              networkId,
+              effectiveSlot(),
+              rewardAccounts,
+              accountsPass,
+              certStatePass,
+              certStateRequired,
+              govStatePass,
+              govStateRequired,
+              poolVrfKeyHashSource,
+              true);
+      if (!p1.valid()) {
+        if (p1.exception() != null) {
+          registrationRefusals.note(p1.exception());
+        }
+        return Optional.of(new Reject(p1.reason(), Optional.ofNullable(p1.structured())));
+      }
+      applySeamValidatedDelta(tx.transaction());
+      return Optional.empty();
+    }
     try {
       // TX-4: the tx's validity interval must contain the current slot (the network's mempool
       // checks this against the wall-clock slot; otherwise we admit and diffuse
@@ -6088,6 +6160,23 @@ public final class Mempool {
       // Carry the structured Conway error (e.g. BadInputsUTxO) when present, so the N2C reject can
       // be a real HardForkApplyTxErr rather than a text string (#42(B)).
       return Optional.of(Reject.of(rejected));
+    }
+  }
+
+  private void applySeamValidatedDelta(Transaction tx) {
+    applyDeltaTo(working, tx);
+    if (drepPass != null) {
+      drepPass.applyValidated(tx);
+    }
+    if (validator != null) {
+      if (certStatePass != null) {
+        validator.replayCertificateEffects(tx);
+      } else {
+        validator.replayDRepDelegationEffects(tx);
+      }
+    }
+    if (govStatePass != null && validator != null) {
+      validator.replayGovernanceEffects(tx);
     }
   }
 
@@ -6159,6 +6248,9 @@ public final class Mempool {
    */
   private Optional<Reject> checkScriptIntegrityHash(Tx tx) {
     if (!scriptIntegrityEnforce || tx.rawBody() == null || tx.rawWitnessSet() == null) {
+      return Optional.empty();
+    }
+    if (activeTxAdmissionSeam().claims(tx.rawBody(), tx.rawWitnessSet())) {
       return Optional.empty();
     }
     Set<WitnessSet.PlutusScript.Language> languages =

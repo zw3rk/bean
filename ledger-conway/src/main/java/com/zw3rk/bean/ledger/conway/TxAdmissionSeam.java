@@ -1,0 +1,161 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+
+/**
+ * Era-neutral seam through which {@link Mempool} admits transactions whose wire body or witness set
+ * carries Dijkstra-era novelty (such as a {@code sub_transactions} hierarchy under body key 23, a
+ * {@code guards} credential or guarding redeemer under tag 6, or a {@code PlutusV4} witness script
+ * under key 8) without coupling {@code ledger-conway} to {@code ledger-dijkstra}.
+ *
+ * <p>Modelled after {@link TxLevelProjection}: {@link #CONWAY} is the inert default (claims
+ * nothing, leaving Conway, W35, and W36 mempool admission byte-for-byte unchanged), while {@code
+ * DijkstraTxAdmission} in {@code ledger-dijkstra} claims and judges W41 transactions with {@code
+ * DijkstraLedgerValidator} (phase 1) and {@code DijkstraPhase2} (phase 2) against the mempool's
+ * working UTxO, as the block path does.
+ */
+public interface TxAdmissionSeam {
+
+  /** Outcome of a seam-judged phase-1 validation pass. */
+  record Phase1Outcome(
+      boolean valid,
+      String reason,
+      ConwayApplyTxErr structured,
+      ValidationException exception) {
+
+    public static Phase1Outcome ok() {
+      return new Phase1Outcome(true, null, null, null);
+    }
+
+    public static Phase1Outcome rejected(ValidationException error) {
+      Objects.requireNonNull(error, "error");
+      return new Phase1Outcome(
+          false, error.getMessage(), error.structuredError().orElse(null), error);
+    }
+
+    public static Phase1Outcome rejected(String reason, ConwayApplyTxErr structured) {
+      return new Phase1Outcome(false, Objects.requireNonNull(reason, "reason"), structured, null);
+    }
+  }
+
+  /** Outcome of a seam-judged phase-2 script evaluation pass. */
+  record Phase2Outcome(boolean valid, String reason, ConwayApplyTxErr structured) {
+
+    public static Phase2Outcome ok() {
+      return new Phase2Outcome(true, null, null);
+    }
+
+    public static Phase2Outcome rejected(String reason, ConwayApplyTxErr structured) {
+      return new Phase2Outcome(false, Objects.requireNonNull(reason, "reason"), structured);
+    }
+  }
+
+  /**
+   * Whether this seam claims a transaction with the given raw body and raw witness-set CBOR bytes.
+   */
+  boolean claims(byte[] rawBody, byte[] rawWitnessSet);
+
+  /**
+   * Decode {@code standaloneTxCbor} when claimed by this seam under the active generation, or
+   * return {@link Optional#empty()} so {@link Mempool.Tx#decode} falls back to the ordinary Conway
+   * decoder.
+   */
+  Optional<Mempool.Tx> decode(byte[] standaloneTxCbor, int protocolMajor);
+
+  /**
+   * Whether {@code tx} carries or uses any Plutus script requiring phase-2 evaluation against
+   * {@code working}.
+   */
+  default boolean hasPlutus(Mempool.Tx tx, Map<Transaction.Input, UtxoEntry> working) {
+    return false;
+  }
+
+  /**
+   * Evaluate phase-2 scripts for a claimed transaction against {@code working}.
+   */
+  default Phase2Outcome evaluatePhase2(
+      Mempool.Tx tx,
+      ProtocolParams pparams,
+      Map<Transaction.Input, UtxoEntry> working,
+      SlotTime slotTime,
+      int protocolMajor) {
+    return Phase2Outcome.ok();
+  }
+
+  /**
+   * Validate phase-1 ledger rules for a claimed transaction against {@code working}.
+   */
+  default Phase1Outcome validatePhase1(
+      Mempool.Tx tx,
+      Map<Transaction.Input, UtxoEntry> working,
+      ProtocolParams pparams,
+      int networkId,
+      long slot,
+      RewardAccountView rewardAccounts,
+      RewardAccountView.Overlay accountsPass,
+      CertState certStatePass,
+      boolean certStateRequired,
+      GovState govStatePass,
+      boolean govStateRequired,
+      LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+      boolean phase2Valid) {
+    return Phase1Outcome.ok();
+  }
+
+  /** Inert Conway default: claims nothing and leaves Conway mempool admission unchanged. */
+  TxAdmissionSeam CONWAY =
+      new TxAdmissionSeam() {
+        @Override
+        public boolean claims(byte[] rawBody, byte[] rawWitnessSet) {
+          return false;
+        }
+
+        @Override
+        public Optional<Mempool.Tx> decode(byte[] standaloneTxCbor, int protocolMajor) {
+          return Optional.empty();
+        }
+      };
+
+  /** Install the process-wide mempool admission seam override. */
+  static void arm(TxAdmissionSeam seam) {
+    Holder.active = Objects.requireNonNull(seam, "seam");
+  }
+
+  /**
+   * Return the active admission seam: an explicitly armed override if set, otherwise the seam
+   * exposed by {@link TxLevelProjection#active()}.
+   */
+  static TxAdmissionSeam active() {
+    TxAdmissionSeam explicit = Holder.active;
+    return explicit != null ? explicit : TxLevelProjection.active().admissionSeam();
+  }
+
+  /** Reset the explicit override for test isolation. */
+  static void resetForTesting() {
+    Holder.active = null;
+  }
+}
+
+final class Holder {
+  static volatile TxAdmissionSeam active;
+
+  private Holder() {}
+}

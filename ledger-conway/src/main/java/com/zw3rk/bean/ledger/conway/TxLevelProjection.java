@@ -185,6 +185,15 @@ public interface TxLevelProjection {
   }
 
   /**
+   * The mempool admission seam paired with this level projection. Defaults to {@link
+   * TxAdmissionSeam#CONWAY}; the Dijkstra implementation returns a seam that admits W41 hierarchy,
+   * guard, and PlutusV4 transactions.
+   */
+  default TxAdmissionSeam admissionSeam() {
+    return TxAdmissionSeam.CONWAY;
+  }
+
+  /**
    * One level of a transaction.
    *
    * @param txId the canonical Blake2b-256 over <b>that level's own original body bytes</b> — for a
@@ -280,6 +289,7 @@ public interface TxLevelProjection {
    */
   static void resetForTesting() {
     Armed.REF.set(null);
+    TxAdmissionSeam.resetForTesting();
   }
 
   /**

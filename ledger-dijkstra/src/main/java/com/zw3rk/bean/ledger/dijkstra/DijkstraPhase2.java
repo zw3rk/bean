@@ -336,6 +336,25 @@ public final class DijkstraPhase2 {
   // ---- phase 2 ----------------------------------------------------------------------------------
 
   /**
+   * Whether {@code transaction} carries any Plutus witness script (V1 to V4) or, when {@code utxo}
+   * is supplied, uses any provided Plutus script (including reference scripts and sub-transaction
+   * scripts) at the top level.
+   */
+  public static boolean hasPlutus(
+      DijkstraTx.DecodedTransaction transaction, Map<Transaction.Input, UtxoEntry> utxo) {
+    DijkstraTransaction top = transaction.body();
+    requireW41(top.prototype());
+    Witnesses topWitnesses = Witnesses.of(transaction.rawWitnessSet(), top.prototype());
+    if (!topWitnesses.plutusScripts().isEmpty()) {
+      return true;
+    }
+    if (utxo == null) {
+      return false;
+    }
+    return !Batch.of(transaction, utxo).topUsed().isEmpty();
+  }
+
+  /**
    * Phase 2 of the top-level {@code transaction}: collect every Plutus script the top body uses
    * and, when nothing fails collection, run each. The sub-transactions provide scripts and feed a
    * top-level guard's {@code TopTxInfo}; their own scripts do not run.

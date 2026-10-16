@@ -1,0 +1,306 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.dijkstra.regression;
+
+import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.filled;
+import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.guards;
+import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.input;
+import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.keyHash;
+import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.keyHashCredential;
+import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.parentBody;
+import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.scriptCredential;
+import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.set;
+import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.signed;
+import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.subBody;
+import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.subTransactions;
+import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.transaction;
+import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.witnessSet;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.CostModels;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
+import com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.Field;
+import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
+import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.Map;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+/**
+ * J4 Part 1 regression: W41 mempool admission seam judges Dijkstra hierarchy (key 23), guard (tag
+ * 6), and PlutusV4 script (key 8) transactions with phase 1 ({@code DijkstraLedgerValidator}) and
+ * phase 2 ({@code DijkstraPhase2}) against the mempool's working UTxO under {@link
+ * LeiosPrototype#W41}, while leaving Conway, W35, and W36 mempool admission unchanged.
+ */
+final class Regression_j4_w41_mempool_admission_seam {
+
+  /**
+   * Upstream {@code purposeIsWellformedNoDatum SPlutusV4} ({@code Examples.hs:766-800} at {@code
+   * 505fa722}): checks {@code txInfoGuards !! ix == ScriptCredential sh} and {@code isJust
+   * txInfoSubTxIx == isNothing topTxInfo}, returning unit when the V4 guarding context is
+   * well-formed.
+   */
+  private static final WitnessSet.PlutusScript SUCCEEDING_V4_SCRIPT =
+      new WitnessSet.PlutusScript(
+          WitnessSet.PlutusScript.Language.V4,
+          HexFormat.of()
+              .parseHex(
+                  "5902700102009800aba3aba0aba1ab9cabd8488888c8a64dd6000c8a4006452003229375800d229001914800c8"
+                      + "a4cc03d2004001914800c8a40064526602a9003000c8a4cc05d2006001911919499b8748002400a44004991949"
+                      + "9b874800a401244004c99b874801a401244004c99b8748022401244004c99b874802a401244004c99b87480124"
+                      + "01244004c99b8748032401244004994800c004d9900491000a4465266ebccdd2a4004660466ea4dd7181100c25"
+                      + "eb824cdc4000a40013301f001375801732633021490103505436004994a132993300575a02d24a34a0c800d28d"
+                      + "282002933004200130220029250a510dd6801198009000cc07e4012440029bab00a400ca51660024003301f900"
+                      + "491000a6eac01900333200922001488c08e600240032001919baf30220020019bac00e40106640124400291499"
+                      + "80190009810800c9284c08e600240032001919baf00393758003220024dd600920080452003280098019810800"
+                      + "a50021111911801000991800800914800c88ca4c0180066600a00a005323302730080020013300500500218038"
+                      + "0152f5c0cc005d4cdd7180ec80148800532980091bab00191ba600191949811000e002002c009300175b237500"
+                      + "0329337109000000e00580080090014009375601a8008888c8c0040048a4006526008600d200322001488cc098"
+                      + "cdd84801c88008600e0046600a00a00323300400400152f5bded8c040042232230020013230010012290019499"
+                      + "baf3005004900191001246600800800324a2a501baa01200132633004491035054350049a930c8c004004888e4"
+                      + "006445266e1d2000005994c00401e003003401c66e040152002801a464c6600c92010350543700498931"));
+
+  /** Upstream {@code alwaysFailsNoDatum SPlutusV4} ({@code Examples.hs:243-261}). */
+  private static final WitnessSet.PlutusScript FAILING_V4_SCRIPT =
+      new WitnessSet.PlutusScript(
+          WitnessSet.PlutusScript.Language.V4,
+          HexFormat.of()
+              .parseHex(
+                  "584c0102009800aba1ab9cabd84888a64cc00920043758003223293370e90014800c880094a19900191000a45"
+                      + "32601200328009805000a50024928d280375400499319801a49035054350049a931"));
+
+  private static final byte[] COLLATERAL_IN = filled(32, 0xD4);
+  private static final byte[] OTHER_KEY_HASH = filled(28, 0x55);
+
+  @AfterEach
+  void resetSeam() {
+    TxLevelProjection.resetForTesting();
+  }
+
+  @Test
+  void w41MempoolAdmitsValidHierarchyAndRejectsPhase1Failure() {
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+
+    byte[] subRawBody = subBody(guards(keyHashCredential()));
+    byte[] subTx = signed(subRawBody);
+    byte[] parentRawBody = parentBody(subTransactions(subTx));
+    byte[] validHierarchyTx = signed(parentRawBody);
+
+    Mempool mempool = newMempool();
+    Mempool.Result added = mempool.admit(validHierarchyTx);
+    assertInstanceOf(Mempool.Accepted.class, added, () -> "Expected Accepted but got: " + added);
+    assertEquals(1, mempool.size());
+
+    // A hierarchy whose sub-transaction requires a guard key hash that has not signed the
+    // sub-transaction must be rejected by DijkstraLedgerValidator in phase 1.
+    byte[] otherKeyCred =
+        new CborWriter().writeArrayHeader(2).writeUInt(0).writeBytes(OTHER_KEY_HASH).toByteArray();
+    byte[] badSubRawBody = subBody(guards(otherKeyCred));
+    byte[] badSubTx = signed(badSubRawBody);
+    byte[] badParentRawBody = parentBody(subTransactions(badSubTx));
+    byte[] invalidHierarchyTx = signed(badParentRawBody);
+
+    Mempool secondMempool = newMempool();
+    Mempool.Result rejected = secondMempool.admit(invalidHierarchyTx);
+    assertInstanceOf(Mempool.Rejected.class, rejected);
+    assertEquals(0, secondMempool.size());
+  }
+
+  @Test
+  void w41MempoolJudgesGuardTag6AndPlutusV4Key8InPhase2() {
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+
+    byte[] succeedingTx =
+        plutusV4GuardedTx(
+            SUCCEEDING_V4_SCRIPT, /* tag6Redeemer= */ true, 14_000_000L, 10_000_000_000L);
+    Mempool mempool = newMempool();
+    Mempool.Result added = mempool.admit(succeedingTx);
+    assertInstanceOf(Mempool.Accepted.class, added, () -> "Expected Accepted but got: " + added);
+
+    // Same shape and valid phase-1 witnesses, but the V4 script fails in phase 2.
+    byte[] failingScriptTx =
+        plutusV4GuardedTx(
+            FAILING_V4_SCRIPT, /* tag6Redeemer= */ true, 14_000_000L, 10_000_000_000L);
+    Mempool failingMempool = newMempool();
+    Mempool.Result rejectedFailing = failingMempool.admit(failingScriptTx);
+    assertInstanceOf(Mempool.Rejected.class, rejectedFailing);
+
+    // Succeeding script, but zero execution units in its tag-6 redeemer -> rejected by phase 2.
+    byte[] zeroBudgetTx = plutusV4GuardedTx(SUCCEEDING_V4_SCRIPT, /* tag6Redeemer= */ true, 0L, 0L);
+    Mempool zeroBudgetMempool = newMempool();
+    Mempool.Result rejectedBudget = zeroBudgetMempool.admit(zeroBudgetTx);
+    assertInstanceOf(Mempool.Rejected.class, rejectedBudget);
+
+    // Missing the required tag-6 guarding redeemer -> rejected.
+    byte[] missingRedeemerTx =
+        plutusV4GuardedTx(
+            SUCCEEDING_V4_SCRIPT, /* tag6Redeemer= */ false, 14_000_000L, 10_000_000_000L);
+    Mempool missingRedeemerMempool = newMempool();
+    Mempool.Result rejectedMissing = missingRedeemerMempool.admit(missingRedeemerTx);
+    assertInstanceOf(Mempool.Rejected.class, rejectedMissing);
+  }
+
+  @Test
+  void conwayW35AndW36MempoolAdmissionRemainsUnchanged() {
+    byte[] subRawBody = subBody(guards(keyHashCredential()));
+    byte[] subTx = signed(subRawBody);
+    byte[] parentRawBody = parentBody(subTransactions(subTx));
+    byte[] w41HierarchyTx = signed(parentRawBody);
+    byte[] w41GuardV4Tx =
+        plutusV4GuardedTx(
+            SUCCEEDING_V4_SCRIPT, /* tag6Redeemer= */ true, 14_000_000L, 10_000_000_000L);
+
+    byte[] plainBody = parentBody();
+    byte[] plainConwayTx = signed(plainBody);
+
+    // Default Conway posture: plain Conway tx is admitted; W41 hierarchy and V4/guard tx are
+    // rejected.
+    TxLevelProjection.resetForTesting();
+    assertInstanceOf(Mempool.Accepted.class, newMempool().admit(plainConwayTx));
+    assertInstanceOf(Mempool.Rejected.class, newMempool().admit(w41HierarchyTx));
+    assertInstanceOf(Mempool.Rejected.class, newMempool().admit(w41GuardV4Tx));
+
+    // W35 posture: plain Conway tx is admitted; W41 hierarchy and V4/guard tx are rejected.
+    TxLevelProjection.resetForTesting();
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W35));
+    assertInstanceOf(Mempool.Accepted.class, newMempool().admit(plainConwayTx));
+    assertInstanceOf(Mempool.Rejected.class, newMempool().admit(w41HierarchyTx));
+    assertInstanceOf(Mempool.Rejected.class, newMempool().admit(w41GuardV4Tx));
+
+    // W36 posture: plain Conway tx is admitted; W41 hierarchy and V4/guard tx are rejected.
+    TxLevelProjection.resetForTesting();
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W36));
+    assertInstanceOf(Mempool.Accepted.class, newMempool().admit(plainConwayTx));
+    assertInstanceOf(Mempool.Rejected.class, newMempool().admit(w41HierarchyTx));
+    assertInstanceOf(Mempool.Rejected.class, newMempool().admit(w41GuardV4Tx));
+
+    // W41 posture: both plain Conway tx and W41 hierarchy tx are admitted on a Dijkstra tip.
+    TxLevelProjection.resetForTesting();
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+    Mempool w41PlainPool = newMempool();
+    Mempool.Result w41Plain = w41PlainPool.admit(plainConwayTx);
+    assertInstanceOf(Mempool.Accepted.class, w41Plain);
+    assertTrue(
+        Arrays.equals(
+            w41PlainPool.snapshot().get(0).transaction().txId(), Blake2b.hash256(plainBody)));
+    assertInstanceOf(Mempool.Accepted.class, newMempool().admit(w41HierarchyTx));
+  }
+
+  @Test
+  void conwayTipMempoolDoesNotAdmitW41ShapesWhenW41SeamIsArmed() {
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+
+    byte[] subRawBody = subBody(guards(keyHashCredential()));
+    byte[] subTx = signed(subRawBody);
+    byte[] parentRawBody = parentBody(subTransactions(subTx));
+    byte[] w41HierarchyTx = signed(parentRawBody);
+    byte[] w41GuardV4Tx =
+        plutusV4GuardedTx(
+            SUCCEEDING_V4_SCRIPT, /* tag6Redeemer= */ true, 14_000_000L, 10_000_000_000L);
+    byte[] plainBody = parentBody();
+    byte[] plainConwayTx = signed(plainBody);
+
+    // Conway tip (dijkstraTip = false, protocolMajor = 10): even with W41 armed in-process, the
+    // mempool must remain in Conway posture and reject W41-only transactions while admitting
+    // Conway transactions.
+    Mempool conwayTipMempool =
+        new Mempool(utxoWithCollateral(), pparamsWithV4CostModel(), -1, 1_000_000L);
+    conwayTipMempool.setProtocolMajor(10);
+    assertTrue(conwayTipMempool.admissionGeneration().isEmpty());
+    assertInstanceOf(Mempool.Rejected.class, conwayTipMempool.admit(w41HierarchyTx));
+    assertInstanceOf(Mempool.Rejected.class, conwayTipMempool.admit(w41GuardV4Tx));
+    assertInstanceOf(Mempool.Accepted.class, conwayTipMempool.admit(plainConwayTx));
+  }
+
+  private static Mempool newMempool() {
+    Mempool mempool = new Mempool(utxoWithCollateral(), pparamsWithV4CostModel(), -1, 1_000_000L);
+    mempool.setDijkstraTip(() -> true);
+    return mempool;
+  }
+
+  private static ProtocolParams pparamsWithV4CostModel() {
+    long[] v3 =
+        CostModelFromFlat.flatten(
+            PlutusLanguage.PLUTUS_V3, CostModelFromFlat.CostModelTemplate.VARIANT_E);
+    Map<Integer, long[]> models = new HashMap<>();
+    models.put(CostModels.PLUTUS_V3, v3);
+    models.put(CostModels.PLUTUS_V4, v3.clone());
+    return new ProtocolParams(
+        0, 0, 0, 0, 0, 0, Ratio.ZERO, 0, 0, 0, 0, 0, 0, new CostModels(models));
+  }
+
+  private static Map<Transaction.Input, UtxoEntry> utxoWithCollateral() {
+    Map<Transaction.Input, UtxoEntry> utxo = HierarchyWire.utxo();
+    Credential payment = Credential.keyHash(keyHash());
+    utxo.put(
+        new Transaction.Input(COLLATERAL_IN, 0),
+        new UtxoEntry(2_000_000L, payment, MultiAsset.EMPTY));
+    return utxo;
+  }
+
+  private static byte[] plutusV4GuardedTx(
+      WitnessSet.PlutusScript script, boolean tag6Redeemer, long mem, long steps) {
+    Field collateral = new Field(13, set(input(COLLATERAL_IN)));
+    byte[] rawBody = parentBody(guards(scriptCredential(script.scriptHash())), collateral);
+    Field v4Witness =
+        new Field(
+            8,
+            new CborWriter()
+                .writeTag(258)
+                .writeArrayHeader(1)
+                .writeBytes(script.cbor())
+                .toByteArray());
+    byte[] rawWitness =
+        tag6Redeemer
+            ? witnessSet(rawBody, guardingRedeemer(mem, steps), v4Witness)
+            : witnessSet(rawBody, v4Witness);
+    return transaction(rawBody, rawWitness, null);
+  }
+
+  private static Field guardingRedeemer(long mem, long steps) {
+    return new Field(
+        5,
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(6)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(mem)
+            .writeUInt(steps)
+            .toByteArray());
+  }
+}
