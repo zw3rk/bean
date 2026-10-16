@@ -60,8 +60,7 @@ final class LedgerIndexingProjectionTest {
   private static final byte[] DATUM_HASH = filled(32, 0x72);
   private static final byte[] NATIVE_SCRIPT =
       new CborWriter().writeArrayHeader(2).writeUInt(0).writeBytes(NATIVE_KEY).toByteArray();
-  private static final BigInteger LARGE_MINT =
-      BigInteger.ONE.shiftLeft(63).add(BigInteger.valueOf(19));
+  private static final BigInteger LARGE_MINT = BigInteger.valueOf(Long.MAX_VALUE);
 
   @Test
   void validEffectsUseLedgerInputOrderAndPreserveEveryArtifactAndScriptLanguage() {

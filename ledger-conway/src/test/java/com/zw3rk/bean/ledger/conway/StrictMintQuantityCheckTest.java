@@ -72,11 +72,10 @@ final class StrictMintQuantityCheckTest {
     // 2^63 == 0x8000000000000000, one past Int64.MAX. Node's decodeIntegerBounded64 rejects it.
     byte[] body = mintBody("1b 8000000000000000");
 
-    // The lenient production decoder ACCEPTS it (readBigInteger over the unsigned range) — this is
-    // the divergence: bean would admit/diffuse a transaction the network drops at deserialization.
-    assertDoesNotThrow(
+    assertThrows(
+        CborException.class,
         () -> ConwayTx.decodeBody(body, false),
-        "the lenient decoder accepts the out-of-Int64 mint (the gap under monitor)");
+        "Z-MINTDOM: production decoder enforces the signed Int64 domain on mint amounts");
 
     // The strict monitor fires — a would-be reject, recorded (never enforced) by the harness.
     assertThrows(CborException.class, () -> StrictMintQuantityCheck.inspect(body));
@@ -86,7 +85,7 @@ final class StrictMintQuantityCheckTest {
   void firesOnMintAmountBelowInt64Min() {
     // major-1 with argument 2^63 == -(2^63 + 1), one below Int64.MIN. Node rejects it.
     byte[] body = mintBody("3b 8000000000000000");
-    assertDoesNotThrow(() -> ConwayTx.decodeBody(body, false));
+    assertThrows(CborException.class, () -> ConwayTx.decodeBody(body, false));
     assertThrows(CborException.class, () -> StrictMintQuantityCheck.inspect(body));
   }
 
@@ -130,7 +129,7 @@ final class StrictMintQuantityCheckTest {
                 + "09 a1 581c 11111111111111111111111111111111111111111111111111111111"
                 + "      a2 4141 01" //            asset "A" => +1        (valid)
                 + "         4142 1b8000000000000000"); // asset "B" => 2^63 (out of domain)
-    assertDoesNotThrow(() -> ConwayTx.decodeBody(body, false));
+    assertThrows(CborException.class, () -> ConwayTx.decodeBody(body, false));
     assertThrows(CborException.class, () -> StrictMintQuantityCheck.inspect(body));
   }
 }

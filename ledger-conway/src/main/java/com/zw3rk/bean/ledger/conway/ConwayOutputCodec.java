@@ -566,9 +566,17 @@ final class ConwayOutputCodec {
     return quantities.isEmpty() ? MultiAsset.EMPTY : new MultiAsset(quantities);
   }
 
-  /** Enforce the CDDL amount domain: mint amounts are non-zero, output amounts are ≥ 1 (M-6). */
+  private static final BigInteger MIN_INT64 = BigInteger.valueOf(Long.MIN_VALUE);
+  private static final BigInteger MAX_INT64 = BigInteger.valueOf(Long.MAX_VALUE);
+
+  /**
+   * Enforce the CDDL amount domain: mint amounts are nonZeroInt64, output amounts are ≥ 1 (M-6).
+   */
   private static void requireAmountDomain(BigInteger amount, boolean mint, boolean preConway) {
     if (mint) {
+      if (amount.compareTo(MIN_INT64) < 0 || amount.compareTo(MAX_INT64) > 0) {
+        throw new CborException("mint amount outside signed Int64 range: " + amount);
+      }
       if (!preConway && amount.signum() == 0) {
         throw new IllegalStateException("mint amount must be non-zero (nonZeroInt64)");
       }
