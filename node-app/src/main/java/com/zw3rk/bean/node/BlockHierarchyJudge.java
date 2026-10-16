@@ -64,9 +64,10 @@ import java.util.Optional;
  * leaves exactly the outputs, under each level's own id, that the folds create, and one that
  * projection will not fold is judged but not applied, as the folds do not apply it ({@link
  * #judge}). The transactions judged here are the raw-parts transactions that projection claims
- * ({@link TxLevelProjection#claimsRawParts}): every hierarchy, and from rc-2026w41 on a
+ * ({@link TxLevelProjection#judgesRawParts}): every hierarchy, and from rc-2026w41 on a
  * single-level transaction whose only Dijkstra novelty is its witness set (a guarding redeemer, or
- * Plutus V4 witness scripts), which is one level. It is an ordinary transaction of the era
+ * Plutus V4 witness scripts), which is one level. A W36 guarding redeemer is folded and not judged
+ * here. It is an ordinary transaction of the era
  * (cardano-ledger pin {@code a8202cd7f3} {@code Dijkstra/Rules/Bbody.hs:358-366} runs LEDGERS over
  * every transaction; {@code 1.22.1.0} {@code :342-345}), so it is judged by the same rules.
  *
@@ -153,12 +154,14 @@ final class BlockHierarchyJudge {
   }
 
   /**
-   * Whether {@code bt} is judged here: kept as raw parts and claimed by {@code levels} ({@link
-   * TxLevelProjection#claimsRawParts}), a hierarchy or, from rc-2026w41 on, a single-level
-   * transaction whose only novelty is its witness set.
+   * Whether {@code bt} is judged here: kept as raw parts and judged by {@code levels} ({@link
+   * TxLevelProjection#judgesRawParts}), a hierarchy or, from rc-2026w41 on, a single-level
+   * transaction whose only novelty is its witness set. The fold's wider {@link
+   * TxLevelProjection#claimsRawParts} is not this question: a W36 guarding redeemer is applied and
+   * not judged.
    */
   static boolean isHierarchy(ConwayBlockBody.BlockTransaction bt, TxLevelProjection levels) {
-    return !bt.decoded() && levels.claimsRawParts(bt.bodyBytes(), bt.witnessBytes());
+    return !bt.decoded() && levels.judgesRawParts(bt.bodyBytes(), bt.witnessBytes());
   }
 
   /** Whether any transaction of {@code bodies} is judged here ({@link #isHierarchy}). */

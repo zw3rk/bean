@@ -122,6 +122,19 @@ public interface TxLevelProjection {
   }
 
   /**
+   * Whether the block-path phase-1 judge decides a raw-parts transaction. Defaults to {@link
+   * #claimsRawParts}. The Dijkstra projection splits the two: from prototype-2026w36 the fold
+   * claims a guarding redeemer so an adopted body is applied, and the judge still skips it until
+   * rc-2026w41, because typing that redeemer is deferred and a phase-1 refusal would reject a block
+   * the chain already adopted.
+   *
+   * <p>Cheap and total, and it never throws.
+   */
+  default boolean judgesRawParts(byte[] rawBody, byte[] rawWitnessSet) {
+    return claimsRawParts(rawBody, rawWitnessSet);
+  }
+
+  /**
    * The fold-ordered levels of {@code rawBody}: <b>sub levels first, in wire order, then the
    * parent</b>. Never empty. A body with no sub-transactions projects to exactly one level —
    * itself, {@link TxLevel#feeBearing} {@code true}.

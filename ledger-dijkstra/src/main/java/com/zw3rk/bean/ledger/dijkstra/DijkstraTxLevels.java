@@ -40,8 +40,9 @@ import java.util.OptionalLong;
  * key stays on the Conway path. {@link #foldsAsLevels} is the routing question: key 23, or a
  * single-level body carrying key 24, 25, 26 or 27. Those keys are absent from every Conway body,
  * so sending them through this decoder does not re-judge history. {@link #claimsRawParts} claims
- * every such body, and from rc-2026w41 on also a single-level transaction the Conway decoder
- * already refused whose only novelty is a guarding redeemer or Plutus V4 witness scripts.
+ * every such body, and also a single-level transaction the Conway decoder already refused whose
+ * only novelty is a guarding redeemer (from prototype-2026w36) or Plutus V4 witness scripts (from
+ * rc-2026w41). {@link #judgesRawParts} keeps the witness novelty on the W41 judge.
  *
  * <p><b>The generation.</b> {@link #INSTANCE} decodes under this process's armed {@code
  * LeiosPrototype} ({@link LeiosPrototype#active()}), read at every call: it is the instance the
@@ -109,28 +110,58 @@ public final class DijkstraTxLevels implements TxLevelProjection {
 
   /**
    * A body {@link #foldsAsLevels} routes (keys 23 to 27), or a single-level transaction whose only
-   * Dijkstra novelty is in its witness set, beside a body of Conway's keys alone (0 to 22). From
-   * {@link LeiosPrototype#W36} that novelty is a guarding redeemer ({@code redeemer_tag} 6). From
-   * {@link LeiosPrototype#W41} it is also Plutus V4 witness scripts (key 8). Such a transaction is
-   * applied as any other: BBODY runs LEDGERS over every transaction (cardano-ledger pin {@code
-   * a8202cd7f3} {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Bbody.hs:358-366};
-   * {@code cardano-ledger-conway-1.22.1.0} {@code :342-345}), and its UTXO spends the inputs and
-   * creates the outputs, or takes the collateral ({@code Dijkstra/Rules/Utxo.hs:456-457}; relays
-   * {@code :284-285}). Typing tag 6 as {@code GUARD} stays W41 (the 2026-10-14 ruling: no W36
-   * script can validly guard). Claiming the raw parts from W36 is what folds the body the live
-   * chain already adopted, instead of leaving a permanent σ hole. A body with a Dijkstra-only key
-   * (23 to 27) is claimed by {@link #foldsAsLevels} above, not by this witness rule.
+   * Dijkstra novelty is in its witness set, beside a body of Conway's keys alone (0 to 22) and a
+   * witness set of keys this generation reads. From {@link LeiosPrototype#W36} that novelty is a
+   * guarding redeemer ({@code redeemer_tag} 6). From {@link LeiosPrototype#W41} it is also Plutus
+   * V4 witness scripts (key 8). Such a transaction is applied as any other: BBODY runs LEDGERS over
+   * every transaction (cardano-ledger pin {@code a8202cd7f3} {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Bbody.hs:358-366}; {@code
+   * cardano-ledger-conway-1.22.1.0} {@code :342-345}), and its UTXO spends the inputs and creates
+   * the outputs, or takes the collateral ({@code Dijkstra/Rules/Utxo.hs:456-457}; relays {@code
+   * :284-285}). Typing tag 6 as {@code GUARD} stays W41 (the 2026-10-14 ruling: no W36 script can
+   * validly guard), and {@link #judgesRawParts} keeps phase 1 on that ruling. Claiming the raw
+   * parts from W36 is what folds the body the live chain already adopted, instead of leaving a
+   * permanent σ hole. A witness key this generation does not read (key 8 before W41, or any key
+   * past that) is not claimed: tag 6 must not hide it. A body with a Dijkstra-only key (23 to 27)
+   * is claimed by {@link #foldsAsLevels} above, not by this witness rule.
    */
   @Override
   public boolean claimsRawParts(byte[] rawBody, byte[] rawWitnessSet) {
     if (foldsAsLevels(rawBody)) {
       return true;
     }
+    return witnessNoveltyClaim(rawBody, rawWitnessSet, LeiosPrototype.W36);
+  }
+
+  /**
+   * Phase 1 judges a body {@link #foldsAsLevels} routes, and from {@link LeiosPrototype#W41} the
+   * same witness novelty {@link #claimsRawParts} folds. Before W41 a guarding redeemer is folded
+   * and not judged: {@code requireTypedWitnessSet} still defers the untyped guard, and reporting
+   * that deferral would refuse a block the chain already adopted.
+   */
+  @Override
+  public boolean judgesRawParts(byte[] rawBody, byte[] rawWitnessSet) {
+    if (foldsAsLevels(rawBody)) {
+      return true;
+    }
+    return witnessNoveltyClaim(rawBody, rawWitnessSet, LeiosPrototype.W41);
+  }
+
+  /**
+   * The witness-novelty arm of {@link #claimsRawParts} and {@link #judgesRawParts}, from {@code
+   * earliest}. False unless the body is Conway's keys alone and every witness-set key is one this
+   * generation reads.
+   */
+  private boolean witnessNoveltyClaim(
+      byte[] rawBody, byte[] rawWitnessSet, LeiosPrototype earliest) {
     LeiosPrototype generation = generation();
-    // Tag 6 is recognised in every generation. W36 must claim it: magic-164 adopted one such
-    // transaction, and dropping it quarantines forging. Key 8 stays unrecognised before W41, so
-    // this gate does not start folding Plutus V4 scripts early.
-    if (rawWitnessSet == null || !generation.atLeast(LeiosPrototype.W36)) {
+    // Tag 6 is recognised in every generation. The fold claims it from W36: magic-164 adopted one
+    // such transaction, and dropping it quarantines forging. The judge claims it only from W41.
+    // Key 8 stays unrecognised before W41, so neither gate folds Plutus V4 scripts early, and a
+    // witness that also carries a key this generation does not read is not claimed at all.
+    if (rawWitnessSet == null
+        || !generation.atLeast(earliest)
+        || !witnessKeysThisGenerationReads(rawWitnessSet, generation)) {
       return false;
     }
     DijkstraWitnessSet.Novelty novelty = DijkstraWitnessSet.recognise(rawWitnessSet, generation);
@@ -141,6 +172,15 @@ public final class DijkstraTxLevels implements TxLevelProjection {
 
   /** The largest {@code transaction_body} key the Conway decoder reads (key 22, the donation). */
   private static final long LAST_CONWAY_BODY_KEY = 22;
+
+  /**
+   * The largest {@code transaction_witness_set} key the Conway decoder reads (key 7, Plutus V3).
+   * Key 8 is Plutus V4 and is readable only from {@link LeiosPrototype#W41}.
+   */
+  private static final long LAST_CONWAY_WITNESS_KEY = 7;
+
+  /** Witness-set key 8, {@code plutus_v4_script}, readable from {@link LeiosPrototype#W41}. */
+  private static final long PLUTUS_V4_WITNESS_KEY = 8;
 
   /** Whether every top-level key of {@code rawBody} is a Conway one; false when it is no map. */
   private static boolean conwayBodyKeysOnly(byte[] rawBody) {
@@ -159,6 +199,33 @@ public final class DijkstraTxLevels implements TxLevelProjection {
       }
       return true;
     } catch (RuntimeException notAWellFormedBody) {
+      return false;
+    }
+  }
+
+  /**
+   * Whether every top-level key of {@code rawWitnessSet} is one {@code generation} reads. Conway's
+   * keys are 0 to 7. Key 8 is readable from W41. Any other key, or a witness set that is not a map,
+   * is not claimed: {@link DijkstraWitnessSet#recognise} returns on the first tag-6 redeemer and
+   * would otherwise hide the unread key.
+   */
+  private static boolean witnessKeysThisGenerationReads(
+      byte[] rawWitnessSet, LeiosPrototype generation) {
+    long last =
+        generation.atLeast(LeiosPrototype.W41) ? PLUTUS_V4_WITNESS_KEY : LAST_CONWAY_WITNESS_KEY;
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(rawWitnessSet));
+      long n = r.readMapHeader();
+      boolean indef = n < 0;
+      for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+        long key = r.readUInt();
+        if (key < 0 || key > last) {
+          return false;
+        }
+        r.skipValue();
+      }
+      return true;
+    } catch (RuntimeException notAWellFormedWitness) {
       return false;
     }
   }

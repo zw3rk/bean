@@ -137,9 +137,34 @@ final class Regression_j4_w41_single_level_witness_novelty_is_claimed {
         DijkstraTxLevels.of(LeiosPrototype.W36).claimsRawParts(body, wits),
         "W36 folds a tag-6 body");
     assertFalse(DijkstraTxLevels.INSTANCE.claimsRawParts(body, wits), "the armed one (unarmed)");
+    assertFalse(
+        DijkstraTxLevels.of(LeiosPrototype.W36).judgesRawParts(body, wits),
+        "W36 folds the guard and does not judge it");
+    assertTrue(
+        DijkstraTxLevels.of(LeiosPrototype.W41).judgesRawParts(body, wits), "W41 judges tag 6");
     byte[] sub = subBody();
     byte[] hierarchy = parentBody(subTransactions(transaction(sub, witnessSet(sub), null)));
     assertTrue(DijkstraTxLevels.of(LeiosPrototype.W36).claimsRawParts(hierarchy, null));
+  }
+
+  /**
+   * (+) Tag 6 does not hide a witness key this generation does not read. Key 8 before W41, and any
+   * key past 8, stay unclaimed, so the σ census still counts them.
+   */
+  @Test
+  void aGuardingRedeemerDoesNotHideAnUnreadWitnessKey() {
+    byte[] body = guardedBody();
+    byte[] key8 = witnessSet(body, guardingRedeemer(), plutusV4Witness());
+    byte[] unknown =
+        witnessSet(
+            body,
+            guardingRedeemer(),
+            new Field(99, new CborWriter().writeUInt(0).toByteArray()));
+    TxLevelProjection w36 = DijkstraTxLevels.of(LeiosPrototype.W36);
+    assertFalse(w36.claimsRawParts(body, key8), "W36 key 8");
+    assertFalse(w36.claimsRawParts(body, unknown), "W36 key 99");
+    assertFalse(W41.claimsRawParts(body, unknown), "W41 key 99");
+    assertTrue(W41.claimsRawParts(body, key8), "W41 reads key 8");
   }
 
   /** (+) W41 with no witness novelty is not claimed. A Dijkstra-only body key is, and is one level. */

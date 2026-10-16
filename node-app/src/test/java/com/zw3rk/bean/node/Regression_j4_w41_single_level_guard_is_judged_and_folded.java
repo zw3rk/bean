@@ -57,7 +57,9 @@ import org.junit.jupiter.api.Test;
  * 1 on the block path and folded by the σ, UTxO and collateral-fee folds, like any other
  * transaction of the era. The Conway decoder keeps it as raw parts, and before this every one of
  * those paths skipped it: phase 1 judged nothing, the folds applied nothing, and the σ-fold census
- * counted a drop that kept forging vetoed. Under the w36 line nothing changes.
+ * counted a drop that kept forging vetoed. Under the w36 line phase 1 still skips the untyped
+ * guard. The σ and UTxO folds apply the body: magic-164 adopted one such transaction, and dropping
+ * it quarantines forging. The guard script is not typed and not executed.
  *
  * <p><b>The rule.</b> BBODY runs LEDGERS over every transaction of the block (cardano-ledger pin
  * {@code a8202cd7f3}, {@code
@@ -73,7 +75,7 @@ import org.junit.jupiter.api.Test;
  * the transaction is applied. Both need PlutusV4, which runs only from rc-2026w41 ({@code
  * eraMaxLanguage = PlutusV4}, {@code 505fa722} {@code Dijkstra/Scripts.hs:485}; {@code PlutusV3} at
  * the pin {@code :469} and at the relays {@code :367}), so the owner's ruling of 2026-10-14 keeps
- * the w36 line as it is.
+ * phase 1, and the typing of the guard, on the w36 line.
  *
  * <p>W41 cannot be armed yet, so the generation reaches the folds and the judge through {@link
  * DijkstraTxLevels#of} and {@link BlockValidator#setLeiosPrototype}.
@@ -172,12 +174,24 @@ final class Regression_j4_w41_single_level_guard_is_judged_and_folded {
     }
   }
 
-  /** (+) Under w36 the single-level guarded transaction is skipped by phase 1, as before. */
+  /**
+   * (+) Under w36 phase 1 still skips the untyped guard. The fold claims the body ({@code
+   * claimsRawParts}); judging it would report the deferred guard and, in enforce mode, refuse a
+   * block the chain already adopted.
+   */
   @Test
   void underW36PhaseOneSkipsItAsBefore() {
-    byte[] tx = guarded(address(), false, false);
+    byte[] body = guardedBody(address(), false);
+    byte[] witness = guardingWitness(body, false);
+    assertTrue(W36.claimsRawParts(body, witness), "the fold claims the adopted body");
+    assertFalse(W36.judgesRawParts(body, witness), "phase 1 does not judge the untyped guard");
     assertEquals(
-        List.of(), phase1(LeiosPrototype.W36, W36, block(List.of(tx), List.of())), "skipped");
+        List.of(),
+        phase1(
+            LeiosPrototype.W36,
+            W36,
+            block(List.of(DijkstraSubTxWire.tx3(body, witness)), List.of())),
+        "skipped");
   }
 
   // ---- the σ fold -----------------------------------------------------------------------------
@@ -193,13 +207,18 @@ final class Regression_j4_w41_single_level_guard_is_judged_and_folded {
     assertEquals(FEE, state.pots().orElseThrow().fees(), "the fee is taken");
   }
 
-  /** (+) Under w36 the σ fold drops and counts it, as before. */
+  /**
+   * (+) Under w36 the σ fold applies the body and does not count a drop. The guard stays untyped:
+   * this is the same apply path as {@link #theSigmaFoldFoldsIt}, not a PlutusV4 execution.
+   */
   @Test
-  void underW36TheSigmaFoldCountsItAsBefore() {
+  void underW36TheSigmaFoldAppliesTheBody() {
     LedgerState state = sigmaFold(W36, guarded(OUT_ADDRESS, true, false));
 
-    assertEquals(1, state.sigmaFoldCensus().total(), state.sigmaFoldCensus().statusLine());
-    assertEquals(2 * TWO_ADA, state.utxoStakeOf(SPENT_STAKE), "nothing was folded");
+    assertTrue(state.sigmaFoldCensus().clean(), state.sigmaFoldCensus().statusLine());
+    assertEquals(TWO_ADA, state.utxoStakeOf(SPENT_STAKE), "the spend left σ, the collateral not");
+    assertEquals(OUT, state.utxoStakeOf(OUT_STAKE), "the output is in σ");
+    assertEquals(FEE, state.pots().orElseThrow().fees(), "the fee is taken");
   }
 
   // ---- the UTxO and collateral-fee folds ------------------------------------------------------
@@ -234,11 +253,17 @@ final class Regression_j4_w41_single_level_guard_is_judged_and_folded {
     assertEquals(TWO_ADA, balances.fees().get(0).coin());
   }
 
-  /** (+) Under w36 the UTxO fold skips it, as before. */
+  /** (+) Under w36 the UTxO fold applies the body, the same way the σ fold does. */
   @Test
-  void underW36TheUtxoFoldSkipsItAsBefore() {
-    ConwayBlockBody body = block(List.of(guarded(address(), true, false)), List.of());
-    assertEquals(Map.of(), UtxoBlockDiff.of(body, W36));
+  void underW36TheUtxoFoldAppliesTheBody() {
+    byte[] tx = guarded(address(), true, false);
+    byte[] id = Blake2b.hash256(guardedBody(address(), true));
+
+    Map<UtxoKey, UtxoLookup> diff = UtxoBlockDiff.of(block(List.of(tx), List.of()), W36);
+
+    assertEquals(UtxoLookup.TOMBSTONE, diff.get(new UtxoKey(INPUT_B, 0)), diff.toString());
+    assertTrue(diff.get(new UtxoKey(id, 0)) instanceof UtxoLookup.Present, diff.toString());
+    assertEquals(2, diff.size(), diff.toString());
   }
 
   // ---- fixtures -------------------------------------------------------------------------------
@@ -272,6 +297,11 @@ final class Regression_j4_w41_single_level_guard_is_judged_and_folded {
    */
   private static byte[] guarded(byte[] out, boolean withReference, boolean key8) {
     byte[] body = guardedBody(out, withReference);
+    return DijkstraSubTxWire.tx3(body, guardingWitness(body, key8));
+  }
+
+  /** Vkey witness, the guarding redeemer, and key 8 when {@code key8}. */
+  private static byte[] guardingWitness(byte[] body, boolean key8) {
     CborWriter w =
         new CborWriter()
             .writeMapHeader(key8 ? 3 : 2)
@@ -282,7 +312,7 @@ final class Regression_j4_w41_single_level_guard_is_judged_and_folded {
     if (key8) {
       w.writeUInt(8).writeTag(258).writeArrayHeader(1).writeBytes(WELLFORMED.cbor());
     }
-    return DijkstraSubTxWire.tx3(body, w.toByteArray());
+    return w.toByteArray();
   }
 
   private static byte[] guardedBody(byte[] out, boolean withReference) {
