@@ -108,19 +108,18 @@ public final class DijkstraTxLevels implements TxLevelProjection {
   }
 
   /**
-   * A body {@link #foldsAsLevels} routes (keys 23 to 27), or, from {@link LeiosPrototype#W41} on, a
-   * single-level transaction whose only Dijkstra novelty is in its witness set: a guarding redeemer
-   * ({@code redeemer_tag} 6) or Plutus V4 witness scripts (key 8), beside a body of Conway's keys
-   * alone (0 to 22). Such a transaction is applied as any other: BBODY runs LEDGERS over every
-   * transaction (cardano-ledger pin {@code a8202cd7f3} {@code
-   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Bbody.hs:358-366}; {@code
-   * cardano-ledger-conway-1.22.1.0} {@code :342-345}), and its UTXO spends the inputs and creates
-   * the outputs, or takes the collateral ({@code Dijkstra/Rules/Utxo.hs:456-457}; relays {@code
-   * :284-285}). Its scripts need PlutusV4, which runs from rc-2026w41 only ({@code 505fa722} {@code
-   * Dijkstra/Scripts.hs:485}; {@code PlutusV3} at the pin {@code :469} and at the relays {@code
-   * :367}), so before W41 the witness half changes nothing: the owner's ruling of 2026-10-14 keeps
-   * the w36 deferral. A body with a Dijkstra-only key (23 to 27) is claimed by {@link
-   * #foldsAsLevels} above, not by this witness rule.
+   * A body {@link #foldsAsLevels} routes (keys 23 to 27), or a single-level transaction whose only
+   * Dijkstra novelty is in its witness set, beside a body of Conway's keys alone (0 to 22). From
+   * {@link LeiosPrototype#W36} that novelty is a guarding redeemer ({@code redeemer_tag} 6). From
+   * {@link LeiosPrototype#W41} it is also Plutus V4 witness scripts (key 8). Such a transaction is
+   * applied as any other: BBODY runs LEDGERS over every transaction (cardano-ledger pin {@code
+   * a8202cd7f3} {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Bbody.hs:358-366};
+   * {@code cardano-ledger-conway-1.22.1.0} {@code :342-345}), and its UTXO spends the inputs and
+   * creates the outputs, or takes the collateral ({@code Dijkstra/Rules/Utxo.hs:456-457}; relays
+   * {@code :284-285}). Typing tag 6 as {@code GUARD} stays W41 (the 2026-10-14 ruling: no W36
+   * script can validly guard). Claiming the raw parts from W36 is what folds the body the live
+   * chain already adopted, instead of leaving a permanent σ hole. A body with a Dijkstra-only key
+   * (23 to 27) is claimed by {@link #foldsAsLevels} above, not by this witness rule.
    */
   @Override
   public boolean claimsRawParts(byte[] rawBody, byte[] rawWitnessSet) {
@@ -128,7 +127,10 @@ public final class DijkstraTxLevels implements TxLevelProjection {
       return true;
     }
     LeiosPrototype generation = generation();
-    if (rawWitnessSet == null || !generation.atLeast(LeiosPrototype.W41)) {
+    // Tag 6 is recognised in every generation. W36 must claim it: magic-164 adopted one such
+    // transaction, and dropping it quarantines forging. Key 8 stays unrecognised before W41, so
+    // this gate does not start folding Plutus V4 scripts early.
+    if (rawWitnessSet == null || !generation.atLeast(LeiosPrototype.W36)) {
       return false;
     }
     DijkstraWitnessSet.Novelty novelty = DijkstraWitnessSet.recognise(rawWitnessSet, generation);

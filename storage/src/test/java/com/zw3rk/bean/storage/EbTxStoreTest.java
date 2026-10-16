@@ -512,4 +512,36 @@ final class EbTxStoreTest {
     assertTrue(store.get(2L, new byte[] {2}).isPresent(), "the append after the close must land");
     assertTrue(store.get(1L, new byte[] {1}).isPresent(), "and the pre-close record survives");
   }
+
+  @Test
+  @DisplayName("(-) a closed channel heals even while the caller's interrupt flag is set")
+  void aClosedChannelHealsWhileTheCallerIsInterrupted(@TempDir Path dir) throws Exception {
+    // The closure race interrupts the virtual thread that is inside put(). The write throws
+    // ClosedByInterruptException, which closes the shared channel and leaves the flag set.
+    // append() then restores that flag before put() reopens, and scan() begins with
+    // FileChannel.size(). Without parking the flag, size() throws again and the StorageException
+    // is node-wide. This is that second failure: the channel is already closed and the flag is set.
+    EbTxStore store = new EbTxStore(dir);
+    store.put(1L, new byte[] {1}, List.of(new byte[] {1, 2, 3}));
+
+    Field f = EbTxStore.class.getDeclaredField("snapshot");
+    f.setAccessible(true);
+    Object snap = f.get(store);
+    Method chan = snap.getClass().getDeclaredMethod("channel");
+    chan.setAccessible(true);
+    ((FileChannel) chan.invoke(snap)).close();
+
+    Thread.currentThread().interrupt();
+    try {
+      store.put(2L, new byte[] {2}, List.of(new byte[] {4, 5}));
+      assertTrue(Thread.currentThread().isInterrupted(), "the caller's interrupt must survive");
+    } finally {
+      Thread.interrupted();
+    }
+
+    assertTrue(
+        store.get(2L, new byte[] {2}).isPresent(),
+        "the append after the interrupted heal must land");
+    assertTrue(store.get(1L, new byte[] {1}).isPresent(), "and the pre-close record survives");
+  }
 }

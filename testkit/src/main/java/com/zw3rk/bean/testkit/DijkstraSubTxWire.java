@@ -279,11 +279,32 @@ public final class DijkstraSubTxWire {
       byte[] issuerVkey,
       List<byte[]> txBodies,
       List<Integer> invalidTransactionIndices) {
+    List<byte[]> witnesses = new java.util.ArrayList<>(txBodies.size());
+    for (int i = 0; i < txBodies.size(); i++) {
+      witnesses.add(emptyWitnessSet());
+    }
+    return dijkstraRankingBlock(slot, issuerVkey, txBodies, witnesses, invalidTransactionIndices);
+  }
+
+  /**
+   * As {@link #dijkstraRankingBlock(long, byte[], List, List)}, with one witness set per body.
+   * The fold reads a witness only to decide whether the level projection claims the transaction.
+   */
+  public static byte[] dijkstraRankingBlock(
+      long slot,
+      byte[] issuerVkey,
+      List<byte[]> txBodies,
+      List<byte[]> witnessSets,
+      List<Integer> invalidTransactionIndices) {
+    if (witnessSets.size() != txBodies.size()) {
+      throw new IllegalArgumentException(
+          "one witness set per body, got " + witnessSets.size() + " for " + txBodies.size());
+    }
     CborWriter bodies = new CborWriter().writeArrayHeader(txBodies.size());
-    CborWriter witnessSets = new CborWriter().writeArrayHeader(txBodies.size());
-    for (byte[] txBody : txBodies) {
-      bodies.writeEncoded(txBody);
-      witnessSets.writeEncoded(emptyWitnessSet());
+    CborWriter witnesses = new CborWriter().writeArrayHeader(txBodies.size());
+    for (int i = 0; i < txBodies.size(); i++) {
+      bodies.writeEncoded(txBodies.get(i));
+      witnesses.writeEncoded(witnessSets.get(i));
     }
     CborWriter invalid = new CborWriter().writeArrayHeader(invalidTransactionIndices.size());
     for (int index : invalidTransactionIndices) {
@@ -295,7 +316,7 @@ public final class DijkstraSubTxWire {
         .writeArrayHeader(7)
         .writeEncoded(praosHeader(slot, issuerVkey))
         .writeEncoded(bodies.toByteArray()) // 0 transaction_bodies
-        .writeEncoded(witnessSets.toByteArray()) // 1 transaction_witness_sets
+        .writeEncoded(witnesses.toByteArray()) // 1 transaction_witness_sets
         .writeMapHeader(0) // 2 auxiliary_data_set
         .writeEncoded(invalid.toByteArray()) // 3 invalid_transactions
         .writeNull() // 4 leios_cert (StrictMaybe)

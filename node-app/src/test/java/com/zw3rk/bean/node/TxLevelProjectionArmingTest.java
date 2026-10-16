@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
@@ -164,6 +165,49 @@ final class TxLevelProjectionArmingTest {
   }
 
   /**
+   * magic-164's remaining quarantine: one adopted ranking-block transaction whose body Conway can
+   * read and whose witness carries redeemer tag 6. darwin-2 is armed prototype-2026w36. The Conway
+   * decoder still refuses to type tag 6 before W41. The production tracker — the same {@code
+   * applyBlock} {@link com.zw3rk.bean.node.FromGenesisCertStateReplay} drives — must fold the
+   * body anyway, so the σ census stays clean and forging is not quarantined.
+   */
+  @Test
+  void aW36GuardingRedeemerFoldsAndDoesNotQuarantineForging() {
+    LeiosPrototype.arm(LeiosPrototype.W36);
+    TxLevelProjection.arm(DijkstraTxLevels.INSTANCE);
+
+    byte[] body = conwayBody();
+    byte[] witness = guardingRedeemerWitness();
+    IllegalStateException refused =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            IllegalStateException.class, () -> ConwayTx.decodeWitnessSet(witness, 12));
+    assertTrue(refused.getMessage().contains("unknown redeemer tag 6"), refused.getMessage());
+    assertFalse(DijkstraTxLevels.INSTANCE.isHierarchy(body));
+    assertFalse(DijkstraTxLevels.INSTANCE.foldsAsLevels(body));
+    assertTrue(
+        DijkstraTxLevels.INSTANCE.claimsRawParts(body, witness),
+        "W36 claims the tag-6 witness so the body folds");
+
+    LedgerState state = seeded();
+    LedgerStateTracker tracker = new LedgerStateTracker(state);
+    tracker.applyBlock(
+        point(),
+        DijkstraSubTxWire.dijkstraRankingBlock(
+            SLOT,
+            DijkstraSubTxWire.ISSUER_VKEY,
+            List.of(body),
+            List.of(witness),
+            List.of()));
+
+    assertTrue(
+        tracker.sigmaDependentStateReady(),
+        "a tag-6 body on W36 must not quarantine forging: " + state.sigmaFoldCensus().statusLine());
+    assertEquals(0, state.sigmaFoldCensus().total(), state.sigmaFoldCensus().statusLine());
+    assertEquals(PARENT_FEE, state.pots().orElseThrow().fees(), "the fee was folded, not dropped");
+    assertEquals(OUTPUT_COIN, state.utxoStakeOf(PARENT_STAKE), "the output stake was folded");
+  }
+
+  /**
    * The boot step actually arms it. {@link BootConfigStage#armTransactionLevelProjection} is the
    * step {@code FullNodeMain.run} executes in its first stage; empty it and this fails — which is
    * the whole point: the two tests above pass with or without it, because they arm the value
@@ -209,6 +253,32 @@ final class TxLevelProjectionArmingTest {
         23,
         DijkstraSubTxWire.subTransactionSet(List.of(DijkstraSubTxWire.subTransaction(subBody))));
     return DijkstraSubTxWire.dijkstraRankingBlock(SLOT, List.of(DijkstraSubTxWire.body(parent)));
+  }
+
+  /** A Conway body {0, 1, 2}. The tag-6 novelty is in the witness, not here. */
+  private static byte[] conwayBody() {
+    Map<Integer, byte[]> fields = new TreeMap<>();
+    fields.put(0, DijkstraSubTxWire.inputSet(PARENT_INPUT, 0));
+    fields.put(1, DijkstraSubTxWire.outputs(DijkstraSubTxWire.txOut(PARENT_ADDRESS, OUTPUT_COIN)));
+    fields.put(2, new CborWriter().writeUInt(PARENT_FEE).toByteArray());
+    return DijkstraSubTxWire.body(fields);
+  }
+
+  /** Witness-set key 5: one redeemer whose tag is 6 (Dijkstra guarding). */
+  private static byte[] guardingRedeemerWitness() {
+    return new CborWriter()
+        .writeMapHeader(1)
+        .writeUInt(5)
+        .writeMapHeader(1)
+        .writeArrayHeader(2)
+        .writeUInt(6)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(1_000)
+        .writeUInt(1_000_000)
+        .toByteArray();
   }
 
   /** A single-level body {0, 1, 2, 25} — direct deposit, no {@code sub_transactions}. */

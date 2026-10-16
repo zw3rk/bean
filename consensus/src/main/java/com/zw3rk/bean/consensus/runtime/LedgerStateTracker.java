@@ -735,13 +735,14 @@ public final class LedgerStateTracker
         if (!bt.decoded() && !txLevels().claimsRawParts(bt.bodyBytes(), bt.witnessBytes())) {
           // A transaction of a Dijkstra block that the Dijkstra decoder reads and the projection
           // does not claim. A body with key 23–27 is claimed and folded by applyTxBody through
-          // levelsOf; from rc-2026w41 on so is a single-level transaction whose only novelty is its
-          // witness set. What remains is a novelty the projection does not fold, such as a guarding
-          // redeemer before rc-2026w41. It is not a decode failure — a transaction no era decoder
-          // reads refuses the block in ConwayBlockBody#pair and never reaches this loop — so the
-          // block stands, and σ must know what it is missing: nothing of this transaction — its
-          // certificates, registrations, pool params, withdrawals, fee or input/output flow — is in
-          // the stake state, and the fold never revisits it. Count it here, with mutated=false
+          // levelsOf. From W36 a guarding redeemer (tag 6) is claimed too, and from W41 so are
+          // Plutus V4 witness scripts, so those bodies fold below instead of being counted. What
+          // remains is a novelty the projection does not fold. It is not a decode failure — a
+          // transaction no era decoder reads refuses the block in ConwayBlockBody#pair and never
+          // reaches this loop — so the block stands, and σ must know what it is missing: nothing
+          // of this transaction — its certificates, registrations, pool params, withdrawals, fee
+          // or input/output flow — is in the stake state, and the fold never revisits it. Count
+          // it here, with mutated=false
           // (nothing was touched: this fold has not run a single mutation for this transaction).
           // The census is monotone, so sigmaDependentStateReady() stays false and leadership stays
           // vetoed until a clean refold — which is the correct posture, because σ really is wrong.

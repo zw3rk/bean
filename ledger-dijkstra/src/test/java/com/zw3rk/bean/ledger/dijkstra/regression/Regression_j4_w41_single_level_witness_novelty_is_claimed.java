@@ -44,8 +44,10 @@ import org.junit.jupiter.api.Test;
  * J4, the single-level shape, at the seam: under rc-2026w41 the Dijkstra level projection claims a
  * raw-parts transaction without {@code sub_transactions} whose only Dijkstra novelty is in its
  * witness set (a guarding redeemer, or Plutus V4 witness scripts in key 8), and projects it to one
- * level, so the folds and the block-path judge apply it as any other transaction. Before W41 a
- * Conway-shaped body is claimed only when it is a hierarchy. A body that itself carries a
+ * level, so the folds and the block-path judge apply it as any other transaction. From W36 a
+ * guarding redeemer is claimed the same way, so an adopted Conway body is folded instead of
+ * quarantining σ; Plutus V4 key 8 stays W41. Before W36 a Conway-shaped body is claimed only when
+ * it is a hierarchy. A body that itself carries a
  * Dijkstra-only key (23 to 27) is claimed by {@code foldsAsLevels} in every generation, hierarchy
  * or not.
  *
@@ -121,14 +123,19 @@ final class Regression_j4_w41_single_level_witness_novelty_is_claimed {
     assertEquals(1, levels.get(0).rawOutputs().size());
   }
 
-  /** (+) Before W41 only a hierarchy is claimed, as before. */
+  /**
+   * (+) W35, and an unarmed projection, still claim only a hierarchy. W36 claims the guarding
+   * redeemer so the body folds.
+   */
   @Test
-  void beforeW41OnlyAHierarchyIsClaimed() {
+  void beforeW36OnlyAHierarchyIsClaimedAndW36ClaimsAGuardingRedeemer() {
     byte[] body = guardedBody();
     byte[] wits = witnessSet(body, guardingRedeemer());
-    for (LeiosPrototype before : List.of(LeiosPrototype.W35, LeiosPrototype.W36)) {
-      assertFalse(DijkstraTxLevels.of(before).claimsRawParts(body, wits), before.toString());
-    }
+    assertFalse(
+        DijkstraTxLevels.of(LeiosPrototype.W35).claimsRawParts(body, wits), "W35");
+    assertTrue(
+        DijkstraTxLevels.of(LeiosPrototype.W36).claimsRawParts(body, wits),
+        "W36 folds a tag-6 body");
     assertFalse(DijkstraTxLevels.INSTANCE.claimsRawParts(body, wits), "the armed one (unarmed)");
     byte[] sub = subBody();
     byte[] hierarchy = parentBody(subTransactions(transaction(sub, witnessSet(sub), null)));

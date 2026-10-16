@@ -301,6 +301,13 @@ public final class EbTxStore implements AutoCloseable {
     if (snapshot != observed) {
       return;
     }
+    // The interrupt that closed the old channel is still asserted: FileChannel sets the flag as it
+    // throws ClosedByInterruptException, and append() only restores a flag that was already set on
+    // entry. scan() starts with channel.size(), which is itself interruptible, so a heal that does
+    // not park the flag dies on that first call. The resulting StorageException is node-wide
+    // (exit 70). magic-164 hit this on 2026-10-15 at slots 3343878 and 3351145, both from a closure
+    // race cancelling the virtual thread inside put(). Park the flag for the reopen only.
+    boolean wasInterrupted = Thread.interrupted();
     try {
       FileChannel reopened =
           FileChannel.open(
@@ -317,6 +324,10 @@ public final class EbTxStore implements AutoCloseable {
       throw new StorageException(
           "reopening EbTxStore at " + dir + " after a closed channel at slot " + slot,
           reopenFailed);
+    } finally {
+      if (wasInterrupted) {
+        Thread.currentThread().interrupt();
+      }
     }
   }
 

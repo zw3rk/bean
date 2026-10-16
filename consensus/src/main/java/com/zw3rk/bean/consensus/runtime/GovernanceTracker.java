@@ -728,8 +728,9 @@ public final class GovernanceTracker implements BlockSink {
         // understand. Count the hole instead — the same posture, and the same reasoning, as the σ
         // fold's census. A body the projection folds (keys 23 to 27) is NOT this case: the Conway
         // decoder refuses it, but the level projection reads it, and collectTxGovernance reads its
-        // governance level by level (T15). Nor, from rc-2026w41 on, is a single-level transaction
-        // whose only novelty is its witness set: its body is Conway-shaped and read as one level.
+        // governance level by level (T15). Nor is a single-level transaction whose only novelty is
+        // a guarding redeemer (from W36) or a Plutus V4 witness (from W41): its body is
+        // Conway-shaped and read as one level.
         // This source is the census drop. It is not the Conway probe line.
         recordDrop(
             "RB tx (Conway refused the body; the level projection did not claim it)",
