@@ -29,10 +29,13 @@ import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxAdmissionSeam;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -96,6 +99,11 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
   }
 
   @Override
+  public Optional<LeiosPrototype> generationOverride() {
+    return Optional.of(generation());
+  }
+
+  @Override
   public boolean claims(byte[] rawBody, byte[] rawWitnessSet) {
     LeiosPrototype gen = generation();
     if (!admitsIn(gen) || rawBody == null) {
@@ -132,6 +140,9 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
             .witnessSet()
             .orElseGet(() -> DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), gen).typed());
     Transaction topTx = DijkstraLedgerValidator.conwayProjection(decoded);
+    List<TxLevelProjection.TxLevel> levels = DijkstraTxLevels.of(gen).levelsOf(decoded.rawBody());
+    LedgerValidator.WithdrawalRule rule =
+        hierarchyWithdrawalRule(decoded, topTx, witnessSet, levels, Map.of(), gen);
     return Optional.of(
         new Mempool.Tx(
             topTx,
@@ -142,7 +153,25 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
             standaloneTxCbor,
             parts.valid(),
             standaloneTxCbor.length,
-            LedgerValidator.WithdrawalRule.EXACT_DRAIN));
+            rule,
+            levels));
+  }
+
+  @Override
+  public LedgerValidator.WithdrawalRule withdrawalRuleFor(
+      Mempool.Tx tx, Map<Transaction.Input, UtxoEntry> working) {
+    if (tx == null || !claims(tx.rawBody(), tx.rawWitnessSet())) {
+      return tx != null ? tx.withdrawalRule() : LedgerValidator.WithdrawalRule.EXACT_DRAIN;
+    }
+    LeiosPrototype gen = generation();
+    DijkstraTx.DecodedTransaction decoded = decodeFromTx(tx, gen);
+    return hierarchyWithdrawalRule(
+        decoded,
+        tx.transaction(),
+        tx.witnessSet(),
+        tx.levels(),
+        working != null ? working : Map.of(),
+        gen);
   }
 
   @Override
@@ -180,7 +209,8 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
               .reduce((a, b) -> a + "; " + b)
               .orElse("phase-2 script collection failed");
       return Phase2Outcome.rejected(
-          "phase-2 script collection failed: " + details, structuredCollectError(r.collectErrors()));
+          "phase-2 script collection failed: " + details,
+          structuredCollectError(r.collectErrors()));
     }
     List<String> failedMsgs =
         r.runs().stream()
@@ -188,9 +218,10 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
             .map(run -> run.error() == null ? "script failed" : run.error())
             .toList();
     List<ConwayApplyTxErr.PlutusFailure> descriptions =
-        (failedMsgs.isEmpty() ? List.of("phase-2 script validation failed") : failedMsgs).stream()
-            .map(err -> new ConwayApplyTxErr.PlutusFailure(err, EMPTY_RECONSTRUCTION_DETAIL))
-            .toList();
+        (failedMsgs.isEmpty() ? List.of("phase-2 script validation failed") : failedMsgs)
+            .stream()
+                .map(err -> new ConwayApplyTxErr.PlutusFailure(err, EMPTY_RECONSTRUCTION_DETAIL))
+                .toList();
     return Phase2Outcome.rejected(
         "phase-2 script validation failed: " + String.join("; ", failedMsgs),
         new ConwayApplyTxErr.ValidationTagMismatch(tx.valid(), descriptions));
@@ -214,8 +245,7 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
     LeiosPrototype gen = generation();
     DijkstraTx.DecodedTransaction decoded = decodeFromTx(tx, gen);
     DijkstraLedgerValidator validator =
-        new DijkstraLedgerValidator(
-            in -> Optional.ofNullable(working.get(in)), pparams, networkId);
+        new DijkstraLedgerValidator(in -> Optional.ofNullable(working.get(in)), pparams, networkId);
     validator.setRewardAccounts(rewardAccounts);
     if (accountsPass != null) {
       validator.pinAccounts(accountsPass);
@@ -241,10 +271,63 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
     }
   }
 
+  private static LedgerValidator.WithdrawalRule hierarchyWithdrawalRule(
+      DijkstraTx.DecodedTransaction decoded,
+      Transaction topTx,
+      WitnessSet witnessSet,
+      List<TxLevelProjection.TxLevel> levels,
+      Map<Transaction.Input, UtxoEntry> working,
+      LeiosPrototype gen) {
+    if (!gen.atLeast(LeiosPrototype.W36)) {
+      return LedgerValidator.WithdrawalRule.EXACT_DRAIN;
+    }
+    boolean anyWithdrawal = false;
+    for (TxLevelProjection.TxLevel level : levels) {
+      if (!level.conway().withdrawalEntries().isEmpty()) {
+        anyWithdrawal = true;
+        break;
+      }
+    }
+    if (!anyWithdrawal) {
+      return LedgerValidator.WithdrawalRule.EXACT_DRAIN;
+    }
+    if (topTx.withdrawalEntries().isEmpty()) {
+      return LedgerValidator.WithdrawalRule.UP_TO_BALANCE;
+    }
+    List<SubTransaction> subs = decoded.body().subTransactionsDecoded().orElse(List.of());
+    List<LedgerValidator.ProvidedScripts> subProvided = new ArrayList<>(subs.size());
+    for (int i = 0; i < subs.size(); i++) {
+      SubTransaction sub = subs.get(i);
+      WitnessSet subWits =
+          sub.witnessSet()
+              .orElseGet(() -> DijkstraPhase2.Witnesses.of(sub.rawWitnessSet(), gen).typed());
+      Transaction subConway = i < levels.size() ? levels.get(i).conway() : sub.body().conway();
+      subProvided.add(
+          new LedgerValidator.ProvidedScripts(
+              subWits, subConway.readInputs(), resolveInputs(subConway, working)));
+    }
+    return LedgerValidator.withdrawalRule(
+        gen, topTx, witnessSet, resolveInputs(topTx, working), subProvided);
+  }
+
+  private static Map<Transaction.Input, UtxoEntry> resolveInputs(
+      Transaction tx, Map<Transaction.Input, UtxoEntry> working) {
+    if (working == null) {
+      return Map.of();
+    }
+    Map<Transaction.Input, UtxoEntry> resolved = new HashMap<>();
+    for (Transaction.Input in : tx.readInputs()) {
+      UtxoEntry entry = working.get(in);
+      if (entry != null) {
+        resolved.put(in, entry);
+      }
+    }
+    return resolved;
+  }
+
   private static DijkstraTx.DecodedTransaction decodeFromTx(
       Mempool.Tx tx, LeiosPrototype generation) {
-    byte[] envelope =
-        TxEnvelope.dijkstra(tx.rawBody(), tx.rawWitnessSet(), tx.rawAuxiliaryData());
+    byte[] envelope = TxEnvelope.dijkstra(tx.rawBody(), tx.rawWitnessSet(), tx.rawAuxiliaryData());
     return DijkstraTx.decodeTransaction(envelope, generation);
   }
 
@@ -257,14 +340,14 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
     }
   }
 
-  private static ConwayApplyTxErr structuredCollectError(
-      List<DijkstraPhase2.CollectError> errors) {
+  private static ConwayApplyTxErr structuredCollectError(List<DijkstraPhase2.CollectError> errors) {
     for (DijkstraPhase2.CollectError err : errors) {
-      if (err.failure() == DijkstraPhase2.CollectFailure.BAD_TRANSLATION
-          && err.contextErrorTag().isPresent()) {
-        int tag = err.contextErrorTag().getAsInt();
-        byte[] encoded = new CborWriter().writeArrayHeader(1).writeUInt(tag).toByteArray();
-        return new ConwayApplyTxErr.BadTranslation(encoded);
+      if (err.failure() == DijkstraPhase2.CollectFailure.BAD_TRANSLATION) {
+        if (err.contextErrorTag().isPresent()) {
+          int tag = err.contextErrorTag().getAsInt();
+          byte[] encoded = new CborWriter().writeArrayHeader(1).writeUInt(tag).toByteArray();
+          return new ConwayApplyTxErr.BadTranslation(encoded);
+        }
       }
     }
     return null;

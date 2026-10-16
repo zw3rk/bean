@@ -16,12 +16,16 @@
  */
 package com.zw3rk.bean.consensus;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 
@@ -201,13 +205,90 @@ public final class BlockPacker {
 
   /** The units a transaction's redeemers declare, summed as 64-bit unsigned words. */
   private static ExUnits declaredExUnits(RawTx tx) {
-    WitnessSet witnessSet = ConwayTx.decodeWitnessSet(tx.witnessSet());
+    WitnessSet witnessSet;
+    try {
+      witnessSet = ConwayTx.decodeWitnessSet(tx.witnessSet());
+    } catch (IllegalStateException dijkstraWitnessSet) {
+      return decodeDijkstraExUnits(tx.witnessSet());
+    }
     long mem = 0;
     long steps = 0;
     boolean beyondWord = false;
     for (WitnessSet.Redeemer redeemer : witnessSet.redeemers()) {
       long nextMem = mem + redeemer.exUnitsMem();
       long nextSteps = steps + redeemer.exUnitsSteps();
+      beyondWord |=
+          Long.compareUnsigned(nextMem, mem) < 0 || Long.compareUnsigned(nextSteps, steps) < 0;
+      mem = nextMem;
+      steps = nextSteps;
+    }
+    return new ExUnits(mem, steps, beyondWord);
+  }
+
+  private record RedeemerKey(int tag, int index) {}
+
+  private static ExUnits decodeDijkstraExUnits(byte[] rawWitnessSet) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawWitnessSet));
+    long mapLen = r.readMapHeader();
+    Map<RedeemerKey, long[]> byKey = new LinkedHashMap<>();
+    for (long i = 0; mapLen < 0 ? !r.tryReadBreak() : i < mapLen; i++) {
+      long key = r.readUInt();
+      if (key != 5) {
+        r.skipValue();
+        continue;
+      }
+      int mt = r.peekMajorType();
+      if (mt == 4) {
+        long n = r.readArrayHeader();
+        for (long j = 0; n < 0 ? !r.tryReadBreak() : j < n; j++) {
+          long len = r.readArrayHeader();
+          if (len != 4) {
+            throw new IllegalStateException("redeemer entry must have 4 elements, got " + len);
+          }
+          int tag = (int) r.readUInt();
+          int index = (int) r.readUInt();
+          r.skipValue();
+          long exLen = r.readArrayHeader();
+          if (exLen != 2) {
+            throw new IllegalStateException("ex_units must have 2 elements, got " + exLen);
+          }
+          long mem = r.readUInt();
+          long steps = r.readUInt();
+          byKey.put(new RedeemerKey(tag, index), new long[] {mem, steps});
+        }
+      } else if (mt == 5) {
+        long n = r.readMapHeader();
+        for (long j = 0; n < 0 ? !r.tryReadBreak() : j < n; j++) {
+          long kLen = r.readArrayHeader();
+          if (kLen != 2) {
+            throw new IllegalStateException("redeemers map key must have 2 elements, got " + kLen);
+          }
+          int tag = (int) r.readUInt();
+          int index = (int) r.readUInt();
+          long vLen = r.readArrayHeader();
+          if (vLen != 2) {
+            throw new IllegalStateException(
+                "redeemers map value must have 2 elements, got " + vLen);
+          }
+          r.skipValue();
+          long exLen = r.readArrayHeader();
+          if (exLen != 2) {
+            throw new IllegalStateException("ex_units must have 2 elements, got " + exLen);
+          }
+          long mem = r.readUInt();
+          long steps = r.readUInt();
+          byKey.put(new RedeemerKey(tag, index), new long[] {mem, steps});
+        }
+      } else {
+        throw new IllegalStateException("redeemers (key 5) must be array or map, got " + mt);
+      }
+    }
+    long mem = 0;
+    long steps = 0;
+    boolean beyondWord = false;
+    for (long[] units : byKey.values()) {
+      long nextMem = mem + units[0];
+      long nextSteps = steps + units[1];
       beyondWord |=
           Long.compareUnsigned(nextMem, mem) < 0 || Long.compareUnsigned(nextSteps, steps) < 0;
       mem = nextMem;

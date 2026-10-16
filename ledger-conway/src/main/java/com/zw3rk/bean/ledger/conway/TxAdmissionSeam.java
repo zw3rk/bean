@@ -36,10 +36,7 @@ public interface TxAdmissionSeam {
 
   /** Outcome of a seam-judged phase-1 validation pass. */
   record Phase1Outcome(
-      boolean valid,
-      String reason,
-      ConwayApplyTxErr structured,
-      ValidationException exception) {
+      boolean valid, String reason, ConwayApplyTxErr structured, ValidationException exception) {
 
     public static Phase1Outcome ok() {
       return new Phase1Outcome(true, null, null, null);
@@ -69,6 +66,14 @@ public interface TxAdmissionSeam {
   }
 
   /**
+   * The Leios prototype generation this seam judges under, or {@link Optional#empty()} for the
+   * Conway default.
+   */
+  default Optional<LeiosPrototype> generationOverride() {
+    return Optional.empty();
+  }
+
+  /**
    * Whether this seam claims a transaction with the given raw body and raw witness-set CBOR bytes.
    */
   boolean claims(byte[] rawBody, byte[] rawWitnessSet);
@@ -80,6 +85,12 @@ public interface TxAdmissionSeam {
    */
   Optional<Mempool.Tx> decode(byte[] standaloneTxCbor, int protocolMajor);
 
+  /** Compute the withdrawal rule for a claimed transaction against {@code working}. */
+  default LedgerValidator.WithdrawalRule withdrawalRuleFor(
+      Mempool.Tx tx, Map<Transaction.Input, UtxoEntry> working) {
+    return tx != null ? tx.withdrawalRule() : LedgerValidator.WithdrawalRule.EXACT_DRAIN;
+  }
+
   /**
    * Whether {@code tx} carries or uses any Plutus script requiring phase-2 evaluation against
    * {@code working}.
@@ -88,9 +99,7 @@ public interface TxAdmissionSeam {
     return false;
   }
 
-  /**
-   * Evaluate phase-2 scripts for a claimed transaction against {@code working}.
-   */
+  /** Evaluate phase-2 scripts for a claimed transaction against {@code working}. */
   default Phase2Outcome evaluatePhase2(
       Mempool.Tx tx,
       ProtocolParams pparams,
@@ -100,9 +109,7 @@ public interface TxAdmissionSeam {
     return Phase2Outcome.ok();
   }
 
-  /**
-   * Validate phase-1 ledger rules for a claimed transaction against {@code working}.
-   */
+  /** Validate phase-1 ledger rules for a claimed transaction against {@code working}. */
   default Phase1Outcome validatePhase1(
       Mempool.Tx tx,
       Map<Transaction.Input, UtxoEntry> working,

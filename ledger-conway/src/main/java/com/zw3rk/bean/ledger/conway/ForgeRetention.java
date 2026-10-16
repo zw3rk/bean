@@ -84,18 +84,30 @@ final class ForgeRetention {
     Set<Credential> union = new LinkedHashSet<>();
     Mempool.collectWithdrawalCredentials(packed, union);
     for (Tx tx : packed) {
-      LedgerValidator.collectStakeCredentials(tx.transaction(), union);
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        LedgerValidator.collectStakeCredentials(level.conway(), union);
+      }
     }
+    LeiosPrototype activeGeneration =
+        parentState != null && parentState.protocolMajor() >= 12
+            ? TxAdmissionSeam.active().generationOverride().orElseGet(LeiosPrototype::active)
+            : LeiosPrototype.active();
     RewardAccountView.Overlay overlay =
         union.isEmpty() || accounts == null
             ? null
             : new RewardAccountView.Overlay(accounts.lookup(union));
-    // Ids of every transaction the mempool holds: an input naming one of these was produced inside
-    // the mempool, so it exists only if that producer is also in the body. Any other input comes
-    // from the chain, where the held set's admission already established that it resolves.
+    if (overlay != null) {
+      overlay.setWithdrawalPrototype(activeGeneration);
+    }
+    // Ids of every transaction (and sub-transaction level) the mempool holds: an input naming one
+    // of these was produced inside the mempool, so it exists only if that producer is also in the
+    // body. Any other input comes from the chain, where the held set's admission already
+    // established that it resolves.
     Set<String> mempoolIds = new java.util.HashSet<>();
     for (Tx tx : heldSnapshot) {
-      mempoolIds.add(HEX.formatHex(tx.transaction().txId()));
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        mempoolIds.add(HEX.formatHex(level.txId()));
+      }
     }
     Set<String> keptIds = new java.util.HashSet<>();
     List<Tx> kept = new ArrayList<>(packed.size());
@@ -111,6 +123,8 @@ final class ForgeRetention {
             : new LedgerValidator(forgeUtxo, parentState.pparams(), parentState.networkId());
     // The DRep set the packed subset is judged against: the tip, then each kept transaction.
     CertState.DRepRegistrations dreps = null;
+    CertState currentCertState = null;
+    GovState currentGovState = parentState == null ? null : parentState.govState();
     // X45: whether the forging slot's epoch starts after the ledger state's; computed once, on the
     // first packed transaction that declares a treasury.
     Boolean treasuryAhead = null;
@@ -118,6 +132,7 @@ final class ForgeRetention {
       parentStateValidator.setTreasury(treasuryOfForgeEpoch(parentState));
       parentStateValidator.setDRepDelegations(parentState.drepDelegations());
       parentStateValidator.setProtocolMajor(parentState.protocolMajor());
+      parentStateValidator.setWithdrawalPrototype(activeGeneration);
       parentStateValidator.setPoolVrfKeyHashSource(parentState.poolVrfKeyHashSource()); // WS47
       CertStateSource certStateSource = parentState.certState();
       List<Transaction> packedTransactions = Mempool.transactions(List.of(), packed);
@@ -126,17 +141,17 @@ final class ForgeRetention {
       Set<Credential> credentials =
           new LinkedHashSet<>(CertStateSource.credentialsFor(packedTransactions));
       credentials.addAll(LedgerValidator.drepCredentials(packedTransactions));
-      CertState certState =
+      currentCertState =
           certStateSource == null
               ? null
               : certStateSource.snapshot(
                   credentials, CertStateSource.poolIdsFor(packedTransactions));
-      parentStateValidator.setCertState(certState);
+      parentStateValidator.setCertState(currentCertState);
       // The registration rules, as at admission.
-      dreps = certState == null ? null : new CertState.DRepRegistrations(certState);
+      dreps = currentCertState == null ? null : new CertState.DRepRegistrations(currentCertState);
       parentStateValidator.pinDRepRegistrations(dreps);
       parentStateValidator.enforceRegistrationRules();
-      parentStateValidator.setGovState(parentState.govState());
+      parentStateValidator.setGovState(currentGovState);
       // Q10: the successor test of a HardForkInitiation, against the base of that same state.
       parentStateValidator.setHardForkBase(parentState.hardForkBase());
       if (parentState.certStateRequired()) {
@@ -146,8 +161,9 @@ final class ForgeRetention {
         parentStateValidator.requireGovState();
       }
     }
+    txLoop:
     for (Tx tx : packed) {
-      String missingAncestor = missingMempoolProducer(tx.transaction(), mempoolIds, keptIds);
+      String missingAncestor = missingMempoolProducer(tx, mempoolIds, keptIds);
       if (missingAncestor != null) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -158,147 +174,272 @@ final class ForgeRetention {
                 + ", which the packed body does not carry (BadInputsUTxO)");
         continue;
       }
-      if (!tx.transaction().withdrawalEntries().isEmpty()) {
-        if (overlay == null) {
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "⚒️  dropping packed tx "
-                  + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
-                  + " before signing: no reward-account state to check its withdrawal against"
-                  + " (#204, fail-closed)");
-          continue;
-        }
-        try {
-          LedgerValidator.requireWithdrawals(tx.transaction(), overlay, tx.withdrawalRule());
-        } catch (ValidationException doesNotDrain) {
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "⚒️  dropping packed tx "
-                  + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
-                  + " before signing: "
-                  + doesNotDrain.getMessage()
-                  + " (#204 — the packed subset is not the held set)");
-          continue;
-        }
+      List<TxLevelProjection.TxLevel> levels = tx.levels();
+      RewardAccountView.Overlay txAccounts =
+          overlay == null ? null : new RewardAccountView.Overlay(overlay);
+      if (txAccounts != null) {
+        txAccounts.setWithdrawalPrototype(activeGeneration);
       }
-      if (LedgerValidator.readsStakeRegistrations(tx.transaction())) {
-        // The registration rules of the stake certificates, against the accounts as the kept
-        // predecessors leave them: a second deregistration of one account, or one whose account
-        // the tip lost since the last revalidation, is StakeKeyNotRegisteredDELEG in the block.
-        if (overlay == null) {
-          if (parentState != null && parentState.certStateRequired()) {
+      CertState.DRepRegistrations txDReps =
+          levels.size() > 1 ? Mempool.scratchDRepRegistrations(dreps, levels) : dreps;
+      CertState txCertState = currentCertState;
+      GovState txGovState = currentGovState;
+      boolean anyPoolRegistration = false;
+      try {
+        for (int i = 0; i < levels.size(); i++) {
+          TxLevelProjection.TxLevel level = levels.get(i);
+          Transaction levelTx = level.conway();
+          boolean subLevel = i < levels.size() - 1;
+          if (!levelTx.withdrawalEntries().isEmpty()) {
+            if (txAccounts == null) {
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  "⚒️  dropping packed tx "
+                      + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                      + " before signing: no reward-account state to check its withdrawal against"
+                      + " (#204, fail-closed)");
+              continue txLoop;
+            }
+            try {
+              if (subLevel) {
+                Mempool.requireSubLevelWithdrawals(levelTx, overlay, txAccounts);
+              } else {
+                LedgerValidator.requireWithdrawals(levelTx, txAccounts, tx.withdrawalRule());
+              }
+            } catch (ValidationException doesNotDrain) {
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  "⚒️  dropping packed tx "
+                      + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                      + " before signing: "
+                      + doesNotDrain.getMessage()
+                      + " (#204 — the packed subset is not the held set)");
+              continue txLoop;
+            }
+          }
+          if (LedgerValidator.readsStakeRegistrations(levelTx)) {
+            // The registration rules of the stake certificates, against the accounts as the kept
+            // predecessors and earlier levels leave them: a second deregistration of one account,
+            // or one whose account the tip lost since the last revalidation, is
+            // StakeKeyNotRegisteredDELEG in the block.
+            if (txAccounts == null) {
+              if (parentState != null && parentState.certStateRequired()) {
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    "⚒️  dropping packed tx "
+                        + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                        + " before signing: no reward-account state to check its stake"
+                        + " certificates against (fail-closed)");
+                continue txLoop;
+              }
+            } else {
+              try {
+                LedgerValidator.requireStakeRegistrations(levelTx, txAccounts);
+              } catch (ValidationException notRegistered) {
+                if (parentState != null && parentState.registrationRefusals() != null) {
+                  parentState.registrationRefusals().note(notRegistered);
+                }
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    "⚒️  dropping packed tx "
+                        + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                        + " before signing: "
+                        + notRegistered.getMessage()
+                        + " (the packed subset is not the held set)");
+                continue txLoop;
+              }
+            }
+          }
+          if (txAccounts != null) {
+            txAccounts.applyValidated(levelTx);
+          }
+          if (!levelTx.directDeposits().isEmpty() && txAccounts != null) {
+            try {
+              Mempool.requireDirectDepositAccounts(levelTx, txAccounts);
+            } catch (ValidationException missingAccount) {
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  "⚒️  dropping packed tx "
+                      + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                      + " before signing: "
+                      + missingAccount.getMessage()
+                      + " (the packed subset is not the held set)");
+              continue txLoop;
+            }
+          }
+          if (parentStateValidator != null) {
+            try {
+              parentStateValidator.requireCreatedOutputAddresses(levelTx);
+            } catch (ValidationException malformed) {
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  "⚒️  dropping packed tx "
+                      + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                      + " before signing: "
+                      + malformed.getMessage()
+                      + " (L-NET)");
+              continue txLoop;
+            }
+          }
+          boolean needsParentState =
+              levelTx.certificates().poolRegistration()
+                  || !levelTx.governanceProposals().isEmpty()
+                  || !levelTx.governance().votes().isEmpty()
+                  || LedgerValidator.readsDRepRegistrations(levelTx);
+          if (needsParentState && parentStateValidator == null) {
             LOG.log(
                 System.Logger.Level.WARNING,
                 "⚒️  dropping packed tx "
                     + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
-                    + " before signing: no reward-account state to check its stake certificates"
-                    + " against (fail-closed)");
-            continue;
+                    + " before signing: no UTxO/protocol parent state to re-check its certificate"
+                    + " or governance rules (fail-closed)");
+            continue txLoop;
           }
-        } else {
-          try {
-            LedgerValidator.requireStakeRegistrations(tx.transaction(), overlay);
-          } catch (ValidationException notRegistered) {
-            if (parentState != null && parentState.registrationRefusals() != null) {
-              parentState.registrationRefusals().note(notRegistered);
+          if (parentStateValidator != null) {
+            if (levelTx.currentTreasuryValuePresent()) {
+              if (treasuryAhead == null) {
+                treasuryAhead = forgeEpochTreasuryNotYetHeld(parentState);
+              }
+              if (treasuryAhead) {
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    "⚒️  dropping packed tx "
+                        + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                        + " before signing: it declares current_treasury_value, and the block is"
+                        + " in epoch "
+                        + parentState.forgeEpoch()
+                        + ", whose treasury the ledger state does not hold yet (X45)");
+                continue txLoop;
+              }
             }
+            try {
+              parentStateValidator.recheckTreasuryValue(levelTx);
+              parentStateValidator.recheckWithdrawalsDelegated(levelTx);
+            } catch (ValidationException stale) {
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  "⚒️  dropping packed tx "
+                      + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                      + " before signing: "
+                      + stale.getMessage()
+                      + " (treasury or DRep delegation)");
+              continue txLoop;
+            }
+            if (levels.size() > 1) {
+              anyPoolRegistration |= levelTx.certificates().poolRegistration();
+              parentStateValidator.pinAccounts(txAccounts);
+              parentStateValidator.pinDRepRegistrations(txDReps);
+              parentStateValidator.setCertState(txCertState);
+              parentStateValidator.setGovState(txGovState);
+            }
+            try {
+              if (levels.size() == 1) {
+                parentStateValidator.requireParentStateRules(levelTx);
+              } else {
+                parentStateValidator.requireLevelStateRules(levelTx);
+              }
+            } catch (ValidationException parentStateChanged) {
+              if (parentState.registrationRefusals() != null) {
+                parentState.registrationRefusals().note(parentStateChanged);
+              }
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  "⚒️  dropping packed tx "
+                      + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                      + " before signing: "
+                      + parentStateChanged.getMessage()
+                      + " (the packed subset is not the held set)");
+              continue txLoop;
+            }
+            if (levels.size() > 1) {
+              if (txDReps != null) {
+                txDReps.applyValidated(levelTx);
+              }
+              if (txCertState != null
+                  && parentState.pparams() != null
+                  && !levelTx.certificates().isEmpty()) {
+                txCertState =
+                    txCertState.applyCertificates(
+                        levelTx.certificates(),
+                        parentState.pparams().keyDeposit(),
+                        parentState.pparams().poolDeposit(),
+                        0L);
+              }
+              if (txGovState != null && !levelTx.governance().isEmpty()) {
+                txGovState = txGovState.applyTx(levelTx.txId(), levelTx.governance());
+              }
+            }
+          }
+        }
+        if (levels.size() > 1 && overlay != null) {
+          try {
+            Mempool.requireHierarchyWithdrawalBounds(levels, overlay, tx.withdrawalRule());
+          } catch (ValidationException exceeded) {
             LOG.log(
                 System.Logger.Level.WARNING,
                 "⚒️  dropping packed tx "
                     + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
                     + " before signing: "
-                    + notRegistered.getMessage()
-                    + " (the packed subset is not the held set)");
-            continue;
+                    + exceeded.getMessage()
+                    + " (#204 — the packed subset is not the held set)");
+            continue txLoop;
           }
         }
-      }
-      if (parentStateValidator != null) {
-        try {
-          parentStateValidator.requireCreatedOutputAddresses(tx.transaction());
-        } catch (ValidationException malformed) {
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "⚒️  dropping packed tx "
-                  + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
-                  + " before signing: "
-                  + malformed.getMessage()
-                  + " (L-NET)");
-          continue;
-        }
-      }
-      boolean needsParentState =
-          tx.transaction().certificates().poolRegistration()
-              || !tx.transaction().governanceProposals().isEmpty()
-              || !tx.transaction().governance().votes().isEmpty()
-              || LedgerValidator.readsDRepRegistrations(tx.transaction());
-      if (needsParentState && parentStateValidator == null) {
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "⚒️  dropping packed tx "
-                + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
-                + " before signing: no UTxO/protocol parent state to re-check its certificate or"
-                + " governance rules (fail-closed)");
-        continue;
-      }
-      if (parentStateValidator != null) {
-        if (tx.transaction().currentTreasuryValuePresent()) {
-          if (treasuryAhead == null) {
-            treasuryAhead = forgeEpochTreasuryNotYetHeld(parentState);
-          }
-          if (treasuryAhead) {
+        if (levels.size() > 1 && anyPoolRegistration && parentStateValidator != null) {
+          try {
+            Mempool.requireHierarchyValueConservation(
+                levels,
+                forgeUtxo,
+                parentState.pparams(),
+                currentCertState,
+                parentState.certStateRequired());
+          } catch (ValidationException notConserved) {
             LOG.log(
                 System.Logger.Level.WARNING,
                 "⚒️  dropping packed tx "
                     + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
-                    + " before signing: it declares current_treasury_value, and the block is in"
-                    + " epoch "
-                    + parentState.forgeEpoch()
-                    + ", whose treasury the ledger state does not hold yet (X45)");
-            continue;
+                    + " before signing: "
+                    + notConserved.getMessage()
+                    + " (the packed subset is not the held set)");
+            continue txLoop;
           }
         }
-        try {
-          parentStateValidator.recheckTreasuryValue(tx.transaction());
-          parentStateValidator.recheckWithdrawalsDelegated(tx.transaction());
-        } catch (ValidationException stale) {
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "⚒️  dropping packed tx "
-                  + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
-                  + " before signing: "
-                  + stale.getMessage()
-                  + " (treasury or DRep delegation)");
-          continue;
+      } finally {
+        if (levels.size() > 1 && parentStateValidator != null) {
+          parentStateValidator.pinAccounts(null);
+          parentStateValidator.pinDRepRegistrations(dreps);
+          parentStateValidator.setCertState(currentCertState);
+          parentStateValidator.setGovState(currentGovState);
         }
-        try {
-          parentStateValidator.requireParentStateRules(tx.transaction());
-        } catch (ValidationException parentStateChanged) {
-          if (parentState.registrationRefusals() != null) {
-            parentState.registrationRefusals().note(parentStateChanged);
+      }
+      for (TxLevelProjection.TxLevel level : levels) {
+        Transaction levelTx = level.conway();
+        if (overlay != null) {
+          overlay.applyValidated(levelTx);
+        }
+        if (dreps != null) {
+          dreps.applyValidated(levelTx);
+        }
+        if (parentStateValidator != null) {
+          Mempool.applyDeltaTo(forgeUtxo, levelTx);
+          parentStateValidator.replayCertificateEffects(levelTx);
+          parentStateValidator.replayGovernanceEffects(levelTx);
+          if (currentCertState != null
+              && parentState.pparams() != null
+              && !levelTx.certificates().isEmpty()) {
+            currentCertState =
+                currentCertState.applyCertificates(
+                    levelTx.certificates(),
+                    parentState.pparams().keyDeposit(),
+                    parentState.pparams().poolDeposit(),
+                    0L);
           }
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "⚒️  dropping packed tx "
-                  + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
-                  + " before signing: "
-                  + parentStateChanged.getMessage()
-                  + " (the packed subset is not the held set)");
-          continue;
+          if (currentGovState != null && !levelTx.governance().isEmpty()) {
+            currentGovState = currentGovState.applyTx(levelTx.txId(), levelTx.governance());
+          }
         }
+        keptIds.add(HEX.formatHex(level.txId()));
       }
-      if (overlay != null) {
-        overlay.applyValidated(tx.transaction());
-      }
-      if (dreps != null) {
-        dreps.applyValidated(tx.transaction());
-      }
-      if (parentStateValidator != null) {
-        Mempool.applyDeltaTo(forgeUtxo, tx.transaction());
-        parentStateValidator.replayCertificateEffects(tx.transaction());
-        parentStateValidator.replayGovernanceEffects(tx.transaction());
-      }
-      keptIds.add(HEX.formatHex(tx.transaction().txId()));
       kept.add(tx);
     }
     return kept;
@@ -345,13 +486,14 @@ final class ForgeRetention {
    * (cardano-ledger {@code a8202cd7f3}, {@code Babbage/Rules/Utxo.hs:388-390}: {@code spendInputs ∪
    * collInputs ∪ refInputs ⊆ dom utxo}).
    */
-  private static String missingMempoolProducer(
-      Transaction tx, Set<String> mempoolIds, Set<String> keptIds) {
-    String missing = missing(tx.readInputs(), mempoolIds, keptIds);
-    if (missing != null) {
-      return missing;
+  private static String missingMempoolProducer(Tx tx, Set<String> mempoolIds, Set<String> keptIds) {
+    for (Transaction.Input in : Mempool.externalReadInputs(tx)) {
+      String producer = HEX.formatHex(in.txId());
+      if (mempoolIds.contains(producer) && !keptIds.contains(producer)) {
+        return producer;
+      }
     }
-    Transaction.Collateral collateral = tx.collateral();
+    Transaction.Collateral collateral = tx.transaction().collateral();
     return collateral == null ? null : missing(collateral.inputs(), mempoolIds, keptIds);
   }
 

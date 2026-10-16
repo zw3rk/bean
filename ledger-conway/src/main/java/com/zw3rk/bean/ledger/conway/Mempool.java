@@ -190,7 +190,8 @@ public final class Mempool {
       byte[] standalone,
       boolean valid,
       int size,
-      LedgerValidator.WithdrawalRule withdrawalRule) {
+      LedgerValidator.WithdrawalRule withdrawalRule,
+      List<TxLevelProjection.TxLevel> levels) {
 
     /** Defensively copy the {@code byte[]} components so the record is effectively immutable. */
     public Tx {
@@ -200,6 +201,56 @@ public final class Mempool {
       standalone = standalone == null ? null : standalone.clone();
       withdrawalRule =
           withdrawalRule == null ? LedgerValidator.WithdrawalRule.EXACT_DRAIN : withdrawalRule;
+      levels =
+          levels == null || levels.isEmpty()
+              ? (transaction == null
+                  ? List.of()
+                  : List.of(TxLevelProjection.TxLevel.of(transaction)))
+              : List.copyOf(levels);
+    }
+
+    /**
+     * The 9-component form — projects {@link #levels} via {@link TxLevelProjection#active()} when
+     * {@code rawBody} is present, falling back to a single-level projection of {@code transaction}.
+     */
+    public Tx(
+        Transaction transaction,
+        WitnessSet witnessSet,
+        byte[] rawBody,
+        byte[] rawWitnessSet,
+        byte[] rawAuxiliaryData,
+        byte[] standalone,
+        boolean valid,
+        int size,
+        LedgerValidator.WithdrawalRule withdrawalRule) {
+      this(
+          transaction,
+          witnessSet,
+          rawBody,
+          rawWitnessSet,
+          rawAuxiliaryData,
+          standalone,
+          valid,
+          size,
+          withdrawalRule,
+          projectLevels(transaction, rawBody));
+    }
+
+    private static List<TxLevelProjection.TxLevel> projectLevels(
+        Transaction transaction, byte[] rawBody) {
+      if (rawBody != null && TxLevelProjection.active().isHierarchy(rawBody)) {
+        try {
+          List<TxLevelProjection.TxLevel> projected = TxLevelProjection.active().levelsOf(rawBody);
+          if (projected != null && !projected.isEmpty()) {
+            return projected;
+          }
+        } catch (RuntimeException ignored) {
+          // Fall back to the single-level Conway projection when rawBody cannot be projected.
+        }
+      }
+      return transaction == null
+          ? List.of()
+          : List.of(TxLevelProjection.TxLevel.of(transaction, rawBody));
     }
 
     /**
@@ -447,7 +498,8 @@ public final class Mempool {
           envelope,
           valid,
           envelope.length,
-          withdrawalRule);
+          withdrawalRule,
+          levels);
     }
 
     /**
@@ -477,7 +529,8 @@ public final class Mempool {
           standalone,
           derived,
           size,
-          withdrawalRule);
+          withdrawalRule,
+          levels);
     }
 
     /**
@@ -500,7 +553,8 @@ public final class Mempool {
           standalone,
           valid,
           size,
-          rule);
+          rule,
+          levels);
     }
   }
 
@@ -2301,7 +2355,7 @@ public final class Mempool {
     // decoded Dijkstra body, so it is one of the composition roots that falls back to the armed
     // generation rather than threading a per-transaction one (same fallback the decoders make in
     // decode(byte[])). Unarmed (a Conway network, or a test) this is W35 and nothing changes.
-    v.setWithdrawalPrototype(LeiosPrototype.active());
+    v.setWithdrawalPrototype(activeAdmissionGeneration());
     v.setScriptPlanEnforce(scriptPlanEnforce);
     v.setBootstrapWitnessEnforce(bootstrapWitnessEnforce);
     if (certStateRequired) {
@@ -2366,7 +2420,9 @@ public final class Mempool {
    */
   private volatile LedgerValidator.DRepDelegationView drepDelegations;
 
-  /** Wire the DRep delegations (see {@link #drepDelegations}); read per validator. */
+  /**
+   * Wire the DRep delegations (see {@link #drepDelegations}); rebuilds nothing, read per validator.
+   */
   public synchronized void setDRepDelegations(LedgerValidator.DRepDelegationView drepDelegations) {
     this.drepDelegations = drepDelegations;
     if (validator != null) {
@@ -2436,17 +2492,27 @@ public final class Mempool {
     // The accounts a candidate's stake certificates are judged against. A replayed transaction's
     // own certificates need no lookup: the overlay records what they did.
     for (Tx tx : candidates) {
-      LedgerValidator.collectStakeCredentials(tx.transaction(), union);
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        LedgerValidator.collectStakeCredentials(level.conway(), union);
+      }
     }
     return union.isEmpty() ? null : rewardAccounts.lookup(union);
   }
 
   static void collectWithdrawalCredentials(Collection<Tx> txs, Set<Credential> into) {
     for (Tx tx : txs) {
-      for (Transaction.Withdrawal w : tx.transaction().withdrawalEntries()) {
-        Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
-        if (c != null) {
-          into.add(c); // a malformed reward account is reported by the rule, not resolved here
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        for (Transaction.Withdrawal w : level.conway().withdrawalEntries()) {
+          Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
+          if (c != null) {
+            into.add(c); // a malformed reward account is reported by the rule, not resolved here
+          }
+        }
+        for (Transaction.DirectDeposit d : level.conway().directDeposits()) {
+          Credential c = Addresses.rewardAccountCredential(d.rewardAccount());
+          if (c != null) {
+            into.add(c);
+          }
         }
       }
     }
@@ -2488,10 +2554,13 @@ public final class Mempool {
     RewardAccountView.Accounts base = snapshotWithdrawalAccounts(replay, candidates);
     RewardAccountView.Overlay overlay = base == null ? null : new RewardAccountView.Overlay(base);
     if (overlay != null) {
+      overlay.setWithdrawalPrototype(activeAdmissionGeneration());
       // The held set was already validated; replay only its account effects, in arrival order, so a
       // candidate stacking on it is judged against the state it will really meet.
       for (Tx tx : replay) {
-        overlay.applyValidated(tx.transaction());
+        for (TxLevelProjection.TxLevel level : tx.levels()) {
+          overlay.applyValidated(level.conway());
+        }
       }
     }
     accountsPass = overlay;
@@ -2509,10 +2578,13 @@ public final class Mempool {
     // transaction did to it is folded in below without a lookup. ONE snapshot serves both views,
     // so they describe the same instant.
     boolean needsDReps = false;
+    outer:
     for (Tx candidate : candidates) {
-      if (LedgerValidator.readsDRepRegistrations(candidate.transaction())) {
-        needsDReps = true;
-        break;
+      for (TxLevelProjection.TxLevel level : candidate.levels()) {
+        if (LedgerValidator.readsDRepRegistrations(level.conway())) {
+          needsDReps = true;
+          break outer;
+        }
       }
     }
     List<Transaction> judged = needsDReps ? transactions(List.of(), candidates) : List.of();
@@ -2531,14 +2603,18 @@ public final class Mempool {
     certStatePass = needsCertState ? tipCertState : null;
     if (certStatePass != null) {
       for (Tx tx : replay) {
-        certStatePass = applyCertificates(certStatePass, tx.transaction());
+        for (TxLevelProjection.TxLevel level : tx.levels()) {
+          certStatePass = applyCertificates(certStatePass, level.conway());
+        }
       }
     }
     drepPass =
         needsDReps && tipCertState != null ? new CertState.DRepRegistrations(tipCertState) : null;
     if (drepPass != null) {
       for (Tx tx : replay) {
-        drepPass.applyValidated(tx.transaction());
+        for (TxLevelProjection.TxLevel level : tx.levels()) {
+          drepPass.applyValidated(level.conway());
+        }
       }
     }
     boolean needsGovState =
@@ -2550,7 +2626,9 @@ public final class Mempool {
         needsGovState && hardForkBaseSource != null ? hardForkBaseSource.get() : null;
     if (govStatePass != null) {
       for (Tx tx : replay) {
-        govStatePass = govStatePass.applyTx(tx.transaction().txId(), tx.transaction().governance());
+        for (TxLevelProjection.TxLevel level : tx.levels()) {
+          govStatePass = govStatePass.applyTx(level.txId(), level.conway().governance());
+        }
       }
     }
     if (validator != null) {
@@ -2582,8 +2660,10 @@ public final class Mempool {
 
   private static boolean hasPoolRegistration(Collection<Tx> txs) {
     for (Tx tx : txs) {
-      if (tx.transaction().certificates().poolRegistration()) {
-        return true;
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        if (level.conway().certificates().poolRegistration()) {
+          return true;
+        }
       }
     }
     return false;
@@ -2591,8 +2671,10 @@ public final class Mempool {
 
   private static boolean hasGovernanceProposals(Collection<Tx> txs) {
     for (Tx tx : txs) {
-      if (!tx.transaction().governanceProposals().isEmpty()) {
-        return true;
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        if (!level.conway().governanceProposals().isEmpty()) {
+          return true;
+        }
       }
     }
     return false;
@@ -2601,18 +2683,24 @@ public final class Mempool {
   static List<Transaction> transactions(Collection<Tx> first, Collection<Tx> second) {
     List<Transaction> transactions = new ArrayList<>(first.size() + second.size());
     for (Tx tx : first) {
-      transactions.add(tx.transaction());
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        transactions.add(level.conway());
+      }
     }
     for (Tx tx : second) {
-      transactions.add(tx.transaction());
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        transactions.add(level.conway());
+      }
     }
     return transactions;
   }
 
   private static boolean hasGovernance(Collection<Tx> txs) {
     for (Tx tx : txs) {
-      if (!tx.transaction().governance().isEmpty()) {
-        return true;
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        if (!level.conway().governance().isEmpty()) {
+          return true;
+        }
       }
     }
     return false;
@@ -3037,8 +3125,8 @@ public final class Mempool {
       if (countVictimIds.contains(HEX.formatHex(survivor.transaction().txId()))) {
         continue; // shed for the tx-count cap (a local one only beyond the I1 reserve — step 1b)
       }
-      if (resolves(survivor.transaction(), scratch)) {
-        applyDeltaTo(scratch, survivor.transaction());
+      if (resolves(survivor, scratch)) {
+        applyDeltaTo(scratch, survivor);
         kept.add(survivor);
       }
       // else: orphaned by an evicted ancestor — cascade-drop (do not replay its delta).
@@ -3251,14 +3339,17 @@ public final class Mempool {
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SHED_UNDO);
     try {
       // 2a. The members' produced outputs vanish: revert each to base visibility.
+      Set<String> removedLevelIds = new HashSet<>(removal.size() * 2);
       for (String idHex : removal) {
-        Transaction t = accepted.get(idHex).transaction();
-        byte[] memberId = t.txId();
-        int outs = t.outputs().size();
-        for (int i = 0; i < outs; i++) {
-          Transaction.Input out = new Transaction.Input(memberId, i);
-          journal.add(new OverlayRestore(out, overlay.get(out)));
-          overlay.erase(out);
+        for (TxLevelProjection.TxLevel level : accepted.get(idHex).levels()) {
+          byte[] memberId = level.txId();
+          removedLevelIds.add(HEX.formatHex(memberId));
+          int outs = level.outputs().size();
+          for (int i = 0; i < outs; i++) {
+            Transaction.Input out = new Transaction.Input(memberId, i);
+            journal.add(new OverlayRestore(out, overlay.get(out)));
+            overlay.erase(out);
+          }
         }
       }
       // 2b. The members' spends are released: a key produced by a SURVIVING held tx is re-put from
@@ -3266,19 +3357,19 @@ public final class Mempool {
       //     anything else reverts to base visibility (the base entry shows again, or stays gone
       //     with the chain). A key produced within the removal set was already handled in 2a.
       for (String idHex : removal) {
-        for (Transaction.Input in : accepted.get(idHex).transaction().inputs()) {
-          String producerHex = HEX.formatHex(in.txId());
-          if (removal.contains(producerHex)) {
-            continue; // an intra-closure spend — its producer's outputs were erased in 2a
-          }
-          journal.add(new OverlayRestore(in, overlay.get(in)));
-          Tx producer = accepted.get(producerHex);
-          if (producer != null) {
-            overlay.put(
-                in,
-                LedgerValidator.entryOf(producer.transaction().outputs().get((int) in.index())));
-          } else {
-            overlay.erase(in);
+        for (TxLevelProjection.TxLevel level : accepted.get(idHex).levels()) {
+          for (Transaction.Input in : level.inputs()) {
+            String producerHex = HEX.formatHex(in.txId());
+            if (removedLevelIds.contains(producerHex)) {
+              continue; // an intra-closure or intra-hierarchy spend — erased in 2a
+            }
+            journal.add(new OverlayRestore(in, overlay.get(in)));
+            UtxoEntry surviving = survivingHeldOutput(producerHex, in.txId(), (int) in.index());
+            if (surviving != null) {
+              overlay.put(in, surviving);
+            } else {
+              overlay.erase(in);
+            }
           }
         }
       }
@@ -3323,6 +3414,23 @@ public final class Mempool {
     return observed(rawTx, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
   }
 
+  private UtxoEntry survivingHeldOutput(String producerHex, byte[] txId, int index) {
+    Tx topProducer = accepted.get(producerHex);
+    if (topProducer != null) {
+      return LedgerValidator.entryOf(topProducer.transaction().outputs().get(index));
+    }
+    for (Tx candidate : accepted.values()) {
+      if (candidate.levels().size() > 1) {
+        for (TxLevelProjection.TxLevel level : candidate.levels()) {
+          if (Arrays.equals(level.txId(), txId)) {
+            return LedgerValidator.entryOf(level.outputs().get(index));
+          }
+        }
+      }
+    }
+    return null;
+  }
+
   /**
    * I8: how many newest-first entries {@link #selectShedLeafVictim} may probe before giving up to
    * the bounded reject. In practice the first probe hits (the most recently admitted transaction is
@@ -3357,11 +3465,11 @@ public final class Mempool {
       if (localOriginIds.contains(idHex) && !localsEligible) {
         continue; // protected local (I1 reserve floor; or the reserve is disarmed)
       }
-      Transaction t = entry.getValue().transaction();
-      if (touchesPassState(t)) {
+      Tx candidate = entry.getValue();
+      if (touchesPassState(candidate)) {
         continue; // never a victim: its removal could flip verdicts the indices cannot see
       }
-      if (hasHeldReader(t)) {
+      if (hasHeldReader(candidate)) {
         continue; // not a leaf — evicting it would need its dependent closure
       }
       LinkedHashSet<String> removal = new LinkedHashSet<>(2);
@@ -3371,14 +3479,21 @@ public final class Mempool {
     return null;
   }
 
-  /** I8: whether any held transaction reads one of {@code t}'s outputs (t is then not a leaf). */
-  private boolean hasHeldReader(Transaction t) {
-    byte[] id = t.txId();
-    int outs = t.outputs().size();
-    for (int i = 0; i < outs; i++) {
-      Set<String> readers = watchedInputRefs.get(new Transaction.Input(id, i));
-      if (readers != null && !readers.isEmpty()) {
-        return true;
+  /** I8: whether any held transaction reads one of {@code tx}'s outputs (tx is then not a leaf). */
+  private boolean hasHeldReader(Tx tx) {
+    String selfIdHex = HEX.formatHex(tx.transaction().txId());
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      byte[] id = level.txId();
+      int outs = level.outputs().size();
+      for (int i = 0; i < outs; i++) {
+        Set<String> readers = watchedInputRefs.get(new Transaction.Input(id, i));
+        if (readers != null) {
+          for (String reader : readers) {
+            if (!reader.equals(selfIdHex)) {
+              return true;
+            }
+          }
+        }
       }
     }
     return false;
@@ -3434,7 +3549,7 @@ public final class Mempool {
           if (removal.contains(idHex)) {
             continue; // already swept in as a dependent of an earlier root
           }
-          if (withDependentClosure && touchesPassState(entry.getValue().transaction())) {
+          if (withDependentClosure && touchesPassState(entry.getValue())) {
             continue; // never a shed root: its removal could flip verdicts the indices cannot see
           }
           if (localOriginIds.contains(idHex)) {
@@ -3484,28 +3599,38 @@ public final class Mempool {
       if (member == null) {
         return false; // index drift (cannot happen) — never shed on a broken premise
       }
-      Transaction t = member.transaction();
-      if (touchesPassState(t)) {
+      if (touchesPassState(member)) {
         return false;
       }
       if (into.size() > MAX_EVICTIONS) {
         return false;
       }
-      byte[] memberId = t.txId();
-      int outs = t.outputs().size();
-      for (int i = 0; i < outs; i++) {
-        Set<String> readers = watchedInputRefs.get(new Transaction.Input(memberId, i));
-        if (readers == null) {
-          continue;
-        }
-        for (String reader : readers) {
-          if (into.add(reader)) {
-            frontier.add(reader);
+      for (TxLevelProjection.TxLevel level : member.levels()) {
+        byte[] memberId = level.txId();
+        int outs = level.outputs().size();
+        for (int i = 0; i < outs; i++) {
+          Set<String> readers = watchedInputRefs.get(new Transaction.Input(memberId, i));
+          if (readers == null) {
+            continue;
+          }
+          for (String reader : readers) {
+            if (into.add(reader)) {
+              frontier.add(reader);
+            }
           }
         }
       }
     }
     return true;
+  }
+
+  private static boolean touchesPassState(Tx tx) {
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      if (touchesPassState(level.conway())) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -3518,6 +3643,7 @@ public final class Mempool {
    */
   private static boolean touchesPassState(Transaction t) {
     return !t.withdrawalEntries().isEmpty()
+        || !t.directDeposits().isEmpty()
         || !t.certificates().isEmpty()
         || !t.governanceProposals().isEmpty()
         || !t.governance().isEmpty();
@@ -3581,11 +3707,19 @@ public final class Mempool {
    * safety.
    */
   private LedgerValidator.WithdrawalRule withdrawalRuleFor(Tx tx) {
+    TxAdmissionSeam seam = activeTxAdmissionSeam();
+    if (effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR
+        && seam.claims(tx.rawBody(), tx.rawWitnessSet())) {
+      if (working == null) {
+        return LedgerValidator.WithdrawalRule.EXACT_DRAIN;
+      }
+      return seam.withdrawalRuleFor(tx, working);
+    }
     if (tx.transaction().withdrawalEntries().isEmpty() || working == null) {
       return LedgerValidator.WithdrawalRule.EXACT_DRAIN;
     }
     return LedgerValidator.withdrawalRule(
-        LeiosPrototype.active(), tx.transaction(), tx.witnessSet(), working);
+        activeAdmissionGeneration(), tx.transaction(), tx.witnessSet(), working);
   }
 
   /**
@@ -4067,18 +4201,11 @@ public final class Mempool {
     byte[] raw = tx.standalone();
     if (raw != null) {
       try {
-        ConwayTx.DecodedTransaction d = ConwayTx.decodeTransaction(raw, effectiveProtocolMajor());
+        Tx redecoded = Tx.decode(raw, effectiveProtocolMajor(), activeTxAdmissionSeam());
         tx =
-            new Tx(
-                d.body(),
-                d.witnessSet(),
-                d.rawBody(),
-                d.rawWitnessSet(),
-                d.rawAuxiliaryData(),
-                raw,
-                tx.valid(), // the DERIVED verdict (never the peer-controlled top-level flag)
-                raw.length,
-                tx.withdrawalRule());
+            redecoded
+                .withDerivedValidity(tx.valid()) // the DERIVED verdict, never peer-controlled
+                .withWithdrawalRule(tx.withdrawalRule());
       } catch (RuntimeException refused) {
         if (TRACE && (localOrigin || relayedDropTraces.due())) {
           trace(
@@ -4288,7 +4415,7 @@ public final class Mempool {
           // effects into the pass overlay, so a later held tx sees this one's drain — and a tx
           // dropped here contributes nothing, which correctly cascades onto anything that was only
           // valid because this one drained an account first.
-          applyDelta(tx.transaction());
+          applyDelta(tx);
           kept++;
         } else {
           toDrop.add(idHex);
@@ -4359,75 +4486,357 @@ public final class Mempool {
     if (isStale(tx, admittedAtSlot, now)) {
       return "stale (age > " + maxAgeSlots + " slots)";
     }
-    // #204: the withdrawal drain rule is a function of live reward state, not of the tx bytes, so a
-    // block or epoch boundary that credits/drains/de-registers an account flips a held tx's verdict
-    // without touching any input — and so does a preceding held tx being dropped from this very
-    // pass. Re-checked against the pass overlay; null means no view is wired or nothing held
-    // withdraws, never "the state cannot have changed".
-    if (!tx.transaction().withdrawalEntries().isEmpty()) {
-      if (accountsForPass == null) {
-        // No overlay for a tx that DOES withdraw means no reward-account view is wired — the rule
-        // cannot be evaluated. LedgerValidator refuses such a transaction at admission, so keeping
-        // an already-held one would let an unwiring (setRewardAccounts(null), a re-pointed tracker)
-        // silently grandfather in exactly the transactions the rule exists to stop. Fail closed.
-        return "withdrawal present but no reward-account state is wired, so the drain rule cannot"
-            + " be enforced";
-      }
-      try {
-        LedgerValidator.requireWithdrawals(tx.transaction(), accountsForPass, tx.withdrawalRule());
-      } catch (ValidationException nolongerDrains) {
-        return nolongerDrains.getMessage();
-      }
+    List<TxLevelProjection.TxLevel> levels = tx.levels();
+    RewardAccountView.Overlay txAccounts =
+        accountsForPass == null ? null : new RewardAccountView.Overlay(accountsForPass);
+    if (txAccounts != null) {
+      txAccounts.setWithdrawalPrototype(activeAdmissionGeneration());
     }
-    // A held stake certificate is judged against the accounts as they are now, like a withdrawal:
-    // another transaction may have landed first, or a held predecessor may have dropped.
-    if (LedgerValidator.readsStakeRegistrations(tx.transaction())) {
-      if (accountsForPass == null) {
-        if (certStateRequired) {
-          return "stake certificate present but no reward-account state is wired, so its"
-              + " registration rules cannot be enforced";
+    for (int i = 0; i < levels.size(); i++) {
+      Transaction levelTx = levels.get(i).conway();
+      boolean subLevel = i < levels.size() - 1;
+      // #204: the withdrawal drain rule is a function of live reward state, not of the tx bytes, so
+      // a block or epoch boundary that credits/drains/de-registers an account flips a held tx's
+      // verdict without touching any input — and so does a preceding held tx being dropped from
+      // this very pass. Re-checked against the pass overlay; null means no view is wired or
+      // nothing held withdraws, never "the state cannot have changed".
+      if (!levelTx.withdrawalEntries().isEmpty()) {
+        if (txAccounts == null) {
+          return "withdrawal present but no reward-account state is wired, so the drain rule cannot"
+              + " be enforced";
         }
-      } else {
         try {
-          LedgerValidator.requireStakeRegistrations(tx.transaction(), accountsForPass);
-        } catch (ValidationException noLongerRegistered) {
-          registrationRefusals.note(noLongerRegistered);
-          return noLongerRegistered.getMessage();
+          if (subLevel) {
+            requireSubLevelWithdrawals(levelTx, accountsForPass, txAccounts);
+          } else {
+            LedgerValidator.requireWithdrawals(levelTx, txAccounts, tx.withdrawalRule());
+          }
+        } catch (ValidationException nolongerDrains) {
+          return nolongerDrains.getMessage();
+        }
+      }
+      // A held stake certificate is judged against the accounts as they are now, like a withdrawal:
+      // another transaction may have landed first, or a held predecessor may have dropped.
+      if (LedgerValidator.readsStakeRegistrations(levelTx)) {
+        if (txAccounts == null) {
+          if (certStateRequired) {
+            return "stake certificate present but no reward-account state is wired, so its"
+                + " registration rules cannot be enforced";
+          }
+        } else {
+          try {
+            LedgerValidator.requireStakeRegistrations(levelTx, txAccounts);
+          } catch (ValidationException noLongerRegistered) {
+            registrationRefusals.note(noLongerRegistered);
+            return noLongerRegistered.getMessage();
+          }
+        }
+      }
+      if (txAccounts != null) {
+        txAccounts.applyValidated(levelTx);
+      }
+      if (!levelTx.directDeposits().isEmpty() && txAccounts != null) {
+        try {
+          requireDirectDepositAccounts(levelTx, txAccounts);
+        } catch (ValidationException missingDepositAccount) {
+          return missingDepositAccount.getMessage();
+        }
+      }
+      // WS11: treasury and DRep-delegation move without a pparams change, so the incremental path
+      // must re-judge them. A dropped predecessor has not replayed its delegation, so a withdrawal
+      // that needed it fails here and cascades.
+      if (validator != null) {
+        try {
+          validator.recheckTreasuryValue(levelTx);
+          validator.recheckWithdrawalsDelegated(levelTx);
+        } catch (ValidationException stale) {
+          return stale.getMessage();
         }
       }
     }
-    // WS11: treasury and DRep-delegation move without a pparams change, so the incremental path
-    // must re-judge them. A dropped predecessor has not replayed its delegation, so a withdrawal
-    // that needed it fails here and cascades.
-    if (validator != null) {
+    if (levels.size() > 1 && accountsForPass != null) {
       try {
-        validator.recheckTreasuryValue(tx.transaction());
-        validator.recheckWithdrawalsDelegated(tx.transaction());
-      } catch (ValidationException stale) {
-        return stale.getMessage();
+        requireHierarchyWithdrawalBounds(levels, accountsForPass, tx.withdrawalRule());
+      } catch (ValidationException exceeded) {
+        return exceeded.getMessage();
       }
     }
     // BadInputsUTxO: spend, reference, or collateral the block spent (or a dropped mempool
     // ancestor produced) is gone. Upstream allInputs is the union of those three.
-    for (Transaction.Input input : adoptionInputs(tx.transaction())) {
+    for (Transaction.Input input : adoptionInputs(tx)) {
       if (!working.containsKey(input)) {
         return "input spent on-chain: " + input;
       }
     }
     // TX-4: the advanced slot may now fall outside the validity interval. Reuse the ledger's own
     // check so the predicate is byte-identical to the full path's applyTransaction.
-    try {
-      validator.requireValidityInterval(tx.transaction(), now);
-    } catch (ValidationException expired) {
-      return expired.getMessage();
-    }
-    try {
-      validator.requireParentStateRules(tx.transaction());
-    } catch (ValidationException parentStateChanged) {
-      registrationRefusals.note(parentStateChanged);
-      return parentStateChanged.getMessage();
+    if (levels.size() == 1) {
+      Transaction levelTx = levels.get(0).conway();
+      try {
+        validator.requireValidityInterval(levelTx, now);
+      } catch (ValidationException expired) {
+        return expired.getMessage();
+      }
+      try {
+        validator.requireParentStateRules(levelTx);
+      } catch (ValidationException parentStateChanged) {
+        registrationRefusals.note(parentStateChanged);
+        return parentStateChanged.getMessage();
+      }
+    } else {
+      RewardAccountView.Overlay levelAccounts =
+          accountsForPass == null ? null : new RewardAccountView.Overlay(accountsForPass);
+      if (levelAccounts != null) {
+        levelAccounts.setWithdrawalPrototype(activeAdmissionGeneration());
+      }
+      CertState.DRepRegistrations levelDReps = scratchDRepRegistrations(drepPass, levels);
+      CertState levelCerts = certStatePass;
+      GovState levelGov = govStatePass;
+      boolean anyPoolRegistration = false;
+      try {
+        for (int i = 0; i < levels.size(); i++) {
+          Transaction levelTx = levels.get(i).conway();
+          anyPoolRegistration |= levelTx.certificates().poolRegistration();
+          if (levelAccounts != null) {
+            levelAccounts.applyValidated(levelTx);
+          }
+          validator.pinAccounts(levelAccounts);
+          validator.pinDRepRegistrations(levelDReps);
+          validator.setCertState(levelCerts);
+          validator.setGovState(levelGov);
+          try {
+            validator.requireValidityInterval(levelTx, now);
+          } catch (ValidationException expired) {
+            return expired.getMessage();
+          }
+          try {
+            validator.requireLevelStateRules(levelTx);
+          } catch (ValidationException parentStateChanged) {
+            registrationRefusals.note(parentStateChanged);
+            return parentStateChanged.getMessage();
+          }
+          if (levelDReps != null) {
+            levelDReps.applyValidated(levelTx);
+          }
+          if (levelCerts != null) {
+            levelCerts = applyCertificates(levelCerts, levelTx);
+          }
+          if (levelGov != null && !levelTx.governance().isEmpty()) {
+            levelGov = levelGov.applyTx(levelTx.txId(), levelTx.governance());
+          }
+        }
+        if (anyPoolRegistration) {
+          try {
+            requireHierarchyValueConservation(
+                levels, working, pparams, certStatePass, certStateRequired);
+          } catch (ValidationException notConserved) {
+            return notConserved.getMessage();
+          }
+        }
+      } finally {
+        validator.pinAccounts(accountsPass);
+        validator.pinDRepRegistrations(drepPass);
+        validator.setCertState(certStatePass);
+        validator.setGovState(govStatePass);
+      }
     }
     return null;
+  }
+
+  static CertState.DRepRegistrations scratchDRepRegistrations(
+      CertState.DRepRegistrations base, List<TxLevelProjection.TxLevel> levels) {
+    if (base == null) {
+      return null;
+    }
+    List<Transaction> txs = new ArrayList<>(levels.size());
+    for (TxLevelProjection.TxLevel level : levels) {
+      txs.add(level.conway());
+    }
+    CertState tip = CertState.EMPTY;
+    for (Credential drep : LedgerValidator.drepCredentials(txs)) {
+      if (base.isRegistered(drep)) {
+        tip = tip.registerDRep(drep, 0L);
+      }
+    }
+    for (Transaction t : txs) {
+      for (Cert c : t.certificates().certs()) {
+        Credential drep =
+            switch (c) {
+              case Cert.RegDRep r -> r.drep();
+              case Cert.UnRegDRep u -> u.drep();
+              case Cert.UpdateDRep u -> u.drep();
+              default -> null;
+            };
+        if (drep != null && base.isRegistered(drep)) {
+          tip = tip.registerDRep(drep, 0L);
+        }
+      }
+    }
+    return new CertState.DRepRegistrations(tip);
+  }
+
+  static void requireSubLevelWithdrawals(
+      Transaction sub,
+      RewardAccountView.AccountFacts original,
+      RewardAccountView.AccountFacts current) {
+    for (Transaction.Withdrawal w : sub.withdrawalEntries()) {
+      Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
+      if (c != null && !original.covers(c)) {
+        throw new IllegalStateException(
+            "reward-account snapshot does not cover an account withdrawn from by a"
+                + " sub-transaction of tx "
+                + HEX.formatHex(sub.txId())
+                + " — the caller's credential union is incomplete");
+      }
+      if (c == null || !original.isRegistered(c) || !current.isRegistered(c)) {
+        throw new ValidationException(
+            "sub-transaction withdrawal from an unregistered reward account"
+                + " (SubWithdrawalAccountsMissingFromOriginal / SubWithdrawalAccountsMissing) in"
+                + " tx "
+                + HEX.formatHex(sub.txId()));
+      }
+    }
+    LedgerValidator.requireWithdrawals(sub, current, LedgerValidator.WithdrawalRule.UP_TO_BALANCE);
+  }
+
+  static void requireDirectDepositAccounts(
+      Transaction level, RewardAccountView.AccountFacts current) {
+    for (Transaction.DirectDeposit deposit : level.directDeposits()) {
+      Credential c = Addresses.rewardAccountCredential(deposit.rewardAccount());
+      if (c != null && !current.covers(c)) {
+        throw new IllegalStateException(
+            "reward-account snapshot does not cover an account paid a direct deposit by tx "
+                + HEX.formatHex(level.txId())
+                + " — the caller's credential union is incomplete");
+      }
+      if (c == null || !current.isRegistered(c)) {
+        throw new ValidationException(
+            "direct deposit into an unregistered reward account (DirectDepositAccountsMissing /"
+                + " MissingAccountsInDirectDeposits) in tx "
+                + HEX.formatHex(level.txId()));
+      }
+    }
+  }
+
+  static void requireHierarchyWithdrawalBounds(
+      List<TxLevelProjection.TxLevel> levels,
+      RewardAccountView.AccountFacts original,
+      LedgerValidator.WithdrawalRule topRule) {
+    int limit =
+        topRule == LedgerValidator.WithdrawalRule.EXACT_DRAIN ? levels.size() - 1 : levels.size();
+    Map<Credential, java.math.BigInteger> sums = new LinkedHashMap<>();
+    for (int i = 0; i < limit; i++) {
+      for (Transaction.Withdrawal w : levels.get(i).conway().withdrawalEntries()) {
+        Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
+        if (c != null) {
+          sums.merge(c, ValueConservation.u64(w.coin()), java.math.BigInteger::add);
+        }
+      }
+    }
+    for (Map.Entry<Credential, java.math.BigInteger> e : sums.entrySet()) {
+      if (!original.isRegistered(e.getKey())) {
+        continue;
+      }
+      java.math.BigInteger balance = ValueConservation.u64(original.balanceOf(e.getKey()));
+      if (e.getValue().compareTo(balance) > 0) {
+        throw new ValidationException(
+            "the withdrawals of the hierarchy from "
+                + e.getKey()
+                + " total "
+                + e.getValue()
+                + ", more than its balance "
+                + balance
+                + " before the transaction (WithdrawalAmountsExceedingOriginalBalance)");
+      }
+    }
+  }
+
+  static void requireHierarchyValueConservation(
+      List<TxLevelProjection.TxLevel> levels,
+      Map<Transaction.Input, UtxoEntry> baseUtxo,
+      ProtocolParams pparams,
+      CertState preTxCertState,
+      boolean certStateRequired) {
+    if (baseUtxo == null) {
+      return;
+    }
+    Transaction parent = levels.get(levels.size() - 1).conway();
+    long keyDeposit = pparams == null ? -1 : pparams.keyDeposit();
+    boolean parentPoolRegistration = parent.certificates().poolRegistration();
+    boolean subPoolRegistration = false;
+    for (int i = 0; i < levels.size() - 1; i++) {
+      subPoolRegistration |= levels.get(i).conway().certificates().poolRegistration();
+    }
+    if ((parentPoolRegistration || subPoolRegistration)
+        && pparams != null
+        && certStateRequired
+        && preTxCertState == null) {
+      throw new ValidationException(
+          "pool registration present but no certificate state is wired; cannot determine the"
+              + " required pool deposit in tx "
+              + HEX.formatHex(parent.txId()));
+    }
+    java.math.BigInteger consumed = java.math.BigInteger.ZERO;
+    java.math.BigInteger produced = java.math.BigInteger.ZERO;
+    for (TxLevelProjection.TxLevel level : levels) {
+      Transaction levelTx = level.conway();
+      java.math.BigInteger resolvedInputCoin = java.math.BigInteger.ZERO;
+      for (Transaction.Input input : levelTx.inputs()) {
+        UtxoEntry entry = baseUtxo.get(input);
+        if (entry != null) {
+          resolvedInputCoin = resolvedInputCoin.add(ValueConservation.u64(entry.coin()));
+        }
+      }
+      consumed =
+          consumed.add(ValueConservation.consumedBig(resolvedInputCoin, levelTx, keyDeposit));
+      produced = produced.add(ValueConservation.producedBig(levelTx, keyDeposit));
+      for (Transaction.DirectDeposit deposit : levelTx.directDeposits()) {
+        produced = produced.add(ValueConservation.u64(deposit.coin()));
+      }
+    }
+    boolean poolDepositsPriced = !subPoolRegistration && preTxCertState != null && pparams != null;
+    if ((parentPoolRegistration || subPoolRegistration) && !poolDepositsPriced) {
+      if (consumed.compareTo(produced) < 0) {
+        throw new ValidationException(
+            "aggregate value created (consumed "
+                + consumed
+                + " < produced "
+                + produced
+                + ") in tx "
+                + HEX.formatHex(parent.txId()));
+      }
+      return;
+    }
+    if (parentPoolRegistration) {
+      Set<String> newPools = new HashSet<>();
+      for (Cert cert : parent.certificates().certs()) {
+        if (cert instanceof Cert.PoolRegister registration) {
+          String poolId = HEX.formatHex(registration.poolId());
+          if (!preTxCertState.isPoolRegistered(poolId)) {
+            newPools.add(poolId);
+          }
+        }
+      }
+      produced =
+          produced.add(
+              ValueConservation.u64(pparams.poolDeposit())
+                  .multiply(java.math.BigInteger.valueOf(newPools.size())));
+    }
+    if (!consumed.equals(produced)) {
+      throw new ValidationException(
+          "aggregate value not conserved (consumed "
+              + consumed
+              + " != produced "
+              + produced
+              + ") in tx "
+              + HEX.formatHex(parent.txId()));
+    }
+  }
+
+  private void applyDelta(Tx tx) {
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      applyDelta(level.conway());
+    }
   }
 
   /**
@@ -4447,6 +4856,9 @@ public final class Mempool {
     if (drepPass != null) {
       drepPass.applyValidated(tx); // the same "this tx stays" decision, for the DRep set
     }
+    if (certStatePass != null) {
+      certStatePass = applyCertificates(certStatePass, tx);
+    }
     if (validator != null) {
       if (certStatePass != null) {
         validator.replayCertificateEffects(tx); // includes the DRep-delegation overlay
@@ -4454,8 +4866,17 @@ public final class Mempool {
         validator.replayDRepDelegationEffects(tx);
       }
     }
+    if (govStatePass != null && !tx.governance().isEmpty()) {
+      govStatePass = govStatePass.applyTx(tx.txId(), tx.governance());
+    }
     if (govStatePass != null && validator != null) {
       validator.replayGovernanceEffects(tx);
+    }
+  }
+
+  static void applyDeltaTo(Map<Transaction.Input, UtxoEntry> overlay, Tx tx) {
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      applyDeltaTo(overlay, level.conway());
     }
   }
 
@@ -4477,11 +4898,12 @@ public final class Mempool {
   }
 
   /**
-   * POOL-01: whether every input of {@code tx} resolves in {@code overlay} — the cheap survivor
-   * replay check (a survivor whose ancestor was evicted no longer resolves and is cascade-dropped).
+   * POOL-01: whether every external input of {@code tx} resolves in {@code overlay} — the cheap
+   * survivor replay check (a survivor whose ancestor was evicted no longer resolves and is
+   * cascade-dropped).
    */
-  private static boolean resolves(Transaction tx, Map<Transaction.Input, UtxoEntry> overlay) {
-    for (Transaction.Input input : tx.readInputs()) {
+  private static boolean resolves(Tx tx, Map<Transaction.Input, UtxoEntry> overlay) {
+    for (Transaction.Input input : externalReadInputs(tx)) {
       if (!overlay.containsKey(input)) {
         return false;
       }
@@ -4505,7 +4927,7 @@ public final class Mempool {
     this.working = new OverlayUtxoMap(validationBase);
     this.validator = newValidator(working, pparams);
     for (Tx tx : accepted.values()) {
-      applyDeltaTo(working, tx.transaction());
+      applyDeltaTo(working, tx);
     }
   }
 
@@ -4816,15 +5238,16 @@ public final class Mempool {
       if (held == null) {
         continue; // confirmed but never held — nothing to do for it
       }
-      Transaction t = held.transaction();
-      if (touchesPassState(t)) {
+      if (touchesPassState(held)) {
         return false; // refusal 3
       }
-      byte[] memberId = t.txId();
-      int outs = t.outputs().size();
-      for (int i = 0; i < outs; i++) {
-        if (watchedInputRefs.containsKey(new Transaction.Input(memberId, i))) {
-          return false; // refusal 1
+      for (TxLevelProjection.TxLevel level : held.levels()) {
+        byte[] memberId = level.txId();
+        int outs = level.outputs().size();
+        for (int i = 0; i < outs; i++) {
+          if (watchedInputRefs.containsKey(new Transaction.Input(memberId, i))) {
+            return false; // refusal 1
+          }
         }
       }
       if (removal.size() >= MAX_EVICTIONS) {
@@ -4853,32 +5276,38 @@ public final class Mempool {
     // Undo exactly the removal set's overlay contributions, journaling each touched key so a
     // failure restores the overlay bit-for-bit. Each key is touched once: no two held transactions
     // spend the same key, and refusal 1 guarantees no survivor reads a member's output.
+    Set<String> removedLevelIds = new HashSet<>();
+    for (String idHex : removal) {
+      for (TxLevelProjection.TxLevel level : accepted.get(idHex).levels()) {
+        removedLevelIds.add(HEX.formatHex(level.txId()));
+      }
+    }
     List<OverlayRestore> journal = new ArrayList<>();
     try {
       for (String idHex : removal) {
-        Transaction t = accepted.get(idHex).transaction();
-        byte[] memberId = t.txId();
-        int outs = t.outputs().size();
-        for (int i = 0; i < outs; i++) {
-          Transaction.Input out = new Transaction.Input(memberId, i);
-          journal.add(new OverlayRestore(out, overlay.get(out)));
-          overlay.erase(out); // falls through to the base entry the block just produced
-        }
-        for (Transaction.Input in : t.inputs()) {
-          String producerHex = HEX.formatHex(in.txId());
-          if (removal.contains(producerHex)) {
-            continue; // intra-set spend — its producer's outputs were erased above
+        for (TxLevelProjection.TxLevel level : accepted.get(idHex).levels()) {
+          byte[] memberId = level.txId();
+          int outs = level.outputs().size();
+          for (int i = 0; i < outs; i++) {
+            Transaction.Input out = new Transaction.Input(memberId, i);
+            journal.add(new OverlayRestore(out, overlay.get(out)));
+            overlay.erase(out); // falls through to the base entry the block just produced
           }
-          journal.add(new OverlayRestore(in, overlay.get(in)));
-          Tx producer = accepted.get(producerHex);
-          if (producer != null) {
-            // Defensive: a confirmed tx cannot really spend a still-held tx's output (it could not
-            // have been mined), but if the index ever said so, restore what a replay would put.
-            overlay.put(
-                in,
-                LedgerValidator.entryOf(producer.transaction().outputs().get((int) in.index())));
-          } else {
-            overlay.erase(in); // falls through to the base, where the block spent it
+          for (Transaction.Input in : level.inputs()) {
+            String producerHex = HEX.formatHex(in.txId());
+            if (removedLevelIds.contains(producerHex)) {
+              continue; // intra-set spend — its producer's outputs were erased above
+            }
+            journal.add(new OverlayRestore(in, overlay.get(in)));
+            UtxoEntry produced = survivingHeldOutput(producerHex, in.txId(), (int) in.index());
+            if (produced != null) {
+              // Defensive: a confirmed tx cannot really spend a still-held tx's output (it could
+              // not
+              // have been mined), but if the index ever said so, restore what a replay would put.
+              overlay.put(in, produced);
+            } else {
+              overlay.erase(in); // falls through to the base, where the block spent it
+            }
           }
         }
       }
@@ -5179,7 +5608,7 @@ public final class Mempool {
         new OverlayUtxoMap(fullValidation && validationBase != null ? validationBase : Map.of());
     this.validator = newValidator(working, pparams);
     for (Tx held : accepted.values()) {
-      applyDelta(held.transaction());
+      applyDelta(held);
     }
     int readmitted = 0;
     // #204: re-admission validates a whole batch, so it is a pass — every candidate is judged
@@ -5320,7 +5749,9 @@ public final class Mempool {
         exSteps += r.exUnitsSteps();
       }
       if (validator != null) {
-        refScriptBytes += validator.referenceScriptsSize(tx.transaction());
+        for (TxLevelProjection.TxLevel level : tx.levels()) {
+          refScriptBytes += validator.referenceScriptsSize(level.conway());
+        }
       }
     }
     long maxMem = pparams == null ? 0 : pparams.maxBlockExUnitsMem();
@@ -5624,9 +6055,30 @@ public final class Mempool {
 
   private TxAdmissionSeam txAdmissionSeam;
 
-  /** Override the mempool admission seam on this instance (null falls back to {@link TxAdmissionSeam#active()}). */
+  /**
+   * Override the mempool admission seam on this instance (null falls back to {@link
+   * TxAdmissionSeam#active()}).
+   */
   public synchronized void setTxAdmissionSeam(TxAdmissionSeam seam) {
     this.txAdmissionSeam = seam;
+  }
+
+  /**
+   * The Leios prototype generation the active admission seam judges under, or {@link
+   * Optional#empty()} for the Conway default.
+   */
+  public synchronized Optional<LeiosPrototype> admissionGeneration() {
+    if (effectiveProtocolMajor() < DIJKSTRA_PROTOCOL_MAJOR) {
+      return Optional.empty();
+    }
+    return activeTxAdmissionSeam().generationOverride();
+  }
+
+  private LeiosPrototype activeAdmissionGeneration() {
+    if (effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR) {
+      return activeTxAdmissionSeam().generationOverride().orElseGet(LeiosPrototype::active);
+    }
+    return LeiosPrototype.active();
   }
 
   private TxAdmissionSeam activeTxAdmissionSeam() {
@@ -5634,7 +6086,9 @@ public final class Mempool {
   }
 
   private boolean hasPlutus(Tx tx, Map<Transaction.Input, UtxoEntry> utxoView) {
-    return tx.witnessSet().hasPlutus() || activeTxAdmissionSeam().hasPlutus(tx, utxoView);
+    return tx.witnessSet().hasPlutus()
+        || (effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR
+            && activeTxAdmissionSeam().hasPlutus(tx, utxoView));
   }
 
   private int effectiveProtocolMajor() {
@@ -5730,14 +6184,14 @@ public final class Mempool {
     int major = effectiveProtocolMajor();
     OverlayUtxoMap view = new OverlayUtxoMap(base);
     for (Tx tx : replayed) {
-      applyDeltaTo(view, tx.transaction());
+      applyDeltaTo(view, tx);
     }
     List<Phase2Job> jobs = new ArrayList<>();
     for (Tx tx : sequence) {
       if (hasPlutus(tx, view)) {
         jobs.add(Phase2Job.capture(tx, pp, st, major, scriptPlanEnforce, seam, view));
       }
-      applyDeltaTo(view, tx.transaction());
+      applyDeltaTo(view, tx);
     }
     return jobs;
   }
@@ -5805,14 +6259,20 @@ public final class Mempool {
         boolean scriptPlanEnforce,
         TxAdmissionSeam seam,
         Map<Transaction.Input, UtxoEntry> working) {
-      Transaction t = tx.transaction();
       Map<Transaction.Input, UtxoEntry> resolved = new HashMap<>();
-      for (Transaction.Input in : t.inputs()) {
-        resolved.put(in, working.get(in));
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        for (Transaction.Input in : level.inputs()) {
+          resolved.put(in, working.get(in));
+        }
+        for (Transaction.Input in : level.referenceInputs()) {
+          resolved.put(in, working.get(in));
+        }
+        for (int i = 0; i < level.outputs().size(); i++) {
+          Transaction.Input produced = new Transaction.Input(level.txId(), i);
+          resolved.put(produced, working.get(produced));
+        }
       }
-      for (Transaction.Input in : t.referenceInputs()) {
-        resolved.put(in, working.get(in));
-      }
+      Transaction t = tx.transaction();
       if (t.collateral() != null) {
         for (Transaction.Input in : t.collateral().inputs()) {
           resolved.put(in, working.get(in));
@@ -5898,7 +6358,9 @@ public final class Mempool {
       int protocolMajor,
       boolean scriptPlanEnforce,
       TxAdmissionSeam seam) {
-    if (seam != null && seam.claims(tx.rawBody(), tx.rawWitnessSet())) {
+    if (seam != null
+        && protocolMajor >= DIJKSTRA_PROTOCOL_MAJOR
+        && seam.claims(tx.rawBody(), tx.rawWitnessSet())) {
       try {
         TxAdmissionSeam.Phase2Outcome out =
             seam.evaluatePhase2(tx, pparams, working, slotTime, protocolMajor);
@@ -5968,6 +6430,16 @@ public final class Mempool {
                   () ->
                       HardForkApplyTxErrCodec.plutusV1V2ContextError(
                           tx.transaction(), tx.rawBody()));
+      if (seam != null
+          && protocolMajor >= DIJKSTRA_PROTOCOL_MAJOR
+          && seam.generationOverride().map(g -> g.atLeast(LeiosPrototype.W41)).orElse(false)) {
+        structured =
+            structured.map(
+                err ->
+                    err instanceof ConwayApplyTxErr.BadTranslation bt
+                        ? wrapDijkstraContextError(bt)
+                        : err);
+      }
       return Optional.of(
           structured.isPresent()
               ? new Reject(uncollectable.getMessage(), structured)
@@ -5978,6 +6450,19 @@ public final class Mempool {
       // has established no such cause, so emitting one would assert something untrue (T20).
       return Optional.of(Reject.text("phase-2 evaluation error: " + e.getMessage()));
     }
+  }
+
+  private static ConwayApplyTxErr.BadTranslation wrapDijkstraContextError(
+      ConwayApplyTxErr.BadTranslation bt) {
+    byte[] raw = bt.contextError();
+    if (raw == null || raw.length < 2 || (raw[0] & 0xff) != 0x82 || (raw[1] & 0xff) >= 16) {
+      return bt;
+    }
+    byte[] wrapped = new byte[2 + raw.length];
+    wrapped[0] = (byte) 0x82;
+    wrapped[1] = 0x10;
+    System.arraycopy(raw, 0, wrapped, 2, raw.length);
+    return new ConwayApplyTxErr.BadTranslation(wrapped);
   }
 
   /**
@@ -6002,15 +6487,21 @@ public final class Mempool {
    * <p>Skipped entirely for the withdrawal-free majority: no snapshot, no account state consulted.
    */
   private Optional<Reject> validate(Tx tx) {
-    boolean stateful =
-        !tx.transaction().withdrawalEntries().isEmpty()
-            || tx.transaction().certificates().poolRegistration();
-    stateful = stateful || !tx.transaction().governance().isEmpty();
-    // A registration rule reads the tip and the held set, so its transaction is sequenced as well.
-    // Nothing else about it is stateful, so its pass opens the views those rules read and no more.
-    boolean registrations =
-        LedgerValidator.readsDRepRegistrations(tx.transaction())
-            || LedgerValidator.readsStakeRegistrations(tx.transaction());
+    boolean stateful = false;
+    boolean registrations = false;
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      Transaction levelTx = level.conway();
+      stateful =
+          stateful
+              || !levelTx.withdrawalEntries().isEmpty()
+              || !levelTx.directDeposits().isEmpty()
+              || levelTx.certificates().poolRegistration()
+              || !levelTx.governance().isEmpty();
+      registrations =
+          registrations
+              || LedgerValidator.readsDRepRegistrations(levelTx)
+              || LedgerValidator.readsStakeRegistrations(levelTx);
+    }
     if (accountsPass != null || !(stateful || registrations)) {
       return validateInAccountsPass(tx); // already inside a pass, or nothing to sequence
     }
@@ -6094,7 +6585,8 @@ public final class Mempool {
           : Optional.of(Reject.text("invalid vkey witness"));
     }
     TxAdmissionSeam seam = activeTxAdmissionSeam();
-    if (seam.claims(tx.rawBody(), tx.rawWitnessSet())) {
+    if (effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR
+        && seam.claims(tx.rawBody(), tx.rawWitnessSet())) {
       TxAdmissionSeam.Phase1Outcome p1 =
           seam.validatePhase1(
               tx,
@@ -6116,7 +6608,7 @@ public final class Mempool {
         }
         return Optional.of(new Reject(p1.reason(), Optional.ofNullable(p1.structured())));
       }
-      applySeamValidatedDelta(tx.transaction());
+      applySeamValidatedDelta(tx);
       return Optional.empty();
     }
     try {
@@ -6163,20 +6655,29 @@ public final class Mempool {
     }
   }
 
-  private void applySeamValidatedDelta(Transaction tx) {
+  private void applySeamValidatedDelta(Tx tx) {
     applyDeltaTo(working, tx);
-    if (drepPass != null) {
-      drepPass.applyValidated(tx);
-    }
-    if (validator != null) {
-      if (certStatePass != null) {
-        validator.replayCertificateEffects(tx);
-      } else {
-        validator.replayDRepDelegationEffects(tx);
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      Transaction levelTx = level.conway();
+      if (drepPass != null) {
+        drepPass.applyValidated(levelTx);
       }
-    }
-    if (govStatePass != null && validator != null) {
-      validator.replayGovernanceEffects(tx);
+      if (certStatePass != null) {
+        certStatePass = applyCertificates(certStatePass, levelTx);
+      }
+      if (validator != null) {
+        if (certStatePass != null) {
+          validator.replayCertificateEffects(levelTx);
+        } else {
+          validator.replayDRepDelegationEffects(levelTx);
+        }
+      }
+      if (govStatePass != null && !levelTx.governance().isEmpty()) {
+        govStatePass = govStatePass.applyTx(levelTx.txId(), levelTx.governance());
+      }
+      if (govStatePass != null && validator != null) {
+        validator.replayGovernanceEffects(levelTx);
+      }
     }
   }
 
@@ -6250,7 +6751,8 @@ public final class Mempool {
     if (!scriptIntegrityEnforce || tx.rawBody() == null || tx.rawWitnessSet() == null) {
       return Optional.empty();
     }
-    if (activeTxAdmissionSeam().claims(tx.rawBody(), tx.rawWitnessSet())) {
+    if (effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR
+        && activeTxAdmissionSeam().claims(tx.rawBody(), tx.rawWitnessSet())) {
       return Optional.empty();
     }
     Set<WitnessSet.PlutusScript.Language> languages =
@@ -6438,55 +6940,93 @@ public final class Mempool {
 
   /** R1/I6: register a newly-held tx with the detector/closure indices. Funnel-only caller. */
   private void indexHeld(String idHex, Tx tx) {
-    Transaction t = tx.transaction();
-    for (Transaction.Input in : adoptionInputs(t)) {
+    for (Transaction.Input in : adoptionInputs(tx)) {
       watchedInputRefs.computeIfAbsent(in, k -> new HashSet<>(4)).add(idHex);
     }
-    Transaction.ValidityInterval interval = t.validityInterval();
-    if (interval.end().isPresent()) {
-      bump(expiryBuckets, interval.end().getAsLong());
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      Transaction.ValidityInterval interval = level.conway().validityInterval();
+      if (interval.end().isPresent()) {
+        bump(expiryBuckets, interval.end().getAsLong());
+      }
+      if (interval.start().isPresent()) {
+        bump(startBuckets, interval.start().getAsLong());
+      }
     }
-    if (interval.start().isPresent()) {
-      bump(startBuckets, interval.start().getAsLong());
-    }
-    if (isAccountRelevant(t)) {
+    if (isAccountRelevant(tx)) {
       accountRelevantHeld++;
     }
   }
 
   /** R1/I6: unregister a dropped/removed tx from the indices. Funnel-only caller. */
   private void unindexHeld(String idHex, Tx tx) {
-    Transaction t = tx.transaction();
-    for (Transaction.Input in : adoptionInputs(t)) {
+    for (Transaction.Input in : adoptionInputs(tx)) {
       Set<String> readers = watchedInputRefs.get(in);
       if (readers != null && readers.remove(idHex) && readers.isEmpty()) {
         watchedInputRefs.remove(in);
       }
     }
-    Transaction.ValidityInterval interval = t.validityInterval();
-    if (interval.end().isPresent()) {
-      drop(expiryBuckets, interval.end().getAsLong());
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      Transaction.ValidityInterval interval = level.conway().validityInterval();
+      if (interval.end().isPresent()) {
+        drop(expiryBuckets, interval.end().getAsLong());
+      }
+      if (interval.start().isPresent()) {
+        drop(startBuckets, interval.start().getAsLong());
+      }
     }
-    if (interval.start().isPresent()) {
-      drop(startBuckets, interval.start().getAsLong());
-    }
-    if (isAccountRelevant(t)) {
+    if (isAccountRelevant(tx)) {
       accountRelevantHeld--;
     }
   }
 
   /**
-   * Inputs whose disappearance is {@code BadInputsUTxO}: spend ∪ collateral ∪ reference. {@link
-   * Transaction#readInputs()} is only the first and the third.
+   * External spend ∪ reference inputs across all levels of {@code tx} (excluding intra-hierarchy
+   * inputs produced by an earlier level of {@code tx} itself).
    */
-  private static Iterable<Transaction.Input> adoptionInputs(Transaction tx) {
-    Transaction.Collateral collateral = tx.collateral();
-    if (collateral == null || collateral.inputs().isEmpty()) {
-      return tx.readInputs();
+  static Iterable<Transaction.Input> externalReadInputs(Tx tx) {
+    List<TxLevelProjection.TxLevel> levels = tx.levels();
+    if (levels.size() == 1) {
+      return tx.transaction().readInputs();
     }
-    LinkedHashSet<Transaction.Input> all = new LinkedHashSet<>(tx.readInputs());
-    all.addAll(collateral.inputs());
+    LinkedHashSet<Transaction.Input> all = new LinkedHashSet<>();
+    Set<String> producedEarlier = new HashSet<>();
+    for (TxLevelProjection.TxLevel level : levels) {
+      for (Transaction.Input in : level.readInputs()) {
+        if (!producedEarlier.contains(HEX.formatHex(in.txId()))) {
+          all.add(in);
+        }
+      }
+      producedEarlier.add(HEX.formatHex(level.txId()));
+    }
     return all;
+  }
+
+  /**
+   * Inputs whose disappearance is {@code BadInputsUTxO}: external (spend ∪ reference) across all
+   * levels of {@code tx} ∪ top-level collateral.
+   */
+  private static Iterable<Transaction.Input> adoptionInputs(Tx tx) {
+    Transaction.Collateral collateral = tx.transaction().collateral();
+    if (tx.levels().size() == 1 && (collateral == null || collateral.inputs().isEmpty())) {
+      return tx.transaction().readInputs();
+    }
+    LinkedHashSet<Transaction.Input> all = new LinkedHashSet<>();
+    for (Transaction.Input in : externalReadInputs(tx)) {
+      all.add(in);
+    }
+    if (collateral != null) {
+      all.addAll(collateral.inputs());
+    }
+    return all;
+  }
+
+  private static boolean isAccountRelevant(Tx tx) {
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      if (isAccountRelevant(level.conway())) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -6501,6 +7041,7 @@ public final class Mempool {
    */
   private static boolean isAccountRelevant(Transaction t) {
     return !t.withdrawalEntries().isEmpty()
+        || !t.directDeposits().isEmpty()
         || t.currentTreasuryValuePresent()
         || t.certificates().poolRegistration()
         || !t.governanceProposals().isEmpty()

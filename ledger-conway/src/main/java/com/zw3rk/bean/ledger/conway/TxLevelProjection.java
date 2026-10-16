@@ -40,14 +40,14 @@ import java.util.concurrent.atomic.AtomicReference;
  *   <li><b>Order</b> — sub levels run FIRST, sequentially, in CBOR wire order, then the parent
  *       ({@code Dijkstra/Rules/Ledger.hs:373-387}, {@code Rules/SubLedgers.hs:128-135}). Depth is
  *       exactly two: a {@code sub_transaction_body} carries no key 23.
- *   <li><b>Identity</b> — a sub level's outputs key under the <b>SUB body's own</b> {@link
- *       #txId}, never the parent's ({@code Rules/SubUtxo.hs:268} → {@code
- *       Shelley/Rules/Utxo.hs:621} → {@code State/UTxO.hs:158} → {@code Core.hs:656}:
- *       {@code txouts} hashes the level's own annotated body). Getting this wrong is a silent
- *       chain divergence that only surfaces when somebody spends a sub output.
- *   <li><b>Fee</b> — the fee is the parent's alone; a sub body cannot even carry key 2
- *       ({@code Shelley/Rules/Utxo.hs:602}, {@code updateUTxOStateNoFees}). {@link
- *       TxLevel#feeBearing} says so explicitly rather than leaving a fold to infer it from a zero.
+ *   <li><b>Identity</b> — a sub level's outputs key under the <b>SUB body's own</b> {@link #txId},
+ *       never the parent's ({@code Rules/SubUtxo.hs:268} → {@code Shelley/Rules/Utxo.hs:621} →
+ *       {@code State/UTxO.hs:158} → {@code Core.hs:656}: {@code txouts} hashes the level's own
+ *       annotated body). Getting this wrong is a silent chain divergence that only surfaces when
+ *       somebody spends a sub output.
+ *   <li><b>Fee</b> — the fee is the parent's alone; a sub body cannot even carry key 2 ({@code
+ *       Shelley/Rules/Utxo.hs:602}, {@code updateUTxOStateNoFees}). {@link TxLevel#feeBearing} says
+ *       so explicitly rather than leaving a fold to infer it from a zero.
  *   <li><b>Conservation is aggregate</b>, checked once at the parent ({@code
  *       Dijkstra/Rules/Utxo.hs:381}). An individual level does <em>not</em> conserve, so a fold
  *       site that asserts per-transaction conservation must be taught to check the hierarchy as one
@@ -58,13 +58,13 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>A fold site asks {@code foldsAsLevels(rawBody)} and runs its existing single-level Conway
  * decode when the answer is {@code false}. {@link #isHierarchy} stays the narrower question (key
- * 23, more than one level). A single-level body can still carry a Dijkstra-only key (24 to 27)
- * that the Conway decoder refuses; leaving that body on the Conway path counts a σ drop for a
+ * 23, more than one level). A single-level body can still carry a Dijkstra-only key (24 to 27) that
+ * the Conway decoder refuses; leaving that body on the Conway path counts a σ drop for a
  * transaction the era accepted. The default of {@code foldsAsLevels} is {@code isHierarchy}, so
  * {@link #CONWAY} and a projection that does not override it keep today's path. A Conway body, a
- * pre-Conway body, and a Dijkstra body with none of keys 23 to 27 still never enter the level
- * loop. That is why this seam does not carry the {@code preConway} value domain: the identity case
- * never goes through it.
+ * pre-Conway body, and a Dijkstra body with none of keys 23 to 27 still never enter the level loop.
+ * That is why this seam does not carry the {@code preConway} value domain: the identity case never
+ * goes through it.
  *
  * @see AdmissionRules
  */
@@ -212,7 +212,35 @@ public interface TxLevelProjection {
    * @param feeBearing {@code true} for the parent level only (rule 3 above).
    */
   record TxLevel(
-      byte[] txId, byte[] rawBody, Transaction tx, List<byte[]> rawOutputs, boolean feeBearing) {}
+      byte[] txId, byte[] rawBody, Transaction tx, List<byte[]> rawOutputs, boolean feeBearing) {
+    public static TxLevel of(Transaction tx) {
+      return of(tx, null);
+    }
+
+    public static TxLevel of(Transaction tx, byte[] rawBody) {
+      return new TxLevel(tx.txId(), rawBody, tx, List.of(), true);
+    }
+
+    public Transaction conway() {
+      return tx;
+    }
+
+    public List<Transaction.Input> inputs() {
+      return tx.inputs();
+    }
+
+    public List<Transaction.Input> referenceInputs() {
+      return tx.referenceInputs();
+    }
+
+    public List<Transaction.Input> readInputs() {
+      return tx.readInputs();
+    }
+
+    public List<Transaction.Output> outputs() {
+      return tx.outputs();
+    }
+  }
 
   /**
    * The Conway identity: one level, the transaction itself, fee-bearing. {@link #isHierarchy} is
