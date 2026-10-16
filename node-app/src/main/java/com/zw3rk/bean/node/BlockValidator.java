@@ -1618,14 +1618,16 @@ public final class BlockValidator {
     // WS74: the parameters and major of the leg's epoch (see rulesForSlot); every block of a leg is
     // in that one epoch.
     Rules rules = rulesForSlot(firstSlot);
-    // P8: a Dijkstra transaction hierarchy (body key 23) is judged by BlockHierarchyJudge, so the
-    // leg's state is resolved for its levels too. Without one this is the decoded transactions.
+    // P8: a Dijkstra transaction hierarchy (body key 23), or a single-level transaction with a
+    // guarding redeemer or PlutusV4 key 8 (J4), is judged by BlockHierarchyJudge, so the leg's
+    // state is resolved for its levels too. Without one this is the decoded transactions.
     TxLevelProjection levels = TxLevelProjection.active();
+    LeiosPrototype generation = judgedGeneration();
     boolean hierarchies = BlockHierarchyJudge.anyHierarchy(bodies, levels);
     List<Transaction> transactions = new ArrayList<>();
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-        transactions.addAll(BlockHierarchyJudge.judgedTransactions(bt, levels));
+        transactions.addAll(BlockHierarchyJudge.judgedTransactions(bt, levels, generation));
       }
     }
     // FS-J2: null unless the leg starts in an epoch the state behind the wired views has not
@@ -1874,9 +1876,10 @@ public final class BlockValidator {
     int votes = 0;
     int treasuryDeclared = 0;
     int keyWithdrawals = 0;
+    LeiosPrototype generation = judgedGeneration();
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-        for (Transaction tx : BlockHierarchyJudge.judgedTransactions(bt, levels)) {
+        for (Transaction tx : BlockHierarchyJudge.judgedTransactions(bt, levels, generation)) {
           boolean keyWithdrawal = false;
           for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
             Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
@@ -2663,11 +2666,14 @@ public final class BlockValidator {
    * {@code SigmaFoldCensus}, which keeps {@code sigmaDependentStateReady()} false and leadership
    * vetoed for as long as the node runs.
    *
-   * <p><b>Not a hierarchy (P8).</b> A Dijkstra {@code sub_transactions} hierarchy is kept as raw
-   * parts too, but the folds apply it level by level, so the phase-1 pass judges it by the Dijkstra
-   * rules ({@link BlockHierarchyJudge}) and never reaches this skip. The GOV-state monitor still
-   * skips it. The phase-2 pass skips it before rc-2026w41 and evaluates it from that generation on
-   * ({@link #dijkstraPhase2}, J4).
+   * <p><b>Not a hierarchy (P8) or a rc-2026w41 guard (J4).</b> A Dijkstra {@code sub_transactions}
+   * hierarchy, and from rc-2026w41 a single-level transaction whose witness set carries a guarding
+   * redeemer or PlutusV4 key 8, are kept as raw parts too, but the folds apply them, so the phase-1
+   * pass judges them by the Dijkstra rules ({@link BlockHierarchyJudge}) and never reaches this
+   * skip. Under the w36 line a single-level guarded transaction is folded here without phase-1
+   * judgement. The GOV-state monitor still skips them. The phase-2 pass skips script evaluation
+   * before rc-2026w41 (whilst still folding outputs into the working view) and evaluates them from
+   * that generation on ({@link #dijkstraPhase2}, J4).
    */
   private static boolean undecodableSkipped(ConwayBlockBody.BlockTransaction bt, long slot) {
     if (bt.decoded()) {
@@ -2912,6 +2918,11 @@ public final class BlockValidator {
       List<String> out) {
     LeiosPrototype generation = judgedGeneration();
     if (!generation.atLeast(LeiosPrototype.W41)) {
+      try {
+        produceLevels(BlockHierarchyJudge.decode(bt, generation), bt.valid(), working);
+      } catch (RuntimeException undecodable) {
+        // Cannot fold an undecodable transaction into the working view.
+      }
       return;
     }
     String id = HEX.formatHex(bt.tx().txId());
