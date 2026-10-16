@@ -20,6 +20,7 @@ import static com.zw3rk.bean.cbor.CborSegments.bytes;
 import static com.zw3rk.bean.cbor.StrictCborReader.forEachByteKey;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.cbor.StrictCborReader.DuplicateKeyPolicy;
@@ -27,8 +28,12 @@ import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -501,7 +506,8 @@ final class ConwayOutputCodec {
    * lode/research/ledger/genesis-replay-snapshot-crosscheck.md.
    */
   static MultiAsset decodeMultiAsset(CborReader r, boolean mint, boolean preConway) {
-    Map<AssetId, BigInteger> quantities = new HashMap<>();
+    Map<ByteBuffer, Map<ByteBuffer, BigInteger>> policyMap = new LinkedHashMap<>();
+    Set<ByteBuffer> seenPolicies = new HashSet<>();
     forEachByteKey(
         r,
         DuplicateKeyPolicy.ALLOW,
@@ -514,7 +520,11 @@ final class ConwayOutputCodec {
             throw new TxFieldRefused(
                 "multiasset policy_id must be 28 bytes (hash28), got " + policyId.length);
           }
-          long[] assetCount = {0};
+          ByteBuffer policyKey = ByteBuffer.wrap(policyId);
+          if (!preConway && !seenPolicies.add(policyKey)) {
+            throw new CborException("duplicate PolicyID in multiasset map");
+          }
+          Map<ByteBuffer, BigInteger> innerMap = new LinkedHashMap<>();
           forEachByteKey(
               r,
               DuplicateKeyPolicy.ALLOW,
@@ -526,33 +536,43 @@ final class ConwayOutputCodec {
                       "multiasset asset_name must be at most 32 bytes, got " + assetName.length);
                 }
                 BigInteger amount = r.readBigInteger();
-                if (preConway && amount.signum() == 0) {
-                  return; // pre-Conway decoded with decodeWord64 then pruned zeros (see
-                  // decodeBodies)
+                requireAmountDomain(amount, mint, preConway);
+                ByteBuffer assetKey = ByteBuffer.wrap(assetName);
+                BigInteger prev = innerMap.put(assetKey, amount);
+                if (!preConway && prev != null) {
+                  throw new CborException("duplicate AssetName in multiasset map");
                 }
-                requireAmountDomain(amount, mint);
-                quantities.merge(new AssetId(policyId, assetName), amount, BigInteger::add);
-                assetCount[0]++;
               });
           // A policy whose assets were all pruned to nothing is fine pre-Conway (it pruned to
           // empty);
           // Conway's CDDL requires at least one asset per policy, so an empty map is malformed
           // there.
-          if (!preConway && assetCount[0] == 0) {
+          if (!preConway && innerMap.isEmpty()) {
             throw new IllegalStateException(
                 "native-asset policy with an empty asset map is malformed");
           }
+          policyMap.put(policyKey, innerMap);
         });
+    Map<AssetId, BigInteger> quantities = new HashMap<>();
+    for (var policyEntry : policyMap.entrySet()) {
+      byte[] policyId = policyEntry.getKey().array();
+      for (var assetEntry : policyEntry.getValue().entrySet()) {
+        BigInteger amount = assetEntry.getValue();
+        if (amount.signum() != 0) {
+          quantities.put(new AssetId(policyId, assetEntry.getKey().array()), amount);
+        }
+      }
+    }
     return quantities.isEmpty() ? MultiAsset.EMPTY : new MultiAsset(quantities);
   }
 
   /** Enforce the CDDL amount domain: mint amounts are non-zero, output amounts are ≥ 1 (M-6). */
-  private static void requireAmountDomain(BigInteger amount, boolean mint) {
+  private static void requireAmountDomain(BigInteger amount, boolean mint, boolean preConway) {
     if (mint) {
-      if (amount.signum() == 0) {
+      if (!preConway && amount.signum() == 0) {
         throw new IllegalStateException("mint amount must be non-zero (nonZeroInt64)");
       }
-    } else if (amount.signum() <= 0) {
+    } else if (preConway ? amount.signum() < 0 : amount.signum() <= 0) {
       throw new IllegalStateException(
           "output asset amount must be >= 1 (positive_coin), was " + amount);
     }
