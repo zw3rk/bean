@@ -279,6 +279,14 @@ public final class LedgerState implements RewardAccountView {
    */
   private StakeSnapshots snapshots;
 
+  private long registeredPoolsVersion;
+  private StakeSnapshot cachedSetSnapshot;
+  private long cachedSetPoolsVersion = -1;
+  private PoolDistribution cachedSetDistribution;
+  private StakeSnapshot cachedMarkSnapshot;
+  private long cachedMarkPoolsVersion = -1;
+  private PoolDistribution cachedMarkDistribution;
+
   /** the pots (treasury, reserves, fees); {@code null} until {@link #seedPots} from bootstrap. */
   private Pots pots;
 
@@ -1098,8 +1106,10 @@ public final class LedgerState implements RewardAccountView {
           } else {
             registeredPools.put(hex, prior);
           }
+          registeredPoolsVersion++;
         });
     registeredPools.put(hex, vrf);
+    registeredPoolsVersion++;
   }
 
   private void putPoolParams(String hex, PoolParameters params) {
@@ -1400,6 +1410,9 @@ public final class LedgerState implements RewardAccountView {
       }
       Long priorDeposit = poolDeposits.remove(hex);
       byte[] priorVrf = registeredPools.remove(hex);
+      if (priorVrf != null) {
+        registeredPoolsVersion++;
+      }
       PoolParameters priorParams = poolParams.remove(hex);
       PoolParameters priorCurrent = currentPoolParams.remove(hex);
       Long priorEpoch = pendingRetirements.remove(hex);
@@ -1412,6 +1425,7 @@ public final class LedgerState implements RewardAccountView {
           () -> {
             if (priorVrf != null) {
               registeredPools.put(hex, priorVrf);
+              registeredPoolsVersion++;
             }
             if (priorParams != null) {
               poolParams.put(hex, priorParams);
@@ -2264,6 +2278,7 @@ public final class LedgerState implements RewardAccountView {
         registeredPools.putIfAbsent(hex, p.vrfKeyHash());
       }
     }
+    registeredPoolsVersion++;
   }
 
   /**
@@ -2295,6 +2310,7 @@ public final class LedgerState implements RewardAccountView {
     registeredPools.keySet().retainAll(seededStakePoolIds);
     poolParams.keySet().retainAll(seededStakePoolIds);
     registeredPools.putAll(poolIdToVrfKeyHash);
+    registeredPoolsVersion++;
   }
 
   /**
@@ -3859,10 +3875,26 @@ public final class LedgerState implements RewardAccountView {
     }
     long current = snapshots.currentEpoch();
     if (epoch == current) {
-      return Optional.of(StakeSnapshots.distributionOf(snapshots.set(), registeredPools));
+      StakeSnapshot set = snapshots.set();
+      if (cachedSetDistribution == null
+          || cachedSetSnapshot != set
+          || cachedSetPoolsVersion != registeredPoolsVersion) {
+        cachedSetDistribution = StakeSnapshots.distributionOf(set, registeredPools);
+        cachedSetSnapshot = set;
+        cachedSetPoolsVersion = registeredPoolsVersion;
+      }
+      return Optional.of(cachedSetDistribution);
     }
     if (epoch == current + 1) {
-      return Optional.of(StakeSnapshots.distributionOf(snapshots.mark(), registeredPools));
+      StakeSnapshot mark = snapshots.mark();
+      if (cachedMarkDistribution == null
+          || cachedMarkSnapshot != mark
+          || cachedMarkPoolsVersion != registeredPoolsVersion) {
+        cachedMarkDistribution = StakeSnapshots.distributionOf(mark, registeredPools);
+        cachedMarkSnapshot = mark;
+        cachedMarkPoolsVersion = registeredPoolsVersion;
+      }
+      return Optional.of(cachedMarkDistribution);
     }
     return Optional.empty();
   }
@@ -4549,6 +4581,7 @@ public final class LedgerState implements RewardAccountView {
     poolParams.putAll(snap.poolParams());
     registeredPools.clear();
     snap.registeredPools().forEach((k, v) -> registeredPools.put(k, v.clone()));
+    registeredPoolsVersion++;
     delegations.clear();
     snap.delegations().forEach((k, v) -> delegations.put(k, v.clone()));
     registeredStake.clear();

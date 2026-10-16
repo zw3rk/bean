@@ -244,8 +244,8 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   /**
    * The process-wide default {@link LeadershipMode}, resolved once at class load from the two
    * system properties — the production posture, and the default every constructor that does not
-   * take an explicit mode falls back to (so today's deployed {@code -D} flags keep behaving
-   * exactly as they do now; see {@link LeadershipMode#parse}).
+   * take an explicit mode falls back to (so today's deployed {@code -D} flags keep behaving exactly
+   * as they do now; see {@link LeadershipMode#parse}).
    */
   private static final LeadershipMode LEADERSHIP_MODE =
       LeadershipMode.parse(
@@ -268,11 +268,11 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   private final LeadershipMode leadershipMode;
 
   /**
-   * The active-slot coefficient {@code f}, needed only to render the Gate 2 MONITOR would-be
-   * reject log's threshold ({@link LeaderElection#leaderProbability}) — {@code crypto} already has
-   * its own copy closed over for the actual verdict, so this is diagnostic-only and unused outside
-   * {@link LeadershipMode#MONITOR}. {@code Ratio.ZERO} in constructors that don't supply it (never
-   * read there, since they also default to a non-MONITOR mode).
+   * The active-slot coefficient {@code f}, needed only to render the Gate 2 MONITOR would-be reject
+   * log's threshold ({@link LeaderElection#leaderProbability}) — {@code crypto} already has its own
+   * copy closed over for the actual verdict, so this is diagnostic-only and unused outside {@link
+   * LeadershipMode#MONITOR}. {@code Ratio.ZERO} in constructors that don't supply it (never read
+   * there, since they also default to a non-MONITOR mode).
    */
   private final Ratio activeSlotCoeff;
 
@@ -622,12 +622,7 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
         liveDistribution.flatMap(src -> src.poolDistributionForEpoch(currentEpoch));
     if (livePd.isPresent()) {
       distributionInForce = !livePd.get().pools().isEmpty();
-      for (PoolDistribution.PoolStake p : livePd.get().pools()) {
-        if (HEX.formatHex(p.poolId()).equals(issuerHex)) {
-          stake = p;
-          break;
-        }
-      }
+      stake = livePd.get().poolForId(issuerHex);
     } else if (currentEpoch == snapshotEpoch) {
       stake = stakeByPoolId.get(issuerHex);
       distributionInForce = !stakeByPoolId.isEmpty();
@@ -662,11 +657,17 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // The same switch that decides whether the leader threshold refuses decides whether absence
     // does: enforce refuses, monitor reports (below), off asserts neither.
     boolean refuseAbsentIssuer = checkLeadership && issuerAbsent;
-    // #202: bind the header's VRF key to the pool's registered one whenever we actually know it.
-    // Independent of leadershipMode and of leadershipApplicable — a ground VRF key is a forgery in
-    // OFF and MONITOR too, and refusing it carries none of #156's marginal-σ false-reject risk. A
-    // null hash (issuer not in the distribution in force) leaves behaviour exactly as before.
-    byte[] registeredVrfKeyHash = stake != null ? stake.vrfKeyHash() : null;
+    // #202, Z-LEADOFF: bind the header's VRF key to the pool's registered one whenever we actually
+    // know it — from the distribution in force, or when stake is null and not refused as
+    // issuerAbsent, from stakeByPoolId. Independent of leadershipMode and of leadershipApplicable —
+    // a ground VRF key is a forgery in OFF and MONITOR too, and refusing it carries none of #156's
+    // marginal-σ false-reject risk. A null hash leaves behaviour exactly as before.
+    PoolDistribution.PoolStake fallbackStake =
+        stake == null && !refuseAbsentIssuer ? stakeByPoolId.get(issuerHex) : null;
+    byte[] registeredVrfKeyHash =
+        stake != null
+            ? stake.vrfKeyHash()
+            : (fallbackStake != null ? fallbackStake.vrfKeyHash() : null);
     boolean cryptoOk =
         crypto.verify(
             header.rawHeader(),
@@ -833,7 +834,8 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       return;
     }
     BigInteger leaderValue = LeaderElection.leaderValue(vrfOutput);
-    BigDecimal threshold = new BigDecimal(LeaderElection.leaderProbability(sigma, activeSlotCoeff).raw(), 34);
+    BigDecimal threshold =
+        new BigDecimal(LeaderElection.leaderProbability(sigma, activeSlotCoeff).raw(), 34);
     BigDecimal position =
         new BigDecimal(FixedPoint.ofRational(leaderValue, LeaderElection.CERT_NAT_MAX).raw(), 34);
     byte[] eta = nonces.epoch().value();
@@ -951,10 +953,13 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       }
     }
     // BEAN-AR-20260818-15: the loop above stops when the journal runs out, NOT when it reached the
-    // target. If it emptied a journal that had already been trimmed, the nonce is still evolved past
-    // pointSlot and nothing said so — every subsequent header of the re-anchored fork is then scored
+    // target. If it emptied a journal that had already been trimmed, the nonce is still evolved
+    // past
+    // pointSlot and nothing said so — every subsequent header of the re-anchored fork is then
+    // scored
     // against a wrong eta and false-rejects. Report it instead, so the caller can rebuild; this
-    // mirrors HeaderMonitor's rollback, which already returns false when a target is deeper than its
+    // mirrors HeaderMonitor's rollback, which already returns false when a target is deeper than
+    // its
     // retained history.
     if (steps.isEmpty() && trimmed) {
       return false;
@@ -1045,8 +1050,8 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
    *
    * <p>#201: without this, the follow published η(E+1) off a partial fold and both leadership
    * schedule consumers baked it. On mainnet 2026-08-02, catching up from the #156 wedge, that put a
-   * schedule with the wrong leader slots into the producer's forge-facing
-   * {@code LeadershipScheduleProvider} for a whole epoch — a silent missed-block class, because the
+   * schedule with the wrong leader slots into the producer's forge-facing {@code
+   * LeadershipScheduleProvider} for a whole epoch — a silent missed-block class, because the
    * provider installs once and the forge only evaluates the pools an installed schedule names.
    */
   boolean nextEpochNonceFrozen() {

@@ -16,7 +16,12 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 /**
  * The stake-pool distribution ({@code nesPd}) — each registered pool's share of the active stake,
@@ -27,15 +32,63 @@ import java.util.List;
  * {poolId => IndividualPoolStake}, totalActiveStake ]} and {@code IndividualPoolStake = [
  * relativeStake(Rational), totalStake(Coin), vrfKeyHash ]}.
  */
-public record PoolDistribution(List<PoolStake> pools, long totalActiveStake) {
+public final class PoolDistribution {
 
-  public PoolDistribution {
-    pools = List.copyOf(pools);
+  private static final HexFormat HEX = HexFormat.of();
+
+  private final List<PoolStake> pools;
+  private final long totalActiveStake;
+  private final Map<String, PoolStake> byPoolIdHex;
+
+  public PoolDistribution(List<PoolStake> pools, long totalActiveStake) {
+    this.pools = List.copyOf(pools);
+    this.totalActiveStake = totalActiveStake;
+    Map<String, PoolStake> index = HashMap.newHashMap(this.pools.size());
+    for (PoolStake p : this.pools) {
+      if (p.poolId != null) {
+        index.putIfAbsent(HEX.formatHex(p.poolId), p);
+      }
+    }
+    this.byPoolIdHex = Collections.unmodifiableMap(index);
+  }
+
+  public List<PoolStake> pools() {
+    return pools;
+  }
+
+  public long totalActiveStake() {
+    return totalActiveStake;
+  }
+
+  /**
+   * Look up a pool's entry by its lowercase hex pool ID in {@code O(1)} without cloning {@code
+   * poolId} or formatting hex on every lookup ({@code Z-NOSYNCRATE}, {@code Z-LEADOFF}). Returns
+   * {@code null} when absent.
+   */
+  public PoolStake poolForId(String poolIdHex) {
+    return poolIdHex == null ? null : byPoolIdHex.get(poolIdHex);
   }
 
   /** The sum of the per-pool relative stakes (≈ 1.0 for a well-formed distribution). */
   public double totalRelativeStake() {
     return pools.stream().mapToDouble(PoolStake::relativeStake).sum();
+  }
+
+  @Override
+  public boolean equals(Object o) {
+    return o instanceof PoolDistribution that
+        && totalActiveStake == that.totalActiveStake
+        && Objects.equals(pools, that.pools);
+  }
+
+  @Override
+  public int hashCode() {
+    return Objects.hash(pools, totalActiveStake);
+  }
+
+  @Override
+  public String toString() {
+    return "PoolDistribution[pools=" + pools + ", totalActiveStake=" + totalActiveStake + "]";
   }
 
   /**

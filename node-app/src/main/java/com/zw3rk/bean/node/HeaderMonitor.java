@@ -21,7 +21,6 @@ import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.consensus.VrfKeyBinding;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
-import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Nonce;
@@ -288,8 +287,8 @@ public final class HeaderMonitor {
 
   /**
    * The {@code slotsPerKESPeriod} the public Cardano networks publish. The node validates and
-   * forges with the genesis value ({@link PraosParams}, C-KESGEN); this survives for offline
-   * tools and tests pinned to a public network.
+   * forges with the genesis value ({@link PraosParams}, C-KESGEN); this survives for offline tools
+   * and tests pinned to a public network.
    */
   public static final long SLOTS_PER_KES_PERIOD = 129_600;
 
@@ -345,9 +344,9 @@ public final class HeaderMonitor {
   }
 
   /**
-   * The active-slot coefficient f the public networks publish (0.05 = 1/20). The node validates
-   * and forges with the genesis f ({@link PraosParams}, K-FPARAM); this survives for offline tools
-   * and tests pinned to a public network.
+   * The active-slot coefficient f the public networks publish (0.05 = 1/20). The node validates and
+   * forges with the genesis f ({@link PraosParams}, K-FPARAM); this survives for offline tools and
+   * tests pinned to a public network.
    */
   public static final Ratio MAINNET_ACTIVE_SLOT_COEFF = Ratio.of(1, 20);
 
@@ -693,19 +692,25 @@ public final class HeaderMonitor {
     }
 
     // BEAN-AR-20260818-01: refuse an implausibly-far-future slot BEFORE the epoch evolution below.
-    // That loop runs one Blake2b tickEpoch per epoch crossed and it runs ahead of every crypto check,
+    // That loop runs one Blake2b tickEpoch per epoch crossed and it runs ahead of every crypto
+    // check,
     // so the slot a peer writes into its header decides how much work it buys us: a 9-byte uint of
     // 2^62 is ~10^13 iterations. Worse than the CPU, this loop MUTATES the maintained nonce with no
-    // undo log on this path (unlike PeerHeaderValidator.verify, which snapshots for its undo log), so
-    // one such header would leave η thousands of epochs ahead and every subsequent legitimate header
+    // undo log on this path (unlike PeerHeaderValidator.verify, which snapshots for its undo log),
+    // so
+    // one such header would leave η thousands of epochs ahead and every subsequent legitimate
+    // header
     // scored against the wrong epoch nonce — permanently. Refusing before the tick is what prevents
     // that; bounding the loop would not.
     //
-    // Refused the way this method's contract already handles a malformed header — logged, reported as
+    // Refused the way this method's contract already handles a malformed header — logged, reported
+    // as
     // "not validated", never thrown — and deliberately NOT as a divergence: (1) throwing here, even
-    // in enforce mode, would let a single crafted header halt the follow loop, trading a CPU cost for
+    // in enforce mode, would let a single crafted header halt the follow loop, trading a CPU cost
+    // for
     // a liveness failure that is strictly worse for the attacker's benefit; (2) a divergence means
-    // "bean rejected what the network ACCEPTED, investigate before enforce", and the network rejects
+    // "bean rejected what the network ACCEPTED, investigate before enforce", and the network
+    // rejects
     // these too, so counting them would both mislead the report and let a flood fill the bounded
     // divergent-hash set and crowd out real findings.
     if (!HeaderSlotBound.plausible(slot, lastFoldedSlot, lastFoldedSlot >= 0)) {
@@ -715,9 +720,9 @@ public final class HeaderMonitor {
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
-                "[hdrmon] refusing header at implausible slot %d (last folded %d) without examining it —"
-                    + " no conforming peer can produce it, and evolving the nonce to its epoch would"
-                    + " corrupt η (BEAN-AR-20260818-01); logged once, counted thereafter",
+                "[hdrmon] refusing header at implausible slot %d (last folded %d) without examining"
+                    + " it — no conforming peer can produce it, and evolving the nonce to its epoch"
+                    + " would corrupt η (BEAN-AR-20260818-01); logged once, counted thereafter",
                 slot, lastFoldedSlot));
       }
       return false;
@@ -788,9 +793,12 @@ public final class HeaderMonitor {
     // out of the header crypto into an ordinary `false` verdict here.
     //
     // Deliberately NOT restored on the MONITOR path: there the follow loop adopts the block anyway
-    // (NodeFollower discards this method's boolean — only the enforce throw stops adoption), and the
-    // code below folds the header's VRF output into the nonce regardless of the verdict. Undoing the
-    // tick while the block joins the chain would make η MISS an adopted block — the same η-corruption
+    // (NodeFollower discards this method's boolean — only the enforce throw stops adoption), and
+    // the
+    // code below folds the header's VRF output into the nonce regardless of the verdict. Undoing
+    // the
+    // tick while the block joins the chain would make η MISS an adopted block — the same
+    // η-corruption
     // in the opposite direction. Monitor mode's "the state follows the adopted chain" is pinned by
     // Regression_ar20260818_01_header_monitor_far_future_slot#aGapOfExactlyTheAdvanceBoundIsStill-
     // Processed, whose fixture header also fails crypto.
@@ -815,8 +823,8 @@ public final class HeaderMonitor {
         LOG.log(
             System.Logger.Level.INFO,
             String.format(
-                "[hdrmon] protocol version advanced %d → %d at slot %d — re-check bean's header/ledger"
-                    + " rule coverage for the new protocol version (CONS-10)",
+                "[hdrmon] protocol version advanced %d → %d at slot %d — re-check bean's"
+                    + " header/ledger rule coverage for the new protocol version (CONS-10)",
                 maxProtocolMajor, protocolMajor, slot));
       }
       maxProtocolMajor = protocolMajor;
@@ -874,8 +882,9 @@ public final class HeaderMonitor {
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
-                "[hdrmon] DIVERGENCE (opcert counter): issuer %s at slot %d has counter %d, expected"
-                    + " %d..%d — a replayed/stale or skipped KES key the network rejects (CONS-5)",
+                "[hdrmon] DIVERGENCE (opcert counter): issuer %s at slot %d has counter %d,"
+                    + " expected %d..%d — a replayed/stale or skipped KES key the network rejects"
+                    + " (CONS-5)",
                 issuerHex, slot, opcertCounter, m, m + 1));
         if (enforce) {
           // BEAN-AR-20260818-09: this header is refused and never folded — unwind the epoch tick.
@@ -917,12 +926,7 @@ public final class HeaderMonitor {
         liveDistribution.flatMap(src -> src.poolDistributionForEpoch(currentEpoch));
     if (livePd.isPresent()) {
       distributionInForce = !livePd.get().pools().isEmpty();
-      for (PoolDistribution.PoolStake p : livePd.get().pools()) {
-        if (HexFormat.of().formatHex(p.poolId()).equals(issuerHex)) {
-          stake = p;
-          break;
-        }
-      }
+      stake = livePd.get().poolForId(issuerHex);
     } else if (currentEpoch == snapshotEpoch) {
       stake = stakeByPoolId.get(issuerHex);
       distributionInForce = !stakeByPoolId.isEmpty();
@@ -992,11 +996,14 @@ public final class HeaderMonitor {
         LOG.log(
             System.Logger.Level.INFO,
             String.format(
-                "[hdrmon] past the snapshot epoch %d (now %d): verifying ocert/KES/VRF with the evolved"
-                    + " nonce; leadership threshold deferred until the per-epoch stake distribution is"
-                    + " maintained",
+                "[hdrmon] past the snapshot epoch %d (now %d): verifying ocert/KES/VRF with the"
+                    + " evolved nonce; leadership threshold deferred until the per-epoch stake"
+                    + " distribution is maintained",
                 snapshotEpoch, currentEpoch));
       }
+      PoolDistribution.PoolStake fallbackStake =
+          !issuerAbsent ? stakeByPoolId.get(issuerHex) : null;
+      byte[] fallbackVrfKeyHash = fallbackStake != null ? fallbackStake.vrfKeyHash() : null;
       ok =
           headerCheck.verify(
               raw,
@@ -1009,8 +1016,10 @@ public final class HeaderMonitor {
               // With no distribution to judge against the leader threshold stays deferred, and an
               // absent issuer is not a leader-value question (below).
               false,
-              // #202: no stake entry ⇒ no registered VRF key hash to bind against.
-              null,
+              // #202, Z-LEADOFF: when leadership is deferred (e.g. past the snapshot epoch or
+              // beyond the live distribution's horizon), still bind a known pool's registered VRF
+              // key hash from stakeByPoolId if present.
+              fallbackVrfKeyHash,
               // C6, C26: an issuer absent from a distribution in force is refused by the lookup
               // (VRFKeyUnknown, TPraos/Rules/Overlay.hs:203-206 at a8202cd7f3), so sound proofs do
               // not admit it. It is not judged as a stake of zero: the leader value refuses that
@@ -1127,21 +1136,23 @@ public final class HeaderMonitor {
    * A-HIGH-05: rewind the LIVE header state to {@code point} — the header-path counterpart of the
    * ChainDb/ledger rollback a {@code RollBackward} performs. Without it the forward-only {@code
    * lastFoldedSlot} guard in {@link #check} (there to absorb a re-delivered block) silently skipped
-   * every replacement-branch header at or below the rolled-off tip, while the rolled-off blocks' VRF
-   * contributions stayed in {@code nonces} — so the evolving/candidate nonce tracked a chain bean no
-   * longer had and {@link #liveEpochNonce()} fed the producer a wrong η (the #198 class, previously
-   * closed only for {@link PeerHeaderValidator}).
+   * every replacement-branch header at or below the rolled-off tip, while the rolled-off blocks'
+   * VRF contributions stayed in {@code nonces} — so the evolving/candidate nonce tracked a chain
+   * bean no longer had and {@link #liveEpochNonce()} fed the producer a wrong η (the #198 class,
+   * previously closed only for {@link PeerHeaderValidator}).
    *
    * <p>Rewinds to the state the monitor held immediately after folding {@code point} itself (the
-   * rollback point stays on the chain), using the same bounded per-header {@code history} that {@link
-   * #validateCandidate} anchors on and {@link #commitCandidate} truncates — never a re-derivation.
+   * rollback point stays on the chain), using the same bounded per-header {@code history} that
+   * {@link #validateCandidate} anchors on and {@link #commitCandidate} truncates — never a
+   * re-derivation.
    *
-   * <p>Returns {@code false} — changing nothing — when the exact state at {@code point} is no longer
-   * retained (a rollback deeper than the retained history, which honest Praos never requires: the
-   * history spans {@code randomnessStabilisationWindow/80 = k} headers, the same bound the chain
-   * store's volatile window keeps). The caller must then fail closed rather than fold on. A rollback
-   * to at-or-above the last folded slot is a no-op {@code true}: nothing was folded above it, so
-   * there is no header state to undo (the ordinary cursor-positioning RollBackward).
+   * <p>Returns {@code false} — changing nothing — when the exact state at {@code point} is no
+   * longer retained (a rollback deeper than the retained history, which honest Praos never
+   * requires: the history spans {@code randomnessStabilisationWindow/80 = k} headers, the same
+   * bound the chain store's volatile window keeps). The caller must then fail closed rather than
+   * fold on. A rollback to at-or-above the last folded slot is a no-op {@code true}: nothing was
+   * folded above it, so there is no header state to undo (the ordinary cursor-positioning
+   * RollBackward).
    */
   synchronized boolean rollbackTo(LedgerPoint point) {
     if (lastFoldedSlot <= point.slot()) {
