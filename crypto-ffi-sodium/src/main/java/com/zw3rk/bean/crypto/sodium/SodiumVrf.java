@@ -202,12 +202,13 @@ public final class SodiumVrf {
       int rc = (int) VERIFY.invoke(output, pk, proofSeg, msg, (long) message.length);
       return rc == 0 ? Optional.of(output.toArray(ValueLayout.JAVA_BYTE)) : Optional.empty();
     } catch (Throwable t) {
-      throw asUnchecked(t);
+      return Optional.empty();
     }
   }
 
   /** The 64-byte VRF output of a proof, without verification (used after a separate verify). */
   public static byte[] proofToHash(byte[] proof) {
+    Objects.requireNonNull(proof, "proof must not be null");
     require(proof.length == PROOF_SIZE, "proof must be " + PROOF_SIZE + " bytes");
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment output = arena.allocate(OUTPUT_SIZE);

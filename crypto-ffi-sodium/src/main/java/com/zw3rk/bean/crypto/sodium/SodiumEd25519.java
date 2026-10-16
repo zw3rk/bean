@@ -49,6 +49,20 @@ public final class SodiumEd25519 implements Ed25519.Backend {
     var ptr = ValueLayout.ADDRESS;
     var i32 = ValueLayout.JAVA_INT;
     var i64 = ValueLayout.JAVA_LONG;
+    MethodHandle init =
+        linker.downcallHandle(
+            sodium
+                .find("sodium_init")
+                .orElseThrow(() -> new IllegalStateException("libsodium is missing sodium_init")),
+            FunctionDescriptor.of(i32));
+    try {
+      int rc = (int) init.invoke();
+      if (rc < 0) {
+        throw new IllegalStateException("sodium_init() failed: " + rc);
+      }
+    } catch (Throwable t) {
+      throw new ExceptionInInitializerError(t);
+    }
     // int crypto_sign_verify_detached(const unsigned char *sig, const unsigned char *m,
     //                                 unsigned long long mlen, const unsigned char *pk);
     VERIFY_DETACHED =
@@ -80,9 +94,9 @@ public final class SodiumEd25519 implements Ed25519.Backend {
    * so no synchronization is needed and the buffers are never shared.
    *
    * <p>Per-connection <em>virtual</em> threads (the churning relay / passive-observer path) do
-   * <b>not</b> use
-   * this scratch — see {@link #verify}: they allocate a fresh confined arena per call and free it
-   * deterministically, so a flood of short-lived connections cannot accumulate native scratch.
+   * <b>not</b> use this scratch — see {@link #verify}: they allocate a fresh confined arena per
+   * call and free it deterministically, so a flood of short-lived connections cannot accumulate
+   * native scratch.
    */
   static final class Scratch {
     final Arena arena = Arena.ofAuto();
@@ -120,6 +134,13 @@ public final class SodiumEd25519 implements Ed25519.Backend {
    */
   @Override
   public boolean verify(byte[] publicKey, byte[] message, byte[] signature) {
+    if (publicKey == null
+        || message == null
+        || signature == null
+        || publicKey.length != Ed25519.PUBLIC_KEY_SIZE
+        || signature.length != Ed25519.SIGNATURE_SIZE) {
+      return false;
+    }
     try {
       if (Thread.currentThread().isVirtual()) {
         try (Arena arena = Arena.ofConfined()) {
