@@ -94,6 +94,7 @@ public final class LedgerValidator implements AdmissionRules {
   // fail and a phase-2 tx is mis-applied as invalid (collateral). Wire it (forNetwork) on every
   // production path. See lode/research/plutus/phase2-live-differential.md.
   private final SlotTime slotTime;
+  private ForecastHorizon forecastHorizon;
   private BlockDiff recorder; // non-null while recording a block's net diff
 
   // ADR-0015: the UTXOW half of the LEDGER rule. Constructed with this validator's shared
@@ -1990,10 +1991,31 @@ public final class LedgerValidator implements AdmissionRules {
    * it does, a constant that is correct on the deployed networks beats a plumbed value that is
    * wrong during hard-fork signalling.
    */
+  /**
+   * Wire an explicit {@link ForecastHorizon} for phase-2 validity-interval slot→POSIX translation
+   * ({@code TimeTranslationPastHorizon}). When set and {@link #slotTime} is non-null, overrides any
+   * horizon already carried by {@code slotTime}.
+   */
+  public void setForecastHorizon(ForecastHorizon forecastHorizon) {
+    this.forecastHorizon = forecastHorizon;
+  }
+
+  /** The explicit {@link ForecastHorizon} wired on this validator, or {@code null} if none. */
+  public ForecastHorizon forecastHorizon() {
+    return forecastHorizon;
+  }
+
+  private SlotTime effectiveSlotTime() {
+    if (slotTime == null) {
+      return null;
+    }
+    return forecastHorizon != null ? slotTime.withHorizon(forecastHorizon) : slotTime;
+  }
+
   private Phase2Validator.Result evaluatePhase2(
       Transaction tx, WitnessSet witnessSet, ScriptPurposePlan.Plan plan) {
     return Phase2Validator.evaluateScripts(
-        tx, witnessSet, pparams, utxo, slotTime, protocolMajor, plan);
+        tx, witnessSet, pparams, utxo, effectiveSlotTime(), protocolMajor, plan);
   }
 
   /**
@@ -2006,7 +2028,7 @@ public final class LedgerValidator implements AdmissionRules {
       WitnessSet.Redeemer redeemer,
       Transaction tx,
       WitnessSet ws) {
-    return ScriptContextBuilder.buildContext(lang, redeemer, tx, ws, utxo, slotTime);
+    return ScriptContextBuilder.buildContext(lang, redeemer, tx, ws, utxo, effectiveSlotTime());
   }
 
   /**

@@ -141,7 +141,14 @@ public final class ScriptContextBuilder {
       /** Conway tag 14 — a PlutusV1/V2 context in a transaction with a non-zero donation. */
       TREASURY_DONATION_FIELD_NOT_SUPPORTED("TreasuryDonationFieldNotSupported"),
       /** Conway tag 11 — a PlutusV1/V2 context in a transaction declaring the treasury value. */
-      CURRENT_TREASURY_FIELD_NOT_SUPPORTED("CurrentTreasuryFieldNotSupported");
+      CURRENT_TREASURY_FIELD_NOT_SUPPORTED("CurrentTreasuryFieldNotSupported"),
+      /**
+       * Alonzo tag 7 (wrapped in Babbage tag 8 in ConwayContextError: {@code [8, [7, text]]}) — a
+       * validity-interval bound is past the consensus {@link ForecastHorizon} ({@code
+       * Alonzo/Plutus/TxInfo.hs:173, 211}, {@code Babbage/TxInfo.hs:306-307}, {@code
+       * Conway/TxInfo.hs:249-250}).
+       */
+      TIME_TRANSLATION_PAST_HORIZON("TimeTranslationPastHorizon");
 
       private final String upstreamName;
 
@@ -156,21 +163,37 @@ public final class ScriptContextBuilder {
     }
 
     private final Reason reason;
+    private final String detail;
 
     ContextError(Reason reason, String message) {
+      this(reason, message, message);
+    }
+
+    ContextError(Reason reason, String message, String detail) {
       super(message);
       this.reason = reason;
+      this.detail = detail;
     }
 
     /** The upstream {@code ContextError} arm this failure corresponds to. */
     public Reason reason() {
       return reason;
     }
+
+    /** The diagnostic detail string (for {@code TimeTranslationPastHorizon}, its {@code Text}). */
+    public String detail() {
+      return detail;
+    }
   }
 
   /** A {@link ContextError} whose message leads with the upstream constructor name. */
   private static ContextError contextError(ContextError.Reason reason, String detail) {
-    return new ContextError(reason, reason.upstreamName() + ": " + detail);
+    return new ContextError(reason, reason.upstreamName() + ": " + detail, detail);
+  }
+
+  /** A {@link ContextError} for {@code TimeTranslationPastHorizon Text} (X67). */
+  static ContextError timeTranslationPastHorizon(String pastHorizonDetail) {
+    return contextError(ContextError.Reason.TIME_TRANSLATION_PAST_HORIZON, pastHorizonDetail);
   }
 
   /** Upstream's {@code TxOutSource}: the spent input a translated {@code TxOut} came from. */
@@ -403,6 +426,48 @@ public final class ScriptContextBuilder {
       throw contextError(
           ContextError.Reason.CURRENT_TREASURY_FIELD_NOT_SUPPORTED,
           Long.toUnsignedString(tx.currentTreasuryValue()) + " lovelace in a PlutusV1/V2 context");
+    }
+  }
+
+  /**
+   * Checks the validity-interval endpoints against the {@link ForecastHorizon} carried by {@code
+   * slotTime}, in the ledger's {@code transValidityInterval} order ({@code invalidBefore} first,
+   * then {@code invalidHereafter}; {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/TxInfo.hs:307-334}).
+   *
+   * @throws ContextError with {@link ContextError.Reason#TIME_TRANSLATION_PAST_HORIZON} on the
+   *     first past-horizon bound
+   */
+  public static void guardValidityIntervalHorizon(
+      Transaction.ValidityInterval vi, SlotTime slotTime) {
+    if (slotTime != null) {
+      guardValidityIntervalHorizon(vi, slotTime.horizon());
+    }
+  }
+
+  /**
+   * Checks the validity-interval endpoints against {@code horizon} ({@code invalidBefore} first,
+   * then {@code invalidHereafter}). No-op when {@code horizon} is {@code null} or unscheduled.
+   *
+   * @throws ContextError with {@link ContextError.Reason#TIME_TRANSLATION_PAST_HORIZON} on the
+   *     first past-horizon bound
+   */
+  public static void guardValidityIntervalHorizon(
+      Transaction.ValidityInterval vi, ForecastHorizon horizon) {
+    if (horizon == null || vi == null) {
+      return;
+    }
+    if (vi.start().isPresent()) {
+      long startSlot = vi.start().getAsLong();
+      if (!horizon.isWithinHorizon(startSlot)) {
+        throw timeTranslationPastHorizon(horizon.pastHorizonDetail(startSlot));
+      }
+    }
+    if (vi.end().isPresent()) {
+      long endSlot = vi.end().getAsLong();
+      if (!horizon.isWithinHorizon(endSlot)) {
+        throw timeTranslationPastHorizon(horizon.pastHorizonDetail(endSlot));
+      }
     }
   }
 
@@ -1041,29 +1106,29 @@ public final class ScriptContextBuilder {
       List<Transaction.Input> sortedRefInputs,
       SlotTime slotTime,
       int protocolMajor) {
-    if (!sortedRefInputs.isEmpty()) {
-      if (protocolMajor >= BABBAGE_PV && protocolMajor < CONWAY_PV) {
-        throw contextError(
-            ContextError.Reason.REFERENCE_INPUTS_NOT_SUPPORTED,
-            sortedRefInputs.size() + " reference input(s) in a PlutusV1 context");
-      }
-      if (protocolMajor >= CONWAY_PV) {
-        // Translated purely for the failure side effects; the result is deliberately discarded.
-        for (Transaction.Input in : sortedRefInputs) {
-          resolvedTxOutV1(in, utxo.get(in), protocolMajor);
-        }
+    if (!sortedRefInputs.isEmpty() && protocolMajor >= BABBAGE_PV && protocolMajor < CONWAY_PV) {
+      throw contextError(
+          ContextError.Reason.REFERENCE_INPUTS_NOT_SUPPORTED,
+          sortedRefInputs.size() + " reference input(s) in a PlutusV1 context");
+    }
+    byte[] validRange = validityInterval(tx.validityInterval(), slotTime, protocolMajor);
+    List<byte[]> inputs = inputsV1(sortedInputs, utxo, protocolMajor);
+    if (!sortedRefInputs.isEmpty() && protocolMajor >= CONWAY_PV) {
+      // Translated purely for the failure side effects; the result is deliberately discarded.
+      for (Transaction.Input in : sortedRefInputs) {
+        resolvedTxOutV1(in, utxo.get(in), protocolMajor);
       }
     }
     return constr(
         0,
         List.of(
-            list(inputsV1(sortedInputs, utxo, protocolMajor)),
+            list(inputs),
             list(outputsV1(tx, protocolMajor)),
             value(tx.fee(), MultiAsset.EMPTY, true),
             mintValueV1V2(tx.mint()),
             list(dcertsV1V2(tx)), // dcert: [DCert] (legacy V1/V2 translation, B4)
             list(withdrawalsV1(tx)), // wdrl: [(StakingCredential, Integer)]
-            validityInterval(tx.validityInterval(), slotTime, protocolMajor),
+            validRange,
             list(signatories(tx)),
             list(datumAssocList(ws)), // data assoc list
             constr(0, List.of(b(tx.txId()))))); // id: V1 TxId = Constr 0 [B]
@@ -1077,6 +1142,7 @@ public final class ScriptContextBuilder {
       List<Transaction.Input> sortedRefInputs,
       SlotTime slotTime,
       int protocolMajor) {
+    byte[] validRange = validityInterval(tx.validityInterval(), slotTime, protocolMajor);
     return constr(
         0,
         List.of(
@@ -1087,7 +1153,7 @@ public final class ScriptContextBuilder {
             mintValueV1V2(tx.mint()),
             list(dcertsV1V2(tx)), // dcert: [DCert] (legacy V1/V2 translation, B4)
             map(withdrawalsV2(tx)), // wdrl: Map StakingCredential Integer
-            validityInterval(tx.validityInterval(), slotTime, protocolMajor),
+            validRange,
             list(signatories(tx)),
             map(redeemersV2(tx, ws, sortedInputs)), // redeemers: Map ScriptPurpose Redeemer
             map(datumMap(ws)), // data Map
@@ -1102,6 +1168,7 @@ public final class ScriptContextBuilder {
       List<Transaction.Input> sortedRefInputs,
       SlotTime slotTime,
       int protocolMajor) {
+    byte[] validRange = validityInterval(tx.validityInterval(), slotTime, protocolMajor);
     return constr(
         0,
         List.of(
@@ -1112,7 +1179,7 @@ public final class ScriptContextBuilder {
             mintValueV3(tx.mint()), // no ada entry
             list(certsV3(tx, protocolMajor)), // txCerts: [TxCert]
             map(withdrawalsV3(tx)), // wdrl: Map Credential Lovelace
-            validityInterval(tx.validityInterval(), slotTime, protocolMajor),
+            validRange,
             list(signatories(tx)),
             map(
                 redeemersV3(

@@ -24,6 +24,7 @@ import static com.zw3rk.bean.ledger.conway.ValueConservation.u64;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.ForecastHorizon;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -247,7 +248,13 @@ public final class V4TxInfoBuilder {
       /** Dijkstra tag 18: an input or an output at a pointer address. */
       POINTER_PRESENT_IN_OUTPUT("PointerPresentInOutput", 18),
       /** Dijkstra tag 24: a redeemer's purpose has no Plutus script hash. */
-      SCRIPT_HASH_NOT_FOUND_FOR_PURPOSE("ScriptHashNotFoundForPurpose", 24);
+      SCRIPT_HASH_NOT_FOUND_FOR_PURPOSE("ScriptHashNotFoundForPurpose", 24),
+      /**
+       * Alonzo: a validity-interval bound is past the consensus {@link
+       * com.zw3rk.bean.ledger.conway.ForecastHorizon}. Under tag 16 ({@code
+       * ConwayContextError}).
+       */
+      TIME_TRANSLATION_PAST_HORIZON("TimeTranslationPastHorizon", 16);
 
       private final String upstreamName;
       private final int dijkstraTag;
@@ -331,6 +338,17 @@ public final class V4TxInfoBuilder {
    * @throws IllegalStateException for a level of an earlier generation, or a certificate the
    *     Dijkstra ledger cannot hold
    */
+  public static PlutusV4Data.TxInfo txInfo(
+      Level level,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      ForecastHorizon horizon,
+      Map<Pointer, byte[]> scriptHashesUsed) {
+    Objects.requireNonNull(slotTime, "slotTime");
+    return txInfo(
+        level, utxo, horizon != null ? slotTime.withHorizon(horizon) : slotTime, scriptHashesUsed);
+  }
+
   public static PlutusV4Data.TxInfo txInfo(
       Level level,
       Map<Transaction.Input, UtxoEntry> utxo,
@@ -738,16 +756,27 @@ public final class V4TxInfoBuilder {
   /**
    * {@code transValidityInterval} ({@code :745-756}): {@code invalidBefore} is the inclusive lower
    * bound and {@code invalidHereafter} the exclusive upper bound, each the begin-of-slot POSIX
-   * time, {@code Nothing} when absent.
+   * time, {@code Nothing} when absent. When {@code slotTime} carries a {@link ForecastHorizon},
+   * checks {@code invalidBefore} then {@code invalidHereafter} and throws {@link
+   * ContextError.Reason#TIME_TRANSLATION_PAST_HORIZON} on the first past-horizon bound.
    */
   static byte[] validRange(Transaction.ValidityInterval vi, SlotTime slotTime) {
     return PlutusV4Data.posixTimeRange(
         vi.start().isPresent()
-            ? OptionalLong.of(slotTime.posixMillis(vi.start().getAsLong()))
+            ? OptionalLong.of(slotToPosixMillis(vi.start().getAsLong(), slotTime))
             : OptionalLong.empty(),
         vi.end().isPresent()
-            ? OptionalLong.of(slotTime.posixMillis(vi.end().getAsLong()))
+            ? OptionalLong.of(slotToPosixMillis(vi.end().getAsLong(), slotTime))
             : OptionalLong.empty());
+  }
+
+  private static long slotToPosixMillis(long slot, SlotTime slotTime) {
+    ForecastHorizon horizon = slotTime.horizon();
+    if (horizon != null && !horizon.isWithinHorizon(slot)) {
+      throw new ContextError(
+          ContextError.Reason.TIME_TRANSLATION_PAST_HORIZON, horizon.pastHorizonDetail(slot));
+    }
+    return slotTime.posixMillis(slot);
   }
 
   private static List<Credential> guardCredentials(DijkstraTransaction body) {

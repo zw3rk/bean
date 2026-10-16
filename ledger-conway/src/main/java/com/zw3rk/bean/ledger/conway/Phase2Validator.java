@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.plutus.uplc.CekMachine;
 import com.zw3rk.bean.plutus.uplc.CostModel;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
@@ -134,7 +135,7 @@ public final class Phase2Validator {
     }
     if (plan != null) {
       requireCostModels(plan, pparams);
-      requireCollectableLegacyContexts(tx, plan);
+      requireCollectableLegacyContexts(tx, plan, slotTime);
     }
 
     // Evaluate each redeemer
@@ -284,40 +285,63 @@ public final class Phase2Validator {
   }
 
   /**
-   * Script collection's refusal of a PlutusV1/V2 context in a transaction with a Conway-only body
-   * field ({@link ScriptContextBuilder#guardConwayFeaturesForPlutusV1V2}), on the enforcing path:
-   * when {@code plan} uses a PlutusV1 or V2 script, the context error is a {@code CollectErrors
-   * [BadTranslation …]} failure of the UTXOS rule on both {@code is_valid} arms (cardano-ledger
-   * {@code a8202cd7f3} {@code eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxos.hs:143,
-   * :206}; {@code cardano-ledger-conway-1.22.1.0} {@code :181-193, :251-267}), so the transaction
-   * is refused before any script runs and no collateral is taken. Without a plan (the monitor path)
-   * the same error reaches the redeemer's catch below and fails that redeemer, as every other
-   * context error there does.
+   * Script collection's refusal of a PlutusV1-V3 context when its translation fails before script
+   * execution ({@link ScriptContextBuilder#guardConwayFeaturesForPlutusV1V2} for V1/V2, then {@link
+   * ScriptContextBuilder#guardValidityIntervalHorizon} for V1-V3), on the enforcing path: the
+   * context error is a {@code CollectErrors [BadTranslation …]} failure of the UTXOS rule on both
+   * {@code is_valid} arms (cardano-ledger {@code a8202cd7f3} {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxos.hs:143, :206}; {@code
+   * cardano-ledger-conway-1.22.1.0} {@code :181-193, :251-267}), so the transaction is refused
+   * before any script runs and no collateral is taken. Without a plan (the monitor path) the same
+   * error reaches the redeemer's catch below and fails that redeemer, as every other context error
+   * there does.
    *
-   * @throws ValidationException when a PlutusV1/V2 script is used and the guard refuses
+   * @throws ValidationException when a planned script's context guard refuses
    */
   private static void requireCollectableLegacyContexts(
-      Transaction tx, ScriptPurposePlan.Plan plan) {
+      Transaction tx, ScriptPurposePlan.Plan plan, SlotTime slotTime) {
     for (ScriptPurposePlan.Purpose purpose : plan.plutusPurposes()) {
       WitnessSet.PlutusScript.Language language = purpose.provider().plutus().language();
-      if (language == WitnessSet.PlutusScript.Language.V1
-          || language == WitnessSet.PlutusScript.Language.V2) {
-        try {
+      try {
+        if (language == WitnessSet.PlutusScript.Language.V1
+            || language == WitnessSet.PlutusScript.Language.V2) {
           ScriptContextBuilder.guardConwayFeaturesForPlutusV1V2(tx);
-        } catch (ScriptContextBuilder.ContextError e) {
-          throw new ValidationException(
-              "CollectErrors [BadTranslation ("
-                  + e.getMessage()
-                  + ")] for the Plutus"
-                  + language
-                  + " script of "
-                  + purpose.tag()
-                  + " "
-                  + purpose.index());
         }
-        return;
+        ScriptContextBuilder.guardValidityIntervalHorizon(tx.validityInterval(), slotTime);
+      } catch (ScriptContextBuilder.ContextError e) {
+        ConwayApplyTxErr structured =
+            e.reason() == ScriptContextBuilder.ContextError.Reason.TIME_TRANSLATION_PAST_HORIZON
+                ? new ConwayApplyTxErr.BadTranslation(
+                    conwayTimeTranslationPastHorizonCbor(e.detail()))
+                : null;
+        throw new ValidationException(
+            "CollectErrors [BadTranslation ("
+                + e.getMessage()
+                + ")] for the Plutus"
+                + language
+                + " script of "
+                + purpose.tag()
+                + " "
+                + purpose.index(),
+            structured);
       }
     }
+  }
+
+  /**
+   * Conway {@code ConwayContextError} CBOR for {@code BabbageContextError (AlonzoContextError
+   * (TimeTranslationPastHorizon err))}: {@code [8, [7, err]]} ({@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:249-250} and {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/TxInfo.hs:306-307}).
+   */
+  private static byte[] conwayTimeTranslationPastHorizonCbor(String detail) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(8)
+        .writeArrayHeader(2)
+        .writeUInt(7)
+        .writeText(detail)
+        .toByteArray();
   }
 
   /**

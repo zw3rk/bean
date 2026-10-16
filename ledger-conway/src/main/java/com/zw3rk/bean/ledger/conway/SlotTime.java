@@ -16,9 +16,13 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.util.OptionalLong;
+
 /**
  * Converts an absolute slot number to a POSIX time in <b>milliseconds</b> — the form the Plutus
- * {@code ScriptContext} carries in {@code txInfoValidRange}.
+ * {@code ScriptContext} carries in {@code txInfoValidRange} — and optionally carries the consensus
+ * {@link ForecastHorizon} beyond which slot-to-POSIX translation fails with {@code
+ * TimeTranslationPastHorizon} (X67).
  *
  * <p>The ledger builds the validity-interval POSIX bounds via {@code transValidityInterval} (Alonzo
  * {@code TxInfo}), which calls {@code epochInfoSlotToUTCTime} over the <em>full era history</em> —
@@ -39,19 +43,36 @@ package com.zw3rk.bean.ledger.conway;
  * {@code shelleyFirstSlot = 0}, collapsing to {@code systemStartMs + slot * shelleySlotMs}.
  */
 public record SlotTime(
-    long systemStartMs, long shelleyFirstSlot, long byronSlotMs, long shelleySlotMs) {
+    long systemStartMs,
+    long shelleyFirstSlot,
+    long byronSlotMs,
+    long shelleySlotMs,
+    ForecastHorizon horizon) {
 
   /** Byron slots are 20s; Shelley-onward slots are 1s. */
   public static final long BYRON_SLOT_MS = 20_000;
 
   public static final long SHELLEY_SLOT_MS = 1_000;
 
+  /** Unbounded 4-component constructor (no {@link ForecastHorizon} attached). */
+  public SlotTime(long systemStartMs, long shelleyFirstSlot, long byronSlotMs, long shelleySlotMs) {
+    this(systemStartMs, shelleyFirstSlot, byronSlotMs, shelleySlotMs, null);
+  }
+
   /**
    * A {@code SlotTime} for a network that transitions Byron→Shelley at {@code shelleyFirstSlot} (0
    * for a network with no Byron prefix), given its genesis {@code systemStartMs}.
    */
   public static SlotTime of(long systemStartMs, long shelleyFirstSlot) {
-    return new SlotTime(systemStartMs, shelleyFirstSlot, BYRON_SLOT_MS, SHELLEY_SLOT_MS);
+    return new SlotTime(systemStartMs, shelleyFirstSlot, BYRON_SLOT_MS, SHELLEY_SLOT_MS, null);
+  }
+
+  /**
+   * As {@link #of(long, long)}, bound to {@code horizon} so Plutus validity-interval translation
+   * refuses any bound at or past {@code horizon.endSlot()} with {@code TimeTranslationPastHorizon}.
+   */
+  public static SlotTime of(long systemStartMs, long shelleyFirstSlot, ForecastHorizon horizon) {
+    return new SlotTime(systemStartMs, shelleyFirstSlot, BYRON_SLOT_MS, SHELLEY_SLOT_MS, horizon);
   }
 
   /**
@@ -62,11 +83,11 @@ public record SlotTime(
    *   <li>mainnet — 2017-09-23T21:44:51Z; Shelley from slot 4492800 (208 Byron epochs).
    *   <li>preprod — 2022-06-01T00:00:00Z (grounded from byron/shelley genesis); Shelley from 86400.
    *   <li>preview — 2022-10-25T00:00:00Z; no Byron prefix (Shelley from slot 0).
-   *   <li>leios — the magic-164 Leios prototype testnet, <b>as respun</b> on
-   *       2026-07-01T00:00:00Z; no Byron prefix (Shelley/Conway from slot 0, 1 s slots), per the
-   *       respun shelley-genesis {@code systemStart} (the pre-respin 2026-05-29 chain was
-   *       abandoned). A {@code create-testnet-data} net — re-pin if the deployment's start
-   *       moves; prefer deriving from the loaded shelley-genesis where one is available.
+   *   <li>leios — the magic-164 Leios prototype testnet, <b>as respun</b> on 2026-07-01T00:00:00Z;
+   *       no Byron prefix (Shelley/Conway from slot 0, 1 s slots), per the respun shelley-genesis
+   *       {@code systemStart} (the pre-respin 2026-05-29 chain was abandoned). A {@code
+   *       create-testnet-data} net — re-pin if the deployment's start moves; prefer deriving from
+   *       the loaded shelley-genesis where one is available.
    * </ul>
    */
   public static SlotTime forNetwork(String network) {
@@ -77,6 +98,19 @@ public record SlotTime(
       case "leios" -> of(1_782_864_000_000L, 0L);
       default -> throw new IllegalArgumentException("unknown network: " + network);
     };
+  }
+
+  /**
+   * The {@link #forNetwork(String)} schedule bound to the unscheduled safe-zone {@link
+   * ForecastHorizon} at {@code ledgerTipSlot} ({@code OptionalLong.empty()} for {@code Origin}).
+   */
+  public static SlotTime forNetwork(String network, OptionalLong ledgerTipSlot) {
+    return forNetwork(network).withHorizon(ForecastHorizon.forNetwork(network, ledgerTipSlot));
+  }
+
+  /** Copy of this {@code SlotTime} carrying {@code newHorizon} (may be {@code null}). */
+  public SlotTime withHorizon(ForecastHorizon newHorizon) {
+    return new SlotTime(systemStartMs, shelleyFirstSlot, byronSlotMs, shelleySlotMs, newHorizon);
   }
 
   /** The begin-of-slot POSIX time of {@code slot}, in milliseconds. */

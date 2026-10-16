@@ -325,11 +325,33 @@ public final class ScriptDataBuilder {
     return constr(0, List.of(lower, upper));
   }
 
+  static byte[] validityInterval(
+      Transaction.ValidityInterval vi,
+      SlotTime slotTime,
+      ForecastHorizon horizon,
+      int protocolMajor) {
+    SlotTime effective =
+        slotTime != null && horizon != null ? slotTime.withHorizon(horizon) : slotTime;
+    if (effective == null && horizon != null) {
+      ScriptContextBuilder.guardValidityIntervalHorizon(vi, horizon);
+    }
+    return validityInterval(vi, effective, protocolMajor);
+  }
+
   /**
    * Slot → POSIX milliseconds via {@code slotTime}, or the raw slot when {@code slotTime} is null.
+   * When {@code slotTime} carries a {@link ForecastHorizon}, a slot outside {@code [0,
+   * horizon.endSlot())} fails with {@code TimeTranslationPastHorizon} (X67).
    */
   private static long posix(long slot, SlotTime slotTime) {
-    return slotTime == null ? slot : slotTime.posixMillis(slot);
+    if (slotTime == null) {
+      return slot;
+    }
+    ForecastHorizon horizon = slotTime.horizon();
+    if (horizon != null && !horizon.isWithinHorizon(slot)) {
+      throw ScriptContextBuilder.timeTranslationPastHorizon(horizon.pastHorizonDetail(slot));
+    }
+    return slotTime.posixMillis(slot);
   }
 
   // ---- TxOutRef / TxInInfo / TxOut -----------------------------------------

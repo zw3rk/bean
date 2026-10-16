@@ -21,6 +21,7 @@ import static com.zw3rk.bean.ledger.conway.ScriptDataBuilder.credential;
 
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.ForecastHorizon;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -176,6 +177,24 @@ public final class V4TopTxInfoBuilder {
    * @throws IllegalStateException for a top level of an earlier generation
    * @throws IllegalArgumentException when the levels are not the transaction's, in order
    */
+  public static TopTxInfo topTxInfo(
+      LevelInfo top,
+      PlutusV4Data.TxInfo topTxInfo,
+      List<LevelInfo> subTransactions,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      ForecastHorizon horizon,
+      byte[] guardingScriptHash) {
+    Objects.requireNonNull(slotTime, "slotTime");
+    return topTxInfo(
+        top,
+        topTxInfo,
+        subTransactions,
+        utxo,
+        horizon != null ? slotTime.withHorizon(horizon) : slotTime,
+        guardingScriptHash);
+  }
+
   public static TopTxInfo topTxInfo(
       LevelInfo top,
       PlutusV4Data.TxInfo topTxInfo,
