@@ -58,14 +58,14 @@ import org.junit.jupiter.api.Test;
  * <p><b>The transaction this pins.</b> The parent withdraws {@code D < B} from a SCRIPT-credential
  * reward account, which makes that script hash <em>needed</em> by the parent (the rewarding
  * purpose). The V3 script itself is a reference script on a SUB-transaction's input. The parent
- * also carries one reference input, so the parent's missing-script-witness check defers
- * ({@code usesReferenceScripts}) and nothing else rejects the transaction.
+ * also carries one reference input, so the parent's missing-script-witness check defers ({@code
+ * usesReferenceScripts}) and nothing else rejects the transaction.
  *
- * <p>Upstream resolves that V3 recursively ⇒ {@code legacyMode} ⇒ exact drain ⇒ the network
- * REJECTS the partial withdrawal. A parent-only provided set does not see it ⇒ {@code
- * UP_TO_BALANCE} ⇒ bean ACCEPTS, folds, votes for and may forge a transaction the network rejects.
- * That is a silent, consensus-unsafe legacy-mode false negative — the single most dangerous way to
- * get this rule wrong.
+ * <p>Upstream resolves that V3 recursively ⇒ {@code legacyMode} ⇒ exact drain ⇒ the network REJECTS
+ * the partial withdrawal. A parent-only provided set does not see it ⇒ {@code UP_TO_BALANCE} ⇒ bean
+ * ACCEPTS, folds, votes for and may forge a transaction the network rejects. That is a silent,
+ * consensus-unsafe legacy-mode false negative — the single most dangerous way to get this rule
+ * wrong.
  *
  * <p><b>Not</b> fixed by failing closed on "this transaction has sub-transactions": that would
  * refuse the network-valid non-legacy hierarchy partial withdrawal that {@code
@@ -97,7 +97,9 @@ final class Regression_w36_legacy_reference_script_on_sub_input {
     ValidationException rejected =
         assertThrows(
             ValidationException.class,
-            () -> validator(utxoWithSubReferenceScript(), accounts()).validate(decode(tx, LeiosPrototype.W36)),
+            () ->
+                validator(utxoWithSubReferenceScript(), accounts())
+                    .validate(decode(tx, LeiosPrototype.W36)),
             "getScriptsProvided is recursive: the V3 the PARENT needs resolves against a SUB's"
                 + " reference script, so legacyMode holds and the partial withdrawal must be"
                 + " rejected exactly as the network rejects it");
@@ -117,7 +119,9 @@ final class Regression_w36_legacy_reference_script_on_sub_input {
             PARENT_IN, SUB_IN, scriptRewardAccount(V3.scriptHash()), BALANCE, refs(PARENT_REF));
 
     assertDoesNotThrow(
-        () -> validator(utxoWithSubReferenceScript(), accounts()).validate(decode(tx, LeiosPrototype.W36)),
+        () ->
+            validator(utxoWithSubReferenceScript(), accounts())
+                .validate(decode(tx, LeiosPrototype.W36)),
         "legacyMode restores the OLD rule, not a stricter one");
   }
 
@@ -134,7 +138,8 @@ final class Regression_w36_legacy_reference_script_on_sub_input {
     // so the transaction is non-legacy and the partial withdrawal is admissible. This is the guard
     // against "fail closed whenever sub-transactions exist", which would be a false reject.
     assertDoesNotThrow(
-        () -> validator(utxoWithoutAnyScript(), accounts()).validate(decode(tx, LeiosPrototype.W36)),
+        () ->
+            validator(utxoWithoutAnyScript(), accounts()).validate(decode(tx, LeiosPrototype.W36)),
         "an unresolvable needed hash must not force the exact-drain branch");
   }
 
@@ -144,7 +149,9 @@ final class Regression_w36_legacy_reference_script_on_sub_input {
     return registeredAccounts(Map.of(scriptRewardCredential(V3.scriptHash()), BALANCE));
   }
 
-  /** The sub's spend input carries the V3 as a reference script; the parent's ref input is plain. */
+  /**
+   * The sub's spend input carries the V3 as a reference script; the parent's ref input is plain.
+   */
   private static Map<Transaction.Input, UtxoEntry> utxoWithSubReferenceScript() {
     Map<Transaction.Input, UtxoEntry> utxo = utxoWithoutAnyScript();
     utxo.put(new Transaction.Input(SUB_IN, 0), subEntryWithReferenceScript(V3));
@@ -158,7 +165,8 @@ final class Regression_w36_legacy_reference_script_on_sub_input {
         new UtxoEntry(
             1_000L,
             W36WithdrawalFixtures.keyRewardCredential(),
-            com.zw3rk.bean.ledger.conway.MultiAsset.EMPTY));
+            com.zw3rk.bean.ledger.conway.MultiAsset.EMPTY,
+            1));
     return utxo;
   }
 }

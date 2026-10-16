@@ -132,20 +132,22 @@ final class StrictMapDuplicateKeyCheckTest {
   @Test
   void firesOnADuplicateAssetNameInAMint() {
     // One policy whose inner asset map repeats key 0x41: a2{ "A" => 1, "A" => 2 }. The node's
-    // decodeMapEnforceNoDuplicates rejects it; bean's lenient decodeMultiAsset MERGES it (1+2=3).
+    // decodeMapEnforceNoDuplicates rejects it in Conway; pre-Conway Map.fromList overwrites it.
     byte[] body = mintBody("a1" + P1 + "a2 4141 01 4141 02");
     assertDoesNotThrow(
-        () -> ConwayTx.decodeBody(body, false),
-        "the lenient decoder merges the duplicate asset (the gap under monitor)");
+        () -> ConwayTx.decodeBody(body, true),
+        "the pre-Conway decoder accepts and overwrites the duplicate asset");
+    assertThrows(CborException.class, () -> ConwayTx.decodeBody(body, false));
     assertThrows(CborException.class, () -> StrictMapDuplicateKeyCheck.inspect(body));
   }
 
   @Test
   void firesOnADuplicatePolicyIdInAMint() {
     // The SAME policy_id appears twice in the outer map: a2{ P1 => {..}, P1 => {..} }. The node
-    // rejects the duplicate outer key; bean's lenient path folds the two policies together.
+    // rejects the duplicate outer key in Conway; pre-Conway Map.fromList overwrites the policy.
     byte[] body = mintBody("a2" + P1 + "a1 4141 01" + P1 + "a1 4142 02");
-    assertDoesNotThrow(() -> ConwayTx.decodeBody(body, false));
+    assertDoesNotThrow(() -> ConwayTx.decodeBody(body, true));
+    assertThrows(CborException.class, () -> ConwayTx.decodeBody(body, false));
     assertThrows(CborException.class, () -> StrictMapDuplicateKeyCheck.inspect(body));
   }
 
@@ -154,7 +156,8 @@ final class StrictMapDuplicateKeyCheckTest {
     // The multiasset lives in an output's value [coin, { P1 => { "A" => 1, "A" => 2 } }] — the same
     // node-dup-rejecting decoder as the mint, reached via the output-navigation path.
     byte[] body = outputBody("a2 00 4100 01 82 1a000f4240 a1" + P1 + "a2 4141 01 4141 02");
-    assertDoesNotThrow(() -> ConwayTx.decodeBody(body, false));
+    assertDoesNotThrow(() -> ConwayTx.decodeBody(body, true));
+    assertThrows(CborException.class, () -> ConwayTx.decodeBody(body, false));
     assertThrows(CborException.class, () -> StrictMapDuplicateKeyCheck.inspect(body));
   }
 
@@ -163,7 +166,8 @@ final class StrictMapDuplicateKeyCheckTest {
     // Three assets under one policy, the duplicate in the middle: { A=>1, B=>2, A=>3 }. The check
     // must walk every entry, not just adjacent pairs.
     byte[] body = mintBody("a1" + P1 + "a3 4141 01 4142 02 4141 03");
-    assertDoesNotThrow(() -> ConwayTx.decodeBody(body, false));
+    assertDoesNotThrow(() -> ConwayTx.decodeBody(body, true));
+    assertThrows(CborException.class, () -> ConwayTx.decodeBody(body, false));
     assertThrows(CborException.class, () -> StrictMapDuplicateKeyCheck.inspect(body));
   }
 }
