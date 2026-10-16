@@ -343,6 +343,9 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
   private static ConwayApplyTxErr structuredCollectError(List<DijkstraPhase2.CollectError> errors) {
     for (DijkstraPhase2.CollectError err : errors) {
       if (err.failure() == DijkstraPhase2.CollectFailure.BAD_TRANSLATION) {
+        if (err.contextErrorCbor().isPresent()) {
+          return new ConwayApplyTxErr.BadTranslation(err.contextErrorCbor().get());
+        }
         if (err.contextErrorTag().isPresent()) {
           int tag = err.contextErrorTag().getAsInt();
           byte[] encoded = new CborWriter().writeArrayHeader(1).writeUInt(tag).toByteArray();

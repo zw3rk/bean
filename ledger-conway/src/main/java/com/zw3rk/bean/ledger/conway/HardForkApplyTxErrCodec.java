@@ -68,6 +68,9 @@ public final class HardForkApplyTxErrCodec {
   /** Conway's position in the Cardano HardFork era list (Byron 0 … Conway 6, Dijkstra 7). */
   public static final int CONWAY_ERA_INDEX = 6;
 
+  /** Dijkstra's position in the Cardano HardFork era list (Byron 0 … Conway 6, Dijkstra 7). */
+  public static final int DIJKSTRA_ERA_INDEX = 7;
+
   /** Ledger {@code lengthThreshold}: collections with &gt; 23 elements use indefinite length. */
   private static final int LENGTH_THRESHOLD = 23;
 
@@ -80,6 +83,53 @@ public final class HardForkApplyTxErrCodec {
   /** Convenience for the single-failure common case. */
   public static byte[] encode(ConwayApplyTxErr failure) {
     return encode(List.of(failure));
+  }
+
+  /**
+   * Encode a single predicate failure in {@code generation}'s {@code HardForkApplyTxErr} envelope:
+   * {@link #encodeDijkstra} under {@link LeiosPrototype#W41} or later, {@link #encode} otherwise.
+   */
+  public static byte[] encode(ConwayApplyTxErr failure, LeiosPrototype generation) {
+    return encode(List.of(failure), generation);
+  }
+
+  /**
+   * Encode a non-empty list of predicate failures in {@code generation}'s {@code
+   * HardForkApplyTxErr} envelope: {@link #encodeDijkstra(List)} under {@link LeiosPrototype#W41} or
+   * later, {@link #encode(List)} otherwise.
+   */
+  public static byte[] encode(List<ConwayApplyTxErr> failures, LeiosPrototype generation) {
+    return generation != null && generation.atLeast(LeiosPrototype.W41)
+        ? encodeDijkstra(failures)
+        : encode(failures);
+  }
+
+  /**
+   * Encode a single predicate failure in the rc-2026w41 Dijkstra-era {@code HardForkApplyTxErr}
+   * envelope ({@code eraIndex = 7}, {@code 505fa722}).
+   */
+  public static byte[] encodeDijkstra(ConwayApplyTxErr failure) {
+    return encodeDijkstra(List.of(failure));
+  }
+
+  /**
+   * Encode a non-empty list of predicate failures in the rc-2026w41 Dijkstra-era {@code
+   * HardForkApplyTxErr} wire form {@code [ [7, [pf, …]] ]} ({@code 505fa722}).
+   */
+  public static byte[] encodeDijkstra(List<ConwayApplyTxErr> failures) {
+    if (failures.isEmpty()) {
+      throw new IllegalArgumentException("ApplyTxError must carry >= 1 predicate failure");
+    }
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(1); // encodeEitherMismatch [Right a]
+    w.writeArrayHeader(2); // encodeNS = [eraIndex, eraApplyTxErr]
+    w.writeUInt(DIJKSTRA_ERA_INDEX);
+    boolean indef = beginColl(w, failures.size());
+    for (ConwayApplyTxErr f : failures) {
+      encodeDijkstraLedgerFailure(w, f);
+    }
+    endColl(w, indef);
+    return w.toByteArray();
   }
 
   /**
@@ -104,25 +154,21 @@ public final class HardForkApplyTxErrCodec {
 
   /**
    * Decode the <b>first</b> predicate failure of a {@code HardForkApplyTxErr} reject reason, the
-   * inverse of {@link #encode} for the cases bean models structurally. The decoder branches the
-   * Conway predicate-failure tree at each level (ConwayLedgerPredFailure → ConwayUtxowPredFailure →
-   * ConwayUtxoPredFailure). Typed today: UTXO failures {@code BadInputsUtxo}(1), {@code
-   * MaxTxSize}(3), {@code InputSetEmpty}(4), {@code FeeTooSmall}(5), {@code
-   * NoCollateralInputs}(19); UTXOW failures {@code MissingSignatories}(2), {@code
-   * MissingScripts}(3), {@code FailingNativeScripts}(4), {@code MissingMetadataHash}(5), {@code
-   * MissingMetadata}(6), {@code InvalidMetadata}(8), {@code ExtraneousScripts}(9), {@code
-   * MalformedScripts}(16); UTXOS failures {@code ValidationTagMismatch}(0) and {@code
-   * CollectErrors}(1). Returns {@link Optional#empty()} for any other shape (the long tail of
-   * complex-argument failures, T1.9) so the caller falls back.
+   * inverse of {@link #encode} and {@link #encodeDijkstra} for the cases bean models structurally.
+   * The decoder branches the Conway (era 6) or Dijkstra (era 7) predicate-failure tree at each
+   * level. Returns {@link Optional#empty()} for any other shape so the caller falls back.
    */
   public static Optional<ConwayApplyTxErr> decodeFirst(byte[] bytes) {
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(bytes));
       r.readArrayHeader(); // [Right a]            (len 1)
       r.readArrayHeader(); // [eraIndex, ApplyTxError]  (len 2)
-      r.readUInt(); //        eraIndex (Conway = 6)
+      long eraIndex = r.readUInt(); // eraIndex (Conway = 6, Dijkstra = 7)
       if (r.readArrayHeader() < 1) {
         return Optional.empty(); // empty failure list
+      }
+      if (eraIndex == DIJKSTRA_ERA_INDEX) {
+        return decodeFirstDijkstra(r);
       }
       r.readArrayHeader(); // ConwayLedgerPredFailure  [ledgerTag, …]
       long ledgerTag = r.readUInt();
@@ -622,6 +668,34 @@ public final class HardForkApplyTxErrCodec {
       }
       return Optional.of(new ConwayApplyTxErr.BadTranslation(w.toByteArray()));
     }
+  }
+
+  /**
+   * Wrap a {@code ConwayContextError} (outer tag {@code 0..15}) in {@code DijkstraContextError}'s
+   * {@code ConwayContextError} constructor ({@code [16, conwayContextError]}) when surfaced in the
+   * Dijkstra era ({@code Dijkstra/TxInfo.hs:157, :263} at {@code 505fa722}). Already-wrapped {@code
+   * DijkstraContextError} payloads (outer tag {@code >= 16}) are returned unchanged.
+   */
+  public static ConwayApplyTxErr.BadTranslation wrapDijkstraContextError(
+      ConwayApplyTxErr.BadTranslation bt) {
+    byte[] raw = bt.contextError();
+    if (raw == null || raw.length < 2) {
+      return bt;
+    }
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(raw));
+      long len = r.readArrayHeader();
+      if (len >= 1) {
+        long tag = r.readUInt();
+        if (tag >= 16) {
+          return bt;
+        }
+        return new ConwayApplyTxErr.BadTranslation(
+            new CborWriter().writeArrayHeader(2).writeUInt(16).writeEncoded(raw).toByteArray());
+      }
+    } catch (RuntimeException ignored) {
+    }
+    return bt;
   }
 
   /**
@@ -1777,5 +1851,758 @@ public final class HardForkApplyTxErrCodec {
     if (indef) {
       w.writeBreak();
     }
+  }
+
+  /**
+   * Decode the first predicate failure of a Dijkstra-era {@code HardForkApplyTxErr} ({@code
+   * eraIndex == 7}, cardano-ledger {@code 505fa722}).
+   */
+  private static Optional<ConwayApplyTxErr> decodeFirstDijkstra(CborReader r) {
+    r.readArrayHeader(); // DijkstraLedgerPredFailure [ledgerTag, …]
+    long ledgerTag = r.readUInt();
+    if (ledgerTag == 3) { // DijkstraGovFailure → DijkstraGovPredFailure [govTag, …]
+      long govLen = r.readArrayHeader();
+      long govTag = r.readUInt();
+      if (govTag == 4 && govLen == 2) { // ProposalDepositIncorrect [4, [provided, required]]
+        long[] mm = readMismatch(r);
+        return Optional.of(new ConwayApplyTxErr.GovernanceProposalDepositMismatch(mm[0], mm[1]));
+      }
+      if (govTag == 6 && govLen == 2) {
+        return Optional.of(new ConwayApplyTxErr.ConflictingCommitteeUpdate(readCredentialSet(r)));
+      }
+      if (govTag == 10 && govLen == 3) { // ProposalCantFollow [10, prevgaid, [proposed, current]]
+        Transaction.Input prevAction = null;
+        if (r.readArrayHeader() != 0) {
+          r.readArrayHeader();
+          byte[] txId = CborSegments.bytes(r.readByteString());
+          prevAction = new Transaction.Input(txId, r.readUInt());
+        }
+        r.readArrayHeader(); // Mismatch ProtVer [proposedVer, currentVer]
+        r.readArrayHeader();
+        long pMaj = r.readUInt();
+        long pMin = r.readUInt();
+        r.readArrayHeader();
+        long cMaj = r.readUInt();
+        long cMin = r.readUInt();
+        return Optional.of(
+            new ConwayApplyTxErr.ProposalCantFollow(prevAction, pMaj, pMin, cMaj, cMin));
+      }
+      if (govTag == 11 && govLen == 3) {
+        byte[] provided = readStrictMaybeBytes(r);
+        byte[] expected = readStrictMaybeBytes(r);
+        return Optional.of(new ConwayApplyTxErr.InvalidGuardrailsScriptHash(provided, expected));
+      }
+      if (govTag == 8) {
+        r.readArrayHeader();
+        r.skipValue();
+        r.skipValue();
+        long gaLen = r.readArrayHeader();
+        int type = (int) r.readUInt();
+        for (long i = 1; i < gaLen; i++) {
+          r.skipValue();
+        }
+        r.readArrayHeader();
+        String url = r.readTextString();
+        byte[] anchorHash = CborSegments.bytes(r.readByteString());
+        return Optional.of(new ConwayApplyTxErr.InvalidPrevGovActionId(type, url, anchorHash));
+      }
+      if (govTag == 15) {
+        return Optional.of(new ConwayApplyTxErr.ZeroTreasuryWithdrawals());
+      }
+      if (govTag == 12) {
+        return Optional.of(new ConwayApplyTxErr.DisallowedProposalDuringBootstrap());
+      }
+      if (govTag == 2 && govLen == 3) {
+        byte[] account = CborSegments.bytes(r.readByteString());
+        long net = r.readUInt();
+        return Optional.of(new ConwayApplyTxErr.ProposalNetworkMismatch(account, net));
+      }
+      if (govTag == 3 && govLen == 3) {
+        r.readTag();
+        long n = r.readArrayHeader();
+        List<byte[]> accounts = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          accounts.add(CborSegments.bytes(r.readByteString()));
+        }
+        long net = r.readUInt();
+        return Optional.of(new ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch(accounts, net));
+      }
+      if (govTag == 0 && govLen == 2) {
+        long n = r.readArrayHeader();
+        List<Transaction.Input> ids = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          r.readArrayHeader();
+          byte[] txId = CborSegments.bytes(r.readByteString());
+          ids.add(new Transaction.Input(txId, r.readUInt()));
+        }
+        return Optional.of(new ConwayApplyTxErr.GovActionsDoNotExist(ids));
+      }
+      if (govTag == 14 && govLen == 2) {
+        long n = r.readArrayHeader();
+        List<ConwayApplyTxErr.Voter> voters = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          r.readArrayHeader();
+          int tag = (int) r.readUInt();
+          byte[] h = CborSegments.bytes(r.readByteString());
+          voters.add(new ConwayApplyTxErr.Voter(tag, h));
+        }
+        return Optional.of(new ConwayApplyTxErr.VotersDoNotExist(voters));
+      }
+      if (govLen == 2 && (govTag == 5 || govTag == 9)) {
+        List<ConwayApplyTxErr.VoterVote> votes = readVotes(r);
+        return Optional.of(
+            govTag == 5
+                ? new ConwayApplyTxErr.DisallowedVoters(votes)
+                : new ConwayApplyTxErr.VotingOnExpiredActions(votes));
+      }
+      return Optional.empty();
+    }
+    if (ledgerTag == 4) { // DijkstraTreasuryValueMismatch [4, [provided, computed]]
+      long[] mm = readMismatch(r);
+      return Optional.of(new ConwayApplyTxErr.TreasuryValueMismatch(mm[1], mm[0]));
+    }
+    if (ledgerTag == 5) { // DijkstraTxRefScriptsSizeTooBig [5, [measured, max]]
+      long[] mm = readMismatch(r);
+      return Optional.of(new ConwayApplyTxErr.RefScriptsSizeTooBig(mm[0], mm[1]));
+    }
+    if (ledgerTag == 2) { // DijkstraEntitiesFailure → EntitiesPredFailure [entTag, …]
+      long entLen = r.readArrayHeader();
+      long entTag = r.readUInt();
+      if (entTag == 0 && entLen == 2) { // CertsFailure [0, [1, certPredFailure]]
+        r.readArrayHeader();
+        if (r.readUInt() != 1) {
+          return Optional.empty();
+        }
+        r.readArrayHeader();
+        long certTag = r.readUInt();
+        if (certTag == 1) { // DelegFailure → DijkstraDelegPredFailure [delegTag, …]
+          long delegLen = r.readArrayHeader();
+          long delegTag = r.readUInt();
+          if (delegTag == 7 && delegLen == 2) { // DepositIncorrectDELEG [7, [provided, expected]]
+            long[] mm = readMismatch(r);
+            return Optional.of(new ConwayApplyTxErr.DelegDepositMismatch(mm[0], mm[1]));
+          }
+          return decodeDelegFailure(r, delegTag, delegLen);
+        }
+        if (certTag == 2) { // PoolFailure → DijkstraPoolPredFailure
+          return readPoolFailure(r, true);
+        }
+        if (certTag == 3) { // GovCertFailure → DijkstraGovCertPredFailure [govcertTag, …]
+          long govcertLen = r.readArrayHeader();
+          long govcertTag = r.readUInt();
+          if (govcertTag == 2 && govcertLen == 2) { // DijkstraDRepIncorrectDeposit [2, [prov, exp]]
+            long[] mm = readMismatch(r);
+            return Optional.of(new ConwayApplyTxErr.DRepIncorrectDeposit(mm[0], mm[1]));
+          }
+          if (govcertLen == 2
+              && (govcertTag == 0 || govcertTag == 1 || govcertTag == 3 || govcertTag == 5)) {
+            ConwayApplyTxErr.Cred cred = readCredential(r);
+            return Optional.of(
+                switch ((int) govcertTag) {
+                  case 0 -> new ConwayApplyTxErr.DRepAlreadyRegistered(cred);
+                  case 1 -> new ConwayApplyTxErr.DRepNotRegistered(cred);
+                  case 3 -> new ConwayApplyTxErr.CommitteeHasPreviouslyResigned(cred);
+                  default -> new ConwayApplyTxErr.UnknownCommitteeMember(cred);
+                });
+          }
+        }
+        return Optional.empty();
+      }
+      if (entTag == 2 && entLen == 2) { // WithdrawalAccountsMissing [2, {account => coin}]
+        long n = r.readMapHeader();
+        List<ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry> entries = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          byte[] account = CborSegments.bytes(r.readByteString());
+          entries.add(new ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry(account, r.readUInt()));
+        }
+        return Optional.of(new ConwayApplyTxErr.WithdrawalsMissingAccounts(entries));
+      }
+      if (entTag == 4 && entLen == 2) { // WithdrawalAmountsInexactInLegacyMode [4, {acct => mm}]
+        long n = r.readMapHeader();
+        List<ConwayApplyTxErr.IncompleteWithdrawals.Mismatch> entries = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          byte[] account = CborSegments.bytes(r.readByteString());
+          long[] mm = readMismatch(r);
+          entries.add(new ConwayApplyTxErr.IncompleteWithdrawals.Mismatch(account, mm[0], mm[1]));
+        }
+        return Optional.of(new ConwayApplyTxErr.IncompleteWithdrawals(entries));
+      }
+      if ((entTag == 3 || entTag == 5) && entLen == 2) {
+        // WithdrawalAmountsExceedingOriginalBalance (5 at 505fa722, 3 at d93c6546)
+        long n = r.readMapHeader();
+        List<ConwayApplyTxErr.IncompleteWithdrawals.Mismatch> entries = new ArrayList<>();
+        for (long i = 0; i < n; i++) {
+          byte[] account = CborSegments.bytes(r.readByteString());
+          long[] mm = readMismatch(r);
+          entries.add(new ConwayApplyTxErr.IncompleteWithdrawals.Mismatch(account, mm[0], mm[1]));
+        }
+        return Optional.of(new ConwayApplyTxErr.ExceededBalancesInWithdrawals(entries));
+      }
+      return Optional.empty();
+    }
+    if (ledgerTag != 1) {
+      return Optional.empty();
+    }
+    long utxowLen = r.readArrayHeader(); // DijkstraUtxowPredFailure [utxowTag, …]
+    long utxowTag = r.readUInt();
+    if (utxowTag == 8 && utxowLen == 1) {
+      return Optional.of(new ConwayApplyTxErr.InvalidMetadata());
+    }
+    if (utxowTag == 1 && utxowLen == 2) {
+      return Optional.of(new ConwayApplyTxErr.InvalidWitnesses(readPlainList(r)));
+    }
+    if (utxowLen == 2
+        && (utxowTag == 2 || utxowTag == 3 || utxowTag == 4 || utxowTag == 9 || utxowTag == 16)) {
+      List<byte[]> hashes = readHashSet(r);
+      return Optional.of(
+          switch ((int) utxowTag) {
+            case 2 -> new ConwayApplyTxErr.MissingSignatories(hashes);
+            case 3 -> new ConwayApplyTxErr.MissingScripts(hashes);
+            case 4 -> new ConwayApplyTxErr.FailingNativeScripts(hashes);
+            case 9 -> new ConwayApplyTxErr.ExtraneousScripts(hashes);
+            default -> new ConwayApplyTxErr.MalformedScripts(hashes);
+          });
+    }
+    if (utxowLen == 2 && (utxowTag == 5 || utxowTag == 6)) {
+      byte[] hash = CborSegments.bytes(r.readByteString());
+      return Optional.of(
+          utxowTag == 5
+              ? new ConwayApplyTxErr.MissingMetadataHash(hash)
+              : new ConwayApplyTxErr.MissingMetadata(hash));
+    }
+    if (utxowTag == 7 && utxowLen == 2) { // ConflictingMetadataHash [7, [provided, computed]]
+      if (r.readArrayHeader() != 2) {
+        return Optional.empty();
+      }
+      byte[] provided = CborSegments.bytes(r.readByteString());
+      byte[] computed = CborSegments.bytes(r.readByteString());
+      return Optional.of(new ConwayApplyTxErr.ConflictingMetadataHash(provided, computed));
+    }
+    if (utxowLen == 3 && (utxowTag == 11 || utxowTag == 12)) {
+      List<byte[]> a = readHashSet(r);
+      List<byte[]> b = readHashSet(r);
+      return Optional.of(
+          utxowTag == 11
+              ? new ConwayApplyTxErr.MissingRequiredDatums(a, b)
+              : new ConwayApplyTxErr.NotAllowedSupplementalDatums(a, b));
+    }
+    if (utxowTag == 13 && utxowLen == 2) { // PPViewHashesDontMatch [13, [providedMaybe, computed]]
+      if (r.readArrayHeader() != 2) {
+        return Optional.empty();
+      }
+      byte[] provided = readStrictMaybeBytes(r);
+      byte[] computed = readStrictMaybeBytes(r);
+      return Optional.of(new ConwayApplyTxErr.ScriptIntegrityHashMismatch(provided, computed));
+    }
+    if (utxowTag == 10 && utxowLen == 2) {
+      long n = r.readArrayHeader();
+      List<ConwayApplyTxErr.SpendRedeemer> redeemers = new ArrayList<>();
+      for (long i = 0; i < n; i++) {
+        r.readArrayHeader();
+        r.readArrayHeader();
+        if (r.readUInt() != 0) {
+          return Optional.empty();
+        }
+        r.readArrayHeader();
+        byte[] txId = CborSegments.bytes(r.readByteString());
+        long ix = r.readUInt();
+        byte[] scriptHash = CborSegments.bytes(r.readByteString());
+        redeemers.add(
+            new ConwayApplyTxErr.SpendRedeemer(new Transaction.Input(txId, ix), scriptHash));
+      }
+      return Optional.of(new ConwayApplyTxErr.MissingRedeemers(redeemers));
+    }
+    if (utxowTag == 15 && utxowLen == 2) {
+      long n = r.readArrayHeader();
+      List<ConwayApplyTxErr.RedeemerPointer> pointers = new ArrayList<>();
+      for (long i = 0; i < n; i++) {
+        r.readArrayHeader();
+        pointers.add(new ConwayApplyTxErr.RedeemerPointer((int) r.readUInt(), r.readUInt()));
+      }
+      return Optional.of(new ConwayApplyTxErr.ExtraneousRedeemers(pointers));
+    }
+    if (utxowTag != 0) {
+      return Optional.empty();
+    }
+    // UtxoFailure (UTXOW Sum 0) → DijkstraUtxoPredFailure [predTag, …]
+    long predLen = r.readArrayHeader();
+    long predTag = r.readUInt();
+    if (predTag == 0 && predLen == 2) { // UtxosFailure
+      long utxosLen = r.readArrayHeader();
+      long utxosTag = r.readUInt();
+      if (utxosTag == 0 && utxosLen == 3) {
+        boolean declaredValid = r.readBool();
+        long descrLen = r.readArrayHeader();
+        long descrTag = r.readUInt();
+        if (descrTag == 0 && descrLen == 1) {
+          return Optional.of(new ConwayApplyTxErr.ValidationTagMismatch(declaredValid, List.of()));
+        }
+        if (descrTag != 1 || descrLen != 2) {
+          return Optional.empty();
+        }
+        long fails = r.readArrayHeader();
+        List<ConwayApplyTxErr.PlutusFailure> failures = new ArrayList<>();
+        for (long i = 0; i < fails; i++) {
+          if (r.readArrayHeader() != 3 || r.readUInt() != 1) {
+            return Optional.empty();
+          }
+          String description = r.readTextString();
+          failures.add(
+              new ConwayApplyTxErr.PlutusFailure(
+                  description, CborSegments.bytes(r.readByteString())));
+        }
+        return failures.isEmpty()
+            ? Optional.empty()
+            : Optional.of(new ConwayApplyTxErr.ValidationTagMismatch(declaredValid, failures));
+      }
+      if (utxosTag != 1) {
+        return Optional.empty();
+      }
+      long n = r.readArrayHeader();
+      List<Integer> langs = new ArrayList<>();
+      byte[] badTranslation = null;
+      for (long i = 0; i < n; i++) {
+        r.readArrayHeader();
+        long collectTag = r.readUInt();
+        if (collectTag == 2) {
+          langs.add((int) r.readUInt());
+        } else if (collectTag == 3 && n == 1) {
+          badTranslation = CborSegments.bytes(r.readRawItem());
+        } else {
+          r.skipValue();
+        }
+      }
+      if (badTranslation != null) {
+        return Optional.of(new ConwayApplyTxErr.BadTranslation(badTranslation));
+      }
+      return langs.isEmpty()
+          ? Optional.empty()
+          : Optional.of(new ConwayApplyTxErr.MissingCostModels(langs));
+    }
+    if (predTag == 1 && predLen == 2) { // BadInputsUTxO [1, 258([[txId,ix], …])]
+      r.readTag();
+      long n = r.readArrayHeader();
+      List<Transaction.Input> inputs = new ArrayList<>();
+      for (long i = 0; i < n; i++) {
+        r.readArrayHeader();
+        byte[] txId = CborSegments.bytes(r.readByteString());
+        inputs.add(new Transaction.Input(txId, r.readUInt()));
+      }
+      if (!inputs.isEmpty()) {
+        return Optional.of(new ConwayApplyTxErr.BadInputsUtxo(inputs));
+      }
+    }
+    if (predTag == 2 && predLen == 3) { // OutsideValidityIntervalUTxO
+      r.readArrayHeader();
+      OptionalLong before = readStrictMaybeSlot(r);
+      OptionalLong hereafter = readStrictMaybeSlot(r);
+      return Optional.of(
+          new ConwayApplyTxErr.OutsideValidityInterval(before, hereafter, r.readUInt()));
+    }
+    if (predTag == 3 && predLen == 2) { // MaxTxSizeUTxO [3, [measured, max]]
+      long[] mm = readMismatch(r);
+      return Optional.of(new ConwayApplyTxErr.MaxTxSize(mm[0], mm[1]));
+    }
+    if (predTag == 4 && predLen == 1) { // InputSetEmptyUTxO
+      return Optional.of(new ConwayApplyTxErr.InputSetEmpty());
+    }
+    if (predTag == 5 && predLen == 2) { // FeeTooSmallUTxO [5, [suppliedFee, minFee]]
+      long[] mm = readMismatch(r);
+      return Optional.of(new ConwayApplyTxErr.FeeTooSmall(mm[1], mm[0]));
+    }
+    if (predTag == 6 && predLen == 2) { // ValueNotConservedUTxO [6, [consumed, produced]]
+      if (r.readArrayHeader() != 2) {
+        return Optional.empty();
+      }
+      MaryVal consumed = readMaryValue(r);
+      MaryVal produced = readMaryValue(r);
+      return Optional.of(
+          new ConwayApplyTxErr.ValueNotConserved(
+              consumed.coin(), consumed.assets(), produced.coin(), produced.assets()));
+    }
+    if (predTag == 7 && predLen == 3) { // WrongNetwork
+      long network = r.readUInt();
+      List<byte[]> addrs = readHashSet(r);
+      return Optional.of(new ConwayApplyTxErr.WrongNetwork((int) network, addrs));
+    }
+    if (predTag == 9 && predLen == 2) { // OutputBootAddrAttrsTooBig [9, NonEmpty TxOut]
+      long n = r.readArrayHeader();
+      List<ConwayApplyTxErr.OutputTooBig.Output> outs = new ArrayList<>();
+      for (long i = 0; i < n; i++) {
+        outs.add(readBabbageOutput(r));
+      }
+      return Optional.of(new ConwayApplyTxErr.BootstrapAddrAttrsTooBig(outs));
+    }
+    if (predTag == 10 && predLen == 2) { // OutputTooBigUTxO [10, NonEmpty (Int, Int, TxOut)]
+      long n = r.readArrayHeader();
+      List<ConwayApplyTxErr.OutputTooBig.Output> outs = new ArrayList<>();
+      for (long i = 0; i < n; i++) {
+        r.readArrayHeader();
+        r.readInt();
+        r.readInt();
+        outs.add(readBabbageOutput(r));
+      }
+      return Optional.of(new ConwayApplyTxErr.OutputTooBig(outs));
+    }
+    if (predTag == 11 && predLen == 3) { // InsufficientCollateral [11, DeltaCoin, Coin]
+      long balance = r.readInt();
+      long required = r.readUInt();
+      return Optional.of(new ConwayApplyTxErr.InsufficientCollateral(balance, required));
+    }
+    if (predTag == 12 && predLen == 2) { // ScriptsNotPaidUTxO [12, UTxO]
+      long n = r.readMapHeader();
+      List<ConwayApplyTxErr.CollateralEntry> entries = new ArrayList<>();
+      for (long i = 0; i < n; i++) {
+        r.readArrayHeader();
+        byte[] txId = CborSegments.bytes(r.readByteString());
+        long ix = r.readUInt();
+        ConwayApplyTxErr.OutputTooBig.Output out = readBabbageOutput(r);
+        entries.add(new ConwayApplyTxErr.CollateralEntry(new Transaction.Input(txId, ix), out));
+      }
+      return Optional.of(new ConwayApplyTxErr.ScriptsNotPaidUtxo(entries));
+    }
+    if (predTag == 13 && predLen == 2) { // ExUnitsTooBigUTxO [13, [provided, max]]
+      if (r.readArrayHeader() != 2) {
+        return Optional.empty();
+      }
+      long[] provided = readExUnits(r);
+      long[] max = readExUnits(r);
+      return Optional.of(
+          new ConwayApplyTxErr.ExecutionUnitsTooLarge(provided[0], provided[1], max[0], max[1]));
+    }
+    if (predTag == 14 && predLen == 2) { // CollateralContainsNonADA [14, Value]
+      MaryVal v = readMaryValue(r);
+      return Optional.of(new ConwayApplyTxErr.NonAdaCollateral(v.coin(), v.assets()));
+    }
+    if (predTag == 16 && predLen == 2) { // OutsideForecast [16, SlotNo]
+      return Optional.of(new ConwayApplyTxErr.OutsideForecast(r.readUInt()));
+    }
+    if (predTag == 17 && predLen == 2) { // TooManyCollateralInputs [17, [counted, maximum]]
+      long[] mm = readMismatch(r);
+      return Optional.of(new ConwayApplyTxErr.TooManyCollateralInputs(mm[1], mm[0]));
+    }
+    if (predTag == 18 && predLen == 1) { // NoCollateralInputs [18]
+      return Optional.of(new ConwayApplyTxErr.NoCollateralInputs());
+    }
+    if (predTag == 19 && predLen == 3) { // IncorrectTotalCollateralField [19, DeltaCoin, Coin]
+      long provided = r.readInt();
+      long declared = r.readUInt();
+      return Optional.of(new ConwayApplyTxErr.IncorrectTotalCollateral(provided, declared));
+    }
+    if (predTag == 20 && predLen == 2) { // BabbageOutputTooSmallUTxO [20, NonEmpty (TxOut, Coin)]
+      long n = r.readArrayHeader();
+      List<ConwayApplyTxErr.BabbageOutputTooSmall.Entry> entries = new ArrayList<>();
+      for (long i = 0; i < n; i++) {
+        r.readArrayHeader();
+        ConwayApplyTxErr.OutputTooBig.Output out = readBabbageOutput(r);
+        entries.add(new ConwayApplyTxErr.BabbageOutputTooSmall.Entry(out, r.readUInt()));
+      }
+      return Optional.of(new ConwayApplyTxErr.BabbageOutputTooSmall(entries));
+    }
+    if (predTag == 21 && predLen == 2) { // BabbageNonDisjointRefInputs [21, NonEmpty TxIn]
+      long n = r.readArrayHeader();
+      List<Transaction.Input> inputs = new ArrayList<>();
+      for (long i = 0; i < n; i++) {
+        r.readArrayHeader();
+        byte[] txId = CborSegments.bytes(r.readByteString());
+        inputs.add(new Transaction.Input(txId, r.readUInt()));
+      }
+      if (!inputs.isEmpty()) {
+        return Optional.of(new ConwayApplyTxErr.BabbageNonDisjointRefInputs(inputs));
+      }
+    }
+    return Optional.empty();
+  }
+
+  /**
+   * Encode one predicate failure in the rc-2026w41 {@code DijkstraLedgerPredFailure} tree ({@code
+   * 505fa722}).
+   */
+  private static void encodeDijkstraLedgerFailure(CborWriter w, ConwayApplyTxErr f) {
+    switch (f) {
+      case ConwayApplyTxErr.FeeTooSmall fee -> {
+        beginConwayUtxoFailure(w);
+        // DijkstraUtxoPredFailure.FeeTooSmallUTxO (Sum 5) !> To mm -> [5, [suppliedFee, minFee]]
+        w.writeArrayHeader(2).writeUInt(5);
+        w.writeArrayHeader(2).writeUInt(fee.suppliedFee()).writeUInt(fee.minFee());
+      }
+      case ConwayApplyTxErr.MaxTxSize mx -> {
+        beginConwayUtxoFailure(w);
+        // MaxTxSizeUTxO (Sum 3) !> To mm -> [3, [measured, max]]
+        w.writeArrayHeader(2).writeUInt(3);
+        w.writeArrayHeader(2).writeUInt(mx.measured()).writeUInt(mx.max());
+      }
+      case ConwayApplyTxErr.ValueNotConserved v -> {
+        beginConwayUtxoFailure(w);
+        // ValueNotConservedUTxO (Sum 6) !> To mm -> [6, [consumed, produced]]
+        w.writeArrayHeader(2).writeUInt(6);
+        w.writeArrayHeader(2);
+        writeMaryValue(w, v.consumedCoin(), v.consumed());
+        writeMaryValue(w, v.producedCoin(), v.produced());
+      }
+      case ConwayApplyTxErr.BootstrapAddrAttrsTooBig boot -> {
+        beginConwayUtxoFailure(w);
+        w.writeArrayHeader(2).writeUInt(9);
+        boolean indef = beginColl(w, boot.outputs().size());
+        for (ConwayApplyTxErr.OutputTooBig.Output out : boot.outputs()) {
+          writeBabbageOutput(w, out);
+        }
+        endColl(w, indef);
+      }
+      case ConwayApplyTxErr.OutputTooBig o -> {
+        beginConwayUtxoFailure(w);
+        w.writeArrayHeader(2).writeUInt(10);
+        boolean indef = beginColl(w, o.outputs().size());
+        for (ConwayApplyTxErr.OutputTooBig.Output out : o.outputs()) {
+          w.writeArrayHeader(3).writeUInt(0).writeUInt(0);
+          writeBabbageOutput(w, out);
+        }
+        endColl(w, indef);
+      }
+      case ConwayApplyTxErr.InsufficientCollateral ic -> {
+        beginConwayUtxoFailure(w);
+        w.writeArrayHeader(3).writeUInt(11).writeInt(ic.balanceComputed()).writeUInt(ic.required());
+      }
+      case ConwayApplyTxErr.ScriptsNotPaidUtxo snp -> {
+        beginConwayUtxoFailure(w);
+        w.writeArrayHeader(2).writeUInt(12);
+        w.writeMapHeader(snp.entries().size());
+        for (ConwayApplyTxErr.CollateralEntry e : snp.entries()) {
+          w.writeArrayHeader(2).writeBytes(e.input().txId()).writeUInt(e.input().index());
+          writeBabbageOutput(w, e.output());
+        }
+      }
+      case ConwayApplyTxErr.ExecutionUnitsTooLarge e -> {
+        beginConwayUtxoFailure(w);
+        // ExUnitsTooBigUTxO (Sum 13) !> To mm -> [13, [provided, max]]
+        w.writeArrayHeader(2).writeUInt(13);
+        w.writeArrayHeader(2);
+        writeExUnits(w, e.providedMem(), e.providedSteps());
+        writeExUnits(w, e.maxMem(), e.maxSteps());
+      }
+      case ConwayApplyTxErr.NonAdaCollateral nac -> {
+        beginConwayUtxoFailure(w);
+        w.writeArrayHeader(2).writeUInt(14);
+        writeMaryValue(w, nac.coin(), nac.assets());
+      }
+      case ConwayApplyTxErr.OutsideForecast ofc -> {
+        beginConwayUtxoFailure(w);
+        w.writeArrayHeader(2).writeUInt(16).writeUInt(ofc.slot());
+      }
+      case ConwayApplyTxErr.TooManyCollateralInputs tmc -> {
+        beginConwayUtxoFailure(w);
+        // TooManyCollateralInputs (Sum 17) !> To mm -> [17, [counted, maximum]]
+        w.writeArrayHeader(2).writeUInt(17);
+        w.writeArrayHeader(2).writeUInt(tmc.counted()).writeUInt(tmc.maximum());
+      }
+      case ConwayApplyTxErr.NoCollateralInputs ignored -> {
+        beginConwayUtxoFailure(w);
+        w.writeArrayHeader(1).writeUInt(18);
+      }
+      case ConwayApplyTxErr.IncorrectTotalCollateral itc -> {
+        beginConwayUtxoFailure(w);
+        w.writeArrayHeader(3)
+            .writeUInt(19)
+            .writeInt(itc.collateralProvided())
+            .writeUInt(itc.declared());
+      }
+      case ConwayApplyTxErr.BabbageOutputTooSmall b -> {
+        beginConwayUtxoFailure(w);
+        w.writeArrayHeader(2).writeUInt(20);
+        boolean indef = beginColl(w, b.entries().size());
+        for (ConwayApplyTxErr.BabbageOutputTooSmall.Entry e : b.entries()) {
+          w.writeArrayHeader(2);
+          writeBabbageOutput(w, e.output());
+          w.writeUInt(e.minimumRequired());
+        }
+        endColl(w, indef);
+      }
+      case ConwayApplyTxErr.BabbageNonDisjointRefInputs nd -> {
+        beginConwayUtxoFailure(w);
+        w.writeArrayHeader(2).writeUInt(21);
+        boolean indef = beginColl(w, nd.inputs().size());
+        for (Transaction.Input in : nd.inputs()) {
+          w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());
+        }
+        endColl(w, indef);
+      }
+      case ConwayApplyTxErr.ConflictingMetadataHash cmh -> {
+        w.writeArrayHeader(2).writeUInt(1); // DijkstraUtxowFailure
+        w.writeArrayHeader(2).writeUInt(7); // ConflictingMetadataHash [7, [provided, computed]]
+        w.writeArrayHeader(2).writeBytes(cmh.provided()).writeBytes(cmh.computed());
+      }
+      case ConwayApplyTxErr.ScriptIntegrityHashMismatch sih -> {
+        w.writeArrayHeader(2).writeUInt(1); // DijkstraUtxowFailure
+        w.writeArrayHeader(2).writeUInt(13); // PPViewHashesDontMatch [13, [provided, computed]]
+        w.writeArrayHeader(2);
+        writeStrictMaybeBytes(w, sih.provided());
+        writeStrictMaybeBytes(w, sih.computed());
+      }
+      case ConwayApplyTxErr.TreasuryValueMismatch tv -> {
+        // DijkstraTreasuryValueMismatch (LEDGER Sum 4) !> To mm -> [4, [provided, computed]]
+        w.writeArrayHeader(2).writeUInt(4);
+        w.writeArrayHeader(2).writeUInt(tv.provided()).writeUInt(tv.computed());
+      }
+      case ConwayApplyTxErr.RefScriptsSizeTooBig rs -> {
+        // DijkstraTxRefScriptsSizeTooBig (LEDGER Sum 5) !> To mm -> [5, [measured, max]]
+        w.writeArrayHeader(2).writeUInt(5);
+        w.writeArrayHeader(2).writeUInt(rs.measured()).writeUInt(rs.max());
+      }
+      case ConwayApplyTxErr.GovernanceProposalDepositMismatch g -> {
+        w.writeArrayHeader(2).writeUInt(3); // DijkstraGovFailure
+        w.writeArrayHeader(2).writeUInt(4); // ProposalDepositIncorrect [4, [provided, required]]
+        w.writeArrayHeader(2).writeUInt(g.provided()).writeUInt(g.required());
+      }
+      case ConwayApplyTxErr.ProposalCantFollow pcf -> {
+        w.writeArrayHeader(2).writeUInt(3); // DijkstraGovFailure
+        w.writeArrayHeader(3).writeUInt(10); // ProposalCantFollow [10, prev, [proposed, current]]
+        if (pcf.prevAction() != null) {
+          w.writeArrayHeader(1)
+              .writeArrayHeader(2)
+              .writeBytes(pcf.prevAction().txId())
+              .writeUInt(pcf.prevAction().index());
+        } else {
+          w.writeArrayHeader(0);
+        }
+        w.writeArrayHeader(2);
+        w.writeArrayHeader(2).writeUInt(pcf.proposedMajor()).writeUInt(pcf.proposedMinor());
+        w.writeArrayHeader(2).writeUInt(pcf.currentMajor()).writeUInt(pcf.currentMinor());
+      }
+      case ConwayApplyTxErr.StakeKeyAlreadyRegistered sar -> {
+        beginDijkstraDelegFailure(w);
+        w.writeArrayHeader(2).writeUInt(2);
+        w.writeArrayHeader(2).writeUInt(sar.cred().kind()).writeBytes(sar.cred().hash());
+      }
+      case ConwayApplyTxErr.StakeKeyNotRegistered snr -> {
+        beginDijkstraDelegFailure(w);
+        w.writeArrayHeader(2).writeUInt(3);
+        w.writeArrayHeader(2).writeUInt(snr.cred().kind()).writeBytes(snr.cred().hash());
+      }
+      case ConwayApplyTxErr.StakeKeyNonZeroBalance snb -> {
+        beginDijkstraDelegFailure(w);
+        w.writeArrayHeader(2).writeUInt(4).writeUInt(snb.balance());
+      }
+      case ConwayApplyTxErr.DelegateeDRepNotRegistered ddr -> {
+        beginDijkstraDelegFailure(w);
+        w.writeArrayHeader(2).writeUInt(5);
+        w.writeArrayHeader(2).writeUInt(ddr.drep().kind()).writeBytes(ddr.drep().hash());
+      }
+      case ConwayApplyTxErr.DelegateeStakePoolNotRegistered dsp -> {
+        beginDijkstraDelegFailure(w);
+        w.writeArrayHeader(2).writeUInt(6).writeBytes(dsp.poolKeyHash());
+      }
+      case ConwayApplyTxErr.DelegDepositMismatch ddm -> {
+        beginDijkstraDelegFailure(w);
+        w.writeArrayHeader(2).writeUInt(7);
+        w.writeArrayHeader(2).writeUInt(ddm.provided()).writeUInt(ddm.expected());
+      }
+      case ConwayApplyTxErr.PoolNotRegistered pnr -> {
+        beginDijkstraPoolFailure(w);
+        writePoolFailure(w, pnr, true);
+      }
+      case ConwayApplyTxErr.StakePoolCostTooLow sct -> {
+        beginDijkstraPoolFailure(w);
+        writePoolFailure(w, sct, true);
+      }
+      case ConwayApplyTxErr.StakePoolRetirementWrongEpoch re -> {
+        beginDijkstraPoolFailure(w);
+        writePoolFailure(w, re, true);
+      }
+      case ConwayApplyTxErr.WrongNetworkPool wnp -> {
+        beginDijkstraPoolFailure(w);
+        writePoolFailure(w, wnp, true);
+      }
+      case ConwayApplyTxErr.PoolMetadataHashTooBig mh -> {
+        beginDijkstraPoolFailure(w);
+        writePoolFailure(w, mh, true);
+      }
+      case ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered vrf -> {
+        beginDijkstraPoolFailure(w);
+        writePoolFailure(w, vrf, true);
+      }
+      case ConwayApplyTxErr.BlsKeyInvalidProofOfPossession pop -> {
+        beginDijkstraPoolFailure(w);
+        writePoolFailure(w, pop, true);
+      }
+      case ConwayApplyTxErr.DRepAlreadyRegistered dar -> writeDijkstraGovCertCred(w, 0, dar.drep());
+      case ConwayApplyTxErr.DRepNotRegistered dnr -> writeDijkstraGovCertCred(w, 1, dnr.drep());
+      case ConwayApplyTxErr.CommitteeHasPreviouslyResigned chr ->
+          writeDijkstraGovCertCred(w, 3, chr.member());
+      case ConwayApplyTxErr.UnknownCommitteeMember ucm ->
+          writeDijkstraGovCertCred(w, 5, ucm.member());
+      case ConwayApplyTxErr.DRepIncorrectDeposit did -> {
+        w.writeArrayHeader(2).writeUInt(2); // DijkstraEntitiesFailure
+        w.writeArrayHeader(2).writeUInt(0); // CertsFailure
+        w.writeArrayHeader(2).writeUInt(1); // CertFailure
+        w.writeArrayHeader(2).writeUInt(3); // GovCertFailure
+        w.writeArrayHeader(2).writeUInt(2); // DijkstraDRepIncorrectDeposit [2, [prov, exp]]
+        w.writeArrayHeader(2).writeUInt(did.provided()).writeUInt(did.expected());
+      }
+      case ConwayApplyTxErr.WithdrawalsMissingAccounts wm -> {
+        w.writeArrayHeader(2).writeUInt(2); // DijkstraEntitiesFailure
+        w.writeArrayHeader(2).writeUInt(2); // WithdrawalAccountsMissing (Entities Sum 2)
+        List<ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry> entries =
+            wm.withdrawals().stream()
+                .sorted((a, b) -> Arrays.compareUnsigned(a.rewardAccount(), b.rewardAccount()))
+                .toList();
+        w.writeMapHeader(entries.size());
+        for (ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry e : entries) {
+          w.writeBytes(e.rewardAccount()).writeUInt(e.declared());
+        }
+      }
+      case ConwayApplyTxErr.IncompleteWithdrawals iw -> {
+        w.writeArrayHeader(2).writeUInt(2); // DijkstraEntitiesFailure
+        w.writeArrayHeader(2).writeUInt(4); // WithdrawalAmountsInexactInLegacyMode (Entities Sum 4)
+        List<ConwayApplyTxErr.IncompleteWithdrawals.Mismatch> entries =
+            iw.withdrawals().stream()
+                .sorted((a, b) -> Arrays.compareUnsigned(a.rewardAccount(), b.rewardAccount()))
+                .toList();
+        w.writeMapHeader(entries.size());
+        for (ConwayApplyTxErr.IncompleteWithdrawals.Mismatch m : entries) {
+          w.writeBytes(m.rewardAccount());
+          w.writeArrayHeader(2).writeUInt(m.supplied()).writeUInt(m.expected());
+        }
+      }
+      case ConwayApplyTxErr.ExceededBalancesInWithdrawals ew -> {
+        w.writeArrayHeader(2).writeUInt(2); // DijkstraEntitiesFailure
+        w.writeArrayHeader(2).writeUInt(5); // WithdrawalAmountsExceedingOriginalBalance (Sum 5)
+        List<ConwayApplyTxErr.IncompleteWithdrawals.Mismatch> exceeded =
+            ew.withdrawals().stream()
+                .sorted((a, b) -> Arrays.compareUnsigned(a.rewardAccount(), b.rewardAccount()))
+                .toList();
+        w.writeMapHeader(exceeded.size());
+        for (ConwayApplyTxErr.IncompleteWithdrawals.Mismatch m : exceeded) {
+          w.writeBytes(m.rewardAccount());
+          w.writeArrayHeader(2).writeUInt(m.supplied()).writeUInt(m.expected());
+        }
+      }
+      case ConwayApplyTxErr.BadTranslation bt ->
+          encodeLedgerFailure(w, wrapDijkstraContextError(bt));
+      default -> encodeLedgerFailure(w, f);
+    }
+  }
+
+  private static void beginDijkstraDelegFailure(CborWriter w) {
+    w.writeArrayHeader(2).writeUInt(2); // DijkstraEntitiesFailure
+    w.writeArrayHeader(2).writeUInt(0); // CertsFailure
+    w.writeArrayHeader(2).writeUInt(1); // CertFailure
+    w.writeArrayHeader(2).writeUInt(1); // DelegFailure
+  }
+
+  private static void beginDijkstraPoolFailure(CborWriter w) {
+    w.writeArrayHeader(2).writeUInt(2); // DijkstraEntitiesFailure
+    w.writeArrayHeader(2).writeUInt(0); // CertsFailure
+    w.writeArrayHeader(2).writeUInt(1); // CertFailure
+    w.writeArrayHeader(2).writeUInt(2); // PoolFailure
+  }
+
+  private static void writeDijkstraGovCertCred(
+      CborWriter w, int govcertTag, ConwayApplyTxErr.Cred c) {
+    w.writeArrayHeader(2).writeUInt(2); // DijkstraEntitiesFailure
+    w.writeArrayHeader(2).writeUInt(0); // CertsFailure
+    w.writeArrayHeader(2).writeUInt(1); // CertFailure
+    w.writeArrayHeader(2).writeUInt(3); // GovCertFailure
+    w.writeArrayHeader(2).writeUInt(govcertTag);
+    w.writeArrayHeader(2).writeUInt(c.kind()).writeBytes(c.hash());
   }
 }

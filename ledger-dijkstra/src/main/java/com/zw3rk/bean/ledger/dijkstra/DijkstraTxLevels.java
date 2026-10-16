@@ -38,10 +38,10 @@ import java.util.OptionalLong;
  * <em>not</em> a drop-in replacement for the Conway one (it rejects certificate tags 0/1, which
  * Conway and every pre-Dijkstra chain block accept), so a body that does not carry a Dijkstra-only
  * key stays on the Conway path. {@link #foldsAsLevels} is the routing question: key 23, or a
- * single-level body carrying key 24, 25, 26 or 27. Those keys are absent from every Conway body,
- * so sending them through this decoder does not re-judge history. {@link #claimsRawParts} claims
- * every such body, and also a single-level transaction the Conway decoder already refused whose
- * only novelty is a guarding redeemer (from prototype-2026w36) or Plutus V4 witness scripts (from
+ * single-level body carrying key 24, 25, 26 or 27. Those keys are absent from every Conway body, so
+ * sending them through this decoder does not re-judge history. {@link #claimsRawParts} claims every
+ * such body, and also a single-level transaction the Conway decoder already refused whose only
+ * novelty is a guarding redeemer (from prototype-2026w36) or Plutus V4 witness scripts (from
  * rc-2026w41). {@link #judgesRawParts} keeps the witness novelty on the W41 judge.
  *
  * <p><b>The generation.</b> {@link #INSTANCE} decodes under this process's armed {@code

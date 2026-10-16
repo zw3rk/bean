@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.NodeFatal;
@@ -393,7 +394,12 @@ public final class NodeToClientServer implements AutoCloseable {
     byte[] rejectReason =
         rejected
             .structured()
-            .map(HardForkApplyTxErrCodec::encode)
+            .map(
+                err ->
+                    mempool.protocolMajor() >= 12
+                        ? HardForkApplyTxErrCodec.encode(
+                            err, mempool.admissionGeneration().orElse(LeiosPrototype.W35))
+                        : HardForkApplyTxErrCodec.encode(err))
             .orElseGet(() -> new CborWriter().writeText(rejected.reason()).toByteArray());
     return LocalTxSubmitHandler.Verdict.reject(rejectReason);
   }

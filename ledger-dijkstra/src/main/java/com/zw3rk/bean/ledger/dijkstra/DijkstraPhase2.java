@@ -21,8 +21,10 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.TxEnvelope;
+import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
@@ -39,7 +41,10 @@ import com.zw3rk.bean.ledger.dijkstra.plutus.V4TxInfoBuilder;
 import com.zw3rk.bean.plutus.uplc.ExBudget;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -48,6 +53,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
+import java.util.Set;
 
 /**
  * Phase 2 of a Dijkstra transaction under rc-2026w41: Plutus V4 step L5 of the w41 work (J4),
@@ -149,19 +155,39 @@ public final class DijkstraPhase2 {
    * @param contextErrorTag for {@link CollectFailure#BAD_TRANSLATION}, the {@code
    *     DijkstraContextError} CBOR tag ({@code TxInfo.hs:253-288}: 16 a Conway error, 17-24 the
    *     Dijkstra ones), when bean types the error; empty otherwise
+   * @param contextErrorCbor for {@link CollectFailure#BAD_TRANSLATION}, the full {@code
+   *     DijkstraContextError} CBOR wire bytes ({@code TxInfo.hs:253-288} at {@code 505fa722}), when
+   *     bean types the error; empty otherwise
    */
   public record CollectError(
       CollectFailure failure,
       WitnessSet.Redeemer.Tag tag,
       int index,
       OptionalInt contextErrorTag,
-      String detail) {
+      String detail,
+      Optional<byte[]> contextErrorCbor) {
 
     public CollectError {
       Objects.requireNonNull(failure, "failure");
       Objects.requireNonNull(tag, "tag");
       Objects.requireNonNull(contextErrorTag, "contextErrorTag");
       Objects.requireNonNull(detail, "detail");
+      Objects.requireNonNull(contextErrorCbor, "contextErrorCbor");
+      contextErrorCbor = contextErrorCbor.map(byte[]::clone);
+    }
+
+    public CollectError(
+        CollectFailure failure,
+        WitnessSet.Redeemer.Tag tag,
+        int index,
+        OptionalInt contextErrorTag,
+        String detail) {
+      this(failure, tag, index, contextErrorTag, detail, Optional.empty());
+    }
+
+    @Override
+    public Optional<byte[]> contextErrorCbor() {
+      return contextErrorCbor.map(byte[]::clone);
     }
   }
 
@@ -405,17 +431,25 @@ public final class DijkstraPhase2 {
                 CollectFailure.BAD_TRANSLATION,
                 used,
                 OptionalInt.of(e.reason().dijkstraTag()),
-                e.getMessage()));
+                e.getMessage(),
+                context.encodeV4ContextError(e)));
       } catch (LegacyRefused e) {
         errors.add(
             error(
                 CollectFailure.BAD_TRANSLATION,
                 used,
                 OptionalInt.of(e.refusal.dijkstraTag()),
-                e.refusal.upstreamName()));
+                e.refusal.upstreamName(),
+                Optional.of(encodeLegacyRefusal(e.refusal, top))));
       } catch (ScriptContextBuilder.ContextError e) {
         // A Conway context error travels as DijkstraContextError 16 (ConwayContextError).
-        errors.add(error(CollectFailure.BAD_TRANSLATION, used, OptionalInt.of(16), e.getMessage()));
+        errors.add(
+            error(
+                CollectFailure.BAD_TRANSLATION,
+                used,
+                OptionalInt.of(16),
+                e.getMessage(),
+                context.encodeConwayContextError(e)));
       } catch (IllegalStateException e) {
         // A translation bean refuses without a typed error (e.g. a purpose the language's context
         // cannot express, upstream's PlutusPurposeNotSupported): refused, as upstream refuses it.
@@ -451,7 +485,16 @@ public final class DijkstraPhase2 {
 
   private static CollectError error(
       CollectFailure failure, Used used, OptionalInt tag, String detail) {
-    return new CollectError(failure, used.tag(), used.index(), tag, detail);
+    return new CollectError(failure, used.tag(), used.index(), tag, detail, Optional.empty());
+  }
+
+  private static CollectError error(
+      CollectFailure failure,
+      Used used,
+      OptionalInt tag,
+      String detail,
+      Optional<byte[]> contextErrorCbor) {
+    return new CollectError(failure, used.tag(), used.index(), tag, detail, contextErrorCbor);
   }
 
   private static void requireW41(LeiosPrototype generation) {
@@ -731,6 +774,405 @@ public final class DijkstraPhase2 {
                 hashesUsed(sub.used())));
       }
       return out;
+    }
+
+    private Optional<byte[]> encodeV4ContextError(V4TxInfoBuilder.ContextError e) {
+      return Optional.ofNullable(encodeV4ContextErrorForLevel(e, topLevel(), subLevelInfos()));
+    }
+
+    private Optional<byte[]> encodeConwayContextError(ScriptContextBuilder.ContextError e) {
+      if (legacyTransaction == null) {
+        legacyTransaction = DijkstraLedgerValidator.conwayProjection(transaction);
+      }
+      return Optional.ofNullable(
+          DijkstraPhase2.encodeConwayContextError(e, legacyTransaction, transaction.rawBody()));
+    }
+  }
+
+  // ---- DijkstraContextError CBOR encoding (505fa722, Dijkstra/TxInfo.hs:253-288) ---------------
+
+  private static final int LENGTH_THRESHOLD = 23;
+  private static final long SET_TAG = 258;
+
+  private static final Comparator<Credential> CREDENTIAL_ORDER =
+      Comparator.<Credential>comparingInt(c -> c.isScript() ? 0 : 1)
+          .thenComparing(Credential::hash, Arrays::compareUnsigned);
+
+  private static final Comparator<byte[]> ACCOUNT_ADDRESS_ORDER =
+      (a, b) -> {
+        int netCmp = Integer.compare(a[0] & 0x0f, b[0] & 0x0f);
+        if (netCmp != 0) {
+          return netCmp;
+        }
+        int kindA = (a[0] & 0x10) != 0 ? 0 : 1; // ScriptHashObj < KeyHashObj
+        int kindB = (b[0] & 0x10) != 0 ? 0 : 1;
+        int kindCmp = Integer.compare(kindA, kindB);
+        return kindCmp != 0 ? kindCmp : Arrays.compareUnsigned(a, 1, 29, b, 1, 29);
+      };
+
+  /**
+   * Encode {@code UnsupportedScriptInSubTx lang txId} ({@code DijkstraContextError} tag 19, {@code
+   * Dijkstra/TxInfo.hs:280} at {@code 505fa722}): {@code [19, uint_lang, bstr32_txId]}.
+   */
+  public static byte[] encodeUnsupportedScriptInSubTx(
+      WitnessSet.PlutusScript.Language language, byte[] subTxId) {
+    Objects.requireNonNull(language, "language");
+    Objects.requireNonNull(subTxId, "subTxId");
+    if (subTxId.length != 32) {
+      throw new IllegalArgumentException("subTxId must be 32 bytes, was " + subTxId.length);
+    }
+    return new CborWriter()
+        .writeArrayHeader(3)
+        .writeUInt(19)
+        .writeUInt(language.ordinal())
+        .writeBytes(subTxId)
+        .toByteArray();
+  }
+
+  private static byte[] encodeLegacyRefusal(LegacyRefusal refusal, DijkstraTransaction top) {
+    CborWriter w = new CborWriter();
+    switch (refusal) {
+      case DIRECT_DEPOSITS_NOT_SUPPORTED -> {
+        List<DirectDeposits.Entry> entries =
+            new ArrayList<>(
+                top.directDepositsDecoded().map(DirectDeposits::entries).orElse(List.of()));
+        entries.sort(
+            Comparator.comparing(DirectDeposits.Entry::rewardAccount, ACCOUNT_ADDRESS_ORDER));
+        w.writeArrayHeader(2).writeUInt(20).writeMapHeader(entries.size());
+        for (DirectDeposits.Entry e : entries) {
+          w.writeBytes(e.rewardAccount()).writeUInt(e.coin());
+        }
+      }
+      case ACCOUNT_BALANCE_INTERVALS_NOT_SUPPORTED -> {
+        List<AccountBalanceIntervals.Entry> entries =
+            new ArrayList<>(
+                top.accountBalanceIntervalsDecoded()
+                    .map(AccountBalanceIntervals::entries)
+                    .orElse(List.of()));
+        entries.sort(
+            (a, b) ->
+                ACCOUNT_ADDRESS_ORDER.compare(
+                    ((AccountBalanceIntervals.RewardAccountKey) a.account()).address(),
+                    ((AccountBalanceIntervals.RewardAccountKey) b.account()).address()));
+        w.writeArrayHeader(2).writeUInt(21).writeMapHeader(entries.size());
+        for (AccountBalanceIntervals.Entry e : entries) {
+          byte[] addr = ((AccountBalanceIntervals.RewardAccountKey) e.account()).address();
+          w.writeBytes(addr);
+          AccountBalanceIntervals.Interval iv = e.interval();
+          if (iv.exactBalance().isPresent()) {
+            w.writeUInt(iv.exactBalance().getAsLong());
+          } else {
+            w.writeArrayHeader(2);
+            if (iv.inclusiveLowerBound().isPresent()) {
+              w.writeUInt(iv.inclusiveLowerBound().getAsLong());
+            } else {
+              w.writeNull();
+            }
+            if (iv.exclusiveUpperBound().isPresent()) {
+              w.writeUInt(iv.exclusiveUpperBound().getAsLong());
+            } else {
+              w.writeNull();
+            }
+          }
+        }
+      }
+      case GUARD_SCRIPT_HASHES_NOT_SUPPORTED -> {
+        List<byte[]> hashes =
+            top.guardsDecoded().map(DijkstraGuards::scriptHashes).orElse(List.of());
+        w.writeArrayHeader(2).writeUInt(22);
+        boolean indef = beginColl(w, hashes.size());
+        for (byte[] sh : hashes) {
+          w.writeBytes(sh);
+        }
+        endColl(w, indef);
+      }
+      case REQUIRED_TOP_LEVEL_GUARDS_NOT_SUPPORTED -> {
+        List<RequiredTopLevelGuards.Entry> entries =
+            new ArrayList<>(
+                top.requiredTopLevelGuardsDecoded()
+                    .map(RequiredTopLevelGuards::entries)
+                    .orElse(List.of()));
+        entries.sort(
+            Comparator.comparing(RequiredTopLevelGuards.Entry::credential, CREDENTIAL_ORDER));
+        w.writeArrayHeader(2).writeUInt(23).writeMapHeader(entries.size());
+        for (RequiredTopLevelGuards.Entry e : entries) {
+          Credential c = e.credential();
+          w.writeArrayHeader(2).writeUInt(c.isScript() ? 1 : 0).writeBytes(c.hash());
+          if (e.datum().isPresent()) {
+            w.writeArrayHeader(1).writeEncoded(e.datum().get());
+          } else {
+            w.writeArrayHeader(0);
+          }
+        }
+      }
+    }
+    return w.toByteArray();
+  }
+
+  private static byte[] encodeV4ContextErrorForLevel(
+      V4TxInfoBuilder.ContextError e,
+      V4TxInfoBuilder.Level level,
+      List<V4TopTxInfoBuilder.LevelInfo> subLevels) {
+    return switch (e.reason()) {
+      case SUB_TX_CONTEXT_ERROR -> {
+        byte[] subTxId = e.subTxId().orElseThrow();
+        V4TxInfoBuilder.ContextError innerErr = e.subTxError().orElseThrow();
+        V4TxInfoBuilder.Level subLevel = level;
+        for (V4TopTxInfoBuilder.LevelInfo info : subLevels) {
+          if (Arrays.equals(info.level().body().txId(), subTxId)) {
+            subLevel = info.level();
+            break;
+          }
+        }
+        byte[] innerCbor = encodeV4ContextErrorForLevel(innerErr, subLevel, List.of());
+        if (innerCbor == null) {
+          yield null;
+        }
+        yield new CborWriter()
+            .writeArrayHeader(3)
+            .writeUInt(17)
+            .writeBytes(subTxId)
+            .writeEncoded(innerCbor)
+            .toByteArray();
+      }
+      case POINTER_PRESENT_IN_OUTPUT -> {
+        CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(18);
+        writeTxOutSource(w, detailAfterColon(e.getMessage()));
+        yield w.toByteArray();
+      }
+      case SCRIPT_HASH_NOT_FOUND_FOR_PURPOSE -> {
+        long[] ptr = parsePointer(detailAfterColon(e.getMessage()));
+        yield new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(24)
+            .writeArrayHeader(2)
+            .writeUInt(ptr[0])
+            .writeUInt(ptr[1])
+            .toByteArray();
+      }
+      case TRANSLATION_LOGIC_MISSING_INPUT -> {
+        Transaction.Input in = parseTxIn(detailAfterColon(e.getMessage()));
+        yield encodeMissingInput16(in);
+      }
+      case BYRON_TX_OUT_IN_CONTEXT -> {
+        CborWriter w =
+            new CborWriter()
+                .writeArrayHeader(2)
+                .writeUInt(16)
+                .writeArrayHeader(2)
+                .writeUInt(8)
+                .writeArrayHeader(2)
+                .writeUInt(0);
+        writeTxOutSource(w, detailAfterColon(e.getMessage()));
+        yield w.toByteArray();
+      }
+      case REDEEMER_POINTER_POINTS_TO_NOTHING -> {
+        long[] ptr = parsePointer(detailAfterColon(e.getMessage()));
+        yield new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(16)
+            .writeArrayHeader(2)
+            .writeUInt(8)
+            .writeArrayHeader(2)
+            .writeUInt(2)
+            .writeArrayHeader(2)
+            .writeUInt(ptr[0])
+            .writeUInt(ptr[1])
+            .toByteArray();
+      }
+      case REFERENCE_INPUTS_NOT_DISJOINT_FROM_INPUTS -> {
+        Transaction tx = level.body().conway();
+        List<Transaction.Input> sortedInputs = ScriptContextBuilder.sortedInputs(tx.inputs());
+        Set<Transaction.Input> refs = new HashSet<>(tx.referenceInputs());
+        List<Transaction.Input> both = sortedInputs.stream().filter(refs::contains).toList();
+        CborWriter w =
+            new CborWriter().writeArrayHeader(2).writeUInt(16).writeArrayHeader(2).writeUInt(15);
+        boolean indef = beginColl(w, both.size());
+        for (Transaction.Input in : both) {
+          w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());
+        }
+        endColl(w, indef);
+        yield w.toByteArray();
+      }
+      case TIME_TRANSLATION_PAST_HORIZON ->
+          encodeTimeTranslationPastHorizon16(detailAfterColon(e.getMessage()));
+    };
+  }
+
+  private static byte[] encodeConwayContextError(
+      ScriptContextBuilder.ContextError e, Transaction legacyTx, byte[] rawBody) {
+    Optional<ConwayApplyTxErr> v1v2 =
+        HardForkApplyTxErrCodec.plutusV1V2ContextError(legacyTx, rawBody);
+    if (v1v2.isPresent() && v1v2.get() instanceof ConwayApplyTxErr.BadTranslation bt) {
+      return new CborWriter()
+          .writeArrayHeader(2)
+          .writeUInt(16)
+          .writeEncoded(bt.contextError())
+          .toByteArray();
+    }
+    String detail = detailAfterColon(e.getMessage());
+    return switch (e.reason()) {
+      case TRANSLATION_LOGIC_MISSING_INPUT -> {
+        String ref =
+            detail.startsWith("TxOutFromInput ")
+                ? detail.substring("TxOutFromInput ".length()).trim()
+                : detail;
+        yield encodeMissingInput16(parseTxIn(ref));
+      }
+      case BYRON_TX_OUT_IN_CONTEXT -> {
+        CborWriter w =
+            new CborWriter()
+                .writeArrayHeader(2)
+                .writeUInt(16)
+                .writeArrayHeader(2)
+                .writeUInt(8)
+                .writeArrayHeader(2)
+                .writeUInt(0);
+        writeTxOutSource(w, detail);
+        yield w.toByteArray();
+      }
+      case INLINE_DATUMS_NOT_SUPPORTED -> {
+        CborWriter w =
+            new CborWriter()
+                .writeArrayHeader(2)
+                .writeUInt(16)
+                .writeArrayHeader(2)
+                .writeUInt(8)
+                .writeArrayHeader(2)
+                .writeUInt(4);
+        writeTxOutSource(w, detail);
+        yield w.toByteArray();
+      }
+      case REFERENCE_SCRIPTS_NOT_SUPPORTED -> {
+        CborWriter w =
+            new CborWriter()
+                .writeArrayHeader(2)
+                .writeUInt(16)
+                .writeArrayHeader(2)
+                .writeUInt(8)
+                .writeArrayHeader(2)
+                .writeUInt(5);
+        writeTxOutSource(w, detail);
+        yield w.toByteArray();
+      }
+      case REFERENCE_INPUTS_NOT_SUPPORTED -> {
+        List<Transaction.Input> refs =
+            ScriptContextBuilder.sortedInputs(legacyTx.referenceInputs());
+        CborWriter w =
+            new CborWriter()
+                .writeArrayHeader(2)
+                .writeUInt(16)
+                .writeArrayHeader(2)
+                .writeUInt(8)
+                .writeArrayHeader(2)
+                .writeUInt(6)
+                .writeTag(SET_TAG);
+        boolean indef = beginColl(w, refs.size());
+        for (Transaction.Input in : refs) {
+          w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());
+        }
+        endColl(w, indef);
+        yield w.toByteArray();
+      }
+      case REDEEMER_POINTER_POINTS_TO_NOTHING -> {
+        String prefix = "guarding redeemer ";
+        int sp = detail.indexOf(' ', prefix.length());
+        long ix =
+            detail.startsWith(prefix) && sp > prefix.length()
+                ? Long.parseUnsignedLong(detail.substring(prefix.length(), sp))
+                : 0L;
+        yield new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(16)
+            .writeArrayHeader(2)
+            .writeUInt(8)
+            .writeArrayHeader(2)
+            .writeUInt(2)
+            .writeArrayHeader(2)
+            .writeUInt(6)
+            .writeUInt(ix)
+            .toByteArray();
+      }
+      case TIME_TRANSLATION_PAST_HORIZON -> encodeTimeTranslationPastHorizon16(detail);
+      default -> null;
+    };
+  }
+
+  private static byte[] encodeTimeTranslationPastHorizon16(String detail) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(16)
+        .writeArrayHeader(2)
+        .writeUInt(8)
+        .writeArrayHeader(2)
+        .writeUInt(7)
+        .writeText(detail)
+        .toByteArray();
+  }
+
+  private static byte[] encodeMissingInput16(Transaction.Input in) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(16)
+        .writeArrayHeader(2)
+        .writeUInt(8)
+        .writeArrayHeader(2)
+        .writeUInt(8)
+        .writeArrayHeader(2)
+        .writeUInt(1)
+        .writeArrayHeader(2)
+        .writeBytes(in.txId())
+        .writeUInt(in.index())
+        .toByteArray();
+  }
+
+  private static void writeTxOutSource(CborWriter w, String detail) {
+    if (detail.startsWith("TxOutFromInput ")) {
+      Transaction.Input in = parseTxIn(detail.substring("TxOutFromInput ".length()).trim());
+      w.writeArrayHeader(2)
+          .writeUInt(0)
+          .writeArrayHeader(2)
+          .writeBytes(in.txId())
+          .writeUInt(in.index());
+    } else if (detail.startsWith("TxOutFromOutput ")) {
+      long ix = Long.parseUnsignedLong(detail.substring("TxOutFromOutput ".length()).trim());
+      w.writeArrayHeader(2).writeUInt(1).writeUInt(ix);
+    } else {
+      throw new IllegalStateException("unrecognised TxOutSource detail: " + detail);
+    }
+  }
+
+  private static Transaction.Input parseTxIn(String text) {
+    int hash = text.indexOf('#');
+    byte[] txId = HEX.parseHex(text.substring(0, hash));
+    long ix = Long.parseUnsignedLong(text.substring(hash + 1));
+    return new Transaction.Input(txId, ix);
+  }
+
+  private static long[] parsePointer(String detail) {
+    int sp = detail.indexOf(' ');
+    V4TxInfoBuilder.Tag tag = V4TxInfoBuilder.Tag.valueOf(detail.substring(0, sp));
+    long ix = Long.parseUnsignedLong(detail.substring(sp + 1));
+    return new long[] {tag.ordinal(), ix};
+  }
+
+  private static String detailAfterColon(String msg) {
+    int colon = msg.indexOf(": ");
+    return colon >= 0 ? msg.substring(colon + 2) : msg;
+  }
+
+  private static boolean beginColl(CborWriter w, int size) {
+    if (size <= LENGTH_THRESHOLD) {
+      w.writeArrayHeader(size);
+      return false;
+    }
+    w.beginIndefiniteArray();
+    return true;
+  }
+
+  private static void endColl(CborWriter w, boolean indef) {
+    if (indef) {
+      w.writeBreak();
     }
   }
 }
