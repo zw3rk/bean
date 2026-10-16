@@ -67,6 +67,7 @@ import com.zw3rk.bean.node.relay.MempoolTxConsumer;
 import com.zw3rk.bean.node.relay.MempoolTxProvider;
 import com.zw3rk.bean.node.relay.N2nDuplex;
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.VolatileDb;
 import java.io.IOException;
@@ -2157,8 +2158,13 @@ public final class NodeFollower {
    * follower lacked (H-6). A rollback to origin (a reorg below the whole stored chain) is beyond a
    * normal follow and is declined.
    */
-  static boolean rollBackTo(ChainDb chainDb, Point point) {
+  public static boolean rollBackTo(ChainDb chainDb, Point point) {
     if (point.isOrigin()) {
+      return false;
+    }
+    Optional<ChainExtension.Parent> target = chainDb.extensionParent(point.hash());
+    if (target.isEmpty()
+        || (target.get().positioned() && target.get().slotNo() != point.slotNo())) {
       return false;
     }
     return chainDb.rollbackTo(point.hash());

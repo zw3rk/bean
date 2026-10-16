@@ -34,12 +34,12 @@ import java.util.Optional;
  *
  * <p>The fragment hangs off an <b>anchor</b> hash (the intersection with our chain). A header is
  * admitted only if it links to the current tip (its {@code prevHash} matches), <em>succeeds that
- * tip's block number</em> (A-HIGH-03 — see {@link #extend}), <em>and</em> passes the injected {@link
- * HeaderVerifier} (the Praos header validation — wired to {@code HeaderMonitor}
- * in Stage C2; injected here so the fragment bookkeeping is testable without the crypto/nonce
- * state). The fragment is a sliding window bounded to {@code maxLength} headers (~{@code k}): a
- * reorg is bounded by {@code k}, so headers older than that are never needed; when the window
- * overflows the oldest header is dropped and the anchor advances to it.
+ * tip's block number</em> (A-HIGH-03 — see {@link #extend}), <em>and</em> passes the injected
+ * {@link HeaderVerifier} (the Praos header validation — wired to {@code HeaderMonitor} in Stage C2;
+ * injected here so the fragment bookkeeping is testable without the crypto/nonce state). The
+ * fragment is a sliding window bounded to {@code maxLength} headers (~{@code k}): a reorg is
+ * bounded by {@code k}, so headers older than that are never needed; when the window overflows the
+ * oldest header is dropped and the anchor advances to it.
  *
  * <p><b>#184 forward-catch-up anchor hold.</b> When a {@link CommittedChain} oracle is injected
  * (the 4-arg constructor) the window will <em>not</em> advance its anchor past a header we have not
@@ -137,10 +137,10 @@ public final class CandidateFragment {
   }
 
   /**
-   * Construct a fragment with an authoritative anchor position. {@code
-   * enforceExactChainExtensions} is the owner gate on <em>slot progression</em> only; exact
-   * block-number succession is unconditional wherever the parent's position is known (see {@link
-   * #extend}), which for a positioned anchor is every admitted header.
+   * Construct a fragment with an authoritative anchor position. {@code enforceExactChainExtensions}
+   * is the owner gate on <em>slot progression</em> only; exact block-number succession is
+   * unconditional wherever the parent's position is known (see {@link #extend}), which for a
+   * positioned anchor is every admitted header.
    */
   public CandidateFragment(
       ChainExtension.Parent anchorParent,
@@ -247,9 +247,9 @@ public final class CandidateFragment {
    *
    * <p>Delegates to the shared {@link HeaderSlotBound} policy: an unpositioned ({@link
    * ChainExtension.Parent#hashOnly}) anchor carries no slot to measure against, so the first header
-   * off one is held to the absolute ceiling only, and every header after that to the advance bound as
-   * well. Three header-validation paths share the defect this guards, so they share one policy and
-   * one place to review its constants.
+   * off one is held to the absolute ceiling only, and every header after that to the advance bound
+   * as well. Three header-validation paths share the defect this guards, so they share one policy
+   * and one place to review its constants.
    */
   private static boolean plausiblySlotted(long slot, ChainExtension.Parent parent) {
     return HeaderSlotBound.plausible(slot, parent.slotNo(), parent.positioned());
@@ -270,6 +270,33 @@ public final class CandidateFragment {
     boolean present = entries.stream().anyMatch(e -> Arrays.equals(e.hash(), toHash));
     if (!present) {
       return false; // below the anchor — re-intersect
+    }
+    while (!entries.isEmpty() && !Arrays.equals(entries.peekLast().hash(), toHash)) {
+      entries.removeLast();
+    }
+    tipSnapshot = entries.isEmpty() ? null : SelectView.from(entries.peekLast().header()); // #124
+    return true;
+  }
+
+  /**
+   * Truncate the fragment on a RollBackward so {@code (toSlot, toHash)} is the new tip ({@code
+   * Z-ROLLSPLIT}). Both {@code toSlot} and {@code toHash} must match the positioned anchor or a
+   * header within the fragment before any entry or {@link #tip()} is mutated.
+   */
+  public synchronized boolean rollback(long toSlot, byte[] toHash) {
+    if (Arrays.equals(toHash, anchorParent.hash())) {
+      if (anchorParent.positioned() && anchorParent.slotNo() != toSlot) {
+        return false;
+      }
+      entries.clear();
+      tipSnapshot = null; // #124: republish (the fragment is now empty)
+      return true;
+    }
+    boolean present =
+        entries.stream()
+            .anyMatch(e -> Arrays.equals(e.hash(), toHash) && e.header().slot() == toSlot);
+    if (!present) {
+      return false;
     }
     while (!entries.isEmpty() && !Arrays.equals(entries.peekLast().hash(), toHash)) {
       entries.removeLast();

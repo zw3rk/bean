@@ -4558,8 +4558,9 @@ public final class MultiPeerFollower {
                     peer, rollBackward.point(), securityParamK));
             return false;
           }
-          if (!state.fragment.rollback(rollBackward.point().hash())) {
-            return false; // below the anchor → re-intersect on reconnect
+          if (!state.fragment.rollback(
+              rollBackward.point().slotNo(), rollBackward.point().hash())) {
+            return false; // below the anchor or mismatched (slot, hash) → re-intersect on reconnect
           }
           // Rewind the validator's nonce/opcert state in lock-step with the fragment.
           // BEAN-AR-20260818-15: false means the undo journal could not reach that point — it had
