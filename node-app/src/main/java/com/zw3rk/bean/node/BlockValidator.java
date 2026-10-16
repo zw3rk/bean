@@ -2839,7 +2839,12 @@ public final class BlockValidator {
         dijkstraPhase2(bt, rules, working, out);
         continue;
       }
-      if (bt.witnessSet().hasPlutus()) {
+      // Z-P2DECL: Alonzo/Rules/Utxo.hs:361-379 validateExUnitsTooBigUTxO runs in Phase-1 UTXO
+      // BEFORE UTXOS invokes the Plutus CEK machine. When declared ExUnits already exceed
+      // maxTxExUnits, skip Phase-2 CEK evaluation so an adversarial redeemer budget cannot force
+      // billions of CEK steps before Phase-1 rejects the block with ExUnitsTooBigUTxO.
+      if (bt.witnessSet().hasPlutus()
+          && !exceedsMaxTxExUnits(rules.params(), bt.witnessSet().redeemers())) {
         String id = HEX.formatHex(bt.tx().txId());
         try {
           // BEAN-AR-20260818-26: cost under the ENACTED protocol major, exactly as the enforcing
@@ -2862,25 +2867,29 @@ public final class BlockValidator {
           out.add(id + ": phase-2 threw " + e + " (is_valid=" + bt.valid() + ")");
         }
       }
-      // Produce this tx's outputs into the working view for later txs in the block. A
-      // phase-2-failed
-      // (is_valid=false) tx does NOT create its regular outputs (only the collateral return), so
-      // its
-      // outputs must not become spendable; skip them.
+      // Update the working view for later txs in the block (Z-P2DECL + N30):
+      // - valid (is_valid=true): remove spent inputs and produce regular outputs.
+      // - invalid (is_valid=false): remove collateral inputs and produce only the collateral
+      //   return at index |outputs| (cardano-ledger a8202cd7f3, Babbage/Collateral.hs:43-60
+      //   collOuts, applied by Babbage/Rules/Utxo.hs:488-497).
       if (bt.valid()) {
+        for (Transaction.Input in : bt.tx().inputs()) {
+          working.remove(in);
+        }
         List<Transaction.Output> outs = bt.tx().outputs();
         for (int i = 0; i < outs.size(); i++) {
           working.put(
               new Transaction.Input(bt.tx().txId(), i), LedgerValidator.entryOf(outs.get(i)));
         }
-      } else if (bt.tx().collateral().returnOutput() != null) {
-        // N30: the collateral return IS created, at index |outputs| (cardano-ledger a8202cd7f3,
-        // Babbage/Collateral.hs:43-60 collOuts, applied by Babbage/Rules/Utxo.hs:488-497), as
-        // LedgerValidator.applyInvalid produces it. Without it a later Plutus spend of the return
-        // in this block found no input and was reported INVALID against a chain is_valid=true.
-        working.put(
-            new Transaction.Input(bt.tx().txId(), bt.tx().outputs().size()),
-            LedgerValidator.entryOf(bt.tx().collateral().returnOutput()));
+      } else if (bt.tx().collateral() != null) {
+        for (Transaction.Input in : bt.tx().collateral().inputs()) {
+          working.remove(in);
+        }
+        if (bt.tx().collateral().returnOutput() != null) {
+          working.put(
+              new Transaction.Input(bt.tx().txId(), bt.tx().outputs().size()),
+              LedgerValidator.entryOf(bt.tx().collateral().returnOutput()));
+        }
       }
     }
     return out;
@@ -2941,56 +2950,126 @@ public final class BlockValidator {
               + ")");
       return;
     }
-    try {
-      DijkstraPhase2.Result r =
-          DijkstraPhase2.evaluate(decoded, working, rules.params(), slotTime, rules.major());
-      if (!r.collected()) {
-        List<String> errors = new ArrayList<>();
-        for (DijkstraPhase2.CollectError e : r.collectErrors()) {
-          errors.add(
-              e.failure()
-                  + " "
-                  + e.tag()
-                  + "#"
-                  + e.index()
-                  + (e.contextErrorTag().isPresent()
-                      ? " (context error " + e.contextErrorTag().getAsInt() + ")"
-                      : "")
-                  + ": "
-                  + e.detail());
-        }
-        out.add(
-            id
-                + ": bean CollectErrors (phase 1, whatever is_valid="
-                + bt.valid()
-                + ") — "
-                + String.join("; ", errors));
-      } else if (r.valid() != bt.valid()) {
-        List<String> failed = new ArrayList<>();
-        for (DijkstraPhase2.ScriptRun run : r.runs()) {
-          if (!run.passed()) {
-            failed.add(
-                run.tag() + "#" + run.index() + " Plutus" + run.language() + ": " + run.error());
+    if (!exceedsMaxTxExUnits(rules.params(), decoded, generation)
+        && !hasMissingInput(decoded, working)) {
+      try {
+        DijkstraPhase2.Result r =
+            DijkstraPhase2.evaluate(decoded, working, rules.params(), slotTime, rules.major());
+        if (!r.collected()) {
+          List<String> errors = new ArrayList<>();
+          for (DijkstraPhase2.CollectError e : r.collectErrors()) {
+            errors.add(
+                e.failure()
+                    + " "
+                    + e.tag()
+                    + "#"
+                    + e.index()
+                    + (e.contextErrorTag().isPresent()
+                        ? " (context error " + e.contextErrorTag().getAsInt() + ")"
+                        : "")
+                    + ": "
+                    + e.detail());
           }
+          out.add(
+              id
+                  + ": bean CollectErrors (phase 1, whatever is_valid="
+                  + bt.valid()
+                  + ") — "
+                  + String.join("; ", errors));
+        } else if (r.valid() != bt.valid()) {
+          List<String> failed = new ArrayList<>();
+          for (DijkstraPhase2.ScriptRun run : r.runs()) {
+            if (!run.passed()) {
+              failed.add(
+                  run.tag() + "#" + run.index() + " Plutus" + run.language() + ": " + run.error());
+            }
+          }
+          out.add(
+              id
+                  + ": bean phase-2 "
+                  + (r.valid() ? "VALID" : "INVALID")
+                  + " but is_valid="
+                  + bt.valid()
+                  + (failed.isEmpty() ? "" : " — " + String.join("; ", failed)));
         }
-        out.add(
-            id
-                + ": bean phase-2 "
-                + (r.valid() ? "VALID" : "INVALID")
-                + " but is_valid="
-                + bt.valid()
-                + (failed.isEmpty() ? "" : " — " + String.join("; ", failed)));
+      } catch (RuntimeException e) {
+        out.add(id + ": phase-2 threw " + e + " (is_valid=" + bt.valid() + ")");
       }
-    } catch (RuntimeException e) {
-      out.add(id + ": phase-2 threw " + e + " (is_valid=" + bt.valid() + ")");
     }
     produceLevels(decoded, bt.valid(), working);
   }
 
   /**
-   * The outputs a Dijkstra transaction leaves in the phase-2 working view: valid, every level's
-   * outputs under its own id; invalid, the top level's collateral return at the index after its
-   * outputs (Babbage {@code collOuts}). A hierarchy the level projection will not fold adds
+   * True when the declared redeemer {@code ExUnits} sum exceeds {@code maxTxExUnits} ({@code
+   * Alonzo/Rules/Utxo.hs:361-379 validateExUnitsTooBigUTxO}). Checked before invoking the Plutus
+   * CEK machine so an over-budget redeemer cannot consume unbounded CPU in {@link
+   * #phase2DivergencesOver} before Phase-1 rejects the transaction with {@code ExUnitsTooBigUTxO}.
+   */
+  private static boolean exceedsMaxTxExUnits(
+      ProtocolParams params, List<WitnessSet.Redeemer> redeemers) {
+    if (params == null
+        || redeemers == null
+        || redeemers.isEmpty()
+        || (params.maxTxExUnitsMem() <= 0 && params.maxTxExUnitsSteps() <= 0)) {
+      return false;
+    }
+    long totalMem = 0;
+    long totalSteps = 0;
+    for (WitnessSet.Redeemer r : redeemers) {
+      if (r.exUnitsMem() < 0 || r.exUnitsSteps() < 0) {
+        return true;
+      }
+      try {
+        totalMem = Math.addExact(totalMem, r.exUnitsMem());
+        totalSteps = Math.addExact(totalSteps, r.exUnitsSteps());
+      } catch (ArithmeticException overflow) {
+        return true;
+      }
+      if ((params.maxTxExUnitsMem() > 0 && totalMem > params.maxTxExUnitsMem())
+          || (params.maxTxExUnitsSteps() > 0 && totalSteps > params.maxTxExUnitsSteps())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean exceedsMaxTxExUnits(
+      ProtocolParams params, DijkstraTx.DecodedTransaction decoded, LeiosPrototype generation) {
+    if (params == null || (params.maxTxExUnitsMem() <= 0 && params.maxTxExUnitsSteps() <= 0)) {
+      return false;
+    }
+    try {
+      WitnessSet topWitnesses =
+          decoded
+              .witnessSet()
+              .orElseGet(
+                  () -> DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), generation).typed());
+      return exceedsMaxTxExUnits(params, topWitnesses.redeemers());
+    } catch (RuntimeException malformedWitnessSet) {
+      return false;
+    }
+  }
+
+  /**
+   * True when any top-level spending input of {@code decoded} is absent from {@code working}. In
+   * {@code Cardano.Ledger.Dijkstra.Rules.Utxo}, {@code validateBadInputsUTxO} is a Phase-1 rule
+   * that runs before {@code UTXOS} script collection.
+   */
+  private static boolean hasMissingInput(
+      DijkstraTx.DecodedTransaction decoded, Map<Transaction.Input, UtxoEntry> working) {
+    for (Transaction.Input in : decoded.body().conway().inputs()) {
+      if (!working.containsKey(in)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The UTxO transition a Dijkstra transaction leaves in the phase-2 working view: valid, every
+   * level removes its spent inputs and produces its outputs under its own id; invalid, the top
+   * level removes its collateral inputs and produces its collateral return at the index after its
+   * outputs (Babbage {@code collOuts}). A hierarchy the level projection will not fold changes
    * nothing.
    */
   private static void produceLevels(
@@ -3005,6 +3084,9 @@ public final class BlockValidator {
     }
     if (valid) {
       for (TxLevelProjection.TxLevel level : levels) {
+        for (Transaction.Input in : level.tx().inputs()) {
+          working.remove(in);
+        }
         List<Transaction.Output> outputs = level.tx().outputs();
         for (int i = 0; i < outputs.size(); i++) {
           working.put(
@@ -3014,11 +3096,16 @@ public final class BlockValidator {
       return;
     }
     TxLevelProjection.TxLevel top = levels.get(levels.size() - 1);
-    Transaction.Output collateralReturn = top.tx().collateral().returnOutput();
-    if (collateralReturn != null) {
-      working.put(
-          new Transaction.Input(top.txId(), top.tx().outputs().size()),
-          LedgerValidator.entryOf(collateralReturn));
+    if (top.tx().collateral() != null) {
+      for (Transaction.Input in : top.tx().collateral().inputs()) {
+        working.remove(in);
+      }
+      Transaction.Output collateralReturn = top.tx().collateral().returnOutput();
+      if (collateralReturn != null) {
+        working.put(
+            new Transaction.Input(top.txId(), top.tx().outputs().size()),
+            LedgerValidator.entryOf(collateralReturn));
+      }
     }
   }
 
