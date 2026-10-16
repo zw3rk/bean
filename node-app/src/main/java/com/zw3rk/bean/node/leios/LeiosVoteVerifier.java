@@ -17,8 +17,10 @@
 package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.network.protocols.era.Era;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -47,15 +49,40 @@ public final class LeiosVoteVerifier {
 
   /**
    * Build a verifier for the given candidate pool ids (cold-key hashes), deriving each pool's
-   * voting key. An empty list yields a verifier that matches nothing (a no-op).
+   * voting key. An empty list yields a verifier that matches nothing (a no-op). Non-empty candidate
+   * derivation is refused when the Leios/Dijkstra prototype is disabled ({@code
+   * !Era.dijkstraEnabled()}).
    */
   public static LeiosVoteVerifier of(List<byte[]> poolIds) {
+    Objects.requireNonNull(poolIds, "poolIds must not be null");
+    if (poolIds.isEmpty()) {
+      return new LeiosVoteVerifier(List.of());
+    }
+    if (!Era.dijkstraEnabled()) {
+      throw new IllegalStateException(
+          "demo vote-key derivation from poolId is refused when the Leios/Dijkstra prototype is"
+              + " disabled");
+    }
     List<Candidate> cs = new ArrayList<>(poolIds.size());
     for (byte[] poolId : poolIds) {
       byte[] vk = BlsVote.publicKey(BlsVote.demoVoteSecretKeyFromPoolId(poolId));
       cs.add(new Candidate(poolId.clone(), vk));
     }
     return new LeiosVoteVerifier(List.copyOf(cs));
+  }
+
+  /**
+   * Build a verifier for {@code poolIds} on {@code networkMagic}, refusing public network magics
+   * (mainnet {@code 764824073}, preprod {@code 1}, preview {@code 2}).
+   */
+  public static LeiosVoteVerifier of(List<byte[]> poolIds, long networkMagic) {
+    Objects.requireNonNull(poolIds, "poolIds must not be null");
+    if (LeiosVoteCaster.isPublicNetworkMagic(networkMagic)) {
+      throw new IllegalArgumentException(
+          "demo vote-key derivation from poolId is refused on public network magic "
+              + networkMagic);
+    }
+    return of(poolIds);
   }
 
   /** Whether any candidate pools are configured. */

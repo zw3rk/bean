@@ -18,9 +18,11 @@ package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.math.BigInteger;
 import java.util.HexFormat;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -64,6 +66,10 @@ public final class LeiosVoteCaster {
   /** The announcing RB header hash is a Blake2b-256 — exactly 32 bytes. */
   private static final int RB_HASH_SIZE = 32;
 
+  private static final long MAINNET_MAGIC = 764824073L;
+  private static final long PREPROD_MAGIC = 1L;
+  private static final long PREVIEW_MAGIC = 2L;
+
   private final BigInteger secretKey;
   private final int voterId;
 
@@ -76,6 +82,7 @@ public final class LeiosVoteCaster {
    * @param voterId this pool's index in the epoch's weight-ascending committee (word16).
    */
   public LeiosVoteCaster(BigInteger secretKey, int voterId) {
+    Objects.requireNonNull(secretKey, "secretKey must not be null");
     if (voterId < 0 || voterId > MAX_VOTER_ID) {
       throw new IllegalArgumentException("voter_id must be a word16 (0.." + MAX_VOTER_ID + ")");
     }
@@ -83,19 +90,45 @@ public final class LeiosVoteCaster {
     this.voterId = voterId;
   }
 
+  /** Whether {@code networkMagic} is a public network (mainnet, preprod, or preview). */
+  public static boolean isPublicNetworkMagic(long networkMagic) {
+    return networkMagic == MAINNET_MAGIC
+        || networkMagic == PREPROD_MAGIC
+        || networkMagic == PREVIEW_MAGIC;
+  }
+
   /**
-   * Build a caster for the pool whose id (cold-key hash, ≤ 32 bytes) is {@code poolId}, deriving
-   * the demo-wire vote key exactly as the prototype does. This is the credential-free path: bean
-   * votes as that pool using only its public pool id.
+   * Build a caster for the pool whose id (28-byte cold-key hash) is {@code poolId}, deriving the
+   * demo-wire vote key exactly as the prototype does. Refused when the Leios/Dijkstra prototype is
+   * disabled ({@code !Era.dijkstraEnabled()}).
    */
   public static LeiosVoteCaster fromPoolId(byte[] poolId, int voterId) {
+    if (!Era.dijkstraEnabled()) {
+      throw new IllegalStateException(
+          "demo vote-key derivation from poolId is refused when the Leios/Dijkstra prototype is"
+              + " disabled");
+    }
     return new LeiosVoteCaster(BlsVote.demoVoteSecretKeyFromPoolId(poolId), voterId);
   }
 
   /**
+   * Build a caster for {@code poolId} on {@code networkMagic}, refusing public network magics
+   * (mainnet {@code 764824073}, preprod {@code 1}, preview {@code 2}) and requiring the
+   * Leios/Dijkstra prototype to be enabled.
+   */
+  public static LeiosVoteCaster fromPoolId(byte[] poolId, int voterId, long networkMagic) {
+    if (isPublicNetworkMagic(networkMagic)) {
+      throw new IllegalArgumentException(
+          "demo vote-key derivation from poolId is refused on public network magic "
+              + networkMagic);
+    }
+    return fromPoolId(poolId, voterId);
+  }
+
+  /**
    * Cast a committee vote binding the announcing RB header hash {@code rbHash}, at most once per
-   * RB. Returns empty when this caster has already voted for that {@code rbHash} (no
-   * equivocation). The returned vote's signature verifies under {@link #publicKey()} via {@link
+   * RB. Returns empty when this caster has already voted for that {@code rbHash} (no equivocation).
+   * The returned vote's signature verifies under {@link #publicKey()} via {@link
    * BlsVote#verifyDemoVote}{@code (pk, signableMessage(rbHash), sig)}.
    */
   public Optional<DemoLeiosNotify.Vote> castFor(byte[] rbHash) {

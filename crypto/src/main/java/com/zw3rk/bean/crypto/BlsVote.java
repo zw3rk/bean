@@ -442,17 +442,24 @@ public final class BlsVote {
   // registered key: the prototype DERIVES each pool's signing key from its pool id (cold-key hash),
   // flagged "FIXME: REMOVE THIS" upstream. See lode/research/leios/testnet-wire.md §CONFIRMED.
 
+  /** Standard Cardano pool ID (Blake2b-224 cold-key hash) length in bytes. */
+  public static final int POOL_ID_SIZE = 28;
+
   /**
    * Derive a pool's <b>demo-wire</b> BLS voting secret key from its pool id (cold-key hash),
-   * matching the prototype's {@code rawDeserialiseSignKeyDSIGN(poolId ‖ 0x00…)}: the 28-byte (or
-   * shorter) pool id is zero-padded on the right to 32 bytes, read as a <b>big-endian</b> integer,
-   * and reduced <b>mod the group order</b>. The zero scalar is rejected, as in cardano-base.
-   * <b>NOTE</b> this key is derived from <em>public</em> data — the prototype's deliberate demo
-   * hack, not a secret; the CIP end state uses a real registered key.
+   * matching the prototype's {@code rawDeserialiseSignKeyDSIGN(poolId ‖ 0x00…)}: the 28-byte pool
+   * id is zero-padded on the right to 32 bytes, read as a <b>big-endian</b> integer, and reduced
+   * <b>mod the group order</b>. The zero scalar is rejected, as in cardano-base. <b>NOTE</b> this
+   * key is derived from <em>public</em> data — the prototype's deliberate demo hack, not a secret;
+   * the CIP end state uses a real registered key.
    */
   public static BigInteger demoVoteSecretKeyFromPoolId(byte[] poolId) {
-    if (poolId.length > 32) {
-      throw new IllegalArgumentException("pool id must be ≤ 32 bytes, got " + poolId.length);
+    if (poolId == null || poolId.length != POOL_ID_SIZE) {
+      throw new IllegalArgumentException(
+          "pool id must be "
+              + POOL_ID_SIZE
+              + " bytes (Blake2b-224 cold-key hash), got "
+              + (poolId == null ? "null" : poolId.length));
     }
     byte[] seed = new byte[32];
     System.arraycopy(poolId, 0, seed, 0, poolId.length); // high-order bytes; rest zero-padded
@@ -480,15 +487,16 @@ public final class BlsVote {
   }
 
   /**
-   * L-VFLOOD — a demo-vote verifier bound to ONE message and ONE ordered key list, for asking "which
-   * of these keys signed this?" at the cost of a single verification rather than one per key.
+   * L-VFLOOD — a demo-vote verifier bound to ONE message and ONE ordered key list, for asking
+   * "which of these keys signed this?" at the cost of a single verification rather than one per
+   * key.
    *
    * <p>{@code prepare(sig).get().verifiesUnder(i)} answers exactly what {@code
    * verifyDemoVote(publicKeys[i], message, sig)} answers — the same pairing equation {@code e(sig,
-   * g2) == e(H_DST(message), pk_i)}, the same point validation, {@code false} for a malformed key
-   * — but {@code e(sig, g2)} is computed once per signature and each key's {@code e(H(m), pk_i)}
-   * once per keyring. {@code prepare} returns empty when the signature is not a valid G1 subgroup
-   * point, i.e. when no key could verify it. Not thread-safe: confine one keyring to one owner.
+   * g2) == e(H_DST(message), pk_i)}, the same point validation, {@code false} for a malformed key —
+   * but {@code e(sig, g2)} is computed once per signature and each key's {@code e(H(m), pk_i)} once
+   * per keyring. {@code prepare} returns empty when the signature is not a valid G1 subgroup point,
+   * i.e. when no key could verify it. Not thread-safe: confine one keyring to one owner.
    */
   public interface DemoVoteKeyring {
 
