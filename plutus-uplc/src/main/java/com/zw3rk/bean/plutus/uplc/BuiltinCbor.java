@@ -68,19 +68,20 @@ final class BuiltinCbor {
   // ===========================================================================
 
   /**
-   * Encodes a BigInteger as a CBOR integer: uint/nint heads up to ±2^64 with minimal widths,
-   * bignum tag 2/3 with a minimal definite magnitude beyond. DRY-13: for plain integers the
-   * Plutus-Data cborg-plain profile coincides with the ledger wire profile, so this delegates to
-   * the ledger codec's {@link CborWriter#writeInteger} — byte-equivalence across every width
-   * threshold (plus a 20k-value seeded random sweep) was proven by BuiltinCborCrossCodecTest
-   * BEFORE the independent implementation here was removed, and that test remains as the guard.
+   * Encodes a BigInteger as a CBOR integer: uint/nint heads up to ±2^64 with minimal widths, bignum
+   * tag 2/3 with a minimal definite magnitude beyond. DRY-13: for plain integers the Plutus-Data
+   * cborg-plain profile coincides with the ledger wire profile, so this delegates to the ledger
+   * codec's {@link CborWriter#writeInteger} — byte-equivalence across every width threshold (plus a
+   * 20k-value seeded random sweep) was proven by BuiltinCborCrossCodecTest BEFORE the independent
+   * implementation here was removed, and that test remains as the guard.
    */
   static byte[] encodeCborInteger(BigInteger n) {
     return new CborWriter().writeInteger(n).toByteArray();
   }
 
   /** {@code 2^64 - 1}. Integers in {@code [-2^64, 2^64 - 1]} use an ordinary CBOR head. */
-  private static final BigInteger WORD64_MAX = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+  private static final BigInteger WORD64_MAX =
+      BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
 
   /** {@code -2^64}, which is {@code -1 - (2^64 - 1)}. */
   private static final BigInteger WORD64_MIN = WORD64_MAX.negate().subtract(BigInteger.ONE);
@@ -99,10 +100,14 @@ final class BuiltinCbor {
     if (i.signum() >= 0) {
       return prefix((byte) 0xC2, canonicalBytes(unsignedMagnitude(i)));
     }
-    return prefix((byte) 0xC3, canonicalBytes(unsignedMagnitude(i.negate().subtract(BigInteger.ONE))));
+    return prefix(
+        (byte) 0xC3, canonicalBytes(unsignedMagnitude(i.negate().subtract(BigInteger.ONE))));
   }
 
-  /** Minimal unsigned big-endian magnitude. Zero is a single {@code 0} byte, matching {@code integerToBytes}. */
+  /**
+   * Minimal unsigned big-endian magnitude. Zero is a single {@code 0} byte, matching {@code
+   * integerToBytes}.
+   */
   private static byte[] unsignedMagnitude(BigInteger n) {
     if (n.signum() == 0) {
       return new byte[] {0};
@@ -421,11 +426,15 @@ final class BuiltinCbor {
     long len = decodeCborLength(cbor, lenRef, additional);
     pos = lenRef[0];
 
-    // The CBOR length is UNSIGNED-64. decodeCborLength returns it as a signed long, so a header with
+    // The CBOR length is UNSIGNED-64. decodeCborLength returns it as a signed long, so a header
+    // with
     // the high bit set (e.g. 0x5b 80 00 00 00 7f ff ff ff) yields a negative `len`; the old guard
-    // `pos + len > cbor.length` then underflowed and passed, and `new byte[(int) len]` allocated the
-    // low 32 bits (~2 GB) → OutOfMemoryError. Reject before allocating: a negative (i.e. ≥2^63) length
-    // and any length exceeding the remaining bytes. (C1 / DOS-01; mirrors CborReader's bounds check.)
+    // `pos + len > cbor.length` then underflowed and passed, and `new byte[(int) len]` allocated
+    // the
+    // low 32 bits (~2 GB) → OutOfMemoryError. Reject before allocating: a negative (i.e. ≥2^63)
+    // length
+    // and any length exceeding the remaining bytes. (C1 / DOS-01; mirrors CborReader's bounds
+    // check.)
     if (len < 0 || Long.compareUnsigned(len, cbor.length - pos) > 0) {
       throw new IllegalArgumentException("CBOR bytestring length out of bounds: " + len);
     }
@@ -697,7 +706,8 @@ final class BuiltinCbor {
       //
       // Established at bean's pinned plutus rev 252301cbb7: PlutusCore.Data.decodeData reads array
       // and map headers with CBOR.decodeListLenOrIndef / decodeMapLenOrIndef and integers with
-      // CBOR.decodeInteger — the PLAIN cborg decoders. There is no decodeCanonical* anywhere in that
+      // CBOR.decodeInteger — the PLAIN cborg decoders. There is no decodeCanonical* anywhere in
+      // that
       // module, so cborg accepts any valid width, including the non-canonical 8-byte form for a
       // small count.
       numElements =
@@ -897,6 +907,9 @@ final class BuiltinCbor {
           }
           posRef[0] = pos;
         } else {
+          if (len < 0 || len > data.length - pos) {
+            throw new IllegalArgumentException("CBOR array length out of bounds: " + len);
+          }
           posRef[0] = pos;
           for (long i = 0; i < len && posRef[0] < data.length; i++) {
             skipCborValue(data, posRef, depth + 1);
@@ -918,9 +931,13 @@ final class BuiltinCbor {
           }
           posRef[0] = pos;
         } else {
+          if (len < 0 || len > data.length - pos) {
+            throw new IllegalArgumentException("CBOR map length out of bounds: " + len);
+          }
           posRef[0] = pos;
-          for (long i = 0; i < len * 2 && posRef[0] < data.length; i++) {
-            skipCborValue(data, posRef, depth + 1);
+          for (long i = 0; i < len && posRef[0] < data.length; i++) {
+            skipCborValue(data, posRef, depth + 1); // key
+            skipCborValue(data, posRef, depth + 1); // value
           }
         }
       }
@@ -1018,11 +1035,11 @@ final class BuiltinCbor {
   // decodeCborMap, and the Constr tag ranges and tag-102 [index, fields] form of decodeCborConstr.
 
   /**
-   * P-EQ linearity seam. Production leaves this null: the only cost is a null check per node entered.
-   * A test installs a one-element array on the walk thread; each entry to the one-pass size and
-   * equality walks, and each entry to {@link #skipCborValue}, adds one. Re-decoding a child walks
-   * that subtree again through {@code skipCborValue}, so the count is quadratic in depth. The
-   * one-pass walks enter once per node.
+   * P-EQ linearity seam. Production leaves this null: the only cost is a null check per node
+   * entered. A test installs a one-element array on the walk thread; each entry to the one-pass
+   * size and equality walks, and each entry to {@link #skipCborValue}, adds one. Re-decoding a
+   * child walks that subtree again through {@code skipCborValue}, so the count is quadratic in
+   * depth. The one-pass walks enter once per node.
    */
   static long[] walkNodes;
 
@@ -1030,6 +1047,120 @@ final class BuiltinCbor {
     long[] c = walkNodes;
     if (c != null) {
       c[0]++;
+    }
+  }
+
+  private static final byte FRAME_ARRAY = 0;
+  private static final byte FRAME_CONSTR_INDEF_WRAPPER = 1;
+  private static final byte FRAME_MAP = 2;
+  private static final byte FRAME_MAP_VALUE = 3;
+
+  /**
+   * {@link ExMemory#dataNodeCount} in one iterative pass: 1 per {@code Data} node, using an
+   * explicit primitive stack bounded by {@link #MAX_DATA_DEPTH}.
+   */
+  static long dataNodeCountOnePass(byte[] b) {
+    int[] p = {0};
+    long[] rem = new long[32];
+    byte[] frameKind = new byte[32];
+    boolean[] wrapper = new boolean[1];
+    int sp = -1;
+    int depth = 0;
+    long nodes = 0;
+
+    while (true) {
+      if (depth > MAX_DATA_DEPTH) {
+        throw new CekMachine.CekException("dataNodeCount: Data nesting exceeds " + MAX_DATA_DEPTH);
+      }
+      noteWalkNode();
+      int kind = classifyAt(b, p[0]);
+      nodes++;
+      switch (kind) {
+        case 4 -> decodeCborInteger(b, p);
+        case 5 -> decodeCborByteString(b, p);
+        case 1 -> {
+          wrapper[0] = false;
+          constrIndexAt(b, p, wrapper);
+          long count = openArray(b, p);
+          sp = depth;
+          if (sp >= rem.length) {
+            int nextCap = Math.min(MAX_DATA_DEPTH + 1, rem.length * 2);
+            rem = Arrays.copyOf(rem, nextCap);
+            frameKind = Arrays.copyOf(frameKind, nextCap);
+          }
+          rem[sp] = count;
+          frameKind[sp] = wrapper[0] ? FRAME_CONSTR_INDEF_WRAPPER : FRAME_ARRAY;
+        }
+        case 3 -> {
+          long count = openArray(b, p);
+          sp = depth;
+          if (sp >= rem.length) {
+            int nextCap = Math.min(MAX_DATA_DEPTH + 1, rem.length * 2);
+            rem = Arrays.copyOf(rem, nextCap);
+            frameKind = Arrays.copyOf(frameKind, nextCap);
+          }
+          rem[sp] = count;
+          frameKind[sp] = FRAME_ARRAY;
+        }
+        case 2 -> {
+          long count = openMap(b, p);
+          sp = depth;
+          if (sp >= rem.length) {
+            int nextCap = Math.min(MAX_DATA_DEPTH + 1, rem.length * 2);
+            rem = Arrays.copyOf(rem, nextCap);
+            frameKind = Arrays.copyOf(frameKind, nextCap);
+          }
+          rem[sp] = count;
+          frameKind[sp] = FRAME_MAP;
+        }
+        default -> {}
+      }
+
+      boolean nextChild = false;
+      while (sp >= 0) {
+        byte fk = frameKind[sp];
+        if (fk == FRAME_MAP_VALUE) {
+          frameKind[sp] = FRAME_MAP;
+          depth = sp + 1;
+          nextChild = true;
+          break;
+        }
+        long r = rem[sp];
+        if (r < 0) {
+          if (p[0] >= b.length) {
+            throw new IllegalArgumentException("indefinite-length CBOR sequence is not terminated");
+          }
+          if ((b[p[0]] & 0xFF) == 0xFF) {
+            p[0]++;
+            if (fk == FRAME_CONSTR_INDEF_WRAPPER) {
+              closeConstrPair(b, p, true);
+            }
+            sp--;
+            continue;
+          }
+        } else if (r == 0) {
+          if (fk == FRAME_CONSTR_INDEF_WRAPPER) {
+            closeConstrPair(b, p, true);
+          }
+          sp--;
+          continue;
+        } else {
+          if (p[0] >= b.length) {
+            throw new IllegalArgumentException(
+                "CBOR sequence claims more items than the data holds");
+          }
+          rem[sp] = r - 1;
+        }
+        if (fk == FRAME_MAP) {
+          frameKind[sp] = FRAME_MAP_VALUE;
+        }
+        depth = sp + 1;
+        nextChild = true;
+        break;
+      }
+      if (!nextChild) {
+        return nodes;
+      }
     }
   }
 
@@ -1108,14 +1239,7 @@ final class BuiltinCbor {
 
   /** Positional equality of two item sequences; unequal lengths are unequal. */
   private static boolean itemsEqual(
-      byte[] a,
-      int[] pa,
-      long countA,
-      byte[] b,
-      int[] pb,
-      long countB,
-      boolean pairs,
-      int depth) {
+      byte[] a, int[] pa, long countA, byte[] b, int[] pb, long countB, boolean pairs, int depth) {
     Items ia = new Items(a, pa, countA);
     Items ib = new Items(b, pb, countB);
     while (true) {
@@ -1213,8 +1337,8 @@ final class BuiltinCbor {
   }
 
   /**
-   * Read an array head at {@code p}: its element count, or {@code -1} when indefinite —
-   * {@link #decodeCborArrayElements}'s rules. Leaves {@code p} at the first element.
+   * Read an array head at {@code p}: its element count, or {@code -1} when indefinite — {@link
+   * #decodeCborArrayElements}'s rules. Leaves {@code p} at the first element.
    */
   private static long openArray(byte[] b, int[] p) {
     if (p[0] >= b.length) {
@@ -1308,8 +1432,7 @@ final class BuiltinCbor {
    * when empty. A {@code Map} is a definite-length map. An integer inside the Word64 range is an
    * ordinary CBOR integer; a wider integer is tag 2/3 around the same byte-string encoding as a
    * {@code B} leaf (definite up to 64 bytes, otherwise 64-byte indefinite chunks). A byte string
-   * ≤64 bytes is single, else 64-byte indefinite chunks.
-   * Idempotent on already-canonical input.
+   * ≤64 bytes is single, else 64-byte indefinite chunks. Idempotent on already-canonical input.
    */
   static byte[] canonicalizeData(byte[] cbor) {
     return canonicalizeData(cbor, 0);
