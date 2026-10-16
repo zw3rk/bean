@@ -51,8 +51,11 @@ final class EbTxStoreTest {
     return a;
   }
 
-  /** Distinct EB hashes — the store's key is (announce slot, EB hash), never the slot alone (P1). */
+  /**
+   * Distinct EB hashes — the store's key is (announce slot, EB hash), never the slot alone (P1).
+   */
   private static final byte[] EB_A = filled(32, 0xE1);
+
   private static final byte[] EB_B = filled(32, 0xE2);
 
   @Test
@@ -268,7 +271,8 @@ final class EbTxStoreTest {
       assertTrue(r.get(10L, EB_A).isEmpty());
       assertTrue(r.get(20L, EB_A).isEmpty());
       assertArrayEquals(keep, r.get(30L, EB_B).orElseThrow().get(0), "survivor byte-identical");
-      assertArrayEquals(filled(8, 0x05), r.get(40L, EB_A).orElseThrow().get(0), "post-prune append");
+      assertArrayEquals(
+          filled(8, 0x05), r.get(40L, EB_A).orElseThrow().get(0), "post-prune append");
     }
   }
 
@@ -328,7 +332,8 @@ final class EbTxStoreTest {
     // pruneBelow rewrites the data file, so every surviving record moves. The lock-free get() must
     // read the (channel, offsets) pair as ONE snapshot: pairing a rewritten file with pre-rewrite
     // offsets would decode garbage (a "corrupt EB record" StorageException) or silently return
-    // another EB's transactions. STRESS, not a deterministic interleaving — it races a reader against
+    // another EB's transactions. STRESS, not a deterministic interleaving — it races a reader
+    // against
     // repeated prunes and asserts every observation is either the exact bodies or a clean absence.
     Path store = dir.resolve("eb-txs");
     byte[] keptBody = filled(64, 0x5C);
@@ -543,5 +548,51 @@ final class EbTxStoreTest {
         store.get(2L, new byte[] {2}).isPresent(),
         "the append after the interrupted heal must land");
     assertTrue(store.get(1L, new byte[] {1}).isPresent(), "and the pre-close record survives");
+  }
+
+  @Test
+  @DisplayName(
+      "(-) an interrupted reader parks its interrupt flag instead of closing and rescanning")
+  void anInterruptedReaderDoesNotDestroyTheStoreOrRescanLoop(@TempDir Path dir) {
+    EbTxStore store = new EbTxStore(dir);
+    store.put(11L, new byte[] {1}, List.of(new byte[] {9, 9}));
+
+    Thread.currentThread().interrupt();
+    try {
+      var got = store.get(11L, new byte[] {1});
+      assertTrue(got.isPresent(), "interrupted read must succeed without ClosedByInterrupt loop");
+      assertArrayEquals(new byte[] {9, 9}, got.get().getFirst());
+      assertTrue(Thread.currentThread().isInterrupted(), "the caller's interrupt must survive");
+    } finally {
+      Thread.interrupted();
+    }
+
+    assertTrue(store.get(11L, new byte[] {1}).isPresent(), "a later read must still succeed");
+  }
+
+  @Test
+  @DisplayName("(-) a closed channel heals on read even while the caller's interrupt flag is set")
+  void aClosedChannelHealsOnReadWhileTheCallerIsInterrupted(@TempDir Path dir) throws Exception {
+    EbTxStore store = new EbTxStore(dir);
+    store.put(1L, new byte[] {1}, List.of(new byte[] {1, 2, 3}));
+
+    Field f = EbTxStore.class.getDeclaredField("snapshot");
+    f.setAccessible(true);
+    Object snap = f.get(store);
+    Method chan = snap.getClass().getDeclaredMethod("channel");
+    chan.setAccessible(true);
+    ((FileChannel) chan.invoke(snap)).close();
+
+    Thread.currentThread().interrupt();
+    try {
+      var got = store.get(1L, new byte[] {1});
+      assertTrue(got.isPresent(), "the read after the interrupted heal must succeed");
+      assertArrayEquals(new byte[] {1, 2, 3}, got.get().getFirst());
+      assertTrue(Thread.currentThread().isInterrupted(), "the caller's interrupt must survive");
+    } finally {
+      Thread.interrupted();
+    }
+
+    assertTrue(store.get(1L, new byte[] {1}).isPresent(), "and a subsequent read still succeeds");
   }
 }

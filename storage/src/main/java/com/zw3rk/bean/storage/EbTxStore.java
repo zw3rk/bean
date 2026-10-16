@@ -97,13 +97,13 @@ import java.util.zip.CRC32;
  *       archival default. It drops the EBs below a frontier that the fold never asked for as a
  *       certified closure ({@link #markCertified}). Certified closures stay for as long as the
  *       store does: the boot re-fold and the settled replay need them, exactly as upstream keeps
- *       them in its immutable LeiosDb partition while its volatile partition is collected. So on
- *       an archival node the sidecar grows with the certified EBs of the chain it holds — like the
+ *       them in its immutable LeiosDb partition while its volatile partition is collected. So on an
+ *       archival node the sidecar grows with the certified EBs of the chain it holds — like the
  *       {@link ImmutableDb} beside it — and not with every EB ever seen.
  *   <li>{@link #pruneBelow} runs only under a non-archival {@code --history-retention}. It drops
- *       every record announced below the horizon, certified or not; the horizon comes from the
- *       same {@link RetentionPolicy#horizonSlot} as {@link ImmutableDb#pruneBelow}'s, so block
- *       history and EB history retire together.
+ *       every record announced below the horizon, certified or not; the horizon comes from the same
+ *       {@link RetentionPolicy#horizonSlot} as {@link ImmutableDb#pruneBelow}'s, so block history
+ *       and EB history retire together.
  * </ul>
  *
  * <p>The certified marks live in memory only. A restart therefore forgets them, and {@link
@@ -158,8 +158,8 @@ public final class EbTxStore implements AutoCloseable {
 
   /**
    * EBs the fold has asked for as certified closures in this process (S-EBTX-GROW). A key may be
-   * marked before its record exists (the fold asks, a repair delivers later); it still protects
-   * the record once it lands. Trimmed by {@link #pruneBelow}.
+   * marked before its record exists (the fold asks, a repair delivers later); it still protects the
+   * record once it lands. Trimmed by {@link #pruneBelow}.
    */
   private final Set<EbKey> certified = ConcurrentHashMap.newKeySet();
 
@@ -351,60 +351,72 @@ public final class EbTxStore implements AutoCloseable {
   }
 
   private Optional<List<byte[]>> read(EbKey key, long slot) {
-    for (int attempt = 0; ; attempt++) {
-      Snapshot current = snapshot; // the (channel, offsets) pair — always read as one
-      long[] loc = current.index().get(key);
-      if (loc == null) {
-        return Optional.empty();
-      }
-      try {
-        ByteBuffer buf = ByteBuffer.allocate((int) loc[1]);
-        long pos = loc[0];
-        while (buf.hasRemaining()) {
-          int n = current.channel().read(buf, pos);
-          if (n < 0) {
-            return Optional.empty(); // truncated under us — treat as absent
-          }
-          pos += n;
-        }
-        buf.flip();
-        // A6: verify the record CRC on every fresh read. scan() checks it at open and
-        // pruneBelow() checks it when copying survivors, but neither covers corruption that
-        // arrives BETWEEN open and use — bit rot, a stray write — and a changed transaction body
-        // stays structurally parseable, so decode() will not necessarily notice. Returning an
-        // unverified closure to the fold is the failure this closes.
-        //
-        // Empty, not an exception: the resolver contract (LeiosSidecarClosures.live) reads empty
-        // as "not held", which makes the fold re-acquire authenticated bytes from the network.
-        // That is the recovery this caller wants; a throw would take the node down instead.
-        if (!crcMatches(buf)) {
+    boolean wasInterrupted = Thread.interrupted();
+    try {
+      for (int attempt = 0; ; attempt++) {
+        Snapshot current = snapshot; // the (channel, offsets) pair — always read as one
+        long[] loc = current.index().get(key);
+        if (loc == null) {
           return Optional.empty();
         }
-        return Optional.of(decode(buf, key.ebHashHex(), slot));
-      } catch (java.nio.channels.ClosedChannelException replaced) {
-        // WS96 (b): a dead channel does not always mean a concurrent pruneBelow already published
-        // a fresh snapshot to retry against — e.g. this reader's OWN thread was interrupted while
-        // blocked on this InterruptibleChannel, which closes it for every caller, and a read-only
-        // boot replay (SettledSinkReplay#rebuild) never calls put(), so nothing else was ever going
-        // to self-heal it the way put() already does (the documented 2026-09-03 fix, "a store that
-        // heals is strictly better than one that wedges a consensus path"). An unchanged snapshot
-        // (current == snapshot) used to be read as "the store itself was closed" and refuse
-        // immediately; it actually just means nobody has reopened it YET — so reopen it here,
-        // exactly as put() would, before giving up. Proven: a WS92 refold's fast-restart replay hit
-        // this exact StorageException for an EB body an independent out-of-band scan showed was
-        // present, complete and CRC-valid on disk (7346 records, clean EOF, no torn tail) — data
-        // this bug refused to serve back.
-        if (attempt >= 16) {
-          throw new StorageException(
-              "reading EB tx bodies at slot " + slot + " from " + dir, replaced);
+        try {
+          ByteBuffer buf = ByteBuffer.allocate((int) loc[1]);
+          long pos = loc[0];
+          while (buf.hasRemaining()) {
+            int n = current.channel().read(buf, pos);
+            if (n < 0) {
+              return Optional.empty(); // truncated under us — treat as absent
+            }
+            pos += n;
+          }
+          buf.flip();
+          // A6: verify the record CRC on every fresh read. scan() checks it at open and
+          // pruneBelow() checks it when copying survivors, but neither covers corruption that
+          // arrives BETWEEN open and use — bit rot, a stray write — and a changed transaction body
+          // stays structurally parseable, so decode() will not necessarily notice. Returning an
+          // unverified closure to the fold is the failure this closes.
+          //
+          // Empty, not an exception: the resolver contract (LeiosSidecarClosures.live) reads empty
+          // as "not held", which makes the fold re-acquire authenticated bytes from the network.
+          // That is the recovery this caller wants; a throw would take the node down instead.
+          if (!crcMatches(buf)) {
+            return Optional.empty();
+          }
+          return Optional.of(decode(buf, key.ebHashHex(), slot));
+        } catch (java.nio.channels.ClosedChannelException replaced) {
+          // WS96 (b): a dead channel does not always mean a concurrent pruneBelow already published
+          // a fresh snapshot to retry against — e.g. this reader's OWN thread was interrupted while
+          // blocked on this InterruptibleChannel, which closes it for every caller, and a read-only
+          // boot replay (SettledSinkReplay#rebuild) never calls put(), so nothing else was ever
+          // going
+          // to self-heal it the way put() already does (the documented 2026-09-03 fix, "a store
+          // that
+          // heals is strictly better than one that wedges a consensus path"). An unchanged snapshot
+          // (current == snapshot) used to be read as "the store itself was closed" and refuse
+          // immediately; it actually just means nobody has reopened it YET — so reopen it here,
+          // exactly as put() would, before giving up. Proven: a WS92 refold's fast-restart replay
+          // hit
+          // this exact StorageException for an EB body an independent out-of-band scan showed was
+          // present, complete and CRC-valid on disk (7346 records, clean EOF, no torn tail) — data
+          // this bug refused to serve back.
+          wasInterrupted |= Thread.interrupted();
+          if (attempt >= 16) {
+            throw new StorageException(
+                "reading EB tx bodies at slot " + slot + " from " + dir, replaced);
+          }
+          if (current == snapshot) {
+            reopenAfterClose(current, replaced, slot);
+            wasInterrupted |= Thread.interrupted();
+          }
+          // else: a concurrent self-heal/prune already republished a fresh snapshot; the next loop
+          // iteration re-reads `snapshot` and retries against it.
+        } catch (IOException e) {
+          throw new StorageException("reading EB tx bodies at slot " + slot + " from " + dir, e);
         }
-        if (current == snapshot) {
-          reopenAfterClose(current, replaced, slot);
-        }
-        // else: a concurrent self-heal/prune already republished a fresh snapshot; the next loop
-        // iteration re-reads `snapshot` and retries against it.
-      } catch (IOException e) {
-        throw new StorageException("reading EB tx bodies at slot " + slot + " from " + dir, e);
+      }
+    } finally {
+      if (wasInterrupted) {
+        Thread.currentThread().interrupt();
       }
     }
   }
@@ -441,8 +453,9 @@ public final class EbTxStore implements AutoCloseable {
    * staging file which is fsynced and then {@link StandardCopyOption#ATOMIC_MOVE}d over the live
    * name, so a crash mid-prune leaves the previous complete file in place — never a half-rewritten
    * one. The reopened channel and the rebuilt offset index are published as one {@link Snapshot};
-   * the superseded channel is closed only after that publication, and a reader caught on it retries.
-   * A prune that would remove nothing is a no-op (no rewrite, no fsync), so ticking often is cheap.
+   * the superseded channel is closed only after that publication, and a reader caught on it
+   * retries. A prune that would remove nothing is a no-op (no rewrite, no fsync), so ticking often
+   * is cheap.
    */
   public synchronized long pruneBelow(long horizonSlot) {
     long removed = retainAll(key -> key.slot() < horizonSlot, "below slot " + horizonSlot);
@@ -616,9 +629,7 @@ public final class EbTxStore implements AutoCloseable {
 
   // ---- internals --------------------------------------------------------------------------------
 
-  /**
-   * Serialise one v2 record for {@code (slot, ebHash)} + {@code txBodies} (see the class doc).
-   */
+  /** Serialise one v2 record for {@code (slot, ebHash)} + {@code txBodies} (see the class doc). */
   private static byte[] encode(long slot, byte[] ebHash, List<byte[]> txBodies) {
     int bodyLen = 4 + ebHash.length + 4; // ebHashLen + hash + txCount
     for (byte[] tx : txBodies) {
@@ -646,9 +657,9 @@ public final class EbTxStore implements AutoCloseable {
    * with the EB hash) or a legacy v1 ({@code EBTX}) record.
    */
   /**
-   * Whether the record in {@code buf} (positioned at its magic, limited at its last CRC byte)
-   * still matches its stored CRC-32 — computed, as {@link #encode} does, over {@code slot} through
-   * the last transaction byte. A6: the read path must not trust bytes it has not checked.
+   * Whether the record in {@code buf} (positioned at its magic, limited at its last CRC byte) still
+   * matches its stored CRC-32 — computed, as {@link #encode} does, over {@code slot} through the
+   * last transaction byte. A6: the read path must not trust bytes it has not checked.
    */
   private static boolean crcMatches(ByteBuffer buf) {
     int base = buf.position();
