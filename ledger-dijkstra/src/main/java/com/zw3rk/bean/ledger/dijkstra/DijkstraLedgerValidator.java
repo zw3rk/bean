@@ -671,6 +671,30 @@ public final class DijkstraLedgerValidator {
     if (body.subTransactions().isEmpty()) {
       // P7: the top transaction's own key 24 (prototype-2026w36) names guards it must carry too.
       requireRequiredTopLevelGuardsAreGuards(body, List.of());
+      if (!phase2Valid) {
+        // Z-DJINVALID: in cardano-ledger (Dijkstra/Rules/Ledger.hs:400-467), ENTITIES (withdrawals,
+        // CERTS, direct deposits), GOV, validateAllRefScriptSize, and account/cert/gov state folds
+        // are gated on `tx ^. isPhase2ValidTxL == Phase2Valid`. Only UTXOW (which transitions
+        // through UTXO and UTXOS) runs unconditionally.
+        Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(conway);
+        LedgerValidator conwayValidator = conwayValidator(resolved, body.prototype());
+        conwayValidator.setGuards(guardCredentials(body)); // T14
+        conwayValidator.setPlutusV4WitnessScripts(
+            DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), body.prototype()));
+        conwayValidator.requireValidityInterval(conway, slot);
+        conwayValidator.requireFeeAndSize(conway, witnessSet, canonicalStandaloneSize(decoded));
+        conwayValidator.requireInputsAndWitnesses(conway, witnessSet);
+        conwayValidator.requireOutputRules(conway);
+        requireNoPointerInCollateralReturn(conway);
+        conwayValidator.requireTransactionCaps(conway, witnessSet);
+        if (!witnessSet.redeemers().isEmpty()) {
+          conwayValidator.requireCollateralRules(conway);
+        }
+        if (!body.prototype().atLeast(LeiosPrototype.W41)) {
+          requireAggregateConservation(conway, List.of());
+        }
+        return;
+      }
       requireState(conway);
       requireLeiosKeyRegistrations(conway);
       requirePoolBlsKeyPossession(body.prototype(), conway, decoded.rawBody()); // LF4: POOL tag 7
@@ -940,16 +964,18 @@ public final class DijkstraLedgerValidator {
     // in order against one account state — requireHierarchyWithdrawals. prototype-2026w35 (ledger
     // f3104f00) admits a sub-level withdrawal when delegated to a DRep (Rules/SubLedger.hs:257) and
     // never takes it from the account, so under w35 a sub-level withdrawal stays refused.
-    if (parent.prototype().atLeast(LeiosPrototype.W36)) {
-      requireHierarchyWithdrawals(parentConway, parentWits, subs);
-    } else {
-      LedgerValidator parentDrainValidator = parentValidatorFor(parentConway, parent.prototype());
-      parentDrainValidator.requireWithdrawals(
-          parentConway,
-          parentDrainValidator.withdrawalRuleFor(
-              parentConway, parentWits, subProvidedScripts(parentConway, subs)));
-      for (SubTransaction sub : subs) {
-        requireNoUncheckedWithdrawals(withGuards(sub.body()), "sub-transaction");
+    if (phase2Valid) {
+      if (parent.prototype().atLeast(LeiosPrototype.W36)) {
+        requireHierarchyWithdrawals(parentConway, parentWits, subs);
+      } else {
+        LedgerValidator parentDrainValidator = parentValidatorFor(parentConway, parent.prototype());
+        parentDrainValidator.requireWithdrawals(
+            parentConway,
+            parentDrainValidator.withdrawalRuleFor(
+                parentConway, parentWits, subProvidedScripts(parentConway, subs)));
+        for (SubTransaction sub : subs) {
+          requireNoUncheckedWithdrawals(withGuards(sub.body()), "sub-transaction");
+        }
       }
     }
 
@@ -966,7 +992,9 @@ public final class DijkstraLedgerValidator {
     }
     List<LevelState> levelStates = levelStates(subLevels, parent.prototype());
     LevelState parentState = levelStates.get(subs.size());
-    requireState(parentConway, parentState.gov());
+    if (phase2Valid) {
+      requireState(parentConway, parentState.gov());
+    }
     // A19: the scripts the whole hierarchy provides, which every level's native scripts are
     // evaluated from, and the inputs of every level, which the one missing/extraneous-script test
     // below resolves. Each sub-transaction's witness set is typed here, ahead of the per-level
@@ -1012,8 +1040,10 @@ public final class DijkstraLedgerValidator {
     // min-UTxO / maxValueSize / network-id rules off, so a parent that was rejected standalone was
     // accepted the moment it carried key 23. Run them here, for the parent AND for every sub level.
     requireLevelAdmissionRules(
-        parentValidator, parentConway, parentWits, true, parentState.certs());
-    requirePoolBlsKeyPossession(parent.prototype(), parentConway, decoded.rawBody()); // LF4
+        parentValidator, parentConway, parentWits, true, parentState.certs(), phase2Valid);
+    if (phase2Valid) {
+      requirePoolBlsKeyPossession(parent.prototype(), parentConway, decoded.rawBody()); // LF4
+    }
     // N18, the gate of the pin and of the Leios testnet's ledger: validateBatchCollateral asks the
     // top transaction for collateral when it or any of its sub-transactions has redeemers
     // (Utxo.hs:297-315 at a8202cd7f3, :270-278 at d93c6546). The top transaction's own redeemers
@@ -1040,7 +1070,9 @@ public final class DijkstraLedgerValidator {
       WitnessSet subWits = subWitnessSets.get(i);
       Transaction subConway = subLevels.get(i);
       LevelState subState = levelStates.get(i);
-      requireState(subConway, subState.gov());
+      if (phase2Valid) {
+        requireState(subConway, subState.gov());
+      }
       Map<Transaction.Input, UtxoEntry> subResolved = resolveInputs(subConway);
       LedgerValidator subValidator = conwayValidator(subResolved, parent.prototype(), subState);
       subValidator.setGuards(guardCredentials(sub.body())); // T14: the level's own guards
@@ -1060,9 +1092,12 @@ public final class DijkstraLedgerValidator {
           sub.rawBody(), sub.rawAuxiliaryData(), DIJKSTRA_PROTOCOL_MAJOR);
       // The sub level's own share of the admission rules (SubUtxo.hs runs the output rules at every
       // level; the fee/size, ex-unit and collateral rules are the parent's alone — see below).
-      requireLevelAdmissionRules(subValidator, subConway, subWits, false, subState.certs());
+      requireLevelAdmissionRules(
+          subValidator, subConway, subWits, false, subState.certs(), phase2Valid);
       // LF4: SUBPOOL runs the same POOL rule, so a sub level's registration is judged too.
-      requirePoolBlsKeyPossession(parent.prototype(), subConway, sub.rawBody());
+      if (phase2Valid) {
+        requirePoolBlsKeyPossession(parent.prototype(), subConway, sub.rawBody());
+      }
       batchRefScriptsSize += subValidator.referenceScriptsSize(subConway);
       subConways.add(subConway);
     }
@@ -1094,7 +1129,9 @@ public final class DijkstraLedgerValidator {
     // RUL-81 — Dijkstra/Rules/Ledger.hs validateAllRefScriptSize (:315-330, run at :397): the whole
     // batch against the governed maxRefScriptSizePerTx (pparam 35), not one level against Conway's
     // constant. Reported against the parent, which is the transaction upstream judges.
-    parentValidator.requireRefScriptsWithinCap(batchRefScriptsSize, parentConway);
+    if (phase2Valid) {
+      parentValidator.requireRefScriptsWithinCap(batchRefScriptsSize, parentConway);
+    }
 
     // Ordering semantics (CONFIRMED FORBIDDEN, M9.2 P1 — see the class Javadoc): the per-level
     // inputs-exist checks above already resolve every level against the SAME constant original
@@ -1118,7 +1155,9 @@ public final class DijkstraLedgerValidator {
           parent.prototype(), parentConway, parentWits, parentResolved, subs, subConways);
     }
     // Q22: every level's direct deposits pay into accounts registered after its certificates.
-    requireDirectDepositAccounts(parentConway, subConways);
+    if (phase2Valid) {
+      requireDirectDepositAccounts(parentConway, subConways);
+    }
     // X42: the refusal conwayLevels makes of a w35 sub level's certificates or governance, made
     // here too, after every rule and before the fold below, so validate and the level projection
     // agree, and a hierarchy the closure applier would refuse there leaves nothing in the pass.
@@ -1138,17 +1177,19 @@ public final class DijkstraLedgerValidator {
     // on, withdrawals (E16), registrations (T15) and deposits (E17). A w35 sub level's withdrawal,
     // certificates and governance are refused above, so of a w35 sub level only its deposits
     // remain, and a w35 projection carries none.
-    if (pinnedAccounts != null) {
-      for (Transaction subConway : subConways) {
-        if (parent.prototype().atLeast(LeiosPrototype.W36)) {
-          pinnedAccounts.applyValidated(subConway);
-        } else {
-          pinnedAccounts.applyWithdrawals(subConway);
-          pinnedAccounts.applyDirectDeposits(subConway);
+    if (phase2Valid) {
+      if (pinnedAccounts != null) {
+        for (Transaction subConway : subConways) {
+          if (parent.prototype().atLeast(LeiosPrototype.W36)) {
+            pinnedAccounts.applyValidated(subConway);
+          } else {
+            pinnedAccounts.applyWithdrawals(subConway);
+            pinnedAccounts.applyDirectDeposits(subConway);
+          }
         }
       }
+      recordAccountEffects(parentConway);
     }
-    recordAccountEffects(parentConway);
   }
 
   /**
@@ -1900,14 +1941,17 @@ public final class DijkstraLedgerValidator {
       Transaction level,
       WitnessSet levelWits,
       boolean topLevel,
-      CertState levelCerts) {
+      CertState levelCerts,
+      boolean phase2Valid) {
     // The Conway originals, not copies of them: min-UTxO, maxValueSize, output/withdrawal/
     // collateral-return network, the structural address check and the body's network_id.
     levelValidator.requireOutputRules(level);
     // CERT / SUBCERT: upstream registers a Leios voting key through BOTH paths (#6048 adds the
     // rule to Rules/Cert.hs and repeats it in Rules/SubCert.hs), so every level is checked —
     // against the pools the earlier levels leave registered (T15, levelStates).
-    requireLeiosKeyRegistrations(level, levelCerts);
+    if (phase2Valid) {
+      requireLeiosKeyRegistrations(level, levelCerts);
+    }
     if (topLevel) {
       // Q20: the top transaction's collateral return (a sub_transaction_body has no key 16).
       requireNoPointerInCollateralReturn(level);
@@ -1921,7 +1965,9 @@ public final class DijkstraLedgerValidator {
         levelValidator.requireCollateralRules(level);
       }
     }
-    requireStatelessGovernance(levelValidator, level);
+    if (phase2Valid) {
+      requireStatelessGovernance(levelValidator, level);
+    }
   }
 
   /**
