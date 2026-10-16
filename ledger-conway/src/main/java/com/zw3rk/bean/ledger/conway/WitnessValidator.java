@@ -530,36 +530,71 @@ final class WitnessValidator {
   }
 
   /**
-   * TX-10 (missing script witnesses): every script a tx <em>needs</em> must be provided
-   * (cardano-ledger {@code MissingScriptWitnessesUTXOW}). We enforce this only when bean can be
-   * certain the needed script is not supplied as a <em>reference</em> script: {@link UtxoEntry}
-   * carries only {@code refScriptSize}, not the script itself, so when any spent input carries a
-   * reference script or the tx has reference inputs we defer (a needed script may live there). The
-   * needed hashes bean computes here (script-locked inputs, minting policies, script-credential
-   * reward accounts) are each genuinely required by the node, so flagging one absent matches the
-   * node exactly; the certifying / voting / proposing needs bean cannot yet compute only make the
-   * set smaller (lenient), never wrong. {@code provided} = the native and Plutus script hashes in
-   * the witness set.
+   * TX-10 (missing script witnesses): every script a tx <em>needs</em> must be provided either in
+   * the witness set or as a reference script on a resolved spend or reference input (cardano-ledger
+   * {@code MissingScriptWitnessesUTXOW}, {@code a8202cd7f3} {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs:208-224, :363-365}; the same at
+   * cardano-ledger-conway-1.22.1.0, {@code :212-228, :347-349}):
+   *
+   * <pre>{@code
+   * neededNonRefs = sNeeded `Set.difference` sRefs
+   * missing = neededNonRefs `Set.difference` sReceived
+   * }</pre>
+   *
+   * with {@code sRefs} the hashes of the reference scripts on the resolved {@code referenceInputs ∪
+   * inputs} ({@code getReferenceScripts}, {@code Babbage/UTxO.hs:150-166}). We defer only when a
+   * read input carries an unnamed reference script ({@code refScriptSize > 0} without a resolved
+   * {@link #referenceScriptHashOf}) or a reference input is unresolved in {@code utxo}.
    */
   void requireScriptWitnessesPresent(
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
-    if (usesReferenceScripts(tx, spentInputs)) {
-      return; // a needed script may be a reference script bean cannot resolve — defer, do not
-      // reject
-    }
     Set<String> provided = providedScriptHashes(witnessSet);
+    Set<String> references = null;
+    boolean referencesNamed = true;
     for (String hash : neededScriptHashes(tx, spentInputs)) {
-      if (!provided.contains(hash)) {
-        // MissingScriptWitnessesUTXOW (UTXOW Sum 3): the needed script hash(es) not supplied
-        // (#102).
-        throw new ValidationException(
-            "missing script witness ("
-                + hash
-                + ") in tx "
-                + id(tx)
-                + " (MissingScriptWitnessesUTXOW)",
-            new ConwayApplyTxErr.MissingScripts(List.of(HEX.parseHex(hash))));
+      if (provided.contains(hash)) {
+        continue;
       }
+      if (references == null) {
+        references = new HashSet<>();
+        for (Transaction.Input input : spentInputs) {
+          UtxoEntry entry = utxo.get(input);
+          if (entry == null) {
+            continue;
+          }
+          byte[] refHash = referenceScriptHashOf(entry);
+          if (refHash != null) {
+            references.add(HEX.formatHex(refHash));
+          } else if (entry.refScriptSize() > 0) {
+            referencesNamed = false;
+          }
+        }
+        for (Transaction.Input refIn : tx.referenceInputs()) {
+          UtxoEntry refEntry = utxo.get(refIn);
+          if (refEntry == null) {
+            referencesNamed = false;
+            continue;
+          }
+          byte[] refHash = referenceScriptHashOf(refEntry);
+          if (refHash != null) {
+            references.add(HEX.formatHex(refHash));
+          } else if (refEntry.refScriptSize() > 0) {
+            referencesNamed = false;
+          }
+        }
+      }
+      if (references.contains(hash) || !referencesNamed) {
+        continue;
+      }
+      // MissingScriptWitnessesUTXOW (UTXOW Sum 3): the needed script hash(es) not supplied
+      // (#102).
+      throw new ValidationException(
+          "missing script witness ("
+              + hash
+              + ") in tx "
+              + id(tx)
+              + " (MissingScriptWitnessesUTXOW)",
+          new ConwayApplyTxErr.MissingScripts(List.of(HEX.parseHex(hash))));
     }
   }
 
@@ -854,9 +889,8 @@ final class WitnessValidator {
    *       (sNeeded \ sRefs)}, {@link #requireNoExtraneousScriptWitnesses});
    *   <li><b>missing</b>: a script a level needs that no level witnesses and no level's resolved
    *       read inputs carry as a reference script ({@link #requireScriptWitnessesPresent}). It is
-   *       not judged for a level that may draw on a reference script ({@link
-   *       #usesReferenceScripts}), as per level, nor for a hash while some level reads a reference
-   *       script whose hash its entry does not carry.
+   *       deferred only while some level reads an unresolved input or a reference script whose hash
+   *       its entry does not carry.
    * </ul>
    */
   static void requireHierarchyScriptWitnesses(
@@ -891,7 +925,8 @@ final class WitnessValidator {
       for (Transaction.Input input : level.readInputs()) {
         UtxoEntry entry = utxo.get(input);
         if (entry == null) {
-          continue; // provides nothing
+          referencesNamed = false;
+          continue;
         }
         byte[] hash = referenceScriptHashOf(entry);
         if (hash != null) {
@@ -914,9 +949,6 @@ final class WitnessValidator {
       }
     }
     for (Transaction level : levels) {
-      if (usesReferenceScripts(level, level.inputs(), utxo)) {
-        continue; // deferred, as the per-level rule defers it
-      }
       for (String hash : neededScriptHashes(level, level.inputs(), utxo)) {
         if (received.contains(hash) || references.contains(hash) || !referencesNamed) {
           continue;
@@ -994,30 +1026,5 @@ final class WitnessValidator {
       hashes.add(HEX.formatHex(p.scriptHash()));
     }
     return hashes;
-  }
-
-  /**
-   * Whether the tx might draw on a reference script bean cannot resolve: any reference input, or
-   * any spent input whose resolved entry carries a reference script ({@code refScriptSize > 0}).
-   * When true the missing/extraneous-witness checks are deferred (see {@link
-   * #requireScriptWitnessesPresent}).
-   */
-  private boolean usesReferenceScripts(Transaction tx, List<Transaction.Input> spentInputs) {
-    return usesReferenceScripts(tx, spentInputs, utxo);
-  }
-
-  /** {@link #usesReferenceScripts(Transaction, List)} against {@code utxo}. */
-  private static boolean usesReferenceScripts(
-      Transaction tx, List<Transaction.Input> spentInputs, Map<Transaction.Input, UtxoEntry> utxo) {
-    if (!tx.referenceInputs().isEmpty()) {
-      return true;
-    }
-    for (Transaction.Input input : spentInputs) {
-      UtxoEntry entry = utxo.get(input);
-      if (entry != null && entry.refScriptSize() > 0) {
-        return true;
-      }
-    }
-    return false;
   }
 }
