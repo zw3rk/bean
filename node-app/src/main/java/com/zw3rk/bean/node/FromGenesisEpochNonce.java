@@ -391,14 +391,29 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     boolean outer = bulkFolding;
     bulkFolding = true;
     try {
-      Optional<StoredBlock> cursor = chainDbForRefold.next(null);
+      Optional<StoredBlock> cursor = readBlockOrRecordHole(() -> chainDbForRefold.next(null), 0L);
       while (cursor.isPresent()) {
         StoredBlock b = cursor.get();
         applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
-        cursor = chainDbForRefold.atNumber(b.blockNo() + 1);
+        final long next = b.blockNo() + 1;
+        cursor = readBlockOrRecordHole(() -> chainDbForRefold.atNumber(next), next);
       }
     } finally {
       bulkFolding = outer;
+    }
+  }
+
+  private Optional<StoredBlock> readBlockOrRecordHole(
+      java.util.function.Supplier<Optional<StoredBlock>> read, long blockNo) {
+    try {
+      return read.get();
+    } catch (RuntimeException refused) {
+      long holeSlot = lastFoldedSlot < 0 ? 0L : lastFoldedSlot + 1;
+      recordHole(
+          holeSlot,
+          UNKNOWN_STABILITY_WINDOW,
+          "settled block " + blockNo + " read refused (" + refused + ")");
+      return Optional.empty();
     }
   }
 
@@ -508,11 +523,12 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     boolean outer = bulkFolding;
     bulkFolding = true; // #198b: a boot rebuild is store-exact by construction — never reconcile
     try {
-      Optional<StoredBlock> cursor = chainDb.next(null);
+      Optional<StoredBlock> cursor = readBlockOrRecordHole(() -> chainDb.next(null), 0L);
       while (cursor.isPresent()) {
         StoredBlock b = cursor.get();
         applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
-        cursor = chainDb.atNumber(b.blockNo() + 1);
+        final long next = b.blockNo() + 1;
+        cursor = readBlockOrRecordHole(() -> chainDb.atNumber(next), next);
       }
     } finally {
       bulkFolding = outer;

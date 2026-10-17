@@ -396,4 +396,40 @@ final class FromGenesisEpochNonceTest {
     byte[] prev = blockNo == 0 ? new byte[0] : db.tip().orElseThrow().hash();
     db.addBlock(new ChainDb.Block(blockNo, slot, hash, prev, new byte[] {(byte) blockNo}, body));
   }
+
+  @Test
+  void rebuildAndHealFromStoreRecordHoleAndVetoEpochWhenSettledBlockIsCorrupt(@TempDir Path dir) {
+    ImmutableDb immutable =
+        new ImmutableDb(dir.resolve("immutable"), block -> block.blockNo() != 1);
+    try (ChainDb db = new ChainDb(immutable, 1)) {
+      addStored(db, 0, 10, dijkstraBlock(10, null, outA));
+      addStored(db, 1, 50, dijkstraBlock(50, null, outB));
+      addStored(db, 2, 90, dijkstraBlock(90, null, outC));
+      db.awaitSettled();
+
+      FromGenesisEpochNonce rebuilt =
+          new FromGenesisEpochNonce(ETA0, epochs(), K, F, () -> db.tip().orElseThrow().slotNo());
+      long folded = rebuilt.rebuild(db);
+      assertEquals(1L, folded, "rebuild folds block 0 then stops when block 1 is refused");
+      org.junit.jupiter.api.Assertions.assertTrue(
+          rebuilt.unfoldedBlocks() > 0,
+          "refused settled block during rebuild must record a hole (IF-GENESIS-2)");
+      assertNull(
+          rebuilt.forEpoch(1),
+          "epoch 1 η must be vetoed when block 1 in epoch 0 was refused during rebuild");
+
+      // Trigger healFromStore via a live hole followed by a valid live block in epoch 1:
+      // refoldFromStore hits the refused settled block 1, records the hole instead of logging
+      // healed, and keeps epoch 1 η vetoed.
+      rebuilt.applyBlock(
+          new LedgerPoint(95, new byte[32]), new byte[] {(byte) 0x82, 0x07, (byte) 0xf6});
+      rebuilt.applyBlock(new LedgerPoint(110, new byte[32]), dijkstraBlock(110, null, outD));
+      org.junit.jupiter.api.Assertions.assertTrue(
+          rebuilt.unfoldedBlocks() > 0,
+          "healFromStore over a refused settled block must leave a recorded hole");
+      assertNull(
+          rebuilt.forEpoch(1),
+          "epoch 1 η must stay vetoed after healFromStore hits a refused settled block");
+    }
+  }
 }
