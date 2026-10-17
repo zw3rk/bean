@@ -263,6 +263,26 @@ public record DijkstraGenesis(
   }
 
   /**
+   * The eight initial parameter entries (served indices 46–53) of a 24-key genesis. A 16-key
+   * document is W36 and does not carry them.
+   *
+   * @throws IllegalStateException when this document is not {@link LeiosPrototype#W42}
+   */
+  public DijkstraW41Parameters.Values w42ParameterEntries() {
+    if (prototype() != LeiosPrototype.W42) {
+      throw new IllegalStateException(
+          "the rc-2026w41 parameter entries are read only from a 24-key W42 genesis, not "
+              + topLevelKeys
+              + " keys");
+    }
+    return w41.orElseThrow(
+            () ->
+                new IllegalStateException(
+                    "a 24-key W42 genesis carries the eight rc-2026w41 parameter keys"))
+        .pparamsValues();
+  }
+
+  /**
    * Read {@code dijkstra-genesis.json} from beside {@code shelleyGenesisFile}, or {@link
    * Optional#empty()} when there is no shelley genesis or no readable sibling. Absence is not a
    * generation: a {@code --leios} boot refuses it, and a boot without {@code --leios} stays {@code

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.PParamUpdateGrammar;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -141,6 +142,13 @@ public enum LeiosPrototype {
     if (previous != null && previous != prototype) {
       refuseRearm(previous, prototype);
     }
+    // After a successful arm only. A refused W42 call threw above and leaves the key set alone.
+    if (prototype.atLeast(W42)) {
+      PParamUpdateGrammar.useWiderUpdateKeys(true);
+    } else {
+      PParamUpdateGrammar.useWiderUpdateKeys(false);
+      DijkstraW41Parameters.clearInitialEntries();
+    }
   }
 
   /** {@code true} only when {@link #ALLOW_INCOMPLETE_W42} is exactly {@code true}. */
@@ -164,6 +172,8 @@ public enum LeiosPrototype {
    */
   public static void resetForTesting() {
     ARMED.set(null);
+    PParamUpdateGrammar.useWiderUpdateKeys(false);
+    DijkstraW41Parameters.clearInitialEntries();
   }
 
   /**

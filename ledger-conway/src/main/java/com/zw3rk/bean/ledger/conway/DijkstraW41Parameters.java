@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The eight protocol parameters rc-2026w41 adds to the Dijkstra era: update keys 49-56, entries
@@ -39,12 +40,31 @@ import java.util.OptionalLong;
  * :657-664}). {@link #arrayEntries} writes them as the array does, each by its {@code EncCBOR}
  * ({@code Core/PParams.hs:204-209}), and {@link #appendTo} widens a w36 Dijkstra array (46 entries)
  * to the rc-2026w41 one (54). The pin {@code a8202cd7f3} and the relays' {@code
- * cardano-ledger-conway-1.22.1.0} have none of these parameters; bean uses them only under {@link
- * LeiosPrototype#W41}.
+ * cardano-ledger-conway-1.22.1.0} have none of these parameters. A successful W42 arm may store the
+ * genesis tails with {@link #installInitialEntries}. They are not spliced into the served array: a
+ * 46-entry array stays 46 entries.
  */
 public final class DijkstraW41Parameters {
 
+  private static final AtomicReference<List<byte[]>> INITIAL_ENTRIES = new AtomicReference<>();
+
   private DijkstraW41Parameters() {}
+
+  /** Store the eight genesis tails (entries 46–53). Does not replace the served parameter array. */
+  public static void installInitialEntries(Values values) {
+    INITIAL_ENTRIES.set(List.copyOf(arrayEntries(Objects.requireNonNull(values, "values"))));
+  }
+
+  /** The entries {@link #installInitialEntries} stored, or an empty list when none are stored. */
+  public static List<byte[]> initialEntries() {
+    List<byte[]> held = INITIAL_ENTRIES.get();
+    return held == null ? List.of() : held;
+  }
+
+  /** Drop the stored tails. Tests call this through {@link LeiosPrototype#resetForTesting}. */
+  public static void clearInitialEntries() {
+    INITIAL_ENTRIES.set(null);
+  }
 
   /** The first update key rc-2026w41 adds ({@code perasMinCandidateBlockAge}). */
   public static final int FIRST_UPDATE_KEY = 49;

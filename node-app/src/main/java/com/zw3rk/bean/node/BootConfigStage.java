@@ -220,6 +220,12 @@ final class BootConfigStage {
       // A 24-key genesis is W42. arm() refuses it until W42-10 unless
       // -Dcardano.bean.leios.w42.allowIncomplete=true, and a refusal leaves the process unarmed.
       LeiosPrototype.arm(leiosPrototype);
+      if (leiosPrototype.atLeast(LeiosPrototype.W42)) {
+        // Entries 46-53 from the genesis. Not spliced into the served array: a from-genesis
+        // boot still serves its Conway parameters, and a 46-entry array stays 46 entries.
+        com.zw3rk.bean.ledger.conway.DijkstraW41Parameters.installInitialEntries(
+            dijkstraGenesis.orElseThrow().w42ParameterEntries());
+      }
       com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.useRules(
           leiosPrototype.atLeast(LeiosPrototype.W42)
               ? com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.W41
