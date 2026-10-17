@@ -132,6 +132,31 @@ public interface NodeQueryState {
   }
 
   /**
+   * The {@code GetStakePoolState} result (query tag 40), a {@code map<poolId,
+   * QueryResultStakePoolState>} in the 14-field shape, or {@code null} for the empty map. Served
+   * only while the armed generation is at least W42. {@code maybePoolIdSetCbor} is the list-encoded
+   * {@code Maybe (Set poolId)} filter, and {@code includeDelegators} is the query's bool.
+   *
+   * <p>bean does not retain {@code BlsKeyState}'s registration epoch or a pool's delegator set, so
+   * the ledger-backed readers do not invent those fields. A reader that has them returns the map;
+   * otherwise the dispatcher answers the empty map.
+   */
+  default byte[] stakePoolStateCbor(byte[] maybePoolIdSetCbor, boolean includeDelegators) {
+    return null;
+  }
+
+  /**
+   * The {@code GetLeiosCommittee} result (query tag 41), {@code [current, StrictMaybe future]}, or
+   * {@code null} for the empty set/mark answer {@code [[], []]} with the future wrapped as {@code
+   * SJust}. Served only while the armed generation is at least W42. bean does not store {@code
+   * ssLeiosCommittee}, so a reader returns the bytes when it has built that committee and {@code
+   * null} otherwise.
+   */
+  default byte[] leiosCommitteeCbor() {
+    return null;
+  }
+
+  /**
    * The {@code GetStakeSnapshots} result — the GetCBOR-wrapped {@code StakeSnapshots} (a CBOR byte
    * string holding {@code [perPoolMarkSetGo, markTotal, setTotal, goTotal]}), or {@code null} for
    * the empty form. {@code maybePoolIdSetCbor} is the inner {@code Maybe(set<poolId>)} filter

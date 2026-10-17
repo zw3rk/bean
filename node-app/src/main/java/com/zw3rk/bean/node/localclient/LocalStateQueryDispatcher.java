@@ -230,11 +230,13 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * GetStakeDistribution2 / {@code [2, 28, creds]} GetFilteredVoteDelegatees / {@code [2, 31,
    * gids]} GetProposals / {@code [2, 9, inner]} GetCBOR (wrapping {@code GetPoolState} 19 / {@code
    * GetStakeSnapshots} 20 / {@code DebugChainDepState} 13) / {@code [1, 3]} GetCurrentPParams /
-   * {@code [1, 1]} GetEpochNo / {@code [1, 11]} GetGenesisConfig. Results carry the current-era
-   * success envelope {@code [1, result]} (encodeEitherMismatch Right with the HardFork enabled).
-   * Conway (index 6) and Dijkstra (index 7) are served — Dijkstra reuses the Conway query surface
-   * (#99); any other era is rejected (a clear failure — the server ends the connection, per {@code
-   * LocalStateQueryServer}'s class javadoc — not a wrong answer).
+   * {@code [1, 1]} GetEpochNo / {@code [1, 11]} GetGenesisConfig / {@code [3, 40, maybeSet, bool]}
+   * GetStakePoolState and {@code [1, 41]} GetLeiosCommittee, the last two only while the armed
+   * generation is at least W42. Results carry the current-era success envelope {@code [1, result]}
+   * (encodeEitherMismatch Right with the HardFork enabled). Conway (index 6) and Dijkstra (index 7)
+   * are served — Dijkstra reuses the Conway query surface (#99); any other era is rejected (a clear
+   * failure — the server ends the connection, per {@code LocalStateQueryServer}'s class javadoc —
+   * not a wrong answer).
    */
   private byte[] queryIfCurrent(CborReader r) {
     r.readArrayHeader(); // [eraIndex, innerEraQuery]  (encodeNS)
@@ -265,7 +267,33 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     }
     long innerLen = r.readArrayHeader(); // inner Shelley query: [tag] or [tag, arg]
     long tag = r.readUInt();
-    byte[] arg = innerLen >= 2 ? r.readRawItem().toArray(ValueLayout.JAVA_BYTE) : null;
+    // Tags 40 and 41 exist on the V23 query surface (ouroboros-consensus 840e789b
+    // Shelley/Ledger/Query.hs:332-341, :833-836, :917-921). blockQueryIsSupportedOnVersion is
+    // const True for both at that pin (:528-531): the prototype only negotiates
+    // ShelleyNodeToClientVersion15. This dispatcher has no per-session version, and bean already
+    // offers NodeToClient V23. A generation below W42 keeps the old refusal.
+    if (((int) tag == 40 || (int) tag == 41) && !generation.get().atLeast(LeiosPrototype.W42)) {
+      throw new UnsupportedOperationException(
+          "Conway query tag " + tag + " needs a loaded ledger (not yet served)");
+    }
+    byte[] arg;
+    boolean includeDelegators = false;
+    if ((int) tag == 40) {
+      if (innerLen != 3) {
+        throw new UnsupportedOperationException(
+            "GetStakePoolState is [40, maybe-set, bool], not length " + innerLen);
+      }
+      arg = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      includeDelegators = r.readBool();
+    } else if ((int) tag == 41) {
+      if (innerLen != 1) {
+        throw new UnsupportedOperationException(
+            "GetLeiosCommittee is [41], not length " + innerLen);
+      }
+      arg = null;
+    } else {
+      arg = innerLen >= 2 ? r.readRawItem().toArray(ValueLayout.JAVA_BYTE) : null;
+    }
     byte[] result =
         switch ((int) tag) {
           case 3 -> protocolParameters(); // GetCurrentPParams
@@ -318,6 +346,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           // GovActionState, so it answers the empty sequence — a shape-correct reply the cli
           // accepts.
           case 31 -> proposalsOrEmpty(state.proposalsCbor(arg));
+          // GetStakePoolState (40) and GetLeiosCommittee (41). Refused above unless the armed
+          // generation is at least W42. A null reader answer is the empty map, or the empty
+          // set/mark committee.
+          case 40 -> stakePoolStateOrEmpty(state.stakePoolStateCbor(arg, includeDelegators));
+          case 41 -> leiosCommitteeOrEmpty(state.leiosCommitteeCbor());
           // GetCBOR — `query pool-state` (19) / `query stake-snapshot` (20) are wrapped in GetCBOR;
           // the inner query is the arg, and the result is a CBOR bytestring (mkSerialised).
           case 9 -> getCbor(arg);
@@ -405,6 +438,20 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   private static byte[] proposalsOrEmpty(byte[] proposals) {
     return proposals != null ? proposals : new CborWriter().writeArrayHeader(0).toByteArray();
+  }
+
+  /** {@code GetStakePoolState} with no retained 14-field rows: the empty map. */
+  private static byte[] stakePoolStateOrEmpty(byte[] state) {
+    return state != null ? state : new CborWriter().writeMapHeader(0).toByteArray();
+  }
+
+  /**
+   * {@code GetLeiosCommittee} with no stored {@code ssLeiosCommittee}: current empty, future {@code
+   * SJust} of the empty committee. That is the first example of cardano-ledger {@code 9df9f98c}
+   * {@code queryLeiosCommittee.cbor}.
+   */
+  private static byte[] leiosCommitteeOrEmpty(byte[] state) {
+    return state != null ? state : W42StakingQueries.EMPTY_COMMITTEE.clone();
   }
 
   /**
