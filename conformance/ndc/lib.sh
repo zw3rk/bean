@@ -3,7 +3,8 @@
 #
 # Shared by the per-scenario drivers (cbor.sh, uplc.sh, ledger.sh, turbo.sh). Sourced, not run.
 
-ndc_repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+ndc_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ndc_repo=$(cd "$ndc_dir/../.." && pwd)
 GRADLE=${GRADLE:-nix develop -c gradle}
 
 ndc_die() { echo "ndc: $*" >&2; exit 1; }
@@ -18,6 +19,13 @@ ndc_mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
 # untagged class cannot pass with zero tests), then copies MODULE/build/reports/ndc/SCENARIO_ID.json
 # to OUT_DIR. With NDC_SKIP_GRADLE=1 the Gradle run is skipped (it was run elsewhere, e.g. on a build
 # host, and its results copied back) and the evidence must exist, show no failures, and match the report.
+#
+# Provenance (NDC-R2): after collecting, it writes OUT_DIR/../ndc-details/<report>.provenance.json
+# (override the directory with NDC_DETAILS_DIR): commit, dirty flag and paths, Gradle task, the
+# report's generated_at and SHA-256, host if known (conformance/ndc/provenance.py). The sidecar is
+# not in OUT_DIR because the report schemas forbid extra fields and validators scan OUT_DIR. Sibling
+# reports of the same scenario written by the same run (`uplc-turbo.<basis>.json` beside
+# `uplc-turbo.as-shipped.json`; same generated_at) get a sidecar too, since their driver copies them.
 ndc_run_report() {
   local module=$1 task=$2 id=$3 out=$4 t=$5; shift 5
   local results="$ndc_repo/$module/build/test-results/$task"
@@ -25,8 +33,14 @@ ndc_run_report() {
   local stamp; stamp=$(mktemp)
   # shellcheck disable=SC2064
   trap "rm -f '$stamp'" RETURN
+  local details=${NDC_DETAILS_DIR:-$(dirname "$out")/ndc-details}
+  local start="" host="${NDC_BUILD_HOST:-}"
   if [ "${NDC_SKIP_GRADLE:-0}" != 1 ]; then
-    rm -f "$report"
+    rm -f "$report" "$details/$id.provenance.json"
+    # The tree as it is when the run starts: a tree dirty now but clean at collection is still dirty.
+    start=$(python3 -I "$ndc_dir/provenance.py" snapshot --repo "$ndc_repo") \
+      || ndc_die "$id: cannot snapshot the repository state"
+    [ -n "$host" ] || host=$(hostname -s 2>/dev/null || true)
     # shellcheck disable=SC2086
     (cd "$ndc_repo" && timeout --foreground "$t" $GRADLE --no-daemon --continue "$@" ":$module:$task" < /dev/null) \
       || ndc_die "$id: :$module:$task failed (or exceeded ${t}s)"
@@ -80,4 +94,13 @@ ndc_run_report() {
   mkdir -p "$out"
   cp "$report" "$out/$id.json"
   echo "ndc: $id report written to $out/$id.json"
+  # Provenance sidecars: this report and any same-run siblings (see the header).
+  local base=${id%%.*} sib=() f2
+  for f2 in "$(dirname "$report")/$base".*.json; do
+    case "$f2" in *.diagnostics.json|*.provenance.json) continue ;; esac
+    [ -f "$f2" ] && [ "$f2" != "$report" ] && sib+=(--sibling "$f2")
+  done
+  python3 -I "$ndc_dir/provenance.py" write --repo "$ndc_repo" --details "$details" \
+    --task ":$module:$task" --start "$start" --host "$host" "${sib[@]+"${sib[@]}"}" "$out/$id.json" \
+    || ndc_die "$id: cannot write the provenance sidecar into $details"
 }
