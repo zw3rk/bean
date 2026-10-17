@@ -41,10 +41,10 @@ final class LeiosPrototypeW41Test {
     LeiosPrototype.resetForTesting();
   }
 
-  /** (−) The genesis with both groups declares W41. */
+  /** (−) The genesis with both groups declares W42, the 24-key shape. */
   @Test
-  void bothParameterGroupsDeclareW41() {
-    assertEquals(LeiosPrototype.W41, LeiosPrototype.forDijkstraGenesis(true, true));
+  void bothParameterGroupsDeclareW42() {
+    assertEquals(LeiosPrototype.W42, LeiosPrototype.forDijkstraGenesis(true, true));
   }
 
   /** (+) The neighbours: the nine alone are W36, none is W35, as before. */
@@ -80,7 +80,19 @@ final class LeiosPrototypeW41Test {
     IllegalStateException e =
         assertThrows(IllegalStateException.class, () -> LeiosPrototype.arm(LeiosPrototype.W41));
     assertTrue(e.getMessage().contains("recognised, not yet supported"), e.getMessage());
-    assertEquals(LeiosPrototype.W35, LeiosPrototype.active(), "a refused arm arms nothing");
+    assertEquals(LeiosPrototype.NONE, LeiosPrototype.active(), "a refused arm arms nothing");
+  }
+
+  /** (−) Arming W42 is refused the same way, and nothing is armed. */
+  @Test
+  void armingW42IsRefusedAsRecognisedNotYetSupported() {
+    IllegalStateException e =
+        assertThrows(IllegalStateException.class, () -> LeiosPrototype.arm(LeiosPrototype.W42));
+    assertTrue(e.getMessage().contains("recognised, not yet supported"), e.getMessage());
+    assertTrue(e.getMessage().contains("W42"), e.getMessage());
+    assertEquals(LeiosPrototype.NONE, LeiosPrototype.active(), "a refused arm arms nothing");
+    assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W36));
+    assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W42));
   }
 
   /** (+) W35 and W36 still arm. */

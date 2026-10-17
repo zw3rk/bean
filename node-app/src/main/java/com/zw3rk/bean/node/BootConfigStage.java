@@ -200,9 +200,10 @@ final class BootConfigStage {
             : Optional.empty();
     // LF2 (step 5, gate G4): the generation, the BLS round trip and the Dijkstra level projection
     // are armed only in a process that runs the Dijkstra era (--leios). Without it nothing is
-    // armed: every reader of LeiosPrototype.active() falls back to W35, the Conway rules (LF1
-    // refuses -Dcardano.bean.leios.prototype without --leios), the level projection stays the
-    // Conway identity, and no BLS backend is needed.
+    // armed: every reader of LeiosPrototype.active() falls back to NONE, the explicit non-Leios
+    // state below W36 (LF1 refuses -Dcardano.bean.leios.prototype without --leios), so
+    // atLeast(W36) and atLeast(W42) stay false. The level projection stays the Conway identity,
+    // and no BLS backend is needed.
     final LeiosPrototype leiosPrototype;
     final com.zw3rk.bean.crypto.BlsVote.PopDst leiosPopDst;
     if (cfg.leios()) {
@@ -212,6 +213,8 @@ final class BootConfigStage {
                   () ->
                       dijkstraGenesis
                           .map(com.zw3rk.bean.node.genesis.DijkstraGenesis::prototype)
+                          // A --leios boot with no dijkstra sibling is the four-ref-script
+                          // document (W35), not the public-network fallback (NONE).
                           .orElse(LeiosPrototype.W35));
       // LF4 (w41 batch 5): under rc-2026w41 the era decides the forged header shape, so an
       // override that contradicts it stops the boot here; the codec then reads every header with
@@ -232,7 +235,7 @@ final class BootConfigStage {
       leiosPopDst = com.zw3rk.bean.node.leios.LeiosPopVerifier.installProcessWide();
       BootConfigStage.armTransactionLevelProjection();
     } else {
-      leiosPrototype = LeiosPrototype.W35; // what LeiosPrototype.active() answers unarmed
+      leiosPrototype = LeiosPrototype.NONE; // what LeiosPrototype.active() answers unarmed
       leiosPopDst = null;
       installTag19RefusalWithoutLeios();
       // LF2 (step 7, gate G2): the count of Dijkstra items refused where they entered, on /metrics.
@@ -280,8 +283,8 @@ final class BootConfigStage {
                     .map(g -> g.describe(slotLengthMs, maxRankingBlockBodySize))
                     .orElse("no dijkstra-genesis beside the shelley genesis")
                 + ")"
-            : "🌿 leios: off (no --leios) — no generation armed (readers use W35, the Conway"
-                + " rules), no BLS verifier, the Conway transaction-level projection; a tag-19"
+            : "🌿 leios: off (no --leios) — no generation armed (readers use NONE, not a Leios"
+                + " generation), no BLS verifier, the Conway transaction-level projection; a tag-19"
                 + " certificate is refused");
     Path leadershipIcal = cfg.leadershipIcal();
     boolean enforceValidation = cfg.enforceValidation();

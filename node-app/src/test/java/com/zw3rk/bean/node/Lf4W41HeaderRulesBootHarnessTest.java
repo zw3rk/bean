@@ -71,7 +71,7 @@ final class Lf4W41HeaderRulesBootHarnessTest {
     String[] args = args("synthetic-dijkstra-genesis-w41.json", "v1");
     Exception e = assertThrows(Exception.class, () -> BootConfigStage.resolve(args));
     assertChainMentions(e, "--leios-header-mode v1");
-    assertSame(LeiosPrototype.W35, LeiosPrototype.active(), "a refused boot arms no generation");
+    assertSame(LeiosPrototype.NONE, LeiosPrototype.active(), "a refused boot arms no generation");
   }
 
   /** (+) A w36 genesis with {@code --leios-header-mode v1} boots, as before. */

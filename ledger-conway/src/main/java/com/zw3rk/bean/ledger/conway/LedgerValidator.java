@@ -566,9 +566,11 @@ public final class LedgerValidator implements AdmissionRules {
 
   /**
    * The Leios prototype generation whose WITHDRAWAL semantics this validator applies. Default
-   * {@link LeiosPrototype#W35} — i.e. Conway's unconditional exact drain — so every construction
-   * site that does not arm it stays byte-identical to before, and the Conway era can never acquire
-   * the Dijkstra rule by accident.
+   * {@link LeiosPrototype#NONE} — not a Leios generation, so {@code !atLeast(W36)} and therefore
+   * Conway's unconditional exact drain. Every construction site that does not arm it stays
+   * byte-identical to the previous W35 default, and the Conway era can never acquire the Dijkstra
+   * rule by accident. A decoded Dijkstra body still passes {@link LeiosPrototype#W35} or a later
+   * generation explicitly.
    *
    * <p>Captured here rather than read from {@link LeiosPrototype#active()} because the
    * authoritative source is the DECODED BODY's own generation ({@code
@@ -577,11 +579,11 @@ public final class LedgerValidator implements AdmissionRules {
    * that have no decoded Dijkstra body in hand (the mempool, the dry run, the phase-1 follow
    * monitor) fall back to the armed value, exactly as the decoders do in {@code decode(byte[])}.
    */
-  private LeiosPrototype withdrawalPrototype = LeiosPrototype.W35;
+  private LeiosPrototype withdrawalPrototype = LeiosPrototype.NONE;
 
   /** Arm this validator with {@code prototype}'s withdrawal semantics (see the field javadoc). */
   public void setWithdrawalPrototype(LeiosPrototype prototype) {
-    this.withdrawalPrototype = prototype == null ? LeiosPrototype.W35 : prototype;
+    this.withdrawalPrototype = prototype == null ? LeiosPrototype.NONE : prototype;
   }
 
   /**

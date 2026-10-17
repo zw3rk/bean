@@ -131,7 +131,7 @@ final class Regression_lf4_w41_forge_header_shape {
   void theBootAcceptsEveryOtherCombination() {
     for (LeiosPrototype g : LeiosPrototype.values()) {
       for (LeiosHeaderMode m : LeiosHeaderMode.values()) {
-        if (g == LeiosPrototype.W41 && m == LeiosHeaderMode.V1) {
+        if (g.atLeast(LeiosPrototype.W41) && m == LeiosHeaderMode.V1) {
           continue;
         }
         assertDoesNotThrow(() -> m.requireConsistentWith(g), m + " under " + g);

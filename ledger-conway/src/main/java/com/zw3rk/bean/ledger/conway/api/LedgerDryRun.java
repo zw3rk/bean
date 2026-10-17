@@ -532,6 +532,8 @@ public final class LedgerDryRun {
     }
     try {
       com.zw3rk.bean.ledger.conway.LeiosPrototype activeGen = activeGeneration();
+      // The else arm is the pre-W41 envelope, shared with W36. encode() branches only on
+      // atLeast(W41), so the constant is not the public-network fallback (that is NONE).
       com.zw3rk.bean.ledger.conway.LeiosPrototype generation =
           enactedMajor >= 12
                   && activeGen.atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W41)

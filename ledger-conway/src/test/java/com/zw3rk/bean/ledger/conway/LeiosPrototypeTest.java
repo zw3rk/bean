@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -36,8 +37,10 @@ final class LeiosPrototypeTest {
   }
 
   @Test
-  void theDefaultIsTheDeployedGenerationW35() {
-    assertEquals(LeiosPrototype.W35, LeiosPrototype.active());
+  void theUnarmedDefaultIsNonLeios() {
+    assertEquals(LeiosPrototype.NONE, LeiosPrototype.active());
+    assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W36));
+    assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W42));
   }
 
   @Test

@@ -38,9 +38,18 @@ final class LeiosPrototypeAtLeastTest {
   void aGenerationIsAtLeastItselfAndEveryEarlierOne() {
     for (LeiosPrototype p : LeiosPrototype.values()) {
       assertTrue(p.atLeast(p), p + " is at least itself");
-      assertTrue(p.atLeast(LeiosPrototype.W35), p + " is at least the first generation");
+      if (p == LeiosPrototype.NONE) {
+        assertFalse(p.atLeast(LeiosPrototype.W35), "NONE is not a Leios generation");
+        assertFalse(p.atLeast(LeiosPrototype.W36));
+        assertFalse(p.atLeast(LeiosPrototype.W42));
+      } else {
+        assertTrue(p.atLeast(LeiosPrototype.W35), p + " is at least the first generation");
+      }
     }
     assertTrue(LeiosPrototype.W36.atLeast(LeiosPrototype.W36));
+    assertFalse(LeiosPrototype.W36.atLeast(LeiosPrototype.W42));
+    assertTrue(LeiosPrototype.W42.atLeast(LeiosPrototype.W36));
+    assertTrue(LeiosPrototype.W42.atLeast(LeiosPrototype.W42));
   }
 
   /** (−) w35 is not of the respin line: every w36 rule stays off for it. */

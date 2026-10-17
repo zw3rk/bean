@@ -33,8 +33,8 @@ import java.util.OptionalInt;
  * cumulative-stake coverage.
  *
  * <p>This is the sole source of Leios seats. It replaced a pre-respin committee that ordered seats
- * by ascending weight and re-derived each key from the pool id; that rule is deleted, so there is no
- * longer a gate or a fallback. It is a faithful port of two upstream functions, cited inline:
+ * by ascending weight and re-derived each key from the pool id; that rule is deleted, so there is
+ * no longer a gate or a fallback. It is a faithful port of two upstream functions, cited inline:
  *
  * <ul>
  *   <li>{@code selectCommitteeByStake} — {@code ouroboros-consensus@6dc84b8fe}, {@code
@@ -283,16 +283,17 @@ public final class LeiosSeatCommittee {
    * contribute to a certificate.
    */
   public static LeiosSeatCommittee select(
-      List<LeiosBlsStake> distribution,
-      LeiosParams params,
-      LeiosPrototype prototype) {
+      List<LeiosBlsStake> distribution, LeiosParams params, LeiosPrototype prototype) {
     Objects.requireNonNull(params, "params");
     Objects.requireNonNull(prototype, "prototype");
     return switch (prototype) {
-      case W35 -> select(distribution, COVERAGE_NUMERATOR, COVERAGE_DENOMINATOR);
+      // NONE is the public-network fallback. It takes the same cutoff an unarmed reader took when
+      // that fallback was W35, so a node without --leios does not change seats.
+      case NONE, W35 -> select(distribution, COVERAGE_NUMERATOR, COVERAGE_DENOMINATOR);
       // rc-2026w41 keeps the w36 cutoff: libs/cardano-ledger-core/.../State/LeiosCommittee.hs is
       // byte-identical at cardano-ledger 505fa722 and d93c6546 (seatedLeiosCandidates, :89-97).
-      case W36, W41 -> selectTopByCount(distribution, params.committeeSize());
+      // W42 is refused at arm; this arm only keeps the switch total and follows atLeast(W36).
+      case W36, W41, W42 -> selectTopByCount(distribution, params.committeeSize());
     };
   }
 

@@ -74,16 +74,16 @@ final class Lf2BootArmingBootHarnessTest {
 
   /**
    * (−) Without {@code --leios}, beside a dijkstra-genesis that declares w36: no generation is
-   * armed (every reader falls back to W35, the Conway rules), the level projection is Conway's, no
-   * BLS backend is touched, and a tag-19 certificate with a valid proof is refused, not admitted
-   * unverified.
+   * armed (every reader falls back to NONE, not a Leios generation), the level projection is
+   * Conway's, no BLS backend is touched, and a tag-19 certificate with a valid proof is refused,
+   * not admitted unverified.
    */
   @Test
   void withoutLeiosTheBootArmsNothingOfTheDijkstraEraAndRefusesTag19() throws Exception {
     BootConfigStage.resolve(args(false));
 
     assertSame(
-        LeiosPrototype.W35,
+        LeiosPrototype.NONE,
         LeiosPrototype.active(),
         "the w36 genesis beside the shelley genesis must not arm a generation without --leios");
     assertSame(

@@ -133,8 +133,9 @@ public final class PinnedCddl {
    */
   public static String commit(LeiosPrototype prototype) {
     return switch (prototype) {
-      case W35, W36 -> COMMIT;
+      case NONE, W35, W36 -> COMMIT;
       case W41 -> W41_COMMIT;
+      case W42 -> unsupported(prototype);
     };
   }
 
@@ -143,17 +144,30 @@ public final class PinnedCddl {
    */
   public static String cddlSha256(LeiosPrototype prototype) {
     return switch (prototype) {
-      case W35, W36 -> CDDL_SHA256;
+      case NONE, W35, W36 -> CDDL_SHA256;
       case W41 -> W41_CDDL_SHA256;
+      case W42 -> unsupported(prototype);
     };
   }
 
   /** The pinned golden-transaction sha-256 of {@code prototype}. */
   public static String goldenTxSha256(LeiosPrototype prototype) {
     return switch (prototype) {
-      case W35, W36 -> GOLDEN_TX_SHA256;
+      case NONE, W35, W36 -> GOLDEN_TX_SHA256;
       case W41 -> W41_GOLDEN_TX_SHA256;
+      case W42 -> unsupported(prototype);
     };
+  }
+
+  /**
+   * W42 has no vendored pin. Boot refuses to arm it; a caller that asks for its CDDL must not be
+   * handed the w36 or w41 file.
+   */
+  private static String unsupported(LeiosPrototype prototype) {
+    throw new IllegalStateException(
+        "the Leios prototype generation "
+            + prototype
+            + " is recognised, not yet supported: it has no vendored CDDL pin");
   }
 
   /**

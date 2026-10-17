@@ -71,7 +71,7 @@ final class Lf4aW41GenesisBootHarnessTest {
     String[] args = args(true, "synthetic-dijkstra-genesis-w41.json");
     Exception e = assertThrows(Exception.class, () -> BootConfigStage.resolve(args));
     assertRecognisedNotYetSupported(e);
-    assertSame(LeiosPrototype.W35, LeiosPrototype.active(), "a refused boot arms no generation");
+    assertSame(LeiosPrototype.NONE, LeiosPrototype.active(), "a refused boot arms no generation");
     assertSame(TxLevelProjection.CONWAY, TxLevelProjection.active());
   }
 
@@ -89,7 +89,7 @@ final class Lf4aW41GenesisBootHarnessTest {
   void withoutLeiosAW41GenesisIsNotRead() throws Exception {
     BootConfigStage.BootConfig cfg =
         BootConfigStage.resolve(args(false, "synthetic-dijkstra-genesis-w41.json"));
-    assertSame(LeiosPrototype.W35, LeiosPrototype.active());
+    assertSame(LeiosPrototype.NONE, LeiosPrototype.active());
     assertNull(cfg.refScriptCapSchedule(), "nothing of the dijkstra-genesis is taken");
   }
 

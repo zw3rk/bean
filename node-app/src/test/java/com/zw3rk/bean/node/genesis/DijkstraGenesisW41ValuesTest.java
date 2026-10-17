@@ -61,7 +61,7 @@ final class DijkstraGenesisW41ValuesTest {
   @Test
   void readsTheProtoDevnetValues() throws IOException {
     DijkstraGenesis g = DijkstraGenesis.parse(w41());
-    assertEquals(LeiosPrototype.W41, g.prototype());
+    assertEquals(LeiosPrototype.W42, g.prototype());
     DijkstraGenesis.W41GenesisParams p = g.w41().orElseThrow();
     assertEquals(0, p.perasMinCandidateBlockAge());
     assertEquals(Ratio.ONE, p.perasHealingFactor());

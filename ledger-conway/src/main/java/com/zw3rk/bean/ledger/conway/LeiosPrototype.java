@@ -79,15 +79,29 @@ import java.util.concurrent.atomic.AtomicReference;
  * as the oldest one — the trap the rc-2026w41 delta names first ({@code reports/leios-w41-delta.md}
  * §6.3). A later generation whose own revision changes such a rule changes that site when it is
  * implemented; the delta lists the rules each generation changed.
+ *
+ * <p>{@link #NONE} is declared first and is not a generation. A mainnet, preview or preprod node
+ * without {@code --leios} answers it from {@link #active()}, so {@code atLeast(W36)} and {@code
+ * atLeast(W42)} stay false. It is never a stand-in for {@link #W36}.
  */
 public enum LeiosPrototype {
 
   /**
-   * {@code prototype-2026w35} — the generation deployed on magic-164 today. 4-element {@code
-   * block_body} with a leading {@code invalid_transactions} set, 99 %-stake-coverage committee
-   * cutoff, proof-of-possession under the <em>signing</em> ciphersuite DST, no top-level {@code
+   * No Leios generation. The answer {@link #active()} gives when the boot sequence has not armed
+   * one: a public network without {@code --leios}, and any tool that never arms. Ordered below
+   * every prototype, so {@code NONE.atLeast(W36)} and {@code NONE.atLeast(W42)} are false. Conway
+   * rules (exact-drain withdrawals, the pre-w41 apply-tx envelope) are the {@code !atLeast(W36)} /
+   * {@code !atLeast(W41)} arms, which this state takes.
+   */
+  NONE,
+
+  /**
+   * {@code prototype-2026w35} — the four-ref-script Leios document. 4-element {@code block_body}
+   * with a leading {@code invalid_transactions} set, 99 %-stake-coverage committee cutoff,
+   * proof-of-possession under the <em>signing</em> ciphersuite DST, no top-level {@code
    * required_top_level_guards} / {@code starting_account_balance_intervals}, {@code
-   * account_balance_intervals} keyed by {@code credential}.
+   * account_balance_intervals} keyed by {@code credential}. Not the public-network fallback: that
+   * is {@link #NONE}.
    */
   W35,
 
@@ -108,22 +122,35 @@ public enum LeiosPrototype {
    * protocol parameters and several ledger rules ({@code reports/leios-w41-delta.md} §2-5).
    *
    * <p><b>Recognised, not yet supported.</b> {@link #arm(LeiosPrototype)} refuses it, so a node
-   * whose genesis or override names w41 stops at boot instead of running the w36 wire against a w41
-   * network. The refusal goes when the w41 rules are implemented (the delta's batch 9).
+   * whose override names w41 stops at boot instead of running the w36 wire against a w41 network.
+   * The refusal goes when the w41 rules are implemented (the delta's batch 9). A 24-key genesis is
+   * {@link #W42}, not this constant.
    */
-  W41;
+  W41,
+
+  /**
+   * The 24-key Leios document: the w36 shape plus the eight rc-2026w41 parameters ({@code peras*}
+   * and {@code refInputsCost*}). {@link #forDijkstraGenesis(boolean, boolean)} returns it when both
+   * groups are present.
+   *
+   * <p><b>Recognised, not yet supported.</b> {@link #arm(LeiosPrototype)} refuses it, so a 24-key
+   * boot stops here and does not run w36 or w41 rules. Ordered after {@link #W41}, so {@code
+   * atLeast(W42)} is false for {@link #NONE}, {@link #W35}, {@link #W36} and {@link #W41}.
+   */
+  W42;
 
   /**
    * The generations {@link #arm(LeiosPrototype)} refuses: recognised (a genesis or override naming
    * one is read correctly) but not implemented. Emptied as each is implemented.
    */
   private static final java.util.Set<LeiosPrototype> RECOGNISED_NOT_SUPPORTED =
-      java.util.EnumSet.of(W41);
+      java.util.EnumSet.of(W41, W42);
 
   /**
    * Whether this generation is {@code other} or a later one: {@code W36.atLeast(W36)} and every
-   * later respin generation hold, {@code W35.atLeast(W36)} does not. The comparison follows the
-   * declaration order, which is the release order (see the class doc).
+   * later respin generation hold, {@code W35.atLeast(W36)} and {@code NONE.atLeast(W36)} do not,
+   * and {@code NONE.atLeast(W42)} does not. The comparison follows the declaration order (see the
+   * class doc).
    */
   public boolean atLeast(LeiosPrototype other) {
     return compareTo(java.util.Objects.requireNonNull(other, "other")) >= 0;
@@ -142,15 +169,16 @@ public enum LeiosPrototype {
 
   /**
    * The generation this process speaks: the {@linkplain #arm(LeiosPrototype) armed} value if the
-   * boot sequence has run, else the {@link #PROPERTY} override, else {@link #W35} — today's
-   * deployed network, so a tool or test that never arms behaves exactly as it does now.
+   * boot sequence has run, else the {@link #PROPERTY} override, else {@link #NONE}. A node without
+   * {@code --leios} does not arm, so readers see {@link #NONE} and both {@code atLeast(W36)} and
+   * {@code atLeast(W42)} are false. {@link #W35} is not this fallback.
    */
   public static LeiosPrototype active() {
     LeiosPrototype armed = ARMED.get();
     if (armed != null) {
       return armed;
     }
-    LeiosPrototype override = resolveOverride(System.getProperty(PROPERTY)).orElse(W35);
+    LeiosPrototype override = resolveOverride(System.getProperty(PROPERTY)).orElse(NONE);
     refuseIfNotSupported(override);
     return override;
   }
@@ -158,7 +186,8 @@ public enum LeiosPrototype {
   /**
    * Arm the generation for this process. Idempotent for the same value; a conflicting re-arm throws
    * rather than silently re-pointing a running node at a different wire. A generation this build
-   * recognises but does not implement ({@link #W41}) is refused before anything is armed.
+   * recognises but does not implement ({@link #W41}, {@link #W42}) is refused before anything is
+   * armed.
    */
   public static void arm(LeiosPrototype prototype) {
     if (prototype == null) {
@@ -182,10 +211,10 @@ public enum LeiosPrototype {
       throw new IllegalStateException(
           "the Leios prototype generation "
               + prototype
-              + " (rc-2026w41) is recognised, not yet supported by this build: its Leios"
+              + " is recognised, not yet supported by this build: its Leios"
               + " mini-protocol tags, header checks, protocol parameters and ledger rules are not"
-              + " implemented, and running the w36 rules on a w41 network would fork off it."
-              + " Refusing to start");
+              + " implemented, and running an earlier generation's rules on that network would"
+              + " fork off it. Refusing to start");
     }
   }
 
@@ -208,9 +237,11 @@ public enum LeiosPrototype {
 
   /**
    * The generation a {@code dijkstra-genesis.json} declares, given whether it carries the nine
-   * Leios parameters and whether it carries the eight w41 parameters: neither ⇒ {@link #W35}, the
-   * nine alone ⇒ {@link #W36}, both ⇒ {@link #W41}. The eight without the nine is neither
-   * generation's document (w41 requires both groups) and throws.
+   * Leios parameters and whether it carries the eight w41 parameters: neither ⇒ {@link #W35} (the
+   * four-ref-script document, not {@link #NONE}), the nine alone ⇒ {@link #W36}, both ⇒ {@link
+   * #W42}. The eight without the nine is no generation's document and throws. A 15-key synthetic
+   * w36 file has the nine and not the eight, so it stays {@link #W36}; {@code maxPledgeLeverage} is
+   * not a sentinel.
    */
   public static LeiosPrototype forDijkstraGenesis(
       boolean hasLeiosCommitteeSize, boolean hasW41Parameters) {
@@ -219,7 +250,7 @@ public enum LeiosPrototype {
           "a dijkstra-genesis with the rc-2026w41 parameters but without the Leios parameters"
               + " declares no generation: rc-2026w41 requires both");
     }
-    return hasW41Parameters ? W41 : hasLeiosCommitteeSize ? W36 : W35;
+    return hasW41Parameters ? W42 : hasLeiosCommitteeSize ? W36 : W35;
   }
 
   /**

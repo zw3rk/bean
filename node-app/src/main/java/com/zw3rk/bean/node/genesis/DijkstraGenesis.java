@@ -284,7 +284,7 @@ public record DijkstraGenesis(
   /**
    * The generation a {@code dijkstra-genesis.json} document <em>positively</em> declares, or empty
    * when it names none this reader knows. Unlike {@link #prototype()}, which reads "no Leios keys"
-   * as w35, this demands evidence either way: the nine Leios keys declare w36 (w41 with the eight
+   * as w35, this demands evidence either way: the nine Leios keys declare w36 (W42 with the eight
    * w41 keys), and the w35 document (upstream's four ref-script parameters) declares w35. A
    * document with neither is not a w35 genesis, and a caller that must not guess — the tag-19
    * registration tool — refuses it.
