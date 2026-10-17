@@ -1190,10 +1190,13 @@ public final class ProducerService {
                 long nextKesCheck = 0;
                 java.util.Map<String, Integer> kesWarnedPeriod = new java.util.HashMap<>();
                 while (running.getAsBoolean()) {
+                  long slot = Long.MIN_VALUE;
+                  boolean produceAttempted = false;
                   try {
                     Instant now = Instant.now();
                     Clock clock = Clock.fixed(now, ZoneOffset.UTC);
-                    long slot = slotClock.currentSlot(clock);
+                    slot = slotClock.currentSlot(clock);
+                    final long currentSlot = slot;
                     // #104 LOOP-LEVEL leap detection (ONCE for all pools): the shared thread drives
                     // every pool, so the warning belongs here, not per pool. A leap means the loop
                     // stalled past a boundary and consumed slot(s) un-evaluated — possibly an
@@ -1253,6 +1256,7 @@ public final class ProducerService {
                         scheduleProvider == null
                             ? Optional.empty()
                             : scheduleProvider.leadersAt(slot);
+                    produceAttempted = true;
                     List<PoolForge> outcomes =
                         scheduled.isPresent()
                             ? produceScheduledForLocalSlot(pools, scheduled.get(), clock, mayForge)
@@ -1269,22 +1273,22 @@ public final class ProducerService {
                     // never the remaining pools' rows or the pass's boundary sleep. The forge
                     // itself is already safe: the block was appended + announced inside produce().
                     emitOutcomesIsolated(
-                        slot,
+                        currentSlot,
                         outcomes,
                         pf -> {
                           // bean.forge.* (live-perf D9): a per-slot, per-pool leadership outcome
                           // (the same one event each pool's own thread used to emit), and the forge
                           // metrics when led.
-                          emitLeadership(slot, pf);
+                          emitLeadership(currentSlot, pf);
                           String tsIso = now.toString();
                           // #165 (FT2): off the forge thread — the synchronized led-slot disk write
                           // no longer runs before total_ms is sampled (routed through the shared
                           // drain).
-                          submitLedSlotRow(telemetry, ledSlotCsv, network, slot, pf, tsIso);
+                          submitLedSlotRow(telemetry, ledSlotCsv, network, currentSlot, pf, tsIso);
                           if (adoptionLedger != null) {
                             adoptionLedger.onLedSlot(
                                 network,
-                                slot,
+                                currentSlot,
                                 pf.pool().poolId(),
                                 pf.reason(),
                                 pf.eligibleLed(),
@@ -1339,9 +1343,30 @@ public final class ProducerService {
                     Thread.currentThread().interrupt();
                     return;
                   } catch (RuntimeException e) {
-                    // Never let one slot's failure kill the producer loop.
+                    // Never let one slot's failure kill the producer loop. If the failure happened
+                    // before produceAttempted (e.g. warmPools / scheduleProvider), back off up to
+                    // 50 ms so the slot can still be retried; once produceAttempted is true, sleep
+                    // to the next slot boundary so the slot is never double-forged (IF-FORGE-1).
                     LOG.log(
                         System.Logger.Level.WARNING, "block producer: slot skipped on error: " + e);
+                    try {
+                      long toBoundaryMs =
+                          slot >= 0
+                              ? Math.max(
+                                  1L,
+                                  Duration.between(Instant.now(), slotClock.startOf(slot + 1))
+                                      .toMillis())
+                              : Math.max(1L, slotClock.slotLength().toMillis());
+                      long backoffMs =
+                          produceAttempted
+                              ? toBoundaryMs
+                              : Math.max(1L, Math.min(50L, toBoundaryMs));
+                      Thread.sleep(backoffMs);
+                    } catch (InterruptedException ie) {
+                      Thread.currentThread().interrupt();
+                      break;
+                    } catch (RuntimeException ignored) {
+                    }
                   }
                 }
               } finally {

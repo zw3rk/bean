@@ -435,4 +435,52 @@ final class ProducerServiceTest {
     assertEquals(
         before, led.kesEvolutions(), "the forge after a warm evolves nothing (kes_evolve ~0)");
   }
+
+  @Test
+  void runConsolidatedBacksOffWhenCollaboratorThrowsRuntimeException(@TempDir Path dir)
+      throws InterruptedException {
+    AtomicInteger calls = new AtomicInteger();
+    java.util.concurrent.atomic.AtomicBoolean running =
+        new java.util.concurrent.atomic.AtomicBoolean(true);
+    com.zw3rk.bean.consensus.SlotClock slotClock =
+        new com.zw3rk.bean.consensus.SlotClock(Instant.now(), java.time.Duration.ofSeconds(1));
+    java.util.function.BooleanSupplier throwingMayForge =
+        () -> {
+          if (calls.incrementAndGet() >= 50) {
+            running.set(false);
+          }
+          throw new IllegalStateException("simulated transient collaborator failure");
+        };
+
+    Thread producerThread =
+        ProducerService.runConsolidated(
+            List.of(),
+            "preview",
+            slotClock,
+            throwingMayForge,
+            null,
+            false,
+            0L,
+            new com.zw3rk.bean.node.LatencyStats(),
+            dir.resolve("forge-metrics.csv"),
+            10,
+            com.zw3rk.bean.ledger.conway.ConwayProtocolParams.MAX_BLOCK_BODY_SIZE,
+            null,
+            running::get,
+            null);
+    try {
+      Thread.sleep(100);
+    } finally {
+      running.set(false);
+      producerThread.interrupt();
+      producerThread.join(2_000);
+    }
+
+    assertTrue(
+        calls.get() <= 3,
+        "runConsolidated must sleep after a RuntimeException instead of hot-spinning in the same"
+            + " slot; saw "
+            + calls.get()
+            + " iterations in 100ms");
+  }
 }
