@@ -56,7 +56,19 @@ public record ByronBlock(
 
   /** The absolute slot of this block, given the network's Byron slots-per-epoch (10k; 21600). */
   public long absoluteSlot(long byronSlotsPerEpoch) {
-    return epoch * byronSlotsPerEpoch + (ebb ? 0 : slotInEpoch);
+    if (byronSlotsPerEpoch <= 0) {
+      throw new IllegalArgumentException(
+          "byronSlotsPerEpoch must be positive, was " + byronSlotsPerEpoch);
+    }
+    if (epoch < 0) {
+      throw new IllegalArgumentException(
+          "Byron epoch must be non-negative, was " + Long.toUnsignedString(epoch));
+    }
+    if (!ebb && slotInEpoch < 0) {
+      throw new IllegalArgumentException(
+          "Byron slotInEpoch must be non-negative, was " + Long.toUnsignedString(slotInEpoch));
+    }
+    return Math.addExact(Math.multiplyExact(epoch, byronSlotsPerEpoch), ebb ? 0L : slotInEpoch);
   }
 
   /**
@@ -78,8 +90,16 @@ public record ByronBlock(
       throw new IllegalArgumentException("Byron block tag must be 0 (EBB) or 1 (main), was " + tag);
     }
     byte[] inner = CborSegments.bytes(r.readRawItem()); // [header, body, extra]
+    if (r.hasRemaining()) {
+      throw new IllegalArgumentException("Byron block has trailing bytes after [tag, block]");
+    }
     CborReader ir = new CborReader(MemorySegment.ofArray(inner));
-    ir.readArrayHeader();
+    long innerLen = ir.readArrayHeader();
+    if (innerLen != 3) {
+      throw new IllegalArgumentException(
+          "Byron block inner envelope must be a 3-element array [header, body, extra], was "
+              + innerLen);
+    }
     byte[] header = CborSegments.bytes(ir.readRawItem());
 
     // header = [protocolMagic, prevBlock, bodyProof, consensusData, extraData]
@@ -89,6 +109,9 @@ public record ByronBlock(
     }
     long protocolMagic = hr.readUInt();
     byte[] prevHash = CborSegments.bytes(hr.readByteString());
+    if (prevHash.length != 32) {
+      throw new IllegalArgumentException("Byron prevHash must be 32 bytes, was " + prevHash.length);
+    }
     hr.skipValue(); // bodyProof (main: [txProof, sscProof, dlgProof, updProof]; EBB: a hash)
 
     long epoch;
@@ -96,17 +119,40 @@ public record ByronBlock(
     Optional<byte[]> issuer;
     if (ebb) {
       // consensusData = [epoch, difficulty]
-      hr.readArrayHeader();
+      if (hr.readArrayHeader() != 2) {
+        throw new IllegalArgumentException("Byron EBB consensusData is a 2-field array");
+      }
       epoch = hr.readUInt();
+      if (epoch < 0) {
+        throw new IllegalArgumentException(
+            "Byron EBB epoch out of range: " + Long.toUnsignedString(epoch));
+      }
       slotInEpoch = -1;
       issuer = Optional.empty();
     } else {
       // consensusData = [[epoch, slot], issuerPubkey, difficulty, blocksig]
-      hr.readArrayHeader();
-      hr.readArrayHeader(); // slotid = [epoch, slot]
+      if (hr.readArrayHeader() != 4) {
+        throw new IllegalArgumentException("Byron main consensusData is a 4-field array");
+      }
+      if (hr.readArrayHeader() != 2) { // slotid = [epoch, slot]
+        throw new IllegalArgumentException("Byron slotid is a 2-field array [epoch, slot]");
+      }
       epoch = hr.readUInt();
+      if (epoch < 0) {
+        throw new IllegalArgumentException(
+            "Byron main block epoch out of range: " + Long.toUnsignedString(epoch));
+      }
       slotInEpoch = hr.readUInt();
-      issuer = Optional.of(CborSegments.bytes(hr.readByteString()));
+      if (slotInEpoch < 0) {
+        throw new IllegalArgumentException(
+            "Byron main block slotInEpoch out of range: " + Long.toUnsignedString(slotInEpoch));
+      }
+      byte[] issuerBytes = CborSegments.bytes(hr.readByteString());
+      if (issuerBytes.length != 64) {
+        throw new IllegalArgumentException(
+            "Byron main block issuerPubkey must be 64 bytes, was " + issuerBytes.length);
+      }
+      issuer = Optional.of(issuerBytes);
     }
 
     return new ByronBlock(
