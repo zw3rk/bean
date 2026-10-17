@@ -730,8 +730,11 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * the armed generation already did.
    */
   public RelayServer leiosRelay(LeiosServable store, WireGeneration wire) {
-    this.leiosStore = store;
+    // The wire is published first. A connection that observes the new store then observes this
+    // wire: the two volatile writes are ordered, so it cannot serve the new store on the old
+    // generation's tags.
     this.leiosWire = java.util.Objects.requireNonNull(wire, "wire");
+    this.leiosStore = store;
     return this;
   }
 

@@ -577,7 +577,8 @@ public final class LeiosEbFollower {
                     store,
                     replyTimeoutNanos,
                     connection -> {},
-                    wire),
+                    wire,
+                    maxEbTxsSizeAt),
             attemptObserver);
     // In-window rungs RACE (2026-09-03): the vote window fits only three rungs, so asking one
     // source per rung asked 3 of 12 and lost 12.3% of votable RBs to a fully-exhausted ladder.
@@ -597,7 +598,8 @@ public final class LeiosEbFollower {
                         store,
                         replyTimeoutNanos,
                         connection,
-                        wire),
+                        wire,
+                        maxEbTxsSizeAt),
                 attemptObserver,
                 raceWidth,
                 // Offer terms lead the wave when the book is armed; null/empty = today's wave.
@@ -640,7 +642,8 @@ public final class LeiosEbFollower {
                         store,
                         replyTimeoutNanos,
                         connection -> {},
-                        wire)
+                        wire,
+                        maxEbTxsSizeAt)
                     .held());
         // A closure offer becomes an immediate dial at the peer that volunteered it. The listener
         // is set HERE, on the one thread that owns a puller, so an intake link that starts earlier
@@ -728,6 +731,13 @@ public final class LeiosEbFollower {
               // Bind hop=recv to THIS connection. Once per dial, never per vote; unarmed it
               // rebinds to LeiosVoteTrace.Hop.OFF itself and allocates nothing.
               LeiosVoteTrace.Hop connectionHop = voteHop.on(mux.peerLabel());
+              // One offer discipline for the whole connection. A fresh Receiver per 256-item
+              // batch forgets the announcement that arrived at the end of the previous batch,
+              // and the next batch's closure offer is ExnLeiosClosureOfferWithoutAnnouncement
+              // (upstream keeps lnpsAnnouncements for the connection; 5cc95f4c
+              // LeiosDemoLogic.hs:2225,2261).
+              LeiosOfferDiscipline.Receiver connectionOffers =
+                  new LeiosOfferDiscipline.Receiver(LeiosOfferDiscipline.ORIGIN);
               // The half-quiet-upstream watchdog (see NOTIFY_INACTIVITY_MILLIS): closing the mux
               // is the ONLY way out of receiveItem's untimed wait; the close surfaces there as a
               // MuxException, which the outer catch turns into backoff + reconnect (+ rotation).
@@ -785,7 +795,8 @@ public final class LeiosEbFollower {
                       activity,
                       offerGraph.voteGate(),
                       connectionHop,
-                      wire);
+                      wire,
+                      connectionOffers);
                 } else {
                   followInto(
                       notify,
@@ -798,7 +809,7 @@ public final class LeiosEbFollower {
                       offerGraph.voteGate(),
                       connectionHop,
                       wire,
-                      new LeiosOfferDiscipline.Receiver(LeiosOfferDiscipline.ORIGIN),
+                      connectionOffers,
                       maxEbTxsSizeAt);
                 }
               }
@@ -1198,7 +1209,7 @@ public final class LeiosEbFollower {
         host, port, magic, point, store, replyTimeoutNanos, connection, WireGeneration.W36);
   }
 
-  /** As above, speaking {@code wire}'s LeiosFetch table. */
+  /** As above, speaking {@code wire}'s LeiosFetch table. No closure bound: W36 stores the body. */
   static ClosureFetchOutcome fetchClosureOutcome(
       String host,
       int port,
@@ -1208,6 +1219,46 @@ public final class LeiosEbFollower {
       long replyTimeoutNanos,
       java.util.function.Consumer<AutoCloseable> connection,
       WireGeneration wire) {
+    return fetchClosureOutcome(
+        host, port, magic, point, store, replyTimeoutNanos, connection, wire, null);
+  }
+
+  /**
+   * As above, and under a generation past W36 holding the served body to {@link #checkW41Body}
+   * against {@code maxEbTxsSizeAt}. A null bound on that generation fetches nothing: the same rule
+   * as the standing link. W36 ignores the bound and stores the body as it always has.
+   */
+  public static ClosureFetchOutcome fetchClosureOutcome(
+      String host,
+      int port,
+      long magic,
+      DemoPoint point,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      WireGeneration wire,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt) {
+    return fetchClosureOutcome(
+        host,
+        port,
+        magic,
+        point,
+        store,
+        replyTimeoutNanos,
+        connection -> {},
+        java.util.Objects.requireNonNull(wire, "wire"),
+        maxEbTxsSizeAt);
+  }
+
+  static ClosureFetchOutcome fetchClosureOutcome(
+      String host,
+      int port,
+      long magic,
+      DemoPoint point,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      java.util.function.Consumer<AutoCloseable> connection,
+      WireGeneration wire,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt) {
     if (store.hasTxs(point)) {
       return ClosureFetchOutcome.ALREADY_HELD; // already complete — never re-fetch
     }
@@ -1273,6 +1324,15 @@ public final class LeiosEbFollower {
                     + ":"
                     + port);
         return ClosureFetchOutcome.EB_MISMATCH; // corrupt/mispaired — the caller decides
+      }
+      if (wire.atLeast(WireGeneration.W41)) {
+        if (maxEbTxsSizeAt == null) {
+          skipWithoutClosureBound(point);
+          return ClosureFetchOutcome.CLOSURE_INCOMPLETE;
+        }
+        // A dial states no offer size. The closure bound is the check upstream makes on every
+        // received body (840e789b LeiosDemoLogic.hs:901-913,1171-1172).
+        checkW41Body(point, eb, NO_OFFERED_SIZE, maxEbTxsSizeAt.applyAsLong(point.slot()), store);
       }
       if (store.block(point).isEmpty()) {
         store.putEb(point, eb);
@@ -1727,12 +1787,12 @@ public final class LeiosEbFollower {
    * As above, reading {@code notify} on {@code wire}'s LeiosNotify ({@link
    * LeiosNotifyConsumer#reply}): under {@link WireGeneration#W41} a {@code MsgDone} without our
    * {@code MsgQuit}, or a {@code MsgCanceled} before it, throws. {@code puller} is nullable here
-   * (null ⇒ the legacy inline pull). Only the LeiosNotify half takes the generation: the LeiosFetch
-   * requests on {@code fetch} stay on the W36 table until the follower's fetch path is threaded.
-   * The W41 offer rules see only this call; a caller that follows one connection over several calls
-   * passes that connection's {@link LeiosOfferDiscipline.Receiver} to the overload below. Under W41
-   * no closure bound is known here, so no EB body is fetched ({@link #skipWithoutClosureBound});
-   * the overload that takes {@code maxEbTxsSizeAt} fetches.
+   * (null ⇒ the legacy inline pull). LeiosFetch requests on {@code fetch} use {@code wire}'s table.
+   * This overload builds a fresh {@link LeiosOfferDiscipline.Receiver}. A caller that follows one
+   * connection over several batches passes that connection's receiver to the overload below, so an
+   * announcement in one batch still covers an offer in the next. Under W41 no closure bound is
+   * known here, so no EB body is fetched ({@link #skipWithoutClosureBound}); the overload that
+   * takes {@code maxEbTxsSizeAt} fetches.
    */
   static Stats followInto(
       MuxChannel notify,

@@ -83,8 +83,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * preimage and tallied. At τ=3/4 of committee weight the tally assembles the real {@code
  * [signers_bitfield, 48B aggregate]} {@code LeiosCert}, which {@link #certifyFor} hands the forge
  * under the one-shot rule (parent announced ∧ gap > {@link LeiosParams#minCertificationGap()} ∧
- * closure held ∧ cert assembled). Under {@link WireGeneration#W42} the gap test is {@code >=} and
- * the certifying slot must fall in the announcing parent's epoch.
+ * closure held ∧ cert assembled). When {@link LeiosPrototype#active()} is at least {@link
+ * LeiosPrototype#W42} the gap test is {@code >=} and the certifying slot must fall in the
+ * announcing parent's epoch. That follows the armed generation, not the demo wire.
  *
  * <p><b>Concurrency.</b> The follow/adoption virtual threads call {@link #sink()} callbacks, {@link
  * #onRbAnnouncement} and {@link #onDemoVotes}; the vote pulse calls {@link #onVoteTick}; the forge
@@ -107,8 +108,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * plain RB. That is the fail-closed direction, it costs at most one certification opportunity, and
  * in practice it cannot even arise: the vote window is {@code [announce+3, announce+7]} while
  * certification needs {@code gap > }{@link LeiosParams#minCertificationGap()} ({@code 10} under
- * prototype-2026w35, governed from prototype-2026w36; {@code >=} under {@link WireGeneration#W42}),
- * so the vote window still closes before the first slot that could carry its certificate.
+ * prototype-2026w35, governed from prototype-2026w36; {@code >=} when W42 is armed), so the vote
+ * window still closes before the first slot that could carry its certificate.
  *
  * <p>The <b>committee-generation lifecycle</b> is what the rest of it turns on, and it has exactly
  * one rule: every mutable field of an {@link RbContext} — its tally, its ready certificate and its
@@ -355,10 +356,10 @@ public final class LeiosProducerService {
   /**
    * The LeiosNotify generation the demo wire speaks ({@link #setDemoWireGeneration}). Under {@link
    * WireGeneration#W41} this producer publishes its own announcing headers into {@link #demoStore}
-   * ({@link #announceForgedBlock}), which a W41 subscriber must see before any offer, and forges
-   * each EB within the reference capacity of {@code maxEndorserBlockReferencesSize} ({@link
-   * #announceOverflow}). W36 by default: the store then gets no announcement and the forge reads no
-   * reference bound, as before.
+   * ({@link #announceForgedBlock}), which a W41 subscriber must see before any offer. The EB
+   * reference cap follows {@link #forgeGeneration()}: the demo wire, or {@link WireGeneration#W42}
+   * when that generation is armed and the demo wire is behind it. W36 by default, and unarmed: the
+   * store then gets no announcement and the forge reads no reference bound, as before.
    */
   private volatile WireGeneration demoWire = WireGeneration.W36;
 
@@ -2085,6 +2086,26 @@ public final class LeiosProducerService {
   }
 
   /**
+   * The generation {@link #prepareOverflow} forges under. The demo responders keep {@link
+   * #demoWire}. A CIP-wire producer does not speak the demo tags, but with {@link
+   * LeiosPrototype#W42} armed it still forges inside {@code maxEndorserBlockReferencesSize}: w42
+   * refuses a larger EB ({@code LeiosEbTooBig}, ouroboros-consensus {@code 840e789b}, {@code
+   * PolyPraos.hs:700-711}).
+   */
+  private WireGeneration forgeGeneration() {
+    WireGeneration armed =
+        LeiosPrototype.active().atLeast(LeiosPrototype.W42)
+            ? WireGeneration.W42
+            : WireGeneration.W36;
+    return demoWire.atLeast(armed) ? demoWire : armed;
+  }
+
+  /** W42 certification ({@code gap >= min}, no cross-epoch cert) follows the armed generation. */
+  private boolean w42CertRules() {
+    return LeiosPrototype.active().atLeast(LeiosPrototype.W42);
+  }
+
+  /**
    * rc-2026w41: publish the announcing header of a block this node just forged into the demo store,
    * so every W41 subscriber is sent the announcement, then the offers of this EB, which {@link
    * #prepareOverflow} deposited before the header existed. Upstream's forge does the same in that
@@ -3094,7 +3115,7 @@ public final class LeiosProducerService {
             overflow,
             inForce.reservationExpirySlot(slot),
             inForce.sizeEbTx(),
-            demoWire,
+            forgeGeneration(),
             inForce.sizeEb());
     if (forged.isEmpty()) {
       return Optional.empty(); // relaxed mempool / every candidate over budget — no announcement
@@ -3139,9 +3160,10 @@ public final class LeiosProducerService {
    * closure is held, (d) the τ-weight cert is assembled <b>under the committee generation in
    * force</b>, and (e) that committee was derived <b>for the epoch {@code parentSlot} (the
    * announcing parent) falls in</b>, the committee a peer verifying the certificate uses; else
-   * empty (⇒ a nil cert slot, a plain RB). Under {@link WireGeneration#W42} the gap test in (b) is
-   * {@code >=}, and the certifying slot must fall in the announcing parent's epoch; a crossing is
-   * skipped as {@code cross-epoch}.
+   * empty (⇒ a nil cert slot, a plain RB). When {@link LeiosPrototype#active()} is at least {@link
+   * LeiosPrototype#W42} the gap test in (b) is {@code >=}, and the certifying slot must fall in the
+   * announcing parent's epoch; a crossing is skipped as {@code cross-epoch}. The demo wire does not
+   * select this. A CIP-wire producer with W42 armed still refuses the cross-epoch certificate.
    *
    * <p>Those two W42 forge rules are upstream's (ouroboros-consensus {@code 840e789b}): {@code
    * decideLeiosCertify} skips while {@code currentSlot - ebSlot < minGap} ({@code
@@ -3217,9 +3239,9 @@ public final class LeiosProducerService {
       // certifies an EB the network calls too fresh: the block carries a certificate its peers
       // reject and the leader slot is lost. So read it off the params this service was built with.
       long minCertificationGap = paramsAt(slot).minCertificationGap();
-      // W42 matches decideLeiosCertify (gap >= min) and refuses a certificate whose slot has
-      // crossed into the next epoch. W36 and W41 keep the one-slot-later gate.
-      boolean w42Cert = demoWire.atLeast(WireGeneration.W42);
+      // Armed W42 matches decideLeiosCertify (gap >= min) and refuses a certificate whose slot
+      // has crossed into the next epoch. W36 and an unarmed node keep the one-slot-later gate.
+      boolean w42Cert = w42CertRules();
       boolean gapOk = w42Cert ? gap >= minCertificationGap : gap > minCertificationGap;
       boolean sameEpoch = slotToEpoch.applyAsLong(slot) == slotToEpoch.applyAsLong(parentSlot);
       closure = announcer && closureHeld(ctx);

@@ -170,7 +170,7 @@ final class LeiosEbFollowerW41BodyCheckTest {
                                 ? new DemoLeiosNotify.BlockOffer(POINT, offeredSize)
                                 : new DemoLeiosNotify.BlockTxsOffer(POINT))
                             .encode(WireGeneration.W41));
-                    serveFetch(fetch, peer);
+                    serveFetch(fetch, peer, WireGeneration.W41);
                   } catch (Throwable t) {
                     peer.unexpected.add(t);
                   }
@@ -178,8 +178,14 @@ final class LeiosEbFollowerW41BodyCheckTest {
     return peer;
   }
 
-  /** Answer the body request and then every closure request until the follower stops asking. */
-  private static void serveFetch(MuxChannel fetch, Peer peer) {
+  /**
+   * Answer the body request and then every closure request until the follower stops asking.
+   *
+   * <p>{@code wire} is the table the follower speaks. A W41 {@code BlockRequest} is key 1; the W36
+   * decoder reads that key as a {@code Block} and would never answer. The W36 case stays on {@link
+   * WireGeneration#W36}.
+   */
+  private static void serveFetch(MuxChannel fetch, Peer peer, WireGeneration wire) {
     while (true) {
       byte[] item;
       try {
@@ -187,18 +193,18 @@ final class LeiosEbFollowerW41BodyCheckTest {
       } catch (MuxException quiet) {
         return; // the follower asks for nothing more
       }
-      switch (DemoLeiosFetch.decode(item)) {
+      switch (DemoLeiosFetch.decode(item, wire)) {
         case DemoLeiosFetch.BlockRequest r -> {
           peer.fetchRequests.add("block");
           assertEquals(POINT, r.point());
-          fetch.send(EB.encode());
+          fetch.send(EB.encode(wire));
         }
         case DemoLeiosFetch.BlockTxsRequest r -> {
           peer.fetchRequests.add("txs");
           assertEquals(POINT, r.point());
           List<Integer> idx = DemoLeiosFetch.selectedIndices(r.bitmaps());
           List<byte[]> txs = idx.stream().map(i -> i == 0 ? TX_A : TX_B).toList();
-          fetch.send(new DemoLeiosFetch.BlockTxs(POINT, r.bitmaps(), txs).encode());
+          fetch.send(new DemoLeiosFetch.BlockTxs(POINT, r.bitmaps(), txs).encode(wire));
         }
         default -> throw new AssertionError("unexpected fetch message " + HEX.formatHex(item));
       }
@@ -388,7 +394,7 @@ final class LeiosEbFollowerW41BodyCheckTest {
                       assertEquals(W36_REQUEST_NEXT, readHex(notify));
                       // The w36 offer states the closure sum, which is not the reference size.
                       notify.send(new DemoLeiosNotify.BlockOffer(POINT, CLOSURE).encode());
-                      serveFetch(fetch, peer);
+                      serveFetch(fetch, peer, WireGeneration.W36);
                     } catch (Throwable t) {
                       peer.unexpected.add(t);
                     }

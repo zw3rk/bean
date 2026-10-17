@@ -406,6 +406,8 @@ final class SnapshotBoot {
         networkId,
         scratchDir,
         null,
+        null,
+        null,
         null);
   }
 
@@ -429,7 +431,10 @@ final class SnapshotBoot {
       int networkId,
       Path scratchDir,
       GovernanceTracker governance,
-      RatifyMonitor monitor) {
+      RatifyMonitor monitor,
+      java.util.function.LongFunction<com.zw3rk.bean.consensus.leios.LeiosParams>
+          leiosParamsForEpoch,
+      com.zw3rk.bean.consensus.runtime.EpochSchedule leiosEpochs) {
     final BlockSink fold =
         FromGenesisCertStateReplay.stateFold(ledgerStateTracker, governance, monitor);
     // #193: fold EB-carried certs the RB-only replay would miss, resolved from the durable
@@ -500,14 +505,14 @@ final class SnapshotBoot {
                     com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
                         .TARGETED_REPLY_TIMEOUT_NANOS,
                     (source, point, replyTimeoutNanos) ->
-                        com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
-                            .fetchClosure(
-                                source.host(),
-                                source.port(),
-                                source.magic(),
+                        LeiosBootWiring.fetchClosureAt(
+                                source,
                                 point,
                                 bootFetchStore,
-                                replyTimeoutNanos));
+                                replyTimeoutNanos,
+                                leiosParamsForEpoch,
+                                leiosEpochs)
+                            .held());
               } catch (RuntimeException never) {
                 // ClosureFetcher contract: NEVER throws. fetchClosure already swallows
                 // connection/protocol

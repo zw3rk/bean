@@ -24,6 +24,7 @@ import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
 import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosAnnounce;
@@ -35,6 +36,8 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -42,10 +45,12 @@ import org.junit.jupiter.api.Test;
  * {@code decideLeiosCertify} at {@code NodeKernel/Forge.hs:344} and the epoch-boundary clear at
  * {@code PolyPraos.hs:584-585}).
  *
- * <p>At {@code slot == parentSlot + minCertificationGap} the producer certifies under W42 and not
- * under W41. The first slot of a new epoch never certifies under W42, and that skip is logged as
- * {@code cross-epoch}. W41 keeps {@code gap > minCertificationGap} and may certify across the
- * boundary. The devnet schedule used here is 86,400-slot epochs, so slot 86,400 is epoch 1.
+ * <p>At {@code slot == parentSlot + minCertificationGap} the producer certifies when W42 is armed
+ * and not under W41. The W42 case leaves the demo wire at W36: the rules follow {@link
+ * LeiosPrototype#active()}, so a CIP-wire producer still certifies at the equal gap and refuses the
+ * epoch boundary. The first slot of a new epoch never certifies under armed W42, and that skip is
+ * logged as {@code cross-epoch}. W41 keeps {@code gap > minCertificationGap} and may certify across
+ * the boundary. The devnet schedule used here is 86,400-slot epochs, so slot 86,400 is epoch 1.
  */
 final class LeiosProducerServiceW42CertifyTest {
 
@@ -75,6 +80,18 @@ final class LeiosProducerServiceW42CertifyTest {
   private final byte[] p0 = pool(0);
   private final byte[] p1 = pool(40);
 
+  @BeforeEach
+  void unarmed() {
+    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
+    LeiosPrototype.resetForTesting();
+  }
+
+  @AfterEach
+  void disarm() {
+    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
+    LeiosPrototype.resetForTesting();
+  }
+
   private LeiosProducerService service(WireGeneration wire) {
     List<PoolStake> dist = List.of(new PoolStake(p0, 100), new PoolStake(p1, 300));
     LeiosProducerService svc =
@@ -89,7 +106,14 @@ final class LeiosProducerServiceW42CertifyTest {
                 new LeiosProducerStore())
             .orElseThrow();
     svc.enableDemoWire();
-    svc.setDemoWireGeneration(wire);
+    if (wire == WireGeneration.W42) {
+      // CIP wire. The demo responders stay on W36. Arming is what selects the W42 rules.
+      System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
+      LeiosPrototype.arm(LeiosPrototype.W42);
+      assertEquals(WireGeneration.W36, svc.demoWireGeneration());
+    } else {
+      svc.setDemoWireGeneration(wire);
+    }
     return svc;
   }
 

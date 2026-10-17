@@ -331,6 +331,48 @@ final class LedgerStage {
       RawUtxoStore genesisUtxo,
       int networkId,
       Path scratchDir) {
+    return rebuildFromGenesis(
+        chainDb,
+        sigma,
+        govWiring,
+        blockValidatorForEnact,
+        mempoolForEnact,
+        enactedUpdatesSink,
+        ebTxStore,
+        wire,
+        target,
+        peerRoots,
+        collateralFees,
+        genesisUtxo,
+        networkId,
+        scratchDir,
+        null,
+        null);
+  }
+
+  /**
+   * As above, fetching a missing boot closure on the armed generation with {@code
+   * leiosParamsForEpoch} at {@code leiosEpochs}. A null schedule is the W36 fetch the shorter
+   * overload has always made.
+   */
+  static RatifyMonitor rebuildFromGenesis(
+      ChainDb chainDb,
+      LedgerStateTracker sigma,
+      GovernanceWiring govWiring,
+      BlockValidator blockValidatorForEnact,
+      Mempool mempoolForEnact,
+      java.util.function.BiConsumer<Long, List<byte[]>> enactedUpdatesSink,
+      EbTxStore ebTxStore,
+      NodeConfig.LeiosWire wire,
+      NetworkTarget target,
+      List<String> peerRoots,
+      CollateralFeeStore collateralFees,
+      RawUtxoStore genesisUtxo,
+      int networkId,
+      Path scratchDir,
+      java.util.function.LongFunction<com.zw3rk.bean.consensus.leios.LeiosParams>
+          leiosParamsForEpoch,
+      EpochSchedule leiosEpochs) {
     GovernanceTracker governance = govWiring.governanceTracker();
     RatifyMonitor monitor = null;
     if (governance != null) {
@@ -360,7 +402,9 @@ final class LedgerStage {
         networkId,
         scratchDir,
         governance,
-        monitor);
+        monitor,
+        leiosParamsForEpoch,
+        leiosEpochs);
     return monitor;
   }
 
@@ -641,7 +685,9 @@ final class LedgerStage {
               bootStorage.collateralFees(),
               bootStorage.rawUtxo(),
               networkId,
-              dbDir.resolve("collateral-fee-backfill.tmp"));
+              dbDir.resolve("collateral-fee-backfill.tmp"),
+              bootConfig.leiosParamsForEpoch(),
+              FullNodeMain.followEpochSchedule(true, shelleyGenesis, network));
       FromGenesisCertStateReplay.setReplayCertObserver(null);
       ratifyMonitorArmed = true;
     }

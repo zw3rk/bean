@@ -132,17 +132,19 @@ public final class InboundN2nListener {
   }
 
   /**
-   * A caller-supplied, per-connection raw Leios-vote notification source — the owner-neutral
-   * mirror of {@code LeiosServable.notificationSource()} (PLAN-RELAY-leios-carriage.md §2.3/§A7).
-   * Only raw wire-encoded {@code DemoLeiosNotify} bytes cross this boundary (never the demo-wire
-   * types themselves), keeping {@link InboundN2nListener}'s public closure owner-neutral — mirrors
-   * how {@link LeiosObservationSession} re-encodes the Leios wire into copied bytes rather than
-   * exposing its internal message hierarchy. The caller (e.g. a fly relay's byte-bounded vote
-   * ring) never sees the demo-wire fetch half either: this facade only ever carries votes, so mux
-   * 19 stays the pre-existing empty hold regardless.
+   * A caller-supplied, per-connection raw Leios-vote notification source — the owner-neutral mirror
+   * of {@code LeiosServable.notificationSource()} (PLAN-RELAY-leios-carriage.md §2.3/§A7). Only raw
+   * wire-encoded {@code DemoLeiosNotify} bytes cross this boundary (never the demo-wire types
+   * themselves), keeping {@link InboundN2nListener}'s public closure owner-neutral — mirrors how
+   * {@link LeiosObservationSession} re-encodes the Leios wire into copied bytes rather than
+   * exposing its internal message hierarchy. The caller (e.g. a fly relay's byte-bounded vote ring)
+   * never sees the demo-wire fetch half either: this facade only ever carries votes, so mux 19
+   * stays the pre-existing empty hold regardless.
    */
   public interface LeiosVoteSource {
-    /** A fresh subscription for one downstream connection (mirrors {@code notificationSource()}). */
+    /**
+     * A fresh subscription for one downstream connection (mirrors {@code notificationSource()}).
+     */
     RawSource newSubscription();
 
     /** One downstream peer's raw notification stream. */
@@ -162,9 +164,9 @@ public final class InboundN2nListener {
    *     {@link LeiosVoteSource} to serve on mux 18 instead of the hard-coded empty {@link
    *     LeiosRelayStore} (mux 19 stays the empty hold either way — this facade carries no bodies).
    *     Empty preserves today's {@code experimentalLeiosHold} semantics exactly: present ⇒ serve
-   *     the caller's votes regardless of {@code experimentalLeiosHold}; empty ⇒ fall back to
-   *     {@code experimentalLeiosHold} (a fresh empty {@link LeiosRelayStore}, or no Leios
-   *     responders at all when that is also false — byte-for-byte as before this field existed).
+   *     the caller's votes regardless of {@code experimentalLeiosHold}; empty ⇒ fall back to {@code
+   *     experimentalLeiosHold} (a fresh empty {@link LeiosRelayStore}, or no Leios responders at
+   *     all when that is also false — byte-for-byte as before this field existed).
    */
   public record Settings(
       int port,
@@ -179,7 +181,8 @@ public final class InboundN2nListener {
       List<PeerDeliveryObserver.Peer> advertisedPeers,
       boolean experimentalLeiosHold,
       Optional<TransactionDelivery> transactionDelivery,
-      Optional<LeiosVoteSource> leiosVoteSource) {
+      Optional<LeiosVoteSource> leiosVoteSource,
+      com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration leiosWire) {
     public Settings {
       if (port < 0 || port > 65_535) {
         throw new IllegalArgumentException("port must be in [0,65535]");
@@ -197,6 +200,10 @@ public final class InboundN2nListener {
       advertisedPeers = List.copyOf(Objects.requireNonNull(advertisedPeers, "advertisedPeers"));
       transactionDelivery = Objects.requireNonNull(transactionDelivery, "transactionDelivery");
       leiosVoteSource = Objects.requireNonNull(leiosVoteSource, "leiosVoteSource");
+      if (leiosWire == null) {
+        leiosWire =
+            com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration.W36;
+      }
       if (advertisedPeers.size() > MAX_ADVERTISED_PEERS) {
         throw new IllegalArgumentException(
             "advertisedPeers must contain at most " + MAX_ADVERTISED_PEERS + " entries");
@@ -209,9 +216,8 @@ public final class InboundN2nListener {
 
     /**
      * Back-compat: the pre-{@code leiosVoteSource} full-arity constructor (12 components) — every
-     * existing caller (including {@code RelayService}'s own construction and this test suite)
-     * keeps compiling and behaving unchanged. Delegates with {@code leiosVoteSource =
-     * Optional.empty()}.
+     * existing caller (including {@code RelayService}'s own construction and this test suite) keeps
+     * compiling and behaving unchanged. Delegates with {@code leiosVoteSource = Optional.empty()}.
      */
     public Settings(
         int port,
@@ -239,7 +245,69 @@ public final class InboundN2nListener {
           advertisedPeers,
           experimentalLeiosHold,
           transactionDelivery,
-          Optional.empty());
+          Optional.empty(),
+          com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration.W36);
+    }
+
+    /**
+     * Back-compat: the pre-{@code leiosWire} full-arity constructor (13 components). Existing
+     * callers that pass a vote source keep compiling. The wire stays {@code W36} until {@link
+     * #withLeiosWire}.
+     */
+    public Settings(
+        int port,
+        long networkMagic,
+        int maxConnections,
+        boolean forwardedInbound,
+        boolean expectProxyHeader,
+        boolean captureTransactions,
+        boolean enforceReturnedTransactionBinding,
+        int eventBufferCapacity,
+        boolean peerSharingWilling,
+        List<PeerDeliveryObserver.Peer> advertisedPeers,
+        boolean experimentalLeiosHold,
+        Optional<TransactionDelivery> transactionDelivery,
+        Optional<LeiosVoteSource> leiosVoteSource) {
+      this(
+          port,
+          networkMagic,
+          maxConnections,
+          forwardedInbound,
+          expectProxyHeader,
+          captureTransactions,
+          enforceReturnedTransactionBinding,
+          eventBufferCapacity,
+          peerSharingWilling,
+          advertisedPeers,
+          experimentalLeiosHold,
+          transactionDelivery,
+          leiosVoteSource,
+          com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration.W36);
+    }
+
+    /**
+     * The generation the Leios responders on this listener speak. {@link
+     * com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration#W36} until a
+     * caller that knows the armed generation says otherwise. The fly relay lives outside this
+     * repository; it passes {@code w42} here once it has a 24-key genesis.
+     */
+    public Settings withLeiosWire(
+        com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration wire) {
+      return new Settings(
+          port,
+          networkMagic,
+          maxConnections,
+          forwardedInbound,
+          expectProxyHeader,
+          captureTransactions,
+          enforceReturnedTransactionBinding,
+          eventBufferCapacity,
+          peerSharingWilling,
+          advertisedPeers,
+          experimentalLeiosHold,
+          transactionDelivery,
+          leiosVoteSource,
+          wire);
     }
 
     /** Settings with peer sharing disabled. */
@@ -705,12 +773,13 @@ public final class InboundN2nListener {
       // network-protocols-internal type RelayServer already accepts) crosses back out of it.
       Optional<LeiosVoteSource> configuredVoteSource = settings.leiosVoteSource();
       if (configuredVoteSource.isPresent()) {
-        server.leiosRelay(votesOnlyServable(configuredVoteSource.get()));
+        server.leiosRelay(votesOnlyServable(configuredVoteSource.get()), settings.leiosWire());
       } else if (settings.experimentalLeiosHold()) {
         // The working demo wire remains explicitly pre-freeze. This option only preserves the
         // current protocol-legal empty hold for peers that open ids 18/19; no wire record crosses
         // the owner-neutral facade and the migration ledger keeps those rows DEFERRED.
-        server.leiosRelay(new LeiosRelayStore());
+        // leiosWire defaults to W36. A caller that has armed W42 passes it through withLeiosWire.
+        server.leiosRelay(new LeiosRelayStore(), settings.leiosWire());
       }
     }
 
@@ -890,8 +959,7 @@ public final class InboundN2nListener {
    * DemoLeiosNotifyServer#serve}'s {@code source instanceof AutoCloseable} finally-block discipline
    * (task #26) actually reaches the caller's underlying subscription.
    */
-  private static final class DecodingSource
-      implements DemoLeiosNotifyServer.Source, AutoCloseable {
+  private static final class DecodingSource implements DemoLeiosNotifyServer.Source, AutoCloseable {
     private final LeiosVoteSource.RawSource raw;
 
     private DecodingSource(LeiosVoteSource.RawSource raw) {
@@ -931,8 +999,7 @@ public final class InboundN2nListener {
       }
 
       @Override
-      public Optional<ServedHeader> nextHeader(
-          com.zw3rk.bean.network.protocols.Point cursor) {
+      public Optional<ServedHeader> nextHeader(com.zw3rk.bean.network.protocols.Point cursor) {
         return chain
             .nextHeader(fromInternal(cursor))
             .map(header -> new ServedHeader(toInternal(header.point()), header.rawCbor().clone()));

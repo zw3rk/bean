@@ -196,11 +196,6 @@ final class LeiosBootWiring {
   }
 
   /**
-   * Boot stage: the --leios-wire demo layer — the offer graph, the dedicated EB fetch, the
-   * notify-only ring intakes and the inbound serve. Extracted verbatim from {@link
-   * FullNodeMain#run}.
-   */
-  /**
    * The one {@link LeiosPrototype} → {@link WireGeneration} mapping. {@link LeiosPrototype#NONE}
    * and {@link LeiosPrototype#W36} speak {@link WireGeneration#W36}. {@link LeiosPrototype#W42}
    * speaks {@link WireGeneration#W42}, which shares the rc-2026w41 tag tables until a later batch
@@ -231,6 +226,36 @@ final class LeiosBootWiring {
     return slot -> paramsForEpoch.apply(epochs.epochOf(slot)).sizeEbTx();
   }
 
+  /**
+   * One throwaway closure fetch on the armed generation, with that generation's closure bound. The
+   * CertRB backstop sweep and the boot-replay fetcher both call this, so neither stays on the W36
+   * {@code BlockRequest} table after W42 is armed. W36 (and an unarmed node) still stores the body
+   * with no bound, which is the fetch those callers made before.
+   */
+  static com.zw3rk.bean.network.protocols.leios.demo.ClosureFetchOutcome fetchClosureAt(
+      com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource source,
+      com.zw3rk.bean.network.protocols.leios.demo.DemoPoint point,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      java.util.function.LongFunction<LeiosParams> paramsForEpoch,
+      EpochSchedule epochs) {
+    WireGeneration wire = wireOf(LeiosPrototype.active());
+    return com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.fetchClosureOutcome(
+        source.host(),
+        source.port(),
+        source.magic(),
+        point,
+        store,
+        replyTimeoutNanos,
+        wire,
+        maxEbTxBytesAt(wire, paramsForEpoch, epochs));
+  }
+
+  /**
+   * Boot stage: the --leios-wire demo layer — the offer graph, the dedicated EB fetch, the
+   * notify-only ring intakes and the inbound serve. Extracted verbatim from {@link
+   * FullNodeMain#run}.
+   */
   static void startDemoLeiosWire(
       LeiosRelayStore demoLeiosStore,
       LeiosProducerService leiosProducer,
