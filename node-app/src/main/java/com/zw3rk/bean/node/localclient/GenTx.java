@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.localclient;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.era.DijkstraIntake;
@@ -123,10 +124,16 @@ public final class GenTx {
       long elements = r.readArrayHeader();
       if (elements == 2) {
         long era = r.readUInt(); // era index
+        if (era != CONWAY_ERA_INDEX && era != DIJKSTRA_ERA_INDEX) {
+          throw new CborException("unsupported GenTx era index: " + Long.toUnsignedString(era));
+        }
         byte[] tx =
             r.peekMajorType() == 6 // CBOR-in-CBOR (tag 24) inner tx
                 ? r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE)
                 : r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // bare inner tx
+        if (r.hasRemaining()) {
+          throw new CborException("trailing bytes after GenTx envelope");
+        }
         if (era == DIJKSTRA_ERA_INDEX) {
           DijkstraIntake.admit(
               DijkstraIntake.Intake.CLIENT_TX, Era.DIJKSTRA, () -> DijkstraIntake.txOf(tx));
