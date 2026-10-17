@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.TxPartGrammar;
@@ -320,7 +321,11 @@ public final class MultiEraReplay {
   private static Object decodeOne(MemorySegment seg, byte[] byronRaw) {
     CborReader r = new CborReader(seg);
     r.readArrayHeader(); // [arm, block]
-    int arm = (int) r.readUInt();
+    long rawArm = r.readUInt();
+    if (rawArm < 0 || rawArm > 8) {
+      throw new CborException("Unsupported HFC era arm: " + Long.toUnsignedString(rawArm));
+    }
+    int arm = (int) rawArm;
     if (arm < 2) {
       return byronRaw != null
           ? byronRaw
@@ -351,6 +356,9 @@ public final class MultiEraReplay {
       } else if (i == 4) {
         invalid = item;
       }
+    }
+    if (n < 4 || bodies == null || witnessSets == null) {
+      throw new CborException("Truncated Shelley+ block: expected at least 4 elements, got " + n);
     }
     // Pass the chunk slices straight to the zero-copy ConwayTx overloads (#22 L1) — no top-level
     // byte[] copy of the bodies/witness-sets/invalid segments. (Each body is still materialised
@@ -795,7 +803,16 @@ public final class MultiEraReplay {
    * carry.
    */
   private void applyByronBlock(byte[] rawBlock) {
-    for (ByronTx tx : ByronTx.decodeBlockTxs(rawBlock)) {
+    final List<ByronTx> byronTxs;
+    try {
+      byronTxs = ByronTx.decodeBlockTxs(rawBlock);
+    } catch (CborException e) {
+      if (e.getMessage() != null && e.getMessage().startsWith("Byron TxOut coin out of ")) {
+        throw new IllegalArgumentException(e.getMessage(), e);
+      }
+      throw e;
+    }
+    for (ByronTx tx : byronTxs) {
       byronTxApplied++;
       java.math.BigInteger in = java.math.BigInteger.ZERO;
       boolean allResolved = true;
@@ -812,12 +829,20 @@ public final class MultiEraReplay {
       List<ByronTx.Output> outs = tx.outputs();
       java.math.BigInteger out = java.math.BigInteger.ZERO;
       for (int j = 0; j < outs.size(); j++) {
+        long outCoin = outs.get(j).coin();
+        if (outCoin < 0 || outCoin > ByronTx.MAX_LOVELACE) {
+          throw new IllegalArgumentException(
+              "Byron TxOut coin out of [0, "
+                  + ByronTx.MAX_LOVELACE
+                  + "] range: "
+                  + Long.toUnsignedString(outCoin));
+        }
         byte[] credential = serialScratch();
         if (credential != null) {
           OutputCredential.ofAddress(outs.get(j).address(), credential, 0);
         }
-        utxo.put(tx.txId(), j, outs.get(j).coin(), credential);
-        out = out.add(java.math.BigInteger.valueOf(outs.get(j).coin()));
+        utxo.put(tx.txId(), j, outCoin, credential);
+        out = out.add(java.math.BigInteger.valueOf(outCoin));
       }
       // C7: a Byron transaction's fee is its inputs less its outputs and is never negative
       // (FoldValueRule). Judged only when every input resolved, like the value rule.

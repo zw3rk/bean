@@ -51,6 +51,13 @@ import java.util.List;
 public record ByronTx(
     byte[] txId, List<Input> inputs, List<Output> outputs, List<ByronWitness> witnesses) {
 
+  /**
+   * Maximum lovelace value in Byron ({@code Cardano.Chain.Common.Lovelace.maxLovelaceVal =
+   * 45_000_000_000_000_000}, {@code
+   * eras/byron/ledger/impl/src/Cardano/Chain/Common/Lovelace.hs:107-112, 179-187}).
+   */
+  public static final long MAX_LOVELACE = 45_000_000_000_000_000L;
+
   /** A spent input: a previous tx's id (32 bytes when decoded from a block) and output index. */
   public record Input(byte[] txId, long index) {}
 
@@ -173,6 +180,13 @@ public record ByronTx(
           tr.readArrayHeader(); // txout = [address, coin]
           byte[] address = CborSegments.bytes(tr.readRawItem()); // verbatim Byron address item
           long coin = tr.readUInt();
+          if (coin < 0 || coin > MAX_LOVELACE) {
+            throw new CborException(
+                "Byron TxOut coin out of [0, "
+                    + MAX_LOVELACE
+                    + "] range: "
+                    + Long.toUnsignedString(coin));
+          }
           outputs.add(new Output(address, coin));
         });
 
