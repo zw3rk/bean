@@ -89,6 +89,7 @@ final class FixtureRunner {
    * @param enforcedCause block-path: the individually-enforced rule that last rejected, or null
    * @param unwired fixture state with no seam in bean, carried by this fixture
    * @param elapsedMs wall time of the whole attempt
+   * @param error the structured error itself, null when none (the mapping reads its fields)
    */
   record Observed(
       Path path,
@@ -101,7 +102,8 @@ final class FixtureRunner {
       Map<String, List<String>> monitored,
       String enforcedCause,
       List<String> unwired,
-      long elapsedMs) {}
+      long elapsedMs,
+      ConwayApplyTxErr error) {}
 
   private static final long MEMPOOL_BYTES = 1L << 24;
 
@@ -145,7 +147,8 @@ final class FixtureRunner {
           Map.of(),
           null,
           st.unwired(),
-          ms(t0));
+          ms(t0),
+          null);
     }
   }
 
@@ -186,7 +189,8 @@ final class FixtureRunner {
           Map.of(),
           null,
           st.unwired(),
-          ms(t0));
+          ms(t0),
+          null);
     }
     Mempool.Rejected rej = (Mempool.Rejected) r;
     boolean malformed = rej.reason().startsWith("malformed transaction: ");
@@ -202,7 +206,8 @@ final class FixtureRunner {
         Map.of(),
         null,
         st.unwired(),
-        ms(t0));
+        ms(t0),
+        s.orElse(null));
   }
 
   // ---- block path -----------------------------------------------------------------------------
@@ -255,7 +260,8 @@ final class FixtureRunner {
           monitored(lv),
           lv.lastEnforcedBlockRejectionCause().orElse(null),
           st.unwired(),
-          ms(t0));
+          ms(t0),
+          s.orElse(null));
     }
     return new Observed(
         Path.BLOCK,
@@ -268,7 +274,8 @@ final class FixtureRunner {
         monitored(lv),
         null,
         st.unwired(),
-        ms(t0));
+        ms(t0),
+        null);
   }
 
   /** The block-path rules that noticed a violation and, being monitor-only, let it through. */
@@ -304,7 +311,8 @@ final class FixtureRunner {
         Map.of(),
         null,
         List.of(),
-        ms(t0));
+        ms(t0),
+        null);
   }
 
   /**

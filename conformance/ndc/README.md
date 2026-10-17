@@ -40,6 +40,23 @@ Reports land in `build/reports/ndc/<scenario-id>.json`. None of these targets is
 - **Never vacuous.** Each driver requires JUnit evidence that its task executed at least one test in
   this run (`lib.sh`), and that the report file exists.
 
+## The ledger-rules ratchet
+
+`ledger-rules.ratchet.json` maps each of the 277 five-digit fixture ids to what bean did: the
+predicate name of its first rejection in the fixtures' vocabulary (amaru's Haskell constructor
+names), `Accepted`, `DecodingFailure`, or `bean:<Variant>` / `bean:text` when bean's error names no
+predicate. It holds no fixture title, description, category or bytes.
+
+- `make ndc-ledger` fails on any difference in either direction and names every id
+  (`id: ratchet=X observed=Y`). No report is left behind by a failing run.
+- `make ndc-ledger-baseline` rewrites the file from the current run. Do that only in a triage commit
+  that says why each changed id changed (a rule landed, a rule order changed, a vector was found
+  wrong).
+- The report's `result` is `pass` exactly when the fixture's expectation was met (the suite scores
+  only that); the ratchet records the observed name, so a changed predicate on a passing fixture is
+  still caught. Per-fixture expectation, bean's message, route and structured variant go to
+  `<module>/build/reports/ndc-details/ledger-rules.json`, outside the validated directory.
+
 ## Driver contract
 
 `<driver>.sh OUT_DIR` writes `OUT_DIR/<scenario-id>.json`. Each report:
