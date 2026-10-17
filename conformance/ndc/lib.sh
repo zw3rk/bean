@@ -22,7 +22,9 @@ ndc_mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
 #
 # Provenance (NDC-R2): after collecting, it writes OUT_DIR/../ndc-details/<report>.provenance.json
 # (override the directory with NDC_DETAILS_DIR): commit, dirty flag and paths, Gradle task, the
-# report's generated_at and SHA-256, host if known (conformance/ndc/provenance.py). The sidecar is
+# report's generated_at and SHA-256, host if known, and the binding of the commit to the report:
+# "observed" (Gradle ran here, snapshot taken before) or "inferred-at-collection" (NDC_SKIP_GRADLE=1)
+# (conformance/ndc/provenance.py). The sidecar is
 # not in OUT_DIR because the report schemas forbid extra fields and validators scan OUT_DIR. Sibling
 # reports of the same scenario written by the same run (`uplc-turbo.<basis>.json` beside
 # `uplc-turbo.as-shipped.json`; same generated_at) get a sidecar too, since their driver copies them.
@@ -34,7 +36,7 @@ ndc_run_report() {
   # shellcheck disable=SC2064
   trap "rm -f '$stamp'" RETURN
   local details=${NDC_DETAILS_DIR:-$(dirname "$out")/ndc-details}
-  local start="" host="${NDC_BUILD_HOST:-}"
+  local start="" host="${NDC_BUILD_HOST:-}" binding=observed
   if [ "${NDC_SKIP_GRADLE:-0}" != 1 ]; then
     rm -f "$report" "$details/$id.provenance.json"
     # The tree as it is when the run starts: a tree dirty now but clean at collection is still dirty.
@@ -45,6 +47,9 @@ ndc_run_report() {
     (cd "$ndc_repo" && timeout --foreground "$t" $GRADLE --no-daemon --continue "$@" ":$module:$task" < /dev/null) \
       || ndc_die "$id: :$module:$task failed (or exceeded ${t}s)"
   else
+    # The run happened elsewhere: the commit is the local HEAD at collection, inferred, and only the
+    # mtime scan below ties it to what the run measured.
+    binding=inferred-at-collection
     touch -t 197001010000 "$stamp"
   fi
   # JUnit evidence: at least one testsuite that ran tests in this run (so a renamed or untagged
@@ -74,15 +79,19 @@ ndc_run_report() {
   [ $ok = 1 ] || ndc_die "$id: :$module:$task ran no tests in this run (class renamed or untagged?)"
   [ -s "$report" ] || ndc_die "$id: :$module:$task wrote no report at $report"
   # With NDC_SKIP_GRADLE=1 the report must also postdate the source it claims to measure: a file
-  # under the mapped modules, the testkit, the build logic or these drivers that is newer than the
+  # under any module, the testkit, the build logic or these drivers that is newer than the
   # report means the run measured other code (for example a deliberately mutated tree). Modification
   # times, not commit times: a commit made after the run does not change what the run measured.
   if [ "${NDC_SKIP_GRADLE:-0}" = 1 ]; then
-    # Source trees, the Gradle build files (settings, properties, version catalog, the root,
-    # module and testkit build scripts, buildSrc without its own build output) and these drivers.
+    # Every module's source tree (the module under test depends on others: ledger-conway on :cbor,
+    # :crypto and :plutus-uplc, and so on, so the dependency closure is "all of them"), the testkit,
+    # the Gradle build files (settings, properties, version catalog, the root and every module's
+    # build script, buildSrc without its own build output) and these drivers.
     local newer scan=() p
-    for p in "$module/src" testkit/src buildSrc conformance/ndc settings.gradle.kts gradle.properties \
-             build.gradle.kts "$module/build.gradle.kts" testkit/build.gradle.kts gradle; do
+    for p in "$ndc_repo"/*/src "$ndc_repo"/*/build.gradle.kts; do
+      [ -e "$p" ] && scan+=("${p#"$ndc_repo"/}")
+    done
+    for p in buildSrc conformance/ndc settings.gradle.kts gradle.properties build.gradle.kts gradle; do
       [ -e "$ndc_repo/$p" ] && scan+=("$p")
     done
     newer=$(cd "$ndc_repo" && find "${scan[@]}" \
@@ -90,6 +99,12 @@ ndc_run_report() {
       -o -type f -newer "$report" -print 2>/dev/null | head -3)
     [ -z "$newer" ] \
       || ndc_die "$id: report predates the source (newer: $(printf '%s' "$newer" | tr '\n' ' ')): rerun the task"
+  fi
+  # A build host that records itself (<module>/build/reports/ndc/.ndc-build-host, written by the
+  # copy-back wrapper) names the host of an NDC_SKIP_GRADLE=1 run; NDC_BUILD_HOST still wins.
+  local hostfile; hostfile="$(dirname "$report")/.ndc-build-host"
+  if [ -z "$host" ] && [ "${NDC_SKIP_GRADLE:-0}" = 1 ] && [ -s "$hostfile" ]; then
+    host=$(head -n1 "$hostfile" | tr -d '\r\n')
   fi
   mkdir -p "$out"
   cp "$report" "$out/$id.json"
@@ -101,6 +116,6 @@ ndc_run_report() {
     [ -f "$f2" ] && [ "$f2" != "$report" ] && sib+=(--sibling "$f2")
   done
   python3 -I "$ndc_dir/provenance.py" write --repo "$ndc_repo" --details "$details" \
-    --task ":$module:$task" --start "$start" --host "$host" "${sib[@]+"${sib[@]}"}" "$out/$id.json" \
+    --task ":$module:$task" --start "$start" --host "$host" --binding "$binding" "${sib[@]+"${sib[@]}"}" "$out/$id.json" \
     || ndc_die "$id: cannot write the provenance sidecar into $details"
 }

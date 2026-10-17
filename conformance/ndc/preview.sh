@@ -26,8 +26,11 @@
 # Provenance (NDC-R2). Each driver wrote <reports-dir>/../ndc-details/<report>.provenance.json (lib.sh,
 # provenance.py; NDC_DETAILS_DIR overrides the directory). The preview refuses a report whose
 # provenance is missing, describes other bytes, records a dirty tree, or whose commit is not HEAD of the
-# repository this script runs from. NDC_ALLOW_STALE=1 scores them anyway and bean-scores.json records
-# that and why (`stale_allowed`). bean-scores.json lists, per scenario, the source file, commit, dirty
+# repository this script runs from. NDC_ALLOW_STALE=1 scores a dirty or not-HEAD report anyway and
+# bean-scores.json records that and why (`stale_allowed`); a missing sidecar or one for other bytes or
+# another generated_at is never waived. Each entry carries `binding`: "observed" (Gradle ran in the
+# worktree that collected it) or "inferred-at-collection" (NDC_SKIP_GRADLE=1, run elsewhere; the commit
+# is the local HEAD at collection, guarded by lib.sh's mtime scan of every module's sources). bean-scores.json lists, per scenario, the source file, commit, dirty
 # flag and generated_at.
 #
 # uplc-turbo basis (NDC-R1). The report format cannot say how the figures were measured, so there are
@@ -114,8 +117,11 @@ tar -C "$pragma" --exclude=./.git --exclude=./.verified-commit -cf - . | tar -C 
 mkdir -p "$src/nodes/cardano-bean"
 cp "$here/site/metadata.json" "$here/site/README.md" "$here/site/logo.svg" "$src/nodes/cardano-bean/"
 
-# Bean's reports -> scenarios/<id>/preview/cardano-bean.json[.zst|.gz|.gzip]
+# Bean's reports -> scenarios/<id>/preview/cardano-bean.json[.zst|.gz|.gzip]. First collect them, then
+# validate and provenance-check the ORIGINALS, then copy and compare the copies byte for byte: the
+# file that is scored is the file that was checked.
 found=()
+dests=()
 turbo_used=
 for dir in "$src"/scenarios/*/; do
   id=$(basename "$dir")
@@ -131,9 +137,7 @@ for dir in "$src"/scenarios/*/; do
   hit=
   for suffix in "" .zst .gz .gzip; do
     if [ -f "$reports/$name.json$suffix" ]; then
-      mkdir -p "$dir/preview"
-      cp "$reports/$name.json$suffix" "$dir/preview/cardano-bean.json$suffix"
-      found+=("$reports/$name.json$suffix"); hit=1; break
+      found+=("$reports/$name.json$suffix"); dests+=("$dir/preview/cardano-bean.json$suffix"); hit=1; break
     fi
   done
   [ -z "$hit" ] || [ "$id" != uplc-turbo ] || turbo_used=$turbo_basis
@@ -148,6 +152,12 @@ allow=()
 [ "${NDC_ALLOW_STALE:-0}" != 1 ] || allow=(--allow-stale)
 python3 -I "$here/provenance.py" check --repo "$repo" --details "$details" "${allow[@]+"${allow[@]}"}" \
   --out "$preview/provenance.json" "${found[@]}" || die "provenance check failed; not building a preview"
+
+for i in "${!found[@]}"; do
+  mkdir -p "$(dirname "${dests[$i]}")"
+  cp "${found[$i]}" "${dests[$i]}"
+  cmp -s "${found[$i]}" "${dests[$i]}" || die "${found[$i]} changed while the preview was being prepared; rerun"
+done
 
 # Drop every other node that build.py would have to download (see the header).
 [ -n "${NDC_PREVIEW_KEEP_NODES:-}" ] || python3 - "$src" <<'PY'

@@ -254,8 +254,10 @@ class Preview(unittest.TestCase):
                                  (src["commit"], src["dirty"], src["generated_at"], src["provenance"]), sid)
             self.assertIsNone(by["uplc-turbo"]["source"])  # unavailable: no report, so no source
 
-    def assert_refused(self, d, reason, mutate):
-        """mutate(rep) spoils the provenance of ledger-rules.json: refused, and NDC_ALLOW_STALE=1 records why."""
+    def assert_refused(self, d, reason, mutate, waivable=True):
+        """mutate(rep) spoils the provenance of ledger-rules.json: refused. A stale one (dirty, not HEAD) is
+        scored with NDC_ALLOW_STALE=1 and the scores say why; "no provenance" (missing sidecar, other bytes,
+        another generated_at) stays refused even then (waivable=False)."""
         rep, out = self.setup_reports(d)
         mutate(rep)
         p = self.preview(rep, out)
@@ -265,6 +267,12 @@ class Preview(unittest.TestCase):
         self.assertIn("NDC_ALLOW_STALE=1", p.stdout)
         self.assertFalse(os.path.exists(os.path.join(out, "bean-scores.json")))
         p = self.preview(rep, out, NDC_ALLOW_STALE="1")
+        if not waivable:
+            self.assertNotEqual(0, p.returncode, p.stdout)
+            self.assertIn("refusing ledger-rules.json", p.stdout)
+            self.assertIn(reason, p.stdout)
+            self.assertFalse(os.path.exists(os.path.join(out, "bean-scores.json")))
+            return
         self.assertEqual(0, p.returncode, p.stdout)
         scores = json.loads(read(os.path.join(out, "bean-scores.json")))
         self.assertTrue(scores["allow_stale"])
@@ -278,7 +286,8 @@ class Preview(unittest.TestCase):
     def test_refuses_a_report_with_no_provenance(self):
         with tempfile.TemporaryDirectory() as d:
             self.assert_refused(d, "no usable provenance sidecar",
-                                lambda rep: os.remove(os.path.join(details_dir(rep), "ledger-rules.provenance.json")))
+                                lambda rep: os.remove(os.path.join(details_dir(rep), "ledger-rules.provenance.json")),
+                                waivable=False)
 
     def test_refuses_a_report_built_from_a_dirty_tree(self):
         with tempfile.TemporaryDirectory() as d:
@@ -295,13 +304,15 @@ class Preview(unittest.TestCase):
     def test_refuses_a_provenance_that_describes_other_bytes(self):
         with tempfile.TemporaryDirectory() as d:
             self.assert_refused(d, "describes other bytes",
-                                lambda rep: write_provenance(rep, "ledger-rules.json", report_sha256="0" * 64))
+                                lambda rep: write_provenance(rep, "ledger-rules.json", report_sha256="0" * 64),
+                                waivable=False)
 
     def test_refuses_a_provenance_with_another_generated_at(self):
         with tempfile.TemporaryDirectory() as d:
             self.assert_refused(d, "differs from the report's",
                                 lambda rep: write_provenance(rep, "ledger-rules.json",
-                                                             generated_at="2026-10-16T12:00:00Z"))
+                                                             generated_at="2026-10-16T12:00:00Z"),
+                                waivable=False)
 
     def test_a_dirty_flag_that_is_not_false_is_dirty(self):
         with tempfile.TemporaryDirectory() as d:

@@ -87,7 +87,7 @@ class Lib(unittest.TestCase):
             shutil.copy(os.path.join(NDC, f), ndc)
         for f in (MODULE + "/src/Main.java", MODULE + "/build.gradle.kts", "settings.gradle.kts", "gradle.properties",
                   "build.gradle.kts", "testkit/src/T.java", "testkit/build.gradle.kts", "buildSrc/build.gradle.kts",
-                  "buildSrc/src/B.kt", "gradle/libs.versions.toml"):
+                  "buildSrc/src/B.kt", "gradle/libs.versions.toml", "dep/src/main/Dep.java", "dep/build.gradle.kts"):
             touch(os.path.join(self.repo, f))
         with open(os.path.join(self.repo, ".gitignore"), "w") as f:
             f.write("build/\n**/build/\n__pycache__/\n")
@@ -264,6 +264,18 @@ class Lib(unittest.TestCase):
             with self.subTest(rel):
                 self.assert_stale(rel)
 
+    def test_skip_mode_refuses_a_report_older_than_a_dependency_module(self):
+        """The module under test depends on others (ledger-conway on :plutus-uplc ...): any module's source counts."""
+        for rel in ("dep/src/main/Dep.java", "dep/src/test/DepTest.java", "dep/build.gradle.kts"):
+            with self.subTest(rel):
+                self.assert_stale(rel)
+
+    def test_skip_mode_ignores_a_dependency_modules_build_output(self):
+        self.age_sources()
+        self.stub_run()
+        self.newer("dep/build/classes/X.class")
+        self.assertEqual(0, self.collect(NDC_SKIP_GRADLE="1").returncode)
+
     def test_skip_mode_ignores_build_output_and_bytecode_newer_than_the_report(self):
         self.age_sources()
         self.stub_run()
@@ -307,6 +319,26 @@ class Lib(unittest.TestCase):
         self.stub_run()
         self.assertEqual(0, self.collect(NDC_SKIP_GRADLE="1").returncode)
         self.assertIsNone(self.sidecar()["host"])
+
+    def test_provenance_binding_is_observed_when_gradle_ran_here_and_inferred_when_collected(self):
+        self.assertEqual(0, self.collect().returncode)
+        self.assertEqual("observed", self.sidecar()["binding"])
+        self.stub_run()
+        self.assertEqual(0, self.collect(NDC_SKIP_GRADLE="1").returncode)
+        self.assertEqual("inferred-at-collection", self.sidecar()["binding"])
+        entries, refusals = provenance.check(self.repo, self.details, False, [os.path.join(self.out, ID + ".json")])
+        self.assertEqual([], refusals)
+        self.assertEqual("inferred-at-collection", entries[ID + ".json"]["binding"])
+
+    def test_skip_mode_takes_the_host_from_the_build_hosts_marker_but_env_wins(self):
+        self.stub_run()
+        marker = os.path.join(self.repo, MODULE, "build", "reports", "ndc", ".ndc-build-host")
+        with open(marker, "w") as f:
+            f.write("aarch64-darwin-4\n")
+        self.assertEqual(0, self.collect(NDC_SKIP_GRADLE="1").returncode)
+        self.assertEqual("aarch64-darwin-4", self.sidecar()["host"])
+        self.assertEqual(0, self.collect(NDC_SKIP_GRADLE="1", NDC_BUILD_HOST="override").returncode)
+        self.assertEqual("override", self.sidecar()["host"])
 
     def test_provenance_flags_a_dirty_tree_and_lists_the_paths(self):
         touch(os.path.join(self.repo, MODULE, "src", "Main.java"), text="edit\n")
@@ -426,6 +458,64 @@ class TurboSubset(unittest.TestCase):
         p, _ = self.run_subset("abc-dir")
         self.assertNotEqual(0, p.returncode)
         self.assertIn("not an epoch number", p.stdout)
+
+
+class CheckWaiver(unittest.TestCase):
+    """NDC_ALLOW_STALE waives 'dirty' and 'not HEAD' only, never a missing or mismatched sidecar."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="ndc-waiver-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(self.repo)
+        touch(os.path.join(self.repo, "a.txt"))
+        git(self.repo, "init", "-q")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "init")
+        self.details = os.path.join(self.tmp, "details")
+        self.report = os.path.join(self.tmp, ID + ".json")
+        with open(self.report, "w") as f:
+            json.dump({"scenario": ID, "generated_at": GENERATED}, f)
+        provenance.write(self.repo, self.details, ":m:t", provenance.snapshot(self.repo), "h", [self.report])
+
+    def sidecar_file(self):
+        return os.path.join(self.details, ID + ".provenance.json")
+
+    def test_a_dirty_or_old_commit_is_waived_and_recorded(self):
+        touch(os.path.join(self.repo, "a.txt"), text="more\n")
+        git(self.repo, "commit", "-qam", "next")  # the sidecar is now for a commit that is not HEAD
+        entries, refusals = provenance.check(self.repo, self.details, True, [self.report])
+        self.assertEqual([], refusals)
+        self.assertEqual(1, len(entries[ID + ".json"]["stale_allowed"]))
+        self.assertIsNotNone(entries[ID + ".json"]["commit"])
+
+    def test_a_missing_sidecar_is_refused_even_with_allow_stale(self):
+        os.remove(self.sidecar_file())
+        entries, refusals = provenance.check(self.repo, self.details, True, [self.report])
+        self.assertEqual(1, len(refusals))
+        self.assertEqual("missing", entries[ID + ".json"]["provenance"])
+        self.assertEqual([], entries[ID + ".json"]["stale_allowed"])
+
+    def test_a_sidecar_for_other_bytes_is_refused_even_with_allow_stale(self):
+        with open(self.report, "w") as f:
+            json.dump({"scenario": ID, "generated_at": GENERATED, "x": 1}, f)
+        entries, refusals = provenance.check(self.repo, self.details, True, [self.report])
+        self.assertEqual(1, len(refusals))
+        self.assertIn("other bytes", " ".join(refusals[0][1]))
+        e = entries[ID + ".json"]
+        self.assertEqual([], e["stale_allowed"])
+        self.assertIsNone(e["commit"])  # a commit not known to belong to these bytes is not reported
+        self.assertIsNone(e["dirty"])
+
+    def test_a_sidecar_for_another_generated_at_is_refused_even_with_allow_stale(self):
+        with open(self.sidecar_file()) as f:
+            doc = json.load(f)
+        doc["generated_at"] = "2020-01-01T00:00:00Z"
+        with open(self.sidecar_file(), "w") as f:
+            json.dump(doc, f)
+        entries, refusals = provenance.check(self.repo, self.details, True, [self.report])
+        self.assertEqual(1, len(refusals))
+        self.assertIn("generated_at", " ".join(refusals[0][1]))
 
 
 if __name__ == "__main__":

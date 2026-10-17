@@ -51,14 +51,22 @@ Every driver (through `lib.sh`'s `ndc_run_report`) writes a sidecar
 cbor and turbo schemas forbid extra report fields and the validators scan the reports directory.
 It records the git commit of the worktree, a `dirty` flag with the dirty paths (also those dirty when the
 run started, and a HEAD that moved during it), the Gradle task, the report's `generated_at` and SHA-256,
-and the host if known (`NDC_BUILD_HOST`; the local machine when Gradle ran here; unknown after
-`NDC_SKIP_GRADLE=1`). Same-run sibling reports (the second turbo basis) get a sidecar too.
+and the host if known (`NDC_BUILD_HOST`; else `<module>/build/reports/ndc/.ndc-build-host` after
+`NDC_SKIP_GRADLE=1`, if the copy-back wrapper wrote it; the local machine when Gradle ran here; else
+null). It also records `binding`: `observed` when Gradle ran in this worktree (the tree was snapshotted
+before the run), `inferred-at-collection` after `NDC_SKIP_GRADLE=1`, where the commit is only the local HEAD
+at collection and what ties it to the run is the mtime scan of every module's sources, the testkit, the
+build logic, the Gradle files and these drivers (a newer file in any of them refuses the report).
+Same-run sibling reports (the second turbo basis) get a sidecar too.
 
 `make ndc-preview` (`preview.sh`) refuses a report whose provenance is missing, describes other bytes or
 another `generated_at`, records a dirty tree, or names a commit that is not HEAD of the repository the
-script runs from. Rerun the drivers on a clean checkout of HEAD. `NDC_ALLOW_STALE=1` scores them anyway;
-`bean-scores.json` then sets `allow_stale` and lists every reason under `stale_allowed`. It also lists,
-per scenario, the `source` report: file, commit, dirty flag, dirty paths and `generated_at`.
+script runs from. Rerun the drivers on a clean checkout of HEAD. `NDC_ALLOW_STALE=1` scores a
+dirty or not-HEAD report anyway (`bean-scores.json` then sets `allow_stale` and lists every reason under
+`stale_allowed`), but never a missing sidecar or one for other bytes or another `generated_at`: those mean
+the commit is not known to belong to the report. The validated and provenance-checked files are the
+ones copied into the preview (compared byte for byte after the copy). It also lists,
+per scenario, the `source` report: file, commit, dirty flag, dirty paths, `binding` and `generated_at`.
 
 ## Rules
 
