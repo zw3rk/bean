@@ -378,5 +378,42 @@ class StrictInput(DemoSchemaDir):
         self.assertTrue(validate.validate_file(p, self.schemas))
 
 
+class BasisAndSidecars(DemoSchemaDir):
+    """Turbo bases: <scenario>.<basis>.json is a report for <scenario>; sidecars are never reports."""
+
+    def test_basis_files_are_validated_as_their_scenario(self):
+        good = '{"scenario": "demo", "n": 1}'
+        for name in ("demo.as-shipped.json", "demo.current-thread.json", "demo.b2.json"):
+            self.assertEqual([], self.errs(name, good), name)
+            self.assertEqual("demo", validate.scenario_id_for(os.path.join(self.dir, name), self.schemas, None))
+
+    def test_the_scenario_field_must_equal_the_id_prefix(self):
+        errs = self.errs("demo.as-shipped.json", '{"scenario": "other", "n": 1}')
+        self.assertTrue(any(p == "/scenario" and "'demo'" in m for p, m in errs), errs)
+        errs = self.errs("demo.as-shipped.json", '{"n": 1}')
+        self.assertTrue(errs)
+
+    def test_a_basis_on_an_unknown_scenario_or_with_a_bad_basis_name_has_no_schema(self):
+        for name in ("nothing.as-shipped.json", "demo.As_Shipped.json", "demo..json", "demo.-x.json"):
+            errs = self.errs(name, '{"scenario": "demo"}')
+            self.assertTrue(any("no schema for scenario" in m for _, m in errs), (name, errs))
+
+    def test_a_directory_scan_skips_diagnostics_and_provenance_sidecars(self):
+        self.write("demo.as-shipped.json", '{"scenario": "demo"}')
+        self.write("demo.current-thread.json", '{"scenario": "demo"}')
+        self.write("demo.diagnostics.json", "not json at all")
+        self.write("demo.provenance.json", "{}")
+        self.write("demo.json.diagnostics.json.gz", "x")
+        found = [os.path.basename(f) for f in validate.find_reports([self.dir])]
+        self.assertEqual(["demo.as-shipped.json", "demo.current-thread.json"], found)
+        self.assertEqual(0, validate.main(["--schemas", self.schemas, self.dir]))
+
+    def test_an_explicitly_named_diagnostics_file_is_not_silently_accepted(self):
+        p = self.write("demo.diagnostics.json", '{"scenario": "demo"}')
+        errs = validate.validate_file(p, self.schemas)
+        self.assertTrue(any("sidecar, not a report" in m for _, m in errs), errs)
+        self.assertEqual(1, validate.main(["--schemas", self.schemas, p]))
+
+
 if __name__ == "__main__":
     unittest.main()

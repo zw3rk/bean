@@ -10,7 +10,10 @@
 #    (fresh each run; a preview dir this script did not create is never deleted);
 # 2. adds nodes/cardano-bean/ from conformance/ndc/site/ and copies each <reports-dir>/<scenario-id>.json
 #    (also .json.zst/.gz) to scenarios/<scenario-id>/preview/cardano-bean.json[.zst/.gz], after
-#    validating them against the pinned schemas;
+#    validating them against the pinned schemas. uplc-turbo is the exception: it has no unqualified
+#    report, and NDC_TURBO_BASIS (as-shipped, the default and the production basis, or current-thread)
+#    picks which <reports-dir>/uplc-turbo.<basis>.json becomes its preview report;
+#    then checks each report's provenance (see "Provenance");
 # 3. removes every other node whose metadata declares a report source that has no local preview file
 #    (build.py would download it); see "Why nodes are removed" below;
 # 4. runs `python3 scripts/build.py --preview` inside the copy with all network entry points blocked
@@ -19,6 +22,17 @@
 #    them to <preview-dir>/bean-scores.json.
 #
 # Nothing is published and nothing outside <preview-dir> is written.
+#
+# Provenance (NDC-R2). Each driver wrote <reports-dir>/../ndc-details/<report>.provenance.json (lib.sh,
+# provenance.py; NDC_DETAILS_DIR overrides the directory). The preview refuses a report whose
+# provenance is missing, describes other bytes, records a dirty tree, or whose commit is not HEAD of the
+# repository this script runs from. NDC_ALLOW_STALE=1 scores them anyway and bean-scores.json records
+# that and why (`stale_allowed`). bean-scores.json lists, per scenario, the source file, commit, dirty
+# flag and generated_at.
+#
+# uplc-turbo basis (NDC-R1). The report format cannot say how the figures were measured, so there are
+# two named reports and the scores file always says which one it used and where the other is:
+# "uplc-turbo measured on <basis>; the other basis is <file>; never quote the current-thread score alone".
 #
 # Why nodes are removed (Dingo). The suite's metadata gives Dingo a `github_releases` source for every
 # scenario and ships no preview report for it, so `build.py --preview` would download its reports from
@@ -53,10 +67,16 @@ die() { echo "ndc-preview: $*" >&2; exit 1; }
 
 [ $# -eq 2 ] || die "usage: preview.sh <reports-dir> <preview-dir>"
 reports=$1
+turbo_basis=${NDC_TURBO_BASIS:-as-shipped}
+case "$turbo_basis" in
+  as-shipped|current-thread) ;;
+  *) die "NDC_TURBO_BASIS must be as-shipped or current-thread, not '$turbo_basis'" ;;
+esac
 [ -d "$reports" ] || die "no reports directory $reports; run \`make ndc-reports\`"
 reports=$(cd "$reports" && pwd)
 mkdir -p "$2"
 preview=$(cd "$2" && pwd)
+details=${NDC_DETAILS_DIR:-$(dirname "$reports")/ndc-details}
 
 cache=${NDC_CACHE_DIR:-$repo/.cache/ndc}
 pragma=$cache/pragma
@@ -96,21 +116,38 @@ cp "$here/site/metadata.json" "$here/site/README.md" "$here/site/logo.svg" "$src
 
 # Bean's reports -> scenarios/<id>/preview/cardano-bean.json[.zst|.gz|.gzip]
 found=()
+turbo_used=
 for dir in "$src"/scenarios/*/; do
   id=$(basename "$dir")
   [ -f "$dir/scenario.json" ] || continue
+  name=$id
+  if [ "$id" = uplc-turbo ]; then
+    for suffix in "" .zst .gz .gzip; do
+      [ ! -e "$reports/uplc-turbo.json$suffix" ] \
+        || die "$reports/uplc-turbo.json$suffix is an unqualified turbo report (no basis); rerun \`make ndc-turbo\`"
+    done
+    name=uplc-turbo.$turbo_basis
+  fi
   hit=
   for suffix in "" .zst .gz .gzip; do
-    if [ -f "$reports/$id.json$suffix" ]; then
+    if [ -f "$reports/$name.json$suffix" ]; then
       mkdir -p "$dir/preview"
-      cp "$reports/$id.json$suffix" "$dir/preview/cardano-bean.json$suffix"
-      found+=("$reports/$id.json$suffix"); hit=1; break
+      cp "$reports/$name.json$suffix" "$dir/preview/cardano-bean.json$suffix"
+      found+=("$reports/$name.json$suffix"); hit=1; break
     fi
   done
-  [ -n "$hit" ] || echo "ndc-preview: no bean report for $id (bean shows as unavailable there)"
+  [ -z "$hit" ] || [ "$id" != uplc-turbo ] || turbo_used=$turbo_basis
+  [ -n "$hit" ] || echo "ndc-preview: no bean report for $name (bean shows as unavailable there)"
 done
 [ ${#found[@]} -gt 0 ] || die "no bean report found in $reports; run \`make ndc-reports\`"
 python3 "$here/validate.py" --schemas "$src/scenarios" "${found[@]}" || die "a bean report is invalid; not building a preview"
+
+# Provenance: the reports must come from a clean build of this repository's HEAD (or NDC_ALLOW_STALE=1).
+head=$(git -C "$repo" rev-parse HEAD 2>/dev/null || echo unknown)
+allow=()
+[ "${NDC_ALLOW_STALE:-0}" != 1 ] || allow=(--allow-stale)
+python3 -I "$here/provenance.py" check --repo "$repo" --details "$details" "${allow[@]+"${allow[@]}"}" \
+  --out "$preview/provenance.json" "${found[@]}" || die "provenance check failed; not building a preview"
 
 # Drop every other node that build.py would have to download (see the header).
 [ -n "${NDC_PREVIEW_KEEP_NODES:-}" ] || python3 - "$src" <<'PY'
@@ -138,13 +175,14 @@ echo "ndc-preview: building the site offline in $src"
 ( cd "$src" && python3 "$here/offline_run.py" "$attempts" scripts/build.py --preview ) \
   || die "site build failed or tried to use the network (see above)"
 
-python3 - "$src" "$preview" <<'PY'
+python3 - "$src" "$preview" "$turbo_used" "$turbo_basis" "$head" "${NDC_ALLOW_STALE:-0}" <<'PY'
 import json, os, sys
-src, preview = sys.argv[1:3]
+src, preview, turbo_used, turbo_basis, head, allow_stale = sys.argv[1:7]
 catalog = json.load(open(os.path.join(src, "_site", "catalog.json")))
 bean = next((n for n in catalog["nodes"] if n["id"] == "cardano-bean"), None)
 if bean is None:
     sys.exit("ndc-preview: bean is missing from _site/catalog.json")
+provenance = json.load(open(os.path.join(preview, "provenance.json")))
 rows = []
 for s in bean["scenario_scores"]:
     # build.py's denominator is the largest total any node reports (len(definitions) for ledger-rules).
@@ -154,8 +192,10 @@ for s in bean["scenario_scores"]:
     for entry in data["nodes"]:
         if entry["id"] == "cardano-bean":
             err = entry.get("error")
+    # The provenance entry of the report that fed this scenario (<id>.json* or <id>.<basis>.json*).
+    source = next((e for n, e in provenance.items() if n.startswith(s["id"] + ".")), None)
     rows.append({"id": s["id"], "passed": s["passed"], "total": s["total"], "denominator": denom,
-                 "percentage": s["percentage"], "configured": s["configured"], "error": err})
+                 "percentage": s["percentage"], "configured": s["configured"], "error": err, "source": source})
 # The uplc-turbo budget vote (see the header): who voted, and how often bean was the outlier.
 turbo = json.load(open(os.path.join(src, "_site", "scenarios", "uplc-turbo", "data.json")))
 dis = turbo.get("turbo_disagreements", {})
@@ -164,8 +204,17 @@ vote = {"voters": voters, "budget_disagreements_total": dis.get("total", 0),
         "budget_outlier_count_for_bean": dis.get("by_node", {}).get("cardano-bean", 0),
         "note": "uplc-turbo pass/fail includes a cross-node budget majority vote; nodes removed from the offline "
                 "preview (dingo) did not vote, which can only raise bean's turbo numerator versus the real site"}
+other = "current-thread" if turbo_basis == "as-shipped" else "as-shipped"
+turbo_caveat = ("uplc-turbo measured on %s; the other basis is uplc-turbo.%s.json; never quote the "
+                "current-thread score alone" % (turbo_used, other)) if turbo_used else None
+for r in rows:
+    if r["id"] == "uplc-turbo":
+        r["basis"], r["caveat"] = turbo_used or None, turbo_caveat
 out = {"node": "cardano-bean", "built_at": catalog["built_at"], "overall_percentage": bean["conformance"]["percentage"],
        "scenarios": rows, "turbo_budget_vote": vote,
+       "head": head, "allow_stale": allow_stale == "1",
+       "stale_allowed": {n: e["stale_allowed"] for n, e in provenance.items() if e["stale_allowed"]},
+       "turbo_basis": turbo_used or None, "turbo_caveat": turbo_caveat,
        "all_nodes_overall": {n["id"]: n["conformance"]["percentage"] for n in catalog["nodes"]}}
 json.dump(out, open(os.path.join(preview, "bean-scores.json"), "w"), indent=2)
 open(os.path.join(preview, "bean-scores.json"), "a").write("\n")
@@ -177,6 +226,11 @@ for r in rows:
         print("  %-17s unavailable (%s)" % (r["id"], r["error"] or "no report"))
 print("  uplc-turbo budget vote: voters %s; %d benchmark(s) disagree; bean outlier in %d (offline preview: dingo did not vote)"
       % (", ".join(voters) or "none", vote["budget_disagreements_total"], vote["budget_outlier_count_for_bean"]))
+if turbo_caveat:
+    print("  " + turbo_caveat)
+for n, e in sorted(provenance.items()):
+    if e["stale_allowed"]:
+        print("  NDC_ALLOW_STALE=1: %s scored despite: %s" % (n, "; ".join(e["stale_allowed"])))
 print("  %-17s %s%%   (mean over the four scenarios; unavailable counts as 0)" % ("overall", bean["conformance"]["percentage"]))
 print("ndc-preview: site in %s/_site, scores in %s/bean-scores.json" % (src, preview))
 PY

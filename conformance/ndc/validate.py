@@ -7,7 +7,13 @@
 
 For each report `<id>.json` (also `.json.zst` through the `zstd` binary or Python 3.14's
 `compression.zstd`, and `.json.gz`) the scenario id is the file stem; the report's own `scenario`
-field must equal it, and the report is validated against `<schemas>/<id>/schema.json`. A reference
+field must equal it, and the report is validated against `<schemas>/<id>/schema.json`. A report for
+one named measurement basis is `<id>.<basis>.json` (`uplc-turbo.as-shipped.json`): it is validated as
+`<id>` and its `scenario` field must equal the id prefix. `*.diagnostics.json` and
+`*.provenance.json` sidecars are never reports and are skipped when a directory is scanned.
+
+Input is read strictly: `NaN`, `Infinity`, `-Infinity`, numbers that overflow to infinity and
+duplicate object keys are errors (Python's json would accept all of them silently). A reference
 report that is not named after its scenario (`scenarios/<id>/preview/amaru.json`) takes the id from
 that path, or from `--scenario`.
 
@@ -403,6 +409,8 @@ def _esc(name):
 # ---- report loading ---------------------------------------------------------------------------
 
 REPORT_SUFFIXES = (".json", ".json.zst", ".json.gz", ".json.gzip")
+# Files that sit beside reports but are not reports (turbo diagnostics, build provenance).
+SIDECAR_SUFFIXES = tuple(".%s%s" % (kind, ext) for kind in ("diagnostics", "provenance") for ext in REPORT_SUFFIXES)
 
 
 def _read_bytes(path):
@@ -440,11 +448,14 @@ def find_reports(args):
         if os.path.isdir(a):
             for name in sorted(os.listdir(a)):
                 p = os.path.join(a, name)
-                if os.path.isfile(p) and name.endswith(REPORT_SUFFIXES):
+                if os.path.isfile(p) and name.endswith(REPORT_SUFFIXES) and not name.endswith(SIDECAR_SUFFIXES):
                     found.append(p)
         else:
             found.append(a)
     return found
+
+
+_BASIS = re.compile(r"^[a-z0-9][a-z0-9-]*$", re.ASCII)
 
 
 def scenario_id_for(path, schemas_dir, override):
@@ -454,6 +465,10 @@ def scenario_id_for(path, schemas_dir, override):
     s = stem(path)
     if os.path.isfile(os.path.join(schemas_dir, s, "schema.json")):
         return s
+    # <scenario-id>.<basis>: a report for one named measurement basis (uplc-turbo.as-shipped.json).
+    head, dot, basis = s.partition(".")
+    if dot and _BASIS.match(basis) and os.path.isfile(os.path.join(schemas_dir, head, "schema.json")):
+        return head
     parts = os.path.abspath(path).split(os.sep)
     if len(parts) >= 3 and parts[-2] == "preview" and os.path.isfile(
             os.path.join(schemas_dir, parts[-3], "schema.json")):
@@ -464,6 +479,8 @@ def scenario_id_for(path, schemas_dir, override):
 def validate_file(path, schemas_dir, override=None, cache=None):
     """Return a list of (pointer, message) errors for one report file; empty means valid."""
     cache = cache if cache is not None else {}
+    if os.path.basename(path).endswith(SIDECAR_SUFFIXES):
+        return [("", "%s is a diagnostics or provenance sidecar, not a report" % os.path.basename(path))]
     sid = scenario_id_for(path, schemas_dir, override)
     schema_path = os.path.join(schemas_dir, sid, "schema.json")
     if not os.path.isfile(schema_path):
