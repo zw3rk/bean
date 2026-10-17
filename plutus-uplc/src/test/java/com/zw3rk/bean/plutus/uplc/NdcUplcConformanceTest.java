@@ -77,6 +77,7 @@ final class NdcUplcConformanceTest {
 
     List<Vector> vectors = NdcUplcVectors.load(amaru);
     assertLinesUpWithReference(vectors, reference);
+    assertGateAgreesWithTheFlatRoute(vectors);
 
     NdcUplcRunner runner = new NdcUplcRunner();
     List<Row> rows = new ArrayList<>();
@@ -111,6 +112,38 @@ final class NdcUplcConformanceTest {
     }
   }
 
+  /**
+   * The runner's availability gate against the flat route on every vector's own program: where the
+   * flat route decodes the program as the vector's language at its protocol version the gate must
+   * accept it, and where it refuses it for availability the gate must refuse it too ({@code
+   * NdcUplcGateTest} proves the same over every builtin and version).
+   */
+  private static void assertGateAgreesWithTheFlatRoute(List<Vector> vectors) {
+    int agree = 0;
+    int inconclusive = 0;
+    List<String> disagreements = new ArrayList<>();
+    for (Vector v : vectors) {
+      UplcAst.Program p;
+      try {
+        p = UplcParser.toDeBruijn(UplcParser.parse(NdcUplcVectors.read(v.program())));
+      } catch (RuntimeException e) {
+        continue; // does not parse: no gate to compare
+      }
+      String d = NdcUplcGateTest.disagreement(p, v.language(), v.protocolMajor());
+      if (d == null) {
+        agree++;
+      } else if (d.equals(NdcUplcGateTest.INCONCLUSIVE)) {
+        inconclusive++;
+      } else {
+        disagreements.add(v.id() + ": " + d);
+      }
+    }
+    System.out.printf(
+        "NDC uplc gate vs flat route: %d agree, %d inconclusive, %d disagree%n",
+        agree, inconclusive, disagreements.size());
+    assertTrue(disagreements.isEmpty(), "gate and flat route disagree: " + disagreements);
+  }
+
   // ── cost models ─────────────────────────────────────────────────────────
 
   /**
@@ -118,7 +151,8 @@ final class NdcUplcConformanceTest {
    * NdcUplcRunner#costParts} from the template {@link CostModelTemplate#forLanguageAndProtocol}
    * names, so a model that cannot be built fails the run. What each was checked against is stated
    * only where this run checked it: amaru's V3 protocol-10 vector is embedded in {@code
-   * conformance_extra.rs} and is compared leaf by leaf with bean's.
+   * conformance_extra.rs} and is compared leaf by leaf with bean's, see {@link
+   * #compareWithAmaruV3Protocol10}.
    */
   private static List<Map<String, Object>> costModels(
       NdcUplcRunner runner, Path amaru, List<Vector> vectors) throws IOException {
@@ -140,22 +174,11 @@ final class NdcUplcConformanceTest {
       long[] flat = CostModelFromFlat.flatten(language, template);
       String check;
       if (id.equals("v3-pv10-conformance")) {
-        long[] amaruVector = amaruV3Protocol10Vector(amaru);
-        int diffs = 0;
-        for (int i = 0; i < amaruVector.length; i++) {
-          if (i >= flat.length || flat[i] != amaruVector[i]) {
-            diffs++;
-          }
-        }
-        check =
-            "compared in this run with the "
-                + amaruVector.length
-                + "-parameter vector embedded in amaru's conformance_extra.rs: "
-                + diffs
-                + " differences";
+        check = compareWithAmaruV3Protocol10(amaru, language, pv, flat);
       } else {
         check =
-            "not compared with amaru's built-in defaults in this run (not in the fetched paths)";
+            "no leaf compared with amaru's built-in defaults in this run (not in the fetched"
+                + " paths)";
       }
       Map<String, Object> m = new LinkedHashMap<>();
       m.put("id", id);
@@ -169,9 +192,9 @@ final class NdcUplcConformanceTest {
               + flat.length
               + "-parameter order folded onto bean's "
               + template
-              + " template ("
+              + " template; "
               + check
-              + ").");
+              + ".");
       m.put("plutus_version", id.substring(0, 2).toUpperCase());
       m.put("protocol_version", pv + ".0");
       m.put(
@@ -181,6 +204,67 @@ final class NdcUplcConformanceTest {
       out.add(m);
     }
     return out;
+  }
+
+  /**
+   * The statement of what this run compared of the {@code v3-pv10-conformance} model, built from
+   * the comparison itself so that it claims only what was compared. Amaru's vector has fewer values
+   * than the 350 leaves bean builds; every leaf past its end is named as not compared, with the
+   * builtins it belongs to and whether a script at this language and protocol version can reach
+   * them.
+   */
+  private static String compareWithAmaruV3Protocol10(
+      Path amaru, PlutusLanguage language, int pv, long[] flat) throws IOException {
+    long[] amaruVector = amaruV3Protocol10Vector(amaru);
+    List<String> names = CostModelParamOrder.names(language);
+    NdcUplcCostModelCheck.Comparison c = NdcUplcCostModelCheck.compare(names, flat, amaruVector);
+    StringBuilder sb = new StringBuilder();
+    sb.append("bean builds ")
+        .append(c.beanLeaves())
+        .append(" leaves; the first ")
+        .append(c.compared())
+        .append(" (")
+        .append(names.get(0))
+        .append(" .. ")
+        .append(names.get(c.compared() - 1))
+        .append(") were compared one by one with the ")
+        .append(c.referenceValues())
+        .append("-value vector embedded in amaru's conformance_extra.rs: ")
+        .append(c.differences().size())
+        .append(" differences");
+    if (!c.differences().isEmpty()) {
+      sb.append(" (first: ").append(c.differences().get(0)).append(")");
+    }
+    if (c.notCompared().isEmpty()) {
+      return sb.toString();
+    }
+    List<String> builtins = NdcUplcCostModelCheck.builtinsOf(c.notCompared());
+    List<String> reachable = NdcUplcCostModelCheck.reachable(builtins, language, pv);
+    sb.append("; the remaining ")
+        .append(c.notCompared().size())
+        .append(" leaves (")
+        .append(c.compared() + 1)
+        .append("-")
+        .append(c.beanLeaves())
+        .append(", ")
+        .append("the cost functions of ")
+        .append(String.join(", ", builtins))
+        .append(") NOT compared: amaru's vector has no value for them, bean fills them from its ")
+        .append(CostModelTemplate.forLanguageAndProtocol(language, pv))
+        .append(" template. ");
+    if (reachable.isEmpty()) {
+      sb.append("None of those builtins is available to a PlutusV3 script at protocol version ")
+          .append(pv)
+          .append(
+              " (BuiltinAvailability), so the gate refuses them and no vector scored under"
+                  + " this model reaches their cost");
+    } else {
+      sb.append("These are available to a PlutusV3 script at protocol version ")
+          .append(pv)
+          .append(" and so can be reached, uncompared: ")
+          .append(String.join(", ", reachable));
+    }
+    return sb.toString();
   }
 
   /** The {@code v3_costs} array of amaru's {@code conformance_extra.rs}. */

@@ -35,6 +35,18 @@ final class NdcUplcReport {
 
   private NdcUplcReport() {}
 
+  /** What a reader of the report needs to know about how the runner decides a row. */
+  private static final List<String> NOTES =
+      List.of(
+          "Availability gate: the declared Plutus Core version and every builtin of a program are"
+              + " checked with production's PlcVersionAvailability.isAvailable and"
+              + " BuiltinAvailability.isAvailable, the two predicates the flat decoder calls"
+              + " (UplcFlatDecoder.decodeProgram, decodeBuiltinIndex). The walk over the term is"
+              + " test code, because the flat route checks while it decodes bytes; NdcUplcGateTest"
+              + " proves it equivalent to the flat route for every builtin and every Plutus Core"
+              + " version in every language at protocol versions 1 to 14. A refusal is an"
+              + " evaluation failure.");
+
   /** Totals of one dimension, or of the report. */
   record Totals(int total, int passed, int failed) {
     Map<String, Object> json() {
@@ -77,6 +89,7 @@ final class NdcUplcReport {
     Map<String, Object> impl = new LinkedHashMap<>();
     impl.put("name", "cardano-bean");
     impl.put("language", "Java");
+    impl.put("notes", NOTES);
     doc.put("implementation", impl);
     doc.put("corpus", "amaru-uplc/conformance");
     // The vectors run under several (language, protocol version) pairs, each with its own model.

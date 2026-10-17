@@ -40,8 +40,9 @@ import java.util.regex.Pattern;
  *       plutus-conformance/haskell/Spec.hs:18-23}); plutus 1.71 calls it a decode error.
  *   <li><b>Gate</b>: the declared Plutus Core version must be available to the vector's Plutus
  *       language at its protocol version ({@link PlcVersionAvailability}) and every builtin it
- *       names too ({@link BuiltinAvailability}). A refusal is an evaluation failure ({@link
- *       NdcUplcCompare.GateFailure}).
+ *       names too ({@link BuiltinAvailability}): the two predicates the flat route calls, over a
+ *       test-code walk of the term that {@code NdcUplcGateTest} proves equivalent to the flat
+ *       route. A refusal is an evaluation failure ({@link NdcUplcCompare.GateFailure}).
  *   <li><b>Evaluate in restricting mode</b>, cpu 10 000 000 000 and mem 14 000 000, under the cost
  *       model bean builds for the language and protocol version from its own templates ({@link
  *       #costParts}), with the semantics variant {@link CostModelTemplate#forLanguageAndProtocol}
@@ -139,18 +140,7 @@ final class NdcUplcRunner {
     // 2. gate, 3. evaluate (restricting)
     CekMachine.EvalResult result;
     try {
-      gate(program, v);
-      CostModel cost =
-          new CostModel(
-              costParts(v.language(), v.protocolMajor()),
-              LIMIT,
-              CostModelTemplate.forLanguageAndProtocol(v.language(), v.protocolMajor()));
-      result =
-          CekMachine.evaluateWithinBudget(
-              program.term(),
-              cost,
-              new CekMachine.MachineParameters(
-                  PlutusRules.LEGACY_1_68, v.protocolMajor(), program.version()));
+      result = evaluate(program, v.language(), v.protocolMajor());
     } catch (Throwable t) {
       Optional<String> cls = NdcUplcCompare.classifyEvaluation(t);
       if (cls.isEmpty()) {
@@ -172,11 +162,43 @@ final class NdcUplcRunner {
   }
 
   /**
-   * Refuse a program whose version or builtins the language does not have at the protocol version.
+   * Gate, then evaluate in restricting mode, as {@code language} at {@code protocolMajor}: the
+   * steps 2 and 3 of the class comment. Throws {@link NdcUplcCompare.GateFailure} for a refusal,
+   * {@link CostModel.BudgetExhausted} for out of budget and {@link CekMachine.CekException} for an
+   * evaluation failure.
    */
-  private static void gate(UplcAst.Program program, Vector v) {
+  CekMachine.EvalResult evaluate(
+      UplcAst.Program program, PlutusLanguage language, int protocolMajor) {
+    gate(program, language, protocolMajor);
+    CostModel cost =
+        new CostModel(
+            costParts(language, protocolMajor),
+            LIMIT,
+            CostModelTemplate.forLanguageAndProtocol(language, protocolMajor));
+    return CekMachine.evaluateWithinBudget(
+        program.term(),
+        cost,
+        new CekMachine.MachineParameters(
+            PlutusRules.LEGACY_1_68, protocolMajor, program.version()));
+  }
+
+  /**
+   * Refuse a program whose version or builtins the language does not have at the protocol version.
+   *
+   * <p>The decisions are production's own: the version is asked of {@link
+   * PlcVersionAvailability#isAvailable(UplcAst.Version, PlutusLanguage, int, PlutusRules)} and
+   * every builtin of {@link BuiltinAvailability#isAvailable}, the two predicates the flat route
+   * calls ({@code UplcFlatDecoder.decodeProgram}, the version check after {@code decodeVersion} and
+   * {@code decodeBuiltinIndex}), with the same arguments. Only the walk over the term is test code,
+   * because the flat route interleaves the check with decoding bytes and cannot be run on a term.
+   * {@code NdcUplcGateTest} proves the walk equivalent to the flat route: every builtin and Plutus
+   * Core version, in every language at every protocol version from 1 to 14, is accepted by this
+   * gate exactly when {@link UplcFlatDecoder#decode(byte[], PlutusLanguage, int, PlutusRules)}
+   * accepts the program encoded by {@link UplcFlatEncoder}.
+   */
+  static void gate(UplcAst.Program program, PlutusLanguage language, int protocolMajor) {
     if (!PlcVersionAvailability.isAvailable(
-        program.version(), v.language(), v.protocolMajor(), PlutusRules.LEGACY_1_68)) {
+        program.version(), language, protocolMajor, PlutusRules.LEGACY_1_68)) {
       UplcAst.Version p = program.version();
       throw new NdcUplcCompare.GateFailure(
           "Plutus Core "
@@ -186,27 +208,23 @@ final class NdcUplcRunner {
               + "."
               + p.patch()
               + " is not available in "
-              + v.language()
+              + language
               + " at protocol version "
-              + v.protocolMajor());
+              + protocolMajor);
     }
-    gateBuiltins(program.term(), v);
+    gateBuiltins(program.term(), language, protocolMajor);
   }
 
-  private static void gateBuiltins(UplcAst.Term term, Vector v) {
+  private static void gateBuiltins(UplcAst.Term term, PlutusLanguage language, int protocolMajor) {
     java.util.ArrayDeque<UplcAst.Term> todo = new java.util.ArrayDeque<>();
     todo.push(term);
     while (!todo.isEmpty()) {
       switch (todo.pop()) {
         case UplcAst.Term.Builtin(var index) -> {
           UplcAst.BuiltinFunction b = UplcAst.BuiltinFunction.byIndex(index);
-          if (!BuiltinAvailability.isAvailable(b, v.language(), v.protocolMajor())) {
+          if (!BuiltinAvailability.isAvailable(b, language, protocolMajor)) {
             throw new NdcUplcCompare.GateFailure(
-                b
-                    + " is not available in "
-                    + v.language()
-                    + " at protocol version "
-                    + v.protocolMajor());
+                b + " is not available in " + language + " at protocol version " + protocolMajor);
           }
         }
         case UplcAst.Term.Lambda(var n, var body) -> todo.push(body);

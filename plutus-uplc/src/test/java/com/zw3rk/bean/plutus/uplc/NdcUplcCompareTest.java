@@ -380,6 +380,111 @@ final class NdcUplcCompareTest {
     assertTrue(r.error().startsWith("runner: "), r.error());
   }
 
+  // ── reading a value back as a term (discharge) ──────────────────────────
+
+  /** The result term of {@code text} evaluated as PlutusV3 at protocol version 11, read back. */
+  private static UplcAst.Term evaluated(String text) {
+    UplcAst.Program p = UplcParser.toDeBruijn(UplcParser.parse("(program 1.1.0 " + text + ")"));
+    return DeepStack.run(
+        "ndc-discharge-test",
+        () ->
+            NdcUplcCompare.discharge(
+                new NdcUplcRunner().evaluate(p, PlutusLanguage.PLUTUS_V3, 11).value()));
+  }
+
+  /** (+) A delay thunk reads back as the delay, with the variables it captured substituted. */
+  @Test
+  void aDelayThunkIsReadBackAsADelay() {
+    assertTrue(
+        NdcUplcCompare.equal(
+            term("(delay (con integer 1))"), evaluated("(delay (con integer 1))")));
+    // The captured x is replaced by its value; the thunk is not run.
+    assertTrue(
+        NdcUplcCompare.equal(
+            term("(delay [(builtin addInteger) (con integer 7)])"),
+            evaluated("[(lam x (delay [(builtin addInteger) x])) (con integer 7)]")));
+    // (-) A thunk is not its body, a delay is not a lambda, and the captured value matters.
+    assertFalse(
+        NdcUplcCompare.equal(term("(con integer 1)"), evaluated("(delay (con integer 1))")));
+    assertFalse(
+        NdcUplcCompare.equal(
+            term("(lam x (con integer 1))"), evaluated("(delay (con integer 1))")));
+    assertFalse(
+        NdcUplcCompare.equal(
+            term("(delay (con integer 8))"), evaluated("[(lam x (delay x)) (con integer 7)]")));
+  }
+
+  /** (+) A partially applied builtin reads back as the builtin applied to its arguments so far. */
+  @Test
+  void aPartiallyAppliedBuiltinIsReadBackWithItsArguments() {
+    assertTrue(
+        NdcUplcCompare.equal(
+            term("[(builtin addInteger) (con integer 1)]"),
+            evaluated("[(builtin addInteger) (con integer 1)]")));
+    // Two arguments of a forced three-argument builtin.
+    assertTrue(
+        NdcUplcCompare.equal(
+            term("[[(force (builtin ifThenElse)) (con bool True)] (con integer 5)]"),
+            evaluated("[[(force (builtin ifThenElse)) (con bool True)] (con integer 5)]")));
+    // An argument that is a closure is read back closed.
+    assertTrue(
+        NdcUplcCompare.equal(
+            term("[(builtin addInteger) (lam y (con integer 3))]"),
+            evaluated("[(builtin addInteger) [(lam x (lam y x)) (con integer 3)]]")));
+    // (-) Another builtin, another argument, no argument and one argument too many all differ.
+    UplcAst.Term partial = evaluated("[(builtin addInteger) (con integer 1)]");
+    assertFalse(NdcUplcCompare.equal(term("[(builtin subtractInteger) (con integer 1)]"), partial));
+    assertFalse(NdcUplcCompare.equal(term("[(builtin addInteger) (con integer 2)]"), partial));
+    assertFalse(NdcUplcCompare.equal(term("(builtin addInteger)"), partial));
+  }
+
+  /** (+) A forced builtin reads back with as many forces as it was given; (-) not fewer or more. */
+  @Test
+  void aForcedBuiltinIsReadBackWithItsForces() {
+    assertTrue(
+        NdcUplcCompare.equal(
+            term("(force (builtin ifThenElse))"), evaluated("(force (builtin ifThenElse))")));
+    assertTrue(
+        NdcUplcCompare.equal(
+            term("(force (force (builtin fstPair)))"),
+            evaluated("(force (force (builtin fstPair)))")));
+    // Forced, then given an argument: the force sits under the application.
+    assertTrue(
+        NdcUplcCompare.equal(
+            term("[(force (builtin ifThenElse)) (con bool True)]"),
+            evaluated("[(force (builtin ifThenElse)) (con bool True)]")));
+    UplcAst.Term forcedOnce = evaluated("(force (builtin ifThenElse))");
+    assertFalse(NdcUplcCompare.equal(term("(builtin ifThenElse)"), forcedOnce));
+    assertFalse(NdcUplcCompare.equal(term("(force (force (builtin ifThenElse)))"), forcedOnce));
+    assertFalse(NdcUplcCompare.equal(term("(force (builtin chooseUnit))"), forcedOnce));
+  }
+
+  /**
+   * (+) A constr value reads back as a constr with its fields' values; (-) tag and fields matter.
+   */
+  @Test
+  void aConstrValueIsReadBackWithItsFields() {
+    assertTrue(
+        NdcUplcCompare.equal(
+            term("(constr 1 (con integer 1) (con integer 3))"),
+            evaluated("(constr 1 (con integer 1) [(lam x x) (con integer 3)])")));
+    // A field that is a closure is read back with its environment.
+    assertTrue(
+        NdcUplcCompare.equal(
+            term("(constr 0 (lam x (con integer 5)))"),
+            evaluated("(constr 0 [(lam y (lam x y)) (con integer 5)])")));
+    // A field that is a thunk stays a thunk.
+    assertTrue(
+        NdcUplcCompare.equal(
+            term("(constr 2 (delay (con integer 9)))"),
+            evaluated("(constr 2 (delay (con integer 9)))")));
+    assertTrue(NdcUplcCompare.equal(term("(constr 4)"), evaluated("(constr 4)")));
+    UplcAst.Term value = evaluated("(constr 1 (con integer 1) (con integer 3))");
+    assertFalse(NdcUplcCompare.equal(term("(constr 2 (con integer 1) (con integer 3))"), value));
+    assertFalse(NdcUplcCompare.equal(term("(constr 1 (con integer 3) (con integer 1))"), value));
+    assertFalse(NdcUplcCompare.equal(term("(constr 1 (con integer 1))"), value));
+  }
+
   /** The cost-model id follows the reference's naming. */
   @Test
   void costModelIdsFollowTheReference() {
