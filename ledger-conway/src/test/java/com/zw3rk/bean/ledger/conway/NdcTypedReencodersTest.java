@@ -408,11 +408,9 @@ class NdcTypedReencodersTest {
         arr(4, hex("0c"), key, drepKey, hex("06")), // 12 vote_reg_deleg
         arr(5, hex("0d"), key, pool, drepKey, hex("07")), // 13 stake_vote_reg_deleg
         arr(3, hex("0e"), key, script), // 14 auth_committee_hot
-        arr(3, hex("0f"), key, hex("f6")), // 15 resign_committee_cold, nil anchor
         arr(4, hex("10"), key, hex("08"), anchor), // 16 reg_drep, anchor
         arr(4, hex("10"), script, hex("09"), hex("f6")), // 16 reg_drep, nil anchor
-        arr(3, hex("11"), key, hex("0a")), // 17 unreg_drep
-        arr(3, hex("12"), key, hex("f6"))); // 18 update_drep, nil anchor
+        arr(3, hex("11"), key, hex("0a"))); // 17 unreg_drep
   }
 
   @Test
@@ -442,22 +440,21 @@ class NdcTypedReencodersTest {
   }
 
   @Test
-  void aRegDRepAnchorIsKeptButTheAnchorOfAnUpdateOrAResignationIsNotRetainedByBean()
-      throws Throwable {
+  void aRegDRepAnchorIsKeptButTags15And18AreRefusedBecauseBeanDropsTheirAnchor() throws Throwable {
     byte[] anchor = arr(2, hex("63616263"), bstr(h32(0x65)));
     // kept: bean's RegDRep carries it
     byte[] reg = arr(4, hex("10"), cred(0, 1), hex("08"), anchor);
     assertEquals(hexOf(reg), hexOf(reencode("certificate", reg)));
-    // not retained: bean reads and drops the anchor of tags 15 and 18, so the typed object cannot
-    // reproduce it. The encoder writes nil and the output differs from the sample, which the report
-    // then counts as a non-pass: it does not guess the anchor.
-    byte[] update = arr(3, hex("12"), cred(0, 1), anchor);
-    byte[] resign = arr(3, hex("0f"), cred(0, 1), anchor);
-    assertEquals(
-        hexOf(arr(3, hex("12"), cred(0, 1), hex("f6"))), hexOf(reencode("certificate", update)));
-    assertEquals(
-        hexOf(arr(3, hex("0f"), cred(0, 1), hex("f6"))), hexOf(reencode("certificate", resign)));
-    assertNotEquals(hexOf(update), hexOf(reencode("certificate", update)));
+    // not retained: bean's decoder reads and drops the anchor of tags 15 and 18 (ConwayTx.java), so
+    // the typed object cannot reproduce it. The encoder refuses whatever the sample's anchor is,
+    // nil included: a nil it wrote would not come from anything bean decoded. The overlay turns the
+    // refusal into an empty re-encoding (a non-pass), never into a guess.
+    for (byte[] anchorOrNil : List.of(anchor, hex("f6"))) {
+      byte[] update = arr(3, hex("12"), cred(0, 1), anchorOrNil);
+      byte[] resign = arr(3, hex("0f"), cred(0, 1), anchorOrNil);
+      assertEquals(0, reencode("certificate", update).length, hexOf(update));
+      assertEquals(0, reencode("certificate", resign).length, hexOf(resign));
+    }
   }
 
   @Test
@@ -485,6 +482,13 @@ class NdcTypedReencodersTest {
     assertThrows(
         IllegalStateException.class,
         () -> NdcTypedReencoders.certificate(new Cert.PoolRegister(h28(1), h32(2))));
+    Credential key = Credential.keyHash(h28(1));
+    assertThrows(
+        IllegalStateException.class,
+        () -> NdcTypedReencoders.certificate(new Cert.ResignColdCommittee(key)));
+    assertThrows(
+        IllegalStateException.class,
+        () -> NdcTypedReencoders.certificate(new Cert.UpdateDRep(key)));
     assertThrows(
         IllegalStateException.class,
         () ->

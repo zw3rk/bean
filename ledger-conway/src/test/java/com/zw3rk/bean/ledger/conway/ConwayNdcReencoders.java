@@ -42,7 +42,7 @@ import java.util.function.UnaryOperator;
  * ACCEPT and REJECT are exactly those of {@link ConwayCborDatasetMappings}. Only then does it
  * decode the same wrapped transaction a second time to reach the typed object (the original codec
  * discards it) and encode that object. The wrapper of each rule is the original's, repeated here
- * ({@code ConwayNdcReencodersTest} checks that the typed object reaches the encoder for each).
+ * ({@code NdcTypedReencodersTest} checks that the typed object reaches the encoder for each).
  *
  * <p>The dataset ratchet ({@code ConwayCborDatasetTest}) keeps running the original mappings and is
  * unaffected: only the NDC report test applies this overlay.
@@ -67,8 +67,8 @@ final class ConwayNdcReencoders {
       Map.of(
           "certificate",
           "typed Cert, serialised field by field (Conway/TxCert.hs:490-536,:646-665, not"
-              + " memoised); pool registration is refused and the anchor of tags 15 and 18 is not"
-              + " retained by bean (written as nil)",
+              + " memoised); refused (a non-pass) where bean's typed Cert cannot carry the bytes:"
+              + " pool registration, and the dropped anchor of tags 15 and 18",
           "datum_option",
           "typed OutputDatum: [0,hash] or [1,#6.24(inline)]; the inline BinaryData bytes are bean's"
               + " retained slice (memoised upstream, Plutus/Data.hs:217-218)",

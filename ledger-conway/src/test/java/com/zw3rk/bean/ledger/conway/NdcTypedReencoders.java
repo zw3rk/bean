@@ -162,12 +162,14 @@ final class NdcTypedReencoders {
   /**
    * One certificate, from bean's typed {@link Cert} (Conway/TxCert.hs:490-536, :646-665). Refused
    * for the arms the typed object cannot carry: a pool registration (the margin is a {@code
-   * double}, the relays are strings) and a Leios key registration (not a Conway certificate).
-   *
-   * <p>The typed {@link Cert.UpdateDRep} and {@link Cert.ResignColdCommittee} have no anchor field:
-   * bean reads that slot and drops it. They are written with a {@code nil} anchor, which is the
-   * reference's bytes only when the sample's anchor is nil; a sample with an anchor differs and is
-   * a non-pass.
+   * double}, the relays are strings), a committee resignation (tag 15) and a DRep update (tag 18)
+   * (the typed {@link Cert.ResignColdCommittee} and {@link Cert.UpdateDRep} have no anchor field:
+   * the decoder, {@code ConwayTx.java:1277-1297}, reads that slot and drops it, while the reference
+   * keeps a {@code StrictMaybe Anchor}, {@code TxCert.hs:655-676}), and a Leios key registration
+   * (not a Conway certificate). Writing a {@code nil} for the dropped anchor would be right only
+   * when the sample's anchor happens to be nil and would not come from anything bean decoded, so
+   * those arms are not re-encoded; the report counts them as non-passes (class a: the typed
+   * certificate needs an optional anchor).
    */
   static byte[] certificate(Cert cert) {
     CborWriter w = new CborWriter();
@@ -238,11 +240,9 @@ final class NdcTypedReencoders {
         writeCredential(w, c.cold());
         writeCredential(w, c.hot());
       }
-      case Cert.ResignColdCommittee c -> {
-        head(w, 3, 15);
-        writeCredential(w, c.cold());
-        w.writeNull(); // bean drops the anchor: see the method comment
-      }
+      case Cert.ResignColdCommittee c ->
+          throw new IllegalStateException(
+              "bean's typed ResignColdCommittee drops the anchor; it cannot reproduce tag 15");
       case Cert.RegDRep c -> {
         head(w, 4, 16);
         writeCredential(w, c.drep());
@@ -254,11 +254,9 @@ final class NdcTypedReencoders {
         writeCredential(w, c.drep());
         w.writeUInt(c.refund());
       }
-      case Cert.UpdateDRep c -> {
-        head(w, 3, 18);
-        writeCredential(w, c.drep());
-        w.writeNull(); // bean drops the anchor: see the method comment
-      }
+      case Cert.UpdateDRep c ->
+          throw new IllegalStateException(
+              "bean's typed UpdateDRep drops the anchor; it cannot reproduce tag 18");
       case Cert.PoolRegister c ->
           throw new IllegalStateException(
               "bean's typed PoolRegister keeps the margin as a double and the relays as strings;"

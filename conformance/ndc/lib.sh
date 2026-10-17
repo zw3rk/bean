@@ -57,6 +57,17 @@ ndc_run_report() {
   done
   [ $ok = 1 ] || ndc_die "$id: :$module:$task ran no tests in this run (class renamed or untagged?)"
   [ -s "$report" ] || ndc_die "$id: :$module:$task wrote no report at $report"
+  # With NDC_SKIP_GRADLE=1 the report must also postdate the source it claims to measure: a file
+  # under the mapped modules, the testkit, the build logic or these drivers that is newer than the
+  # report means the run measured other code (for example a deliberately mutated tree). Modification
+  # times, not commit times: a commit made after the run does not change what the run measured.
+  if [ "${NDC_SKIP_GRADLE:-0}" = 1 ]; then
+    local newer
+    newer=$(cd "$ndc_repo" && find "$module/src" testkit/src buildSrc/src conformance/ndc \
+      -type f -newer "$report" 2>/dev/null | head -3)
+    [ -z "$newer" ] \
+      || ndc_die "$id: report predates the source (newer: $(printf '%s' "$newer" | tr '\n' ' ')): rerun the task"
+  fi
   mkdir -p "$out"
   cp "$report" "$out/$id.json"
   echo "ndc: $id report written to $out/$id.json"
