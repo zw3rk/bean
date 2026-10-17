@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.consensus.NonSegregatedBlockBody;
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.ledger.conway.Addresses;
@@ -25,6 +26,7 @@ import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.CertStateSource;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GovState;
@@ -38,6 +40,7 @@ import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
+import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
 import com.zw3rk.bean.ledger.conway.ScriptPurposePlan;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
@@ -52,6 +55,7 @@ import com.zw3rk.bean.ledger.conway.Witnessing;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
+import com.zw3rk.bean.ledger.dijkstra.SubTransaction;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -2724,6 +2728,10 @@ public final class BlockValidator {
     } catch (ValidationException rejected) {
       out.add("block: " + rejected.getMessage());
     }
+    String blockExUnits = checkBlockExUnits(rulesForSlot(slot).params(), body, judgedGeneration());
+    if (blockExUnits != null) {
+      out.add(blockExUnits);
+    }
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (hierarchies != null && hierarchies.claims(bt)) {
         // P8: a Dijkstra transaction hierarchy is judged by the Dijkstra rules, and what it
@@ -2832,21 +2840,39 @@ public final class BlockValidator {
     // pre-block liveView such a spent input is absent, so findScript yields "no Plutus script found
     // (tag=SPEND)". OverlayUtxoMap overlays liveView without mutating it.
     Map<Transaction.Input, UtxoEntry> working = new OverlayUtxoMap(view);
+    LeiosPrototype generation = judgedGeneration();
+    long[] blockExUnits = new long[2];
+    boolean[] blockExUnitsOverflow = new boolean[1];
+    boolean blockExUnitsExceeded = false;
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      List<WitnessSet.Redeemer> btRedeemers = redeemersOf(bt, generation);
+      accumulateExUnits(btRedeemers, blockExUnits, blockExUnitsOverflow);
+      if (exceedsMaxBlockExUnits(
+          rules.params(), blockExUnits[0], blockExUnits[1], blockExUnitsOverflow[0])) {
+        blockExUnitsExceeded = true;
+      }
       if (!bt.decoded()) {
         // Before rc-2026w41 nothing decoded to evaluate (see #undecodableSkipped); from it, the
         // Dijkstra transaction is evaluated by the Dijkstra rules (J4).
-        dijkstraPhase2(bt, rules, working, out);
+        dijkstraPhase2(bt, rules, working, out, blockExUnitsExceeded);
         continue;
       }
       // Z-P2DECL: Alonzo/Rules/Utxo.hs:361-379 validateExUnitsTooBigUTxO runs in Phase-1 UTXO
       // BEFORE UTXOS invokes the Plutus CEK machine. When declared ExUnits already exceed
       // maxTxExUnits, skip Phase-2 CEK evaluation so an adversarial redeemer budget cannot force
       // billions of CEK steps before Phase-1 rejects the block with ExUnitsTooBigUTxO.
-      if (bt.witnessSet().hasPlutus()
-          && !exceedsMaxTxExUnits(rules.params(), bt.witnessSet().redeemers())) {
+      boolean txExceeded = exceedsMaxTxExUnits(rules.params(), bt.witnessSet().redeemers());
+      if (bt.witnessSet().hasPlutus() && !txExceeded && !blockExUnitsExceeded) {
         String id = HEX.formatHex(bt.tx().txId());
         try {
+          if (!hasMissingInput(bt.tx(), working)) {
+            ScriptPurposePlan.Plan plan =
+                ScriptPurposePlan.enforce(
+                    bt.tx(), bt.witnessSet(), working, this.scriptPlanEnforce, rules.major());
+            if (plan != null) {
+              requirePlannedScriptsCollectable(bt.tx(), plan, rules.params(), slotTime);
+            }
+          }
           // BEAN-AR-20260818-26: cost under the ENACTED protocol major, exactly as the enforcing
           // path above does. The five-argument overload keys to Phase2Validator's compiled-in PV11
           // constant, so on a pre-PV11 network this monitor costed V1/V2 scripts under the wrong
@@ -2854,7 +2880,14 @@ public final class BlockValidator {
           Phase2Validator.Result r =
               Phase2Validator.evaluateScripts(
                   bt.tx(), bt.witnessSet(), rules.params(), working, slotTime, rules.major());
-          if (r.valid() != bt.valid()) {
+          if (this.scriptPlanEnforce && hasContextError(r.errors())) {
+            out.add(
+                id
+                    + ": bean CollectErrors (phase 1, whatever is_valid="
+                    + bt.valid()
+                    + ") — "
+                    + String.join("; ", r.errors()));
+          } else if (r.valid() != bt.valid()) {
             out.add(
                 id
                     + ": bean phase-2 "
@@ -2892,6 +2925,12 @@ public final class BlockValidator {
         }
       }
     }
+    if (blockExUnitsExceeded) {
+      String blockExUnitsDiv = checkBlockExUnits(rules.params(), body, generation);
+      if (blockExUnitsDiv != null) {
+        out.add(blockExUnitsDiv);
+      }
+    }
     return out;
   }
 
@@ -2924,7 +2963,8 @@ public final class BlockValidator {
       ConwayBlockBody.BlockTransaction bt,
       Rules rules,
       Map<Transaction.Input, UtxoEntry> working,
-      List<String> out) {
+      List<String> out,
+      boolean blockExUnitsExceeded) {
     LeiosPrototype generation = judgedGeneration();
     if (!generation.atLeast(LeiosPrototype.W41)) {
       try {
@@ -2950,7 +2990,8 @@ public final class BlockValidator {
               + ")");
       return;
     }
-    if (!exceedsMaxTxExUnits(rules.params(), decoded, generation)
+    if (!blockExUnitsExceeded
+        && !exceedsMaxTxExUnits(rules.params(), decoded, generation)
         && !hasMissingInput(decoded, working)) {
       try {
         DijkstraPhase2.Result r =
@@ -2997,6 +3038,162 @@ public final class BlockValidator {
       }
     }
     produceLevels(decoded, bt.valid(), working);
+  }
+
+  /**
+   * Z-BLOCKEXU: {@code Cardano.Ledger.Alonzo.Rules.Bbody.validateExUnits} ({@code
+   * Alonzo/Rules/Bbody.hs:158-176, 221}, re-used in Conway and Dijkstra {@code Bbody.hs:370})
+   * enforces {@code pointWiseExUnits (<=) totalExUnits maxBlockExUnits} across all transactions in
+   * the block.
+   */
+  private static String checkBlockExUnits(
+      ProtocolParams params, ConwayBlockBody body, LeiosPrototype generation) {
+    if (params == null
+        || body == null
+        || (params.maxBlockExUnitsMem() <= 0 && params.maxBlockExUnitsSteps() <= 0)) {
+      return null;
+    }
+    long[] totals = new long[2];
+    boolean[] overflow = new boolean[1];
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      accumulateExUnits(redeemersOf(bt, generation), totals, overflow);
+    }
+    if (!exceedsMaxBlockExUnits(params, totals[0], totals[1], overflow[0])) {
+      return null;
+    }
+    return "block: TooManyExUnits: block exUnits ("
+        + (overflow[0] ? "overflow" : totals[0] + ", " + totals[1])
+        + ") exceed maxBlockExUnits ("
+        + params.maxBlockExUnitsMem()
+        + ", "
+        + params.maxBlockExUnitsSteps()
+        + ")";
+  }
+
+  private static void accumulateExUnits(
+      List<WitnessSet.Redeemer> redeemers, long[] totals, boolean[] overflow) {
+    if (redeemers == null) {
+      return;
+    }
+    for (WitnessSet.Redeemer r : redeemers) {
+      if (r.exUnitsMem() < 0 || r.exUnitsSteps() < 0) {
+        overflow[0] = true;
+        return;
+      }
+      try {
+        totals[0] = Math.addExact(totals[0], r.exUnitsMem());
+        totals[1] = Math.addExact(totals[1], r.exUnitsSteps());
+      } catch (ArithmeticException e) {
+        overflow[0] = true;
+        return;
+      }
+    }
+  }
+
+  private static boolean exceedsMaxBlockExUnits(
+      ProtocolParams params, long totalMem, long totalSteps, boolean overflow) {
+    if (params == null
+        || (params.maxBlockExUnitsMem() <= 0 && params.maxBlockExUnitsSteps() <= 0)) {
+      return false;
+    }
+    if (overflow) {
+      return true;
+    }
+    return (params.maxBlockExUnitsMem() > 0 && totalMem > params.maxBlockExUnitsMem())
+        || (params.maxBlockExUnitsSteps() > 0 && totalSteps > params.maxBlockExUnitsSteps());
+  }
+
+  private static List<WitnessSet.Redeemer> redeemersOf(
+      ConwayBlockBody.BlockTransaction bt, LeiosPrototype generation) {
+    if (bt.decoded()) {
+      return bt.witnessSet().redeemers();
+    }
+    try {
+      DijkstraTx.DecodedTransaction decoded = BlockHierarchyJudge.decode(bt, generation);
+      List<WitnessSet.Redeemer> all = new ArrayList<>();
+      all.addAll(
+          witnessSetOf(decoded.witnessSet(), decoded.rawWitnessSet(), generation).redeemers());
+      for (SubTransaction sub : decoded.body().subTransactionsDecoded().orElse(List.of())) {
+        all.addAll(witnessSetOf(sub.witnessSet(), sub.rawWitnessSet(), generation).redeemers());
+      }
+      return all;
+    } catch (RuntimeException undecodable) {
+      return List.of();
+    }
+  }
+
+  private static WitnessSet witnessSetOf(
+      Optional<WitnessSet> typed, byte[] rawWitnessSet, LeiosPrototype generation) {
+    if (typed.isPresent()) {
+      return typed.get();
+    }
+    if (generation.atLeast(LeiosPrototype.W41)) {
+      return DijkstraPhase2.Witnesses.of(rawWitnessSet, generation).typed();
+    }
+    return ConwayTx.decodeWitnessSet(
+        rawWitnessSet, TxEnvelope.DIJKSTRA_DECODER_VERSION, generation);
+  }
+
+  private static void requirePlannedScriptsCollectable(
+      Transaction tx, ScriptPurposePlan.Plan plan, ProtocolParams pparams, SlotTime slotTime) {
+    if (pparams != null && !pparams.costModels().isEmpty()) {
+      List<WitnessSet.PlutusScript.Language> missing = new ArrayList<>();
+      for (ScriptPurposePlan.Purpose purpose : plan.plutusPurposes()) {
+        WitnessSet.PlutusScript.Language language = purpose.provider().plutus().language();
+        if (!Phase2Validator.hasCostModel(language, pparams) && !missing.contains(language)) {
+          missing.add(language);
+        }
+      }
+      if (!missing.isEmpty()) {
+        throw new ValidationException(
+            "CollectErrors [NoCostModel] no deployed cost model for Plutus language(s) " + missing);
+      }
+    }
+    for (ScriptPurposePlan.Purpose purpose : plan.plutusPurposes()) {
+      WitnessSet.PlutusScript.Language language = purpose.provider().plutus().language();
+      try {
+        if (language == WitnessSet.PlutusScript.Language.V1
+            || language == WitnessSet.PlutusScript.Language.V2) {
+          ScriptContextBuilder.guardConwayFeaturesForPlutusV1V2(tx);
+        }
+        ScriptContextBuilder.guardValidityIntervalHorizon(tx.validityInterval(), slotTime);
+      } catch (ScriptContextBuilder.ContextError e) {
+        throw new ValidationException(
+            "CollectErrors [BadTranslation ("
+                + e.getMessage()
+                + ")] for the Plutus"
+                + language
+                + " script of "
+                + purpose.tag()
+                + " "
+                + purpose.index());
+      }
+    }
+  }
+
+  private static boolean hasContextError(List<String> errors) {
+    if (errors == null || errors.isEmpty()) {
+      return false;
+    }
+    for (String err : errors) {
+      for (ScriptContextBuilder.ContextError.Reason reason :
+          ScriptContextBuilder.ContextError.Reason.values()) {
+        if (err.contains(reason.upstreamName() + ":")) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private static boolean hasMissingInput(
+      Transaction tx, Map<Transaction.Input, UtxoEntry> working) {
+    for (Transaction.Input in : tx.inputs()) {
+      if (!working.containsKey(in)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
