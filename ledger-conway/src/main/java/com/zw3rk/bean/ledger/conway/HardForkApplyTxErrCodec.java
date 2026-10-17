@@ -99,7 +99,7 @@ public final class HardForkApplyTxErrCodec {
    * later, {@link #encode(List)} otherwise.
    */
   public static byte[] encode(List<ConwayApplyTxErr> failures, LeiosPrototype generation) {
-    return generation != null && generation.atLeast(LeiosPrototype.W41)
+    return generation != null && generation.atLeast(LeiosPrototype.W42)
         ? encodeDijkstra(failures)
         : encode(failures);
   }
@@ -1733,7 +1733,7 @@ public final class HardForkApplyTxErrCodec {
    */
   public static byte[] encodePoolFailure(ConwayApplyTxErr failure, LeiosPrototype generation) {
     CborWriter w = new CborWriter();
-    writePoolFailure(w, failure, generation.atLeast(LeiosPrototype.W41));
+    writePoolFailure(w, failure, generation.atLeast(LeiosPrototype.W42));
     return w.toByteArray();
   }
 
@@ -1747,7 +1747,7 @@ public final class HardForkApplyTxErrCodec {
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(bytes));
       Optional<ConwayApplyTxErr> failure =
-          readPoolFailure(r, generation.atLeast(LeiosPrototype.W41));
+          readPoolFailure(r, generation.atLeast(LeiosPrototype.W42));
       return r.hasRemaining() ? Optional.empty() : failure;
     } catch (RuntimeException malformed) {
       return Optional.empty();

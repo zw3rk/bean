@@ -493,7 +493,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       return com.zw3rk.bean.ledger.conway.StockShapes.protocolParameters(held);
     }
     if (!com.zw3rk.bean.ledger.conway.StockShapes.isProtocolParameters(
-        held, LeiosPrototype.W41)) {
+        held, LeiosPrototype.W42)) {
       return held; // no stock form at any generation: served as held, as before
     }
     LeiosPrototype armed = generation.get();

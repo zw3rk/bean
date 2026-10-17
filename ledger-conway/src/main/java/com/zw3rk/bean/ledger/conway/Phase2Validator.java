@@ -687,7 +687,7 @@ public final class Phase2Validator {
    * protocol version alone, selects them.
    */
   static PlutusRules plutusRules(LeiosPrototype generation) {
-    return generation.atLeast(LeiosPrototype.W41)
+    return generation.atLeast(LeiosPrototype.W42)
         ? PlutusRules.DIJKSTRA_1_71
         : PlutusRules.LEGACY_1_68;
   }

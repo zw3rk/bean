@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
@@ -96,27 +95,19 @@ final class W42NonLeiosBootConfigBootHarnessTest {
     assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W42));
   }
 
-  /**
-   * (−) Twenty-four top-level keys resolve to W42. The boot names that generation and stops with
-   * "recognised, not yet supported", and does not arm W36.
-   */
+  /** (+) Twenty-four top-level keys arm W42. {@code atLeast(W36)} and {@code atLeast(W42)} hold. */
   @Test
-  void a24KeyLeiosGenesisIsW42AndDoesNotBoot() throws Exception {
+  void a24KeyLeiosGenesisArmsW42() throws Exception {
     String twentyFour = resource("/genesis/synthetic-dijkstra-genesis-w41.json");
     assertEquals(24, topLevelKeys(twentyFour));
     assertSame(LeiosPrototype.W42, DijkstraGenesis.parse(twentyFour).prototype());
 
     Path shelley = copyResource("/genesis/leios-164-shelley-genesis.json", "shelley-genesis.json");
     Files.writeString(dir.resolve("dijkstra-genesis.json"), twentyFour);
-    Exception refused =
-        assertThrows(Exception.class, () -> BootConfigStage.resolve(leiosArgs(shelley, true)));
-    String chain = chain(refused);
-    assertTrue(chain.contains("recognised, not yet supported"), chain);
-    assertTrue(chain.contains("W42"), chain);
-    assertSame(LeiosPrototype.NONE, LeiosPrototype.active());
-    assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W36));
-    assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W42));
-    assertSame(TxLevelProjection.CONWAY, TxLevelProjection.active());
+    BootConfigStage.resolve(leiosArgs(shelley, true));
+    assertSame(LeiosPrototype.W42, LeiosPrototype.active());
+    assertTrue(LeiosPrototype.active().atLeast(LeiosPrototype.W36));
+    assertTrue(LeiosPrototype.active().atLeast(LeiosPrototype.W42));
   }
 
   private void assertPublicNetworkStaysNonLeios(String network, long magic) throws Exception {
@@ -137,17 +128,13 @@ final class W42NonLeiosBootConfigBootHarnessTest {
     assertSame(TxLevelProjection.CONWAY, TxLevelProjection.active(), network);
   }
 
-  /** The 15-key synthetic w36 file plus {@code maxPledgeLeverage}, which is not a sentinel. */
+  /** The synthetic w36 fixture is the 16-key Musashi shape, including {@code maxPledgeLeverage}. */
   private static String sixteenKeyGenesis() throws IOException {
     String w36 = resource("/genesis/synthetic-dijkstra-genesis-w36.json");
-    assertEquals(
-        15, topLevelKeys(w36), "the synthetic w36 fixture stays the 15-key sentinel shape");
-    String sixteen =
-        w36.replace(
-            "\"minPoolMargin\": 0,", "\"maxPledgeLeverage\": null,\n  \"minPoolMargin\": 0,");
-    assertTrue(sixteen.contains("\"maxPledgeLeverage\""));
+    assertEquals(16, topLevelKeys(w36));
+    assertTrue(w36.contains("\"maxPledgeLeverage\""));
     assertSame(LeiosPrototype.W36, DijkstraGenesis.parse(w36).prototype());
-    return sixteen;
+    return w36;
   }
 
   private Path publicShelley(String network) throws IOException {

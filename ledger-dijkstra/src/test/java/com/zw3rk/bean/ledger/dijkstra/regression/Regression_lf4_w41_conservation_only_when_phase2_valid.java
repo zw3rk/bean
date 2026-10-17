@@ -67,7 +67,7 @@ final class Regression_lf4_w41_conservation_only_when_phase2_valid {
         () ->
             validator(utxo())
                 .validate(
-                    DijkstraTx.decodeTransaction(unbalanced(), LeiosPrototype.W41), -1L, false));
+                    DijkstraTx.decodeTransaction(unbalanced(), LeiosPrototype.W42), -1L, false));
   }
 
   /** (+) W41: a chain-valid hierarchy still is. */
@@ -79,7 +79,7 @@ final class Regression_lf4_w41_conservation_only_when_phase2_valid {
             () ->
                 validator(utxo())
                     .validate(
-                        DijkstraTx.decodeTransaction(unbalanced(), LeiosPrototype.W41), -1L, true));
+                        DijkstraTx.decodeTransaction(unbalanced(), LeiosPrototype.W42), -1L, true));
     assertTrue(refused.getMessage().contains("not conserved"), refused.getMessage());
   }
 

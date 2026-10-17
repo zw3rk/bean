@@ -98,7 +98,7 @@ final class DijkstraParamUpdateGateTest {
 
   @Test
   void theDijkstraWireDecoderRefusesAMalformedUpdateUnderBothGenerations() {
-    for (LeiosPrototype prototype : List.of(LeiosPrototype.W35, LeiosPrototype.W36)) {
+    for (LeiosPrototype prototype : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
       Governance.GovAction.ParameterChange held =
           assertInstanceOf(
               Governance.GovAction.ParameterChange.class,

@@ -122,13 +122,13 @@ final class Regression_lpopdst_ledger_paths_use_generation_pop_dst {
 
   @Test
   void gateBW35AcceptsASigningSuiteProof(@TempDir Path dir) throws Exception {
-    LeiosPrototype.arm(LeiosPrototype.W35);
+    LeiosPrototype.arm(LeiosPrototype.NONE);
     assertDoesNotThrow(() -> gateB(dir, PopDst.SIGNING_SUITE));
   }
 
   @Test
   void gateBW35RejectsAPopSuiteProof(@TempDir Path dir) {
-    LeiosPrototype.arm(LeiosPrototype.W35);
+    LeiosPrototype.arm(LeiosPrototype.NONE);
     ValidationException e =
         assertThrows(ValidationException.class, () -> gateB(dir, PopDst.POP_SUITE));
     assertTrue(e.getMessage().contains("BlsKeyPossessionProofInvalidPOOL"), e.getMessage());
@@ -147,7 +147,7 @@ final class Regression_lpopdst_ledger_paths_use_generation_pop_dst {
 
   @Test
   void installedVerifierW35AcceptsSigningSuiteAndRejectsPopSuite() {
-    LeiosPrototype.arm(LeiosPrototype.W35);
+    LeiosPrototype.arm(LeiosPrototype.NONE);
     LeiosPopVerifier.installProcessWide();
     assertInstanceOf(Mempool.Accepted.class, mempoolAdmit(PopDst.SIGNING_SUITE));
     Mempool.Rejected r = assertInstanceOf(Mempool.Rejected.class, mempoolAdmit(PopDst.POP_SUITE));

@@ -60,7 +60,7 @@ final class Regression_j4_w41_guarding_redeemer_decodes {
   /** (−) Under W41 at protocol version 12, redeemer tag 6 is a guarding redeemer. */
   @Test
   void w41AtProtocolVersion12DecodesTagSixAsAGuardingRedeemer() {
-    WitnessSet decoded = ConwayTx.decodeWitnessSet(witnessSet(6, 1), 12, LeiosPrototype.W41);
+    WitnessSet decoded = ConwayTx.decodeWitnessSet(witnessSet(6, 1), 12, LeiosPrototype.W42);
     assertEquals(1, decoded.redeemers().size());
     WitnessSet.Redeemer redeemer = decoded.redeemers().getFirst();
     assertEquals(WitnessSet.Redeemer.Tag.GUARD, redeemer.tag());
@@ -76,7 +76,7 @@ final class Regression_j4_w41_guarding_redeemer_decodes {
   void everyEarlierGenerationAndEveryConwayVersionStillRefusesTagSix() {
     for (LeiosPrototype generation : LeiosPrototype.values()) {
       for (int pv = 9; pv <= 12; pv++) {
-        if (generation.atLeast(LeiosPrototype.W41) && pv >= 12) {
+        if (generation.atLeast(LeiosPrototype.W42) && pv >= 12) {
           continue;
         }
         int at = pv;
@@ -98,7 +98,7 @@ final class Regression_j4_w41_guarding_redeemer_decodes {
   void w41StillRefusesTagSeven() {
     assertThrows(
         RuntimeException.class,
-        () -> ConwayTx.decodeWitnessSet(witnessSet(7, 0), 12, LeiosPrototype.W41));
+        () -> ConwayTx.decodeWitnessSet(witnessSet(7, 0), 12, LeiosPrototype.W42));
   }
 
   /** (+) Tags 0 to 5 decode to the same redeemer under every generation and decoder overload. */

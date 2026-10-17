@@ -203,7 +203,7 @@ public final class V4TopTxInfoBuilder {
       SlotTime slotTime,
       byte[] guardingScriptHash) {
     DijkstraTransaction topBody = top.level().body();
-    if (!topBody.prototype().atLeast(LeiosPrototype.W41)) {
+    if (!topBody.prototype().atLeast(LeiosPrototype.W42)) {
       throw new IllegalStateException(
           "the Plutus V4 TopTxInfo is a prototype-2026w41 rule (plutus 1.71); this level was"
               + " decoded under "

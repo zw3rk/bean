@@ -4482,7 +4482,7 @@ public final class LedgerValidator implements AdmissionRules {
       Transaction tx,
       byte[] rawBody,
       LeiosKeyRegistrationRule.PossessionProofVerifier verifier) {
-    if (!generation.atLeast(LeiosPrototype.W41)
+    if (!generation.atLeast(LeiosPrototype.W42)
         || rawBody == null
         || tx.certificates().certs().stream().noneMatch(Cert.PoolRegister.class::isInstance)) {
       return;

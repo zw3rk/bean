@@ -181,7 +181,7 @@ final class Regression_x61_w41_v1v2_conway_guard_reports_first {
                     .writeNull());
     DijkstraPhase2.Result result =
         DijkstraPhase2.evaluate(
-            DijkstraTx.decodeTransaction(tx, LeiosPrototype.W41), utxo(), pparams(), SLOTS, 12);
+            DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42), utxo(), pparams(), SLOTS, 12);
     assertFalse(result.collected(), result.toString());
     assertEquals(1, result.collectErrors().size(), result.toString());
     return result.collectErrors().getFirst();

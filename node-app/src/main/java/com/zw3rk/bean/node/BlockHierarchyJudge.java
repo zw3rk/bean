@@ -315,7 +315,7 @@ public final class BlockHierarchyJudge {
         DijkstraTx.DecodedTransaction decoded = decode(bt, generation);
         if (foldedOnly && decoded.witnessSet().isEmpty()) {
           WitnessSet typedWitnesses =
-              DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), LeiosPrototype.W41).typed();
+              DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), LeiosPrototype.W42).typed();
           decoded =
               new DijkstraTx.DecodedTransaction(
                   decoded.body(),
@@ -349,7 +349,7 @@ public final class BlockHierarchyJudge {
         DijkstraTx.DecodedTransaction decoded = decode(bt, generation);
         if (decoded.witnessSet().isEmpty()) {
           WitnessSet typedWitnesses =
-              DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), LeiosPrototype.W41).typed();
+              DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), LeiosPrototype.W42).typed();
           decoded =
               new DijkstraTx.DecodedTransaction(
                   decoded.body(),

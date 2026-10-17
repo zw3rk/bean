@@ -40,13 +40,13 @@ import org.junit.jupiter.api.io.TempDir;
  * LF4 (w41 batch 5), the boot half: the header codec reads with the rules of the generation the
  * boot armed, and a {@code --leios-header-mode v1} that contradicts rc-2026w41 stops the boot.
  *
- * <p>Under w41 a Dijkstra header is the ledger's 12-field {@code Leios.Header} (cardano-ledger
+ * <p>Under W42 a Dijkstra header is the ledger's 12-field {@code Leios.Header} (cardano-ledger
  * {@code 505fa722} {@code libs/cardano-protocol/src/Cardano/Protocol/Leios/BlockHeader.hs:308-323},
  * {@code decodeRecordNamed "HeaderBody" (const 12)}), forged by {@code Praos2} (ouroboros-consensus
  * {@code 5cc95f4c} {@code Shelley/HFEras.hs:85}); a forge forced to 10 fields there writes a header
- * no w41 node decodes. The w41 genesis still stops the boot ("recognised, not yet supported") until
- * the delta's batch 9; this check runs before that refusal so the operator sees both reasons in
- * turn, and the codec rules are set once a generation is armed.
+ * no W42 node decodes. A 24-key genesis arms W42 and installs {@code PraosHeaderCodec.Rules.W41}
+ * (the header-rule class keeps that name). A {@code --leios-header-mode v1} that contradicts that
+ * shape still stops the boot before {@code arm}, so {@code active()} stays {@code NONE}.
  *
  * <p>Runs in the boot-harness JVM: {@link BootConfigStage#resolve} arms process-wide latches.
  */
@@ -89,12 +89,13 @@ final class Lf4W41HeaderRulesBootHarnessTest {
     assertSame(PraosHeaderCodec.Rules.UP_TO_W36, PraosHeaderCodec.rules());
   }
 
-  /** (−) A w41 genesis without a header mode still stops at "recognised, not yet supported". */
+  /** (+) A 24-key genesis arms W42 and selects the 12-field header rules. */
   @Test
-  void aW41GenesisStillStopsTheBootAsNotYetSupported() throws Exception {
-    String[] args = args("synthetic-dijkstra-genesis-w41.json", null);
-    Exception e = assertThrows(Exception.class, () -> BootConfigStage.resolve(args));
-    assertChainMentions(e, "recognised, not yet supported");
+  void a24KeyGenesisArmsW42AndTheTwelveFieldHeaderRules() throws Exception {
+    PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.UP_TO_W36);
+    BootConfigStage.resolve(args("synthetic-dijkstra-genesis-w41.json", null));
+    assertSame(LeiosPrototype.W42, LeiosPrototype.active());
+    assertSame(PraosHeaderCodec.Rules.W41, PraosHeaderCodec.rules());
   }
 
   private static void assertChainMentions(Throwable e, String text) {

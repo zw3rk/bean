@@ -93,7 +93,7 @@ final class Regression_lf4_w41_witness_key_8_plutus_v4_scripts {
             "d90102" + "81" + "5f" + "4101" + "4102" + "ff", // a chunked script, from version 12
             "da00000102" + "81" + "4101")) { // tag 258 in a five-byte head
       assertDoesNotThrow(
-          () -> DijkstraWitnessSet.requireFixedSizes(withKey8(value), LeiosPrototype.W41), value);
+          () -> DijkstraWitnessSet.requireFixedSizes(withKey8(value), LeiosPrototype.W42), value);
     }
   }
 
@@ -105,9 +105,9 @@ final class Regression_lf4_w41_witness_key_8_plutus_v4_scripts {
     r.readArrayHeader();
     byte[] body = CborSegments.bytes(r.readRawItem());
     byte[] topLevel = CborSegments.bytes(r.readRawItem());
-    assertDoesNotThrow(() -> DijkstraWitnessSet.requireFixedSizes(topLevel, LeiosPrototype.W41));
+    assertDoesNotThrow(() -> DijkstraWitnessSet.requireFixedSizes(topLevel, LeiosPrototype.W42));
     byte[] sub = subTransactionWitnessSet(body);
-    assertDoesNotThrow(() -> DijkstraWitnessSet.requireFixedSizes(sub, LeiosPrototype.W41));
+    assertDoesNotThrow(() -> DijkstraWitnessSet.requireFixedSizes(sub, LeiosPrototype.W42));
   }
 
   /** (−) W41 refuses an empty key 8, in each spelling. */
@@ -117,7 +117,7 @@ final class Regression_lf4_w41_witness_key_8_plutus_v4_scripts {
       RuntimeException refused =
           assertThrows(
               RuntimeException.class,
-              () -> DijkstraWitnessSet.requireFixedSizes(withKey8(value), LeiosPrototype.W41),
+              () -> DijkstraWitnessSet.requireFixedSizes(withKey8(value), LeiosPrototype.W42),
               value);
       assertTrue(
           refused.getMessage().contains("Empty list of scripts is not allowed"),
@@ -136,7 +136,7 @@ final class Regression_lf4_w41_witness_key_8_plutus_v4_scripts {
       RuntimeException refused =
           assertThrows(
               RuntimeException.class,
-              () -> DijkstraWitnessSet.requireFixedSizes(withKey8(value), LeiosPrototype.W41),
+              () -> DijkstraWitnessSet.requireFixedSizes(withKey8(value), LeiosPrototype.W42),
               value);
       assertTrue(refused.getMessage().contains("twice"), refused.getMessage());
     }
@@ -153,7 +153,7 @@ final class Regression_lf4_w41_witness_key_8_plutus_v4_scripts {
             "a0")) { // a map
       assertThrows(
           RuntimeException.class,
-          () -> DijkstraWitnessSet.requireFixedSizes(withKey8(value), LeiosPrototype.W41),
+          () -> DijkstraWitnessSet.requireFixedSizes(withKey8(value), LeiosPrototype.W42),
           value);
     }
   }

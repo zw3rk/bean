@@ -68,7 +68,7 @@ final class SubTransactionWitnessBoundsTest {
 
   private static java.util.List<SubTransaction> decode(byte[] witnessSet) {
     return SubTransaction.decodeOrderedSet(
-        cat(hex("8183"), SUB_BODY, witnessSet, hex("f6")), LeiosPrototype.W35);
+        cat(hex("8183"), SUB_BODY, witnessSet, hex("f6")), LeiosPrototype.NONE);
   }
 
   @Test

@@ -180,7 +180,7 @@ final class Regression_w36_gov_deposit_return_same_mark {
   /** (−) w35 companion: Conway freezes first, so the return only reaches the NEXT mark. */
   @Test
   void aW35ExpiredDepositReturnWaitsForTheNextMark() {
-    LedgerState s = scenario(LeiosPrototype.W35);
+    LedgerState s = scenario(LeiosPrototype.NONE);
 
     s.tickEpoch(); // enter 101
     s.tickEpoch(); // enter 102 — SNAP, THEN returnProposalDeposits

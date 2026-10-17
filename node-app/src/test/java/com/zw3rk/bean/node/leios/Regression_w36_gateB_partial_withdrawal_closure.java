@@ -101,7 +101,7 @@ final class Regression_w36_gateB_partial_withdrawal_closure {
 
   @Test
   void theSameClosureStillDoesNotFoldUnderW35(@TempDir Path dir) throws Exception {
-    LeiosPrototype.arm(LeiosPrototype.W35);
+    LeiosPrototype.arm(LeiosPrototype.NONE);
 
     byte[] input = filled(32, 0xAB);
     byte[] tx = withdrawTx(input, 400_000, 1_230_000, 170_000);

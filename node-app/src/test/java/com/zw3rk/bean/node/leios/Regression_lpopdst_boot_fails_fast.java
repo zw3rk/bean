@@ -76,7 +76,7 @@ final class Regression_lpopdst_boot_fails_fast {
   @Test
   void w35ResolvesTheSigningTag() {
     System.clearProperty(BlsVote.POP_DST_PROPERTY);
-    LeiosPrototype.arm(LeiosPrototype.W35);
+    LeiosPrototype.arm(LeiosPrototype.NONE);
     assertSame(BlsVote.PopDst.SIGNING_SUITE, LeiosPopVerifier.installProcessWide());
   }
 }

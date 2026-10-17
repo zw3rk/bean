@@ -199,7 +199,7 @@ final class Regression_w36_total_active_stake_pinned {
 
   @Test
   void theSameBoundaryUnderW35FreezesTheUntouchedTotal() {
-    LedgerState s = scenario(LeiosPrototype.W35);
+    LedgerState s = scenario(LeiosPrototype.NONE);
 
     s.tickEpoch(); // 300 -> 301
 

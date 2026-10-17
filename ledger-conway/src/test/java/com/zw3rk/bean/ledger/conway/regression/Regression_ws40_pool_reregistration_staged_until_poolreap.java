@@ -185,7 +185,7 @@ final class Regression_ws40_pool_reregistration_staged_until_poolreap {
   @Test
   @DisplayName("(-) Conway: a margin change reaches the reward one boundary after POOLREAP")
   void conwayMarginChangeReachesTheRewardOneBoundaryLater() {
-    LedgerState s = seeded(LeiosPrototype.W35);
+    LedgerState s = seeded(LeiosPrototype.NONE);
     register(s, VRF_OLD, NEW); // epoch 100
 
     assertEquals(
@@ -233,7 +233,7 @@ final class Regression_ws40_pool_reregistration_staged_until_poolreap {
   @Test
   @DisplayName("(-) Conway: a VRF rotation binds headers from epoch E+3, not E+2")
   void conwayVrfRotationBindsFromTheUpstreamEpoch() {
-    LedgerState s = seeded(LeiosPrototype.W35);
+    LedgerState s = seeded(LeiosPrototype.NONE);
     s.tickEpoch(); // → 101: mark(101) carries VRF_OLD
     register(s, VRF_NEW, OLD); // re-registration in E = 101 rotates the VRF only
 
@@ -272,7 +272,7 @@ final class Regression_ws40_pool_reregistration_staged_until_poolreap {
   @Test
   @DisplayName("(-) a chain re-registration supersedes a snapshot-seeded pending row")
   void chainReRegistrationSupersedesTheSeededPendingRow() {
-    LedgerState s = seeded(LeiosPrototype.W35);
+    LedgerState s = seeded(LeiosPrototype.NONE);
     s.seedFutureStakePools(Map.of(POOL_HEX, new FutureStakePool(VRF_SEEDED, SEEDED)));
     register(s, VRF_NEW, NEW); // after the snapshot point, before the boundary
 
@@ -304,7 +304,7 @@ final class Regression_ws40_pool_reregistration_staged_until_poolreap {
   @Test
   @DisplayName("(+) newest wins within an epoch, and a rollback restores the pending row")
   void newestWinsAndRollbackRestoresThePendingRow() {
-    LedgerState s = seeded(LeiosPrototype.W35);
+    LedgerState s = seeded(LeiosPrototype.NONE);
     s.enableJournal(10);
     s.beginBlock(new LedgerPoint(10, filled(32, 0x10)));
     register(s, VRF_SEEDED, SEEDED);
@@ -326,11 +326,11 @@ final class Regression_ws40_pool_reregistration_staged_until_poolreap {
   @Test
   @DisplayName("(-) a staged re-registration survives a checkpoint and activates after restore")
   void aStagedReRegistrationSurvivesTheCheckpoint() {
-    LedgerState s = seeded(LeiosPrototype.W35);
+    LedgerState s = seeded(LeiosPrototype.NONE);
     register(s, VRF_NEW, NEW);
 
     LedgerState restored = new LedgerState();
-    restored.setLeiosPrototype(LeiosPrototype.W35);
+    restored.setLeiosPrototype(LeiosPrototype.NONE);
     restored.restore(
         LedgerStateCheckpointCodec.decode(LedgerStateCheckpointCodec.encode(s.snapshot())));
     assertEquals(Map.of(POOL_HEX, NEW), futureParams(restored));

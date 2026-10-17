@@ -340,7 +340,7 @@ final class Regression_z_blockexu_max_block_ex_units {
     var setLeios =
         BlockValidator.class.getDeclaredMethod("setLeiosPrototype", LeiosPrototype.class);
     setLeios.setAccessible(true);
-    setLeios.invoke(validator, LeiosPrototype.W41);
+    setLeios.invoke(validator, LeiosPrototype.W42);
     validator.setEnactedProtocolMajor(() -> 12);
 
     validator.divergences(10L, singleHierarchyBlock);

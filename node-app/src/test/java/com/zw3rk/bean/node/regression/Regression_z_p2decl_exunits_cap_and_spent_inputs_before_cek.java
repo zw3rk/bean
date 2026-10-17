@@ -304,7 +304,7 @@ final class Regression_z_p2decl_exunits_cap_and_spent_inputs_before_cek {
     var setLeios =
         BlockValidator.class.getDeclaredMethod("setLeiosPrototype", LeiosPrototype.class);
     setLeios.setAccessible(true);
-    setLeios.invoke(validator, LeiosPrototype.W41);
+    setLeios.invoke(validator, LeiosPrototype.W42);
     validator.setEnactedProtocolMajor(() -> 12);
     validator.setSlotTime(SlotTime.of(1_782_864_000_000L, 0));
 
@@ -463,7 +463,7 @@ final class Regression_z_p2decl_exunits_cap_and_spent_inputs_before_cek {
     var setLeios =
         BlockValidator.class.getDeclaredMethod("setLeiosPrototype", LeiosPrototype.class);
     setLeios.setAccessible(true);
-    setLeios.invoke(enforcing, LeiosPrototype.W41);
+    setLeios.invoke(enforcing, LeiosPrototype.W42);
     enforcing.setEnactedProtocolMajor(() -> 12);
     enforcing.setSlotTime(SlotTime.of(1_782_864_000_000L, 0));
     enforcing.setPhase2Enforce(true);

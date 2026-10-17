@@ -6555,7 +6555,7 @@ public final class Mempool {
                           uncollectable.getMessage(), tx.transaction(), tx.rawBody()));
       if (seam != null
           && protocolMajor >= DIJKSTRA_PROTOCOL_MAJOR
-          && seam.generationOverride().map(g -> g.atLeast(LeiosPrototype.W41)).orElse(false)) {
+          && seam.generationOverride().map(g -> g.atLeast(LeiosPrototype.W42)).orElse(false)) {
         structured =
             structured.map(
                 err ->

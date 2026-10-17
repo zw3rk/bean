@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.DijkstraCertificateSlots;
 import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -37,17 +38,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * LF4a (w41 batch 1): a node whose network declares rc-2026w41 stops at boot with "recognised, not
- * yet supported", whether the generation comes from the {@code dijkstra-genesis.json} beside the
- * shelley genesis or from the {@code -Dcardano.bean.leios.prototype} override, so no node runs the
- * w36 wire and rules on a w41 network (the delta's batches 2-8 are not implemented yet; batch 9
- * lifts the refusal).
+ * A 24-key dijkstra genesis beside {@code --leios} arms {@link LeiosPrototype#W42}. The property
+ * {@code -Dcardano.bean.leios.prototype} only asserts: a value that contradicts the key count stops
+ * the boot and leaves the process unarmed. Without {@code --leios} the sibling is not read and the
+ * process stays {@link LeiosPrototype#NONE}. A 16-key sibling still arms W36.
  *
- * <p>The w41 genesis is the w36 document plus the eight keys cardano-ledger {@code 505fa722}
- * requires ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:442-468}); the w40a
- * line ({@code d93c6546} {@code :361-379}) and bean's pin {@code a8202cd7f3} ({@code :361-379})
- * have none of them. The Leios flag gates all of it (LF2 gate G4): without {@code --leios} no
- * dijkstra-genesis is read, nothing is armed, and the same w41 file stops nothing.
+ * <p>The 24-key document is the w36 shape plus the eight keys cardano-ledger {@code 505fa722}
+ * requires ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:442-468}). The fixture
+ * file is still named {@code synthetic-dijkstra-genesis-w41.json}.
  *
  * <p>Runs in the boot-harness JVM: {@link BootConfigStage#resolve} arms process-wide latches.
  */
@@ -67,21 +65,20 @@ final class Lf4aW41GenesisBootHarnessTest {
 
   /** (−) {@code --leios} beside a w41 genesis: the boot stops, and nothing is armed. */
   @Test
-  void withLeiosAW41GenesisStopsTheBoot() throws Exception {
-    String[] args = args(true, "synthetic-dijkstra-genesis-w41.json");
-    Exception e = assertThrows(Exception.class, () -> BootConfigStage.resolve(args));
-    assertRecognisedNotYetSupported(e);
-    assertSame(LeiosPrototype.NONE, LeiosPrototype.active(), "a refused boot arms no generation");
-    assertSame(TxLevelProjection.CONWAY, TxLevelProjection.active());
+  void withLeiosA24KeyGenesisArmsW42() throws Exception {
+    BootConfigStage.resolve(args(true, "synthetic-dijkstra-genesis-w41.json"));
+    assertSame(LeiosPrototype.W42, LeiosPrototype.active());
+    assertSame(DijkstraTxLevels.INSTANCE, TxLevelProjection.active());
   }
 
-  /** (−) {@code --leios} with a w41 override beside a w36 genesis: the boot stops too. */
+  /** (−) {@code --leios} with a w42 assertion beside a 16-key genesis: the boot stops. */
   @Test
-  void withLeiosAW41OverrideStopsTheBoot() throws Exception {
+  void withLeiosAContradictingAssertionStopsTheBoot() throws Exception {
     String[] args = args(true, "synthetic-dijkstra-genesis-w36.json");
-    System.setProperty(LeiosPrototype.PROPERTY, "w41");
+    System.setProperty(LeiosPrototype.PROPERTY, "w42");
     Exception e = assertThrows(Exception.class, () -> BootConfigStage.resolve(args));
-    assertRecognisedNotYetSupported(e);
+    assertChainMentions(e, "asserts W42");
+    assertSame(LeiosPrototype.NONE, LeiosPrototype.active());
   }
 
   /** (+) Without {@code --leios} the w41 genesis is never read: the boot goes on, nothing armed. */
@@ -100,12 +97,12 @@ final class Lf4aW41GenesisBootHarnessTest {
     assertSame(LeiosPrototype.W36, LeiosPrototype.active());
   }
 
-  private static void assertRecognisedNotYetSupported(Throwable e) {
+  private static void assertChainMentions(Throwable e, String text) {
     StringBuilder chain = new StringBuilder();
     for (Throwable t = e; t != null; t = t.getCause()) {
       chain.append(t).append(" | ");
     }
-    assertTrue(chain.toString().contains("recognised, not yet supported"), chain.toString());
+    assertTrue(chain.toString().contains(text), chain.toString());
   }
 
   private String[] args(boolean leios, String dijkstraGenesis) throws IOException {

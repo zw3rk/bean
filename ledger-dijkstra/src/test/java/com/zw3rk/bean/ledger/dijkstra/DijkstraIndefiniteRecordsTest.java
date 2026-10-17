@@ -83,18 +83,18 @@ final class DijkstraIndefiniteRecordsTest {
     String key = "82 00 " + h28("11");
     for (String interval : new String[] {"82 01 f6", "9f 01 f6 ff"}) {
       AccountBalanceIntervals a =
-          AccountBalanceIntervals.decode(hex("a1 " + key + interval), LeiosPrototype.W35);
+          AccountBalanceIntervals.decode(hex("a1 " + key + interval), LeiosPrototype.NONE);
       assertEquals(1, a.entries().size(), interval);
     }
     AccountBalanceIntervals two =
         AccountBalanceIntervals.decode(
-            hex("a2 " + key + "9f 01 f6 ff 82 00 " + h28("22") + "82 f6 05"), LeiosPrototype.W35);
+            hex("a2 " + key + "9f 01 f6 ff 82 00 " + h28("22") + "82 f6 05"), LeiosPrototype.NONE);
     assertEquals(2, two.entries().size());
     assertThrows(
         RuntimeException.class,
         () ->
             AccountBalanceIntervals.decode(
-                hex("a1 " + key + "9f 01 f6 00 ff"), LeiosPrototype.W35));
+                hex("a1 " + key + "9f 01 f6 00 ff"), LeiosPrototype.NONE));
   }
 
   // ---- witness set, through the transaction decoder ----
@@ -154,13 +154,13 @@ final class DijkstraIndefiniteRecordsTest {
   @Test
   void indefiniteSubTransactionIsDecoded() {
     for (String sub : new String[] {"83 " + SUB_BODY + " a0 f6", "9f " + SUB_BODY + " a0 f6 ff"}) {
-      var subs = SubTransaction.decodeOrderedSet(hex("81 " + sub), LeiosPrototype.W35);
+      var subs = SubTransaction.decodeOrderedSet(hex("81 " + sub), LeiosPrototype.NONE);
       assertEquals(1, subs.size(), sub);
     }
     assertThrows(
         RuntimeException.class,
         () ->
             SubTransaction.decodeOrderedSet(
-                hex("81 9f " + SUB_BODY + " a0 f6 00 ff"), LeiosPrototype.W35));
+                hex("81 9f " + SUB_BODY + " a0 f6 00 ff"), LeiosPrototype.NONE));
   }
 }

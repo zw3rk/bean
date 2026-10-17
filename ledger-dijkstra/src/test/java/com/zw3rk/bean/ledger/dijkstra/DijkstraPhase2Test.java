@@ -344,7 +344,7 @@ final class DijkstraPhase2Test {
 
   private static Result evaluate(byte[] tx) {
     return DijkstraPhase2.evaluate(
-        decode(tx, LeiosPrototype.W41), utxo(), pparams(true), SLOTS, 12);
+        decode(tx, LeiosPrototype.W42), utxo(), pparams(true), SLOTS, 12);
   }
 
   // ---- a top-level guard ------------------------------------------------------------------------
@@ -379,7 +379,7 @@ final class DijkstraPhase2Test {
   @Test
   void theGuardChecksItsIndexAndItsTopTxInfo() {
     DijkstraTx.DecodedTransaction decoded =
-        decode(guardedTransaction(WELLFORMED, 1, List.of()), LeiosPrototype.W41);
+        decode(guardedTransaction(WELLFORMED, 1, List.of()), LeiosPrototype.W42);
     Map<Transaction.Input, UtxoEntry> utxo = utxo();
     byte[] sh = WELLFORMED.scriptHash();
     V4TxInfoBuilder.Pointer pointer = new V4TxInfoBuilder.Pointer(V4TxInfoBuilder.Tag.GUARDING, 1);
@@ -409,7 +409,7 @@ final class DijkstraPhase2Test {
     byte[] context =
         PlutusV4Data.scriptContext(info.toData(), REDEEMER, scriptInfo, WELLFORMED.scriptHash());
     return Phase2Validator.evaluateWithArguments(
-        WELLFORMED, List.of(context), MEM, STEPS, pparams(true), 12, LeiosPrototype.W41);
+        WELLFORMED, List.of(context), MEM, STEPS, pparams(true), 12, LeiosPrototype.W42);
   }
 
   /**
@@ -505,7 +505,7 @@ final class DijkstraPhase2Test {
         lockedBy(FAILS, new Transaction.Output.OutputDatum(Blake2b.hash256(witnessed), null)));
     Result result =
         DijkstraPhase2.evaluate(
-            decode(transaction(map(body), map(ws)), LeiosPrototype.W41),
+            decode(transaction(map(body), map(ws)), LeiosPrototype.W42),
             utxo,
             pparams(true),
             SLOTS,
@@ -523,7 +523,7 @@ final class DijkstraPhase2Test {
     utxo.put(new Transaction.Input(TXID_2, 0), lockedBy(FAILS, null));
     Result noDatum =
         DijkstraPhase2.evaluate(
-            decode(transaction(map(body), map(ws)), LeiosPrototype.W41),
+            decode(transaction(map(body), map(ws)), LeiosPrototype.W42),
             utxo,
             pparams(true),
             SLOTS,
@@ -562,7 +562,7 @@ final class DijkstraPhase2Test {
   void withoutAPlutusV4CostModelTheGuardIsNotCollected() {
     Result result =
         DijkstraPhase2.evaluate(
-            decode(guardedTransaction(WELLFORMED, 1, List.of()), LeiosPrototype.W41),
+            decode(guardedTransaction(WELLFORMED, 1, List.of()), LeiosPrototype.W42),
             utxo(),
             pparams(false),
             SLOTS,
@@ -693,7 +693,7 @@ final class DijkstraPhase2Test {
   @Test
   void anEarlierGenerationIsNotJudged() {
     byte[] tx = v3MintTransaction(Map.of());
-    for (LeiosPrototype generation : List.of(LeiosPrototype.W35, LeiosPrototype.W36)) {
+    for (LeiosPrototype generation : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
       DijkstraTx.DecodedTransaction decoded = decode(tx, generation);
       assertThrows(
           IllegalStateException.class,
@@ -709,10 +709,10 @@ final class DijkstraPhase2Test {
   @Test
   void theWitnessSetTypesTheGuardingRedeemerAndKey8() {
     byte[] tx = guardedTransaction(WELLFORMED, 1, List.of());
-    DijkstraTx.DecodedTransaction decoded = decode(tx, LeiosPrototype.W41);
+    DijkstraTx.DecodedTransaction decoded = decode(tx, LeiosPrototype.W42);
     assertTrue(decoded.witnessSet().isEmpty(), "the decode path still defers the novelty (L6)");
     DijkstraPhase2.Witnesses witnesses =
-        DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), LeiosPrototype.W41);
+        DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), LeiosPrototype.W42);
     assertEquals(WitnessSet.Redeemer.Tag.GUARD, witnesses.typed().redeemers().getFirst().tag());
     assertEquals(List.of(), witnesses.typed().plutusV3Scripts());
     assertEquals(1, witnesses.plutusV4Scripts().size());

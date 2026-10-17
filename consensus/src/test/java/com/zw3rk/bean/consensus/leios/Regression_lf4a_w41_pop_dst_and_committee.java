@@ -68,18 +68,18 @@ final class Regression_lf4a_w41_pop_dst_and_committee {
   /** (+) W41 proves possession under the dedicated PoP tag, as W36 does. */
   @Test
   void w41UsesThePossessionProofTag() {
-    assertEquals(BlsVote.PopDst.POP_SUITE, LeiosPopDst.forPrototype(LeiosPrototype.W41, null));
+    assertEquals(BlsVote.PopDst.POP_SUITE, LeiosPopDst.forPrototype(LeiosPrototype.W42, null));
     assertEquals(
         LeiosPopDst.forPrototype(LeiosPrototype.W36, null),
-        LeiosPopDst.forPrototype(LeiosPrototype.W41, null));
+        LeiosPopDst.forPrototype(LeiosPrototype.W42, null));
   }
 
   /** (−) The w35 tag stays w35's alone. */
   @Test
   void w35KeepsTheSigningTag() {
     assertNotEquals(
-        LeiosPopDst.forPrototype(LeiosPrototype.W35, null),
-        LeiosPopDst.forPrototype(LeiosPrototype.W41, null));
+        LeiosPopDst.forPrototype(LeiosPrototype.NONE, null),
+        LeiosPopDst.forPrototype(LeiosPrototype.W42, null));
   }
 
   /** (+) W41 seats the top N by count, exactly as W36. */
@@ -88,10 +88,10 @@ final class Regression_lf4a_w41_pop_dst_and_committee {
     LeiosParams three = paramsWithCommitteeSize(3);
     assertEquals(
         List.of(1, 2, 3),
-        seatedPoolIds(LeiosSeatCommittee.select(tenPools(), three, LeiosPrototype.W41)));
+        seatedPoolIds(LeiosSeatCommittee.select(tenPools(), three, LeiosPrototype.W42)));
     assertEquals(
         seatedPoolIds(LeiosSeatCommittee.select(tenPools(), three, LeiosPrototype.W36)),
-        seatedPoolIds(LeiosSeatCommittee.select(tenPools(), three, LeiosPrototype.W41)));
+        seatedPoolIds(LeiosSeatCommittee.select(tenPools(), three, LeiosPrototype.W42)));
   }
 
   /** (−) The w35 coverage rule is not W41's: on this distribution the two disagree. */
@@ -99,7 +99,7 @@ final class Regression_lf4a_w41_pop_dst_and_committee {
   void w41IsNotTheCoverageRule() {
     LeiosParams three = paramsWithCommitteeSize(3);
     assertNotEquals(
-        seatedPoolIds(LeiosSeatCommittee.select(tenPools(), three, LeiosPrototype.W35)),
-        seatedPoolIds(LeiosSeatCommittee.select(tenPools(), three, LeiosPrototype.W41)));
+        seatedPoolIds(LeiosSeatCommittee.select(tenPools(), three, LeiosPrototype.NONE)),
+        seatedPoolIds(LeiosSeatCommittee.select(tenPools(), three, LeiosPrototype.W42)));
   }
 }

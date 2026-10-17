@@ -120,7 +120,7 @@ final class Regression_j4_w41_mempool_admission_seam {
 
   @Test
   void w41MempoolAdmitsValidHierarchyAndRejectsPhase1Failure() {
-    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W42));
 
     byte[] subRawBody = subBody(guards(keyHashCredential()));
     byte[] subTx = signed(subRawBody);
@@ -151,7 +151,7 @@ final class Regression_j4_w41_mempool_admission_seam {
 
   @Test
   void w41MempoolJudgesGuardTag6AndPlutusV4Key8InPhase2() {
-    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W42));
 
     byte[] succeedingTx =
         plutusV4GuardedTx(
@@ -217,7 +217,7 @@ final class Regression_j4_w41_mempool_admission_seam {
 
     // W35 posture: plain Conway tx is admitted; W41 hierarchy and V4/guard tx are rejected.
     TxLevelProjection.resetForTesting();
-    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W35));
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.NONE));
     assertInstanceOf(Mempool.Accepted.class, newMempool().admit(plainConwayTx));
     assertInstanceOf(Mempool.Rejected.class, newMempool().admit(w41HierarchyTx));
     assertInstanceOf(Mempool.Rejected.class, newMempool().admit(w41GuardV4Tx));
@@ -231,7 +231,7 @@ final class Regression_j4_w41_mempool_admission_seam {
 
     // W41 posture: both plain Conway tx and W41 hierarchy tx are admitted on a Dijkstra tip.
     TxLevelProjection.resetForTesting();
-    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W42));
     Mempool w41PlainPool = newMempool();
     Mempool.Result w41Plain = w41PlainPool.admit(plainConwayTx);
     assertInstanceOf(Mempool.Accepted.class, w41Plain);
@@ -243,7 +243,7 @@ final class Regression_j4_w41_mempool_admission_seam {
 
   @Test
   void conwayTipMempoolDoesNotAdmitW41ShapesWhenW41SeamIsArmed() {
-    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W42));
 
     byte[] subRawBody = subBody(guards(keyHashCredential()));
     byte[] subTx = signed(subRawBody);
@@ -269,7 +269,7 @@ final class Regression_j4_w41_mempool_admission_seam {
 
   @Test
   void w41MempoolEnforcesScriptIntegrityPoolRetirementTreasuryAndPerLevelRegistrations() {
-    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W42));
 
     // 1. SEAM-SDH: wrong or missing script_data_hash on a W41 guarded PlutusV4 tx is rejected with
     //    ScriptIntegrityHashMismatch when protocol parameters are fully wired.

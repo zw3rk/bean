@@ -430,7 +430,7 @@ final class Regression_t15_sub_level_certificates_are_applied {
             () ->
                 DijkstraLedgerValidator.conwayLevels(
                     DijkstraTx.decodeTransaction(
-                        parentOver(subRegistering(), 0), LeiosPrototype.W35)));
+                        parentOver(subRegistering(), 0), LeiosPrototype.NONE)));
     assertTrue(refused.getMessage().contains("certificates/governance"), refused.getMessage());
   }
 }

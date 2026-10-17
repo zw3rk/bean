@@ -108,19 +108,19 @@ final class Regression_lf4_w41_parent_supplemental_datums_include_sub_transactio
   /** (−) W41: the parent may carry the datum of its sub-transaction's output. */
   @Test
   void w41AcceptsTheDatumOfASubTransactionsOutput() {
-    assertDoesNotThrow(() -> judge(LeiosPrototype.W41, hierarchy(OUTPUT_DATUM)));
+    assertDoesNotThrow(() -> judge(LeiosPrototype.W42, hierarchy(OUTPUT_DATUM)));
   }
 
   /** (−) W41: and the datum of an output its sub-transaction's reference input names. */
   @Test
   void w41AcceptsTheDatumOfASubTransactionsReferenceInput() {
-    assertDoesNotThrow(() -> judge(LeiosPrototype.W41, hierarchy(REFERENCED_DATUM)));
+    assertDoesNotThrow(() -> judge(LeiosPrototype.W42, hierarchy(REFERENCED_DATUM)));
   }
 
   /** (+) W41 still refuses a datum no level names. */
   @Test
   void w41StillRefusesAStrayDatum() {
-    assertNotAllowed(LeiosPrototype.W41, hierarchy(STRAY_DATUM));
+    assertNotAllowed(LeiosPrototype.W42, hierarchy(STRAY_DATUM));
   }
 
   /** (+) W36 is unchanged: the allowed set is the parent's own, so both are refused. */

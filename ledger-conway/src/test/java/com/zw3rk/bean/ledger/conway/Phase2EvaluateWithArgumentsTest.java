@@ -93,7 +93,7 @@ final class Phase2EvaluateWithArgumentsTest {
   private static Phase2Validator.ScriptRun run(
       WitnessSet.PlutusScript script, ProtocolParams pparams) {
     return Phase2Validator.evaluateWithArguments(
-        script, List.of(UNIT), BUDGET, BUDGET, pparams, 12, LeiosPrototype.W41);
+        script, List.of(UNIT), BUDGET, BUDGET, pparams, 12, LeiosPrototype.W42);
   }
 
   /** (−) E5: a PlutusV4 script whose result is the integer 0 fails with InvalidReturnValue. */
@@ -134,7 +134,7 @@ final class Phase2EvaluateWithArgumentsTest {
               BUDGET,
               pparams(),
               12,
-              LeiosPrototype.W41);
+              LeiosPrototype.W42);
       assertTrue(run.passed(), language + ": " + run.error());
     }
   }
@@ -150,7 +150,7 @@ final class Phase2EvaluateWithArgumentsTest {
             1,
             pparams(),
             12,
-            LeiosPrototype.W41);
+            LeiosPrototype.W42);
     assertFalse(run.passed());
   }
 
@@ -309,7 +309,7 @@ final class Phase2EvaluateWithArgumentsTest {
     assertEquals(
         UplcAst.Version.V1_1_0,
         UplcFlatDecoder.decode(
-                flat, PlutusLanguage.PLUTUS_V3, 12, Phase2Validator.plutusRules(LeiosPrototype.W41))
+                flat, PlutusLanguage.PLUTUS_V3, 12, Phase2Validator.plutusRules(LeiosPrototype.W42))
             .version());
   }
 }

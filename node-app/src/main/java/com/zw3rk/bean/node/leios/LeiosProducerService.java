@@ -1534,7 +1534,7 @@ public final class LeiosProducerService {
         operatorSecretsByPoolIdHex,
         localPoolIds,
         W35_COVERAGE_PARAMS,
-        LeiosPrototype.W35);
+        LeiosPrototype.NONE);
   }
 
   /**

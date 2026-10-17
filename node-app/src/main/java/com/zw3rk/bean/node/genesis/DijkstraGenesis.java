@@ -61,17 +61,21 @@ import java.util.Optional;
  * <p>The document is upstream's {@code UpgradeDijkstraPParams} (cardano-ledger {@code
  * 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
  * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Genesis.hs} wrapping {@code PParams.hs:337-379});
- * all nine Leios keys are parsed there with {@code .:}, i.e. REQUIRED. So their presence as a GROUP
- * is the generation, and a file carrying some but not all of them is a corrupt config rather than a
- * w35 file — this reader says so instead of guessing.
+ * all nine Leios keys are parsed there with {@code .:}, i.e. REQUIRED. A file carrying some but not
+ * all of them is a corrupt config. This reader says so instead of guessing.
+ *
+ * <p>The generation is the top-level key count, not a sentinel: 16 keys is W36 and 24 keys is W42.
+ * Any other count parses when the groups it does carry are well formed, and {@link #prototype()}
+ * then refuses it. The four ref-script caps are such a document: they are not a Leios generation.
+ * W35 and W41 are not generations this node arms.
  *
  * <p>rc-2026w41 adds a second group the same way: cardano-ledger {@code
- * 505fa72260632fca6df33e18e18719730bf9a460} {@code PParams.hs:442-468} parses the eight w41 keys
- * with {@code .:} ({@code perasBootstrapRound} is a {@code StrictMaybe Word32}: the key is
- * required, its value may be {@code null}), and the live w40a line ({@code d93c6546} {@code
- * :361-379}) has none of them. All eight together with the nine Leios keys declare w41; some of the
- * eight, or the eight without the nine, is refused by name. Before this a w41 file was read as w36
- * with no error, because the reader counted only the Leios keys.
+ * 505fa72260632fca6df33e18e18719730bf9a460} {@code PParams.hs:442-468} parses the eight keys with
+ * {@code .:} ({@code perasBootstrapRound} is a {@code StrictMaybe Word32}: the key is required, its
+ * value may be {@code null}), and the live w40a line ({@code d93c6546} {@code :361-379}) has none
+ * of them. All eight together with the nine Leios keys is the 24-key W42 document. Some of the
+ * eight, or the eight without the nine, is refused by name. The class that holds those eight values
+ * is still named {@code W41GenesisParams}.
  *
  * <p>bean models only what it consumes. The ref-script cost parameters and {@code minPoolMargin}
  * are read by nothing here, so they are not modelled and their absence or renaming cannot stop bean
@@ -93,7 +97,8 @@ public record DijkstraGenesis(
     Optional<LeiosGenesisParams> leios,
     long maxRefScriptSizePerBlock,
     long maxRefScriptSizePerTx,
-    Optional<W41GenesisParams> w41) {
+    Optional<W41GenesisParams> w41,
+    int topLevelKeys) {
 
   /** The file name, resolved as a sibling of the shelley genesis. */
   public static final String FILE_NAME = "dijkstra-genesis.json";
@@ -248,20 +253,24 @@ public record DijkstraGenesis(
           "refInputsCostPerMultiAssetPolicy",
           "refInputsCostPerDatumByte");
 
-  /** The generation this genesis declares. See {@link LeiosPrototype}. */
+  /**
+   * The generation this genesis declares, from {@link #topLevelKeys}: 16 is W36, 24 is W42. Any
+   * other count is refused. A document that parses (the four ref-script caps, for example) is not
+   * thereby a Leios generation.
+   */
   public LeiosPrototype prototype() {
-    return LeiosPrototype.forDijkstraGenesis(leios.isPresent(), w41.isPresent());
+    return LeiosPrototype.forDijkstraKeyCount(topLevelKeys);
   }
 
   /**
    * Read {@code dijkstra-genesis.json} from beside {@code shelleyGenesisFile}, or {@link
-   * Optional#empty()} when there is no shelley genesis or no readable sibling — a network that
-   * ships no Dijkstra genesis is a {@code prototype-2026w35} network by the same rule as one whose
-   * genesis omits the Leios keys.
+   * Optional#empty()} when there is no shelley genesis or no readable sibling. Absence is not a
+   * generation: a {@code --leios} boot refuses it, and a boot without {@code --leios} stays {@code
+   * NONE}.
    *
    * <p>An UNREADABLE or UNPARSABLE file is NOT treated as absent: it throws. Absence is a real
-   * configuration ("no Dijkstra genesis"); a corrupt file is a mistake, and defaulting it to w35
-   * would put bean on the wrong wire with no signal.
+   * configuration ("no Dijkstra genesis"); a corrupt file is a mistake, and guessing a generation
+   * for it would put bean on the wrong wire with no signal.
    */
   public static Optional<DijkstraGenesis> readSibling(Path shelleyGenesisFile) throws IOException {
     if (shelleyGenesisFile == null) {
@@ -282,24 +291,18 @@ public record DijkstraGenesis(
   }
 
   /**
-   * The generation a {@code dijkstra-genesis.json} document <em>positively</em> declares, or empty
-   * when it names none this reader knows. Unlike {@link #prototype()}, which reads "no Leios keys"
-   * as w35, this demands evidence either way: the nine Leios keys declare w36 (W42 with the eight
-   * w41 keys), and the w35 document (upstream's four ref-script parameters) declares w35. A
-   * document with neither is not a w35 genesis, and a caller that must not guess — the tag-19
-   * registration tool — refuses it.
-   *
-   * @throws IllegalArgumentException when the document is corrupt, exactly as {@link #parse}
+   * The generation a {@code dijkstra-genesis.json} document positively declares, or empty when the
+   * top-level key count is neither 16 nor 24. A caller that must not guess — the tag-19
+   * registration tool — refuses the empty result. A corrupt document still throws, as {@link
+   * #parse} does.
    */
   public static Optional<LeiosPrototype> recognisedPrototype(String json) {
     DijkstraGenesis genesis = parse(json);
-    if (genesis.leios().isPresent()) {
+    try {
       return Optional.of(genesis.prototype());
+    } catch (IllegalArgumentException notASupportedCount) {
+      return Optional.empty();
     }
-    Map<?, ?> m = (Map<?, ?>) DiagnosticsJson.parse(json);
-    return W35_KEYS.stream().anyMatch(m::containsKey)
-        ? Optional.of(LeiosPrototype.W35)
-        : Optional.empty();
   }
 
   private static final System.Logger LOG = System.getLogger(DijkstraGenesis.class.getName());
@@ -380,8 +383,7 @@ public record DijkstraGenesis(
               + LEIOS_KEYS);
     }
     if (present == 0) {
-      return new DijkstraGenesis(
-          Optional.empty(), perBlock, perTx, Optional.empty()); // prototype-2026w35
+      return new DijkstraGenesis(Optional.empty(), perBlock, perTx, Optional.empty(), m.size());
     }
     if (present != LEIOS_KEYS.size()) {
       throw new IllegalArgumentException(
@@ -409,7 +411,8 @@ public record DijkstraGenesis(
                 nonNegative(m, "maxRefScriptSizePerEndorserBlock"))),
         perBlock,
         perTx,
-        presentW41 == 0 ? Optional.empty() : Optional.of(w41Params(m)));
+        presentW41 == 0 ? Optional.empty() : Optional.of(w41Params(m)),
+        m.size());
   }
 
   /**

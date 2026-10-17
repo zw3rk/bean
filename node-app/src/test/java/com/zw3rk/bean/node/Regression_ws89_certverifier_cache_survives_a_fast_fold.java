@@ -139,7 +139,7 @@ final class Regression_ws89_certverifier_cache_survives_a_fast_fold {
   /** One pool, registered and delegated to, BEFORE any epoch boundary — epoch 0. */
   private static LedgerState seeded() {
     LedgerState s = new LedgerState();
-    s.setLeiosPrototype(LeiosPrototype.W35);
+    s.setLeiosPrototype(LeiosPrototype.NONE);
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of(), Map.of(), Map.of());
     s.seedSnapshots(empty, empty, empty, 0);
     s.applyStakeCerts(

@@ -121,7 +121,7 @@ final class Regression_w36_top_level_body_keys_and_account_intervals {
             ::writeRequiredTopLevelGuards);
     IllegalStateException e =
         assertThrows(
-            IllegalStateException.class, () -> DijkstraTx.decodeBody(raw, LeiosPrototype.W35));
+            IllegalStateException.class, () -> DijkstraTx.decodeBody(raw, LeiosPrototype.NONE));
     assertTrue(e.getMessage().contains("24"), e.getMessage());
   }
 
@@ -141,7 +141,7 @@ final class Regression_w36_top_level_body_keys_and_account_intervals {
     byte[] raw = topLevelBody(1, w -> writeRewardAccountIntervals(w, 27));
     IllegalStateException e =
         assertThrows(
-            IllegalStateException.class, () -> DijkstraTx.decodeBody(raw, LeiosPrototype.W35));
+            IllegalStateException.class, () -> DijkstraTx.decodeBody(raw, LeiosPrototype.NONE));
     assertTrue(e.getMessage().contains("27"), e.getMessage());
   }
 
@@ -192,7 +192,7 @@ final class Regression_w36_top_level_body_keys_and_account_intervals {
             .writeNull()
             .toByteArray();
     AccountBalanceIntervals decoded =
-        AccountBalanceIntervals.decode(credentialKeyed, LeiosPrototype.W35);
+        AccountBalanceIntervals.decode(credentialKeyed, LeiosPrototype.NONE);
     assertTrue(
         decoded.entries().get(0).account() instanceof AccountBalanceIntervals.CredentialKey);
 
@@ -207,7 +207,7 @@ final class Regression_w36_top_level_body_keys_and_account_intervals {
     IllegalStateException e =
         assertThrows(
             IllegalStateException.class,
-            () -> AccountBalanceIntervals.decode(rewardKeyed, LeiosPrototype.W35));
+            () -> AccountBalanceIntervals.decode(rewardKeyed, LeiosPrototype.NONE));
     assertTrue(e.getMessage().contains("credential"), e.getMessage());
   }
 
@@ -239,7 +239,7 @@ final class Regression_w36_top_level_body_keys_and_account_intervals {
     IllegalStateException e =
         assertThrows(
             IllegalStateException.class,
-            () -> AccountBalanceIntervals.decode(value, LeiosPrototype.W35));
+            () -> AccountBalanceIntervals.decode(value, LeiosPrototype.NONE));
     assertTrue(e.getMessage().contains("account_balance_interval"), e.getMessage());
   }
 

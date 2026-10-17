@@ -60,45 +60,52 @@ final class LeiosPrototypeTest {
   void reArmingToADifferentGenerationIsRefusedLoudly() {
     LeiosPrototype.arm(LeiosPrototype.W36);
     IllegalStateException e =
-        assertThrows(IllegalStateException.class, () -> LeiosPrototype.arm(LeiosPrototype.W35));
+        assertThrows(IllegalStateException.class, () -> LeiosPrototype.arm(LeiosPrototype.W42));
     assertTrue(e.getMessage().contains("W36"), e.getMessage());
-    assertTrue(e.getMessage().contains("W35"), e.getMessage());
+    assertTrue(e.getMessage().contains("W42"), e.getMessage());
     assertEquals(LeiosPrototype.W36, LeiosPrototype.active(), "the armed mode is not clobbered");
   }
 
-  /**
-   * The whole point of deriving the mode from genesis: {@code leiosCommitteeSize} is a REQUIRED key
-   * of the w36 {@code UpgradeDijkstraPParams} JSON (cardano-ledger {@code
-   * 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
-   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:373}) and does not exist in the w35
-   * one, so its presence IS the network's declaration.
-   */
+  /** 16 top-level keys is W36, 24 is W42, and any other count is refused. */
   @Test
-  void theModeIsDerivedFromTheGenesisSentinelKey() {
-    assertEquals(LeiosPrototype.W36, LeiosPrototype.forDijkstraGenesis(true));
-    assertEquals(LeiosPrototype.W35, LeiosPrototype.forDijkstraGenesis(false));
+  void theModeIsDerivedFromTheGenesisKeyCount() {
+    assertEquals(LeiosPrototype.W36, LeiosPrototype.forDijkstraKeyCount(16));
+    assertEquals(LeiosPrototype.W42, LeiosPrototype.forDijkstraKeyCount(24));
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.forDijkstraKeyCount(4));
+    assertTrue(e.getMessage().contains("16"), e.getMessage());
+    assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.forDijkstraKeyCount(15));
   }
 
   @Test
-  void theOverrideParsesBothSpellingsAndRefusesAnythingElse() {
-    assertEquals(LeiosPrototype.W35, LeiosPrototype.resolveOverride("w35").orElseThrow());
-    assertEquals(LeiosPrototype.W35, LeiosPrototype.resolveOverride(" W35 ").orElseThrow());
+  void theAssertionParsesW36AndW42AndRefusesRetiredNames() {
     assertEquals(LeiosPrototype.W36, LeiosPrototype.resolveOverride("w36").orElseThrow());
+    assertEquals(LeiosPrototype.W36, LeiosPrototype.resolveOverride(" W36 ").orElseThrow());
+    assertEquals(LeiosPrototype.W42, LeiosPrototype.resolveOverride("w42").orElseThrow());
+    assertEquals(LeiosPrototype.W42, LeiosPrototype.resolveOverride("rc-2026w42").orElseThrow());
     assertTrue(LeiosPrototype.resolveOverride(null).isEmpty());
     assertTrue(LeiosPrototype.resolveOverride("  ").isEmpty());
+    assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.resolveOverride("w35"));
+    assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.resolveOverride("w41"));
     IllegalArgumentException e =
         assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.resolveOverride("w37"));
     assertTrue(e.getMessage().contains("cardano.bean.leios.prototype"), e.getMessage());
   }
 
-  /**
-   * An explicit override is the operator's word and outranks whatever genesis says — the boot
-   * sequence composes the two exactly this way (see {@code FullNodeMain}).
-   */
+  /** An assertion that contradicts the genesis is refused. The property does not select. */
   @Test
-  void anOverrideWinsOverTheGenesisDerivedMode() {
-    LeiosPrototype fromGenesis = LeiosPrototype.forDijkstraGenesis(false);
-    LeiosPrototype.arm(LeiosPrototype.resolveOverride("w36").orElse(fromGenesis));
-    assertEquals(LeiosPrototype.W36, LeiosPrototype.active());
+  void anAssertionThatContradictsTheGenesisIsRefused() {
+    System.setProperty(LeiosPrototype.PROPERTY, "w42");
+    try {
+      IllegalStateException e =
+          assertThrows(
+              IllegalStateException.class,
+              () -> LeiosPrototype.requireAssertionAgrees(LeiosPrototype.W36));
+      assertTrue(e.getMessage().contains("W42"), e.getMessage());
+      assertTrue(e.getMessage().contains("W36"), e.getMessage());
+      assertEquals(LeiosPrototype.NONE, LeiosPrototype.active());
+    } finally {
+      System.clearProperty(LeiosPrototype.PROPERTY);
+    }
   }
 }

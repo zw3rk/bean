@@ -205,7 +205,7 @@ final class Regression_w36_forge_block_transaction_is_valid {
   /** The deployed generation is untouched: an unarmed forge still writes the w35 body. */
   @Test
   void theW35ForgeIsUnchanged(@TempDir Path dir) throws IOException {
-    LeiosPrototype.arm(LeiosPrototype.W35);
+    LeiosPrototype.arm(LeiosPrototype.NONE);
     RawTx bad = new RawTx(txBody(0x33), witnessSet(), null, false);
     ForgeLoop.Forged forged =
         dijkstraLoop(dir)

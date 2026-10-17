@@ -98,7 +98,7 @@ final class Phase2SemanticsVariantsFGTest {
   @Test
   void onlyW41SelectsFAndGAtProtocolVersion12() {
     for (LeiosPrototype generation : LeiosPrototype.values()) {
-      boolean w41 = generation.atLeast(LeiosPrototype.W41);
+      boolean w41 = generation.atLeast(LeiosPrototype.W42);
       String v12 = w41 ? "VARIANT_F" : "VARIANT_D";
       String v34 = w41 ? "VARIANT_G" : "VARIANT_E";
       assertEquals(v12, variant(Language.V1, generation, 12), generation + " V1");
@@ -132,7 +132,7 @@ final class Phase2SemanticsVariantsFGTest {
    */
   @Test
   void underW41AV3ScriptFailsOnABytestringAbove65536() {
-    for (LeiosPrototype generation : List.of(LeiosPrototype.W36, LeiosPrototype.W41)) {
+    for (LeiosPrototype generation : List.of(LeiosPrototype.W36, LeiosPrototype.W42)) {
       PlutusRules rules = Phase2Validator.plutusRules(generation);
       int pv = rules.protocolVersion(12);
       CostModel at = Phase2Validator.costModelFor(Language.V3, deployed(), HUGE, pv);

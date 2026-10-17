@@ -91,11 +91,11 @@ final class Regression_keyreg_generation_from_genesis {
   }
 
   @Test
-  void aW35DijkstraGenesisMakesASigningSuiteProof(@TempDir Path root) throws Exception {
+  void aFourKeyDijkstraGenesisIsRefused(@TempDir Path root) throws Exception {
     Path genesis = resource(root, "leios-164-dijkstra-genesis-w35.json", "dijkstra-genesis.json");
     Run r = run(poolDir(root, 17), "--dijkstra-genesis", genesis.toString());
-    assertEquals(0, r.status(), r.err());
-    assertProofUnder(r, PopDst.SIGNING_SUITE);
+    assertNotEquals(0, r.status(), r.out());
+    assertFalse(r.out().contains("certificate           "), r.out());
   }
 
   @Test
@@ -135,18 +135,18 @@ final class Regression_keyreg_generation_from_genesis {
   @Test
   void aPrototypeContradictingTheGenesisIsRefused(@TempDir Path root) throws Exception {
     Path genesis = resource(root, "synthetic-dijkstra-genesis-w36.json", "dijkstra-genesis.json");
-    Run r = run(poolDir(root, 37), "--prototype", "w35", "--dijkstra-genesis", genesis.toString());
+    Run r = run(poolDir(root, 37), "--prototype", "w42", "--dijkstra-genesis", genesis.toString());
     assertNotEquals(0, r.status(), r.out());
     assertFalse(r.out().contains("certificate           "), r.out());
   }
 
-  /** LF4b (4): the usage and error strings name w41, which the tool accepts. */
+  /** The usage names the two generations this build registers under. */
   @Test
-  void theUsageNamesW41(@TempDir Path root) throws Exception {
+  void theUsageNamesW36AndW42(@TempDir Path root) throws Exception {
     Run r = run(poolDir(root, 43), "--prototype", "bogus");
     assertNotEquals(0, r.status(), r.out());
-    assertTrue(r.err().contains("w35|w36|w41"), r.err());
-    assertTrue(r.err().contains("must be w35, w36 or w41"), r.err());
+    assertTrue(r.err().contains("w36|w42"), r.err());
+    assertTrue(r.err().contains("must be w36 or w42"), r.err());
   }
 
   // ---- (+) no Leios context: unchanged ----------------------------------------------------------

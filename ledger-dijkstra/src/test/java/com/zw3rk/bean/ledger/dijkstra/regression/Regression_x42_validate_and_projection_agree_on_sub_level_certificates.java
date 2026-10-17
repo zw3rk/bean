@@ -251,7 +251,7 @@ final class Regression_x42_validate_and_projection_agree_on_sub_level_certificat
     assertEquals(
         List.of(false, true),
         closure(
-            LeiosPrototype.W35,
+            LeiosPrototype.NONE,
             hierarchy(BALANCE, sub(GOV_DEPOSIT, proposal())),
             laterWithdrawal(BALANCE)));
   }
@@ -261,10 +261,10 @@ final class Regression_x42_validate_and_projection_agree_on_sub_level_certificat
   void underW35ValidateRefusesWhatTheProjectionRefuses() {
     assertEquals(
         List.of(false, false),
-        verdicts(LeiosPrototype.W35, hierarchy(0, sub(KEY_DEPOSIT, registration()))));
+        verdicts(LeiosPrototype.NONE, hierarchy(0, sub(KEY_DEPOSIT, registration()))));
     assertEquals(
         List.of(false, false),
-        verdicts(LeiosPrototype.W35, hierarchy(0, sub(GOV_DEPOSIT, proposal()))));
+        verdicts(LeiosPrototype.NONE, hierarchy(0, sub(GOV_DEPOSIT, proposal()))));
   }
 
   // ---- the valid neighbours ---------------------------------------------------------------------
@@ -297,6 +297,6 @@ final class Regression_x42_validate_and_projection_agree_on_sub_level_certificat
   /** (+) w35: a hierarchy whose sub level carries neither is accepted by both, as before. */
   @Test
   void aW35HierarchyWithAPlainSubLevelIsAcceptedByBoth() {
-    assertEquals(List.of(true, true), verdicts(LeiosPrototype.W35, hierarchy(0, sub(0))));
+    assertEquals(List.of(true, true), verdicts(LeiosPrototype.NONE, hierarchy(0, sub(0))));
   }
 }

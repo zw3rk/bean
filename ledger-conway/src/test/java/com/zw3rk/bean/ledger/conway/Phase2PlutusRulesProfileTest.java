@@ -76,9 +76,9 @@ final class Phase2PlutusRulesProfileTest {
   /** The live testnet's generations follow 1.68; rc-2026w41 follows 1.71. */
   @Test
   void theRulesFollowTheGeneration() {
-    assertEquals(PlutusRules.LEGACY_1_68, Phase2Validator.plutusRules(LeiosPrototype.W35));
+    assertEquals(PlutusRules.LEGACY_1_68, Phase2Validator.plutusRules(LeiosPrototype.NONE));
     assertEquals(PlutusRules.LEGACY_1_68, Phase2Validator.plutusRules(LeiosPrototype.W36));
-    assertEquals(PlutusRules.DIJKSTRA_1_71, Phase2Validator.plutusRules(LeiosPrototype.W41));
+    assertEquals(PlutusRules.DIJKSTRA_1_71, Phase2Validator.plutusRules(LeiosPrototype.W42));
   }
 
   /**
@@ -114,7 +114,7 @@ final class Phase2PlutusRulesProfileTest {
   /** W41 reads the tables at the ledger's protocol version, where 1.71's PV-12 rows will live. */
   @Test
   void w41ReadsTheTablesAtTheLedgersProtocolVersion() {
-    assertEquals(12, Phase2Validator.plutusRules(LeiosPrototype.W41).protocolVersion(12));
+    assertEquals(12, Phase2Validator.plutusRules(LeiosPrototype.W42).protocolVersion(12));
   }
 
   /** (+) Every Conway protocol version is its own plutus protocol version in every generation. */

@@ -159,7 +159,7 @@ final class Regression_q20_collateral_return_is_no_pointer {
   @Test
   void aSingleLevelPointerCollateralReturnIsRefused() {
     assertRefused(singleLevel(pointerAddress(4)), LeiosPrototype.W36);
-    assertRefused(singleLevel(pointerAddress(4)), LeiosPrototype.W35);
+    assertRefused(singleLevel(pointerAddress(4)), LeiosPrototype.NONE);
   }
 
   /** (−) A pointer collateral return whose payment part is a script. */
@@ -172,7 +172,7 @@ final class Regression_q20_collateral_return_is_no_pointer {
   @Test
   void aHierarchyParentsPointerCollateralReturnIsRefused() {
     assertRefused(hierarchy(pointerAddress(4)), LeiosPrototype.W36);
-    assertRefused(hierarchy(pointerAddress(4)), LeiosPrototype.W35);
+    assertRefused(hierarchy(pointerAddress(4)), LeiosPrototype.NONE);
   }
 
   // ---- the valid neighbours ---------------------------------------------------------------------

@@ -498,7 +498,7 @@ public final class DijkstraPhase2 {
   }
 
   private static void requireW41(LeiosPrototype generation) {
-    if (!generation.atLeast(LeiosPrototype.W41)) {
+    if (!generation.atLeast(LeiosPrototype.W42)) {
       throw new IllegalStateException(
           "Dijkstra phase 2 with Plutus V4 is a prototype-2026w41 rule; a transaction of "
               + generation

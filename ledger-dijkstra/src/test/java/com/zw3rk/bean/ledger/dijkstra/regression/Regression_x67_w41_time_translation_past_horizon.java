@@ -252,7 +252,7 @@ final class Regression_x67_w41_time_translation_past_horizon {
               invalidHereafter,
               guards(true, SUCCEEDS_V4.scriptHash()),
               List.of());
-      DijkstraTransaction decoded = DijkstraTx.decodeBody(raw, LeiosPrototype.W41);
+      DijkstraTransaction decoded = DijkstraTx.decodeBody(raw, LeiosPrototype.W42);
       return new V4TxInfoBuilder.Level(decoded, List.of(), List.of(), OptionalLong.empty());
     }
     byte[] subTxRecord =
@@ -265,7 +265,7 @@ final class Regression_x67_w41_time_translation_past_horizon {
     byte[] wrapperTop =
         bodyBytes(0, OptionalLong.empty(), OptionalLong.empty(), null, List.of(subTxRecord));
     DijkstraTransaction subBody =
-        DijkstraTx.decodeBody(wrapperTop, LeiosPrototype.W41)
+        DijkstraTx.decodeBody(wrapperTop, LeiosPrototype.W42)
             .subTransactionsDecoded()
             .orElseThrow()
             .getFirst()
@@ -443,7 +443,7 @@ final class Regression_x67_w41_time_translation_past_horizon {
                     .writeNull());
     DijkstraPhase2.Result okResult =
         DijkstraPhase2.evaluate(
-            DijkstraTx.decodeTransaction(validTopBytes, LeiosPrototype.W41),
+            DijkstraTx.decodeTransaction(validTopBytes, LeiosPrototype.W42),
             utxo(),
             pparams(),
             slotTime,
@@ -476,7 +476,7 @@ final class Regression_x67_w41_time_translation_past_horizon {
                     .writeNull());
     DijkstraPhase2.Result subRefused =
         DijkstraPhase2.evaluate(
-            DijkstraTx.decodeTransaction(pastSubTopBytes, LeiosPrototype.W41),
+            DijkstraTx.decodeTransaction(pastSubTopBytes, LeiosPrototype.W42),
             utxo(),
             pparams(),
             slotTime,
@@ -507,7 +507,7 @@ final class Regression_x67_w41_time_translation_past_horizon {
                     .writeNull());
     DijkstraPhase2.Result topRefused =
         DijkstraPhase2.evaluate(
-            DijkstraTx.decodeTransaction(pastTopBytes, LeiosPrototype.W41),
+            DijkstraTx.decodeTransaction(pastTopBytes, LeiosPrototype.W42),
             utxo(),
             pparams(),
             slotTime,
@@ -522,7 +522,7 @@ final class Regression_x67_w41_time_translation_past_horizon {
     // (4) Block-level is_valid = false transaction with past-horizon validity bound also fails
     // script collection (collected = false, BAD_TRANSLATION tag 16).
     DijkstraTx.DecodedTransaction decodedValid =
-        DijkstraTx.decodeTransaction(pastTopBytes, LeiosPrototype.W41);
+        DijkstraTx.decodeTransaction(pastTopBytes, LeiosPrototype.W42);
     DijkstraTx.DecodedTransaction decodedInvalid =
         new DijkstraTx.DecodedTransaction(
             decodedValid.body(),

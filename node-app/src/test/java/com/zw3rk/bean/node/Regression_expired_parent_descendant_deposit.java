@@ -327,7 +327,7 @@ final class Regression_expired_parent_descendant_deposit {
 
   @Test
   void w35ReturnsExpiredDescendantsWithTheParent() {
-    assertChildrenReturnedWithParent(crossIntoParentRemoval(LeiosPrototype.W35));
+    assertChildrenReturnedWithParent(crossIntoParentRemoval(LeiosPrototype.NONE));
   }
 
   @Test

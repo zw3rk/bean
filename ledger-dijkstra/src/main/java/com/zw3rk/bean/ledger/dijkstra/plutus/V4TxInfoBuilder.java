@@ -356,7 +356,7 @@ public final class V4TxInfoBuilder {
       SlotTime slotTime,
       Map<Pointer, byte[]> scriptHashesUsed) {
     DijkstraTransaction body = level.body();
-    if (!body.prototype().atLeast(LeiosPrototype.W41)) {
+    if (!body.prototype().atLeast(LeiosPrototype.W42)) {
       throw new IllegalStateException(
           "the Plutus V4 TxInfo is a prototype-2026w41 rule (plutus 1.71); this level was decoded"
               + " under "

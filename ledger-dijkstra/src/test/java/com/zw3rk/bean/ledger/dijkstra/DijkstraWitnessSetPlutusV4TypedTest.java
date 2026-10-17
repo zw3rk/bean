@@ -77,7 +77,7 @@ final class DijkstraWitnessSetPlutusV4TypedTest {
   @Test
   void w41TypesKey8AsPlutusV4Scripts() {
     List<WitnessSet.PlutusScript> scripts =
-        DijkstraWitnessSet.plutusV4Scripts(witnessSet(), LeiosPrototype.W41);
+        DijkstraWitnessSet.plutusV4Scripts(witnessSet(), LeiosPrototype.W42);
     assertEquals(2, scripts.size());
     WitnessSet.PlutusScript first = scripts.get(0);
     assertEquals(WitnessSet.PlutusScript.Language.V4, first.language());
@@ -92,9 +92,9 @@ final class DijkstraWitnessSetPlutusV4TypedTest {
   @Test
   void beforeW41OrWithoutKey8NothingIsTyped() {
     assertTrue(DijkstraWitnessSet.plutusV4Scripts(witnessSet(), LeiosPrototype.W36).isEmpty());
-    assertTrue(DijkstraWitnessSet.plutusV4Scripts(witnessSet(), LeiosPrototype.W35).isEmpty());
+    assertTrue(DijkstraWitnessSet.plutusV4Scripts(witnessSet(), LeiosPrototype.NONE).isEmpty());
     assertTrue(
-        DijkstraWitnessSet.plutusV4Scripts(HEX.parseHex("a10480"), LeiosPrototype.W41).isEmpty());
+        DijkstraWitnessSet.plutusV4Scripts(HEX.parseHex("a10480"), LeiosPrototype.W42).isEmpty());
   }
 
   /** (−) The typing keeps key 8's refusals: an empty list, a script twice. */
@@ -102,12 +102,12 @@ final class DijkstraWitnessSetPlutusV4TypedTest {
   void theTypingKeepsKey8sRefusals() {
     assertThrows(
         IllegalStateException.class,
-        () -> DijkstraWitnessSet.plutusV4Scripts(HEX.parseHex("a10880"), LeiosPrototype.W41));
+        () -> DijkstraWitnessSet.plutusV4Scripts(HEX.parseHex("a10880"), LeiosPrototype.W42));
     assertThrows(
         IllegalStateException.class,
         () ->
             DijkstraWitnessSet.plutusV4Scripts(
-                HEX.parseHex("a108824101" + "4101"), LeiosPrototype.W41));
+                HEX.parseHex("a108824101" + "4101"), LeiosPrototype.W42));
   }
 
   /**
@@ -128,7 +128,7 @@ final class DijkstraWitnessSetPlutusV4TypedTest {
     r.skipValue(); // body
     byte[] witnessSet = CborSegments.bytes(r.readRawItem());
     List<WitnessSet.PlutusScript> scripts =
-        DijkstraWitnessSet.plutusV4Scripts(witnessSet, LeiosPrototype.W41);
+        DijkstraWitnessSet.plutusV4Scripts(witnessSet, LeiosPrototype.W42);
     assertFalse(scripts.isEmpty(), "the golden top-level witness set carries key 8");
     for (WitnessSet.PlutusScript s : scripts) {
       byte[] tagged = new byte[s.cbor().length + 1];

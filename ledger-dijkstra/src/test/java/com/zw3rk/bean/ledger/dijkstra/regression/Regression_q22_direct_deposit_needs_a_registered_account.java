@@ -272,7 +272,7 @@ final class Regression_q22_direct_deposit_needs_a_registered_account {
         signed(
             body(inputs(PARENT_IN), outputs(PARENT_COIN - FEE), fee(FEE), directDeposit(DEPOSIT)));
     assertDoesNotThrow(
-        () -> validator(false).validate(DijkstraTx.decodeTransaction(w35, LeiosPrototype.W35)));
+        () -> validator(false).validate(DijkstraTx.decodeTransaction(w35, LeiosPrototype.NONE)));
   }
 
   /**

@@ -356,7 +356,7 @@ final class V4TxInfoBuilderTest {
   }
 
   private static DijkstraTransaction decode(byte[] body) {
-    return DijkstraTx.decodeBody(body, LeiosPrototype.W41);
+    return DijkstraTx.decodeBody(body, LeiosPrototype.W42);
   }
 
   /** A W41 level built in memory, as upstream's {@code TxInfoSpec} builds its transactions. */
@@ -394,7 +394,7 @@ final class V4TxInfoBuilderTest {
         Optional.empty(),
         Optional.empty(),
         Optional.empty(),
-        LeiosPrototype.W41);
+        LeiosPrototype.W42);
   }
 
   private static Level top(DijkstraTransaction body, List<Redeemer> redeemers) {

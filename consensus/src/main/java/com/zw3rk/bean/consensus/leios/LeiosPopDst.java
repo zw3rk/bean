@@ -75,14 +75,11 @@ public final class LeiosPopDst {
       return BlsVote.resolvePopDst(override);
     }
     return switch (prototype) {
-      // NONE is the public-network fallback and keeps the tag an unarmed reader used when that
-      // fallback was W35.
-      case NONE, W35 -> BlsVote.PopDst.SIGNING_SUITE;
-      // rc-2026w41 keeps the w36 tag: cardano-base c1e1ed8d Internal.hs:267-269 builds it as
-      // "BLS_POP_" <> curveSchemeName <> "_XMD:SHA-256_SSWU_RO_POP_", and :254-258 names the same
-      // two curve spellings fbfb3f05's popDST (:255-259) spells out.
-      // W42 is refused at arm; this arm only keeps the switch total and follows atLeast(W36).
-      case W36, W41, W42 -> BlsVote.PopDst.POP_SUITE;
+      // NONE is the public-network fallback and keeps the tag an unarmed reader used.
+      case NONE -> BlsVote.PopDst.SIGNING_SUITE;
+      // W42 keeps the w36 tag: cardano-base builds "BLS_POP_" <> curveSchemeName <>
+      // "_XMD:SHA-256_SSWU_RO_POP_".
+      case W36, W42 -> BlsVote.PopDst.POP_SUITE;
     };
   }
 }

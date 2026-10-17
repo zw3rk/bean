@@ -155,7 +155,7 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
   @Test
   void aHierarchyWhoseTopLevelGuardFailsIsFlagged() {
     byte[] tx = hierarchy(FAILS, true, null);
-    List<String> divergences = phase2(LeiosPrototype.W41, block(List.of(tx), List.of()));
+    List<String> divergences = phase2(LeiosPrototype.W42, block(List.of(tx), List.of()));
 
     assertEquals(1, divergences.size(), divergences.toString());
     String id = HexFormat.of().formatHex(Blake2b.hash256(topBody(FAILS, true, null)));
@@ -166,7 +166,7 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
   /** (−) The same, refused by a phase-2-enforcing validator. */
   @Test
   void aPhase2EnforcingValidatorRefusesThatBlock() {
-    BlockValidator validator = validator(LeiosPrototype.W41);
+    BlockValidator validator = validator(LeiosPrototype.W42);
     validator.setPhase2Enforce(true);
     ConwayBlockBody body = block(List.of(hierarchy(FAILS, true, null)), List.of());
 
@@ -179,7 +179,7 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
   @Test
   void aSingleLevelGuardThatFailsIsFlagged() {
     List<String> divergences =
-        phase2(LeiosPrototype.W41, block(List.of(singleLevel(FAILS, true)), List.of()));
+        phase2(LeiosPrototype.W42, block(List.of(singleLevel(FAILS, true)), List.of()));
 
     assertEquals(1, divergences.size(), divergences.toString());
     assertTrue(divergences.get(0).contains("INVALID but is_valid=true"), divergences.get(0));
@@ -189,7 +189,7 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
   @Test
   void aGuardWithoutItsRedeemerIsACollectError() {
     List<String> divergences =
-        phase2(LeiosPrototype.W41, block(List.of(hierarchy(WELLFORMED, false, null)), List.of()));
+        phase2(LeiosPrototype.W42, block(List.of(hierarchy(WELLFORMED, false, null)), List.of()));
 
     assertEquals(1, divergences.size(), divergences.toString());
     assertTrue(divergences.get(0).contains("CollectErrors"), divergences.get(0));
@@ -200,7 +200,7 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
   @Test
   void aPassingHierarchyMarkedChainInvalidIsFlagged() {
     List<String> divergences =
-        phase2(LeiosPrototype.W41, block(List.of(hierarchy(WELLFORMED, true, null)), List.of(0)));
+        phase2(LeiosPrototype.W42, block(List.of(hierarchy(WELLFORMED, true, null)), List.of(0)));
 
     assertEquals(1, divergences.size(), divergences.toString());
     assertTrue(divergences.get(0).contains("VALID but is_valid=false"), divergences.get(0));
@@ -212,7 +212,7 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
     assertEquals(
         List.of(),
         phase2(
-            LeiosPrototype.W41,
+            LeiosPrototype.W42,
             block(
                 List.of(hierarchy(WELLFORMED, true, null), singleLevel(WELLFORMED, true)),
                 List.of())));
@@ -227,7 +227,7 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
     byte[] tx = hierarchy(WELLFORMED, true, V3_SUCCEEDS.scriptHash());
     byte[] spend = v3Spend(Blake2b.hash256(topBody(WELLFORMED, true, V3_SUCCEEDS.scriptHash())));
 
-    assertEquals(List.of(), phase2(LeiosPrototype.W41, block(List.of(tx, spend), List.of())));
+    assertEquals(List.of(), phase2(LeiosPrototype.W42, block(List.of(tx, spend), List.of())));
   }
 
   // ---- the w36 line: unchanged ----------------------------------------------------------------
@@ -250,7 +250,7 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
   void theHierarchyJudgeJudgesTheGuardUnderW41AndDefersItUnderW36() {
     ConwayBlockBody body = block(List.of(hierarchy(WELLFORMED, true, null)), List.of());
     BlockValidator w41 = new BlockValidator(seededView(), null, -1, true);
-    w41.setLeiosPrototype(LeiosPrototype.W41);
+    w41.setLeiosPrototype(LeiosPrototype.W42);
     assertEquals(List.of(), w41.divergences(SLOT, body));
 
     BlockValidator w36 = new BlockValidator(seededView(), null, -1, true);

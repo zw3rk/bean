@@ -788,7 +788,7 @@ public final class DijkstraLedgerValidator {
             withoutCertificateDepositChecks(conway), witnessSet);
         requireLevelAdmissionRules(
             conwayValidator, conway, witnessSet, true, certState, slot, false);
-        if (!body.prototype().atLeast(LeiosPrototype.W41)) {
+        if (!body.prototype().atLeast(LeiosPrototype.W42)) {
           requireAggregateConservation(conway, List.of(), Set.of(), false);
         }
         return;
@@ -1143,7 +1143,7 @@ public final class DijkstraLedgerValidator {
     // LF4 (rc-2026w41): in non-legacy mode the top transaction's supplemental datums may also name
     // its sub-transactions' datum hashes (UTxO.hs:201, 213-230 and Rules/Utxow.hs:282-285 at
     // 505fa722); in legacy mode UTXOW drops the sub-transactions first, which is the w36 rule.
-    if (parent.prototype().atLeast(LeiosPrototype.W41)
+    if (parent.prototype().atLeast(LeiosPrototype.W42)
         && !LedgerValidator.plutusLegacyMode(
             parentConway, parentWits, parentResolved, providedScriptsOf(subs))) {
       parentValidator.setHierarchySupplementalDatumHashes(subSupplementalDatumHashes(subLevels));
@@ -1272,7 +1272,7 @@ public final class DijkstraLedgerValidator {
 
     // LF4: from rc-2026w41 on, both conservation checks bind on the phase-2-valid arm only
     // (Rules/Utxo.hs:369-387 at 505fa722); every earlier generation judges them on both arms.
-    if (phase2Valid || !parent.prototype().atLeast(LeiosPrototype.W41)) {
+    if (phase2Valid || !parent.prototype().atLeast(LeiosPrototype.W42)) {
       // Aggregate value conservation across the parent and every sub-transaction.
       requireAggregateConservation(parentConway, subConways, Set.of(), phase2Valid);
       // Q6: in Plutus legacy mode the top transaction must also conserve on its own.
@@ -3011,7 +3011,7 @@ public final class DijkstraLedgerValidator {
       return conwayTyped;
     }
     DijkstraWitnessSet.Novelty novelty =
-        generation.atLeast(LeiosPrototype.W41)
+        generation.atLeast(LeiosPrototype.W42)
             ? DijkstraWitnessSet.recognise(rawWitnessSet, generation)
             : DijkstraWitnessSet.Novelty.NONE;
     if (novelty != DijkstraWitnessSet.Novelty.GUARDING_REDEEMER

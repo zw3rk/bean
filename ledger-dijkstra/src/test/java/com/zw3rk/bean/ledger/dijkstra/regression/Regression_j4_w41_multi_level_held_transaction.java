@@ -103,7 +103,7 @@ final class Regression_j4_w41_multi_level_held_transaction {
 
   @Test
   void subTransactionSpentInputIsRemovedFromWorkingUtxo() {
-    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W42));
 
     byte[] subRawBody = subBody(guards(keyHashCredential()));
     byte[] subTx = signed(subRawBody);
@@ -132,7 +132,7 @@ final class Regression_j4_w41_multi_level_held_transaction {
 
   @Test
   void subTransactionProducedOutputIsAvailableInWorkingUtxoAndEvictsDependents() {
-    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W42));
 
     byte[] subRawBody =
         body(inputs(SUB_IN), outputsToSigner(SUB_COIN), guards(keyHashCredential()));
@@ -166,7 +166,7 @@ final class Regression_j4_w41_multi_level_held_transaction {
 
   @Test
   void confirmedBlockSpendingSubTransactionInputEvictsHeldHierarchy() {
-    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W42));
 
     byte[] subRawBody = subBody(guards(keyHashCredential()));
     byte[] subTx = signed(subRawBody);
@@ -193,7 +193,7 @@ final class Regression_j4_w41_multi_level_held_transaction {
 
   @Test
   void forgeRetentionTracksSubTransactionOutputsAndBlockPackerHandlesTag6AndPlutusV4() {
-    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W42));
 
     byte[] subRawBody =
         body(inputs(SUB_IN), outputsToSigner(SUB_COIN), guards(keyHashCredential()));
@@ -249,7 +249,7 @@ final class Regression_j4_w41_multi_level_held_transaction {
   @Test
   void
       multiLevelDirectDepositsPartialWithdrawalsAndIntraHierarchyCertsSurviveRevalidateAndForgeRetention() {
-    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W42));
 
     byte[] freshSeed = filled(32, 0x43);
     byte[] freshVkey = com.zw3rk.bean.crypto.Ed25519.derivePublicKey(freshSeed);

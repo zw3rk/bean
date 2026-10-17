@@ -101,7 +101,7 @@ final class Regression_t15_applier_folds_sub_level_certificates {
   /** (−) The w35 generation still refuses it, and neither overlay moves. */
   @Test
   void theW35GenerationStillRefusesAndMovesNoOverlay(@TempDir Path dir) throws Exception {
-    LeiosPrototype.arm(LeiosPrototype.W35);
+    LeiosPrototype.arm(LeiosPrototype.NONE);
     try (LsmUtxoStore store = seededBase(dir)) {
       CertState seedCerts = CertState.EMPTY;
       GovState seedGov = GovState.seeded(Map.of(), Map.of());

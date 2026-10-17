@@ -149,7 +149,7 @@ public final class DijkstraTxLevels implements TxLevelProjection {
     if (foldsAsLevels(rawBody)) {
       return true;
     }
-    return witnessNoveltyClaim(rawBody, rawWitnessSet, LeiosPrototype.W41);
+    return witnessNoveltyClaim(rawBody, rawWitnessSet, LeiosPrototype.W42);
   }
 
   /**
@@ -217,7 +217,7 @@ public final class DijkstraTxLevels implements TxLevelProjection {
   private static boolean witnessKeysThisGenerationReads(
       byte[] rawWitnessSet, LeiosPrototype generation) {
     long last =
-        generation.atLeast(LeiosPrototype.W41) ? PLUTUS_V4_WITNESS_KEY : LAST_CONWAY_WITNESS_KEY;
+        generation.atLeast(LeiosPrototype.W42) ? PLUTUS_V4_WITNESS_KEY : LAST_CONWAY_WITNESS_KEY;
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(rawWitnessSet));
       long n = r.readMapHeader();

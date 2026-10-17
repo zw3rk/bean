@@ -625,7 +625,7 @@ public final class BlockValidator {
       return;
     }
     LeiosPrototype generation = bbodyGeneration;
-    if (!(generation != null ? generation : LeiosPrototype.active()).atLeast(LeiosPrototype.W41)) {
+    if (!(generation != null ? generation : LeiosPrototype.active()).atLeast(LeiosPrototype.W42)) {
       return;
     }
     List<String> violations = new ArrayList<>(2);
@@ -3001,7 +3001,7 @@ public final class BlockValidator {
       List<String> out,
       boolean blockExUnitsExceeded) {
     LeiosPrototype generation = judgedGeneration();
-    if (!generation.atLeast(LeiosPrototype.W41)) {
+    if (!generation.atLeast(LeiosPrototype.W42)) {
       try {
         produceLevels(BlockHierarchyJudge.decode(bt, generation), bt.valid(), working);
       } catch (RuntimeException undecodable) {
@@ -3156,7 +3156,7 @@ public final class BlockValidator {
     if (typed.isPresent()) {
       return typed.get();
     }
-    if (generation.atLeast(LeiosPrototype.W41)) {
+    if (generation.atLeast(LeiosPrototype.W42)) {
       return DijkstraPhase2.Witnesses.of(rawWitnessSet, generation).typed();
     }
     return ConwayTx.decodeWitnessSet(

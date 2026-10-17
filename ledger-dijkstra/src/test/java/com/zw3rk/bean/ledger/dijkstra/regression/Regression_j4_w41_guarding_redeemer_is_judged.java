@@ -175,7 +175,7 @@ final class Regression_j4_w41_guarding_redeemer_is_judged {
   /** (−) W41, top level: the guarded transaction is judged and accepted by phase 1. */
   @Test
   void w41JudgesATopLevelGuardingRedeemer() {
-    assertDoesNotThrow(() -> judge(LeiosPrototype.W41, guardedTopLevel(referenceInput())));
+    assertDoesNotThrow(() -> judge(LeiosPrototype.W42, guardedTopLevel(referenceInput())));
   }
 
   /**
@@ -186,7 +186,7 @@ final class Regression_j4_w41_guarding_redeemer_is_judged {
   @Test
   void w41HoldsAGuardedTransactionToItsScriptWitnesses() {
     ValidationException refused =
-        assertThrows(ValidationException.class, () -> judge(LeiosPrototype.W41, guardedTopLevel()));
+        assertThrows(ValidationException.class, () -> judge(LeiosPrototype.W42, guardedTopLevel()));
     assertFalse(refused.getMessage().contains("deferred"), refused.getMessage());
     assertInstanceOf(
         ConwayApplyTxErr.MissingScripts.class,
@@ -197,7 +197,7 @@ final class Regression_j4_w41_guarding_redeemer_is_judged {
   /** (−) W41, sub level: the guarded sub-transaction is judged; the parent pledges collateral. */
   @Test
   void w41JudgesASubLevelGuardingRedeemer() {
-    assertDoesNotThrow(() -> judge(LeiosPrototype.W41, guardedSubLevel(collateral())));
+    assertDoesNotThrow(() -> judge(LeiosPrototype.W42, guardedSubLevel(collateral())));
   }
 
   /**
@@ -208,7 +208,7 @@ final class Regression_j4_w41_guarding_redeemer_is_judged {
   @Test
   void w41CountsASubLevelGuardingRedeemerForTheParentsCollateral() {
     ValidationException refused =
-        assertThrows(ValidationException.class, () -> judge(LeiosPrototype.W41, guardedSubLevel()));
+        assertThrows(ValidationException.class, () -> judge(LeiosPrototype.W42, guardedSubLevel()));
     assertFalse(refused.getMessage().contains("deferred"), refused.getMessage());
     assertInstanceOf(
         ConwayApplyTxErr.NoCollateralInputs.class,
@@ -226,13 +226,13 @@ final class Regression_j4_w41_guarding_redeemer_is_judged {
   void w41JudgesAPlutusV4WitnessGuardScript() {
     byte[] body = parentBody(guard(), collateral());
     byte[] top = transaction(body, witnessSet(body, guardingRedeemer(), plutusV4Witness()), null);
-    assertDoesNotThrow(() -> judge(LeiosPrototype.W41, top));
+    assertDoesNotThrow(() -> judge(LeiosPrototype.W42, top));
 
     byte[] sub = HierarchyWire.body(inputs(SUB_IN), outputs(SUB_COIN), guard());
     byte[] subTx = transaction(sub, witnessSet(sub, guardingRedeemer(), plutusV4Witness()), null);
     byte[] parent = parentBody(subTransactions(subTx), collateral());
     assertDoesNotThrow(
-        () -> judge(LeiosPrototype.W41, transaction(parent, witnessSet(parent), null)));
+        () -> judge(LeiosPrototype.W42, transaction(parent, witnessSet(parent), null)));
   }
 
   /**
@@ -250,7 +250,7 @@ final class Regression_j4_w41_guarding_redeemer_is_judged {
     byte[] tx =
         transaction(body, witnessSet(body, guardingRedeemer(), plutusV4Witness(unneeded)), null);
     ValidationException refused =
-        assertThrows(ValidationException.class, () -> judge(LeiosPrototype.W41, tx));
+        assertThrows(ValidationException.class, () -> judge(LeiosPrototype.W42, tx));
     assertFalse(refused.getMessage().contains("deferred"), refused.getMessage());
     assertInstanceOf(
         ConwayApplyTxErr.ExtraneousScripts.class,
@@ -263,7 +263,7 @@ final class Regression_j4_w41_guarding_redeemer_is_judged {
   /** (+) W35 and W36: the same transactions stay deferred and name the guarding redeemer. */
   @Test
   void beforeW41AGuardingRedeemerStaysDeferred() {
-    for (LeiosPrototype before : List.of(LeiosPrototype.W35, LeiosPrototype.W36)) {
+    for (LeiosPrototype before : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
       for (byte[] tx : List.of(guardedTopLevel(referenceInput()), guardedSubLevel(collateral()))) {
         ValidationException deferred =
             assertThrows(ValidationException.class, () -> judge(before, tx), before.toString());
@@ -280,7 +280,7 @@ final class Regression_j4_w41_guarding_redeemer_is_judged {
   void w41WithoutAGuardingRedeemerIsJudgedAsBefore() {
     byte[] body = parentBody();
     byte[] tx = transaction(body, witnessSet(body), null);
-    DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(tx, LeiosPrototype.W41);
+    DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42);
     assertTrue(decoded.witnessSet().isPresent());
     assertDoesNotThrow(() -> validator(utxo()).validate(decoded, -1L, true));
   }

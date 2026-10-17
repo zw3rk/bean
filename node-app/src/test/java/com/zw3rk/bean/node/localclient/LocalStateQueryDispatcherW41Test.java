@@ -96,26 +96,26 @@ final class LocalStateQueryDispatcherW41Test {
   /** (+) Under rc-2026w41 the reply is the upstream golden, from its own bytes. */
   @Test
   void underRc2026w41TheGoldenIsServedAsItself() {
-    assertEquals(W41_GOLDEN, answer(array(W41_GOLDEN), () -> LeiosPrototype.W41));
+    assertEquals(W41_GOLDEN, answer(array(W41_GOLDEN), () -> LeiosPrototype.W42));
   }
 
   /** (+) Under rc-2026w41 a non-canonical array is served in the stock form: the golden. */
   @Test
   void underRc2026w41ANonCanonicalArrayIsServedAsTheGolden() {
-    assertEquals(W41_GOLDEN, answer(HEX.parseHex(W41_NON_CANONICAL), () -> LeiosPrototype.W41));
+    assertEquals(W41_GOLDEN, answer(HEX.parseHex(W41_NON_CANONICAL), () -> LeiosPrototype.W42));
   }
 
   /** (+) Seeded from the genesis values, the widened array is served as built. */
   @Test
   void underRc2026w41AnArrayWidenedFromGenesisValuesIsServed() {
     byte[] w41 = DijkstraW41Parameters.appendTo(array(W36_GOLDEN), DijkstraW41Parameters.EMPTY);
-    assertEquals(W41_GOLDEN, answer(w41, () -> LeiosPrototype.W41));
+    assertEquals(W41_GOLDEN, answer(w41, () -> LeiosPrototype.W42));
   }
 
   /** (-, the w36 neighbour) Before rc-2026w41 a 54-entry array is served as held, as today. */
   @Test
   void beforeRc2026w41A54EntryArrayIsServedAsHeld() {
-    for (LeiosPrototype generation : List.of(LeiosPrototype.W35, LeiosPrototype.W36)) {
+    for (LeiosPrototype generation : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
       assertEquals(
           "81" + W41_NON_CANONICAL,
           answer(HEX.parseHex(W41_NON_CANONICAL), () -> generation),

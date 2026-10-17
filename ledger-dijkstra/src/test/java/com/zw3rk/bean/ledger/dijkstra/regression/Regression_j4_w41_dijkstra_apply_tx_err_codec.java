@@ -199,7 +199,7 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
 
   private static Mempool newW41Mempool(Map<Transaction.Input, UtxoEntry> utxo) {
     TxLevelProjection.resetForTesting();
-    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W42));
     Mempool mempool = new Mempool(utxo, pparams(), -1, 1_000_000L);
     mempool.setDijkstraTip(() -> true);
     return mempool;
@@ -344,7 +344,7 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
     assertArrayEquals(
         feeTooSmallGolden,
         HardForkApplyTxErrCodec.encode(
-            new ConwayApplyTxErr.FeeTooSmall(160_000, 1_000), LeiosPrototype.W41),
+            new ConwayApplyTxErr.FeeTooSmall(160_000, 1_000), LeiosPrototype.W42),
         "W41-1: encode(FeeTooSmall(160_000, 1_000), W41) must match upstream golden bytes");
     assertEquals(
         new ConwayApplyTxErr.FeeTooSmall(160_000, 1_000),
@@ -724,7 +724,7 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
     assertArrayEquals(expected19, bt19.contextError(), "tag 19 UnsupportedScriptInSubTx");
     assertArrayEquals(
         tag19Envelope,
-        HardForkApplyTxErrCodec.encode(bt19, LeiosPrototype.W41),
+        HardForkApplyTxErrCodec.encode(bt19, LeiosPrototype.W42),
         "tag 19 round-trips through era-7 W41 HardForkApplyTxErrCodec.encode");
 
     // --- Tag 20: DirectDepositsNotSupported ([20, {scriptAcct => 9, keyAcct => 6}]) ---
@@ -1021,7 +1021,7 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
     // Also verify DijkstraPhase2 seam path directly on the same V3 transaction
     com.zw3rk.bean.ledger.dijkstra.DijkstraTx.DecodedTransaction decodedV3Tx =
         com.zw3rk.bean.ledger.dijkstra.DijkstraTx.decodeTransaction(
-            rawV3Tx, LeiosPrototype.W41);
+            rawV3Tx, LeiosPrototype.W42);
     com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2.Result seamRes =
         com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2.evaluate(
             decodedV3Tx,
@@ -1058,7 +1058,7 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
     byte[] rawPtrTx = signedTx(ptrBody, new int[][] {{0, 5}, {1, 0}}, v2Mint);
     com.zw3rk.bean.ledger.dijkstra.DijkstraTx.DecodedTransaction decodedPtrTx =
         com.zw3rk.bean.ledger.dijkstra.DijkstraTx.decodeTransaction(
-            rawPtrTx, LeiosPrototype.W41);
+            rawPtrTx, LeiosPrototype.W42);
     com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2.Result ptrRes =
         com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2.evaluate(
             decodedPtrTx,
@@ -1124,7 +1124,7 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
     byte[] rawCertTx = signedTx(certBody, 1, 0, SUCCEEDS_V1);
     com.zw3rk.bean.ledger.dijkstra.DijkstraTx.DecodedTransaction decodedCertTx =
         com.zw3rk.bean.ledger.dijkstra.DijkstraTx.decodeTransaction(
-            rawCertTx, LeiosPrototype.W41);
+            rawCertTx, LeiosPrototype.W42);
     com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2.Result certRes =
         com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2.evaluate(
             decodedCertTx,
@@ -1161,7 +1161,7 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
   @Test
   void ledgerDryRunEmitsW41Era7EnvelopeAndLargeAssetQuantitiesRoundTripWithoutOverflow() {
     TxLevelProjection.resetForTesting();
-    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W42));
 
     Map<Integer, byte[]> dryRunBody = baseTopBody(4_999_000L, 1_000L);
     byte[] rawBody = map(dryRunBody);
@@ -1219,15 +1219,16 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
                   java.util.OptionalLong.empty(),
                   com.zw3rk.bean.ledger.conway.api.LedgerDryRun.ValidationMode.PHASE_ONE));
       assertEquals(
-          com.zw3rk.bean.ledger.conway.api.LedgerDryRun.Rejection.INTERNAL_ERROR,
-          badPropOutcome.rejection());
+          outcome.rejection(),
+          badPropOutcome.rejection(),
+          "an unarmed dry run does not read -Dcardano.bean.leios.prototype");
     } finally {
       if (prevProto == null) {
         System.clearProperty(LeiosPrototype.PROPERTY);
       } else {
         System.setProperty(LeiosPrototype.PROPERTY, prevProto);
       }
-      TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+      TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W42));
     }
 
     // DUPASSET-3 / W4-S305-4 / W4-C305-6: asset quantities of 2^63 (uint64) and 2^64 (tag-2 bignum)
@@ -1253,7 +1254,7 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
         conwayHex.contains("4162c249010000000000000000"),
         "2^64 must encode as tag-2 bignum c249010000000000000000: " + conwayHex);
     assertEquals(vnc, HardForkApplyTxErrCodec.decodeFirst(encodedConway).orElseThrow());
-    byte[] encodedW41 = HardForkApplyTxErrCodec.encode(vnc, LeiosPrototype.W41);
+    byte[] encodedW41 = HardForkApplyTxErrCodec.encode(vnc, LeiosPrototype.W42);
     String w41Hex = HexFormat.of().formatHex(encodedW41);
     assertTrue(
         w41Hex.contains("41611b8000000000000000"),

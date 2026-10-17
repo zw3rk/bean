@@ -23,27 +23,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 /**
- * w41 batch 0: a rule that a generation introduced and its successors kept is tested with {@link
- * LeiosPrototype#atLeast}, never with {@code == W36}, because an equality test reads every later
- * generation as w35 ({@code reports/leios-w41-delta.md} §6.3). The order is the release order of
- * the upstream prototype tags ({@code prototype-2026w35}, then the {@code prototype-2026w36} respin
- * line that rc-2026w41 continues: cardano-ledger {@code 505fa722} keeps the w36 rules this
- * predicate guards, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Epoch.hs} and
- * {@code TxBody.hs} against {@code d93c6546}).
+ * A rule that a generation introduced and its successors kept is tested with {@link
+ * LeiosPrototype#atLeast}, never with {@code == W36}, so W42 still answers a W36 rule. The order is
+ * {@code NONE}, then {@code W36}, then {@code W42}. {@code NONE} is below both.
  */
 final class LeiosPrototypeAtLeastTest {
 
-  /** (+) The respin line answers for itself; w36 also answers for w35's place in the order. */
+  /** (+) W36 answers for itself. W42 answers for W36 and for itself. NONE answers for neither. */
   @Test
   void aGenerationIsAtLeastItselfAndEveryEarlierOne() {
     for (LeiosPrototype p : LeiosPrototype.values()) {
       assertTrue(p.atLeast(p), p + " is at least itself");
       if (p == LeiosPrototype.NONE) {
-        assertFalse(p.atLeast(LeiosPrototype.W35), "NONE is not a Leios generation");
-        assertFalse(p.atLeast(LeiosPrototype.W36));
+        assertFalse(p.atLeast(LeiosPrototype.W36), "NONE is not a Leios generation");
         assertFalse(p.atLeast(LeiosPrototype.W42));
       } else {
-        assertTrue(p.atLeast(LeiosPrototype.W35), p + " is at least the first generation");
+        assertTrue(p.atLeast(LeiosPrototype.W36), p + " is at least W36");
       }
     }
     assertTrue(LeiosPrototype.W36.atLeast(LeiosPrototype.W36));
@@ -52,10 +47,10 @@ final class LeiosPrototypeAtLeastTest {
     assertTrue(LeiosPrototype.W42.atLeast(LeiosPrototype.W42));
   }
 
-  /** (−) w35 is not of the respin line: every w36 rule stays off for it. */
+  /** (−) A non-Leios node is not on the respin line: every W36 rule stays off. */
   @Test
-  void w35IsNotAtLeastW36() {
-    assertFalse(LeiosPrototype.W35.atLeast(LeiosPrototype.W36));
+  void nonLeiosIsNotAtLeastW36() {
+    assertFalse(LeiosPrototype.NONE.atLeast(LeiosPrototype.W36));
   }
 
   @Test

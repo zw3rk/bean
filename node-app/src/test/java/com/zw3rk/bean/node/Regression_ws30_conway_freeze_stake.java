@@ -68,7 +68,7 @@ final class Regression_ws30_conway_freeze_stake {
     GovActionId id = new GovActionId(filled(32, 0x44), 0);
 
     LedgerState ledger = new LedgerState();
-    ledger.setLeiosPrototype(LeiosPrototype.W35);
+    ledger.setLeiosPrototype(LeiosPrototype.NONE);
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
     ledger.seedSnapshots(empty, empty, empty, 0L);
     ledger.seedPots(new Pots(0L, 0L, 0L));

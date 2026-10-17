@@ -149,7 +149,7 @@ final class Regression_w36_committee_top_n_by_count {
         seatedPoolIds(LeiosSeatCommittee.select(tenPools())),
         seatedPoolIds(
             LeiosSeatCommittee.select(
-                tenPools(), paramsWithCommitteeSize(3), LeiosPrototype.W35)),
+                tenPools(), paramsWithCommitteeSize(3), LeiosPrototype.NONE)),
         "w35 ignores leiosCommitteeSize entirely and keeps the 99 % coverage rule");
   }
 }

@@ -165,7 +165,7 @@ final class Regression_w36_enacted_deposit_return_same_mark {
   /** (−) w35 companion: the enacted return stays after the freeze, exactly as deployed. */
   @Test
   void aW35EnactedDepositReturnWaitsForTheNextMark() {
-    LedgerState s = scenario(LeiosPrototype.W35);
+    LedgerState s = scenario(LeiosPrototype.NONE);
 
     s.tickEpoch(null, List.of(ID)); // enter 101
 

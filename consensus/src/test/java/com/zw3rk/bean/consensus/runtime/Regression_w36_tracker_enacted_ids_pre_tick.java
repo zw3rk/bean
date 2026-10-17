@@ -133,7 +133,7 @@ final class Regression_w36_tracker_enacted_ids_pre_tick {
   /** (−) w35: unchanged from what is deployed — asked after the tick, credited after the freeze. */
   @Test
   void aW35TrackerStillAsksAfterTheTick() {
-    LedgerState ls = state(LeiosPrototype.W35);
+    LedgerState ls = state(LeiosPrototype.NONE);
 
     List<Invocation> seen = crossOneBoundary(ls);
 

@@ -182,18 +182,16 @@ final class BootConfigStage {
             ? Optional.empty()
             : Optional.of(ShelleyGenesis.parse(shelleyGenesisJson));
     // WHICH LEIOS WIRE THIS NODE SPEAKS, taken from the network's own configuration rather than
-    // from a flag that can drift from it: dijkstra-genesis.json sits next to the shelley genesis
-    // (the same sibling convention as conway-genesis.json above), it is part of the pinned config
-    // set the supervisor fetches from the authoring repository, and prototype-2026w36 added nine
-    // REQUIRED Leios parameters to it that w35 does not have. An explicit
-    // -Dcardano.bean.leios.prototype outranks it, for the interval where a node must speak one
-    // generation while the config still says the other.
+    // from a flag that can drift from it: dijkstra-genesis.json sits next to the shelley genesis.
+    // 16 top-level keys is W36, 24 is W42, and any other count is refused.
+    // -Dcardano.bean.leios.prototype
+    // may only assert that count; a contradiction refuses boot.
     //
     // LF2 (gate G4): only a process that runs the Dijkstra era (--leios) reads it. Without the flag
-    // nothing is taken from it: the Leios parameters are W35's compiled ones either way, and the
-    // reference-script caps stay Conway's constants (200 KiB per transaction, 1 MiB per block;
-    // Conway/PParams.hs:982-983 at cardano-ledger a8202cd7f3, :980-981 at
-    // cardano-ledger-conway-1.22.1.0), never the Dijkstra genesis's update keys 34 and 35.
+    // nothing is taken from it: readers see NONE, and the reference-script caps stay Conway's
+    // constants (200 KiB per transaction, 1 MiB per block; Conway/PParams.hs:982-983 at
+    // cardano-ledger a8202cd7f3, :980-981 at cardano-ledger-conway-1.22.1.0), never the Dijkstra
+    // genesis's update keys 34 and 35.
     Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis =
         cfg.leios()
             ? com.zw3rk.bean.node.genesis.DijkstraGenesis.readSibling(shelleyGenesisFile)
@@ -208,21 +206,20 @@ final class BootConfigStage {
     final com.zw3rk.bean.crypto.BlsVote.PopDst leiosPopDst;
     if (cfg.leios()) {
       leiosPrototype =
-          LeiosPrototype.resolveOverride(System.getProperty(LeiosPrototype.PROPERTY))
-              .orElseGet(
+          dijkstraGenesis
+              .map(com.zw3rk.bean.node.genesis.DijkstraGenesis::prototype)
+              .orElseThrow(
                   () ->
-                      dijkstraGenesis
-                          .map(com.zw3rk.bean.node.genesis.DijkstraGenesis::prototype)
-                          // A --leios boot with no dijkstra sibling is the four-ref-script
-                          // document (W35), not the public-network fallback (NONE).
-                          .orElse(LeiosPrototype.W35));
-      // LF4 (w41 batch 5): under rc-2026w41 the era decides the forged header shape, so an
-      // override that contradicts it stops the boot here; the codec then reads every header with
-      // the armed generation's rules.
+                      new IllegalArgumentException(
+                          "--leios requires dijkstra-genesis.json beside the shelley genesis:"
+                              + " 16 top-level keys is W36 and 24 is W42"));
+      LeiosPrototype.requireAssertionAgrees(leiosPrototype);
+      // Under W42 the era decides the forged header shape (the 12-field header w42 left unchanged).
+      // A v1 mode that contradicts it stops the boot here.
       cfg.leiosHeaderMode().requireConsistentWith(leiosPrototype);
       LeiosPrototype.arm(leiosPrototype);
       com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.useRules(
-          leiosPrototype.atLeast(LeiosPrototype.W41)
+          leiosPrototype.atLeast(LeiosPrototype.W42)
               ? com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.W41
               : com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.UP_TO_W36);
       // D-POP: the tag-19 proof-of-possession check every LedgerValidator in this process runs —

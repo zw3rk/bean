@@ -37,8 +37,8 @@ import org.junit.jupiter.api.Test;
  * <p>The w35 fixture is the live magic-164 file, verbatim (143 bytes, four ref-script parameters).
  * The w36 fixture is SYNTHETIC and deliberately so: the respin's real values are cut on the day, so
  * what is testable now is the READER and the unit conversion, not the values. Its shape is taken
- * from the required-key list of the upstream {@code FromJSON (UpgradeDijkstraPParams Identity
- * era)} instance (cardano-ledger {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
+ * from the required-key list of the upstream {@code FromJSON (UpgradeDijkstraPParams Identity era)}
+ * instance (cardano-ledger {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
  * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:361-379}) and from the upstream test
  * genesis at {@code ouroboros-consensus-cardano/test/tools-test/disk/config/dijkstra-genesis.json}
  * (ouroboros-consensus {@code 5ed44e5f25b3abb42425d0a6e44947d9fb6f6295}).
@@ -65,10 +65,14 @@ final class DijkstraGenesisTest {
   // ---- the generation ------------------------------------------------------------------------
 
   @Test
-  void theLiveMagic164GenesisIsW35() throws IOException {
+  void theFourRefScriptDocumentIsNotALeiosGeneration() throws IOException {
     DijkstraGenesis g = w35();
-    assertEquals(LeiosPrototype.W35, g.prototype());
-    assertTrue(g.leios().isEmpty(), "w35 declares no Leios parameters at all");
+    assertTrue(g.leios().isEmpty(), "the four ref-script keys declare no Leios parameters");
+    assertEquals(4, g.topLevelKeys());
+    assertThrows(IllegalArgumentException.class, g::prototype);
+    assertTrue(
+        DijkstraGenesis.recognisedPrototype(fixture("leios-164-dijkstra-genesis-w35.json"))
+            .isEmpty());
   }
 
   @Test
@@ -157,31 +161,31 @@ final class DijkstraGenesisTest {
   }
 
   @Test
-  void unknownKeysAreIgnoredSoALaterRespinStillLoads() {
+  void unknownKeysStillParseAndACountOtherThan16Or24IsRefused() {
     DijkstraGenesis g =
         DijkstraGenesis.parse(w36Json("\"leiosQuorumStakeThreshold\": 0.75, \"somethingNew\": 7"));
-    assertEquals(LeiosPrototype.W36, g.prototype());
     assertFalse(g.leios().isEmpty());
+    assertThrows(IllegalArgumentException.class, g::prototype);
   }
 
   /** A w36 document with {@code quorum} substituted, for the exactness/tolerance cases. */
   private static String w36Json(String quorumEntry) {
     return """
-        { "maxRefScriptSizePerBlock": 1048576
-        , "maxRefScriptSizePerTx": 204800
-        , "refScriptCostMultiplier": 1.2
-        , "refScriptCostStride": 25600
-        , "leiosAnnouncementPeriodLength": 1000
-        , "leiosVotePeriodLength": 4000
-        , "leiosDiffusionPeriodLength": 40000
-        , "leiosCommitteeSize": 500
-        , %s
-        , "maxEndorserBlockReferencesSize": 65536
-        , "maxEndorserBlockTxsSize": 12000000
-        , "maxEndorserBlockExecutionUnits": { "memory": 62000000, "steps": 20000000000 }
-        , "maxRefScriptSizePerEndorserBlock": 1048576
-        }
-        """
+    { "maxRefScriptSizePerBlock": 1048576
+    , "maxRefScriptSizePerTx": 204800
+    , "refScriptCostMultiplier": 1.2
+    , "refScriptCostStride": 25600
+    , "leiosAnnouncementPeriodLength": 1000
+    , "leiosVotePeriodLength": 4000
+    , "leiosDiffusionPeriodLength": 40000
+    , "leiosCommitteeSize": 500
+    , %s
+    , "maxEndorserBlockReferencesSize": 65536
+    , "maxEndorserBlockTxsSize": 12000000
+    , "maxEndorserBlockExecutionUnits": { "memory": 62000000, "steps": 20000000000 }
+    , "maxRefScriptSizePerEndorserBlock": 1048576
+    }
+    """
         .formatted(quorumEntry);
   }
 }

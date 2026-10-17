@@ -2072,7 +2072,7 @@ public final class ConwayTx {
   public static WitnessSet decodeWitnessSet(
       byte[] witnessBytes, int protocolMajor, LeiosPrototype generation) {
     return decodeWitnessSet(
-        witnessBytes, protocolMajor, protocolMajor >= 12 && generation.atLeast(LeiosPrototype.W41));
+        witnessBytes, protocolMajor, protocolMajor >= 12 && generation.atLeast(LeiosPrototype.W42));
   }
 
   private static WitnessSet decodeWitnessSet(

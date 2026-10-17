@@ -403,7 +403,7 @@ final class Regression_removed_due_to_enactment_deposit {
 
   @Test
   void w35ReturnsRemovedDepositsAfterTheFreeze() {
-    Case crossed = cross(LeiosPrototype.W35);
+    Case crossed = cross(LeiosPrototype.NONE);
 
     assertEquals(
         1L, // an empty mark's total is defaulted to 1 (State/Stake.hs:157-159), not 0

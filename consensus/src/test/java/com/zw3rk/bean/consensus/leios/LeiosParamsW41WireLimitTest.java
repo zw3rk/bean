@@ -62,7 +62,7 @@ final class LeiosParamsW41WireLimitTest {
   @DisplayName("(-) W41: maxEndorserBlockReferencesSize 600,001 is refused (guardLeiosWireLimit)")
   void w41RefusesAParameterAboveTheWireCeiling() {
     IllegalArgumentException refused =
-        assertThrows(IllegalArgumentException.class, () -> params(LeiosPrototype.W41, 600_001));
+        assertThrows(IllegalArgumentException.class, () -> params(LeiosPrototype.W42, 600_001));
     assertTrue(refused.getMessage().contains("600001"), refused.getMessage());
     assertTrue(refused.getMessage().contains("600000"), refused.getMessage());
   }
@@ -70,15 +70,15 @@ final class LeiosParamsW41WireLimitTest {
   @Test
   @DisplayName("(+) W41: maxEndorserBlockReferencesSize 600,000 is accepted")
   void w41AcceptsTheWireCeilingItself() {
-    assertEquals(600_000, params(LeiosPrototype.W41, 600_000).sizeEb());
-    assertEquals(100_000, params(LeiosPrototype.W41, 100_000).sizeEb());
+    assertEquals(600_000, params(LeiosPrototype.W42, 600_000).sizeEb());
+    assertEquals(100_000, params(LeiosPrototype.W42, 100_000).sizeEb());
   }
 
   @Test
   @DisplayName("(=) W36 and W35: 600,001 is read as before")
   void earlierGenerationsAreUnchanged() {
     assertEquals(600_001, params(LeiosPrototype.W36, 600_001).sizeEb());
-    assertEquals(600_001, params(LeiosPrototype.W35, 600_001).sizeEb());
+    assertEquals(600_001, params(LeiosPrototype.NONE, 600_001).sizeEb());
     assertEquals(
         params(LeiosPrototype.W36, 600_001),
         LeiosParams.fromDijkstraGenesis(

@@ -162,7 +162,7 @@ final class Regression_w36_reap_epoch_offbyone {
   /** The Conway arm reaps at the SAME boundary — only the freeze moved, not the schedule. */
   @Test
   void bothGenerationsReapAtTheSameBoundary() {
-    LedgerState w35 = pools(LeiosPrototype.W35);
+    LedgerState w35 = pools(LeiosPrototype.NONE);
     LedgerState w36 = pools(LeiosPrototype.W36);
 
     w35.tickEpoch();
@@ -210,7 +210,7 @@ final class Regression_w36_reap_epoch_offbyone {
   /** The Conway arm returns at the SAME boundary. */
   @Test
   void bothGenerationsReturnAnExpiredDepositAtTheSameBoundary() {
-    LedgerState w35 = deposits(LeiosPrototype.W35);
+    LedgerState w35 = deposits(LeiosPrototype.NONE);
     LedgerState w36 = deposits(LeiosPrototype.W36);
 
     w35.tickEpoch();
