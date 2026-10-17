@@ -61,7 +61,8 @@ FORMATS = frozenset({"date-time"})
 
 # RFC 3339 date-time (what JSON Schema's `date-time` means; a subset of ISO 8601).
 _DATE_TIME = re.compile(
-    r"^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?([Zz]|[+-](\d{2}):(\d{2}))$"
+    r"^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?([Zz]|[+-](\d{2}):(\d{2}))$",
+    re.ASCII,  # \d must not match non-ASCII decimal digits
 )
 
 
@@ -123,11 +124,28 @@ def _valid_date_time(s):
 
 
 def _compile_pattern(p):
-    # JSON Schema patterns are ECMA 262 and unanchored. Python's `$` also matches before a trailing
-    # newline, which would let "12345\n" satisfy ^[0-9]{5}$; use \Z for a final unescaped `$`.
-    if p.endswith("$") and not p.endswith("\\$"):
-        p = p[:-1] + r"\Z"
-    return re.compile(p)
+    # JSON Schema patterns are ECMA 262 and unanchored. Two Python divergences are neutralised:
+    # `$` also matches before a trailing newline (so "12345\n" would satisfy ^[0-9]{5}$): every
+    # unescaped `$` outside a character class becomes `(?!\n)\Z`, i.e. end of string only; and `\d`,
+    # `\w`, `\s` match Unicode classes (ECMA 262 without the u flag: ASCII), hence re.ASCII.
+    out, i, in_class = [], 0, False
+    while i < len(p):
+        c = p[i]
+        if c == "\\" and i + 1 < len(p):
+            out.append(p[i : i + 2])
+            i += 2
+            continue
+        if in_class:
+            in_class = c != "]"
+        elif c == "[":
+            in_class = True
+        elif c == "$":
+            out.append(r"\Z")
+            i += 1
+            continue
+        out.append(c)
+        i += 1
+    return re.compile("".join(out), re.ASCII)
 
 
 def check_schema(schema, path="#"):
@@ -333,13 +351,13 @@ def _esc(name):
 
 # ---- report loading ---------------------------------------------------------------------------
 
-REPORT_SUFFIXES = (".json", ".json.zst", ".json.gz")
+REPORT_SUFFIXES = (".json", ".json.zst", ".json.gz", ".json.gzip")
 
 
 def _read_bytes(path):
     with open(path, "rb") as f:
         raw = f.read()
-    if path.endswith(".gz"):
+    if path.endswith((".gz", ".gzip")):
         return gzip.decompress(raw)
     if path.endswith(".zst"):
         try:

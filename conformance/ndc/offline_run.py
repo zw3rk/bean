@@ -24,7 +24,9 @@ def main():
 
     def blocked(what):
         def refuse(*args, **kwargs):
-            shown = args[0] if args else kwargs
+            # socket.connect/connect_ex are methods: args[0] is the socket, args[1] the address.
+            skip = 1 if what.startswith("socket.connect") and len(args) > 1 else 0
+            shown = args[skip] if len(args) > skip else kwargs
             with open(log, "a") as f:
                 f.write("%s %r\n" % (what, getattr(shown, "full_url", shown)))
             raise OSError("network access blocked by offline_run.py: %s" % what)

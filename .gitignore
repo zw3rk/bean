@@ -50,4 +50,4 @@ lode/runbooks/.ipynb_checkpoints/
 lode/runbooks/.jupyter/
 
 # Python bytecode from conformance/ndc/ (validate.py and its self-test).
-__pycache__/
+/conformance/ndc/**/__pycache__/

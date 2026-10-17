@@ -23,14 +23,28 @@
 # Why nodes are removed (Dingo). The suite's metadata gives Dingo a `github_releases` source for every
 # scenario and ships no preview report for it, so `build.py --preview` would download its reports from
 # GitHub. Only `make ndc-fetch` may touch the network (pragma, amaru and the r2rationality dataset
-# only), so Dingo is removed from the COPY, only to stay offline. That does not change bean's
-# denominators: each scenario's denominator is the largest total any node reports (the number of fixture
-# definitions for ledger-rules), and Dingo never reports a larger one. Checked against the site build the
-# analysis kept in bean-agent-work/claude/ndc-work/ (catalog.json, site-*.json, 2026-10-17, Dingo from its
-# GitHub releases): Dingo's totals are cbor-decoding 9200, ledger-rules 277, uplc-conformance 1059,
-# uplc-turbo 500; the remaining reference nodes report 9200, 277, 1059 and 10000. So the maximum, and
-# therefore every denominator, is the same with or without Dingo. (amaru has no ledger-rules,
-# uplc-conformance or uplc-turbo release asset there, but its preview reports in the pinned suite do.)
+# only), so Dingo is removed from the COPY, only to stay offline.
+#
+# What that changes, per scenario:
+#  * Denominators: unchanged. Each scenario's denominator is the largest total any node reports (the
+#    number of fixture definitions for ledger-rules), and Dingo never reports a larger one. Checked
+#    against the site build kept in bean-agent-work/claude/ndc-work/ (catalog.json, site-*.json,
+#    2026-10-17, Dingo from its GitHub releases): Dingo's totals are cbor-decoding 9200, ledger-rules 277,
+#    uplc-conformance 1059, uplc-turbo 500; the remaining reference nodes report 9200, 277, 1059 and
+#    10000. So the maximum is the same with or without Dingo. (amaru has no ledger-rules,
+#    uplc-conformance or uplc-turbo release asset there, but its preview reports in the pinned suite do.)
+#  * cbor-decoding, ledger-rules, uplc-conformance numerators: unchanged (scored from bean's own report).
+#  * uplc-turbo numerator: NOT guaranteed unchanged. build.py fails a benchmark for a node that is an
+#    outlier in a cross-node majority vote over budget_cpu/budget_mem (turbo_budget_analysis: the value
+#    held by more than half of the nodes that report it wins; on a tie only cardano-node counts as
+#    agreeing). Dingo's turbo report would be one more voter, so without it a benchmark where bean
+#    agrees with one reference node and Dingo would have sided with the other moves from a 2-2 tie
+#    (bean an outlier) to a 2-1 majority (bean agrees). The preview can therefore show a HIGHER turbo
+#    numerator than the real site, never a lower one. bean-scores.json records the vote
+#    (turbo_budget_vote: voters, total disagreements, bean's outlier count) so a turbo result can say
+#    how many of bean's failures came from the vote and that Dingo did not take part.
+#
+# NDC_PREVIEW_KEEP_NODES=1 skips the removal (self-test only: the build must then fail on the download).
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -85,7 +99,7 @@ done
 python3 "$here/validate.py" --schemas "$src/scenarios" "${found[@]}" || die "a bean report is invalid; not building a preview"
 
 # Drop every other node that build.py would have to download (see the header).
-python3 - "$src" <<'PY'
+[ -n "${NDC_PREVIEW_KEEP_NODES:-}" ] || python3 - "$src" <<'PY'
 import json, os, shutil, sys
 src = sys.argv[1]
 suffixes = ("", ".zst", ".gz", ".gzip")
@@ -128,8 +142,16 @@ for s in bean["scenario_scores"]:
             err = entry.get("error")
     rows.append({"id": s["id"], "passed": s["passed"], "total": s["total"], "denominator": denom,
                  "percentage": s["percentage"], "configured": s["configured"], "error": err})
+# The uplc-turbo budget vote (see the header): who voted, and how often bean was the outlier.
+turbo = json.load(open(os.path.join(src, "_site", "scenarios", "uplc-turbo", "data.json")))
+dis = turbo.get("turbo_disagreements", {})
+voters = sorted(dis.get("by_node", {}))  # by_node holds exactly the nodes that have a turbo report
+vote = {"voters": voters, "budget_disagreements_total": dis.get("total", 0),
+        "budget_outlier_count_for_bean": dis.get("by_node", {}).get("cardano-bean", 0),
+        "note": "uplc-turbo pass/fail includes a cross-node budget majority vote; nodes removed from the offline "
+                "preview (dingo) did not vote, which can only raise bean's turbo numerator versus the real site"}
 out = {"node": "cardano-bean", "built_at": catalog["built_at"], "overall_percentage": bean["conformance"]["percentage"],
-       "scenarios": rows,
+       "scenarios": rows, "turbo_budget_vote": vote,
        "all_nodes_overall": {n["id"]: n["conformance"]["percentage"] for n in catalog["nodes"]}}
 json.dump(out, open(os.path.join(preview, "bean-scores.json"), "w"), indent=2)
 open(os.path.join(preview, "bean-scores.json"), "a").write("\n")
@@ -139,6 +161,8 @@ for r in rows:
         print("  %-17s %5d / %-5d  %6.2f%%" % (r["id"], r["passed"], r["denominator"], r["percentage"]))
     else:
         print("  %-17s unavailable (%s)" % (r["id"], r["error"] or "no report"))
+print("  uplc-turbo budget vote: voters %s; %d benchmark(s) disagree; bean outlier in %d (offline preview: dingo did not vote)"
+      % (", ".join(voters) or "none", vote["budget_disagreements_total"], vote["budget_outlier_count_for_bean"]))
 print("  %-17s %s%%   (mean over the four scenarios; unavailable counts as 0)" % ("overall", bean["conformance"]["percentage"]))
 print("ndc-preview: site in %s/_site, scores in %s/bean-scores.json" % (src, preview))
 PY

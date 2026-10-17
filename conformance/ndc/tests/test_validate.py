@@ -182,6 +182,19 @@ class NegativeCases(Tmp):
             json.dump(error_report("cbor-decoding"), f)
         self.assertEqual([], validate.validate_file(p, SCHEMAS))
 
+    def test_gzip_suffix_report(self):
+        import gzip
+        p = os.path.join(self.dir, "cbor-decoding.json.gzip")
+        with gzip.open(p, "wt") as f:
+            json.dump(error_report("cbor-decoding"), f)
+        self.assertEqual([], validate.validate_file(p, SCHEMAS))
+        self.assertEqual("cbor-decoding", validate.stem(p))
+
+    def test_non_ascii_digits_are_not_rfc3339(self):
+        doc = error_report("ledger-rules")
+        doc["generated_at"] = "\u0662\u0660\u0662\u0666-10-17T12:00:00Z"  # Arabic-Indic digits
+        self.assertTrue(self.errors("ledger-rules", doc))
+
     def test_no_report_found_exits_nonzero(self):
         empty = tempfile.mkdtemp(dir=self.dir)
         self.assertEqual(1, validate.main(["--schemas", SCHEMAS, empty]))
@@ -192,6 +205,19 @@ class KeywordsAndFailClosed(unittest.TestCase):
 
     def v(self, schema, inst):
         return validate.Validator(schema).validate(inst)
+
+    def test_pattern_dollar_means_end_of_string_everywhere(self):
+        # Python's `$` also matches before a trailing newline; ECMA 262 (no m flag) does not.
+        for pat, good, bad in (
+            (r"^[0-9]{5}$", "12345", "12345\n"),
+            (r"^(a$|b$)", "a", "a\n"),            # `$` inside an alternation
+            (r"^a\$b$", "a$b", "a$b\n"),          # an escaped `$` stays literal
+            (r"^[$]x$", "$x", "$x\n"),            # `$` inside a character class stays literal
+            (r"^\d+$", "123", "\u0661\u0662"),    # \d is ASCII only
+        ):
+            schema = {"type": "string", "pattern": pat}
+            self.assertEqual([], self.v(schema, good), (pat, good))
+            self.assertTrue(self.v(schema, bad), (pat, bad))
 
     def test_unknown_keyword_is_an_error_at_any_depth(self):
         for schema in (

@@ -55,6 +55,15 @@ class OfflineRun(unittest.TestCase):
             self.assertIn("swallowed", p.stdout)
             self.assertIn("urllib.request.urlopen", read(log))
 
+    def test_logs_the_address_not_the_socket_object(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = self.script(d, "import socket\ntry:\n    socket.socket().connect(('192.0.2.1', 9))\nexcept OSError:\n    pass\n")
+            log = os.path.join(d, "log")
+            self.assertEqual(1, run(sys.executable, os.path.join(NDC, "offline_run.py"), log, s).returncode)
+            text = read(log)
+            self.assertIn("192.0.2.1", text)
+            self.assertNotIn("<socket", text)
+
     def test_blocks_raw_sockets(self):
         with tempfile.TemporaryDirectory() as d:
             s = self.script(d, "import socket\ntry:\n    socket.create_connection(('127.0.0.1', 9))\nexcept OSError:\n    pass\n")
@@ -114,12 +123,35 @@ class Preview(unittest.TestCase):
             self.assertEqual(100, by["cbor-decoding"]["passed"])
             self.assertEqual((1, 1), (by["uplc-conformance"]["passed"], by["uplc-conformance"]["total"]))
             self.assertFalse(by["uplc-turbo"]["configured"])
+            # the cross-node turbo budget vote is recorded (no turbo report for bean: it did not vote)
+            vote = scores["turbo_budget_vote"]
+            self.assertNotIn("cardano-bean", vote["voters"])
+            self.assertNotIn("dingo", vote["voters"])
+            self.assertEqual(0, vote["budget_outlier_count_for_bean"])
+            self.assertGreater(len(vote["voters"]), 0)
             self.assertIn("cardano-bean", [n for n in scores["all_nodes_overall"]])
             self.assertNotIn("dingo", scores["all_nodes_overall"])
             # the copy carries no git metadata and no cache marker
             self.assertFalse(os.path.exists(os.path.join(out, "site-src", ".git")))
             # a second run replaces the directory it created
             self.assertEqual(0, run(os.path.join(NDC, "preview.sh"), rep, out).returncode)
+
+    def test_a_download_attempt_fails_the_build_and_is_logged(self):
+        # NDC_PREVIEW_KEEP_NODES=1 skips the node-removal step, so Dingo (github_releases sources, no
+        # preview report) stays and build.py reaches for the network: the build must fail, naming the URL.
+        with tempfile.TemporaryDirectory() as d:
+            rep, out = os.path.join(d, "reports"), os.path.join(d, "preview")
+            os.mkdir(rep)
+            self.reports(rep)
+            e = env()
+            e["NDC_PREVIEW_KEEP_NODES"] = "1"
+            p = subprocess.run([os.path.join(NDC, "preview.sh"), rep, out], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, env=e)
+            self.assertNotEqual(0, p.returncode, p.stdout)
+            self.assertIn("tried to use the network", p.stdout)
+            log = read(os.path.join(out, "network-attempts.log"))
+            self.assertIn("urllib.request.urlopen", log)
+            self.assertIn("http", log)
 
     def test_refuses_a_directory_it_did_not_create(self):
         with tempfile.TemporaryDirectory() as d:
