@@ -83,7 +83,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * preimage and tallied. At τ=3/4 of committee weight the tally assembles the real {@code
  * [signers_bitfield, 48B aggregate]} {@code LeiosCert}, which {@link #certifyFor} hands the forge
  * under the one-shot rule (parent announced ∧ gap > {@link LeiosParams#minCertificationGap()} ∧
- * closure held ∧ cert assembled).
+ * closure held ∧ cert assembled). Under {@link WireGeneration#W42} the gap test is {@code >=} and
+ * the certifying slot must fall in the announcing parent's epoch.
  *
  * <p><b>Concurrency.</b> The follow/adoption virtual threads call {@link #sink()} callbacks, {@link
  * #onRbAnnouncement} and {@link #onDemoVotes}; the vote pulse calls {@link #onVoteTick}; the forge
@@ -106,8 +107,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * plain RB. That is the fail-closed direction, it costs at most one certification opportunity, and
  * in practice it cannot even arise: the vote window is {@code [announce+3, announce+7]} while
  * certification needs {@code gap > }{@link LeiosParams#minCertificationGap()} ({@code 10} under
- * prototype-2026w35, governed from prototype-2026w36), so three slots separate the last cast from
- * the first slot that could carry its certificate.
+ * prototype-2026w35, governed from prototype-2026w36; {@code >=} under {@link WireGeneration#W42}),
+ * so the vote window still closes before the first slot that could carry its certificate.
  *
  * <p>The <b>committee-generation lifecycle</b> is what the rest of it turns on, and it has exactly
  * one rule: every mutable field of an {@link RbContext} — its tally, its ready certificate and its
@@ -3138,7 +3139,16 @@ public final class LeiosProducerService {
    * closure is held, (d) the τ-weight cert is assembled <b>under the committee generation in
    * force</b>, and (e) that committee was derived <b>for the epoch {@code parentSlot} (the
    * announcing parent) falls in</b>, the committee a peer verifying the certificate uses; else
-   * empty (⇒ a nil cert slot, a plain RB).
+   * empty (⇒ a nil cert slot, a plain RB). Under {@link WireGeneration#W42} the gap test in (b) is
+   * {@code >=}, and the certifying slot must fall in the announcing parent's epoch; a crossing is
+   * skipped as {@code cross-epoch}.
+   *
+   * <p>Those two W42 forge rules are upstream's (ouroboros-consensus {@code 840e789b}): {@code
+   * decideLeiosCertify} skips while {@code currentSlot - ebSlot < minGap} ({@code
+   * NodeKernel/Forge.hs:344}), and ticking into a new epoch clears the announcement ({@code
+   * PolyPraos.hs:584-585}), so the first ranking block of an epoch carries no certificate. W36 and
+   * W41 keep the strict gap and may certify across that boundary. The header validator is not
+   * changed here.
    *
    * <p><b>(e) is THE INVARIANT</b> (see {@link CommitteeState}), and it is what the generation
    * cannot express. {@code LeiosCommitteeRefresher} is driven by a 15-second poll of the tracker's
@@ -3207,7 +3217,11 @@ public final class LeiosProducerService {
       // certifies an EB the network calls too fresh: the block carries a certificate its peers
       // reject and the leader slot is lost. So read it off the params this service was built with.
       long minCertificationGap = paramsAt(slot).minCertificationGap();
-      boolean gapOk = gap > minCertificationGap;
+      // W42 matches decideLeiosCertify (gap >= min) and refuses a certificate whose slot has
+      // crossed into the next epoch. W36 and W41 keep the one-slot-later gate.
+      boolean w42Cert = demoWire.atLeast(WireGeneration.W42);
+      boolean gapOk = w42Cert ? gap >= minCertificationGap : gap > minCertificationGap;
+      boolean sameEpoch = slotToEpoch.applyAsLong(slot) == slotToEpoch.applyAsLong(parentSlot);
       closure = announcer && closureHeld(ctx);
       // ONE guarded read of the context, inside the monitor, returning a clone of the one reference
       // it took. The previous shape read the volatile field twice — `!= null`, then `.clone()` —
@@ -3228,7 +3242,13 @@ public final class LeiosProducerService {
         reason = "parent-not-announcer"; // the tip carries no EB announcement — nothing to certify
         result = Optional.empty();
       } else if (!gapOk) {
-        reason = "gap<=" + minCertificationGap; // announcement too fresh
+        reason = (w42Cert ? "gap<" : "gap<=") + minCertificationGap; // announcement too fresh
+        result = Optional.empty();
+      } else if (w42Cert && !sameEpoch) {
+        // The ticked chain-dep state no longer holds the announcement, so upstream never reaches
+        // a certificate here. Named on its own so a mature announcement is not reported as a
+        // missing closure.
+        reason = "cross-epoch";
         result = Optional.empty();
       } else if (!closure) {
         reason = "no-closure"; // EB not (fully) downloaded — upstream refuses to certify blind
