@@ -81,29 +81,34 @@ disagreements, and prints ratio quantiles and top offenders.
 
 ## Measured (2026-10-17, aarch64-darwin-1: Apple M1, 8 cores, 16 GB, OpenJDK 25.0.3+9, -Xmx6g)
 
-Site scoring (`turbo_score.py`), 10,000 ids (all V1, protocol 8, epochs 290-317). The as-shipped
-figure comes first: it is what a validator pays.
+Site scoring (`turbo_score.py`), 10,000 ids (all V1, protocol 8, epochs 290-317), the run that wrote
+the two files (diagnostics `generated_at` ties them together). The as-shipped figure comes first: it
+is what a validator pays.
 
 | node / basis | pass |
 |---|---|
 | cardano-node (reference) | 5,360 |
 | amaru (reference) | 8,339 |
-| **cardano-bean, AS-SHIPPED (public entries, `DeepStack` thread per decode and per evaluation)** | **5,149** (4,851 cpu fails, 4 mem fails) |
-| cardano-bean, CURRENT-THREAD (no `DeepStack`; production never runs this) | 9,935 (61 cpu fails, 4 mem fails) |
+| **cardano-bean, AS-SHIPPED (public entries, `DeepStack` thread per decode and per evaluation)** | **5,144** (4,856 cpu fails, 4 of them also mem fails) |
+| cardano-bean, CURRENT-THREAD (no `DeepStack`; production never runs this) | 9,932 (64 cpu fails, 4 mem fails) |
 
-Neither file is published until the owner picks the basis (Q6). Quoting 9,935 alone would overstate
-bean by about 4,800 passes; quoting 5,149 alone leaves out that the whole gap is thread start-up.
+Earlier runs of the same harness (previous commit): 5,149 as-shipped, 9,935 and 9,929 current-thread;
+the spread between runs is threshold-borderline scripts (about 950 sit at a cpu ratio of 1.4-1.5).
 
-- Budgets agree on all 10,000 ids with both references (0 disagreements), on both bases.
-- Current-thread failures: 61 cpu-time and 4 memory; no error rows. The cpu fails are scripts with
-  small budgets and large flat programs: decode is about half of the budget in microseconds for them
-  (flat decoding costs about 12.6 ns per flat byte).
-- `DeepStack` starts a thread per decode and per evaluation: median flat 136 us instead of 74 us,
-  cpu 479 us instead of 422 us, and the caller thread sees 256 allocated bytes instead of 1.9 MB.
-  That one difference moves the pass count from 9,935 to 5,149.
-- Run time: about 12 minutes for both bases (330 s of current-thread measurement plus warm-up and the
-  as-shipped pass); run-to-run, the median per-script `cpu_us` differs by 0.8% (p99 2.6%), `mem_bytes`
-  by under 0.002%.
+Neither file is published until the owner picks the basis (Q6). Quoting 9,932 alone would overstate
+bean by about 4,800 passes; quoting 5,144 alone leaves out that the whole gap is thread start-up.
+
+- Budgets agree on all 10,000 ids with both references (0 disagreements), on both bases; the
+  as-shipped budget is the public evaluation's own and equals the current-thread one on every id.
+- 0 error rows on both bases.
+- Current-thread failures: 64 cpu-time and 4 memory. The cpu fails are scripts with small budgets and
+  large flat programs: decode is about half of the budget in microseconds for them (flat decoding
+  costs about 12.6 ns per flat byte).
+- `DeepStack` starts a thread per decode and per evaluation: median flat 134.7 us instead of 77.1 us,
+  cpu 478.9 us instead of 421.1 us, and the caller thread sees 256 allocated bytes instead of 1.9 MB.
+  That one difference moves the pass count from 9,932 to 5,144.
+- Run time: 721 s of test time for both bases (329 s of current-thread measurement plus warm-up and
+  the as-shipped pass over all 10,000); `BUILD SUCCESSFUL in 12m 10s`.
 
 ## The 4 memory fails are a real allocation gap (class a)
 
