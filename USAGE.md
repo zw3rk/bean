@@ -112,6 +112,18 @@ make cbor-dataset-check   # run :ledger-conway:cborDatasetTest :ledger-dijkstra:
 `CBOR_DATASET_DIR` moves the cache; `-Dcbor.dataset.timeoutMillis=N` sets the per-sample bound
 (default 20000); `make cbor-dataset-baseline` rewrites the acknowledged files (triage commits only).
 
+## Node-diversity-conformance reports
+
+Full description: `conformance/ndc/README.md`. Bean's four reports in the format of
+pragma-org/node-diversity-conformance, written locally to `build/reports/ndc/`; nothing is published.
+
+```
+make ndc-fetch     # NETWORK, the only ndc-* target that is: every pin in conformance/ndc/pins.env into .cache/
+make ndc-reports   # offline: cbor-decoding, uplc-conformance, ledger-rules reports, then schema validation
+make ndc-turbo     # offline, opt-in, bounded by NDC_TURBO_TIMEOUT: the uplc-turbo measurements
+make ndc-preview   # offline: a local site preview with bean included (NDC_PREVIEW_DIR)
+```
+
 ## Catch-up parity gate
 
 `make catch-up-parity` shows that the settled catch-up stage leaves the node in the state the

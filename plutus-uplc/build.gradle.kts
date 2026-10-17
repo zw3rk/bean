@@ -1,4 +1,5 @@
 import com.zw3rk.bean.build.forwardSystemProperties
+import com.zw3rk.bean.build.registerNdcTest
 
 plugins {
     id("cardano-bean.java-conventions")
@@ -44,3 +45,9 @@ tasks.test {
     // Differential-test overrides (PluC binary + on-chain corpus / sample size).
     forwardSystemProperties("pluc.bin", "onchain.corpus", "onchain.sample")
 }
+
+// Node-diversity-conformance reports (tags `ndc-uplc`, `ndc-turbo`; conformance/ndc/README.md):
+// separate tasks `ndcUplcReport` and `ndcTurboReport`, excluded from `test`. Both stay far below
+// the unit-test heap so they also run on the 16 GB build hosts.
+registerNdcTest("uplc")
+registerNdcTest("turbo", maxHeap = "6g")
