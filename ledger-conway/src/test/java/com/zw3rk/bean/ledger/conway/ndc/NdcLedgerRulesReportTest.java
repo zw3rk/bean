@@ -111,7 +111,7 @@ final class NdcLedgerRulesReportTest {
       rows.add(
           new Row(
               fx.id(),
-              matches(fx.expected(), o.outcome(), named),
+              PredicateMapping.matches(fx.expected(), o.outcome(), named),
               named.name(),
               detail(fx, o, named)));
       ratchet.put(fx.id(), named.full());
@@ -146,27 +146,6 @@ final class NdcLedgerRulesReportTest {
       System.out.println("ndc-ledger: " + problem);
       fail(problem);
     }
-  }
-
-  // ---- matching -------------------------------------------------------------------------------
-
-  /**
-   * Whether bean did what the fixture expects. A pass fixture needs acceptance; a decoding-failure
-   * fixture needs bean's decode verdict; a fail fixture needs a rejection whose predicate is the
-   * expected one (and, for a tag mismatch, the expected description). Nothing else counts, and the
-   * ratchet's own comparison never reads the expectation.
-   */
-  static boolean matches(LedgerFixture.Expected e, Outcome outcome, Named named) {
-    if (e instanceof LedgerFixture.Pass) {
-      return outcome == Outcome.ACCEPTED;
-    }
-    if (e instanceof LedgerFixture.DecodingFailure) {
-      return outcome == Outcome.DECODE_FAILURE;
-    }
-    LedgerFixture.Fail f = (LedgerFixture.Fail) e;
-    return outcome == Outcome.REJECTED
-        && named.name().equals(f.predicate())
-        && (f.description() == null || f.description().equals(named.description()));
   }
 
   /** The transaction's own certificates, empty when it does not decode. */

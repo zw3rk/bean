@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway.ndc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -27,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.ndc.FixtureRunner.Observed;
 import com.zw3rk.bean.ledger.conway.ndc.FixtureRunner.Outcome;
 import com.zw3rk.bean.ledger.conway.ndc.PredicateMapping.Named;
+import com.zw3rk.bean.testkit.ledgerrules.LedgerFixture;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -269,5 +271,98 @@ final class PredicateMappingTest {
     assertThrows(
         IllegalStateException.class,
         () -> PredicateMapping.name(of(Outcome.BUILDER_ERROR, "x", null), new ArrayList<>()));
+  }
+
+  // ---- matches(): the only place that decides "pass" -----------------------------------------
+
+  private static final LedgerFixture.Expected PASS = new LedgerFixture.Pass();
+  private static final LedgerFixture.Expected DECODING = new LedgerFixture.DecodingFailure();
+
+  private static LedgerFixture.Expected fail(String predicate, String description) {
+    return new LedgerFixture.Fail(predicate, description);
+  }
+
+  @Test
+  void aPassFixtureMatchesOnlyAcceptance() {
+    Named accepted = new Named(PredicateMapping.ACCEPTED, null);
+    assertTrue(PredicateMapping.matches(PASS, Outcome.ACCEPTED, accepted));
+    assertFalse(
+        PredicateMapping.matches(PASS, Outcome.REJECTED, new Named("FeeTooSmallUTxO", null)));
+    assertFalse(PredicateMapping.matches(PASS, Outcome.DECODE_FAILURE, accepted));
+    assertFalse(PredicateMapping.matches(PASS, Outcome.EXCEPTION, accepted));
+  }
+
+  @Test
+  void aFailFixtureNeverMatchesAcceptance() {
+    Named accepted = new Named(PredicateMapping.ACCEPTED, null);
+    assertFalse(
+        PredicateMapping.matches(fail("FeeTooSmallUTxO", null), Outcome.ACCEPTED, accepted));
+    // Even a (hypothetical) expectation of "Accepted" cannot be satisfied through a fail fixture.
+    assertFalse(PredicateMapping.matches(fail("Accepted", null), Outcome.ACCEPTED, accepted));
+  }
+
+  @Test
+  void aFailFixtureNeedsARejectionWithTheExpectedPredicate() {
+    assertTrue(
+        PredicateMapping.matches(
+            fail("FeeTooSmallUTxO", null), Outcome.REJECTED, new Named("FeeTooSmallUTxO", null)));
+    assertFalse(
+        PredicateMapping.matches(
+            fail("FeeTooSmallUTxO", null), Outcome.REJECTED, new Named("BadInputsUTxO", null)));
+  }
+
+  @Test
+  void aTagMismatchMustAlsoCarryTheExpectedDescription() {
+    Named failedUnexpectedly = new Named("ValidationTagMismatch", "FailedUnexpectedly");
+    assertTrue(
+        PredicateMapping.matches(
+            fail("ValidationTagMismatch", "FailedUnexpectedly"),
+            Outcome.REJECTED,
+            failedUnexpectedly));
+    assertFalse(
+        PredicateMapping.matches(
+            fail("ValidationTagMismatch", "PassedUnexpectedly"),
+            Outcome.REJECTED,
+            failedUnexpectedly));
+    // No expected description: any description bean gives is accepted (upstream names the
+    // predicate only).
+    assertTrue(
+        PredicateMapping.matches(
+            fail("ValidationTagMismatch", null), Outcome.REJECTED, failedUnexpectedly));
+    // An expected description that bean does not give at all is a mismatch.
+    assertFalse(
+        PredicateMapping.matches(
+            fail("ValidationTagMismatch", "FailedUnexpectedly"),
+            Outcome.REJECTED,
+            new Named("ValidationTagMismatch", null)));
+  }
+
+  @Test
+  void aDecodingFailureFixtureNeedsBeansDecodeVerdict() {
+    Named decoding = new Named(PredicateMapping.DECODING_FAILURE, null);
+    assertTrue(PredicateMapping.matches(DECODING, Outcome.DECODE_FAILURE, decoding));
+    // A rule rejection that happens to be named DecodingFailure is not bean's decode verdict.
+    assertFalse(PredicateMapping.matches(DECODING, Outcome.REJECTED, decoding));
+    assertFalse(
+        PredicateMapping.matches(
+            DECODING, Outcome.ACCEPTED, new Named(PredicateMapping.ACCEPTED, null)));
+  }
+
+  @Test
+  void anExceptionOrAnUnmappedBeanNameNeverMatches() {
+    Named thrown = new Named("bean:Exception:IllegalStateException", null);
+    assertFalse(PredicateMapping.matches(PASS, Outcome.EXCEPTION, thrown));
+    assertFalse(PredicateMapping.matches(DECODING, Outcome.EXCEPTION, thrown));
+    assertFalse(PredicateMapping.matches(fail("FeeTooSmallUTxO", null), Outcome.EXCEPTION, thrown));
+    // Even an expectation spelled like bean's own placeholder is not matched through a rejection
+    // of a different name; a real vocabulary name is required.
+    assertFalse(
+        PredicateMapping.matches(
+            fail("FeeTooSmallUTxO", null), Outcome.REJECTED, new Named("bean:text", null)));
+    assertFalse(
+        PredicateMapping.matches(
+            fail("BadTranslation", null),
+            Outcome.REJECTED,
+            new Named("bean:BadTranslation", null)));
   }
 }

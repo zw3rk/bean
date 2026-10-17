@@ -20,6 +20,8 @@ import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.ndc.FixtureRunner.Observed;
+import com.zw3rk.bean.ledger.conway.ndc.FixtureRunner.Outcome;
+import com.zw3rk.bean.testkit.ledgerrules.LedgerFixture;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -262,5 +264,26 @@ final class PredicateMapping {
       out.add(c.getSimpleName());
     }
     return out;
+  }
+
+  // ---- matching -------------------------------------------------------------------------------
+
+  /**
+   * Whether bean did what the fixture expects. A pass fixture needs acceptance; a decoding-failure
+   * fixture needs bean's decode verdict; a fail fixture needs a rejection whose predicate is the
+   * expected one (and, for a tag mismatch, the expected description). Nothing else counts, and the
+   * ratchet's own comparison never reads the expectation.
+   */
+  static boolean matches(LedgerFixture.Expected e, Outcome outcome, Named named) {
+    if (e instanceof LedgerFixture.Pass) {
+      return outcome == Outcome.ACCEPTED;
+    }
+    if (e instanceof LedgerFixture.DecodingFailure) {
+      return outcome == Outcome.DECODE_FAILURE;
+    }
+    LedgerFixture.Fail f = (LedgerFixture.Fail) e;
+    return outcome == Outcome.REJECTED
+        && named.name().equals(f.predicate())
+        && (f.description() == null || f.description().equals(named.description()));
   }
 }
