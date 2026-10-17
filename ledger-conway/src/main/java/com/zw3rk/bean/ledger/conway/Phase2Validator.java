@@ -505,19 +505,23 @@ public final class Phase2Validator {
                 utxo,
                 slotTime,
                 protocolMajor);
-        // Counting mode: a NULL ceiling means "measure, never abort", so a script that merely needs
-        // more than its (historical) declared budget still evaluates to completion — and only a
-        // genuine evaluation error (a real phase-2 failure) surfaces. Same deployed/PV-correct cost
-        // model as the restricting path (the per-builtin costs are budget-mode-independent).
-        CostModel counting = costModelFor(script.language(), pparams, null, plutusMajor);
+        // Counting mode: bound by maxTxExUnits (or the 10B/14M Conway default when unset) so a
+        // script that merely needs more than its (historical) declared budget still evaluates to
+        // completion while a non-terminating script cannot spin forever. Same deployed/PV-correct
+        // cost model as the restricting path (the per-builtin costs are budget-mode-independent).
+        ExBudget ceiling =
+            (pparams != null && pparams.maxTxExUnitsSteps() > 0 && pparams.maxTxExUnitsMem() > 0)
+                ? new ExBudget(pparams.maxTxExUnitsSteps(), pparams.maxTxExUnitsMem())
+                : new ExBudget(10_000_000_000L, 14_000_000L);
+        CostModel counting = costModelFor(script.language(), pparams, ceiling, plutusMajor);
         CekMachine.MachineParameters parameters =
             new CekMachine.MachineParameters(rules, plutusMajor, program.version());
         // Upstream's evaluateScriptCounting runs the same result check as the restricting mode.
         requireValidResult(
             script.language(),
             CekMachine.evaluateWithinBudget(applied, counting, parameters).value());
-      } catch (RuntimeException e) {
-        return false; // a real evaluation error (NOT a budget overrun — counting never overruns)
+      } catch (Throwable e) {
+        return false; // any evaluation error or budget ceiling breach fails closed
       }
     }
     return true;

@@ -90,10 +90,75 @@ class Phase2ValidatorTest {
             tx,
             ws,
             java.util.Map.of(
-                in,
-                new UtxoEntry(0, Credential.keyHash(new byte[28]), MultiAsset.EMPTY)));
+                in, new UtxoEntry(0, Credential.keyHash(new byte[28]), MultiAsset.EMPTY)));
 
     assertNotNull(ctxCbor);
     assertTrue(ctxCbor.length > 0);
+  }
+
+  @Test
+  void logicallyValidCountingBoundsNonTerminatingScriptByMaxTxExUnits() {
+    UplcAst.Program omega =
+        UplcParser.toDeBruijn(
+            UplcParser.parse("(program 1.0.0 (lam ctx [(lam x [x x]) (lam x [x x])]))"));
+    WitnessSet.PlutusScript script =
+        new WitnessSet.PlutusScript(
+            WitnessSet.PlutusScript.Language.V3,
+            new com.zw3rk.bean.cbor.CborWriter()
+                .writeBytes(UplcFlatEncoder.encode(omega))
+                .toByteArray());
+    MultiAsset mint =
+        new MultiAsset(
+            java.util.Map.of(new AssetId(script.scriptHash(), new byte[] {'x'}), BigInteger.ONE));
+    Transaction tx =
+        new Transaction(
+            new byte[32],
+            List.of(),
+            List.of(),
+            0,
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            new Transaction.ValidityInterval(
+                java.util.OptionalLong.empty(), java.util.OptionalLong.empty()),
+            mint,
+            List.of(),
+            0,
+            -1,
+            List.of(),
+            List.of());
+    WitnessSet ws =
+        new WitnessSet(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(script),
+            List.of(),
+            List.of(
+                new WitnessSet.Redeemer(
+                    WitnessSet.Redeemer.Tag.MINT,
+                    0,
+                    null,
+                    new byte[] {(byte) 0xd8, 0x79, (byte) 0x80},
+                    10_000,
+                    10_000)));
+    ProtocolParams pparams =
+        new ProtocolParams(0, 0, 0, 0, 0, 0, Ratio.ZERO, 0, 0, 0, 100_000L, 100_000L);
+
+    boolean valid =
+        assertTimeoutPreemptively(
+            java.time.Duration.ofSeconds(2),
+            () ->
+                Phase2Validator.logicallyValidCounting(
+                    tx,
+                    ws,
+                    pparams,
+                    java.util.Map.of(),
+                    null,
+                    Phase2Validator.DEFAULT_PROTOCOL_MAJOR));
+    assertFalse(valid, "non-terminating UPLC loop must fail closed within maxTxExUnits ceiling");
   }
 }

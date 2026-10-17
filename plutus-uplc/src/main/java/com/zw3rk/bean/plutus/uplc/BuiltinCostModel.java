@@ -92,9 +92,7 @@ public final class BuiltinCostModel {
     ExBudget cost(UplcAst.BuiltinFunction fn, List<UplcAst.Const> args) {
         Entry e = entries.get(fn);
         if (e == null) {
-            // No cost entry (e.g. an aggregate BLS op outside variant E). Charge
-            // nothing rather than guess — these never appear in the corpus.
-            return ExBudget.ZERO;
+            throw new CekMachine.CekException("missing cost model entry for builtin " + fn);
         }
         long[] sizes = argSizes(fn, args, e.argMask());
         return costFromSizes(fn, sizes);
