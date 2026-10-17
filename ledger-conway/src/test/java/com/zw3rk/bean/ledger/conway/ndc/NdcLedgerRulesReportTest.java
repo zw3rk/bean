@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.ndc.FixtureRunner.Observed;
 import com.zw3rk.bean.ledger.conway.ndc.FixtureRunner.Outcome;
 import com.zw3rk.bean.ledger.conway.ndc.PredicateMapping.Named;
@@ -38,9 +39,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -92,28 +95,45 @@ final class NdcLedgerRulesReportTest {
       observed.add(FixtureRunner.run(fx));
     }
 
-    // The adapter must represent every fixture; a gap is a tooling bug to fix, not a bean result.
+    // A builder error is a tooling bug to fix, never a bean result. An UNSUPPORTED fixture is a
+    // refusal (a parameter bean does not apply, see ParamPolicy): it is a non-pass row named
+    // bean:Unsupported and the ratchet pins it, so none can appear or vanish unseen.
     List<String> tooling = new ArrayList<>();
     for (int i = 0; i < fixtures.size(); i++) {
-      Outcome oc = observed.get(i).outcome();
-      if (oc == Outcome.UNSUPPORTED || oc == Outcome.BUILDER_ERROR) {
-        tooling.add(fixtures.get(i).id() + ": " + oc + " " + observed.get(i).message());
+      if (observed.get(i).outcome() == Outcome.BUILDER_ERROR) {
+        tooling.add(fixtures.get(i).id() + ": " + observed.get(i).message());
       }
     }
-    assertTrue(tooling.isEmpty(), "adapter cannot run these fixtures: " + tooling);
+    assertTrue(tooling.isEmpty(), "adapter errors building these fixtures: " + tooling);
 
     List<Row> rows = new ArrayList<>();
     Map<String, String> ratchet = new TreeMap<>();
+    Map<String, List<String>> carriers = new TreeMap<>();
+    Map<String, List<String>> affected = new TreeMap<>();
     for (int i = 0; i < fixtures.size(); i++) {
       LedgerFixture fx = fixtures.get(i);
       Observed o = observed.get(i);
-      Named named = PredicateMapping.name(o, certificatesOf(fx));
+      List<Cert> certs = certificatesOf(fx);
+      Named named = PredicateMapping.name(o, facts(fx, certs));
+      List<String> notApplied = new ArrayList<>();
+      List<String> notAppliedAffecting = new ArrayList<>();
+      for (ParamPolicy.Entry e : unapplied(fx)) {
+        notApplied.add(e.key());
+        carriers.computeIfAbsent(e.key(), k -> new ArrayList<>()).add(fx.id());
+        if (ParamPolicy.affects(e, fx, certs)) {
+          notAppliedAffecting.add(e.key());
+          affected.computeIfAbsent(e.key(), k -> new ArrayList<>()).add(fx.id());
+        }
+      }
+      Map<String, Object> detail = detail(fx, o, named);
+      detail.put("params_not_applied", notApplied);
+      detail.put("params_not_applied_affecting", notAppliedAffecting);
       rows.add(
           new Row(
               fx.id(),
               PredicateMapping.matches(fx.expected(), o.outcome(), named),
               named.name(),
-              detail(fx, o, named)));
+              detail));
       ratchet.put(fx.id(), named.full());
     }
 
@@ -122,7 +142,7 @@ final class NdcLedgerRulesReportTest {
             reportDir,
             Instant.now(),
             corpus(root),
-            implementation(),
+            implementation(carriers, affected),
             Map.of("elapsed_ms_total", observed.stream().mapToLong(Observed::elapsedMs).sum()),
             rows);
     System.out.println(
@@ -145,6 +165,24 @@ final class NdcLedgerRulesReportTest {
       Files.deleteIfExists(w.report());
       System.out.println("ndc-ledger: " + problem);
       fail(problem);
+    }
+  }
+
+  /** What the mapping may read: the transaction's certificates and the initial accounts. */
+  private static PredicateMapping.Facts facts(LedgerFixture fx, List<Cert> certs) {
+    Set<Credential> registered = new HashSet<>();
+    for (LedgerFixture.Account a : fx.initialState().accounts()) {
+      registered.add(InitialLedgerState.credential(a.credentialCbor()));
+    }
+    return new PredicateMapping.Facts(certs, registered);
+  }
+
+  /** The unapplied parameters this fixture carries; empty when the adapter refuses the fixture. */
+  private static List<ParamPolicy.Entry> unapplied(LedgerFixture fx) {
+    try {
+      return ParamPolicy.requireSupported(fx);
+    } catch (FixtureStateBuilder.UnsupportedFixture refused) {
+      return List.of();
     }
   }
 
@@ -215,7 +253,8 @@ final class NdcLedgerRulesReportTest {
     return Path.of(System.getProperty("ndc.conformance"));
   }
 
-  private static Map<String, Object> implementation() {
+  private static Map<String, Object> implementation(
+      Map<String, List<String>> carriers, Map<String, List<String>> affected) {
     Map<String, Object> posture = new LinkedHashMap<>();
     posture.put(
         "admission", "Mempool.admit with production defaults; no enforcement flag is changed");
@@ -227,6 +266,7 @@ final class NdcLedgerRulesReportTest {
         "result",
         "pass = expectation met; otherwise the observed predicate name (Accepted for a fail"
             + " fixture that bean accepted); bean:<Variant> and bean:text name no predicate");
+    posture.put("parameters_not_applied", parametersNotApplied(carriers, affected));
     Map<String, Object> props = new TreeMap<>();
     for (String name : System.getProperties().stringPropertyNames()) {
       if (name.startsWith("cardano.bean.")) {
@@ -240,6 +280,30 @@ final class NdcLedgerRulesReportTest {
     impl.put("routing", ROUTING);
     impl.put("posture", posture);
     return impl;
+  }
+
+  /**
+   * Every parameter bean does not apply (ParamPolicy.TABLE), with its reason, the NDC item for the
+   * rule it would feed, how many fixtures carry the preset value and which of them it affects.
+   */
+  private static List<Object> parametersNotApplied(
+      Map<String, List<String>> carriers, Map<String, List<String>> affected) {
+    List<Object> out = new ArrayList<>();
+    for (ParamPolicy.Entry e : ParamPolicy.TABLE.values()) {
+      if (e.kind() == ParamPolicy.Kind.APPLIED) {
+        continue;
+      }
+      Map<String, Object> m = new LinkedHashMap<>();
+      m.put("key", e.key());
+      m.put(
+          "how", e.kind() == ParamPolicy.Kind.ZERO_ONLY ? "only the value 0 is run" : "tolerated");
+      m.put("reason", e.reason());
+      m.put("gap", e.gap());
+      m.put("fixtures_carrying", carriers.getOrDefault(e.key(), List.of()).size());
+      m.put("fixtures_affected", affected.getOrDefault(e.key(), List.of()));
+      out.add(m);
+    }
+    return out;
   }
 
   private static Map<String, Object> detail(LedgerFixture fx, Observed o, Named named) {

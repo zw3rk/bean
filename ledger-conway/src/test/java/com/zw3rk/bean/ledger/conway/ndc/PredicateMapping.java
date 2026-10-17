@@ -54,6 +54,9 @@ final class PredicateMapping {
   /** The envelope did not decode (the reference report uses this exact string). */
   static final String DECODING_FAILURE = "DecodingFailure";
 
+  /** The adapter refused the fixture: a non-pass, named as the reference report names tooling. */
+  static final String UNSUPPORTED_NAME = "bean:Unsupported";
+
   /** The simple name of the variant that is mapped from the transaction's own certificates. */
   static final String STAKE_KEY_NOT_REGISTERED = "StakeKeyNotRegistered";
 
@@ -66,8 +69,11 @@ final class PredicateMapping {
           Map.entry("MaxTxSize", "MaxTxSizeUTxO"),
           Map.entry("MissingScripts", "MissingScriptWitnessesUTXOW"),
           Map.entry("ExtraneousScripts", "ExtraneousScriptWitnessesUTXOW"),
-          // Bean has one variant for upstream's MalformedScriptWitnesses and
-          // MalformedReferenceScripts; the vocabulary name is the witness one.
+          // ConwayApplyTxErr.MalformedScripts is UTXOW Sum 16 = MalformedScriptWitnesses only
+          // (ConwayApplyTxErr.java:191-194; the codec decodes tag 16 into it and does not decode
+          // tag 17, HardForkApplyTxErrCodec.java:359-369). Upstream's MalformedReferenceScripts
+          // (Sum 17, fixtures 00151 and 00283) has NO bean variant yet: when NDC-2 adds one it must
+          // be a variant of its own, mapped separately, never a reuse of this entry.
           Map.entry("MalformedScripts", "MalformedScriptWitnesses"),
           Map.entry("MissingMetadataHash", "MissingTxBodyMetadataHash"),
           Map.entry("MissingMetadata", "MissingTxMetadata"),
@@ -78,6 +84,8 @@ final class PredicateMapping {
           Map.entry("ConflictingMetadataHash", "ConflictingMetadataHash"),
           Map.entry("InsufficientCollateral", "InsufficientCollateral"),
           Map.entry("IncorrectTotalCollateral", "IncorrectTotalCollateralField"),
+          // Wire-level variant only: src/main raises it nowhere (the codec decodes and encodes it).
+          // Fixture 00088 is not this variant, see UNMAPPED.
           Map.entry("OutsideForecast", "OutsideForecast"),
           Map.entry("ValueNotConserved", "ValueNotConservedUTxO"),
           Map.entry("WithdrawalsMissingAccounts", "WithdrawalsNotInRewardsCERTS"),
@@ -117,15 +125,29 @@ final class PredicateMapping {
 
   /**
    * Structured variants with no vocabulary name. They are reported as {@code bean:<Variant>} and
-   * can never match a fixture. {@code BadTranslation} is deliberately here: upstream has a phase-1
-   * UTXO rule, {@code validateOutsideForecast} (cardano-ledger a8202cd7f3
-   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:379-397, run from
-   * eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:380 before the UTXOS sub-rule), that
-   * raises {@code OutsideForecast} when a transaction with redeemers has a validity upper bound
-   * past the forecast horizon. Bean lacks that rule and only hits the horizon inside phase 2 as
-   * {@code BadTranslation (TimeTranslationPastHorizon)} (fixture 00088, an NDC-5 gap). Renaming
-   * bean's phase-2 error to the phase-1 predicate would hide the missing rule, so it stays
-   * unmapped.
+   * can never match a fixture.
+   *
+   * <p>{@code BadTranslation} is deliberately here, and fixture 00088 (expects {@code
+   * OutsideForecast}) is a vector or harness issue (class b), not a bean gap. Upstream's phase-1
+   * {@code validateOutsideForecast} runs on {@code unsafeLinearExtendEpochInfo slotNo ei}
+   * (cardano-ledger a8202cd7f3 eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:379-397,
+   * the extension at :395; tag cardano-ledger-conway-1.22.1.0 Alonzo Utxo.hs:382-400, :398;
+   * cardano-base 5d20803c cardano-slotting/src/Cardano/Slotting/EpochInfo/Extend.hs:54-66 {@code
+   * goTime}), which translates any slot past the basis slot linearly, so {@code OutsideForecast}
+   * cannot fire for a validity bound past the horizon. What upstream does raise is in UTXOS: the
+   * script context is built on the plain epoch info (a8202cd7f3 Babbage Rules/Utxos.hs:142-143 via
+   * API/Mempool.hs:283-291; 1.22.1.0 Babbage Rules/Utxos.hs:179-193) and fails with {@code
+   * CollectErrors [BadTranslation (TimeTranslationPastHorizon)]}. That is exactly what bean raises
+   * (Phase2Validator.java:354-359, ScriptContextBuilder.java:462-495). The name {@code
+   * OutsideForecast} is the reference harness's rename of that failure (amaru
+   * crates/amaru/tests/conformance/validation-rules/src/Command/ValidatePhaseOne/Run.hs:443-445, at
+   * 03acfc0). The variant stays unmapped so the harness's name is never matched.
+   *
+   * <p>{@code BootstrapAddrAttrsTooBig} is deliberately here too, and fixture 00280 (expects {@code
+   * OutputTooBigUTxO}) is class b: the rule bean raises is upstream's {@code
+   * OutputBootAddrAttrsTooBig} (Shelley Utxo.hs:551-563 via Babbage Utxo.hs:407 at a8202cd7f3;
+   * :548-560 via :414 at 1.22.1.0), while {@code OutputTooBigUTxO} cannot fire for a 5-byte coin
+   * against {@code max_value_size} 5000.
    */
   static final Set<String> UNMAPPED =
       Set.of(
@@ -171,6 +193,26 @@ final class PredicateMapping {
           new TextRule(
               "missing bootstrap witness for root", "MissingVerificationKeyWitnessesUTXOW"));
 
+  /**
+   * The transaction-and-fixture structure the mapping may read (never the fixture's expectation).
+   *
+   * @param certs the transaction's own certificates, in order (empty when it did not decode)
+   * @param registeredAtStart the stake credentials registered in the fixture's initial accounts
+   */
+  record Facts(List<Cert> certs, Set<Credential> registeredAtStart) {
+    /** No certificates and no registered account. */
+    static final Facts NONE = new Facts(List.of(), Set.of());
+
+    boolean registered(ConwayApplyTxErr.Cred cred) {
+      for (Credential c : registeredAtStart) {
+        if (sameCredential(c, cred)) {
+          return true;
+        }
+      }
+      return false;
+    }
+  }
+
   /** Block path: the chain's is_valid flag disagrees with the script verdict. */
   private static final String TAG_MISMATCH_TEXT = "disagrees with script-purpose verdict=";
 
@@ -178,9 +220,19 @@ final class PredicateMapping {
 
   /**
    * The name of what bean did, for any outcome. {@code certs} are the transaction's own
-   * certificates (empty when it did not decode); only {@code StakeKeyNotRegistered} reads them.
+   * certificates (empty when it did not decode); {@code StakeKeyNotRegistered} also needs the
+   * fixture's initially registered accounts, so this form is for fixtures with none. Use {@link
+   * #name(Observed, Facts)} otherwise.
    */
   static Named name(Observed o, List<Cert> certs) {
+    return name(o, new Facts(certs, Set.of()));
+  }
+
+  /**
+   * The name of what bean did, for any outcome, reading {@code facts} only for {@code
+   * StakeKeyNotRegistered}.
+   */
+  static Named name(Observed o, Facts facts) {
     switch (o.outcome()) {
       case ACCEPTED:
         return new Named(ACCEPTED, null);
@@ -189,18 +241,22 @@ final class PredicateMapping {
       case EXCEPTION:
         String cls = o.exceptionClass();
         return new Named("bean:Exception:" + cls.substring(cls.lastIndexOf('.') + 1), null);
+      case UNSUPPORTED:
+        // The adapter refused the fixture (FixtureStateBuilder.UnsupportedFixture): a non-pass that
+        // is reported as such, never silently run with inputs bean does not apply.
+        return new Named(UNSUPPORTED_NAME, null);
       case REJECTED:
-        return rejected(o, certs);
+        return rejected(o, facts);
       default:
-        // UNSUPPORTED and BUILDER_ERROR are tooling failures, never a bean result.
+        // BUILDER_ERROR is a tooling failure, never a bean result.
         throw new IllegalStateException(o.outcome() + " has no predicate name: " + o.message());
     }
   }
 
-  private static Named rejected(Observed o, List<Cert> certs) {
+  private static Named rejected(Observed o, Facts facts) {
     ConwayApplyTxErr err = o.error();
     if (err != null) {
-      return structured(err, certs);
+      return structured(err, facts);
     }
     String msg = o.message() == null ? "" : o.message();
     int tag = msg.indexOf(TAG_MISMATCH_TEXT);
@@ -218,8 +274,13 @@ final class PredicateMapping {
     return new Named("bean:text", null);
   }
 
-  /** The name of one structured error. */
+  /** The name of one structured error, for a fixture with no registered account. */
   static Named structured(ConwayApplyTxErr err, List<Cert> certs) {
+    return structured(err, new Facts(certs, Set.of()));
+  }
+
+  /** The name of one structured error. */
+  static Named structured(ConwayApplyTxErr err, Facts facts) {
     String variant = err.getClass().getSimpleName();
     if (err instanceof ConwayApplyTxErr.ValidationTagMismatch t) {
       // Upstream's TagMismatchDescription: a non-empty failure list is FailedUnexpectedly.
@@ -228,51 +289,81 @@ final class PredicateMapping {
           t.failures().isEmpty() ? "PassedUnexpectedly" : "FailedUnexpectedly");
     }
     if (err instanceof ConwayApplyTxErr.StakeKeyNotRegistered s) {
-      return new Named(stakeKeyNotRegistered(s.cred(), certs), null);
+      return new Named(stakeKeyNotRegistered(s.cred(), facts), null);
     }
     String mapped = VARIANTS.get(variant);
     return new Named(mapped != null ? mapped : "bean:" + variant, null);
   }
 
   /**
-   * Upstream reports a delegation from an unregistered credential as {@code
-   * StakeCredentialInvalid*Delegation}. Bean has one variant for every unregistered credential, so
-   * the name comes from the transaction's own certificates for that credential (structural, never
-   * from the fixture's expectation). Certificates apply in order, so only the FIRST certificate
-   * that touches the credential can be the one bean rejected: a pool or pool-and-vote delegation is
-   * a pool delegation, a vote-only delegation a vote delegation, and any other first touch (a
-   * deregistration, a registration) keeps bean's own name even if a delegation follows it.
+   * Upstream names the rejected certificate: a delegation from an unregistered credential is {@code
+   * StakeCredentialInvalid*Delegation} (Deleg.hs:274 at both revisions; the reference harness maps
+   * it from the hint), while an unregistration of an unregistered credential has no such name and
+   * stays bean's own. Bean has one variant, {@code StakeKeyNotRegistered(cred)}, for every
+   * unregistered credential, so the name comes from the transaction's own certificates and the
+   * fixture's initial accounts (structure, never the fixture's expectation).
+   *
+   * <p>Bean applies certificates in order, so the rejected one is the first certificate that needs
+   * the credential registered when it is not. The walk tracks a registration flag for {@code cred},
+   * seeded from the initial accounts: a registration or {@code RegDeleg} sets it; an unregistration
+   * clears it when set and is the rejected certificate when clear ({@code
+   * bean:StakeKeyNotRegistered}); a delegation when clear is the rejected certificate, named by its
+   * delegatee (vote only: {@code StakeCredentialInvalidVoteDelegation}, otherwise {@code
+   * StakeCredentialInvalidPoolDelegation}). A deregistration that succeeds therefore does not hide
+   * the delegation that follows it (fixtures 00100-00103). When no certificate qualifies the
+   * variant keeps bean's name.
    */
-  static String stakeKeyNotRegistered(ConwayApplyTxErr.Cred cred, List<Cert> certs) {
-    for (Cert c : certs) {
+  static String stakeKeyNotRegistered(ConwayApplyTxErr.Cred cred, Facts facts) {
+    boolean registered = facts.registered(cred);
+    for (Cert c : facts.certs()) {
       Credential stake;
-      Cert.Delegatee delegatee;
+      Cert.Delegatee delegatee = null;
+      boolean registers = false;
+      boolean unregisters = false;
       if (c instanceof Cert.DelegStaking d) {
         stake = d.stake();
         delegatee = d.delegatee();
       } else if (c instanceof Cert.RegDeleg d) {
         stake = d.stake();
         delegatee = d.delegatee();
+        registers = true;
       } else if (c instanceof Cert.UnRegStaking u) {
         stake = u.stake();
-        delegatee = null;
+        unregisters = true;
       } else if (c instanceof Cert.RegStaking r) {
         stake = r.stake();
-        delegatee = null;
+        registers = true;
       } else {
         continue;
       }
-      if ((stake.isScript() ? 1 : 0) != cred.kind() || !Arrays.equals(stake.hash(), cred.hash())) {
+      if (!sameCredential(stake, cred)) {
         continue;
       }
-      if (delegatee == null) {
-        break;
+      if (registers) {
+        registered = true;
       }
-      return delegatee instanceof Cert.Delegatee.Vote
-          ? "StakeCredentialInvalidVoteDelegation"
-          : "StakeCredentialInvalidPoolDelegation";
+      if (unregisters) {
+        if (!registered) {
+          break;
+        }
+        registered = false;
+      } else if (delegatee != null && !registered) {
+        return delegatee instanceof Cert.Delegatee.Vote
+            ? "StakeCredentialInvalidVoteDelegation"
+            : "StakeCredentialInvalidPoolDelegation";
+      }
     }
     return "bean:" + STAKE_KEY_NOT_REGISTERED;
+  }
+
+  /** Same stake credential: same kind (key or script) and same hash. */
+  static boolean sameCredential(Credential stake, ConwayApplyTxErr.Cred cred) {
+    return (stake.isScript() ? 1 : 0) == cred.kind() && Arrays.equals(stake.hash(), cred.hash());
+  }
+
+  /** For a fixture with no registered account. */
+  static String stakeKeyNotRegistered(ConwayApplyTxErr.Cred cred, List<Cert> certs) {
+    return stakeKeyNotRegistered(cred, new Facts(certs, Set.of()));
   }
 
   /** The simple names of every permitted {@link ConwayApplyTxErr} variant, sorted. */

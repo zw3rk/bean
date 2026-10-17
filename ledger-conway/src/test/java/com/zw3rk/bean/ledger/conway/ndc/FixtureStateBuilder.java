@@ -25,7 +25,6 @@ import com.zw3rk.bean.testkit.ledgerrules.LedgerFixture;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.LongUnaryOperator;
 import java.util.regex.Pattern;
 
@@ -35,7 +34,8 @@ import java.util.regex.Pattern;
  * initial ledger state is added in stage 2.
  *
  * <p>Nothing here adds a rule. Where the fixture asks for something bean cannot represent, the
- * builder throws {@link UnsupportedFixture} rather than approximating it.
+ * builder throws {@link UnsupportedFixture} rather than approximating it. Parameters bean does not
+ * apply are decided by {@link ParamPolicy}: tolerated and reported, or refused.
  */
 public final class FixtureStateBuilder {
 
@@ -65,27 +65,6 @@ public final class FixtureStateBuilder {
       LongUnaryOperator epochOfSlot,
       ForecastHorizon horizon,
       SlotTime slotTime) {}
-
-  /**
-   * Parameter keys bean's rules do not read. The shared preset supplies the network's value and
-   * that is harmless; a fixture {@code $override} of one of these would change a rule bean does not
-   * have, so it is refused instead of ignored.
-   */
-  static final Set<String> NOT_REPRESENTABLE =
-      Set.of(
-          "min_stake_pool_cost",
-          "max_block_header_size",
-          "stake_pool_pledge_influence",
-          "desired_number_of_stake_pools",
-          "monetary_expansion",
-          "treasury_expansion",
-          "stake_pool_voting_thresholds",
-          "delegate_representative_voting_thresholds",
-          "constitutional_committee_min_size",
-          "constitutional_committee_max_term_length",
-          "governance_action_lifetime",
-          "delegate_representative_max_idle_time",
-          "min_utxo_deposit_constant");
 
   private static final Pattern TESTNET = Pattern.compile("preprod|preview|testnet_[0-9]+");
 
@@ -159,11 +138,8 @@ public final class FixtureStateBuilder {
   static ProtocolParams protocolParams(LedgerFixture fx) {
     String id = fx.id();
     LedgerFixture.Params p = fx.params();
-    for (String k : fx.paramOverrides()) {
-      if (NOT_REPRESENTABLE.contains(k)) {
-        throw new UnsupportedFixture(id, "$override of " + k + ", which bean's rules do not read");
-      }
-    }
+    // Every key is classified (applied, tolerated, or refused): see ParamPolicy.
+    ParamPolicy.requireSupported(fx);
     LedgerFixture.MinFeeRefScripts ref = p.minFeeReferenceScripts();
     if (ref.range() != ProtocolParams.REF_SCRIPT_COST_STRIDE) {
       throw new UnsupportedFixture(

@@ -147,8 +147,11 @@ final class PredicateMappingTest {
 
   @Test
   void variantsWithoutAVocabularyNameStayBeanNamed() {
-    // BadTranslation is NOT renamed OutsideForecast: upstream raises OutsideForecast from a phase-1
-    // UTXO rule bean lacks (validateOutsideForecast); bean's phase-2 error must stay visible.
+    // BadTranslation is NOT renamed OutsideForecast: that name is the reference harness's rename of
+    // upstream's own UTXOS CollectErrors [BadTranslation (TimeTranslationPastHorizon)] (amaru
+    // Run.hs:443-445). Upstream's phase-1 validateOutsideForecast cannot fire (it runs on
+    // unsafeLinearExtendEpochInfo, a8202cd7f3 Alonzo Utxo.hs:395), so bean's error equals
+    // upstream's and 00088 stays a class-(b) vector issue.
     assertEquals(
         "bean:BadTranslation",
         PredicateMapping.structured(new ConwayApplyTxErr.BadTranslation(new byte[] {1}), List.of())
@@ -161,70 +164,127 @@ final class PredicateMappingTest {
             .full());
   }
 
-  @Test
-  void stakeKeyNotRegisteredIsNamedFromTheTransactionsOwnCertificates() {
-    Credential key = Credential.keyHash(H28);
-    Credential other = Credential.keyHash(H28B);
-    ConwayApplyTxErr.Cred cred = new ConwayApplyTxErr.Cred(0, H28);
-    Cert.Delegatee pool = new Cert.Delegatee.Stake(H28B);
-    Cert.Delegatee vote = new Cert.Delegatee.Vote(new Cert.DRep.AlwaysAbstain());
-    Cert.Delegatee both = new Cert.Delegatee.StakeVote(H28B, new Cert.DRep.AlwaysAbstain());
+  private static final Credential KEY = Credential.keyHash(H28);
+  private static final Credential OTHER = Credential.keyHash(H28B);
+  private static final ConwayApplyTxErr.Cred CRED = new ConwayApplyTxErr.Cred(0, H28);
+  private static final Cert.Delegatee POOL = new Cert.Delegatee.Stake(H28B);
+  private static final Cert.Delegatee VOTE = new Cert.Delegatee.Vote(new Cert.DRep.AlwaysAbstain());
+  private static final Cert.Delegatee BOTH =
+      new Cert.Delegatee.StakeVote(H28B, new Cert.DRep.AlwaysAbstain());
 
+  private static PredicateMapping.Facts facts(Set<Credential> registered, Cert... certs) {
+    return new PredicateMapping.Facts(List.of(certs), registered);
+  }
+
+  private static String stakeKey(Set<Credential> registered, Cert... certs) {
+    return PredicateMapping.stakeKeyNotRegistered(CRED, facts(registered, certs));
+  }
+
+  @Test
+  void aDelegationFromAnUnregisteredCredentialIsNamedByItsDelegatee() {
+    Set<Credential> none = Set.of();
     assertEquals(
-        "StakeCredentialInvalidPoolDelegation",
-        PredicateMapping.stakeKeyNotRegistered(cred, List.of(new Cert.DelegStaking(key, pool))));
+        "StakeCredentialInvalidPoolDelegation", stakeKey(none, new Cert.DelegStaking(KEY, POOL)));
     assertEquals(
-        "StakeCredentialInvalidVoteDelegation",
-        PredicateMapping.stakeKeyNotRegistered(cred, List.of(new Cert.DelegStaking(key, vote))));
+        "StakeCredentialInvalidVoteDelegation", stakeKey(none, new Cert.DelegStaking(KEY, VOTE)));
     assertEquals(
-        "StakeCredentialInvalidPoolDelegation",
-        PredicateMapping.stakeKeyNotRegistered(cred, List.of(new Cert.RegDeleg(key, both, 0))));
-    // A certificate for another credential says nothing about this one.
-    assertEquals(
-        "bean:StakeKeyNotRegistered",
-        PredicateMapping.stakeKeyNotRegistered(cred, List.of(new Cert.DelegStaking(other, pool))));
-    // A script credential is a different credential from the key hash with the same bytes.
-    assertEquals(
-        "bean:StakeKeyNotRegistered",
-        PredicateMapping.stakeKeyNotRegistered(
-            cred, List.of(new Cert.DelegStaking(Credential.scriptHash(H28), pool))));
-    // Deregistering is bean's own, unambiguous use of the variant.
-    assertEquals(
-        "bean:StakeKeyNotRegistered",
-        PredicateMapping.stakeKeyNotRegistered(
-            cred, List.of(new Cert.UnRegStaking(key, OptionalLong.empty()))));
-    // Certificates apply in order: when a deregistration (or registration) of the credential comes
-    // first, that is what bean rejected, and a later delegation does not rename it.
-    assertEquals(
-        "bean:StakeKeyNotRegistered",
-        PredicateMapping.stakeKeyNotRegistered(
-            cred,
-            List.of(
-                new Cert.UnRegStaking(key, OptionalLong.empty()),
-                new Cert.DelegStaking(key, pool))));
-    assertEquals(
-        "bean:StakeKeyNotRegistered",
-        PredicateMapping.stakeKeyNotRegistered(
-            cred,
-            List.of(
-                new Cert.RegStaking(key, OptionalLong.empty()), new Cert.DelegStaking(key, pool))));
-    // A certificate for another credential in front does not stop the scan.
-    assertEquals(
-        "StakeCredentialInvalidVoteDelegation",
-        PredicateMapping.stakeKeyNotRegistered(
-            cred,
-            List.of(
-                new Cert.UnRegStaking(other, OptionalLong.empty()),
-                new Cert.DelegStaking(key, vote))));
-    assertEquals(
-        "bean:StakeKeyNotRegistered", PredicateMapping.stakeKeyNotRegistered(cred, List.of()));
+        "StakeCredentialInvalidPoolDelegation", stakeKey(none, new Cert.DelegStaking(KEY, BOTH)));
     // Through name(): the variant goes the same way.
     assertEquals(
         "StakeCredentialInvalidPoolDelegation",
         PredicateMapping.name(
-                rejected("x", new ConwayApplyTxErr.StakeKeyNotRegistered(cred)),
-                List.of(new Cert.DelegStaking(key, pool)))
+                rejected("x", new ConwayApplyTxErr.StakeKeyNotRegistered(CRED)),
+                facts(none, new Cert.DelegStaking(KEY, POOL)))
             .full());
+  }
+
+  @Test
+  void aSucceedingDeregistrationDoesNotHideTheDelegationThatFollowsIt() {
+    // Fixtures 00100-00103: the credential IS registered, the unregistration succeeds, and the
+    // delegation after it is what bean rejects. Upstream: Deleg.hs:274, harness name
+    // StakeCredentialInvalidPoolDelegation.
+    Set<Credential> registered = Set.of(KEY);
+    assertEquals(
+        "StakeCredentialInvalidPoolDelegation",
+        stakeKey(
+            registered,
+            new Cert.UnRegStaking(KEY, OptionalLong.empty()),
+            new Cert.DelegStaking(KEY, POOL)));
+    assertEquals(
+        "StakeCredentialInvalidVoteDelegation",
+        stakeKey(
+            registered,
+            new Cert.UnRegStaking(KEY, OptionalLong.empty()),
+            new Cert.DelegStaking(KEY, VOTE)));
+    // Registered at the start and delegated before the unregistration: nothing is rejected on the
+    // credential, so bean's own name stays.
+    assertEquals(
+        "bean:StakeKeyNotRegistered",
+        stakeKey(
+            registered,
+            new Cert.DelegStaking(KEY, POOL),
+            new Cert.UnRegStaking(KEY, OptionalLong.empty())));
+  }
+
+  @Test
+  void deregisteringAnUnregisteredCredentialStaysBeansOwnName() {
+    // The unregistration is the rejected certificate; a later delegation does not rename it.
+    assertEquals(
+        "bean:StakeKeyNotRegistered",
+        stakeKey(Set.of(), new Cert.UnRegStaking(KEY, OptionalLong.empty())));
+    assertEquals(
+        "bean:StakeKeyNotRegistered",
+        stakeKey(
+            Set.of(),
+            new Cert.UnRegStaking(KEY, OptionalLong.empty()),
+            new Cert.DelegStaking(KEY, POOL)));
+  }
+
+  @Test
+  void aRegistrationInTheTransactionMakesALaterDelegationLegal() {
+    // Registered by RegStaking or RegDeleg in the same transaction: the later delegation is fine,
+    // and a second unregistration after the first is the rejected certificate.
+    assertEquals(
+        "bean:StakeKeyNotRegistered",
+        stakeKey(
+            Set.of(),
+            new Cert.RegStaking(KEY, OptionalLong.empty()),
+            new Cert.DelegStaking(KEY, POOL)));
+    assertEquals("bean:StakeKeyNotRegistered", stakeKey(Set.of(), new Cert.RegDeleg(KEY, BOTH, 0)));
+    assertEquals(
+        "StakeCredentialInvalidPoolDelegation",
+        stakeKey(
+            Set.of(),
+            new Cert.RegStaking(KEY, OptionalLong.empty()),
+            new Cert.UnRegStaking(KEY, OptionalLong.empty()),
+            new Cert.DelegStaking(KEY, POOL)));
+  }
+
+  @Test
+  void stakeKeyNamingIgnoresOtherCredentialsAndSeparatesKeyFromScript() {
+    // A certificate for another credential says nothing about this one.
+    assertEquals(
+        "bean:StakeKeyNotRegistered", stakeKey(Set.of(), new Cert.DelegStaking(OTHER, POOL)));
+    assertEquals(
+        "StakeCredentialInvalidVoteDelegation",
+        stakeKey(
+            Set.of(),
+            new Cert.UnRegStaking(OTHER, OptionalLong.empty()),
+            new Cert.DelegStaking(KEY, VOTE)));
+    // A script credential is a different credential from the key hash with the same bytes: it is
+    // neither the rejected one nor registered by the key's registration.
+    assertEquals(
+        "bean:StakeKeyNotRegistered",
+        stakeKey(Set.of(), new Cert.DelegStaking(Credential.scriptHash(H28), POOL)));
+    assertEquals(
+        "StakeCredentialInvalidPoolDelegation",
+        stakeKey(Set.of(Credential.scriptHash(H28)), new Cert.DelegStaking(KEY, POOL)));
+    // No certificate at all: bean's own name.
+    assertEquals("bean:StakeKeyNotRegistered", stakeKey(Set.of()));
+    // The convenience form is the same as no registered account.
+    assertEquals(
+        "StakeCredentialInvalidPoolDelegation",
+        PredicateMapping.stakeKeyNotRegistered(CRED, List.of(new Cert.DelegStaking(KEY, POOL))));
   }
 
   @Test
@@ -289,13 +349,28 @@ final class PredicateMappingTest {
   }
 
   @Test
-  void toolingOutcomesNeverGetAName() {
-    assertThrows(
-        IllegalStateException.class,
-        () -> PredicateMapping.name(of(Outcome.UNSUPPORTED, "x", null), new ArrayList<>()));
+  void anUnsupportedFixtureIsNamedAndABuilderErrorNeverIs() {
+    // A refusal by the adapter is a reported non-pass; a builder error is a tooling bug.
+    assertEquals(
+        "bean:Unsupported",
+        PredicateMapping.name(of(Outcome.UNSUPPORTED, "x", null), new ArrayList<>()).full());
     assertThrows(
         IllegalStateException.class,
         () -> PredicateMapping.name(of(Outcome.BUILDER_ERROR, "x", null), new ArrayList<>()));
+  }
+
+  @Test
+  void classificationDecisionsAreMappedAsTriaged() {
+    // 00088 and 00280 are class (b): bean's error equals upstream's, only the vector's name
+    // differs.
+    assertTrue(PredicateMapping.UNMAPPED.contains("BadTranslation"));
+    assertTrue(PredicateMapping.UNMAPPED.contains("BootstrapAddrAttrsTooBig"));
+    assertFalse(PredicateMapping.VARIANTS.containsKey("BadTranslation"));
+    assertFalse(PredicateMapping.VARIANTS.containsKey("BootstrapAddrAttrsTooBig"));
+    // MalformedScripts is UTXOW Sum 16 (witnesses) only; the reference-script predicate (Sum 17,
+    // 00151 and 00283) must get a variant of its own, never reuse this entry.
+    assertEquals("MalformedScriptWitnesses", PredicateMapping.VARIANTS.get("MalformedScripts"));
+    assertFalse(PredicateMapping.VARIANTS.containsValue("MalformedReferenceScripts"));
   }
 
   // ---- matches(): the only place that decides "pass" -----------------------------------------
@@ -371,6 +446,18 @@ final class PredicateMappingTest {
     assertFalse(
         PredicateMapping.matches(
             DECODING, Outcome.ACCEPTED, new Named(PredicateMapping.ACCEPTED, null)));
+  }
+
+  @Test
+  void anUnsupportedFixtureNeverMatchesAnyExpectation() {
+    Named unsupported = new Named(PredicateMapping.UNSUPPORTED_NAME, null);
+    assertFalse(PredicateMapping.matches(PASS, Outcome.UNSUPPORTED, unsupported));
+    assertFalse(PredicateMapping.matches(DECODING, Outcome.UNSUPPORTED, unsupported));
+    assertFalse(
+        PredicateMapping.matches(fail("FeeTooSmallUTxO", null), Outcome.UNSUPPORTED, unsupported));
+    assertFalse(
+        PredicateMapping.matches(
+            fail(PredicateMapping.UNSUPPORTED_NAME, null), Outcome.UNSUPPORTED, unsupported));
   }
 
   @Test

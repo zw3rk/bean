@@ -102,6 +102,24 @@ predicate. It holds no fixture title, description, category or bytes.
   still caught. Per-fixture expectation, bean's message, route and structured variant go to
   `<module>/build/reports/ndc-details/ledger-rules.json`, outside the validated directory.
 
+## Parameters bean does not apply
+
+The fixtures' protocol parameters carry keys bean's ledger does not apply (`ParamPolicy` in the
+`ledger-conway` test sources decides every key; `ParamPolicyTest` pins the table against the fixture
+model, so a new key without a decision fails). Nothing is dropped silently:
+
+- **applied**: carried into `ProtocolParams` (a fixture whose reference-script tier or cap differs
+  from bean's fixed values is refused).
+- **tolerated**: the shared preset's value runs and the report says so. `implementation.posture.
+  parameters_not_applied` lists each key with its reason, the NDC item for the rule it would feed
+  (`min_stake_pool_cost` is the NDC-4 gap behind 00110 and 00111: bean has no `minPoolCost`), how many
+  fixtures carry it and which it affects (a pool registration below the preset's cost). The details
+  file adds `params_not_applied` and `params_not_applied_affecting` per fixture. Tolerating a value
+  is not a pass: 00110 and 00111 stay failures.
+- **refused**: an `$override` of a tolerated key, a nonzero `min_utxo_deposit_constant`, and any key
+  without a decision make the fixture unsupported. It is reported as a non-pass named
+  `bean:Unsupported` and pinned by the ratchet; it is never run with inputs bean does not apply.
+
 ## Driver contract
 
 `<driver>.sh OUT_DIR` writes `OUT_DIR/<scenario-id>.json`. Each report:
