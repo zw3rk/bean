@@ -34,11 +34,14 @@ import java.util.concurrent.atomic.AtomicReference;
  * -Dcardano.bean.leios.prototype}, when set, may only assert that count. A contradiction refuses
  * boot. The property does not select a generation, and {@link #active()} does not read it.
  *
+ * <p>{@link #W42} is detected and then refused by {@link #arm(LeiosPrototype)} until W42-10. The
+ * former rc-2026w41 rules are not a complete w42 node, and arming them on a 24-key genesis would
+ * fork a respin. {@code -Dcardano.bean.leios.w42.allowIncomplete=true} is the dev/test opt-in that
+ * arms it early. W42-10 removes that gate. {@link #W36} bytes stay on the {@code !atLeast(W42)}
+ * arm.
+ *
  * <p>The constants are declared {@code NONE}, then {@code W36}, then {@code W42}. A rule a
  * generation introduced and its successors kept is tested with {@link #atLeast(LeiosPrototype)}.
- * {@code W42} runs the rules that were written for the never-deployed rc-2026w41 line; later
- * batches add the w42 deltas under {@code atLeast(W42)}. {@code W36} bytes stay on the {@code
- * !atLeast(W42)} arm.
  */
 public enum LeiosPrototype {
 
@@ -58,8 +61,11 @@ public enum LeiosPrototype {
   /**
    * {@code rc-2026w42}. A dijkstra-genesis with {@value #W42_GENESIS_KEYS} top-level keys declares
    * it. Ordered after {@link #W36}, so {@code W36.atLeast(W42)} is false and {@code
-   * W42.atLeast(W36)} holds. This build arms it: the former rc-2026w41 rules are this generation's
-   * base.
+   * W42.atLeast(W36)} holds.
+   *
+   * <p><b>Recognised, not yet supported.</b> {@link #arm(LeiosPrototype)} refuses it until W42-10,
+   * so a 24-key boot stops and does not run the former rc-2026w41 rules. A dev or test process arms
+   * it early with {@code -D}{@value #ALLOW_INCOMPLETE_W42}{@code =true}.
    */
   W42;
 
@@ -81,9 +87,16 @@ public enum LeiosPrototype {
 
   /**
    * Optional assertion. {@code w36} / {@code w42}; unset lets the genesis decide. {@code w35} and
-   * {@code w41} are not generations of this build. Anything else throws.
+   * {@code w41} are not generations of this build. Anything else throws. This property does not arm
+   * {@link #W42}.
    */
   public static final String PROPERTY = "cardano.bean.leios.prototype";
+
+  /**
+   * Dev/test opt-in that lets {@link #arm(LeiosPrototype)} accept {@link #W42} before W42-10. Only
+   * the value {@code true} arms it. Unset, {@code false}, and every other value refuse.
+   */
+  public static final String ALLOW_INCOMPLETE_W42 = "cardano.bean.leios.w42.allowIncomplete";
 
   /** The generation the boot sequence armed, or {@code null} while nothing has been armed. */
   private static final AtomicReference<LeiosPrototype> ARMED = new AtomicReference<>();
@@ -100,22 +113,48 @@ public enum LeiosPrototype {
 
   /**
    * Arm the generation for this process. Idempotent for the same value; a conflicting re-arm
-   * throws. {@link #NONE} may be armed by a test. A {@code --leios} boot arms {@link #W36} or
-   * {@link #W42} only.
+   * throws. {@link #NONE} may be armed by a test. A {@code --leios} boot arms {@link #W36}
+   * directly. {@link #W42} is refused until W42-10 unless {@link #ALLOW_INCOMPLETE_W42} is {@code
+   * true}, and a refused call leaves the process unarmed.
    */
   public static void arm(LeiosPrototype prototype) {
     if (prototype == null) {
       throw new IllegalArgumentException("the Leios prototype generation must not be null");
     }
+    if (prototype == W42 && !incompleteW42Allowed()) {
+      LeiosPrototype already = ARMED.get();
+      if (already == W42) {
+        return;
+      }
+      if (already != null) {
+        refuseRearm(already, prototype);
+      }
+      throw new IllegalStateException(
+          "the Leios prototype generation W42 is recognised, not yet supported by this build:"
+              + " the w42 deltas are not complete, and running the former W41 rules on a W42"
+              + " network would fork off it. Refusing to start until W42-10. A dev or test"
+              + " process may arm it early with -D"
+              + ALLOW_INCOMPLETE_W42
+              + "=true");
+    }
     LeiosPrototype previous = ARMED.compareAndExchange(null, prototype);
     if (previous != null && previous != prototype) {
-      throw new IllegalStateException(
-          "the Leios prototype generation is already armed as "
-              + previous
-              + " and cannot be re-armed as "
-              + prototype
-              + " — one process speaks one wire generation");
+      refuseRearm(previous, prototype);
     }
+  }
+
+  /** {@code true} only when {@link #ALLOW_INCOMPLETE_W42} is exactly {@code true}. */
+  public static boolean incompleteW42Allowed() {
+    return Boolean.parseBoolean(System.getProperty(ALLOW_INCOMPLETE_W42));
+  }
+
+  private static void refuseRearm(LeiosPrototype previous, LeiosPrototype prototype) {
+    throw new IllegalStateException(
+        "the Leios prototype generation is already armed as "
+            + previous
+            + " and cannot be re-armed as "
+            + prototype
+            + " — one process speaks one wire generation");
   }
 
   /**

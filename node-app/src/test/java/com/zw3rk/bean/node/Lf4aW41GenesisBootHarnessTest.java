@@ -38,7 +38,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * A 24-key dijkstra genesis beside {@code --leios} arms {@link LeiosPrototype#W42}. The property
+ * A 24-key dijkstra genesis beside {@code --leios} is detected as {@link LeiosPrototype#W42} and
+ * refused at boot until W42-10. {@code -Dcardano.bean.leios.w42.allowIncomplete=true} arms it.
  * {@code -Dcardano.bean.leios.prototype} only asserts: a value that contradicts the key count stops
  * the boot and leaves the process unarmed. Without {@code --leios} the sibling is not read and the
  * process stays {@link LeiosPrototype#NONE}. A 16-key sibling still arms W36.
@@ -57,15 +58,29 @@ final class Lf4aW41GenesisBootHarnessTest {
   @AfterEach
   void disarm() {
     System.clearProperty(LeiosPrototype.PROPERTY);
+    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
     TxLevelProjection.resetForTesting();
     LeiosKeyRegistrationRule.resetForTesting();
     DijkstraCertificateSlots.resetForTesting();
   }
 
-  /** (−) {@code --leios} beside a w41 genesis: the boot stops, and nothing is armed. */
+  /** (−) {@code --leios} beside a 24-key genesis refuses to boot, and nothing is armed. */
   @Test
-  void withLeiosA24KeyGenesisArmsW42() throws Exception {
+  void withLeiosA24KeyGenesisRefusesToBootUntilW42_10() throws Exception {
+    Exception e =
+        assertThrows(
+            IllegalStateException.class,
+            () -> BootConfigStage.resolve(args(true, "synthetic-dijkstra-genesis-w41.json")));
+    assertChainMentions(e, "W42-10");
+    assertSame(LeiosPrototype.NONE, LeiosPrototype.active());
+    assertSame(TxLevelProjection.CONWAY, TxLevelProjection.active());
+  }
+
+  /** (+) The same 24-key genesis arms W42 when the dev/test opt-in is set. */
+  @Test
+  void withLeiosA24KeyGenesisArmsW42WhenTheIncompleteOptInIsSet() throws Exception {
+    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
     BootConfigStage.resolve(args(true, "synthetic-dijkstra-genesis-w41.json"));
     assertSame(LeiosPrototype.W42, LeiosPrototype.active());
     assertSame(DijkstraTxLevels.INSTANCE, TxLevelProjection.active());

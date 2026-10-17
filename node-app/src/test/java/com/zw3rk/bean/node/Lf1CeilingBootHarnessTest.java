@@ -55,6 +55,7 @@ final class Lf1CeilingBootHarnessTest {
             "/genesis/leios-164-shelley-genesis.json")) {
       Files.write(genesis, in.readAllBytes());
     }
+    W36LeiosSibling.writeBeside(genesis);
     String[] base = {
       "--network",
       "leios",

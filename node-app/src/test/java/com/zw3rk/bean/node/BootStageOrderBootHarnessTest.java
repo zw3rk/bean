@@ -52,6 +52,7 @@ final class BootStageOrderBootHarnessTest {
             "/genesis/leios-164-shelley-genesis.json")) {
       Files.write(genesis, in.readAllBytes());
     }
+    W36LeiosSibling.writeBeside(genesis);
     String[] args = {
       "--network",
       "leios",

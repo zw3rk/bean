@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
@@ -57,6 +58,7 @@ final class W42NonLeiosBootConfigBootHarnessTest {
   @AfterEach
   void disarm() {
     System.clearProperty(LeiosPrototype.PROPERTY);
+    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
     TxLevelProjection.resetForTesting();
     LeiosKeyRegistrationRule.resetForTesting();
@@ -95,15 +97,34 @@ final class W42NonLeiosBootConfigBootHarnessTest {
     assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W42));
   }
 
-  /** (+) Twenty-four top-level keys arm W42. {@code atLeast(W36)} and {@code atLeast(W42)} hold. */
+  /**
+   * (−) Twenty-four top-level keys are detected as W42 and the boot refuses them until W42-10.
+   * Nothing is armed.
+   */
   @Test
-  void a24KeyLeiosGenesisArmsW42() throws Exception {
+  void a24KeyLeiosGenesisIsDetectedAsW42AndRefusesToBoot() throws Exception {
     String twentyFour = resource("/genesis/synthetic-dijkstra-genesis-w41.json");
     assertEquals(24, topLevelKeys(twentyFour));
     assertSame(LeiosPrototype.W42, DijkstraGenesis.parse(twentyFour).prototype());
 
     Path shelley = copyResource("/genesis/leios-164-shelley-genesis.json", "shelley-genesis.json");
     Files.writeString(dir.resolve("dijkstra-genesis.json"), twentyFour);
+    IllegalStateException e =
+        assertThrows(
+            IllegalStateException.class, () -> BootConfigStage.resolve(leiosArgs(shelley, true)));
+    assertTrue(e.getMessage().contains("W42-10"), e.getMessage());
+    assertSame(LeiosPrototype.NONE, LeiosPrototype.active());
+    assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W36));
+    assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W42));
+  }
+
+  /** (+) The dev/test opt-in arms the same 24-key genesis as W42. */
+  @Test
+  void a24KeyLeiosGenesisArmsW42WhenTheIncompleteOptInIsSet() throws Exception {
+    String twentyFour = resource("/genesis/synthetic-dijkstra-genesis-w41.json");
+    Path shelley = copyResource("/genesis/leios-164-shelley-genesis.json", "shelley-genesis.json");
+    Files.writeString(dir.resolve("dijkstra-genesis.json"), twentyFour);
+    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
     BootConfigStage.resolve(leiosArgs(shelley, true));
     assertSame(LeiosPrototype.W42, LeiosPrototype.active());
     assertTrue(LeiosPrototype.active().atLeast(LeiosPrototype.W36));

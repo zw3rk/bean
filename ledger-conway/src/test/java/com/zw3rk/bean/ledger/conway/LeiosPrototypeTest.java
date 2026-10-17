@@ -34,6 +34,7 @@ final class LeiosPrototypeTest {
   @AfterEach
   void disarm() {
     LeiosPrototype.resetForTesting();
+    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
   }
 
   @Test

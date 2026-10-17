@@ -59,6 +59,7 @@ final class Lf1MempoolCapacityBootHarnessTest {
             "/genesis/leios-164-shelley-genesis.json")) {
       Files.write(genesis, in.readAllBytes());
     }
+    W36LeiosSibling.writeBeside(genesis);
     String[] base = {
       "--network", "leios",
       "--db-dir", dir.toString(),
@@ -95,12 +96,15 @@ final class Lf1MempoolCapacityBootHarnessTest {
     assertEquals(1_000_000L, probe.mempool().capacityBytes());
   }
 
-  /** (+) A --leios node on a Leios wire keeps today's Leios sizing, so the testnet is unchanged. */
+  /**
+   * (+) A --leios node on a Leios wire sizes the mempool from the 16-key sibling: {@code 2 ·
+   * (maxBlockBodySize + maxEndorserBlockTxsSize)}. The shelley fixture's body is 90 112 and the
+   * sibling's {@code maxEndorserBlockTxsSize} is 12 000 000, so the budget is 24 180 224. That is
+   * above the 24 090 112 floor.
+   */
   @Test
   void aLeiosNodeKeepsTheLeiosSizing(@TempDir Path dir) throws Exception {
     BootProbe probe = bootToSeam(dir, "--leios", "--leios-wire", "cip");
-    assertEquals(
-        FullNodeMain.leiosMempoolBytes(LeiosBootWiring.devnetLeiosParams()),
-        probe.mempool().capacityBytes());
+    assertEquals(2L * (90_112L + 12_000_000L), probe.mempool().capacityBytes());
   }
 }

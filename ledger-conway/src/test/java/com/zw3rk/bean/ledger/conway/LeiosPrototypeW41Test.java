@@ -25,8 +25,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * W42-0′: the kept Leios generations are W36 and W42. W42 arms. A key count other than 16 or 24 is
- * refused. The property asserts; it does not name a retired generation.
+ * W42-0′: the kept Leios generations are W36 and W42. A 24-key count is detected as W42 and refused
+ * at {@link LeiosPrototype#arm} until W42-10, unless {@link LeiosPrototype#ALLOW_INCOMPLETE_W42} is
+ * {@code true}. A key count other than 16 or 24 is refused. The assertion property does not select
+ * and does not arm W42.
  */
 final class LeiosPrototypeW41Test {
 
@@ -34,6 +36,7 @@ final class LeiosPrototypeW41Test {
   void disarm() {
     LeiosPrototype.resetForTesting();
     System.clearProperty(LeiosPrototype.PROPERTY);
+    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
   }
 
   @Test
@@ -58,22 +61,42 @@ final class LeiosPrototypeW41Test {
     assertEquals(LeiosPrototype.W42, LeiosPrototype.resolveOverride("w42").orElseThrow());
   }
 
+  /** (−) Arming W42 with no opt-in refuses and leaves the process unarmed. */
   @Test
-  void armingW42SucceedsAndAnswersAtLeastW36() {
+  void armingW42IsRefusedUntilW42_10() {
+    IllegalStateException e =
+        assertThrows(IllegalStateException.class, () -> LeiosPrototype.arm(LeiosPrototype.W42));
+    assertTrue(e.getMessage().contains("W42-10"), e.getMessage());
+    assertTrue(e.getMessage().contains(LeiosPrototype.ALLOW_INCOMPLETE_W42), e.getMessage());
+    assertEquals(LeiosPrototype.NONE, LeiosPrototype.active());
+    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "false");
+    assertThrows(IllegalStateException.class, () -> LeiosPrototype.arm(LeiosPrototype.W42));
+    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "1");
+    assertThrows(IllegalStateException.class, () -> LeiosPrototype.arm(LeiosPrototype.W42));
+    assertEquals(LeiosPrototype.NONE, LeiosPrototype.active());
+  }
+
+  /** (+) The dev/test opt-in arms W42. A later arm of the same generation stays idempotent. */
+  @Test
+  void armingW42SucceedsWhenTheIncompleteOptInIsSet() {
+    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
     LeiosPrototype.arm(LeiosPrototype.W42);
     assertEquals(LeiosPrototype.W42, LeiosPrototype.active());
     assertTrue(LeiosPrototype.W42.atLeast(LeiosPrototype.W36));
     assertTrue(LeiosPrototype.W42.atLeast(LeiosPrototype.W42));
     assertFalse(LeiosPrototype.W36.atLeast(LeiosPrototype.W42));
+    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    assertEquals(LeiosPrototype.W42, LeiosPrototype.active());
   }
 
   @Test
-  void w36AndW42BothArm() {
+  void w36ArmsAndW42DoesNotWithoutTheOptIn() {
     LeiosPrototype.arm(LeiosPrototype.W36);
     assertEquals(LeiosPrototype.W36, LeiosPrototype.active());
     LeiosPrototype.resetForTesting();
-    LeiosPrototype.arm(LeiosPrototype.W42);
-    assertEquals(LeiosPrototype.W42, LeiosPrototype.active());
+    assertThrows(IllegalStateException.class, () -> LeiosPrototype.arm(LeiosPrototype.W42));
+    assertEquals(LeiosPrototype.NONE, LeiosPrototype.active());
   }
 
   @Test
