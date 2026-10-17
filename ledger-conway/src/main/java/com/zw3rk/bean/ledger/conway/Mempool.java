@@ -315,22 +315,28 @@ public final class Mempool {
      * admission seam can claim hierarchy, guard, or PlutusV4 transactions.
      */
     public static Tx decode(byte[] txCbor, int protocolMajor, TxAdmissionSeam seam) {
-      if (seam != null && protocolMajor >= DIJKSTRA_PROTOCOL_MAJOR) {
+      boolean seamChecked = seam != null && protocolMajor >= DIJKSTRA_PROTOCOL_MAJOR;
+      if (seamChecked) {
         Optional<Tx> claimed = seam.decode(txCbor, protocolMajor);
         if (claimed.isPresent()) {
           return claimed.get();
         }
       }
       ConwayTx.DecodedTransaction d = ConwayTx.decodeTransaction(txCbor, protocolMajor);
-      return new Tx(
-          d.body(),
-          d.witnessSet(),
-          d.rawBody(),
-          d.rawWitnessSet(),
-          d.rawAuxiliaryData(),
-          txCbor,
-          d.valid(),
-          txCbor.length);
+      Tx tx =
+          new Tx(
+              d.body(),
+              d.witnessSet(),
+              d.rawBody(),
+              d.rawWitnessSet(),
+              d.rawAuxiliaryData(),
+              txCbor,
+              d.valid(),
+              txCbor.length);
+      if (seamChecked) {
+        seam.noteUnclaimed(tx);
+      }
+      return tx;
     }
 
     /**
@@ -2751,119 +2757,126 @@ public final class Mempool {
    * local-origin.
    */
   public Result admit(byte[] standaloneTxCbor, boolean localOrigin) {
-    // T22: each monitor section runs the admission decision, then republishes the lock-free forge
-    // snapshot exactly once (guarded so a rejection, which does not mutate `accepted`, is a no-op).
-    // The single choke point avoids an O(n) republish per eviction/rebuild step inside a decision.
-    //
-    // Z-WITDOS: perform standalone CBOR decoding, canonical envelope normalization, and Ed25519 /
-    // Byron witness verification outside `synchronized (this)` so malformed CBOR or expensive
-    // signature verification cannot stall concurrent admissions, queries, or block adoption.
-    boolean sampledDijkstra = false;
-    boolean sampledStrictWire = false;
-    int sampledMajor = 0;
-    TxAdmissionSeam sampledSeam = null;
-    Tx preDecoded = null;
-    RuntimeException preDecodeError = null;
-    Witnessing.Preverified preverified = null;
-    if (!(fullValidation && !sigmaDependentStateReady.getAsBoolean())
-        && standaloneTxCbor.length <= MAX_TX_BYTES) {
-      sampledDijkstra = dijkstraTip.getAsBoolean();
-      sampledStrictWire = strictWireEnforce;
-      sampledMajor = sampledDijkstra ? DIJKSTRA_PROTOCOL_MAJOR : protocolMajor;
-      sampledSeam = activeTxAdmissionSeam();
-      try {
-        StrictWireValidation.enforceStandalone(
-            standaloneTxCbor, sampledStrictWire && !sampledDijkstra);
-        Tx decoded = Tx.decode(standaloneTxCbor, sampledMajor, sampledSeam);
-        if (decoded.valid()) {
-          decoded = decoded.withDerivedValidity(true);
-          decoded = sampledDijkstra ? decoded.asDijkstraShape() : decoded.asConwayShape();
-          byte[] txId = decoded.transaction().txId();
-          ProtocolParams sampledPParams = pparams;
-          long maxPreverifyBytes =
-              sampledPParams != null && sampledPParams.maxTxSize() > 0
-                  ? Math.min(maxBytes, Math.min(MAX_TX_BYTES, sampledPParams.maxTxSize()))
-                  : Math.min(maxBytes, MAX_TX_BYTES);
-          if (standaloneTxCbor.length <= maxPreverifyBytes
-              && decoded.size() <= maxPreverifyBytes
-              && !hasTxLockFree(txId)
-              && decoded.witnessSet().vkeyWitnesses().size() <= MAX_WITNESSES) {
-            preverified =
-                Witnessing.preverify(
-                    txId, decoded.witnessSet(), MAX_WITNESSES, bootstrapWitnessEnforce);
+    try {
+      // T22: each monitor section runs the admission decision, then republishes the lock-free forge
+      // snapshot exactly once (guarded so a rejection, which does not mutate `accepted`, is a
+      // no-op).
+      // The single choke point avoids an O(n) republish per eviction/rebuild step inside a
+      // decision.
+      //
+      // Z-WITDOS: perform standalone CBOR decoding, canonical envelope normalization, and Ed25519 /
+      // Byron witness verification outside `synchronized (this)` so malformed CBOR or expensive
+      // signature verification cannot stall concurrent admissions, queries, or block adoption.
+      boolean sampledDijkstra = false;
+      boolean sampledStrictWire = false;
+      int sampledMajor = 0;
+      TxAdmissionSeam sampledSeam = null;
+      Tx preDecoded = null;
+      RuntimeException preDecodeError = null;
+      Witnessing.Preverified preverified = null;
+      if (!(fullValidation && !sigmaDependentStateReady.getAsBoolean())
+          && standaloneTxCbor.length <= MAX_TX_BYTES) {
+        sampledDijkstra = dijkstraTip.getAsBoolean();
+        sampledStrictWire = strictWireEnforce;
+        sampledMajor = sampledDijkstra ? DIJKSTRA_PROTOCOL_MAJOR : protocolMajor;
+        sampledSeam = activeTxAdmissionSeam();
+        try {
+          StrictWireValidation.enforceStandalone(
+              standaloneTxCbor, sampledStrictWire && !sampledDijkstra);
+          Tx decoded = Tx.decode(standaloneTxCbor, sampledMajor, sampledSeam);
+          if (decoded.valid()) {
+            decoded = decoded.withDerivedValidity(true);
+            decoded = sampledDijkstra ? decoded.asDijkstraShape() : decoded.asConwayShape();
+            byte[] txId = decoded.transaction().txId();
+            ProtocolParams sampledPParams = pparams;
+            long maxPreverifyBytes =
+                sampledPParams != null && sampledPParams.maxTxSize() > 0
+                    ? Math.min(maxBytes, Math.min(MAX_TX_BYTES, sampledPParams.maxTxSize()))
+                    : Math.min(maxBytes, MAX_TX_BYTES);
+            if (standaloneTxCbor.length <= maxPreverifyBytes
+                && decoded.size() <= maxPreverifyBytes
+                && !hasTxLockFree(txId)
+                && decoded.witnessSet().vkeyWitnesses().size() <= MAX_WITNESSES) {
+              preverified =
+                  Witnessing.preverify(
+                      txId, decoded.witnessSet(), MAX_WITNESSES, bootstrapWitnessEnforce);
+            }
           }
+          preDecoded = decoded;
+        } catch (RuntimeException e) {
+          preDecodeError = e;
         }
-        preDecoded = decoded;
-      } catch (RuntimeException e) {
-        preDecodeError = e;
       }
-    }
-    final boolean fSampledDijkstra = sampledDijkstra;
-    final boolean fSampledStrictWire = sampledStrictWire;
-    final int fSampledMajor = sampledMajor;
-    final TxAdmissionSeam fSampledSeam = sampledSeam;
-    final Tx fPreDecoded = preDecoded;
-    final RuntimeException fPreDecodeError = preDecodeError;
-    //
-    // M-GOD2: a Plutus candidate that reaches phase-2 in the first section is not evaluated there.
-    // The section captures what the scripts can read, backs out through the ordinary state-
-    // preserving rejection paths, and releases the monitor; the CEK then runs on this thread with
-    // the monitor free, and the second section repeats the decision, committing the verdict only
-    // if the capture still describes the state (validatePhase2). Before this, every other mempool
-    // operation — the adopt path's pruneConfirmed above all — queued behind script execution:
-    // under a 4-thread Plutus flood one pruneConfirmed waited p50 0.35-0.96 s, max 3.7 s.
-    Phase2Job job;
-    synchronized (this) {
-      phase2DeferArmed = true;
-      try {
-        Result result =
-            Witnessing.withPreverified(
-                preverified,
-                () ->
-                    admitInternal(
-                        standaloneTxCbor,
-                        localOrigin,
-                        fSampledDijkstra,
-                        fSampledStrictWire,
-                        fSampledMajor,
-                        fSampledSeam,
-                        fPreDecoded,
-                        fPreDecodeError));
-        job = deferredPhase2;
-        if (job == null) {
-          return result; // no phase-2 work was deferred: the decision above is final
+      final boolean fSampledDijkstra = sampledDijkstra;
+      final boolean fSampledStrictWire = sampledStrictWire;
+      final int fSampledMajor = sampledMajor;
+      final TxAdmissionSeam fSampledSeam = sampledSeam;
+      final Tx fPreDecoded = preDecoded;
+      final RuntimeException fPreDecodeError = preDecodeError;
+      //
+      // M-GOD2: a Plutus candidate that reaches phase-2 in the first section is not evaluated
+      // there.
+      // The section captures what the scripts can read, backs out through the ordinary state-
+      // preserving rejection paths, and releases the monitor; the CEK then runs on this thread with
+      // the monitor free, and the second section repeats the decision, committing the verdict only
+      // if the capture still describes the state (validatePhase2). Before this, every other mempool
+      // operation — the adopt path's pruneConfirmed above all — queued behind script execution:
+      // under a 4-thread Plutus flood one pruneConfirmed waited p50 0.35-0.96 s, max 3.7 s.
+      Phase2Job job;
+      synchronized (this) {
+        phase2DeferArmed = true;
+        try {
+          Result result =
+              Witnessing.withPreverified(
+                  preverified,
+                  () ->
+                      admitInternal(
+                          standaloneTxCbor,
+                          localOrigin,
+                          fSampledDijkstra,
+                          fSampledStrictWire,
+                          fSampledMajor,
+                          fSampledSeam,
+                          fPreDecoded,
+                          fPreDecodeError));
+          job = deferredPhase2;
+          if (job == null) {
+            return result; // no phase-2 work was deferred: the decision above is final
+          }
+        } finally {
+          phase2DeferArmed = false;
+          deferredPhase2 = null;
+          refreshForgeSnapshot();
         }
-      } finally {
-        phase2DeferArmed = false;
-        deferredPhase2 = null;
-        refreshForgeSnapshot();
       }
-    }
-    Phase2Verdict verdict = job.evaluate(); // the CEK, off the monitor
-    synchronized (this) {
-      if (verdict == null) {
-        phase2Reevaluations++; // the evaluator read outside the capture: judge under the monitor
+      Phase2Verdict verdict = job.evaluate(); // the CEK, off the monitor
+      synchronized (this) {
+        if (verdict == null) {
+          phase2Reevaluations++; // the evaluator read outside the capture: judge under the monitor
+        }
+        if (verdict != null) {
+          precomputedPhase2.put(HEX.formatHex(verdict.txId()), verdict);
+        }
+        try {
+          return Witnessing.withPreverified(
+              preverified,
+              () ->
+                  admitInternal(
+                      standaloneTxCbor,
+                      localOrigin,
+                      fSampledDijkstra,
+                      fSampledStrictWire,
+                      fSampledMajor,
+                      fSampledSeam,
+                      fPreDecoded,
+                      fPreDecodeError));
+        } finally {
+          precomputedPhase2.clear();
+          refreshForgeSnapshot();
+        }
       }
-      if (verdict != null) {
-        precomputedPhase2.put(HEX.formatHex(verdict.txId()), verdict);
-      }
-      try {
-        return Witnessing.withPreverified(
-            preverified,
-            () ->
-                admitInternal(
-                    standaloneTxCbor,
-                    localOrigin,
-                    fSampledDijkstra,
-                    fSampledStrictWire,
-                    fSampledMajor,
-                    fSampledSeam,
-                    fPreDecoded,
-                    fPreDecodeError));
-      } finally {
-        precomputedPhase2.clear();
-        refreshForgeSnapshot();
-      }
+    } finally {
+      activeTxAdmissionSeam().clearDecodeCache();
     }
   }
 
@@ -3799,8 +3812,7 @@ public final class Mempool {
    */
   private LedgerValidator.WithdrawalRule withdrawalRuleFor(Tx tx) {
     TxAdmissionSeam seam = activeTxAdmissionSeam();
-    if (effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR
-        && seam.claims(tx.rawBody(), tx.rawWitnessSet())) {
+    if (effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx)) {
       if (working == null) {
         return LedgerValidator.WithdrawalRule.EXACT_DRAIN;
       }
@@ -6470,9 +6482,7 @@ public final class Mempool {
       int protocolMajor,
       boolean scriptPlanEnforce,
       TxAdmissionSeam seam) {
-    if (seam != null
-        && protocolMajor >= DIJKSTRA_PROTOCOL_MAJOR
-        && seam.claims(tx.rawBody(), tx.rawWitnessSet())) {
+    if (seam != null && protocolMajor >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx)) {
       try {
         TxAdmissionSeam.Phase2Outcome out =
             seam.evaluatePhase2(tx, pparams, working, slotTime, protocolMajor);
@@ -6669,9 +6679,7 @@ public final class Mempool {
           : Optional.of(Reject.text("invalid vkey witness"));
     }
     TxAdmissionSeam seam = activeTxAdmissionSeam();
-    boolean seamClaimed =
-        effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR
-            && seam.claims(tx.rawBody(), tx.rawWitnessSet());
+    boolean seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
     if (!seamClaimed && validator != null) {
       try {
         // TX-4: the tx's validity interval must contain the current slot (the network's mempool
@@ -6761,7 +6769,16 @@ public final class Mempool {
               govStatePass,
               govStateRequired,
               poolVrfKeyHashSource,
-              true);
+              true,
+              new TxAdmissionSeam.Phase1Context(
+                  epochOfSlot,
+                  treasury,
+                  drepDelegations,
+                  drepDelegatorIndex,
+                  drepPass,
+                  hardForkBasePass,
+                  true,
+                  scriptIntegrityEnforce));
       if (!p1.valid()) {
         if (p1.exception() != null) {
           registrationRefusals.note(p1.exception());
@@ -6878,8 +6895,7 @@ public final class Mempool {
     if (!scriptIntegrityEnforce || tx.rawBody() == null || tx.rawWitnessSet() == null) {
       return Optional.empty();
     }
-    if (effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR
-        && activeTxAdmissionSeam().claims(tx.rawBody(), tx.rawWitnessSet())) {
+    if (effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && activeTxAdmissionSeam().claims(tx)) {
       return Optional.empty();
     }
     Set<WitnessSet.PlutusScript.Language> languages =

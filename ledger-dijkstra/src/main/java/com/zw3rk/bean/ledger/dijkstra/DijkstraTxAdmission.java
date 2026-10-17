@@ -66,6 +66,18 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
   private static final Map<LeiosPrototype, DijkstraTxAdmission> FIXED = fixedInstances();
   private static final byte[] EMPTY_RECONSTRUCTION_DETAIL = new byte[0];
 
+  private record CachedDecode(
+      byte[] rawBody,
+      byte[] rawWitnessSet,
+      byte[] rawAuxiliaryData,
+      Transaction transaction,
+      WitnessSet witnessSet,
+      LeiosPrototype generation,
+      boolean claimed,
+      DijkstraTx.DecodedTransaction decoded) {}
+
+  private static final ThreadLocal<CachedDecode> CACHED_DECODE = new ThreadLocal<>();
+
   private final LeiosPrototype fixed;
 
   private DijkstraTxAdmission(LeiosPrototype fixed) {
@@ -104,15 +116,74 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
   }
 
   @Override
+  public void clearDecodeCache() {
+    CACHED_DECODE.remove();
+  }
+
+  @Override
+  public void noteUnclaimed(Mempool.Tx tx) {
+    LeiosPrototype gen = generation();
+    if (tx == null || !admitsIn(gen)) {
+      return;
+    }
+    CACHED_DECODE.set(
+        new CachedDecode(null, null, null, tx.transaction(), tx.witnessSet(), gen, false, null));
+  }
+
+  @Override
+  public boolean claims(Mempool.Tx tx) {
+    LeiosPrototype gen = generation();
+    if (tx == null || !admitsIn(gen)) {
+      return false;
+    }
+    CachedDecode cached = CACHED_DECODE.get();
+    if (cached != null
+        && cached.transaction() != null
+        && cached.transaction() == tx.transaction()
+        && cached.witnessSet() == tx.witnessSet()
+        && cached.generation() == gen) {
+      return cached.claimed();
+    }
+    byte[] rawBody = tx.rawBody();
+    if (rawBody == null) {
+      return false;
+    }
+    byte[] rawWitnessSet = tx.rawWitnessSet();
+    boolean claimed =
+        DijkstraTxLevels.of(gen).judgesRawParts(rawBody, rawWitnessSet)
+            || hasScriptGuard(rawBody, gen);
+    CACHED_DECODE.set(
+        new CachedDecode(
+            rawBody,
+            rawWitnessSet,
+            null,
+            tx.transaction(),
+            tx.witnessSet(),
+            gen,
+            claimed,
+            cached != null && cached.generation() == gen ? cached.decoded() : null));
+    return claimed;
+  }
+
+  @Override
   public boolean claims(byte[] rawBody, byte[] rawWitnessSet) {
     LeiosPrototype gen = generation();
     if (!admitsIn(gen) || rawBody == null) {
       return false;
     }
-    if (DijkstraTxLevels.of(gen).judgesRawParts(rawBody, rawWitnessSet)) {
-      return true;
+    CachedDecode cached = CACHED_DECODE.get();
+    if (cached != null
+        && cached.rawBody() == rawBody
+        && cached.rawWitnessSet() == rawWitnessSet
+        && cached.generation() == gen) {
+      return cached.claimed();
     }
-    return hasScriptGuard(rawBody, gen);
+    boolean claimed =
+        DijkstraTxLevels.of(gen).judgesRawParts(rawBody, rawWitnessSet)
+            || hasScriptGuard(rawBody, gen);
+    CACHED_DECODE.set(
+        new CachedDecode(rawBody, rawWitnessSet, null, null, null, gen, claimed, null));
+    return claimed;
   }
 
   @Override
@@ -140,6 +211,16 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
             .witnessSet()
             .orElseGet(() -> DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), gen).typed());
     Transaction topTx = DijkstraLedgerValidator.conwayProjection(decoded);
+    CACHED_DECODE.set(
+        new CachedDecode(
+            decoded.rawBody(),
+            decoded.rawWitnessSet(),
+            decoded.rawAuxiliaryData(),
+            topTx,
+            witnessSet,
+            gen,
+            true,
+            decoded));
     List<TxLevelProjection.TxLevel> levels = DijkstraTxLevels.of(gen).levelsOf(decoded.rawBody());
     LedgerValidator.WithdrawalRule rule =
         hierarchyWithdrawalRule(decoded, topTx, witnessSet, levels, Map.of(), gen);
@@ -160,7 +241,7 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
   @Override
   public LedgerValidator.WithdrawalRule withdrawalRuleFor(
       Mempool.Tx tx, Map<Transaction.Input, UtxoEntry> working) {
-    if (tx == null || !claims(tx.rawBody(), tx.rawWitnessSet())) {
+    if (tx == null || !claims(tx)) {
       return tx != null ? tx.withdrawalRule() : LedgerValidator.WithdrawalRule.EXACT_DRAIN;
     }
     LeiosPrototype gen = generation();
@@ -176,7 +257,7 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
 
   @Override
   public boolean hasPlutus(Mempool.Tx tx, Map<Transaction.Input, UtxoEntry> working) {
-    if (tx == null || !claims(tx.rawBody(), tx.rawWitnessSet())) {
+    if (tx == null || !claims(tx)) {
       return false;
     }
     DijkstraTx.DecodedTransaction decoded = decodeFromTx(tx, generation());
@@ -242,28 +323,73 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
       boolean govStateRequired,
       LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
       boolean phase2Valid) {
+    return validatePhase1(
+        tx,
+        working,
+        pparams,
+        networkId,
+        slot,
+        rewardAccounts,
+        accountsPass,
+        certStatePass,
+        certStateRequired,
+        govStatePass,
+        govStateRequired,
+        poolVrfKeyHashSource,
+        phase2Valid,
+        Phase1Context.EMPTY);
+  }
+
+  @Override
+  public Phase1Outcome validatePhase1(
+      Mempool.Tx tx,
+      Map<Transaction.Input, UtxoEntry> working,
+      ProtocolParams pparams,
+      int networkId,
+      long slot,
+      RewardAccountView rewardAccounts,
+      RewardAccountView.Overlay accountsPass,
+      CertState certStatePass,
+      boolean certStateRequired,
+      GovState govStatePass,
+      boolean govStateRequired,
+      LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+      boolean phase2Valid,
+      Phase1Context context) {
     LeiosPrototype gen = generation();
-    DijkstraTx.DecodedTransaction decoded = decodeFromTx(tx, gen);
-    DijkstraLedgerValidator validator =
-        new DijkstraLedgerValidator(in -> Optional.ofNullable(working.get(in)), pparams, networkId);
-    validator.setRewardAccounts(rewardAccounts);
-    if (accountsPass != null) {
-      validator.pinAccounts(accountsPass);
-    }
-    if (certStateRequired) {
-      validator.requireCertState();
-    }
-    if (certStatePass != null) {
-      validator.setCertState(certStatePass);
-    }
-    if (govStateRequired) {
-      validator.requireGovState();
-    }
-    if (govStatePass != null) {
-      validator.setGovState(govStatePass);
-    }
-    validator.setPoolVrfKeyHashSource(poolVrfKeyHashSource);
+    Phase1Context ctx = context != null ? context : Phase1Context.EMPTY;
     try {
+      DijkstraTx.DecodedTransaction decoded = decodeFromTx(tx, gen);
+      DijkstraLedgerValidator validator =
+          new DijkstraLedgerValidator(
+              in -> Optional.ofNullable(working.get(in)), pparams, networkId);
+      validator.setRewardAccounts(rewardAccounts);
+      if (accountsPass != null) {
+        validator.pinAccounts(accountsPass);
+      }
+      if (certStateRequired) {
+        validator.requireCertState();
+      }
+      if (certStatePass != null) {
+        validator.setCertState(certStatePass);
+      }
+      if (govStateRequired) {
+        validator.requireGovState();
+      }
+      if (govStatePass != null) {
+        validator.setGovState(govStatePass);
+      }
+      validator.setPoolVrfKeyHashSource(poolVrfKeyHashSource);
+      validator.setEpochOfSlot(ctx.epochOfSlot());
+      validator.setTreasury(ctx.treasury());
+      validator.setDRepDelegations(ctx.drepDelegations());
+      validator.setDRepDelegatorIndex(ctx.drepDelegatorIndex());
+      validator.pinDRepRegistrations(ctx.drepRegistrations());
+      validator.setHardForkBase(ctx.hardForkBase());
+      if (ctx.enforceRegistrationRules()) {
+        validator.enforceRegistrationRules();
+      }
+      validator.setScriptIntegrityEnforce(ctx.scriptIntegrityEnforce());
       validator.validate(decoded, slot, phase2Valid);
       return Phase1Outcome.ok();
     } catch (ValidationException rejected) {
@@ -327,8 +453,34 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
 
   private static DijkstraTx.DecodedTransaction decodeFromTx(
       Mempool.Tx tx, LeiosPrototype generation) {
-    byte[] envelope = TxEnvelope.dijkstra(tx.rawBody(), tx.rawWitnessSet(), tx.rawAuxiliaryData());
-    return DijkstraTx.decodeTransaction(envelope, generation);
+    CachedDecode cached = CACHED_DECODE.get();
+    if (cached != null
+        && cached.decoded() != null
+        && cached.generation() == generation
+        && ((cached.transaction() != null
+                && cached.transaction() == tx.transaction()
+                && cached.witnessSet() == tx.witnessSet())
+            || (cached.rawBody() == tx.rawBody()
+                && cached.rawWitnessSet() == tx.rawWitnessSet()
+                && cached.rawAuxiliaryData() == tx.rawAuxiliaryData()))) {
+      return cached.decoded();
+    }
+    byte[] rawBody = tx.rawBody();
+    byte[] rawWitnessSet = tx.rawWitnessSet();
+    byte[] rawAuxiliaryData = tx.rawAuxiliaryData();
+    byte[] envelope = TxEnvelope.dijkstra(rawBody, rawWitnessSet, rawAuxiliaryData);
+    DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(envelope, generation);
+    CACHED_DECODE.set(
+        new CachedDecode(
+            rawBody,
+            rawWitnessSet,
+            rawAuxiliaryData,
+            tx.transaction(),
+            tx.witnessSet(),
+            generation,
+            true,
+            decoded));
+    return decoded;
   }
 
   private static boolean hasScriptGuard(byte[] rawBody, LeiosPrototype generation) {

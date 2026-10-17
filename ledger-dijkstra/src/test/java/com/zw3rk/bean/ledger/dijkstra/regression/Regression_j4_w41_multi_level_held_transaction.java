@@ -460,16 +460,6 @@ final class Regression_j4_w41_multi_level_held_transaction {
   }
 
   private static byte[] plutusV4GuardedTx(WitnessSet.PlutusScript script, long mem, long steps) {
-    Field collateral = new Field(13, set(input(COLLATERAL_IN)));
-    byte[] rawBody = parentBody(guards(scriptCredential(script.scriptHash())), collateral);
-    Field v4Witness =
-        new Field(
-            8,
-            new CborWriter()
-                .writeTag(258)
-                .writeArrayHeader(1)
-                .writeBytes(script.cbor())
-                .toByteArray());
     Field guardingRedeemer =
         new Field(
             5,
@@ -483,6 +473,30 @@ final class Regression_j4_w41_multi_level_held_transaction {
                 .writeArrayHeader(2)
                 .writeUInt(mem)
                 .writeUInt(steps)
+                .toByteArray());
+    byte[] sdh =
+        com.zw3rk.bean.ledger.conway.ScriptIntegrity.scriptDataHash(
+                guardingRedeemer.value(),
+                null,
+                com.zw3rk.bean.ledger.conway.ScriptIntegrity.languageViews(
+                    Map.of(
+                        WitnessSet.PlutusScript.Language.V4,
+                        pparamsWithV4CostModel()
+                            .costModels()
+                            .forLanguage(CostModels.PLUTUS_V4)
+                            .orElseThrow())))
+            .orElseThrow();
+    Field scriptDataHash = new Field(11, new CborWriter().writeBytes(sdh).toByteArray());
+    Field collateral = new Field(13, set(input(COLLATERAL_IN)));
+    byte[] rawBody =
+        parentBody(scriptDataHash, collateral, guards(scriptCredential(script.scriptHash())));
+    Field v4Witness =
+        new Field(
+            8,
+            new CborWriter()
+                .writeTag(258)
+                .writeArrayHeader(1)
+                .writeBytes(script.cbor())
                 .toByteArray());
     byte[] rawWitness = witnessSet(rawBody, guardingRedeemer, v4Witness);
     return transaction(rawBody, rawWitness, null);

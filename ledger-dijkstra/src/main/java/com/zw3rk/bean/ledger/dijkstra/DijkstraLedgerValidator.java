@@ -207,6 +207,14 @@ public final class DijkstraLedgerValidator {
   private boolean certStateRequired;
   private LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource;
   private boolean govStateRequired;
+  private java.util.function.LongUnaryOperator epochOfSlot;
+  private LedgerValidator.TreasuryView treasury;
+  private LedgerValidator.DRepDelegationView drepDelegations;
+  private LedgerValidator.DRepDelegatorIndex drepDelegatorIndex;
+  private CertState.DRepRegistrations pinnedDRepRegistrations;
+  private LedgerValidator.HardForkBase hardForkBase;
+  private boolean enforceRegistrationRules;
+  private boolean scriptIntegrityEnforce;
 
   /**
    * Injected proof-of-possession verifier for tag-19 certificates; null => the process-wide one.
@@ -322,6 +330,38 @@ public final class DijkstraLedgerValidator {
     this.govStateRequired = true;
   }
 
+  public void setEpochOfSlot(java.util.function.LongUnaryOperator epochOfSlot) {
+    this.epochOfSlot = epochOfSlot;
+  }
+
+  public void setTreasury(LedgerValidator.TreasuryView treasury) {
+    this.treasury = treasury;
+  }
+
+  public void setDRepDelegations(LedgerValidator.DRepDelegationView drepDelegations) {
+    this.drepDelegations = drepDelegations;
+  }
+
+  public void setDRepDelegatorIndex(LedgerValidator.DRepDelegatorIndex drepDelegatorIndex) {
+    this.drepDelegatorIndex = drepDelegatorIndex;
+  }
+
+  public void pinDRepRegistrations(CertState.DRepRegistrations pinnedDRepRegistrations) {
+    this.pinnedDRepRegistrations = pinnedDRepRegistrations;
+  }
+
+  public void setHardForkBase(LedgerValidator.HardForkBase hardForkBase) {
+    this.hardForkBase = hardForkBase;
+  }
+
+  public void enforceRegistrationRules() {
+    this.enforceRegistrationRules = true;
+  }
+
+  public void setScriptIntegrityEnforce(boolean enforce) {
+    this.scriptIntegrityEnforce = enforce;
+  }
+
   /**
    * A Conway validator for the parent level, used for the pre-hierarchy withdrawal check
    * (BEAN-AR-20260818-28). Built from the parent's own resolved inputs, exactly as the per-level
@@ -342,7 +382,8 @@ public final class DijkstraLedgerValidator {
    */
   private LedgerValidator conwayValidator(
       Map<Transaction.Input, UtxoEntry> resolved, LeiosPrototype prototype) {
-    return conwayValidator(resolved, prototype, new LevelState(certState, govState));
+    return conwayValidator(
+        resolved, prototype, new LevelState(certState, govState, pinnedDRepRegistrations));
   }
 
   /**
@@ -368,7 +409,23 @@ public final class DijkstraLedgerValidator {
       validator.setRewardAccounts(rewardAccounts);
     }
     validator.setCertState(state.certs());
+    if (certStateRequired) {
+      validator.requireCertState();
+    }
+    validator.setGovState(levelGov);
+    if (govStateRequired) {
+      validator.requireGovState();
+    }
     validator.setPoolVrfKeyHashSource(poolVrfKeyHashSource); // WS47
+    validator.setEpochOfSlot(epochOfSlot);
+    validator.setTreasury(treasury);
+    validator.setDRepDelegations(drepDelegations);
+    validator.setDRepDelegatorIndex(drepDelegatorIndex);
+    validator.pinDRepRegistrations(state.dreps());
+    validator.setHardForkBase(hardForkBase);
+    if (enforceRegistrationRules) {
+      validator.enforceRegistrationRules();
+    }
     validator.setWithdrawalPrototype(prototype);
     // WS76 (F4): the Dijkstra era is exactly protocol 12 (Era.hs: ProtVerLow = ProtVerHigh = 12).
     // Unset, the delegate judged under the compiled-in 11 — a Conway major for a Dijkstra closure.
@@ -385,7 +442,7 @@ public final class DijkstraLedgerValidator {
    * The certificate and governance state one level of a transaction is judged against. Either half
    * is {@code null} when this validator has none wired.
    */
-  private record LevelState(CertState certs, GovState gov) {}
+  private record LevelState(CertState certs, GovState gov, CertState.DRepRegistrations dreps) {}
 
   /**
    * The state each level of a hierarchy is judged against (T15): entry {@code i} for sub level
@@ -415,14 +472,20 @@ public final class DijkstraLedgerValidator {
    * GovState#applyTx} keyed by the level's own id ({@code Rules/SubLedger.hs:277-283}: the {@code
    * GovEnv} of a sub level carries its own {@code txIdTxBody}).
    */
-  private List<LevelState> levelStates(List<Transaction> subConways, LeiosPrototype prototype) {
+  private List<LevelState> levelStates(
+      Transaction parentConway, List<Transaction> subConways, LeiosPrototype prototype) {
     List<LevelState> states = new ArrayList<>(subConways.size() + 1);
     CertState certs = certState;
     GovState gov = govState;
-    states.add(new LevelState(certs, gov));
-    for (Transaction sub : subConways) {
+    CertState drepSeed = drepSeedForHierarchy(parentConway, subConways);
+    states.add(
+        new LevelState(certs, gov, drepRegistrationsAtLevel(drepSeed, subConways, 0, prototype)));
+    for (int i = 0; i < subConways.size(); i++) {
+      Transaction sub = subConways.get(i);
       if (!prototype.atLeast(LeiosPrototype.W36)) {
-        states.add(new LevelState(certs, gov));
+        states.add(
+            new LevelState(
+                certs, gov, drepRegistrationsAtLevel(drepSeed, subConways, i + 1, prototype)));
         continue;
       }
       if (certs != null && pparams != null && !sub.certificates().isEmpty()) {
@@ -433,9 +496,39 @@ public final class DijkstraLedgerValidator {
       if (gov != null && !sub.governance().isEmpty()) {
         gov = gov.applyTx(sub.txId(), sub.governance());
       }
-      states.add(new LevelState(certs, gov));
+      states.add(
+          new LevelState(
+              certs, gov, drepRegistrationsAtLevel(drepSeed, subConways, i + 1, prototype)));
     }
     return List.copyOf(states);
+  }
+
+  private CertState drepSeedForHierarchy(Transaction parentConway, List<Transaction> subConways) {
+    if (pinnedDRepRegistrations == null) {
+      return null;
+    }
+    Map<com.zw3rk.bean.ledger.conway.Credential, Long> drepDeposits = new HashMap<>();
+    for (com.zw3rk.bean.ledger.conway.Credential drep :
+        LedgerValidator.drepCredentials(allLevels(parentConway, subConways))) {
+      if (pinnedDRepRegistrations.isRegistered(drep)) {
+        drepDeposits.put(drep, CertState.DEPOSIT_UNKNOWN);
+      }
+    }
+    return new CertState(Map.of(), Map.of(), Map.of(), drepDeposits, Map.of());
+  }
+
+  private static CertState.DRepRegistrations drepRegistrationsAtLevel(
+      CertState drepSeed, List<Transaction> subConways, int subCount, LeiosPrototype prototype) {
+    if (drepSeed == null) {
+      return null;
+    }
+    CertState.DRepRegistrations dreps = new CertState.DRepRegistrations(drepSeed);
+    if (prototype.atLeast(LeiosPrototype.W36)) {
+      for (int i = 0; i < subCount; i++) {
+        dreps.applyValidated(subConways.get(i));
+      }
+    }
+    return dreps;
   }
 
   private void requireState(Transaction tx) {
@@ -637,7 +730,7 @@ public final class DijkstraLedgerValidator {
    */
   public void validate(DijkstraTx.DecodedTransaction decoded, long slot, boolean phase2Valid) {
     DijkstraTransaction body = decoded.body();
-    validateDirectDepositsAndIntervals(body);
+    validateDirectDepositsAndIntervals(body, phase2Valid);
     WitnessSet witnessSet = requireTypedWitnessSet(decoded);
     // D-AUX: UTXOW's auxiliary_data_hash binding. Dijkstra's own UTXOW reaches Shelley's rule
     // verbatim — `runTestOnSignal $ Shelley.validateMetadata pp stAnnTx`
@@ -671,39 +764,44 @@ public final class DijkstraLedgerValidator {
     if (body.subTransactions().isEmpty()) {
       // P7: the top transaction's own key 24 (prototype-2026w36) names guards it must carry too.
       requireRequiredTopLevelGuardsAreGuards(body, List.of());
+      Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(conway);
+      requireLevelScriptIntegrity(
+          conway,
+          decoded.rawBody(),
+          decoded.rawWitnessSet(),
+          resolved,
+          dijkstraProvidedPlutusScripts(
+              decoded, conway, witnessSet, resolved, List.of(), List.of(), List.of(), resolved));
       if (!phase2Valid) {
         // Z-DJINVALID: in cardano-ledger (Dijkstra/Rules/Ledger.hs:400-467), ENTITIES (withdrawals,
         // CERTS, direct deposits), GOV, validateAllRefScriptSize, and account/cert/gov state folds
         // are gated on `tx ^. isPhase2ValidTxL == Phase2Valid`. Only UTXOW (which transitions
         // through UTXO and UTXOS) runs unconditionally.
-        Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(conway);
         LedgerValidator conwayValidator = conwayValidator(resolved, body.prototype());
         conwayValidator.setGuards(guardCredentials(body)); // T14
         conwayValidator.setPlutusV4WitnessScripts(
             DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), body.prototype()));
+        disableScriptPlanIfGuarded(conwayValidator, body, witnessSet);
         conwayValidator.requireValidityInterval(conway, slot);
         conwayValidator.requireFeeAndSize(conway, witnessSet, canonicalStandaloneSize(decoded));
-        conwayValidator.requireInputsAndWitnesses(conway, witnessSet);
-        conwayValidator.requireOutputRules(conway);
-        requireNoPointerInCollateralReturn(conway);
-        conwayValidator.requireTransactionCaps(conway, witnessSet);
-        if (!witnessSet.redeemers().isEmpty()) {
-          conwayValidator.requireCollateralRules(conway);
-        }
+        conwayValidator.requireInputsAndWitnesses(
+            withoutCertificateDepositChecks(conway), witnessSet);
+        requireLevelAdmissionRules(
+            conwayValidator, conway, witnessSet, true, certState, slot, false);
         if (!body.prototype().atLeast(LeiosPrototype.W41)) {
-          requireAggregateConservation(conway, List.of());
+          requireAggregateConservation(conway, List.of(), Set.of(), false);
         }
         return;
       }
       requireState(conway);
       requireLeiosKeyRegistrations(conway);
       requirePoolBlsKeyPossession(body.prototype(), conway, decoded.rawBody()); // LF4: POOL tag 7
-      Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(conway);
       LedgerValidator conwayValidator = conwayValidator(resolved, body.prototype());
       conwayValidator.setGuards(guardCredentials(body)); // T14
       // J4: the PlutusV4 witness scripts of key 8 (rc-2026w41; none before), for TX-10.
       conwayValidator.setPlutusV4WitnessScripts(
           DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), body.prototype()));
+      disableScriptPlanIfGuarded(conwayValidator, body, witnessSet);
       // UTXO Sum 2 — inInterval (SlotOf Γ) (ValidIntervalOf tx). Ahead of the fee rule, as
       // dijkstraUtxoTransition runs it (Utxo.hs:374, before validateFeeTooSmallUTxO at :396).
       // applyTransaction below never runs it: its only caller with a slot is the BLOCK path
@@ -712,6 +810,7 @@ public final class DijkstraLedgerValidator {
       // L-FEE-DJ: the three-argument form, so declared execution units are priced (txscriptfee).
       // Upstream prices totExUnits of this transaction's own redeemers (getConwayMinFeeTx).
       conwayValidator.requireFeeAndSize(conway, witnessSet, canonicalStandaloneSize(decoded));
+      conwayValidator.requirePoolRetirementEpoch(conway, slot);
       // #204: Dijkstra reuses Conway's rule set verbatim, including the withdrawal drain rule, so
       // it
       // needs the same live account state. Absent, the validator fails closed on a withdrawal-
@@ -990,7 +1089,7 @@ public final class DijkstraLedgerValidator {
     for (SubTransaction sub : subs) {
       subLevels.add(withGuards(sub.body()));
     }
-    List<LevelState> levelStates = levelStates(subLevels, parent.prototype());
+    List<LevelState> levelStates = levelStates(parentConway, subLevels, parent.prototype());
     LevelState parentState = levelStates.get(subs.size());
     if (phase2Valid) {
       requireState(parentConway, parentState.gov());
@@ -1013,10 +1112,27 @@ public final class DijkstraLedgerValidator {
           .forEach(hierarchyScripts::putIfAbsent);
       subWitnessSets.add(subWits);
     }
+    Map<String, WitnessSet.PlutusScript.Language> providedPlutusScripts =
+        dijkstraProvidedPlutusScripts(
+            decoded,
+            parentConway,
+            parentWits,
+            parentResolved,
+            subs,
+            subLevels,
+            subWitnessSets,
+            hierarchyResolved);
+    requireLevelScriptIntegrity(
+        parentConway,
+        decoded.rawBody(),
+        decoded.rawWitnessSet(),
+        parentResolved,
+        providedPlutusScripts);
     LedgerValidator parentValidator =
         conwayValidator(parentResolved, parent.prototype(), parentState);
     parentValidator.setGuards(guardCredentials(parent)); // T14
     parentValidator.setHierarchyScripts(hierarchyScripts);
+    disableScriptPlanIfGuarded(parentValidator, parent, parentWits);
     // UTXO Sum 2 at the top level, ahead of the fee rule exactly as dijkstraUtxoTransition orders
     // them (Utxo.hs:374 then :396). Each sub level gets its own, below.
     parentValidator.requireValidityInterval(parentConway, slot);
@@ -1032,7 +1148,8 @@ public final class DijkstraLedgerValidator {
             parentConway, parentWits, parentResolved, providedScriptsOf(subs))) {
       parentValidator.setHierarchySupplementalDatumHashes(subSupplementalDatumHashes(subLevels));
     }
-    parentValidator.requireInputsAndWitnesses(parentConway, parentWits);
+    parentValidator.requireInputsAndWitnesses(
+        phase2Valid ? parentConway : withoutCertificateDepositChecks(parentConway), parentWits);
     // A-HIGH-11: requireInputsAndWitnesses is UTXO+UTXOW only — its own javadoc scopes itself away
     // from "the size/min-UTxO/network admission rules", which live in applyTransaction and which
     // this
@@ -1040,7 +1157,7 @@ public final class DijkstraLedgerValidator {
     // min-UTxO / maxValueSize / network-id rules off, so a parent that was rejected standalone was
     // accepted the moment it carried key 23. Run them here, for the parent AND for every sub level.
     requireLevelAdmissionRules(
-        parentValidator, parentConway, parentWits, true, parentState.certs(), phase2Valid);
+        parentValidator, parentConway, parentWits, true, parentState.certs(), slot, phase2Valid);
     if (phase2Valid) {
       requirePoolBlsKeyPossession(parent.prototype(), parentConway, decoded.rawBody()); // LF4
     }
@@ -1063,7 +1180,7 @@ public final class DijkstraLedgerValidator {
       SubTransaction sub = subs.get(i);
       // a sub-tx body's 25/26 are validated per level (network check + structural interval),
       // exactly like the top-level body (cardano-ledger applies these rules to every level)
-      validateDirectDepositsAndIntervals(sub.body());
+      validateDirectDepositsAndIntervals(sub.body(), phase2Valid);
       // a sub-tx body's 24 (required_top_level_guards) gets the SubMalformedGuardDatums subset bean
       // can decide with no state (a key-hash guard credential must carry a nil datum).
       validateRequiredTopLevelGuardDatums(sub.body(), false);
@@ -1074,16 +1191,20 @@ public final class DijkstraLedgerValidator {
         requireState(subConway, subState.gov());
       }
       Map<Transaction.Input, UtxoEntry> subResolved = resolveInputs(subConway);
+      requireLevelScriptIntegrity(
+          subConway, sub.rawBody(), sub.rawWitnessSet(), subResolved, providedPlutusScripts);
       LedgerValidator subValidator = conwayValidator(subResolved, parent.prototype(), subState);
       subValidator.setGuards(guardCredentials(sub.body())); // T14: the level's own guards
       subValidator.setHierarchyScripts(hierarchyScripts);
+      disableScriptPlanIfGuarded(subValidator, sub.body(), subWits);
       // SUBUTXO Sum 2 — dijkstraSubUtxoTransition's FIRST check (SubUtxo.hs:232 @ 1587f21a, :238 @
       // 9edd1c66): every sub level's own [invalid_before, invalid_hereafter) is judged against the
       // SAME environment slot as the parent's, and a violation is SubOutsideValidityIntervalUTxO.
       // A sub_transaction_body may carry keys 3 and 8 — only 2/13/16/17/23 are refused by presence
       // — so this is a reachable rule, not a vacuous one.
       subValidator.requireValidityInterval(subConway, slot);
-      subValidator.requireInputsAndWitnesses(subConway, subWits);
+      subValidator.requireInputsAndWitnesses(
+          phase2Valid ? subConway : withoutCertificateDepositChecks(subConway), subWits);
       // P16: SUBUTXOW also binds a sub-transaction's auxiliary data to the auxiliary_data_hash of
       // its own body, as UTXOW binds the top transaction's (`runTestOnSignal $
       // Shelley.validateMetadata pp stAnnTx`, Rules/SubUtxow.hs:254-255 at a8202cd7f3 and :255 at
@@ -1093,7 +1214,7 @@ public final class DijkstraLedgerValidator {
       // The sub level's own share of the admission rules (SubUtxo.hs runs the output rules at every
       // level; the fee/size, ex-unit and collateral rules are the parent's alone — see below).
       requireLevelAdmissionRules(
-          subValidator, subConway, subWits, false, subState.certs(), phase2Valid);
+          subValidator, subConway, subWits, false, subState.certs(), slot, phase2Valid);
       // LF4: SUBPOOL runs the same POOL rule, so a sub level's registration is judged too.
       if (phase2Valid) {
         requirePoolBlsKeyPossession(parent.prototype(), subConway, sub.rawBody());
@@ -1143,20 +1264,31 @@ public final class DijkstraLedgerValidator {
     // state after earlier levels applied, which removes a doubly-spent input): no input may be
     // spent
     // by more than one level, else bean would accept-what-the-node-rejects.
-    requireNoCrossLevelDoubleSpend(parentConway, subConways);
+    // W4-C303-4: SUBUTXO updates the working UTxO only when the top transaction is Phase2Valid
+    // (d93c6546 SubUtxo.hs:264-265), so cross-level double-spend binds on the valid arm only.
+    if (phase2Valid) {
+      requireNoCrossLevelDoubleSpend(parentConway, subConways);
+    }
 
     // LF4: from rc-2026w41 on, both conservation checks bind on the phase-2-valid arm only
     // (Rules/Utxo.hs:369-387 at 505fa722); every earlier generation judges them on both arms.
     if (phase2Valid || !parent.prototype().atLeast(LeiosPrototype.W41)) {
       // Aggregate value conservation across the parent and every sub-transaction.
-      requireAggregateConservation(parentConway, subConways);
+      requireAggregateConservation(parentConway, subConways, Set.of(), phase2Valid);
       // Q6: in Plutus legacy mode the top transaction must also conserve on its own.
       requireLegacyModeConservation(
-          parent.prototype(), parentConway, parentWits, parentResolved, subs, subConways);
+          parent.prototype(),
+          parentConway,
+          parentWits,
+          parentResolved,
+          subs,
+          phase2Valid ? subConways : List.of(),
+          phase2Valid);
     }
     // Q22: every level's direct deposits pay into accounts registered after its certificates.
     if (phase2Valid) {
       requireDirectDepositAccounts(parentConway, subConways);
+      requireHierarchyStakeRegistrations(parentConway, subConways, parent.prototype());
     }
     // X42: the refusal conwayLevels makes of a w35 sub level's certificates or governance, made
     // here too, after every rule and before the fold below, so validate and the level projection
@@ -1189,6 +1321,14 @@ public final class DijkstraLedgerValidator {
         }
       }
       recordAccountEffects(parentConway);
+      if (pinnedDRepRegistrations != null) {
+        if (parent.prototype().atLeast(LeiosPrototype.W36)) {
+          for (Transaction subConway : subConways) {
+            pinnedDRepRegistrations.applyValidated(subConway);
+          }
+        }
+        pinnedDRepRegistrations.applyValidated(parentConway);
+      }
     }
   }
 
@@ -1548,7 +1688,8 @@ public final class DijkstraLedgerValidator {
       WitnessSet parentWits,
       Map<Transaction.Input, UtxoEntry> parentResolved,
       List<SubTransaction> subs,
-      List<Transaction> subConways) {
+      List<Transaction> subConways,
+      boolean phase2Valid) {
     // w41 (cardano-ledger 505fa722, Rules/Utxo.hs:369-387): both conservation checks run only for a
     // phase-2-valid transaction; the caller gates that (validateWithSubTransactions, LF4).
     if (!prototype.atLeast(LeiosPrototype.W36)
@@ -1557,7 +1698,8 @@ public final class DijkstraLedgerValidator {
       return;
     }
     try {
-      requireAggregateConservation(parentConway, List.of(), poolsRegisteredBy(subConways));
+      requireAggregateConservation(
+          parentConway, List.of(), poolsRegisteredBy(subConways), phase2Valid);
     } catch (ValidationException notConserved) {
       throw new ValidationException(
           "top-level transaction in Plutus legacy mode does not conserve value on its own"
@@ -1676,7 +1818,7 @@ public final class DijkstraLedgerValidator {
    * Native-asset conservation is unaffected either way.
    */
   private void requireAggregateConservation(Transaction parent, List<Transaction> subs) {
-    requireAggregateConservation(parent, subs, Set.of());
+    requireAggregateConservation(parent, subs, Set.of(), true);
   }
 
   /**
@@ -1686,7 +1828,10 @@ public final class DijkstraLedgerValidator {
    * {@link #requireLegacyModeConservation}).
    */
   private void requireAggregateConservation(
-      Transaction parent, List<Transaction> subs, Set<String> registeredBeside) {
+      Transaction parent,
+      List<Transaction> subs,
+      Set<String> registeredBeside,
+      boolean phase2Valid) {
     requireAggregateAssetConservation(parent, subs);
 
     long keyDeposit = pparams == null ? -1 : pparams.keyDeposit();
@@ -1702,8 +1847,16 @@ public final class DijkstraLedgerValidator {
       for (Transaction.Input input : level.inputs()) {
         resolvedInputCoin = resolvedInputCoin.add(ValueConservation.u64(coinOf(input)));
       }
-      consumed = consumed.add(ValueConservation.consumedBig(resolvedInputCoin, level, keyDeposit));
-      produced = produced.add(ValueConservation.producedBig(level, keyDeposit));
+      consumed =
+          consumed.add(
+              phase2Valid
+                  ? ValueConservation.consumedBig(resolvedInputCoin, level, keyDeposit)
+                  : consumedBigInvalidArm(resolvedInputCoin, level, keyDeposit));
+      produced =
+          produced.add(
+              phase2Valid
+                  ? ValueConservation.producedBig(level, keyDeposit)
+                  : producedBigInvalidArm(level, keyDeposit));
       // E17: each level's direct deposits are produced value of that level (localProducedValue,
       // UTxO.hs:145 at a8202cd7f3 / d93c6546); a level carries them from w36 on only.
       for (Transaction.DirectDeposit deposit : level.directDeposits()) {
@@ -1756,6 +1909,87 @@ public final class DijkstraLedgerValidator {
               + ") in tx "
               + idHex(parentLevelId(parent)));
     }
+  }
+
+  /**
+   * W4-C303-1: upstream {@code dijkstraConsumed pp = getConsumedValue pp (const Nothing)} ({@code
+   * d93c6546 Dijkstra/UTxO.hs:76}, {@code TxCert.hs:269-272,319}) sums the declared refunds of
+   * {@code UnRegDepositTxCert} and {@code UnRegDRepTxCert} without consulting {@code CertState},
+   * using unbounded {@code Coin} addition.
+   */
+  private static BigInteger consumedBigInvalidArm(
+      BigInteger resolvedInputCoin, Transaction tx, long keyDeposit) {
+    com.zw3rk.bean.ledger.conway.Certificates c = tx.certificates();
+    if (c.certs().isEmpty()) {
+      return ValueConservation.consumedBig(resolvedInputCoin, tx, keyDeposit);
+    }
+    BigInteger consumed = resolvedInputCoin.add(ValueConservation.u64(tx.withdrawals()));
+    for (Cert cert : c.certs()) {
+      switch (cert) {
+        case Cert.UnRegStaking u -> {
+          if (u.refund().isPresent()) {
+            consumed = consumed.add(ValueConservation.u64(u.refund().getAsLong()));
+          } else if (keyDeposit >= 0) {
+            consumed = consumed.add(ValueConservation.u64(keyDeposit));
+          }
+        }
+        case Cert.UnRegDRep u -> consumed = consumed.add(ValueConservation.u64(u.refund()));
+        default -> {}
+      }
+    }
+    return consumed;
+  }
+
+  /**
+   * W4-C303-1 &amp; W4-C303-3: on the invalid arm (where CERTS and GOV are skipped), upstream
+   * {@code dijkstraProducedValue} ({@code d93c6546 Dijkstra/UTxO.hs:143}, {@code
+   * Conway/TxBody.hs:394-397}) prices stake/DRep registration deposits and governance proposal
+   * deposits from {@code pparams} rather than the wire-declared coins.
+   */
+  private BigInteger producedBigInvalidArm(Transaction tx, long keyDeposit) {
+    BigInteger produced = ValueConservation.u64(tx.fee()).add(ValueConservation.u64(tx.donation()));
+    for (Transaction.Output o : tx.outputs()) {
+      produced = produced.add(ValueConservation.u64(o.value().coin()));
+    }
+    com.zw3rk.bean.ledger.conway.Certificates c = tx.certificates();
+    if (pparams != null && !c.certs().isEmpty()) {
+      long drepDeposit = pparams.drepDeposit();
+      for (Cert cert : c.certs()) {
+        switch (cert) {
+          case Cert.RegStaking r ->
+              produced =
+                  produced.add(
+                      ValueConservation.u64(keyDeposit > 0 ? keyDeposit : r.deposit().orElse(0L)));
+          case Cert.RegDeleg r ->
+              produced =
+                  produced.add(ValueConservation.u64(keyDeposit > 0 ? keyDeposit : r.deposit()));
+          case Cert.RegDRep r ->
+              produced =
+                  produced.add(ValueConservation.u64(drepDeposit > 0 ? drepDeposit : r.deposit()));
+          default -> {}
+        }
+      }
+    } else {
+      produced = produced.add(ValueConservation.u64(c.explicitDeposits()));
+      if (keyDeposit >= 0 && c.keyRegistrations() != 0) {
+        produced =
+            produced.add(
+                ValueConservation.u64(keyDeposit)
+                    .multiply(BigInteger.valueOf(c.keyRegistrations())));
+      }
+    }
+    int proposals = tx.governanceProposals().size();
+    if (pparams != null && pparams.govActionDeposit() > 0) {
+      produced =
+          produced.add(
+              ValueConservation.u64(pparams.govActionDeposit())
+                  .multiply(BigInteger.valueOf(proposals)));
+    } else {
+      for (Governance.ProposalProcedure p : tx.governanceProposals()) {
+        produced = produced.add(ValueConservation.u64(p.deposit()));
+      }
+    }
+    return produced;
   }
 
   /**
@@ -1942,22 +2176,32 @@ public final class DijkstraLedgerValidator {
       WitnessSet levelWits,
       boolean topLevel,
       CertState levelCerts,
+      long slot,
       boolean phase2Valid) {
     // The Conway originals, not copies of them: min-UTxO, maxValueSize, output/withdrawal/
     // collateral-return network, the structural address check and the body's network_id.
-    levelValidator.requireOutputRules(level);
+    levelValidator.requireOutputRules(phase2Valid ? level : withoutWithdrawals(level));
+    if (!level.governanceProposals().isEmpty()) {
+      LedgerValidator proposalAccountsValidator = new LedgerValidator(Map.of());
+      proposalAccountsValidator.setProtocolMajor(9);
+      proposalAccountsValidator.requireLevelStateRules(onlyProposalReturnAccounts(level));
+    }
     // CERT / SUBCERT: upstream registers a Leios voting key through BOTH paths (#6048 adds the
     // rule to Rules/Cert.hs and repeats it in Rules/SubCert.hs), so every level is checked —
     // against the pools the earlier levels leave registered (T15, levelStates).
     if (phase2Valid) {
+      levelValidator.requirePoolRetirementEpoch(level, slot);
       requireLeiosKeyRegistrations(level, levelCerts);
+      com.zw3rk.bean.ledger.conway.TxAdmissionSeam.requireTreasuryValue(levelValidator, level);
     }
     if (topLevel) {
       // Q20: the top transaction's collateral return (a sub_transaction_body has no key 16).
       requireNoPointerInCollateralReturn(level);
-      // The whole-transaction caps: ex-units + the collateral-input count. SubUtxo.hs runs neither
-      // at a sub level, and a sub_transaction_body cannot carry collateral at all.
-      levelValidator.requireTransactionCaps(level, levelWits);
+      // The whole-transaction caps: ex-units + the collateral-input count (+ ref-script cap on the
+      // Phase2Valid arm). SubUtxo.hs runs none at a sub level, and a sub_transaction_body cannot
+      // carry collateral at all.
+      levelValidator.requireTransactionCaps(
+          phase2Valid ? level : withoutSpendAndReferenceInputs(level), levelWits);
       // N18: a top transaction with redeemers pledges collateral (validateTotalCollateral), with
       // sub-transactions as without. The gate is the top transaction's own redeemers, on which the
       // two revisions agree; see the Javadoc for the case they do not agree on.
@@ -2020,6 +2264,274 @@ public final class DijkstraLedgerValidator {
     levelValidator.requireLevelStateRules(level);
   }
 
+  private void requireHierarchyStakeRegistrations(
+      Transaction parentConway, List<Transaction> subConways, LeiosPrototype prototype) {
+    if (!enforceRegistrationRules) {
+      return;
+    }
+    List<Transaction> levels = new ArrayList<>();
+    if (prototype.atLeast(LeiosPrototype.W36)) {
+      levels.addAll(subConways);
+    }
+    levels.add(parentConway);
+    Set<com.zw3rk.bean.ledger.conway.Credential> named = new java.util.LinkedHashSet<>();
+    for (Transaction level : levels) {
+      LedgerValidator.collectStakeCredentials(level, named);
+    }
+    if (named.isEmpty()) {
+      return;
+    }
+    RewardAccountView.AccountFacts base =
+        pinnedAccounts != null
+            ? pinnedAccounts
+            : rewardAccounts != null ? rewardAccounts.lookup(named) : null;
+    if (base == null) {
+      if (certStateRequired) {
+        throw new ValidationException(
+            "reward-account state unavailable: the stake registration rules cannot be checked in tx"
+                + " "
+                + idHex(parentConway.txId()));
+      }
+      return;
+    }
+    RewardAccountView.Overlay current = new RewardAccountView.Overlay(base);
+    current.setWithdrawalPrototype(prototype);
+    for (Transaction level : levels) {
+      LedgerValidator.requireStakeRegistrations(level, current);
+      current.applyValidated(level);
+    }
+  }
+
+  private void requireLevelScriptIntegrity(
+      Transaction levelConway,
+      byte[] rawBody,
+      byte[] rawWitnessSet,
+      Map<Transaction.Input, UtxoEntry> levelResolved,
+      Map<String, WitnessSet.PlutusScript.Language> providedPlutusScripts) {
+    if (!scriptIntegrityEnforce || pparams == null) {
+      return;
+    }
+    Set<WitnessSet.PlutusScript.Language> languages =
+        levelPlutusLanguagesUsed(levelConway, levelResolved, providedPlutusScripts);
+    Optional<com.zw3rk.bean.ledger.conway.ConwayApplyTxErr.ScriptIntegrityHashMismatch>
+        mismatch =
+            LedgerValidator.scriptIntegrityMismatch(
+                rawBody, rawWitnessSet, languages, pparams.costModels(), DIJKSTRA_PROTOCOL_MAJOR);
+    if (mismatch.isPresent()) {
+      throw new ValidationException(
+          LedgerValidator.scriptIntegrityMessage(mismatch.get())
+              + " in tx "
+              + idHex(levelConway.txId()),
+          mismatch.get());
+    }
+  }
+
+  private static Set<WitnessSet.PlutusScript.Language> levelPlutusLanguagesUsed(
+      Transaction levelConway,
+      Map<Transaction.Input, UtxoEntry> levelResolved,
+      Map<String, WitnessSet.PlutusScript.Language> providedPlutusScripts) {
+    java.util.EnumSet<WitnessSet.PlutusScript.Language> languages =
+        java.util.EnumSet.noneOf(WitnessSet.PlutusScript.Language.class);
+    for (String scriptHash :
+        com.zw3rk.bean.ledger.conway.TxAdmissionSeam.neededScriptHashes(
+            levelConway, levelResolved)) {
+      WitnessSet.PlutusScript.Language lang = providedPlutusScripts.get(scriptHash);
+      if (lang != null) {
+        languages.add(lang);
+      }
+    }
+    return languages;
+  }
+
+  private static Map<String, WitnessSet.PlutusScript.Language> dijkstraProvidedPlutusScripts(
+      DijkstraTx.DecodedTransaction decoded,
+      Transaction parentConway,
+      WitnessSet parentWits,
+      Map<Transaction.Input, UtxoEntry> parentResolved,
+      List<SubTransaction> subs,
+      List<Transaction> subLevels,
+      List<WitnessSet> subWitnessSets,
+      Map<Transaction.Input, UtxoEntry> hierarchyResolved) {
+    Map<String, WitnessSet.PlutusScript.Language> out = new HashMap<>();
+    LeiosPrototype prototype = decoded.body().prototype();
+    addProvidedPlutusScripts(
+        out, parentConway, parentWits, decoded.rawWitnessSet(), prototype, parentResolved);
+    for (int i = 0; i < subs.size(); i++) {
+      SubTransaction sub = subs.get(i);
+      addProvidedPlutusScripts(
+          out,
+          subLevels.get(i),
+          subWitnessSets.get(i),
+          sub.rawWitnessSet(),
+          prototype,
+          hierarchyResolved);
+    }
+    return out;
+  }
+
+  private static void addProvidedPlutusScripts(
+      Map<String, WitnessSet.PlutusScript.Language> out,
+      Transaction tx,
+      WitnessSet wits,
+      byte[] rawWitnessSet,
+      LeiosPrototype prototype,
+      Map<Transaction.Input, UtxoEntry> resolved) {
+    for (WitnessSet.PlutusScript ps : wits.plutusV1Scripts()) {
+      out.putIfAbsent(HexFormat.of().formatHex(ps.scriptHash()), ps.language());
+    }
+    for (WitnessSet.PlutusScript ps : wits.plutusV2Scripts()) {
+      out.putIfAbsent(HexFormat.of().formatHex(ps.scriptHash()), ps.language());
+    }
+    for (WitnessSet.PlutusScript ps : wits.plutusV3Scripts()) {
+      out.putIfAbsent(HexFormat.of().formatHex(ps.scriptHash()), ps.language());
+    }
+    for (WitnessSet.PlutusScript ps :
+        DijkstraWitnessSet.plutusV4Scripts(rawWitnessSet, prototype)) {
+      out.putIfAbsent(HexFormat.of().formatHex(ps.scriptHash()), ps.language());
+    }
+    for (Transaction.Input in : tx.readInputs()) {
+      UtxoEntry entry = resolved.get(in);
+      if (entry != null && entry.referenceScript() != null) {
+        WitnessSet.PlutusScript ref = entry.referenceScript();
+        out.putIfAbsent(HexFormat.of().formatHex(ref.scriptHash()), ref.language());
+      }
+    }
+  }
+
+  private static Transaction onlyProposalReturnAccounts(Transaction tx) {
+    List<Governance.ProposalProcedure> proposals =
+        tx.governanceProposals().stream()
+            .map(
+                p ->
+                    new Governance.ProposalProcedure(
+                        0L, p.rewardAccount(), new Governance.GovAction.InfoAction()))
+            .toList();
+    return new Transaction(
+        tx.txId(),
+        tx.inputs(),
+        tx.outputs(),
+        tx.fee(),
+        tx.withdrawals(),
+        tx.donation(),
+        com.zw3rk.bean.ledger.conway.Certificates.NONE,
+        tx.collateral(),
+        tx.requiredSigners(),
+        tx.validityInterval(),
+        tx.mint(),
+        tx.referenceInputs(),
+        tx.networkId(),
+        tx.currentTreasuryValue(),
+        tx.requiredKeyWitnesses(),
+        tx.withdrawalEntries(),
+        tx.requiredScriptWitnesses(),
+        true,
+        new Governance.TxGovernance(proposals, Map.of()),
+        tx.currentTreasuryValuePresent(),
+        tx.directDeposits());
+  }
+
+  private static Transaction withoutSpendAndReferenceInputs(Transaction tx) {
+    if (tx.inputs().isEmpty() && tx.referenceInputs().isEmpty()) {
+      return tx;
+    }
+    return new Transaction(
+        tx.txId(),
+        List.of(),
+        tx.outputs(),
+        tx.fee(),
+        tx.withdrawals(),
+        tx.donation(),
+        tx.certificates(),
+        tx.collateral(),
+        tx.requiredSigners(),
+        tx.validityInterval(),
+        tx.mint(),
+        List.of(),
+        tx.networkId(),
+        tx.currentTreasuryValue(),
+        tx.requiredKeyWitnesses(),
+        tx.withdrawalEntries(),
+        tx.requiredScriptWitnesses(),
+        tx.hasGovernanceActions(),
+        tx.governance(),
+        tx.currentTreasuryValuePresent(),
+        tx.directDeposits());
+  }
+
+  private static Transaction withoutWithdrawals(Transaction tx) {
+    if (tx.withdrawalEntries().isEmpty() && tx.withdrawals() == 0L) {
+      return tx;
+    }
+    return new Transaction(
+        tx.txId(),
+        tx.inputs(),
+        tx.outputs(),
+        tx.fee(),
+        0L,
+        tx.donation(),
+        tx.certificates(),
+        tx.collateral(),
+        tx.requiredSigners(),
+        tx.validityInterval(),
+        tx.mint(),
+        tx.referenceInputs(),
+        tx.networkId(),
+        tx.currentTreasuryValue(),
+        tx.requiredKeyWitnesses(),
+        List.of(),
+        tx.requiredScriptWitnesses(),
+        tx.hasGovernanceActions(),
+        tx.governance(),
+        tx.currentTreasuryValuePresent(),
+        tx.directDeposits());
+  }
+
+  private static Transaction withoutCertificateDepositChecks(Transaction tx) {
+    if (tx.certificates().isEmpty()) {
+      return tx;
+    }
+    Cert.Delegatee abstain = new Cert.Delegatee.Vote(new Cert.DRep.AlwaysAbstain());
+    List<Cert> certs =
+        tx.certificates().certs().stream()
+            .map(
+                c ->
+                    switch (c) {
+                      case Cert.RegStaking r ->
+                          r.deposit().isPresent() ? new Cert.DelegStaking(r.stake(), abstain) : r;
+                      case Cert.UnRegStaking u -> new Cert.DelegStaking(u.stake(), abstain);
+                      case Cert.RegDeleg rd -> new Cert.DelegStaking(rd.stake(), rd.delegatee());
+                      case Cert.RegDRep r -> new Cert.UpdateDRep(r.drep());
+                      case Cert.UnRegDRep u -> new Cert.UpdateDRep(u.drep());
+                      default -> c;
+                    })
+            .toList();
+    com.zw3rk.bean.ledger.conway.Certificates adjusted =
+        new com.zw3rk.bean.ledger.conway.Certificates(
+            0, 0, tx.certificates().poolRegistration(), 0L, 0L, certs);
+    return new Transaction(
+        tx.txId(),
+        tx.inputs(),
+        tx.outputs(),
+        tx.fee(),
+        tx.withdrawals(),
+        tx.donation(),
+        adjusted,
+        tx.collateral(),
+        tx.requiredSigners(),
+        tx.validityInterval(),
+        tx.mint(),
+        tx.referenceInputs(),
+        tx.networkId(),
+        tx.currentTreasuryValue(),
+        tx.requiredKeyWitnesses(),
+        tx.withdrawalEntries(),
+        tx.requiredScriptWitnesses(),
+        tx.hasGovernanceActions(),
+        tx.governance(),
+        tx.currentTreasuryValuePresent(),
+        tx.directDeposits());
+  }
+
   private static List<Transaction> allLevels(Transaction parent, List<Transaction> subs) {
     List<Transaction> all = new ArrayList<>(subs.size() + 1);
     all.add(parent);
@@ -2052,6 +2564,17 @@ public final class DijkstraLedgerValidator {
   private static Set<com.zw3rk.bean.ledger.conway.Credential> guardCredentials(
       DijkstraTransaction body) {
     return body.guardsDecoded().map(guards -> Set.copyOf(guards.credentials())).orElse(Set.of());
+  }
+
+  private static void disableScriptPlanIfGuarded(
+      LedgerValidator validator, DijkstraTransaction levelBody, WitnessSet levelWits) {
+    boolean hasScriptGuard =
+        !levelBody.guardsDecoded().map(g -> g.scriptHashes().isEmpty()).orElse(true);
+    boolean hasGuardRedeemer =
+        levelWits.redeemers().stream().anyMatch(r -> r.tag() == WitnessSet.Redeemer.Tag.GUARD);
+    if (hasScriptGuard || hasGuardRedeemer) {
+      validator.setScriptPlanEnforce(false);
+    }
   }
 
   /**
@@ -2230,10 +2753,13 @@ public final class DijkstraLedgerValidator {
    * validateStartingAccountBalanceIntervals}, {@code Rules/Entities.hs:445-458}) is deferred with
    * key 26's.
    */
-  private void validateDirectDepositsAndIntervals(DijkstraTransaction body) {
+  private void validateDirectDepositsAndIntervals(DijkstraTransaction body, boolean phase2Valid) {
     body.directDepositsDecoded()
         .ifPresent(
             deposits -> {
+              if (!phase2Valid) {
+                return;
+              }
               List<byte[]> wrong = deposits.wrongNetworkAccounts(networkId);
               if (!wrong.isEmpty()) {
                 throw new ValidationException(
@@ -2249,18 +2775,25 @@ public final class DijkstraLedgerValidator {
     // both
     // bounds not both nil); the balance-bound check itself is state-dependent and deferred (see the
     // Javadoc). We decode here so a malformed interval is rejected as part of phase-1.
-    // Q21: the network half is not state-dependent, and is judged here.
+    // Q21: the network half is not state-dependent, and is judged here when ENTITIES/SUBENTITIES
+    // runs (phase2Valid).
     body.accountBalanceIntervalsDecoded()
         .ifPresent(
-            intervals ->
-                requireIntervalNetwork(intervals, "WrongNetworkInAccountBalanceIntervals", body));
+            intervals -> {
+              if (phase2Valid) {
+                requireIntervalNetwork(intervals, "WrongNetworkInAccountBalanceIntervals", body);
+              }
+            });
     // C13: key 27 is the same type and is kept by decodeBody as one raw item, so it is decoded
     // here for the same reason (TxBody.hs:454-461 at a8202cd7f3). A sub level never carries it.
     body.startingAccountBalanceIntervalsDecoded()
         .ifPresent(
-            intervals ->
+            intervals -> {
+              if (phase2Valid) {
                 requireIntervalNetwork(
-                    intervals, "WrongNetworkInStartingAccountBalanceIntervals", body));
+                    intervals, "WrongNetworkInStartingAccountBalanceIntervals", body);
+              }
+            });
     // CLAUDE: adapt on CDDL freeze — the DEFERRED (state-dependent) half of 26 is assert-absent,
     // NOT enforced: account_balance_intervals' balance-bound `lower <= resultingBalance < upper`.
     // A w35 tx merely CARRYING 25/26 must therefore still validate (no false-reject) — pinned by

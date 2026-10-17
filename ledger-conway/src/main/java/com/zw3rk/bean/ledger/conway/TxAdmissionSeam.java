@@ -78,6 +78,14 @@ public interface TxAdmissionSeam {
    */
   boolean claims(byte[] rawBody, byte[] rawWitnessSet);
 
+  /** Whether this seam claims the given decoded mempool transaction. */
+  default boolean claims(Mempool.Tx tx) {
+    return tx != null && claims(tx.rawBody(), tx.rawWitnessSet());
+  }
+
+  /** Record in the per-thread decode cache that {@code tx} was not claimed by this seam. */
+  default void noteUnclaimed(Mempool.Tx tx) {}
+
   /**
    * Decode {@code standaloneTxCbor} when claimed by this seam under the active generation, or
    * return {@link Optional#empty()} so {@link Mempool.Tx#decode} falls back to the ordinary Conway
@@ -109,6 +117,25 @@ public interface TxAdmissionSeam {
     return Phase2Outcome.ok();
   }
 
+  /**
+   * Additional mempool phase-1 admission context (L-PRET, ISVALID-GAPS, registration rules, and
+   * L-SDH enforcement) forwarded to the era admission seam so the seam's {@code
+   * DijkstraLedgerValidator} runs the single canonical implementation of those rules.
+   */
+  record Phase1Context(
+      java.util.function.LongUnaryOperator epochOfSlot,
+      LedgerValidator.TreasuryView treasury,
+      LedgerValidator.DRepDelegationView drepDelegations,
+      LedgerValidator.DRepDelegatorIndex drepDelegatorIndex,
+      CertState.DRepRegistrations drepRegistrations,
+      LedgerValidator.HardForkBase hardForkBase,
+      boolean enforceRegistrationRules,
+      boolean scriptIntegrityEnforce) {
+
+    public static final Phase1Context EMPTY =
+        new Phase1Context(null, null, null, null, null, null, false, false);
+  }
+
   /** Validate phase-1 ledger rules for a claimed transaction against {@code working}. */
   default Phase1Outcome validatePhase1(
       Mempool.Tx tx,
@@ -125,6 +152,61 @@ public interface TxAdmissionSeam {
       LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
       boolean phase2Valid) {
     return Phase1Outcome.ok();
+  }
+
+  /**
+   * Validate phase-1 ledger rules for a claimed transaction against {@code working}, including the
+   * mempool's {@link Phase1Context}.
+   */
+  default Phase1Outcome validatePhase1(
+      Mempool.Tx tx,
+      Map<Transaction.Input, UtxoEntry> working,
+      ProtocolParams pparams,
+      int networkId,
+      long slot,
+      RewardAccountView rewardAccounts,
+      RewardAccountView.Overlay accountsPass,
+      CertState certStatePass,
+      boolean certStateRequired,
+      GovState govStatePass,
+      boolean govStateRequired,
+      LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+      boolean phase2Valid,
+      Phase1Context context) {
+    return validatePhase1(
+        tx,
+        working,
+        pparams,
+        networkId,
+        slot,
+        rewardAccounts,
+        accountsPass,
+        certStatePass,
+        certStateRequired,
+        govStatePass,
+        govStateRequired,
+        poolVrfKeyHashSource,
+        phase2Valid);
+  }
+
+  /** Clear any per-thread decode cache retained during a single admission attempt. */
+  default void clearDecodeCache() {}
+
+  /**
+   * Return the script hashes required by {@code tx} against {@code utxo}, delegating to the
+   * package-private {@link WitnessValidator#neededScriptHashes(Transaction, java.util.List, Map)}.
+   */
+  static java.util.Set<String> neededScriptHashes(
+      Transaction tx, Map<Transaction.Input, UtxoEntry> utxo) {
+    return WitnessValidator.neededScriptHashes(tx, tx.inputs(), utxo);
+  }
+
+  /**
+   * Check {@code current_treasury_value} on {@code tx} via the package-private {@link
+   * LedgerValidator#recheckTreasuryValue(Transaction)}.
+   */
+  static void requireTreasuryValue(LedgerValidator validator, Transaction tx) {
+    validator.recheckTreasuryValue(tx);
   }
 
   /** Inert Conway default: claims nothing and leaves Conway mempool admission unchanged. */
