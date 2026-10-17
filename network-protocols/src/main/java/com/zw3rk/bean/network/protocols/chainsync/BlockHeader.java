@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols.chainsync;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -161,9 +162,13 @@ public record BlockHeader(
    * DijkstraIntake.Refused}, LF2), which a follower must treat as the end of that peer's exchange.
    */
   public static BlockHeader decode(byte[] ns8HeaderBytes) {
-    CborReader r = new CborReader(MemorySegment.ofArray(ns8HeaderBytes));
+    CborReader outer = new CborReader(MemorySegment.ofArray(ns8HeaderBytes));
+    CborReader r = outer;
     if (r.peekMajorType() == 6) { // optional outer tag-24 wrapper (Serialised form)
       r = new CborReader(r.readCborInCbor());
+      if (outer.hasRemaining()) {
+        throw new CborException("trailing bytes after outer tag-24 header wrapper");
+      }
     }
     // [eraIndex, eraHeader]: upstream's decodeNS is `enforceSize "decodeNS" 2`, a definite pair.
     StrictCborReader sr = new StrictCborReader(r);
@@ -206,7 +211,11 @@ public record BlockHeader(
     // ChainSync sends the era header as a bare array; the "Serialised" form used
     // on disk and in BlockFetch wraps it in tag-24. Handle both (verified live).
     CborReader h = (r.peekMajorType() == 6) ? new CborReader(r.readCborInCbor()) : r;
-    return readPraosFields(h, era);
+    BlockHeader decoded = readPraosFields(h, era);
+    if (r.hasRemaining()) {
+      throw new CborException("trailing bytes after ns8 header envelope");
+    }
+    return decoded;
   }
 
   /**
@@ -297,7 +306,11 @@ public record BlockHeader(
    * bound, record arities). Review findings D-HDRARITY and CBD header-decoder-skips-fields.
    */
   private static BlockHeader readPraosFields(CborReader source, int eraIndex) {
-    return of(PraosHeaderCodec.read(source, eraIndex), eraIndex);
+    PraosHeaderCodec.Header header = PraosHeaderCodec.read(source, eraIndex);
+    if (source.hasRemaining()) {
+      throw new CborException("trailing bytes after block header");
+    }
+    return of(header, eraIndex);
   }
 
   /**
