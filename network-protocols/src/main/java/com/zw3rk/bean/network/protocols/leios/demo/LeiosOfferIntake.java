@@ -120,6 +120,27 @@ public final class LeiosOfferIntake {
     run(source, store, book, voteGate, running, Tuning.production());
   }
 
+  /**
+   * As above, speaking {@code wire}'s LeiosNotify. {@link WireGeneration#W36} is the method above.
+   */
+  public static void run(
+      LeiosClosureSource source,
+      LeiosRelayStore store,
+      LeiosOfferBook book,
+      LeiosVoteDedupGate voteGate,
+      BooleanSupplier running,
+      WireGeneration wire) {
+    run(
+        source,
+        store,
+        book,
+        voteGate,
+        running,
+        Tuning.production(),
+        productionVoteHop(),
+        java.util.Objects.requireNonNull(wire, "wire"));
+  }
+
   /** As above with explicit {@link Tuning} (test seam). */
   static void run(
       LeiosClosureSource source,

@@ -36,6 +36,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.handshake.VersionData;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
@@ -255,6 +256,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   private volatile List<Cidr> proxyTrustedCidrs = List.of();
 
   private volatile LeiosServable leiosStore; // nullable: when set, also serve the Leios layer
+  private volatile WireGeneration leiosWire = WireGeneration.W36;
   private final Semaphore connectionSlots;
   private final ConcurrentHashMap<InetAddress, Integer> connectionsPerIp =
       new ConcurrentHashMap<>();
@@ -719,8 +721,23 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * relay (participation Level 1). Returns {@code this} for chaining. Off until set.
    */
   public RelayServer leiosRelay(LeiosServable store) {
+    return leiosRelay(store, WireGeneration.W36);
+  }
+
+  /**
+   * As {@link #leiosRelay(LeiosServable)}, speaking {@code wire}'s LeiosNotify and LeiosFetch. The
+   * no-argument form speaks {@link WireGeneration#W36}, which is what a caller that has not learned
+   * the armed generation already did.
+   */
+  public RelayServer leiosRelay(LeiosServable store, WireGeneration wire) {
     this.leiosStore = store;
+    this.leiosWire = java.util.Objects.requireNonNull(wire, "wire");
     return this;
+  }
+
+  /** The generation {@link #leiosRelay(LeiosServable, WireGeneration)} last set. */
+  public WireGeneration leiosWire() {
+    return leiosWire;
   }
 
   /**
@@ -1552,15 +1569,17 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                       liveMux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
                       relayStore,
                       peer,
-                      vlog);
+                      vlog,
+                      leiosWire);
           DemoLeiosNotifyServer leiosNotifySrv =
               relayStore == null
                   ? null
                   : new DemoLeiosNotifyServer(
                       liveMux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
-                      relayStore.notificationSource(),
+                      relayStore.notificationSource(leiosWire),
                       peer,
-                      vlog);
+                      vlog,
+                      leiosWire);
           Thread leiosFetch =
               leiosFetchSrv == null
                   ? null

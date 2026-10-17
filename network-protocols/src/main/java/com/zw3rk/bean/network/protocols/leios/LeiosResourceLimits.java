@@ -135,11 +135,21 @@ public final class LeiosResourceLimits {
    *       one reference per EB, bitmap chunks below {@value #W41_MAX_BITMAP_ENTRIES}, and {@value
    *       #W41_MAX_BLOCK_MESSAGE_BYTES} / {@value #W41_MAX_BLOCK_TXS_MESSAGE_BYTES} bytes per
    *       {@code MsgLeiosBlock} / {@code MsgLeiosBlockTxs}.
+   *   <li>{@link #W42}: rc-2026w42. Ordered after {@link #W41}, with the same limits and the same
+   *       tag tables. The block-txs message delta is a later batch; until then {@code atLeast(W41)}
+   *       is the predicate that keeps W42 on the W41 wire.
    * </ul>
    */
   public enum WireGeneration {
     W36(MAX_TXS_PER_EB, 0, MAX_BITMAP_ENTRIES, NO_MESSAGE_BYTE_CAP, NO_MESSAGE_BYTE_CAP),
     W41(
+        W41_MAX_TXS_PER_EB,
+        1,
+        W41_MAX_BITMAP_ENTRIES,
+        W41_MAX_BLOCK_MESSAGE_BYTES,
+        W41_MAX_BLOCK_TXS_MESSAGE_BYTES),
+    /** Same limits and tag tables as {@link #W41}. The block-txs delta lands in a later batch. */
+    W42(
         W41_MAX_TXS_PER_EB,
         1,
         W41_MAX_BITMAP_ENTRIES,
@@ -197,6 +207,16 @@ public final class LeiosResourceLimits {
     /** The most bytes one {@code MsgLeiosBlockTxs} may take, or {@link #NO_MESSAGE_BYTE_CAP}. */
     public int maxBlockTxsMessageBytes() {
       return maxBlockTxsMessageBytes;
+    }
+
+    /**
+     * Whether this wire is {@code earlier} or a later one. {@code W42.atLeast(W41)} holds, so a
+     * rule introduced on the rc-2026w41 table applies to W42 until a later batch splits the bytes.
+     * {@code W36.atLeast(W41)} does not.
+     */
+    public boolean atLeast(WireGeneration earlier) {
+      java.util.Objects.requireNonNull(earlier, "earlier");
+      return compareTo(earlier) >= 0;
     }
   }
 }

@@ -21,10 +21,10 @@ import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.PeerThreadFailures;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
+import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
@@ -68,8 +68,8 @@ import java.util.function.BooleanSupplier;
  * itself go half-quiet for extended periods (musashi: ~50 minutes) while every other subsystem
  * stays healthy — the {@link #NOTIFY_INACTIVITY_MILLIS} watchdog reconnects, but by default always
  * to the same peer, so a wedged upstream re-wins every reconnect. {@link #NOTIFY_ROTATE_PROPERTY}
- * (default off) redials the NEXT source in the closure-source ring instead, never abandoning a
- * peer that has proven itself by delivering at least one notification.
+ * (default off) redials the NEXT source in the closure-source ring instead, never abandoning a peer
+ * that has proven itself by delivering at least one notification.
  */
 public final class LeiosEbFollower {
 
@@ -93,9 +93,9 @@ public final class LeiosEbFollower {
 
   /**
    * Operator override for the closure ladder's rung offsets ({@link
-   * LeiosClosurePuller#RUNG_OFFSETS_MILLIS}): a comma-separated list of millisecond offsets,
-   * parsed leniently by {@link #resolveRungOffsetsMillis(String)} — each entry independently, a
-   * malformed entry is skipped (mirrors {@code LeiosClosureSourceResolver#parse}), and an
+   * LeiosClosurePuller#RUNG_OFFSETS_MILLIS}): a comma-separated list of millisecond offsets, parsed
+   * leniently by {@link #resolveRungOffsetsMillis(String)} — each entry independently, a malformed
+   * entry is skipped (mirrors {@code LeiosClosureSourceResolver#parse}), and an
    * empty/entirely-invalid list keeps the documented default.
    */
   public static final String CLOSURE_RUNGS_MILLIS_PROPERTY =
@@ -152,15 +152,15 @@ public final class LeiosEbFollower {
   /**
    * Operator override (default {@code false} = today's exact behaviour): when the standing EB
    * notify connection ends half-quiet (the {@link #NOTIFY_INACTIVITY_MILLIS} watchdog fired) or
-   * without ever delivering a notification, redial the NEXT source in the closure-source ring
-   * (see {@link LeiosClosureSources}) instead of the same pinned peer. Musashi's magic-164
-   * producer measured ~50-minute half-quiet episodes where the watchdog reconnected to the SAME
-   * wedged upstream every ~125 s (120 s detection + 5 s backoff) for the whole episode, freezing
-   * all EB/vote intake; rotating onto an independent source — the same ring the closure ladder
-   * already dials — turns that into ~2–2.5 minutes of dark time. A connection that delivered at
-   * least one notification is always re-dialed first: rotation never abandons a healthy peer.
-   * Rollback: unset the property (or set it to anything but {@code true}) and restart — no
-   * rebuild, no state to clean (the ring position lives in memory only, on the follow thread).
+   * without ever delivering a notification, redial the NEXT source in the closure-source ring (see
+   * {@link LeiosClosureSources}) instead of the same pinned peer. Musashi's magic-164 producer
+   * measured ~50-minute half-quiet episodes where the watchdog reconnected to the SAME wedged
+   * upstream every ~125 s (120 s detection + 5 s backoff) for the whole episode, freezing all
+   * EB/vote intake; rotating onto an independent source — the same ring the closure ladder already
+   * dials — turns that into ~2–2.5 minutes of dark time. A connection that delivered at least one
+   * notification is always re-dialed first: rotation never abandons a healthy peer. Rollback: unset
+   * the property (or set it to anything but {@code true}) and restart — no rebuild, no state to
+   * clean (the ring position lives in memory only, on the follow thread).
    */
   public static final String NOTIFY_ROTATE_PROPERTY = "cardano.bean.leios.notify.rotate";
 
@@ -194,10 +194,10 @@ public final class LeiosEbFollower {
    *
    * <p><b>The subscription-leak hazard.</b> A {@link DemoLeiosNotifyServer} parked past its first
    * {@code RequestNext} is waiting in {@code Source.next()} — OFF the mux entirely — so {@code
-   * mux.close()} alone does NOT release it (task #26); an un-released subscription pins the
-   * store's notification log GC frontier forever. Every connection iteration therefore closes its
-   * {@link UpstreamServe} (interrupt + bounded join) BEFORE the reconnect/rotation decision below,
-   * so a leak can never accumulate across reconnects — see {@link UpstreamServe#close()}.
+   * mux.close()} alone does NOT release it (task #26); an un-released subscription pins the store's
+   * notification log GC frontier forever. Every connection iteration therefore closes its {@link
+   * UpstreamServe} (interrupt + bounded join) BEFORE the reconnect/rotation decision below, so a
+   * leak can never accumulate across reconnects — see {@link UpstreamServe#close()}.
    *
    * <p>Rollback: unset the property (or set it to anything but {@code true}) and restart — the
    * handshake reverts to today's {@code initiatorOnly=true} bytes, no responder channel is ever
@@ -295,15 +295,14 @@ public final class LeiosEbFollower {
   }
 
   /**
-   * As above, with an explicit set of closure sources. The <b>standing</b> notify link rides
-   * {@code host:port} first — that is the peer whose offers we are following — while the
-   * throwaway closure ladder always rotates across {@code sources}, one per rung, regardless.
-   * Before 2026-08-26 the ladder could only ever dial the standing peer, so one transient miss
-   * there was terminal (EB {@code 9db9c96f625f}, cert slot 1581015: body-only fold, diverged
-   * ledger, 59 orphaned forges). Since {@link #NOTIFY_ROTATE_PROPERTY} (default off), the
-   * STANDING link can walk this same ring too: a reconnect that ends half-quiet or without ever
-   * delivering a notification dials the NEXT source instead of retrying {@code host:port} — see
-   * {@link #shouldRotate}.
+   * As above, with an explicit set of closure sources. The <b>standing</b> notify link rides {@code
+   * host:port} first — that is the peer whose offers we are following — while the throwaway closure
+   * ladder always rotates across {@code sources}, one per rung, regardless. Before 2026-08-26 the
+   * ladder could only ever dial the standing peer, so one transient miss there was terminal (EB
+   * {@code 9db9c96f625f}, cert slot 1581015: body-only fold, diverged ledger, 59 orphaned forges).
+   * Since {@link #NOTIFY_ROTATE_PROPERTY} (default off), the STANDING link can walk this same ring
+   * too: a reconnect that ends half-quiet or without ever delivering a notification dials the NEXT
+   * source instead of retrying {@code host:port} — see {@link #shouldRotate}.
    */
   public static void follow(
       String host,
@@ -314,16 +313,22 @@ public final class LeiosEbFollower {
       BooleanSupplier running,
       LeiosClosurePuller.AcquisitionListener listener) {
     follow(
-        host, port, magic, sources, store, running, listener,
+        host,
+        port,
+        magic,
+        sources,
+        store,
+        running,
+        listener,
         LeiosClosureSources.AttemptObserver.NONE);
   }
 
   /**
    * As above, additionally journaling every ladder dial's {@link ClosureFetchOutcome} to {@code
    * attemptObserver} — the same per-attempt forensics seam the targeted CertRB backstop sweep
-   * already reports into ({@code LeiosClosureFetchJournal}), now covering the in-window ladder
-   * too. Observability only: the dial itself is unchanged ({@link #fetchClosureOutcome}, whose
-   * {@code held()} matches the old boolean {@link #fetchClosure} exactly).
+   * already reports into ({@code LeiosClosureFetchJournal}), now covering the in-window ladder too.
+   * Observability only: the dial itself is unchanged ({@link #fetchClosureOutcome}, whose {@code
+   * held()} matches the old boolean {@link #fetchClosure} exactly).
    */
   public static void follow(
       String host,
@@ -339,11 +344,11 @@ public final class LeiosEbFollower {
 
   /**
    * As above, additionally handing the constructed {@link LeiosClosurePuller} to {@code
-   * pullerReady} exactly once — right after its listener is attached, before the reconnect loop
-   * — so a caller can escalate acquisition onto THIS puller from outside the follow loop. Wired
-   * by {@code FullNodeMain} to {@code LeiosProducerService.setAnnouncedClosureAcquirer}: the
-   * announcement-triggered acquisition fix needs a handle to {@link LeiosClosurePuller#escalate}
-   * a fresh announcement's closure, and the puller otherwise never leaves this method.
+   * pullerReady} exactly once — right after its listener is attached, before the reconnect loop —
+   * so a caller can escalate acquisition onto THIS puller from outside the follow loop. Wired by
+   * {@code FullNodeMain} to {@code LeiosProducerService.setAnnouncedClosureAcquirer}: the
+   * announcement-triggered acquisition fix needs a handle to {@link LeiosClosurePuller#escalate} a
+   * fresh announcement's closure, and the puller otherwise never leaves this method.
    */
   public static void follow(
       String host,
@@ -356,16 +361,24 @@ public final class LeiosEbFollower {
       LeiosClosureSources.AttemptObserver attemptObserver,
       java.util.function.Consumer<LeiosClosurePuller> pullerReady) {
     follow(
-        host, port, magic, sources, store, running, listener, attemptObserver, pullerReady,
+        host,
+        port,
+        magic,
+        sources,
+        store,
+        running,
+        listener,
+        attemptObserver,
+        pullerReady,
         OfferGraph.off());
   }
 
   /**
    * As above, attaching the offer graph ({@link OfferGraph}): the in-window wave leads with peers
    * that offered this EB, a closure offer dials that peer at once ({@link
-   * LeiosClosurePuller#offerDirected}), rungs split their labels into {@code OFFERED_<n>} /
-   * {@code LADDER_<n>}, and every vote deposit passes the dedup gate. {@link OfferGraph#off()}
-   * reproduces the 9-arg form exactly.
+   * LeiosClosurePuller#offerDirected}), rungs split their labels into {@code OFFERED_<n>} / {@code
+   * LADDER_<n>}, and every vote deposit passes the dedup gate. {@link OfferGraph#off()} reproduces
+   * the 9-arg form exactly.
    */
   public static void follow(
       String host,
@@ -379,8 +392,17 @@ public final class LeiosEbFollower {
       java.util.function.Consumer<LeiosClosurePuller> pullerReady,
       OfferGraph offerGraph) {
     follow(
-        host, port, magic, sources, store, running, listener, attemptObserver, pullerReady,
-        Tuning.production(), offerGraph);
+        host,
+        port,
+        magic,
+        sources,
+        store,
+        running,
+        listener,
+        attemptObserver,
+        pullerReady,
+        Tuning.production(),
+        offerGraph);
   }
 
   /**
@@ -400,7 +422,16 @@ public final class LeiosEbFollower {
       java.util.function.Consumer<LeiosClosurePuller> pullerReady,
       Tuning tuning) {
     follow(
-        host, port, magic, sources, store, running, listener, attemptObserver, pullerReady, tuning,
+        host,
+        port,
+        magic,
+        sources,
+        store,
+        running,
+        listener,
+        attemptObserver,
+        pullerReady,
+        tuning,
         OfferGraph.off());
   }
 
@@ -438,6 +469,75 @@ public final class LeiosEbFollower {
         productionVoteHop());
   }
 
+  /** Test seam: an explicit recv hop, still on the W36 table. */
+  static void follow(
+      String host,
+      int port,
+      long magic,
+      LeiosClosureSources sources,
+      LeiosRelayStore store,
+      BooleanSupplier running,
+      LeiosClosurePuller.AcquisitionListener listener,
+      LeiosClosureSources.AttemptObserver attemptObserver,
+      java.util.function.Consumer<LeiosClosurePuller> pullerReady,
+      Tuning tuning,
+      OfferGraph offerGraph,
+      LeiosVoteTrace.Hop voteHop) {
+    follow(
+        host,
+        port,
+        magic,
+        sources,
+        store,
+        running,
+        listener,
+        attemptObserver,
+        pullerReady,
+        tuning,
+        offerGraph,
+        voteHop,
+        WireGeneration.W36,
+        null);
+  }
+
+  /**
+   * As {@link #follow(String, int, long, LeiosClosureSources, LeiosRelayStore, BooleanSupplier,
+   * LeiosClosurePuller.AcquisitionListener, LeiosClosureSources.AttemptObserver,
+   * java.util.function.Consumer, OfferGraph)}, speaking {@code wire}. Under {@link
+   * WireGeneration#W36} {@code maxEbTxsSizeAt} is not read and the fetch bytes stay on the W36
+   * table. Under a later generation it is {@code maxEndorserBlockTxsSize} at the EB's slot; a null
+   * bound fetches no EB body.
+   */
+  public static void follow(
+      String host,
+      int port,
+      long magic,
+      LeiosClosureSources sources,
+      LeiosRelayStore store,
+      BooleanSupplier running,
+      LeiosClosurePuller.AcquisitionListener listener,
+      LeiosClosureSources.AttemptObserver attemptObserver,
+      java.util.function.Consumer<LeiosClosurePuller> pullerReady,
+      OfferGraph offerGraph,
+      WireGeneration wire,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt) {
+    follow(
+        host,
+        port,
+        magic,
+        sources,
+        store,
+        running,
+        listener,
+        attemptObserver,
+        pullerReady,
+        Tuning.production(),
+        offerGraph,
+        productionVoteHop(),
+        java.util.Objects.requireNonNull(wire, "wire"),
+        maxEbTxsSizeAt);
+  }
+
   /**
    * The implementation: explicit {@link Tuning}, {@link OfferGraph} AND {@link LeiosVoteTrace.Hop}.
    *
@@ -457,7 +557,9 @@ public final class LeiosEbFollower {
       java.util.function.Consumer<LeiosClosurePuller> pullerReady,
       Tuning tuning,
       OfferGraph offerGraph,
-      LeiosVoteTrace.Hop voteHop) {
+      LeiosVoteTrace.Hop voteHop,
+      WireGeneration wire,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt) {
     // 2026-07-17 RCA: closure pulls for bare BlockOffers are ISOLATED from this standing
     // connection — the puller dials on short-lived throwaway connections (defer-then-pull, then
     // the front-loaded ladder; see LeiosClosurePuller). Constructed OUTSIDE the reconnect loop so
@@ -468,7 +570,14 @@ public final class LeiosEbFollower {
         sources.rotatingDialer(
             (source, point, replyTimeoutNanos) ->
                 fetchClosureOutcome(
-                    source.host(), source.port(), source.magic(), point, store, replyTimeoutNanos),
+                    source.host(),
+                    source.port(),
+                    source.magic(),
+                    point,
+                    store,
+                    replyTimeoutNanos,
+                    connection -> {},
+                    wire),
             attemptObserver);
     // In-window rungs RACE (2026-09-03): the vote window fits only three rungs, so asking one
     // source per rung asked 3 of 12 and lost 12.3% of votable RBs to a fully-exhausted ladder.
@@ -487,7 +596,8 @@ public final class LeiosEbFollower {
                         point,
                         store,
                         replyTimeoutNanos,
-                        connection),
+                        connection,
+                        wire),
                 attemptObserver,
                 raceWidth,
                 // Offer terms lead the wave when the book is armed; null/empty = today's wave.
@@ -528,7 +638,9 @@ public final class LeiosEbFollower {
                         source.magic(),
                         point,
                         store,
-                        replyTimeoutNanos)
+                        replyTimeoutNanos,
+                        connection -> {},
+                        wire)
                     .held());
         // A closure offer becomes an immediate dial at the peer that volunteered it. The listener
         // is set HERE, on the one thread that owns a puller, so an intake link that starts earlier
@@ -607,7 +719,8 @@ public final class LeiosEbFollower {
             // started — nothing beyond the handshake bit above differs from today.
             UpstreamServe serve =
                 tuning.serveUpstream()
-                    ? UpstreamServe.start(mux, store, dial.host() + ":" + dial.port(), running)
+                    ? UpstreamServe.start(
+                        mux, store, dial.host() + ":" + dial.port(), running, wire)
                     : null;
             try {
               MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
@@ -650,16 +763,44 @@ public final class LeiosEbFollower {
               // followInto returns after a Done or the batch cap; loop it so a long-lived follow
               // keeps draining the EB layer into the store.
               while (running.getAsBoolean()) {
-                followInto(
-                    notify,
-                    fetch,
-                    store,
-                    NOTIFICATIONS_PER_BATCH,
-                    TARGETED_REPLY_TIMEOUT_NANOS,
-                    puller,
-                    activity,
-                    offerGraph.voteGate(),
-                    connectionHop);
+                if (!wire.atLeast(WireGeneration.W41)) {
+                  followInto(
+                      notify,
+                      fetch,
+                      store,
+                      NOTIFICATIONS_PER_BATCH,
+                      TARGETED_REPLY_TIMEOUT_NANOS,
+                      puller,
+                      activity,
+                      offerGraph.voteGate(),
+                      connectionHop);
+                } else if (maxEbTxsSizeAt == null) {
+                  followInto(
+                      notify,
+                      fetch,
+                      store,
+                      NOTIFICATIONS_PER_BATCH,
+                      TARGETED_REPLY_TIMEOUT_NANOS,
+                      puller,
+                      activity,
+                      offerGraph.voteGate(),
+                      connectionHop,
+                      wire);
+                } else {
+                  followInto(
+                      notify,
+                      fetch,
+                      store,
+                      NOTIFICATIONS_PER_BATCH,
+                      TARGETED_REPLY_TIMEOUT_NANOS,
+                      puller,
+                      activity,
+                      offerGraph.voteGate(),
+                      connectionHop,
+                      wire,
+                      new LeiosOfferDiscipline.Receiver(LeiosOfferDiscipline.ORIGIN),
+                      maxEbTxsSizeAt);
+                }
               }
             } finally {
               // The servers die with the connection: interrupt (task #26 — a notify server
@@ -732,8 +873,10 @@ public final class LeiosEbFollower {
       long reconnectBackoffMillis,
       boolean rotateStanding,
       boolean serveUpstream) {
-    /** Pre-existing 3-arg shape: {@code serveUpstream=false} — every call site from before this
-     * flag existed keeps compiling, unchanged, against the pre-serve default. */
+    /**
+     * Pre-existing 3-arg shape: {@code serveUpstream=false} — every call site from before this flag
+     * existed keeps compiling, unchanged, against the pre-serve default.
+     */
     Tuning(long notifyInactivityMillis, long reconnectBackoffMillis, boolean rotateStanding) {
       this(notifyInactivityMillis, reconnectBackoffMillis, rotateStanding, false);
     }
@@ -750,9 +893,9 @@ public final class LeiosEbFollower {
   /**
    * Per-connection standing-notify health: {@code lastNanos} is the existing watchdog heartbeat
    * (touched once per drained notification); {@code seen} flips true on this connection's FIRST
-   * notification, ever — the "never rotate off a healthy peer" guard reads it after the
-   * connection ends; {@code halfQuiet} is set by the watchdog just before it closes the mux, the
-   * only signal that distinguishes "the watchdog fired" from an ordinary remote reset.
+   * notification, ever — the "never rotate off a healthy peer" guard reads it after the connection
+   * ends; {@code halfQuiet} is set by the watchdog just before it closes the mux, the only signal
+   * that distinguishes "the watchdog fired" from an ordinary remote reset.
    */
   static final class NotifyActivity {
     final java.util.concurrent.atomic.AtomicLong lastNanos =
@@ -771,15 +914,15 @@ public final class LeiosEbFollower {
   /**
    * The upstream-serve half of one dedicated-EB connection (see {@link #SERVE_UPSTREAM_PROPERTY}):
    * bean's own {@link DemoLeiosNotifyServer} (mux 18) and {@link DemoLeiosFetchServer} (mux 19)
-   * responders, started on the SAME mux the standing consumption already uses, so a peer that
-   * pulls from a duplex-advertising dialer gets our votes/EBs back over this one connection.
-   * Registering a responder channel costs nothing on the wire (a local map insert, {@code
-   * Mux.channelFor}); with the flag off, this class is never constructed at all.
+   * responders, started on the SAME mux the standing consumption already uses, so a peer that pulls
+   * from a duplex-advertising dialer gets our votes/EBs back over this one connection. Registering
+   * a responder channel costs nothing on the wire (a local map insert, {@code Mux.channelFor});
+   * with the flag off, this class is never constructed at all.
    *
    * <p>{@link #close()} is the load-bearing half, not decoration: a {@link DemoLeiosNotifyServer}
    * parked past its first {@code RequestNext} is waiting in {@code Source.next()} — its
-   * subscription's log cursor, OFF the mux entirely — so {@code mux.close()} alone does NOT wake
-   * it (mirrors task #26 in {@code RelayServer}). Left unclosed, that subscription would pin the
+   * subscription's log cursor, OFF the mux entirely — so {@code mux.close()} alone does NOT wake it
+   * (mirrors task #26 in {@code RelayServer}). Left unclosed, that subscription would pin the
    * {@link LeiosRelayStore} notification log's GC frontier forever, and the dedicated link
    * reconnects routinely (every ~125 s during a half-quiet episode) — one leaked subscription per
    * reconnect is unbounded heap. {@code close()} therefore always interrupts BOTH server threads
@@ -807,7 +950,17 @@ public final class LeiosEbFollower {
      */
     static UpstreamServe start(
         Mux mux, LeiosRelayStore store, String peerLabel, BooleanSupplier running) {
-      DemoLeiosNotifyServer.Source source = store.notificationSource();
+      return start(mux, store, peerLabel, running, WireGeneration.W36);
+    }
+
+    /** As above, speaking {@code wire}'s LeiosNotify and LeiosFetch. */
+    static UpstreamServe start(
+        Mux mux,
+        LeiosRelayStore store,
+        String peerLabel,
+        BooleanSupplier running,
+        WireGeneration wire) {
+      DemoLeiosNotifyServer.Source source = store.notificationSource(wire);
       Thread notify =
           Thread.ofVirtual()
               .name("leios-eb-serve-notify")
@@ -819,7 +972,8 @@ public final class LeiosEbFollower {
                               mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
                               source,
                               peerLabel,
-                              ProtocolViolationLog.shared())
+                              ProtocolViolationLog.shared(),
+                              wire)
                           .serve(running));
       Thread fetch =
           Thread.ofVirtual()
@@ -832,7 +986,8 @@ public final class LeiosEbFollower {
                               mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
                               store,
                               peerLabel,
-                              ProtocolViolationLog.shared())
+                              ProtocolViolationLog.shared(),
+                              wire)
                           .serve(running));
       return new UpstreamServe(notify, fetch);
     }
@@ -870,10 +1025,9 @@ public final class LeiosEbFollower {
 
   /**
    * The standing-connection rotation decision (see {@link #NOTIFY_ROTATE_PROPERTY}): rotate the
-   * ring forward iff rotation is armed AND the connection either went half-quiet or never
-   * delivered a single notification. A connection that served at least one notification and then
-   * ended some other way (an ordinary remote reset) is re-dialed as-is — never rotate off a
-   * healthy peer.
+   * ring forward iff rotation is armed AND the connection either went half-quiet or never delivered
+   * a single notification. A connection that served at least one notification and then ended some
+   * other way (an ordinary remote reset) is re-dialed as-is — never rotate off a healthy peer.
    */
   static boolean shouldRotate(boolean rotateEnabled, boolean halfQuiet, boolean sawNotification) {
     return rotateEnabled && (halfQuiet || !sawNotification);
@@ -887,8 +1041,8 @@ public final class LeiosEbFollower {
   /**
    * The testable form: a missing value, a non-numeric value, or a negative value all keep {@link
    * LeiosClosurePuller#DEFER_MILLIS} — this feeds the production puller's construction, so a typo
-   * in an operator flag must cost the override, never the node. Zero IS a legitimate override
-   * (skip the defer entirely, matching {@link LeiosClosurePuller#escalate}'s own no-defer path).
+   * in an operator flag must cost the override, never the node. Zero IS a legitimate override (skip
+   * the defer entirely, matching {@link LeiosClosurePuller#escalate}'s own no-defer path).
    */
   static long resolveDeferMillis(String propertyValue) {
     if (propertyValue != null) {
@@ -934,10 +1088,10 @@ public final class LeiosEbFollower {
   }
 
   /**
-   * The testable form: each comma-separated entry is parsed independently — a malformed or
-   * negative entry is SKIPPED (mirrors {@code LeiosClosureSourceResolver#parse}'s per-item
-   * leniency), so one typo costs one rung, never the override or the node. A missing property, or
-   * a value with no valid entries at all, keeps {@link LeiosClosurePuller#RUNG_OFFSETS_MILLIS}.
+   * The testable form: each comma-separated entry is parsed independently — a malformed or negative
+   * entry is SKIPPED (mirrors {@code LeiosClosureSourceResolver#parse}'s per-item leniency), so one
+   * typo costs one rung, never the override or the node. A missing property, or a value with no
+   * valid entries at all, keeps {@link LeiosClosurePuller#RUNG_OFFSETS_MILLIS}.
    */
   static long[] resolveRungOffsetsMillis(String propertyValue) {
     if (propertyValue == null) {
@@ -1040,6 +1194,20 @@ public final class LeiosEbFollower {
       LeiosRelayStore store,
       long replyTimeoutNanos,
       java.util.function.Consumer<AutoCloseable> connection) {
+    return fetchClosureOutcome(
+        host, port, magic, point, store, replyTimeoutNanos, connection, WireGeneration.W36);
+  }
+
+  /** As above, speaking {@code wire}'s LeiosFetch table. */
+  static ClosureFetchOutcome fetchClosureOutcome(
+      String host,
+      int port,
+      long magic,
+      DemoPoint point,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      java.util.function.Consumer<AutoCloseable> connection,
+      WireGeneration wire) {
     if (store.hasTxs(point)) {
       return ClosureFetchOutcome.ALREADY_HELD; // already complete — never re-fetch
     }
@@ -1066,7 +1234,9 @@ public final class LeiosEbFollower {
       }
       MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
       DemoLeiosFetch.Block eb =
-          store.block(point).orElseGet(() -> fetchBlockOrNull(fetch, point, replyTimeoutNanos));
+          store
+              .block(point)
+              .orElseGet(() -> fetchBlockOrNull(fetch, point, replyTimeoutNanos, wire));
       if (eb == null) {
         // #126 skip semantics: a peer missing the body sends NOTHING — indistinguishable on the
         // wire from an unresponsive peer, so the outcome says both.
@@ -1107,7 +1277,7 @@ public final class LeiosEbFollower {
       if (store.block(point).isEmpty()) {
         store.putEb(point, eb);
       }
-      pullClosure(fetch, point, eb, store, replyTimeoutNanos);
+      pullClosure(fetch, point, eb, store, replyTimeoutNanos, NO_PULL_BUDGET_NANOS, wire);
       return store.hasTxs(point)
           ? ClosureFetchOutcome.SERVED
           : ClosureFetchOutcome.CLOSURE_INCOMPLETE;
@@ -1322,17 +1492,33 @@ public final class LeiosEbFollower {
    */
   private static DemoLeiosFetch.Block fetchBlockOrNull(
       MuxChannel fetch, DemoPoint point, long replyTimeoutNanos) {
+    return fetchBlockOrNull(fetch, point, replyTimeoutNanos, WireGeneration.W36);
+  }
+
+  private static DemoLeiosFetch.Block fetchBlockOrNull(
+      MuxChannel fetch, DemoPoint point, long replyTimeoutNanos, WireGeneration wire) {
     byte[] reply;
     try {
-      fetch.send(new DemoLeiosFetch.BlockRequest(point).encode());
+      fetch.send(new DemoLeiosFetch.BlockRequest(point).encode(wire));
       reply = fetch.receiveItem(replyTimeoutNanos);
     } catch (RuntimeException e) {
       return null;
     }
-    return checkBody(point, () -> fetchReplyDecoder.apply(reply))
+    return checkBody(point, () -> decodeFetchReply(reply, wire))
             instanceof DemoLeiosFetch.Block block
         ? block
         : null;
+  }
+
+  /**
+   * W36 keeps the {@link #useFetchReplyDecoderForTest} seam. A later generation decodes on its own
+   * table, so a test decoder installed for the W36 body check cannot rewrite a W42 reply.
+   */
+  private static DemoLeiosFetch decodeFetchReply(byte[] reply, WireGeneration wire) {
+    if (wire == WireGeneration.W36) {
+      return fetchReplyDecoder.apply(reply);
+    }
+    return DemoLeiosFetch.decode(reply, wire);
   }
 
   /**
@@ -1343,6 +1529,50 @@ public final class LeiosEbFollower {
   public static Stats followInto(
       MuxChannel notify, MuxChannel fetch, LeiosRelayStore store, int maxNotifications) {
     return followInto(notify, fetch, store, maxNotifications, TARGETED_REPLY_TIMEOUT_NANOS);
+  }
+
+  /**
+   * As {@link #followInto(MuxChannel, MuxChannel, LeiosRelayStore, int)}, speaking {@code wire}.
+   * {@link WireGeneration#W36} is that method. A later generation holds offers to the offer
+   * discipline and, when {@code maxEbTxsSizeAt} is null, fetches no EB body.
+   */
+  public static Stats followInto(
+      MuxChannel notify,
+      MuxChannel fetch,
+      LeiosRelayStore store,
+      int maxNotifications,
+      WireGeneration wire,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt) {
+    java.util.Objects.requireNonNull(wire, "wire");
+    if (!wire.atLeast(WireGeneration.W41)) {
+      return followInto(notify, fetch, store, maxNotifications);
+    }
+    if (maxEbTxsSizeAt == null) {
+      return followInto(
+          notify,
+          fetch,
+          store,
+          maxNotifications,
+          TARGETED_REPLY_TIMEOUT_NANOS,
+          null,
+          null,
+          LeiosVoteDedupGate.DISABLED,
+          LeiosVoteTrace.Hop.OFF,
+          wire);
+    }
+    return followInto(
+        notify,
+        fetch,
+        store,
+        maxNotifications,
+        TARGETED_REPLY_TIMEOUT_NANOS,
+        null,
+        null,
+        LeiosVoteDedupGate.DISABLED,
+        LeiosVoteTrace.Hop.OFF,
+        wire,
+        new LeiosOfferDiscipline.Receiver(LeiosOfferDiscipline.ORIGIN),
+        maxEbTxsSizeAt);
   }
 
   /**
@@ -1462,9 +1692,9 @@ public final class LeiosEbFollower {
    * LeiosVoteTrace.Hop}).
    *
    * <p>This is the inbound counterpart of the {@code hop=serve} probe in {@link
-   * DemoLeiosNotifyServer}: joined on {@code (rb, seat)} the pair times a full round trip of one
-   * of our own votes over this route, which is the only propagation measurement available while
-   * the certifier that freezes the certificate runs on somebody else's machine. {@link
+   * DemoLeiosNotifyServer}: joined on {@code (rb, seat)} the pair times a full round trip of one of
+   * our own votes over this route, which is the only propagation measurement available while the
+   * certifier that freezes the certificate runs on somebody else's machine. {@link
    * LeiosVoteTrace.Hop#OFF} is the default of every other overload and emits nothing.
    */
   static Stats followInto(
@@ -1499,10 +1729,10 @@ public final class LeiosEbFollower {
    * {@code MsgQuit}, or a {@code MsgCanceled} before it, throws. {@code puller} is nullable here
    * (null ⇒ the legacy inline pull). Only the LeiosNotify half takes the generation: the LeiosFetch
    * requests on {@code fetch} stay on the W36 table until the follower's fetch path is threaded.
-   * The W41 offer rules see only this call; a caller that follows one connection over several
-   * calls passes that connection's {@link LeiosOfferDiscipline.Receiver} to the overload below.
-   * Under W41 no closure bound is known here, so no EB body is fetched ({@link
-   * #skipWithoutClosureBound}); the overload that takes {@code maxEbTxsSizeAt} fetches.
+   * The W41 offer rules see only this call; a caller that follows one connection over several calls
+   * passes that connection's {@link LeiosOfferDiscipline.Receiver} to the overload below. Under W41
+   * no closure bound is known here, so no EB body is fetched ({@link #skipWithoutClosureBound});
+   * the overload that takes {@code maxEbTxsSizeAt} fetches.
    */
   static Stats followInto(
       MuxChannel notify,
@@ -1648,11 +1878,12 @@ public final class LeiosEbFollower {
       }
       switch (LeiosNotifyConsumer.reply(item, wire, offers)) {
         case DemoLeiosNotify.BlockOffer offer -> {
-          if (wire == WireGeneration.W41 && maxEbTxsSizeAt == null) {
+          if (wire.atLeast(WireGeneration.W41) && maxEbTxsSizeAt == null) {
             skipWithoutClosureBound(offer.point());
             break;
           }
-          DemoLeiosFetch.Block eb = fetchBlockOrNull(fetch, offer.point(), bodyReplyTimeoutNanos);
+          DemoLeiosFetch.Block eb =
+              fetchBlockOrNull(fetch, offer.point(), bodyReplyTimeoutNanos, wire);
           if (eb == null) {
             LOG.log(
                 System.Logger.Level.WARNING,
@@ -1666,7 +1897,7 @@ public final class LeiosEbFollower {
               puller.ebOffered(offer.point());
             }
           } else if (Arrays.equals(ebHashOf(offer.point(), eb), offer.point().ebHash())) {
-            if (wire == WireGeneration.W41) {
+            if (wire.atLeast(WireGeneration.W41)) {
               checkW41Body(
                   offer.point(),
                   eb,
@@ -1688,7 +1919,15 @@ public final class LeiosEbFollower {
               // WP4 (legacy inline path — deep catch-up / loopback consumers without a dial
               // target): pull the FULL closure NOW — do not wait for a BlockTxsOffer that a w27+
               // peer sends only once its own closure completed (never, on a degraded net).
-              int pulled = pullClosure(fetch, offer.point(), eb, store, replyTimeoutNanos);
+              int pulled =
+                  pullClosure(
+                      fetch,
+                      offer.point(),
+                      eb,
+                      store,
+                      replyTimeoutNanos,
+                      NO_PULL_BUDGET_NANOS,
+                      wire);
               verifiedTxs += pulled;
               if (pulled > 0 && store.hasTxs(offer.point())) {
                 txBatches++;
@@ -1697,11 +1936,12 @@ public final class LeiosEbFollower {
           }
         }
         case DemoLeiosNotify.BlockTxsOffer txOffer -> {
-          if (wire == WireGeneration.W41 && maxEbTxsSizeAt == null) {
+          if (wire.atLeast(WireGeneration.W41) && maxEbTxsSizeAt == null) {
             skipWithoutClosureBound(txOffer.point());
             break;
           }
-          DemoLeiosFetch.Block eb = fetchBlockOrNull(fetch, txOffer.point(), bodyReplyTimeoutNanos);
+          DemoLeiosFetch.Block eb =
+              fetchBlockOrNull(fetch, txOffer.point(), bodyReplyTimeoutNanos, wire);
           if (eb == null) {
             LOG.log(
                 System.Logger.Level.WARNING,
@@ -1716,7 +1956,7 @@ public final class LeiosEbFollower {
             }
             break;
           }
-          if (wire == WireGeneration.W41
+          if (wire.atLeast(WireGeneration.W41)
               && Arrays.equals(ebHashOf(txOffer.point(), eb), txOffer.point().ebHash())) {
             // A closure offer states no size, so only the closure bound applies to this body.
             checkW41Body(
@@ -1760,7 +2000,8 @@ public final class LeiosEbFollower {
                     eb,
                     store,
                     replyTimeoutNanos,
-                    puller != null ? STANDING_OFFER_PULL_BUDGET_NANOS : NO_PULL_BUDGET_NANOS);
+                    puller != null ? STANDING_OFFER_PULL_BUDGET_NANOS : NO_PULL_BUDGET_NANOS,
+                    wire);
             verifiedTxs += pulled;
             if (pulled > 0 && store.hasTxs(txOffer.point())) {
               txBatches++;
@@ -1851,6 +2092,18 @@ public final class LeiosEbFollower {
       LeiosRelayStore store,
       long replyTimeoutNanos,
       long budgetNanos) {
+    return pullClosure(fetch, point, eb, store, replyTimeoutNanos, budgetNanos, WireGeneration.W36);
+  }
+
+  /** As above, speaking {@code wire}'s LeiosFetch table. */
+  static int pullClosure(
+      MuxChannel fetch,
+      DemoPoint point,
+      DemoLeiosFetch.Block eb,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      long budgetNanos,
+      WireGeneration wire) {
     int n = eb.references().size();
     if (n == 0 || store.hasTxs(point)) {
       return 0; // nothing to pull, or the closure is already complete — never re-request
@@ -1906,7 +2159,7 @@ public final class LeiosEbFollower {
         long batchStartNanos = System.nanoTime();
         fetch.send(
             new DemoLeiosFetch.BlockTxsRequest(point, DemoLeiosFetch.selectIndices(batch))
-                .encode());
+                .encode(wire));
         byte[] replyItem;
         try {
           // WP15: BOUNDED — a w27+ responder sends NO reply for a closure it does not hold (#126
@@ -1916,7 +2169,14 @@ public final class LeiosEbFollower {
         } catch (com.zw3rk.bean.network.mux.MuxException timedOutOrClosed) {
           timedOut = true;
           logCloseShape(
-              fetch, point, n, batch.size(), batchBytes, batchSeq, verified, batchStartNanos,
+              fetch,
+              point,
+              n,
+              batch.size(),
+              batchBytes,
+              batchSeq,
+              verified,
+              batchStartNanos,
               timedOutOrClosed);
           LOG.log(
               System.Logger.Level.WARNING,
@@ -1929,7 +2189,7 @@ public final class LeiosEbFollower {
           return verified; // incomplete — nothing deposited; the loop moves on (never a wedge)
         }
         // WS81: decoding and hashing the reply is the check of the peer's bodies (checkBody).
-        if (!(checkBody(point, () -> fetchReplyDecoder.apply(replyItem))
+        if (!(checkBody(point, () -> decodeFetchReply(replyItem, wire))
             instanceof DemoLeiosFetch.BlockTxs reply)) {
           return verified; // the peer broke the protocol shape — bail out, never wedge
         }
@@ -1971,11 +2231,11 @@ public final class LeiosEbFollower {
    * #STANDING_OFFER_PULL_BUDGET_NANOS} (the two are told apart by which WARNING the pull logged).
    *
    * <p><b>Why this exists.</b> {@code CLOSURE_INCOMPLETE} conflates a peer that answered SHORT with
-   * a peer that went SILENT, and the two want opposite fixes. The vote window is 4s wide
-   * ({@code [announce+3, +7]}) while {@link #TARGETED_REPLY_TIMEOUT_NANOS} is 10s, so a single
-   * silent peer costs more than the whole window; a short reply may still finish inside it, since
-   * the retry re-requests only what is still missing. Measured 2026-09-05: 36% of fetch outcomes
-   * were CLOSURE_INCOMPLETE, cause unknown — this is what tells them apart.
+   * a peer that went SILENT, and the two want opposite fixes. The vote window is 4s wide ({@code
+   * [announce+3, +7]}) while {@link #TARGETED_REPLY_TIMEOUT_NANOS} is 10s, so a single silent peer
+   * costs more than the whole window; a short reply may still finish inside it, since the retry
+   * re-requests only what is still missing. Measured 2026-09-05: 36% of fetch outcomes were
+   * CLOSURE_INCOMPLETE, cause unknown — this is what tells them apart.
    *
    * <p>Off by default behind {@code -Dcardano.bean.leios.pull.profile}.
    */
@@ -2021,8 +2281,8 @@ public final class LeiosEbFollower {
    * <ul>
    *   <li>a per-request <b>index-count or byte</b> limit we exceed → the close correlates with
    *       {@code idx} / {@code bytes}, and succeeds below some threshold;
-   *   <li>a <b>protocol shape</b> the responder refuses outright → the close is independent of
-   *       size and hits {@code seq=1} every time;
+   *   <li>a <b>protocol shape</b> the responder refuses outright → the close is independent of size
+   *       and hits {@code seq=1} every time;
    *   <li>a <b>concurrency</b> cap → the close correlates with the peer, not the request, and
    *       clusters when sibling rungs hold the same {@code peer}.
    * </ul>
@@ -2074,8 +2334,7 @@ public final class LeiosEbFollower {
   }
 
   /** {@code -Dcardano.bean.leios.pull.profile}: one 🔬 pull line per closure fetch. */
-  private static final boolean PULL_PROFILE =
-      Boolean.getBoolean("cardano.bean.leios.pull.profile");
+  private static final boolean PULL_PROFILE = Boolean.getBoolean("cardano.bean.leios.pull.profile");
 
   /**
    * Split {@code indices} (ascending) into request batches whose referenced tx bytes stay under

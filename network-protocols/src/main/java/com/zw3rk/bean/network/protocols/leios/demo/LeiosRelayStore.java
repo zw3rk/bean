@@ -1077,6 +1077,11 @@ public final class LeiosRelayStore implements LeiosServable {
       }
 
       @Override
+      public DemoLeiosNotifyServer.Source notificationSource(WireGeneration wire) {
+        return new VotesOnlySource(self.notificationSource(wire));
+      }
+
+      @Override
       public Optional<DemoLeiosFetch.Block> block(DemoPoint point) {
         return Optional.empty();
       }

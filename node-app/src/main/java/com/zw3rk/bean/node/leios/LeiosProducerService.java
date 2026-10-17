@@ -2076,6 +2076,14 @@ public final class LeiosProducerService {
   }
 
   /**
+   * The generation {@link #setDemoWireGeneration} last installed. {@link WireGeneration#W36} until
+   * then.
+   */
+  public WireGeneration demoWireGeneration() {
+    return demoWire;
+  }
+
+  /**
    * rc-2026w41: publish the announcing header of a block this node just forged into the demo store,
    * so every W41 subscriber is sent the announcement, then the offers of this EB, which {@link
    * #prepareOverflow} deposited before the header existed. Upstream's forge does the same in that
@@ -2094,7 +2102,7 @@ public final class LeiosProducerService {
    */
   public boolean announceForgedBlock(byte[] rawBlock) {
     LeiosRelayStore ds = this.demoStore;
-    if (ds == null || demoWire != WireGeneration.W41) {
+    if (ds == null || !demoWire.atLeast(WireGeneration.W41)) {
       return false;
     }
     try {

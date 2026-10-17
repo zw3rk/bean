@@ -365,7 +365,7 @@ public sealed interface DemoLeiosFetch {
             case BlockTxs ignored -> 3;
             case Done ignored -> 9;
           };
-      case W41 ->
+      case W41, W42 ->
           switch (m) {
             case Done ignored -> 0;
             case BlockRequest ignored -> 1;
@@ -401,7 +401,7 @@ public sealed interface DemoLeiosFetch {
     DemoLeiosFetch message =
         switch (wire) {
           case W36 -> decodeW36(r);
-          case W41 -> decodeW41(r);
+          case W41, W42 -> decodeW41(r);
         };
     requireMessageBytes(message, r.position() - start, wire);
     return message;

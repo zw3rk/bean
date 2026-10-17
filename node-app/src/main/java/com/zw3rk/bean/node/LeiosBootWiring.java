@@ -35,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.forge.PoolKeys;
@@ -199,6 +200,37 @@ final class LeiosBootWiring {
    * notify-only ring intakes and the inbound serve. Extracted verbatim from {@link
    * FullNodeMain#run}.
    */
+  /**
+   * The one {@link LeiosPrototype} → {@link WireGeneration} mapping. {@link LeiosPrototype#NONE}
+   * and {@link LeiosPrototype#W36} speak {@link WireGeneration#W36}. {@link LeiosPrototype#W42}
+   * speaks {@link WireGeneration#W42}, which shares the rc-2026w41 tag tables until a later batch
+   * splits {@code MsgLeiosBlockTxs}. The protocols package does not read {@link LeiosPrototype}.
+   */
+  static WireGeneration wireOf(LeiosPrototype prototype) {
+    if (prototype != null && prototype.atLeast(LeiosPrototype.W42)) {
+      return WireGeneration.W42;
+    }
+    return WireGeneration.W36;
+  }
+
+  /**
+   * {@code maxEndorserBlockTxsSize} at {@code slot}'s epoch when {@code wire} is past W36,
+   * otherwise {@code null}. A null bound is what a W36 follower already passed. A later generation
+   * with a null bound fetches no EB body.
+   */
+  static java.util.function.LongUnaryOperator maxEbTxBytesAt(
+      WireGeneration wire,
+      java.util.function.LongFunction<LeiosParams> paramsForEpoch,
+      com.zw3rk.bean.consensus.runtime.EpochSchedule epochs) {
+    if (wire == null
+        || !wire.atLeast(WireGeneration.W41)
+        || paramsForEpoch == null
+        || epochs == null) {
+      return null;
+    }
+    return slot -> paramsForEpoch.apply(epochs.epochOf(slot)).sizeEbTx();
+  }
+
   static void startDemoLeiosWire(
       LeiosRelayStore demoLeiosStore,
       LeiosProducerService leiosProducer,
@@ -208,11 +240,15 @@ final class LeiosBootWiring {
       NetworkTarget target,
       RelayServer relay,
       int listenPort,
-      AtomicBoolean running) {
+      AtomicBoolean running,
+      WireGeneration wire,
+      java.util.function.LongUnaryOperator maxEbTxBytesAt) {
     if (demoLeiosStore != null) {
+      java.util.Objects.requireNonNull(wire, "wire");
       LOG.log(
           System.Logger.Level.INFO,
-          "🌿 --leios-wire demo: diffusing forged EBs over the demo wire (mux 18/19)");
+          "🌿 --leios-wire demo: diffusing forged EBs over the demo wire (mux 18/19), generation "
+              + wire);
       // ANNOUNCEMENT-TRIGGERED ACQUISITION (the no-offer hole fix): the dedicated EB-fetch
       // thread owns its LeiosClosurePuller for its whole lifetime and never returns it — so a
       // handle is captured here, published once the follow loop constructs it (pullerReady),
@@ -260,6 +296,7 @@ final class LeiosBootWiring {
         closureFetchJournal.setOfferProvenance(offerBook::hasOffered);
       }
       if (leiosProducer != null) {
+        leiosProducer.setDemoWireGeneration(wire);
         leiosProducer.setOfferBook(offerBook); // status-line gauge; null ⇒ fragment omitted
         leiosProducer.setVoteDedupGate(voteDedupGate); // ditto: DISABLED renders seen=0 dropped=0
         leiosProducer.setAnnouncedClosureAcquirer(
@@ -310,7 +347,9 @@ final class LeiosBootWiring {
                       // OFF unless -Dcardano.bean.leios.offer.intake=true (book null, gate
                       // DISABLED) — byte-identical to the pre-offer-graph follow.
                       new com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
-                          .OfferGraph(offerBook, voteDedupGate)));
+                          .OfferGraph(offerBook, voteDedupGate),
+                      wire,
+                      maxEbTxBytesAt));
       LOG.log(
           System.Logger.Level.INFO,
           "🌿 --leios-wire demo: fetching the EB layer on a dedicated connection to "
@@ -339,7 +378,12 @@ final class LeiosBootWiring {
               .start(
                   () ->
                       com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferIntake.run(
-                          intakeSource, demoLeiosStore, offerBook, voteDedupGate, running::get));
+                          intakeSource,
+                          demoLeiosStore,
+                          offerBook,
+                          voteDedupGate,
+                          running::get,
+                          wire));
           intakes++;
         }
         LOG.log(
@@ -364,7 +408,7 @@ final class LeiosBootWiring {
       // follow only loopback-serves, so without this the network can't fetch our EBs. leiosStore
       // is volatile (read live per connection), so attaching it after relay.start() is safe.
       if (relay != null) {
-        relay.leiosRelay(demoLeiosStore);
+        relay.leiosRelay(demoLeiosStore, wire);
         LOG.log(
             System.Logger.Level.INFO,
             "🌿 --leios-wire demo: serving the EB layer to inbound peers on :" + listenPort);

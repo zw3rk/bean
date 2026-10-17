@@ -81,7 +81,7 @@ public final class LeiosNotifyConsumer {
   public static DemoLeiosNotify reply(byte[] item, WireGeneration wire) {
     return switch (wire) {
       case W36 -> DemoLeiosNotify.decode(item);
-      case W41 -> busyReply(DemoLeiosNotify.decode(item, WireGeneration.W41), false);
+      case W41, W42 -> busyReply(DemoLeiosNotify.decode(item, wire), false);
     };
   }
 
@@ -96,7 +96,7 @@ public final class LeiosNotifyConsumer {
   public static DemoLeiosNotify reply(
       byte[] item, WireGeneration wire, LeiosOfferDiscipline.Receiver offers) {
     DemoLeiosNotify message = reply(item, wire);
-    return wire == WireGeneration.W41 ? offers.accept(message) : message;
+    return wire.atLeast(WireGeneration.W41) ? offers.accept(message) : message;
   }
 
   /** {@link #quit(MuxChannel, WireGeneration, int)} with no request outstanding. */
@@ -122,15 +122,14 @@ public final class LeiosNotifyConsumer {
     if (outstanding < 0) {
       throw new IllegalArgumentException("outstanding requests: " + outstanding);
     }
-    if (wire != WireGeneration.W41) {
+    if (!wire.atLeast(WireGeneration.W41)) {
       return;
     }
-    notify.send(new DemoLeiosNotify.Quit().encode(WireGeneration.W41));
+    notify.send(new DemoLeiosNotify.Quit().encode(wire));
     for (int i = 0; i < outstanding; i++) {
-      busyReply(DemoLeiosNotify.decode(notify.receiveItem(), WireGeneration.W41), true);
+      busyReply(DemoLeiosNotify.decode(notify.receiveItem(), wire), true);
     }
-    DemoLeiosNotify last =
-        DemoLeiosNotify.decode(notify.receiveItem(doneTimeoutNanos), WireGeneration.W41);
+    DemoLeiosNotify last = DemoLeiosNotify.decode(notify.receiveItem(doneTimeoutNanos), wire);
     if (!(last instanceof DemoLeiosNotify.Done)) {
       throw new ProtocolException(
           "LeiosNotify: expected MsgDone after our MsgQuit, received " + last);
