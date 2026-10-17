@@ -222,7 +222,7 @@ public final class CborPragmaReport {
       b.append("    {\"sample\": ").append(quote(d.sampleId()));
       b.append(", \"rule\": ").append(quote(d.rule()));
       boolean refused = refusal(d);
-      b.append(", \"class\": ").append(quote(refused ? REFUSED_CLASS : d.label()));
+      b.append(", \"class\": ").append(quote(refused ? refusedClass(d) : d.label()));
       b.append(", \"reason\": ").append(quote(refused ? refusalReason(d, result) : d.reason()));
       b.append('}');
     }
@@ -231,33 +231,62 @@ public final class CborPragmaReport {
     return b.toString();
   }
 
-  /** The {@code failures[].class} of a sample bean decoded but its re-encoder refused to write. */
+  /**
+   * The rule whose refusals are known: the typed {@code Cert} of the NDC certificate re-encoder
+   * cannot carry the anchor of tags 15 and 18 (nor a pool registration), and refuses those arms.
+   */
+  private static final String CERTIFICATE_RULE = "certificate";
+
+  /**
+   * The {@code failures[].class} of a {@code certificate} sample bean decoded but its typed
+   * re-encoder refused to write: the cause is known (the typed {@code Cert} drops part of it).
+   */
   public static final String REFUSED_CLASS =
       "re-encoding refused: the typed object cannot carry the sample";
 
   /**
+   * The {@code failures[].class} of any other rule's refused sample: all the harness saw is that
+   * the test-scope re-encoder returned no bytes, so the report says that and no more.
+   */
+  public static final String REFUSED_NO_BYTES_CLASS =
+      "re-encoding refused: the test-scope re-encoder wrote no bytes";
+
+  /**
    * True for a valid sample bean's decoder accepted and whose test-scope re-encoder refused to
-   * write (it returned no bytes, because the typed object has no field for part of the sample). The
-   * harness books it as {@code REENCODE_UNNORMALISABLE} with the empty re-encoding ({@code "bean
-   * wrote "} and nothing after it), which reads as a malformed re-encoding unless said otherwise.
+   * write (it returned no bytes). The harness books it as {@code REENCODE_UNNORMALISABLE} with the
+   * empty re-encoding ({@code "bean wrote "} and nothing after it), which reads as a malformed
+   * re-encoding unless said otherwise. That the typed object cannot carry the sample is known only
+   * for {@link #CERTIFICATE_RULE}; for any other rule the cause is not recorded.
    */
   private static boolean refusal(Divergence d) {
     return "REENCODE_UNNORMALISABLE".equals(d.note()) && d.reason().endsWith("\nbean wrote ");
   }
 
+  private static String refusedClass(Divergence d) {
+    return CERTIFICATE_RULE.equals(d.rule()) ? REFUSED_CLASS : REFUSED_NO_BYTES_CLASS;
+  }
+
   /**
-   * The reason of a refused sample: bean decoded it, the typed object cannot carry all of it, so it
-   * is not re-encoded and does not score. The rule's re-encoding basis says what the typed object
-   * drops (for {@code certificate}, the anchor of tags 15 and 18).
+   * The reason of a refused sample. {@code certificate}: bean decoded it, the typed object cannot
+   * carry all of it (the rule's re-encoding basis says what it drops: the anchor of tags 15 and 18,
+   * a pool registration), so it is not re-encoded and does not score. Any other rule: the
+   * re-encoder wrote no bytes and the cause is not known to the report.
    */
   private static String refusalReason(Divergence d, EraResult result) {
     RuleResult r = result.rules().get(d.rule());
     String basis = r == null || r.mapping().reason() == null ? "" : r.mapping().reason();
-    return "bean's decoder accepted this sample, but its typed object cannot carry all of it, so"
-               + " the test-scope re-encoder refused to write it: the sample is not re-encoded and"
-               + " does not score (the normaliser's \"truncated item\" is only the empty"
-               + " re-encoding). Rule basis: "
-        + basis;
+    String effect =
+        " the sample is not re-encoded and does not score (the normaliser's \"truncated item\" is"
+            + " only the empty re-encoding). Rule basis: "
+            + basis;
+    if (CERTIFICATE_RULE.equals(d.rule())) {
+      return "bean's decoder accepted this sample, but its typed object cannot carry all of it, so"
+          + " the test-scope re-encoder refused to write it:"
+          + effect;
+    }
+    return "bean's decoder accepted this sample, but the test-scope re-encoder returned no bytes"
+        + " for it (the cause of the refusal is not recorded for this rule):"
+        + effect;
   }
 
   /** Write {@code <reportDir>/cbor-decoding.json}; returns the file. */
