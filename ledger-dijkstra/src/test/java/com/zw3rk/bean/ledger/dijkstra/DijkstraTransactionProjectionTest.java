@@ -86,7 +86,8 @@ final class DijkstraTransactionProjectionTest {
         DijkstraTransactionProjection.fromBody(body, true);
 
     Transaction expected = decoded.body().conway();
-    assertArrayEquals(expected.txId(), view.txId(), "txid matches the Conway-shared decode");
+    assertArrayEquals(
+        decoded.body().txId(), view.txId(), "txid is Blake2b-256 of the raw Dijkstra body");
     assertEquals(
         expected.inputs().size(), view.inputs().size(), "same input count as the typed decoder");
     assertEquals(

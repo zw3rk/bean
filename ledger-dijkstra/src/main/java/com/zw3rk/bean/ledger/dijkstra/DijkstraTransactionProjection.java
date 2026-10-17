@@ -90,7 +90,8 @@ public final class DijkstraTransactionProjection {
    */
   public static TransactionView fromBody(byte[] bodyCbor, boolean phase2Valid) {
     byte[] body = Objects.requireNonNull(bodyCbor, "bodyCbor").clone();
-    Transaction transaction = DijkstraTx.decodeBody(body).conway();
+    DijkstraTransaction decoded = DijkstraTx.decodeBody(body);
+    Transaction transaction = decoded.conway();
 
     List<Input> inputs =
         transaction.inputs().stream().map(in -> new Input(in.txId(), in.index())).toList();
@@ -110,7 +111,7 @@ public final class DijkstraTransactionProjection {
             .toByteArray();
 
     return new TransactionView(
-        transaction.txId(),
+        decoded.txId(),
         inputs,
         referenceInputs,
         outputs,
