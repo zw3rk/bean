@@ -32,6 +32,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -136,5 +137,25 @@ class NdcReencodingRefusalTest {
     CborPragmaReport.Counts strict = CborPragmaReport.strictTotals(r);
     assertEquals(3, strict.expectedSum());
     assertEquals(1, strict.actualSum());
+  }
+
+  @Test
+  void theReportSaysWhyTheRefusedSamplesAreNotReencoded() throws IOException {
+    EraResult r = run();
+    String json = CborPragmaReport.render(r, Instant.parse("2026-01-01T00:00:00Z"));
+    String failures = json.substring(json.indexOf("\"failures\""));
+    // the two refused samples carry the cause, not the normaliser's "truncated item" text
+    assertEquals(2, count(failures, CborPragmaReport.REFUSED_CLASS), failures);
+    assertEquals(2, count(failures, "drop the anchor"), failures);
+    assertEquals(2, count(failures, "the sample is not re-encoded and does not score"), failures);
+    assertEquals(0, count(failures, "re-encoding is not one well-formed CBOR item"), failures);
+  }
+
+  private static int count(String text, String needle) {
+    int n = 0;
+    for (int i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + 1)) {
+      n++;
+    }
+    return n;
   }
 }

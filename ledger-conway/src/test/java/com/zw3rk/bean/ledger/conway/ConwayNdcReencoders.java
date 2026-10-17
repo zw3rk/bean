@@ -68,7 +68,8 @@ final class ConwayNdcReencoders {
           "certificate",
           "typed Cert, serialised field by field (Conway/TxCert.hs:490-536,:646-665, not"
               + " memoised); refused (a non-pass) where bean's typed Cert cannot carry the bytes:"
-              + " pool registration, and the dropped anchor of tags 15 and 18",
+              + " pool registration, and tags 15 (resign_committee_cold) and 18 (update_drep),"
+              + " whose typed Cert records drop the anchor, so those samples are not re-encoded",
           "datum_option",
           "typed OutputDatum: [0,hash] or [1,#6.24(inline)]; the inline BinaryData bytes are bean's"
               + " retained slice (memoised upstream, Plutus/Data.hs:217-218)",
@@ -245,6 +246,12 @@ final class ConwayNdcReencoders {
    * encoder itself refuses a typed object the decoder accepted, it returns no bytes (the harness
    * reports {@code REENCODE_UNNORMALISABLE} on a valid sample) and does not throw, as a throw would
    * count as a REJECT and hide that the decoder accepted the sample.
+   *
+   * <p>The refusal message ({@code refused.getMessage()}, for example that the typed {@code
+   * UpdateDRep} drops the anchor) cannot travel through the harness, which sees only the empty
+   * bytes. It is not lost: {@link NdcTypedReencoders} words each refusal, {@code BASIS} repeats the
+   * cause per rule, and {@code CborPragmaReport} writes that basis into {@code failures[].reason}
+   * of a refused sample (an empty re-encoding), instead of the normaliser's "truncated item".
    */
   private static byte[] encoded(Supplier<byte[]> encoder) {
     try {

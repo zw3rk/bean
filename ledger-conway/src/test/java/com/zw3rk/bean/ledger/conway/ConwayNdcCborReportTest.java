@@ -23,10 +23,16 @@ import com.zw3rk.bean.testkit.cbordataset.DatasetConfig;
 import com.zw3rk.bean.testkit.cbordataset.EraCheck;
 import com.zw3rk.bean.testkit.cbordataset.EraResult;
 import com.zw3rk.bean.testkit.ndc.CborPragmaReport;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -94,7 +100,44 @@ class ConwayNdcCborReportTest {
             + ", report "
             + file);
     assertTrue(strict.expectedSum() > 0, "the corpus held no scored samples");
-    assertEquals(harness.expectedSum(), strict.expectedSum());
+    // The expected counts are the reference's, not bean's: compare them with the totals of the
+    // Haskell reference report, read here directly from the fetched file (not through the harness
+    // that produced the counts). A harness that skipped a sample or dropped a rule fails this.
+    Map<String, Integer> reference =
+        referenceTotals(Path.of(required("ndc.cborDataset")), "conway");
+    assertEquals(
+        reference.get("generated_decoded_reencoded_expected"), strict.decodedReencodedExpected());
+    assertEquals(
+        reference.get("generated_must_be_rejected_expected"), strict.mustBeRejectedExpected());
+    assertEquals(reference.get("zap_must_be_rejected_expected"), strict.zapExpected());
+    assertEquals(reference.get("generated_total"), strict.generatedTotal());
+    // the strict accounting never scores more than the harness's
+    assertTrue(strict.actualSum() <= harness.actualSum(), "strict scores more than the harness");
+  }
+
+  /**
+   * The integer fields of {@code totals} in {@code <root>/dataset/reports/<era>/latest.json}, the
+   * Haskell reference report. Plain text extraction, independent of the harness's JSON reader.
+   */
+  static Map<String, Integer> referenceTotals(Path root, String era) throws IOException {
+    String text =
+        Files.readString(root.resolve("dataset/reports").resolve(era).resolve("latest.json"));
+    Matcher block = Pattern.compile("\"totals\"\\s*:\\s*\\{([^}]*)\\}").matcher(text);
+    assertTrue(block.find(), "the reference report has no totals block");
+    Map<String, Integer> out = new HashMap<>();
+    Matcher field = Pattern.compile("\"(\\w+)\"\\s*:\\s*(\\d+)").matcher(block.group(1));
+    while (field.find()) {
+      out.put(field.group(1), Integer.valueOf(field.group(2)));
+    }
+    for (String key :
+        List.of(
+            "generated_total",
+            "generated_decoded_reencoded_expected",
+            "generated_must_be_rejected_expected",
+            "zap_must_be_rejected_expected")) {
+      assertTrue(out.containsKey(key), "the reference totals lack " + key);
+    }
+    return out;
   }
 
   private static String required(String key) {

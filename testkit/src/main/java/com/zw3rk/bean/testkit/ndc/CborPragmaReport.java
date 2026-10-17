@@ -221,12 +221,43 @@ public final class CborPragmaReport {
       first = false;
       b.append("    {\"sample\": ").append(quote(d.sampleId()));
       b.append(", \"rule\": ").append(quote(d.rule()));
-      b.append(", \"class\": ").append(quote(d.label()));
-      b.append(", \"reason\": ").append(quote(d.reason())).append('}');
+      boolean refused = refusal(d);
+      b.append(", \"class\": ").append(quote(refused ? REFUSED_CLASS : d.label()));
+      b.append(", \"reason\": ").append(quote(refused ? refusalReason(d, result) : d.reason()));
+      b.append('}');
     }
     b.append(first ? "]\n" : "\n  ]\n");
     b.append("}\n");
     return b.toString();
+  }
+
+  /** The {@code failures[].class} of a sample bean decoded but its re-encoder refused to write. */
+  public static final String REFUSED_CLASS =
+      "re-encoding refused: the typed object cannot carry the sample";
+
+  /**
+   * True for a valid sample bean's decoder accepted and whose test-scope re-encoder refused to
+   * write (it returned no bytes, because the typed object has no field for part of the sample). The
+   * harness books it as {@code REENCODE_UNNORMALISABLE} with the empty re-encoding ({@code "bean
+   * wrote "} and nothing after it), which reads as a malformed re-encoding unless said otherwise.
+   */
+  private static boolean refusal(Divergence d) {
+    return "REENCODE_UNNORMALISABLE".equals(d.note()) && d.reason().endsWith("\nbean wrote ");
+  }
+
+  /**
+   * The reason of a refused sample: bean decoded it, the typed object cannot carry all of it, so it
+   * is not re-encoded and does not score. The rule's re-encoding basis says what the typed object
+   * drops (for {@code certificate}, the anchor of tags 15 and 18).
+   */
+  private static String refusalReason(Divergence d, EraResult result) {
+    RuleResult r = result.rules().get(d.rule());
+    String basis = r == null || r.mapping().reason() == null ? "" : r.mapping().reason();
+    return "bean's decoder accepted this sample, but its typed object cannot carry all of it, so"
+               + " the test-scope re-encoder refused to write it: the sample is not re-encoded and"
+               + " does not score (the normaliser's \"truncated item\" is only the empty"
+               + " re-encoding). Rule basis: "
+        + basis;
   }
 
   /** Write {@code <reportDir>/cbor-decoding.json}; returns the file. */
