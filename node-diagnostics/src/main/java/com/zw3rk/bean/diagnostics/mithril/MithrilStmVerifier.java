@@ -103,31 +103,67 @@ public final class MithrilStmVerifier {
     return index >= 0 && index <= m;
   }
 
+  static final java.util.concurrent.atomic.AtomicLong VERIFY_CALLS =
+      new java.util.concurrent.atomic.AtomicLong();
+  static final java.util.concurrent.atomic.AtomicLong LOTTERY_CALLS =
+      new java.util.concurrent.atomic.AtomicLong();
+
   private static boolean verifyChecked(MithrilCertificate cert) {
+    VERIFY_CALLS.incrementAndGet();
+    MithrilCertificate.Parameters params = cert.parameters();
+    if (params == null
+        || params.k() <= 0
+        || params.m() <= 0
+        || !(params.phiF() > 0.0 && params.phiF() <= 1.0)) {
+      return false;
+    }
     Avk avk = parseAvk(cert.aggregateVerificationKeyHex());
+    if (avk.totalStake() <= 0 || avk.nrLeaves() <= 0 || avk.nrLeaves() > (1 << 20)) {
+      return false;
+    }
     ConcatProof proof = parseMultiSignature(cert.multiSignatureHex());
+    if (proof.signatures().size() != proof.batchIndices().size()) {
+      return false;
+    }
 
     // msgp = the signed message bytes ‖ the AVK root (concatenate_with_message).
     byte[] msg = cert.signedMessage().getBytes(StandardCharsets.US_ASCII);
     byte[] msgp = concat(msg, avk.root());
 
-    MithrilCertificate.Parameters params = cert.parameters();
     Set<Long> uniqueIndices = new HashSet<>();
+    Set<java.nio.ByteBuffer> uniqueSigners = new HashSet<>();
     int nrIndices = 0;
     List<byte[]> leaves = new ArrayList<>();
     List<byte[]> vks = new ArrayList<>();
     List<byte[]> sigs = new ArrayList<>();
 
-    for (SigRegParty s : proof.signatures()) {
+    for (int i = 0; i < proof.signatures().size(); i++) {
+      SigRegParty s = proof.signatures().get(i);
+      int signerIndex = proof.batchIndices().get(i);
+      if (signerIndex < 0
+          || signerIndex >= avk.nrLeaves()
+          || (i > 0 && proof.batchIndices().get(i - 1) >= signerIndex)) {
+        return false; // duplicate or out-of-range signer index
+      }
+      if (s.pk().length != 96 || s.sigma().length != 48) {
+        return false; // malformed BLS12-381 G2 public key or G1 signature length
+      }
+      if (s.stake() <= 0 || s.stake() > avk.totalStake()) {
+        return false; // invalid signer stake
+      }
+      if (s.indexes().length > (long) params.m() + 1L) {
+        return false; // more lottery indices than the [0..m] domain allows
+      }
+      if (!uniqueSigners.add(java.nio.ByteBuffer.wrap(s.pk()))) {
+        return false; // duplicate signer public key
+      }
       for (long index : s.indexes()) {
         if (!indexInRange(index, params.m())) {
           return false; // index out of bounds
         }
-        byte[] ev = MithrilBlsVerifier.evaluateDenseMapping(s.sigma(), msgp, index);
-        if (!MithrilLottery.isWon(params.phiF(), ev, s.stake(), avk.totalStake())) {
-          return false; // lottery not won for this index
+        if (!uniqueIndices.add(index)) {
+          return false; // indices must be globally unique (checked before Taylor lottery loop)
         }
-        uniqueIndices.add(index);
         nrIndices++;
       }
       leaves.add(concat(s.pk(), beU64(s.stake()))); // Merkle leaf = pk96 ‖ stake_be64
@@ -135,15 +171,21 @@ public final class MithrilStmVerifier {
       sigs.add(s.sigma());
     }
 
-    if (nrIndices != uniqueIndices.size()) {
-      return false; // indices must be globally unique
-    }
     if (nrIndices < params.k()) {
       return false; // not enough signatures (quorum k)
     }
     if (!MithrilMerkle.verifyBatchMembership(
         avk.root(), avk.nrLeaves(), leaves, proof.batchValues(), proof.batchIndices())) {
-      return false; // signers not committed under the AVK
+      return false; // signers not committed under the AVK (checked before lottery loop)
+    }
+    for (SigRegParty s : proof.signatures()) {
+      for (long index : s.indexes()) {
+        LOTTERY_CALLS.incrementAndGet();
+        byte[] ev = MithrilBlsVerifier.evaluateDenseMapping(s.sigma(), msgp, index);
+        if (!MithrilLottery.isWon(params.phiF(), ev, s.stake(), avk.totalStake())) {
+          return false; // lottery not won for this index
+        }
+      }
     }
     return MithrilBlsVerifier.verifyAggregate(msgp, vks, sigs);
   }
@@ -154,8 +196,11 @@ public final class MithrilStmVerifier {
   private static Avk parseAvk(String hex) {
     Map<String, Object> obj = (Map<String, Object>) jsonOfHex(hex);
     Map<String, Object> mt = (Map<String, Object>) obj.get("mt_commitment");
-    return new Avk(
-        bytesOf(mt.get("root")), (int) asLong(mt.get("nr_leaves")), asLong(obj.get("total_stake")));
+    long nrLeaves = asLong(mt.get("nr_leaves"));
+    if (nrLeaves <= 0 || nrLeaves > (1 << 20)) {
+      throw new IllegalArgumentException("nr_leaves out of bounds: " + nrLeaves);
+    }
+    return new Avk(bytesOf(mt.get("root")), (int) nrLeaves, asLong(obj.get("total_stake")));
   }
 
   @SuppressWarnings("unchecked")
@@ -183,7 +228,11 @@ public final class MithrilStmVerifier {
     }
     List<Integer> indices = new ArrayList<>();
     for (Object idx : (List<Object>) batch.get("indices")) {
-      indices.add((int) asLong(idx));
+      long rawIdx = asLong(idx);
+      if (rawIdx < 0 || rawIdx > (1 << 20)) {
+        throw new IllegalArgumentException("batch index out of bounds: " + rawIdx);
+      }
+      indices.add((int) rawIdx);
     }
     return new ConcatProof(signatures, values, indices);
   }

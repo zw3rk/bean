@@ -141,19 +141,34 @@ public final class MithrilCertificateChain {
     if (tipToGenesis.isEmpty()) {
       return false;
     }
-    for (int i = 0; i < tipToGenesis.size(); i++) {
+    int last = tipToGenesis.size() - 1;
+    // Pass 1: cheap structural and chain-linkage checks + Ed25519 genesis root verification before
+    // any expensive BLS/STM multi-signature verification.
+    for (int i = 0; i < last; i++) {
       MithrilCertificate cert = tipToGenesis.get(i);
       if (cert.isGenesis()) {
-        return i == tipToGenesis.size() - 1 && verifyGenesis(cert, genesisVerificationKey);
-      }
-      if (!verifyStandard(cert)) {
         return false;
       }
-      if (i + 1 >= tipToGenesis.size() || !linksTo(cert, tipToGenesis.get(i + 1))) {
+      if (!cert.signedMessage().equals(cert.protocolMessage().computeHash())) {
+        return false;
+      }
+      if (!epochMatchesProtocolMessage(cert)) {
+        return false;
+      }
+      if (!linksTo(cert, tipToGenesis.get(i + 1))) {
         return false; // a standard certificate must chain onto a present predecessor
       }
     }
-    return false; // the chain never terminated at the genesis certificate
+    if (!verifyGenesis(tipToGenesis.get(last), genesisVerificationKey)) {
+      return false;
+    }
+    // Pass 2: expensive STM multi-signature verification on each standard certificate.
+    for (int i = 0; i < last; i++) {
+      if (!MithrilStmVerifier.verify(tipToGenesis.get(i))) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**

@@ -180,4 +180,43 @@ final class MithrilMerkleTest {
         MithrilMerkle.verifyBatchMembership(nodes[0], 6, sub, values, List.of(5, 2, 0)),
         "unsorted indices must be rejected");
   }
+
+  @Test
+  void rejectsDuplicateOrOutOfBoundsIndicesAndTrailingProofValues() {
+    Random rng = new Random(23);
+    byte[] leaf0 = leaf(rng);
+    byte[] leaf1 = leaf(rng);
+    byte[][] nodes2 = build(List.of(leaf0, leaf1));
+
+    // Negative index -1 in a 2-leaf tree must be rejected (must not map to root node 0).
+    assertFalse(
+        MithrilMerkle.verifyBatchMembership(
+            Blake2b.hash256(leaf0), 2, List.of(leaf0), List.of(), List.of(-1)),
+        "negative leaf index must be rejected");
+
+    // Index >= nrLeaves must be rejected.
+    assertFalse(
+        MithrilMerkle.verifyBatchMembership(nodes2[0], 2, List.of(leaf0), List.of(), List.of(2)),
+        "leaf index >= nrLeaves must be rejected");
+
+    // Duplicate indices must be rejected.
+    assertFalse(
+        MithrilMerkle.verifyBatchMembership(
+            nodes2[0], 2, List.of(leaf0, leaf0), List.of(Blake2b.hash256(leaf1)), List.of(0, 0)),
+        "duplicate leaf indices must be rejected");
+
+    // nrLeaves out of bounds (<= 0 or > 1 << 20) must be rejected.
+    assertFalse(
+        MithrilMerkle.verifyBatchMembership(nodes2[0], 0, List.of(leaf0), List.of(), List.of(0)));
+    assertFalse(
+        MithrilMerkle.verifyBatchMembership(
+            nodes2[0], (1 << 20) + 1, List.of(leaf0), List.of(), List.of(0)));
+
+    // Unconsumed trailing proof values in queue must be rejected.
+    byte[][] nodes1 = build(List.of(leaf0));
+    assertFalse(
+        MithrilMerkle.verifyBatchMembership(
+            nodes1[0], 1, List.of(leaf0), List.of(new byte[32]), List.of(0)),
+        "trailing unconsumed proof values must be rejected");
+  }
 }

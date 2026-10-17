@@ -21,8 +21,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
-import java.nio.file.StandardOpenOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -155,18 +155,17 @@ public final class MithrilArchive {
           Files.createDirectories(parent);
         }
         // L-17: a tar entry name is traversal-checked above, but the RESOLVED target may itself
-        // be (or sit under) a pre-planted symlink; a plain newOutputStream would follow it and write
+        // be (or sit under) a pre-planted symlink; a plain newOutputStream would follow it and
+        // write
         // outside the extraction root. Refuse to write through a symlink, and remove any existing
         // one so the create lands on a fresh regular file we control.
         if (Files.isSymbolicLink(out)) {
-          throw new IOException("refusing to extract " + entry.getName() + " over a symlink at " + out);
+          throw new IOException(
+              "refusing to extract " + entry.getName() + " over a symlink at " + out);
         }
         Files.deleteIfExists(out);
         try (var os =
-            Files.newOutputStream(
-                out,
-                StandardOpenOption.CREATE_NEW,
-                StandardOpenOption.WRITE)) {
+            Files.newOutputStream(out, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
           totalOut = boundedCopy(tar, os, entry.getName(), totalOut, counting, limits);
         }
         written.add(entry.getName());
@@ -175,13 +174,29 @@ public final class MithrilArchive {
     return written;
   }
 
+  /** Default cap (64 MiB) for {@link #extractSingleTarZst(InputStream)} in-memory buffering. */
+  public static final long DEFAULT_MAX_SINGLE_ENTRY_BYTES = 64L * 1024 * 1024;
+
   /**
    * Extract the single regular file from a {@code .tar.zst} stream as bytes — for the digests
    * archive, whose tar wraps exactly one {@code <network>-e<epoch>-i<immutable>.digests.json}. The
-   * caller owns closing {@code tarZst}. Uses {@link ExtractLimits#defaults()}.
+   * caller owns closing {@code tarZst}. Uses {@link #DEFAULT_MAX_SINGLE_ENTRY_BYTES} (overridable
+   * via {@code -Dcardano.bean.mithril.extract.maxSingleEntryBytes}) for the per-entry and total
+   * byte budgets so an in-memory extraction cannot attempt a 16 GiB array.
    */
   public static byte[] extractSingleTarZst(InputStream tarZst) throws IOException {
-    return extractSingleTarZst(tarZst, ExtractLimits.defaults());
+    ExtractLimits defaults = ExtractLimits.defaults();
+    long singleCap =
+        ExtractLimits.longProp(
+            "cardano.bean.mithril.extract.maxSingleEntryBytes", DEFAULT_MAX_SINGLE_ENTRY_BYTES);
+    return extractSingleTarZst(
+        tarZst,
+        new ExtractLimits(
+            Math.min(defaults.maxTotalBytes(), singleCap),
+            Math.min(defaults.maxEntryBytes(), singleCap),
+            defaults.maxEntries(),
+            defaults.maxRatio(),
+            defaults.ratioFloorBytes()));
   }
 
   /**
@@ -190,6 +205,10 @@ public final class MithrilArchive {
    */
   public static byte[] extractSingleTarZst(InputStream tarZst, ExtractLimits limits)
       throws IOException {
+    if (limits.maxEntryBytes() > Integer.MAX_VALUE - 8L) {
+      throw new IllegalArgumentException(
+          "single-entry maxEntryBytes exceeds byte[] capacity: " + limits.maxEntryBytes());
+    }
     CountingInputStream counting = new CountingInputStream(tarZst);
     long entryCount = 0;
     try (ZstdCompressorInputStream zstd = new ZstdCompressorInputStream(counting);
@@ -208,6 +227,37 @@ public final class MithrilArchive {
       }
     }
     throw new IOException("archive contained no regular file");
+  }
+
+  /**
+   * Read a regular non-symbolic-link file while observing at most {@code maximum + 1} bytes on a
+   * single open descriptor.
+   */
+  public static byte[] readBoundedRegularFile(Path path, long maximum, String description)
+      throws IOException {
+    if (maximum < 1 || maximum >= Integer.MAX_VALUE) {
+      throw new IllegalArgumentException("maximum must be in [1," + (Integer.MAX_VALUE - 1) + "]");
+    }
+    if (!Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+      throw new IllegalArgumentException(description + " is not a regular file: " + path);
+    }
+    byte[] buffer = new byte[64 * 1024];
+    var bytes = new java.io.ByteArrayOutputStream((int) Math.min(maximum, buffer.length));
+    long observed = 0;
+    try (InputStream input =
+        Files.newInputStream(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+      while (observed <= maximum) {
+        int wanted = (int) Math.min(buffer.length, maximum + 1 - observed);
+        int read = input.read(buffer, 0, wanted);
+        if (read < 0) {
+          return bytes.toByteArray();
+        }
+        bytes.write(buffer, 0, read);
+        observed += read;
+      }
+    }
+    throw new IllegalArgumentException(
+        description + " exceeds its byte ceiling of " + maximum + ": " + path);
   }
 
   /**
@@ -278,7 +328,8 @@ public final class MithrilArchive {
     // /etc/passwd is a regular file — and deleteIfExists() removes it before the write even starts,
     // so the entry is destructive whether or not the copy completes.
     //
-    // Walk every intermediate component, exactly as MithrilAncillaryVerifier.requireNoLinkedComponent
+    // Walk every intermediate component, exactly as
+    // MithrilAncillaryVerifier.requireNoLinkedComponent
     // does for signed ancillary paths. Directories this extraction created are ordinary
     // directories, not links, so they pass.
     Path at = base;
@@ -286,7 +337,10 @@ public final class MithrilArchive {
       at = at.resolve(component);
       if (Files.isSymbolicLink(at)) {
         throw new IOException(
-            "archive entry resolves through a symbolic link at " + at + " (path traversal): " + name);
+            "archive entry resolves through a symbolic link at "
+                + at
+                + " (path traversal): "
+                + name);
       }
     }
     return resolved;

@@ -20,6 +20,7 @@ import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -76,7 +77,11 @@ public final class MithrilAncillaryVerifier {
    * AncillaryManifest#decodeProtocolKeyHex}).
    */
   public static MithrilAncillaryVerifier fromVkeyFile(Path vkeyFile) throws IOException {
-    String content = Files.readString(vkeyFile).trim();
+    String content =
+        new String(
+                MithrilArchive.readBoundedRegularFile(vkeyFile, 64L * 1024, "ancillary.vkey"),
+                StandardCharsets.UTF_8)
+            .trim();
     return new MithrilAncillaryVerifier(
         AncillaryManifest.decodeProtocolKeyHex(content, ED25519_VKEY_LEN));
   }
@@ -92,8 +97,8 @@ public final class MithrilAncillaryVerifier {
    * MithrilVerificationException} on any mismatch, missing file, or bad signature.
    */
   public void verify(Path baseDir, AncillaryManifest manifest) throws IOException {
-    verifyFiles(baseDir, manifest);
     verifySignature(manifest);
+    verifyFiles(baseDir, manifest);
   }
 
   /** Verify the manifest and bind one caller-selected ledger directory to its exact signed pair. */
@@ -112,8 +117,8 @@ public final class MithrilAncillaryVerifier {
       Path selectedSnapshot,
       ManifestAuthenticatedCheck authenticatedCheck)
       throws IOException {
-    Map<Path, AncillaryManifest.Entry> files = verifyFiles(baseDir, manifest);
     verifySignature(manifest);
+    Map<Path, AncillaryManifest.Entry> files = verifyFiles(baseDir, manifest);
     authenticatedCheck.run();
     return bindSelected(baseDir, manifest, selectedSnapshot, files);
   }
@@ -125,8 +130,8 @@ public final class MithrilAncillaryVerifier {
    */
   public SnapshotBundleLoader.VerifiedBundle verifyLatestSnapshot(
       Path baseDir, AncillaryManifest manifest) throws IOException {
-    Map<Path, AncillaryManifest.Entry> files = verifyFiles(baseDir, manifest);
     verifySignature(manifest);
+    Map<Path, AncillaryManifest.Entry> files = verifyFiles(baseDir, manifest);
     Path normalizedBase = baseDir.toAbsolutePath().normalize();
     Path ledger = normalizedBase.resolve("ledger");
     Path selected = null;

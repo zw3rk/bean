@@ -49,21 +49,22 @@ public final class MithrilMerkle {
       List<byte[]> leafBytes,
       List<byte[]> values,
       List<Integer> indices) {
+    if (nrLeaves <= 0 || nrLeaves > (1 << 20)) {
+      return false;
+    }
     if (leafBytes.size() != indices.size() || indices.isEmpty()) {
       return false;
     }
-    for (int i = 1; i < indices.size(); i++) {
-      if (indices.get(i - 1) > indices.get(i)) {
-        return false; // indices must be ordered ascending
+    for (int i = 0; i < indices.size(); i++) {
+      int idx = indices.get(i);
+      if (idx < 0 || idx >= nrLeaves || (i > 0 && indices.get(i - 1) >= idx)) {
+        return false; // indices must be in [0, nrLeaves) and strictly ascending (no duplicates)
       }
     }
     int nextPow2 =
         Integer.highestOneBit(nrLeaves) == nrLeaves
             ? nrLeaves
             : Integer.highestOneBit(nrLeaves) << 1;
-    if (nrLeaves == 0) {
-      return false;
-    }
     int nrNodes = nrLeaves + nextPow2 - 1;
 
     // Map leaf indices to node positions and hash the leaves.
@@ -89,6 +90,9 @@ public final class MithrilMerkle {
         newIndices[newCount++] = parent(ordered[i]);
         if ((ordered[i] & 1) == 0) {
           // even node = right child: its left sibling comes from the proof values.
+          if (queue.isEmpty()) {
+            return false;
+          }
           newHashes.add(hashNode(queue.removeFirst(), leaves.get(i)));
         } else {
           int sibling = ordered[i] + 1; // left child: right sibling
@@ -96,6 +100,9 @@ public final class MithrilMerkle {
             newHashes.add(hashNode(leaves.get(i), leaves.get(i + 1)));
             i++;
           } else if (sibling < nrNodes) {
+            if (queue.isEmpty()) {
+              return false;
+            }
             newHashes.add(hashNode(leaves.get(i), queue.removeFirst()));
           } else {
             newHashes.add(hashNode(leaves.get(i), zero));
@@ -106,7 +113,7 @@ public final class MithrilMerkle {
       leaves = newHashes;
       ordered = Arrays.copyOf(newIndices, newCount);
     }
-    return leaves.size() == 1 && Arrays.equals(leaves.get(0), root);
+    return queue.isEmpty() && leaves.size() == 1 && Arrays.equals(leaves.get(0), root);
   }
 
   private static byte[] hashNode(byte[] left, byte[] right) {

@@ -23,6 +23,7 @@ import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import com.zw3rk.bean.node.mithril.AncillaryManifest;
 import com.zw3rk.bean.node.mithril.CardanoDatabaseDigests;
 import com.zw3rk.bean.node.mithril.MithrilAncillaryVerifier;
+import com.zw3rk.bean.node.mithril.MithrilArchive;
 import com.zw3rk.bean.node.mithril.MithrilVerificationException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -69,6 +70,10 @@ final class MithrilSnapshotVerification {
   private static final String DEFAULT_VKEY = "ancillary.vkey";
 
   private MithrilSnapshotVerification() {}
+
+  static long maxMetadataBytes() {
+    return Long.getLong("cardano.bean.mithril.verify.maxMetadataBytes", 64L * 1024 * 1024);
+  }
 
   enum VerificationPolicy {
     WARN_ONLY(false, false),
@@ -144,7 +149,9 @@ final class MithrilSnapshotVerification {
               + " with an explicit dev/test override");
     }
 
-    AncillaryManifest manifest = AncillaryManifest.parse(Files.readAllBytes(manifestFile));
+    AncillaryManifest manifest =
+        AncillaryManifest.parse(
+            MithrilArchive.readBoundedRegularFile(manifestFile, maxMetadataBytes(), MANIFEST));
     MithrilAncillaryVerifier verifier = MithrilAncillaryVerifier.fromVkeyFile(vkeyFile);
     requirePinnedRoot(verifier.verificationKey(), pinnedNetwork, DEFAULT_VKEY);
     SnapshotBundleLoader.VerifiedBundle verified =
@@ -194,9 +201,17 @@ final class MithrilSnapshotVerification {
               + fetchHint(pinnedNetwork));
     }
     byte[] genesisVkey =
-        AncillaryManifest.decodeProtocolKeyHex(Files.readString(genesisVkeyFile).trim(), 32);
+        AncillaryManifest.decodeProtocolKeyHex(
+            new String(
+                    MithrilArchive.readBoundedRegularFile(
+                        genesisVkeyFile, 64L * 1024, GENESIS_VKEY),
+                    StandardCharsets.UTF_8)
+                .trim(),
+            32);
     requirePinnedRoot(genesisVkey, pinnedNetwork, GENESIS_VKEY);
-    var chain = MithrilCertificateChain.parseChain(Files.readAllBytes(chainFile));
+    var chain =
+        MithrilCertificateChain.parseChain(
+            MithrilArchive.readBoundedRegularFile(chainFile, maxMetadataBytes(), CHAIN));
     if (!MithrilCertificateChain.verifyChain(chain, genesisVkey)) {
       throw new MithrilVerificationException(
           "Mithril certificate chain failed verification: " + chainFile);
@@ -268,7 +283,10 @@ final class MithrilSnapshotVerification {
           policy);
       return;
     }
-    String recomputed = CardanoDatabaseDigests.rootHex(Files.readAllBytes(digestsFile));
+    String recomputed =
+        CardanoDatabaseDigests.rootHex(
+            MithrilArchive.readBoundedRegularFile(
+                digestsFile.toRealPath(), maxMetadataBytes(), DIGESTS));
     if (!recomputed.equals(certRoot.get())) {
       throw new MithrilVerificationException(
           "cardano-database Merkle root recomputed from the digests ("

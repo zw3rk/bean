@@ -82,4 +82,16 @@ final class MithrilArchiveTest {
         "an entry escaping the target directory must be rejected");
     assertTrue(Files.notExists(dir.getParent().resolve("escape.txt")), "nothing written outside");
   }
+
+  @Test
+  void singleEntryExtractionUses64MiBDefaultAndRejectsOversizedArrayBudget() throws IOException {
+    assertEquals(64L * 1024 * 1024, MithrilArchive.DEFAULT_MAX_SINGLE_ENTRY_BYTES);
+    byte[] archive = tarZst(Map.of("digests.json", "[]"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            MithrilArchive.extractSingleTarZst(
+                new ByteArrayInputStream(archive), MithrilArchive.ExtractLimits.defaults()),
+        "extractSingleTarZst must reject a maxEntryBytes exceeding byte[] capacity");
+  }
 }

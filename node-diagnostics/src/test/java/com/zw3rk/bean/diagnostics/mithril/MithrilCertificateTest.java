@@ -153,4 +153,191 @@ final class MithrilCertificateTest {
             });
     assertEquals(a.computeHash(), b.computeHash(), "iteration must be canonical (enum order)");
   }
+
+  @Test
+  void rejectsInvalidStmParametersAndInvalidTotalStake() throws IOException {
+    MithrilCertificate valid = MithrilCertificate.parse(resource("real-preview-certificate.json"));
+    // Non-positive quorum k or lottery bound m or out-of-range phiF must be rejected.
+    for (MithrilCertificate.Parameters badParams :
+        java.util.List.of(
+            new MithrilCertificate.Parameters(0, 100, 0.7),
+            new MithrilCertificate.Parameters(-1, 100, 0.7),
+            new MithrilCertificate.Parameters(5, 0, 0.7),
+            new MithrilCertificate.Parameters(5, 100, 0.0),
+            new MithrilCertificate.Parameters(5, 100, -0.5),
+            new MithrilCertificate.Parameters(5, 100, 1.5))) {
+      MithrilCertificate withBadParams =
+          new MithrilCertificate(
+              valid.hash(),
+              valid.previousHash(),
+              valid.epoch(),
+              valid.protocolMessage(),
+              valid.signedMessage(),
+              valid.aggregateVerificationKeyHex(),
+              valid.multiSignatureHex(),
+              valid.genesisSignatureHex(),
+              badParams,
+              valid.cardanoDatabaseBeacon());
+      assertFalse(
+          MithrilStmVerifier.verify(withBadParams),
+          "must reject invalid STM parameters: " + badParams);
+    }
+
+    // Tamper total_stake in the AVK JSON to 1 (less than the signer's stake) without changing the
+    // Merkle root (so msgp and the BLS signature remain valid).
+    String avkJson =
+        new String(
+            java.util.HexFormat.of().parseHex(valid.aggregateVerificationKeyHex()),
+            StandardCharsets.UTF_8);
+    String tamperedAvkJson = avkJson.replaceAll("\"total_stake\":\\d+", "\"total_stake\":1");
+    String tamperedAvkHex =
+        java.util.HexFormat.of().formatHex(tamperedAvkJson.getBytes(StandardCharsets.UTF_8));
+    MithrilCertificate withSmallTotalStake =
+        new MithrilCertificate(
+            valid.hash(),
+            valid.previousHash(),
+            valid.epoch(),
+            valid.protocolMessage(),
+            valid.signedMessage(),
+            tamperedAvkHex,
+            valid.multiSignatureHex(),
+            valid.genesisSignatureHex(),
+            valid.parameters(),
+            valid.cardanoDatabaseBeacon());
+    assertFalse(
+        MithrilStmVerifier.verify(withSmallTotalStake),
+        "must reject AVK where signer stake exceeds totalStake");
+  }
+
+  @Test
+  void rejectsDuplicateIndicesExcessIndicesMalformedLengthsAndBadMerkleProofBeforeLottery()
+      throws IOException {
+    MithrilCertificate valid = MithrilCertificate.parse(resource("real-preview-certificate.json"));
+    String multiSigJson =
+        new String(
+            java.util.HexFormat.of().parseHex(valid.multiSignatureHex()), StandardCharsets.UTF_8);
+
+    // 1. Duplicate lottery index within a single SingleSignature.indexes() array rejected before
+    // lottery evaluation.
+    String dupIndexHex =
+        java.util.HexFormat.of()
+            .formatHex(
+                multiSigJson
+                    .replace("\"indexes\":[1,17,21,23,73]", "\"indexes\":[1,1,17,21,23,73]")
+                    .getBytes(StandardCharsets.UTF_8));
+    MithrilStmVerifier.LOTTERY_CALLS.set(0);
+    assertFalse(
+        MithrilStmVerifier.verify(
+            new MithrilCertificate(
+                valid.hash(),
+                valid.previousHash(),
+                valid.epoch(),
+                valid.protocolMessage(),
+                valid.signedMessage(),
+                valid.aggregateVerificationKeyHex(),
+                dupIndexHex,
+                valid.genesisSignatureHex(),
+                valid.parameters(),
+                valid.cardanoDatabaseBeacon())));
+    assertEquals(
+        0L,
+        MithrilStmVerifier.LOTTERY_CALLS.get(),
+        "duplicate lottery index must be rejected before lottery evaluation");
+
+    // 2. indexes().length > m + 1 rejected before lottery evaluation (5 indices > m+1 = 4).
+    MithrilStmVerifier.LOTTERY_CALLS.set(0);
+    assertFalse(
+        MithrilStmVerifier.verify(
+            new MithrilCertificate(
+                valid.hash(),
+                valid.previousHash(),
+                valid.epoch(),
+                valid.protocolMessage(),
+                valid.signedMessage(),
+                valid.aggregateVerificationKeyHex(),
+                valid.multiSignatureHex(),
+                valid.genesisSignatureHex(),
+                new MithrilCertificate.Parameters(2, 3, 0.7),
+                valid.cardanoDatabaseBeacon())));
+    assertEquals(
+        0L,
+        MithrilStmVerifier.LOTTERY_CALLS.get(),
+        "indexes().length > m + 1 must be rejected before lottery evaluation");
+
+    // 3a. Malformed sigma byte length (49 bytes instead of 48) rejected before lottery evaluation.
+    String badSigmaHex =
+        java.util.HexFormat.of()
+            .formatHex(
+                multiSigJson
+                    .replace("\"sigma\":[", "\"sigma\":[0,")
+                    .getBytes(StandardCharsets.UTF_8));
+    MithrilStmVerifier.LOTTERY_CALLS.set(0);
+    assertFalse(
+        MithrilStmVerifier.verify(
+            new MithrilCertificate(
+                valid.hash(),
+                valid.previousHash(),
+                valid.epoch(),
+                valid.protocolMessage(),
+                valid.signedMessage(),
+                valid.aggregateVerificationKeyHex(),
+                badSigmaHex,
+                valid.genesisSignatureHex(),
+                valid.parameters(),
+                valid.cardanoDatabaseBeacon())));
+    assertEquals(
+        0L,
+        MithrilStmVerifier.LOTTERY_CALLS.get(),
+        "malformed sigma length must be rejected before lottery evaluation");
+
+    // 3b. Malformed pk byte length (97 bytes instead of 96) rejected before lottery evaluation.
+    String badPkHex =
+        java.util.HexFormat.of()
+            .formatHex(
+                multiSigJson.replace(",[[167,77,", ",[[0,167,77,").getBytes(StandardCharsets.UTF_8));
+    MithrilStmVerifier.LOTTERY_CALLS.set(0);
+    assertFalse(
+        MithrilStmVerifier.verify(
+            new MithrilCertificate(
+                valid.hash(),
+                valid.previousHash(),
+                valid.epoch(),
+                valid.protocolMessage(),
+                valid.signedMessage(),
+                valid.aggregateVerificationKeyHex(),
+                badPkHex,
+                valid.genesisSignatureHex(),
+                valid.parameters(),
+                valid.cardanoDatabaseBeacon())));
+    assertEquals(
+        0L,
+        MithrilStmVerifier.LOTTERY_CALLS.get(),
+        "malformed pk length must be rejected before lottery evaluation");
+
+    // 4. verifyBatchMembership failure short-circuits before lottery evaluation.
+    String badMerkleHex =
+        java.util.HexFormat.of()
+            .formatHex(
+                multiSigJson
+                    .replace("\"batch_proof\":{\"values\":[[38,7,", "\"batch_proof\":{\"values\":[[39,7,")
+                    .getBytes(StandardCharsets.UTF_8));
+    MithrilStmVerifier.LOTTERY_CALLS.set(0);
+    assertFalse(
+        MithrilStmVerifier.verify(
+            new MithrilCertificate(
+                valid.hash(),
+                valid.previousHash(),
+                valid.epoch(),
+                valid.protocolMessage(),
+                valid.signedMessage(),
+                valid.aggregateVerificationKeyHex(),
+                badMerkleHex,
+                valid.genesisSignatureHex(),
+                valid.parameters(),
+                valid.cardanoDatabaseBeacon())));
+    assertEquals(
+        0L,
+        MithrilStmVerifier.LOTTERY_CALLS.get(),
+        "batch Merkle membership failure must short-circuit before lottery evaluation");
+  }
 }

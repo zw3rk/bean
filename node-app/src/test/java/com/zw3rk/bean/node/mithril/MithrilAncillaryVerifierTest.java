@@ -258,4 +258,41 @@ final class MithrilAncillaryVerifierTest {
         Arrays.equals(expected, MithrilAncillaryVerifier.fromVkeyFile(vkeyFile).verificationKey()),
         "json-hex vkey file must decode to the 32-byte Ed25519 key");
   }
+
+  @Test
+  void rejectsInvalidSignatureBeforeReadingOrHashingDiskFiles(@TempDir Path dir) throws Exception {
+    Signed s =
+        signManifest(
+            new String[][] {
+              {"ledger/42/state", "00".repeat(32)}, {"ledger/42/tables", "00".repeat(32)}
+            });
+    byte[] wrongVkey = Ed25519.derivePublicKey(new byte[32]);
+    MithrilAncillaryVerifier verifier = new MithrilAncillaryVerifier(wrongVkey);
+
+    // Neither ledger/42/state nor ledger/42/tables exists on disk. If verify checks the Ed25519
+    // signature first, it fails with a signature error without touching disk files.
+    MithrilVerificationException e1 =
+        assertThrows(MithrilVerificationException.class, () -> verifier.verify(dir, s.manifest()));
+    assertTrue(
+        e1.getMessage().toLowerCase().contains("signature"),
+        "verify must reject bad signature before checking disk files, got: " + e1.getMessage());
+
+    MithrilVerificationException e2 =
+        assertThrows(
+            MithrilVerificationException.class,
+            () -> verifier.verifySnapshot(dir, s.manifest(), dir.resolve("ledger/42")));
+    assertTrue(
+        e2.getMessage().toLowerCase().contains("signature"),
+        "verifySnapshot must reject bad signature before checking disk files, got: "
+            + e2.getMessage());
+
+    MithrilVerificationException e3 =
+        assertThrows(
+            MithrilVerificationException.class,
+            () -> verifier.verifyLatestSnapshot(dir, s.manifest()));
+    assertTrue(
+        e3.getMessage().toLowerCase().contains("signature"),
+        "verifyLatestSnapshot must reject bad signature before checking disk files, got: "
+            + e3.getMessage());
+  }
 }
