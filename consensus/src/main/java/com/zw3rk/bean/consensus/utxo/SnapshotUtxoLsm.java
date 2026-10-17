@@ -67,6 +67,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.Semaphore;
 
 /**
  * The node's UTxO seen over N2C: the snapshot's UTxO kept current by the blocks the node follows.
@@ -443,6 +444,30 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   }
 
   /**
+   * Dedicated unchecked exception thrown when an N2C UTxO scan ({@link #wholeCbor} or {@link
+   * #byAddress}) exceeds the configured byte budget (Z-UTXOWHOLE / W3-S300-2.1).
+   */
+  public static final class UtxoQueryLimitExceededException extends IllegalStateException {
+    public UtxoQueryLimitExceededException(String message) {
+      super(message);
+    }
+  }
+
+  /** Single-flight gate so concurrent whole/address UTxO scans cannot multiply heap allocation. */
+  private final Semaphore utxoScanSingleFlight = new Semaphore(1);
+
+  static int defaultMaxUtxoQueryBytes() {
+    Long configured = Long.getLong("cardano.bean.n2c.maxWholeUtxoBytes");
+    if (configured != null) {
+      return (int) Math.clamp(configured, 1L, Integer.MAX_VALUE - 8);
+    }
+    long maxHeap = Runtime.getRuntime().maxMemory();
+    long heapRelative =
+        maxHeap == Long.MAX_VALUE ? 64L * 1024 * 1024 : Math.max(16L * 1024 * 1024, maxHeap / 8);
+    return (int) Math.min(heapRelative, 256L * 1024 * 1024);
+  }
+
+  /**
    * {@code GetUTxOByAddress}: the outputs paying any of the queried addresses ({@code Set Addr}).
    *
    * <p><b>Performance:</b> an O(n) scan of the snapshot base table plus the overlay's settled live
@@ -450,6 +475,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * projection, ADR-0011/0022 L3).
    */
   public byte[] byAddress(byte[] addressSetCbor) {
+    return byAddress(addressSetCbor, defaultMaxUtxoQueryBytes());
+  }
+
+  byte[] byAddress(byte[] addressSetCbor, int maxBytes) {
     // PERF-10: read the generation BEFORE scanning. A mutation that lands mid-scan bumps it, so the
     // entry this round stores is stamped with a generation no later query can ask for and is simply
     // never served — the cache can go stale-and-dead, never stale-and-served.
@@ -458,73 +487,118 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (cached != null
         && cached.generation() == generation
         && Arrays.equals(cached.addressSetCbor(), addressSetCbor)) {
+      if (cached.encoded().length > maxBytes) {
+        throw new UtxoQueryLimitExceededException(
+            "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
+      }
       return cached.encoded().clone(); // callers own their response buffer
     }
     Set<AddrKey> wanted = decodeAddressSet(addressSetCbor);
     if (wanted.isEmpty()) {
       return encodeUtxoMap(Map.of());
     }
-    Map<UtxoKey, UtxoLookup> net = head.volatileNet(); // the volatile window's net effect
-    Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
-    // Base snapshot outputs paying these addresses, excluding any spent — by a settled overlay
-    // tombstone or a volatile-layer tombstone.
-    if (tables != null) {
-      scanTable(
-          (input, value) -> {
-            if (overlay.lookup(input.txId(), input.index()) instanceof UtxoLookup.Tombstone) {
+    utxoScanSingleFlight.acquireUninterruptibly();
+    try {
+      Map<UtxoKey, UtxoLookup> net = head.volatileNet(); // the volatile window's net effect
+      Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
+      long[] accumulatedBytes = {0L};
+      // Base snapshot outputs paying these addresses, excluding any spent — by a settled overlay
+      // tombstone or a volatile-layer tombstone.
+      if (tables != null) {
+        scanTable(
+            (input, value) -> {
+              if (overlay.lookup(input.txId(), input.index()) instanceof UtxoLookup.Tombstone) {
+                return;
+              }
+              if (net.get(new UtxoKey(input.txId(), input.index()))
+                  instanceof UtxoLookup.Tombstone) {
+                return;
+              }
+              if (wanted.contains(new AddrKey(MemPackTxOut.addressOf(value, networkId)))) {
+                byte[] outBytes = MemPackTxOut.toConwayTxOut(value, networkId);
+                accumulatedBytes[0] += 36L + outBytes.length;
+                if (accumulatedBytes[0] > maxBytes) {
+                  throw new UtxoQueryLimitExceededException(
+                      "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
+                }
+                result.put(input, outBytes);
+              }
+            });
+      } else if (base != null) {
+        // Snapshot-less "genesis" net (e.g. magic-164): the genesis funds live in the off-heap
+        // base,
+        // not a `tables` map. Scan it under the same tombstone-exclusion + address-match filter as
+        // the
+        // tables path above — the base stores raw Conway TxOut bytes (no MemPack re-encoding).
+        base.forEach(
+            (txId, ix, value) -> {
+              if (overlay.lookup(txId, ix) instanceof UtxoLookup.Tombstone) {
+                return;
+              }
+              if (net.get(new UtxoKey(txId, ix)) instanceof UtxoLookup.Tombstone) {
+                return;
+              }
+              byte[] address = addressOfConway(value);
+              if (address != null && wanted.contains(new AddrKey(address))) {
+                accumulatedBytes[0] += 36L + value.length;
+                if (accumulatedBytes[0] > maxBytes) {
+                  throw new UtxoQueryLimitExceededException(
+                      "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
+                }
+                result.put(new Transaction.Input(txId, ix), value);
+              }
+            });
+      }
+      // Settled post-snapshot creates (the overlay's live runs), excluding any volatile-layer
+      // spend. Never throw IllegalStateException inside overlay.scanLive (which retries up to 17
+      // times on IllegalStateException — W3-S300-2.1); count bytes inside the callback and throw
+      // immediately after scanLive returns.
+      overlay.scanLive(
+          (key, txOut) -> {
+            if (accumulatedBytes[0] > maxBytes) {
               return;
             }
-            if (net.get(new UtxoKey(input.txId(), input.index())) instanceof UtxoLookup.Tombstone) {
+            if (net.get(new UtxoKey(Arrays.copyOf(key, 32), ixOf(key, 32)))
+                instanceof UtxoLookup.Tombstone) {
               return;
             }
-            if (wanted.contains(new AddrKey(MemPackTxOut.addressOf(value, networkId)))) {
-              result.put(input, MemPackTxOut.toConwayTxOut(value, networkId));
-            }
-          });
-    } else if (base != null) {
-      // Snapshot-less "genesis" net (e.g. magic-164): the genesis funds live in the off-heap base,
-      // not a `tables` map. Scan it under the same tombstone-exclusion + address-match filter as
-      // the
-      // tables path above — the base stores raw Conway TxOut bytes (no MemPack re-encoding).
-      base.forEach(
-          (txId, ix, value) -> {
-            if (overlay.lookup(txId, ix) instanceof UtxoLookup.Tombstone) {
-              return;
-            }
-            if (net.get(new UtxoKey(txId, ix)) instanceof UtxoLookup.Tombstone) {
-              return;
-            }
-            byte[] address = addressOfConway(value);
+            byte[] address = addressOfConway(txOut);
             if (address != null && wanted.contains(new AddrKey(address))) {
-              result.put(new Transaction.Input(txId, ix), value);
+              accumulatedBytes[0] += 36L + txOut.length;
+              if (accumulatedBytes[0] <= maxBytes) {
+                result.put(inputOfKey(key), txOut);
+              }
             }
           });
+      if (accumulatedBytes[0] > maxBytes) {
+        throw new UtxoQueryLimitExceededException(
+            "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
+      }
+      // Volatile (un-settled) creates paying these addresses.
+      net.forEach(
+          (k, v) -> {
+            if (v instanceof UtxoLookup.Present p) {
+              byte[] address = addressOfConway(p.value());
+              if (address != null && wanted.contains(new AddrKey(address))) {
+                accumulatedBytes[0] += 36L + p.value().length;
+                if (accumulatedBytes[0] > maxBytes) {
+                  throw new UtxoQueryLimitExceededException(
+                      "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
+                }
+                result.put(new Transaction.Input(k.txId(), k.ix()), p.value());
+              }
+            }
+          });
+      byte[] encoded = encodeUtxoMap(result);
+      if (encoded.length > maxBytes) {
+        throw new UtxoQueryLimitExceededException(
+            "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
+      }
+      byAddressCache = new ByAddressAnswer(generation, addressSetCbor.clone(), encoded);
+      return encoded.clone(); // the cached array is shared; hand the caller its own
+    } finally {
+      utxoScanSingleFlight.release();
     }
-    // Settled post-snapshot creates (the overlay's live runs), excluding any volatile-layer spend.
-    overlay.scanLive(
-        (key, txOut) -> {
-          if (net.get(new UtxoKey(Arrays.copyOf(key, 32), ixOf(key, 32)))
-              instanceof UtxoLookup.Tombstone) {
-            return;
-          }
-          byte[] address = addressOfConway(txOut);
-          if (address != null && wanted.contains(new AddrKey(address))) {
-            result.put(inputOfKey(key), txOut);
-          }
-        });
-    // Volatile (un-settled) creates paying these addresses.
-    net.forEach(
-        (k, v) -> {
-          if (v instanceof UtxoLookup.Present p) {
-            byte[] address = addressOfConway(p.value());
-            if (address != null && wanted.contains(new AddrKey(address))) {
-              result.put(new Transaction.Input(k.txId(), k.ix()), p.value());
-            }
-          }
-        });
-    byte[] encoded = encodeUtxoMap(result);
-    byAddressCache = new ByAddressAnswer(generation, addressSetCbor.clone(), encoded);
-    return encoded.clone(); // the cached array is shared; hand the caller its own
   }
 
   /**
@@ -557,60 +631,88 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * directly) — the same value shape {@link #byAddress}'s base-scan branch already assumes.
    */
   public byte[] wholeCbor() {
+    return wholeCbor(defaultMaxUtxoQueryBytes());
+  }
+
+  byte[] wholeCbor(int maxBytes) {
     if (base == null) {
       return null;
     }
-    Map<UtxoKey, UtxoLookup> net = head.volatileNet(); // the volatile window's net effect
+    utxoScanSingleFlight.acquireUninterruptibly();
+    try {
+      Map<UtxoKey, UtxoLookup> net = head.volatileNet(); // the volatile window's net effect
 
-    // The overlay's settled live entries, excluding any volatile-layer spend, plus the volatile
-    // layer's own creates — one small sorted structure, bounded by chain activity since the
-    // snapshot and the rollback window, never by the whole UTxO.
-    TreeMap<UtxoKey, byte[]> extra = new TreeMap<>();
-    overlay.scanLive(
-        (key, value) -> {
-          UtxoKey k = new UtxoKey(Arrays.copyOf(key, 32), ixOf(key, 32));
-          if (!(net.get(k) instanceof UtxoLookup.Tombstone)) {
-            extra.put(k, value);
-          }
-        });
-    net.forEach(
-        (k, v) -> {
-          if (v instanceof UtxoLookup.Present p) {
-            extra.put(k, p.value());
-          }
-        });
+      // The overlay's settled live entries, excluding any volatile-layer spend, plus the volatile
+      // layer's own creates — one small sorted structure, bounded by chain activity since the
+      // snapshot and the rollback window, never by the whole UTxO.
+      // Never throw IllegalStateException inside overlay.scanLive (which retries up to 17 times on
+      // IllegalStateException — W3-S300-2.1); count bytes inside the callback and throw after it.
+      TreeMap<UtxoKey, byte[]> extra = new TreeMap<>();
+      long[] extraBytes = {0L};
+      overlay.scanLive(
+          (key, value) -> {
+            if (extraBytes[0] > maxBytes) {
+              return;
+            }
+            UtxoKey k = new UtxoKey(Arrays.copyOf(key, 32), ixOf(key, 32));
+            if (!(net.get(k) instanceof UtxoLookup.Tombstone)) {
+              extraBytes[0] += 36L + value.length;
+              if (extraBytes[0] <= maxBytes) {
+                extra.put(k, value);
+              }
+            }
+          });
+      if (extraBytes[0] > maxBytes) {
+        throw new UtxoQueryLimitExceededException(
+            "GetUTxOWhole CBOR response exceeds " + maxBytes + "-byte limit");
+      }
+      net.forEach(
+          (k, v) -> {
+            if (v instanceof UtxoLookup.Present p) {
+              extraBytes[0] += 36L + p.value().length;
+              if (extraBytes[0] > maxBytes) {
+                throw new UtxoQueryLimitExceededException(
+                    "GetUTxOWhole CBOR response exceeds " + maxBytes + "-byte limit");
+              }
+              extra.put(k, p.value());
+            }
+          });
 
-    CborWriter out = new CborWriter();
-    StreamedMapWriter sink = new StreamedMapWriter(out);
-    ExtraCursor extraCursor = new ExtraCursor(extra.entrySet().iterator());
-    base.forEach(
-        (txId, ix, value) -> {
-          UtxoKey baseKey = new UtxoKey(txId, ix);
-          while (extraCursor.has() && extraCursor.key().compareTo(baseKey) < 0) {
-            emitUtxo(sink, extraCursor.key(), extraCursor.value());
-            extraCursor.advance();
-          }
-          if (extraCursor.has() && extraCursor.key().compareTo(baseKey) == 0) {
-            // The overlay/volatile layer's own (newer) value at this exact key. A base key that is
-            // merely spent never reaches `extra` (scanLive skips tombstones; only a resurrection
-            // would land here, impossible under the UTxO insert-once invariant) — kept as a
-            // defensive "newer layer wins" rule, not a case this can actually reach today.
-            emitUtxo(sink, extraCursor.key(), extraCursor.value());
-            extraCursor.advance();
-            return;
-          }
-          if (overlay.lookup(txId, ix) instanceof UtxoLookup.Tombstone
-              || net.get(baseKey) instanceof UtxoLookup.Tombstone) {
-            return; // spent since the snapshot
-          }
-          emitUtxo(sink, baseKey, value);
-        });
-    while (extraCursor.has()) {
-      emitUtxo(sink, extraCursor.key(), extraCursor.value());
-      extraCursor.advance();
+      CborWriter out = new CborWriter();
+      StreamedMapWriter sink = new StreamedMapWriter(out, maxBytes);
+      ExtraCursor extraCursor = new ExtraCursor(extra.entrySet().iterator());
+      base.forEach(
+          (txId, ix, value) -> {
+            UtxoKey baseKey = new UtxoKey(txId, ix);
+            while (extraCursor.has() && extraCursor.key().compareTo(baseKey) < 0) {
+              emitUtxo(sink, extraCursor.key(), extraCursor.value());
+              extraCursor.advance();
+            }
+            if (extraCursor.has() && extraCursor.key().compareTo(baseKey) == 0) {
+              // The overlay/volatile layer's own (newer) value at this exact key. A base key that
+              // is
+              // merely spent never reaches `extra` (scanLive skips tombstones; only a resurrection
+              // would land here, impossible under the UTxO insert-once invariant) — kept as a
+              // defensive "newer layer wins" rule, not a case this can actually reach today.
+              emitUtxo(sink, extraCursor.key(), extraCursor.value());
+              extraCursor.advance();
+              return;
+            }
+            if (overlay.lookup(txId, ix) instanceof UtxoLookup.Tombstone
+                || net.get(baseKey) instanceof UtxoLookup.Tombstone) {
+              return; // spent since the snapshot
+            }
+            emitUtxo(sink, baseKey, value);
+          });
+      while (extraCursor.has()) {
+        emitUtxo(sink, extraCursor.key(), extraCursor.value());
+        extraCursor.advance();
+      }
+      sink.finish();
+      return out.toByteArray();
+    } finally {
+      utxoScanSingleFlight.release();
     }
-    sink.finish();
-    return out.toByteArray();
   }
 
   /** One {@code { [txid, ix] => txOut }} entry, in the stock node's encoding (WS80/WS82). */
@@ -661,16 +763,27 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    */
   private static final class StreamedMapWriter {
     private final CborWriter out;
+    private final int maxBytes;
     private final List<byte[]> buffered = new ArrayList<>(StockCbor.LENGTH_THRESHOLD + 1);
     private boolean indefinite;
     private boolean headerWritten;
+    private long payloadBytes;
+    private long entriesCount;
 
-    StreamedMapWriter(CborWriter out) {
+    StreamedMapWriter(CborWriter out, int maxBytes) {
       this.out = out;
+      this.maxBytes = maxBytes;
     }
 
     /** {@code entry} is one complete, pre-encoded {@code key ‖ value} CBOR pair. */
     void add(byte[] entry) {
+      entriesCount++;
+      payloadBytes += entry.length;
+      long projectedBytes = (entriesCount > StockCbor.LENGTH_THRESHOLD ? 2L : 1L) + payloadBytes;
+      if (projectedBytes > maxBytes || out.size() + entry.length > maxBytes) {
+        throw new UtxoQueryLimitExceededException(
+            "GetUTxOWhole CBOR response exceeds " + maxBytes + "-byte limit");
+      }
       if (headerWritten) {
         out.writeEncoded(entry);
         return;
@@ -696,6 +809,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       } else {
         out.writeMapHeader(buffered.size());
         buffered.forEach(out::writeEncoded);
+      }
+      if (out.size() > maxBytes) {
+        throw new UtxoQueryLimitExceededException(
+            "GetUTxOWhole CBOR response exceeds " + maxBytes + "-byte limit");
       }
     }
   }
@@ -1774,7 +1891,12 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
       r.readArrayHeader(); // [txid, ix]
       byte[] txid = CborSegments.bytes(r.readByteString());
-      ins.add(new Transaction.Input(txid, r.readUInt()));
+      long ix = r.readUInt();
+      if (txid.length != 32 || ix < 0) {
+        throw new CborException(
+            "malformed TxIn in GetUTxOByTxIn query: txidLen=" + txid.length + " ix=" + ix);
+      }
+      ins.add(new Transaction.Input(txid, ix));
     }
     return ins;
   }

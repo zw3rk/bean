@@ -352,13 +352,16 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     // Decode the argument BEFORE taking the ledger monitor: it does not touch the ledger and would
     // otherwise lengthen the hold that blocks the fold.
     Set<Credential> queried = StakingQueryCodec.decodeCredentialSet(stakeCredSetCbor);
-    return gate.read(ls -> deposits(ls, queried));
+    long keyDeposit = keyDeposit();
+    Map<Credential, Long> deposits = gate.read(ls -> deposits(ls, queried, keyDeposit));
+    return deposits == null ? null : StakingQueryCodec.encodeDeposits(deposits);
   }
 
   /**
-   * The {@code GetStakeDelegDeposits} (22) reply body, read as one atomic projection of the ledger:
+   * The {@code GetStakeDelegDeposits} (22) projection, read as one atomic pass over the ledger:
    * {@code isRegistered} and {@code stakeDepositOf} must agree on one fold position, or a
-   * mid-resize read reports a registered credential as unregistered (A-MED-24).
+   * mid-resize read reports a registered credential as unregistered (A-MED-24). Encoding happens
+   * after the monitor is released (Z-FOLDLOCK).
    *
    * <p>WS82: an EMPTY queried set answers every currently-registered credential, not the empty map
    * — cardano-ledger {@code a8202cd7f3} {@code queryAccountsDeposits} ({@code
@@ -367,11 +370,11 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
    * query backed by the same upstream pattern ({@link #voteDelegateesCbor}, {@code
    * queryDRepDelegatees}, same file :36-48) already gets this right.
    */
-  private byte[] deposits(LedgerState ls, Set<Credential> queried) {
+  private static Map<Credential, Long> deposits(
+      LedgerState ls, Set<Credential> queried, long keyDeposit) {
     if (ls == null) {
       return null; // unsynced → {}
     }
-    long keyDeposit = keyDeposit(); // after the null check: rawPParams is null from genesis
     // The deposit a registered cred would have refunded on de-registration — what cardano-ledger's
     // lookupDepositDState returns. For a cred bean registered via a Conway reg cert, that is the
     // ACTUAL deposit it paid (retained at registration, byte-exact even after a governance change
@@ -390,7 +393,7 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
         deposits.put(c, ls.stakeDepositOf(c).orElse(keyDeposit));
       }
     }
-    return StakingQueryCodec.encodeDeposits(deposits);
+    return deposits;
   }
 
   // ---- I3: GetStakePoolParams (17) + GetPoolState (19, GetCBOR) --------------------------------
@@ -406,30 +409,47 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     return gate.read(ls -> LedgerStakeQueries.poolParams(ls, poolIdSetCbor, net));
   }
 
+  /**
+   * The extracted {@code GetPoolState} (19) inputs read under the fold's monitor so reply CBOR
+   * encoding runs after the monitor is released (Z-FOLDLOCK).
+   */
+  private record PoolState(
+      List<StakingQueryCodec.StakePoolParam> registered,
+      List<StakingQueryCodec.StakePoolParam> future,
+      Map<byte[], Long> retiring,
+      Map<byte[], Long> deposits) {}
+
   @Override
   public byte[] poolStateCbor(byte[] maybePoolIdSetCbor) {
     LedgerReadGate gate = ledgerGate;
     if (gate == null) {
       return null; // unsynced → wrapped empty struct
     }
+    // Maybe(set<poolId>): null filter ⇒ all registered pools, else the queried subset.
+    Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
     int net = networkId;
-    byte[] inner = gate.read(ls -> poolState(ls, maybePoolIdSetCbor, net));
-    return inner == null ? null : StakingQueryCodec.wrapCbor(inner);
+    long poolDeposit = poolDeposit();
+    PoolState state = gate.read(ls -> poolState(ls, filter, net, poolDeposit));
+    if (state == null) {
+      return null;
+    }
+    byte[] inner =
+        StakingQueryCodec.encodePoolState(
+            state.registered(), state.future(), state.retiring(), state.deposits());
+    return StakingQueryCodec.wrapCbor(inner);
   }
 
   /**
-   * The {@code GetPoolState} (19) reply body, read as one atomic projection: the registered-pool
-   * population, each pool's current registration params and the pending-retirement map must all
-   * come from one fold position, or a reply pairs a pool with another block's retirement
-   * (A-MED-24).
+   * The {@code GetPoolState} (19) projection, read as one atomic pass over the ledger: the
+   * registered-pool population, each pool's current registration params and the pending-retirement
+   * map must all come from one fold position, or a reply pairs a pool with another block's
+   * retirement (A-MED-24). Encoding happens after the monitor is released (Z-FOLDLOCK).
    */
-  private byte[] poolState(LedgerState ls, byte[] maybePoolIdSetCbor, int networkId) {
+  private static PoolState poolState(
+      LedgerState ls, Set<String> filter, int networkId, long poolDeposit) {
     if (ls == null) {
       return null; // unsynced → wrapped empty struct
     }
-    long poolDeposit = poolDeposit(); // after the null check: rawPParams is null from genesis
-    // Maybe(set<poolId>): null filter ⇒ all registered pools, else the queried subset.
-    Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
     Set<String> ids = filter == null ? ls.registeredPoolIds() : filter;
     List<StakingQueryCodec.StakePoolParam> registered =
         LedgerStakeQueries.collectPoolParams(ls, ids, networkId);
@@ -454,10 +474,17 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
       // registration — the common case), mirroring the keyDeposit treatment for stake deposits.
       deposits.put(p.poolId(), poolDeposit);
     }
-    return StakingQueryCodec.encodePoolState(registered, future, retiring, deposits);
+    return new PoolState(registered, future, retiring, deposits);
   }
 
   // ---- I4: GetStakeSnapshots (20, GetCBOR) + GetStakeDistribution2 (37) ------------------------
+
+  /**
+   * The extracted {@code GetStakeSnapshots} (20) inputs read under the fold's monitor so reply CBOR
+   * encoding runs after the monitor is released (Z-FOLDLOCK).
+   */
+  private record StakeSnapshotsView(
+      Map<byte[], long[]> perPool, long markTotal, long setTotal, long goTotal) {}
 
   @Override
   public byte[] stakeSnapshotsCbor(byte[] maybePoolIdSetCbor) {
@@ -465,17 +492,25 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     if (gate == null) {
       return null; // unsynced → wrapped empty struct
     }
-    byte[] inner = gate.read(ls -> stakeSnapshots(ls, maybePoolIdSetCbor));
-    return inner == null ? null : StakingQueryCodec.wrapCbor(inner);
+    Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
+    StakeSnapshotsView view = gate.read(ls -> stakeSnapshots(ls, filter));
+    if (view == null) {
+      return null;
+    }
+    byte[] inner =
+        StakingQueryCodec.encodeStakeSnapshots(
+            view.perPool(), view.markTotal(), view.setTotal(), view.goTotal());
+    return StakingQueryCodec.wrapCbor(inner);
   }
 
   /**
-   * The {@code GetStakeSnapshots} (20) reply body. The mark / set / go triple MUST be read inside
+   * The {@code GetStakeSnapshots} (20) projection. The mark / set / go triple MUST be read inside
    * one hold of the fold's monitor: {@code StakeSnapshots} is mutated in place (documented "not
    * thread-safe") and {@code rotate()} at an epoch boundary shifts mark→set→go, so three unlocked
    * reads could straddle the rotation and serve a torn triple as authoritative stake (A-MED-24).
+   * Encoding happens after the monitor is released (Z-FOLDLOCK).
    */
-  private static byte[] stakeSnapshots(LedgerState ls, byte[] maybePoolIdSetCbor) {
+  private static StakeSnapshotsView stakeSnapshots(LedgerState ls, Set<String> filter) {
     if (ls == null) {
       return null; // unsynced → wrapped empty struct
     }
@@ -487,7 +522,6 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     Map<String, Long> mark = snaps.mark().stakeByPool();
     Map<String, Long> set = snaps.set().stakeByPool();
     Map<String, Long> go = snaps.go().stakeByPool();
-    Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
 
     // Union of all pools that appear in any of the three snapshots (intersected with the filter).
     Set<String> pools = new LinkedHashSet<>();
@@ -508,7 +542,7 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     long markTotal = sum(mark.values());
     long setTotal = sum(set.values());
     long goTotal = sum(go.values());
-    return StakingQueryCodec.encodeStakeSnapshots(perPool, markTotal, setTotal, goTotal);
+    return new StakeSnapshotsView(perPool, markTotal, setTotal, goTotal);
   }
 
   /**
