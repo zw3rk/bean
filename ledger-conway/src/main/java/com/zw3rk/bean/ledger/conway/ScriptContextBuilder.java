@@ -538,7 +538,9 @@ public final class ScriptContextBuilder {
   private static ContextError guardingInLegacyContext(WitnessSet.Redeemer redeemer) {
     return contextError(
         ContextError.Reason.REDEEMER_POINTER_POINTS_TO_NOTHING,
-        "guarding redeemer " + redeemer.index() + " in a PlutusV1-V3 context");
+        "guarding redeemer "
+            + Integer.toUnsignedLong(redeemer.index())
+            + " in a PlutusV1-V3 context");
   }
 
   /**
@@ -656,10 +658,18 @@ public final class ScriptContextBuilder {
       case MINT -> constr(0, List.of(b(mintPolicy(redeemer, tx))));
       case REWARD -> constr(2, List.of(credential(rewardCred(redeemer, tx)))); // bare cred (B3)
       case CERT -> // CertifyingScript=Constr 3 [Integer idx, TxCert]
-          constr(3, List.of(i(redeemer.index()), certAt(tx, redeemer.index(), protocolMajor)));
+          constr(
+              3,
+              List.of(
+                  i(Integer.toUnsignedLong(redeemer.index())),
+                  certAt(tx, redeemer.index(), protocolMajor)));
       // VotingScript=Constr 4 [Voter], ProposingScript=Constr 5 [Integer idx, ProposalProcedure].
       case VOTE -> constr(4, List.of(voterAt(tx, redeemer.index())));
-      case PROPOSE -> constr(5, List.of(i(redeemer.index()), proposalAt(tx, redeemer.index())));
+      case PROPOSE ->
+          constr(
+              5,
+              List.of(
+                  i(Integer.toUnsignedLong(redeemer.index())), proposalAt(tx, redeemer.index())));
       case GUARD -> throw guardingInLegacyContext(redeemer);
     };
   }
@@ -764,10 +774,18 @@ public final class ScriptContextBuilder {
       case MINT -> constr(0, List.of(b(mintPolicy(redeemer, tx))));
       case REWARD -> constr(2, List.of(credential(rewardCred(redeemer, tx))));
       case CERT ->
-          constr(3, List.of(i(redeemer.index()), certAt(tx, redeemer.index(), protocolMajor)));
+          constr(
+              3,
+              List.of(
+                  i(Integer.toUnsignedLong(redeemer.index())),
+                  certAt(tx, redeemer.index(), protocolMajor)));
       // Voting=Constr 4 [Voter], Proposing=Constr 5 [Integer idx, ProposalProcedure] (B5a/B5b).
       case VOTE -> constr(4, List.of(voterAt(tx, redeemer.index())));
-      case PROPOSE -> constr(5, List.of(i(redeemer.index()), proposalAt(tx, redeemer.index())));
+      case PROPOSE ->
+          constr(
+              5,
+              List.of(
+                  i(Integer.toUnsignedLong(redeemer.index())), proposalAt(tx, redeemer.index())));
       case GUARD -> throw guardingInLegacyContext(redeemer);
     };
   }
@@ -779,11 +797,11 @@ public final class ScriptContextBuilder {
    * derived {@code Ord}, which equals bean's {@code Redeemer.Tag} ordinal order
    * (SPEND,MINT,CERT,REWARD). Verified vs upstream {@code ConwayPlutusPurpose}.
    */
-  private static List<WitnessSet.Redeemer> sortedRedeemers(WitnessSet ws) {
+  public static List<WitnessSet.Redeemer> sortedRedeemers(WitnessSet ws) {
     List<WitnessSet.Redeemer> sorted = new ArrayList<>(ws.redeemers());
     sorted.sort(
         Comparator.comparingInt((WitnessSet.Redeemer r) -> r.tag().ordinal())
-            .thenComparingInt(WitnessSet.Redeemer::index));
+            .thenComparing((a, b) -> Integer.compareUnsigned(a.index(), b.index())));
     return sorted;
   }
 

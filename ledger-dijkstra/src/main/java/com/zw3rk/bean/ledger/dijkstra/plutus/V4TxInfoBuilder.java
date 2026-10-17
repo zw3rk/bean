@@ -170,7 +170,7 @@ public final class V4TxInfoBuilder {
     @Override
     public int compareTo(Pointer o) {
       int t = tag.compareTo(o.tag);
-      return t != 0 ? t : Long.compare(index, o.index);
+      return t != 0 ? t : Long.compareUnsigned(index, o.index);
     }
   }
 
@@ -185,7 +185,8 @@ public final class V4TxInfoBuilder {
     /** The redeemer of a typed (Conway-shaped) witness set. */
     public static Redeemer of(WitnessSet.Redeemer redeemer) {
       return new Redeemer(
-          new Pointer(Tag.of(redeemer.tag()), redeemer.index()), redeemer.redeemerCbor());
+          new Pointer(Tag.of(redeemer.tag()), Integer.toUnsignedLong(redeemer.index())),
+          redeemer.redeemerCbor());
     }
   }
 
