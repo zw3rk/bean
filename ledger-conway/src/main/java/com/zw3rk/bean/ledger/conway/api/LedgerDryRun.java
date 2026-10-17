@@ -155,10 +155,10 @@ public final class LedgerDryRun {
    *
    * <p><b>One call, whole union.</b> The transaction's distinct reward accounts are handed over
    * together and answered together. A per-account callback would let the account state move between
-   * two of a transaction's withdrawals, so the rule would judge one against the pre-change state and
-   * another against the post-change state — a torn view, and a verdict describing no real ledger
-   * instant. Resolving the batch atomically is the caller's obligation, and it is the whole reason
-   * this is not a {@code Function<byte[], OptionalLong>}.
+   * two of a transaction's withdrawals, so the rule would judge one against the pre-change state
+   * and another against the post-change state — a torn view, and a verdict describing no real
+   * ledger instant. Resolving the batch atomically is the caller's obligation, and it is the whole
+   * reason this is not a {@code Function<byte[], OptionalLong>}.
    *
    * @see RewardAccountView#lookup
    */
@@ -360,9 +360,18 @@ public final class LedgerDryRun {
           Optional.empty());
     }
 
+    int major = enactedProtocolMajor(request.protocolParamsCbor());
+    int wireMajor = major;
     Transaction transaction = decoded.body();
     byte[] transactionId = transaction.txId();
     try {
+      com.zw3rk.bean.ledger.conway.LeiosPrototype activeGen = activeGeneration();
+      wireMajor =
+          request.protocolParamsCbor() == null
+              ? (activeGen.atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W41)
+                  ? 12
+                  : major)
+              : major;
       ProtocolParams protocolParams = decodeProtocolParams(request.protocolParamsCbor());
       SlotTime slotTime = adapt(request.slotClock);
       Map<Transaction.Input, UtxoEntry> resolved = new HashMap<>();
@@ -384,8 +393,7 @@ public final class LedgerDryRun {
       // the mempool and the phase-1 follow monitor — it falls back to the armed one. A caller
       // asking "would the network accept this?" must be told the answer for the network the node
       // is actually on.
-      validator.setWithdrawalPrototype(
-          com.zw3rk.bean.ledger.conway.LeiosPrototype.active());
+      validator.setWithdrawalPrototype(activeGen);
       try {
         request.validationSlot.ifPresent(
             slot -> validator.requireValidityInterval(transaction, slot));
@@ -395,11 +403,11 @@ public final class LedgerDryRun {
             transactionId,
             ordinaryInputsResolved ? Rejection.PHASE_ONE : Rejection.UNRESOLVED_INPUT,
             messageOf(phaseOne),
-            phaseOne.structuredError());
+            phaseOne.structuredError(),
+            wireMajor);
       }
 
       if (request.mode == ValidationMode.PHASE_ONE_AND_SCRIPTS) {
-        int major = enactedProtocolMajor(request.protocolParamsCbor());
         Phase2Validator.Result phaseTwo;
         try {
           phaseTwo =
@@ -418,10 +426,11 @@ public final class LedgerDryRun {
                   .or(
                       () ->
                           planBuilds(transaction, decoded.witnessSet(), preSpend, major)
-                              ? HardForkApplyTxErrCodec.plutusV1V2ContextError(
-                                  transaction, decoded.rawBody())
+                              ? HardForkApplyTxErrCodec.conwayContextError(
+                                  phaseOne.getMessage(), transaction, decoded.rawBody())
                               : Optional.empty());
-          return rejected(transactionId, Rejection.PHASE_ONE, messageOf(phaseOne), structured);
+          return rejected(
+              transactionId, Rejection.PHASE_ONE, messageOf(phaseOne), structured, wireMajor);
         }
         if (!phaseTwo.valid()) {
           String details =
@@ -432,7 +441,8 @@ public final class LedgerDryRun {
               transactionId,
               Rejection.PHASE_TWO,
               "phase-2 script failure: " + details,
-              Optional.empty());
+              Optional.empty(),
+              wireMajor);
         }
       }
       return accepted(transactionId);
@@ -441,7 +451,8 @@ public final class LedgerDryRun {
           transactionId,
           Rejection.INTERNAL_ERROR,
           "internal validation error: " + messageOf(internal),
-          Optional.empty());
+          Optional.empty(),
+          wireMajor);
     }
   }
 
@@ -499,24 +510,43 @@ public final class LedgerDryRun {
       Rejection rejection,
       String reason,
       Optional<ConwayApplyTxErr> structuredError) {
-    Optional<byte[]> wire = encodeStructuredError(structuredError);
+    return rejected(
+        transactionId, rejection, reason, structuredError, Phase2Validator.DEFAULT_PROTOCOL_MAJOR);
+  }
+
+  private static Outcome rejected(
+      byte[] transactionId,
+      Rejection rejection,
+      String reason,
+      Optional<ConwayApplyTxErr> structuredError,
+      int enactedMajor) {
+    Optional<byte[]> wire = encodeStructuredError(structuredError, enactedMajor);
     return new Outcome(
-        transactionId,
-        rejection,
-        reason,
-        Optional.of(new StructuredFailure(rejection, wire)));
+        transactionId, rejection, reason, Optional.of(new StructuredFailure(rejection, wire)));
   }
 
   private static Optional<byte[]> encodeStructuredError(
-      Optional<ConwayApplyTxErr> structuredError) {
+      Optional<ConwayApplyTxErr> structuredError, int enactedMajor) {
     if (structuredError.isEmpty()) {
       return Optional.empty();
     }
     try {
-      return Optional.of(HardForkApplyTxErrCodec.encode(structuredError.orElseThrow()));
+      com.zw3rk.bean.ledger.conway.LeiosPrototype activeGen = activeGeneration();
+      com.zw3rk.bean.ledger.conway.LeiosPrototype generation =
+          enactedMajor >= 12
+                  && activeGen.atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W41)
+              ? activeGen
+              : com.zw3rk.bean.ledger.conway.LeiosPrototype.W35;
+      return Optional.of(HardForkApplyTxErrCodec.encode(structuredError.orElseThrow(), generation));
     } catch (RuntimeException unsupportedEncoding) {
       return Optional.empty();
     }
+  }
+
+  private static com.zw3rk.bean.ledger.conway.LeiosPrototype activeGeneration() {
+    return com.zw3rk.bean.ledger.conway.TxAdmissionSeam.active()
+        .generationOverride()
+        .orElseGet(com.zw3rk.bean.ledger.conway.LeiosPrototype::active);
   }
 
   private static ProtocolParams decodeProtocolParams(byte[] protocolParamsCbor) {
@@ -558,11 +588,11 @@ public final class LedgerDryRun {
    * Adapt a facade {@link RewardAccountResolver} into the internal {@link RewardAccountView} by
    * resolving {@code tx}'s distinct reward accounts in <b>one</b> batched call (#204).
    *
-   * <p>The batch is taken here, once, before any rule runs, and the resulting snapshot answers every
-   * lookup for this dry-run. That is what makes a multi-withdrawal transaction's verdict describe a
-   * single ledger instant; calling back per withdrawal would let the state move mid-transaction.
-   * Returns {@code null} when no resolver was supplied, which leaves the validator failing closed on
-   * withdrawal-bearing transactions.
+   * <p>The batch is taken here, once, before any rule runs, and the resulting snapshot answers
+   * every lookup for this dry-run. That is what makes a multi-withdrawal transaction's verdict
+   * describe a single ledger instant; calling back per withdrawal would let the state move
+   * mid-transaction. Returns {@code null} when no resolver was supplied, which leaves the validator
+   * failing closed on withdrawal-bearing transactions.
    */
   private static RewardAccountView adapt(RewardAccountResolver resolver, Transaction tx) {
     if (resolver == null) {
@@ -626,8 +656,7 @@ public final class LedgerDryRun {
         registered.put(credential, balance.getAsLong());
       }
     }
-    RewardAccountView.Accounts snapshot =
-        new RewardAccountView.Accounts(queried, registered, 0L);
+    RewardAccountView.Accounts snapshot = new RewardAccountView.Accounts(queried, registered, 0L);
     return new RewardAccountView() {
       @Override
       public RewardAccountView.Accounts lookup(java.util.Collection<Credential> credentials) {

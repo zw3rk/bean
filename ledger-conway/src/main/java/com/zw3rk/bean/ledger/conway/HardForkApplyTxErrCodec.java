@@ -126,6 +126,7 @@ public final class HardForkApplyTxErrCodec {
     w.writeUInt(DIJKSTRA_ERA_INDEX);
     boolean indef = beginColl(w, failures.size());
     for (ConwayApplyTxErr f : failures) {
+      w.writeArrayHeader(2).writeUInt(1); // DijkstraMempoolPredFailure.LedgerFailure
       encodeDijkstraLedgerFailure(w, f);
     }
     endColl(w, indef);
@@ -671,10 +672,102 @@ public final class HardForkApplyTxErrCodec {
   }
 
   /**
+   * Resolve the Conway {@link ConwayApplyTxErr.BadTranslation} for a Phase-2 script-collection
+   * {@link ValidationException} raised by {@link Phase2Validator}. Only PlutusV1 and PlutusV2
+   * scripts run {@link ScriptContextBuilder#guardConwayFeaturesForPlutusV1V2}; a PlutusV3 script
+   * failing context translation (such as {@code ByronTxOutInContext}) on a transaction that also
+   * carries a Conway-only body field must encode its own context error rather than a V1/V2 feature
+   * refusal.
+   */
+  public static Optional<ConwayApplyTxErr> conwayContextError(
+      String phase2Message, Transaction tx, byte[] rawBody) {
+    boolean isV3 = phase2Message != null && phase2Message.contains("for the PlutusV3 script");
+    if (!isV3) {
+      Optional<ConwayApplyTxErr> v1v2 = plutusV1V2ContextError(tx, rawBody);
+      if (v1v2.isPresent()) {
+        return v1v2;
+      }
+    }
+    if (phase2Message == null) {
+      return Optional.empty();
+    }
+    String inner = extractBadTranslationDetail(phase2Message);
+    if (inner == null) {
+      return Optional.empty();
+    }
+    if (inner.startsWith("ByronTxOutInContext: ")) {
+      byte[] src = encodeTxOutSourceCbor(inner.substring("ByronTxOutInContext: ".length()).trim());
+      if (src != null) {
+        return Optional.of(
+            new ConwayApplyTxErr.BadTranslation(
+                new CborWriter()
+                    .writeArrayHeader(2)
+                    .writeUInt(8)
+                    .writeArrayHeader(2)
+                    .writeUInt(0)
+                    .writeEncoded(src)
+                    .toByteArray()));
+      }
+    }
+    if (inner.startsWith("TimeTranslationPastHorizon: ")) {
+      String detail = inner.substring("TimeTranslationPastHorizon: ".length());
+      return Optional.of(
+          new ConwayApplyTxErr.BadTranslation(
+              new CborWriter()
+                  .writeArrayHeader(2)
+                  .writeUInt(8)
+                  .writeArrayHeader(2)
+                  .writeUInt(7)
+                  .writeText(detail)
+                  .toByteArray()));
+    }
+    return Optional.empty();
+  }
+
+  private static String extractBadTranslationDetail(String msg) {
+    String prefix = "CollectErrors [BadTranslation (";
+    int start = msg.indexOf(prefix);
+    if (start < 0) {
+      return null;
+    }
+    int end = msg.lastIndexOf(")] for the Plutus");
+    if (end <= start + prefix.length()) {
+      return null;
+    }
+    return msg.substring(start + prefix.length(), end);
+  }
+
+  private static byte[] encodeTxOutSourceCbor(String detail) {
+    if (detail.startsWith("TxOutFromOutput ")) {
+      long ix = Long.parseUnsignedLong(detail.substring("TxOutFromOutput ".length()).trim());
+      return new CborWriter().writeArrayHeader(2).writeUInt(1).writeUInt(ix).toByteArray();
+    }
+    if (detail.startsWith("TxOutFromInput ")) {
+      String ref = detail.substring("TxOutFromInput ".length()).trim();
+      int hash = ref.indexOf('#');
+      if (hash > 0) {
+        byte[] txId = java.util.HexFormat.of().parseHex(ref.substring(0, hash));
+        long ix = Long.parseUnsignedLong(ref.substring(hash + 1));
+        return new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeBytes(txId)
+            .writeUInt(ix)
+            .toByteArray();
+      }
+    }
+    return null;
+  }
+
+  /**
    * Wrap a {@code ConwayContextError} (outer tag {@code 0..15}) in {@code DijkstraContextError}'s
    * {@code ConwayContextError} constructor ({@code [16, conwayContextError]}) when surfaced in the
-   * Dijkstra era ({@code Dijkstra/TxInfo.hs:157, :263} at {@code 505fa722}). Already-wrapped {@code
-   * DijkstraContextError} payloads (outer tag {@code >= 16}) are returned unchanged.
+   * Dijkstra era ({@code Dijkstra/TxInfo.hs:157, :263} at {@code 505fa722}). Alonzo-level context
+   * errors ({@code [8, [1, ...]]}, {@code [8, [7, ...]]}) and {@code CertificateNotSupported}
+   * ({@code [9, cert]}) are re-nested under {@code BabbageContextError(8) -> AlonzoContextError(8)}
+   * ({@code [16, [8, [8, ...]]]}) to match rc-2026w41. Already-wrapped {@code DijkstraContextError}
+   * payloads (outer tag {@code >= 16}) are returned unchanged.
    */
   public static ConwayApplyTxErr.BadTranslation wrapDijkstraContextError(
       ConwayApplyTxErr.BadTranslation bt) {
@@ -689,6 +782,37 @@ public final class HardForkApplyTxErrCodec {
         long tag = r.readUInt();
         if (tag >= 16) {
           return bt;
+        }
+        if (tag == 8 && len == 2) {
+          byte[] inner = CborSegments.bytes(r.readRawItem());
+          CborReader ir = new CborReader(MemorySegment.ofArray(inner));
+          if (ir.readArrayHeader() >= 1) {
+            long innerTag = ir.readUInt();
+            if (innerTag == 1 || innerTag == 7) {
+              return new ConwayApplyTxErr.BadTranslation(
+                  new CborWriter()
+                      .writeArrayHeader(2)
+                      .writeUInt(16)
+                      .writeArrayHeader(2)
+                      .writeUInt(8)
+                      .writeArrayHeader(2)
+                      .writeUInt(8)
+                      .writeEncoded(inner)
+                      .toByteArray());
+            }
+          }
+        }
+        if (tag == 9 && len == 2) {
+          return new ConwayApplyTxErr.BadTranslation(
+              new CborWriter()
+                  .writeArrayHeader(2)
+                  .writeUInt(16)
+                  .writeArrayHeader(2)
+                  .writeUInt(8)
+                  .writeArrayHeader(2)
+                  .writeUInt(8)
+                  .writeEncoded(raw)
+                  .toByteArray());
         }
         return new ConwayApplyTxErr.BadTranslation(
             new CborWriter().writeArrayHeader(2).writeUInt(16).writeEncoded(raw).toByteArray());
@@ -1316,7 +1440,7 @@ public final class HardForkApplyTxErrCodec {
       w.writeBytes(pe.getKey());
       w.writeMapHeader(pe.getValue().size());
       for (Map.Entry<byte[], BigInteger> ae : pe.getValue().entrySet()) {
-        w.writeBytes(ae.getKey()).writeInt(ae.getValue().longValueExact());
+        w.writeBytes(ae.getKey()).writeInteger(ae.getValue());
       }
     }
   }
@@ -1381,10 +1505,26 @@ public final class HardForkApplyTxErrCodec {
       long names = r.readMapHeader();
       for (long j = 0; j < names; j++) {
         byte[] name = CborSegments.bytes(r.readByteString());
-        q.put(new AssetId(policy, name), r.readBigInteger());
+        q.put(new AssetId(policy, name), readAssetQuantity(r));
       }
     }
     return new MaryVal(coin, new MultiAsset(q));
+  }
+
+  private static BigInteger readAssetQuantity(CborReader r) {
+    if (r.peekMajorType() == 6) {
+      long tag = r.readTag();
+      byte[] mag = CborSegments.bytes(r.readByteString());
+      BigInteger u = new BigInteger(1, mag);
+      if (tag == 2) {
+        return u;
+      }
+      if (tag == 3) {
+        return BigInteger.valueOf(-1).subtract(u);
+      }
+      throw new IllegalArgumentException("unexpected integer bignum tag: " + tag);
+    }
+    return r.readBigInteger();
   }
 
   /** A {@code StrictMaybe SlotNo}: {@code []} (SNothing) or {@code [slot]} (SJust). */
@@ -1858,6 +1998,11 @@ public final class HardForkApplyTxErrCodec {
    * eraIndex == 7}, cardano-ledger {@code 505fa722}).
    */
   private static Optional<ConwayApplyTxErr> decodeFirstDijkstra(CborReader r) {
+    long mempoolLen = r.readArrayHeader(); // DijkstraMempoolPredFailure [mempoolTag, …]
+    long mempoolTag = r.readUInt();
+    if (mempoolTag != 1 || mempoolLen != 2) {
+      return Optional.empty();
+    }
     r.readArrayHeader(); // DijkstraLedgerPredFailure [ledgerTag, …]
     long ledgerTag = r.readUInt();
     if (ledgerTag == 3) { // DijkstraGovFailure → DijkstraGovPredFailure [govTag, …]

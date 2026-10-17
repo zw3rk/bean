@@ -449,7 +449,7 @@ public final class DijkstraPhase2 {
                 used,
                 OptionalInt.of(16),
                 e.getMessage(),
-                context.encodeConwayContextError(e)));
+                context.encodeConwayContextError(e, language)));
       } catch (IllegalStateException e) {
         // A translation bean refuses without a typed error (e.g. a purpose the language's context
         // cannot express, upstream's PlutusPurposeNotSupported): refused, as upstream refuses it.
@@ -780,12 +780,14 @@ public final class DijkstraPhase2 {
       return Optional.ofNullable(encodeV4ContextErrorForLevel(e, topLevel(), subLevelInfos()));
     }
 
-    private Optional<byte[]> encodeConwayContextError(ScriptContextBuilder.ContextError e) {
+    private Optional<byte[]> encodeConwayContextError(
+        ScriptContextBuilder.ContextError e, WitnessSet.PlutusScript.Language language) {
       if (legacyTransaction == null) {
         legacyTransaction = DijkstraLedgerValidator.conwayProjection(transaction);
       }
       return Optional.ofNullable(
-          DijkstraPhase2.encodeConwayContextError(e, legacyTransaction, transaction.rawBody()));
+          DijkstraPhase2.encodeConwayContextError(
+              e, language, legacyTransaction, transaction.rawBody()));
     }
   }
 
@@ -1000,15 +1002,21 @@ public final class DijkstraPhase2 {
   }
 
   private static byte[] encodeConwayContextError(
-      ScriptContextBuilder.ContextError e, Transaction legacyTx, byte[] rawBody) {
-    Optional<ConwayApplyTxErr> v1v2 =
-        HardForkApplyTxErrCodec.plutusV1V2ContextError(legacyTx, rawBody);
-    if (v1v2.isPresent() && v1v2.get() instanceof ConwayApplyTxErr.BadTranslation bt) {
-      return new CborWriter()
-          .writeArrayHeader(2)
-          .writeUInt(16)
-          .writeEncoded(bt.contextError())
-          .toByteArray();
+      ScriptContextBuilder.ContextError e,
+      WitnessSet.PlutusScript.Language language,
+      Transaction legacyTx,
+      byte[] rawBody) {
+    if (language == WitnessSet.PlutusScript.Language.V1
+        || language == WitnessSet.PlutusScript.Language.V2) {
+      Optional<ConwayApplyTxErr> v1v2 =
+          HardForkApplyTxErrCodec.plutusV1V2ContextError(legacyTx, rawBody);
+      if (v1v2.isPresent() && v1v2.get() instanceof ConwayApplyTxErr.BadTranslation bt) {
+        return new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(16)
+            .writeEncoded(bt.contextError())
+            .toByteArray();
+      }
     }
     String detail = detailAfterColon(e.getMessage());
     return switch (e.reason()) {
@@ -1074,13 +1082,20 @@ public final class DijkstraPhase2 {
         endColl(w, indef);
         yield w.toByteArray();
       }
+      case CERTIFICATE_NOT_SUPPORTED ->
+          new CborWriter()
+              .writeArrayHeader(2)
+              .writeUInt(16)
+              .writeArrayHeader(2)
+              .writeUInt(8)
+              .writeArrayHeader(2)
+              .writeUInt(8)
+              .writeArrayHeader(2)
+              .writeUInt(9)
+              .writeEncoded(firstUnsupportedCertCbor(rawBody))
+              .toByteArray();
       case REDEEMER_POINTER_POINTS_TO_NOTHING -> {
-        String prefix = "guarding redeemer ";
-        int sp = detail.indexOf(' ', prefix.length());
-        long ix =
-            detail.startsWith(prefix) && sp > prefix.length()
-                ? Long.parseUnsignedLong(detail.substring(prefix.length(), sp))
-                : 0L;
+        long[] ptr = parseRedeemerPointer(detail);
         yield new CborWriter()
             .writeArrayHeader(2)
             .writeUInt(16)
@@ -1089,12 +1104,29 @@ public final class DijkstraPhase2 {
             .writeArrayHeader(2)
             .writeUInt(2)
             .writeArrayHeader(2)
-            .writeUInt(6)
-            .writeUInt(ix)
+            .writeUInt(ptr[0])
+            .writeUInt(ptr[1])
             .toByteArray();
       }
+      case CURRENT_TREASURY_FIELD_NOT_SUPPORTED ->
+          new CborWriter()
+              .writeArrayHeader(2)
+              .writeUInt(16)
+              .writeArrayHeader(2)
+              .writeUInt(11)
+              .writeUInt(legacyTx.currentTreasuryValue())
+              .toByteArray();
+      case VOTING_PROCEDURES_FIELD_NOT_SUPPORTED, PROPOSAL_PROCEDURES_FIELD_NOT_SUPPORTED ->
+          throw new IllegalStateException(e.reason() + " raised without raw body field");
+      case TREASURY_DONATION_FIELD_NOT_SUPPORTED ->
+          new CborWriter()
+              .writeArrayHeader(2)
+              .writeUInt(16)
+              .writeArrayHeader(2)
+              .writeUInt(14)
+              .writeUInt(legacyTx.donation())
+              .toByteArray();
       case TIME_TRANSLATION_PAST_HORIZON -> encodeTimeTranslationPastHorizon16(detail);
-      default -> null;
     };
   }
 
@@ -1102,6 +1134,8 @@ public final class DijkstraPhase2 {
     return new CborWriter()
         .writeArrayHeader(2)
         .writeUInt(16)
+        .writeArrayHeader(2)
+        .writeUInt(8)
         .writeArrayHeader(2)
         .writeUInt(8)
         .writeArrayHeader(2)
@@ -1154,6 +1188,57 @@ public final class DijkstraPhase2 {
     V4TxInfoBuilder.Tag tag = V4TxInfoBuilder.Tag.valueOf(detail.substring(0, sp));
     long ix = Long.parseUnsignedLong(detail.substring(sp + 1));
     return new long[] {tag.ordinal(), ix};
+  }
+
+  private static long[] parseRedeemerPointer(String detail) {
+    String prefix = "guarding redeemer ";
+    if (detail.startsWith(prefix)) {
+      int sp = detail.indexOf(' ', prefix.length());
+      long ix =
+          sp > prefix.length()
+              ? Long.parseUnsignedLong(detail.substring(prefix.length(), sp))
+              : Long.parseUnsignedLong(detail.substring(prefix.length()).trim());
+      return new long[] {WitnessSet.Redeemer.Tag.GUARD.ordinal(), ix};
+    }
+    if (detail.startsWith("(") && detail.endsWith(")")) {
+      String inner = detail.substring(1, detail.length() - 1);
+      int comma = inner.indexOf(',');
+      String tagName = inner.substring(0, comma).trim();
+      long ix = Long.parseUnsignedLong(inner.substring(comma + 1).trim());
+      return new long[] {WitnessSet.Redeemer.Tag.valueOf(tagName).ordinal(), ix};
+    }
+    return parsePointer(detail);
+  }
+
+  private static byte[] firstUnsupportedCertCbor(byte[] rawBody) {
+    if (rawBody != null) {
+      CborReader r = new CborReader(MemorySegment.ofArray(rawBody));
+      long fields = r.readMapHeader();
+      for (long i = 0; fields < 0 ? !r.tryReadBreak() : i < fields; i++) {
+        long key = r.readUInt();
+        if (key != 4) {
+          r.skipValue();
+          continue;
+        }
+        if (r.peekMajorType() == 6) {
+          r.readTag();
+        }
+        long count = r.readArrayHeader();
+        for (long j = 0; count < 0 ? !r.tryReadBreak() : j < count; j++) {
+          byte[] certBytes = CborSegments.bytes(r.readRawItem());
+          CborReader cr = new CborReader(MemorySegment.ofArray(certBytes));
+          cr.readArrayHeader();
+          long certTag = cr.readUInt();
+          // Tags 0..4 and 7..8 (RegDepositTxCert, UnRegDepositTxCert) are supported in V1/V2;
+          // tags 5..6 and >= 9 are unsupported in legacy Plutus contexts.
+          if (certTag >= 5 && certTag != 7 && certTag != 8) {
+            return certBytes;
+          }
+        }
+      }
+    }
+    throw new IllegalStateException(
+        "CertificateNotSupported raised without an unsupported certificate in rawBody");
   }
 
   private static String detailAfterColon(String msg) {

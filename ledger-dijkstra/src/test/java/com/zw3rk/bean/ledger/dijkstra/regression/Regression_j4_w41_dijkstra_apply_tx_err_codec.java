@@ -213,13 +213,48 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
       Map<Integer, byte[]> bodyFields,
       int redeemerTag,
       int redeemerIndex,
-      WitnessSet.PlutusScript script) {
-    return signedTx(bodyFields, new int[][] {{redeemerTag, redeemerIndex}}, script);
+      WitnessSet.PlutusScript... scripts) {
+    return signedTx(bodyFields, new int[][] {{redeemerTag, redeemerIndex}}, scripts);
   }
 
   private static byte[] signedTx(
-      Map<Integer, byte[]> bodyFields, int[][] redeemerPointers, WitnessSet.PlutusScript script) {
-    byte[] rawBody = map(bodyFields);
+      Map<Integer, byte[]> bodyFields,
+      int[][] redeemerPointers,
+      WitnessSet.PlutusScript... scripts) {
+    byte[] redeemersCbor =
+        cbor(
+            w -> {
+              w.writeMapHeader(redeemerPointers.length);
+              for (int[] ptr : redeemerPointers) {
+                w.writeArrayHeader(2).writeUInt(ptr[0]).writeUInt(ptr[1]);
+                w.writeArrayHeader(2).writeEncoded(REDEEMER);
+                w.writeArrayHeader(2).writeUInt(MEM).writeUInt(STEPS);
+              }
+            });
+    Map<Integer, byte[]> effectiveBody = new HashMap<>(bodyFields);
+    if (!effectiveBody.containsKey(11)) {
+      CostModels cms = pparams().costModels();
+      Map<WitnessSet.PlutusScript.Language, long[]> views =
+          new java.util.EnumMap<>(WitnessSet.PlutusScript.Language.class);
+      for (WitnessSet.PlutusScript script : scripts) {
+        int langTag =
+            switch (script.language()) {
+              case V1 -> CostModels.PLUTUS_V1;
+              case V2 -> CostModels.PLUTUS_V2;
+              case V3 -> CostModels.PLUTUS_V3;
+              case V4 -> CostModels.PLUTUS_V4;
+            };
+        views.put(script.language(), cms.forLanguage(langTag).orElseThrow());
+      }
+      byte[] sdh =
+          com.zw3rk.bean.ledger.conway.ScriptIntegrity.scriptDataHash(
+                  redeemersCbor,
+                  null,
+                  com.zw3rk.bean.ledger.conway.ScriptIntegrity.languageViews(views))
+              .orElseThrow();
+      effectiveBody.put(11, cbor(w -> w.writeBytes(sdh)));
+    }
+    byte[] rawBody = map(effectiveBody);
     byte[] txId = Blake2b.hash256(rawBody);
     Map<Integer, byte[]> ws = new HashMap<>();
     ws.put(
@@ -229,25 +264,17 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
                 w.writeTag(258)
                     .writeArrayHeader(1)
                     .writeEncoded(signWitness(txId, SEED_A, VKEY_A))));
-    ws.put(
-        5,
-        cbor(
-            w -> {
-              w.writeMapHeader(redeemerPointers.length);
-              for (int[] ptr : redeemerPointers) {
-                w.writeArrayHeader(2).writeUInt(ptr[0]).writeUInt(ptr[1]);
-                w.writeArrayHeader(2).writeEncoded(REDEEMER);
-                w.writeArrayHeader(2).writeUInt(MEM).writeUInt(STEPS);
-              }
-            }));
-    int scriptKey =
-        switch (script.language()) {
-          case V1 -> 3;
-          case V2 -> 6;
-          case V3 -> 7;
-          case V4 -> 8;
-        };
-    ws.put(scriptKey, cbor(w -> w.writeTag(258).writeArrayHeader(1).writeBytes(script.cbor())));
+    ws.put(5, redeemersCbor);
+    for (WitnessSet.PlutusScript script : scripts) {
+      int scriptKey =
+          switch (script.language()) {
+            case V1 -> 3;
+            case V2 -> 6;
+            case V3 -> 7;
+            case V4 -> 8;
+          };
+      ws.put(scriptKey, cbor(w -> w.writeTag(258).writeArrayHeader(1).writeBytes(script.cbor())));
+    }
     return cbor(w -> w.writeArrayHeader(3).writeEncoded(rawBody).writeEncoded(map(ws)).writeNull());
   }
 
@@ -295,12 +322,14 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
           w.writeArrayHeader(2); // [eraIndex, [pf]]
           w.writeUInt(DIJKSTRA_ERA_INDEX);
           w.writeArrayHeader(1);
+          w.writeArrayHeader(2).writeUInt(1); // DijkstraMempoolPredFailure.LedgerFailure
           writeLedgerFailure.accept(w);
         });
   }
 
   /**
    * (−) A Dijkstra-era {@code HardForkApplyTxErr} envelope (era index 7) with {@code 505fa722}'s
+   * {@code DijkstraMempoolPredFailure.LedgerFailure} wrapper ({@code [1, ledgerFailure]}) and
    * {@code DijkstraLedgerPredFailure}, {@code DijkstraUtxowPredFailure}, {@code
    * DijkstraUtxoPredFailure}, {@code EntitiesPredFailure}, {@code DijkstraGovPredFailure}, {@code
    * DijkstraGovCertPredFailure} and {@code DijkstraPoolPredFailure} tags and nested {@code
@@ -309,22 +338,17 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
    */
   @Test
   void dijkstraEraEnvelopeDecodesUpstream505fa722Shapes() {
-    // 1. FeeTooSmallUTxO: UTXO Sum 5 !> To mm -> [1, [0, [5, [suppliedFee, minFee]]]]
-    byte[] feeTooSmallWire =
-        wrapDijkstraLedgerFailure(
-            w ->
-                w.writeArrayHeader(2)
-                    .writeUInt(1)
-                    .writeArrayHeader(2)
-                    .writeUInt(0)
-                    .writeArrayHeader(2)
-                    .writeUInt(5)
-                    .writeArrayHeader(2)
-                    .writeUInt(1_000)
-                    .writeUInt(160_000));
+    // 1. FeeTooSmallUTxO: exact upstream golden bytes (CLAUDE-CONCERNS.md W41-1):
+    // 81 82 07 81 82 01 82 01 82 00 82 05 82 1903e8 1a00027100
+    byte[] feeTooSmallGolden = HEX.parseHex("818207818201820182008205821903e81a00027100");
+    assertArrayEquals(
+        feeTooSmallGolden,
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.FeeTooSmall(160_000, 1_000), LeiosPrototype.W41),
+        "W41-1: encode(FeeTooSmall(160_000, 1_000), W41) must match upstream golden bytes");
     assertEquals(
         new ConwayApplyTxErr.FeeTooSmall(160_000, 1_000),
-        HardForkApplyTxErrCodec.decodeFirst(feeTooSmallWire).orElseThrow());
+        HardForkApplyTxErrCodec.decodeFirst(feeTooSmallGolden).orElseThrow());
 
     // 2. NoCollateralInputs: UTXO Sum 18 (shifted down by 1 from Conway's 19) -> [1, [0, [18]]]
     byte[] noCollateralWire =
@@ -485,7 +509,7 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
                     .writeUInt(500));
     assertArrayEquals(expected16, bt16.contextError(), "tag 16 ConwayContextError");
 
-    // --- Tag 16 (TimeTranslationPastHorizon): [16, [8, [7, text]]] for both V4 and V1–V3 ---
+    // --- Tag 16 (TimeTranslationPastHorizon): [16, [8, [8, [7, text]]]] for both V4 and V1–V3 ---
     com.zw3rk.bean.ledger.conway.ForecastHorizon horizon =
         new com.zw3rk.bean.ledger.conway.ForecastHorizon(
             100L,
@@ -519,6 +543,8 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
             w ->
                 w.writeArrayHeader(2)
                     .writeUInt(16)
+                    .writeArrayHeader(2)
+                    .writeUInt(8)
                     .writeArrayHeader(2)
                     .writeUInt(8)
                     .writeArrayHeader(2)
@@ -927,5 +953,314 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
     w36.setDijkstraTip(() -> true);
     Mempool.Rejected w36Rejected = assertInstanceOf(Mempool.Rejected.class, w36.admit(rawTx));
     assertTrue(w36Rejected.reason().startsWith("malformed transaction:"));
+  }
+
+  /**
+   * (W41-5) A PlutusV3 context error on a transaction that also carries a Conway-only body field
+   * (donation, key 22) must encode the V3 context error itself ({@code ByronTxOutInContext}, {@code
+   * [16, [8, [0, [1, 0]]]]}), never {@code guardConwayFeaturesForPlutusV1V2}'s V1/V2 refusal
+   * ({@code TreasuryDonationFieldNotSupported}, {@code [16, [14, ...]]}).
+   */
+  @Test
+  void v3ContextErrorOnDonationBearingTxIsNotMislabelledAsV1V2Refusal() {
+    byte[] byronAddr = new byte[] {(byte) 0x82, 0x01, 0x02};
+    Map<Integer, byte[]> body = baseTopBody(4_300_000L, 200_000L);
+    body.put(
+        1,
+        cbor(
+            w ->
+                w.writeArrayHeader(1)
+                    .writeMapHeader(2)
+                    .writeUInt(0)
+                    .writeBytes(byronAddr)
+                    .writeUInt(1)
+                    .writeUInt(4_300_000L)));
+    body.put(22, cbor(w -> w.writeUInt(500))); // donation = 500
+    body.put(
+        9,
+        cbor(
+            w ->
+                w.writeMapHeader(1)
+                    .writeBytes(SUCCEEDS_V3.scriptHash())
+                    .writeMapHeader(1)
+                    .writeBytes(new byte[] {'t'})
+                    .writeUInt(1)));
+    body.put(
+        14,
+        cbor(
+            w ->
+                w.writeTag(258)
+                    .writeArrayHeader(1)
+                    .writeArrayHeader(2)
+                    .writeUInt(0)
+                    .writeBytes(KH_A)));
+    byte[] rawV3Tx = signedTx(body, 1, 0, SUCCEEDS_V3);
+    Mempool.Rejected rejected =
+        assertInstanceOf(Mempool.Rejected.class, newW41Mempool(baseUtxo()).admit(rawV3Tx));
+    ConwayApplyTxErr.BadTranslation bt =
+        assertInstanceOf(
+            ConwayApplyTxErr.BadTranslation.class, rejected.structured().orElseThrow());
+    byte[] expectedByronOut =
+        cbor(
+            w ->
+                w.writeArrayHeader(2)
+                    .writeUInt(16)
+                    .writeArrayHeader(2)
+                    .writeUInt(8)
+                    .writeArrayHeader(2)
+                    .writeUInt(0)
+                    .writeArrayHeader(2)
+                    .writeUInt(1)
+                    .writeUInt(0));
+    assertArrayEquals(
+        expectedByronOut,
+        bt.contextError(),
+        "W41-5: PlutusV3 ByronTxOutInContext on Conway mempool path must not be mislabelled as"
+            + " V1/V2 TreasuryDonationFieldNotSupported");
+
+    // Also verify DijkstraPhase2 seam path directly on the same V3 transaction
+    com.zw3rk.bean.ledger.dijkstra.DijkstraTx.DecodedTransaction decodedV3Tx =
+        com.zw3rk.bean.ledger.dijkstra.DijkstraTx.decodeTransaction(
+            rawV3Tx, LeiosPrototype.W41);
+    com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2.Result seamRes =
+        com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2.evaluate(
+            decodedV3Tx,
+            baseUtxo(),
+            pparams(),
+            com.zw3rk.bean.ledger.conway.SlotTime.of(0L, 0L),
+            12);
+    assertArrayEquals(
+        expectedByronOut,
+        seamRes.collectErrors().getFirst().contextErrorCbor().orElseThrow(),
+        "W41-5: PlutusV3 ByronTxOutInContext on DijkstraPhase2 seam path must match");
+  }
+
+  /**
+   * (W41-6) Non-guarding {@code RedeemerPointerPointsToNothing} (e.g. SPEND index 5) and {@code
+   * CertificateNotSupported} in a legacy Plutus context encode full tag-16 {@code
+   * ConwayContextError} payloads ({@code [16, [8, [2, [tag, index]]]]} and {@code [16, [8, [8, [9,
+   * txCert]]]]}), never falling back to a malformed one-element {@code [16]}.
+   */
+  @Test
+  void nonGuardingRedeemerPointerAndCertificateNotSupportedEncodeFullTag16Payloads() {
+    WitnessSet.PlutusScript v2Mint =
+        new WitnessSet.PlutusScript(WitnessSet.PlutusScript.Language.V2, SUCCEEDS_V1.cbor());
+    Map<Integer, byte[]> ptrBody = baseTopBody(4_800_000L, 200_000L);
+    ptrBody.put(
+        9,
+        cbor(
+            w ->
+                w.writeMapHeader(1)
+                    .writeBytes(v2Mint.scriptHash())
+                    .writeMapHeader(1)
+                    .writeBytes(new byte[] {'t'})
+                    .writeUInt(1)));
+    byte[] rawPtrTx = signedTx(ptrBody, new int[][] {{0, 5}, {1, 0}}, v2Mint);
+    com.zw3rk.bean.ledger.dijkstra.DijkstraTx.DecodedTransaction decodedPtrTx =
+        com.zw3rk.bean.ledger.dijkstra.DijkstraTx.decodeTransaction(
+            rawPtrTx, LeiosPrototype.W41);
+    com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2.Result ptrRes =
+        com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2.evaluate(
+            decodedPtrTx,
+            baseUtxo(),
+            pparams(),
+            com.zw3rk.bean.ledger.conway.SlotTime.of(0L, 0L),
+            12);
+    byte[] expectedPtr16 =
+        cbor(
+            w ->
+                w.writeArrayHeader(2)
+                    .writeUInt(16)
+                    .writeArrayHeader(2)
+                    .writeUInt(8)
+                    .writeArrayHeader(2)
+                    .writeUInt(2)
+                    .writeArrayHeader(2)
+                    .writeUInt(0)
+                    .writeUInt(5));
+    assertArrayEquals(
+        expectedPtr16,
+        ptrRes.collectErrors().getFirst().contextErrorCbor().orElseThrow(),
+        "W41-6: SPEND#5 RedeemerPointerPointsToNothing must encode [16, [8, [2, [0, 5]]]]");
+
+    // CertificateNotSupported: V1 script on a tx carrying supported tag-7 cert followed by
+    // Conway-only cert [17, [0, KH_A], 0] (W4-C305-5: tag 7 must be skipped!)
+    byte[] supportedTag7Cert =
+        cbor(
+            w ->
+                w.writeArrayHeader(3)
+                    .writeUInt(7)
+                    .writeArrayHeader(2)
+                    .writeUInt(0)
+                    .writeBytes(KH_A)
+                    .writeUInt(2_000_000L));
+    byte[] rawConwayCert =
+        cbor(
+            w ->
+                w.writeArrayHeader(3)
+                    .writeUInt(17)
+                    .writeArrayHeader(2)
+                    .writeUInt(0)
+                    .writeBytes(KH_A)
+                    .writeUInt(0));
+    Map<Integer, byte[]> certBody = baseTopBody(2_800_000L, 200_000L);
+    certBody.put(
+        4,
+        cbor(
+            w ->
+                w.writeTag(258)
+                    .writeArrayHeader(2)
+                    .writeEncoded(supportedTag7Cert)
+                    .writeEncoded(rawConwayCert)));
+    certBody.put(
+        9,
+        cbor(
+            w ->
+                w.writeMapHeader(1)
+                    .writeBytes(SUCCEEDS_V1.scriptHash())
+                    .writeMapHeader(1)
+                    .writeBytes(new byte[] {'t'})
+                    .writeUInt(1)));
+    byte[] rawCertTx = signedTx(certBody, 1, 0, SUCCEEDS_V1);
+    com.zw3rk.bean.ledger.dijkstra.DijkstraTx.DecodedTransaction decodedCertTx =
+        com.zw3rk.bean.ledger.dijkstra.DijkstraTx.decodeTransaction(
+            rawCertTx, LeiosPrototype.W41);
+    com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2.Result certRes =
+        com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2.evaluate(
+            decodedCertTx,
+            baseUtxo(),
+            pparams(),
+            com.zw3rk.bean.ledger.conway.SlotTime.of(0L, 0L),
+            12);
+    byte[] expectedCert16 =
+        cbor(
+            w ->
+                w.writeArrayHeader(2)
+                    .writeUInt(16)
+                    .writeArrayHeader(2)
+                    .writeUInt(8)
+                    .writeArrayHeader(2)
+                    .writeUInt(8)
+                    .writeArrayHeader(2)
+                    .writeUInt(9)
+                    .writeEncoded(rawConwayCert));
+    assertArrayEquals(
+        expectedCert16,
+        certRes.collectErrors().getFirst().contextErrorCbor().orElseThrow(),
+        "W41-6 / W4-C305-5: CertificateNotSupported must skip tag 7 and encode"
+            + " [16, [8, [8, [9, txCert]]]]");
+  }
+
+  /**
+   * (W41-7 & DUPASSET-3 / W4-S305-4) {@code LedgerDryRun} emits era-7 Dijkstra {@code
+   * HardForkApplyTxErr} bytes under {@link LeiosPrototype#W41}, and {@link HardForkApplyTxErrCodec}
+   * encodes and decodes {@link ConwayApplyTxErr.ValueNotConserved} asset quantities in {@code
+   * [2^63, 2^64-1]} (uint64) and {@code >= 2^64} (CBOR tag-2 bignum) without throwing {@link
+   * ArithmeticException}.
+   */
+  @Test
+  void ledgerDryRunEmitsW41Era7EnvelopeAndLargeAssetQuantitiesRoundTripWithoutOverflow() {
+    TxLevelProjection.resetForTesting();
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+
+    Map<Integer, byte[]> dryRunBody = baseTopBody(4_999_000L, 1_000L);
+    byte[] rawBody = map(dryRunBody);
+    byte[] txId = Blake2b.hash256(rawBody);
+    byte[] rawWits =
+        cbor(
+            w ->
+                w.writeMapHeader(1)
+                    .writeUInt(0)
+                    .writeTag(258)
+                    .writeArrayHeader(1)
+                    .writeEncoded(signWitness(txId, SEED_A, VKEY_A)));
+    byte[] conwayEnvelopeTx =
+        cbor(
+            w ->
+                w.writeArrayHeader(4)
+                    .writeEncoded(rawBody)
+                    .writeEncoded(rawWits)
+                    .writeBool(true)
+                    .writeNull());
+    com.zw3rk.bean.ledger.conway.api.LedgerDryRun.Outcome outcome =
+        com.zw3rk.bean.ledger.conway.api.LedgerDryRun.validate(
+            new com.zw3rk.bean.ledger.conway.api.LedgerDryRun.Request(
+                conwayEnvelopeTx,
+                ref -> java.util.Optional.empty(),
+                null,
+                -1,
+                null,
+                java.util.OptionalLong.empty(),
+                com.zw3rk.bean.ledger.conway.api.LedgerDryRun.ValidationMode.PHASE_ONE));
+    byte[] dryRunErrCbor =
+        outcome.structuredFailure().orElseThrow().hardForkApplyTxErrCbor().orElseThrow();
+    assertEquals(0x81, dryRunErrCbor[0] & 0xff);
+    assertEquals(0x82, dryRunErrCbor[1] & 0xff);
+    assertEquals(
+        DIJKSTRA_ERA_INDEX,
+        dryRunErrCbor[2] & 0xff,
+        "W41-7: LedgerDryRun under W41 must emit era-7 Dijkstra HardForkApplyTxErr bytes");
+    assertInstanceOf(
+        ConwayApplyTxErr.BadInputsUtxo.class,
+        HardForkApplyTxErrCodec.decodeFirst(dryRunErrCbor).orElseThrow());
+
+    // W4-C305-6: invalid cardano.bean.leios.prototype property must be caught as INTERNAL_ERROR
+    TxLevelProjection.resetForTesting();
+    String prevProto = System.setProperty(LeiosPrototype.PROPERTY, "invalid-prototype");
+    try {
+      com.zw3rk.bean.ledger.conway.api.LedgerDryRun.Outcome badPropOutcome =
+          com.zw3rk.bean.ledger.conway.api.LedgerDryRun.validate(
+              new com.zw3rk.bean.ledger.conway.api.LedgerDryRun.Request(
+                  conwayEnvelopeTx,
+                  ref -> java.util.Optional.empty(),
+                  null,
+                  -1,
+                  null,
+                  java.util.OptionalLong.empty(),
+                  com.zw3rk.bean.ledger.conway.api.LedgerDryRun.ValidationMode.PHASE_ONE));
+      assertEquals(
+          com.zw3rk.bean.ledger.conway.api.LedgerDryRun.Rejection.INTERNAL_ERROR,
+          badPropOutcome.rejection());
+    } finally {
+      if (prevProto == null) {
+        System.clearProperty(LeiosPrototype.PROPERTY);
+      } else {
+        System.setProperty(LeiosPrototype.PROPERTY, prevProto);
+      }
+      TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W41));
+    }
+
+    // DUPASSET-3 / W4-S305-4 / W4-C305-6: asset quantities of 2^63 (uint64) and 2^64 (tag-2 bignum)
+    java.math.BigInteger twoPow63 = java.math.BigInteger.ONE.shiftLeft(63);
+    java.math.BigInteger twoPow64 = java.math.BigInteger.ONE.shiftLeft(64);
+    com.zw3rk.bean.ledger.conway.AssetId assetA =
+        new com.zw3rk.bean.ledger.conway.AssetId(SH_X, new byte[] {'a'});
+    com.zw3rk.bean.ledger.conway.AssetId assetB =
+        new com.zw3rk.bean.ledger.conway.AssetId(SH_X, new byte[] {'b'});
+    Map<com.zw3rk.bean.ledger.conway.AssetId, java.math.BigInteger> qMap =
+        new java.util.LinkedHashMap<>();
+    qMap.put(assetA, twoPow63);
+    qMap.put(assetB, twoPow64);
+    ConwayApplyTxErr.ValueNotConserved vnc =
+        new ConwayApplyTxErr.ValueNotConserved(
+            1_000_000L, MultiAsset.EMPTY, 1_000_000L, new MultiAsset(qMap));
+    byte[] encodedConway = HardForkApplyTxErrCodec.encode(vnc);
+    String conwayHex = HexFormat.of().formatHex(encodedConway);
+    assertTrue(
+        conwayHex.contains("41611b8000000000000000"),
+        "2^63 must encode as uint64 1b8000000000000000: " + conwayHex);
+    assertTrue(
+        conwayHex.contains("4162c249010000000000000000"),
+        "2^64 must encode as tag-2 bignum c249010000000000000000: " + conwayHex);
+    assertEquals(vnc, HardForkApplyTxErrCodec.decodeFirst(encodedConway).orElseThrow());
+    byte[] encodedW41 = HardForkApplyTxErrCodec.encode(vnc, LeiosPrototype.W41);
+    String w41Hex = HexFormat.of().formatHex(encodedW41);
+    assertTrue(
+        w41Hex.contains("41611b8000000000000000"),
+        "2^63 must encode as uint64 1b8000000000000000: " + w41Hex);
+    assertTrue(
+        w41Hex.contains("4162c249010000000000000000"),
+        "2^64 must encode as tag-2 bignum c249010000000000000000: " + w41Hex);
+    assertEquals(vnc, HardForkApplyTxErrCodec.decodeFirst(encodedW41).orElseThrow());
   }
 }

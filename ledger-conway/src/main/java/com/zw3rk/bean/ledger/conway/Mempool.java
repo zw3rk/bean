@@ -6541,17 +6541,18 @@ public final class Mempool {
               Optional.of(new ConwayApplyTxErr.ValidationTagMismatch(tx.valid(), descriptions))));
     } catch (ValidationException uncollectable) {
       // X61: with a plan built, the one phase-1 verdict evaluateScripts raises is script
-      // collection's refusal of a PlutusV1/V2 context in a transaction with a Conway-only body
-      // field. Upstream answers it CollectErrors [BadTranslation <ConwayContextError>] on both
-      // is_valid arms (cardano-ledger a8202cd7f3 Babbage/Rules/Utxos.hs:143, :206; 1.22.1.0
-      // :181-193, :251-267), so the submitter gets those bytes. The verdict is unchanged.
+      // collection's refusal of a context (e.g. a PlutusV1/V2 context in a transaction with a
+      // Conway-only body field, or a Byron output in context). Upstream answers it CollectErrors
+      // [BadTranslation <ConwayContextError>] on both is_valid arms (cardano-ledger a8202cd7f3
+      // Babbage/Rules/Utxos.hs:143, :206; 1.22.1.0 :181-193, :251-267), so the submitter gets
+      // those bytes. The verdict is unchanged.
       Optional<ConwayApplyTxErr> structured =
           uncollectable
               .structuredError()
               .or(
                   () ->
-                      HardForkApplyTxErrCodec.plutusV1V2ContextError(
-                          tx.transaction(), tx.rawBody()));
+                      HardForkApplyTxErrCodec.conwayContextError(
+                          uncollectable.getMessage(), tx.transaction(), tx.rawBody()));
       if (seam != null
           && protocolMajor >= DIJKSTRA_PROTOCOL_MAJOR
           && seam.generationOverride().map(g -> g.atLeast(LeiosPrototype.W41)).orElse(false)) {
@@ -6559,7 +6560,7 @@ public final class Mempool {
             structured.map(
                 err ->
                     err instanceof ConwayApplyTxErr.BadTranslation bt
-                        ? wrapDijkstraContextError(bt)
+                        ? HardForkApplyTxErrCodec.wrapDijkstraContextError(bt)
                         : err);
       }
       return Optional.of(
@@ -6572,19 +6573,6 @@ public final class Mempool {
       // has established no such cause, so emitting one would assert something untrue (T20).
       return Optional.of(Reject.text("phase-2 evaluation error: " + e.getMessage()));
     }
-  }
-
-  private static ConwayApplyTxErr.BadTranslation wrapDijkstraContextError(
-      ConwayApplyTxErr.BadTranslation bt) {
-    byte[] raw = bt.contextError();
-    if (raw == null || raw.length < 2 || (raw[0] & 0xff) != 0x82 || (raw[1] & 0xff) >= 16) {
-      return bt;
-    }
-    byte[] wrapped = new byte[2 + raw.length];
-    wrapped[0] = (byte) 0x82;
-    wrapped[1] = 0x10;
-    System.arraycopy(raw, 0, wrapped, 2, raw.length);
-    return new ConwayApplyTxErr.BadTranslation(wrapped);
   }
 
   /**
