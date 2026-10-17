@@ -102,6 +102,18 @@ final class SyntheticLedgerFixtures {
    */
   static LedgerFixture fixture(
       Path root, String network, long slot, String eraJson, String paramsJson) {
+    return fixture(root, network, slot, eraJson, paramsJson, "{}", "84a0");
+  }
+
+  /** As above, with an {@code initial_state} object and the transaction hex. */
+  static LedgerFixture fixture(
+      Path root,
+      String network,
+      long slot,
+      String eraJson,
+      String paramsJson,
+      String initialStateJson,
+      String txHex) {
     String json =
         "{\"network\":\""
             + network
@@ -109,9 +121,13 @@ final class SyntheticLedgerFixtures {
             + eraJson
             + ",\"protocol_parameters\":"
             + paramsJson
-            + ",\"initial_state\":{},\"point\":{\"slot\":"
+            + ",\"initial_state\":"
+            + initialStateJson
+            + ",\"point\":{\"slot\":"
             + slot
-            + ",\"transaction_index\":0},\"transaction\":\"84a0\",\"expected\":\"Pass\"}";
+            + ",\"transaction_index\":0},\"transaction\":\""
+            + txHex
+            + "\",\"expected\":\"Pass\"}";
     return FixtureLoader.parse("00001", json, root);
   }
 
