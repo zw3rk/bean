@@ -30,7 +30,10 @@ import java.util.Set;
 
 /**
  * Which fixture parameters bean applies, which it does not, and what that costs. Every key of the
- * fixture's protocol parameters (and the era history's {@code stability_window}) has one entry.
+ * fixture's protocol parameters (and the era history's {@code stability_window}) has one entry. An
+ * {@code $override} is read from the document it overrides: the protocol parameters' keys from
+ * {@link LedgerFixture#paramOverrides()}, the era history's from {@link
+ * LedgerFixture#eraHistoryOverrides()}.
  *
  * <ul>
  *   <li>{@link Kind#APPLIED}: bean's ledger inputs carry the value.
@@ -70,6 +73,12 @@ final class ParamPolicy {
 
   /** The era history key, which is not a protocol parameter. */
   static final String STABILITY_WINDOW = "stability_window";
+
+  /**
+   * The era history's other key. Bean applies it (epoch geometry and forecast horizon, constrained
+   * to one open Conway era by {@link FixtureStateBuilder#conwayEra}), so overriding it is allowed.
+   */
+  static final String ERAS = "eras";
 
   private static final String NO_TX_RULE =
       "no verdict of a transaction-level rule (UTXO, UTXOW, UTXOS, LEDGER, CERTS, POOL, DELEG, GOV,"
@@ -250,7 +259,9 @@ final class ParamPolicy {
         throw new UnsupportedFixture(
             id, "parameter " + k + " has no decision in the adapter's parameter table");
       }
-      boolean overridden = fx.paramOverrides().contains(k);
+      // The era history's key is overridden in the era history document, not in the parameters.
+      boolean overridden =
+          (k.equals(STABILITY_WINDOW) ? fx.eraHistoryOverrides() : fx.paramOverrides()).contains(k);
       switch (e.kind()) {
         case APPLIED:
           break;
@@ -279,6 +290,16 @@ final class ParamPolicy {
         default:
           throw new IllegalStateException(e.kind().name());
       }
+    }
+    // An era-history override of any other key is refused unless bean applies it: a key the table
+    // does not decide has no decision, and a tolerated one is not applied.
+    for (String k : fx.eraHistoryOverrides()) {
+      if (k.equals(ERAS) || k.equals(STABILITY_WINDOW)) {
+        continue; // eras: applied; stability_window: decided in the loop above
+      }
+      throw new UnsupportedFixture(
+          id,
+          "$override of era history key " + k + ", which has no decision in the parameter table");
     }
     return carried;
   }

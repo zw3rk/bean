@@ -64,6 +64,18 @@ final class ParamPolicyTest {
     return fixture(root, "preprod", 0, ERA_REF, paramsRef(override));
   }
 
+  /** The shared era history with the given {@code $override} (null for none), preset parameters. */
+  private LedgerFixture eraRef(String override) {
+    return fixture(
+        root,
+        "preprod",
+        0,
+        "{\"$ref\":\"common/era-history/e.json\""
+            + (override == null ? "" : ",\"$override\":" + override)
+            + "}",
+        paramsRef(null));
+  }
+
   private LedgerFixture inline(String params) {
     return fixture(root, "preprod", 0, ERA_REF, params);
   }
@@ -171,6 +183,64 @@ final class ParamPolicyTest {
       refused(() -> ParamPolicy.requireSupported(fx), "$override of " + s.getKey());
       refused(() -> FixtureStateBuilder.build(fx), s.getKey());
     }
+  }
+
+  // ---- the era history's own $override (the stability_window) --------------------------------
+
+  @Test
+  void anEraHistoryOverrideOfTheStabilityWindowIsRefusedAndNamed() {
+    LedgerFixture fx = eraRef("{\"stability_window\":1}");
+    assertEquals(Set.of("stability_window"), fx.eraHistoryOverrides());
+    assertEquals(Set.of(), fx.paramOverrides());
+    refused(() -> ParamPolicy.requireSupported(fx), "$override of stability_window");
+    refused(() -> FixtureStateBuilder.build(fx), "stability_window");
+    // Overriding it to the preset's own value is still an override of an unapplied key: refused.
+    refused(
+        () -> ParamPolicy.requireSupported(eraRef("{\"stability_window\":129600}")),
+        "$override of stability_window");
+  }
+
+  @Test
+  void anEraHistoryOverrideReachesTheReportAsUnsupportedNeverAPass() {
+    LedgerFixture fx = eraRef("{\"stability_window\":1}");
+    FixtureRunner.Observed o = FixtureRunner.run(fx);
+    assertEquals(FixtureRunner.Outcome.UNSUPPORTED, o.outcome());
+    PredicateMapping.Named named = PredicateMapping.name(o, PredicateMapping.Facts.NONE);
+    assertEquals("bean:Unsupported", named.full());
+    assertFalse(PredicateMapping.matches(fx.expected(), o.outcome(), named));
+  }
+
+  @Test
+  void aParameterOverrideDoesNotCountAsAnEraHistoryOverrideNorTheOtherWayRound() {
+    // An applied parameter override and the untouched preset's tolerated stability window run.
+    ParamPolicy.requireSupported(ref("{\"max_transaction_size\":200}"));
+    assertTrue(
+        ParamPolicy.requireSupported(eraRef(null)).stream()
+            .anyMatch(e -> e.key().equals(ParamPolicy.STABILITY_WINDOW)));
+    // A tolerated parameter override is refused although the era history is not overridden.
+    refused(
+        () -> ParamPolicy.requireSupported(ref("{\"max_block_header_size\":1}")),
+        "$override of max_block_header_size");
+  }
+
+  @Test
+  void anEraHistoryOverrideOfTheErasIsAppliedNotRefused() {
+    // bean reads the eras (epoch geometry, horizon); conwayEra still limits them to one open Conway
+    // era.
+    String eras =
+        "{\"eras\":[{\"start\":{\"time\":0,\"slot\":0,\"epoch\":0},\"end\":null,"
+            + "\"params\":{\"epoch_size_slots\":100,\"slot_length\":1000,\"era_name\":\"Conway\"}}]}";
+    LedgerFixture fx = eraRef(eras);
+    assertEquals(Set.of("eras"), fx.eraHistoryOverrides());
+    ParamPolicy.requireSupported(fx);
+    assertEquals(100, fx.eraHistory().eras().get(0).epochSizeSlots());
+    FixtureStateBuilder.build(fx);
+    // Both keys overridden: the unapplied one is still refused.
+    refused(
+        () ->
+            ParamPolicy.requireSupported(
+                eraRef(eras.replace("{\"eras\"", "{\"stability_window\":1,\"eras\""))),
+        "$override of stability_window");
   }
 
   @Test

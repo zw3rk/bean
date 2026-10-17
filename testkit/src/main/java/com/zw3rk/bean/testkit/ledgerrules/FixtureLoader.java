@@ -136,6 +136,7 @@ public final class FixtureLoader {
         network,
         eraHistory,
         eh.ref(),
+        eh.overriddenKeys(),
         params,
         pp.ref(),
         pp.overriddenKeys(),

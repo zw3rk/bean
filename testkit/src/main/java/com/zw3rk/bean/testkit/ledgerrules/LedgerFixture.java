@@ -36,6 +36,8 @@ import java.util.Set;
  * @param category informational, may be null
  * @param network {@code mainnet}, {@code preprod}, {@code preview} or {@code testnet_<n>}
  * @param eraHistoryRef the {@code $ref} the era history came from, null when inline
+ * @param eraHistoryOverrides the top-level keys the era history's {@code $override} replaced (empty
+ *     when inline or not overridden)
  * @param paramsRef the {@code $ref} the protocol parameters came from, null when inline
  * @param paramOverrides the top-level keys the fixture's {@code $override} replaced
  * @param transaction the transaction CBOR
@@ -48,6 +50,7 @@ public record LedgerFixture(
     String network,
     EraHistory eraHistory,
     String eraHistoryRef,
+    Set<String> eraHistoryOverrides,
     Params params,
     String paramsRef,
     Set<String> paramOverrides,

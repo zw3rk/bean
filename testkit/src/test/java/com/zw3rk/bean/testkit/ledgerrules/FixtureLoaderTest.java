@@ -81,6 +81,7 @@ class FixtureLoaderTest {
     assertNull(fx.paramsRef());
     assertNull(fx.eraHistoryRef());
     assertEquals(Set.of(), fx.paramOverrides());
+    assertEquals(Set.of(), fx.eraHistoryOverrides());
     assertArrayEquals(new byte[] {(byte) 0x84, (byte) 0xa0}, fx.transaction());
     assertEquals(new Pass(), fx.expected());
     assertEquals(7, fx.point().slot());
@@ -203,6 +204,28 @@ class FixtureLoaderTest {
             "{\"$ref\":\"common/protocol-parameters/p.json\","
                 + "\"$override\":{\"version\":{\"major\":11}}}"));
     rejects(f, "version.minor");
+  }
+
+  @Test
+  void theEraHistoryOverrideKeysAreKeptApartFromTheParameterOnes() {
+    Map<String, Object> f = fixture();
+    f.put(
+        "era_history",
+        obj("{\"$ref\":\"common/era-history/e.json\",\"$override\":{\"stability_window\":7}}"));
+    f.put("protocol_parameters", obj("{\"$ref\":\"common/protocol-parameters/p.json\"}"));
+    LedgerFixture fx = load(f);
+    assertEquals(Set.of("stability_window"), fx.eraHistoryOverrides());
+    assertEquals(Set.of(), fx.paramOverrides());
+    assertEquals(7, fx.eraHistory().stabilityWindow());
+    // Only the era history is overridden, and the parameters' own override set stays separate.
+    f.put("era_history", obj("{\"$ref\":\"common/era-history/e.json\"}"));
+    f.put(
+        "protocol_parameters",
+        obj(
+            "{\"$ref\":\"common/protocol-parameters/p.json\",\"$override\":{\"max_value_size\":9}}"));
+    LedgerFixture g = load(f);
+    assertEquals(Set.of(), g.eraHistoryOverrides());
+    assertEquals(Set.of("max_value_size"), g.paramOverrides());
   }
 
   @Test
