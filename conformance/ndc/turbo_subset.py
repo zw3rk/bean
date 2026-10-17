@@ -61,7 +61,7 @@ def main(argv):
             if base not in wanted or base in epoch_of:
                 continue
             epoch = os.path.basename(os.path.dirname(name))
-            if not epoch.isdigit():
+            if not (epoch.isascii() and epoch.isdigit()):
                 sys.exit(f"turbo_subset: {name}: parent directory is not an epoch number")
             data = tar.extractfile(member).read()
             os.makedirs(os.path.join(subset, epoch), exist_ok=True)

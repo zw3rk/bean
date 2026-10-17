@@ -14,7 +14,7 @@ ndc_mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
 # ndc_run_report MODULE TASK SCENARIO_ID OUT_DIR TIMEOUT_SECS [extra gradle args...]
 #
 # Runs `:MODULE:TASK` (bounded by TIMEOUT_SECS, stdin from /dev/null), then requires JUnit evidence
-# that the task EXECUTED tests in this run (a fresh TEST-*.xml with tests>=1, so a renamed or
+# that the task EXECUTED tests in this run (a fresh TEST-*.xml with tests-skipped>=1, so a renamed or
 # untagged class cannot pass with zero tests), then copies MODULE/build/reports/ndc/SCENARIO_ID.json
 # to OUT_DIR. With NDC_SKIP_GRADLE=1 the Gradle run is skipped (it was run elsewhere, e.g. on a build
 # host, and its results copied back) and the evidence must exist, show no failures, and match the report.
@@ -39,22 +39,24 @@ ndc_run_report() {
   # the report were copied back from another run, so they must also belong together: the test
   # writes the report while the suite runs, hence report mtime <= XML mtime <= report mtime +
   # suite duration + 60 s. A stale report beside the XML of a later (failed) run fails this.
-  local ok=0 x line n f e tm xm rptm
-  for x in $(find "$results" -name 'TEST-*.xml' -newer "$stamp" 2>/dev/null); do
+  local ok=0 x line n f e sk tm xm rptm
+  while IFS= read -r -d '' x; do
     line=$(grep -m1 '<testsuite ' "$x" || true)
     n=$(printf '%s' "$line" | sed -n 's/.*[ ]tests="\([0-9]*\)".*/\1/p')
     f=$(printf '%s' "$line" | sed -n 's/.*[ ]failures="\([0-9]*\)".*/\1/p')
     e=$(printf '%s' "$line" | sed -n 's/.*[ ]errors="\([0-9]*\)".*/\1/p')
+    sk=$(printf '%s' "$line" | sed -n 's/.*[ ]skipped="\([0-9]*\)".*/\1/p')
     [ "${f:-1}" = 0 ] && [ "${e:-1}" = 0 ] \
       || ndc_die "$id: $x reports failures=${f:-?} errors=${e:-?}; a failed run is not evidence"
-    [ "${n:-0}" -ge 1 ] && ok=1
+    # Skipped tests executed nothing: only tests minus skipped counts as evidence.
+    [ $(( ${n:-0} - ${sk:-0} )) -ge 1 ] && ok=1
     if [ "${NDC_SKIP_GRADLE:-0}" = 1 ] && [ -s "$report" ]; then
       tm=$(printf '%s' "$line" | sed -n 's/.*[ ]time="\([0-9]*\)[.0-9]*".*/\1/p')
       xm=$(ndc_mtime "$x"); rptm=$(ndc_mtime "$report")
       { [ "$rptm" -le "$xm" ] && [ "$xm" -le $((rptm + ${tm:-0} + 60)) ]; } \
         || ndc_die "$id: $report (mtime $rptm) is not from the run that wrote $x (mtime $xm, ${tm:-?}s): stale report"
     fi
-  done
+  done < <(find "$results" -name 'TEST-*.xml' -newer "$stamp" -print0 2>/dev/null)
   [ $ok = 1 ] || ndc_die "$id: :$module:$task ran no tests in this run (class renamed or untagged?)"
   [ -s "$report" ] || ndc_die "$id: :$module:$task wrote no report at $report"
   # With NDC_SKIP_GRADLE=1 the report must also postdate the source it claims to measure: a file
@@ -62,9 +64,16 @@ ndc_run_report() {
   # report means the run measured other code (for example a deliberately mutated tree). Modification
   # times, not commit times: a commit made after the run does not change what the run measured.
   if [ "${NDC_SKIP_GRADLE:-0}" = 1 ]; then
-    local newer
-    newer=$(cd "$ndc_repo" && find "$module/src" testkit/src buildSrc/src conformance/ndc \
-      -type f -newer "$report" 2>/dev/null | head -3)
+    # Source trees, the Gradle build files (settings, properties, version catalog, the root,
+    # module and testkit build scripts, buildSrc without its own build output) and these drivers.
+    local newer scan=() p
+    for p in "$module/src" testkit/src buildSrc conformance/ndc settings.gradle.kts gradle.properties \
+             build.gradle.kts "$module/build.gradle.kts" testkit/build.gradle.kts gradle; do
+      [ -e "$ndc_repo/$p" ] && scan+=("$p")
+    done
+    newer=$(cd "$ndc_repo" && find "${scan[@]}" \
+      \( -name __pycache__ -o -path buildSrc/build -o -path buildSrc/.gradle -o -path buildSrc/.kotlin \) -prune \
+      -o -type f -newer "$report" -print 2>/dev/null | head -3)
     [ -z "$newer" ] \
       || ndc_die "$id: report predates the source (newer: $(printf '%s' "$newer" | tr '\n' ' ')): rerun the task"
   fi

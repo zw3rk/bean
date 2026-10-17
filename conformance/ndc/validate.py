@@ -70,6 +70,32 @@ class SchemaError(Exception):
     """The schema itself is not understood (unknown keyword, bad value): never ignored."""
 
 
+def _reject_constant(name):
+    raise ValueError("%s is not valid JSON" % name)
+
+
+def _parse_float(text):
+    v = float(text)
+    if v in (float("inf"), float("-inf")):
+        raise ValueError("number %s overflows to infinity" % text)
+    return v
+
+
+def _no_duplicate_keys(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError("duplicate object key %s" % json.dumps(k))
+        out[k] = v
+    return out
+
+
+def strict_loads(text):
+    """json.loads that rejects NaN, Infinity, overflowing numbers and duplicate object keys."""
+    return json.loads(text, parse_constant=_reject_constant, parse_float=_parse_float,
+                      object_pairs_hook=_no_duplicate_keys)
+
+
 def _is_int(v):
     return (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, float) and v.is_integer())
 
@@ -148,8 +174,16 @@ def _compile_pattern(p):
     return re.compile("".join(out), re.ASCII)
 
 
-def check_schema(schema, path="#"):
-    """Reject any schema construct this validator does not implement (fail closed)."""
+def check_schema(schema, path="#", root=None):
+    """Reject any schema construct this validator does not implement (fail closed).
+
+    Every `$ref` is resolved here, up front, against the root's `$defs` (a dangling reference is an
+    error even in a branch no instance reaches), and a chain of aliases that loops is an error.
+    """
+    if root is None:
+        root = schema
+        if isinstance(schema, dict):
+            _check_ref_cycles(schema)
     if isinstance(schema, bool):
         return
     if not isinstance(schema, dict):
@@ -162,24 +196,24 @@ def check_schema(schema, path="#"):
         if kind is None:
             raise SchemaError("%s: unsupported schema keyword %r" % (path, key))
         if kind == "schema":
-            check_schema(val, where)
+            check_schema(val, where, root)
         elif kind == "schemas":
             if not isinstance(val, list) or not val:
                 raise SchemaError("%s: must be a non-empty array of schemas" % where)
             for i, sub in enumerate(val):
-                check_schema(sub, "%s/%d" % (where, i))
+                check_schema(sub, "%s/%d" % (where, i), root)
         elif kind == "map":
             if not isinstance(val, dict):
                 raise SchemaError("%s: must be an object of schemas" % where)
             for name, sub in val.items():
-                check_schema(sub, "%s/%s" % (where, name))
+                check_schema(sub, "%s/%s" % (where, name), root)
         else:
-            _check_value(key, val, where)
+            _check_value(key, val, where, root)
     if "then" in schema and "if" not in schema:
         raise SchemaError("%s: 'then' without 'if'" % path)
 
 
-def _check_value(key, val, where):
+def _check_value(key, val, where, root):
     if key == "type":
         ts = val if isinstance(val, list) else [val]
         if not ts or not all(isinstance(t, str) and t in TYPES for t in ts):
@@ -206,6 +240,23 @@ def _check_value(key, val, where):
     elif key == "$ref":
         if not isinstance(val, str) or not val.startswith("#/$defs/"):
             raise SchemaError("%s: only '#/$defs/<name>' references are supported, got %r" % (where, val))
+        defs = root.get("$defs") if isinstance(root, dict) else None
+        if not isinstance(defs, dict) or val[len("#/$defs/"):] not in defs:
+            raise SchemaError("%s: unresolved $ref %r" % (where, val))
+
+
+def _check_ref_cycles(root):
+    """A definition that is only a `$ref` to another must not lead back to itself."""
+    defs = root.get("$defs")
+    if not isinstance(defs, dict):
+        return
+    for name in defs:
+        seen, cur = [], name
+        while isinstance(defs.get(cur), dict) and isinstance(defs[cur].get("$ref"), str):
+            if cur in seen:
+                raise SchemaError("$defs/%s: $ref cycle %s" % (name, " -> ".join(seen + [cur])))
+            seen.append(cur)
+            cur = defs[cur]["$ref"][len("#/$defs/"):]
 
 
 class Validator:
@@ -418,7 +469,7 @@ def validate_file(path, schemas_dir, override=None, cache=None):
     if not os.path.isfile(schema_path):
         return [("", "no schema for scenario %r at %s" % (sid, schema_path))]
     try:
-        report = json.loads(_read_bytes(path).decode("utf-8"))
+        report = strict_loads(_read_bytes(path).decode("utf-8"))
     except (OSError, ValueError, RuntimeError) as e:
         return [("", "unreadable report: %s" % e)]
     errors = []
@@ -428,7 +479,10 @@ def validate_file(path, schemas_dir, override=None, cache=None):
         errors.append(("/scenario", "is %s but the file's scenario id is %r" % (_short(report.get("scenario")), sid)))
     if sid not in cache:
         with open(schema_path, encoding="utf-8") as f:
-            cache[sid] = Validator(json.load(f))
+            try:
+                cache[sid] = Validator(strict_loads(f.read()))
+            except ValueError as e:
+                raise SchemaError("%s: %s" % (schema_path, e))
     errors.extend(cache[sid].validate(report))
     return errors
 

@@ -281,5 +281,102 @@ class KeywordsAndFailClosed(unittest.TestCase):
         self.assertTrue(self.v(s, {"b": "x"}))
 
 
+class RefsUpFront(unittest.TestCase):
+    """NDC-R4: every $ref is resolved when the schema is checked, not when an instance reaches it."""
+
+    def test_a_dangling_ref_in_an_unreachable_branch_is_an_error(self):
+        for schema in (
+            {"$defs": {"a": {"type": "null"}}, "properties": {"x": {"$ref": "#/$defs/missing"}}},
+            {"type": "object", "if": {"required": ["never"]}, "then": {"$ref": "#/$defs/missing"}},
+            {"$defs": {"a": {"$ref": "#/$defs/missing"}}},
+            {"oneOf": [{"type": "null"}, {"items": {"$ref": "#/$defs/nope"}}]},
+        ):
+            with self.assertRaises(validate.SchemaError, msg=schema):
+                validate.Validator(schema)
+        with self.assertRaises(validate.SchemaError):
+            validate.check_schema({"properties": {"x": {"$ref": "#/$defs/d"}}})  # no $defs at all
+
+    def test_resolvable_refs_and_recursion_through_a_property_are_fine(self):
+        schema = {"$defs": {"tree": {"type": "object", "properties": {"kids": {"type": "array",
+                                                                                "items": {"$ref": "#/$defs/tree"}}}}},
+                  "$ref": "#/$defs/tree"}
+        v = validate.Validator(schema)
+        self.assertEqual([], v.validate({"kids": [{"kids": []}]}))
+        self.assertTrue(v.validate({"kids": [1]}))
+
+    def test_a_ref_alias_cycle_is_an_error(self):
+        for defs in ({"a": {"$ref": "#/$defs/a"}},
+                     {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}},
+                     {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/c"}, "c": {"$ref": "#/$defs/a"}}):
+            with self.assertRaises(validate.SchemaError, msg=defs):
+                validate.Validator({"$defs": defs, "$ref": "#/$defs/a"})
+        # a chain that ends is fine
+        validate.Validator({"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"type": "null"}}, "$ref": "#/$defs/a"})
+
+
+class DemoSchemaDir(unittest.TestCase):
+    """A tiny schema directory (scenario "demo"), no pragma cache."""
+
+    SCHEMA = {"type": "object", "required": ["scenario"], "properties": {"scenario": {"const": "demo"},
+                                                                          "n": {"type": "number"}}}
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="ndc-strict-test-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.schemas = os.path.join(self.dir, "schemas")
+        os.makedirs(os.path.join(self.schemas, "demo"))
+        with open(os.path.join(self.schemas, "demo", "schema.json"), "w") as f:
+            json.dump(self.SCHEMA, f)
+
+    def write(self, name, text):
+        p = os.path.join(self.dir, name)
+        with open(p, "w") as f:
+            f.write(text)
+        return p
+
+    def errs(self, name, text):
+        return validate.validate_file(self.write(name, text), self.schemas)
+
+
+class StrictInput(DemoSchemaDir):
+    """NDC-R4: NaN, Infinity, overflowing numbers and duplicate keys are errors."""
+
+    def test_nan_and_infinity_are_rejected(self):
+        for bad in ("NaN", "Infinity", "-Infinity"):
+            errs = self.errs("demo.json", '{"scenario": "demo", "n": %s}' % bad)
+            self.assertTrue(any("unreadable report" in m and bad.lstrip("-") in m for _, m in errs), (bad, errs))
+
+    def test_numbers_overflowing_to_infinity_are_rejected(self):
+        errs = self.errs("demo.json", '{"scenario": "demo", "n": 1e999}')
+        self.assertTrue(any("overflows to infinity" in m for _, m in errs), errs)
+
+    def test_ordinary_numbers_are_fine(self):
+        self.assertEqual([], self.errs("demo.json", '{"scenario": "demo", "n": -1.5e300}'))
+        self.assertEqual([], self.errs("demo.json", '{"scenario": "demo", "n": 12345678901234567890123}'))
+
+    def test_duplicate_keys_are_rejected_at_any_depth(self):
+        for text in ('{"scenario": "demo", "scenario": "demo"}',
+                     '{"scenario": "demo", "n": 1, "n": 2}',
+                     '{"scenario": "demo", "x": {"a": 1, "a": 2}}',
+                     '{"scenario": "demo", "x": [{"a": 1, "b": 2, "a": 3}]}'):
+            errs = self.errs("demo.json", text)
+            self.assertTrue(any("duplicate object key" in m for _, m in errs), (text, errs))
+
+    def test_a_schema_with_a_duplicate_key_is_a_schema_error(self):
+        with open(os.path.join(self.schemas, "demo", "schema.json"), "w") as f:
+            f.write('{"type": "object", "type": "array"}')
+        self.write("demo.json", '{"scenario": "demo"}')
+        with self.assertRaises(validate.SchemaError):
+            validate.validate_file(os.path.join(self.dir, "demo.json"), self.schemas)
+        self.assertEqual(1, validate.main(["--schemas", self.schemas, os.path.join(self.dir, "demo.json")]))
+
+    def test_gz_reports_are_read_strictly_too(self):
+        import gzip
+        p = os.path.join(self.dir, "demo.json.gz")
+        with gzip.open(p, "wb") as f:
+            f.write(b'{"scenario": "demo", "n": NaN}')
+        self.assertTrue(validate.validate_file(p, self.schemas))
+
+
 if __name__ == "__main__":
     unittest.main()

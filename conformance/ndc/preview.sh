@@ -62,11 +62,25 @@ cache=${NDC_CACHE_DIR:-$repo/.cache/ndc}
 pragma=$cache/pragma
 NDC_SKIP_TURBO=1 "$here/fetch.sh" --verify >/dev/null
 
-# The preview dir is wiped each run, so it must be empty or one this script created.
+# The preview dir is wiped each run, so it must be empty or one this script created, and never the
+# repository, the cache, $HOME or any directory that contains one of them (compared as physical paths).
 marker=.ndc-preview-dir
-case "$preview" in
-  /|"$HOME"|"$repo"|"$cache"|"$pragma") die "refusing to use $preview as a preview directory" ;;
-esac
+phys() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s' "$1"; }
+# self_or_ancestor CANDIDATE TARGET: CANDIDATE is TARGET or a directory above it.
+self_or_ancestor() {
+  local c=${1%/} t=${2%/}
+  [ -z "$c" ] && return 0 # "/" contains everything
+  [ "$t" = "$c" ] && return 0
+  case "$t" in "$c"/*) return 0 ;; esac
+  return 1
+}
+preview_p=$(phys "$preview")
+for protected in "$repo" "$cache" "$pragma" "${HOME:-}"; do
+  [ -n "$protected" ] || continue
+  if self_or_ancestor "$preview_p" "$(phys "$protected")"; then
+    die "refusing to use $preview as a preview directory: it is or contains $protected"
+  fi
+done
 if [ ! -f "$preview/$marker" ] && [ -n "$(ls -A "$preview")" ]; then
   die "refusing to replace $preview: not empty and holds no $marker, so this script did not create it"
 fi
