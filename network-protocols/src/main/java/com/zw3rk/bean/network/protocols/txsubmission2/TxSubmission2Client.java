@@ -19,9 +19,9 @@ package com.zw3rk.bean.network.protocols.txsubmission2;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HexFormat;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -43,8 +43,7 @@ import java.util.function.IntSupplier;
  */
 public final class TxSubmission2Client {
 
-  private static final System.Logger LOG =
-      System.getLogger(TxSubmission2Client.class.getName());
+  private static final System.Logger LOG = System.getLogger(TxSubmission2Client.class.getName());
 
   /**
    * Liveness re-check interval while holding a blocking reply open. This is NOT a latency-poll: a
@@ -98,7 +97,7 @@ public final class TxSubmission2Client {
    * Byte budget for one {@code ReplyTxs} (N2N-4) — bounds the amplification a hostile peer can
    * force.
    */
-  private static final long MAX_REPLY_BYTES = 16L * 1024 * 1024;
+  private static final long MAX_REPLY_BYTES = 512L * 1024;
 
   /**
    * Maximum announced-but-unacknowledged entries we will hold for one peer (POOLCRY-2). The
@@ -122,8 +121,11 @@ public final class TxSubmission2Client {
   // ledger as an era mismatch). A supplier so it tracks the tip across the fork.
   private final IntSupplier eraIndex;
   private int cursor; // mempool index of the next entry to announce
-  // announced-not-acknowledged entries in FIFO (announce) order, keyed by hex txid for lookup
+  // announced-not-acknowledged entries keyed by hex txid for lookup, plus FIFO announce slots so
+  // duplicate announcements of the same txid (e.g. re-admitted after a rollback) preserve exact
+  // per-announcement acknowledgement accounting
   private final LinkedHashMap<String, TxProvider.Entry> outstanding = new LinkedHashMap<>();
+  private final ArrayDeque<String> outstandingOrder = new ArrayDeque<>();
 
   /** Diffuse with the Conway era arm (backward-compatible default; pre-fork chains). */
   public TxSubmission2Client(MuxChannel channel, TxProvider provider) {
@@ -178,6 +180,11 @@ public final class TxSubmission2Client {
           }
         }
       }
+    } catch (ProtocolException violation) {
+      if (channel.mux() != null) {
+        channel.mux().close();
+      }
+      throw violation;
     } catch (MuxException peerGone) {
       // The peer disconnected (receive) or its bearer write failed (send). Drop just this peer's
       // diffusion; log low-volume via the diffusion trace so a live relay can see the link end.
@@ -198,12 +205,53 @@ public final class TxSubmission2Client {
               + " req="
               + request.reqNo());
     }
-    Iterator<String> oldest = outstanding.keySet().iterator();
-    for (int i = 0; i < request.ackNo() && oldest.hasNext(); i++) {
-      oldest.next();
-      oldest.remove();
+    if ((request.blocking() && request.reqNo() == 0)
+        || (!request.blocking() && request.reqNo() == 0 && request.ackNo() == 0)) {
+      throw new ProtocolException(
+          "TxSubmission2 peer sent invalid RequestTxIds(blocking="
+              + request.blocking()
+              + ", ackNo="
+              + request.ackNo()
+              + ", reqNo="
+              + request.reqNo()
+              + ")");
     }
-    List<TxProvider.Entry> fresh = provider.entriesFrom(cursor, request.reqNo());
+    if (request.ackNo() > outstandingOrder.size()) {
+      throw new ProtocolException(
+          "TxSubmission2 peer acknowledged "
+              + request.ackNo()
+              + " txids with only "
+              + outstandingOrder.size()
+              + " outstanding");
+    }
+    for (int i = 0; i < request.ackNo(); i++) {
+      String ackedKey = outstandingOrder.removeFirst();
+      if (!outstandingOrder.contains(ackedKey)) {
+        outstanding.remove(ackedKey);
+      }
+    }
+    if (request.blocking() && !outstandingOrder.isEmpty()) {
+      throw new ProtocolException(
+          "TxSubmission2 blocking request with "
+              + outstandingOrder.size()
+              + " unacknowledged txids");
+    }
+    if (!request.blocking() && outstandingOrder.isEmpty()) {
+      throw new ProtocolException(
+          "TxSubmission2 non-blocking request with empty unacknowledged queue");
+    }
+    if (outstandingOrder.size() + request.reqNo() > MAX_OUTSTANDING) {
+      throw new ProtocolException(
+          "TxSubmission2 peer requested "
+              + request.reqNo()
+              + " txids with "
+              + outstandingOrder.size()
+              + " already outstanding (max "
+              + MAX_OUTSTANDING
+              + ")");
+    }
+    List<TxProvider.Entry> fresh =
+        request.reqNo() == 0 ? List.of() : provider.entriesFrom(cursor, request.reqNo());
     if (request.blocking() && fresh.isEmpty()) {
       // A blocking request means the peer will wait for a reply. Our mempool has nothing new, so
       // hold the reply open — the protocol-correct behavior — polling until a transaction arrives
@@ -234,16 +282,18 @@ public final class TxSubmission2Client {
     List<TxSubmission2Message.TxIdAndSize> announced = new ArrayList<>(fresh.size());
     for (TxProvider.Entry e : fresh) {
       cursor++;
-      outstanding.put(key(e.txId()), e);
+      String k = key(e.txId());
+      outstandingOrder.addLast(k);
+      outstanding.put(k, e);
       announced.add(new TxSubmission2Message.TxIdAndSize(e.txId(), e.size()));
     }
     // POOLCRY-2: the consumer must acknowledge as it pulls; if it keeps requesting fresh txids
     // without acking, `outstanding` (each entry pinning a transaction's bytes) would grow without
     // bound. Cap it — exceeding the window is a protocol violation that tears the connection down.
-    if (outstanding.size() > MAX_OUTSTANDING) {
+    if (outstandingOrder.size() > MAX_OUTSTANDING) {
       throw new ProtocolException(
           "peer left "
-              + outstanding.size()
+              + outstandingOrder.size()
               + " txids unacknowledged, exceeding "
               + MAX_OUTSTANDING);
     }

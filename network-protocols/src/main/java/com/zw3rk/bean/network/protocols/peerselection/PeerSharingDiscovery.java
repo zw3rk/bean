@@ -18,6 +18,8 @@ package com.zw3rk.bean.network.protocols.peerselection;
 
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -93,7 +95,8 @@ public final class PeerSharingDiscovery {
   private final Set<PeerAddress> discovered =
       java.util.Collections.newSetFromMap(new ConcurrentHashMap<>());
   private final Map<PeerAddress, Long> cooloffUntil = new ConcurrentHashMap<>();
-  private final Map<PeerAddress, Integer> cooloffStrikes = new ConcurrentHashMap<>();
+  private final Map<PeerAddress, Integer> cooloffStrikes =
+      Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true));
   // Round-robin cursor over the established peers, so successive rounds ask different peers.
   private final AtomicLong cursor = new AtomicLong();
 
@@ -181,19 +184,36 @@ public final class PeerSharingDiscovery {
       return;
     }
     discovered.remove(peer);
-    int strikes = cooloffStrikes.merge(peer, 1, Integer::sum);
-    long backoff = CoolOffPolicy.backoffNanos(strikes);
-    cooloffUntil.put(peer, nanoTime.get() + backoff);
-    // Bound memory: a long-running dialer sees many distinct dead addresses; cap the tracked set,
-    // evicting the oldest (insertion order) so it cannot grow without bound.
-    while (cooloffStrikes.size() > MAX_COOLOFF_ENTRIES) {
-      java.util.Iterator<PeerAddress> it = cooloffStrikes.keySet().iterator();
-      if (!it.hasNext()) {
-        break;
+    long now = nanoTime.get();
+    synchronized (cooloffStrikes) {
+      int strikes = cooloffStrikes.merge(peer, 1, Integer::sum);
+      long backoff = CoolOffPolicy.backoffNanos(strikes);
+      cooloffUntil.put(peer, now + backoff);
+      // Bound memory: a long-running dialer sees many distinct dead addresses; cap the tracked set,
+      // sweeping lapsed cool-off entries first and then evicting the least-recently-failed entry so
+      // it cannot grow without bound.
+      if (cooloffStrikes.size() > MAX_COOLOFF_ENTRIES) {
+        java.util.Iterator<PeerAddress> lapsedIt = cooloffStrikes.keySet().iterator();
+        while (lapsedIt.hasNext() && cooloffStrikes.size() > MAX_COOLOFF_ENTRIES) {
+          PeerAddress candidate = lapsedIt.next();
+          Long until = cooloffUntil.get(candidate);
+          if (until == null) {
+            lapsedIt.remove();
+          } else if (until <= now) {
+            lapsedIt.remove();
+            cooloffUntil.remove(candidate, until);
+          }
+        }
       }
-      PeerAddress oldest = it.next();
-      cooloffStrikes.remove(oldest);
-      cooloffUntil.remove(oldest);
+      while (cooloffStrikes.size() > MAX_COOLOFF_ENTRIES) {
+        java.util.Iterator<PeerAddress> it = cooloffStrikes.keySet().iterator();
+        if (!it.hasNext()) {
+          break;
+        }
+        PeerAddress oldest = it.next();
+        cooloffStrikes.remove(oldest);
+        cooloffUntil.remove(oldest);
+      }
     }
   }
 
@@ -204,7 +224,8 @@ public final class PeerSharingDiscovery {
       return false;
     }
     if (until <= now) {
-      cooloffUntil.remove(peer); // lapsed — eligible again (strikes persist to escalate a relapse)
+      cooloffUntil.remove(
+          peer, until); // lapsed — eligible again (strikes persist to escalate a relapse)
       return false;
     }
     return true;
