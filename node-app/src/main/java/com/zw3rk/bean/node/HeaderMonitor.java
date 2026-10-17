@@ -693,26 +693,20 @@ public final class HeaderMonitor {
 
     // BEAN-AR-20260818-01: refuse an implausibly-far-future slot BEFORE the epoch evolution below.
     // That loop runs one Blake2b tickEpoch per epoch crossed and it runs ahead of every crypto
-    // check,
-    // so the slot a peer writes into its header decides how much work it buys us: a 9-byte uint of
-    // 2^62 is ~10^13 iterations. Worse than the CPU, this loop MUTATES the maintained nonce with no
-    // undo log on this path (unlike PeerHeaderValidator.verify, which snapshots for its undo log),
-    // so
-    // one such header would leave η thousands of epochs ahead and every subsequent legitimate
-    // header
-    // scored against the wrong epoch nonce — permanently. Refusing before the tick is what prevents
-    // that; bounding the loop would not.
+    // check, so the slot a peer writes into its header decides how much work it buys us: a 9-byte
+    // uint of 2^62 is ~10^13 iterations. Worse than the CPU, this loop MUTATES the maintained nonce
+    // with no undo log on this path (unlike PeerHeaderValidator.verify, which snapshots for its
+    // undo log), so one such header would leave η thousands of epochs ahead and every subsequent
+    // legitimate header scored against the wrong epoch nonce — permanently. Refusing before the
+    // tick is what prevents that; bounding the loop would not.
     //
     // Refused the way this method's contract already handles a malformed header — logged, reported
-    // as
-    // "not validated", never thrown — and deliberately NOT as a divergence: (1) throwing here, even
-    // in enforce mode, would let a single crafted header halt the follow loop, trading a CPU cost
-    // for
-    // a liveness failure that is strictly worse for the attacker's benefit; (2) a divergence means
-    // "bean rejected what the network ACCEPTED, investigate before enforce", and the network
-    // rejects
-    // these too, so counting them would both mislead the report and let a flood fill the bounded
-    // divergent-hash set and crowd out real findings.
+    // as "not validated", never thrown — and deliberately NOT as a divergence: (1) throwing here,
+    // even in enforce mode, would let a single crafted header halt the follow loop, trading a CPU
+    // cost for a liveness failure that is strictly worse for the attacker's benefit; (2) a
+    // divergence means "bean rejected what the network ACCEPTED, investigate before enforce", and
+    // the network rejects these too, so counting them would both mislead the report and let a flood
+    // fill the bounded divergent-hash set and crowd out real findings.
     if (!HeaderSlotBound.plausible(slot, lastFoldedSlot, lastFoldedSlot >= 0)) {
       implausibleSlots++;
       if (!loggedImplausibleSlot) {
@@ -794,12 +788,10 @@ public final class HeaderMonitor {
     //
     // Deliberately NOT restored on the MONITOR path: there the follow loop adopts the block anyway
     // (NodeFollower discards this method's boolean — only the enforce throw stops adoption), and
-    // the
-    // code below folds the header's VRF output into the nonce regardless of the verdict. Undoing
-    // the
-    // tick while the block joins the chain would make η MISS an adopted block — the same
-    // η-corruption
-    // in the opposite direction. Monitor mode's "the state follows the adopted chain" is pinned by
+    // the code below folds the header's VRF output into the nonce regardless of the verdict.
+    // Undoing the tick while the block joins the chain would make η MISS an adopted block — the
+    // same η-corruption in the opposite direction. Monitor mode's "the state follows the adopted
+    // chain" is pinned by
     // Regression_ar20260818_01_header_monitor_far_future_slot#aGapOfExactlyTheAdvanceBoundIsStill-
     // Processed, whose fixture header also fails crypto.
     PraosNonces preTickNonces = nonces;
@@ -1001,9 +993,6 @@ public final class HeaderMonitor {
                     + " distribution is maintained",
                 snapshotEpoch, currentEpoch));
       }
-      PoolDistribution.PoolStake fallbackStake =
-          !issuerAbsent ? stakeByPoolId.get(issuerHex) : null;
-      byte[] fallbackVrfKeyHash = fallbackStake != null ? fallbackStake.vrfKeyHash() : null;
       ok =
           headerCheck.verify(
               raw,
@@ -1017,9 +1006,10 @@ public final class HeaderMonitor {
               // absent issuer is not a leader-value question (below).
               false,
               // #202, Z-LEADOFF: when leadership is deferred (e.g. past the snapshot epoch or
-              // beyond the live distribution's horizon), still bind a known pool's registered VRF
-              // key hash from stakeByPoolId if present.
-              fallbackVrfKeyHash,
+              // beyond the live distribution's horizon), do NOT fall back to the boot-epoch
+              // stakeByPoolId map — that map holds the boot epoch's VRF hash and false-rejects any
+              // pool that rotated its VRF key since.
+              null,
               // C6, C26: an issuer absent from a distribution in force is refused by the lookup
               // (VRFKeyUnknown, TPraos/Rules/Overlay.hs:203-206 at a8202cd7f3), so sound proofs do
               // not admit it. It is not judged as a stake of zero: the leader value refuses that

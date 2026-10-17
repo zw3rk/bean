@@ -657,17 +657,11 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // The same switch that decides whether the leader threshold refuses decides whether absence
     // does: enforce refuses, monitor reports (below), off asserts neither.
     boolean refuseAbsentIssuer = checkLeadership && issuerAbsent;
-    // #202, Z-LEADOFF: bind the header's VRF key to the pool's registered one whenever we actually
-    // know it — from the distribution in force, or when stake is null and not refused as
-    // issuerAbsent, from stakeByPoolId. Independent of leadershipMode and of leadershipApplicable —
-    // a ground VRF key is a forgery in OFF and MONITOR too, and refusing it carries none of #156's
-    // marginal-σ false-reject risk. A null hash leaves behaviour exactly as before.
-    PoolDistribution.PoolStake fallbackStake =
-        stake == null && !refuseAbsentIssuer ? stakeByPoolId.get(issuerHex) : null;
-    byte[] registeredVrfKeyHash =
-        stake != null
-            ? stake.vrfKeyHash()
-            : (fallbackStake != null ? fallbackStake.vrfKeyHash() : null);
+    // #202, Z-LEADOFF: bind the header's VRF key to the pool's registered one from the governing
+    // epoch's distribution (calculatePoolDistr', State/SnapShots.hs:467-487). Never fall back to
+    // the boot-epoch stakeByPoolId map when stake is null — past the boot epoch that map holds the
+    // boot epoch's VRF hash and false-rejects any pool that rotated its VRF key since.
+    byte[] registeredVrfKeyHash = stake != null ? stake.vrfKeyHash() : null;
     boolean cryptoOk =
         crypto.verify(
             header.rawHeader(),
@@ -730,7 +724,11 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
         String snap =
             srcEpoch == Long.MIN_VALUE
                 ? "?"
-                : currentEpoch == srcEpoch ? "set" : currentEpoch == srcEpoch + 1 ? "mark" : "none";
+                : currentEpoch == srcEpoch - 1
+                    ? "go"
+                    : currentEpoch == srcEpoch
+                        ? "set"
+                        : currentEpoch == srcEpoch + 1 ? "mark" : "none";
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
@@ -842,7 +840,9 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     String snapshot =
         srcEpoch == Long.MIN_VALUE
             ? "?"
-            : currentEpoch == srcEpoch ? "set" : currentEpoch == srcEpoch + 1 ? "mark" : "none";
+            : currentEpoch == srcEpoch - 1
+                ? "go"
+                : currentEpoch == srcEpoch ? "set" : currentEpoch == srcEpoch + 1 ? "mark" : "none";
     LOG.log(
         System.Logger.Level.WARNING,
         String.format(
@@ -954,13 +954,10 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     }
     // BEAN-AR-20260818-15: the loop above stops when the journal runs out, NOT when it reached the
     // target. If it emptied a journal that had already been trimmed, the nonce is still evolved
-    // past
-    // pointSlot and nothing said so — every subsequent header of the re-anchored fork is then
-    // scored
-    // against a wrong eta and false-rejects. Report it instead, so the caller can rebuild; this
-    // mirrors HeaderMonitor's rollback, which already returns false when a target is deeper than
-    // its
-    // retained history.
+    // past pointSlot and nothing said so — every subsequent header of the re-anchored fork is then
+    // scored against a wrong eta and false-rejects. Report it instead, so the caller can rebuild;
+    // this mirrors HeaderMonitor's rollback, which already returns false when a target is deeper
+    // than its retained history.
     if (steps.isEmpty() && trimmed) {
       return false;
     }
@@ -985,21 +982,19 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   private void foldBlock(BlockHeader header) {
     // Idempotency guard: a re-delivered header (catch-up→live overlap, batch re-fetch, roll-forward
     // over already-seen blocks) at or before the last folded slot must NOT re-fold —
-    // double-counting
-    // its VRF contribution corrupts the next self-evolved epoch nonce η (mirrors HeaderMonitor).
-    // The
-    // block was already folded on its first delivery; verify's opcert/undo bookkeeping is a no-op
-    // for the duplicate (its recorded prev-nonce equals the unchanged current nonce).
+    // double-counting its VRF contribution corrupts the next self-evolved epoch nonce η (mirrors
+    // HeaderMonitor). The block was already folded on its first delivery; verify's opcert/undo
+    // bookkeeping is a no-op for the duplicate (its recorded prev-nonce equals the unchanged
+    // current nonce).
     if (header.slot() <= lastFoldedSlot) {
       return;
     }
     // The lab nonce is the header's PREV-hash (the parent's hash) cast directly to a nonce —
     // ouroboros-consensus reupdateChainDepState: praosStateLabNonce = prevHashToNonce(hvPrevHash
-    // b),
-    // NOT this header's own hash (the genesis successor's empty prev-hash → the neutral nonce). lab
-    // becomes the next epoch boundary's lastEpochBlock, so using the own hash here off-set every
-    // self-computed epoch nonce by one block (the same bug HeaderMonitor fixed; the constant-hash
-    // test fixture masked it here). See lode/research/crypto/praos-nonce.md.
+    // b), NOT this header's own hash (the genesis successor's empty prev-hash → the neutral nonce).
+    // lab becomes the next epoch boundary's lastEpochBlock, so using the own hash here off-set
+    // every self-computed epoch nonce by one block (the same bug HeaderMonitor fixed; the
+    // constant-hash test fixture masked it here). See lode/research/crypto/praos-nonce.md.
     byte[] prev = header.prevHash();
     Nonce labNonce = (prev == null || prev.length == 0) ? Nonce.NEUTRAL : new Nonce(prev);
     nonces =

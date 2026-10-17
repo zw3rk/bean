@@ -279,13 +279,13 @@ public final class LedgerState implements RewardAccountView {
    */
   private StakeSnapshots snapshots;
 
+  private record CachedDistribution(
+      StakeSnapshot snapshot, long poolsVersion, PoolDistribution distribution) {}
+
   private long registeredPoolsVersion;
-  private StakeSnapshot cachedSetSnapshot;
-  private long cachedSetPoolsVersion = -1;
-  private PoolDistribution cachedSetDistribution;
-  private StakeSnapshot cachedMarkSnapshot;
-  private long cachedMarkPoolsVersion = -1;
-  private PoolDistribution cachedMarkDistribution;
+  private volatile CachedDistribution cachedGoDistribution;
+  private volatile CachedDistribution cachedSetDistribution;
+  private volatile CachedDistribution cachedMarkDistribution;
 
   /** the pots (treasury, reserves, fees); {@code null} until {@link #seedPots} from bootstrap. */
   private Pots pots;
@@ -2255,6 +2255,9 @@ public final class LedgerState implements RewardAccountView {
   public void seedSnapshots(
       StakeSnapshot mark, StakeSnapshot set, StakeSnapshot go, long currentEpoch) {
     this.snapshots = new StakeSnapshots(mark, set, go, currentEpoch);
+    this.cachedGoDistribution = null;
+    this.cachedSetDistribution = null;
+    this.cachedMarkDistribution = null;
   }
 
   /**
@@ -3852,10 +3855,18 @@ public final class LedgerState implements RewardAccountView {
 
   /**
    * The stake-pool distribution governing leader election in {@code epoch} — the aggregate of a
-   * frozen stake snapshot, with each pool's VRF key from the registered-pool map. Answers two
+   * frozen stake snapshot, with each pool's VRF key from the snapshot's frozen pool set (or the
+   * registered-pool map for legacy snapshots without frozen {@code poolVrfs}). Answers three
    * epochs:
    *
    * <ul>
+   *   <li>{@code currentEpoch - 1} → the {@code go} snapshot (previous epoch's leadership
+   *       distribution, rotated from {@code set} at the last boundary — needed when a peer rolls
+   *       back into {@code currentEpoch - 1} or replays a late header from it after {@code
+   *       tickEpoch} has already rotated {@code snapshots}), provided {@code go} carries its own
+   *       frozen {@code poolVrfs} ({@code go.poolVrfs() != null}, W4-S302-2; a legacy {@code go}
+   *       without frozen VRF keys returns {@link Optional#empty()} rather than binding to today's
+   *       live {@code registeredPools});
    *   <li>{@code currentEpoch} → the {@code set} snapshot (this epoch's leadership distribution);
    *   <li>{@code currentEpoch + 1} → the {@code mark} snapshot. The boundary rotation is {@code set
    *       ← mark}, so the current {@code mark} <em>is</em> next epoch's {@code set}, i.e. next
@@ -3866,37 +3877,49 @@ public final class LedgerState implements RewardAccountView {
    * </ul>
    *
    * Empty for any other epoch, so a consumer falls back to its prior behaviour ({@link
-   * PoolDistributionSource}) — including before the snapshots are seeded, or for an epoch the
-   * follower has rolled back into.
+   * PoolDistributionSource}) — including before the snapshots are seeded, or for an epoch outside
+   * the {@code [currentEpoch - 1, currentEpoch + 1]} window.
    */
   public Optional<PoolDistribution> poolDistributionForEpoch(long epoch) {
     if (snapshots == null) {
       return Optional.empty();
     }
     long current = snapshots.currentEpoch();
-    if (epoch == current) {
-      StakeSnapshot set = snapshots.set();
-      if (cachedSetDistribution == null
-          || cachedSetSnapshot != set
-          || cachedSetPoolsVersion != registeredPoolsVersion) {
-        cachedSetDistribution = StakeSnapshots.distributionOf(set, registeredPools);
-        cachedSetSnapshot = set;
-        cachedSetPoolsVersion = registeredPoolsVersion;
+    final StakeSnapshot snap;
+    final CachedDistribution cached;
+    if (epoch == current - 1) {
+      StakeSnapshot go = snapshots.go();
+      if (go == null || go.poolVrfs() == null) {
+        return Optional.empty();
       }
-      return Optional.of(cachedSetDistribution);
+      snap = go;
+      cached = cachedGoDistribution;
+    } else if (epoch == current) {
+      snap = snapshots.set();
+      cached = cachedSetDistribution;
+    } else if (epoch == current + 1) {
+      snap = snapshots.mark();
+      cached = cachedMarkDistribution;
+    } else {
+      return Optional.empty();
     }
-    if (epoch == current + 1) {
-      StakeSnapshot mark = snapshots.mark();
-      if (cachedMarkDistribution == null
-          || cachedMarkSnapshot != mark
-          || cachedMarkPoolsVersion != registeredPoolsVersion) {
-        cachedMarkDistribution = StakeSnapshots.distributionOf(mark, registeredPools);
-        cachedMarkSnapshot = mark;
-        cachedMarkPoolsVersion = registeredPoolsVersion;
-      }
-      return Optional.of(cachedMarkDistribution);
+    if (snap == null) {
+      return Optional.empty();
     }
-    return Optional.empty();
+    long version = snap.poolVrfs() != null ? 0L : registeredPoolsVersion;
+    if (cached != null && cached.snapshot() == snap && cached.poolsVersion() == version) {
+      return Optional.of(cached.distribution());
+    }
+    PoolDistribution computed = StakeSnapshots.distributionOf(snap, registeredPools);
+    CachedDistribution fresh = new CachedDistribution(snap, version, computed);
+    if (epoch == current - 1) {
+      cachedGoDistribution = fresh;
+    } else if (epoch == current) {
+      cachedSetDistribution = fresh;
+    } else {
+      cachedMarkDistribution = fresh;
+    }
+    return Optional.of(computed);
   }
 
   /**
@@ -4565,6 +4588,9 @@ public final class LedgerState implements RewardAccountView {
         snap.snapshots()
             .map(s -> new StakeSnapshots(s.mark(), s.set(), s.go(), s.currentEpoch()))
             .orElse(null);
+    cachedGoDistribution = null;
+    cachedSetDistribution = null;
+    cachedMarkDistribution = null;
     rewardBalances.clear();
     rewardBalances.putAll(snap.rewardBalances());
     bumpAccountsVersion();
