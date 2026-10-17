@@ -1,0 +1,1 @@
+Bean is zw3rk's Cardano node implementation in Java. The results shown here are generated locally by `make ndc-reports` from Bean's own test harness, and nothing is published: this entry exists only in a local preview of the suite.

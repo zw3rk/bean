@@ -48,3 +48,6 @@ node-app/db
 lode/runbooks/*.ipynb
 lode/runbooks/.ipynb_checkpoints/
 lode/runbooks/.jupyter/
+
+# Python bytecode from conformance/ndc/ (validate.py and its self-test).
+__pycache__/

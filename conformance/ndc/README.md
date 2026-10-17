@@ -53,3 +53,22 @@ The tests behind each task carry the JUnit tags `ndc` and `ndc-<scenario>` (`tes
 `ndc.conformance` and `ndc.reportDir`, and write `<module>/build/reports/ndc/<scenario-id>.json`.
 With `NDC_SKIP_GRADLE=1` a driver skips the Gradle run (done elsewhere, results copied back) and
 only collects the report and checks the evidence exists.
+
+## Validation and the local preview
+
+- `validate.py --schemas <dir> <reports...>` (`make ndc-validate`) validates reports (`.json`,
+  `.json.zst`, `.json.gz`) against `<dir>/<scenario>/schema.json`, one `OK`/`FAIL` line per report with
+  JSON-pointer error paths; exit 1 on any failure or when no report is found. It is stdlib only (the
+  devshell has no `jsonschema`) and fails closed: a schema keyword it does not implement is an error.
+  Self-test: `python3 -m unittest discover -s conformance/ndc/tests` (run inside `nix develop`, where
+  `zstd` is available for the `.zst` reference reports).
+- `preview.sh <reports-dir> <preview-dir>` (`make ndc-preview`) copies the verified pragma cache to
+  `<preview-dir>/site-src`, adds `nodes/cardano-bean/` from `site/` and bean's reports as
+  `scenarios/<id>/preview/cardano-bean.json`, drops the nodes whose reports `build.py` would download
+  (Dingo; the build must stay offline and its denominators are unaffected, see the script header), runs
+  `build.py --preview` with the network blocked (`offline_run.py`) and writes bean's scores to
+  `<preview-dir>/bean-scores.json`. It only deletes a preview directory it created (`.ndc-preview-dir`).
+- Three of the eight reference reports in the pinned suite do not satisfy the suite's own schemas
+  (the legacy CBOR cardano-node report has no envelope; amaru's turbo `generated_at` is an object;
+  cardano-node's turbo report has a `partial` key). `tests/test_validate.py` pins this. A bean report
+  must follow the schema, not those reports.
