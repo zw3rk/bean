@@ -159,6 +159,25 @@ public final class Phase2Validator {
               ? findScript(redeemer, tx, allScripts, utxo)
               : plan.plutusPurposes().get(i).provider().plutus();
       if (script == null) {
+        if (redeemer.tag() != WitnessSet.Redeemer.Tag.GUARD
+            && !ScriptContextBuilder.isRedeemerPointerInRange(redeemer, tx)) {
+          ScriptContextBuilder.ContextError e =
+              ScriptContextBuilder.ContextError.redeemerPointerPointsToNothing(
+                  redeemer.tag(), redeemer.index());
+          if (plan != null) {
+            throw new ValidationException(
+                "CollectErrors [BadTranslation ("
+                    + e.getMessage()
+                    + ")] for the Plutus script of "
+                    + redeemer.tag()
+                    + " "
+                    + Integer.toUnsignedLong(redeemer.index()),
+                null);
+          }
+          errors.add("redeemer " + i + " (tag=" + redeemer.tag() + "): " + e.getMessage());
+          failed.set(i);
+          return Result.planInvalid(errors, failed);
+        }
         errors.add(
             "no Plutus script found for redeemer "
                 + i
@@ -214,6 +233,31 @@ public final class Phase2Validator {
         requireValidResult(script.language(), result.value());
         totalCpu += result.budget().cpu();
         totalMem += result.budget().memory();
+      } catch (ScriptContextBuilder.ContextError e) {
+        if (plan != null) {
+          throw new ValidationException(
+              "CollectErrors [BadTranslation ("
+                  + e.getMessage()
+                  + ")] for the Plutus"
+                  + script.language()
+                  + " script of "
+                  + redeemer.tag()
+                  + " "
+                  + Integer.toUnsignedLong(redeemer.index()),
+              null);
+        }
+        errors.add(
+            "redeemer "
+                + i
+                + " ("
+                + script.language()
+                + " "
+                + redeemer.tag()
+                + "): "
+                + e.getMessage());
+        maybeCapture(script, redeemer, tx, witnessSet, utxo, slotTime, protocolMajor, e);
+        failed.set(i);
+        return Result.planInvalid(errors, failed);
       } catch (Throwable e) {
         // Fail CLOSED on ANY throwable, not just Exception (C1 / PLUTUS-3). The decode + eval run
         // on
@@ -895,10 +939,13 @@ public final class Phase2Validator {
       Map<Transaction.Input, UtxoEntry> utxo) {
     java.util.HexFormat hex = java.util.HexFormat.of();
     return switch (tag) {
-      case MINT -> hex.formatHex(ScriptContextBuilder.mintPolicy(redeemer, tx));
+      case MINT ->
+          ScriptContextBuilder.isRedeemerPointerInRange(redeemer, tx)
+              ? hex.formatHex(ScriptContextBuilder.mintPolicy(redeemer, tx))
+              : "?";
       case SPEND -> {
         List<Transaction.Input> sorted = ScriptContextBuilder.sortedInputs(tx.inputs());
-        if (utxo != null && redeemer.index() < sorted.size()) {
+        if (utxo != null && redeemer.index() >= 0 && redeemer.index() < sorted.size()) {
           UtxoEntry e = utxo.get(sorted.get(redeemer.index()));
           if (e != null && e.paymentCredential() != null) {
             yield hex.formatHex(e.paymentCredential().hash());
@@ -976,6 +1023,9 @@ public final class Phase2Validator {
       Transaction tx,
       List<WitnessSet.PlutusScript> allScripts,
       Map<Transaction.Input, UtxoEntry> utxo) {
+    if (!ScriptContextBuilder.isRedeemerPointerInRange(redeemer, tx)) {
+      return null;
+    }
 
     return switch (redeemer.tag()) {
       case SPEND -> {
@@ -1010,10 +1060,7 @@ public final class Phase2Validator {
         // The validator's hash is the (script) credential of the cert at the redeemer's index (the
         // ledger creates a CERT redeemer only for script-credential certs, in tx order).
         List<Cert> certs = tx.certificates().certs();
-        Credential c =
-            redeemer.index() < certs.size()
-                ? certScriptCredential(certs.get(redeemer.index()))
-                : null;
+        Credential c = certScriptCredential(certs.get(redeemer.index()));
         yield resolveByCredentialOrFallback(c, allScripts, tx, utxo);
       }
       case VOTE ->
@@ -1226,5 +1273,28 @@ public final class Phase2Validator {
 
   /** The result of phase-2 script evaluation. */
   public record Result(
-      boolean valid, List<String> errors, ExBudget budgetUsed, BitSet failedRedeemers) {}
+      boolean valid,
+      boolean planValid,
+      List<String> errors,
+      ExBudget budgetUsed,
+      BitSet failedRedeemers) {
+    public Result(boolean valid, List<String> errors, ExBudget budgetUsed, BitSet failedRedeemers) {
+      this(valid, true, errors, budgetUsed, failedRedeemers);
+    }
+
+    public static Result planInvalid(String message, Throwable cause) {
+      BitSet failed = new BitSet();
+      failed.set(0);
+      return new Result(
+          false,
+          false,
+          List.of(message == null ? String.valueOf(cause) : message),
+          ExBudget.ZERO,
+          failed);
+    }
+
+    public static Result planInvalid(List<String> errors, BitSet failedRedeemers) {
+      return new Result(false, false, List.copyOf(errors), ExBudget.ZERO, failedRedeemers);
+    }
+  }
 }

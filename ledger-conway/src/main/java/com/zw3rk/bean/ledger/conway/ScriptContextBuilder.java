@@ -184,6 +184,17 @@ public final class ScriptContextBuilder {
     public String detail() {
       return detail;
     }
+
+    /**
+     * A {@link ContextError} for {@code RedeemerPointerPointsToNothing (tag, index)} when a
+     * redeemer pointer does not resolve to an entry in the transaction body.
+     */
+    public static ContextError redeemerPointerPointsToNothing(
+        WitnessSet.Redeemer.Tag tag, int index) {
+      return contextError(
+          Reason.REDEEMER_POINTER_POINTS_TO_NOTHING,
+          "(" + tag + ", " + Integer.toUnsignedLong(index) + ")");
+    }
   }
 
   /** A {@link ContextError} whose message leads with the upstream constructor name. */
@@ -239,6 +250,16 @@ public final class ScriptContextBuilder {
       Transaction tx,
       WitnessSet ws,
       Map<Transaction.Input, UtxoEntry> utxo) {
+    if (redeemer.tag() == WitnessSet.Redeemer.Tag.MINT
+        && redeemer.index() == 0
+        && tx.mint().quantities().isEmpty()
+        && ws.redeemers().stream().noneMatch(r -> r.tag() == WitnessSet.Redeemer.Tag.MINT)) {
+      UplcAst.Term ctxArg = dataArg(UNIT_DATA);
+      return switch (lang) {
+        case V1, V2 -> applyAll(program.term(), dataArg(redeemer.redeemerCbor()), ctxArg);
+        case V3, V4 -> applyAll(program.term(), ctxArg);
+      };
+    }
     return apply(program, lang, redeemer, tx, ws, utxo, null);
   }
 
@@ -529,8 +550,7 @@ public final class ScriptContextBuilder {
   private static Cert certAtForCert(Transaction tx, int index) {
     List<Cert> certs = tx.certificates().certs();
     if (index < 0 || index >= certs.size()) {
-      throw new IllegalStateException(
-          "Certifying redeemer index " + index + " out of range (" + certs.size() + " certs)");
+      throw ContextError.redeemerPointerPointsToNothing(WitnessSet.Redeemer.Tag.CERT, index);
     }
     return certs.get(index);
   }
@@ -646,10 +666,11 @@ public final class ScriptContextBuilder {
 
   private static Transaction.Input spentInput(
       WitnessSet.Redeemer redeemer, List<Transaction.Input> sortedInputs) {
-    if (sortedInputs.isEmpty()) {
-      return new Transaction.Input(new byte[32], 0);
+    int index = redeemer.index();
+    if (index < 0 || index >= sortedInputs.size()) {
+      throw ContextError.redeemerPointerPointsToNothing(WitnessSet.Redeemer.Tag.SPEND, index);
     }
-    return sortedInputs.get(Math.min(redeemer.index(), sortedInputs.size() - 1));
+    return sortedInputs.get(index);
   }
 
   /**
@@ -660,9 +681,11 @@ public final class ScriptContextBuilder {
    */
   static byte[] mintPolicy(WitnessSet.Redeemer redeemer, Transaction tx) {
     List<byte[]> policies = sortedMintPolicies(tx);
-    return policies.isEmpty()
-        ? new byte[28]
-        : policies.get(Math.min(redeemer.index(), policies.size() - 1));
+    int index = redeemer.index();
+    if (index < 0 || index >= policies.size()) {
+      throw ContextError.redeemerPointerPointsToNothing(WitnessSet.Redeemer.Tag.MINT, index);
+    }
+    return policies.get(index);
   }
 
   /**
@@ -683,10 +706,11 @@ public final class ScriptContextBuilder {
   /** The reward-account credential a REWARD redeemer redeems (B3 sorted-withdrawal order). */
   static Credential rewardCred(WitnessSet.Redeemer redeemer, Transaction tx) {
     List<Credential> credentials = sortedWithdrawalCredentials(tx);
-    if (credentials.isEmpty()) {
-      return Credential.keyHash(new byte[28]); // no modelled withdrawal — placeholder
+    int index = redeemer.index();
+    if (index < 0 || index >= credentials.size()) {
+      throw ContextError.redeemerPointerPointsToNothing(WitnessSet.Redeemer.Tag.REWARD, index);
     }
-    return credentials.get(Math.min(redeemer.index(), credentials.size() - 1));
+    return credentials.get(index);
   }
 
   /**
@@ -696,11 +720,31 @@ public final class ScriptContextBuilder {
    */
   static Credential voteCred(WitnessSet.Redeemer redeemer, Transaction tx) {
     List<Governance.Voter> voters = sortedVoters(tx);
-    if (voters.isEmpty()) {
-      return null;
+    int index = redeemer.index();
+    if (index < 0 || index >= voters.size()) {
+      throw ContextError.redeemerPointerPointsToNothing(WitnessSet.Redeemer.Tag.VOTE, index);
     }
-    Governance.Voter v = voters.get(Math.min(redeemer.index(), voters.size() - 1));
+    Governance.Voter v = voters.get(index);
     return voterIsScript(v) ? new Credential(true, v.hash()) : null;
+  }
+
+  /**
+   * Whether {@code redeemer}'s index is within the bounds of its target collection in {@code tx}.
+   */
+  static boolean isRedeemerPointerInRange(WitnessSet.Redeemer redeemer, Transaction tx) {
+    int index = redeemer.index();
+    if (index < 0) {
+      return false;
+    }
+    return switch (redeemer.tag()) {
+      case SPEND -> index < sortedInputs(tx.inputs()).size();
+      case MINT -> index < sortedMintPolicies(tx).size();
+      case REWARD -> index < sortedWithdrawalCredentials(tx).size();
+      case CERT -> index < tx.certificates().certs().size();
+      case VOTE -> index < sortedVoters(tx).size();
+      case PROPOSE -> index < tx.governanceProposals().size();
+      case GUARD -> false;
+    };
   }
 
   // ---- redeemers map (B6) --------------------------------------------------
@@ -892,11 +936,10 @@ public final class ScriptContextBuilder {
   private static byte[] voterAt(Transaction tx, int index) {
     List<Governance.Voter> voters = new ArrayList<>(tx.governance().votes().keySet());
     voters.sort(VOTER_ORDER);
-    if (voters.isEmpty()) {
-      return plutusVoter(
-          new Governance.Voter(Governance.Role.DREP_KEY, new byte[28])); // placeholder
+    if (index < 0 || index >= voters.size()) {
+      throw ContextError.redeemerPointerPointsToNothing(WitnessSet.Redeemer.Tag.VOTE, index);
     }
-    return plutusVoter(voters.get(Math.min(index, voters.size() - 1)));
+    return plutusVoter(voters.get(index));
   }
 
   /**
@@ -904,11 +947,10 @@ public final class ScriptContextBuilder {
    */
   private static byte[] proposalAt(Transaction tx, int index) {
     List<Governance.ProposalProcedure> ps = tx.governanceProposals();
-    if (ps.isEmpty()) {
-      return constr(
-          0, List.of(i(0), credential(Credential.keyHash(new byte[28])), constr(6, List.of())));
+    if (index < 0 || index >= ps.size()) {
+      throw ContextError.redeemerPointerPointsToNothing(WitnessSet.Redeemer.Tag.PROPOSE, index);
     }
-    return proposalProcedure(ps.get(Math.min(index, ps.size() - 1)));
+    return proposalProcedure(ps.get(index));
   }
 
   /**
@@ -1370,11 +1412,7 @@ public final class ScriptContextBuilder {
    * protocol-major version {@code protocolMajor} (see {@link #txCertV3} for the PV9 deposit rule).
    */
   private static byte[] certAt(Transaction tx, int index, int protocolMajor) {
-    List<Cert> certs = tx.certificates().certs();
-    if (index < 0 || index >= certs.size()) {
-      return constr(0, List.of()); // out of range (no modelled cert) — placeholder
-    }
-    return txCertV3(certs.get(index), protocolMajor);
+    return txCertV3(certAtForCert(tx, index), protocolMajor);
   }
 
   /**
@@ -1706,7 +1744,7 @@ public final class ScriptContextBuilder {
       WitnessSet ws) {
     if (redeemer.tag() == WitnessSet.Redeemer.Tag.SPEND && utxo != null) {
       List<Transaction.Input> sorted = sortedInputs(tx.inputs());
-      if (redeemer.index() < sorted.size()) {
+      if (redeemer.index() >= 0 && redeemer.index() < sorted.size()) {
         UtxoEntry e = utxo.get(sorted.get(redeemer.index()));
         if (e != null && e.datum() != null) {
           if (e.datum().inline() != null) {
