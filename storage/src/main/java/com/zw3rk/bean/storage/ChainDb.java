@@ -903,14 +903,16 @@ public final class ChainDb implements AutoCloseable {
    * monitor wait. No missed wakeup: {@code settleInFlight} is volatile and re-checked under {@code
    * settleLock}, and the settler clears it before signalling under the same lock.
    */
-  private void awaitSettleQuiescent() {
+  private boolean awaitSettleQuiescent() {
     settleLock.lock();
     try {
       while (settleInFlight && !closed) {
         settleProgressed.await();
       }
+      return !settleInFlight && !closed;
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
+      return false;
     } finally {
       settleLock.unlock();
     }
@@ -927,13 +929,22 @@ public final class ChainDb implements AutoCloseable {
    * what stops the settler draining PAST the target (Regression_183). Caller must <b>not</b> hold
    * {@code this} (#197: the quiescence park below runs off the monitor).
    */
-  private void beginDeepReanchor() {
+  private boolean beginDeepReanchor() {
     synchronized (this) {
+      if (closed) {
+        return false;
+      }
       deepReanchorPauses++; // stop the settler STARTING a new settle before we wait
     }
     // Drain only the ONE in-flight settle; the settler then parks on the pause
     // (deepReanchorPauses).
-    awaitSettleQuiescent();
+    if (!awaitSettleQuiescent()) {
+      synchronized (this) {
+        endDeepReanchor();
+      }
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -1108,9 +1119,14 @@ public final class ChainDb implements AutoCloseable {
     // engine's virtual thread); the pause taken under `this` first keeps the settler from starting
     // a new settle in the gap before the locked body below, so the fence is exactly as strong as
     // the old monitor-wait version.
-    beginDeepReanchor();
+    if (!beginDeepReanchor()) {
+      return false;
+    }
     try {
       synchronized (this) {
+        if (closed) {
+          return false;
+        }
         return rollbackToLocked(hash, true);
       }
     } finally {
@@ -1245,9 +1261,14 @@ public final class ChainDb implements AutoCloseable {
     // the finally — a counter, so those nested re-anchors keep it held. #197: the quiescence wait
     // parks off the monitor (see rollbackTo); the settler pause is taken under `this` first, so no
     // new settle can slip in before the locked switch body.
-    beginDeepReanchor();
+    if (!beginDeepReanchor()) {
+      return false;
+    }
     try {
       synchronized (this) {
+        if (closed) {
+          return false;
+        }
         return switchToForkLocked(commonAncestorHash, newBlocks, true);
       }
     } finally {

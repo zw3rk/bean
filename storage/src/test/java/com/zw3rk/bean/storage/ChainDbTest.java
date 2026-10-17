@@ -421,4 +421,138 @@ final class ChainDbTest {
       assertTrue(db.get(hash(5)).isPresent(), "the tip is retained");
     }
   }
+
+  @Test
+  void deepReanchorInterruptedWhileSettleInFlightRefusesAndUnpausesSettler(@TempDir Path dir) {
+    org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+        java.time.Duration.ofSeconds(10),
+        () -> {
+          var settleStarted = new java.util.concurrent.CountDownLatch(1);
+          var releaseSettle = new java.util.concurrent.CountDownLatch(1);
+          ImmutableDb immutable = new ImmutableDb(dir.resolve("immutable"));
+          ChainDb.SettleAppender latchedAppender =
+              (bn, sn, h, hd, b) -> {
+                if (bn == 0) {
+                  settleStarted.countDown();
+                  try {
+                    releaseSettle.await();
+                  } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                  }
+                }
+                immutable.append(bn, sn, h, hd, b, false);
+              };
+          try (ChainDb db = new ChainDb(immutable, 1, latchedAppender)) {
+            try {
+              db.addBlock(block(0));
+              db.addBlock(block(1)); // triggers settle of block 0
+              settleStarted.await();
+
+              var enteredReanchor = new java.util.concurrent.CountDownLatch(1);
+              var outcome = new java.util.concurrent.atomic.AtomicBoolean(true);
+              var interruptPreserved = new java.util.concurrent.atomic.AtomicBoolean(false);
+              Thread reanchorThread =
+                  new Thread(
+                      () -> {
+                        enteredReanchor.countDown();
+                        outcome.set(db.rollbackTo(hash(0), true));
+                        interruptPreserved.set(Thread.currentThread().isInterrupted());
+                      });
+              reanchorThread.start();
+              enteredReanchor.await();
+              while (reanchorThread.getState() != Thread.State.WAITING) {
+                Thread.onSpinWait();
+              }
+              reanchorThread.interrupt();
+              reanchorThread.join();
+              assertFalse(
+                  outcome.get(),
+                  "deep rollback interrupted while settle is in flight must refuse without"
+                      + " mutating");
+              assertTrue(interruptPreserved.get(), "interrupt status must be preserved");
+              assertEquals(
+                  1L,
+                  db.tip().orElseThrow().blockNo(),
+                  "refused deep rollback must leave the volatile tip untouched");
+
+              releaseSettle.countDown();
+              db.addBlock(block(2));
+              db.awaitSettled();
+              assertEquals(
+                  1L,
+                  db.immutable().tip().orElseThrow().blockNo(),
+                  "subsequent settlements must proceed after refused beginDeepReanchor");
+            } finally {
+              releaseSettle.countDown();
+            }
+          }
+        });
+  }
+
+  @Test
+  void deepReanchorClosedWhileSettleInFlightOrAfterCloseRefusesWithoutMutating(@TempDir Path dir) {
+    org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+        java.time.Duration.ofSeconds(10),
+        () -> {
+          var settleStarted = new java.util.concurrent.CountDownLatch(1);
+          var releaseSettle = new java.util.concurrent.CountDownLatch(1);
+          ImmutableDb immutable = new ImmutableDb(dir.resolve("immutable"));
+          ChainDb.SettleAppender latchedAppender =
+              (bn, sn, h, hd, b) -> {
+                if (bn == 0) {
+                  settleStarted.countDown();
+                  try {
+                    releaseSettle.await();
+                  } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                  }
+                }
+                immutable.append(bn, sn, h, hd, b, false);
+              };
+          ChainDb db = new ChainDb(immutable, 1, latchedAppender);
+          try {
+            db.addBlock(block(0));
+            db.addBlock(block(1));
+            settleStarted.await();
+
+            var enteredReanchor = new java.util.concurrent.CountDownLatch(1);
+            var outcome = new java.util.concurrent.atomic.AtomicBoolean(true);
+            Thread reanchorThread =
+                new Thread(
+                    () -> {
+                      enteredReanchor.countDown();
+                      outcome.set(db.rollbackTo(hash(0), true));
+                    });
+            reanchorThread.start();
+            enteredReanchor.await();
+            while (reanchorThread.getState() != Thread.State.WAITING) {
+              Thread.onSpinWait();
+            }
+
+            Thread closeThread = new Thread(db::close);
+            closeThread.start();
+            reanchorThread.join();
+            releaseSettle.countDown();
+            closeThread.join();
+            assertFalse(
+                outcome.get(),
+                "deep rollback woken by close while settle is in flight must refuse");
+
+            // Calling deep rollback / switchToFork after close (with no settle in flight) must also
+            // refuse without mutating or reopening a segment channel.
+            assertFalse(
+                db.rollbackTo(hash(0), true), "deep rollback on closed ChainDb must refuse");
+            assertFalse(
+                db.switchToFork(hash(0), java.util.List.of(block(1)), true),
+                "deep switchToFork on closed ChainDb must refuse");
+            assertEquals(
+                0L,
+                immutable.heldSegmentDescriptorCountForTest(),
+                "refused deep re-anchor on closed ChainDb must not reopen a segment channel");
+          } finally {
+            releaseSettle.countDown();
+            db.close();
+          }
+        });
+  }
 }
