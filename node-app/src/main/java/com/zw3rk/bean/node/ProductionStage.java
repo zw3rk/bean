@@ -44,6 +44,7 @@ import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
+import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.EbTxStore;
@@ -142,6 +143,17 @@ final class ProductionStage {
     final Optional<ShelleyGenesis> shelleyGenesis = bootConfig.shelleyGenesis();
     final SinglePeerForkReorg singlePeerForkReorg = followSinks.singlePeerForkReorg();
     final SnapshotNodeQueryState snapshotQueryState = localServices.snapshotQueryState();
+    // W42-8-R1: tags 40/41 read this schedule. Unbound, the dispatcher refuses them.
+    if (leiosParamsForEpoch != null) {
+      long maxKeyAge = leiosMaxKeyAgeEpochs(shelleyGenesis);
+      if (snapshotQueryState != null) {
+        snapshotQueryState.bindLeiosCommittee(leiosParamsForEpoch, maxKeyAge);
+      }
+      ChainNodeQueryState chainQueryState = localServices.chainQueryState();
+      if (chainQueryState != null) {
+        chainQueryState.bindLeiosCommittee(leiosParamsForEpoch, maxKeyAge);
+      }
+    }
     final byte[] snapshotStateBytes = bootStorage.snapshotStateBytes();
     final NetworkTarget target = bootConfig.target();
     // G7: optional block production (--producer), on a virtual thread alongside the follow.

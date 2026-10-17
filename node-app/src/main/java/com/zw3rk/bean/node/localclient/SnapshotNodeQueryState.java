@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.localclient;
 
+import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoView;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -35,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.LongFunction;
 import java.util.function.Supplier;
 
 /**
@@ -88,6 +90,12 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   // responsibility, so reading them from a per-connection virtual thread without that hold returned
   // torn mark/set/go triples and could throw ConcurrentModificationException (A-MED-24).
   private volatile LedgerReadGate ledgerGate;
+
+  // W42-8-R1: governed committee size and the key-age bound for tags 40/41. Null / non-positive
+  // until ProductionStage binds the same schedule the certificate committee uses. A query then
+  // refuses instead of answering an empty committee.
+  private volatile LongFunction<LeiosParams> leiosParamsForEpoch;
+  private volatile long leiosMaxKeyAgeEpochs;
 
   // A read handle onto the live vote-delegation state (the GovernanceTracker's
   // VoteDelegationState),
@@ -231,6 +239,16 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
    */
   public void bindLedgerState(LedgerReadGate gate) {
     this.ledgerGate = gate;
+  }
+
+  /**
+   * Bind the per-epoch Leios parameters and the key-age bound used to answer tags 40 and 41. The
+   * production source is the same schedule the certificate committee reads. Unbound, those queries
+   * are refused.
+   */
+  public void bindLeiosCommittee(LongFunction<LeiosParams> paramsForEpoch, long maxKeyAgeEpochs) {
+    this.leiosParamsForEpoch = paramsForEpoch;
+    this.leiosMaxKeyAgeEpochs = maxKeyAgeEpochs;
   }
 
   /**
@@ -475,6 +493,32 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
       deposits.put(p.poolId(), poolDeposit);
     }
     return new PoolState(registered, future, retiring, deposits);
+  }
+
+  @Override
+  public byte[] stakePoolStateCbor(byte[] maybePoolIdSetCbor, boolean includeDelegators) {
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null;
+    }
+    int net = networkId;
+    List<W42StakingQueries.StakePoolRow> rows =
+        gate.read(
+            ls -> W42LedgerQueries.stakePoolRows(ls, maybePoolIdSetCbor, includeDelegators, net));
+    return rows == null ? null : W42StakingQueries.encodeStakePoolState(rows);
+  }
+
+  @Override
+  public byte[] leiosCommitteeCbor() {
+    LedgerReadGate gate = ledgerGate;
+    LongFunction<LeiosParams> params = leiosParamsForEpoch;
+    long maxKeyAge = leiosMaxKeyAgeEpochs;
+    if (gate == null || params == null || maxKeyAge <= 0) {
+      return null;
+    }
+    W42StakingQueries.Committee committee =
+        gate.read(ls -> W42LedgerQueries.committee(ls, params, maxKeyAge));
+    return committee == null ? null : W42StakingQueries.encodeCommittee(committee);
   }
 
   // ---- I4: GetStakeSnapshots (20, GetCBOR) + GetStakeDistribution2 (37) ------------------------

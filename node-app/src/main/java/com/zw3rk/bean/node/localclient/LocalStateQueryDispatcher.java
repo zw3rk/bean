@@ -347,10 +347,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           // accepts.
           case 31 -> proposalsOrEmpty(state.proposalsCbor(arg));
           // GetStakePoolState (40) and GetLeiosCommittee (41). Refused above unless the armed
-          // generation is at least W42. A null reader answer is the empty map, or the empty
-          // set/mark committee.
-          case 40 -> stakePoolStateOrEmpty(state.stakePoolStateCbor(arg, includeDelegators));
-          case 41 -> leiosCommitteeOrEmpty(state.leiosCommitteeCbor());
+          // generation is at least W42. A null reader answer is the same refusal as an unsupported
+          // tag: bean has not read a committee or a pool row, and an empty map would tell the
+          // client that the committee and the pools are empty.
+          case 40 -> requireLedgerAnswer(state.stakePoolStateCbor(arg, includeDelegators), tag);
+          case 41 -> requireLedgerAnswer(state.leiosCommitteeCbor(), tag);
           // GetCBOR — `query pool-state` (19) / `query stake-snapshot` (20) are wrapped in GetCBOR;
           // the inner query is the arg, and the result is a CBOR bytestring (mkSerialised).
           case 9 -> getCbor(arg);
@@ -440,18 +441,17 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     return proposals != null ? proposals : new CborWriter().writeArrayHeader(0).toByteArray();
   }
 
-  /** {@code GetStakePoolState} with no retained 14-field rows: the empty map. */
-  private static byte[] stakePoolStateOrEmpty(byte[] state) {
-    return state != null ? state : new CborWriter().writeMapHeader(0).toByteArray();
-  }
-
   /**
-   * {@code GetLeiosCommittee} with no stored {@code ssLeiosCommittee}: current empty, future {@code
-   * SJust} of the empty committee. That is the first example of cardano-ledger {@code 9df9f98c}
-   * {@code queryLeiosCommittee.cbor}.
+   * Tags 40 and 41 refuse when the reader has no answer. The sentence is the unsupported-tag
+   * refusal, so a client cannot tell a missing committee from a query this node does not serve, and
+   * it cannot mistake either for an empty one.
    */
-  private static byte[] leiosCommitteeOrEmpty(byte[] state) {
-    return state != null ? state : W42StakingQueries.EMPTY_COMMITTEE.clone();
+  private static byte[] requireLedgerAnswer(byte[] state, long tag) {
+    if (state == null) {
+      throw new UnsupportedOperationException(
+          "Conway query tag " + tag + " needs a loaded ledger (not yet served)");
+    }
+    return state;
   }
 
   /**

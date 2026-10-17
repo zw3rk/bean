@@ -1,0 +1,368 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.localclient;
+
+import com.zw3rk.bean.cbor.CborException;
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.consensus.leios.LeiosBlsStakeLoader;
+import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.consensus.leios.LeiosSeatCommittee;
+import com.zw3rk.bean.consensus.leios.LeiosVotingKeys;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.FutureStakePool;
+import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.PoolParameters;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.StakeSnapshot;
+import com.zw3rk.bean.ledger.conway.StakeSnapshots;
+import com.zw3rk.bean.node.leios.LeiosLedgerCertVerifier;
+import com.zw3rk.bean.node.localclient.W42StakingQueries.BlsKeyState;
+import com.zw3rk.bean.node.localclient.W42StakingQueries.Committee;
+import com.zw3rk.bean.node.localclient.W42StakingQueries.FuturePoolParams;
+import com.zw3rk.bean.node.localclient.W42StakingQueries.PoolMetadata;
+import com.zw3rk.bean.node.localclient.W42StakingQueries.Seat;
+import com.zw3rk.bean.node.localclient.W42StakingQueries.StakePoolRow;
+import com.zw3rk.bean.node.localclient.W42StakingQueries.StakePoolState;
+import java.lang.foreign.MemorySegment;
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.function.LongFunction;
+
+/**
+ * Tag 40 and tag 41 projections off a {@link LedgerState}. A {@code null} return means the data is
+ * not on this state and the query must be refused. An empty map, or an empty committee list, is
+ * returned only after the corresponding ledger read succeeded.
+ *
+ * <p>The committee is the one the certificate path seats: {@link LeiosSeatCommittee#select(List,
+ * LeiosParams, LeiosPrototype)} under {@link LeiosPrototype#W42} over {@link
+ * LedgerState#leiosCommitteeDistributionForEpoch}, joined with {@link
+ * LeiosLedgerCertVerifier#frozenKeyLookup} for the current epoch and the mark snapshot's frozen
+ * parameters for the next one. Tag 41 is served only at W42, so the cutoff is the W42 count rule
+ * even when {@link LeiosPrototype#active()} is still unarmed in a unit test.
+ */
+final class W42LedgerQueries {
+
+  private W42LedgerQueries() {}
+
+  /**
+   * Rows for {@code GetStakePoolState}, or {@code null} when a pool that would be answered has a
+   * Leios key whose registration epoch is unknown, or relays that were not captured as bytes. An
+   * empty list is a successful read of no matching pools.
+   */
+  static List<StakePoolRow> stakePoolRows(
+      LedgerState ledger, byte[] maybePoolIdSetCbor, boolean includeDelegators, int networkId) {
+    if (ledger == null) {
+      return null;
+    }
+    Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
+    Set<String> ids = filter == null ? ledger.registeredPoolIds() : filter;
+    Map<String, List<Credential>> delegatorsByPool = ledger.stakeDelegatorsByPool();
+    Map<String, Long> retiring = ledger.pendingRetirements();
+    Map<String, FutureStakePool> future = ledger.futureStakePools();
+    List<StakePoolRow> rows = new ArrayList<>();
+    for (String hex : ids) {
+      Optional<PoolParameters> params = ledger.currentPoolParametersOf(hex);
+      Optional<byte[]> vrf = ledger.poolVrfKeyHash(hex);
+      if (params.isEmpty() || vrf.isEmpty()) {
+        continue;
+      }
+      if (vrf.get().length != 32) {
+        return null;
+      }
+      BlsKeyState bls = blsKey(ledger, hex, params.get());
+      if (bls == UNKNOWN_EPOCH) {
+        return null;
+      }
+      List<byte[]> relays = relayItems(params.get());
+      if (relays == null) {
+        return null;
+      }
+      List<Credential> members = delegatorsByPool.getOrDefault(hex, List.of());
+      FuturePoolParams futureParams = futureParams(hex, future.get(hex), networkId);
+      if (futureParams == UNKNOWN_FUTURE) {
+        return null;
+      }
+      PoolParameters p = params.get();
+      rows.add(
+          new StakePoolRow(
+              hexToBytes(hex),
+              new StakePoolState(
+                  vrf.get(),
+                  bls,
+                  BigInteger.valueOf(p.pledge()),
+                  BigInteger.valueOf(p.cost()),
+                  p.margin(),
+                  p.rewardAccount(),
+                  ownerHashes(p),
+                  relays,
+                  metadata(p),
+                  BigInteger.valueOf(ledger.poolDepositOf(hex)),
+                  BigInteger.valueOf(members.size()),
+                  includeDelegators ? members : null,
+                  retiring.get(hex) == null ? null : BigInteger.valueOf(retiring.get(hex)),
+                  futureParams)));
+    }
+    return rows;
+  }
+
+  /**
+   * {@code [current, StrictMaybe future]} for {@code GetLeiosCommittee}, or {@code null} when the
+   * set snapshot, the governed parameters, or the key-age bound is missing. A missing mark snapshot
+   * is {@code SNothing} for the future, not an empty committee wrapped as {@code SJust}.
+   */
+  static Committee committee(
+      LedgerState ledger, LongFunction<LeiosParams> paramsForEpoch, long maxKeyAgeEpochs) {
+    if (ledger == null || paramsForEpoch == null || maxKeyAgeEpochs <= 0) {
+      return null;
+    }
+    Optional<StakeSnapshots> snaps = ledger.stakeSnapshots();
+    if (snaps.isEmpty() || snaps.get().set() == null) {
+      return null;
+    }
+    long epoch = snaps.get().currentEpoch();
+    LeiosParams currentParams = paramsForEpoch.apply(epoch);
+    if (currentParams == null) {
+      return null;
+    }
+    Optional<PoolDistribution> current = ledger.leiosCommitteeDistributionForEpoch(epoch);
+    if (current.isEmpty()) {
+      return null;
+    }
+    List<Seat> currentSeats =
+        seats(
+            current.get(),
+            LeiosLedgerCertVerifier.frozenKeyLookup(ledger, epoch, maxKeyAgeEpochs),
+            currentParams);
+    if (currentSeats == null) {
+      return null;
+    }
+    StakeSnapshot mark = snaps.get().mark();
+    if (mark == null) {
+      return new Committee(currentSeats, Optional.empty());
+    }
+    LeiosParams nextParams = paramsForEpoch.apply(epoch + 1);
+    if (nextParams == null) {
+      return null;
+    }
+    Optional<PoolDistribution> next = ledger.leiosCommitteeDistributionForEpoch(epoch + 1);
+    if (next.isEmpty()) {
+      return new Committee(currentSeats, Optional.empty());
+    }
+    List<Seat> futureSeats =
+        seats(next.get(), markKeyLookup(ledger, mark, epoch + 1, maxKeyAgeEpochs), nextParams);
+    if (futureSeats == null) {
+      return null;
+    }
+    return new Committee(currentSeats, Optional.of(futureSeats));
+  }
+
+  /** Sentinel: the pool has a Leios key and no registration epoch to put on it. */
+  private static final BlsKeyState UNKNOWN_EPOCH =
+      new BlsKeyState(new byte[96], new byte[48], BigInteger.valueOf(-1));
+
+  /** Sentinel: the future row exists but its relays were not captured. */
+  private static final FuturePoolParams UNKNOWN_FUTURE =
+      new FuturePoolParams(
+          new byte[28],
+          new byte[32],
+          null,
+          null,
+          BigInteger.ZERO,
+          BigInteger.ZERO,
+          Ratio.of(1, 1),
+          new byte[29],
+          List.of(),
+          List.of(),
+          null);
+
+  private static BlsKeyState blsKey(LedgerState ledger, String hex, PoolParameters params) {
+    Optional<LedgerState.LeiosKeyState> dedicated = ledger.poolLeiosKeyOf(hex);
+    if (dedicated.isPresent()) {
+      long epoch = registrationEpoch(ledger, hex, dedicated.get().registeredEpoch());
+      if (epoch < 0) {
+        return UNKNOWN_EPOCH;
+      }
+      LedgerState.LeiosKeyState key = dedicated.get();
+      return new BlsKeyState(key.blsPubKey(), key.blsPop(), BigInteger.valueOf(epoch));
+    }
+    if (params.rawLeiosKey().isEmpty()) {
+      return null;
+    }
+    Optional<PoolParameters.BlsKey> slot = params.blsKey();
+    if (slot.isEmpty()) {
+      return UNKNOWN_EPOCH;
+    }
+    long epoch = registrationEpoch(ledger, hex, -1);
+    if (epoch < 0) {
+      return UNKNOWN_EPOCH;
+    }
+    return new BlsKeyState(
+        slot.get().publicKey(), slot.get().possessionProof(), BigInteger.valueOf(epoch));
+  }
+
+  /**
+   * The epoch to put in {@code BlsKeyState}. {@code registeredEpoch >= 0} is the epoch recorded
+   * with the key. Otherwise the latest {@link LedgerState#leiosKeyStampFor} at or before the
+   * current epoch. {@code -1} means both are unknown: the caller refuses rather than writing epoch
+   * 0 or {@code SNothing}.
+   */
+  private static long registrationEpoch(LedgerState ledger, String hex, long registeredEpoch) {
+    if (registeredEpoch >= 0) {
+      return registeredEpoch;
+    }
+    long current = ledger.currentEpoch();
+    if (current < 0) {
+      return -1;
+    }
+    return ledger.leiosKeyStampFor(hex, current + 1).orElse(-1L);
+  }
+
+  private static List<Seat> seats(
+      PoolDistribution distribution,
+      Function<String, Optional<PoolParameters>> lookup,
+      LeiosParams params) {
+    try {
+      LeiosSeatCommittee committee =
+          LeiosSeatCommittee.select(
+              LeiosBlsStakeLoader.join(distribution, lookup, LeiosVotingKeys.NONE, -1).entries(),
+              params,
+              LeiosPrototype.W42);
+      List<Seat> seats = new ArrayList<>(committee.size());
+      for (LeiosSeatCommittee.Seat seat : committee.seats()) {
+        seats.add(
+            new Seat(
+                Ratio.of(seat.weightNumerator(), seat.weightDenominator()),
+                seat.verificationKey()));
+      }
+      return seats;
+    } catch (IllegalArgumentException | CborException e) {
+      return null;
+    }
+  }
+
+  /**
+   * The mark-snapshot twin of {@link LeiosLedgerCertVerifier#frozenKeyLookup}. The stamp is judged
+   * against the future committee's epoch. A mark with no frozen parameter map falls back to the
+   * live registration, which is the same fallback the set lookup uses for a pre-L-PPFREEZE
+   * snapshot.
+   */
+  private static Function<String, Optional<PoolParameters>> markKeyLookup(
+      LedgerState ledger, StakeSnapshot mark, long committeeEpoch, long maxKeyAgeEpochs) {
+    boolean frozen = mark.poolParams() != null;
+    return poolIdHex -> {
+      Optional<PoolParameters> params =
+          frozen
+              ? Optional.ofNullable(mark.poolParams().get(poolIdHex))
+              : ledger.currentPoolParametersOf(poolIdHex);
+      return params.map(
+          p -> {
+            if (p.rawLeiosKey().isEmpty()) {
+              return p;
+            }
+            Optional<Long> stamp = ledger.leiosKeyStampFor(poolIdHex, committeeEpoch);
+            boolean honoured = stamp.isEmpty() || committeeEpoch - stamp.get() < maxKeyAgeEpochs;
+            return honoured ? p : p.withLeiosKey(Optional.empty());
+          });
+    };
+  }
+
+  private static FuturePoolParams futureParams(String hex, FutureStakePool future, int networkId) {
+    if (future == null) {
+      return null;
+    }
+    PoolParameters params = future.params();
+    if (future.vrfKeyHash() == null || future.vrfKeyHash().length != 32) {
+      return UNKNOWN_FUTURE;
+    }
+    List<byte[]> relays = relayItems(params);
+    if (relays == null) {
+      return UNKNOWN_FUTURE;
+    }
+    PoolParameters.BlsKey leios = params.blsKey().orElse(null);
+    return new FuturePoolParams(
+        hexToBytes(hex),
+        future.vrfKeyHash(),
+        leios == null ? null : leios.publicKey(),
+        leios == null ? null : leios.possessionProof(),
+        BigInteger.valueOf(params.pledge()),
+        BigInteger.valueOf(params.cost()),
+        params.margin(),
+        StakingQueryCodec.rewardAccountBytes(params.rewardAccount(), networkId),
+        ownerHashes(params),
+        relays,
+        metadata(params));
+  }
+
+  private static List<byte[]> ownerHashes(PoolParameters params) {
+    List<byte[]> hashes = new ArrayList<>(params.owners().size());
+    for (Credential owner : params.owners()) {
+      hashes.add(owner.hash());
+    }
+    return hashes;
+  }
+
+  private static List<byte[]> relayItems(PoolParameters params) {
+    if (params.rawRelays().isEmpty()) {
+      return params.relays().isEmpty() ? List.of() : null;
+    }
+    try {
+      CborReader reader = new CborReader(MemorySegment.ofArray(params.rawRelays().get()));
+      long n = reader.readArrayHeader();
+      List<byte[]> items = new ArrayList<>();
+      if (n >= 0) {
+        for (long i = 0; i < n; i++) {
+          items.add(CborSegments.bytes(reader.readRawItem()));
+        }
+      } else {
+        while (!reader.tryReadBreak()) {
+          items.add(CborSegments.bytes(reader.readRawItem()));
+        }
+      }
+      return items;
+    } catch (RuntimeException e) {
+      return null;
+    }
+  }
+
+  private static PoolMetadata metadata(PoolParameters params) {
+    if (params.rawMetadata().isEmpty()) {
+      return null;
+    }
+    CborReader reader = new CborReader(MemorySegment.ofArray(params.rawMetadata().get()));
+    if (reader.peekMajorType() == 7) {
+      reader.readNull();
+      return null;
+    }
+    long n = reader.readArrayHeader();
+    if (n != 2) {
+      throw new CborException("PoolMetadata is 2 fields, not " + n);
+    }
+    return new PoolMetadata(reader.readTextString(), CborSegments.bytes(reader.readByteString()));
+  }
+
+  private static byte[] hexToBytes(String hex) {
+    return java.util.HexFormat.of().parseHex(hex);
+  }
+}

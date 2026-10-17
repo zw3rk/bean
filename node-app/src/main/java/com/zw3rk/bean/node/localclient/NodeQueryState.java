@@ -137,20 +137,19 @@ public interface NodeQueryState {
    * only while the armed generation is at least W42. {@code maybePoolIdSetCbor} is the list-encoded
    * {@code Maybe (Set poolId)} filter, and {@code includeDelegators} is the query's bool.
    *
-   * <p>bean does not retain {@code BlsKeyState}'s registration epoch or a pool's delegator set, so
-   * the ledger-backed readers do not invent those fields. A reader that has them returns the map;
-   * otherwise the dispatcher answers the empty map.
+   * <p>{@code null} means the reader cannot answer from retained state. The dispatcher refuses the
+   * query. It does not substitute an empty map. A reader that has read the ledger and found no
+   * matching pools returns the empty map itself.
    */
   default byte[] stakePoolStateCbor(byte[] maybePoolIdSetCbor, boolean includeDelegators) {
     return null;
   }
 
   /**
-   * The {@code GetLeiosCommittee} result (query tag 41), {@code [current, StrictMaybe future]}, or
-   * {@code null} for the empty set/mark answer {@code [[], []]} with the future wrapped as {@code
-   * SJust}. Served only while the armed generation is at least W42. bean does not store {@code
-   * ssLeiosCommittee}, so a reader returns the bytes when it has built that committee and {@code
-   * null} otherwise.
+   * The {@code GetLeiosCommittee} result (query tag 41), {@code [current, StrictMaybe future]}.
+   * Served only while the armed generation is at least W42. {@code null} means the reader has not
+   * built the committee from the ledger (no snapshots, no governed size). The dispatcher refuses
+   * the query. It does not substitute an empty set/mark committee.
    */
   default byte[] leiosCommitteeCbor() {
     return null;

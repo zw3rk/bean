@@ -1986,6 +1986,26 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * Live stake credentials delegating to each pool, keyed by lowercase pool-id hex. One pass over
+   * the delegation map. A pool that nobody delegates to is absent: this map is the folded
+   * delegation state, so absence means an empty set, not an unknown one. The lists are copies; the
+   * map is safe to read after the caller's ledger lock is released.
+   */
+  public Map<String, List<Credential>> stakeDelegatorsByPool() {
+    Map<String, List<Credential>> out = new HashMap<>();
+    for (Map.Entry<Credential, byte[]> entry : delegations.entrySet()) {
+      byte[] pool = entry.getValue();
+      if (pool == null || entry.getKey() == null) {
+        continue;
+      }
+      out.computeIfAbsent(HEX.formatHex(pool), k -> new ArrayList<>()).add(entry.getKey());
+    }
+    Map<String, List<Credential>> frozen = HashMap.newHashMap(out.size());
+    out.forEach((pool, members) -> frozen.put(pool, List.copyOf(members)));
+    return Map.copyOf(frozen);
+  }
+
+  /**
    * The live total <b>active</b> stake (UTxO-controlled + reward balance) delegated to {@code
    * poolIdHex} — what {@link #freezeLiveSnapshot} would freeze for this pool right now. σ-drift
    * instrumentation (#35). A positive value with {@link #isPoolRegistered} false is the σ=0 symptom
@@ -2185,6 +2205,14 @@ public final class LedgerState implements RewardAccountView {
    */
   public long poolDeposit() {
     return poolDeposit;
+  }
+
+  /**
+   * The deposit recorded for {@code poolIdHex}, or the current protocol {@link #poolDeposit()} when
+   * this pool has no stored deposit. Same fallback {@code GetPoolState} already serves.
+   */
+  public long poolDepositOf(String poolIdHex) {
+    return poolDeposits.getOrDefault(poolIdHex, poolDeposit);
   }
 
   /**

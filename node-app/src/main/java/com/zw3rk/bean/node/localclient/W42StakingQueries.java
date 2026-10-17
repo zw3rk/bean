@@ -49,10 +49,10 @@ import java.util.Optional;
  *
  * <p>Maps follow ledger {@code encodeMap} (definite at 23 entries or fewer, indefinite above). Sets
  * are tag 258 plus a definite array, keys in Haskell {@code Ord}: pool ids and owner hashes
- * unsigned lexicographic, delegator credentials script-before-key. bean does not store {@code
- * ssLeiosCommittee}, a {@code BlsKeyState} epoch, or a pool's delegator set, so the dispatcher
- * answers {@link #EMPTY_COMMITTEE} and an empty map until a reader has those fields. This class is
- * the codec for the bytes a reader would return, and for the vendored goldens.
+ * unsigned lexicographic, delegator credentials script-before-key. This class is the codec. It does
+ * not decide what a missing ledger answers. {@link #EMPTY_COMMITTEE} is the first example in the
+ * vendored {@code queryLeiosCommittee.cbor} golden (a real empty set/mark committee), not a
+ * stand-in for "bean has not looked".
  */
 final class W42StakingQueries {
 

@@ -80,13 +80,20 @@ final class LocalStateQueryDispatcherW42QueryTest {
     }
   }
 
-  /** (+) With no stored rows, W42 answers the empty map and the empty set/mark committee. */
+  /**
+   * (−) With no ledger, W42 refuses tags 40 and 41. An empty map or an empty committee would tell
+   * the client that the pools and the committee are empty.
+   */
   @Test
-  void w42AnswersEmptyWhenTheReaderHasNoRows() {
+  void w42RefusesWhenTheReaderHasNoLedger() {
     LocalStateQueryDispatcher dispatcher =
         dispatcher(NodeQueryState.GENESIS, () -> LeiosPrototype.W42);
-    assertArrayEquals(HEX.parseHex("81a0"), dispatcher.answer(POOLS_FALSE));
-    assertArrayEquals(HEX.parseHex("8182808180"), dispatcher.answer(COMMITTEE));
+    UnsupportedOperationException pools =
+        assertThrows(UnsupportedOperationException.class, () -> dispatcher.answer(POOLS_FALSE));
+    assertTrue(pools.getMessage().contains("tag 40"), pools.getMessage());
+    UnsupportedOperationException committee =
+        assertThrows(UnsupportedOperationException.class, () -> dispatcher.answer(COMMITTEE));
+    assertTrue(committee.getMessage().contains("tag 41"), committee.getMessage());
   }
 
   /** (+) The maybe-set item and the bool are handed to the reader unchanged. */
@@ -114,7 +121,7 @@ final class LocalStateQueryDispatcherW42QueryTest {
   /** (+) A reader that has built the committee is served inside {@code [1, result]}. */
   @Test
   void w42ServesTheReadersCommitteeBytes() {
-    byte[] committee = HEX.parseHex("82808180");
+    byte[] committee = HEX.parseHex("820080");
     NodeQueryState state =
         new NodeQueryState() {
           @Override
@@ -123,7 +130,7 @@ final class LocalStateQueryDispatcherW42QueryTest {
           }
         };
     assertArrayEquals(
-        HEX.parseHex("8182808180"), dispatcher(state, () -> LeiosPrototype.W42).answer(COMMITTEE));
+        HEX.parseHex("81820080"), dispatcher(state, () -> LeiosPrototype.W42).answer(COMMITTEE));
   }
 
   /** A short inner array is refused by name, and only after the generation gate has passed. */
