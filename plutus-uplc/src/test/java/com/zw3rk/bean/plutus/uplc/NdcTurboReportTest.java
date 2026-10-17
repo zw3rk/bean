@@ -54,12 +54,12 @@ import org.junit.jupiter.api.Test;
  * evaluator; it measures and optimises nothing.
  *
  * <p>Inputs: {@code <ndc.cache>/turbo/subset/{ids.tsv, <epoch>/<id>}} (made by {@code
- * conformance/ndc/turbo.sh}). Outputs in {@code ndc.reportDir}: the two reports and {@code
- * uplc-turbo.diagnostics.json} (JVM, wall time, warm-up, the as-shipped vs current-thread
- * comparison, and the {@code generated_at} the two reports share). Development knobs, all system
- * properties: {@code ndc.turbo.limit=N} measures only the first N ids and writes {@code
- * uplc-turbo.smoke.*.json} instead (never mistakable for a real report), {@code ndc.turbo.warmup}
- * (scripts used to warm the JIT, default 300).
+ * conformance/ndc/turbo.sh}). Outputs: the two reports in {@code ndc.reportDir}, and {@code
+ * ../ndc-details/uplc-turbo.diagnostics.json} beside it (JVM, wall time, warm-up, the as-shipped vs
+ * current-thread comparison, and the {@code generated_at} the two reports share). Development
+ * knobs, all system properties: {@code ndc.turbo.limit=N} measures only the first N ids and writes
+ * {@code uplc-turbo.smoke.*.json} instead (never mistakable for a real report), {@code
+ * ndc.turbo.warmup} (scripts used to warm the JIT, default 300).
  *
  * <p>The whole run happens on one dedicated thread with a 512 MiB stack, so the current-thread
  * basis runs on a thread this test controls (see {@link NdcTurboMeasure}).
@@ -109,7 +109,7 @@ class NdcTurboReportTest {
             null,
             () -> {
               try {
-                run(subset, work, warmup, generatedAt, rows, diag, shippedRows);
+                run(subset, work, warmup, generatedAt, smoke, rows, diag, shippedRows);
               } catch (Throwable t) {
                 failure.set(t);
               }
@@ -123,12 +123,15 @@ class NdcTurboReportTest {
     }
 
     Files.createDirectories(reportDir);
-    String prefix = smoke ? "uplc-turbo.smoke." : "uplc-turbo.";
-    Path out = reportDir.resolve(prefix + "current-thread.json");
-    Path outShipped = reportDir.resolve(prefix + "as-shipped.json");
+    List<String> names = NdcTurboStats.reportNames(smoke);
+    Path outShipped = reportDir.resolve(names.get(0));
+    Path out = reportDir.resolve(names.get(1));
     writeReport(out, rows.get(), generatedAt);
     writeReport(outShipped, shippedRows.get(), generatedAt);
-    Files.writeString(reportDir.resolve("uplc-turbo.diagnostics.json"), diag.get());
+    // Diagnostics are not a pragma report: they go beside the report directory, not into it.
+    Path diagFile = NdcTurboStats.diagnosticsPath(reportDir, smoke);
+    Files.createDirectories(diagFile.getParent());
+    Files.writeString(diagFile, diag.get());
     long measured = rows.get().stream().filter(r -> r.error() == null).count();
     long measuredShipped = shippedRows.get().stream().filter(r -> r.error() == null).count();
     System.out.println(
@@ -170,6 +173,7 @@ class NdcTurboReportTest {
       List<Entry> entries,
       int warmup,
       Instant generatedAt,
+      boolean smoke,
       AtomicReference<List<Row>> rowsOut,
       AtomicReference<String> diagOut,
       AtomicReference<List<Row>> shippedOut)
@@ -264,6 +268,7 @@ class NdcTurboReportTest {
             pairs,
             warmed,
             generatedAt,
+            smoke,
             (end - start) / 1e9,
             (measureEnd - warmEnd) / 1e9));
     rowsOut.set(rows);
@@ -281,6 +286,7 @@ class NdcTurboReportTest {
       List<double[]> pairs,
       int warmed,
       Instant generatedAt,
+      boolean smoke,
       double totalS,
       double measureS) {
     Map<String, Integer> errors = new TreeMap<>();
@@ -294,8 +300,11 @@ class NdcTurboReportTest {
     StringBuilder b = new StringBuilder();
     b.append("{\n");
     b.append("  \"generated_at\": ").append(NdcTurboStats.str(generatedAt.toString()));
+    b.append(",\n  \"reports\": [");
     b.append(
-        ",\n  \"reports\": [\"uplc-turbo.as-shipped.json\", \"uplc-turbo.current-thread.json\"]");
+        String.join(
+            ", ", NdcTurboStats.reportNames(smoke).stream().map(NdcTurboStats::str).toList()));
+    b.append("]");
     b.append(",\n  \"vm\": ").append(NdcTurboStats.str(rt.getVmName() + " " + rt.getVmVersion()));
     b.append(",\n  \"java_version\": ")
         .append(NdcTurboStats.str(System.getProperty("java.version")));

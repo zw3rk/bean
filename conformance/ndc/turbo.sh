@@ -3,7 +3,9 @@
 # Licensed under the Apache License, Version 2.0 (NOTICE).
 #
 # make ndc-turbo: measure the uplc-turbo benchmark subset on two named bases and write
-# OUT_DIR/uplc-turbo.as-shipped.json and OUT_DIR/uplc-turbo.current-thread.json (+ diagnostics).
+# OUT_DIR/uplc-turbo.as-shipped.json and OUT_DIR/uplc-turbo.current-thread.json, and the run's
+# uplc-turbo.diagnostics.json to OUT_DIR/../ndc-details/ (the diagnostics are not a pragma report, so
+# OUT_DIR holds only the two reports; the test writes them to plutus-uplc/build/reports/ndc-details/).
 # There is deliberately NO OUT_DIR/uplc-turbo.json: the report format cannot say which basis a file
 # holds (as-shipped = the public entries with their DeepStack thread per decode and per evaluation;
 # current-thread = the same code without that wrapper, which production never runs), so an
@@ -79,22 +81,29 @@ fi
 # ndc_run_report copies one report (it also checks the JUnit evidence); the second basis and the
 # diagnostics are copied here. Both bases come from the same test run, so they share generated_at.
 built=$ndc_repo/plutus-uplc/build/reports/ndc
-[ "${NDC_SKIP_GRADLE:-0}" = 1 ] || rm -f "$built"/uplc-turbo*.json
+built_details=$ndc_repo/plutus-uplc/build/reports/ndc-details
+details=$out/../ndc-details
+[ "${NDC_SKIP_GRADLE:-0}" = 1 ] || rm -f "$built"/uplc-turbo*.json "$built_details"/uplc-turbo*.json
 ndc_run_report plutus-uplc ndcTurboReport uplc-turbo.as-shipped "$out" "${NDC_TURBO_TIMEOUT:-14400}"
-for f in uplc-turbo.current-thread.json uplc-turbo.diagnostics.json; do
-  [ -s "$built/$f" ] || ndc_die "uplc-turbo: no $f at $built"
-  cp "$built/$f" "$out/$f"
-done
-rm -f "$out/uplc-turbo.json" "$out/uplc-turbo.public-entries.json"
+[ -s "$built/uplc-turbo.current-thread.json" ] || ndc_die "uplc-turbo: no uplc-turbo.current-thread.json at $built"
+cp "$built/uplc-turbo.current-thread.json" "$out/uplc-turbo.current-thread.json"
+[ -s "$built_details/uplc-turbo.diagnostics.json" ] \
+  || ndc_die "uplc-turbo: no uplc-turbo.diagnostics.json at $built_details"
+mkdir -p "$details"
+cp "$built_details/uplc-turbo.diagnostics.json" "$details/uplc-turbo.diagnostics.json"
+# OUT_DIR holds only the two reports: remove an unqualified report, an old public-entries report and
+# a diagnostics file left in OUT_DIR by the earlier layout.
+rm -f "$out/uplc-turbo.json" "$out/uplc-turbo.public-entries.json" "$out/uplc-turbo.diagnostics.json"
 check_report "$out/uplc-turbo.as-shipped.json"
 check_report "$out/uplc-turbo.current-thread.json"
 echo "ndc: uplc-turbo: two named bases written; neither is published until the owner picks one (Q6)"
 # The three files must come from one run (the diagnostics carry the reports' generated_at).
-python3 -I - "$out" <<'PY'
+python3 -I - "$out" "$details" <<'PY'
 import json, sys
-d = sys.argv[1]
-stamps = {f: json.load(open(f"{d}/{f}", encoding="utf-8"))["generated_at"]
-          for f in ("uplc-turbo.as-shipped.json", "uplc-turbo.current-thread.json", "uplc-turbo.diagnostics.json")}
+d, dd = sys.argv[1], sys.argv[2]
+stamps = {f: json.load(open(f"{p}/{f}", encoding="utf-8"))["generated_at"]
+          for p, f in ((d, "uplc-turbo.as-shipped.json"), (d, "uplc-turbo.current-thread.json"),
+                       (dd, "uplc-turbo.diagnostics.json"))}
 if len(set(stamps.values())) != 1:
     sys.exit(f"ndc: uplc-turbo: the reports are from different runs: {stamps}")
 PY

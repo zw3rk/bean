@@ -51,3 +51,6 @@ tasks.test {
 // the unit-test heap so they also run on the 16 GB build hosts.
 registerNdcTest("uplc")
 registerNdcTest("turbo", maxHeap = "6g")
+// The turbo probe (allocation sites, cost-model rebuild cost; not a pragma report): task
+// `ndcTurboprobeReport`, run with -Dndc.turbo.probeIds=<id prefixes>.
+registerNdcTest("turboprobe", maxHeap = "6g")

@@ -16,7 +16,9 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
+import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -33,6 +35,31 @@ final class NdcTurboStats {
 
   /** Evaluations kept per script ("take the best 30"). */
   static final int KEEP = 30;
+
+  /** Directory (beside the report directory) that holds everything that is not a pragma report. */
+  static final String DETAILS_DIR = "ndc-details";
+
+  /**
+   * File-name prefix of the reports and diagnostics: {@code smoke} runs never use the real names.
+   */
+  static String filePrefix(boolean smoke) {
+    return smoke ? "uplc-turbo.smoke." : "uplc-turbo.";
+  }
+
+  /** The two report file names of a run, as-shipped first. */
+  static List<String> reportNames(boolean smoke) {
+    String p = filePrefix(smoke);
+    return List.of(p + "as-shipped.json", p + "current-thread.json");
+  }
+
+  /**
+   * Where the diagnostics go: {@code
+   * <reportDir>/../ndc-details/uplc-turbo[.smoke].diagnostics.json}, so {@code build/reports/ndc}
+   * holds only the two pragma reports (and nothing there can be taken for a third report).
+   */
+  static Path diagnosticsPath(Path reportDir, boolean smoke) {
+    return reportDir.resolveSibling(DETAILS_DIR).resolve(filePrefix(smoke) + "diagnostics.json");
+  }
 
   /**
    * The mean of the {@code keep} smallest values: the scenario's "evaluate 50 times, take the best

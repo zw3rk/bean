@@ -22,7 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.plutus.uplc.NdcTurboStats.Row;
+import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -132,5 +134,29 @@ class NdcTurboStatsTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> NdcTurboMeasure.unwrapCborBytes(new byte[] {0x5f, 0x41, 1}));
+  }
+
+  @Test
+  void diagnosticsGoBesideTheReportDirectoryNotIntoIt() {
+    Path reportDir = Path.of("plutus-uplc/build/reports/ndc");
+    assertEquals(
+        Path.of("plutus-uplc/build/reports/ndc-details/uplc-turbo.diagnostics.json"),
+        NdcTurboStats.diagnosticsPath(reportDir, false));
+    assertEquals(
+        Path.of("plutus-uplc/build/reports/ndc-details/uplc-turbo.smoke.diagnostics.json"),
+        NdcTurboStats.diagnosticsPath(reportDir, true));
+  }
+
+  @Test
+  void smokeRunsNeverUseTheRealFileNames() {
+    assertEquals(
+        List.of("uplc-turbo.as-shipped.json", "uplc-turbo.current-thread.json"),
+        NdcTurboStats.reportNames(false));
+    assertEquals(
+        List.of("uplc-turbo.smoke.as-shipped.json", "uplc-turbo.smoke.current-thread.json"),
+        NdcTurboStats.reportNames(true));
+    for (String n : NdcTurboStats.reportNames(true)) {
+      assertTrue(n.startsWith("uplc-turbo.smoke."), n);
+    }
   }
 }
