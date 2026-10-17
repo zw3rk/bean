@@ -59,8 +59,8 @@ import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
@@ -79,14 +79,13 @@ import java.util.function.IntFunction;
  *
  * <h2>Multi-network dispatch (Plan B)</h2>
  *
- * <p>A listener can also answer a second network magic on the SAME port: {@link #addNetwork}
- * binds a {@link NetworkBinding} to a magic, and {@code serve()} dispatches each inbound
- * connection to whichever bound magic its handshake proposal actually offers (see {@code
- * dispatchMagic}), not to whichever port it happened to dial. bean already refuses a foreign magic
- * with {@code MsgRefuse(VersionMismatch)}; this adds TOLERANCE for a peer that lands on the "wrong"
- * port, and the option of one shared port later — it is not a misrouting fix, and a peer naming
- * neither the primary nor a bound secondary is refused exactly as a single-network listener
- * refuses today.
+ * <p>A listener can also answer a second network magic on the SAME port: {@link #addNetwork} binds
+ * a {@link NetworkBinding} to a magic, and {@code serve()} dispatches each inbound connection to
+ * whichever bound magic its handshake proposal actually offers (see {@code dispatchMagic}), not to
+ * whichever port it happened to dial. bean already refuses a foreign magic with {@code
+ * MsgRefuse(VersionMismatch)}; this adds TOLERANCE for a peer that lands on the "wrong" port, and
+ * the option of one shared port later — it is not a misrouting fix, and a peer naming neither the
+ * primary nor a bound secondary is refused exactly as a single-network listener refuses today.
  *
  * <p><b>This is deliberately DARK:</b> {@code addNetwork} is never called from {@code
  * FullNodeMain}, {@code NodeConfig}, or any CLI flag. One listener per network stays the default,
@@ -99,9 +98,9 @@ import java.util.function.IntFunction;
  * shared port is therefore an explicit operator decision with a real cost, never a default and
  * never something inferred from config.
  *
- * <p><b>HS-MAGIC-FALLBACK:</b> the dispatch above tolerates a peer whose proposal's HIGHEST
- * version names a magic neither owned network recognises while a LOWER version names one we do —
- * {@code dispatchMagic} finds it with a descending scan, and {@code serve()} passes {@code
+ * <p><b>HS-MAGIC-FALLBACK:</b> the dispatch above tolerates a peer whose proposal's HIGHEST version
+ * names a magic neither owned network recognises while a LOWER version names one we do — {@code
+ * dispatchMagic} finds it with a descending scan, and {@code serve()} passes {@code
  * allowMagicFallback = true} to {@link
  * com.zw3rk.bean.network.protocols.handshake.HandshakeServer#decide} only when {@code
  * bindings} holds more than the primary (i.e. {@code addNetwork} was actually called), so the same
@@ -116,15 +115,15 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   private static final System.Logger LOG = System.getLogger(RelayServer.class.getName());
 
   /**
-   * PROXY-HEADER-INTERRUPTIBLE — one shared daemon scheduler arms the PROXY-header watchdog of every
-   * inbound connection. The header parse checks its budget only before each read, so a sender that
-   * stops mid-header would hold a blocked read until the per-read {@code SO_TIMEOUT}; the watchdog
-   * closes the socket when the budget expires, which ends that read. This is the pattern and the
-   * rationale of {@code Mux}'s shared write/SDU watchdog (N-SDU, {@code c593472d8}): scheduling and
-   * then cancelling one timeout on a shared queue is far cheaper than a thread per connection, and a
-   * watchdog only fires on a stalled header (rare). {@code removeOnCancelPolicy} keeps the queue from
-   * holding the cancelled timeouts of the headers that complete at once. No per-connection or
-   * per-network state: each task closes over its own socket.
+   * PROXY-HEADER-INTERRUPTIBLE — one shared daemon scheduler arms the PROXY-header watchdog of
+   * every inbound connection. The header parse checks its budget only before each read, so a sender
+   * that stops mid-header would hold a blocked read until the per-read {@code SO_TIMEOUT}; the
+   * watchdog closes the socket when the budget expires, which ends that read. This is the pattern
+   * and the rationale of {@code Mux}'s shared write/SDU watchdog (N-SDU, {@code c593472d8}):
+   * scheduling and then cancelling one timeout on a shared queue is far cheaper than a thread per
+   * connection, and a watchdog only fires on a stalled header (rare). {@code removeOnCancelPolicy}
+   * keeps the queue from holding the cancelled timeouts of the headers that complete at once. No
+   * per-connection or per-network state: each task closes over its own socket.
    */
   private static final java.util.concurrent.ScheduledThreadPoolExecutor PROXY_HEADER_WATCHDOG =
       newProxyHeaderWatchdog();
@@ -295,7 +294,10 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
 
   private final AtomicLong refusedAtCap = new AtomicLong();
   private final AtomicLong refusedPerIp = new AtomicLong();
+  private final AtomicLong proxiedPerIpOverCap = new AtomicLong();
   private final AtomicLong refusalsSinceSummary = new AtomicLong();
+  private volatile boolean enforceProxiedPerIpCap =
+      Boolean.parseBoolean(System.getProperty("cardano.bean.relay.proxyPerIpCap", "false"));
 
   /**
    * How many refusal lines this relay has actually emitted. The point of N-ACCLOG is a bound on
@@ -305,6 +307,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * assertion pass vacuously at zero. That is exactly the trap this counter removes.
    */
   private final AtomicLong refusalLogLines = new AtomicLong();
+
   private final AtomicLong lastRefusalSummaryNanos = new AtomicLong(Long.MIN_VALUE);
 
   /** source → refusals since the last summary. Bounded, insertion-ordered, FIFO eviction. */
@@ -342,7 +345,11 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       refusalLogLines.incrementAndGet();
       LOG.log(
           System.Logger.Level.WARNING,
-          "relay: refusing peer " + key + " (" + reason + ") — further refusals are summarised"
+          "relay: refusing peer "
+              + key
+              + " ("
+              + reason
+              + ") — further refusals are summarised"
               + " at most once per "
               + (REFUSAL_SUMMARY_INTERVAL_NANOS / 1_000_000_000L)
               + "s");
@@ -397,19 +404,38 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   }
 
   /**
+   * Total PROXY-forwarded connections whose real client IP exceeded {@link #MAX_CONNECTIONS_PER_IP}
+   * since start (counted in both shadow and enforce modes; {@code Z-PROXYIPCAP} / {@code
+   * IF-MUX-2}).
+   */
+  public long proxiedPerIpOverCapCount() {
+    return proxiedPerIpOverCap.get();
+  }
+
+  /**
+   * Enable or disable active refusal when a PROXY-forwarded real client IP exceeds {@link
+   * #MAX_CONNECTIONS_PER_IP}. Defaults to {@code -Dcardano.bean.relay.proxyPerIpCap} ({@code false}
+   * by default so operators can observe {@link #proxiedPerIpOverCapCount()} before flipping).
+   */
+  public RelayServer enforceProxiedPerIpCap(boolean enforce) {
+    this.enforceProxiedPerIpCap = enforce;
+    return this;
+  }
+
+  /**
    * N-PXSPOOF — restrict which peer addresses may prepend a PROXY protocol header.
    *
-   * <p>With {@code expectProxyHeader} on, the header was read from <em>every</em> inbound socket, so
-   * any direct peer could name itself whatever it liked. The label is not cosmetic: it keys the
-   * consumer registry ({@code putIfAbsent}/{@code remove}, so a collision evicts a legitimate peer's
-   * entry) and all telemetry attribution. This is the {@code set_real_ip_from} rule every reverse
-   * proxy has — believe the header only from a forwarder you trust.
+   * <p>With {@code expectProxyHeader} on, the header was read from <em>every</em> inbound socket,
+   * so any direct peer could name itself whatever it liked. The label is not cosmetic: it keys the
+   * consumer registry ({@code putIfAbsent}/{@code remove}, so a collision evicts a legitimate
+   * peer's entry) and all telemetry attribution. This is the {@code set_real_ip_from} rule every
+   * reverse proxy has — believe the header only from a forwarder you trust.
    *
-   * <p>The default (an empty or {@code null} list) is loopback plus the private / link-local ranges,
-   * which is where a balancer fronting this node sits: the #96 rationale is precisely that a proxied
-   * external peer "arrives from the balancer's private-network address". An operator whose forwarder
-   * is on a public address names it here; a non-empty list REPLACES the default rather than adding
-   * to it, so the trusted set is always exactly what the operator can see.
+   * <p>The default (an empty or {@code null} list) is loopback plus the private / link-local
+   * ranges, which is where a balancer fronting this node sits: the #96 rationale is precisely that
+   * a proxied external peer "arrives from the balancer's private-network address". An operator
+   * whose forwarder is on a public address names it here; a non-empty list REPLACES the default
+   * rather than adding to it, so the trusted set is always exactly what the operator can see.
    *
    * <p>An untrusted source is simply served as a direct peer — its socket address stays its
    * identity, exactly as on a listener with no PROXY parsing. It is not refused: the trust decision
@@ -432,9 +458,9 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   }
 
   /**
-   * Whether {@code source} may prepend a PROXY header on this listener (N-PXSPOOF). Package-private:
-   * the trust decision is unit-tested directly, because the interesting cases are public addresses a
-   * loopback test cannot originate from.
+   * Whether {@code source} may prepend a PROXY header on this listener (N-PXSPOOF).
+   * Package-private: the trust decision is unit-tested directly, because the interesting cases are
+   * public addresses a loopback test cannot originate from.
    */
   boolean acceptsProxyHeaderFrom(InetAddress source) {
     if (source == null) {
@@ -607,11 +633,11 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * <p>The one real cost of sharing a port this way: the PRE-handshake accept/DoS budget
    * (connection slots, per-IP caps, the handshake deadline) is spent before the peer's proposal
    * reveals which magic it wants, so it is necessarily shared across every network this listener
-   * answers. That is why one-listener-per-network stays the default and this method is never
-   * called in production — see the class javadoc's "Multi-network dispatch" section.
+   * answers. That is why one-listener-per-network stays the default and this method is never called
+   * in production — see the class javadoc's "Multi-network dispatch" section.
    *
-   * @throws IllegalArgumentException if {@code binding.magic()} is this listener's primary
-   *     network, or a magic already bound (including re-adding the same secondary)
+   * @throws IllegalArgumentException if {@code binding.magic()} is this listener's primary network,
+   *     or a magic already bound (including re-adding the same secondary)
    */
   public void addNetwork(NetworkBinding binding) {
     long magic = binding.magic();
@@ -767,10 +793,12 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   /**
    * As the 7-arg overload, plus #96 {@code expectProxyHeader}: expect a PROXY protocol header on
    * the accept path (this listener sits behind a load balancer configured to prepend one) so a
-   * forwarded peer's real client IP becomes its label. Because every proxied external peer then
-   * shares the one balancer socket source, the per-IP eclipse cap is waived for
-   * this listener (the same waiver a WG/SSH forwarder gets); the global cap still bounds the total.
-   * {@code false} is identical to the 7-arg overload.
+   * forwarded peer's real client IP becomes its label. Because every proxied external peer shares
+   * the one balancer socket source at accept time, the socket-level per-IP cap is waived for the
+   * balancer source (the same waiver a WG/SSH forwarder gets), while the real client IP recovered
+   * from a {@code Proxied} header is tracked against {@link #MAX_CONNECTIONS_PER_IP} (counted via
+   * {@link #proxiedPerIpOverCapCount()} and refused when {@link #enforceProxiedPerIpCap(boolean)}
+   * is enabled). {@code false} is identical to the 7-arg overload.
    */
   public RelayServer(
       int port,
@@ -1122,21 +1150,21 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
 
   /**
    * Start an <b>additive</b> responder whose exit does NOT tear the bearer down — the deliberate
-   * exception to {@link #startResponder}'s MUX-W2 collapse. Used for the non-essential layers on the
-   * bearer that also carries block diffusion (ChainSync/BlockFetch): <b>TxSubmission2</b> (a
+   * exception to {@link #startResponder}'s MUX-W2 collapse. Used for the non-essential layers on
+   * the bearer that also carries block diffusion (ChainSync/BlockFetch): <b>TxSubmission2</b> (a
    * mempool-pull) and the <b>Leios relay</b> responders (LeiosNotify 18 / LeiosFetch 19). A bad
-   * message from an untrusted peer ends that loop, but it must cost us at most that mini-protocol on
-   * this connection — NEVER block diffusion (on a live Leios-testnet producer this bearer is the
-   * egress path forged blocks travel out on). So this responder simply stops, leaving the bearer and
-   * its essential responders serving. The bearer still collapses as a unit when an ESSENTIAL
+   * message from an untrusted peer ends that loop, but it must cost us at most that mini-protocol
+   * on this connection — NEVER block diffusion (on a live Leios-testnet producer this bearer is the
+   * egress path forged blocks travel out on). So this responder simply stops, leaving the bearer
+   * and its essential responders serving. The bearer still collapses as a unit when an ESSENTIAL
    * responder or the peer ends it (MUX-W2 via {@link #startResponder}).
    *
    * <p>TxSubmission2 is pull-driven by us (the consumer), so a peer whose txs we stop requesting
    * simply idles that mini-protocol. The Leios responders are peer-driven, so a hostile peer CAN
    * keep pushing into the abandoned channel; that is bounded by the per-channel reassembly cap
    * ({@code MuxChannel.MAX_MESSAGE_BYTES}), whose overrun is a framing-integrity violation that
-   * tears the connection down (MUX-5) — the same treatment any channel flood gets. The property this
-   * buys is the one that matters: a single malformed message no longer kills diffusion.
+   * tears the connection down (MUX-5) — the same treatment any channel flood gets. The property
+   * this buys is the one that matters: a single malformed message no longer kills diffusion.
    *
    * <p><b>A deliberate difference from upstream</b>, which closes the whole bearer on any
    * mini-protocol exception ({@code ouroboros-network-1.2.0.0} {@code
@@ -1213,8 +1241,10 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     // The socket IP is the per-IP flow-control key: it is what acceptLoop reserved a slot against
     // (tryAcquireIp) and what the finally releases, so it MUST stay the socket address even when a
     // PROXY header later reveals a different real client IP (releasing a different key would leak /
-    // underflow the per-IP table). The real client IP is used only for the peer LABEL below.
+    // underflow the per-IP table). When a PROXY header reveals a distinct real client IP, a second
+    // per-IP slot is acquired for that real client IP and released alongside peerIp in the finally.
     InetAddress peerIp = socket.getInetAddress(); // captured before close (for the per-IP release)
+    InetAddress proxiedIp = null;
     String peer = "inbound:" + socket.getRemoteSocketAddress();
     // #48: track this connection as a chain consumer only once it has actually handshaked and is
     // serving (set below). Paired with onPeerDisconnected in the finally so it fires exactly once.
@@ -1233,7 +1263,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       // BEAN-AR2-20260818-16: ONE total budget covers everything this connection does before it is
       // serving — the optional PROXY header AND the handshake. Arming it only at the handshake left
       // the header outside every bound but the (restartable) per-read SO_TIMEOUT, so a dribbled
-      // header held a pre-auth slot for days. A non-positive handshakeDeadlineMillis still means "no
+      // header held a pre-auth slot for days. A non-positive handshakeDeadlineMillis still means
+      // "no
       // deadline" on both legs, as it always did for the handshake.
       long connectBudgetNanos = handshakeDeadlineMillis * 1_000_000L;
       long connectStartNanos = System.nanoTime();
@@ -1247,7 +1278,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       // N-PXSPOOF: only a TRUSTED FORWARDER may prepend a PROXY header. Parsing it on every inbound
       // socket let any direct peer choose its own identity — and that identity keys the consumer
       // registry (putIfAbsent/remove, so a collision evicts a legitimate peer's entry) and all
-      // telemetry attribution. This is the set_real_ip_from rule: from anyone else the header is not
+      // telemetry attribution. This is the set_real_ip_from rule: from anyone else the header is
+      // not
       // read at all and the socket address stays the identity, exactly as on a listener with no
       // PROXY parsing. The peer is not refused — the trust decision is about the header, not the
       // peer — so its header bytes simply reach the mux, where they are an ordinary framing
@@ -1261,6 +1293,19 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
             // The real client endpoint becomes the peer identity for the registry/gauge/logs. Match
             // the `/ip:port` rendering RelayPeerRegistry.hostKey parses (no hostname component).
             peer = "inbound:/" + proxied.source().getHostAddress() + ":" + proxied.sourcePort();
+            InetAddress candidateIp = proxied.source();
+            if (candidateIp != null && !ipCapKey(candidateIp).equals(ipCapKey(peerIp))) {
+              if (tryAcquireIp(candidateIp, false)) {
+                proxiedIp = candidateIp;
+              } else {
+                proxiedPerIpOverCap.incrementAndGet();
+                if (enforceProxiedPerIpCap) {
+                  refusedPerIp.incrementAndGet();
+                  recordRefusal("proxied per-IP cap " + MAX_CONNECTIONS_PER_IP, candidateIp);
+                  return;
+                }
+              }
+            }
           }
           // Local (UNKNOWN/LOCAL health check) or Absent (un-proxied sibling / loopback): keep
           // the socket address as the identity, exactly as an un-proxied listener does.
@@ -1386,7 +1431,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           // connection — node-app logs/times diffusion here; a passive observer passes identity.
           ChainReader peerReader = b.perPeerReader().apply(b.reader(), peer);
           // #48: now a tracked chain consumer (handshake done, about to serve). Keyed by the peer
-          // label (the connection/session id) — never the IP, which is 127.0.0.1 for every tunnelled
+          // label (the connection/session id) — never the IP, which is 127.0.0.1 for every
+          // tunnelled
           // peer. Best-effort: a callback fault must never break serving.
           connected = true;
           try {
@@ -1395,9 +1441,11 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
             // observability callback misbehaved — ignore, never break diffusion
           }
           // MUX-W2: each responder runs on a virtual thread that closes the mux on ANY exit, so a
-          // single responder ending (clean disconnect, a peer protocol violation that ends its loop,
+          // single responder ending (clean disconnect, a peer protocol violation that ends its
+          // loop,
           // or the egress write watchdog closing the bearer) tears the whole connection down and
-          // unblocks every sibling parked in receive() — rather than leaving a half-alive connection
+          // unblocks every sibling parked in receive() — rather than leaving a half-alive
+          // connection
           // with the serving thread stuck in an unbounded join() and the slot held.
           final Mux liveMux = mux;
           // Captured once per connection so every served responder attributes a peer violation to
@@ -1409,7 +1457,10 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                   liveMux,
                   "chainsync-server",
                   new ChainSyncServer(
-                          liveMux.responderChannel(MiniProtocolId.CHAIN_SYNC), peerReader, peer, vlog)
+                          liveMux.responderChannel(MiniProtocolId.CHAIN_SYNC),
+                          peerReader,
+                          peer,
+                          vlog)
                       ::run);
           Thread blockFetch =
               startResponder(
@@ -1426,11 +1477,13 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
               startResponder(
                   liveMux,
                   "keepalive-server",
-                  new KeepAliveServer(liveMux.responderChannel(MiniProtocolId.KEEP_ALIVE), peer, vlog)
+                  new KeepAliveServer(
+                          liveMux.responderChannel(MiniProtocolId.KEEP_ALIVE), peer, vlog)
                       ::run);
           // When a tx sink is configured, also run the TxSubmission2 consumer (responder): pull the
           // peer's mempool transactions into it. The peer's provider (initiator) drives the supply.
-          // NON-FATAL (startNonFatalResponder): tx-submission2 is additive — a bad tx from a peer (or
+          // NON-FATAL (startNonFatalResponder): tx-submission2 is additive — a bad tx from a peer
+          // (or
           // a genuine tx-sub protocol violation) must drop only this mini-protocol, never the block
           // diffusion (ChainSync/BlockFetch) multiplexed on the same bearer. Contrast the essential
           // responders above, which collapse the whole connection on exit (MUX-W2).
@@ -1449,7 +1502,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                               TxSubmission2Server.IdlePolicy.defaults(),
                               // BEAN-AR-20260818-17: the class documents onDead as the owner's
                               // decision point, and this site left it unwired — so a conviction
-                              // removed an ingest source with no trace but a stderr line. This is an
+                              // removed an ingest source with no trace but a stderr line. This is
+                              // an
                               // INBOUND link: the peer owns the redial, so we deliberately do not
                               // restart anything (restarting a session judged dead is how a
                               // conviction loop starts). We record it, so the loss is attributable
@@ -1470,17 +1524,25 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                               peer,
                               vlog)
                           ::run);
-          // Leios relay (participation Level 1): when a store is configured, also serve the EB layer —
-          // LeiosNotify (offers/votes) + LeiosFetch (EB bodies + txs) — so this peer can pull what we
+          // Leios relay (participation Level 1): when a store is configured, also serve the EB
+          // layer —
+          // LeiosNotify (offers/votes) + LeiosFetch (EB bodies + txs) — so this peer can pull what
+          // we
           // followed.
-          // NON-FATAL (startNonFatalResponder), for the same reason as tx-submission2 above: the Leios
-          // layer is best-effort and is multiplexed onto the bearer that carries block diffusion. Its
-          // demo codecs refuse ANY unknown key (DemoLeios{Fetch,Notify}.decode) and the servers refuse
-          // a server-only message, so with the MUX-W2 supervisor a SINGLE malformed Leios message from
+          // NON-FATAL (startNonFatalResponder), for the same reason as tx-submission2 above: the
+          // Leios
+          // layer is best-effort and is multiplexed onto the bearer that carries block diffusion.
+          // Its
+          // demo codecs refuse ANY unknown key (DemoLeios{Fetch,Notify}.decode) and the servers
+          // refuse
+          // a server-only message, so with the MUX-W2 supervisor a SINGLE malformed Leios message
+          // from
           // an untrusted peer collapsed the whole connection — dropping the consensus-critical
-          // ChainSync/BlockFetch on the same bearer. A Leios violation must cost us at most the Leios
+          // ChainSync/BlockFetch on the same bearer. A Leios violation must cost us at most the
+          // Leios
           // mini-protocols on this connection. The servers attribute the violation to the peer
-          // (Responders.endOnViolation) and return, so the drop is logged + counted, not silent. The
+          // (Responders.endOnViolation) and return, so the drop is logged + counted, not silent.
+          // The
           // bearer still collapses as a unit when an ESSENTIAL responder or the peer ends it.
           LeiosServable relayStore = b.leiosStore();
           DemoLeiosFetchServer leiosFetchSrv =
@@ -1542,7 +1604,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           // primary when dispatchMagic found no owned match) alongside what the peer offered; no
           // separate dispatch-aware refusal path was added.
           this.violations.record(
-              new ProtocolViolation(peer, ProtocolViolationType.HANDSHAKE_REFUSED, refused.reason()));
+              new ProtocolViolation(
+                  peer, ProtocolViolationType.HANDSHAKE_REFUSED, refused.reason()));
         }
       } finally {
         serving.release();
@@ -1593,6 +1656,9 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         // WS81 item 4: the slots are shared by every inbound connection. Release them even when
         // the teardown above ends in an Error (it reaches this thread's handler after this), or the
         // slot is lost for good and the listener ends up refusing every peer.
+        if (proxiedIp != null) {
+          releaseIp(proxiedIp);
+        }
         releaseIp(peerIp); // free the per-IP slot
         connectionSlots.release(); // free the connection slot (MUX-7)
       }
@@ -1600,13 +1666,14 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   }
 
   /**
-   * PROXY-HEADER-INTERRUPTIBLE — {@link ProxyProtocolHeader#parse(PushbackInputStream, long)} under a
-   * watchdog that closes {@code socket} when {@code budgetNanos} expires. The parse checks the budget
-   * only before each read, so without the watchdog a sender that stops mid-header holds the read
-   * until the per-read {@code SO_TIMEOUT}, and a dribbler is cut up to one read window late. The
-   * watchdog ends the blocked read at the budget, as N-SDU's does for an SDU (ouroboros-network's
-   * {@code readSocket} runs the SDU under a {@code timeout} for the same reason; it has no PROXY
-   * protocol reader of its own). A non-positive budget means no deadline, as before.
+   * PROXY-HEADER-INTERRUPTIBLE — {@link ProxyProtocolHeader#parse(PushbackInputStream, long)} under
+   * a watchdog that closes {@code socket} when {@code budgetNanos} expires. The parse checks the
+   * budget only before each read, so without the watchdog a sender that stops mid-header holds the
+   * read until the per-read {@code SO_TIMEOUT}, and a dribbler is cut up to one read window late.
+   * The watchdog ends the blocked read at the budget, as N-SDU's does for an SDU
+   * (ouroboros-network's {@code readSocket} runs the SDU under a {@code timeout} for the same
+   * reason; it has no PROXY protocol reader of its own). A non-positive budget means no deadline,
+   * as before.
    *
    * <p>Whichever of the parse and the watchdog settles first wins (the {@link
    * java.util.concurrent.atomic.AtomicBoolean}), so a header that completes at the deadline is not
@@ -1675,15 +1742,22 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * {@link #maxConnections}. A genuine <em>external</em> IP keeps {@link #MAX_CONNECTIONS_PER_IP}:
    * there, many connections from one source IS the eclipse/flood signal the cap defends against.
    *
-   * <p>#63: {@code forwardedInbound} extends the same waiver to a NON-loopback forwarder. The
-   * producer's inbound arrives through a WG/SSH forwarder that, like the reverse-SSH tunnel,
-   * collapses every remote peer to a single source IP — so the per-IP cap would throttle the whole
-   * legitimate surface (the symptom: inbound stuck at ~MAX_CONNECTIONS_PER_IP). When set, every
-   * source is bounded only by {@link #maxConnections}, never the per-IP cap.
+   * <p>#63: {@code forwardedInbound} extends the same waiver to a NON-loopback forwarder on the
+   * socket-level accept path. The producer's inbound arrives through a WG/SSH forwarder that, like
+   * the reverse-SSH tunnel, collapses every remote peer to a single socket source IP — so the
+   * socket-level per-IP cap would throttle the whole legitimate surface (the symptom: inbound stuck
+   * at ~MAX_CONNECTIONS_PER_IP). When set, the socket source in {@link #acceptLoop()} is bounded
+   * only by {@link #maxConnections}; a real client IP later recovered from a PROXY header uses
+   * {@code allowForwardedWaiver = false} so external sources still respect {@link
+   * #MAX_CONNECTIONS_PER_IP}.
    */
   boolean tryAcquireIp(InetAddress ip) {
+    return tryAcquireIp(ip, forwardedInbound);
+  }
+
+  private boolean tryAcquireIp(InetAddress ip, boolean allowForwardedWaiver) {
     int cap =
-        (forwardedInbound || ip.isLoopbackAddress()) ? maxConnections : MAX_CONNECTIONS_PER_IP;
+        (allowForwardedWaiver || ip.isLoopbackAddress()) ? maxConnections : MAX_CONNECTIONS_PER_IP;
     boolean[] acquired = {false};
     connectionsPerIp.compute(
         ipCapKey(ip),
