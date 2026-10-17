@@ -2,7 +2,13 @@
 # Copyright 2026 zw3rk pte. ltd.; Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
 # Licensed under the Apache License, Version 2.0 (NOTICE).
 #
-# make ndc-turbo: measure the uplc-turbo benchmark subset and write OUT_DIR/uplc-turbo.json.
+# make ndc-turbo: measure the uplc-turbo benchmark subset on two named bases and write
+# OUT_DIR/uplc-turbo.as-shipped.json and OUT_DIR/uplc-turbo.current-thread.json (+ diagnostics).
+# There is deliberately NO OUT_DIR/uplc-turbo.json: the report format cannot say which basis a file
+# holds (as-shipped = the public entries with their DeepStack thread per decode and per evaluation;
+# current-thread = the same code without that wrapper, which production never runs), so an
+# unqualified file could be published with either figure. The owner picks the basis (Q6); until
+# then neither file is published, and a stale unqualified uplc-turbo.json is removed here.
 # Offline, opt-in, bounded by NDC_TURBO_TIMEOUT seconds (default 14400).
 #   turbo.sh OUT_DIR
 #   turbo.sh --extract-only      prepare .cache/ndc/turbo/subset (idempotent) and stop, so it can be
@@ -56,7 +62,7 @@ if len(ids) != 10000:
 if sorted(got) != sorted(ids):
     sys.exit(f"ndc: uplc-turbo: report holds {len(got)} benchmarks, not exactly the subset's {len(ids)} ids")
 ok = sum(1 for b in report["benchmarks"] if "error" not in b)
-print(f"ndc: uplc-turbo: {len(got)} benchmarks, {ok} measured, {len(got) - ok} with an error row")
+print(f"ndc: uplc-turbo: {sys.argv[1]}: {len(got)} benchmarks, {ok} measured, {len(got) - ok} with an error row")
 PY
 }
 
@@ -70,5 +76,25 @@ if [ "${NDC_SKIP_GRADLE:-0}" != 1 ]; then
   extract_subset
 fi
 [ -s "$subset/ids.tsv" ] || ndc_die "uplc-turbo: no subset at $subset; run \`conformance/ndc/turbo.sh --extract-only\`"
-ndc_run_report plutus-uplc ndcTurboReport uplc-turbo "$out" "${NDC_TURBO_TIMEOUT:-14400}"
-check_report "$out/uplc-turbo.json"
+# ndc_run_report copies one report (it also checks the JUnit evidence); the second basis and the
+# diagnostics are copied here. Both bases come from the same test run, so they share generated_at.
+built=$ndc_repo/plutus-uplc/build/reports/ndc
+[ "${NDC_SKIP_GRADLE:-0}" = 1 ] || rm -f "$built"/uplc-turbo*.json
+ndc_run_report plutus-uplc ndcTurboReport uplc-turbo.as-shipped "$out" "${NDC_TURBO_TIMEOUT:-14400}"
+for f in uplc-turbo.current-thread.json uplc-turbo.diagnostics.json; do
+  [ -s "$built/$f" ] || ndc_die "uplc-turbo: no $f at $built"
+  cp "$built/$f" "$out/$f"
+done
+rm -f "$out/uplc-turbo.json" "$out/uplc-turbo.public-entries.json"
+check_report "$out/uplc-turbo.as-shipped.json"
+check_report "$out/uplc-turbo.current-thread.json"
+echo "ndc: uplc-turbo: two named bases written; neither is published until the owner picks one (Q6)"
+# The three files must come from one run (the diagnostics carry the reports' generated_at).
+python3 -I - "$out" <<'PY'
+import json, sys
+d = sys.argv[1]
+stamps = {f: json.load(open(f"{d}/{f}", encoding="utf-8"))["generated_at"]
+          for f in ("uplc-turbo.as-shipped.json", "uplc-turbo.current-thread.json", "uplc-turbo.diagnostics.json")}
+if len(set(stamps.values())) != 1:
+    sys.exit(f"ndc: uplc-turbo: the reports are from different runs: {stamps}")
+PY

@@ -37,21 +37,32 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /**
- * Writes bean's {@code uplc-turbo} pragma report (conformance/ndc/README.md, REPORT 3.4 NDC-12):
- * the 10,000 benchmark ids of the reference report, measured by {@link NdcTurboMeasure}. Read-only
- * on the evaluator; it measures and optimises nothing.
+ * Writes bean's {@code uplc-turbo} pragma reports (conformance/ndc/README.md, REPORT 3.4 NDC-12):
+ * the 10,000 benchmark ids of the reference report, measured by {@link NdcTurboMeasure} on TWO
+ * bases that are never merged into one file:
+ *
+ * <ul>
+ *   <li>{@code uplc-turbo.as-shipped.json}: the public entries, with the {@code DeepStack} thread
+ *       start-up every real script validation pays. This is the basis a validator actually runs.
+ *   <li>{@code uplc-turbo.current-thread.json}: the same decoder and evaluator on one thread this
+ *       test controls, without that wrapper. Production never runs this combination.
+ * </ul>
+ *
+ * There is deliberately NO {@code uplc-turbo.json}: the report format has no field naming the
+ * basis, so an unqualified file could be published as "bean" with either figure. The owner picks
+ * the basis to publish (owner question Q6); until then neither file is published. Read-only on the
+ * evaluator; it measures and optimises nothing.
  *
  * <p>Inputs: {@code <ndc.cache>/turbo/subset/{ids.tsv, <epoch>/<id>}} (made by {@code
- * conformance/ndc/turbo.sh}). Outputs in {@code ndc.reportDir}: {@code uplc-turbo.json} (the
- * report) and {@code uplc-turbo.diagnostics.json} (JVM, wall time, warm-up and the DeepStack
- * comparison). Development knobs, all system properties: {@code ndc.turbo.limit=N} measures only
- * the first N ids and writes {@code uplc-turbo.smoke.json} instead (never mistakable for the real
- * report), {@code ndc.turbo.warmup} (scripts used to warm the JIT, default 300), {@code
- * ndc.turbo.deepstackSample} (scripts re-measured through the public DeepStack entries for the
- * diagnostics, default 200).
+ * conformance/ndc/turbo.sh}). Outputs in {@code ndc.reportDir}: the two reports and {@code
+ * uplc-turbo.diagnostics.json} (JVM, wall time, warm-up, the as-shipped vs current-thread
+ * comparison, and the {@code generated_at} the two reports share). Development knobs, all system
+ * properties: {@code ndc.turbo.limit=N} measures only the first N ids and writes {@code
+ * uplc-turbo.smoke.*.json} instead (never mistakable for a real report), {@code ndc.turbo.warmup}
+ * (scripts used to warm the JIT, default 300).
  *
- * <p>The whole run happens on one dedicated thread with a 512 MiB stack, so the evaluator and the
- * decoder run on a thread this test controls (see {@link NdcTurboMeasure}).
+ * <p>The whole run happens on one dedicated thread with a 512 MiB stack, so the current-thread
+ * basis runs on a thread this test controls (see {@link NdcTurboMeasure}).
  */
 @Tag("ndc")
 @Tag("ndc-turbo")
@@ -86,11 +97,11 @@ class NdcTurboReportTest {
           10_000, entries.size(), "the real report holds exactly the 10,000 reference ids");
     }
     int warmup = Integer.getInteger("ndc.turbo.warmup", 300);
-    int sample = Integer.getInteger("ndc.turbo.deepstackSample", 200);
 
+    Instant generatedAt = Instant.now();
     var rows = new AtomicReference<List<Row>>();
     var diag = new AtomicReference<String>();
-    var publicRows = new AtomicReference<List<Row>>();
+    var shippedRows = new AtomicReference<List<Row>>();
     var failure = new AtomicReference<Throwable>();
     List<Entry> work = entries;
     Thread worker =
@@ -98,7 +109,7 @@ class NdcTurboReportTest {
             null,
             () -> {
               try {
-                run(subset, work, warmup, sample, rows, diag, publicRows);
+                run(subset, work, warmup, generatedAt, rows, diag, shippedRows);
               } catch (Throwable t) {
                 failure.set(t);
               }
@@ -112,17 +123,22 @@ class NdcTurboReportTest {
     }
 
     Files.createDirectories(reportDir);
-    Path out = reportDir.resolve(smoke ? "uplc-turbo.smoke.json" : "uplc-turbo.json");
-    writeReport(out, rows.get());
+    String prefix = smoke ? "uplc-turbo.smoke." : "uplc-turbo.";
+    Path out = reportDir.resolve(prefix + "current-thread.json");
+    Path outShipped = reportDir.resolve(prefix + "as-shipped.json");
+    writeReport(out, rows.get(), generatedAt);
+    writeReport(outShipped, shippedRows.get(), generatedAt);
     Files.writeString(reportDir.resolve("uplc-turbo.diagnostics.json"), diag.get());
-    if (publicRows.get() != null) {
-      // Diagnostic only, never the report: every script re-measured through the PUBLIC entries
-      // (a DeepStack thread per decode and per evaluation), mem_bytes and the budgets taken from
-      // the
-      // current-thread measurement because the public path hides its allocation from the caller.
-      writeReport(reportDir.resolve("uplc-turbo.public-entries.json"), publicRows.get());
-    }
     long measured = rows.get().stream().filter(r -> r.error() == null).count();
+    long measuredShipped = shippedRows.get().stream().filter(r -> r.error() == null).count();
+    System.out.println(
+        "ndc-turbo: wrote "
+            + outShipped
+            + ": "
+            + shippedRows.get().size()
+            + " benchmarks, "
+            + measuredShipped
+            + " measured");
     System.out.println(
         "ndc-turbo: wrote "
             + out
@@ -134,6 +150,7 @@ class NdcTurboReportTest {
             + (rows.get().size() - measured)
             + " error rows");
     assertEquals(entries.size(), rows.get().size());
+    assertEquals(entries.size(), shippedRows.get().size());
     assertTrue(measured > 0, "no script could be measured");
   }
 
@@ -152,10 +169,10 @@ class NdcTurboReportTest {
       Path subset,
       List<Entry> entries,
       int warmup,
-      int sample,
+      Instant generatedAt,
       AtomicReference<List<Row>> rowsOut,
       AtomicReference<String> diagOut,
-      AtomicReference<List<Row>> publicOut)
+      AtomicReference<List<Row>> shippedOut)
       throws IOException {
     long start = System.nanoTime();
     NdcTurboMeasure m = new NdcTurboMeasure();
@@ -183,7 +200,6 @@ class NdcTurboReportTest {
     System.out.printf("ndc-turbo: warm-up %d scripts in %.1f s%n", warmed, (warmEnd - start) / 1e9);
 
     List<Row> rows = new ArrayList<>(entries.size());
-    List<byte[]> flats = new ArrayList<>();
     int n = entries.size();
     for (int i = 0; i < n; i++) {
       Entry e = entries.get(i);
@@ -211,52 +227,47 @@ class NdcTurboReportTest {
     }
     long measureEnd = System.nanoTime();
 
-    // Diagnostics, after the report's own measurements: the same regions through the public
-    // entries (DeepStack thread per decode and per evaluation) on an evenly spaced sample.
+    // The as-shipped basis, after the current-thread measurements: every script again through the
+    // public entries (a DeepStack thread per decode and per evaluation).
     List<double[]> pairs =
-        new ArrayList<>(); // {flatCur, flatPub, cpuCur, cpuPub, allocCur, allocPub}
-    boolean everyScript = sample >= n;
-    List<Row> publicRows = new ArrayList<>();
-    int dsStep = Math.max(1, n / Math.max(1, sample));
-    for (int i = 0; i < n && pairs.size() < sample; i += dsStep) {
+        new ArrayList<>(); // {flatCur, flatShipped, cpuCur, cpuShipped, allocCur,
+    // allocCallerShipped}
+    List<Row> shippedRows = new ArrayList<>(n);
+    double[] callerAlloc = new double[1];
+    for (int i = 0; i < n; i++) {
       Row r = rows.get(i);
-      if (r.error() != null) {
-        publicRows.add(r);
-        continue;
-      }
-      Entry e = entries.get(i);
-      double[] pub =
-          m.measurePublicEntries(r.plutusVersion(), r.protocolMajor(), readFlat(subset, e));
-      if (pub != null) {
-        pairs.add(new double[] {r.flatUs(), pub[0], r.cpuUs(), pub[1], r.memBytes(), pub[2]});
-        publicRows.add(
-            Row.measured(
-                r.bench(),
-                r.plutusVersion(),
-                r.protocolMajor(),
-                r.budgetCpu(),
-                r.budgetMem(),
-                pub[1],
-                pub[0],
+      Row shipped = r;
+      if (r.error() == null) {
+        shipped = m.measureAsShipped(r, readFlat(subset, entries.get(i)), callerAlloc);
+        if (shipped.error() == null) {
+          pairs.add(
+              new double[] {
+                r.flatUs(),
+                shipped.flatUs(),
+                r.cpuUs(),
+                shipped.cpuUs(),
                 r.memBytes(),
-                r.sizeBytes()));
-      } else {
-        publicRows.add(
-            Row.failed(
-                r.bench(),
-                r.plutusVersion(),
-                r.protocolMajor(),
-                r.sizeBytes(),
-                "public entry failed"));
+                callerAlloc[0]
+              });
+        }
       }
-    }
-    if (everyScript) {
-      publicOut.set(publicRows);
+      shippedRows.add(shipped);
+      if ((i + 1) % 1000 == 0 || i + 1 == n) {
+        System.out.printf("ndc-turbo: as-shipped %d/%d%n", i + 1, n);
+      }
     }
     long end = System.nanoTime();
     diagOut.set(
-        diagnostics(rows, pairs, warmed, (end - start) / 1e9, (measureEnd - warmEnd) / 1e9));
+        diagnostics(
+            rows,
+            shippedRows,
+            pairs,
+            warmed,
+            generatedAt,
+            (end - start) / 1e9,
+            (measureEnd - warmEnd) / 1e9));
     rowsOut.set(rows);
+    shippedOut.set(shippedRows);
   }
 
   private static double median(List<double[]> pairs, int col) {
@@ -265,7 +276,13 @@ class NdcTurboReportTest {
   }
 
   private static String diagnostics(
-      List<Row> rows, List<double[]> pairs, int warmed, double totalS, double measureS) {
+      List<Row> rows,
+      List<Row> shippedRows,
+      List<double[]> pairs,
+      int warmed,
+      Instant generatedAt,
+      double totalS,
+      double measureS) {
     Map<String, Integer> errors = new TreeMap<>();
     for (Row r : rows) {
       if (r.error() != null) {
@@ -276,7 +293,10 @@ class NdcTurboReportTest {
     var rt = ManagementFactory.getRuntimeMXBean();
     StringBuilder b = new StringBuilder();
     b.append("{\n");
-    b.append("  \"vm\": ").append(NdcTurboStats.str(rt.getVmName() + " " + rt.getVmVersion()));
+    b.append("  \"generated_at\": ").append(NdcTurboStats.str(generatedAt.toString()));
+    b.append(
+        ",\n  \"reports\": [\"uplc-turbo.as-shipped.json\", \"uplc-turbo.current-thread.json\"]");
+    b.append(",\n  \"vm\": ").append(NdcTurboStats.str(rt.getVmName() + " " + rt.getVmVersion()));
     b.append(",\n  \"java_version\": ")
         .append(NdcTurboStats.str(System.getProperty("java.version")));
     b.append(",\n  \"jvm_args\": ")
@@ -287,6 +307,8 @@ class NdcTurboReportTest {
     b.append(",\n  \"warmup_scripts\": ").append(warmed);
     b.append(",\n  \"benchmarks\": ").append(rows.size());
     b.append(",\n  \"error_rows\": ").append(errors.values().stream().mapToInt(i -> i).sum());
+    b.append(",\n  \"error_rows_as_shipped\": ")
+        .append(shippedRows.stream().filter(r -> r.error() != null).count());
     b.append(",\n  \"errors\": {");
     boolean first = true;
     for (var en : errors.entrySet()) {
@@ -295,23 +317,24 @@ class NdcTurboReportTest {
       first = false;
     }
     b.append(first ? "}" : "\n  }");
-    b.append(",\n  \"deepstack_sample\": {\"n\": ").append(pairs.size());
+    b.append(",\n  \"as_shipped_vs_current_thread\": {\"n\": ").append(pairs.size());
     b.append(", \"median_flat_us_current_thread\": ").append(NdcTurboStats.dec(median(pairs, 0)));
-    b.append(", \"median_flat_us_public_entry\": ").append(NdcTurboStats.dec(median(pairs, 1)));
+    b.append(", \"median_flat_us_as_shipped\": ").append(NdcTurboStats.dec(median(pairs, 1)));
     b.append(", \"median_cpu_us_current_thread\": ").append(NdcTurboStats.dec(median(pairs, 2)));
-    b.append(", \"median_cpu_us_public_entry\": ").append(NdcTurboStats.dec(median(pairs, 3)));
+    b.append(", \"median_cpu_us_as_shipped\": ").append(NdcTurboStats.dec(median(pairs, 3)));
     b.append(", \"median_alloc_bytes_current_thread\": ")
         .append(NdcTurboStats.dec(median(pairs, 4)));
-    b.append(", \"median_alloc_bytes_public_entry_caller_thread\": ")
+    b.append(", \"median_alloc_bytes_as_shipped_caller_thread\": ")
         .append(NdcTurboStats.dec(median(pairs, 5)));
     b.append("}\n}\n");
     return b.toString();
   }
 
-  private static void writeReport(Path out, List<Row> rows) throws IOException {
+  private static void writeReport(Path out, List<Row> rows, Instant generatedAt)
+      throws IOException {
     try (BufferedWriter w = Files.newBufferedWriter(out, StandardCharsets.UTF_8)) {
       w.write("{\"schema_version\":\"1\",\"scenario\":\"uplc-turbo\",\"generated_at\":");
-      w.write(NdcTurboStats.str(Instant.now().toString()));
+      w.write(NdcTurboStats.str(generatedAt.toString()));
       w.write(",\"implementation\":{\"name\":\"cardano-bean\",\"language\":\"Java\"},");
       w.write("\"machine\":" + machineJson() + ",\"benchmarks\":[\n");
       for (int i = 0; i < rows.size(); i++) {

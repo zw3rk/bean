@@ -56,8 +56,13 @@ import java.util.Map;
  *       first evaluation; every later evaluation must report the same value.
  * </ul>
  *
- * <p>All runs happen on the caller's thread, which the report test makes one dedicated large-stack
- * thread, so the figures contain no thread start-up, and the allocation counter sees the work.
+ * <p>Two bases are measured and kept apart (see {@code conformance/ndc/TURBO.md}): the
+ * CURRENT-THREAD regions above, and the AS-SHIPPED basis of {@link #measureAsShipped}, which goes
+ * through the public entries with their {@code DeepStack} thread per decode and per evaluation.
+ *
+ * <p>All current-thread runs happen on the caller's thread, which the report test makes one
+ * dedicated large-stack thread, so the figures contain no thread start-up, and the allocation
+ * counter sees the work.
  */
 final class NdcTurboMeasure {
 
@@ -145,8 +150,9 @@ final class NdcTurboMeasure {
   /** The outcome of one evaluation: nanoseconds, allocated bytes and the consumed budget. */
   record EvalSample(long nanos, long allocated, ExBudget budget) {}
 
-  EvalSample evalOnce(UplcAst.Program program, CostModelParts parts, CostModelTemplate template) {
-    CostModel cost = new CostModel(parts, LIMIT, template);
+  EvalSample evalOnce(
+      UplcAst.Program program, CostModelParts parts, CostModelTemplate template, ExBudget limit) {
+    CostModel cost = new CostModel(parts, limit, template);
     long id = Thread.currentThread().threadId();
     long a0 = threads.getThreadAllocatedBytes(id);
     long t0 = System.nanoTime();
@@ -166,7 +172,7 @@ final class NdcTurboMeasure {
     try {
       for (int i = 0; i < times; i++) {
         decodeOnce(flat, language, protocolMajor, holder);
-        evalOnce(holder[0], parts, template);
+        evalOnce(holder[0], parts, template, LIMIT);
       }
     } catch (RuntimeException | StackOverflowError e) {
       // a script that does not decode or evaluate is reported as an error row when measured
@@ -178,6 +184,11 @@ final class NdcTurboMeasure {
    * string. Never throws for a script-level failure: that becomes an error row.
    */
   Row measure(String bench, String plutusVersion, int protocolMajor, byte[] flat) {
+    return measure(bench, plutusVersion, protocolMajor, flat, LIMIT);
+  }
+
+  /** As {@link #measure(String, String, int, byte[])} under an explicit budget ceiling. */
+  Row measure(String bench, String plutusVersion, int protocolMajor, byte[] flat, ExBudget limit) {
     PlutusLanguage language = languageOf(plutusVersion);
     long size = flat.length;
     UplcAst.Program[] holder = new UplcAst.Program[1];
@@ -200,7 +211,7 @@ final class NdcTurboMeasure {
     ExBudget budget = null;
     try {
       for (int i = 0; i < evalNs.length; i++) {
-        EvalSample s = evalOnce(program, parts, template);
+        EvalSample s = evalOnce(program, parts, template, limit);
         evalNs[i] = s.nanos();
         allocated[i] = s.allocated();
         if (budget == null) {
@@ -243,16 +254,32 @@ final class NdcTurboMeasure {
   }
 
   /**
-   * The same two regions through bean's PUBLIC entries ({@code UplcFlatDecoder.decode} and {@code
-   * CekMachine.evaluateWithinBudget}), i.e. with a {@code DeepStack} thread per decode and per
-   * evaluation, for the diagnostics that quantify that trap. Returns {flat_us, cpu_us,
-   * caller-thread allocated bytes of an evaluation} (best 30 of 50 each), or {@code null} when the
-   * script fails.
+   * The AS-SHIPPED basis: the same script through bean's PUBLIC entries ({@code
+   * UplcFlatDecoder.decode} and {@code CekMachine.evaluateWithinBudget}), i.e. with the {@code
+   * DeepStack} thread start-up that every real script validation pays ({@code
+   * Phase2Validator.java:197/229}), 50 runs and best 30 as for the other basis.
+   *
+   * <p>{@code flat_us} and {@code cpu_us} are measured through the public entries; the budget is
+   * the public evaluation's own and must equal {@code current}'s (otherwise an error row). {@code
+   * mem_bytes} is NOT measurable here: the evaluation allocates on a thread this method never sees
+   * (the caller thread allocates ~256 bytes), so the figure is {@code current}'s, taken from the
+   * identical code on the measuring thread (the {@code DeepStack} wrapper adds one {@code Thread}
+   * and two small atomics per call). An error row in {@code current} stays an error row.
+   *
+   * @param callerAlloc length-1 array receiving the mean bytes allocated on the CALLER thread over
+   *     the kept evaluations (diagnostic: the proof that the caller counter cannot see the work)
    */
-  double[] measurePublicEntries(String plutusVersion, int protocolMajor, byte[] flat) {
-    PlutusLanguage language = languageOf(plutusVersion);
+  Row measureAsShipped(Row current, byte[] flat, double[] callerAlloc) {
+    if (current.error() != null) {
+      return current;
+    }
+    PlutusLanguage language = languageOf(current.plutusVersion());
+    int protocolMajor = current.protocolMajor();
     CostModelParts parts = partsFor(language, protocolMajor);
     CostModelTemplate template = CostModelTemplate.forLanguageAndProtocol(language, protocolMajor);
+    String bench = current.bench();
+    String pv = current.plutusVersion();
+    Long size = current.sizeBytes();
     long id = Thread.currentThread().threadId();
     double[] flatNs = new double[NdcTurboStats.RUNS];
     double[] evalNs = new double[NdcTurboStats.RUNS];
@@ -264,27 +291,56 @@ final class NdcTurboMeasure {
         program = UplcFlatDecoder.decode(flat, language, protocolMajor, PlutusRules.LEGACY_1_68);
         flatNs[i] = System.nanoTime() - t0;
       }
+      ExBudget budget = null;
       for (int i = 0; i < evalNs.length; i++) {
         CostModel cost = new CostModel(parts, LIMIT, template);
         long a0 = threads.getThreadAllocatedBytes(id);
         long t0 = System.nanoTime();
-        CekMachine.evaluateWithinBudget(program.term(), cost);
+        CekMachine.EvalResult r = CekMachine.evaluateWithinBudget(program.term(), cost);
         evalNs[i] = System.nanoTime() - t0;
         allocated[i] = threads.getThreadAllocatedBytes(id) - a0;
+        if (budget == null) {
+          budget = r.budget();
+        } else if (!budget.equals(r.budget())) {
+          return Row.failed(
+              bench,
+              pv,
+              protocolMajor,
+              size,
+              "non-deterministic budget: " + budget + " then " + r.budget());
+        }
       }
+      if (budget.cpu() != current.budgetCpu() || budget.memory() != current.budgetMem()) {
+        return Row.failed(
+            bench,
+            pv,
+            protocolMajor,
+            size,
+            "public entry budget " + budget + " differs from the current-thread budget");
+      }
+    } catch (CostModel.BudgetExhausted e) {
+      return Row.failed(bench, pv, protocolMajor, size, "budget exhausted: " + describe(e));
+    } catch (CekMachine.CekException e) {
+      return Row.failed(bench, pv, protocolMajor, size, "evaluation failed: " + describe(e));
     } catch (RuntimeException | StackOverflowError e) {
-      return null;
+      return Row.failed(bench, pv, protocolMajor, size, "public entry failed: " + describe(e));
     }
     int[] kept = NdcTurboStats.bestIndices(evalNs, NdcTurboStats.KEEP);
     double allocSum = 0;
     for (int k : kept) {
       allocSum += allocated[k];
     }
-    return new double[] {
-      NdcTurboStats.bestMean(flatNs, NdcTurboStats.KEEP) / 1000.0,
-      NdcTurboStats.bestMean(evalNs, NdcTurboStats.KEEP) / 1000.0,
-      allocSum / kept.length
-    };
+    callerAlloc[0] = allocSum / kept.length;
+    return Row.measured(
+        bench,
+        pv,
+        protocolMajor,
+        current.budgetCpu(),
+        current.budgetMem(),
+        NdcTurboStats.bestMean(evalNs, NdcTurboStats.KEEP) / 1000.0,
+        NdcTurboStats.bestMean(flatNs, NdcTurboStats.KEEP) / 1000.0,
+        current.memBytes(),
+        size);
   }
 
   private static String describe(Throwable e) {

@@ -1,13 +1,26 @@
 # uplc-turbo (NDC-12): measure only
 
-Bean's `uplc-turbo` report: the 10,000 benchmark ids of the reference report, each decoded and
+Bean's `uplc-turbo` reports: the 10,000 benchmark ids of the reference report, each decoded and
 evaluated 50 times with the best 30 averaged (`scenarios/uplc-turbo/README.md`). Nothing in
 `plutus-uplc/src/main` is changed or optimised; owner question Q6 covers anything beyond measuring.
+
+**Two named bases, no unqualified report.** The report format has no field saying how a figure was
+taken, so each basis is its own file and there is no `uplc-turbo.json`:
+
+| file | what it measures | meaning |
+|---|---|---|
+| `uplc-turbo.as-shipped.json` | the public entries (`UplcFlatDecoder.decode`, `CekMachine.evaluateWithinBudget`), each running on a `DeepStack` thread that is started per decode and per evaluation | what a validator pays for every script (`Phase2Validator.java:197/229`) |
+| `uplc-turbo.current-thread.json` | the same decoder and evaluator on one thread the test controls, without that wrapper | a combination production never runs; a lower bound |
+
+**Nothing is published before the owner picks the basis (Q6).** `turbo.sh` writes only the two named
+files and `uplc-turbo.diagnostics.json` (which carries their shared `generated_at`), and removes a
+stale unqualified `uplc-turbo.json`.
 
 ```
 conformance/ndc/turbo.sh --extract-only        # subset -> .cache/ndc/turbo/subset (idempotent; ~90 s first time)
 make ndc-turbo                                 # offline, opt-in, NDC_TURBO_TIMEOUT s (default 14400)
-conformance/ndc/turbo_score.py build/reports/ndc/uplc-turbo.json   # score it the way the site does
+conformance/ndc/turbo_score.py build/reports/ndc/uplc-turbo.as-shipped.json      # score a basis the way the site does
+conformance/ndc/turbo_score.py build/reports/ndc/uplc-turbo.current-thread.json
 ```
 
 On a build host (the laptop is overloaded):
@@ -17,9 +30,8 @@ remote-gradle.sh aarch64-darwin-1 <worktree> 3600 --cache ndc/pragma --cache ndc
 NDC_SKIP_GRADLE=1 conformance/ndc/turbo.sh build/reports/ndc
 ```
 
-Development: `-Dndc.turbo.limit=N` measures the first N ids and writes `uplc-turbo.smoke.json`, never
-`uplc-turbo.json`. `-Dndc.turbo.deepstackSample=10000` additionally re-measures every script through
-the public entries and writes `uplc-turbo.public-entries.json` (diagnostic, not a report).
+Development: `-Dndc.turbo.limit=N` measures the first N ids and writes `uplc-turbo.smoke.*.json`,
+never the real file names. Both bases always cover every script of the run.
 
 ## Subset
 
@@ -31,10 +43,10 @@ inflate every node's denominator; `turbo.sh` fails unless the report holds exact
 
 ## What each timed region contains
 
-All runs execute on ONE dedicated 512 MiB-stack thread that the test controls, calling the same code
-the public entries call, minus their `DeepStack` wrapper (a new 128 MiB-stack thread per decode and
-per evaluation, `DeepStack.java:36-55`, which adds thread start-up to every timing and hides
-allocation from a caller-thread counter). From test code in the production package:
+**Current-thread basis.** ONE dedicated 512 MiB-stack thread that the test controls calls the code the
+public entries call, minus their `DeepStack` wrapper (a new 128 MiB-stack thread per decode and per
+evaluation, `DeepStack.java:36-55`, which adds thread start-up to every timing and hides allocation
+from a caller-thread counter). From test code in the production package:
 
 | field | measured |
 |---|---|
@@ -43,6 +55,15 @@ allocation from a caller-thread counter). From test code in the production packa
 | `mem_bytes` | bytes ALLOCATED by the measuring thread over the `cpu_us` region (`com.sun.management.ThreadMXBean.getThreadAllocatedBytes`), mean over the same 30 kept iterations. Total allocation of JVM objects, not peak live memory and not the budget's abstract mem units. |
 | `budget_cpu`, `budget_mem` | `CostModel.total()` after the first evaluation; every later one must be equal. |
 | `size_bytes` | length of the flat program after the CBOR byte-string unwrap. |
+
+**As-shipped basis.** `flat_us` and `cpu_us` are the same two regions timed around the PUBLIC calls
+`UplcFlatDecoder.decode(...)` and `CekMachine.evaluateWithinBudget(term, cost)` (best 30 of 50 each),
+so each includes the `DeepStack` thread start and join. `budget_*` come from the public evaluation's
+own result and must equal the current-thread budget, otherwise the row is an error row. `mem_bytes`
+cannot be read there: the work allocates on a thread the caller never sees (the caller thread sees
+about 256 bytes), so the as-shipped file carries the current-thread `mem_bytes`, taken from the
+identical code (the wrapper adds one `Thread` and two small atomics per call). Treat that column as
+the current-thread figure in both files.
 
 Protocol version from the corpus epoch: `>= 644` 11, `>= 537` 10, `>= 507` 9, else 8 (the README table's
 last row `< 537` overlaps the pv 9 row; the ordered reading is the consistent one). Cost model: the
@@ -60,21 +81,49 @@ disagreements, and prints ratio quantiles and top offenders.
 
 ## Measured (2026-10-17, aarch64-darwin-1: Apple M1, 8 cores, 16 GB, OpenJDK 25.0.3+9, -Xmx6g)
 
-Site scoring (`turbo_score.py`), 10,000 ids (all V1, protocol 8, epochs 290-317):
+Site scoring (`turbo_score.py`), 10,000 ids (all V1, protocol 8, epochs 290-317). The as-shipped
+figure comes first: it is what a validator pays.
 
-| node | pass |
+| node / basis | pass |
 |---|---|
 | cardano-node (reference) | 5,360 |
 | amaru (reference) | 8,339 |
-| cardano-bean, current-thread regions (the report) | 9,935 (run 2), 9,929 (run 1) |
-| cardano-bean, same scripts through the PUBLIC entries (diagnostic) | 5,149 |
+| **cardano-bean, AS-SHIPPED (public entries, `DeepStack` thread per decode and per evaluation)** | **5,149** (4,851 cpu fails, 4 mem fails) |
+| cardano-bean, CURRENT-THREAD (no `DeepStack`; production never runs this) | 9,935 (61 cpu fails, 4 mem fails) |
 
-- Budgets agree on all 10,000 ids with both references (0 disagreements).
-- The 65 failures that appear in both runs are 61 cpu-time and 4 memory; no error rows.
-  The cpu fails are scripts with small budgets and large flat programs: decode is about half of
-  the budget in microseconds for them (flat decoding costs about 12.6 ns per flat byte).
-- Through the public entries, `DeepStack` starts a thread per decode and per evaluation: median
-  flat 136 us instead of 74 us, cpu 479 us instead of 422 us, and the caller thread sees 256
-  allocated bytes instead of 1.9 MB. That one difference moves the pass count from 9,935 to 5,149.
-- Run time: 330 s of measurement plus warm-up for 10,000 scripts; run-to-run, the median per-script
-  `cpu_us` differs by 0.8% (p99 2.6%), `mem_bytes` by under 0.002%.
+Neither file is published until the owner picks the basis (Q6). Quoting 9,935 alone would overstate
+bean by about 4,800 passes; quoting 5,149 alone leaves out that the whole gap is thread start-up.
+
+- Budgets agree on all 10,000 ids with both references (0 disagreements), on both bases.
+- Current-thread failures: 61 cpu-time and 4 memory; no error rows. The cpu fails are scripts with
+  small budgets and large flat programs: decode is about half of the budget in microseconds for them
+  (flat decoding costs about 12.6 ns per flat byte).
+- `DeepStack` starts a thread per decode and per evaluation: median flat 136 us instead of 74 us,
+  cpu 479 us instead of 422 us, and the caller thread sees 256 allocated bytes instead of 1.9 MB.
+  That one difference moves the pass count from 9,935 to 5,149.
+- Run time: about 12 minutes for both bases (330 s of current-thread measurement plus warm-up and the
+  as-shipped pass); run-to-run, the median per-script `cpu_us` differs by 0.8% (p99 2.6%), `mem_bytes`
+  by under 0.002%.
+
+## The 4 memory fails are a real allocation gap (class a)
+
+`mem_bytes` is bytes ALLOCATED by the measuring thread. Amaru's reference measures the same kind of
+quantity: its harness (`crates/amaru-uplc/benches/turbo/main.rs`, feature `alloc_profiler`) installs
+divan's `AllocProfiler` as the global allocator, i.e. allocation bytes. Only cardano-node's memory
+column is a different metric (its median ratio to the budget is 0.16). On bean's four failing ids:
+
+| id (prefix) | bean mem_bytes / budget_mem | amaru |
+|---|---|---|
+| 7E6CFCB363A1 | 1.503 | 1.417 |
+| 8EE9E38AB9A4 | 1.534 | 1.413 |
+| 8FD441FEB090 | 1.507 | 1.417 |
+| A3FC711C2231 | 1.524 | 1.417 |
+
+Amaru fails 1,661 ids, all of them on memory (0 on cpu), with a maximum ratio of 1.522. Bean
+allocates about 6% more than amaru on these four scripts, which is what puts them over 1.5. They stay
+failures; nothing is matched or tuned. (This corrects an earlier note that called the comparison one
+of unlike quantities.)
+
+Comparability: amaru's reference ran every script at protocol version 10 with divan
+`sample_size = 3`, not the scenario's 50 runs and best 30 at the corpus protocol version, so its
+`cpu_us` and `flat_us` are only roughly comparable with bean's.
