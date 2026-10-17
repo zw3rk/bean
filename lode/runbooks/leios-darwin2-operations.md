@@ -302,6 +302,11 @@ box, all three killed together when the volume filled.
 The supervisor's prose header names a bundle (`cardano-bean-030498a47`) that is **not** the live
 `BUNDLE=` assignment. Read the assignment, never the comment.
 
+A supervisor restart adopts a live producer and waits for it to exit. Re-pointing `BUNDLE` and
+restarting the supervisor does not start the new bundle. deploy = stop the producer by its marker
+(never `pkill -f FullNodeMain`), and the adopting supervisor launches `$BUNDLE`. When the adopted
+pid's binary is not `$BUNDLE`, the supervisor logs that path next to `$BUNDLE`.
+
 ---
 
 ## 5. Disk — what actually fills the volume
