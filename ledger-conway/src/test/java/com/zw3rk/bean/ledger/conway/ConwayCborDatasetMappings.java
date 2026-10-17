@@ -146,6 +146,15 @@ final class ConwayCborDatasetMappings {
    * PlutusDataValidator} is used only for flat {@code con data} constants, {@code
    * UplcFlatDecoder.java:579}). The entry point is the witness-set decoder the wire uses (key 4
    * {@code [* plutus_data]}); the sample is wrapped as {@code {4: [sample]}}.
+   *
+   * <p>Like the {@code value} mapping, the sample is first run through the production framing gate,
+   * {@code TxPartGrammar.check(wrapped, WITNESS_SET, TxEnvelope.decoderVersionFor(protocol))},
+   * because production never reaches {@code decodeWitnessSet} without it: the wire path reads the
+   * witness set with {@code TxPartGrammar.readPart(.., WITNESS_SET, ..)} ({@code
+   * TxEnvelope.java:184}) and the block path with {@code TxPartGrammar.items(.., WITNESS_SET, ..)}
+   * ({@code ConwayBlockBody.java:398}). Calling the typed decoder alone skipped that gate and
+   * accepted the 300 {@code invalid-zap-1..3} samples production refuses (owner approval
+   * 2026-10-17; prototype measurement {@code b6e094cf1}).
    */
   private static RuleMapping plutusData(int protocolMajor) {
     return RuleMapping.roundTrip(
@@ -158,6 +167,10 @@ final class ConwayCborDatasetMappings {
           wrapped[1] = 0x04; //   4:
           wrapped[2] = (byte) 0x81; //   [ one element
           System.arraycopy(input, 0, wrapped, 3, input.length);
+          // The framing gate production runs on a witness set before the typed decoder (wire:
+          // TxEnvelope.java:184; block: ConwayBlockBody.java:398), at the report's decoder version.
+          TxPartGrammar.check(
+              wrapped, TxPartGrammar.Part.WITNESS_SET, TxEnvelope.decoderVersionFor(protocolMajor));
           WitnessSet ws = ConwayTx.decodeWitnessSet(wrapped, protocolMajor);
           List<byte[]> datums = ws.plutusDatums();
           if (datums.size() != 1 || datums.get(0).length != input.length) {
