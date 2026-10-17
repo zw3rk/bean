@@ -158,13 +158,15 @@ final class WitnessValidator {
     // orchestrator already verified the whole block's witnesses in one parallel batch (T2); that
     // batch covers a superset of these (every block tx), so a true result means these are valid
     // too. Otherwise verify per-tx as before. The completeness/script checks below always run.
-    if (!vkeyWitnessesPreVerified && !Witnessing.vkeyWitnessesValid(tx, witnessSet)) {
-      // InvalidWitnessesUTXOW (UTXOW Sum 1): the NonEmpty (VKey Witness) whose Ed25519 signatures
-      // over this tx id do not verify — the offending verification keys (#102).
+    if (!vkeyWitnessesPreVerified) {
+      // InvalidWitnessesUTXOW (UTXOW Sum 1): verify every vkey witness in a single pass and collect
+      // the NonEmpty (VKey Witness) whose Ed25519 signatures over this tx id do not verify (#102).
       List<byte[]> badVkeys = Witnessing.invalidVkeys(tx.txId(), witnessSet);
-      throw new ValidationException(
-          "invalid vkey witness in tx " + id(tx),
-          badVkeys.isEmpty() ? null : new ConwayApplyTxErr.InvalidWitnesses(badVkeys));
+      if (!badVkeys.isEmpty()) {
+        throw new ValidationException(
+            "invalid vkey witness in tx " + id(tx),
+            new ConwayApplyTxErr.InvalidWitnesses(badVkeys));
+      }
     }
     Set<String> bootstrapNeededSigners =
         requireBootstrapWitnesses(tx, witnessSet, spendableInputs(tx));
@@ -287,7 +289,7 @@ final class WitnessValidator {
       witnessesByRoot.put(root, valid);
     }
     for (WitnessSet.BootstrapWitness.Valid valid : witnessesByRoot.values()) {
-      if (!valid.verifySignature(tx.txId())) {
+      if (!Witnessing.bootstrapSignatureValid(valid, tx.txId())) {
         throw new ValidationException("invalid bootstrap witness signature in tx " + id(tx));
       }
     }
@@ -379,7 +381,7 @@ final class WitnessValidator {
       }
       if (witness.vkey().length != 32
           || witness.signature().length != 64
-          || !witness.verifySignature(tx.txId())) {
+          || !Witnessing.bootstrapSignatureValid(witness, tx.txId())) {
         throw new ValidationException("invalid bootstrap witness signature in tx " + id(tx));
       }
     }

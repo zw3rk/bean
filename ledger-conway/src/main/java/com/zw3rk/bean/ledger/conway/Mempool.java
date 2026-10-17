@@ -579,7 +579,7 @@ public final class Mempool {
     }
   }
 
-  private ProtocolParams pparams; // null => skip fee/size/min-UTxO checks
+  private volatile ProtocolParams pparams; // null => skip fee/size/min-UTxO checks
   private int networkId;
 
   /**
@@ -805,7 +805,7 @@ public final class Mempool {
   // when not wired (relaxed mode / tests). See setFullValidation.
   private SlotTime slotTime;
   private final long maxBytes;
-  private boolean fullValidation; // false => relaxed (witnesses only, no tip UTxO)
+  private volatile boolean fullValidation; // false => relaxed (witnesses only, no tip UTxO)
 
   /**
    * T22: a lock-free mirror of {@code (fullValidation && pparams != null)} — the forge-safety
@@ -1428,7 +1428,7 @@ public final class Mempool {
 
   // H-06 owner-gated strict-wire posture. The live gate is deliberately default-off; the setter
   // is the explicit construction/test seam used before any future owner-authorised flip.
-  private boolean strictWireEnforce = StrictWireValidation.enforcementConfigured();
+  private volatile boolean strictWireEnforce = StrictWireValidation.enforcementConfigured();
 
   // ADR-05/06/07 posture, mirrored on every validator this mempool constructs (admission AND
   // forge: the forge-subset re-check and phase-2 evaluation both thread this same field — see
@@ -1449,7 +1449,7 @@ public final class Mempool {
   }
 
   // ADR-04 owner-gated posture, mirrored on every validator this mempool constructs.
-  private boolean bootstrapWitnessEnforce = false;
+  private volatile boolean bootstrapWitnessEnforce = false;
 
   /**
    * The base UTxO the working overlay is layered over (POOL-1/POOL-4). In a full node this is the
@@ -1491,11 +1491,11 @@ public final class Mempool {
    * tests, a Conway-only chain pre-fork) the admit path stores the submitted bytes verbatim — the
    * unchanged, byte-preserving behaviour.
    */
-  private java.util.function.BooleanSupplier dijkstraTip = () -> false;
+  private volatile java.util.function.BooleanSupplier dijkstraTip = () -> false;
 
   // M-03: a dirty σ fold must not authorize stateful admission. The follow is deliberately not
   // gated; a clean deterministic refold/restart supplies a fresh true predicate.
-  private java.util.function.BooleanSupplier sigmaDependentStateReady = () -> true;
+  private volatile java.util.function.BooleanSupplier sigmaDependentStateReady = () -> true;
 
   /** A full-validation mempool over the current tip UTxO. */
   public Mempool(
@@ -2755,6 +2755,56 @@ public final class Mempool {
     // snapshot exactly once (guarded so a rejection, which does not mutate `accepted`, is a no-op).
     // The single choke point avoids an O(n) republish per eviction/rebuild step inside a decision.
     //
+    // Z-WITDOS: perform standalone CBOR decoding, canonical envelope normalization, and Ed25519 /
+    // Byron witness verification outside `synchronized (this)` so malformed CBOR or expensive
+    // signature verification cannot stall concurrent admissions, queries, or block adoption.
+    boolean sampledDijkstra = false;
+    boolean sampledStrictWire = false;
+    int sampledMajor = 0;
+    TxAdmissionSeam sampledSeam = null;
+    Tx preDecoded = null;
+    RuntimeException preDecodeError = null;
+    Witnessing.Preverified preverified = null;
+    if (!(fullValidation && !sigmaDependentStateReady.getAsBoolean())
+        && standaloneTxCbor.length <= MAX_TX_BYTES) {
+      sampledDijkstra = dijkstraTip.getAsBoolean();
+      sampledStrictWire = strictWireEnforce;
+      sampledMajor = sampledDijkstra ? DIJKSTRA_PROTOCOL_MAJOR : protocolMajor;
+      sampledSeam = activeTxAdmissionSeam();
+      try {
+        StrictWireValidation.enforceStandalone(
+            standaloneTxCbor, sampledStrictWire && !sampledDijkstra);
+        Tx decoded = Tx.decode(standaloneTxCbor, sampledMajor, sampledSeam);
+        if (decoded.valid()) {
+          decoded = decoded.withDerivedValidity(true);
+          decoded = sampledDijkstra ? decoded.asDijkstraShape() : decoded.asConwayShape();
+          byte[] txId = decoded.transaction().txId();
+          ProtocolParams sampledPParams = pparams;
+          long maxPreverifyBytes =
+              sampledPParams != null && sampledPParams.maxTxSize() > 0
+                  ? Math.min(maxBytes, Math.min(MAX_TX_BYTES, sampledPParams.maxTxSize()))
+                  : Math.min(maxBytes, MAX_TX_BYTES);
+          if (standaloneTxCbor.length <= maxPreverifyBytes
+              && decoded.size() <= maxPreverifyBytes
+              && !hasTxLockFree(txId)
+              && decoded.witnessSet().vkeyWitnesses().size() <= MAX_WITNESSES) {
+            preverified =
+                Witnessing.preverify(
+                    txId, decoded.witnessSet(), MAX_WITNESSES, bootstrapWitnessEnforce);
+          }
+        }
+        preDecoded = decoded;
+      } catch (RuntimeException e) {
+        preDecodeError = e;
+      }
+    }
+    final boolean fSampledDijkstra = sampledDijkstra;
+    final boolean fSampledStrictWire = sampledStrictWire;
+    final int fSampledMajor = sampledMajor;
+    final TxAdmissionSeam fSampledSeam = sampledSeam;
+    final Tx fPreDecoded = preDecoded;
+    final RuntimeException fPreDecodeError = preDecodeError;
+    //
     // M-GOD2: a Plutus candidate that reaches phase-2 in the first section is not evaluated there.
     // The section captures what the scripts can read, backs out through the ordinary state-
     // preserving rejection paths, and releases the monitor; the CEK then runs on this thread with
@@ -2766,7 +2816,19 @@ public final class Mempool {
     synchronized (this) {
       phase2DeferArmed = true;
       try {
-        Result result = admitInternal(standaloneTxCbor, localOrigin);
+        Result result =
+            Witnessing.withPreverified(
+                preverified,
+                () ->
+                    admitInternal(
+                        standaloneTxCbor,
+                        localOrigin,
+                        fSampledDijkstra,
+                        fSampledStrictWire,
+                        fSampledMajor,
+                        fSampledSeam,
+                        fPreDecoded,
+                        fPreDecodeError));
         job = deferredPhase2;
         if (job == null) {
           return result; // no phase-2 work was deferred: the decision above is final
@@ -2786,7 +2848,18 @@ public final class Mempool {
         precomputedPhase2.put(HEX.formatHex(verdict.txId()), verdict);
       }
       try {
-        return admitInternal(standaloneTxCbor, localOrigin);
+        return Witnessing.withPreverified(
+            preverified,
+            () ->
+                admitInternal(
+                    standaloneTxCbor,
+                    localOrigin,
+                    fSampledDijkstra,
+                    fSampledStrictWire,
+                    fSampledMajor,
+                    fSampledSeam,
+                    fPreDecoded,
+                    fPreDecodeError));
       } finally {
         precomputedPhase2.clear();
         refreshForgeSnapshot();
@@ -2794,7 +2867,15 @@ public final class Mempool {
     }
   }
 
-  private Result admitInternal(byte[] standaloneTxCbor, boolean localOrigin) {
+  private Result admitInternal(
+      byte[] standaloneTxCbor,
+      boolean localOrigin,
+      boolean sampledDijkstra,
+      boolean sampledStrictWire,
+      int sampledMajor,
+      TxAdmissionSeam sampledSeam,
+      Tx preDecoded,
+      RuntimeException preDecodeError) {
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PREAMBLE); // WS74-B: default-off probe
     if (fullValidation && !sigmaDependentStateReady.getAsBoolean()) {
       return observed(
@@ -2819,22 +2900,41 @@ public final class Mempool {
           TxObserver.Verdict.RESOURCE);
     }
     boolean dijkstra = dijkstraTip.getAsBoolean();
+    int major = effectiveProtocolMajor();
+    TxAdmissionSeam seam = activeTxAdmissionSeam();
+    boolean preDecodeMatches =
+        (preDecoded != null || preDecodeError != null)
+            && dijkstra == sampledDijkstra
+            && strictWireEnforce == sampledStrictWire
+            && major == sampledMajor
+            && seam == sampledSeam;
     Tx tx;
-    try {
-      // H-06: inspect the verbatim Conway envelope before the ordinary decoder normalises or
-      // discards validity-relevant wire shapes. The owner gate is explicitly default-off. A
-      // Dijkstra tip is excluded: its native codec remains a staged capability, not a Conway rule
-      // enforcement target (M-06/M-07 deferral).
-      StrictWireValidation.enforceStandalone(standaloneTxCbor, strictWireEnforce && !dijkstra);
-      // The redeemer-container rule is part of this decode, at the enacted major. From PV9 a
-      // present container must be non-empty; at PV12 the list form is refused. Not a second walk.
-      tx = Tx.decode(standaloneTxCbor, effectiveProtocolMajor(), activeTxAdmissionSeam());
-    } catch (RuntimeException e) {
-      return observed(
-          standaloneTxCbor,
-          null,
-          new Rejected("malformed transaction: " + e.getMessage()),
-          TxObserver.Verdict.MALFORMED);
+    if (preDecodeMatches) {
+      if (preDecodeError != null) {
+        return observed(
+            standaloneTxCbor,
+            null,
+            new Rejected("malformed transaction: " + preDecodeError.getMessage()),
+            TxObserver.Verdict.MALFORMED);
+      }
+      tx = preDecoded;
+    } else {
+      try {
+        // H-06: inspect the verbatim Conway envelope before the ordinary decoder normalises or
+        // discards validity-relevant wire shapes. The owner gate is explicitly default-off. A
+        // Dijkstra tip is excluded: its native codec remains a staged capability, not a Conway rule
+        // enforcement target (M-06/M-07 deferral).
+        StrictWireValidation.enforceStandalone(standaloneTxCbor, strictWireEnforce && !dijkstra);
+        // The redeemer-container rule is part of this decode, at the enacted major. From PV9 a
+        // present container must be non-empty; at PV12 the list form is refused. Not a second walk.
+        tx = Tx.decode(standaloneTxCbor, major, seam);
+      } catch (RuntimeException e) {
+        return observed(
+            standaloneTxCbor,
+            null,
+            new Rejected("malformed transaction: " + e.getMessage()),
+            TxObserver.Verdict.MALFORMED);
+      }
     }
     // M-ISVALID: the Conway envelope's third element is a peer-supplied bool, and it is the SOLE
     // source of the block-level `invalid_transactions` entry the forge writes (BlockForge.body,
@@ -2858,27 +2958,18 @@ public final class Mempool {
           new Rejected("standalone transaction declares is_valid=false"),
           TxObserver.Verdict.INVALID);
     }
-    // Phase-2 admission below must agree before this value reaches the held set. Store only the
-    // local verdict used by forge construction, never the peer-controlled top-level flag.
-    tx = tx.withDerivedValidity(true);
-    // WS71 C3 (reports/ENV-SECURITY.md): store the canonical envelope of the tip's era, rebuilt
-    // from the verbatim parts — Conway [body, wits, is_valid, aux] (Alonzo/Tx.hs:496-513), Dijkstra
-    // [body, wits, aux] (Dijkstra/Tx.hs:391-398, the flag OmitC). Upstream never relays the
-    // submitted envelope: it re-encodes every tx it serves (GenTx toCBOR = wrapCBORinCBOR toCBOR,
-    // consensus Shelley/Ledger/Mempool.hs:259). So the STORED form — and every downstream path
-    // that serves it (N2N diffusion via MempoolTxProvider, the N2C tx-monitor, the forge) — is one
-    // definite, minimal envelope whatever the client sent: an indefinite record, a non-minimal
-    // header, or the other era's arity (#120: a Conway 4-element on a Dijkstra tip). Relaying the
-    // submitted bytes verbatim let one N2C submission make every bean peer whose ingest refuses
-    // that envelope raise a protocol violation against this node (V7). The body is the first part
-    // and is untouched, so the txid (Blake2b256(body)) and every witness stay valid; validation
-    // below is driven by the decoded parts, never the envelope. A validation-only tx is untouched.
-    // (asCanonicalShape spelled out: this Conway-decode-then-Dijkstra-reshape route is the M-06
-    // release gate's pinned admission site, Regression_adversarial_m06_m07_dijkstra_codec_gate.)
-    if (dijkstra) {
-      tx = tx.asDijkstraShape();
-    } else {
-      tx = tx.asConwayShape();
+    if (!preDecodeMatches) {
+      // Phase-2 admission below must agree before this value reaches the held set. Store only the
+      // local verdict used by forge construction, never the peer-controlled top-level flag.
+      tx = tx.withDerivedValidity(true);
+      // WS71 C3 (reports/ENV-SECURITY.md): store the canonical envelope of the tip's era, rebuilt
+      // from the verbatim parts — Conway [body, wits, is_valid, aux] (Alonzo/Tx.hs:496-513),
+      // Dijkstra [body, wits, aux] (Dijkstra/Tx.hs:391-398, the flag OmitC).
+      if (dijkstra) {
+        tx = tx.asDijkstraShape();
+      } else {
+        tx = tx.asConwayShape();
+      }
     }
     // Finding 2: pin the withdrawal amount test NOW, while the reference scripts this transaction
     // draws on are still resolvable. See Tx.withWithdrawalRule for why it cannot be recomputed at
@@ -3742,8 +3833,29 @@ public final class Mempool {
    * the byte budget, duplicates a held transaction, declares {@code is_valid=false}, or fails
    * validation.
    */
-  public synchronized boolean add(Tx tx) {
+  public boolean add(Tx tx) {
+    if (!tx.valid()) {
+      return false;
+    }
     byte[] txId = tx.transaction().txId();
+    ProtocolParams sampledPParams = pparams;
+    long maxPreverifyBytes =
+        sampledPParams != null && sampledPParams.maxTxSize() > 0
+            ? Math.min(maxBytes, Math.min(MAX_TX_BYTES, sampledPParams.maxTxSize()))
+            : Math.min(maxBytes, MAX_TX_BYTES);
+    Witnessing.Preverified preverified =
+        !hasTxLockFree(txId)
+                && tx.size() <= maxPreverifyBytes
+                && tx.witnessSet().vkeyWitnesses().size() <= MAX_WITNESSES
+            ? Witnessing.preverify(txId, tx.witnessSet(), MAX_WITNESSES, bootstrapWitnessEnforce)
+            : null;
+    synchronized (this) {
+      Tx candidate = tx;
+      return Witnessing.withPreverified(preverified, () -> addLocked(candidate, txId));
+    }
+  }
+
+  private boolean addLocked(Tx tx, byte[] txId) {
     if (accepted.containsKey(HEX.formatHex(txId)) || bytes + tx.size() > maxBytes) {
       return false;
     }
@@ -5996,7 +6108,7 @@ public final class Mempool {
    *
    * <p>Defaulting to the constant keeps every unwired path byte-identical to before.
    */
-  private int protocolMajor = Phase2Validator.DEFAULT_PROTOCOL_MAJOR;
+  private volatile int protocolMajor = Phase2Validator.DEFAULT_PROTOCOL_MAJOR;
 
   /**
    * Supply the enacted protocol major (see {@link #protocolMajor}).
@@ -6053,7 +6165,7 @@ public final class Mempool {
     return effectiveProtocolMajor();
   }
 
-  private TxAdmissionSeam txAdmissionSeam;
+  private volatile TxAdmissionSeam txAdmissionSeam;
 
   /**
    * Override the mempool admission seam on this instance (null falls back to {@link
@@ -6487,35 +6599,11 @@ public final class Mempool {
    * <p>Skipped entirely for the withdrawal-free majority: no snapshot, no account state consulted.
    */
   private Optional<Reject> validate(Tx tx) {
-    boolean stateful = false;
-    boolean registrations = false;
-    for (TxLevelProjection.TxLevel level : tx.levels()) {
-      Transaction levelTx = level.conway();
-      stateful =
-          stateful
-              || !levelTx.withdrawalEntries().isEmpty()
-              || !levelTx.directDeposits().isEmpty()
-              || levelTx.certificates().poolRegistration()
-              || !levelTx.governance().isEmpty();
-      registrations =
-          registrations
-              || LedgerValidator.readsDRepRegistrations(levelTx)
-              || LedgerValidator.readsStakeRegistrations(levelTx);
+    // POOL-2 / W3-S300-1.2: bound the per-tx Ed25519 verification work at the top of validate,
+    // ahead of phase-2 evaluation and any accounts/cert/gov pass.
+    if (tx.witnessSet().vkeyWitnesses().size() > MAX_WITNESSES) {
+      return Optional.of(Reject.text("too many vkey witnesses (> " + MAX_WITNESSES + ")"));
     }
-    if (accountsPass != null || !(stateful || registrations)) {
-      return validateInAccountsPass(tx); // already inside a pass, or nothing to sequence
-    }
-    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.ACCOUNTS_PASS); // WS74-B: default-off probe
-    beginAccountsPass(List.copyOf(accepted.values()), List.of(tx), stateful);
-    try {
-      return validateInAccountsPass(tx);
-    } finally {
-      endAccountsPass();
-    }
-  }
-
-  /** {@link #validate}'s body, run with the pass overlay (if any) already open and pinned. */
-  private Optional<Reject> validateInAccountsPass(Tx tx) {
     // TX-1 / M5: a Plutus (phase-2) transaction. When phase-2 enforcement is enabled and we have a
     // resolved UTxO to build the ScriptContext against (full-validation mode), evaluate the scripts
     // and admit only if they pass — so bean does not diffuse/forge a tx the network's phase-2 would
@@ -6562,10 +6650,6 @@ public final class Mempool {
       return integrity;
     }
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PRECHECKS);
-    // POOL-2: bound the per-tx Ed25519 verification work (each witness is verified under the lock).
-    if (tx.witnessSet().vkeyWitnesses().size() > MAX_WITNESSES) {
-      return Optional.of(Reject.text("too many vkey witnesses (> " + MAX_WITNESSES + ")"));
-    }
     // TX-12: the auxiliary data must hash to the body's declared auxiliary_data_hash (and a body
     // with no declared hash must carry no auxiliary data) — a structural check, both modes.
     Optional<Reject> auxError = checkAuxiliaryDataHash(tx);
@@ -6585,8 +6669,84 @@ public final class Mempool {
           : Optional.of(Reject.text("invalid vkey witness"));
     }
     TxAdmissionSeam seam = activeTxAdmissionSeam();
-    if (effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR
-        && seam.claims(tx.rawBody(), tx.rawWitnessSet())) {
+    boolean seamClaimed =
+        effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR
+            && seam.claims(tx.rawBody(), tx.rawWitnessSet());
+    if (!seamClaimed && validator != null) {
+      try {
+        // TX-4: the tx's validity interval must contain the current slot (the network's mempool
+        // checks this against the wall-clock slot; otherwise we admit and diffuse
+        // expired/not-yet-valid
+        // txs). Side-effect-free, so run before applyTransaction mutates the working UTxO.
+        validator.requireValidityInterval(tx.transaction(), effectiveSlot());
+        // L-PRET: a pool_retirement certificate's epoch must lie in (cepoch, cepoch + eMax]. Bound
+        // here as well as on the follow path, or bean admits, diffuses and packs a certificate the
+        // network refuses — and reaps the pool locally at the next boundary, taking every
+        // delegation
+        // to it out of bean's own σ denominator. Side-effect-free, so it runs beside TX-4.
+        validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
+        // LF4: rc-2026w41's POOL proof-of-possession rule reads the key from the certificate bytes,
+        // which only this path holds. Inert before W41; stateless, so admission is the only check.
+        validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody());
+        // The min-fee and max-size rules bind in the mempool too — otherwise we admit a transaction
+        // the network will reject (and then never prune). applyTransaction omits them; enforce them
+        // here, sized over the block-transaction (3-element min-fee) form, BEFORE applyTransaction
+        // mutates the working UTxO (so a rejection leaves the mempool state untouched). Only when
+        // the
+        // raw bytes are present to compute that size (validation-only txs carry no fee context).
+        if (tx.rawBody() != null) {
+          long minFeeSize =
+              new ConwayBlockBody.BlockTransaction(
+                      tx.transaction(),
+                      tx.rawBody(),
+                      tx.witnessSet(),
+                      tx.rawWitnessSet(),
+                      tx.rawAuxiliaryData(),
+                      tx.valid())
+                  .size();
+          // L-FEE: pass the witness set so the redeemers' execution units are priced into the
+          // minimum (txscriptfee). Without it the mempool admits an underpriced script transaction
+          // and diffuses it, and the producer packs it — the network charges the script fee.
+          validator.requireFeeAndSize(tx.transaction(), tx.witnessSet(), minFeeSize);
+        }
+      } catch (ValidationException rejected) {
+        registrationRefusals.note(rejected);
+        return Optional.of(Reject.of(rejected));
+      }
+    }
+    boolean stateful = false;
+    boolean registrations = false;
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      Transaction levelTx = level.conway();
+      stateful =
+          stateful
+              || !levelTx.withdrawalEntries().isEmpty()
+              || !levelTx.directDeposits().isEmpty()
+              || levelTx.certificates().poolRegistration()
+              || !levelTx.governance().isEmpty();
+      registrations =
+          registrations
+              || LedgerValidator.readsDRepRegistrations(levelTx)
+              || LedgerValidator.readsStakeRegistrations(levelTx);
+    }
+    if (accountsPass != null || !(stateful || registrations)) {
+      return validateInAccountsPass(tx, seam, seamClaimed); // already inside a pass, or stateless
+    }
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.ACCOUNTS_PASS); // WS74-B: default-off probe
+    beginAccountsPass(List.copyOf(accepted.values()), List.of(tx), stateful);
+    try {
+      return validateInAccountsPass(tx, seam, seamClaimed);
+    } finally {
+      endAccountsPass();
+    }
+  }
+
+  /**
+   * {@link #validate}'s phase-1 body, run with the pass overlay (if any) already open and pinned.
+   */
+  private Optional<Reject> validateInAccountsPass(
+      Tx tx, TxAdmissionSeam seam, boolean seamClaimed) {
+    if (seamClaimed) {
       TxAdmissionSeam.Phase1Outcome p1 =
           seam.validatePhase1(
               tx,
@@ -6612,39 +6772,6 @@ public final class Mempool {
       return Optional.empty();
     }
     try {
-      // TX-4: the tx's validity interval must contain the current slot (the network's mempool
-      // checks this against the wall-clock slot; otherwise we admit and diffuse
-      // expired/not-yet-valid
-      // txs). Side-effect-free, so run before applyTransaction mutates the working UTxO.
-      validator.requireValidityInterval(tx.transaction(), effectiveSlot());
-      // L-PRET: a pool_retirement certificate's epoch must lie in (cepoch, cepoch + eMax]. Bound
-      // here as well as on the follow path, or bean admits, diffuses and packs a certificate the
-      // network refuses — and reaps the pool locally at the next boundary, taking every delegation
-      // to it out of bean's own σ denominator. Side-effect-free, so it runs beside TX-4.
-      validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
-      // LF4: rc-2026w41's POOL proof-of-possession rule reads the key from the certificate bytes,
-      // which only this path holds. Inert before W41; stateless, so admission is the only check.
-      validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody());
-      // The min-fee and max-size rules bind in the mempool too — otherwise we admit a transaction
-      // the network will reject (and then never prune). applyTransaction omits them; enforce them
-      // here, sized over the block-transaction (3-element min-fee) form, BEFORE applyTransaction
-      // mutates the working UTxO (so a rejection leaves the mempool state untouched). Only when the
-      // raw bytes are present to compute that size (validation-only txs carry no fee context).
-      if (tx.rawBody() != null) {
-        long minFeeSize =
-            new ConwayBlockBody.BlockTransaction(
-                    tx.transaction(),
-                    tx.rawBody(),
-                    tx.witnessSet(),
-                    tx.rawWitnessSet(),
-                    tx.rawAuxiliaryData(),
-                    tx.valid())
-                .size();
-        // L-FEE: pass the witness set so the redeemers' execution units are priced into the
-        // minimum (txscriptfee). Without it the mempool admits an underpriced script transaction
-        // and diffuses it, and the producer packs it — the network charges the script fee.
-        validator.requireFeeAndSize(tx.transaction(), tx.witnessSet(), minFeeSize);
-      }
       validator.applyTransaction(tx.transaction(), tx.witnessSet());
       return Optional.empty();
     } catch (ValidationException rejected) {

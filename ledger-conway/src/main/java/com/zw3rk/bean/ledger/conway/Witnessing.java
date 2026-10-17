@@ -19,10 +19,12 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * The cryptographic core of the Conway UTXOW rule:
@@ -42,7 +44,140 @@ public final class Witnessing {
 
   private static final HexFormat HEX = HexFormat.of(); // reused on the witness-validation path
 
+  /**
+   * Exact {@code (vkey, txId, sig)} byte triple that passed Ed25519 verification prior to taking
+   * the mempool monitor (W3-S300-1.3).
+   */
+  private static final class VerifiedTriple {
+    private final byte[] vkey;
+    private final byte[] txId;
+    private final byte[] signature;
+    private final int hash;
+
+    VerifiedTriple(byte[] vkey, byte[] txId, byte[] signature) {
+      this.vkey = vkey;
+      this.txId = txId;
+      this.signature = signature;
+      int h = Arrays.hashCode(vkey);
+      h = 31 * h + Arrays.hashCode(txId);
+      this.hash = 31 * h + Arrays.hashCode(signature);
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof VerifiedTriple that
+          && Arrays.equals(vkey, that.vkey)
+          && Arrays.equals(txId, that.txId)
+          && Arrays.equals(signature, that.signature);
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+  }
+
+  /**
+   * Scoped memo of exact {@code (vkey, txId, sig)} byte triples verified before taking the mempool
+   * monitor. Inside the monitor, only exact matches in this memo skip Ed25519 verification; every
+   * non-matching or unverified witness is verified for real.
+   */
+  static final class Preverified {
+    private final Set<VerifiedTriple> verified;
+
+    Preverified(Set<VerifiedTriple> verified) {
+      this.verified = verified;
+    }
+
+    boolean isVerified(byte[] vkey, byte[] txId, byte[] signature) {
+      return verified.contains(new VerifiedTriple(vkey, txId, signature));
+    }
+  }
+
+  private static final ThreadLocal<Preverified> CURRENT_PREVERIFIED = new ThreadLocal<>();
+
+  /** Package-private test seam invoked whenever {@link Ed25519#verify} actually runs. */
+  private static volatile Runnable verifyObserverForTest;
+
   private Witnessing() {}
+
+  static void setVerifyObserverForTest(Runnable observer) {
+    verifyObserverForTest = observer;
+  }
+
+  static Preverified currentPreverifiedForTest() {
+    return CURRENT_PREVERIFIED.get();
+  }
+
+  private static boolean verifyEd25519(byte[] vkey, byte[] txId, byte[] signature) {
+    Runnable obs = verifyObserverForTest;
+    if (obs != null) {
+      obs.run();
+    }
+    return Ed25519.verify(vkey, txId, signature);
+  }
+
+  static boolean bootstrapSignatureValid(WitnessSet.BootstrapWitness.Valid witness, byte[] txId) {
+    if (witness.vkey().length != 32 || witness.signature().length != 64) {
+      return false;
+    }
+    Preverified pre = CURRENT_PREVERIFIED.get();
+    if (pre != null && pre.isVerified(witness.vkey(), txId, witness.signature())) {
+      return true;
+    }
+    return verifyEd25519(witness.vkey(), txId, witness.signature());
+  }
+
+  static Preverified preverify(byte[] txId, WitnessSet witnessSet, int maxWitnesses) {
+    return preverify(txId, witnessSet, maxWitnesses, false);
+  }
+
+  static Preverified preverify(
+      byte[] txId, WitnessSet witnessSet, int maxWitnesses, boolean bootstrapWitnessEnforce) {
+    List<WitnessSet.VkeyWitness> witnesses = witnessSet.vkeyWitnesses();
+    int vkeyLimit = Math.min(witnesses.size(), maxWitnesses);
+    List<WitnessSet.BootstrapWitness> bootWitnesses =
+        bootstrapWitnessEnforce ? witnessSet.bootstrapWitnesses() : List.of();
+    int bootLimit = Math.min(bootWitnesses.size(), maxWitnesses);
+    if (vkeyLimit == 0 && bootLimit == 0) {
+      return new Preverified(Set.of());
+    }
+    Set<VerifiedTriple> verified = new HashSet<>((vkeyLimit + bootLimit) * 2);
+    for (int i = 0; i < vkeyLimit; i++) {
+      WitnessSet.VkeyWitness witness = witnesses.get(i);
+      if (verifyEd25519(witness.vkey(), txId, witness.signature())) {
+        verified.add(new VerifiedTriple(witness.vkey(), txId, witness.signature()));
+      }
+    }
+    if (bootLimit > 0) {
+      for (int i = 0; i < bootLimit; i++) {
+        if (bootWitnesses.get(i) instanceof WitnessSet.BootstrapWitness.Valid valid
+            && valid.vkey().length == 32
+            && valid.signature().length == 64
+            && verifyEd25519(valid.vkey(), txId, valid.signature())) {
+          verified.add(new VerifiedTriple(valid.vkey(), txId, valid.signature()));
+        }
+      }
+    }
+    return new Preverified(verified);
+  }
+
+  static <T> T withPreverified(Preverified preverified, Supplier<T> action) {
+    if (preverified == null) {
+      return action.get();
+    }
+    Preverified previous = CURRENT_PREVERIFIED.get();
+    CURRENT_PREVERIFIED.set(preverified);
+    try {
+      return action.get();
+    } finally {
+      if (previous == null) {
+        CURRENT_PREVERIFIED.remove();
+      } else {
+        CURRENT_PREVERIFIED.set(previous);
+      }
+    }
+  }
 
   /**
    * True iff every vkey witness in {@code witnessSet} is a valid Ed25519 signature, by its vkey,
@@ -62,8 +197,12 @@ public final class Witnessing {
    * MultiEraWitnessIT}).
    */
   public static boolean vkeyWitnessesValid(byte[] txId, WitnessSet witnessSet) {
+    Preverified pre = CURRENT_PREVERIFIED.get();
     for (WitnessSet.VkeyWitness witness : witnessSet.vkeyWitnesses()) {
-      if (!Ed25519.verify(witness.vkey(), txId, witness.signature())) {
+      if (pre != null && pre.isVerified(witness.vkey(), txId, witness.signature())) {
+        continue;
+      }
+      if (!verifyEd25519(witness.vkey(), txId, witness.signature())) {
         return false;
       }
     }
@@ -77,9 +216,13 @@ public final class Witnessing {
    * surface the structured {@link ConwayApplyTxErr.InvalidWitnesses} reject reason (#102).
    */
   public static List<byte[]> invalidVkeys(byte[] txId, WitnessSet witnessSet) {
+    Preverified pre = CURRENT_PREVERIFIED.get();
     List<byte[]> bad = new ArrayList<>();
     for (WitnessSet.VkeyWitness witness : witnessSet.vkeyWitnesses()) {
-      if (!Ed25519.verify(witness.vkey(), txId, witness.signature())) {
+      if (pre != null && pre.isVerified(witness.vkey(), txId, witness.signature())) {
+        continue;
+      }
+      if (!verifyEd25519(witness.vkey(), txId, witness.signature())) {
         bad.add(witness.vkey());
       }
     }
