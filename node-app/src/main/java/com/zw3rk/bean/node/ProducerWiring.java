@@ -38,6 +38,7 @@ import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
@@ -478,6 +479,17 @@ final class ProducerWiring {
       long extraBodyBytes,
       RewardAccountView rewardAccounts,
       Mempool.ForgeValidationState parentState) {
+    return packForForgeRechecked(
+        snapshot, snapshot, limits, extraBodyBytes, rewardAccounts, parentState);
+  }
+
+  static BlockPacker.Packed<Mempool.Tx> packForForgeRechecked(
+      List<Mempool.Tx> heldSnapshot,
+      List<Mempool.Tx> snapshot,
+      BlockPacker.Limits limits,
+      long extraBodyBytes,
+      RewardAccountView rewardAccounts,
+      Mempool.ForgeValidationState parentState) {
     Runnable probe = forgePackProbe;
     forgePackProbe = null;
     if (probe != null) {
@@ -486,7 +498,7 @@ final class ProducerWiring {
     BlockPacker.Packed<Mempool.Tx> packed =
         packMempoolSnapshotForForge(snapshot, limits, extraBodyBytes);
     List<Mempool.Tx> forgeable =
-        Mempool.retainForgeable(snapshot, packed.selected(), rewardAccounts, parentState);
+        Mempool.retainForgeable(heldSnapshot, packed.selected(), rewardAccounts, parentState);
     if (forgeable.size() == packed.selected().size()) {
       return packed;
     }
@@ -521,10 +533,19 @@ final class ProducerWiring {
       List<Mempool.Tx> candidates, long slot, ForgeTelemetrySink sink) {
     List<Mempool.Tx> kept = new java.util.ArrayList<>(candidates.size());
     for (Mempool.Tx tx : candidates) {
-      Transaction.ValidityInterval interval = tx.transaction().validityInterval();
-      boolean tooEarly = interval.start().isPresent() && slot < interval.start().getAsLong();
-      boolean expired = interval.end().isPresent() && slot >= interval.end().getAsLong();
-      if (!tooEarly && !expired) {
+      Transaction.ValidityInterval violated = null;
+      boolean expired = false;
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        Transaction.ValidityInterval interval = level.conway().validityInterval();
+        boolean levelTooEarly = interval.start().isPresent() && slot < interval.start().getAsLong();
+        boolean levelExpired = interval.end().isPresent() && slot >= interval.end().getAsLong();
+        if (levelTooEarly || levelExpired) {
+          violated = interval;
+          expired = levelExpired;
+          break;
+        }
+      }
+      if (violated == null) {
         kept.add(tx);
         continue;
       }
@@ -532,8 +553,8 @@ final class ProducerWiring {
         String id = HexFormat.of().formatHex(tx.transaction().txId());
         String why =
             expired
-                ? "slot " + slot + " >= invalid_hereafter " + interval.end().getAsLong()
-                : "slot " + slot + " < invalid_before " + interval.start().getAsLong();
+                ? "slot " + slot + " >= invalid_hereafter " + violated.end().getAsLong()
+                : "slot " + slot + " < invalid_before " + violated.start().getAsLong();
         sink.submit(
             () ->
                 LOG.log(
@@ -576,9 +597,15 @@ final class ProducerWiring {
     java.util.Set<String> withheld = new java.util.HashSet<>();
     for (Mempool.Tx tx : held) {
       withheld.add(HexFormat.of().formatHex(tx.transaction().txId()));
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        withheld.add(HexFormat.of().formatHex(level.txId()));
+      }
     }
     for (Mempool.Tx tx : candidates) {
       withheld.remove(HexFormat.of().formatHex(tx.transaction().txId()));
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        withheld.remove(HexFormat.of().formatHex(level.txId()));
+      }
     }
     List<Mempool.Tx> kept = candidates;
     boolean changed = true;
@@ -586,13 +613,16 @@ final class ProducerWiring {
       changed = false;
       List<Mempool.Tx> next = new java.util.ArrayList<>(kept.size());
       for (Mempool.Tx tx : kept) {
-        String parent = withheldProducer(tx.transaction(), withheld);
+        String parent = withheldProducer(tx, withheld);
         if (parent == null) {
           next.add(tx);
           continue;
         }
         String id = HexFormat.of().formatHex(tx.transaction().txId());
         withheld.add(id);
+        for (TxLevelProjection.TxLevel level : tx.levels()) {
+          withheld.add(HexFormat.of().formatHex(level.txId()));
+        }
         changed = true;
         if (sink != null) {
           String parentId = parent;
@@ -616,10 +646,21 @@ final class ProducerWiring {
   }
 
   /**
-   * The mempool transaction id a forge-withheld parent has, if {@code tx} spends, references, or
-   * pledges as collateral an output of one. Collateral is in upstream's {@code allInputs}
-   * (cardano-ledger {@code a8202cd7f3}, {@code Babbage/Rules/Utxo.hs:388-390}).
+   * The mempool transaction id (top-level or sub-level) a forge-withheld parent has, if any level
+   * of {@code tx} spends, references, or pledges as collateral an output of one. Collateral is in
+   * upstream's {@code allInputs} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Babbage/Rules/Utxo.hs:388-390}).
    */
+  private static String withheldProducer(Mempool.Tx tx, java.util.Set<String> withheld) {
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      String producer = withheldProducer(level.conway(), withheld);
+      if (producer != null) {
+        return producer;
+      }
+    }
+    return withheldProducer(tx.transaction(), withheld);
+  }
+
   private static String withheldProducer(Transaction tx, java.util.Set<String> withheld) {
     for (Transaction.Input in : tx.readInputs()) {
       String producer = HexFormat.of().formatHex(in.txId());
@@ -1038,12 +1079,13 @@ final class ProducerWiring {
           return List.of(); // no ticked view to judge against: sign no transaction
         }
         forgeSnapshot = retainRejudged(forgeSnapshot, rejudged, slot, ticked.major(), sink);
+        forgeSnapshot = withholdDescendantsOfWithheld(heldSnapshot, forgeSnapshot, slot, sink);
         parentState = parentState.under(ticked.params(), ticked.major());
         major = ticked.major();
       }
       List<Mempool.Tx> bodyCandidates =
           retainWithinRefScriptBudget(forgeSnapshot, major, parentState, slot, sink);
-      bodyCandidates = withholdDescendantsOfWithheld(forgeSnapshot, bodyCandidates, slot, sink);
+      bodyCandidates = withholdDescendantsOfWithheld(heldSnapshot, bodyCandidates, slot, sink);
       // The budget walk is long enough for a pparams rebuild to arm. The snapshot above was copied
       // under the previous epoch; packing it would sign a stale body (WS23).
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
@@ -1053,6 +1095,7 @@ final class ProducerWiring {
       }
       BlockPacker.Packed<Mempool.Tx> packed =
           packForForgeRechecked(
+              heldSnapshot,
               bodyCandidates,
               liveLimits.get(),
               extraBodyBytesForForge(major, leiosCertSource, slot),

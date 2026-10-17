@@ -105,6 +105,7 @@ final class ForgeRetention {
     // established that it resolves.
     Set<String> mempoolIds = new java.util.HashSet<>();
     for (Tx tx : heldSnapshot) {
+      mempoolIds.add(HEX.formatHex(tx.transaction().txId()));
       for (TxLevelProjection.TxLevel level : tx.levels()) {
         mempoolIds.add(HEX.formatHex(level.txId()));
       }
@@ -134,6 +135,10 @@ final class ForgeRetention {
       parentStateValidator.setProtocolMajor(parentState.protocolMajor());
       parentStateValidator.setWithdrawalPrototype(activeGeneration);
       parentStateValidator.setPoolVrfKeyHashSource(parentState.poolVrfKeyHashSource()); // WS47
+      if (parentState.forgeEpoch() >= 0) {
+        long forgeEpoch = parentState.forgeEpoch();
+        parentStateValidator.setEpochOfSlot(ignored -> forgeEpoch);
+      }
       CertStateSource certStateSource = parentState.certState();
       List<Transaction> packedTransactions = Mempool.transactions(List.of(), packed);
       // The source answers only for what it is asked about. A voting DRep is named by no
@@ -315,6 +320,11 @@ final class ForgeRetention {
             try {
               parentStateValidator.recheckTreasuryValue(levelTx);
               parentStateValidator.recheckWithdrawalsDelegated(levelTx);
+              if (parentState.forgeEpoch() >= 0) {
+                // epochOfSlot above is the constant (ignored -> forgeEpoch); pass forgeEpoch (>= 0)
+                // so requirePoolRetirementEpoch's non-negative guard resolves to forgeEpoch.
+                parentStateValidator.requirePoolRetirementEpoch(levelTx, parentState.forgeEpoch());
+              }
             } catch (ValidationException stale) {
               LOG.log(
                   System.Logger.Level.WARNING,
@@ -322,7 +332,7 @@ final class ForgeRetention {
                       + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
                       + " before signing: "
                       + stale.getMessage()
-                      + " (treasury or DRep delegation)");
+                      + " (treasury, DRep delegation, or pool retirement epoch)");
               continue txLoop;
             }
             if (levels.size() > 1) {
@@ -440,6 +450,7 @@ final class ForgeRetention {
         }
         keptIds.add(HEX.formatHex(level.txId()));
       }
+      keptIds.add(HEX.formatHex(tx.transaction().txId()));
       kept.add(tx);
     }
     return kept;
@@ -493,16 +504,30 @@ final class ForgeRetention {
         return producer;
       }
     }
+    Set<String> producedSoFar = new java.util.HashSet<>();
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      Transaction.Collateral collateral = level.conway().collateral();
+      if (collateral != null) {
+        for (Transaction.Input in : collateral.inputs()) {
+          String producer = HEX.formatHex(in.txId());
+          if (!producedSoFar.contains(producer)
+              && mempoolIds.contains(producer)
+              && !keptIds.contains(producer)) {
+            return producer;
+          }
+        }
+      }
+      producedSoFar.add(HEX.formatHex(level.txId()));
+    }
     Transaction.Collateral collateral = tx.transaction().collateral();
-    return collateral == null ? null : missing(collateral.inputs(), mempoolIds, keptIds);
-  }
-
-  private static String missing(
-      List<Transaction.Input> inputs, Set<String> mempoolIds, Set<String> keptIds) {
-    for (Transaction.Input in : inputs) {
-      String producer = HEX.formatHex(in.txId());
-      if (mempoolIds.contains(producer) && !keptIds.contains(producer)) {
-        return producer;
+    if (collateral != null) {
+      for (Transaction.Input in : collateral.inputs()) {
+        String producer = HEX.formatHex(in.txId());
+        if (!producedSoFar.contains(producer)
+            && mempoolIds.contains(producer)
+            && !keptIds.contains(producer)) {
+          return producer;
+        }
       }
     }
     return null;
