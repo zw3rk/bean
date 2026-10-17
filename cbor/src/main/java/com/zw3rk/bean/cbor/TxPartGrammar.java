@@ -923,7 +923,7 @@ public final class TxPartGrammar {
       }
       long tag = r.readUInt();
       int size;
-      switch ((int) Math.min(tag, 7)) {
+      switch ((tag < 0 || tag > 6) ? 7 : (int) tag) {
         case 0 -> { // [0, gov_action_id / null, update, policy_hash / null]
           nullable(this::govActionId);
           typedParameterUpdate();
