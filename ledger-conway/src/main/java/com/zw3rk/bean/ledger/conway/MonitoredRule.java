@@ -102,7 +102,17 @@ public enum MonitoredRule {
    * Dijkstra body ({@code Dijkstra/BlockBody/Internal.hs:118-119}). Judged at the fetch boundary,
    * once per received block, by {@code BlockValidator.judgeBlockBodySize}; not by the ledger.
    */
-  BLOCK_BODY_SIZE("cardano.bean.blockBodySize.blockEnforce");
+  BLOCK_BODY_SIZE("cardano.bean.blockBodySize.blockEnforce"),
+
+  /**
+   * Z-BLOCKEXU, {@code TooManyExUnits}: {@code Cardano.Ledger.Alonzo.Rules.Bbody.validateExUnits}
+   * ({@code Alonzo/Rules/Bbody.hs:158-176, 221}, re-used in Conway and Dijkstra {@code
+   * Bbody.hs:370}) enforces {@code pointWiseExUnits (<=) totalExUnits maxBlockExUnits} across all
+   * top-level transactions in a block body ({@code txSeqBlockBodyL}). Count-only by default on the
+   * block path unless {@code -Dcardano.bean.blockExUnits.blockEnforce=true} or {@code
+   * cardano.bean.ratify.enact} is active (IF-BLOCKEXU-2, W4-S302-3).
+   */
+  BLOCK_EX_UNITS("cardano.bean.blockExUnits.blockEnforce");
 
   /**
    * WS65 (2026-10-01, owner decision): the rules flipped to enforcing-by-default on the block path.
@@ -134,6 +144,17 @@ public enum MonitoredRule {
    */
   public boolean enforcementConfigured() {
     String value = System.getProperty(property);
-    return value == null ? DEFAULT_ENFORCED.contains(this) : Boolean.parseBoolean(value);
+    if (value != null) {
+      return Boolean.parseBoolean(value);
+    }
+    if (this == BLOCK_EX_UNITS) {
+      return Boolean.parseBoolean(System.getProperty("cardano.bean.ratify.enact", "false"));
+    }
+    return DEFAULT_ENFORCED.contains(this);
+  }
+
+  /** Alias for {@link #enforcementConfigured()}. */
+  public boolean isEnforced() {
+    return enforcementConfigured();
   }
 }

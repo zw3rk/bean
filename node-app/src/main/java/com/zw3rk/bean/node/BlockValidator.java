@@ -40,7 +40,6 @@ import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
-import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
 import com.zw3rk.bean.ledger.conway.ScriptPurposePlan;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
@@ -55,7 +54,6 @@ import com.zw3rk.bean.ledger.conway.Witnessing;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
-import com.zw3rk.bean.ledger.dijkstra.SubTransaction;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -1563,6 +1561,11 @@ public final class BlockValidator {
    */
   List<String> divergencesOver(
       Map<Transaction.Input, UtxoEntry> view, long slot, ConwayBlockBody body) {
+    return divergencesOver(view, slot, body, false);
+  }
+
+  List<String> divergencesOver(
+      Map<Transaction.Input, UtxoEntry> view, long slot, ConwayBlockBody body, boolean closure) {
     // A leg of one block: exactly the state the live follower judges a single block against.
     Leg leg = openLeg(view, slot, List.of(body));
     if (leg.unjudgeable() != null) {
@@ -1571,7 +1574,7 @@ public final class BlockValidator {
       return List.of("block: NOT JUDGED: " + leg.unjudgeable());
     }
     try {
-      return divergencesInAccountsPass(leg.validator(), leg.hierarchies(), body, slot);
+      return divergencesInAccountsPass(leg.validator(), leg.hierarchies(), body, slot, closure);
     } finally {
       closeLeg(leg.validator());
     }
@@ -1608,6 +1611,7 @@ public final class BlockValidator {
    */
   private Leg openLeg(
       Map<Transaction.Input, UtxoEntry> view, long firstSlot, List<ConwayBlockBody> bodies) {
+    lastMonitoredEnforcedCause = null;
     // GOV DisallowedVoters: snapshot the live governance state once for the leg (immutable; the
     // tracker only advances after the block is persisted, so this is the parent state the leg's
     // votes reference). A vote on an action not tabled here is deferred (resolver returns empty);
@@ -1629,14 +1633,20 @@ public final class BlockValidator {
     LeiosPrototype generation = judgedGeneration();
     boolean hierarchies = BlockHierarchyJudge.anyHierarchy(bodies, levels);
     List<Transaction> transactions = new ArrayList<>();
+    List<Transaction> certJudgedTransactions = new ArrayList<>();
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-        transactions.addAll(BlockHierarchyJudge.judgedTransactions(bt, levels, generation));
+        List<Transaction> btTxs = BlockHierarchyJudge.judgedTransactions(bt, levels, generation);
+        transactions.addAll(btTxs);
+        if (!BlockHierarchyJudge.isFoldedOnly(bt, levels)) {
+          certJudgedTransactions.addAll(btTxs);
+        }
       }
     }
     // FS-J2: null unless the leg starts in an epoch the state behind the wired views has not
     // entered. Then the views below are the state AFTER the transition into that epoch.
-    BoundaryViews boundary = boundaryViews(firstSlot, bodies, transactions, rules, gov, levels);
+    BoundaryViews boundary =
+        boundaryViews(firstSlot, bodies, transactions, certJudgedTransactions, rules, gov, levels);
     if (boundary != null && boundary.unjudgeable != null) {
       return new Leg(null, 0, boundary.unjudgeable, null);
     }
@@ -1701,7 +1711,7 @@ public final class BlockValidator {
       legCertState =
           validationCertStateSource.snapshot(
               CertStateSource.credentialsFor(transactions),
-              CertStateSource.poolIdsFor(transactions));
+              CertStateSource.poolIdsFor(certJudgedTransactions));
       validator.setCertState(legCertState);
     }
     // #204 — see setRewardAccounts
@@ -1856,6 +1866,7 @@ public final class BlockValidator {
       long firstSlot,
       List<ConwayBlockBody> bodies,
       List<Transaction> transactions,
+      List<Transaction> certJudgedTransactions,
       Rules rules,
       GovState gov,
       TxLevelProjection levels) {
@@ -1883,6 +1894,7 @@ public final class BlockValidator {
     LeiosPrototype generation = judgedGeneration();
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+        boolean foldedOnly = BlockHierarchyJudge.isFoldedOnly(bt, levels);
         for (Transaction tx : BlockHierarchyJudge.judgedTransactions(bt, levels, generation)) {
           boolean keyWithdrawal = false;
           for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
@@ -1905,12 +1917,14 @@ public final class BlockValidator {
               withdrawing.add(c);
             }
           }
-          for (Cert cert : tx.certificates().certs()) {
-            if (cert instanceof Cert.PoolRegister registration) {
-              vrfQueries.add(
-                  new TickedLedgerView.VrfQuery(
-                      HEX.formatHex(registration.vrfKeyHash()),
-                      HEX.formatHex(registration.poolId())));
+          if (!foldedOnly) {
+            for (Cert cert : tx.certificates().certs()) {
+              if (cert instanceof Cert.PoolRegister registration) {
+                vrfQueries.add(
+                    new TickedLedgerView.VrfQuery(
+                        HEX.formatHex(registration.vrfKeyHash()),
+                        HEX.formatHex(registration.poolId())));
+              }
             }
           }
           if (bt.valid()) {
@@ -1922,7 +1936,7 @@ public final class BlockValidator {
       }
     }
     Set<Credential> certCredentials = CertStateSource.credentialsFor(transactions);
-    Set<String> poolIds = CertStateSource.poolIdsFor(transactions);
+    Set<String> poolIds = CertStateSource.poolIdsFor(certJudgedTransactions);
 
     BoundaryViews b = new BoundaryViews();
     List<String> notJudged = new ArrayList<>();
@@ -2292,7 +2306,7 @@ public final class BlockValidator {
     try {
       for (BranchBlock b : branch) {
         for (String d :
-            divergencesInAccountsPass(validator, leg.hierarchies(), b.body(), b.slot())) {
+            divergencesInAccountsPass(validator, leg.hierarchies(), b.body(), b.slot(), false)) {
           all.add(where(b) + ": " + d);
         }
       }
@@ -2513,6 +2527,7 @@ public final class BlockValidator {
         }
         for (LegStep step : stepsOf(branch, closures, i)) {
           BranchBlock s = step.shown();
+          boolean closure = step.fold() != null;
           int redeemers = timing != null ? redeemerCount(s.body()) : 0;
           long phase2Start = timing != null ? System.nanoTime() : 0L;
           for (String d : phase2DivergencesOver(threaded, s.slot(), s.body())) {
@@ -2522,7 +2537,7 @@ public final class BlockValidator {
           long phase1Start = timing != null ? System.nanoTime() : 0L;
           if (step.alone()) {
             // X20: a leg of its own, in the epoch of its announce slot (see above).
-            for (String d : divergencesOver(threaded, s.slot(), s.body())) {
+            for (String d : divergencesOver(threaded, s.slot(), s.body(), closure)) {
               phase1.add(where(s) + ": " + d);
             }
           } else {
@@ -2541,7 +2556,8 @@ public final class BlockValidator {
               abstained = leg.abstained();
               hierarchies = leg.hierarchies();
             }
-            for (String d : divergencesInAccountsPass(validator, hierarchies, s.body(), s.slot())) {
+            for (String d :
+                divergencesInAccountsPass(validator, hierarchies, s.body(), s.slot(), closure)) {
               phase1.add(where(s) + ": " + d);
             }
           }
@@ -2702,7 +2718,11 @@ public final class BlockValidator {
    *     leg carries none
    */
   private List<String> divergencesInAccountsPass(
-      LedgerValidator validator, BlockHierarchyJudge hierarchies, ConwayBlockBody body, long slot) {
+      LedgerValidator validator,
+      BlockHierarchyJudge hierarchies,
+      ConwayBlockBody body,
+      long slot,
+      boolean closure) {
     validator.beginBlock();
     // T2: verify every transaction's vkey witnesses in ONE parallel batch up front. Witness
     // verification is pure (a signature over the txid), independent of the sequential UTxO
@@ -2721,16 +2741,34 @@ public final class BlockValidator {
     }
     validator.setVkeyWitnessesPreVerified(Witnessing.allVkeyWitnessesValid(witnessBatch));
     List<String> out = new ArrayList<>();
-    // ISVALID-GAPS item 4: the BBODY reference-script cap, over the parent UTxO the validator
-    // still holds (no transaction applied yet). Monitor-only unless its rule is enforced.
-    try {
-      validator.checkBlockRefScriptSize(body.transactions());
-    } catch (ValidationException rejected) {
-      out.add("block: " + rejected.getMessage());
-    }
-    String blockExUnits = checkBlockExUnits(rulesForSlot(slot).params(), body, judgedGeneration());
-    if (blockExUnits != null) {
-      out.add(blockExUnits);
+    if (!closure) {
+      // ISVALID-GAPS item 4: the BBODY reference-script cap, over the parent UTxO the validator
+      // still holds (no transaction applied yet). Monitor-only unless its rule is enforced.
+      try {
+        validator.checkBlockRefScriptSize(body.transactions());
+      } catch (ValidationException rejected) {
+        out.add("block: " + rejected.getMessage());
+      }
+      String blockExUnits =
+          checkBlockExUnits(rulesForSlot(slot).params(), body, judgedGeneration());
+      recordMonitored(
+          MonitoredRule.BLOCK_EX_UNITS,
+          1,
+          blockExUnits == null ? 0 : 1,
+          blockExUnits == null ? List.of() : List.of(blockExUnits));
+      if (blockExUnits != null) {
+        boolean enforceBlockExUnits =
+            System.getProperty(MonitoredRule.BLOCK_EX_UNITS.property()) != null
+                ? MonitoredRule.BLOCK_EX_UNITS.enforcementConfigured()
+                : (this.enforce
+                    && (this.ratifyEnact || Boolean.getBoolean("cardano.bean.ratify.enact")));
+        if (enforceBlockExUnits) {
+          out.add(blockExUnits);
+          lastMonitoredEnforcedCause = MonitoredRule.BLOCK_EX_UNITS.name();
+          validator.endBlock();
+          return out;
+        }
+      }
     }
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (hierarchies != null && hierarchies.claims(bt)) {
@@ -2865,22 +2903,25 @@ public final class BlockValidator {
       if (bt.witnessSet().hasPlutus() && !txExceeded && !blockExUnitsExceeded) {
         String id = HEX.formatHex(bt.tx().txId());
         try {
-          if (!hasMissingInput(bt.tx(), working)) {
-            ScriptPurposePlan.Plan plan =
-                ScriptPurposePlan.enforce(
-                    bt.tx(), bt.witnessSet(), working, this.scriptPlanEnforce, rules.major());
-            if (plan != null) {
-              requirePlannedScriptsCollectable(bt.tx(), plan, rules.params(), slotTime);
-            }
-          }
+          ScriptPurposePlan.Plan plan =
+              hasMissingInput(bt.tx(), working)
+                  ? null
+                  : ScriptPurposePlan.enforce(
+                      bt.tx(),
+                      bt.witnessSet(),
+                      working,
+                      this.enforce && this.scriptPlanEnforce,
+                      rules.major(),
+                      Set.of(),
+                      guardsRead(bt));
           // BEAN-AR-20260818-26: cost under the ENACTED protocol major, exactly as the enforcing
           // path above does. The five-argument overload keys to Phase2Validator's compiled-in PV11
           // constant, so on a pre-PV11 network this monitor costed V1/V2 scripts under the wrong
           // cost-model variant and reported divergences bean's own follow path would not produce.
           Phase2Validator.Result r =
               Phase2Validator.evaluateScripts(
-                  bt.tx(), bt.witnessSet(), rules.params(), working, slotTime, rules.major());
-          if (this.scriptPlanEnforce && hasContextError(r.errors())) {
+                  bt.tx(), bt.witnessSet(), rules.params(), working, slotTime, rules.major(), plan);
+          if (!r.planValid()) {
             out.add(
                 id
                     + ": bean CollectErrors (phase 1, whatever is_valid="
@@ -2923,12 +2964,6 @@ public final class BlockValidator {
               new Transaction.Input(bt.tx().txId(), bt.tx().outputs().size()),
               LedgerValidator.entryOf(bt.tx().collateral().returnOutput()));
         }
-      }
-    }
-    if (blockExUnitsExceeded) {
-      String blockExUnitsDiv = checkBlockExUnits(rules.params(), body, generation);
-      if (blockExUnitsDiv != null) {
-        out.add(blockExUnitsDiv);
       }
     }
     return out;
@@ -3110,13 +3145,7 @@ public final class BlockValidator {
     }
     try {
       DijkstraTx.DecodedTransaction decoded = BlockHierarchyJudge.decode(bt, generation);
-      List<WitnessSet.Redeemer> all = new ArrayList<>();
-      all.addAll(
-          witnessSetOf(decoded.witnessSet(), decoded.rawWitnessSet(), generation).redeemers());
-      for (SubTransaction sub : decoded.body().subTransactionsDecoded().orElse(List.of())) {
-        all.addAll(witnessSetOf(sub.witnessSet(), sub.rawWitnessSet(), generation).redeemers());
-      }
-      return all;
+      return witnessSetOf(decoded.witnessSet(), decoded.rawWitnessSet(), generation).redeemers();
     } catch (RuntimeException undecodable) {
       return List.of();
     }
@@ -3132,58 +3161,6 @@ public final class BlockValidator {
     }
     return ConwayTx.decodeWitnessSet(
         rawWitnessSet, TxEnvelope.DIJKSTRA_DECODER_VERSION, generation);
-  }
-
-  private static void requirePlannedScriptsCollectable(
-      Transaction tx, ScriptPurposePlan.Plan plan, ProtocolParams pparams, SlotTime slotTime) {
-    if (pparams != null && !pparams.costModels().isEmpty()) {
-      List<WitnessSet.PlutusScript.Language> missing = new ArrayList<>();
-      for (ScriptPurposePlan.Purpose purpose : plan.plutusPurposes()) {
-        WitnessSet.PlutusScript.Language language = purpose.provider().plutus().language();
-        if (!Phase2Validator.hasCostModel(language, pparams) && !missing.contains(language)) {
-          missing.add(language);
-        }
-      }
-      if (!missing.isEmpty()) {
-        throw new ValidationException(
-            "CollectErrors [NoCostModel] no deployed cost model for Plutus language(s) " + missing);
-      }
-    }
-    for (ScriptPurposePlan.Purpose purpose : plan.plutusPurposes()) {
-      WitnessSet.PlutusScript.Language language = purpose.provider().plutus().language();
-      try {
-        if (language == WitnessSet.PlutusScript.Language.V1
-            || language == WitnessSet.PlutusScript.Language.V2) {
-          ScriptContextBuilder.guardConwayFeaturesForPlutusV1V2(tx);
-        }
-        ScriptContextBuilder.guardValidityIntervalHorizon(tx.validityInterval(), slotTime);
-      } catch (ScriptContextBuilder.ContextError e) {
-        throw new ValidationException(
-            "CollectErrors [BadTranslation ("
-                + e.getMessage()
-                + ")] for the Plutus"
-                + language
-                + " script of "
-                + purpose.tag()
-                + " "
-                + purpose.index());
-      }
-    }
-  }
-
-  private static boolean hasContextError(List<String> errors) {
-    if (errors == null || errors.isEmpty()) {
-      return false;
-    }
-    for (String err : errors) {
-      for (ScriptContextBuilder.ContextError.Reason reason :
-          ScriptContextBuilder.ContextError.Reason.values()) {
-        if (err.contains(reason.upstreamName() + ":")) {
-          return true;
-        }
-      }
-    }
-    return false;
   }
 
   private static boolean hasMissingInput(
@@ -3507,7 +3484,7 @@ public final class BlockValidator {
               + " "
               + context
               + " switch="
-              + (property.isPresent() ? "-D" + property.get() + "=true, or the general " : "")
+              + (property.isPresent() ? "-D" + property.get() + "=false, or the general " : "")
               + GENERAL_KILL_SWITCH
               + ": "
               + String.join("; ", enforceable));
@@ -3584,7 +3561,9 @@ public final class BlockValidator {
     // discarded (see LedgerValidator#lastEnforcedCause). Overwritten on every divergencesOver call,
     // i.e. once per check(); check() reads it only on the path where it is about to reject, so a
     // rule enforced-but-not-ultimately-rejecting (general enforce off) is simply never read.
-    lastMonitoredEnforcedCause = validator.lastEnforcedBlockRejectionCause().orElse(null);
+    validator
+        .lastEnforcedBlockRejectionCause()
+        .ifPresent(cause -> lastMonitoredEnforcedCause = cause);
     for (MonitoredRule rule : MonitoredRule.values()) {
       recordMonitored(
           rule,

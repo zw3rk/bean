@@ -109,7 +109,7 @@ public final class Phase2Validator {
    * Evaluate from an already-validated authoritative purpose plan when enforcement is enabled. A
    * null plan preserves the legacy monitor path while the owner gate remains off.
    */
-  static Result evaluateScripts(
+  public static Result evaluateScripts(
       Transaction tx,
       WitnessSet witnessSet,
       ProtocolParams pparams,
@@ -224,6 +224,19 @@ public final class Phase2Validator {
         // when bean holds no cost models at all does the default variant-E model stand in. The
         // cost model → execution budget is consensus-critical, so a script must be costed with
         // exactly the model the deployed protocol version dictates (A4).
+        if (plan == null && costModelsKnown(pparams) && !hasCostModel(script.language(), pparams)) {
+          errors.add(
+              "redeemer "
+                  + i
+                  + " ("
+                  + script.language()
+                  + " "
+                  + redeemer.tag()
+                  + "): NoCostModel: no deployed cost model for Plutus"
+                  + script.language());
+          failed.set(i);
+          return Result.planInvalid(errors, failed);
+        }
         CostModel cost = costModelFor(script.language(), pparams, declared, plutusMajor);
         CekMachine.EvalResult result =
             CekMachine.evaluateWithinBudget(
