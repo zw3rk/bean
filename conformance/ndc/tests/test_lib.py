@@ -402,6 +402,21 @@ class Lib(unittest.TestCase):
         self.assertEqual("uplc-turbo.current-thread.json", self.sidecar("uplc-turbo.current-thread")["report"])
         self.assertIn("not from the same run", p.stdout)
 
+    def test_a_failed_rerun_leaves_no_sidecar_of_the_scenario_not_even_a_sibling_basis(self):
+        sid = "uplc-turbo.as-shipped"
+        sibs = "uplc-turbo.current-thread.json=%s" % GENERATED
+        self.assertEqual(0, self.collect(run_id=sid, STUB_ID=sid, STUB_GENERATED=GENERATED,
+                                         STUB_SIBLINGS=sibs).returncode)
+        # a different scenario whose id merely starts with the same letters, and a non-sidecar file
+        decoys = ["uplc-turbo-extra.provenance.json", "uplc-turbo.probe.json"]
+        for d in decoys:
+            touch(os.path.join(self.details, d), text="{}\n")
+        self.assertEqual(["uplc-turbo.as-shipped.provenance.json", "uplc-turbo.current-thread.provenance.json"],
+                         sorted(f for f in os.listdir(self.details) if f not in decoys))
+        p = self.collect(run_id=sid, STUB_ID=sid, STUB_MODE="fail")
+        self.assertNotEqual(0, p.returncode)
+        self.assertEqual(sorted(decoys), sorted(os.listdir(self.details)))
+
     # -- the provenance check --------------------------------------------------------------------
 
     def test_check_accepts_a_clean_report_at_head_and_refuses_otherwise(self):

@@ -163,7 +163,11 @@ matched or tuned (owner question Q6 covers anything beyond measuring).
 (`cpu_us` <= 1.5 x budget) and fails only after the site adds `flat_us` (the site's cpu check is
 `cpu_us + flat_us`); `flat_us` is a median 0.516 of the script's budget in microseconds (0.159 over
 all 10,000), at 14.8 ns per flat byte (13.0 over all); sizes 7,071-7,596 flat bytes, budgets
-195-236 M cpu units (the largest-size and smallest-budget corner). No profile below
+195-236 M cpu units (the largest-size and smallest-budget corner). By the site rule their
+`(cpu_us + flat_us) / budget_us` runs from 1.501 to a maximum of 1.605. (The highest cpu ratio in
+the whole current-thread report, 1.77 on 7E6CFCB363A1, is not one of the 63: that row passes cpu only
+because the site accepts an elapsed time within 100 us of the budget, and it is one of the 4 memory
+fails.) No profile below
 function level was taken, so no line inside the decoder is named. As arithmetic on the rows, not a
 measurement: with `flat_us` 20% lower on every row the site rule gives 9,996 (all 63 cpu fails
 pass; only the 4 memory fails remain).
@@ -249,12 +253,27 @@ prefix. It reads the evaluator and changes nothing. Two measurements:
 
 ## Reproduce
 
+`lib.sh` refuses an `NDC_SKIP_GRADLE=1` collection whose report is older than ANY file under
+`conformance/ndc` (and the module sources and build files). The committed tree satisfies that only if
+the Gradle run happens after the last checkout or edit of those files, so the order below matters:
+check out (or finish editing) first, then run Gradle, then collect. A checkout, `git pull`, or edit of
+this directory after the run makes `turbo.sh` stop with "report predates the source"; rerun the task.
+The build host must have the same commit as the collecting worktree (the sidecar records the local
+HEAD at collection as `inferred-at-collection`).
+
 ```
+# 1. the tree is final (committed, clean); then run on the build host
 remote-gradle.sh aarch64-darwin-1 <worktree> 5400 --cache ndc/pragma --cache ndc/turbo/subset -- :plutus-uplc:ndcTurboReport
+# 2. the wrapper copies back plutus-uplc/build/reports/ndc and the JUnit results; the diagnostics
+#    (build/reports/ndc-details) it does not, so rsync them
 rsync -a aarch64-darwin-1.lan:bean-ndc/<worktree>/plutus-uplc/build/reports/ndc-details/ plutus-uplc/build/reports/ndc-details/
+# 3. collect: writes build/reports/ndc/uplc-turbo.{as-shipped,current-thread}.json and build/reports/ndc-details/ (diagnostics
+#    and one provenance sidecar per basis)
 NDC_SKIP_GRADLE=1 conformance/ndc/turbo.sh build/reports/ndc
 conformance/ndc/turbo_score.py build/reports/ndc/uplc-turbo.as-shipped.json
 conformance/ndc/turbo_score.py build/reports/ndc/uplc-turbo.current-thread.json
+# 4. optional: the allocation / rebuild probe (writes ndc-details/uplc-turbo.probe.json; a later
+#    turbo.sh run keeps it)
 remote-gradle.sh aarch64-darwin-1 <worktree> 1500 --cache ndc/pragma --cache ndc/turbo/subset -- \
   :plutus-uplc:ndcTurboprobeReport -Dndc.turbo.probeEvals=40000 \
   -Dndc.turbo.probeIds=7E6CFCB363A1,8EE9E38AB9A4,8FD441FEB090,A3FC711C2231

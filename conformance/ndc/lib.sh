@@ -38,7 +38,12 @@ ndc_run_report() {
   local details=${NDC_DETAILS_DIR:-$(dirname "$out")/ndc-details}
   local start="" host="${NDC_BUILD_HOST:-}" binding=observed
   if [ "${NDC_SKIP_GRADLE:-0}" != 1 ]; then
-    rm -f "$report" "$details/$id.provenance.json"
+    # Every sidecar of the scenario goes, not just this report's: a rerun that fails after the report
+    # was copied could otherwise leave an old sibling sidecar (uplc-turbo.current-thread.provenance.json)
+    # next to a new report. Exactly <base>.provenance.json and <base>.<basis>.provenance.json, so a
+    # scenario whose id merely starts with this base (fake-scenario-2) keeps its sidecar.
+    rm -f "$report" "$details/$id.provenance.json" "$details/${id%%.*}.provenance.json" \
+      "$details/${id%%.*}".*.provenance.json
     # The tree as it is when the run starts: a tree dirty now but clean at collection is still dirty.
     start=$(python3 -I "$ndc_dir/provenance.py" snapshot --repo "$ndc_repo") \
       || ndc_die "$id: cannot snapshot the repository state"

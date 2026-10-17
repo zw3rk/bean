@@ -78,12 +78,17 @@ if [ "${NDC_SKIP_GRADLE:-0}" != 1 ]; then
   extract_subset
 fi
 [ -s "$subset/ids.tsv" ] || ndc_die "uplc-turbo: no subset at $subset; run \`conformance/ndc/turbo.sh --extract-only\`"
-# ndc_run_report copies one report (it also checks the JUnit evidence); the second basis and the
-# diagnostics are copied here. Both bases come from the same test run, so they share generated_at.
+# ndc_run_report copies one report (it also checks the JUnit evidence) and writes the provenance
+# sidecars of BOTH bases into OUT_DIR/../ndc-details (lib.sh treats uplc-turbo.current-thread.json beside
+# uplc-turbo.as-shipped.json as a same-run sibling); the second basis and the diagnostics are copied
+# here. Both bases come from the same test run, so they share generated_at.
 built=$ndc_repo/plutus-uplc/build/reports/ndc
 built_details=$ndc_repo/plutus-uplc/build/reports/ndc-details
 details=$out/../ndc-details
-[ "${NDC_SKIP_GRADLE:-0}" = 1 ] || rm -f "$built"/uplc-turbo*.json "$built_details"/uplc-turbo*.json
+# Before a real run only this run's own outputs are removed: the two reports and the diagnostics. Other
+# files under ndc-details (for example uplc-turbo.probe.json, written by the turbo probe, and the
+# provenance sidecars lib.sh manages itself) are not this run's to delete.
+[ "${NDC_SKIP_GRADLE:-0}" = 1 ] || rm -f "$built"/uplc-turbo*.json "$built_details/uplc-turbo.diagnostics.json"
 ndc_run_report plutus-uplc ndcTurboReport uplc-turbo.as-shipped "$out" "${NDC_TURBO_TIMEOUT:-14400}"
 [ -s "$built/uplc-turbo.current-thread.json" ] || ndc_die "uplc-turbo: no uplc-turbo.current-thread.json at $built"
 cp "$built/uplc-turbo.current-thread.json" "$out/uplc-turbo.current-thread.json"
