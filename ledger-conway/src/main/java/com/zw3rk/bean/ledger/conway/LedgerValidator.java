@@ -1642,7 +1642,7 @@ public final class LedgerValidator implements AdmissionRules {
     requireScriptIntegrity(blockTx, scriptPlan);
     // M5: evaluate Plutus phase-2 scripts. Deferred-authorized for now — all scripts
     // pass until full ScriptContext construction and per-redeemer evaluation is wired.
-    Phase2Validator.Result phase2 = evaluatePhase2(tx, blockTx.witnessSet(), scriptPlan);
+    Phase2Validator.Result phase2 = evaluatePhase2(tx, blockTx.witnessSet(), scriptPlan, slot);
     // B11 (LED-5): for a FOLLOWED block the chain's is_valid flag is authoritative; live phase-2 is
     // MONITOR-ONLY (§M5). Record a disagreement between bean's phase-2 verdict and the chain flag
     // as
@@ -1958,6 +1958,60 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * System property enabling phase-1 enforcement of per-slot derived {@link ForecastHorizon} bounds
+   * during block application when no explicit horizon has been set on the validator or {@link
+   * SlotTime}. When {@code false} (the default), past-horizon bounds on the auto-derived horizon
+   * are counted in {@link #pastHorizonMonitoredCount()} and logged at {@code WARNING} without
+   * rejecting the block.
+   */
+  public static final String PAST_HORIZON_BLOCK_ENFORCE_PROP =
+      "cardano.bean.pastHorizon.blockEnforce";
+
+  private static final java.util.concurrent.atomic.AtomicLong PAST_HORIZON_MONITORED_COUNT =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** Count of block transactions whose validity interval exceeded the auto-derived horizon. */
+  public static long pastHorizonMonitoredCount() {
+    return PAST_HORIZON_MONITORED_COUNT.get();
+  }
+
+  /** Reset {@link #pastHorizonMonitoredCount()} for deterministic test assertions. */
+  public static void resetPastHorizonMonitoredCountForTest() {
+    PAST_HORIZON_MONITORED_COUNT.set(0L);
+  }
+
+  /**
+   * Wire an explicit {@link ForecastHorizon} for phase-2 validity-interval slot→POSIX translation
+   * ({@code TimeTranslationPastHorizon}). When set and {@link #slotTime} is non-null, overrides any
+   * horizon already carried by {@code slotTime}.
+   */
+  public void setForecastHorizon(ForecastHorizon forecastHorizon) {
+    this.forecastHorizon = forecastHorizon;
+  }
+
+  /** The explicit {@link ForecastHorizon} wired on this validator, or {@code null} if none. */
+  public ForecastHorizon forecastHorizon() {
+    return forecastHorizon;
+  }
+
+  private SlotTime effectiveSlotTime() {
+    return effectiveSlotTime(OptionalLong.empty(), false);
+  }
+
+  private SlotTime effectiveSlotTime(OptionalLong slot, boolean autoDeriveHorizon) {
+    if (slotTime == null) {
+      return null;
+    }
+    if (forecastHorizon != null) {
+      return slotTime.withHorizon(forecastHorizon);
+    }
+    if (autoDeriveHorizon && slot != null && slot.isPresent()) {
+      return slotTime.forValidationAtSlot(slot.getAsLong(), true);
+    }
+    return slotTime;
+  }
+
+  /**
    * M5: Evaluate phase-2 Plutus scripts (validRange in POSIX when {@code slotTime} is wired).
    *
    * <p><b>BEAN-AR-20260818-41 — CLOSED.</b> The protocol major is now {@link #protocolMajor}, wired
@@ -1991,31 +2045,36 @@ public final class LedgerValidator implements AdmissionRules {
    * it does, a constant that is correct on the deployed networks beats a plumbed value that is
    * wrong during hard-fork signalling.
    */
-  /**
-   * Wire an explicit {@link ForecastHorizon} for phase-2 validity-interval slot→POSIX translation
-   * ({@code TimeTranslationPastHorizon}). When set and {@link #slotTime} is non-null, overrides any
-   * horizon already carried by {@code slotTime}.
-   */
-  public void setForecastHorizon(ForecastHorizon forecastHorizon) {
-    this.forecastHorizon = forecastHorizon;
-  }
-
-  /** The explicit {@link ForecastHorizon} wired on this validator, or {@code null} if none. */
-  public ForecastHorizon forecastHorizon() {
-    return forecastHorizon;
-  }
-
-  private SlotTime effectiveSlotTime() {
-    if (slotTime == null) {
-      return null;
-    }
-    return forecastHorizon != null ? slotTime.withHorizon(forecastHorizon) : slotTime;
-  }
-
   private Phase2Validator.Result evaluatePhase2(
-      Transaction tx, WitnessSet witnessSet, ScriptPurposePlan.Plan plan) {
+      Transaction tx, WitnessSet witnessSet, ScriptPurposePlan.Plan plan, OptionalLong slot) {
+    boolean explicitHorizon =
+        forecastHorizon != null || (slotTime != null && slotTime.horizon() != null);
+    boolean enforceAutoHorizon = Boolean.getBoolean(PAST_HORIZON_BLOCK_ENFORCE_PROP);
+    SlotTime phase2SlotTime = effectiveSlotTime(slot, explicitHorizon || enforceAutoHorizon);
+    if (!explicitHorizon
+        && !enforceAutoHorizon
+        && slotTime != null
+        && slot != null
+        && slot.isPresent()
+        && !witnessSet.redeemers().isEmpty()) {
+      SlotTime monitorSlotTime = slotTime.forValidationAtSlot(slot.getAsLong(), true);
+      try {
+        ScriptContextBuilder.guardValidityIntervalHorizon(tx.validityInterval(), monitorSlotTime);
+      } catch (ScriptContextBuilder.ContextError e) {
+        PAST_HORIZON_MONITORED_COUNT.incrementAndGet();
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "[ledger] ⚠ past-horizon validity interval in tx "
+                + id(tx)
+                + ": "
+                + e.getMessage()
+                + " (monitor-only; set -D"
+                + PAST_HORIZON_BLOCK_ENFORCE_PROP
+                + "=true to enforce)");
+      }
+    }
     return Phase2Validator.evaluateScripts(
-        tx, witnessSet, pparams, utxo, effectiveSlotTime(), protocolMajor, plan);
+        tx, witnessSet, pparams, utxo, phase2SlotTime, protocolMajor, plan);
   }
 
   /**

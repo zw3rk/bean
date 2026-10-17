@@ -41,8 +41,10 @@ import java.util.OptionalLong;
  *       Ouroboros/Consensus/HardFork/Combinator/State/Infra.hs:258-270, 291-305} pin, {@code
  *       :260-272, 293-307} relays; {@code Ouroboros/Consensus/HardFork/History/Summary.hs:126-172,
  *       429-460} pin, {@code :117-156, 382-413} relays) takes {@code next ledgerTip} ({@code 0} for
- *       {@code Origin}, {@code tipSlot + 1} for {@code NotOrigin tipSlot}), clamps below at {@code
- *       boundSlot currentStart}, adds {@code safeFromTip}, <b>rounds up to an epoch boundary</b>
+ *       {@code Origin}, {@code tipSlot + 1} for {@code NotOrigin tipSlot}), adds {@code
+ *       safeFromTip} ({@code addSlots safeFromTip (next ledgerTip)} directly in {@code
+ *       reconstructSummary}, with a defensive {@code max(nextTip, boundSlot currentStart)} floor
+ *       here only for synthetic pre-era-start test inputs), <b>rounds up to an epoch boundary</b>
  *       via {@code slotToEpochBound}, and converts that epoch to the exclusive upper bound {@code
  *       endSlot} via {@code mkUpperBound}.
  *   <li><b>Block application vs mempool:</b> {@code applyBlockLedgerResultWithValidation} ({@code
@@ -125,8 +127,12 @@ public record ForecastHorizon(long endSlot, OptionalLong endEpoch, Kind kind) {
     /** Preview Shelley-onward parameters: start slot 0 (epoch 0), 86,400s, 3k/f=25,920. */
     public static final EraParams PREVIEW = new EraParams(0L, 0L, 86_400L, 25_920L);
 
-    /** Leios prototype testnet parameters: start slot 0 (epoch 0), 86,400s, 3k/f=25,920. */
-    public static final EraParams LEIOS = new EraParams(0L, 0L, 86_400L, 25_920L);
+    /**
+     * Leios prototype testnet parameters ({@code leios-164-shelley-genesis.json}): start slot 0
+     * (epoch 0), {@code epochLength = 21,600}, {@code securityParam = 108}, {@code activeSlotsCoeff
+     * = 0.05} &rarr; {@code 3k/f = 6,480}.
+     */
+    public static final EraParams LEIOS = new EraParams(0L, 0L, 21_600L, 6_480L);
 
     /**
      * Derive {@link EraParams} from the Shelley genesis security parameter {@code k} and {@code
@@ -208,7 +214,10 @@ public record ForecastHorizon(long endSlot, OptionalLong endEpoch, Kind kind) {
    *
    * <pre>{@code
    * nextTip  = Origin -> 0 | NotOrigin s -> s + 1
-   * fromSlot = max(nextTip, eraStartSlot)
+   * fromSlot = max(nextTip, eraStartSlot)   -- defensive floor for synthetic pre-era-start inputs;
+   *                                         -- upstream reconstructSummary (Infra.hs:260-271)
+   *                                         -- computes addSlots safeFromTip (next ledgerTip)
+   *                                         -- directly because ledgerTip >= boundSlot currentStart
    * hiSlot   = fromSlot + safeFromTip
    * endEpoch = slotToEpochBound(era, hiSlot)
    * endSlot  = epochToSlot(era, endEpoch)
@@ -251,6 +260,22 @@ public record ForecastHorizon(long endSlot, OptionalLong endEpoch, Kind kind) {
   }
 
   /**
+   * Block-application horizon accounting for a scheduled / confirmed hard-fork transition epoch
+   * ({@code TransitionKnown transitionEpoch} when {@code scheduledTransitionEpoch.isPresent()},
+   * else {@code TransitionUnknown parentBlockSlot}; {@code Infra.hs:212-270} pin, {@code :214-272}
+   * relays).
+   */
+  public static ForecastHorizon forBlockApplication(
+      EraParams era, OptionalLong parentBlockSlot, OptionalLong scheduledTransitionEpoch) {
+    Objects.requireNonNull(era, "era");
+    Objects.requireNonNull(parentBlockSlot, "parentBlockSlot");
+    Objects.requireNonNull(scheduledTransitionEpoch, "scheduledTransitionEpoch");
+    return scheduledTransitionEpoch.isPresent()
+        ? scheduled(era, scheduledTransitionEpoch.getAsLong())
+        : forBlockApplication(era, parentBlockSlot);
+  }
+
+  /**
    * Mempool horizon ({@code tickLedgerState} + {@code applyHelper}, {@code
    * Ouroboros/Consensus/Mempool/Impl/Common.hs:337-357} and {@code
    * Ouroboros/Consensus/HardFork/Combinator/Mempool.hs:458-504}): the mempool ticks the chain-tip
@@ -258,6 +283,56 @@ public record ForecastHorizon(long endSlot, OptionalLong endEpoch, Kind kind) {
    */
   public static ForecastHorizon forMempool(EraParams era, OptionalLong chainTipSlot) {
     return unscheduled(era, chainTipSlot);
+  }
+
+  /**
+   * Mempool horizon accounting for a scheduled / confirmed hard-fork transition epoch ({@code
+   * TransitionKnown transitionEpoch} when {@code scheduledTransitionEpoch.isPresent()}, else {@code
+   * TransitionUnknown chainTipSlot}; {@code Infra.hs:212-270} pin, {@code :214-272} relays).
+   */
+  public static ForecastHorizon forMempool(
+      EraParams era, OptionalLong chainTipSlot, OptionalLong scheduledTransitionEpoch) {
+    Objects.requireNonNull(era, "era");
+    Objects.requireNonNull(chainTipSlot, "chainTipSlot");
+    Objects.requireNonNull(scheduledTransitionEpoch, "scheduledTransitionEpoch");
+    return scheduledTransitionEpoch.isPresent()
+        ? scheduled(era, scheduledTransitionEpoch.getAsLong())
+        : forMempool(era, chainTipSlot);
+  }
+
+  /**
+   * Derive a block-validation horizon for a block at {@code slot} when only the current block slot
+   * is available (conservative upper bound for {@code parentBlockSlot <= slot - 1}):
+   *
+   * <ul>
+   *   <li>When {@code !allowPendingHardForkWindow} or {@code slot < era.eraStartSlot()}, uses
+   *       {@code unscheduled(era, slot > 0 ? OptionalLong.of(slot - 1) : OptionalLong.empty())}.
+   *   <li>When {@code allowPendingHardForkWindow} is {@code true} and {@code slot} lies inside the
+   *       final {@code 2 * safeFromTip} slots of its epoch ({@code inEpoch >= epochSize - 2 *
+   *       safeFromTip}), a hard-fork transition into {@code currentEpoch + 1} may already be
+   *       confirmed ({@code TransitionKnown (currentEpoch + 1)}), extending the horizon to {@code
+   *       scheduled(era, currentEpoch + 1)} (the end of {@code currentEpoch + 1}); otherwise
+   *       returns the unscheduled horizon for {@code slot - 1}.
+   * </ul>
+   */
+  public static ForecastHorizon forSlot(
+      EraParams era, long slot, boolean allowPendingHardForkWindow) {
+    Objects.requireNonNull(era, "era");
+    if (slot < 0L) {
+      throw new IllegalArgumentException("slot must be >= 0, was " + slot);
+    }
+    OptionalLong parentSlot = slot > 0L ? OptionalLong.of(slot - 1L) : OptionalLong.empty();
+    if (!allowPendingHardForkWindow || slot < era.eraStartSlot()) {
+      return unscheduled(era, parentSlot);
+    }
+    long offset = Math.subtractExact(slot, era.eraStartSlot());
+    long currentEpoch = Math.addExact(era.eraStartEpoch(), offset / era.epochSize());
+    long inEpoch = offset % era.epochSize();
+    long stabilityThreshold = era.epochSize() - Math.multiplyExact(2L, era.safeFromTip());
+    if (stabilityThreshold >= 0L && inEpoch >= stabilityThreshold) {
+      return scheduled(era, Math.addExact(currentEpoch, 1L));
+    }
+    return unscheduled(era, parentSlot);
   }
 
   /** Unscheduled horizon for a named Cardano network at {@code ledgerTipSlot}. */

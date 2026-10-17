@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
 import com.zw3rk.bean.plutus.uplc.UplcFlatEncoder;
@@ -80,6 +81,8 @@ final class Regression_x67_time_translation_past_horizon {
   private static final byte[] REDEEMER = {0x07};
   private static final Transaction.Input SPENT = new Transaction.Input(filled(32, 0xAA), 0);
   private static final Transaction.Input COLLATERAL = new Transaction.Input(filled(32, 0xBB), 0);
+  private static final byte[] COLLATERAL_VKEY = filled(32, 0x41);
+  private static final byte[] COLLATERAL_SIG = filled(64, 0x42);
 
   private static final List<WitnessSet.PlutusScript.Language> LANGUAGES =
       List.of(
@@ -137,7 +140,7 @@ final class Regression_x67_time_translation_past_horizon {
         0,
         donation,
         Certificates.NONE,
-        new Transaction.Collateral(List.of(COLLATERAL), null, -1),
+        new Transaction.Collateral(List.of(COLLATERAL), null, 0, false),
         List.of(),
         new Transaction.ValidityInterval(invalidBefore, invalidHereafter),
         MultiAsset.EMPTY,
@@ -160,7 +163,7 @@ final class Regression_x67_time_translation_past_horizon {
     List<WitnessSet.PlutusScript> none = List.of();
     List<WitnessSet.PlutusScript> mine = List.of(script);
     return new WitnessSet(
-        List.of(),
+        List.of(new WitnessSet.VkeyWitness(COLLATERAL_VKEY, COLLATERAL_SIG)),
         List.of(),
         script.language() == WitnessSet.PlutusScript.Language.V1 ? mine : none,
         script.language() == WitnessSet.PlutusScript.Language.V2 ? mine : none,
@@ -176,7 +179,8 @@ final class Regression_x67_time_translation_past_horizon {
         new UtxoEntry(2_000_000, Credential.scriptHash(script.scriptHash()), MultiAsset.EMPTY));
     map.put(
         COLLATERAL,
-        new UtxoEntry(5_000_000, Credential.keyHash(filled(28, 0x11)), MultiAsset.EMPTY));
+        new UtxoEntry(
+            5_000_000, Credential.keyHash(Blake2b.hash224(COLLATERAL_VKEY)), MultiAsset.EMPTY));
     return map;
   }
 
@@ -506,6 +510,266 @@ final class Regression_x67_time_translation_past_horizon {
       assertTrue(
           String.join("; ", monitored.errors()).contains("TimeTranslationPastHorizon"),
           monitored.errors().toString());
+    }
+  }
+
+  /**
+   * (X67-LEIOS, W4-S304-3) {@link ForecastHorizon.EraParams#LEIOS} and {@link
+   * SlotTime#forNetwork(String)} for {@code "leios"} match {@code leios-164-shelley-genesis.json}
+   * ({@code epochLength = 21600}, {@code securityParam = 108}, {@code activeSlotsCoeff = 0.05} ->
+   * {@code 3k/f = 6480}, {@code systemStart = 2026-09-07T00:00:00Z = 1_788_739_200_000L}).
+   */
+  @Test
+  void leiosGenesisParametersAndSystemStartMatchMagic164Genesis() {
+    ForecastHorizon.EraParams leios = ForecastHorizon.EraParams.LEIOS;
+    assertEquals(21_600L, leios.epochSize());
+    assertEquals(6_480L, leios.safeFromTip());
+    assertEquals(
+        leios, ForecastHorizon.EraParams.fromSecurityParam(0L, 0L, 21_600L, 108L, Ratio.of(1, 20)));
+    assertEquals(leios, SlotTime.forNetwork("leios").eraParams());
+    // 2026-09-07T00:00:00Z
+    assertEquals(1_788_739_200_000L, SlotTime.forNetwork("leios").systemStartMs());
+    assertEquals(1_788_739_201_000L, SlotTime.forNetwork("leios").posixMillis(1));
+
+    // At slot 1,000 (1,001 + 6,480 = 7,481 <= 21,600): horizon is epoch 1 (21,600).
+    assertEquals(21_600L, ForecastHorizon.unscheduled(leios, OptionalLong.of(1_000L)).endSlot());
+    assertEquals(
+        21_600L, SlotTime.forNetwork("leios", OptionalLong.of(1_000L)).horizon().endSlot());
+
+    // At slot 16,000 (16,001 + 6,480 = 22,481 > 21,600): horizon advances to epoch 2 (43,200).
+    assertEquals(43_200L, ForecastHorizon.unscheduled(leios, OptionalLong.of(16_000L)).endSlot());
+    assertEquals(
+        43_200L, SlotTime.forNetwork("leios", OptionalLong.of(16_000L)).horizon().endSlot());
+  }
+
+  /**
+   * (X67-TESTS, X67-STALE, W4-S304-1) End-to-end through {@link
+   * LedgerValidator#applyBlockTransaction(ConwayBlockBody.BlockTransaction, long)} wired with
+   * {@code SlotTime.forNetwork("mainnet")} and {@code
+   * -Dcardano.bean.pastHorizon.blockEnforce=true}:
+   *
+   * <ul>
+   *   <li>At mainnet block slot {@code 199,220,360} (epoch 658, {@code inEpoch = 327,560 >=
+   *       302,400}, horizon {@code 199,756,800}), {@code invalidHereafter = 199,756,799} is
+   *       accepted while {@code 199,756,800} (mainnet census vector {@code d011a8e0…}) is refused
+   *       with {@code CollectErrors [BadTranslation (TimeTranslationPastHorizon …)]} on both {@code
+   *       is_valid = true} and {@code is_valid = false}, without consuming spent or collateral
+   *       inputs.
+   *   <li>A lower bound {@code invalidBefore = 199,756,800} at an explicit horizon of {@code
+   *       199,756,800} is likewise refused with {@code TimeTranslationPastHorizon}.
+   *   <li>Across epochs on the same {@link LedgerValidator} instance ({@code X67-STALE}), the
+   *       horizon advances automatically with the block slot: at slot {@code 4,492,800} (horizon
+   *       {@code 4,924,800}), {@code invalidHereafter = 4,924,800} is rejected, and once the block
+   *       slot advances to {@code 4,800,000} (horizon {@code 5,356,800}) the same transaction is
+   *       accepted.
+   * </ul>
+   */
+  @Test
+  void mainnetBlockPathEnforcesWhenPropertySetAndAdvancesHorizonAcrossEpochs() {
+    String prop = "cardano.bean.pastHorizon.blockEnforce";
+    String prev = System.getProperty(prop);
+    System.setProperty(prop, "true");
+    try {
+      WitnessSet.PlutusScript script = alwaysSucceeds(WitnessSet.PlutusScript.Language.V3);
+      WitnessSet ws = witnesses(script);
+      long blockSlot = 199_220_360L;
+      long horizonEnd = 199_756_800L;
+
+      // (1) Both is_valid = true and is_valid = false at invalidHereafter = 199,756,800 are
+      // refused in phase 1 with BadTranslation([8, [7, text]]).
+      for (boolean isValid : new boolean[] {true, false}) {
+        Map<Transaction.Input, UtxoEntry> utxo = utxo(script);
+        LedgerValidator validator =
+            new LedgerValidator(utxo, pparams(), -1, SlotTime.forNetwork("mainnet"));
+        validator.setScriptPlanEnforce(true);
+        validator.setVkeyWitnessesPreVerified(true);
+        validator.setProtocolMajor(PROTOCOL_MAJOR);
+
+        Transaction pastTx = tx(OptionalLong.of(blockSlot), OptionalLong.of(horizonEnd));
+        ConwayBlockBody.BlockTransaction pastBlockTx =
+            new ConwayBlockBody.BlockTransaction(
+                pastTx, new byte[0], ws, new byte[0], null, isValid);
+        ValidationException refused =
+            assertThrows(
+                ValidationException.class,
+                () -> validator.applyBlockTransaction(pastBlockTx, blockSlot),
+                "is_valid=" + isValid + " must fail TimeTranslationPastHorizon");
+        assertTrue(
+            refused
+                .getMessage()
+                .contains("CollectErrors [BadTranslation (TimeTranslationPastHorizon"),
+            refused.getMessage());
+        ConwayApplyTxErr.BadTranslation bt =
+            assertInstanceOf(
+                ConwayApplyTxErr.BadTranslation.class, refused.structuredError().orElseThrow());
+        assertTrue(HexFormat.of().formatHex(bt.contextError()).startsWith("82088207"));
+        assertTrue(utxo.containsKey(SPENT), "SPENT must remain unspent");
+        assertTrue(utxo.containsKey(COLLATERAL), "COLLATERAL must remain unspent");
+      }
+
+      // (2) Valid neighbour invalidHereafter = 199,756,799 is accepted and spends SPENT.
+      {
+        Map<Transaction.Input, UtxoEntry> utxo = utxo(script);
+        LedgerValidator validator =
+            new LedgerValidator(utxo, pparams(), -1, SlotTime.forNetwork("mainnet"));
+        validator.setScriptPlanEnforce(true);
+        validator.setVkeyWitnessesPreVerified(true);
+        validator.setProtocolMajor(PROTOCOL_MAJOR);
+
+        Transaction validTx = tx(OptionalLong.of(blockSlot), OptionalLong.of(horizonEnd - 1L));
+        ConwayBlockBody.BlockTransaction validBlockTx =
+            new ConwayBlockBody.BlockTransaction(validTx, new byte[0], ws, new byte[0], null, true);
+        assertDoesNotThrow(() -> validator.applyBlockTransaction(validBlockTx, blockSlot));
+        assertFalse(utxo.containsKey(SPENT), "SPENT must be consumed on valid neighbour");
+      }
+
+      // (3) Lower bound invalidBefore = 199,756,800 against an explicit horizon of 199,756,800 is
+      // also refused with TimeTranslationPastHorizon.
+      {
+        Map<Transaction.Input, UtxoEntry> utxo = utxo(script);
+        LedgerValidator validator =
+            new LedgerValidator(utxo, pparams(), -1, SlotTime.forNetwork("mainnet"));
+        validator.setForecastHorizon(ForecastHorizon.ofEndSlot(horizonEnd));
+        validator.setScriptPlanEnforce(true);
+        validator.setVkeyWitnessesPreVerified(true);
+        validator.setProtocolMajor(PROTOCOL_MAJOR);
+
+        Transaction lowerPastTx = tx(OptionalLong.of(horizonEnd), OptionalLong.empty());
+        ConwayBlockBody.BlockTransaction lowerPastBlockTx =
+            new ConwayBlockBody.BlockTransaction(
+                lowerPastTx, new byte[0], ws, new byte[0], null, true);
+        ValidationException refused =
+            assertThrows(
+                ValidationException.class,
+                () -> validator.applyBlockTransaction(lowerPastBlockTx, horizonEnd));
+        assertTrue(
+            refused
+                .getMessage()
+                .contains("CollectErrors [BadTranslation (TimeTranslationPastHorizon"),
+            refused.getMessage());
+      }
+
+      // (4) Multi-epoch progression on the same LedgerValidator instance (X67-STALE):
+      // At slot 4,492,800 (epoch 208 start, horizon 4,924,800), invalidHereafter = 4,924,800 fails;
+      // at slot 4,800,000 (horizon 5,356,800) on the same validator, invalidHereafter = 4,924,800
+      // succeeds.
+      {
+        Map<Transaction.Input, UtxoEntry> utxo = utxo(script);
+        LedgerValidator validator =
+            new LedgerValidator(utxo, pparams(), -1, SlotTime.forNetwork("mainnet"));
+        validator.setScriptPlanEnforce(true);
+        validator.setVkeyWitnessesPreVerified(true);
+        validator.setProtocolMajor(PROTOCOL_MAJOR);
+
+        Transaction epoch209BoundTx = tx(OptionalLong.of(4_492_800L), OptionalLong.of(4_924_800L));
+        ConwayBlockBody.BlockTransaction blockTx =
+            new ConwayBlockBody.BlockTransaction(
+                epoch209BoundTx, new byte[0], ws, new byte[0], null, true);
+
+        ValidationException earlyRefused =
+            assertThrows(
+                ValidationException.class,
+                () -> validator.applyBlockTransaction(blockTx, 4_492_800L));
+        assertTrue(
+            earlyRefused
+                .getMessage()
+                .contains("CollectErrors [BadTranslation (TimeTranslationPastHorizon"),
+            earlyRefused.getMessage());
+        assertTrue(utxo.containsKey(SPENT));
+
+        assertDoesNotThrow(() -> validator.applyBlockTransaction(blockTx, 4_800_000L));
+        assertFalse(utxo.containsKey(SPENT));
+      }
+    } finally {
+      if (prev == null) {
+        System.clearProperty(prop);
+      } else {
+        System.setProperty(prop, prev);
+      }
+    }
+  }
+
+  /**
+   * (X67-HF, W4-S304-1, W4-S304-5) Verify:
+   *
+   * <ul>
+   *   <li>3-arg {@link ForecastHorizon#forBlockApplication(ForecastHorizon.EraParams, OptionalLong,
+   *       OptionalLong)} and {@link ForecastHorizon#forMempool(ForecastHorizon.EraParams,
+   *       OptionalLong, OptionalLong)} switch between {@code TransitionUnknown} and {@code
+   *       TransitionKnown} horizons.
+   *   <li>{@link ForecastHorizon#forSlot(ForecastHorizon.EraParams, long, boolean)} and {@link
+   *       SlotTime#forValidationAtSlot(long, boolean)} extend the horizon across the {@code
+   *       epochSize - 2 * safeFromTip} stability window when {@code allowPendingHardForkWindow} is
+   *       {@code true}.
+   *   <li>When {@link LedgerValidator#PAST_HORIZON_BLOCK_ENFORCE_PROP} is not set and no explicit
+   *       horizon is wired, {@link
+   *       LedgerValidator#applyBlockTransaction(ConwayBlockBody.BlockTransaction, long)} counts the
+   *       past-horizon validity interval in {@link LedgerValidator#pastHorizonMonitoredCount()}
+   *       without rejecting the block.
+   * </ul>
+   */
+  @Test
+  void defaultBlockPathCountsWithoutRejectingAndScheduledHardForkHelpersMatchConsensus() {
+    ForecastHorizon.EraParams mainnet = ForecastHorizon.EraParams.MAINNET;
+    // Unscheduled vs scheduled 3-arg helpers:
+    assertEquals(
+        4_924_800L,
+        ForecastHorizon.forBlockApplication(
+                mainnet, OptionalLong.of(4_492_800L), OptionalLong.empty())
+            .endSlot());
+    assertEquals(
+        5_356_800L,
+        ForecastHorizon.forBlockApplication(
+                mainnet, OptionalLong.of(4_492_800L), OptionalLong.of(209L))
+            .endSlot());
+    assertEquals(
+        4_924_800L,
+        ForecastHorizon.forMempool(mainnet, OptionalLong.of(4_492_800L), OptionalLong.empty())
+            .endSlot());
+    assertEquals(
+        5_356_800L,
+        ForecastHorizon.forMempool(mainnet, OptionalLong.of(4_492_800L), OptionalLong.of(209L))
+            .endSlot());
+
+    // Stability threshold in epoch 208 (start 4,492,800): epochSize - 2 * safeFromTip = 172,800 ->
+    // slot 4,665,600.
+    assertEquals(4_924_800L, ForecastHorizon.forSlot(mainnet, 4_665_599L, true).endSlot());
+    assertEquals(5_356_800L, ForecastHorizon.forSlot(mainnet, 4_665_600L, true).endSlot());
+    assertEquals(4_924_800L, ForecastHorizon.forSlot(mainnet, 4_665_600L, false).endSlot());
+    assertEquals(
+        5_356_800L,
+        SlotTime.forNetwork("mainnet").forValidationAtSlot(4_665_600L, true).horizon().endSlot());
+
+    // Default block path (PAST_HORIZON_BLOCK_ENFORCE_PROP unset, no explicit horizon):
+    // increments pastHorizonMonitoredCount() in O(1) without rejecting the block.
+    String prev = System.getProperty(LedgerValidator.PAST_HORIZON_BLOCK_ENFORCE_PROP);
+    System.clearProperty(LedgerValidator.PAST_HORIZON_BLOCK_ENFORCE_PROP);
+    try {
+      LedgerValidator.resetPastHorizonMonitoredCountForTest();
+      assertEquals(0L, LedgerValidator.pastHorizonMonitoredCount());
+
+      WitnessSet.PlutusScript script = alwaysSucceeds(WitnessSet.PlutusScript.Language.V3);
+      Map<Transaction.Input, UtxoEntry> utxo = utxo(script);
+      LedgerValidator validator =
+          new LedgerValidator(utxo, pparams(), -1, SlotTime.forNetwork("mainnet"));
+      validator.setScriptPlanEnforce(true);
+      validator.setVkeyWitnessesPreVerified(true);
+      validator.setProtocolMajor(PROTOCOL_MAJOR);
+
+      long blockSlot = 199_220_360L;
+      long horizonEnd = 199_756_800L;
+      Transaction pastTx = tx(OptionalLong.of(blockSlot), OptionalLong.of(horizonEnd));
+      ConwayBlockBody.BlockTransaction pastBlockTx =
+          new ConwayBlockBody.BlockTransaction(
+              pastTx, new byte[0], witnesses(script), new byte[0], null, true);
+
+      assertDoesNotThrow(() -> validator.applyBlockTransaction(pastBlockTx, blockSlot));
+      assertEquals(1L, LedgerValidator.pastHorizonMonitoredCount());
+      assertFalse(utxo.containsKey(SPENT));
+    } finally {
+      if (prev != null) {
+        System.setProperty(LedgerValidator.PAST_HORIZON_BLOCK_ENFORCE_PROP, prev);
+      }
     }
   }
 }

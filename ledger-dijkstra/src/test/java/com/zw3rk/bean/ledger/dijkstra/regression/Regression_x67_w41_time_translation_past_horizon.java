@@ -281,13 +281,23 @@ final class Regression_x67_w41_time_translation_past_horizon {
    */
   @Test
   void v4TxInfoChecksUnscheduledAndScheduledHorizonBoundsFirst() {
-    ForecastHorizon unscheduled =
-        ForecastHorizon.unscheduled(ForecastHorizon.EraParams.LEIOS, OptionalLong.of(10_000L));
-    ForecastHorizon scheduled = ForecastHorizon.scheduled(ForecastHorizon.EraParams.LEIOS, 3L);
-    assertEquals(86_400L, unscheduled.endSlot());
-    assertEquals(4L * 86_400L, scheduled.endSlot());
+    assertEquals(21_600L, ForecastHorizon.EraParams.LEIOS.epochSize());
+    assertEquals(6_480L, ForecastHorizon.EraParams.LEIOS.safeFromTip());
+    assertEquals(ForecastHorizon.EraParams.LEIOS, SlotTime.forNetwork("leios").eraParams());
+    // 2026-09-07T00:00:00Z
+    assertEquals(1_788_739_200_000L, SlotTime.forNetwork("leios").systemStartMs());
+    assertEquals(1_788_739_201_000L, SlotTime.forNetwork("leios").posixMillis(1));
 
-    for (ForecastHorizon horizon : List.of(unscheduled, scheduled)) {
+    ForecastHorizon unscheduled =
+        ForecastHorizon.unscheduled(ForecastHorizon.EraParams.LEIOS, OptionalLong.of(1_000L));
+    ForecastHorizon unscheduledPastWindow =
+        ForecastHorizon.unscheduled(ForecastHorizon.EraParams.LEIOS, OptionalLong.of(16_000L));
+    ForecastHorizon scheduled = ForecastHorizon.scheduled(ForecastHorizon.EraParams.LEIOS, 3L);
+    assertEquals(21_600L, unscheduled.endSlot());
+    assertEquals(43_200L, unscheduledPastWindow.endSlot());
+    assertEquals(4L * 21_600L, scheduled.endSlot());
+
+    for (ForecastHorizon horizon : List.of(unscheduled, unscheduledPastWindow, scheduled)) {
       SlotTime slotTime = SlotTime.forNetwork("leios").withHorizon(horizon);
       long bound = horizon.endSlot();
 
@@ -342,7 +352,7 @@ final class Regression_x67_w41_time_translation_past_horizon {
   void subTransactionPastHorizonFailsTopTxInfoAndDijkstraPhase2WithTag17() {
     SlotTime slotTime = SlotTime.forNetwork("leios", OptionalLong.of(5_000L));
     long bound = slotTime.horizon().endSlot();
-    assertEquals(86_400L, bound);
+    assertEquals(21_600L, bound);
 
     V4TxInfoBuilder.Level top =
         level(OptionalLong.of(100L), OptionalLong.of(bound - 1L), OptionalLong.empty());
@@ -508,5 +518,30 @@ final class Regression_x67_w41_time_translation_past_horizon {
     assertTrue(
         topRefused.collectErrors().getFirst().detail().startsWith("TimeTranslationPastHorizon"),
         topRefused.collectErrors().getFirst().toString());
+
+    // (4) Block-level is_valid = false transaction with past-horizon validity bound also fails
+    // script collection (collected = false, BAD_TRANSLATION tag 16).
+    DijkstraTx.DecodedTransaction decodedValid =
+        DijkstraTx.decodeTransaction(pastTopBytes, LeiosPrototype.W41);
+    DijkstraTx.DecodedTransaction decodedInvalid =
+        new DijkstraTx.DecodedTransaction(
+            decodedValid.body(),
+            decodedValid.witnessSet(),
+            decodedValid.rawBody(),
+            decodedValid.rawWitnessSet(),
+            decodedValid.rawAuxiliaryData(),
+            false);
+    assertFalse(decodedInvalid.valid());
+    DijkstraPhase2.Result invalidRefused =
+        DijkstraPhase2.evaluate(decodedInvalid, utxo(), pparams(), slotTime, 12);
+    assertFalse(invalidRefused.collected());
+    assertEquals(1, invalidRefused.collectErrors().size());
+    assertEquals(
+        DijkstraPhase2.CollectFailure.BAD_TRANSLATION,
+        invalidRefused.collectErrors().getFirst().failure());
+    assertEquals(OptionalInt.of(16), invalidRefused.collectErrors().getFirst().contextErrorTag());
+    assertTrue(
+        invalidRefused.collectErrors().getFirst().detail().startsWith("TimeTranslationPastHorizon"),
+        invalidRefused.collectErrors().getFirst().toString());
   }
 }

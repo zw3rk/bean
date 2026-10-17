@@ -47,7 +47,8 @@ public record SlotTime(
     long shelleyFirstSlot,
     long byronSlotMs,
     long shelleySlotMs,
-    ForecastHorizon horizon) {
+    ForecastHorizon horizon,
+    ForecastHorizon.EraParams eraParams) {
 
   /** Byron slots are 20s; Shelley-onward slots are 1s. */
   public static final long BYRON_SLOT_MS = 20_000;
@@ -56,7 +57,17 @@ public record SlotTime(
 
   /** Unbounded 4-component constructor (no {@link ForecastHorizon} attached). */
   public SlotTime(long systemStartMs, long shelleyFirstSlot, long byronSlotMs, long shelleySlotMs) {
-    this(systemStartMs, shelleyFirstSlot, byronSlotMs, shelleySlotMs, null);
+    this(systemStartMs, shelleyFirstSlot, byronSlotMs, shelleySlotMs, null, null);
+  }
+
+  /** 5-component constructor without network {@link ForecastHorizon.EraParams}. */
+  public SlotTime(
+      long systemStartMs,
+      long shelleyFirstSlot,
+      long byronSlotMs,
+      long shelleySlotMs,
+      ForecastHorizon horizon) {
+    this(systemStartMs, shelleyFirstSlot, byronSlotMs, shelleySlotMs, horizon, null);
   }
 
   /**
@@ -64,7 +75,8 @@ public record SlotTime(
    * for a network with no Byron prefix), given its genesis {@code systemStartMs}.
    */
   public static SlotTime of(long systemStartMs, long shelleyFirstSlot) {
-    return new SlotTime(systemStartMs, shelleyFirstSlot, BYRON_SLOT_MS, SHELLEY_SLOT_MS, null);
+    return new SlotTime(
+        systemStartMs, shelleyFirstSlot, BYRON_SLOT_MS, SHELLEY_SLOT_MS, null, null);
   }
 
   /**
@@ -72,7 +84,8 @@ public record SlotTime(
    * refuses any bound at or past {@code horizon.endSlot()} with {@code TimeTranslationPastHorizon}.
    */
   public static SlotTime of(long systemStartMs, long shelleyFirstSlot, ForecastHorizon horizon) {
-    return new SlotTime(systemStartMs, shelleyFirstSlot, BYRON_SLOT_MS, SHELLEY_SLOT_MS, horizon);
+    return new SlotTime(
+        systemStartMs, shelleyFirstSlot, BYRON_SLOT_MS, SHELLEY_SLOT_MS, horizon, null);
   }
 
   /**
@@ -83,19 +96,20 @@ public record SlotTime(
    *   <li>mainnet — 2017-09-23T21:44:51Z; Shelley from slot 4492800 (208 Byron epochs).
    *   <li>preprod — 2022-06-01T00:00:00Z (grounded from byron/shelley genesis); Shelley from 86400.
    *   <li>preview — 2022-10-25T00:00:00Z; no Byron prefix (Shelley from slot 0).
-   *   <li>leios — the magic-164 Leios prototype testnet, <b>as respun</b> on 2026-07-01T00:00:00Z;
-   *       no Byron prefix (Shelley/Conway from slot 0, 1 s slots), per the respun shelley-genesis
-   *       {@code systemStart} (the pre-respin 2026-05-29 chain was abandoned). A {@code
-   *       create-testnet-data} net — re-pin if the deployment's start moves; prefer deriving from
-   *       the loaded shelley-genesis where one is available.
+   *   <li>leios — the magic-164 Leios prototype testnet, <b>as respun</b> on 2026-09-07T00:00:00Z
+   *       ({@code 1_788_739_200_000L}, {@code leios-164-shelley-genesis.json}); no Byron prefix
+   *       (Shelley/Conway from slot 0, 1 s slots). A {@code create-testnet-data} net — re-pin if
+   *       the deployment's start moves; prefer deriving from the loaded shelley-genesis where one
+   *       is available.
    * </ul>
    */
   public static SlotTime forNetwork(String network) {
+    ForecastHorizon.EraParams era = ForecastHorizon.EraParams.forNetwork(network);
     return switch (network) {
-      case "mainnet" -> of(1_506_203_091_000L, 4_492_800L);
-      case "preprod" -> of(1_654_041_600_000L, 86_400L);
-      case "preview" -> of(1_666_656_000_000L, 0L);
-      case "leios" -> of(1_782_864_000_000L, 0L);
+      case "mainnet" -> of(1_506_203_091_000L, 4_492_800L).withEraParams(era);
+      case "preprod" -> of(1_654_041_600_000L, 86_400L).withEraParams(era);
+      case "preview" -> of(1_666_656_000_000L, 0L).withEraParams(era);
+      case "leios" -> of(1_788_739_200_000L, 0L).withEraParams(era);
       default -> throw new IllegalArgumentException("unknown network: " + network);
     };
   }
@@ -110,7 +124,37 @@ public record SlotTime(
 
   /** Copy of this {@code SlotTime} carrying {@code newHorizon} (may be {@code null}). */
   public SlotTime withHorizon(ForecastHorizon newHorizon) {
-    return new SlotTime(systemStartMs, shelleyFirstSlot, byronSlotMs, shelleySlotMs, newHorizon);
+    return new SlotTime(
+        systemStartMs, shelleyFirstSlot, byronSlotMs, shelleySlotMs, newHorizon, eraParams);
+  }
+
+  /** Copy of this {@code SlotTime} carrying {@code newEraParams} (may be {@code null}). */
+  public SlotTime withEraParams(ForecastHorizon.EraParams newEraParams) {
+    return new SlotTime(
+        systemStartMs, shelleyFirstSlot, byronSlotMs, shelleySlotMs, horizon, newEraParams);
+  }
+
+  /**
+   * Return a copy of this {@code SlotTime} bound to the per-slot {@link ForecastHorizon} at {@code
+   * slot} when no explicit {@link #horizon()} is already attached and {@link #eraParams()} is known
+   * (see {@link ForecastHorizon#forSlot(ForecastHorizon.EraParams, long, boolean)}).
+   */
+  public SlotTime forValidationAtSlot(long slot, boolean allowPendingHardForkWindow) {
+    if (horizon != null || eraParams == null || slot < 0L) {
+      return this;
+    }
+    return withHorizon(ForecastHorizon.forSlot(eraParams, slot, allowPendingHardForkWindow));
+  }
+
+  /**
+   * Guard that {@code slot} is within the attached {@link ForecastHorizon} (if any), throwing
+   * {@link ScriptContextBuilder#timeTranslationPastHorizon(String)} when {@code slot < 0} or {@code
+   * slot >= horizon.endSlot()}.
+   */
+  public void requireSlotWithinHorizon(long slot) {
+    if (horizon != null && !horizon.isWithinHorizon(slot)) {
+      throw ScriptContextBuilder.timeTranslationPastHorizon(horizon.pastHorizonDetail(slot));
+    }
   }
 
   /** The begin-of-slot POSIX time of {@code slot}, in milliseconds. */
