@@ -57,9 +57,10 @@ import org.junit.jupiter.api.Test;
  * 1 on the block path and folded by the σ, UTxO and collateral-fee folds, like any other
  * transaction of the era. The Conway decoder keeps it as raw parts, and before this every one of
  * those paths skipped it: phase 1 judged nothing, the folds applied nothing, and the σ-fold census
- * counted a drop that kept forging vetoed. Under the w36 line phase 1 still skips the untyped
- * guard. The σ and UTxO folds apply the body: magic-164 adopted one such transaction, and dropping
- * it quarantines forging. The guard script is not typed and not executed.
+ * counted a drop that kept forging vetoed. Under the w36 line phase 1 is count-only by default on
+ * the untyped guard ({@link BlockHierarchyJudge#w36GuardPhase1MonitoredCount()}). The σ and UTxO
+ * folds apply the body: magic-164 adopted one such transaction, and dropping it quarantines
+ * forging. Guarding-redeemer phase-2 evaluation requires W41.
  *
  * <p><b>The rule.</b> BBODY runs LEDGERS over every transaction of the block (cardano-ledger pin
  * {@code a8202cd7f3}, {@code
@@ -175,12 +176,14 @@ final class Regression_j4_w41_single_level_guard_is_judged_and_folded {
   }
 
   /**
-   * (+) Under w36 phase 1 still skips the untyped guard. The fold claims the body ({@code
-   * claimsRawParts}); judging it would report the deferred guard and, in enforce mode, refuse a
-   * block the chain already adopted.
+   * (+) Under w36 phase 1 is count-only by default on the untyped guard. The fold claims the body
+   * ({@code claimsRawParts}); any phase-1 refusal is counted ({@link
+   * BlockHierarchyJudge#w36GuardPhase1MonitoredCount()}) without refusing a block the chain already
+   * adopted.
    */
   @Test
   void underW36PhaseOneSkipsItAsBefore() {
+    BlockHierarchyJudge.resetW36GuardPhase1MonitoredCountForTest();
     byte[] body = guardedBody(address(), false);
     byte[] witness = guardingWitness(body, false);
     assertTrue(W36.claimsRawParts(body, witness), "the fold claims the adopted body");
@@ -191,7 +194,11 @@ final class Regression_j4_w41_single_level_guard_is_judged_and_folded {
             LeiosPrototype.W36,
             W36,
             block(List.of(DijkstraSubTxWire.tx3(body, witness)), List.of())),
-        "skipped");
+        "count-only by default: no refusal");
+    assertEquals(
+        1L,
+        BlockHierarchyJudge.w36GuardPhase1MonitoredCount(),
+        "phase-1 refusal on W36 guarded tx is counted");
   }
 
   // ---- the σ fold -----------------------------------------------------------------------------

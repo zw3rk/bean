@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.regression;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -317,6 +318,245 @@ final class Regression_z_p2decl_exunits_cap_and_spent_inputs_before_cek {
         divergences.get(0).contains("resolved=false"),
         "Expected SUB_SCRIPT_INPUT to be unresolved after hierarchy spent it: "
             + divergences.get(0));
+
+    // Also verify that an invalid transaction (!valid) naming SCRIPT_INPUT as a regular spending
+    // input (and consuming COLLATERAL_INPUT) leaves SCRIPT_INPUT intact in the working view for a
+    // subsequent valid transaction.
+    Map<Transaction.Input, UtxoEntry> invalidView = new HashMap<>();
+    invalidView.put(
+        SCRIPT_INPUT,
+        new UtxoEntry(2_000_000L, Credential.scriptHash(VALIDATOR.scriptHash()), MultiAsset.EMPTY));
+    invalidView.put(
+        COLLATERAL_INPUT,
+        new UtxoEntry(5_000_000L, Credential.scriptHash(VALIDATOR.scriptHash()), MultiAsset.EMPTY));
+    Transaction invalidTx =
+        new Transaction(
+            Blake2b.hash256(new byte[] {3}),
+            List.of(SCRIPT_INPUT),
+            List.of(new Transaction.Output(keyAddress(), Transaction.Value.ada(2_000_000L))),
+            0,
+            0,
+            0,
+            Certificates.NONE,
+            new Transaction.Collateral(List.of(COLLATERAL_INPUT), null, 5_000_000L));
+    ConwayBlockBody.BlockTransaction invalidBt =
+        new ConwayBlockBody.BlockTransaction(
+            invalidTx, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, false);
+    ConwayBlockBody.BlockTransaction spendScriptAfterInvalid =
+        plutusSpend(Blake2b.hash256(new byte[] {5}), SCRIPT_INPUT, 1_000_000L, true);
+    BlockValidator invalidMonitor = new BlockValidator(invalidView, PPARAMS, -1);
+    assertEquals(
+        List.of(),
+        invalidMonitor.phase2Divergences(
+            new ConwayBlockBody(List.of(invalidBt, spendScriptAfterInvalid))),
+        "Regular spending input of an invalid tx must remain unspent in working view");
+  }
+
+  @Test
+  void dijkstraHierarchyHugeDeclaredExUnitsSkipsCekAndFailsFastWithExUnitsTooBigUtxo()
+      throws Exception {
+    Map<Transaction.Input, UtxoEntry> view = new HashMap<>();
+    view.put(
+        SUB_SCRIPT_INPUT,
+        new UtxoEntry(2_000_000L, Credential.scriptHash(OMEGA.scriptHash()), MultiAsset.EMPTY));
+    view.put(
+        SCRIPT_INPUT,
+        new UtxoEntry(2_000_000L, Credential.scriptHash(OMEGA.scriptHash()), MultiAsset.EMPTY));
+    view.put(
+        TOP_KEY_INPUT,
+        new UtxoEntry(
+            2_000_000L,
+            Credential.keyHash(Blake2b.hash224(Ed25519.derivePublicKey(SEED))),
+            MultiAsset.EMPTY));
+    view.put(
+        COLLATERAL_INPUT,
+        new UtxoEntry(
+            5_000_000L,
+            Credential.keyHash(Blake2b.hash224(Ed25519.derivePublicKey(SEED))),
+            MultiAsset.EMPTY));
+
+    // 1. Sub-transaction carries OMEGA with Long.MAX_VALUE mem and steps while top level is
+    // VKey-only: DijkstraPhase2 collects top-level scripts only
+    // (plutusScriptsWithContextDijkstraStAnnTx)
+    // and SubUtxo.hs has no ExUnits cap, so BlockValidator.check must accept fast without spinning.
+    byte[] subBody =
+        DijkstraSubTxWire.subTransactionBody(
+            SUB_SCRIPT_INPUT.txId(), SUB_SCRIPT_INPUT.index(), keyAddress(), 2_000_000L);
+    byte[] subTxWithHugeRedeemer =
+        DijkstraSubTxWire.tx3(subBody, omegaHugeRedeemerWitnessSet(Blake2b.hash256(subBody)));
+    Map<Integer, byte[]> vkeyTopFields = new TreeMap<>();
+    vkeyTopFields.put(0, DijkstraSubTxWire.inputSet(TOP_KEY_INPUT.txId(), TOP_KEY_INPUT.index()));
+    vkeyTopFields.put(
+        1, DijkstraSubTxWire.outputs(DijkstraSubTxWire.txOut(keyAddress(), 1_800_000L)));
+    vkeyTopFields.put(2, new CborWriter().writeUInt(200_000L).toByteArray());
+    vkeyTopFields.put(
+        13, DijkstraSubTxWire.inputSet(COLLATERAL_INPUT.txId(), COLLATERAL_INPUT.index()));
+    vkeyTopFields.put(23, DijkstraSubTxWire.subTransactionSet(List.of(subTxWithHugeRedeemer)));
+    byte[] vkeyTopBody = DijkstraSubTxWire.body(vkeyTopFields);
+    byte[] subOnlyHierarchyTx =
+        DijkstraSubTxWire.tx3(vkeyTopBody, vkeyWitnessSet(Blake2b.hash256(vkeyTopBody)));
+    ConwayBlockBody subOnlyBlock =
+        ConwayBlockBody.decodeNonSegregated(
+            new CborWriter()
+                .writeArrayHeader(4)
+                .writeNull()
+                .writeArrayHeader(1)
+                .writeEncoded(subOnlyHierarchyTx)
+                .writeNull()
+                .writeNull()
+                .toByteArray(),
+            12,
+            DijkstraTxLevels.INSTANCE);
+
+    // 2. Top level of the W41 hierarchy also spends SCRIPT_INPUT (locked by OMEGA) with
+    // Long.MAX_VALUE mem and steps: dijkstraPhase2 must skip CEK via exceedsMaxTxExUnits(params,
+    // decoded, generation) and Phase-1 must reject with ExUnitsTooBigUTxO.
+    Map<Integer, byte[]> topFields = new TreeMap<>();
+    topFields.put(0, DijkstraSubTxWire.inputSet(SCRIPT_INPUT.txId(), SCRIPT_INPUT.index()));
+    topFields.put(1, DijkstraSubTxWire.outputs(DijkstraSubTxWire.txOut(keyAddress(), 1_800_000L)));
+    topFields.put(2, new CborWriter().writeUInt(200_000L).toByteArray());
+    topFields.put(
+        13, DijkstraSubTxWire.inputSet(COLLATERAL_INPUT.txId(), COLLATERAL_INPUT.index()));
+    topFields.put(23, DijkstraSubTxWire.subTransactionSet(List.of(subTxWithHugeRedeemer)));
+    byte[] topBody = DijkstraSubTxWire.body(topFields);
+    byte[] hierarchyTx =
+        DijkstraSubTxWire.tx3(topBody, omegaHugeRedeemerWitnessSet(Blake2b.hash256(topBody)));
+    ConwayBlockBody block =
+        ConwayBlockBody.decodeNonSegregated(
+            new CborWriter()
+                .writeArrayHeader(4)
+                .writeNull()
+                .writeArrayHeader(1)
+                .writeEncoded(hierarchyTx)
+                .writeNull()
+                .writeNull()
+                .toByteArray(),
+            12,
+            DijkstraTxLevels.INSTANCE);
+
+    // 3. Single-level transaction spending SCRIPT_INPUT with Long.MAX_VALUE mem and steps must also
+    // skip CEK and fail fast with ExUnitsTooBigUTxO.
+    Map<Integer, byte[]> singleFields = new TreeMap<>();
+    singleFields.put(0, DijkstraSubTxWire.inputSet(SCRIPT_INPUT.txId(), SCRIPT_INPUT.index()));
+    singleFields.put(
+        1, DijkstraSubTxWire.outputs(DijkstraSubTxWire.txOut(keyAddress(), 1_800_000L)));
+    singleFields.put(2, new CborWriter().writeUInt(200_000L).toByteArray());
+    singleFields.put(
+        13, DijkstraSubTxWire.inputSet(COLLATERAL_INPUT.txId(), COLLATERAL_INPUT.index()));
+    byte[] singleBody = DijkstraSubTxWire.body(singleFields);
+    byte[] singleTx =
+        DijkstraSubTxWire.tx3(singleBody, omegaHugeRedeemerWitnessSet(Blake2b.hash256(singleBody)));
+    ConwayBlockBody singleBlock =
+        ConwayBlockBody.decodeNonSegregated(
+            new CborWriter()
+                .writeArrayHeader(4)
+                .writeNull()
+                .writeArrayHeader(1)
+                .writeEncoded(singleTx)
+                .writeNull()
+                .writeNull()
+                .toByteArray(),
+            12,
+            DijkstraTxLevels.INSTANCE);
+
+    BlockValidator enforcing = new BlockValidator(view, PPARAMS, -1, true);
+    var setLeios =
+        BlockValidator.class.getDeclaredMethod("setLeiosPrototype", LeiosPrototype.class);
+    setLeios.setAccessible(true);
+    setLeios.invoke(enforcing, LeiosPrototype.W41);
+    enforcing.setEnactedProtocolMajor(() -> 12);
+    enforcing.setSlotTime(SlotTime.of(1_782_864_000_000L, 0));
+    enforcing.setPhase2Enforce(true);
+
+    ExecutorService exec =
+        Executors.newSingleThreadExecutor(
+            r -> {
+              Thread t = new Thread(r, "z-p2decl-sub-cek-probe");
+              t.setDaemon(true);
+              return t;
+            });
+    try {
+      Future<?> subOnlyFuture =
+          exec.submit(() -> assertDoesNotThrow(() -> enforcing.check(10L, subOnlyBlock)));
+      try {
+        subOnlyFuture.get(3, TimeUnit.SECONDS);
+      } catch (TimeoutException spunInCek) {
+        subOnlyFuture.cancel(true);
+        throw new AssertionError(
+            "BlockValidator.check spun in CEK on sub-only huge redeemer in W41 hierarchy",
+            spunInCek);
+      } catch (ExecutionException e) {
+        throw new AssertionError(
+            "Unexpected exception from sub-only W41 hierarchy check", e.getCause());
+      }
+
+      Future<ValidationException> future =
+          exec.submit(
+              () -> assertThrows(ValidationException.class, () -> enforcing.check(10L, block)));
+      ValidationException rejected;
+      try {
+        rejected = future.get(3, TimeUnit.SECONDS);
+      } catch (TimeoutException spunInCek) {
+        future.cancel(true);
+        throw new AssertionError(
+            "BlockValidator.check spun in CEK on W41 hierarchy under Long.MAX_VALUE ExUnits",
+            spunInCek);
+      } catch (ExecutionException e) {
+        throw new AssertionError("Unexpected exception from BlockValidator.check", e.getCause());
+      }
+      assertTrue(
+          rejected.getMessage().contains("ExUnitsTooBigUTxO"),
+          "Expected ExUnitsTooBigUTxO from Phase-1 on W41 hierarchy but got: "
+              + rejected.getMessage());
+
+      Future<ValidationException> singleFuture =
+          exec.submit(
+              () ->
+                  assertThrows(ValidationException.class, () -> enforcing.check(10L, singleBlock)));
+      ValidationException singleRejected;
+      try {
+        singleRejected = singleFuture.get(3, TimeUnit.SECONDS);
+      } catch (TimeoutException spunInCek) {
+        singleFuture.cancel(true);
+        throw new AssertionError(
+            "BlockValidator.check spun in CEK on single-level tx under Long.MAX_VALUE ExUnits",
+            spunInCek);
+      } catch (ExecutionException e) {
+        throw new AssertionError(
+            "Unexpected exception from single-level BlockValidator.check", e.getCause());
+      }
+      assertTrue(
+          singleRejected.getMessage().contains("ExUnitsTooBigUTxO"),
+          "Expected ExUnitsTooBigUTxO from Phase-1 on single-level tx but got: "
+              + singleRejected.getMessage());
+    } finally {
+      exec.shutdownNow();
+    }
+  }
+
+  private static byte[] omegaHugeRedeemerWitnessSet(byte[] bodyId) {
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(Ed25519.derivePublicKey(SEED))
+        .writeBytes(Ed25519.sign(SEED, bodyId))
+        .writeUInt(5)
+        .writeMapHeader(1)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(Long.MAX_VALUE)
+        .writeUInt(Long.MAX_VALUE)
+        .writeUInt(7)
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeBytes(OMEGA.cbor())
+        .toByteArray();
   }
 
   private static ConwayBlockBody.BlockTransaction plutusSpend(

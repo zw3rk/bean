@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.regression;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -39,8 +40,10 @@ import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
+import com.zw3rk.bean.node.BlockHierarchyJudge;
 import com.zw3rk.bean.node.BlockValidator;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
@@ -59,12 +62,14 @@ import org.junit.jupiter.api.Test;
  * Z-W36GUARD — under {@link LeiosPrototype#W36}, a single-level transaction whose witness set
  * carries a guarding redeemer ({@code redeemer_tag = 6}) is kept as raw parts by the Conway decoder
  * ({@code !bt.decoded()}), claimed by the UTxO and σ folds ({@code W36.claimsRawParts == true}),
- * and deferred by phase-1 validation ({@code W36.judgesRawParts == false}).
+ * and not claimed by {@code W36.judgesRawParts}.
  *
- * <p>{@link BlockValidator} and {@link com.zw3rk.bean.node.BlockHierarchyJudge} must still
- * fold its body into the block's sequential UTxO overlay, reward-account overlay, certificate/gov
- * state, and phase-2 working UTxO view so that later transactions in the same block (or leg) do not
- * suffer cascading false divergences.
+ * <p>{@link BlockValidator} and {@link com.zw3rk.bean.node.BlockHierarchyJudge} monitor its
+ * Phase-1 rules by default ({@link BlockHierarchyJudge#w36GuardPhase1MonitoredCount()}), enforce
+ * them when {@link BlockHierarchyJudge#W36_GUARD_BLOCK_ENFORCE_PROP} is enabled, and fold its body
+ * into the block's sequential UTxO overlay, reward-account overlay, certificate/gov state, and
+ * phase-2 working UTxO view so that later transactions in the same block (or leg) do not suffer
+ * cascading false divergences.
  */
 final class Regression_z_w36guard_folded_in_block_validator {
 
@@ -132,10 +137,14 @@ final class Regression_z_w36guard_folded_in_block_validator {
 
   @Test
   void w36SingleLevelGuardedTxIsFoldedIntoSubsequentBlockValidationAndPhase2() {
+    BlockHierarchyJudge.resetW36GuardPhase1MonitoredCountForTest();
     byte[] body1 = guardedRegisteringBody();
     byte[] wit1 = guardingWitness(body1);
     assertTrue(W36.claimsRawParts(body1, wit1), "W36 fold claims the single-level guarded tx");
-    assertFalse(W36.judgesRawParts(body1, wit1), "W36 phase-1 does not judge the untyped guard");
+    assertFalse(
+        W36.judgesRawParts(body1, wit1),
+        "W36 projection leaves single-level tag-6 judgement to BlockHierarchyJudge's folded-only"
+            + " branch");
 
     byte[] tx1 = DijkstraSubTxWire.tx3(body1, wit1);
     byte[] tx1Id = Blake2b.hash256(body1);
@@ -151,6 +160,10 @@ final class Regression_z_w36guard_folded_in_block_validator {
         validator.divergences(SLOT, block),
         "tx1 must fold UTxO, reward accounts, and certState for tx2");
     assertEquals(
+        0L,
+        BlockHierarchyJudge.w36GuardPhase1MonitoredCount(),
+        "valid tx1 must not trigger a monitored Phase-1 divergence");
+    assertEquals(
         List.of(),
         validator.phase2Divergences(block),
         "tx1 must fold its output into the phase-2 working view for tx2");
@@ -158,6 +171,48 @@ final class Regression_z_w36guard_folded_in_block_validator {
     BlockValidator enforcing = validator();
     enforcing.setPhase2Enforce(true);
     assertDoesNotThrow(() -> enforcing.check(SLOT, block));
+
+    // W4-C303-12: verify certState folded tx1's 2 ADA registration without pre-seeding KEY_CRED.
+    // When CertState has no recorded deposit, an under-parameter refund (ONE_ADA <= keyDeposit)
+    // is permitted by the one-sided fallback bound; because tx1 folded KEY_CRED -> TWO_ADA into
+    // certState, claiming ONE_ADA on tx2 is rejected with RefundIncorrectDELEG.
+    byte[] tx2UnderRefund = spendWithdrawAndUnregister(tx1Id, 0, ONE_ADA);
+    ConwayBlockBody underRefundBlock = block(List.of(tx1, tx2UnderRefund), List.of());
+    List<String> underRefundDiv = validator().divergences(SLOT, underRefundBlock);
+    assertEquals(1, underRefundDiv.size(), "Under-refund on tx2 must diverge via recorded deposit");
+    assertTrue(
+        underRefundDiv
+            .get(0)
+            .contains("this credential's registration recorded (RefundIncorrectDELEG)"),
+        "Expected recorded-deposit RefundIncorrectDELEG, got: " + underRefundDiv.get(0));
+  }
+
+  /**
+   * W4-C303-11: under W36, a single-level guarded transaction referencing a PlutusV3 guard script
+   * passes Phase-1 witness presence and folds its UTxO/account/certState effects for subsequent
+   * transactions, while Phase-2 does not evaluate W36 raw-parts guarded transactions (known W36
+   * phase-2 gap; upstream refuses V1-V3 script-hash guards in CollectErrors, which bean evaluates
+   * from W41 on).
+   */
+  @Test
+  void w36SingleLevelPlutusV3GuardedTxIsFoldedWhileGuardPhase2RemainsW41OnlyGap() {
+    byte[] body1 = guardedRegisteringBody(V3_SUCCEEDS.scriptHash(), REF_V3_GUARD, INPUT_B, OUT);
+    byte[] wit1 = guardingWitness(body1);
+    byte[] tx1 = DijkstraSubTxWire.tx3(body1, wit1);
+    byte[] tx1Id = Blake2b.hash256(body1);
+    byte[] tx2 = spendWithdrawAndUnregister(tx1Id, 0);
+
+    ConwayBlockBody block = block(List.of(tx1, tx2), List.of());
+
+    BlockValidator validator = validatorWithConservedSetup();
+    assertEquals(
+        List.of(),
+        validator.divergences(SLOT, block),
+        "PlutusV3 guarded tx1 under W36 folds UTxO, reward accounts, and certState for tx2");
+    assertEquals(
+        List.of(),
+        validator.phase2Divergences(block),
+        "W36 runs no Phase-2 on raw-parts guarded tx1, and folds its output for tx2's Phase-2");
   }
 
   @Test
@@ -180,6 +235,112 @@ final class Regression_z_w36guard_folded_in_block_validator {
         List.of(),
         validator.phase2Divergences(block),
         "chain-invalid tx1 must fold its collateral return into phase-2 working view for tx2");
+  }
+
+  @Test
+  void w36SingleLevelGuardedTxEnforcesPhase1Rules() {
+    byte[] missingInputBody =
+        guardedRegisteringBody(V3_SUCCEEDS.scriptHash(), REF_V3_GUARD, MISSING_INPUT, OUT);
+    ConwayBlockBody missingInputBlock =
+        block(
+            List.of(DijkstraSubTxWire.tx3(missingInputBody, guardingWitness(missingInputBody))),
+            List.of());
+
+    // Default count-only mode: counts W36_GUARD_PHASE1_MONITORED without refusing the block.
+    BlockHierarchyJudge.resetW36GuardPhase1MonitoredCountForTest();
+    assertEquals(
+        List.of(),
+        validatorWithConservedSetup().divergences(SLOT, missingInputBlock),
+        "Default count-only mode must count without diverging");
+    assertEquals(1L, BlockHierarchyJudge.w36GuardPhase1MonitoredCount());
+
+    String prev = System.getProperty(BlockHierarchyJudge.W36_GUARD_BLOCK_ENFORCE_PROP);
+    try {
+      System.setProperty(BlockHierarchyJudge.W36_GUARD_BLOCK_ENFORCE_PROP, "true");
+
+      // 0. Valid W36 guarded tx passes Phase-1 against CertState.EMPTY (including when
+      //    cardano.bean.script-plan.enforce=true, W4-C303-14).
+      byte[] validBody =
+          guardedRegisteringBody(V3_SUCCEEDS.scriptHash(), REF_V3_GUARD, INPUT_B, OUT);
+      ConwayBlockBody validBlock =
+          block(List.of(DijkstraSubTxWire.tx3(validBody, guardingWitness(validBody))), List.of());
+      assertEquals(
+          List.of(),
+          validatorWithConservedSetup().divergences(SLOT, validBlock),
+          "Valid W36 guarded tx must pass Phase-1 under enforce mode");
+      String prevPlan = System.getProperty("cardano.bean.script-plan.enforce");
+      try {
+        System.setProperty("cardano.bean.script-plan.enforce", "true");
+        assertEquals(
+            List.of(),
+            validatorWithConservedSetup().divergences(SLOT, validBlock),
+            "Tag-6 redeemer must not be rejected as extraneous when script-plan.enforce=true");
+      } finally {
+        if (prevPlan == null) {
+          System.clearProperty("cardano.bean.script-plan.enforce");
+        } else {
+          System.setProperty("cardano.bean.script-plan.enforce", prevPlan);
+        }
+      }
+
+      // 1. Missing spending input -> BadInputsUTxO
+      List<String> missingInputDiv =
+          validatorWithConservedSetup().divergences(SLOT, missingInputBlock);
+      assertEquals(1, missingInputDiv.size(), "Missing input in W36 guarded tx must diverge");
+      assertTrue(
+          missingInputDiv.get(0).contains("input not found in UTxO"),
+          "Expected BadInputsUTxO divergence, got: " + missingInputDiv.get(0));
+      BlockValidator enforcing1 = validatorWithConservedSetup();
+      ValidationException ex1 =
+          assertThrows(ValidationException.class, () -> enforcing1.check(SLOT, missingInputBlock));
+      assertTrue(ex1.getMessage().contains("input not found in UTxO"), ex1.getMessage());
+
+      // 2. Missing VKey witness -> MissingVKeyWitnessesUTXOW
+      byte[] noVkeyWit =
+          new CborWriter()
+              .writeMapHeader(1)
+              .writeUInt(5)
+              .writeEncoded(redeemer(6, 0))
+              .toByteArray();
+      ConwayBlockBody missingWitBlock =
+          block(List.of(DijkstraSubTxWire.tx3(validBody, noVkeyWit)), List.of());
+      List<String> missingWitDiv = validatorWithConservedSetup().divergences(SLOT, missingWitBlock);
+      assertEquals(1, missingWitDiv.size(), "Missing VKey witness in W36 guarded tx must diverge");
+      assertTrue(
+          missingWitDiv.get(0).contains("missing required vkey witness"),
+          "Expected missing vkey witness divergence, got: " + missingWitDiv.get(0));
+
+      // 3. Value not conserved -> ValueNotConservedUTxO
+      byte[] unconservedBody =
+          guardedRegisteringBody(V3_SUCCEEDS.scriptHash(), REF_V3_GUARD, INPUT_B, OUT + ONE_ADA);
+      ConwayBlockBody unconservedBlock =
+          block(
+              List.of(DijkstraSubTxWire.tx3(unconservedBody, guardingWitness(unconservedBody))),
+              List.of());
+      List<String> unconservedDiv =
+          validatorWithConservedSetup().divergences(SLOT, unconservedBlock);
+      assertEquals(1, unconservedDiv.size(), "Unconserved value in W36 guarded tx must diverge");
+      assertTrue(
+          unconservedDiv.get(0).contains("value not conserved"),
+          "Expected ValueNotConservedUTxO divergence, got: " + unconservedDiv.get(0));
+
+      // 4. Fee does not cover guard redeemer's ExUnits under non-zero execution-unit prices ->
+      // FeeTooSmallUTxO
+      List<String> feeDiv = validatorWithConservedSetup(Ratio.ONE).divergences(SLOT, validBlock);
+      assertEquals(
+          1,
+          feeDiv.size(),
+          "Fee below minFee including guard ExUnits in W36 guarded tx must diverge");
+      assertTrue(
+          feeDiv.get(0).contains("below min-fee"),
+          "Expected FeeTooSmallUTxO divergence from guard ExUnits, got: " + feeDiv.get(0));
+    } finally {
+      if (prev == null) {
+        System.clearProperty(BlockHierarchyJudge.W36_GUARD_BLOCK_ENFORCE_PROP);
+      } else {
+        System.setProperty(BlockHierarchyJudge.W36_GUARD_BLOCK_ENFORCE_PROP, prev);
+      }
+    }
   }
 
   // ---- fixtures -------------------------------------------------------------------------------
@@ -211,18 +372,15 @@ final class Regression_z_w36guard_folded_in_block_validator {
             PlutusLanguage.PLUTUS_V3, CostModelFromFlat.CostModelTemplate.VARIANT_E);
     Map<Integer, long[]> models = new HashMap<>();
     models.put(CostModels.PLUTUS_V3, v3);
-    // keyDeposit is ONE_ADA (1_000_000), while tx1 registers KEY_CRED with TWO_ADA (2_000_000).
-    // tx2 unregisters KEY_CRED claiming a TWO_ADA refund, which only passes if certState folded
-    // tx1's certificate.
     return new ProtocolParams(
         0,
         0,
-        ONE_ADA,
+        TWO_ADA,
         0,
         16_384,
         0,
         Ratio.ZERO,
-        150,
+        100,
         5_000,
         3,
         MEM,
@@ -277,7 +435,7 @@ final class Regression_z_w36guard_folded_in_block_validator {
   private static byte[] guardedWithCollateralReturnBody() {
     Map<Integer, byte[]> fields = new TreeMap<>();
     fields.put(0, DijkstraSubTxWire.inputSet(INPUT_B, 0));
-    fields.put(1, DijkstraSubTxWire.outputs(DijkstraSubTxWire.txOut(address(), OUT)));
+    fields.put(1, DijkstraSubTxWire.outputs(DijkstraSubTxWire.txOut(address(), FOUR_ADA - FEE)));
     fields.put(2, new CborWriter().writeUInt(FEE).toByteArray());
     fields.put(13, DijkstraSubTxWire.inputSet(INPUT_C, 0));
     fields.put(
@@ -311,10 +469,14 @@ final class Regression_z_w36guard_folded_in_block_validator {
    * #KEY_CRED} with a 2 ADA refund (Conway {@code unreg_cert} tag 8).
    */
   private static byte[] spendWithdrawAndUnregister(byte[] txId, int index) {
+    return spendWithdrawAndUnregister(txId, index, TWO_ADA);
+  }
+
+  private static byte[] spendWithdrawAndUnregister(byte[] txId, int index, long refundCoin) {
     Map<Integer, byte[]> fields = new TreeMap<>();
     fields.put(0, DijkstraSubTxWire.inputSet(txId, index));
     fields.put(
-        1, DijkstraSubTxWire.outputs(DijkstraSubTxWire.txOut(address(), OUT + TWO_ADA - FEE)));
+        1, DijkstraSubTxWire.outputs(DijkstraSubTxWire.txOut(address(), OUT + refundCoin - FEE)));
     fields.put(2, new CborWriter().writeUInt(FEE).toByteArray());
     fields.put(
         4,
@@ -326,7 +488,7 @@ final class Regression_z_w36guard_folded_in_block_validator {
             .writeArrayHeader(2)
             .writeUInt(0)
             .writeBytes(KEY_HASH)
-            .writeUInt(TWO_ADA)
+            .writeUInt(refundCoin)
             .toByteArray());
     fields.put(
         5,
@@ -449,5 +611,105 @@ final class Regression_z_w36guard_folded_in_block_validator {
         new Transaction.Input(REF_WELLFORMED, 0),
         new UtxoEntry(TWO_ADA, KEY_CRED, MultiAsset.EMPTY, WELLFORMED));
     return view;
+  }
+
+  private static final byte[] REF_V3_GUARD = DijkstraSubTxWire.filled(32, 0xE5);
+  private static final byte[] MISSING_INPUT = DijkstraSubTxWire.filled(32, 0xFA);
+
+  private static BlockValidator validatorWithConservedSetup() {
+    return validatorWithConservedSetup(Ratio.ZERO);
+  }
+
+  private static BlockValidator validatorWithConservedSetup(Ratio exUnitPrice) {
+    BlockValidator validator =
+        new BlockValidator(seededViewWithV3Guard(), conservedParams(exUnitPrice), -1, true);
+    validator.setEnactedProtocolMajor(() -> 12);
+    validator.setSlotTime(SlotTime.of(1_782_864_000_000L, 0));
+    validator.setRewardAccounts(
+        new RewardAccountView() {
+          @Override
+          public Accounts lookup(java.util.Collection<Credential> credentials) {
+            return new Accounts(new LinkedHashSet<>(credentials), Map.of(), 1L);
+          }
+
+          @Override
+          public long accountsVersion() {
+            return 1L;
+          }
+        });
+    validator.setValidationCertStateSource(CertStateSource.fixed(CertState.EMPTY));
+    validator.requireValidationCertState();
+    return validator;
+  }
+
+  private static ProtocolParams conservedParams(Ratio exUnitPrice) {
+    long[] v3 =
+        CostModelFromFlat.flatten(
+            PlutusLanguage.PLUTUS_V3, CostModelFromFlat.CostModelTemplate.VARIANT_E);
+    Map<Integer, long[]> models = new HashMap<>();
+    models.put(CostModels.PLUTUS_V3, v3);
+    return new ProtocolParams(
+        0,
+        0,
+        TWO_ADA,
+        0,
+        16_384,
+        0,
+        Ratio.ZERO,
+        100,
+        5_000,
+        3,
+        MEM,
+        STEPS,
+        0,
+        new CostModels(models),
+        exUnitPrice,
+        exUnitPrice,
+        0,
+        0,
+        0);
+  }
+
+  private static Map<Transaction.Input, UtxoEntry> seededViewWithV3Guard() {
+    Map<Transaction.Input, UtxoEntry> view = seededView();
+    view.put(
+        new Transaction.Input(REF_V3_GUARD, 0),
+        new UtxoEntry(TWO_ADA, KEY_CRED, MultiAsset.EMPTY, V3_SUCCEEDS));
+    return view;
+  }
+
+  private static byte[] guardedRegisteringBody(
+      byte[] guardScriptHash, byte[] refInputTxId, byte[] spendInputTxId, long outputCoin) {
+    Map<Integer, byte[]> fields = new TreeMap<>();
+    fields.put(0, DijkstraSubTxWire.inputSet(spendInputTxId, 0));
+    fields.put(
+        1,
+        DijkstraSubTxWire.outputs(
+            DijkstraSubTxWire.txOut(scriptAddress(V3_SUCCEEDS.scriptHash()), outputCoin)));
+    fields.put(2, new CborWriter().writeUInt(FEE).toByteArray());
+    fields.put(
+        4,
+        new CborWriter()
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(3)
+            .writeUInt(7)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(KEY_HASH)
+            .writeUInt(TWO_ADA)
+            .toByteArray());
+    fields.put(13, DijkstraSubTxWire.inputSet(INPUT_C, 0));
+    fields.put(
+        14,
+        new CborWriter()
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeBytes(guardScriptHash)
+            .toByteArray());
+    fields.put(18, DijkstraSubTxWire.inputSet(refInputTxId, 0));
+    return DijkstraSubTxWire.body(fields);
   }
 }

@@ -28,12 +28,15 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * P8: the block-path judge of a Dijkstra {@code sub_transactions} hierarchy (top-level body key
@@ -64,12 +67,15 @@ import java.util.Optional;
  * leaves exactly the outputs, under each level's own id, that the folds create, and one that
  * projection will not fold is judged but not applied, as the folds do not apply it ({@link
  * #judge}). The transactions judged here are the raw-parts transactions that projection claims
- * ({@link TxLevelProjection#judgesRawParts}): every hierarchy, and from rc-2026w41 on a
- * single-level transaction whose only Dijkstra novelty is its witness set (a guarding redeemer, or
- * Plutus V4 witness scripts), which is one level. A W36 guarding redeemer is folded and not judged
- * here. It is an ordinary transaction of the era (cardano-ledger pin {@code a8202cd7f3} {@code
- * Dijkstra/Rules/Bbody.hs:358-366} runs LEDGERS over every transaction; {@code 1.22.1.0} {@code
- * :342-345}), so it is judged by the same rules.
+ * ({@link TxLevelProjection#claimsRawParts}): every hierarchy, and a single-level transaction whose
+ * only Dijkstra novelty is its witness set (a guarding redeemer under W36 or W41, or Plutus V4
+ * witness scripts under W41), which is one level. Under W36, a single-level transaction carrying a
+ * guarding redeemer has its Phase-1 rules monitored here by default ({@link
+ * #w36GuardPhase1MonitoredCount()}) and enforced when {@link #W36_GUARD_PHASE1_ENFORCE_PROP} is
+ * enabled, while guarding-redeemer Phase-2 evaluation requires W41. It is an ordinary transaction
+ * of the era (cardano-ledger pin {@code a8202cd7f3} {@code Dijkstra/Rules/Bbody.hs:358-366} runs
+ * LEDGERS over every transaction; {@code 1.22.1.0} {@code :342-345}), so it is judged by the same
+ * rules.
  *
  * <p><b>The leg's state.</b> One judge per leg, built only for a leg that carries a hierarchy (a
  * leg without one is judged exactly as before). It shares the leg's UTxO overlay and reward-account
@@ -92,9 +98,33 @@ import java.util.Optional;
  * {@code :431}; {@code d93c6546} alike), also bind on that arm here. That is stricter than the
  * network on the invalid arm, which the P8 report lists.
  */
-final class BlockHierarchyJudge {
+public final class BlockHierarchyJudge {
+
+  /**
+   * System property enabling Phase-1 refusal on W36 guarding-redeemer ({@link #isFoldedOnly})
+   * transactions. Default {@code false} (count-only: count and log divergences without refusing a
+   * block on live magic-164 until history is counted).
+   */
+  public static final String W36_GUARD_BLOCK_ENFORCE_PROP = "cardano.bean.w36Guard.blockEnforce";
+
+  public static final String W36_GUARD_PHASE1_ENFORCE_PROP = "cardano.bean.w36guard.phase1Enforce";
+
+  private static final AtomicLong W36_GUARD_PHASE1_MONITORED = new AtomicLong();
 
   private static final System.Logger LOG = System.getLogger(BlockHierarchyJudge.class.getName());
+
+  private static boolean isW36GuardEnforceEnabled() {
+    return Boolean.getBoolean(W36_GUARD_BLOCK_ENFORCE_PROP)
+        || Boolean.getBoolean(W36_GUARD_PHASE1_ENFORCE_PROP);
+  }
+
+  public static long w36GuardPhase1MonitoredCount() {
+    return W36_GUARD_PHASE1_MONITORED.get();
+  }
+
+  public static void resetW36GuardPhase1MonitoredCountForTest() {
+    W36_GUARD_PHASE1_MONITORED.set(0L);
+  }
 
   private final TxLevelProjection levels;
   private final Map<Transaction.Input, UtxoEntry> view;
@@ -154,21 +184,21 @@ final class BlockHierarchyJudge {
   }
 
   /**
-   * Whether {@code bt} is judged here: kept as raw parts and judged by {@code levels} ({@link
-   * TxLevelProjection#judgesRawParts}), a hierarchy or, from rc-2026w41 on, a single-level
-   * transaction whose only novelty is its witness set. The fold's wider {@link
-   * TxLevelProjection#claimsRawParts} is not this question: a W36 guarding redeemer is applied and
-   * not judged.
+   * Whether {@code bt} is judged by {@code levels} ({@link TxLevelProjection#judgesRawParts}): a
+   * hierarchy or, from rc-2026w41 on, a single-level transaction whose only novelty is its witness
+   * set. The fold's wider {@link TxLevelProjection#claimsRawParts} also includes a W36 guarding
+   * redeemer ({@link #isFoldedOnly}), whose Phase-1 rules are enforced here while guarding-redeemer
+   * Phase-2 evaluation requires W41.
    */
   static boolean isHierarchy(ConwayBlockBody.BlockTransaction bt, TxLevelProjection levels) {
     return !bt.decoded() && levels.judgesRawParts(bt.bodyBytes(), bt.witnessBytes());
   }
 
   /**
-   * Whether {@code bt} is kept as raw parts ({@code !bt.decoded()}), not judged by phase 1 ({@code
-   * !levels.judgesRawParts}), yet folded by the UTxO and σ folds ({@link
-   * TxLevelProjection#claimsRawParts}): under {@link LeiosPrototype#W36}, a single-level
-   * transaction whose witness set carries a guarding redeemer.
+   * Whether {@code bt} is kept as raw parts ({@code !bt.decoded()}), not claimed by {@link
+   * TxLevelProjection#judgesRawParts} ({@code !levels.judgesRawParts}), yet folded by the UTxO and
+   * σ folds ({@link TxLevelProjection#claimsRawParts}): under {@link LeiosPrototype#W36}, a
+   * single-level transaction whose witness set carries a guarding redeemer.
    */
   static boolean isFoldedOnly(ConwayBlockBody.BlockTransaction bt, TxLevelProjection levels) {
     return !bt.decoded()
@@ -242,10 +272,9 @@ final class BlockHierarchyJudge {
 
   /**
    * Judge the hierarchy {@code bt} at {@code slot} (or the claimed single-level transaction {@code
-   * bt}, which is one level; {@link #isHierarchy}, {@link #isFoldedOnly}). When it is accepted (or
-   * folded without phase-1 judgement under {@link #isFoldedOnly}) its levels are applied to the
-   * leg's UTxO overlay and pass account overlay, and the certificate and governance state it leaves
-   * are handed to {@code conway}.
+   * bt}, which is one level; {@link #isHierarchy}, {@link #isFoldedOnly}). When it is accepted its
+   * levels are applied to the leg's UTxO overlay and pass account overlay, and the certificate and
+   * governance state it leaves are handed to {@code conway}.
    *
    * <p>A hierarchy the folds' projection will not fold ({@link TxLevelProjection#levelsOf} refuses
    * it: today a sub level carrying certificates or governance, which batch b200 is to fold) is
@@ -267,9 +296,35 @@ final class BlockHierarchyJudge {
       unfoldable = refused;
     }
     boolean foldedOnly = !isHierarchy(bt, levels) && isFoldedOnly(bt, levels);
-    if (!foldedOnly) {
+    boolean enforceFoldedOnly = isW36GuardEnforceEnabled();
+    if (foldedOnly) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "⚠ slot "
+              + slot
+              + ": transaction "
+              + HexFormat.of().formatHex(bt.tx().txId())
+              + " carries a guarding redeemer (redeemer_tag = 6) under "
+              + generation
+              + ": "
+              + (enforceFoldedOnly ? "enforcing" : "monitoring")
+              + " Phase-1 rules while guarding-redeemer Phase-2 evaluation requires W41");
+    }
+    if (!foldedOnly || enforceFoldedOnly) {
       try {
         DijkstraTx.DecodedTransaction decoded = decode(bt, generation);
+        if (foldedOnly && decoded.witnessSet().isEmpty()) {
+          WitnessSet typedWitnesses =
+              DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), LeiosPrototype.W41).typed();
+          decoded =
+              new DijkstraTx.DecodedTransaction(
+                  decoded.body(),
+                  Optional.of(typedWitnesses),
+                  decoded.rawBody(),
+                  decoded.rawWitnessSet(),
+                  decoded.rawAuxiliaryData(),
+                  decoded.valid());
+        }
         // LF4: the chain's is_valid, which from rc-2026w41 on decides whether conservation binds.
         validatorFor(bt.valid() && hierarchy != null).validate(decoded, slot, bt.valid());
         if (!bt.valid()) {
@@ -289,6 +344,39 @@ final class BlockHierarchyJudge {
         // enforcing caller must not take a block it could not check.
         return "NOT JUDGED: the Dijkstra transaction hierarchy could not be judged: " + unjudged;
       }
+    } else {
+      try {
+        DijkstraTx.DecodedTransaction decoded = decode(bt, generation);
+        if (decoded.witnessSet().isEmpty()) {
+          WitnessSet typedWitnesses =
+              DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), LeiosPrototype.W41).typed();
+          decoded =
+              new DijkstraTx.DecodedTransaction(
+                  decoded.body(),
+                  Optional.of(typedWitnesses),
+                  decoded.rawBody(),
+                  decoded.rawWitnessSet(),
+                  decoded.rawAuxiliaryData(),
+                  decoded.valid());
+        }
+        validatorFor(false).validate(decoded, slot, bt.valid());
+        if (!bt.valid()) {
+          new LedgerValidator(view, params, networkId)
+              .requireCollateralRules(DijkstraLedgerValidator.conwayProjection(decoded));
+        }
+      } catch (RuntimeException diverged) {
+        W36_GUARD_PHASE1_MONITORED.incrementAndGet();
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "⚠ slot "
+                + slot
+                + ": W36 guarding-redeemer transaction "
+                + HexFormat.of().formatHex(bt.tx().txId())
+                + " Phase-1 divergence (monitored, not enforced; set -D"
+                + W36_GUARD_PHASE1_ENFORCE_PROP
+                + "=true to enforce): "
+                + diverged.getMessage());
+      }
     }
     if (hierarchy == null) {
       if (!foldedOnly) {
@@ -307,7 +395,7 @@ final class BlockHierarchyJudge {
     apply(hierarchy, bt.valid());
     if (bt.valid()) {
       for (TxLevelProjection.TxLevel level : hierarchy) {
-        if (foldedOnly && accountsPass != null) {
+        if (foldedOnly && !enforceFoldedOnly && accountsPass != null) {
           accountsPass.applyValidated(level.tx());
         }
         record(level.tx());
