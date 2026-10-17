@@ -158,6 +158,54 @@ class CborPragmaReportTest {
   }
 
   @Test
+  void anUnmappedRuleIsNotRunKeepsItsDenominatorsAndScoresNothing() {
+    EraResult r = run(corpus("u"), SHORT, RuleMapping.unmapped("u", "toy: not run"));
+    Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN));
+    Map<String, Object> u = rule(rep, "u");
+    assertEquals("not-run", u.get("reencoding"));
+    assertNull(u.get("generated_decoded_not_reencoded"));
+    // the reference counts stay in the denominators, so not running a rule cannot raise the score
+    assertEquals(3L, u.get("generated_total"));
+    assertEquals(2L, u.get("generated_decoded_reencoded_expected"));
+    assertEquals(1L, u.get("generated_must_be_rejected_expected"));
+    assertEquals(1L, u.get("zap_must_be_rejected_expected"));
+    // and nothing is booked as passed
+    assertEquals(0L, u.get("generated_decoded_reencoded_actual"));
+    assertEquals(0L, u.get("generated_must_be_rejected_actual"));
+    assertEquals(0L, u.get("zap_must_be_rejected_actual"));
+    Map<String, Object> totals = (Map<String, Object>) rep.get("totals");
+    assertEquals(0L, totals.get("generated_decoded_reencoded_actual"));
+    assertEquals(4L, CborPragmaReport.strictTotals(r).expectedSum());
+    assertEquals(0, CborPragmaReport.strictTotals(r).actualSum());
+    assertEquals(Boolean.FALSE, rep.get("successful"));
+  }
+
+  @Test
+  void aRoundTripRuleThatRejectsAValidSampleIsNotCountedAndIsAClassifiedFailure() {
+    // valid sample 01 is rejected by the codec; the other valid sample (03) round-trips
+    Codec rejectsOne =
+        in -> {
+          reject02(in);
+          if (in.length > 0 && in[0] == 0x01) {
+            throw new IllegalArgumentException("toy: refuses 01");
+          }
+          return in;
+        };
+    EraResult r = run(corpus("r"), SHORT, roundTrip("r", rejectsOne));
+    Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN));
+    Map<String, Object> rr = rule(rep, "r");
+    assertEquals(2L, rr.get("generated_decoded_reencoded_expected"));
+    assertEquals(1L, rr.get("generated_decoded_reencoded_actual"));
+    assertEquals("verified", rr.get("reencoding"));
+    List<?> failures = (List<?>) rep.get("failures");
+    assertEquals(1, failures.size());
+    Map<?, ?> f = (Map<?, ?>) failures.get(0);
+    assertEquals("r", f.get("rule"));
+    assertEquals("bean rejected a sample the reference decoder accepts", f.get("class"));
+    assertEquals(Boolean.FALSE, rep.get("successful"));
+  }
+
+  @Test
   void mixedRulesSumIntoTheTotalsAndTheSuiteScore() {
     EraResult r = run(corpus("d", "t"), SHORT, decodeOnly("d"), roundTrip("t", IDENTITY));
     Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN));

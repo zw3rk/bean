@@ -64,6 +64,8 @@ class ConwayNdcCborReportTest {
             reportDir.resolveSibling("cbor-dataset"),
             Duration.ofMillis(Long.getLong("cbor.dataset.timeoutMillis", 20_000L)),
             false);
+    // a failed run must never leave an earlier run's report behind for a driver to pick up
+    Files.deleteIfExists(reportDir.resolve(CborPragmaReport.SCENARIO + ".json"));
     EraResult result =
         EraCheck.run(cfg, "conway", ConwayCborDatasetMappings::rules, System.out::println);
 

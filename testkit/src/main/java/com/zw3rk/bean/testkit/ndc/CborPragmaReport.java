@@ -41,19 +41,20 @@ import java.util.Map;
  * <h2>Strict accounting (NDC-8)</h2>
  *
  * The scenario scores {@code generated_decoded_reencoded_actual}: a valid sample counts only if the
- * node decoded it <em>and its re-encoding equals the reference's expected bytes</em>. The harness
- * ({@code EraCheck}, {@code ReportWriter}, kept as is for its other consumers) compares a
- * re-encoding only for {@link RuleMapping.State#ROUND_TRIP} rules; for a {@link
- * RuleMapping.State#DECODE_ONLY} rule bean has no encoder, nothing is re-encoded, and an accepted
- * valid sample is "agreement" in the harness's own sense. This report does not book such a sample
- * as re-encoded: for a decode-only rule {@code generated_decoded_reencoded_actual} is {@code 0}.
- * The rule carries {@code "reencoding": "not-implemented"} and {@code
- * generated_decoded_not_reencoded}, the number of valid samples bean decoded and did not re-encode,
- * so a reader sees what was decoded. A rule that is compared byte for byte carries {@code
- * "reencoding": "verified"}. The top-level {@code note} states this, and {@code harness_totals}
- * holds the harness's own counts for comparison. The extra fields are scalars, as the scenario
- * schema's {@code outcome} definition requires, and are not summed by the suite's score ({@code
- * totals} only, keys ending in {@code _expected} and {@code _actual}).
+ * node decoded it <em>and its re-encoding, normalised as the dataset README prescribes (exact for
+ * the hashed rules), equals the reference's {@code .expected.cbor}</em>. The harness ({@code
+ * EraCheck}, {@code ReportWriter}, kept as is for its other consumers) compares a re-encoding only
+ * for {@link RuleMapping.State#ROUND_TRIP} rules; for a {@link RuleMapping.State#DECODE_ONLY} rule
+ * bean has no encoder, nothing is re-encoded, and an accepted valid sample is "agreement" in the
+ * harness's own sense. This report does not book such a sample as re-encoded: for a decode-only
+ * rule {@code generated_decoded_reencoded_actual} is {@code 0}. The rule carries {@code
+ * "reencoding": "not-implemented"} and {@code generated_decoded_not_reencoded}, the number of valid
+ * samples bean decoded and did not re-encode, so a reader sees what was decoded. A rule that is
+ * compared byte for byte carries {@code "reencoding": "verified"}. The top-level {@code note}
+ * states this, and {@code harness_totals} holds the harness's own counts for comparison. The extra
+ * fields are scalars, as the scenario schema's {@code outcome} definition requires, and are not
+ * summed by the suite's score ({@code totals} only, keys ending in {@code _expected} and {@code
+ * _actual}).
  *
  * <p>An {@link RuleMapping.State#UNMAPPED} rule is not run: all its actual counts are 0 and its
  * {@code reencoding} is {@code "not-run"}.
@@ -96,10 +97,11 @@ public final class CborPragmaReport {
   }
 
   private static final String NOTE =
-      "Strict accounting. A valid sample counts in generated_decoded_reencoded_actual only if"
-          + " bean decoded it and its re-encoding equals the reference's expected bytes. For a"
-          + " rule marked \"reencoding\": \"not-implemented\" bean has no encoder for the type, so"
-          + " nothing was re-encoded and no valid sample of that rule counts there;"
+      "Strict accounting. A valid sample counts in generated_decoded_reencoded_actual only if bean"
+          + " decoded it and its re-encoding, normalised as the dataset README prescribes (exact"
+          + " for the hashed rules), equals the reference's .expected.cbor. For a rule marked"
+          + " \"reencoding\": \"not-implemented\" bean has no encoder for the type, so nothing was"
+          + " re-encoded and no valid sample of that rule counts there;"
           + " generated_decoded_not_reencoded is the number it decoded without re-encoding."
           + " harness_totals holds the counts of the dataset harness, which books those decoded"
           + " samples as re-encoded.";

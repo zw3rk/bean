@@ -8,13 +8,16 @@ GRADLE=${GRADLE:-nix develop -c gradle}
 
 ndc_die() { echo "ndc: $*" >&2; exit 1; }
 
+# ndc_mtime FILE: modification time in epoch seconds (BSD and GNU stat).
+ndc_mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+
 # ndc_run_report MODULE TASK SCENARIO_ID OUT_DIR TIMEOUT_SECS [extra gradle args...]
 #
 # Runs `:MODULE:TASK` (bounded by TIMEOUT_SECS, stdin from /dev/null), then requires JUnit evidence
 # that the task EXECUTED tests in this run (a fresh TEST-*.xml with tests>=1, so a renamed or
 # untagged class cannot pass with zero tests), then copies MODULE/build/reports/ndc/SCENARIO_ID.json
 # to OUT_DIR. With NDC_SKIP_GRADLE=1 the Gradle run is skipped (it was run elsewhere, e.g. on a build
-# host, and its results copied back) and the evidence only has to exist.
+# host, and its results copied back) and the evidence must exist, show no failures, and match the report.
 ndc_run_report() {
   local module=$1 task=$2 id=$3 out=$4 t=$5; shift 5
   local results="$ndc_repo/$module/build/test-results/$task"
@@ -30,10 +33,27 @@ ndc_run_report() {
   else
     touch -t 197001010000 "$stamp"
   fi
-  local ok=0 x n
+  # JUnit evidence: at least one testsuite that ran tests in this run (so a renamed or untagged
+  # class cannot pass with zero tests) and no failures or errors in ANY suite (so a failed run
+  # cannot pass on a report left behind by an earlier run). With NDC_SKIP_GRADLE=1 the XML and
+  # the report were copied back from another run, so they must also belong together: the test
+  # writes the report while the suite runs, hence report mtime <= XML mtime <= report mtime +
+  # suite duration + 60 s. A stale report beside the XML of a later (failed) run fails this.
+  local ok=0 x line n f e tm xm rptm
   for x in $(find "$results" -name 'TEST-*.xml' -newer "$stamp" 2>/dev/null); do
-    n=$(sed -n 's/.*<testsuite [^>]*tests="\([0-9]*\)".*/\1/p' "$x" | head -1)
+    line=$(grep -m1 '<testsuite ' "$x" || true)
+    n=$(printf '%s' "$line" | sed -n 's/.*[ ]tests="\([0-9]*\)".*/\1/p')
+    f=$(printf '%s' "$line" | sed -n 's/.*[ ]failures="\([0-9]*\)".*/\1/p')
+    e=$(printf '%s' "$line" | sed -n 's/.*[ ]errors="\([0-9]*\)".*/\1/p')
+    [ "${f:-1}" = 0 ] && [ "${e:-1}" = 0 ] \
+      || ndc_die "$id: $x reports failures=${f:-?} errors=${e:-?}; a failed run is not evidence"
     [ "${n:-0}" -ge 1 ] && ok=1
+    if [ "${NDC_SKIP_GRADLE:-0}" = 1 ] && [ -s "$report" ]; then
+      tm=$(printf '%s' "$line" | sed -n 's/.*[ ]time="\([0-9]*\)[.0-9]*".*/\1/p')
+      xm=$(ndc_mtime "$x"); rptm=$(ndc_mtime "$report")
+      { [ "$rptm" -le "$xm" ] && [ "$xm" -le $((rptm + ${tm:-0} + 60)) ]; } \
+        || ndc_die "$id: $report (mtime $rptm) is not from the run that wrote $x (mtime $xm, ${tm:-?}s): stale report"
+    fi
   done
   [ $ok = 1 ] || ndc_die "$id: :$module:$task ran no tests in this run (class renamed or untagged?)"
   [ -s "$report" ] || ndc_die "$id: :$module:$task wrote no report at $report"
