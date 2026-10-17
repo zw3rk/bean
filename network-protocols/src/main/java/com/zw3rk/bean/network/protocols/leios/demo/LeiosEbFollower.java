@@ -2193,23 +2193,46 @@ public final class LeiosEbFollower {
             instanceof DemoLeiosFetch.BlockTxs reply)) {
           return verified; // the peer broke the protocol shape — bail out, never wedge
         }
-        // Pair the returned bodies with the indices the reply's bitmaps select, ascending — the
-        // upstream server streams them in that order (popLeftmostOffset ascending). Verify each
-        // by hash; anything mispaired/corrupt fails the check and stays missing for the retry.
-        java.util.List<Integer> replyIndices =
-            checkBody(point, () -> DemoLeiosFetch.selectedIndices(reply.bitmaps()));
-        int pairs = Math.min(replyIndices.size(), reply.txs().size());
-        for (int k = 0; k < pairs; k++) {
-          int idx = replyIndices.get(k);
-          byte[] tx = reply.txs().get(k);
-          if (idx >= 0
-              && idx < n
-              && bodies[idx] == null
-              && Arrays.equals(
-                  checkBody(point, () -> Blake2b.hash256(tx)), eb.references().get(idx).txHash())) {
-            bodies[idx] = tx;
-            verified++;
-            missing--;
+        if (wire == WireGeneration.W42) {
+          // The reply no longer echoes the request. Bean sends one request and waits, so this
+          // batch is the head of the outstanding-request FIFO (upstream pipelines; the match is
+          // still against that head). A count other than the requested bit count applies nothing.
+          int accepted =
+              checkBody(point, () -> acceptW42Closure(batch, reply.txs(), eb.references(), bodies));
+          if (accepted < 0) {
+            LOG.log(
+                System.Logger.Level.WARNING,
+                "🌿 LeiosFetch: W42 closure reply for "
+                    + point
+                    + " carries "
+                    + reply.txs().size()
+                    + " txs; the head outstanding request asked for "
+                    + batch.size()
+                    + ". Not applied");
+            return verified;
+          }
+          verified += accepted;
+          missing -= accepted;
+        } else {
+          // Pair the returned bodies with the indices the reply's bitmaps select, ascending — the
+          // upstream server streams them in that order (popLeftmostOffset ascending). Verify each
+          // by hash; anything mispaired/corrupt fails the check and stays missing for the retry.
+          java.util.List<Integer> replyIndices =
+              checkBody(point, () -> DemoLeiosFetch.selectedIndices(reply.bitmaps()));
+          int pairs = Math.min(replyIndices.size(), reply.txs().size());
+          for (int k = 0; k < pairs; k++) {
+            int idx = replyIndices.get(k);
+            byte[] tx = reply.txs().get(k);
+            if (idx >= 0
+                && idx < n
+                && bodies[idx] == null
+                && Arrays.equals(
+                    checkBody(point, () -> Blake2b.hash256(tx)),
+                    eb.references().get(idx).txHash())) {
+              bodies[idx] = tx;
+              verified++;
+              missing--;
+            }
           }
         }
       }
@@ -2223,6 +2246,37 @@ public final class LeiosEbFollower {
     }
     logPullProfile(point, n, requested, verified, rounds, pullStartNanos, timedOut);
     return verified;
+  }
+
+  /**
+   * Pair a W42 {@code MsgLeiosBlockTxs} with the head outstanding request. The reply has no
+   * bitmaps, so position {@code k} is reference {@code requested.get(k)}. Each body is accepted
+   * only when its Blake2b-256 equals that reference's hash (the inner bytes, which is what {@code
+   * #6.24} wraps). A reply whose count is not the request's count matches nothing and returns
+   * {@code -1} without writing {@code bodies}.
+   */
+  static int acceptW42Closure(
+      java.util.List<Integer> requested,
+      java.util.List<byte[]> txs,
+      java.util.List<DemoLeiosFetch.TxRef> refs,
+      byte[][] bodies) {
+    if (txs.size() != requested.size()) {
+      return -1;
+    }
+    int accepted = 0;
+    int n = bodies.length;
+    for (int k = 0; k < requested.size(); k++) {
+      int idx = requested.get(k);
+      byte[] tx = txs.get(k);
+      if (idx >= 0
+          && idx < n
+          && bodies[idx] == null
+          && Arrays.equals(Blake2b.hash256(tx), refs.get(idx).txHash())) {
+        bodies[idx] = tx;
+        accepted++;
+      }
+    }
+    return accepted;
   }
 
   /**

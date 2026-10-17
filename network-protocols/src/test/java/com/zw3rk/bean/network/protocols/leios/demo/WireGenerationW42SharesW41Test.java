@@ -29,9 +29,9 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * W42-1: {@link WireGeneration#W42} keeps the rc-2026w41 limits and tag tables. {@code
- * MsgLeiosBlockTxs} splits in W42-2. A W36 golden is re-checked here so a shared {@code case W41,
- * W42} cannot move the W36 bytes.
+ * W42-1: {@link WireGeneration#W42} keeps the rc-2026w41 limits and tag numbers. {@code
+ * MsgLeiosBlockTxs} is the W42-2 shape and is not in the shared list. A W36 golden is re-checked
+ * here so a shared {@code case W41, W42} cannot move the W36 bytes.
  */
 final class WireGenerationW42SharesW41Test {
 
@@ -66,11 +66,7 @@ final class WireGenerationW42SharesW41Test {
             new DemoLeiosFetch.BlockRequest(POINT),
             new DemoLeiosFetch.Block(List.of(new DemoLeiosFetch.TxRef(filled(32, (byte) 0x01), 5))),
             new DemoLeiosFetch.BlockTxsRequest(
-                POINT, List.of(new DemoLeiosFetch.ChunkBitmap(0, 0xE000_0000_0000_0000L))),
-            new DemoLeiosFetch.BlockTxs(
-                POINT,
-                List.of(new DemoLeiosFetch.ChunkBitmap(0, 0xC000_0000_0000_0000L)),
-                List.of(new byte[] {1, 2}, new byte[] {3})));
+                POINT, List.of(new DemoLeiosFetch.ChunkBitmap(0, 0xE000_0000_0000_0000L))));
     for (DemoLeiosFetch message : messages) {
       byte[] w41 = message.encode(WireGeneration.W41);
       byte[] w42 = message.encode(WireGeneration.W42);

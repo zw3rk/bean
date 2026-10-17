@@ -234,7 +234,14 @@ public sealed interface DemoLeiosFetch {
     }
   }
 
-  /** {@code [3, point, bitmaps, [* tx]]} — the requested transactions (each raw tx CBOR bytes). */
+  /**
+   * The requested transactions. On W36 and W41 the message is {@code [key, point, bitmaps, [*
+   * bstr]]}. On W42 it is {@code [4, [* #6.24(bytes)]]}: no echoed point or bitmaps, and each
+   * transaction is tag 24 around the bytes the EB reference hashed (ouroboros-consensus {@code
+   * 840e789b}, {@code LeiosDemoOnlyTestFetch.hs:319-323}, {@code encodeLeiosTx}). A W42 decode
+   * leaves {@code point} null and {@code bitmaps} empty; the client pairs the list with its own
+   * outstanding request.
+   */
   record BlockTxs(DemoPoint point, List<ChunkBitmap> bitmaps, List<byte[]> txs)
       implements DemoLeiosFetch {
     public BlockTxs {
@@ -337,12 +344,22 @@ public sealed interface DemoLeiosFetch {
       }
       case BlockTxs m -> {
         requireCollectionSize(m.txs().size(), wire.maxTxsPerEb(), "LeiosFetch transaction");
-        w.writeArrayHeader(4).writeUInt(key);
-        m.point().encode(w);
-        encodeBitmaps(w, m.bitmaps(), wire);
-        w.writeArrayHeader(m.txs().size());
-        for (byte[] tx : m.txs()) {
-          w.writeBytes(tx); // tx = bytes(raw cbor) — cbor-in-cbor
+        if (wire == WireGeneration.W42) {
+          // 840e789b LeiosDemoOnlyTestFetch.hs:319-323. Definite list; the decoder also
+          // accepts indefinite. Each tx is #6.24(bytes) (encodeLeiosTx).
+          w.writeArrayHeader(2).writeUInt(key);
+          w.writeArrayHeader(m.txs().size());
+          for (byte[] tx : m.txs()) {
+            w.writeCborInCbor(tx);
+          }
+        } else {
+          w.writeArrayHeader(4).writeUInt(key);
+          m.point().encode(w);
+          encodeBitmaps(w, m.bitmaps(), wire);
+          w.writeArrayHeader(m.txs().size());
+          for (byte[] tx : m.txs()) {
+            w.writeBytes(tx);
+          }
         }
       }
       case Done ignored -> w.writeArrayHeader(1).writeUInt(key);
@@ -401,7 +418,8 @@ public sealed interface DemoLeiosFetch {
     DemoLeiosFetch message =
         switch (wire) {
           case W36 -> decodeW36(r);
-          case W41, W42 -> decodeW41(r);
+          case W41 -> decodeW41(r);
+          case W42 -> decodeW42(r);
         };
     requireMessageBytes(message, r.position() - start, wire);
     return message;
@@ -428,6 +446,11 @@ public sealed interface DemoLeiosFetch {
   private static DemoLeiosFetch decodeW41(DemoCbor r) {
     long length = r.readArrayLen();
     long key = r.readUInt();
+    if (key == 4 && length == 2) {
+      throw new IllegalStateException(
+          "LeiosFetch MsgLeiosBlockTxs on the W41 wire has the W42 shape"
+              + " [4, [* #6.24(bytes)]]. The peer's apparent generation is W42");
+    }
     if (length != w41Length(key)) {
       throw new IllegalStateException(
           "unexpected LeiosFetch key (" + key + ", length " + length + ") on the W41 wire");
@@ -440,6 +463,80 @@ public sealed interface DemoLeiosFetch {
       case 4 -> readBlockTxs(r, WireGeneration.W41);
       default -> throw new IllegalStateException("unexpected LeiosFetch key " + key);
     };
+  }
+
+  /**
+   * W42 LeiosFetch. The tag table is W41's except {@code MsgLeiosBlockTxs}, which is list length 2
+   * and carries no point or bitmaps (ouroboros-consensus {@code 840e789b}, {@code
+   * LeiosDemoOnlyTestFetch.hs:319-323, 364-380}). A length-4 key 4 is the W41 shape.
+   */
+  private static DemoLeiosFetch decodeW42(DemoCbor r) {
+    long length = r.readArrayLen();
+    long key = r.readUInt();
+    if (key == 4) {
+      if (length == 4) {
+        throw new IllegalStateException(
+            "LeiosFetch MsgLeiosBlockTxs on the W42 wire has the W41 shape"
+                + " (point and bitmaps echoed). The peer's apparent generation is W41");
+      }
+      if (length != 2) {
+        throw new IllegalStateException(
+            "unexpected LeiosFetch key (4, length " + length + ") on the W42 wire");
+      }
+      return readBlockTxsW42(r);
+    }
+    if (length != w41Length(key)) {
+      throw new IllegalStateException(
+          "unexpected LeiosFetch key (" + key + ", length " + length + ") on the W42 wire");
+    }
+    return switch ((int) key) {
+      case 0 -> new Done();
+      case 1 -> new BlockRequest(DemoPoint.decode(r));
+      case 2 -> readBlock(r, WireGeneration.W42);
+      case 3 -> new BlockTxsRequest(DemoPoint.decode(r), decodeBitmaps(r, WireGeneration.W42));
+      default -> throw new IllegalStateException("unexpected LeiosFetch key " + key);
+    };
+  }
+
+  /**
+   * {@code [* #6.24(bytes)]}. A definite count above {@link WireGeneration#W42}'s {@code
+   * maxTxsPerEb} is refused before any transaction is read. An indefinite list is refused on the
+   * item that would pass that limit, also before that item is read ({@code 840e789b} {@code
+   * LeiosDemoOnlyTestFetch.hs:364-380}).
+   */
+  private static BlockTxs readBlockTxsW42(DemoCbor r) {
+    int max = WireGeneration.W42.maxTxsPerEb();
+    long n = r.readArrayLen();
+    List<byte[]> txs;
+    if (n < 0) {
+      txs = new ArrayList<>();
+      while (!r.tryBreak()) {
+        if (txs.size() >= max) {
+          throw new IllegalStateException(
+              "MsgLeiosBlockTxs: tx count " + (txs.size() + 1) + " exceeds " + max);
+        }
+        txs.add(readTag24Bytes(r));
+      }
+    } else {
+      if (n > max) {
+        throw new IllegalStateException("MsgLeiosBlockTxs: tx count " + n + " exceeds " + max);
+      }
+      txs = new ArrayList<>((int) n);
+      for (long i = 0; i < n; i++) {
+        txs.add(readTag24Bytes(r));
+      }
+    }
+    return new BlockTxs(null, List.of(), txs);
+  }
+
+  /** {@code #6.24(bytes)}: the inner bytes are what the EB reference hashed. */
+  private static byte[] readTag24Bytes(DemoCbor r) {
+    long tag = r.readTag();
+    if (tag != 24) {
+      throw new IllegalStateException(
+          "LeiosFetch transaction must be #6.24(bytes), got tag " + tag);
+    }
+    return r.readBytes();
   }
 
   /**

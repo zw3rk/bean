@@ -136,8 +136,9 @@ public final class LeiosResourceLimits {
    *       #W41_MAX_BLOCK_MESSAGE_BYTES} / {@value #W41_MAX_BLOCK_TXS_MESSAGE_BYTES} bytes per
    *       {@code MsgLeiosBlock} / {@code MsgLeiosBlockTxs}.
    *   <li>{@link #W42}: rc-2026w42. Ordered after {@link #W41}, with the same limits and the same
-   *       tag tables. The block-txs message delta is a later batch; until then {@code atLeast(W41)}
-   *       is the predicate that keeps W42 on the W41 wire.
+   *       tag numbers. {@code MsgLeiosBlockTxs} is {@code [4, [* #6.24(bytes)]]}. Every other
+   *       LeiosFetch and LeiosNotify message stays on the W41 table, so {@code atLeast(W41)} still
+   *       selects those rules.
    * </ul>
    */
   public enum WireGeneration {
@@ -148,7 +149,7 @@ public final class LeiosResourceLimits {
         W41_MAX_BITMAP_ENTRIES,
         W41_MAX_BLOCK_MESSAGE_BYTES,
         W41_MAX_BLOCK_TXS_MESSAGE_BYTES),
-    /** Same limits and tag tables as {@link #W41}. The block-txs delta lands in a later batch. */
+    /** Same limits and tag numbers as {@link #W41}. {@code MsgLeiosBlockTxs} is the W42 shape. */
     W42(
         W41_MAX_TXS_PER_EB,
         1,
