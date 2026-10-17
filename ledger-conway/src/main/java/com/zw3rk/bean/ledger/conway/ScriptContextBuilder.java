@@ -250,16 +250,6 @@ public final class ScriptContextBuilder {
       Transaction tx,
       WitnessSet ws,
       Map<Transaction.Input, UtxoEntry> utxo) {
-    if (redeemer.tag() == WitnessSet.Redeemer.Tag.MINT
-        && redeemer.index() == 0
-        && tx.mint().quantities().isEmpty()
-        && ws.redeemers().stream().noneMatch(r -> r.tag() == WitnessSet.Redeemer.Tag.MINT)) {
-      UplcAst.Term ctxArg = dataArg(UNIT_DATA);
-      return switch (lang) {
-        case V1, V2 -> applyAll(program.term(), dataArg(redeemer.redeemerCbor()), ctxArg);
-        case V3, V4 -> applyAll(program.term(), ctxArg);
-      };
-    }
     return apply(program, lang, redeemer, tx, ws, utxo, null);
   }
 

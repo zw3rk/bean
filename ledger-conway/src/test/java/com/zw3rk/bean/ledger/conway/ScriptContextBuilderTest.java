@@ -1026,6 +1026,30 @@ final class ScriptContextBuilderTest {
     // V1/V2 minting = 2 args: ((prog redeemer) ctx)
     WitnessSet.Redeemer mintRedeemer =
         new WitnessSet.Redeemer(WitnessSet.Redeemer.Tag.MINT, 0, new byte[0], REDEEMER, 1000, 1000);
+    Transaction base = spendingTx();
+    Transaction mintTx =
+        new Transaction(
+            base.txId(),
+            base.inputs(),
+            base.outputs(),
+            base.fee(),
+            base.withdrawals(),
+            base.donation(),
+            base.certificates(),
+            base.collateral(),
+            base.requiredSigners(),
+            base.validityInterval(),
+            new MultiAsset(
+                Map.of(new AssetId(filled(28, 0x77), new byte[] {0x01}), BigInteger.ONE)));
+    WitnessSet mintWitness =
+        new WitnessSet(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(DATUM),
+            List.of(mintRedeemer));
     assertEquals(
         2,
         applyDepth(
@@ -1033,8 +1057,8 @@ final class ScriptContextBuilderTest {
                 prog,
                 WitnessSet.PlutusScript.Language.V2,
                 mintRedeemer,
-                spendingTx(),
-                spendWitness(),
+                mintTx,
+                mintWitness,
                 spendUtxo())));
     // V3 = 1 arg: (prog ctx)
     assertEquals(

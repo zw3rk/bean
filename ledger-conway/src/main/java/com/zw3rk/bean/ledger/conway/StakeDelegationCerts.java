@@ -870,7 +870,10 @@ public final class StakeDelegationCerts {
    * BaseTypes.hs:524-526, :380-387, :350-362}). The value is compared, so {@code 2/2} is one.
    *
    * <p>A margin above one that reached the pool parameters paid the operator more than the pool's
-   * reward pot (C4).
+   * reward pot (C4). Below decoder version 12 ({@code !word64Terms}), signed terms whose reduced
+   * ratio lies in {@code [0, 1]} with {@code Word64} reduced numerator and denominator (e.g. {@code
+   * 30([-1, -2])} -> {@code 1/2}) are accepted via {@link ConwayCbor#readUnitInterval(CborReader,
+   * boolean)} (X68-SIB).
    */
   static Ratio readUnitInterval(CborReader r, boolean word64Terms) {
     Ratio margin = ConwayCbor.readUnitInterval(r, word64Terms);

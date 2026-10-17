@@ -281,12 +281,17 @@ final class ConwayCbor {
    * optional tag of {@code decodeRational} belongs to the bare {@code Rational}, which is not the
    * type of this field, so a margin spelled as a plain two-element array fails the decode of the
    * transaction.
+   *
+   * <p>X68-SIB: below decoder version 12 ({@code !word64Terms}), {@code
+   * Plain.decodeRationalWithTag} reads signed {@code Integer} terms via {@code decodeFraction
+   * decodeInteger} and reduces with {@code %} before {@code boundRational} checks {@code [0, 1]}
+   * and {@code Word64} bounds on the reduced terms, so {@code 30([-1, -2])} reduces to {@code 1/2}.
    */
   static Ratio readUnitInterval(CborReader r, boolean word64Terms) {
     if (r.peekMajorType() != 6) {
       throw new IllegalStateException("unit interval must carry tag 30");
     }
-    return readRational(r, word64Terms);
+    return readRational(r, word64Terms, !word64Terms);
   }
 
   /** {@code maxBound :: Word64}, the largest reduced term of a {@code BoundedRatio b Word64}. */
