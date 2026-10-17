@@ -147,7 +147,8 @@ final class PredicateMappingTest {
 
   @Test
   void variantsWithoutAVocabularyNameStayBeanNamed() {
-    // BadTranslation is NOT renamed OutsideForecast: that is the reference harness's rename.
+    // BadTranslation is NOT renamed OutsideForecast: upstream raises OutsideForecast from a phase-1
+    // UTXO rule bean lacks (validateOutsideForecast); bean's phase-2 error must stay visible.
     assertEquals(
         "bean:BadTranslation",
         PredicateMapping.structured(new ConwayApplyTxErr.BadTranslation(new byte[] {1}), List.of())
@@ -192,6 +193,29 @@ final class PredicateMappingTest {
         "bean:StakeKeyNotRegistered",
         PredicateMapping.stakeKeyNotRegistered(
             cred, List.of(new Cert.UnRegStaking(key, OptionalLong.empty()))));
+    // Certificates apply in order: when a deregistration (or registration) of the credential comes
+    // first, that is what bean rejected, and a later delegation does not rename it.
+    assertEquals(
+        "bean:StakeKeyNotRegistered",
+        PredicateMapping.stakeKeyNotRegistered(
+            cred,
+            List.of(
+                new Cert.UnRegStaking(key, OptionalLong.empty()),
+                new Cert.DelegStaking(key, pool))));
+    assertEquals(
+        "bean:StakeKeyNotRegistered",
+        PredicateMapping.stakeKeyNotRegistered(
+            cred,
+            List.of(
+                new Cert.RegStaking(key, OptionalLong.empty()), new Cert.DelegStaking(key, pool))));
+    // A certificate for another credential in front does not stop the scan.
+    assertEquals(
+        "StakeCredentialInvalidVoteDelegation",
+        PredicateMapping.stakeKeyNotRegistered(
+            cred,
+            List.of(
+                new Cert.UnRegStaking(other, OptionalLong.empty()),
+                new Cert.DelegStaking(key, vote))));
     assertEquals(
         "bean:StakeKeyNotRegistered", PredicateMapping.stakeKeyNotRegistered(cred, List.of()));
     // Through name(): the variant goes the same way.
@@ -259,8 +283,9 @@ final class PredicateMappingTest {
         PredicateMapping.name(
                 of(Outcome.EXCEPTION, "boom", "java.lang.IllegalStateException"), List.of())
             .full());
-    // Admission's own decode verdict is a decoding failure whichever way it is reached.
-    assertEquals("DecodingFailure", text("malformed transaction: bad envelope"));
+    // The decode verdict is an Outcome, never a text rule: a REJECTED outcome whose message happens
+    // to start like one is not bean's decode verdict and must not be named DecodingFailure.
+    assertEquals("bean:text", text("malformed transaction: bad envelope"));
   }
 
   @Test

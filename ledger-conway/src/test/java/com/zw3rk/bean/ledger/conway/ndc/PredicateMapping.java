@@ -117,9 +117,15 @@ final class PredicateMapping {
 
   /**
    * Structured variants with no vocabulary name. They are reported as {@code bean:<Variant>} and
-   * can never match a fixture. {@code BadTranslation} is deliberately here: at the pin the real
-   * upstream failure for fixture 00088 is {@code BadTranslation (TimeTranslationPastHorizon)}, and
-   * renaming it {@code OutsideForecast} would match the reference harness's rename, not bean.
+   * can never match a fixture. {@code BadTranslation} is deliberately here: upstream has a phase-1
+   * UTXO rule, {@code validateOutsideForecast} (cardano-ledger a8202cd7f3
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:379-397, run from
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:380 before the UTXOS sub-rule), that
+   * raises {@code OutsideForecast} when a transaction with redeemers has a validity upper bound
+   * past the forecast horizon. Bean lacks that rule and only hits the horizon inside phase 2 as
+   * {@code BadTranslation (TimeTranslationPastHorizon)} (fixture 00088, an NDC-5 gap). Renaming
+   * bean's phase-2 error to the phase-1 predicate would hide the missing rule, so it stays
+   * unmapped.
    */
   static final Set<String> UNMAPPED =
       Set.of(
@@ -151,10 +157,11 @@ final class PredicateMapping {
   /**
    * Text-only rejections whose message names the predicate. First match wins. Only messages bean
    * itself writes to say exactly this; a message that merely mentions a related word is not here.
+   * Admission's decode verdict ({@code "malformed transaction: "}) is not a text rule: {@link
+   * FixtureRunner} turns it into {@link Outcome#DECODE_FAILURE}, which {@link #name} names itself.
    */
   private static final List<TextRule> TEXT_RULES =
       List.of(
-          new TextRule("malformed transaction: ", DECODING_FAILURE),
           new TextRule("tx body on wrong network (", "WrongNetworkInTxBody"),
           new TextRule("withdrawal reward account on wrong network (", "WrongNetworkWithdrawal"),
           new TextRule("(ProposalReturnAccountDoesNotExist)", "ProposalReturnAccountDoesNotExist"),
@@ -231,8 +238,10 @@ final class PredicateMapping {
    * Upstream reports a delegation from an unregistered credential as {@code
    * StakeCredentialInvalid*Delegation}. Bean has one variant for every unregistered credential, so
    * the name comes from the transaction's own certificates for that credential (structural, never
-   * from the fixture's expectation): a pool or pool-and-vote delegation is a pool delegation, a
-   * vote-only delegation a vote delegation, anything else keeps bean's own name.
+   * from the fixture's expectation). Certificates apply in order, so only the FIRST certificate
+   * that touches the credential can be the one bean rejected: a pool or pool-and-vote delegation is
+   * a pool delegation, a vote-only delegation a vote delegation, and any other first touch (a
+   * deregistration, a registration) keeps bean's own name even if a delegation follows it.
    */
   static String stakeKeyNotRegistered(ConwayApplyTxErr.Cred cred, List<Cert> certs) {
     for (Cert c : certs) {
@@ -244,11 +253,20 @@ final class PredicateMapping {
       } else if (c instanceof Cert.RegDeleg d) {
         stake = d.stake();
         delegatee = d.delegatee();
+      } else if (c instanceof Cert.UnRegStaking u) {
+        stake = u.stake();
+        delegatee = null;
+      } else if (c instanceof Cert.RegStaking r) {
+        stake = r.stake();
+        delegatee = null;
       } else {
         continue;
       }
       if ((stake.isScript() ? 1 : 0) != cred.kind() || !Arrays.equals(stake.hash(), cred.hash())) {
         continue;
+      }
+      if (delegatee == null) {
+        break;
       }
       return delegatee instanceof Cert.Delegatee.Vote
           ? "StakeCredentialInvalidVoteDelegation"
