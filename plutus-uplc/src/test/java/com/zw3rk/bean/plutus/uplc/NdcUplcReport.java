@@ -43,9 +43,15 @@ final class NdcUplcReport {
               + " BuiltinAvailability.isAvailable, the two predicates the flat decoder calls"
               + " (UplcFlatDecoder.decodeProgram, decodeBuiltinIndex). The walk over the term is"
               + " test code, because the flat route checks while it decodes bytes; NdcUplcGateTest"
-              + " proves it equivalent to the flat route for every builtin and every Plutus Core"
-              + " version in every language at protocol versions 1 to 14. A refusal is an"
-              + " evaluation failure.");
+              + " shows it equivalent to the flat route, in every language at protocol versions 1"
+              + " to 14, for each canonical builtin (tags below 200) alone as the whole term of a"
+              + " 1.0.0 program and for the Plutus Core versions 0.0.0, 1.0.0, 1.1.0, 1.2.0, 2.0.0"
+              + " and 999.0.0 on a unit constant, and for dropList under nine term forms in"
+              + " PlutusV3 at protocol versions 10 and 11. The report run also compares the two on"
+              + " each vector's own program (inconclusive where the flat route stops for another"
+              + " reason). The decoder's bounds refusals (constr fields, constant type size) are"
+              + " not availability refusals and are not compared. A refusal is an evaluation"
+              + " failure.");
 
   /** Totals of one dimension, or of the report. */
   record Totals(int total, int passed, int failed) {

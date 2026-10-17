@@ -39,12 +39,16 @@ import org.junit.jupiter.api.io.TempDir;
  *
  * <p>The gate asks production's predicates ({@link PlcVersionAvailability}, {@link
  * BuiltinAvailability}) but walks the term in test code. The equivalence tests prove the walk
- * equals the flat route: for every builtin and every Plutus Core version, in every language, at
- * every protocol version from 1 to 14, the gate accepts a program exactly when {@link
- * UplcFlatDecoder#decode(byte[], PlutusLanguage, int, PlutusRules)} accepts it encoded, and a flat
- * refusal is the availability refusal, not some other decode error. The row tests show the runner's
- * verdict: unavailable is an evaluation failure, available at a later protocol version is a
- * success.
+ * equals the flat route on exactly what they cover. In every language at every protocol version
+ * from 1 to 14: each canonical builtin (index below {@link
+ * UplcAst.BuiltinFunction#FIRST_NON_CANONICAL_INDEX}) alone as the whole term of a 1.0.0 program,
+ * and the Plutus Core versions 0.0.0, 1.0.0, 1.1.0, 1.2.0, 2.0.0 and 999.0.0 on a unit constant.
+ * Also dropList under nine term forms in PlutusV3 at protocol versions 10 and 11. The gate accepts
+ * a program exactly when {@link UplcFlatDecoder#decode(byte[], PlutusLanguage, int, PlutusRules)}
+ * accepts it encoded, and a flat refusal is the availability refusal, not some other decode error.
+ * Programs beyond that (other versions, the decoder's bounds) are compared only by the report run
+ * over the vectors, see {@link #disagreement}. The row tests show the runner's verdict: unavailable
+ * is an evaluation failure, available at a later protocol version is a success.
  */
 final class NdcUplcGateTest {
 
@@ -96,10 +100,25 @@ final class NdcUplcGateTest {
     if (flat == null) {
       return gate == null ? null : "flat accepts, gate refuses: " + gate;
     }
-    if (flat.contains("is not available")) {
+    if (isAvailabilityRefusal(flat)) {
       return gate != null ? null : "flat refuses (" + flat + "), gate accepts";
     }
     return INCONCLUSIVE;
+  }
+
+  /**
+   * Whether a flat-decoder message is an availability refusal: the two checks the gate mirrors,
+   * {@code flat: Plutus Core language version ... is not available in language ...} (the header)
+   * and {@code flat: builtin ... is not available in language ...} (a builtin tag). The decoder's
+   * bounds refusals also say "is not available" ({@code flat: constr with N fields is not available
+   * in protocol version ...}, {@code flat: constant type of size N is not available in protocol
+   * version ...}), but they are not availability refusals and the gate has no such check, so they
+   * are not matched.
+   */
+  static boolean isAvailabilityRefusal(String flat) {
+    return (flat.startsWith("flat: Plutus Core language version ")
+            || flat.startsWith("flat: builtin "))
+        && flat.contains(" is not available in language ");
   }
 
   /** The verdict of {@link #disagreement} when the flat route stopped for another reason. */
@@ -111,12 +130,10 @@ final class NdcUplcGateTest {
   }
 
   private static String causeOfFlat(String message) {
-    if (message.contains("Plutus Core language version") && message.contains("is not available")) {
-      return "version";
+    if (!isAvailabilityRefusal(message)) {
+      return "other: " + message;
     }
-    return message.contains("builtin ") && message.contains("is not available")
-        ? "builtin"
-        : "other: " + message;
+    return message.startsWith("flat: Plutus Core language version ") ? "version" : "builtin";
   }
 
   // ── equivalence with the flat route ─────────────────────────────────────
@@ -224,6 +241,52 @@ final class NdcUplcGateTest {
         NdcUplcCompare.GateFailure.class,
         () -> NdcUplcRunner.gate(p, PlutusLanguage.PLUTUS_V1, 10));
     NdcUplcRunner.gate(p, PlutusLanguage.PLUTUS_V1, 11);
+  }
+
+  // ── what counts as an availability refusal ──────────────────────────────
+
+  /** (+) The two messages the gate mirrors are availability refusals. */
+  @Test
+  void theVersionAndBuiltinRefusalsAreAvailabilityRefusals() {
+    String version =
+        flatVerdict(program("999.0.0", "(con unit ())"), PlutusLanguage.PLUTUS_V3, HIGHEST_PV);
+    assertNotNull(version);
+    assertTrue(isAvailabilityRefusal(version), version);
+    String builtin =
+        flatVerdict(program("1.1.0", "(builtin serialiseData)"), PlutusLanguage.PLUTUS_V1, 10);
+    assertNotNull(builtin);
+    assertTrue(isAvailabilityRefusal(builtin), builtin);
+  }
+
+  /** (-) The decoder's bounds refusals also say "is not available" and are not availability. */
+  @Test
+  void aBoundsRefusalIsNotAnAvailabilityRefusal() {
+    String fields = " (con unit ())".repeat(UplcFlatDecoder.MAX_CONSTR_FIELDS + 1);
+    UplcAst.Program wide = program("1.1.0", "(constr 0" + fields + ")");
+    String flat = flatVerdict(wide, PlutusLanguage.PLUTUS_V3, CostModelFromFlat.VAN_ROSSEM_PV);
+    assertNotNull(flat, "the decoder bounds a constr at the van Rossem protocol version");
+    assertTrue(flat.contains("constr with"), flat);
+    assertTrue(flat.contains("is not available"), flat);
+    assertFalse(isAvailabilityRefusal(flat), flat);
+    // The gate has no such bound, so it accepts; the report run must not call that a disagreement.
+    assertNull(gateVerdict(wide, PlutusLanguage.PLUTUS_V3, CostModelFromFlat.VAN_ROSSEM_PV));
+    assertEquals(
+        INCONCLUSIVE,
+        disagreement(wide, PlutusLanguage.PLUTUS_V3, CostModelFromFlat.VAN_ROSSEM_PV));
+    // Below the bound's protocol version the same program decodes, and the gate agrees.
+    assertNull(disagreement(wide, PlutusLanguage.PLUTUS_V3, CostModelFromFlat.VAN_ROSSEM_PV - 1));
+    // The constant-type bound is worded alike and is not matched either.
+    assertFalse(
+        isAvailabilityRefusal(
+            "flat: constant type of size 33 is not available in protocol version 11"));
+  }
+
+  /** (+) A real availability refusal is still compared: the gate must refuse it too. */
+  @Test
+  void anAvailabilityRefusalIsStillComparedWithTheGate() {
+    UplcAst.Program p = program("1.1.0", "(builtin serialiseData)");
+    assertNull(disagreement(p, PlutusLanguage.PLUTUS_V1, 10)); // both refuse
+    assertNull(disagreement(p, PlutusLanguage.PLUTUS_V1, 11)); // both accept
   }
 
   // ── the runner's rows ───────────────────────────────────────────────────
