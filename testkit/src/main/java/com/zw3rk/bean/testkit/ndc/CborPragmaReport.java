@@ -50,11 +50,12 @@ import java.util.Map;
  * rule {@code generated_decoded_reencoded_actual} is {@code 0}. The rule carries {@code
  * "reencoding": "not-implemented"} and {@code generated_decoded_not_reencoded}, the number of valid
  * samples bean decoded and did not re-encode, so a reader sees what was decoded. A rule that is
- * compared byte for byte carries {@code "reencoding": "verified"}. The top-level {@code note}
- * states this, and {@code harness_totals} holds the harness's own counts for comparison. The extra
- * fields are scalars, as the scenario schema's {@code outcome} definition requires, and are not
- * summed by the suite's score ({@code totals} only, keys ending in {@code _expected} and {@code
- * _actual}).
+ * compared byte for byte carries {@code "reencoding": "verified"}, and, when its mapping states how
+ * the bytes are produced (the typed re-encoders of NDC #15), a {@code "reencoding_basis"}. The
+ * top-level {@code note} states this, and {@code harness_totals} holds the harness's own counts for
+ * comparison. The extra fields are scalars, as the scenario schema's {@code outcome} definition
+ * requires, and are not summed by the suite's score ({@code totals} only, keys ending in {@code
+ * _expected} and {@code _actual}).
  *
  * <p>An {@link RuleMapping.State#UNMAPPED} rule is not run: all its actual counts are 0 and its
  * {@code reencoding} is {@code "not-run"}.
@@ -104,7 +105,11 @@ public final class CborPragmaReport {
           + " re-encoded and no valid sample of that rule counts there;"
           + " generated_decoded_not_reencoded is the number it decoded without re-encoding."
           + " harness_totals holds the counts of the dataset harness, which books those decoded"
-          + " samples as re-encoded.";
+          + " samples as re-encoded. A rule with a reencoding_basis was re-encoded by a test-scope"
+          + " encoder from the typed object bean's production decoder built, serialised field by"
+          + " field (a memoised upstream item inside a record is bean's retained slice of it);"
+          + " the basis names the upstream type and what bean's typed object cannot carry. No"
+          + " production code is involved in the encoders.";
 
   private CborPragmaReport() {}
 
@@ -247,6 +252,10 @@ public final class CborPragmaReport {
         };
     StringBuilder b = new StringBuilder();
     b.append("\"reencoding\": ").append(quote(reencoding));
+    if (state == RuleMapping.State.ROUND_TRIP && r.mapping().reason() != null) {
+      // a mapping that states how its re-encoding is produced (the NDC typed re-encoders)
+      b.append(", \"reencoding_basis\": ").append(quote(r.mapping().reason()));
+    }
     if (state == RuleMapping.State.DECODE_ONLY) {
       b.append(", \"generated_decoded_not_reencoded\": ").append(harness(r).decodedReencodedActual);
     }

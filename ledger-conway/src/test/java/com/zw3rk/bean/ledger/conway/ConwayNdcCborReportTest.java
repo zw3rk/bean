@@ -32,12 +32,13 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Writes bean's {@code cbor-decoding} report for the node-diversity-conformance suite: the same
- * Conway harness {@link ConwayCborDatasetTest} runs ({@link ConwayCborDatasetMappings}), with the
- * result wrapped in the suite's envelope and strict re-encoding accounting by {@link
- * CborPragmaReport}. Tagged {@code ndc} and {@code ndc-cbor}, so {@code gradle test} never runs it;
- * {@code :ledger-conway:ndcCborReport} (driver {@code conformance/ndc/cbor.sh}) does. It reads the
- * system properties {@code ndc.cborDataset} (the fetched corpus), {@code ndc.conformance} and
- * {@code ndc.reportDir}, and writes {@code <ndc.reportDir>/cbor-decoding.json}.
+ * Conway harness {@link ConwayCborDatasetTest} runs ({@link ConwayCborDatasetMappings}) with the
+ * decode-only rules re-encoded by {@link ConwayNdcReencoders}, and the result wrapped in the
+ * suite's envelope and strict re-encoding accounting by {@link CborPragmaReport}. Tagged {@code
+ * ndc} and {@code ndc-cbor}, so {@code gradle test} never runs it; {@code
+ * :ledger-conway:ndcCborReport} (driver {@code conformance/ndc/cbor.sh}) does. It reads the system
+ * properties {@code ndc.cborDataset} (the fetched corpus), {@code ndc.conformance} and {@code
+ * ndc.reportDir}, and writes {@code <ndc.reportDir>/cbor-decoding.json}.
  *
  * <p>It fails closed: an absent, unpinned or truncated corpus throws {@code CorpusException} from
  * {@link EraCheck#run}, and a missing property fails before anything runs. It records the
@@ -66,8 +67,16 @@ class ConwayNdcCborReportTest {
             false);
     // a failed run must never leave an earlier run's report behind for a driver to pick up
     Files.deleteIfExists(reportDir.resolve(CborPragmaReport.SCENARIO + ".json"));
+    // the harness's mappings, with the decode-only rules that have valid samples re-encoded from
+    // bean's typed objects (NDC #15); the dataset ratchet keeps running the original mappings
     EraResult result =
-        EraCheck.run(cfg, "conway", ConwayCborDatasetMappings::rules, System.out::println);
+        EraCheck.run(
+            cfg,
+            "conway",
+            ctx ->
+                ConwayNdcReencoders.overlay(
+                    ConwayCborDatasetMappings.rules(ctx), ctx.protocolMajor()),
+            System.out::println);
 
     Path file = CborPragmaReport.write(result, reportDir, Instant.now());
 

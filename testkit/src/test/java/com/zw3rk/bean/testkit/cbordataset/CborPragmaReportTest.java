@@ -316,6 +316,27 @@ class CborPragmaReportTest {
   }
 
   @Test
+  void aRoundTripRuleStatesItsBasisOnlyWhenItsMappingDoes() {
+    RuleMapping withBasis =
+        new RuleMapping(
+            "b",
+            RuleMapping.State.ROUND_TRIP,
+            EP,
+            "typed \"fields\" encoder",
+            List.of(IllegalArgumentException.class),
+            IDENTITY);
+    EraResult r =
+        run(corpus("b", "p", "d"), SHORT, withBasis, roundTrip("p", IDENTITY), decodeOnly("d"));
+    Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN));
+    assertEquals("verified", rule(rep, "b").get("reencoding"));
+    assertEquals("typed \"fields\" encoder", rule(rep, "b").get("reencoding_basis"));
+    assertEquals("verified", rule(rep, "p").get("reencoding"));
+    assertFalse(rule(rep, "p").containsKey("reencoding_basis"));
+    // a decode-only rule states no basis either
+    assertFalse(rule(rep, "d").containsKey("reencoding_basis"));
+  }
+
+  @Test
   void writeCreatesCborDecodingJsonInTheReportDirectory() throws IOException {
     EraResult r = run(corpus("t"), SHORT, roundTrip("t", IDENTITY));
     Path dir = tmp.resolve("out/ndc");
