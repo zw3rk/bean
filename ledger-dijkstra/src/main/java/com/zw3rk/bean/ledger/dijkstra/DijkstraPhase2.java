@@ -896,14 +896,29 @@ public final class DijkstraPhase2 {
                     .orElse(List.of()));
         entries.sort(
             Comparator.comparing(RequiredTopLevelGuards.Entry::credential, CREDENTIAL_ORDER));
-        w.writeArrayHeader(2).writeUInt(23).writeMapHeader(entries.size());
-        for (RequiredTopLevelGuards.Entry e : entries) {
-          Credential c = e.credential();
-          w.writeArrayHeader(2).writeUInt(c.isScript() ? 1 : 0).writeBytes(c.hash());
-          if (e.datum().isPresent()) {
-            w.writeArrayHeader(1).writeEncoded(e.datum().get());
-          } else {
-            w.writeArrayHeader(0);
+        w.writeArrayHeader(2).writeUInt(23);
+        // Phase 2 already requires a W42 transaction prototype (requireW41). The W41 map is the
+        // bytes while this process has not armed W42. cardano-ledger 9df9f98c Dijkstra/TxInfo.hs
+        // encodes summand 23 as NonEmptySet (Credential Guard): the V1–V3 refusal drops the datum
+        // (NES.fromSet $ Map.keysSet). The set is tag 258 plus the array, script credential first.
+        if (LeiosPrototype.active().atLeast(LeiosPrototype.W42)) {
+          w.writeTag(SET_TAG);
+          boolean indef = beginColl(w, entries.size());
+          for (RequiredTopLevelGuards.Entry e : entries) {
+            Credential c = e.credential();
+            w.writeArrayHeader(2).writeUInt(c.isScript() ? 1 : 0).writeBytes(c.hash());
+          }
+          endColl(w, indef);
+        } else {
+          w.writeMapHeader(entries.size());
+          for (RequiredTopLevelGuards.Entry e : entries) {
+            Credential c = e.credential();
+            w.writeArrayHeader(2).writeUInt(c.isScript() ? 1 : 0).writeBytes(c.hash());
+            if (e.datum().isPresent()) {
+              w.writeArrayHeader(1).writeEncoded(e.datum().get());
+            } else {
+              w.writeArrayHeader(0);
+            }
           }
         }
       }
