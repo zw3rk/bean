@@ -142,4 +142,79 @@ final class ChainDbChainReaderTest {
       assertArrayEquals(hash(11), r.get().hash());
     }
   }
+
+  @Test
+  void tipFindIntersectRollbackPointServesCursorAndNextHeaderDoNotReadSettledBlockBodies(
+      @TempDir Path dir) {
+    // Open ImmutableDb with a SettledContentVerifier that rejects EVERY block body. Any settled
+    // body read (get/atNumber/next/tip) throws StorageException and increments bodyReadCount().
+    ImmutableDb immutable = new ImmutableDb(dir.resolve("immutable"), block -> false);
+    try (ChainDb db = new ChainDb(immutable, 1)) {
+      db.addBlock(new ChainDb.Block(0, 0, hash(0), new byte[0], new byte[] {100}, new byte[] {0}));
+      db.addBlock(new ChainDb.Block(1, 100, hash(1), hash(0), new byte[] {101}, new byte[] {1}));
+      db.addBlock(new ChainDb.Block(2, 200, hash(2), hash(1), new byte[] {102}, new byte[] {2}));
+      db.awaitSettled();
+
+      ChainDbChainReader reader = new ChainDbChainReader(db);
+
+      // 1. tip() when volatile fragment is non-empty (block 2) and when volatile fragment is empty
+      // (after rolling back to settled tip block 1, IF-BFPRE-3).
+      assertEquals(2L, reader.tip().blockNo());
+      assertArrayEquals(hash(2), reader.tip().point().hash());
+
+      // 2. extensionParent on a settled block is index-only (ROLLSPLIT-3).
+      var extParent0 = db.extensionParent(hash(0));
+      assertTrue(extParent0.isPresent());
+      assertEquals(0L, extParent0.get().blockNo());
+      assertEquals(0L, extParent0.get().slotNo());
+      assertArrayEquals(hash(0), extParent0.get().hash());
+
+      // 3. findIntersect on a settled point (block 0).
+      Optional<Point> intersect = reader.findIntersect(List.of(Point.at(0, hash(0))));
+      assertTrue(intersect.isPresent());
+      assertEquals(0, intersect.get().slotNo());
+      assertArrayEquals(hash(0), intersect.get().hash());
+
+      // 4. servesCursor on a settled point (block 0).
+      assertTrue(reader.servesCursor(Point.at(0, hash(0))));
+      assertFalse(reader.servesCursor(Point.at(999, hash(99))));
+
+      // 5. rollbackPoint on a retained settled point (block 0) and on an evicted point (hash 99).
+      assertEquals(Optional.empty(), reader.rollbackPoint(Point.at(0, hash(0))));
+      Optional<Point> rb = reader.rollbackPoint(Point.at(999, hash(99)));
+      assertTrue(rb.isPresent());
+      assertEquals(100, rb.get().slotNo());
+      assertArrayEquals(hash(1), rb.get().hash());
+
+      // 6. nextHeader across settled blocks (origin -> 0 -> 1 -> 2).
+      Optional<ChainReader.ServedHeader> h0 = reader.nextHeader(Point.ORIGIN);
+      assertTrue(h0.isPresent());
+      assertArrayEquals(new byte[] {100}, h0.get().header());
+      Optional<ChainReader.ServedHeader> h1 = reader.nextHeader(h0.get().point());
+      assertTrue(h1.isPresent());
+      assertArrayEquals(new byte[] {101}, h1.get().header());
+      Optional<ChainReader.ServedHeader> h2 = reader.nextHeader(h1.get().point());
+      assertTrue(h2.isPresent());
+      assertArrayEquals(new byte[] {102}, h2.get().header());
+
+      // 7. Clear the volatile fragment back to the settled tip (block 1) and verify reader.tip()
+      // still resolves from the settled tip's index entry without reading or verifying its body
+      // (IF-BFPRE-3).
+      assertTrue(db.rollbackTo(hash(1), false));
+      assertEquals(1L, reader.tip().blockNo());
+      assertEquals(100L, reader.tip().point().slotNo());
+      assertArrayEquals(hash(1), reader.tip().point().hash());
+
+      assertEquals(
+          0L,
+          immutable.bodyReadCount(),
+          "ChainSync / preflight / extensionParent operations must not read settled block bodies");
+
+      // And header-only reads must NOT mark the entry verified: a subsequent full body read via
+      // block() still runs SettledContentVerifier and fails closed with StorageException.
+      org.junit.jupiter.api.Assertions.assertThrows(
+          com.zw3rk.bean.storage.StorageException.class,
+          () -> reader.block(Point.at(0, hash(0))));
+    }
+  }
 }

@@ -567,11 +567,10 @@ public final class ChainDb implements AutoCloseable {
    */
   private boolean addBlockLocked(Block block) {
     StoredBlock currentTip = fragment.liveTip();
-    StoredBlock settledTip = currentTip == null ? immutable.tip().orElse(null) : null;
     ChainExtension.Parent parent =
         currentTip != null
             ? parentOf(currentTip)
-            : settledTip != null ? parentOf(settledTip) : bootstrapParent;
+            : immutable.tipParent().orElse(bootstrapParent);
     if (parent != null
         && !ChainExtension.isExtension(
             parent,
@@ -619,9 +618,19 @@ public final class ChainDb implements AutoCloseable {
 
   /** Resolve a stored or configured bootstrap point into authoritative extension context. */
   public Optional<ChainExtension.Parent> extensionParent(byte[] hash) {
-    Optional<StoredBlock> stored = get(hash);
-    if (stored.isPresent()) {
-      return stored.map(ChainDb::parentOf);
+    if (hash == null) {
+      return Optional.empty();
+    }
+    StoredBlock v;
+    synchronized (this) {
+      v = fragment.byHash(hash);
+    }
+    if (v != null) {
+      return Optional.of(parentOf(v));
+    }
+    Optional<ChainExtension.Parent> settled = immutable.extensionParent(hash);
+    if (settled.isPresent()) {
+      return settled;
     }
     return bootstrapParent != null && java.util.Arrays.equals(bootstrapParent.hash(), hash)
         ? Optional.of(bootstrapParent)
@@ -633,7 +642,7 @@ public final class ChainDb implements AutoCloseable {
     if (!enforceExactChainExtensions) {
       return true;
     }
-    ChainExtension.Parent parent = tip().map(ChainDb::parentOf).orElse(bootstrapParent);
+    ChainExtension.Parent parent = tipParent().orElse(bootstrapParent);
     return ChainExtension.isExtension(parent, blockNo, slotNo, prevHash, true, true);
   }
 
@@ -1156,7 +1165,7 @@ public final class ChainDb implements AutoCloseable {
     // depth bound refuses the whole-fragment clear (this subsumes any in-flight-settle race). A
     // trusted deep re-anchor (allowDeepRollback) may clear the whole volatile fragment back to the
     // settled tip regardless of its depth.
-    Optional<StoredBlock> settledTip = immutable.tip();
+    Optional<ChainExtension.Parent> settledTip = immutable.tipParent();
     if (settledTip.isPresent()
         && java.util.Arrays.equals(settledTip.get().hash(), hash)
         && (allowDeepRollback || !rollbackDepthExceedsK(settledTip.get().blockNo()))) {
@@ -1306,7 +1315,7 @@ public final class ChainDb implements AutoCloseable {
     // the
     // initial chain extending it. There is nothing to roll back; addBlock accepts the first block
     // (no tip to link against) and the linkage pre-check below ties it to the named ancestor.
-    boolean empty = fragment.count() == 0 && immutable.tip().isEmpty();
+    boolean empty = fragment.count() == 0 && immutable.tipParent().isEmpty();
 
     // Otherwise the ancestor must be a valid rollback target: on our chain AND within k of the tip.
     // A deeper ancestor is a >k reorg — refuse. The depth bound is purely positional, so async
@@ -1321,7 +1330,7 @@ public final class ChainDb implements AutoCloseable {
     boolean ancestorIsSettledTip =
         ancestorInFragment == null
             && immutable
-                .tip()
+                .tipParent()
                 .map(
                     t ->
                         java.util.Arrays.equals(t.hash(), commonAncestorHash)
@@ -1336,9 +1345,7 @@ public final class ChainDb implements AutoCloseable {
     ChainExtension.Parent expectedParent =
         ancestorInFragment != null
             ? parentOf(ancestorInFragment)
-            : ancestorIsSettledTip
-                ? immutable.tip().map(ChainDb::parentOf).orElse(null)
-                : bootstrapParent;
+            : ancestorIsSettledTip ? immutable.tipParent().orElse(null) : bootstrapParent;
     if (expectedParent == null && enforceExactChainExtensions) {
       return false;
     }
@@ -1466,6 +1473,15 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * The current chain tip's position and hash across both stores, resolved from the volatile view
+   * or the settled store's in-memory tip entry without reading any segment bytes (IF-BFPRE-3).
+   */
+  public Optional<ChainExtension.Parent> tipParent() {
+    StoredBlock t = fragment.view().tip();
+    return t != null ? Optional.of(parentOf(t)) : immutable.tipParent();
+  }
+
+  /**
    * The <b>durable settled</b> tip: the newest immutable block covered by a completed force, or
    * empty when no settled block is durable yet. Callers that must checkpoint a durable,
    * reorg-immune point (the #78 Praos nonce checkpoint) key off this rather than {@link #tip()} —
@@ -1482,6 +1498,41 @@ public final class ChainDb implements AutoCloseable {
       v = fragment.byHash(hash);
     }
     return v != null ? Optional.of(v) : immutable.get(hash);
+  }
+
+  /**
+   * Whether a block with header hash {@code hash} is present in either store, resolved from the
+   * in-memory indices alone without reading any segment bytes (Z-BFPREBODY).
+   */
+  public boolean contains(byte[] hash) {
+    if (hash == null) {
+      return false;
+    }
+    synchronized (this) {
+      if (fragment.byHash(hash) != null) {
+        return true;
+      }
+    }
+    return immutable.contains(hash);
+  }
+
+  /**
+   * Look a block header up by header hash in either store, reading only header bytes from disk when
+   * settled (Z-BFPREBODY).
+   */
+  public Optional<ImmutableDb.StoredHeader> getHeader(byte[] hash) {
+    if (hash == null) {
+      return Optional.empty();
+    }
+    StoredBlock v;
+    synchronized (this) {
+      v = fragment.byHash(hash);
+    }
+    return v != null ? Optional.of(headerOf(v)) : immutable.getHeader(hash);
+  }
+
+  private static ImmutableDb.StoredHeader headerOf(StoredBlock b) {
+    return new ImmutableDb.StoredHeader(b.blockNo(), b.slotNo(), b.hash(), b.header());
   }
 
   /**
@@ -1532,6 +1583,31 @@ public final class ChainDb implements AutoCloseable {
     // learn its number (PERF-6). Only the successor (which we actually return) is read from disk.
     java.util.OptionalLong fromNo = blockNumberOf(afterHash);
     return fromNo.isEmpty() ? Optional.empty() : atNumber(fromNo.getAsLong() + 1);
+  }
+
+  /**
+   * The block header after {@code afterHash} (or the first block header when {@code afterHash} is
+   * {@code null}), spanning the volatile/immutable boundary with the same first-block settle
+   * overlap recheck as {@link #next} while reading only header bytes from disk (Z-BFPREBODY).
+   */
+  public Optional<ImmutableDb.StoredHeader> nextHeader(byte[] afterHash) {
+    if (afterHash == null) {
+      Optional<ImmutableDb.StoredHeader> first = immutable.nextHeader(null);
+      if (first.isPresent()) {
+        return first;
+      }
+      firstBlockOverlapHookForTest();
+      StoredBlock front;
+      synchronized (this) {
+        front = fragment.liveFront();
+      }
+      Optional<ImmutableDb.StoredHeader> settledFirst = immutable.nextHeader(null);
+      return settledFirst.isPresent()
+          ? settledFirst
+          : Optional.ofNullable(front).map(ChainDb::headerOf);
+    }
+    java.util.OptionalLong fromNo = blockNumberOf(afterHash);
+    return fromNo.isEmpty() ? Optional.empty() : atNumberHeader(fromNo.getAsLong() + 1);
   }
 
   /** Install (or clear, with {@code null}) the {@link #firstBlockOverlapHookForTest} seam. */
@@ -1748,6 +1824,23 @@ public final class ChainDb implements AutoCloseable {
       v = fragment.byNumber(blockNo);
     }
     return v != null ? Optional.of(v) : immutable.atNumber(blockNo);
+  }
+
+  /**
+   * The block header at chain number {@code blockNo} across both stores, gapless across the
+   * async-settle overlap with the same frontier rule as {@link #atNumber} while reading only header
+   * bytes from disk (Z-BFPREBODY).
+   */
+  public Optional<ImmutableDb.StoredHeader> atNumberHeader(long blockNo) {
+    long immutableTip = immutable.tipNumber().orElse(Long.MIN_VALUE); // lock-free; no disk
+    if (blockNo <= immutableTip) {
+      return immutable.atNumberHeader(blockNo);
+    }
+    StoredBlock v;
+    synchronized (this) {
+      v = fragment.byNumber(blockNo);
+    }
+    return v != null ? Optional.of(headerOf(v)) : immutable.atNumberHeader(blockNo);
   }
 
   // ---- volatile-fragment persistence (fast-restart RCA part 2)

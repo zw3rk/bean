@@ -229,4 +229,18 @@ class RawUtxoStoreTest {
       assertArrayEquals(new byte[] {1, 2, 3}, store.get(txId(9), 0).orElseThrow());
     }
   }
+
+  @Test
+  void getAndContainsRejectNullNon32ByteTxIdAndNegativeIx(@TempDir Path dir) throws Exception {
+    try (var store = RawUtxoStore.build(dir, List.of(entry(1, 0, (byte) 42)).iterator())) {
+      assertThrows(IllegalArgumentException.class, () -> store.get(null, 0));
+      assertThrows(IllegalArgumentException.class, () -> store.get(new byte[16], 0));
+      assertThrows(IllegalArgumentException.class, () -> store.get(new byte[33], 0));
+      assertThrows(IllegalArgumentException.class, () -> store.get(txId(1), -1));
+      assertThrows(IllegalArgumentException.class, () -> store.contains(null, 0));
+      assertThrows(IllegalArgumentException.class, () -> store.contains(new byte[16], 0));
+      assertThrows(IllegalArgumentException.class, () -> store.contains(new byte[33], 0));
+      assertThrows(IllegalArgumentException.class, () -> store.contains(txId(1), -1));
+    }
+  }
 }

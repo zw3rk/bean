@@ -764,6 +764,34 @@ final class Segment implements AutoCloseable {
     }
   }
 
+  /**
+   * Read back a located record's header bytes alone, without reading its body (Z-BFPREBODY). Same
+   * {@code inflight}/{@code retired} discipline as {@link #read}.
+   */
+  byte[] readHeader(long headerOffset, int headerLen) {
+    inflight.incrementAndGet();
+    try {
+      if (retired) {
+        return null;
+      }
+      ByteBuffer header = ByteBuffer.allocate(headerLen);
+      readFullyAt(header, headerOffset);
+      return header.array();
+    } catch (IOException e) {
+      if (retired) {
+        return null;
+      }
+      throw new StorageException("reading from segment " + file + " failed", e);
+    } catch (StorageException pruned) {
+      if (retired) {
+        return null;
+      }
+      throw pruned;
+    } finally {
+      inflight.decrementAndGet();
+    }
+  }
+
   /** Mark the segment retired so the manager stops issuing new reads against it (before unlink). */
   void retire() {
     retired = true;

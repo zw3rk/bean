@@ -103,6 +103,12 @@ public final class ImmutableDb implements AutoCloseable {
   public record StoredBlock(long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body) {}
 
   /**
+   * A stored block header together with its chain position, materialised from the owning segment
+   * without reading or verifying the block body (Z-BFPREBODY).
+   */
+  public record StoredHeader(long blockNo, long slotNo, byte[] hash, byte[] header) {}
+
+  /**
    * Content-integrity check for one settled block materialised from a segment (S-IMM-CRC).
    *
    * <p><b>Why a seam and not a check in here.</b> The store's framing is length prefixes only, and
@@ -440,6 +446,33 @@ public final class ImmutableDb implements AutoCloseable {
     return read(byHash.get(new HashKey(hash)));
   }
 
+  /** Whether a block with header hash {@code hash} is indexed in the store (no segment read). */
+  public boolean contains(byte[] hash) {
+    return hash != null && byHash.containsKey(new HashKey(hash));
+  }
+
+  /**
+   * Look up a block's chain position and hash from the heap index alone without reading any segment
+   * bytes (Z-BFPREBODY / ROLLSPLIT-3).
+   */
+  public Optional<ChainExtension.Parent> extensionParent(byte[] hash) {
+    if (hash == null) {
+      return Optional.empty();
+    }
+    Entry e = byHash.get(new HashKey(hash));
+    return e == null
+        ? Optional.empty()
+        : Optional.of(new ChainExtension.Parent(e.blockNo(), e.slotNo(), e.hash().clone()));
+  }
+
+  /**
+   * Look a block header up by its header hash, reading only the header bytes from disk (no body
+   * read or content verification).
+   */
+  public Optional<StoredHeader> getHeader(byte[] hash) {
+    return hash == null ? Optional.empty() : readHeader(byHash.get(new HashKey(hash)));
+  }
+
   /** Look a block number up by header hash without reading block bytes from disk. */
   public OptionalLong blockNo(byte[] hash) {
     Entry e = byHash.get(new HashKey(hash));
@@ -474,6 +507,19 @@ public final class ImmutableDb implements AutoCloseable {
     return from == null ? Optional.empty() : read(byNumber.get(from.blockNo() + 1));
   }
 
+  /**
+   * The block header immediately after {@code afterHash} in the chain, or — when {@code afterHash}
+   * is {@code null} (the origin) — the first retained block header, reading only the header bytes
+   * from disk.
+   */
+  public Optional<StoredHeader> nextHeader(byte[] afterHash) {
+    if (afterHash == null) {
+      return tip == null ? Optional.empty() : readHeader(byNumber.get(firstNumber));
+    }
+    Entry from = byHash.get(new HashKey(afterHash));
+    return from == null ? Optional.empty() : readHeader(byNumber.get(from.blockNo() + 1));
+  }
+
   /** The latest of {@code candidates} that is on our chain — the best intersection point. */
   public Optional<byte[]> findIntersect(List<byte[]> candidates) {
     Entry best = null;
@@ -491,9 +537,35 @@ public final class ImmutableDb implements AutoCloseable {
     return read(byNumber.get(blockNo));
   }
 
+  /**
+   * The block header with the given chain number, if present, reading only header bytes from disk.
+   */
+  public Optional<StoredHeader> atNumberHeader(long blockNo) {
+    return readHeader(byNumber.get(blockNo));
+  }
+
   /** The most recently appended block, or empty when the store is empty. */
   public Optional<StoredBlock> tip() {
     return read(tip);
+  }
+
+  /**
+   * The most recently appended block header, or empty when the store is empty, reading only header
+   * bytes from disk.
+   */
+  public Optional<StoredHeader> tipHeader() {
+    return readHeader(tip);
+  }
+
+  /**
+   * The most recently appended block's position and hash from the in-memory tip entry, without
+   * reading any segment bytes (IF-BFPRE-3).
+   */
+  public Optional<ChainExtension.Parent> tipParent() {
+    Entry t = tip;
+    return t == null
+        ? Optional.empty()
+        : Optional.of(new ChainExtension.Parent(t.blockNo(), t.slotNo(), t.hash().clone()));
   }
 
   /**
@@ -757,6 +829,26 @@ public final class ImmutableDb implements AutoCloseable {
         new StoredBlock(e.blockNo(), e.slotNo(), e.hash().clone(), hb.header(), hb.body());
     verifyContent(e, block);
     return Optional.of(block);
+  }
+
+  /**
+   * Materialise an index entry into a {@link StoredHeader} by reading only its header bytes from
+   * its segment, without reading or verifying the block body or incrementing {@link #bodyReads}
+   * (Z-BFPREBODY).
+   */
+  private Optional<StoredHeader> readHeader(Entry e) {
+    if (e == null) {
+      return Optional.empty();
+    }
+    Segment seg = segments.get(e.segmentId());
+    if (seg == null) {
+      return Optional.empty(); // the owning segment was pruned concurrently
+    }
+    byte[] header = seg.readHeader(e.headerOffset(), e.headerLen());
+    if (header == null) {
+      return Optional.empty(); // segment retired mid-read (being pruned) — treat as absent
+    }
+    return Optional.of(new StoredHeader(e.blockNo(), e.slotNo(), e.hash().clone(), header));
   }
 
   /**

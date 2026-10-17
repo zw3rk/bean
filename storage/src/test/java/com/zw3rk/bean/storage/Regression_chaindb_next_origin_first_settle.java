@@ -155,4 +155,63 @@ final class Regression_chaindb_next_origin_first_settle {
       assertEquals(1, second.get().blockNo());
     }
   }
+
+  @Test
+  @Timeout(60)
+  void theFirstEverSettleLandingInsideNextHeaderNullStillYieldsBlockZero(@TempDir Path dir)
+      throws Exception {
+    ImmutableDb immutable = new ImmutableDb(dir.resolve("immutable"));
+    CountDownLatch enteredAppend = new CountDownLatch(1);
+    CountDownLatch releaseAppend = new CountDownLatch(1);
+    AtomicBoolean firstAppend = new AtomicBoolean(true);
+    ChainDb.SettleAppender latched =
+        (bn, sl, h, hd, bd) -> {
+          if (firstAppend.compareAndSet(true, false)) {
+            enteredAppend.countDown();
+            try {
+              releaseAppend.await();
+            } catch (InterruptedException interrupted) {
+              Thread.currentThread().interrupt();
+              throw new IllegalStateException("interrupted in the latched settle", interrupted);
+            }
+          }
+          immutable.append(bn, sl, h, hd, bd);
+        };
+    ChainDb db = new ChainDb(immutable, 2, latched);
+    try {
+      db.addBlock(block(0));
+      db.addBlock(block(1));
+      db.addBlock(block(2));
+      assertTrue(enteredAppend.await(30, java.util.concurrent.TimeUnit.SECONDS));
+      assertEquals(
+          Optional.empty(),
+          immutable.tipHeader(),
+          "the settled store is still empty at the sample point");
+
+      AtomicBoolean interleaved = new AtomicBoolean();
+      db.setFirstBlockOverlapHookForTest(
+          () -> {
+            if (interleaved.compareAndSet(false, true)) {
+              releaseAppend.countDown();
+              db.awaitSettled();
+            }
+          });
+
+      Optional<ImmutableDb.StoredHeader> first = db.nextHeader(null);
+      db.setFirstBlockOverlapHookForTest(null);
+
+      assertTrue(interleaved.get(), "the first-settle window must have been exercised");
+      assertTrue(first.isPresent(), "the chain's first block header is never missing");
+      assertEquals(
+          0,
+          first.get().blockNo(),
+          "nextHeader(null) must return block 0 even when the first settle lands mid-read");
+      assertArrayEquals(hash(0), first.get().hash());
+      assertArrayEquals(header(0), first.get().header());
+      assertEquals(0L, immutable.bodyReadCount(), "nextHeader(null) must not read any block body");
+    } finally {
+      releaseAppend.countDown();
+      db.close();
+    }
+  }
 }

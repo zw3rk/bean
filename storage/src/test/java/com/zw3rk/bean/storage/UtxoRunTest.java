@@ -274,4 +274,20 @@ class UtxoRunTest {
       }
     }
   }
+
+  @Test
+  void keyRejectsNullNon32ByteTxIdAndNegativeIx() {
+    assertThrows(IllegalArgumentException.class, () -> UtxoRun.key(null, 0));
+    assertThrows(IllegalArgumentException.class, () -> UtxoRun.key(new byte[31], 0));
+    assertThrows(IllegalArgumentException.class, () -> UtxoRun.key(new byte[33], 0));
+    assertThrows(IllegalArgumentException.class, () -> UtxoRun.key(new byte[32], -1));
+  }
+
+  @Test
+  void manifestReadRejectsSymbolicLink(@TempDir Path dir) throws Exception {
+    Path target = java.nio.file.Files.write(dir.resolve("real-manifest"), new byte[] {1, 2, 3});
+    Path storeDir = java.nio.file.Files.createDirectories(dir.resolve("store"));
+    java.nio.file.Files.createSymbolicLink(storeDir.resolve(Manifest.FILE), target);
+    assertThrows(StorageException.class, () -> Manifest.read(storeDir));
+  }
 }

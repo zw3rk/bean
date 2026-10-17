@@ -22,6 +22,7 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import com.zw3rk.bean.storage.ImmutableDb.StoredHeader;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -81,15 +82,15 @@ public final class ChainDbChainReader implements ChainReader {
     this.announceBuffer = Optional.ofNullable(announceBuffer);
   }
 
-  private static Point pointOf(StoredBlock block) {
-    return Point.at(block.slotNo(), block.hash());
+  private static Point pointOf(StoredHeader header) {
+    return Point.at(header.slotNo(), header.hash());
   }
 
   @Override
   public Tip tip() {
     return chainDb
-        .tip()
-        .map(b -> new Tip(pointOf(b), b.blockNo()))
+        .tipParent()
+        .map(p -> new Tip(Point.at(p.slotNo(), p.hash()), p.blockNo()))
         .orElse(new Tip(Point.ORIGIN, 0));
   }
 
@@ -97,7 +98,9 @@ public final class ChainDbChainReader implements ChainReader {
   public Optional<Point> findIntersect(List<Point> points) {
     List<byte[]> hashes = points.stream().filter(p -> !p.isOrigin()).map(Point::hash).toList();
     Optional<Point> real =
-        chainDb.findIntersect(hashes).flatMap(h -> chainDb.get(h).map(ChainDbChainReader::pointOf));
+        chainDb
+            .findIntersect(hashes)
+            .flatMap(h -> chainDb.getHeader(h).map(ChainDbChainReader::pointOf));
     if (real.isPresent()) {
       return real;
     }
@@ -144,8 +147,8 @@ public final class ChainDbChainReader implements ChainReader {
     if (cursor.isOrigin() && relayBackfill && !chainDb.holdsGenesis()) {
       return chainDb
           .immutable()
-          .tip()
-          .or(() -> chainDb.next(null))
+          .tipHeader()
+          .or(() -> chainDb.nextHeader(null))
           .map(b -> new ServedHeader(pointOf(b), b.header()));
     }
     // DIFF-3: mirror the findIntersect origin guard. A strict (non-backfill) reader on a
@@ -157,7 +160,7 @@ public final class ChainDbChainReader implements ChainReader {
       return Optional.empty();
     }
     byte[] afterHash = cursor.isOrigin() ? null : cursor.hash();
-    return chainDb.next(afterHash).map(b -> new ServedHeader(pointOf(b), b.header()));
+    return chainDb.nextHeader(afterHash).map(b -> new ServedHeader(pointOf(b), b.header()));
   }
 
   @Override
@@ -208,7 +211,7 @@ public final class ChainDbChainReader implements ChainReader {
    */
   @Override
   public Optional<Point> rollbackPoint(Point cursor) {
-    if (cursor.isOrigin() || chainDb.get(cursor.hash()).isPresent()) {
+    if (cursor.isOrigin() || chainDb.contains(cursor.hash())) {
       return Optional.empty(); // origin is always on chain; a retained cursor was not reorged away
     }
     // #169 (Lat-1): a reorg dropped this cursor from our chain — the moment to retract a stale
@@ -220,11 +223,11 @@ public final class ChainDbChainReader implements ChainReader {
     // ChainDB lookup never touches the steady-state serve. A live block stays (a benign duplicate
     // of
     // the ChainDB serve).
-    announceBuffer.ifPresent(b -> b.retractIfAbsent(hash -> chainDb.get(hash).isEmpty()));
+    announceBuffer.ifPresent(b -> b.retractIfAbsent(hash -> !chainDb.contains(hash)));
     return chainDb
         .immutable()
-        .tip()
-        .map(ChainDbChainReader::pointOf)
+        .tipParent()
+        .map(p -> Point.at(p.slotNo(), p.hash()))
         .or(() -> Optional.of(Point.ORIGIN));
   }
 
@@ -237,7 +240,10 @@ public final class ChainDbChainReader implements ChainReader {
       return relayBackfill || chainDb.holdsGenesis();
     }
     // Includes the opportunistic just-forged block before it reaches ChainDB.
-    return block(cursor).isPresent();
+    if (announceBuffer.isPresent() && announceBuffer.get().blockAtBorrowed(cursor).isPresent()) {
+      return true;
+    }
+    return chainDb.contains(cursor.hash());
   }
 
   /**

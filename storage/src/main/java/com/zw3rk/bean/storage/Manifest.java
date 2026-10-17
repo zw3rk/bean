@@ -147,8 +147,11 @@ record Manifest(long nextRunSeq, long highestFlushedSlot, List<Entry> runs) {
    */
   static Manifest read(Path dir) throws IOException {
     Path file = dir.resolve(FILE);
-    if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+    if (!Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
       return new Manifest(0, -1, List.of());
+    }
+    if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+      throw new StorageException("manifest " + file + " is not a regular file");
     }
     long fileSize = Files.size(file);
     if (fileSize > MAXIMUM_BYTES) {
