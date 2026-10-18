@@ -73,6 +73,27 @@ KES) and not the other fold readers: it is a decode gate, not a fold replay. Any
 crash exits 2, never 1. Both history tools lock `<dir>/work.lock`: one process per directory.
 Details: `lode/runbooks/mithril-full-signer.md` section 3.1.
 
+From-genesis phase-2 replay, streaming (`GenesisReplayMain --mithril-stream`; for a host that cannot
+hold the ImmutableDB; the mainnet one is ~214 GB). Chunks `0..N` come from the Mithril CDN; every
+immutable file (`.chunk`, `.primary`, `.secondary`) is checked against the certified digest list as the
+decode scan does, spooled into `--stream-work-dir`, handed to the replay in order, and deleted once
+read. The replay gets the same bytes as from an ImmutableDB directory; its validation is unchanged.
+
+```
+nix develop -c gradle :node-app:genesisReplay -PgenesisHeap=10g -PgenesisArgs="\
+  --mithril-stream --network mainnet --phase2 --byron-genesis <f> --shelley-genesis <f> \
+  --alonzo-genesis <f> --conway-genesis <f> [--to-chunk N] [--chunks N] [--window 64] \
+  [--fetch-threads 8] [--stream-work-dir <dir>] [--fetch-retry-minutes 30]"
+```
+
+`--to-chunk` defaults to the digest list's last chunk; `--chunks N` still caps the replay at chunks
+`0..N-1`. Disk: about `--window` chunks in `--stream-work-dir`, plus one unpacked archive per fetch
+thread in `java.io.tmpdir` (set `-Djava.io.tmpdir` via `JAVA_TOOL_OPTIONS` if `/tmp` is small). A
+network failure is retried with a doubling backoff (5 s to 60 s) for `--fetch-retry-minutes`; a chunk
+that fails verification ends the run (exit 2, `FAILED verification at chunk N`), never retried. The
+digest list defaults to the network's public aggregator; `--digests-file`, `--digests-url`,
+`--cdn-template`, `--aggregator` override as in the decode scan. Genesis files may be `.gz`.
+
 The backfill refuses a digest list whose Merkle root is not the `cardano_database_merkle_root` of a
 chain-verified CardanoDatabase certificate (use a fresh `--digests-url` list). Check the finished
 stores against certified roots, read-only, with:

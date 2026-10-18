@@ -493,6 +493,10 @@ tasks.register<JavaExec>("gateLatency") {
 // genesis, replay genesis→tip validating vkey witnesses + ADA value conservation, carrying the UTxO
 // across era boundaries. The heap default is large because the live UTxO grows toward the tip.
 //   gradle :node-app:genesisReplay -PgenesisArgs="--immutable <dir> --byron-genesis <file> --chunks N"
+// Streaming from the Mithril CDN instead of a local ImmutableDB (verified, bounded on-disk window;
+// for a host with a small disk; options in GenesisReplayMain's javadoc and USAGE.md):
+//   gradle :node-app:genesisReplay -PgenesisHeap=10g -PgenesisArgs="--mithril-stream --network
+//      mainnet --byron-genesis <file> ..."
 tasks.register<JavaExec>("genesisReplay") {
     group = "application"
     description = "Validate the chain from genesis (witnesses + value conservation) over an ImmutableDB."
