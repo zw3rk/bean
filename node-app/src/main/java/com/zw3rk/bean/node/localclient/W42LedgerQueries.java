@@ -257,6 +257,13 @@ final class W42LedgerQueries {
     if (registeredEpoch >= 0) {
       return registeredEpoch;
     }
+    // W42-7: the live BlsKeyState. A same-key re-registration keeps the original epoch, which the
+    // floor of the historical set also returns once that epoch is visible. Prefer the pair so a
+    // v14 restore reports bksRegisteredIn even before the set is consulted.
+    Optional<LedgerState.W42BlsStamp> live = ledger.w42BlsStamp(hex);
+    if (live.isPresent()) {
+      return live.get().registeredIn();
+    }
     long current = ledger.currentEpoch();
     if (current < 0) {
       return -1;
