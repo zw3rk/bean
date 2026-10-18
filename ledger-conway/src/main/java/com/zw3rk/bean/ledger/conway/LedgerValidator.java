@@ -3797,25 +3797,29 @@ public final class LedgerValidator implements AdmissionRules {
     }
   }
 
-  /** Validate (inputs, witnesses, conservation, min-UTxO, network) and apply a bare transaction. */
+  /**
+   * Validate (inputs, witnesses, conservation, min-UTxO, network) and apply a bare transaction.
+   *
+   * <p><b>Rule order (NDC-5 / O1).</b> The groups run in cardano-ledger's {@code LEDGER} → {@code
+   * UTXOW} → {@code UTXO} order ({@code Conway/Rules/Ledger.hs}: reference-script cap :381,
+   * withdrawals-delegated :396, CERTS :411, GOV :426, then UTXOW :445 unconditionally; both {@code
+   * a8202cd7f3} and {@code cardano-ledger-conway-1.22.1.0}), so the <em>first reported</em> failure
+   * of a transaction with several defects is the one the stock node reports. Every rule here is a
+   * read that runs before {@link #spendAndProduce}, so the order moves only which predicate is
+   * named first, never whether the transaction is admitted.
+   */
   public void applyTransaction(Transaction tx, WitnessSet witnessSet) {
     // WS74-B: the AdmissionCostProbe markers below are default-off measurement hooks (no-ops).
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.INPUTS);
+    // INPUTS: bean's precondition (it resolves the UTxO view every later rule reads), then the
+    // two LEDGER tests that precede CERTS.
     requireInputs(tx);
-    // NDC-5 O1 (00055-00057): LEDGER's validateRefScriptSize (Ledger.hs:381), the first LEDGER test
-    // after bean's own input resolution; it was after the exec-units cap and treasury checks.
-    requireRefScriptSizeCap(tx); // RUL-03 — binds at admission, not only on the block path
-    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
-    witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
-    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SCRIPT_PLAN);
-    ScriptPurposePlan.enforce(
-        tx, witnessSet, utxo, scriptPlanEnforce, protocolMajor, Set.of(), guards);
-    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
-    witnesses.requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
-    witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
+    requireRefScriptSizeCap(tx); // RUL-03 — LEDGER validateRefScriptSize, binds at admission too
     // #204: the drain rule binds at admission too — a withdrawal that does not empty its account is
     // rejected by the node, so bean must not admit (and then diffuse or forge) one.
     requireWithdrawalsDelegated(tx); // ISVALID-GAPS item 2: enforced at admission
+    // CERTS
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
     requireWithdrawals(tx, withdrawalRuleFor(tx, witnessSet));
     // Ahead of conservation: it is what makes conservation's declared deposit/refund inputs
     // trustworthy (BEAN-AR-20260818-04).
@@ -3826,6 +3830,20 @@ public final class LedgerValidator implements AdmissionRules {
     requirePoolRewardAccountNetwork(tx); // POOL Sum 4 WrongNetworkPOOL
     requirePoolMetadataHash(tx); // POOL Sum 5 PoolMedataHashTooBig
     requireLeiosKeyRegistrations(tx, true); // D-POP: CERT tag-19 rule (both halves)
+    // GOV
+    requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
+    requireVotersRegistered(tx); // GOV: a DRep voter exists; armed validators only
+    requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
+    // UTXOW
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
+    witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SCRIPT_PLAN);
+    ScriptPurposePlan.enforce(
+        tx, witnessSet, utxo, scriptPlanEnforce, protocolMajor, Set.of(), guards);
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
+    witnesses.requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
+    witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
+    // UTXO
     requireValueConservation(tx);
     // TX-MINUTXO: the min-UTxO rule binds on the mempool admission path too, not only on the block
     // path — the node rejects a below-min output (OutputTooSmallUTxO) at admission, so bean must
@@ -3855,16 +3873,13 @@ public final class LedgerValidator implements AdmissionRules {
     //
     // The calls above and below — minUtxo, valueSize, collateralInputs, exUnits, network,
     // outputAddresses, bodyNetworkId — ARE the AdmissionRules set. They stay spelled out here
-    // rather than routed through requireOutputRules/requireTransactionCaps so this path's
-    // rejection order is untouched (it is observable in reject reasons, even though the rules
+    // rather than routed through requireOutputRules/requireTransactionCaps so the groups above
+    // keep their upstream order (it is observable in reject reasons, even though the rules
     // commute for the verdict). Adding one here means adding it to the seam as well, or the
     // Dijkstra per-level path silently stops enforcing it.
     requireNetwork(tx);
     requireOutputAddresses(tx, false);
     requireBodyNetworkId(tx);
-    requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
-    requireVotersRegistered(tx); // GOV: a DRep voter exists; armed validators only
-    requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.APPLY);
     spendAndProduce(tx);
     // #204: the tx is now accepted, so a pass judging later transactions must see its drains and
