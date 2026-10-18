@@ -571,15 +571,17 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // LeiosCertWithoutAnnouncement / LeiosCertTooYoung against the predecessor this validator
     // applied — before the KES and VRF checks, as upstream runs them (ouroboros-consensus 5cc95f4c
     // PolyPraos.hs:608-615). Dijkstra headers under the rc-2026w41 rules only; every other header
-    // passes unjudged. Before the tick, so a refusal has nothing to undo. A re-delivered header
-    // (at or before the last folded slot, see foldBlock) is not this state's successor: its
-    // predecessor is not known here, and it leaves the state as it is.
+    // passes unjudged. Armed W42 also refuses a certificate whose announcement is in an earlier
+    // epoch: the epoch tick clears it. Before the tick, so a refusal has nothing to undo. A
+    // re-delivered header (at or before the last folded slot, see foldBlock) is not this state's
+    // successor: its predecessor is not known here, and it leaves the state as it is.
     boolean redelivered = slot <= lastFoldedSlot;
     HeaderValidator.LeiosHeaderVerdict leios =
         HeaderValidator.leiosHeaderChecks(
             header,
             redelivered ? HeaderValidator.LeiosPredecessor.UNKNOWN : leiosPredecessor,
-            this::leiosParamsAt);
+            this::leiosParamsAt,
+            epochs::epochOf);
     if (leios.refused()) {
       violations.record(
           new ProtocolViolation(

@@ -757,11 +757,14 @@ public final class HeaderMonitor {
     // LeiosCertWithoutAnnouncement / LeiosCertTooYoung against the predecessor this monitor folded
     // — before the KES and VRF checks, as upstream runs them (ouroboros-consensus 5cc95f4c
     // PolyPraos.hs:608-615). Dijkstra headers under the rc-2026w41 rules only; every other header
-    // passes unjudged. Before the tick, so the enforce refusal has nothing to unwind. Monitor mode
+    // passes unjudged. Armed W42 also refuses a certificate whose announcement is in an earlier
+    // epoch: the epoch tick clears it. Before the tick, so the enforce refusal has nothing to
+    // unwind. Monitor mode
     // logs, flags and folds it (the block is adopted anyway); the verdict is false either way, so a
     // candidate branch carrying such a header is refused (validateCandidate).
     HeaderValidator.LeiosHeaderVerdict leios =
-        HeaderValidator.leiosHeaderChecks(header, leiosPredecessor, this::leiosParamsAt);
+        HeaderValidator.leiosHeaderChecks(
+            header, leiosPredecessor, this::leiosParamsAt, epochs::epochOf);
     if (leios.refused()) {
       leiosHeaderViolations++;
       flagDivergentHeader(raw);
