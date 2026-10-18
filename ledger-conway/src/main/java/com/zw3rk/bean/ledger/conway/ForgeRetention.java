@@ -127,7 +127,7 @@ final class ForgeRetention {
     CertState currentCertState = null;
     GovState currentGovState = parentState == null ? null : parentState.govState();
     // X45: whether the forging slot's epoch starts after the ledger state's; computed once, on the
-    // first packed transaction that declares a treasury.
+    // first packed transaction that declares a treasury or reads the committee (NDC-B12).
     Boolean treasuryAhead = null;
     if (parentStateValidator != null) {
       parentStateValidator.setTreasury(treasuryOfForgeEpoch(parentState));
@@ -307,6 +307,31 @@ final class ForgeRetention {
             continue txLoop;
           }
           if (parentStateValidator != null) {
+            if (currentCertState != null
+                && currentCertState.committee().known()
+                && LedgerValidator.readsCommitteeState(levelTx)) {
+              // NDC-B12: the committee view is the one of the parent state. A block in the next
+              // epoch is judged by the ledger ticked across the boundary, where an enacted
+              // UpdateCommittee has replaced the members and pruned the hot keys of those no longer
+              // elected (cardano-ledger a8202cd7f3, Conway/Rules/Epoch.hs:347, 423-427). This
+              // validator holds no boundary view, so a committee vote or hot-key certificate is
+              // left in the mempool: the revalidation after the crossing block judges it against
+              // the new committee. Unknown committee: nothing is claimed, nothing is withheld.
+              if (treasuryAhead == null) {
+                treasuryAhead = forgeEpochTreasuryNotYetHeld(parentState);
+              }
+              if (treasuryAhead) {
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    "⚒️  dropping packed tx "
+                        + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                        + " before signing: it reads the constitutional committee, and the block is"
+                        + " in epoch "
+                        + parentState.forgeEpoch()
+                        + ", whose committee the ledger state does not hold yet (NDC-B12)");
+                continue txLoop;
+              }
+            }
             if (levelTx.currentTreasuryValuePresent()) {
               if (treasuryAhead == null) {
                 treasuryAhead = forgeEpochTreasuryNotYetHeld(parentState);

@@ -672,3 +672,16 @@ Recovery:
    snapshot, or from genesis, so the monitor freezes a pulser at the next boundary it completes.
 4. Confirm the WARNING has stopped. Restarting the same process without a sidecar or a refold logs
    the same WARNING on every later epoch.
+
+## Committee rules after the pulser sidecar format 5 (NDC-B11)
+
+The pulser-freeze sidecar is format 5 (additive; `PulserFreezeSidecarStore` 4 to 5, arity 7: a null
+hot key marks a resigned member, plus a trailing `markersKnown` flag). A format 4 sidecar still
+loads, but it cannot say which members had resigned. The first TRUST resume from one therefore
+reads the committee as UNKNOWN: the committee rules (tag-14/15 certificates, committee voters) are
+skipped, not refused, and the node logs one WARNING `NDC-B11 TRUST resume from a pre-marker (format
+4) sidecar`. The next checkpoint stores `markersKnown=false`, so every later TRUST resume stays
+UNKNOWN too.
+
+After rolling this build out, do one fresh fold or snapshot boot per producer so the committee rules
+arm. W42-7: if that work changes the sidecar again, it must bump to format 6.
