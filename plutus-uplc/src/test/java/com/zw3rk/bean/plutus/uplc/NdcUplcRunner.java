@@ -34,10 +34,12 @@ import java.util.regex.Pattern;
  *
  * <ol>
  *   <li><b>Parse</b> with {@link UplcParser#parse(String)} (the textual reading the vendored {@code
- *       252301cb} corpus pins). {@link IllegalArgumentException} is a parse error. The conversion
- *       to de Bruijn then fails on a free variable, which is an evaluation failure, as the pinned
- *       corpus' own runner makes it (plutus 252301cb {@code
- *       plutus-conformance/haskell/Spec.hs:18-23}); plutus 1.71 calls it a decode error.
+ *       252301cb} corpus pins; {@code -Dndc.uplc.strictParse=true} switches to the strict reading
+ *       of bean's pinned plutus, see {@link #STRICT_PARSE_PROPERTY}). {@link
+ *       IllegalArgumentException} is a parse error. The conversion to de Bruijn then fails on a
+ *       free variable, which is an evaluation failure, as the pinned corpus' own runner makes it
+ *       (plutus 252301cb {@code plutus-conformance/haskell/Spec.hs:18-23}); plutus 1.71 calls it a
+ *       decode error.
  *   <li><b>Gate</b>: the declared Plutus Core version must be available to the vector's Plutus
  *       language at its protocol version ({@link PlcVersionAvailability}) and every builtin it
  *       names too ({@link BuiltinAvailability}): the two predicates the flat route calls, over a
@@ -108,7 +110,7 @@ final class NdcUplcRunner {
     // 1. parse
     UplcAst.Program named;
     try {
-      named = UplcParser.parse(NdcUplcVectors.read(v.program()));
+      named = parseText(NdcUplcVectors.read(v.program()));
     } catch (Throwable t) {
       Optional<String> cls = NdcUplcCompare.classifyParse(t);
       if (cls.isEmpty()) {
@@ -265,11 +267,31 @@ final class NdcUplcRunner {
         || text.equals(NdcUplcCompare.OUT_OF_BUDGET)) {
       return new Expected(text, null, null, null);
     }
-    UplcAst.Term term = UplcParser.toDeBruijn(UplcParser.parse(text)).term();
+    UplcAst.Term term = UplcParser.toDeBruijn(parseText(text)).term();
     if (shown == null) {
       throw new IllegalStateException("a success golden with no readable budget golden");
     }
     return new Expected(NdcUplcCompare.SUCCESS, term, shown, shown);
+  }
+
+  /**
+   * System property that switches the runner to the strict textual reading: {@code
+   * -Dndc.uplc.strictParse=true} parses with {@link UplcParser#parse(String, PlutusRules)} and the
+   * rules of bean's pinned plutus ({@link PlutusRules#LEGACY_1_68}), which refuse a {@code value}
+   * literal that is not in canonical form. Default (unset or any other value) is the canonicalising
+   * {@link UplcParser#parse(String)}, the reading the vendored {@code 252301cb} corpus pins. Opt-in
+   * only: the owner decides the default.
+   */
+  static final String STRICT_PARSE_PROPERTY = "ndc.uplc.strictParse";
+
+  /** Whether {@link #STRICT_PARSE_PROPERTY} selects the strict reading in this JVM. */
+  static boolean strictParse() {
+    return Boolean.getBoolean(STRICT_PARSE_PROPERTY);
+  }
+
+  /** The textual parse both the program and the golden term go through. */
+  static UplcAst.Program parseText(String text) {
+    return strictParse() ? UplcParser.parse(text, PlutusRules.LEGACY_1_68) : UplcParser.parse(text);
   }
 
   private static ExBudget parseBudget(String text) {

@@ -156,6 +156,27 @@ make ndc-turbo     # offline, opt-in, bounded by NDC_TURBO_TIMEOUT: the uplc-tur
 make ndc-preview   # offline: a local site preview with bean included (NDC_PREVIEW_DIR)
 ```
 
+Opt-in strict textual parse of the UPLC vectors (default unchanged, the canonicalising reading the
+vendored `252301cb` corpus pins): `-Dndc.uplc.strictParse=true` makes `NdcUplcRunner` read programs and
+goldens with `UplcParser.parse(text, PlutusRules.LEGACY_1_68)`, which refuses a non-canonical `value`
+literal as plutus 1.68 does. The `ndcUplcReport` task forwards every `-Dndc.*`, so run Gradle directly
+and point the report away from the default one (the `uplc.sh` driver does not pass it on):
+
+```
+gradle :plutus-uplc:ndcUplcReport -Dndc.uplc.strictParse=true -Dndc.reportDir=/tmp/ndc-strict
+```
+
+The report's `implementation.notes` then says the run was strict. Measured: 1,056 of 1,059 by default,
+1,049 of 1,059 strict (the seven `builtin_constant_value_{duplicate_keys,empty_tokens,
+max_key_length_1,max_key_length_2,unordered,zero_asset}` and `builtin_semantics_valuecontains_ccy_missing`
+become parse errors; the three default failures are the same).
+
+Order after a ledger-ratchet rewrite: write the baseline FIRST (`make ndc-ledger-baseline`), then run
+the cbor, uplc and ledger reports. With `NDC_SKIP_GRADLE=1` (reports produced on a build host) the
+drivers refuse a report older than any file under `conformance/ndc/`, and the ratchet
+(`ledger-rules.ratchet.json`) is one of them, so a report written before the rewrite is "older than its
+sources" and must be rerun.
+
 ## Catch-up parity gate
 
 `make catch-up-parity` shows that the settled catch-up stage leaves the node in the state the

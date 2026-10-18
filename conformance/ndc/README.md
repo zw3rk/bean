@@ -85,6 +85,18 @@ per scenario, the `source` report: file, commit, dirty flag, dirty paths, `bindi
   build files (settings, properties, version catalog, root/module/testkit/`buildSrc` build scripts) and
   these drivers.
 
+## The strict UPLC parse (opt-in)
+
+By default `NdcUplcRunner` reads vector programs and goldens with `UplcParser.parse(text)`, the
+canonicalising reading the vendored `252301cb` corpus pins. `-Dndc.uplc.strictParse=true` reads them with
+`UplcParser.parse(text, PlutusRules.LEGACY_1_68)` instead (plutus 1.68: a `value` literal that is not
+canonical is a parse error). `registerNdcTest` forwards every `-Dndc.*`, so:
+`gradle :plutus-uplc:ndcUplcReport -Dndc.uplc.strictParse=true -Dndc.reportDir=<dir>` (the driver
+`uplc.sh` does not pass it, so the default report stays the default). A strict report says so in
+`implementation.notes`. Measured 1,056/1,059 by default and 1,049/1,059 strict; the seven that differ are
+`builtin_constant_value_{duplicate_keys,empty_tokens,max_key_length_1,max_key_length_2,unordered,
+zero_asset}` and `builtin_semantics_valuecontains_ccy_missing`. The owner decides the default.
+
 ## The ledger-rules ratchet
 
 `ledger-rules.ratchet.json` maps each of the 277 five-digit fixture ids to what bean did: the
@@ -97,6 +109,9 @@ predicate. It holds no fixture title, description, category or bytes.
 - `make ndc-ledger-baseline` rewrites the file from the current run. Do that only in a triage commit
   that says why each changed id changed (a rule landed, a rule order changed, a vector was found
   wrong).
+  **Order:** write the baseline first, then run the cbor, uplc and ledger reports. The drivers refuse
+  (with `NDC_SKIP_GRADLE=1`) a report older than any file under `conformance/ndc/`, and the ratchet is
+  one of them, so a report produced before the rewrite is stale and has to be rerun.
 - The report's `result` is `pass` exactly when the fixture's expectation was met (the suite scores
   only that); the ratchet records the observed name, so a changed predicate on a passing fixture is
   still caught. Per-fixture expectation, bean's message, route and structured variant go to

@@ -53,6 +53,23 @@ final class NdcUplcReport {
               + " not availability refusals and are not compared. A refusal is an evaluation"
               + " failure.");
 
+  /** Said in the report of a run under {@code -Dndc.uplc.strictParse=true}. */
+  private static final String STRICT_NOTE =
+      "Strict textual parse (-Dndc.uplc.strictParse=true): programs and goldens are read with"
+          + " UplcParser.parse(text, PlutusRules.LEGACY_1_68), which refuses a value literal that"
+          + " is not in canonical form, instead of the canonicalising reading the vendored corpus"
+          + " pins. This is an opt-in measurement, not bean's default report.";
+
+  /** The notes of this run: {@link #NOTES}, and the parse mode when it is not the default. */
+  static List<String> notes() {
+    if (!NdcUplcRunner.strictParse()) {
+      return NOTES;
+    }
+    List<String> all = new ArrayList<>(NOTES);
+    all.add(STRICT_NOTE);
+    return all;
+  }
+
   /** Totals of one dimension, or of the report. */
   record Totals(int total, int passed, int failed) {
     Map<String, Object> json() {
@@ -95,7 +112,7 @@ final class NdcUplcReport {
     Map<String, Object> impl = new LinkedHashMap<>();
     impl.put("name", "cardano-bean");
     impl.put("language", "Java");
-    impl.put("notes", NOTES);
+    impl.put("notes", notes());
     doc.put("implementation", impl);
     doc.put("corpus", "amaru-uplc/conformance");
     // The vectors run under several (language, protocol version) pairs, each with its own model.
