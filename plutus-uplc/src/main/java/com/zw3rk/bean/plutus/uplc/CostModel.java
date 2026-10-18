@@ -107,6 +107,39 @@ public final class CostModel {
   private final java.util.Map<String, ExBudget> tally =
       Boolean.getBoolean("cardano.bean.cek.tally") ? new java.util.LinkedHashMap<>() : null;
 
+  /**
+   * How a {@code Text} argument of {@code appendString}/{@code equalsString}/{@code encodeUtf8} is
+   * charged under the pre-vanRossem semantics variants A, B and C (NDC-1). Variants D-G are
+   * unaffected: they size a string by UTF-8 bytes {@code quot} 4 in either mode.
+   */
+  public enum TextMeasureMode {
+    /** Charge the variant's own measure: the character count under A/B/C (upstream). */
+    ENFORCE,
+    /**
+     * Charge the legacy UTF-8 bytes {@code quot} 4 (the verdicts unchanged), and accumulate in a
+     * shadow the signed difference to what {@link #ENFORCE} would have charged, so {@link
+     * #textMeasureWouldChangeVerdict} can say whether the correct measure would have flipped the
+     * outcome.
+     */
+    COUNT
+  }
+
+  /** The Text measure mode; constructors without one use {@link TextMeasureMode#ENFORCE}. */
+  private final TextMeasureMode textMode;
+
+  /** Whether {@code Text} arguments are sized by UTF-8 bytes {@code quot} 4 (cached, hot path). */
+  private final boolean textByBytes;
+
+  /** Whether the count-mode shadow is maintained (COUNT under a character-measure variant). */
+  private final boolean textShadowing;
+
+  /**
+   * Signed sum, over the text builtins charged so far, of {@code cost(variant measure) −
+   * cost(legacy measure)}. {@link ExBudget#ZERO} unless {@link TextMeasureMode#COUNT} under
+   * variants A/B/C met a string whose two measures differ.
+   */
+  private ExBudget shadow = ExBudget.ZERO;
+
   /** Counting mode with the default variant-E model: accumulate with no ceiling. */
   public CostModel() {
     this(null, MACHINE, BUILTINS, CostModelFromFlat.CostModelTemplate.VARIANT_E);
@@ -155,16 +188,44 @@ public final class CostModel {
     this(ceiling, parts.machine(), parts.builtins(), variant);
   }
 
+  /**
+   * As {@link #CostModel(CostModelFromFlat.CostModelParts, ExBudget,
+   * CostModelFromFlat.CostModelTemplate)}, selecting how a {@code Text} argument is measured under
+   * the pre-vanRossem variants A-C (NDC-1; see {@link TextMeasureMode}). The deployed phase-2 path
+   * passes {@link TextMeasureMode#ENFORCE} when {@code MonitoredRule.PLUTUS_TEXT_MEMORY} is
+   * enforced, {@link TextMeasureMode#COUNT} otherwise.
+   */
+  public CostModel(
+      CostModelFromFlat.CostModelParts parts,
+      ExBudget ceiling,
+      CostModelFromFlat.CostModelTemplate variant,
+      TextMeasureMode mode) {
+    this(ceiling, parts.machine(), parts.builtins(), variant, mode);
+  }
+
   /** The shared delegating constructor: install the (possibly deployed) model halves + ceiling. */
   private CostModel(
       ExBudget ceiling,
       CekMachineCosts machine,
       BuiltinCostModel builtins,
       CostModelFromFlat.CostModelTemplate variant) {
+    this(ceiling, machine, builtins, variant, TextMeasureMode.ENFORCE);
+  }
+
+  private CostModel(
+      ExBudget ceiling,
+      CekMachineCosts machine,
+      BuiltinCostModel builtins,
+      CostModelFromFlat.CostModelTemplate variant,
+      TextMeasureMode mode) {
     this.ceiling = ceiling;
     this.machine = machine;
     this.builtins = builtins;
     this.variant = variant;
+    this.textMode = java.util.Objects.requireNonNull(mode, "mode");
+    boolean bytesVariant = variant.textCostedByByteLength();
+    this.textByBytes = bytesVariant || mode == TextMeasureMode.COUNT;
+    this.textShadowing = !bytesVariant && mode == TextMeasureMode.COUNT;
   }
 
   /**
@@ -245,11 +306,60 @@ public final class CostModel {
 
   /** Add the cost of a saturated builtin application from its argument sizes. */
   public void addBuiltinCost(UplcAst.BuiltinFunction builtin, List<UplcAst.Const> args) {
-    ExBudget delta = builtins.cost(builtin, args);
+    ExBudget delta = builtins.cost(builtin, args, textByBytes);
+    if (textShadowing && isTextMeasuredBuiltin(builtin)) {
+      // COUNT under A/B/C: `delta` is the legacy (bytes quot 4) charge; remember how far the
+      // variant's character measure would have moved it.
+      shadow = shadow.add(builtins.cost(builtin, args, false).subtract(delta));
+    }
     if (tally != null) {
       tally("BBuiltinApp " + builtin, delta);
     }
     charge(delta);
+  }
+
+  /**
+   * The only builtins whose cost functions read a {@code Text} size (plutus {@code Builtins.hs}).
+   */
+  private static boolean isTextMeasuredBuiltin(UplcAst.BuiltinFunction builtin) {
+    return builtin == UplcAst.BuiltinFunction.APPEND_STRING
+        || builtin == UplcAst.BuiltinFunction.EQUALS_STRING
+        || builtin == UplcAst.BuiltinFunction.ENCODE_UTF8;
+  }
+
+  /** How this model measures a {@code Text} argument under the A-C variants. */
+  public TextMeasureMode textMeasureMode() {
+    return textMode;
+  }
+
+  /**
+   * The signed difference, summed over the text builtins charged so far, between the variant's
+   * {@code Text} measure and the legacy one; {@link ExBudget#ZERO} outside {@link
+   * TextMeasureMode#COUNT} under variants A/B/C. {@code total() + shadowTotal()} is what the whole
+   * evaluation would have cost under {@link TextMeasureMode#ENFORCE}.
+   */
+  public ExBudget shadowTotal() {
+    return shadow;
+  }
+
+  /**
+   * Whether, after a <em>successful</em> evaluation in {@link TextMeasureMode#COUNT} mode, the
+   * variant's own {@code Text} measure would have exceeded the restricting ceiling that the legacy
+   * measure stayed within, i.e. whether {@link TextMeasureMode#ENFORCE} would have failed the
+   * script. Exact in that direction: every charge is non-negative, so the running total only grows
+   * and the evaluation exhausts the budget iff its final total exceeds the ceiling.
+   *
+   * <p>One-sided: if the legacy run itself exhausted the budget it stopped early, and this cannot
+   * say whether the variant measure would have passed (only {@code equalsString} can charge less
+   * under the character measure, where the equal-size test differs between the two measures); that
+   * direction is visible only by enforcing the measure.
+   */
+  public boolean textMeasureWouldChangeVerdict() {
+    if (ceiling == null || !textShadowing || shadow.equals(ExBudget.ZERO)) {
+      return false;
+    }
+    ExBudget variantTotal = budget.add(shadow);
+    return variantTotal.cpu() > ceiling.cpu() || variantTotal.memory() > ceiling.memory();
   }
 
   /** Accumulate {@code delta} under {@code category} when the tally is enabled (else no-op). */
@@ -290,6 +400,7 @@ public final class CostModel {
   /** Reset the budget to zero. */
   public void reset() {
     budget = ExBudget.ZERO;
+    shadow = ExBudget.ZERO;
   }
 
   // ── CEK machine step costs ────────────────────────────────────────────────

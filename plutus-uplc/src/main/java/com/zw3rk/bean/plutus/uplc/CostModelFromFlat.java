@@ -372,6 +372,29 @@ public final class CostModelFromFlat {
     }
 
     /**
+     * Whether {@code appendString}, {@code equalsString} and {@code encodeUtf8} size their {@code
+     * Text} arguments by UTF-8 byte length {@code quot} 4 ({@code TextCostedByByteLength}) rather
+     * than by character count.
+     *
+     * <p>plutus 1.67.0.0 ({@code 48e9bf08f4}) {@code
+     * plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs:1502-1582}: variants A, B and C
+     * take {@code Text} ({@code _V1} meaning, sized by {@code instance ExMemoryUsage T.Text},
+     * {@code ExMemoryUsage.hs:325-333}: the character count); D and E take {@code
+     * TextCostedByByteLength} ({@code _V2}, {@code ExMemoryUsage.hs:335-340}). plutus master {@code
+     * c3077e3665}: identical ({@code Builtins.hs:1505-1585}). F and G (plutus 1.71, {@code
+     * 261766ad} {@code Builtins.hs:1519-1605}) take the {@code _V2} meaning for all three builtins,
+     * read there: {@code DefaultFunSemanticsVariantF -> appendStringMeaning_V2} and the same for G,
+     * {@code equalsString} and {@code encodeUtf8}. So a pre-vanRossem (protocol major below 11)
+     * script is costed by characters, a later one by bytes {@code quot} 4.
+     */
+    public boolean textCostedByByteLength() {
+      return switch (this) {
+        case VARIANT_A, VARIANT_B, VARIANT_C -> false; // Text: the character count
+        case VARIANT_D, VARIANT_E, VARIANT_F, VARIANT_G -> true; // TextCostedByByteLength
+      };
+    }
+
+    /**
      * The builtin-semantics-variant template a {@code language} script uses at protocol-major
      * version {@code protocolMajor} — mirrors upstream {@code toSemVar}. PlutusV3 steps C→E and
      * V1/V2 step A→B→D at the Chang (9) and vanRossem (11) boundaries.

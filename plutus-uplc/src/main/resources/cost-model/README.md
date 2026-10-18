@@ -105,3 +105,22 @@ identical across B/C/D/E (only variant A differs).
 
 `CostModel`/`BuiltinCostModel`/`CekMachineCosts` parse these files at load time;
 `ConformanceTest` asserts the resulting budgets against the goldens (999/999).
+
+## Text size per variant (NDC-1)
+
+`appendString`, `equalsString` and `encodeUtf8` are the only builtins whose cost
+functions read the size of a `Text` argument, and the measure depends on the
+builtin-semantics variant (plutus `48e9bf08f4`
+`PlutusCore/Default/Builtins.hs:1502-1582`, `ExMemoryUsage.hs:325-340`; plutus
+`c3077e3665` identical; 1.71 `261766ad` `Builtins.hs:1519-1605` for F and G):
+
+| variant | selected by | size of a `Text` argument |
+|---|---|---|
+| A, B, C | V1/V2 below protocol major 11; V3 below 11 | characters (Unicode scalar values, `ExMemory.textCharacters`) |
+| D, E, F, G | protocol major 11 and above | UTF-8 bytes `quot` 4 (`TextCostedByByteLength`, `ExMemory.textUtf8BytesDiv4`) |
+
+`CostModelTemplate.textCostedByByteLength()` is the switch; `BuiltinCostModel.argSizes`
+applies it. The conformance goldens and the variant-E default model use the bytes measure.
+On the block path `CostModel.TextMeasureMode.COUNT` keeps charging the bytes measure under
+A/B/C and counts the scripts the character measure would have failed
+(`MonitoredRule.PLUTUS_TEXT_MEMORY`); `ENFORCE` charges the variant's own measure.

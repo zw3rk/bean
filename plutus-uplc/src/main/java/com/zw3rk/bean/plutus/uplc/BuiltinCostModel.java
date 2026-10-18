@@ -90,11 +90,21 @@ public final class BuiltinCostModel {
      * (already-forced) constant arguments.
      */
     ExBudget cost(UplcAst.BuiltinFunction fn, List<UplcAst.Const> args) {
+        return cost(fn, args, true);
+    }
+
+    /**
+     * As {@link #cost(UplcAst.BuiltinFunction, List)}, with the {@code Text} argument measure
+     * selected: {@code textByBytes} sizes a string by its UTF-8 byte length {@code quot} 4 (the
+     * semantics variants D-G, and the default variant-E model), {@code false} by its character
+     * count (variants A-C). See {@link CostModelFromFlat.CostModelTemplate#textCostedByByteLength}.
+     */
+    ExBudget cost(UplcAst.BuiltinFunction fn, List<UplcAst.Const> args, boolean textByBytes) {
         Entry e = entries.get(fn);
         if (e == null) {
             throw new CekMachine.CekException("missing cost model entry for builtin " + fn);
         }
-        long[] sizes = argSizes(fn, args, e.argMask());
+        long[] sizes = argSizes(fn, args, e.argMask(), textByBytes);
         return costFromSizes(fn, sizes);
     }
 
@@ -125,7 +135,8 @@ public final class BuiltinCostModel {
 
     /**
      * The sizes fed to the cost functions: the default {@link ExMemory#memUsage}
-     * for each argument, with the per-builtin overrides where Plutus uses a
+     * for each argument (a {@code Text} by {@code textByBytes}, see {@link #cost(
+     * UplcAst.BuiltinFunction, List, boolean)}), with the per-builtin overrides where Plutus uses a
      * special size measure (the width as words for {@code integerToByteString},
      * a Value's max-depth for {@code lookupCoin}/{@code insertCoin}, the Data
      * node count for {@code unValueData}, …).
@@ -143,14 +154,23 @@ public final class BuiltinCostModel {
      * discards the thunk unforced.
      */
     private static long[] argSizes(
-            UplcAst.BuiltinFunction fn, List<UplcAst.Const> args, int argMask) {
+            UplcAst.BuiltinFunction fn,
+            List<UplcAst.Const> args,
+            int argMask,
+            boolean textByBytes) {
         long[] sizes = new long[args.size()];
         if (argMask == 0) {
             return sizes; // no cost function reads any size: measure nothing at all
         }
         for (int i = 0; i < args.size(); i++) {
             if ((argMask & (1 << i)) != 0) {
-                sizes[i] = ExMemory.memUsage(args.get(i));
+                UplcAst.Const a = args.get(i);
+                // NDC-1: a Text argument is measured per semantics variant (characters under A-C,
+                // UTF-8 bytes quot 4 under D-G); every other constant has one measure.
+                sizes[i] =
+                        !textByBytes && a instanceof UplcAst.Const.StringValue(var text)
+                                ? ExMemory.textCharacters(text)
+                                : ExMemory.memUsage(a);
             }
         }
         // RCA-only diagnostic (work/classA-rca): dump byte lengths + computed word-sizes for the

@@ -34,6 +34,23 @@ public record ExBudget(long cpu, long memory) {
         return new ExBudget(newCpu, newMem);
     }
 
+    /**
+     * The difference {@code this - other} per dimension (may be negative). Used only to accumulate a
+     * signed shadow delta (NDC-1 count mode); saturates at the {@code long} bounds.
+     */
+    public ExBudget subtract(ExBudget other) {
+        return new ExBudget(subSaturating(cpu, other.cpu), subSaturating(memory, other.memory));
+    }
+
+    private static long subSaturating(long a, long b) {
+        long diff = a - b;
+        // Overflow iff the operands have different signs and the result sign differs from a's.
+        if (((a ^ b) & (a ^ diff)) < 0) {
+            return a < 0 ? Long.MIN_VALUE : Long.MAX_VALUE;
+        }
+        return diff;
+    }
+
     private static long addSaturating(long a, long b) {
         long sum = a + b;
         // If signs match but result sign differs → overflow
