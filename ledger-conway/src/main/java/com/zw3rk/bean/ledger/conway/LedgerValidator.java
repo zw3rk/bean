@@ -146,6 +146,9 @@ public final class LedgerValidator implements AdmissionRules {
   // explicit runtime/test seam. Default OFF until the settled-history differential is clear.
   private boolean scriptPlanEnforce = ScriptPurposePlan.enforcementConfigured();
 
+  /** NDC-2: see {@link #setScriptWellFormedDeferred}. */
+  private boolean scriptWellFormedDeferred;
+
   /** NDC-2: see {@link #setScriptWellFormedMonitored}. Off: admission enforces. */
   private boolean scriptWellFormedMonitored;
 
@@ -2310,6 +2313,26 @@ public final class LedgerValidator implements AdmissionRules {
       noteJudged(MonitoredRule.SCRIPT_WELL_FORMED);
     }
     ScriptWellFormedness.raiseIfMalformed(tx, verdict);
+  }
+
+  /**
+   * NDC-2: leave {@link #requireScriptsWellFormed} out of {@link #requireInputsAndWitnesses}; the
+   * caller runs {@link #requireDeferredScriptsWellFormed} later. For the top transaction of a
+   * Dijkstra hierarchy, whose aggregate missing / extraneous script test runs after the
+   * sub-transactions.
+   */
+  public void setScriptWellFormedDeferred(boolean deferred) {
+    this.scriptWellFormedDeferred = deferred;
+  }
+
+  /**
+   * NDC-2: the script well-formedness test a {@link #setScriptWellFormedDeferred deferred}
+   * validator left out of {@link #requireInputsAndWitnesses}. The Dijkstra hierarchy judge calls it
+   * for the top transaction after the aggregate missing / extraneous script test, as UTXOW orders
+   * them (Utxow.hs:277 then :301, pin d93c6546).
+   */
+  public void requireDeferredScriptsWellFormed(Transaction tx, WitnessSet witnessSet) {
+    requireScriptsWellFormed(tx, witnessSet);
   }
 
   /**
@@ -4544,14 +4567,18 @@ public final class LedgerValidator implements AdmissionRules {
     // UTXOW
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
-    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WELL_FORMED);
-    requireScriptsWellFormed(tx, witnessSet); // NDC-2: UTXOW Sum 16 / 17, enforced at admission
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SCRIPT_PLAN);
     ScriptPurposePlan.enforce(
         tx, witnessSet, utxo, scriptPlanEnforce, protocolMajor, Set.of(), guards);
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
     witnesses.requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
     witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
+    // NDC-2: UTXOW Sum 16 / 17, enforced at admission. After the missing / extraneous script test:
+    // babbageMissingScripts runs at Dijkstra Utxow.hs:277 and validateScriptsWellFormed at :301
+    // (pin d93c6546), so a tx that is both reports ExtraneousScriptWitnessesUTXOW first.
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WELL_FORMED);
+    requireScriptsWellFormed(tx, witnessSet);
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
     // UTXO
     requireValueConservation(tx);
     // TX-MINUTXO: the min-UTxO rule binds on the mempool admission path too, not only on the block
@@ -4630,9 +4657,6 @@ public final class LedgerValidator implements AdmissionRules {
   public void requireInputsAndWitnesses(Transaction tx, WitnessSet witnessSet) {
     requireInputs(tx);
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
-    // NDC-2: SubUtxow runs validateScriptsWellFormedTxOuts at every level (Dijkstra
-    // Rules/SubUtxow.hs:262-263), the top level the Babbage test (Utxow.hs:301, pin d93c6546).
-    requireScriptsWellFormed(tx, witnessSet);
     ScriptPurposePlan.enforce(
         tx,
         witnessSet,
@@ -4646,6 +4670,15 @@ public final class LedgerValidator implements AdmissionRules {
       // (setHierarchyScripts).
       witnesses.requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
       witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extra)
+    }
+    // NDC-2: SubUtxow runs validateScriptsWellFormedTxOuts at every level (Dijkstra
+    // Rules/SubUtxow.hs:262-263), the top level the Babbage test (Utxow.hs:301, pin d93c6546).
+    // After the missing / extraneous script test (Utxow.hs:277), so a tx that is both reports
+    // ExtraneousScriptWitnessesUTXOW first. The top transaction of a hierarchy defers it
+    // (setScriptWellFormedDeferred): its extraneous test is the aggregate over every level, which
+    // the caller runs after the sub-transactions, and UTXOW's well-formedness follows that.
+    if (!scriptWellFormedDeferred) {
+      requireScriptsWellFormed(tx, witnessSet);
     }
     // What makes the caller's aggregate conservation trustworthy (E3, N9): see the javadoc.
     requireCertificateDeposits(tx);

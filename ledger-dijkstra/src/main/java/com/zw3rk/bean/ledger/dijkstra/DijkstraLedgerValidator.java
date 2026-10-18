@@ -1242,6 +1242,9 @@ public final class DijkstraLedgerValidator {
     // the hierarchy's TX-10 rules are not given them here).
     parentValidator.setPlutusV4ScriptsForWellFormedness(
         DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), parent.prototype()));
+    // Utxow.hs:277 (the aggregate missing / extraneous test) precedes :301 (well-formedness): the
+    // top transaction's own test runs after requireHierarchyScriptWitnesses below.
+    parentValidator.setScriptWellFormedDeferred(true);
     disableScriptPlanIfGuarded(parentValidator, parent, parentWits);
     // UTXO Sum 2 at the top level, ahead of the fee rule exactly as dijkstraUtxoTransition orders
     // them (Utxo.hs:374 then :396). Each sub level gets its own, below.
@@ -1355,6 +1358,7 @@ public final class DijkstraLedgerValidator {
     }
     LedgerValidator.requireHierarchyScriptWitnesses(
         scriptLevels, scriptWitnessSets, scriptPlutusV4, hierarchyResolved);
+    parentValidator.requireDeferredScriptsWellFormed(parentConway, parentWits);
 
     // P7: MissingRequiredGuards, judged once on the top transaction's UTXOW over the parent's and
     // every sub-transaction's key 24. After the sub loop, as UTXOW runs after SUBLEDGERS.

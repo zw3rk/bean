@@ -454,8 +454,11 @@ final class Regression_ndc2_malformed_scripts_are_phase1 {
             WitnessSet.PlutusScript.Language.V4, NdcWellFormedFixture.truncated(V3, 0).cbor());
     Transaction tx = transfer(0x3B, null, false);
 
+    // Well-formedness alone is under test: the script is judged for it without being handed to the
+    // TX-10 witness-hash rules, which would report this unneeded script as extraneous first
+    // (Utxow.hs:277 precedes :301, see anUnneededMalformedWitnessScriptIsExtraneousFirst).
     LedgerValidator admission = blockValidator(utxoFor(tx));
-    admission.setPlutusV4WitnessScripts(List.of(bad));
+    admission.setPlutusV4ScriptsForWellFormedness(List.of(bad));
     ValidationException rejected =
         assertThrows(ValidationException.class, () -> admission.applyTransaction(tx, witnessSet()));
     ConwayApplyTxErr.MalformedScripts err =
@@ -474,6 +477,26 @@ final class Regression_ndc2_malformed_scripts_are_phase1 {
             .monitoredDivergenceDetails(MonitoredRule.SCRIPT_WELL_FORMED)
             .get(0)
             .contains("MalformedScriptWitnesses"));
+  }
+
+  /**
+   * UTXOW runs {@code babbageMissingScripts} (Dijkstra {@code Utxow.hs:277}, pin d93c6546) ahead of
+   * {@code validateScriptsWellFormed} (:301), so a witness script that nothing needs AND does not
+   * deserialise is reported as extraneous, as the first failure (admission validator).
+   */
+  @Test
+  @DisplayName("(e+) an unneeded malformed witness script is ExtraneousScripts, not Malformed")
+  void anUnneededMalformedWitnessScriptIsExtraneousFirst() {
+    WitnessSet.PlutusScript bad = NdcWellFormedFixture.truncated(V3, 0);
+    Transaction tx = transfer(0x3D, null, false);
+    LedgerValidator admission = blockValidator(utxoFor(tx));
+    ValidationException rejected =
+        assertThrows(
+            ValidationException.class, () -> admission.applyTransaction(tx, witnessSet(bad)));
+    ConwayApplyTxErr.ExtraneousScripts err =
+        assertInstanceOf(
+            ConwayApplyTxErr.ExtraneousScripts.class, rejected.structuredError().orElseThrow());
+    assertArrayEquals(bad.scriptHash(), err.scriptHashes().get(0));
   }
 
   @Test
