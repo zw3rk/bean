@@ -307,6 +307,9 @@ final class GovernanceBoot {
       ratifyMonitor.setPruneCommitteeHotKeysOnSkip(
           point ->
               governanceTracker.pruneCommitteeHotKeys(point, seed.committee().members().keySet()));
+      // NDC-B18 fix4: publish the epoch the monitor has entered (after its adopt and prune) so the
+      // committee view of a point in a later epoch is BOUNDARY_PENDING, not the old pair.
+      ratifyMonitor.setEnteredEpochSink(seed.committee()::enteredEpoch);
     }
     {
       // sigma-8a (#31): return the deposits of the actions enacted each boundary
@@ -1724,6 +1727,7 @@ final class GovernanceBoot {
               seed.seed().committeeMembers(),
               seed.seed().committeeThreshold(),
               !seed.seed().committeeMembers().isEmpty());
+      committee.enteredEpochSeed(seed.bootstrapEpoch());
       final Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, Long> seedProposedIn =
           proposedIn;
       final long seedActivity = dRepActivityOf(snapshotQueryState.protocolParametersCbor());
@@ -1790,6 +1794,7 @@ final class GovernanceBoot {
             conway.committeeMembers(),
             conway.committeeThreshold(),
             !conway.committeeMembers().isEmpty());
+    committee.enteredEpochSeed(govEpochs.epochOf(origin.slot()));
     return new RatifySeed(
         govEpochs,
         govEpochs.epochOf(origin.slot()),

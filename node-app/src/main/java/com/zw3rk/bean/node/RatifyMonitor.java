@@ -266,6 +266,30 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
+   * NDC-B18 fix4: the sink told, lock-free for the reader, which epoch the monitor has entered. See
+   * {@link #setEnteredEpochSink}.
+   */
+  private java.util.function.LongConsumer enteredEpochSink = epoch -> {};
+
+  /**
+   * NDC-B18 fix4: install the sink that learns the epoch this monitor has entered, i.e. whose
+   * boundary work ({@code onOutcome}: adopt the enacted committee, prune the committee hot keys) is
+   * done. The committee view of a ledger point past that epoch is not yet a committee state (see
+   * {@code CommitteeStateSource}); the sink is called under this monitor's lock at the END of the
+   * boundary work, and on a rollback that lowers the epoch. It must only publish (a volatile
+   * write): it runs inside {@link #applyBlock}. {@code null} restores the no-op default.
+   */
+  synchronized void setEnteredEpochSink(java.util.function.LongConsumer sink) {
+    this.enteredEpochSink = sink != null ? sink : epoch -> {};
+  }
+
+  /** The one writer of {@link #lastMonitoredEpoch}: records it and tells the sink. */
+  private void enterEpoch(long epoch) {
+    lastMonitoredEpoch = epoch;
+    enteredEpochSink.accept(epoch);
+  }
+
+  /**
    * WS58: where the parameter array this monitor ratifies against ({@link #currentPParams}) is put
    * back when a rollback crosses a boundary. The from-genesis seed's holder; a no-op on a snapshot
    * boot, whose served pparams this monitor does not own.
@@ -889,7 +913,7 @@ public final class RatifyMonitor implements BlockSink {
       // known here, and a constitution enacted since the snapshot would make a guess wrong.
       guardrails = null;
       threadRelation(rel, pp);
-      lastMonitoredEpoch = epoch;
+      enterEpoch(epoch);
       // The freeze's parameter array is this monitor's enacted chain at that epoch, so its
       // dRepActivity is the one in force at the resume point; the boot seeded the snapshot's.
       dRepActivityOf(pp).ifPresent(activity -> currentDRepActivity = activity);
@@ -2082,7 +2106,7 @@ public final class RatifyMonitor implements BlockSink {
       // not need one — run it anyway so a member dropped from the committee some other way is not
       // carried in the hot-key map until the next boundary that DOES tally.
       runPruneCommitteeHotKeysOnSkip(point);
-      lastMonitoredEpoch = epoch;
+      enterEpoch(epoch);
       return;
     }
     RatifyLoop.Outcome computed;
@@ -2130,10 +2154,10 @@ public final class RatifyMonitor implements BlockSink {
       // WS57 L1: same reasoning as the missing-pulser branch above — the tally threw, so there is
       // no outcome for pruneRatified, but the committee-hot-key prune is independent of it.
       runPruneCommitteeHotKeysOnSkip(point);
-      lastMonitoredEpoch = epoch;
+      enterEpoch(epoch);
       return;
     }
-    lastMonitoredEpoch = epoch;
+    enterEpoch(epoch);
     // HE-B1 flip hook (default no-op = monitor-only): when the operator has enabled the
     // soak-verified recurring enactment, apply the candidate pparams to the served state.
     // L-ENACT2: a throw here is a PARTIAL fan-out — some consumers may already hold the candidate —
@@ -2209,7 +2233,7 @@ public final class RatifyMonitor implements BlockSink {
     }
     // Re-arm so a re-crossed boundary is re-monitored.
     if (point != null && epochs.epochOf(point.slot()) < lastMonitoredEpoch) {
-      lastMonitoredEpoch = epochs.epochOf(point.slot());
+      enterEpoch(epochs.epochOf(point.slot()));
     }
     if (point != null) {
       long epoch = epochs.epochOf(point.slot());

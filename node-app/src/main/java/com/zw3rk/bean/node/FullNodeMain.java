@@ -708,6 +708,15 @@ public final class FullNodeMain {
     /** Points before this slot are not answered by {@link #membersAt}: their adoptions dropped. */
     private long retainedFromSlot = Long.MIN_VALUE;
 
+    /**
+     * NDC-B18 fix4: the newest epoch the RATIFY monitor has entered, i.e. whose boundary work (this
+     * committee's {@link #adopt} and the governance tracker's hot-key prune) is done. The members
+     * and the hot keys describe a point only when its epoch is at most this. Volatile and never
+     * read under the monitor's lock: admission reads it under the mempool monitor while {@code
+     * RatifyMonitor.applyBlock} holds its own while it calls into the mempool.
+     */
+    private volatile long enteredEpoch = Long.MIN_VALUE;
+
     LiveCommittee(
         Map<Credential, Long> members,
         com.zw3rk.bean.ledger.conway.Ratio quorum,
@@ -715,6 +724,22 @@ public final class FullNodeMain {
       this.members = Map.copyOf(members);
       this.quorum = quorum;
       this.present = present;
+    }
+
+    /** The seed of {@link #enteredEpoch()}: the last epoch the boot did NOT monitor. */
+    LiveCommittee enteredEpochSeed(long bootstrapEpoch) {
+      this.enteredEpoch = bootstrapEpoch;
+      return this;
+    }
+
+    /** Published by the RATIFY monitor once an epoch's boundary work is done (or undone). */
+    void enteredEpoch(long epoch) {
+      this.enteredEpoch = epoch;
+    }
+
+    /** The newest epoch whose boundary work this committee has seen; see the field. */
+    long enteredEpoch() {
+      return enteredEpoch;
     }
 
     /**
