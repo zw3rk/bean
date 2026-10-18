@@ -6627,19 +6627,26 @@ public final class Mempool {
           return Optional.empty();
         }
         return Optional.of(new Reject(out.reason(), Optional.ofNullable(out.structured())));
+      } catch (ValidationException e) {
+        return planRefusal(e);
       } catch (RuntimeException e) {
         return Optional.of(Reject.text("phase-2 evaluation error: " + e.getMessage()));
       }
     }
     // The plan is built apart from the evaluation, so that a phase-1 verdict evaluateScripts
-    // raises (below) is known to be script collection's, not the plan's own; the plan's refusals
-    // keep their text form here, as before.
+    // raises (below) is known to be script collection's, not the plan's own. A refusal of the
+    // plan that models a ledger failure (ExtraneousScripts, MissingScripts, FailingNativeScripts,
+    // ExtraneousRedeemers, ...) keeps its structured error and its own message, so the submitter
+    // gets the UTXOW failure a stock node answers (NDC-5 00259/00260); a refusal without one
+    // keeps the text form, as before.
     ScriptPurposePlan.Plan plan;
     try {
       plan =
           scriptPlanEnforce
               ? ScriptPurposePlan.build(tx.transaction(), tx.witnessSet(), working, protocolMajor)
               : null;
+    } catch (ValidationException e) {
+      return planRefusal(e);
     } catch (RuntimeException e) {
       return Optional.of(Reject.text("phase-2 evaluation error: " + e.getMessage()));
     }
@@ -6713,6 +6720,18 @@ public final class Mempool {
       // has established no such cause, so emitting one would assert something untrue (T20).
       return Optional.of(Reject.text("phase-2 evaluation error: " + e.getMessage()));
     }
+  }
+
+  /**
+   * A phase-1 refusal raised while the script plan was built or by the seam's own plan: the
+   * structured ledger failure when it models one (the reason is then the rule's own message),
+   * otherwise the evaluation-error text form the mempool always gave it.
+   */
+  private static Optional<Reject> planRefusal(ValidationException e) {
+    return Optional.of(
+        e.structuredError().isPresent()
+            ? Reject.of(e)
+            : Reject.text("phase-2 evaluation error: " + e.getMessage()));
   }
 
   /**
