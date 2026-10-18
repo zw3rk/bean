@@ -2672,8 +2672,10 @@ public final class LedgerValidator implements AdmissionRules {
               + id(tx),
           new ConwayApplyTxErr.NonAdaCollateral(0, new MultiAsset(nonAda)));
     }
-    BigInteger collected =
-        ExactCoinArithmetic.subtract(collateralIn, returned, "collected collateral");
+    // NDC-5 (f): the collected balance is a SIGNED DeltaCoin upstream (collateral return above the
+    // inputs is a negative balance, not a decoding error). It is rejected below by Part 5 as a
+    // structured InsufficientCollateral; before, a guard threw a text reason with no structure.
+    BigInteger collected = collateralIn.subtract(returned);
     // L2: gate on PRESENCE, not on the value being nonzero. Babbage Rules/Utxo.hs skips this
     // equality only for SNothing; an explicit SJust 0 must still equal the collected balance, and
     // a positive collected balance can satisfy the minimum-collateral percentage while the
@@ -2700,39 +2702,45 @@ public final class LedgerValidator implements AdmissionRules {
               : null);
     }
     // Part 5: collateral must cover fee * collateralPercentage% (Alonzo
-    // validateInsufficientCollateral). Compared without division: collected * 100 >= fee * pct.
+    // validateInsufficientCollateral). Compared without division: collected * 100 >= fee * pct,
+    // on the SIGNED balance, so a negative balance fails for every percentage (pct 0 included:
+    // `bal * 100 >= 0` is false for bal < 0). No pparams = percentage 0.
     if (pparams != null && pparams.collateralPercentage() < 0) {
       throw new ValidationException("negative collateral percentage in tx " + id(tx));
     }
-    if (pparams != null && pparams.collateralPercentage() > 0) {
-      BigInteger fee = ExactCoinArithmetic.coin(tx.fee(), "declared fee");
-      BigInteger supplied =
-          ExactCoinArithmetic.multiply(collected, 100, "collateral comparison multiplier");
-      BigInteger requiredProduct =
-          ExactCoinArithmetic.multiply(
-              fee, pparams.collateralPercentage(), "collateral percentage");
-      if (supplied.compareTo(requiredProduct) < 0) {
-        // ConwayUtxoPredFailure.InsufficientCollateral (UTXO Sum 12): DeltaCoin balanceComputed
-        // (the collateral collected) then Coin required (fee * collateralPercentage / 100, rounded
-        // up — upstream rationalToCoinViaCeiling) (#102).
-        BigInteger required =
-            requiredProduct.add(BigInteger.valueOf(99)).divide(BigInteger.valueOf(100));
-        throw new ValidationException(
-            "insufficient collateral: "
-                + collected
-                + " * 100 < fee "
-                + fee
-                + " * "
-                + pparams.collateralPercentage()
-                + "% in tx "
-                + id(tx),
-            // `collected` is a DeltaCoin — SIGNED on the wire (writeInt), so 63 bits is its true
-            // bound; `required` is a Coin — unsigned uint64, so it takes the full 64 (T20/F10).
-            collected.bitLength() <= 63 && required.bitLength() <= 64
-                ? new ConwayApplyTxErr.InsufficientCollateral(
-                    collected.longValueExact(), required.longValue())
-                : null);
-      }
+    long percentage = pparams == null ? 0 : pparams.collateralPercentage();
+    // The declared fee is only read as a Coin when a percentage is charged (as before); pct 0
+    // requires nothing but a non-negative balance.
+    BigInteger requiredProduct =
+        percentage > 0
+            ? ExactCoinArithmetic.multiply(
+                ExactCoinArithmetic.coin(tx.fee(), "declared fee"),
+                percentage,
+                "collateral percentage")
+            : BigInteger.ZERO;
+    if (collected.signum() < 0
+        || (percentage > 0
+            && collected.multiply(BigInteger.valueOf(100)).compareTo(requiredProduct) < 0)) {
+      // ConwayUtxoPredFailure.InsufficientCollateral (UTXO Sum 12): DeltaCoin balanceComputed
+      // (the collateral collected) then Coin required (fee * collateralPercentage / 100, rounded
+      // up — upstream rationalToCoinViaCeiling) (#102).
+      BigInteger required =
+          requiredProduct.add(BigInteger.valueOf(99)).divide(BigInteger.valueOf(100));
+      throw new ValidationException(
+          "insufficient collateral: "
+              + collected
+              + " * 100 < fee "
+              + Long.toUnsignedString(tx.fee())
+              + " * "
+              + percentage
+              + "% in tx "
+              + id(tx),
+          // `collected` is a DeltaCoin — SIGNED on the wire (writeInt), so 63 bits is its true
+          // bound; `required` is a Coin — unsigned uint64, so it takes the full 64 (T20/F10).
+          collected.bitLength() <= 63 && required.bitLength() <= 64
+              ? new ConwayApplyTxErr.InsufficientCollateral(
+                  collected.longValueExact(), required.longValue())
+              : null);
     }
   }
 
