@@ -80,6 +80,28 @@ public final class MetricsServer implements AutoCloseable {
     this.leiosCertCrossEpoch = source == null ? () -> 0L : source;
   }
 
+  /**
+   * W42-5-R2 D2: followed blocks whose W42 sub-transaction ExUnits total would fail. Default 0
+   * until ServeStage wires the follower's {@code BlockValidator}.
+   */
+  private volatile java.util.function.LongSupplier leiosSubtxExUnits = () -> 0L;
+
+  /** Export {@code bean_leios_subtx_exunits_total} (default: always 0). */
+  public void leiosSubtxExUnits(java.util.function.LongSupplier source) {
+    this.leiosSubtxExUnits = source == null ? () -> 0L : source;
+  }
+
+  /**
+   * W42-6 / W42-5-R2 D2: followed blocks whose invalid arm would fail. Default 0 until ServeStage
+   * wires the follower's {@code BlockValidator}.
+   */
+  private volatile java.util.function.LongSupplier leiosInvalidArm = () -> 0L;
+
+  /** Export {@code bean_leios_invalid_arm_total} (default: always 0). */
+  public void leiosInvalidArm(java.util.function.LongSupplier source) {
+    this.leiosInvalidArm = source == null ? () -> 0L : source;
+  }
+
   private final Supplier<String> peersJson;
 
   /**
@@ -367,7 +389,9 @@ public final class MetricsServer implements AutoCloseable {
                             this.gate.get(),
                             this.rejections.get(),
                             this.vrfBindingMonitorMismatches.getAsLong(),
-                            this.leiosCertCrossEpoch.getAsLong())
+                            this.leiosCertCrossEpoch.getAsLong(),
+                            this.leiosSubtxExUnits.getAsLong(),
+                            this.leiosInvalidArm.getAsLong())
                         // Late-registered sections (the Mithril signer starts after this server).
                         + MetricsSections.shared().render())
                     .getBytes(StandardCharsets.UTF_8);
@@ -553,6 +577,29 @@ public final class MetricsServer implements AutoCloseable {
       RejectionGauges rejections,
       long vrfBindingMonitorMismatches,
       long leiosCertCrossEpoch) {
+    return renderPrometheus(
+        s,
+        ingest,
+        mempool,
+        gate,
+        rejections,
+        vrfBindingMonitorMismatches,
+        leiosCertCrossEpoch,
+        0L,
+        0L);
+  }
+
+  /** As above, also rendering the W42 block-path ExUnits and invalid-arm counts. */
+  static String renderPrometheus(
+      Snapshot s,
+      TxIngestActivity ingest,
+      MempoolGauges mempool,
+      GateGauges gate,
+      RejectionGauges rejections,
+      long vrfBindingMonitorMismatches,
+      long leiosCertCrossEpoch,
+      long leiosSubtxExUnits,
+      long leiosInvalidArm) {
     StringBuilder b = new StringBuilder(1024);
     counter(b, "bean_blocks_noticed_total", "Block headers noticed (cumulative)", s.noticedCount());
     counter(b, "bean_blocks_adopted_total", "Blocks adopted (cumulative)", s.adoptedCount());
@@ -587,6 +634,20 @@ public final class MetricsServer implements AutoCloseable {
             + " -Dcardano.bean.leiosCertCrossEpoch.blockEnforce is not true (W42-4b D2;"
             + " HeaderMonitor plus every PeerHeaderValidator; cumulative)",
         leiosCertCrossEpoch);
+    counter(
+        b,
+        "bean_leios_subtx_exunits_total",
+        "Followed blocks whose W42 sub-transaction ExUnits total would fail the fee or the"
+            + " ex-units cap, counted while -Dcardano.bean.leiosSubtxExunits.blockEnforce is"
+            + " not true (W42-5-R2 D2; the follower's BlockValidator; cumulative)",
+        leiosSubtxExUnits);
+    counter(
+        b,
+        "bean_leios_invalid_arm_total",
+        "Followed W42 blocks whose invalid arm would fail, counted while"
+            + " -Dcardano.bean.leiosInvalidArm.blockEnforce is not true (W42-6 D2;"
+            + " the follower's BlockValidator; cumulative)",
+        leiosInvalidArm);
     peerThreadFailures(b, PeerThreadFailures.shared().counts());
     return b.toString();
   }

@@ -304,6 +304,25 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * Fold counts another validator accumulated for {@code rule} into this one's. The Dijkstra
+   * hierarchy judge builds a short-lived validator per transaction; without this fold the leg's
+   * validator, which {@code BlockValidator} reads, would not see them. Counts only: the caller has
+   * already enforced or not.
+   */
+  public void foldMonitored(
+      MonitoredRule rule, long judged, long divergences, List<String> details) {
+    if (judged != 0) {
+      monitoredJudged.merge(rule, judged, Long::sum);
+    }
+    if (divergences != 0) {
+      monitoredDivergences.merge(rule, divergences, Long::sum);
+    }
+    if (!details.isEmpty()) {
+      monitoredDetails.computeIfAbsent(rule, ignored -> new ArrayList<>()).addAll(details);
+    }
+  }
+
+  /**
    * WS64: which individually-enforced rule most recently rejected a transaction in the block pass
    * now in progress — a {@link MonitoredRule#name()}, {@link #SCRIPT_INTEGRITY_CAUSE}, or {@code
    * null} when none has (yet). Reset at {@link #beginBlock}.

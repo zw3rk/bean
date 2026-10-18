@@ -326,7 +326,8 @@ public final class BlockHierarchyJudge {
                   decoded.valid());
         }
         // LF4: the chain's is_valid, which from rc-2026w41 on decides whether conservation binds.
-        validatorFor(bt.valid() && hierarchy != null).validate(decoded, slot, bt.valid());
+        validateFolding(
+            validatorFor(bt.valid() && hierarchy != null), decoded, slot, bt.valid(), conway);
         if (!bt.valid()) {
           // The invalid arm consumes the parent's collateral and creates its collateral return, so
           // the collateral is judged whatever the redeemers, as LedgerValidator#applyInvalid judges
@@ -359,7 +360,7 @@ public final class BlockHierarchyJudge {
                   decoded.rawAuxiliaryData(),
                   decoded.valid());
         }
-        validatorFor(false).validate(decoded, slot, bt.valid());
+        validateFolding(validatorFor(false), decoded, slot, bt.valid(), conway);
         if (!bt.valid()) {
           new LedgerValidator(view, params, networkId)
               .requireCollateralRules(DijkstraLedgerValidator.conwayProjection(decoded));
@@ -408,6 +409,27 @@ public final class BlockHierarchyJudge {
       }
     }
     return null;
+  }
+
+  /**
+   * {@code validator.validate(decoded, slot, valid)}, then hand this transaction's {@code
+   * LEIOS_SUBTX_EXUNITS} and {@code LEIOS_INVALID_ARM} counts to {@code conway}, the leg's
+   * validator. {@link BlockValidator} folds that leg once. In a {@code finally}: a level judged
+   * before a later refusal still counted. A second fold of the same validator adds nothing.
+   */
+  private static void validateFolding(
+      DijkstraLedgerValidator validator,
+      DijkstraTx.DecodedTransaction decoded,
+      long slot,
+      boolean valid,
+      LedgerValidator conway) {
+    try {
+      validator.validate(decoded, slot, valid);
+    } finally {
+      if (conway != null) {
+        validator.foldMonitoredInto(conway);
+      }
+    }
   }
 
   /**

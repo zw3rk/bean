@@ -143,7 +143,8 @@ public enum MonitoredRule {
    * Dijkstra/Rules/Ledger.hs:315-330}, run at {@code :397}; {@code Dijkstra/UTxO.hs:262-275}).
    * Count-only on the block path. {@code -Dcardano.bean.leiosInvalidArm.blockEnforce=true} refuses
    * the transaction. Admission and the forge (Gate B) enforce from the start and do not read this
-   * property. Below W42 the invalid arm keeps DJINVALID-1.
+   * property. Below W42 the invalid arm keeps DJINVALID-1. {@code /metrics} publishes {@code
+   * bean_leios_invalid_arm_total}.
    */
   LEIOS_INVALID_ARM("cardano.bean.leiosInvalidArm.blockEnforce"),
 
@@ -155,7 +156,8 @@ public enum MonitoredRule {
    * -Dcardano.bean.leiosSubtxExunits.blockEnforce=true} refuses the transaction with the total's
    * own verdict. Admission and the forge enforce the total from the start and do not read this
    * property. Below W42 the total is already the top, so this rule is not judged. {@link
-   * #BLOCK_EX_UNITS} remains the block-body sum.
+   * #BLOCK_EX_UNITS} remains the block-body sum. {@code /metrics} publishes {@code
+   * bean_leios_subtx_exunits_total}.
    */
   LEIOS_SUBTX_EXUNITS("cardano.bean.leiosSubtxExunits.blockEnforce");
 

@@ -230,7 +230,9 @@ public final class DijkstraLedgerValidator {
   private boolean monitorInvalidArm;
 
   private boolean invalidArmEnforced = MonitoredRule.LEIOS_INVALID_ARM.enforcementConfigured();
+  private long invalidArmJudged;
   private long invalidArmDivergences;
+  private final List<String> invalidArmDetails = new ArrayList<>();
 
   /**
    * W42-5-R1, owner decision D2. {@link #setBlockPath} is the followed-block path ({@code
@@ -242,7 +244,9 @@ public final class DijkstraLedgerValidator {
   private boolean blockPath;
 
   private boolean subtxExUnitsEnforced = MonitoredRule.LEIOS_SUBTX_EXUNITS.enforcementConfigured();
+  private long subtxExUnitsJudged;
   private long subtxExUnitsDivergences;
+  private final List<String> subtxExUnitsDetails = new ArrayList<>();
 
   /**
    * Injected proof-of-possession verifier for tag-19 certificates; null => the process-wide one.
@@ -442,6 +446,33 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
+   * Hand {@link MonitoredRule#LEIOS_INVALID_ARM} and {@link MonitoredRule#LEIOS_SUBTX_EXUNITS} to
+   * {@code sink} and forget them, so a second call adds nothing. {@code BlockHierarchyJudge} calls
+   * this once per transaction, in a {@code finally}. {@code BlockValidator} absorbs the leg once.
+   */
+  public void foldMonitoredInto(LedgerValidator sink) {
+    if (sink == null) {
+      return;
+    }
+    sink.foldMonitored(
+        MonitoredRule.LEIOS_INVALID_ARM,
+        invalidArmJudged,
+        invalidArmDivergences,
+        invalidArmDetails);
+    sink.foldMonitored(
+        MonitoredRule.LEIOS_SUBTX_EXUNITS,
+        subtxExUnitsJudged,
+        subtxExUnitsDivergences,
+        subtxExUnitsDetails);
+    invalidArmJudged = 0;
+    invalidArmDivergences = 0;
+    invalidArmDetails.clear();
+    subtxExUnitsJudged = 0;
+    subtxExUnitsDivergences = 0;
+    subtxExUnitsDetails.clear();
+  }
+
+  /**
    * Run one W42 invalid-arm check. A {@link ValidationException} is kept only when this validator
    * is monitoring and enforcement is off; every other caller, and an enforced block path, sees the
    * throw.
@@ -451,10 +482,12 @@ public final class DijkstraLedgerValidator {
       check.run();
       return;
     }
+    invalidArmJudged++;
     try {
       check.run();
     } catch (ValidationException violation) {
       invalidArmDivergences++;
+      invalidArmDetails.add(violation.getMessage());
       LOG.log(
           System.Logger.Level.WARNING,
           "[ledger] ⚠ "
@@ -480,6 +513,7 @@ public final class DijkstraLedgerValidator {
     if (totalExUnits == null) {
       return;
     }
+    subtxExUnitsJudged++;
     ValidationException violation =
         subTransactionExUnitsViolation(parentValidator, parentConway, totalExUnits, size);
     if (violation == null) {
@@ -489,6 +523,7 @@ public final class DijkstraLedgerValidator {
       throw violation;
     }
     subtxExUnitsDivergences++;
+    subtxExUnitsDetails.add(violation.getMessage());
     LOG.log(
         System.Logger.Level.WARNING,
         "[ledger] ⚠ "
