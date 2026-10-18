@@ -87,8 +87,12 @@ nix develop -c gradle :node-app:genesisReplay -PgenesisHeap=10g -PgenesisArgs="\
 ```
 
 `--to-chunk` defaults to the digest list's last chunk; `--chunks N` still caps the replay at chunks
-`0..N-1`. Disk: about `--window` chunks in `--stream-work-dir`, plus one unpacked archive per fetch
-thread in `java.io.tmpdir` (set `-Djava.io.tmpdir` via `JAVA_TOOL_OPTIONS` if `/tmp` is small). A
+`0..N-1`. Disk: up to `--window` chunks in `--stream-work-dir`, plus one unpacked archive per fetch
+thread in `java.io.tmpdir` (set `-Djava.io.tmpdir` via `JAVA_TOOL_OPTIONS` if `/tmp` is small).
+Size both for the largest chunk in the span, not the average: Byron chunks are a few MB, recent
+mainnet chunks run to ~128 MiB unpacked, so `--window 64` over mainnet Conway means up to ~8 GB of
+spool plus ~128 MiB per fetch thread in `java.io.tmpdir`; a 16 GB build host with a small disk should
+lower `--window` (32 keeps the spool under ~4 GB) rather than point the work dir at a full disk. A
 network failure is retried with a doubling backoff (5 s to 60 s) for `--fetch-retry-minutes`; a chunk
 that fails verification ends the run (exit 2, `FAILED verification at chunk N`), never retried. The
 run also ends with exit 2 (`FAILED fetch at chunk N`) when a fetch still fails after the retry window

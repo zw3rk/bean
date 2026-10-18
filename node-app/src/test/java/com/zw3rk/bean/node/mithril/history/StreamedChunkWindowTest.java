@@ -198,15 +198,64 @@ final class StreamedChunkWindowTest {
 
   @Test
   void staleSpoolFilesAreRemovedAtOpenAndOtherFilesAreKept(@TempDir Path dir) throws Exception {
-    Files.write(dir.resolve("00003.chunk"), new byte[] {1});
-    Files.write(dir.resolve("00004.chunk.part"), new byte[] {1});
+    // The stale files sit ABOVE lastChunk (4), so no fetch worker can ever recreate them: what the
+    // assertions see is open()'s cleanup alone, not a race with a legitimate re-fetch.
+    Files.write(dir.resolve("00007.chunk"), new byte[] {1});
+    Files.write(dir.resolve("00008.chunk.part"), new byte[] {1});
     Files.write(dir.resolve("notes.txt"), new byte[] {1});
     try (StreamedChunkWindow w =
         StreamedChunkWindow.open(new Fake(), digestsFor(5), dir, 2, 4, 4)) {
+      assertFalse(Files.exists(dir.resolve("00007.chunk")), "stale spool file kept");
+      assertFalse(Files.exists(dir.resolve("00008.chunk.part")), "stale partial file kept");
+      assertTrue(Files.exists(dir.resolve("notes.txt")), "a non-spool file was deleted");
       assertArrayEquals(chunkBytes(0), w.take(0));
-      assertTrue(Files.exists(dir.resolve("notes.txt")));
-      assertFalse(Files.exists(dir.resolve("00004.chunk.part")));
     }
+    assertTrue(Files.exists(dir.resolve("notes.txt")), "close() deleted a non-spool file");
+  }
+
+  @Test
+  void aFetchThatFinishesAfterCloseLeavesNoSpoolFile(@TempDir Path dir) throws Exception {
+    // One worker blocks inside the (non-interruptible, in real life) download of chunk 1 until it
+    // is released after close() has returned; the spool must not land a file behind the cleanup.
+    java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.CountDownLatch blocked = new java.util.concurrent.CountDownLatch(1);
+    Fake slow =
+        new Fake() {
+          @Override
+          void before(long c) throws Exception {
+            if (c == 1) {
+              blocked.countDown();
+              while (!release.await(10, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                Thread.interrupted(); // swallow close()'s interrupt, like a blocking socket read
+              }
+            }
+          }
+        };
+    StreamedChunkWindow w = StreamedChunkWindow.open(slow, digestsFor(4), dir, 1, 2, 3);
+    assertArrayEquals(chunkBytes(0), w.take(0));
+    assertTrue(blocked.await(10, java.util.concurrent.TimeUnit.SECONDS));
+    Thread closer =
+        new Thread(
+            () -> {
+              try {
+                w.close();
+              } catch (IOException e) {
+                throw new IllegalStateException(e);
+              }
+            });
+    closer.start();
+    // close() gives up on the blocked worker after its bounded join (15 s), cleans the directory
+    // and returns; only then is the worker released, so its fetch completes with nobody behind it.
+    closer.join(45_000);
+    assertFalse(closer.isAlive(), "close() did not return");
+    release.countDown();
+    long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+    while (slow.inFlight.get() > 0 && System.nanoTime() < deadline) {
+      Thread.sleep(10);
+    }
+    assertEquals(0, slow.inFlight.get(), "the released worker did not finish");
+    Thread.sleep(200); // the spool's write/move would follow the fetch; let it happen if it does
+    assertEquals(List.of(), spoolFiles(dir), "a fetch finishing after close left a spool file");
   }
 
   @Test

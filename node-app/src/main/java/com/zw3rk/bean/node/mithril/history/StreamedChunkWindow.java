@@ -59,17 +59,21 @@ import java.util.stream.Stream;
  *
  * <p><b>Window and disk.</b> At most {@code window} chunks are in flight or spooled ahead of the
  * consumer; the consumer deletes a chunk's spool file as soon as it has read it. The disk footprint
- * is therefore about {@code window} times the largest {@code .chunk} (mainnet today: tens of MB),
- * plus one archive being unpacked per fetch thread in {@code java.io.tmpdir}. The heap holds about
- * three copies of a chunk per fetch thread while it is verified (the client's read, the trio's
- * defensive copy and the accessor's copy, plus the smaller index files) and one for the consumer;
- * the window itself lives on disk, not in the heap.
+ * is therefore up to {@code window} times the largest {@code .chunk} in the span: Byron-era chunks
+ * are a few MB, recent mainnet chunks run to ~128 MiB unpacked (see {@link
+ * PrefetchingChunkSource}), so {@code --window 64} over mainnet Conway means up to ~8 GB of spool
+ * in the work directory, plus one archive being unpacked per fetch thread in {@code java.io.tmpdir}
+ * (another ~128 MiB each on those chunks). Size the work directory for the worst case, not the
+ * average. The heap holds about three copies of a chunk per fetch thread while it is verified (the
+ * client's read, the trio's defensive copy and the accessor's copy, plus the smaller index files)
+ * and one for the consumer; the window itself lives on disk, not in the heap.
  *
  * <p><b>Failure.</b> A chunk that fails verification ends the stream with a {@link
  * VerificationFailure} naming the chunk (never retried, never skipped, never passed on); the
  * consumer still receives every chunk before it. A fetch that still fails after the retry window
  * ends it with a plain {@link IOException}. {@link #close()} stops the threads and removes every
- * spool file.
+ * spool file; a worker that is still inside a non-interruptible download when the bounded join
+ * gives up finishes later without spooling (the spool is marked closed before the join).
  *
  * <p>One window per work directory (a {@link WorkDirLock}); the directory must hold nothing but
  * this class's spool files. {@link #open} deletes stale {@code NNNNN.chunk} files there, so it
@@ -102,6 +106,7 @@ public final class StreamedChunkWindow implements AutoCloseable {
   private final Path dir;
   private final long lastChunk;
   private final WorkDirLock lock;
+  private final VerifyingSpool spool;
   private final PrefetchingChunkSource prefetch;
   private final AutoCloseable[] resources;
   private long next;
@@ -110,11 +115,13 @@ public final class StreamedChunkWindow implements AutoCloseable {
       Path dir,
       long lastChunk,
       WorkDirLock lock,
+      VerifyingSpool spool,
       PrefetchingChunkSource prefetch,
       AutoCloseable... resources) {
     this.dir = dir;
     this.lastChunk = lastChunk;
     this.lock = lock;
+    this.spool = spool;
     this.prefetch = prefetch;
     this.resources = resources;
   }
@@ -169,7 +176,7 @@ public final class StreamedChunkWindow implements AutoCloseable {
       VerifyingSpool spool = new VerifyingSpool(source, digests, workDir);
       PrefetchingChunkSource prefetch =
           new PrefetchingChunkSource(spool, threads, window, Long.MAX_VALUE, lastChunk);
-      return new StreamedChunkWindow(workDir, lastChunk, lock, prefetch, resources);
+      return new StreamedChunkWindow(workDir, lastChunk, lock, spool, prefetch, resources);
     } catch (IOException | RuntimeException e) {
       lock.close();
       throw e;
@@ -216,6 +223,7 @@ public final class StreamedChunkWindow implements AutoCloseable {
   @Override
   public void close() throws IOException {
     try {
+      spool.close(); // before the join: a worker that outlives it must not spool any more
       prefetch.close();
       for (AutoCloseable r : resources) {
         try {
@@ -309,27 +317,43 @@ public final class StreamedChunkWindow implements AutoCloseable {
     private final Map<String, String> digests;
     private final Path dir;
 
+    /**
+     * Set by {@link StreamedChunkWindow#close()} before the fetch threads are joined. A worker that
+     * is still inside a non-interruptible download when the bounded join gives up would otherwise
+     * finish later and drop a spool file into the cleaned, unlocked directory.
+     */
+    private volatile boolean closed;
+
     VerifyingSpool(ImmutableChunkSource source, Map<String, String> digests, Path dir) {
       this.source = source;
       this.digests = digests;
       this.dir = dir;
     }
 
+    void close() {
+      closed = true;
+    }
+
     @Override
     public ImmutableFileReconstructor.Trio fetch(long chunkNo) throws IOException {
       ImmutableFileReconstructor.Trio downloaded = source.fetch(chunkNo);
+      if (closed) {
+        return EMPTY; // nobody will read it; the prefetch window is shutting down too
+      }
       String padded = "%05d".formatted(chunkNo);
       byte[] chunk = downloaded.chunk();
       verify(chunkNo, padded + ".chunk", chunk);
       verify(chunkNo, padded + ".primary", downloaded.primary());
       verify(chunkNo, padded + ".secondary", downloaded.secondary());
+      Path target = dir.resolve(spoolName(chunkNo));
       Path part = dir.resolve(spoolName(chunkNo) + ".part");
       Files.write(part, chunk);
-      Files.move(
-          part,
-          dir.resolve(spoolName(chunkNo)),
-          StandardCopyOption.ATOMIC_MOVE,
-          StandardCopyOption.REPLACE_EXISTING);
+      Files.move(part, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      if (closed) {
+        // close() ran between the check above and the move: its cleanup may already be past this
+        // file, so take it back out ourselves.
+        Files.deleteIfExists(target);
+      }
       return EMPTY;
     }
 
