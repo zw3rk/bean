@@ -270,8 +270,8 @@ witness owner gate); no valid sample is refused because of a bound.
 | `value` | `ROUND_TRIP` (`MaryValueEncoder`) | 53/53 | 47/47 | 300/300 | 0 | agrees on every sample: a coin of 2^63 or more is a `Word64` and `MaryValueEncoder` writes it back unsigned (T2-C) |
 | `voting_procedure` | `ROUND_TRIP` (`ConwayEncoders.votingProcedure`) | 7/7 | 93/93 | 300/300 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 
-HANG: 0 on every rule. `ROUND_TRIP` through a `StockShapes` shape or `StockTxOut` re-encodes the
-sample bytes itself after the wire decoder accepted them; an encoder refusal returns no bytes
+HANG: 0 on every rule. `ROUND_TRIP` through a `StockShapes` shape, `StockTxOut` or a `ConwayEncoders`
+production encoder re-encodes the sample bytes itself after the wire decoder accepted them; an encoder refusal returns no bytes
 (`REENCODE_UNNORMALISABLE` on a valid sample) and never turns an accepted mutation into a REJECT.
 Several rules have more than one production decoder; one mapping per rule is the open decision
 CBD0 recorded.
@@ -316,7 +316,7 @@ and `HANG` are listed separately: 0 `CRASH`, 0 `HANG`.
 | `voting_procedure` | `ROUND_TRIP` (`ConwayEncoders.votingProcedure`) | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 | `voting_procedures` | `DECODE_ONLY` | 100/100 | - | 100/100 | 100/100 | 100/100 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |
 
-Totals: 11,900 samples, ACCEPT 2,439, REJECT 9,461, CRASH 0, HANG 0, divergences 585 in 10
+Totals: 11,900 samples, ACCEPT 2,435, REJECT 9,465, CRASH 0, HANG 0, divergences 581 in 10
 acknowledged files (a rule with no divergence has no file). 473 of
 the 2,800 valid samples are refused (31 of them `block_body` samples whose transaction was contained before the block decoder refused a block for it; T2-C: the 46 `value` re-encodings and two samples whose only remaining refusal was a key-21 `current_treasury_value` of 2^63 or more now agree). Most refusals are a `CborException`
 from a definite-length read (`expected major type 4 but found major type 7` is a break byte where

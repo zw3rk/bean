@@ -534,7 +534,8 @@ final class DijkstraCborDatasetMappings {
   /**
    * {@code certificates}: ROUND_TRIP, body key 4, re-encoded by {@code
    * ConwayEncoders.certificates}: the {@code OSet} of the decoded certificates, {@code #6.258} and
-   * a definite sequence in insertion order (Data/OSet/Strict.hs:112-113).
+   * a sequence in insertion order, definite up to 23 elements and indefinite above, as {@code
+   * encodeStrictSeq} writes it (Data/OSet/Strict.hs:112-113, Encoder.hs:442-468).
    */
   private static RuleMapping certificates() {
     return viaTx(
