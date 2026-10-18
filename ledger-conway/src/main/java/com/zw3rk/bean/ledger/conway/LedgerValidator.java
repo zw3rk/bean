@@ -1028,8 +1028,8 @@ public final class LedgerValidator implements AdmissionRules {
      * elected committee member may not vote, from protocol major 11 ({@code
      * Conway/Rules/Gov.hs:478-481, 652-664} at cardano-ledger {@code a8202cd7f3}; {@code
      * Era.hs:262-263}). NDC-4 committee. Pre-seeded by R0; {@link #of} names it from {@link
-     * ConwayApplyTxErr.UnelectedCommitteeVoters}. Below protocol major 11 the mempool refuses the
-     * same set as a text failure with no structured error, which {@link #of} cannot name.
+     * ConwayApplyTxErr.UnelectedCommitteeVoters}. Below protocol major 11 nothing is refused: the
+     * node mempool's text policy is not a ledger rule (see {@code requireElectedCommitteeVoters}).
      */
     COMMITTEE_VOTER_UNELECTED;
 
@@ -1390,7 +1390,6 @@ public final class LedgerValidator implements AdmissionRules {
     if (!tx.governance().votes().isEmpty()) {
       requireElectedCommitteeVoters(tx); // GOV Sum 18 (pv > 10)
       requireVotersRegistered(tx);
-      requireNotUnelectedBeforeEleven(tx); // the mempool's policy (pv <= 10)
       requireDisallowedVoters(tx);
     }
   }
@@ -4066,8 +4065,6 @@ public final class LedgerValidator implements AdmissionRules {
     requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
     requireElectedCommitteeVoters(tx); // GOV Sum 18 (pv > 10), before VotersDoNotExist
     requireVotersRegistered(tx); // GOV: a DRep/committee voter exists; armed validators only
-    requireNotUnelectedBeforeEleven(
-        tx); // the mempool's policy (pv <= 10), after the structured one
     requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
     // UTXOW
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
@@ -6068,8 +6065,14 @@ public final class LedgerValidator implements AdmissionRules {
    *
    * The hardfork test is {@code pvMajor > 10} ({@code Era.hs:262-263}, tag {@code :180-181}). GOV
    * judges the state CERTS left, so this transaction's own certificates count. It runs before
-   * {@code VotersDoNotExist} ({@link #requireVotersRegistered}), as upstream does. Below major 11
-   * the same set is only the mempool's policy, {@link #requireNotUnelectedBeforeEleven}.
+   * {@code VotersDoNotExist} ({@link #requireVotersRegistered}), as upstream does.
+   *
+   * <p><b>Below major 11 nothing is refused here.</b> Upstream's node mempool alone refuses the
+   * same set then, as a {@code ConwayMempoolFailure} text with no structured error ({@code
+   * Conway/Rules/Mempool.hs:127-141}); the LEDGER rule has no such test, so a block carrying such a
+   * vote is valid and the reference fixtures 00154, 00167 and 00168 expect {@code Pass} at major
+   * 10. A producer that refused it would forge less than the chain accepts, and the refusal has no
+   * N2C form (text only), so bean admits what the LEDGER rule accepts.
    */
   private void requireElectedCommitteeVoters(Transaction tx) {
     if (!registrationRules
@@ -6086,43 +6089,6 @@ public final class LedgerValidator implements AdmissionRules {
         unelectedCommitteeVoters(tx, committee.applyCerts(tx.certificates().certs()));
     if (!unelected.isEmpty()) {
       throw unelectedVotersRefusal(tx, unelected);
-    }
-  }
-
-  /**
-   * The mempool's refusal of unelected committee voters below protocol major 11 (cardano-ledger
-   * {@code a8202cd7f3} {@code Conway/Rules/Mempool.hs:127-141}, {@code ConwayMempoolFailure} =
-   * LEDGER Sum 7 carrying {@code Text}, so no structured error):
-   *
-   * <pre>{@code
-   * unless (hardforkConwayDisallowUnelectedCommitteeFromVoting protVer) $
-   *   failOnNonEmpty (unelectedCommitteeVoters committee committeeState votes) (ConwayMempoolFailure ...)
-   * }</pre>
-   *
-   * It judges the ledger state <em>before</em> this transaction (its own certificates do not count)
-   * and is admission policy only: the LEDGER rule does not have it, so a block is never judged by
-   * it. Called after {@link #requireVotersRegistered} because that failure is the ledger's and
-   * structured; a voter it names is also unelected, so nothing the mempool refuses is admitted.
-   */
-  private void requireNotUnelectedBeforeEleven(Transaction tx) {
-    if (!registrationRules
-        || protocolMajor > 10
-        || tx.governance().votes().isEmpty()
-        || !hasCommitteeVoter(tx)) {
-      return;
-    }
-    ConstitutionalCommitteeState committee =
-        committeeForAdmission(tx, "the unelected committee voter policy");
-    if (committee == null) {
-      return;
-    }
-    List<Credential> unelected = unelectedCommitteeVoters(tx, committee);
-    if (!unelected.isEmpty()) {
-      throw new ValidationException(
-          "Unelected committee members are not allowed to cast votes: "
-              + unelected
-              + " in tx "
-              + id(tx));
     }
   }
 

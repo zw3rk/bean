@@ -62,8 +62,9 @@ import org.junit.jupiter.api.Test;
  *                      csCommitteeCreds committeeState `Map.intersection` committeeMembers elected
  * }</pre>
  *
- * and the mempool's {@code Rules/Mempool.hs:127-141}, which refuses the same set as a {@code
- * ConwayMempoolFailure} text below major 11. Fixture 00171 (a member holding an authorised hot
+ * Upstream's node mempool ({@code Rules/Mempool.hs:127-141}) refuses the same set as a {@code
+ * ConwayMempoolFailure} text below major 11, but that is a mempool policy and not part of the
+ * LEDGER rule the reference fixtures run. Fixture 00171 (a member holding an authorised hot
  * credential but no term).
  */
 final class Regression_ndc4_unelected_committee_voters_pv11 {
@@ -165,23 +166,16 @@ final class Regression_ndc4_unelected_committee_voters_pv11 {
   // ---- admission at major 10 ------------------------------------------------------------------
 
   /**
-   * (-) Below major 11 the mempool refuses the same voter as a TEXT failure and no structured
-   * error: upstream's {@code ConwayMempoolFailure} carries {@code Text}.
+   * (+) Below major 11 an unelected but authorised hot credential votes (fixture 00154). Upstream's
+   * node mempool refuses it as a {@code ConwayMempoolFailure} text, but the LEDGER rule has no such
+   * test, and the reference fixtures expect {@code Pass}: bean admits what LEDGER accepts.
    */
   @Test
-  void belowMajorElevenTheMempoolRefusesAsTextWithNoStructuredError() {
-    ValidationException refused =
-        assertThrows(
-            ValidationException.class,
-            () ->
-                armed(certState(withUnelected()), gov(), 10, true)
-                    .requireLevelStateRules(withVotes(8, hotKey(HOT_OTHER))));
-    assertTrue(
-        refused
-            .getMessage()
-            .startsWith("Unelected committee members are not allowed to cast votes"),
-        refused.getMessage());
-    assertEquals(Optional.empty(), refused.structuredError());
+  void belowMajorElevenAnUnelectedButAuthorisedHotCredentialMayVote() {
+    assertEquals(
+        Optional.empty(),
+        structuredRefusal(
+            armed(certState(withUnelected()), gov(), 10, true), withVotes(8, hotKey(HOT_OTHER))));
   }
 
   /** (+) Below major 11 the elected member's hot credential votes. */
@@ -194,22 +188,20 @@ final class Regression_ndc4_unelected_committee_voters_pv11 {
   }
 
   /**
-   * (-) The mempool's policy judges the ledger state BEFORE the transaction: a hot credential
-   * authorised only in this transaction is refused below major 11 and accepted from it.
+   * (+) Fixtures 00167 / 00168: a hot credential authorised or rotated to earlier in the same
+   * transaction votes at major 10; the ledger's {@code VotersDoNotExist} counts the transaction's
+   * own certificates.
    */
   @Test
-  void belowMajorElevenTheMempoolDoesNotCountTheTransactionsOwnCertificates() {
-    LedgerValidator v10 = armed(certState(committee(Map.of(), MEMBER)), gov(), 10, true);
-    ValidationException refused =
-        assertThrows(
-            ValidationException.class,
-            () ->
-                v10.requireLevelStateRules(
-                    tx(
-                        10,
-                        Ndc4CommitteeFixture.certs(new Cert.AuthHotCommittee(MEMBER, HOT)),
-                        votes(hotKey(HOT)))));
-    assertTrue(refused.getMessage().startsWith("Unelected committee members"));
+  void belowMajorElevenAHotCredentialAuthorisedInTheSameTransactionMayVote() {
+    assertEquals(
+        Optional.empty(),
+        structuredRefusal(
+            armed(certState(committee(Map.of(), MEMBER)), gov(), 10, true),
+            tx(
+                10,
+                Ndc4CommitteeFixture.certs(new Cert.AuthHotCommittee(MEMBER, HOT)),
+                votes(hotKey(HOT)))));
   }
 
   /** (-) At major 10 the ledger's own failure, when it applies, is the structured one. */
