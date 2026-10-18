@@ -28,8 +28,14 @@ final class InboundN2nListenerW42WireTest {
   void theFacadeDefaultsToW36AndCanBePointedAtW42() {
     InboundN2nListener.Settings settings =
         new InboundN2nListener.Settings(0, 2, 1, false, false, false, true, 32);
-    assertEquals(WireGeneration.W36, settings.leiosWire());
-    assertEquals(WireGeneration.W42, settings.withLeiosWire(WireGeneration.W42).leiosWire());
-    assertEquals(WireGeneration.W36, settings.leiosWire());
+    assertEquals(InboundN2nListener.LeiosWire.W36, settings.leiosWire());
+    assertEquals(
+        InboundN2nListener.LeiosWire.W42,
+        settings.withLeiosWire(InboundN2nListener.LeiosWire.W42).leiosWire());
+    assertEquals(InboundN2nListener.LeiosWire.W36, settings.leiosWire());
+    assertEquals(WireGeneration.W36, settings.leiosWire().limits());
+    assertEquals(
+        WireGeneration.W42,
+        settings.withLeiosWire(InboundN2nListener.LeiosWire.W42).leiosWire().limits());
   }
 }
