@@ -1,0 +1,292 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.leios;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.TxEnvelope;
+import com.zw3rk.bean.consensus.leios.LeiosEbTx;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.ledger.conway.CertState;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RewardAccountView;
+import com.zw3rk.bean.node.EbFoldingBlockSink;
+import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
+import com.zw3rk.bean.storage.BloomFilter;
+import com.zw3rk.bean.storage.LedgerHandle;
+import com.zw3rk.bean.storage.LsmUtxoStore;
+import com.zw3rk.bean.storage.UtxoLookup;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * W42-DEV-6. A W42 closure entry is a 4-element {@code block_transaction}. Gate B and the vote-time
+ * check must fold one valid entry and one {@code is_valid=false} entry. The false entry moves
+ * collateral only. Below W42 a 3-element mempool envelope still folds, and the block form does not.
+ *
+ * <p>On {@code db5c6e21f} both W42 assertions fail: that tree decodes the closure with {@code
+ * DijkstraTx.decodeTransaction} and skips every 4-element entry.
+ */
+final class W42Dev6ClosureGateTest {
+
+  private static final byte[] SEED = filled(32, 0x42);
+  private static final int BPK = BloomFilter.DEFAULT_BITS_PER_KEY;
+  private static final long EB_SLOT = 81_117;
+  private static final byte[] EB_HASH = filled(32, 0x0E);
+  private static final byte[] REGULAR = filled(32, 0x11);
+  private static final byte[] COLLATERAL = filled(32, 0x22);
+
+  @BeforeEach
+  void unarmed() {
+    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
+    LeiosPrototype.resetForTesting();
+  }
+
+  @AfterEach
+  void disarm() {
+    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
+    LeiosPrototype.resetForTesting();
+  }
+
+  @Test
+  void w42ClosureFoldsAValidEntryAndACollateralEntry(@TempDir Path dir) throws Exception {
+    armW42();
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] address = enterprise(Blake2b.hash224(vkey));
+    byte[] change = txOut(address, 50_000);
+    byte[] invalidBody = collateralBody(address, change);
+    byte[] invalid =
+        TxEnvelope.blockInclusion(
+            invalidBody, vkeyWitnessSet(vkey, Blake2b.hash256(invalidBody)), null, false);
+    byte[] validBody = conwayShapedBody(REGULAR, 0, address, 1_000_000, 170_000);
+    byte[] valid =
+        TxEnvelope.blockInclusion(
+            validBody, vkeyWitnessSet(vkey, Blake2b.hash256(validBody)), null, true);
+    List<byte[]> closure = List.of(invalid, valid);
+
+    LeiosEbTx.Info invalidInfo = LeiosEbTx.inspect(invalid);
+    LeiosEbTx.Info validInfo = LeiosEbTx.inspect(valid);
+    assertTrue(!invalidInfo.valid());
+    assertEquals(1, invalidInfo.inputs());
+    assertEquals(1, invalidInfo.outputs());
+    assertTrue(validInfo.valid());
+    assertEquals(1, validInfo.inputs());
+
+    try (LsmUtxoStore store = seeded(dir, address)) {
+      LedgerHandle base = LedgerHandle.base(store);
+      LeiosEbValidatingGate gate = ledgerGate(() -> base);
+      LeiosVoteClosureCheck vote =
+          new LeiosVoteClosureCheck() {
+            @Override
+            public Mode mode() {
+              return Mode.ENFORCE;
+            }
+
+            @Override
+            public Outcome check(long announceSlot, byte[] ebHash, List<byte[]> entries) {
+              EbFoldingBlockSink.Verdict verdict =
+                  gate.validateForVote(announceSlot, ebHash, entries);
+              return verdict.decision() == EbFoldingBlockSink.Verdict.Decision.FOLD
+                  ? Outcome.VALID_OUTCOME
+                  : Outcome.invalid(verdict.reason(), verdict.detail());
+            }
+          };
+      assertEquals(
+          LeiosVoteClosureCheck.Status.VALID,
+          vote.check(EB_SLOT, EB_HASH, closure).status(),
+          "the vote-time check accepts a W42 closure that mixes a valid entry with collateral");
+      EbFoldingBlockSink.Verdict folded = gate.validate(EB_SLOT, EB_HASH, closure);
+      assertEquals(EbFoldingBlockSink.Verdict.Decision.FOLD, folded.decision(), folded.reason());
+      assertEquals(0, gate.undecodableSkips());
+
+      LedgerHandleTxApplier applier =
+          new LedgerHandleTxApplier(
+              EB_SLOT, new ProtocolParams(0, 0), 0, CertState.EMPTY, GovState.EMPTY, true);
+      applier.setRewardAccounts(accounts());
+      applier.beginAccountsPass(closure);
+      try {
+        LedgerHandle afterInvalid = applier.apply(base, invalid);
+        assertInstancePresent(afterInvalid, REGULAR, 0);
+        assertSame(UtxoLookup.TOMBSTONE, afterInvalid.lookup(COLLATERAL, 0));
+        byte[] invalidId = ConwayTx.txId(invalidBody);
+        assertTrue(
+            afterInvalid.get(invalidId, 0).isEmpty(), "a false entry does not create its output");
+        assertArrayEquals(change, afterInvalid.get(invalidId, 1).orElseThrow());
+        LedgerHandle afterValid = applier.apply(afterInvalid, valid);
+        assertSame(UtxoLookup.TOMBSTONE, afterValid.lookup(REGULAR, 0));
+        assertArrayEquals(
+            txOut(address, 1_000_000), afterValid.get(ConwayTx.txId(validBody), 0).orElseThrow());
+      } finally {
+        applier.endAccountsPass();
+      }
+    }
+  }
+
+  @Test
+  void belowW42TheMempoolEnvelopeIsUnchanged(@TempDir Path dir) throws Exception {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] address = enterprise(Blake2b.hash224(vkey));
+    byte[] body = conwayShapedBody(REGULAR, 0, address, 1_000_000, 170_000);
+    byte[] wits = vkeyWitnessSet(vkey, Blake2b.hash256(body));
+    byte[] mempool = TxEnvelope.dijkstra(body, wits, null);
+    byte[] block = TxEnvelope.blockInclusion(body, wits, null, true);
+    try (LsmUtxoStore store = seeded(dir, address)) {
+      LeiosEbValidatingGate gate = ledgerGate(() -> LedgerHandle.base(store));
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.FOLD,
+          gate.validate(EB_SLOT, EB_HASH, List.of(mempool)).decision());
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.BODY_ONLY,
+          gate.validate(EB_SLOT, filled(32, 0x0F), List.of(block)).decision());
+    }
+  }
+
+  private static void armW42() {
+    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
+    LeiosPrototype.arm(LeiosPrototype.W42);
+  }
+
+  private static LsmUtxoStore seeded(Path dir, byte[] address) throws IOException {
+    LsmUtxoStore store = LsmUtxoStore.create(dir, BPK);
+    store.put(REGULAR, 0, txOut(address, 1_170_000), 5);
+    store.put(COLLATERAL, 0, txOut(address, 80_000), 5);
+    store.flush(5);
+    return store;
+  }
+
+  private static void assertInstancePresent(LedgerHandle handle, byte[] txId, long index) {
+    assertTrue(handle.lookup(txId, index) instanceof UtxoLookup.Present);
+  }
+
+  private static LeiosEbValidatingGate ledgerGate(java.util.function.Supplier<LedgerHandle> base) {
+    return new LeiosEbValidatingGate(
+        base,
+        LeiosEbValidatingGate.Mode.MONITOR,
+        () -> new ProtocolParams(0, 0),
+        0,
+        accounts(),
+        (credentials, pools) -> CertState.EMPTY,
+        () -> GovState.EMPTY);
+  }
+
+  private static RewardAccountView accounts() {
+    return new RewardAccountView() {
+      @Override
+      public Accounts lookup(
+          java.util.Collection<com.zw3rk.bean.ledger.conway.Credential> credentials) {
+        return new Accounts(new java.util.LinkedHashSet<>(credentials), Map.of(), 1);
+      }
+
+      @Override
+      public long accountsVersion() {
+        return 1;
+      }
+    };
+  }
+
+  private static byte[] collateralBody(byte[] address, byte[] change) {
+    return new CborWriter()
+        .writeMapHeader(5)
+        .writeUInt(0)
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(REGULAR)
+        .writeUInt(0)
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeEncoded(txOut(address, 900_000))
+        .writeUInt(2)
+        .writeUInt(170_000)
+        .writeUInt(13)
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(COLLATERAL)
+        .writeUInt(0)
+        .writeUInt(16)
+        .writeEncoded(change)
+        .toByteArray();
+  }
+
+  private static byte[] conwayShapedBody(
+      byte[] inputTxId, long index, byte[] address, long coin, long fee) {
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(inputTxId)
+        .writeUInt(index)
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeEncoded(txOut(address, coin))
+        .writeUInt(2)
+        .writeUInt(fee)
+        .toByteArray();
+  }
+
+  private static byte[] txOut(byte[] address, long coin) {
+    return new CborWriter()
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(address)
+        .writeUInt(1)
+        .writeUInt(coin)
+        .toByteArray();
+  }
+
+  private static byte[] vkeyWitnessSet(byte[] vkey, byte[] bodyId) {
+    return new CborWriter()
+        .writeMapHeader(1)
+        .writeUInt(0)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(vkey)
+        .writeBytes(Ed25519.sign(SEED, bodyId))
+        .toByteArray();
+  }
+
+  private static byte[] enterprise(byte[] paymentKeyHash) {
+    byte[] addr = new byte[29];
+    addr[0] = 0x60;
+    System.arraycopy(paymentKeyHash, 0, addr, 1, 28);
+    return addr;
+  }
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+}

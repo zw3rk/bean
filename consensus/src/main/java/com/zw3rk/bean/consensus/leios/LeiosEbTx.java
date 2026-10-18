@@ -16,8 +16,11 @@
  */
 package com.zw3rk.bean.consensus.leios;
 
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosSeenTxSet;
 import java.util.HashMap;
@@ -72,6 +75,21 @@ public final class LeiosEbTx {
    * flag. Throws if the bytes are not a well-formed standalone Conway transaction.
    */
   public static Info inspect(byte[] ebTxBytes) {
+    if (LeiosPrototype.active().atLeast(LeiosPrototype.W42)) {
+      ConwayBlockBody.BlockTransaction block =
+          ConwayBlockBody.decodeBlockTransaction(ebTxBytes, TxLevelProjection.active());
+      if (!block.decoded()) {
+        throw block.decodeFailure();
+      }
+      Transaction tx = block.tx();
+      if (!block.valid()) {
+        Transaction.Collateral collateral = tx.collateral();
+        int inputs = collateral == null ? 0 : collateral.inputs().size();
+        int outputs = collateral != null && collateral.returnOutput() != null ? 1 : 0;
+        return new Info(tx.txId(), inputs, outputs, tx.fee(), false);
+      }
+      return new Info(tx.txId(), tx.inputs().size(), tx.outputs().size(), tx.fee(), true);
+    }
     ConwayTx.DecodedTransaction d = ConwayTx.decodeTransaction(ebTxBytes);
     Transaction tx = d.body();
     return new Info(tx.txId(), tx.inputs().size(), tx.outputs().size(), tx.fee(), d.valid());
@@ -98,8 +116,53 @@ public final class LeiosEbTx {
 
   static Map<Transaction.Input, Long> applyCoinUtxo(
       Map<Transaction.Input, Long> utxo, byte[] txBytes) {
+    if (LeiosPrototype.active().atLeast(LeiosPrototype.W42)) {
+      return applyW42CoinUtxo(utxo, txBytes);
+    }
     Transaction tx = ConwayTx.decodeTransaction(txBytes).body();
     Map<Transaction.Input, Long> next = new HashMap<>(utxo);
+    for (Transaction.Input in : tx.inputs()) {
+      if (next.remove(in) == null) {
+        throw new IllegalStateException("EB transaction spends an unknown UTxO input: " + in);
+      }
+    }
+    List<Transaction.Output> outs = tx.outputs();
+    for (int i = 0; i < outs.size(); i++) {
+      next.put(new Transaction.Input(tx.txId(), i), outs.get(i).value().coin());
+    }
+    return Map.copyOf(next);
+  }
+
+  /**
+   * W42 closure entry: a valid transaction spends its inputs; {@code is_valid=false} spends
+   * collateral.
+   */
+  private static Map<Transaction.Input, Long> applyW42CoinUtxo(
+      Map<Transaction.Input, Long> utxo, byte[] txBytes) {
+    ConwayBlockBody.BlockTransaction block =
+        ConwayBlockBody.decodeBlockTransaction(txBytes, TxLevelProjection.active());
+    if (!block.decoded()) {
+      throw block.decodeFailure();
+    }
+    Transaction tx = block.tx();
+    Map<Transaction.Input, Long> next = new HashMap<>(utxo);
+    if (!block.valid()) {
+      Transaction.Collateral collateral = tx.collateral();
+      if (collateral != null) {
+        for (Transaction.Input in : collateral.inputs()) {
+          if (next.remove(in) == null) {
+            throw new IllegalStateException(
+                "EB transaction spends an unknown collateral input: " + in);
+          }
+        }
+        if (collateral.returnOutput() != null) {
+          next.put(
+              new Transaction.Input(tx.txId(), tx.outputs().size()),
+              collateral.returnOutput().value().coin());
+        }
+      }
+      return Map.copyOf(next);
+    }
     for (Transaction.Input in : tx.inputs()) {
       if (next.remove(in) == null) {
         throw new IllegalStateException("EB transaction spends an unknown UTxO input: " + in);
