@@ -5432,6 +5432,7 @@ public final class LedgerValidator implements AdmissionRules {
       if (!(c instanceof Cert.PoolRegister reg)) {
         continue;
       }
+      noteJudged(MonitoredRule.POOL_VRF_DUPLICATE);
       String poolIdHex = HEX.formatHex(reg.poolId());
       String vrfHex = HEX.formatHex(reg.vrfKeyHash());
       String myActiveVrf = activeVrf.get(poolIdHex);
