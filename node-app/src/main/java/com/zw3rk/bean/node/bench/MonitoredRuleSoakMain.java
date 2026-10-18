@@ -33,6 +33,7 @@ import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.ScriptPurposePlan;
 import com.zw3rk.bean.ledger.conway.SlotTime;
+import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.BlockValidator;
@@ -228,6 +229,14 @@ public final class MonitoredRuleSoakMain {
       if (ledger == null) {
         throw new IllegalStateException("snapshot did not produce a ledger-state tracker");
       }
+      // The snapshot's pending treasury donation (utxosDonation): the donating transactions are in
+      // blocks before the snapshot point, which the soak does not fold. The node seeds it at boot
+      // (FullNodeMain.seedSnapshotDonation); without it the soak's treasury stays short by that
+      // amount from the first boundary on and every current_treasury_value tx reads as a
+      // ConwayTreasuryValueMismatch (preprod epoch 318 snapshot: 11,000,000 lovelace).
+      ledger
+          .ledgerState()
+          .seedPendingTreasuryDonation(SnapshotGovStateLoader.loadUtxosDonation(stateBytes));
       SigmaOracleCapture.Recorder sigma = null;
       if (sigmaOut != null) {
         sigma = new SigmaOracleCapture.Recorder(ledger);
