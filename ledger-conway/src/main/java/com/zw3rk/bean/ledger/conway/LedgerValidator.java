@@ -2530,7 +2530,7 @@ public final class LedgerValidator implements AdmissionRules {
    * <p>RUL-81: the bound is {@link #refScriptSizeCap()} — Conway's constant unless the parameter
    * set carries Dijkstra's governed {@code maxRefScriptSizePerTx}.
    */
-  private void requireRefScriptSizeCap(Transaction tx) {
+  public void requireRefScriptSizeCap(Transaction tx) {
     requireRefScriptsWithinCap(totalReferenceScriptsSize(tx), tx);
   }
 
@@ -3802,6 +3802,9 @@ public final class LedgerValidator implements AdmissionRules {
     // WS74-B: the AdmissionCostProbe markers below are default-off measurement hooks (no-ops).
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.INPUTS);
     requireInputs(tx);
+    // NDC-5 O1 (00055-00057): LEDGER's validateRefScriptSize (Ledger.hs:381), the first LEDGER test
+    // after bean's own input resolution; it was after the exec-units cap and treasury checks.
+    requireRefScriptSizeCap(tx); // RUL-03 — binds at admission, not only on the block path
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SCRIPT_PLAN);
@@ -3836,7 +3839,6 @@ public final class LedgerValidator implements AdmissionRules {
     // ISVALID-GAPS item 1: enforced at admission (the block path only monitors it). Admission has
     // no slot, so it compares with the current treasury.
     requireTreasuryValue(tx, OptionalLong.empty());
-    requireRefScriptSizeCap(tx); // RUL-03 — binds at admission, not only on the block path
     // BEAN-AR2-02: feesOK Part 2 binds at admission too — the node's mempool refuses a
     // redeemers-bearing tx whose collateral is absent, script-locked, non-ada, short of the
     // percentage, or mismatched against the declared total, so bean must not admit (and then

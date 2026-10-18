@@ -802,6 +802,13 @@ public final class DijkstraLedgerValidator {
       conwayValidator.setPlutusV4WitnessScripts(
           DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), body.prototype()));
       disableScriptPlanIfGuarded(conwayValidator, body, witnessSet);
+      // NDC-5 O1 (00055-00057): LEDGER's validateAllRefScriptSize (Dijkstra Ledger.hs:423,
+      // Phase2Valid
+      // arm only, which is this arm) precedes every UTXO rule, so an over-cap transaction is
+      // reported as RefScriptsSizeTooBig and not as the fee shortfall it also causes.
+      // applyTransaction below repeats it (one walk over the reference inputs). The Phase2Invalid
+      // arm above is deliberately left alone: upstream runs no cap there.
+      conwayValidator.requireRefScriptSizeCap(conway);
       // UTXO Sum 2 — inInterval (SlotOf Γ) (ValidIntervalOf tx). Ahead of the fee rule, as
       // dijkstraUtxoTransition runs it (Utxo.hs:374, before validateFeeTooSmallUTxO at :396).
       // applyTransaction below never runs it: its only caller with a slot is the BLOCK path

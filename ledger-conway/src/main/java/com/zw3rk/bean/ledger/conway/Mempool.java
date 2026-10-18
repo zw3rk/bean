@@ -6670,6 +6670,14 @@ public final class Mempool {
     boolean seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
     if (!seamClaimed && validator != null) {
       try {
+        // NDC-5 O1 (00055-00057): LEDGER's validateRefScriptSize (Ledger.hs:381) precedes every
+        // UTXO
+        // rule (interval :374, feesOK :386), so a reference-script total over the cap is reported
+        // as
+        // RefScriptsSizeTooBig and not as the fee shortfall it also causes (the tiered ref-script
+        // fee grows with the size). applyTransaction repeats it: one walk over the reference
+        // inputs.
+        validator.requireRefScriptSizeCap(tx.transaction());
         // TX-4: the tx's validity interval must contain the current slot (the network's mempool
         // checks this against the wall-clock slot; otherwise we admit and diffuse
         // expired/not-yet-valid
