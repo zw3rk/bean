@@ -63,15 +63,16 @@ import java.util.Set;
  * reference, ruling of 2026-10-14), {@code eras/} below:
  *
  * <ol>
- *   <li><b>Only the top-level transaction's scripts run.</b> UTXOS evaluates {@code
- *       plutusScriptsWithContextStAnnTx} of the top ({@code
- *       conway/impl/src/Cardano/Ledger/Conway/Rules/Utxos.hs:248}, {@code
- *       babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxos.hs:130-160}), which for the top is
- *       {@code dsattPlutusScriptsWithContext} alone ({@code
- *       dijkstra/impl/src/Cardano/Ledger/Dijkstra/UTxO.hs:258-270}), built from the top body's own
- *       needs ({@code dijkstra/impl/src/Cardano/Ledger/Dijkstra.hs:110-170}). A script a
- *       sub-transaction needs is never run (specification 4.2; the pin {@code a8202cd7f3} has the
- *       same top-only collection, {@code Dijkstra/UTxO.hs:238-250}, {@code Dijkstra.hs:156-157}).
+ *   <li><b>The whole batch runs, the top level and then each sub-transaction.</b> {@code
+ *       plutusScriptsWithContextDijkstraStAnnTx} concatenates the top's scripts-with-context with
+ *       every sub-transaction's ({@code 9df9f98c} {@code Dijkstra/UTxO.hs:266-276}). Every level is
+ *       collected before anything runs, so a collect error in a sub-transaction refuses the batch
+ *       and no script runs. A V4 script is translated in its own level: {@code txInfoSubTxIx} is
+ *       empty at the top and {@code Just i} for the sub-transaction at index {@code i}, and a
+ *       sub-transaction guard carries no {@code TopTxInfo} ({@code withBothTxLevels}, {@code
+ *       Dijkstra/TxInfo.hs:802-806}). A V1–V3 script in a sub-transaction is context error 19. The
+ *       pin {@code a8202cd7f3} collected the top only ({@code Dijkstra/UTxO.hs:238-250}); that rule
+ *       stays below W42, which never reaches this class.
  *   <li><b>Scripts provided</b> are the whole batch's: the witness scripts and the reference
  *       scripts of the inputs and reference inputs of the top and of every sub-transaction ({@code
  *       getDijkstraScriptsProvided}, {@code Dijkstra/UTxO.hs:167-186}; {@code
@@ -100,8 +101,9 @@ import java.util.Set;
  *       22; the pin {@code a8202cd7f3} {@code :494-527} is the same), then bean's existing V1/V2 or
  *       V3 context of the top body's Conway projection ({@link
  *       DijkstraLedgerValidator#conwayProjection}: the key-hash guards as signatories, the Dijkstra
- *       id). Context error 19 ({@code UnsupportedScriptInSubTx}, {@code :521-532}) is a V1-V3
- *       script of a sub-transaction, which is never collected (1.), so it is not reached. Upstream
+ *       id). A V1–V3 script of a sub-transaction is context error 19 ({@code
+ *       UnsupportedScriptInSubTx}, {@code :521-532}): a {@code BadTranslation} of that
+ *       sub-transaction's redeemer, and the batch does not run. Upstream
  *       runs Conway's {@code guardConwayFeaturesForPlutusV1V2} before these for V1 and V2 ({@code
  *       :341}, {@code :400}); bean's V1/V2 context does not model that guard on any network, here
  *       as in Conway.
@@ -113,9 +115,11 @@ import java.util.Set;
  * </ol>
  *
  * <p>{@code maxTxExUnits} is a phase-1 rule ({@code Alonzo.validateExUnitsTooBigUTxO}, {@code
- * dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs:414-415}) over the top transaction's
- * redeemers; bean checks it over the top witness set ({@code LedgerValidator.requireExUnits}), not
- * here. {@code TimeTranslationPastHorizon} (a validity bound past the hard-fork horizon) is not
+ * dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs:414-415}) over {@code getTotalExUnits}:
+ * the top's redeemers below W42, and at W42 the top plus every sub-transaction ({@code 9df9f98c}
+ * {@code Dijkstra/Tx.hs:417-422}). {@link DijkstraExUnits} is that sum; bean checks it in {@code
+ * LedgerValidator.requireExUnits}, not here. {@code TimeTranslationPastHorizon} (a validity bound
+ * past the hard-fork horizon) is not
  * modelled: bean's {@link SlotTime} is a fixed schedule with no horizon, the same for every
  * language and era; modelling it needs the consensus horizon, not a phase-2 rule.
  *
@@ -191,7 +195,7 @@ public final class DijkstraPhase2 {
     }
   }
 
-  /** One script used by the top level, and its run. */
+  /** One script used by a level of the batch, and its run. */
   public record ScriptRun(
       WitnessSet.Redeemer.Tag tag,
       int index,
@@ -363,8 +367,8 @@ public final class DijkstraPhase2 {
 
   /**
    * Whether {@code transaction} carries any Plutus witness script (V1 to V4) or, when {@code utxo}
-   * is supplied, uses any provided Plutus script (including reference scripts and sub-transaction
-   * scripts) at the top level.
+   * is supplied, uses any provided Plutus script (including reference scripts) at the top or, under
+   * the generation this class judges, at a sub-transaction.
    */
   public static boolean hasPlutus(
       DijkstraTx.DecodedTransaction transaction, Map<Transaction.Input, UtxoEntry> utxo) {
@@ -374,19 +378,35 @@ public final class DijkstraPhase2 {
     if (!topWitnesses.plutusScripts().isEmpty()) {
       return true;
     }
+    for (SubTransaction sub : top.subTransactionsDecoded().orElse(List.of())) {
+      if (!Witnesses.of(sub.rawWitnessSet(), top.prototype()).plutusScripts().isEmpty()) {
+        return true;
+      }
+    }
     if (utxo == null) {
       return false;
     }
-    return !Batch.of(transaction, utxo).topUsed().isEmpty();
+    Batch batch = Batch.of(transaction, utxo);
+    if (!batch.topUsed().isEmpty()) {
+      return true;
+    }
+    for (SubLevel sub : batch.subs()) {
+      if (!sub.used().isEmpty()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
-   * Phase 2 of the top-level {@code transaction}: collect every Plutus script the top body uses
-   * and, when nothing fails collection, run each. The sub-transactions provide scripts and feed a
-   * top-level guard's {@code TopTxInfo}; their own scripts do not run.
+   * Phase 2 of {@code transaction}: collect every Plutus script the top uses and every script each
+   * sub-transaction uses and, when nothing fails collection, run them in that order. A failing
+   * sub-transaction script makes the batch phase-2 invalid. A collect error at any level returns
+   * before any script runs.
    *
-   * @param transaction the transaction, decoded under {@link LeiosPrototype#W41} or later
-   * @param utxo the UTxO the transaction is applied to (every level's inputs are resolved in it)
+   * @param transaction the transaction, decoded under {@link LeiosPrototype#W42}
+   * @param utxo the UTxO the transaction is applied to (every level's inputs are resolved in it,
+   *     the original UTxO, not a level's outputs)
    * @param pparams the protocol parameters (cost models)
    * @param slotTime the slot schedule of the validity intervals
    * @param protocolMajor the ledger's protocol version (12 in the Dijkstra era)
@@ -403,58 +423,19 @@ public final class DijkstraPhase2 {
     Objects.requireNonNull(utxo, "utxo");
     Objects.requireNonNull(slotTime, "slotTime");
     Batch batch = Batch.of(transaction, utxo);
-
-    Map<Long, WitnessSet.Redeemer> redeemers = new HashMap<>();
-    for (WitnessSet.Redeemer r : batch.topWitnesses().typed().redeemers()) {
-      redeemers.put(pointerKey(r.tag(), r.index()), r);
-    }
-    TopContext context = new TopContext(transaction, batch, utxo, slotTime, protocolMajor);
+    TopContext topContext = new TopContext(transaction, batch, utxo, slotTime, protocolMajor);
     List<CollectError> errors = new ArrayList<>();
     List<Collected> collected = new ArrayList<>();
-    for (Used used : batch.topUsed()) {
-      WitnessSet.Redeemer redeemer = redeemers.get(pointerKey(used.tag(), used.index()));
-      if (redeemer == null) {
-        errors.add(error(CollectFailure.NO_REDEEMER, used, OptionalInt.empty(), "no redeemer"));
-        continue;
-      }
-      WitnessSet.PlutusScript.Language language = used.script().language();
-      if (!Phase2Validator.hasCostModel(language, pparams)) {
-        errors.add(
-            error(CollectFailure.NO_COST_MODEL, used, OptionalInt.empty(), "Plutus" + language));
-        continue;
-      }
-      try {
-        collected.add(new Collected(used, redeemer, context.arguments(used, redeemer)));
-      } catch (V4TxInfoBuilder.ContextError e) {
-        errors.add(
-            error(
-                CollectFailure.BAD_TRANSLATION,
-                used,
-                OptionalInt.of(e.reason().dijkstraTag()),
-                e.getMessage(),
-                context.encodeV4ContextError(e)));
-      } catch (LegacyRefused e) {
-        errors.add(
-            error(
-                CollectFailure.BAD_TRANSLATION,
-                used,
-                OptionalInt.of(e.refusal.dijkstraTag()),
-                e.refusal.upstreamName(),
-                Optional.of(encodeLegacyRefusal(e.refusal, top))));
-      } catch (ScriptContextBuilder.ContextError e) {
-        // A Conway context error travels as DijkstraContextError 16 (ConwayContextError).
-        errors.add(
-            error(
-                CollectFailure.BAD_TRANSLATION,
-                used,
-                OptionalInt.of(16),
-                e.getMessage(),
-                context.encodeConwayContextError(e, language)));
-      } catch (IllegalStateException e) {
-        // A translation bean refuses without a typed error (e.g. a purpose the language's context
-        // cannot express, upstream's PlutusPurposeNotSupported): refused, as upstream refuses it.
-        errors.add(error(CollectFailure.BAD_TRANSLATION, used, OptionalInt.empty(), e.toString()));
-      }
+    collectLevel(batch.topUsed(), batch.topWitnesses().typed(), topContext, pparams, errors, collected);
+    for (int i = 0; i < batch.subs().size(); i++) {
+      SubLevel sub = batch.subs().get(i);
+      collectLevel(
+          sub.used(),
+          sub.witnesses().typed(),
+          new SubContext(sub, i, utxo, slotTime),
+          pparams,
+          errors,
+          collected);
     }
     if (!errors.isEmpty()) {
       return new Result(errors, List.of());
@@ -481,6 +462,101 @@ public final class DijkstraPhase2 {
               run.error()));
     }
     return new Result(List.of(), runs);
+  }
+
+  /** One level's translation of the scripts it uses. */
+  private interface LevelArgs {
+    List<byte[]> arguments(Used used, WitnessSet.Redeemer redeemer);
+
+    Optional<byte[]> encodeV4(V4TxInfoBuilder.ContextError error);
+
+    Optional<byte[]> encodeConway(
+        ScriptContextBuilder.ContextError error, WitnessSet.PlutusScript.Language language);
+
+    byte[] encodeLegacy(LegacyRefusal refusal);
+  }
+
+  /**
+   * Collect {@code used} against {@code witnesses}. A failure is recorded and collection continues,
+   * so one batch reports every level's collect errors; the caller runs nothing when any were
+   * recorded.
+   */
+  private static void collectLevel(
+      List<Used> used,
+      WitnessSet witnesses,
+      LevelArgs context,
+      ProtocolParams pparams,
+      List<CollectError> errors,
+      List<Collected> collected) {
+    Map<Long, WitnessSet.Redeemer> redeemers = new HashMap<>();
+    for (WitnessSet.Redeemer redeemer : witnesses.redeemers()) {
+      redeemers.put(pointerKey(redeemer.tag(), redeemer.index()), redeemer);
+    }
+    for (Used script : used) {
+      WitnessSet.Redeemer redeemer = redeemers.get(pointerKey(script.tag(), script.index()));
+      if (redeemer == null) {
+        errors.add(error(CollectFailure.NO_REDEEMER, script, OptionalInt.empty(), "no redeemer"));
+        continue;
+      }
+      WitnessSet.PlutusScript.Language language = script.script().language();
+      if (!Phase2Validator.hasCostModel(language, pparams)) {
+        errors.add(
+            error(CollectFailure.NO_COST_MODEL, script, OptionalInt.empty(), "Plutus" + language));
+        continue;
+      }
+      try {
+        collected.add(new Collected(script, redeemer, context.arguments(script, redeemer)));
+      } catch (UnsupportedInSub refused) {
+        errors.add(
+            error(
+                CollectFailure.BAD_TRANSLATION,
+                script,
+                OptionalInt.of(19),
+                "UnsupportedScriptInSubTx",
+                Optional.of(
+                    encodeUnsupportedScriptInSubTx(refused.language, refused.subTxId))));
+      } catch (V4TxInfoBuilder.ContextError e) {
+        errors.add(
+            error(
+                CollectFailure.BAD_TRANSLATION,
+                script,
+                OptionalInt.of(e.reason().dijkstraTag()),
+                e.getMessage(),
+                context.encodeV4(e)));
+      } catch (LegacyRefused e) {
+        errors.add(
+            error(
+                CollectFailure.BAD_TRANSLATION,
+                script,
+                OptionalInt.of(e.refusal.dijkstraTag()),
+                e.refusal.upstreamName(),
+                Optional.of(context.encodeLegacy(e.refusal))));
+      } catch (ScriptContextBuilder.ContextError e) {
+        errors.add(
+            error(
+                CollectFailure.BAD_TRANSLATION,
+                script,
+                OptionalInt.of(16),
+                e.getMessage(),
+                context.encodeConway(e, language)));
+      } catch (IllegalStateException e) {
+        errors.add(
+            error(CollectFailure.BAD_TRANSLATION, script, OptionalInt.empty(), e.toString()));
+      }
+    }
+  }
+
+  /** Context error 19: a V1–V3 script collected inside a sub-transaction. */
+  private static final class UnsupportedInSub extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+    private final transient WitnessSet.PlutusScript.Language language;
+    private final byte[] subTxId;
+
+    UnsupportedInSub(WitnessSet.PlutusScript.Language language, byte[] subTxId) {
+      super("UnsupportedScriptInSubTx", null, false, false);
+      this.language = language;
+      this.subTxId = subTxId.clone();
+    }
   }
 
   private static CollectError error(
@@ -643,7 +719,7 @@ public final class DijkstraPhase2 {
    * The top level's translations, each built once and shared by every script that needs it, as
    * upstream's {@code TxInfoResult} holds one {@code TxInfo} per language for the transaction.
    */
-  private static final class TopContext {
+  private static final class TopContext implements LevelArgs {
     private final DijkstraTx.DecodedTransaction transaction;
     private final Batch batch;
     private final Map<Transaction.Input, UtxoEntry> utxo;
@@ -671,7 +747,8 @@ public final class DijkstraPhase2 {
     }
 
     /** The arguments {@code used}'s script is applied to, or a context error. */
-    List<byte[]> arguments(Used used, WitnessSet.Redeemer redeemer) {
+    @Override
+    public List<byte[]> arguments(Used used, WitnessSet.Redeemer redeemer) {
       WitnessSet.PlutusScript.Language language = used.script().language();
       if (language == WitnessSet.PlutusScript.Language.V4) {
         return List.of(v4Context(used, redeemer));
@@ -776,11 +853,13 @@ public final class DijkstraPhase2 {
       return out;
     }
 
-    private Optional<byte[]> encodeV4ContextError(V4TxInfoBuilder.ContextError e) {
+    @Override
+    public Optional<byte[]> encodeV4(V4TxInfoBuilder.ContextError e) {
       return Optional.ofNullable(encodeV4ContextErrorForLevel(e, topLevel(), subLevelInfos()));
     }
 
-    private Optional<byte[]> encodeConwayContextError(
+    @Override
+    public Optional<byte[]> encodeConway(
         ScriptContextBuilder.ContextError e, WitnessSet.PlutusScript.Language language) {
       if (legacyTransaction == null) {
         legacyTransaction = DijkstraLedgerValidator.conwayProjection(transaction);
@@ -788,6 +867,101 @@ public final class DijkstraPhase2 {
       return Optional.ofNullable(
           DijkstraPhase2.encodeConwayContextError(
               e, language, legacyTransaction, transaction.rawBody()));
+    }
+
+    @Override
+    public byte[] encodeLegacy(LegacyRefusal refusal) {
+      return encodeLegacyRefusal(refusal, transaction.body());
+    }
+  }
+
+  /**
+   * One sub-transaction's translations. A V4 script is judged in this level alone: {@code
+   * txInfoSubTxIx} is {@code Just i} and a guard carries no {@code TopTxInfo}. A V1–V3 script is
+   * context error 19 ({@code UnsupportedScriptInSubTx}) and is not translated as Conway.
+   */
+  private static final class SubContext implements LevelArgs {
+    private final SubLevel sub;
+    private final Map<Transaction.Input, UtxoEntry> utxo;
+    private final SlotTime slotTime;
+    private final V4TxInfoBuilder.Level level;
+    private final Map<V4TxInfoBuilder.Pointer, byte[]> hashes;
+
+    private PlutusV4Data.TxInfo v4TxInfo;
+    private byte[] v4TxInfoData;
+    private V4TxInfoBuilder.ContextError v4TxInfoError;
+
+    SubContext(
+        SubLevel sub, int index, Map<Transaction.Input, UtxoEntry> utxo, SlotTime slotTime) {
+      this.sub = sub;
+      this.utxo = utxo;
+      this.slotTime = slotTime;
+      WitnessSet typed = sub.witnesses().typed();
+      this.level =
+          new V4TxInfoBuilder.Level(
+              sub.sub().body(), v4Redeemers(typed), typed.plutusDatums(), OptionalLong.of(index));
+      this.hashes = hashesUsed(sub.used());
+    }
+
+    @Override
+    public List<byte[]> arguments(Used used, WitnessSet.Redeemer redeemer) {
+      WitnessSet.PlutusScript.Language language = used.script().language();
+      if (language != WitnessSet.PlutusScript.Language.V4) {
+        throw new UnsupportedInSub(language, sub.sub().body().txId());
+      }
+      return List.of(v4Context(used, redeemer));
+    }
+
+    /** {@code toPlutusV4Args} of this sub-transaction, with an empty {@code TopTxInfo}. */
+    private byte[] v4Context(Used used, WitnessSet.Redeemer redeemer) {
+      v4TxInfo();
+      DijkstraTransaction body = sub.sub().body();
+      V4TxInfoBuilder.Pointer pointer = pointer(used.tag(), used.index());
+      V4TxInfoBuilder.scriptPurpose(pointer, body, hashes);
+      Optional<byte[]> datum =
+          Optional.ofNullable(
+              Phase2Validator.spendingDatum(redeemer, body.conway(), utxo, sub.witnesses().typed()));
+      byte[] scriptInfo =
+          V4TxInfoBuilder.scriptInfo(pointer, body, datum, Optional.empty());
+      byte[] redeemerData =
+          redeemer.redeemerCbor() != null
+              ? redeemer.redeemerCbor()
+              : ScriptDataBuilder.constr(0, List.of());
+      return PlutusV4Data.scriptContext(v4TxInfoData, redeemerData, scriptInfo, used.hash());
+    }
+
+    private PlutusV4Data.TxInfo v4TxInfo() {
+      if (v4TxInfoError != null) {
+        throw v4TxInfoError;
+      }
+      if (v4TxInfo == null) {
+        try {
+          v4TxInfo = V4TxInfoBuilder.txInfo(level, utxo, slotTime, hashes);
+          v4TxInfoData = v4TxInfo.toData();
+        } catch (V4TxInfoBuilder.ContextError e) {
+          v4TxInfoError = e;
+          throw e;
+        }
+      }
+      return v4TxInfo;
+    }
+
+    @Override
+    public Optional<byte[]> encodeV4(V4TxInfoBuilder.ContextError error) {
+      return Optional.ofNullable(encodeV4ContextErrorForLevel(error, level, List.of()));
+    }
+
+    @Override
+    public Optional<byte[]> encodeConway(
+        ScriptContextBuilder.ContextError error, WitnessSet.PlutusScript.Language language) {
+      return Optional.ofNullable(
+          DijkstraPhase2.encodeConwayContextError(
+              error, language, sub.sub().body().conway(), sub.sub().rawBody()));
+    }
+
+    @Override
+    public byte[] encodeLegacy(LegacyRefusal refusal) {
+      return encodeLegacyRefusal(refusal, sub.sub().body());
     }
   }
 

@@ -5872,6 +5872,13 @@ public final class Mempool {
         exMem += r.exUnitsMem();
         exSteps += r.exUnitsSteps();
       }
+      // W42 getTotalExUnits adds every sub-transaction. A held body the seam cannot read fails
+      // the measure; admission already refused that body.
+      for (WitnessSet.Redeemer r :
+          TxLevelProjection.active().subTransactionRedeemers(tx.rawBody())) {
+        exMem += r.exUnitsMem();
+        exSteps += r.exUnitsSteps();
+      }
       if (validator != null) {
         for (TxLevelProjection.TxLevel level : tx.levels()) {
           refScriptBytes += validator.referenceScriptsSize(level.conway());
@@ -6627,8 +6634,15 @@ public final class Mempool {
       // so the cap is moot and skipped (as today); requireExUnits itself no-ops without pparams or
       // for a tx with no redeemers.
       if (validator != null) {
+        List<WitnessSet.Redeemer> redeemers = new ArrayList<>(tx.witnessSet().redeemers());
         try {
-          validator.requireExUnits(tx.transaction(), tx.witnessSet());
+          redeemers.addAll(TxLevelProjection.active().subTransactionRedeemers(tx.rawBody()));
+        } catch (RuntimeException seam) {
+          return Optional.of(
+              Reject.text("sub-transaction execution units: " + seam.getMessage()));
+        }
+        try {
+          validator.requireExUnits(tx.transaction(), redeemers);
         } catch (ValidationException tooBig) {
           return Optional.of(Reject.of(tooBig));
         }

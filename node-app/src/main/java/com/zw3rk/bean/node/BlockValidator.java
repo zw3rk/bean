@@ -51,6 +51,7 @@ import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.Witnessing;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraExUnits;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
@@ -2990,10 +2991,11 @@ public final class BlockValidator {
    * eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxos.hs:143-156, :206-216}, called for
    * Dijkstra by {@code eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Utxos.hs:248}; {@code
    * cardano-ledger-conway-1.22.1.0} {@code Babbage/Rules/Utxos.hs:177-193, :245-267}, {@code
-   * Conway/Rules/Utxos.hs:254-258, :282}). The scripts collected are the top level's alone ({@code
-   * plutusScriptsWithContextDijkstraStAnnTx}, pin {@code
-   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/UTxO.hs:238-250}; {@code 505fa722} {@code
-   * :258-270}). {@link DijkstraPhase2} is that rule at rc-2026w41.
+   * Conway/Rules/Utxos.hs:254-258, :282}). Under W42 the scripts collected are the whole batch, the
+   * top and then each sub-transaction ({@code plutusScriptsWithContextDijkstraStAnnTx}, {@code
+   * 9df9f98c} {@code Dijkstra/UTxO.hs:266-276}). The pin {@code a8202cd7f3} collected the top only
+   * ({@code :238-250}; {@code 505fa722} {@code :258-270}), which a generation below W42 keeps,
+   * because this method returns before evaluation there. {@link DijkstraPhase2} is the W42 rule.
    *
    * <p>Like the Conway arm above it is monitor-only unless {@link #phase2Enforce}; a collection
    * failure is reported here as well. Then the transaction's outputs enter the working view, as the
@@ -3151,6 +3153,9 @@ public final class BlockValidator {
     }
     try {
       DijkstraTx.DecodedTransaction decoded = BlockHierarchyJudge.decode(bt, generation);
+      if (generation.atLeast(LeiosPrototype.W42)) {
+        return DijkstraExUnits.total(decoded);
+      }
       return witnessSetOf(decoded.witnessSet(), decoded.rawWitnessSet(), generation).redeemers();
     } catch (RuntimeException undecodable) {
       return List.of();
@@ -3219,6 +3224,9 @@ public final class BlockValidator {
       return false;
     }
     try {
+      if (generation.atLeast(LeiosPrototype.W42)) {
+        return exceedsMaxTxExUnits(params, DijkstraExUnits.total(decoded));
+      }
       WitnessSet topWitnesses =
           decoded
               .witnessSet()

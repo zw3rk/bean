@@ -375,10 +375,9 @@ final class Regression_z_p2decl_exunits_cap_and_spent_inputs_before_cek {
             Credential.keyHash(Blake2b.hash224(Ed25519.derivePublicKey(SEED))),
             MultiAsset.EMPTY));
 
-    // 1. Sub-transaction carries OMEGA with Long.MAX_VALUE mem and steps while top level is
-    // VKey-only: DijkstraPhase2 collects top-level scripts only
-    // (plutusScriptsWithContextDijkstraStAnnTx)
-    // and SubUtxo.hs has no ExUnits cap, so BlockValidator.check must accept fast without spinning.
+    // 1. Sub-transaction carries OMEGA with Long.MAX_VALUE mem and steps while the top level is
+    // vkey-only. At W42 those units count toward ExUnitsTooBigUTxO, so phase 1 rejects before the
+    // CEK machine runs.
     byte[] subBody =
         DijkstraSubTxWire.subTransactionBody(
             SUB_SCRIPT_INPUT.txId(), SUB_SCRIPT_INPUT.index(), keyAddress(), 2_000_000L);
@@ -476,19 +475,27 @@ final class Regression_z_p2decl_exunits_cap_and_spent_inputs_before_cek {
               return t;
             });
     try {
-      Future<?> subOnlyFuture =
-          exec.submit(() -> assertDoesNotThrow(() -> enforcing.check(10L, subOnlyBlock)));
+      Future<ValidationException> subOnlyFuture =
+          exec.submit(
+              () ->
+                  assertThrows(
+                      ValidationException.class, () -> enforcing.check(10L, subOnlyBlock)));
+      ValidationException subOnlyRejected;
       try {
-        subOnlyFuture.get(3, TimeUnit.SECONDS);
+        subOnlyRejected = subOnlyFuture.get(3, TimeUnit.SECONDS);
       } catch (TimeoutException spunInCek) {
         subOnlyFuture.cancel(true);
         throw new AssertionError(
-            "BlockValidator.check spun in CEK on sub-only huge redeemer in W41 hierarchy",
+            "BlockValidator.check spun in CEK on a sub-transaction redeemer over maxTxExUnits",
             spunInCek);
       } catch (ExecutionException e) {
         throw new AssertionError(
-            "Unexpected exception from sub-only W41 hierarchy check", e.getCause());
+            "Unexpected exception from sub-transaction ExUnits check", e.getCause());
       }
+      assertTrue(
+          subOnlyRejected.getMessage().contains("ExUnitsTooBigUTxO"),
+          "a sub-transaction's declared units count toward ExUnitsTooBigUTxO, got: "
+              + subOnlyRejected.getMessage());
 
       Future<ValidationException> future =
           exec.submit(

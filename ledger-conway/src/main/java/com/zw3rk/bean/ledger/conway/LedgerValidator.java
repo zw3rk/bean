@@ -1237,7 +1237,17 @@ public final class LedgerValidator implements AdmissionRules {
    */
   @Override
   public void requireTransactionCaps(Transaction tx, WitnessSet witnessSet) {
-    requireExUnits(tx, witnessSet);
+    requireTransactionCaps(tx, witnessSet == null ? List.of() : witnessSet.redeemers());
+  }
+
+  /**
+   * {@link #requireTransactionCaps(Transaction, WitnessSet)} over an explicit redeemer list. At
+   * W42 a hierarchy passes the top's redeemers plus every sub-transaction's, so {@code
+   * ExUnitsTooBigUTxO} reports that total. The collateral-input count and the reference-script cap
+   * stay the level's own.
+   */
+  public void requireTransactionCaps(Transaction tx, List<WitnessSet.Redeemer> redeemers) {
+    requireExUnits(tx, redeemers);
     requireCollateralInputs(tx);
     // RUL-03. Reached from the Dijkstra hierarchy driver's top level as well as Conway.
     //
@@ -1552,7 +1562,10 @@ public final class LedgerValidator implements AdmissionRules {
     requireExUnits(tx, blockTx.witnessSet()); // ExUnitsTooBigUTxO
     // feesOK is unconditional — the min-fee binds even when invalid (M-4). L-FEE: the witness set
     // is passed so the execution-unit term (txscriptfee) is charged on the block path too.
-    requireMinFee(tx, blockTx.size(), blockTx.witnessSet());
+    requireMinFee(
+        tx,
+        blockTx.size(),
+        blockTx.witnessSet() == null ? List.of() : blockTx.witnessSet().redeemers());
     // TX-8: the UTXO-rule size/budget limits hold regardless of the phase-2 outcome.
     //
     // As on the admission path, the AdmissionRules members are spelled out here rather than
@@ -2376,7 +2389,7 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void requireFeeAndSize(Transaction tx, long size) {
     requireMaxTxSize(size);
-    requireMinFee(tx, size, null);
+    requireMinFee(tx, size, List.of());
   }
 
   /**
@@ -2386,8 +2399,16 @@ public final class LedgerValidator implements AdmissionRules {
    * transaction of the same size — which the network does not accept.
    */
   public void requireFeeAndSize(Transaction tx, WitnessSet witnessSet, long size) {
+    requireFeeAndSize(tx, witnessSet == null ? List.of() : witnessSet.redeemers(), size);
+  }
+
+  /**
+   * As above, pricing {@code redeemers}. At W42 a hierarchy passes the top's redeemers plus every
+   * sub-transaction's ({@code getTotalExUnits}). A null list prices no script term.
+   */
+  public void requireFeeAndSize(Transaction tx, List<WitnessSet.Redeemer> redeemers, long size) {
     requireMaxTxSize(size);
-    requireMinFee(tx, size, witnessSet);
+    requireMinFee(tx, size, redeemers == null ? List.of() : redeemers);
   }
 
   /**
@@ -2405,7 +2426,7 @@ public final class LedgerValidator implements AdmissionRules {
     requireValidityInterval(tx, OptionalLong.of(slot));
   }
 
-  private void requireMinFee(Transaction tx, long size, WitnessSet witnessSet) {
+  private void requireMinFee(Transaction tx, long size, List<WitnessSet.Redeemer> redeemers) {
     if (pparams == null) {
       return;
     }
@@ -2432,8 +2453,8 @@ public final class LedgerValidator implements AdmissionRules {
     // supplied (a caller with no redeemers to price).
     BigInteger exUnitsMem = BigInteger.ZERO;
     BigInteger exUnitsSteps = BigInteger.ZERO;
-    if (witnessSet != null) {
-      for (WitnessSet.Redeemer redeemer : witnessSet.redeemers()) {
+    if (redeemers != null) {
+      for (WitnessSet.Redeemer redeemer : redeemers) {
         exUnitsMem = exUnitsMem.add(BigInteger.valueOf(redeemer.exUnitsMem()));
         exUnitsSteps = exUnitsSteps.add(BigInteger.valueOf(redeemer.exUnitsSteps()));
       }
@@ -3054,14 +3075,23 @@ public final class LedgerValidator implements AdmissionRules {
    * 1}. A limit of zero still means none here.
    */
   public void requireExUnits(Transaction tx, WitnessSet witnessSet) {
-    if (witnessSet.redeemers().isEmpty()) {
+    requireExUnits(tx, witnessSet == null ? List.of() : witnessSet.redeemers());
+  }
+
+  /**
+   * {@link #requireExUnits(Transaction, WitnessSet)} over an explicit redeemer list. At W42 a
+   * hierarchy passes the top's redeemers plus every sub-transaction's. An empty list is the
+   * non-Plutus case and is not a failure.
+   */
+  public void requireExUnits(Transaction tx, List<WitnessSet.Redeemer> redeemers) {
+    if (redeemers == null || redeemers.isEmpty()) {
       return;
     }
     long mem = 0;
     long steps = 0;
     boolean memBeyondWord = false;
     boolean stepsBeyondWord = false;
-    for (WitnessSet.Redeemer rd : witnessSet.redeemers()) {
+    for (WitnessSet.Redeemer rd : redeemers) {
       if (rd.exUnitsMem() < 0 || rd.exUnitsSteps() < 0) {
         throw new ValidationException(
             "tx execution units must be non-negative ("

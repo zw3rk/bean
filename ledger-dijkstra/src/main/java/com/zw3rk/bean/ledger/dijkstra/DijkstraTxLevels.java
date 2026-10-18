@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -100,6 +101,30 @@ public final class DijkstraTxLevels implements TxLevelProjection {
   @Override
   public boolean isHierarchy(byte[] rawBody) {
     return DijkstraTx.hasSubTransactions(rawBody);
+  }
+
+  /**
+   * At W42, the redeemers of each sub-transaction, in wire order. Below W42, and for a body that
+   * is not a hierarchy, empty: {@code getTotalExUnits} sums the top only until then ({@code
+   * 9df9f98c} {@code Dijkstra/Tx.hs:417-422}). A hierarchy this generation cannot decode throws.
+   */
+  @Override
+  public List<WitnessSet.Redeemer> subTransactionRedeemers(byte[] rawBody) {
+    if (rawBody == null
+        || !generation().atLeast(LeiosPrototype.W42)
+        || !DijkstraTx.hasSubTransactions(rawBody)) {
+      return List.of();
+    }
+    DijkstraTransaction body = DijkstraTx.decodeBody(rawBody, generation());
+    List<WitnessSet.Redeemer> out = new ArrayList<>();
+    for (SubTransaction sub : body.subTransactionsDecoded().orElse(List.of())) {
+      WitnessSet typed =
+          sub.witnessSet()
+              .orElseGet(
+                  () -> DijkstraPhase2.Witnesses.of(sub.rawWitnessSet(), generation()).typed());
+      out.addAll(typed.redeemers());
+    }
+    return List.copyOf(out);
   }
 
   /**

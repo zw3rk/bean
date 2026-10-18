@@ -135,6 +135,19 @@ public interface TxLevelProjection {
   }
 
   /**
+   * The redeemers of {@code rawBody}'s sub-transactions, which {@code getTotalExUnits} adds to the
+   * top's own at W42 (cardano-ledger {@code 9df9f98c}, {@code Dijkstra/Tx.hs:417-422}).
+   *
+   * <p>The default is empty, so {@link #CONWAY} and a projection that does not override this keep
+   * the top-only sum. The Dijkstra implementation returns the sub-transaction redeemers at W42 and
+   * empty before that. A body it cannot read throws; the caller decides whether that refuses the
+   * transaction or drops it.
+   */
+  default List<WitnessSet.Redeemer> subTransactionRedeemers(byte[] rawBody) {
+    return List.of();
+  }
+
+  /**
    * The fold-ordered levels of {@code rawBody}: <b>sub levels first, in wire order, then the
    * parent</b>. Never empty. A body with no sub-transactions projects to exactly one level —
    * itself, {@link TxLevel#feeBearing} {@code true}.

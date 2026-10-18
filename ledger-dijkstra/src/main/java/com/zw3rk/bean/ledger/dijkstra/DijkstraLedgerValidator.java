@@ -854,7 +854,15 @@ public final class DijkstraLedgerValidator {
         conwayValidator.requireInputsAndWitnesses(
             withoutCertificateDepositChecks(conway), witnessSet);
         requireLevelAdmissionRules(
-            conwayValidator, conway, witnessSet, true, certState, slot, false, body.prototype());
+            conwayValidator,
+            conway,
+            witnessSet,
+            true,
+            certState,
+            slot,
+            false,
+            body.prototype(),
+            null);
         if (body.prototype().atLeast(LeiosPrototype.W42)) {
           // The caps above measure the stripped transaction, which is DJINVALID-1 below W42.
           // W42 still judges the real inputs (txNonDistinctRefScriptsSize). A single level has
@@ -1212,10 +1220,20 @@ public final class DijkstraLedgerValidator {
     // UTXO Sum 2 at the top level, ahead of the fee rule exactly as dijkstraUtxoTransition orders
     // them (Utxo.hs:374 then :396). Each sub level gets its own, below.
     parentValidator.requireValidityInterval(parentConway, slot);
-    // L-FEE-DJ: price the PARENT's own redeemers. Dijkstra getMinFeeTx = getConwayMinFeeTx over
-    // totExUnits of the top transaction only (Tx.hs:217); a sub level carries no fee and SubUtxo.hs
-    // runs no fee rule, so sub-transaction redeemers are not part of this minimum.
-    parentValidator.requireFeeAndSize(parentConway, parentWits, canonicalStandaloneSize(decoded));
+    // L-FEE-DJ: below W42 totExUnits is the parent's own redeemers (getConwayMinFeeTx, Tx.hs:217).
+    // At W42 it is the top plus every sub-transaction (9df9f98c getTotalExUnits,
+    // Dijkstra/Tx.hs:417-422). The fee runs before ExUnitsTooBigUTxO. A sub level carries no fee
+    // and SubUtxo runs neither rule, so the sub loop below does not price or cap units.
+    List<WitnessSet.Redeemer> totalExUnits =
+        parent.prototype().atLeast(LeiosPrototype.W42)
+            ? DijkstraExUnits.total(parent.prototype(), parentWits, subWitnessSets)
+            : null;
+    if (totalExUnits == null) {
+      parentValidator.requireFeeAndSize(parentConway, parentWits, canonicalStandaloneSize(decoded));
+    } else {
+      parentValidator.requireFeeAndSize(
+          parentConway, totalExUnits, canonicalStandaloneSize(decoded));
+    }
     // LF4 (rc-2026w41): in non-legacy mode the top transaction's supplemental datums may also name
     // its sub-transactions' datum hashes (UTxO.hs:201, 213-230 and Rules/Utxow.hs:282-285 at
     // 505fa722); in legacy mode UTXOW drops the sub-transactions first, which is the w36 rule.
@@ -1240,7 +1258,8 @@ public final class DijkstraLedgerValidator {
         parentState.certs(),
         slot,
         phase2Valid,
-        parent.prototype());
+        parent.prototype(),
+        totalExUnits);
     if (phase2Valid) {
       requirePoolBlsKeyPossession(parent.prototype(), parentConway, decoded.rawBody()); // LF4
     }
@@ -1304,7 +1323,8 @@ public final class DijkstraLedgerValidator {
           subState.certs(),
           slot,
           phase2Valid,
-          parent.prototype());
+          parent.prototype(),
+          null);
       // LF4: SUBPOOL runs the same POOL rule, so a sub level's registration is judged too.
       if (phase2Valid) {
         requirePoolBlsKeyPossession(parent.prototype(), subConway, sub.rawBody());
@@ -2265,6 +2285,11 @@ public final class DijkstraLedgerValidator {
    * <p>{@code Regression_dijkstra_subtx_path_runs_utxo_rules} pins the per-level behaviour and
    * {@code Regression_dry6_wrong_network_withdrawal} the withdrawal half, so the collapse is
    * checkable as the refactor it is.
+   *
+   * @param topExUnitRedeemers the redeemers {@code ExUnitsTooBigUTxO} sums when {@code topLevel} is
+   *     true, or {@code null} to sum {@code levelWits} alone. At W42 the hierarchy passes the top
+   *     plus every sub-transaction. A sub level ignores the list. The collateral gate stays the top
+   *     level's own redeemers.
    */
   private void requireLevelAdmissionRules(
       LedgerValidator levelValidator,
@@ -2274,7 +2299,8 @@ public final class DijkstraLedgerValidator {
       CertState levelCerts,
       long slot,
       boolean phase2Valid,
-      LeiosPrototype prototype) {
+      LeiosPrototype prototype,
+      List<WitnessSet.Redeemer> topExUnitRedeemers) {
     // The Conway originals, not copies of them: min-UTxO, maxValueSize, output/withdrawal/
     // collateral-return network, the structural address check and the body's network_id.
     levelValidator.requireOutputRules(phase2Valid ? level : withoutWithdrawals(level));
@@ -2304,8 +2330,10 @@ public final class DijkstraLedgerValidator {
       // The whole-transaction caps: ex-units + the collateral-input count (+ ref-script cap on the
       // Phase2Valid arm). SubUtxo.hs runs none at a sub level, and a sub_transaction_body cannot
       // carry collateral at all.
+      List<WitnessSet.Redeemer> exUnits =
+          topExUnitRedeemers != null ? topExUnitRedeemers : levelWits.redeemers();
       levelValidator.requireTransactionCaps(
-          phase2Valid ? level : withoutSpendAndReferenceInputs(level), levelWits);
+          phase2Valid ? level : withoutSpendAndReferenceInputs(level), exUnits);
       // N18: a top transaction with redeemers pledges collateral (validateTotalCollateral), with
       // sub-transactions as without. The gate is the top transaction's own redeemers, on which the
       // two revisions agree; see the Javadoc for the case they do not agree on.
