@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.leios;
 
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.consensus.leios.EbForge;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -46,10 +47,14 @@ import java.util.Set;
  * the store serves. The transactions diffuse separately from the EB structure (the EB carries only
  * references), exactly as CIP-0164 prescribes.
  *
- * <p><b>A closure entry is the standalone transaction.</b> Each entry is the held transaction's
- * standalone CBOR ({@link Mempool.Tx#standaloneCbor()}, the bytes TxSubmission2 serves for it), and
- * its reference is the hash and the length of exactly those bytes ({@link #closureReference}). A
- * peer decodes an entry as a transaction, so a bare {@code transaction_body} map is not one.
+ * <p><b>A closure entry is the bytes LeiosFetch serves.</b> Below W42 that is the held
+ * transaction's standalone CBOR ({@link Mempool.Tx#standaloneCbor()}, the bytes TxSubmission2
+ * serves for it). Under W42 it is the block-inclusion splice of those same component bytes ({@link
+ * TxEnvelope#blockInclusionOf}), {@code [body, witness_set, auxiliary_data/nil, is_valid]}. The
+ * reference is the hash and the length of exactly the served bytes ({@link #closureReference}). The
+ * reservation index still excludes by transaction id, so one transaction is packed once. A peer
+ * decodes a W42 entry as a {@code block_transaction}, so a bare {@code transaction_body} map is not
+ * one.
  *
  * <p><b>Bounded reservation state.</b> The notifier retains at most {@link
  * #MAX_ACTIVE_RESERVATIONS} live announcement reservations so construction is non-destructive but
@@ -199,8 +204,9 @@ public final class LeiosProducerNotifier {
       if (standalone == null) {
         continue;
       }
-      refs.add(closureReference(standalone));
-      closure.add(standalone);
+      byte[] served = closureBytes(standalone, wire);
+      refs.add(closureReference(served));
+      closure.add(served);
       ids.add(java.util.HexFormat.of().formatHex(tx.transaction().txId()));
     }
     if (refs.isEmpty()) {
@@ -309,6 +315,18 @@ public final class LeiosProducerNotifier {
   /** Publish one immutable reservation generation while holding this notifier's monitor. */
   private void publishReservations() {
     publishedReservations = List.copyOf(reservations.values());
+  }
+
+  /**
+   * The bytes an EB closure entry serves. Under W42 they are the block-inclusion splice of the
+   * mempool envelope's original components. Below W42 they are the envelope itself, so a W36 or W41
+   * reference hash does not move. A malformed envelope throws here, before the EB is published.
+   */
+  static byte[] closureBytes(byte[] standaloneTx, WireGeneration wire) {
+    if (wire.atLeast(WireGeneration.W42)) {
+      return TxEnvelope.blockInclusionOf(standaloneTx);
+    }
+    return standaloneTx;
   }
 
   /**

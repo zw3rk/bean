@@ -711,7 +711,11 @@ public final class LedgerStateTracker
           decisionLog.sigmaClosure(point, endorserBlockTxBodies); // WS95: the settled σ checks it
         }
         for (byte[] ebBody : endorserBlockTxBodies) {
-          applyTxBody(ebBody, "EB tx", authority);
+          if (LeiosPrototype.active().atLeast(LeiosPrototype.W42)) {
+            foldW42ClosureEntry(point, ebBody, authority);
+          } else {
+            applyTxBody(ebBody, "EB tx", authority);
+          }
         }
       }
       advanceEpochTo(point.slot(), block.isDijkstra());
@@ -826,6 +830,22 @@ public final class LedgerStateTracker
    */
   synchronized void applyTxBody(byte[] bodyBytes) {
     applyTxBody(bodyBytes, "tx", FoldAuthority.LOCAL);
+  }
+
+  /**
+   * One W42 closure entry. It is a 4-element {@code block_transaction}. {@code is_valid = false}
+   * folds the parent's collateral, the same path a ranking block uses, and does not apply outputs,
+   * certificates, or withdrawals. A 3-element or bare entry throws, and the block frame rolls back:
+   * the closure is not applied in part. Below W42 {@link #applyTxBody} still opens the mempool
+   * envelope.
+   */
+  private void foldW42ClosureEntry(LedgerPoint point, byte[] entry, FoldAuthority authority) {
+    ConwayBlockBody.BlockTransaction bt = ConwayBlockBody.decodeBlockTransaction(entry, txLevels());
+    if (bt.valid()) {
+      applyTxBody(bt.bodyBytes(), "EB tx", authority);
+    } else {
+      applyInvalidCollateral(point, bt.bodyBytes(), authority);
+    }
   }
 
   /**

@@ -2899,6 +2899,12 @@ public final class BlockValidator {
       // BEFORE UTXOS invokes the Plutus CEK machine. When declared ExUnits already exceed
       // maxTxExUnits, skip Phase-2 CEK evaluation so an adversarial redeemer budget cannot force
       // billions of CEK steps before Phase-1 rejects the block with ExUnitsTooBigUTxO.
+      // W42-3: a scriptless is_valid=false disagrees with evaluation (every script passed). The
+      // Plutus arm below covers a transaction that has scripts. Below W42 this stays unreported,
+      // as the ranking-block monitor already left it.
+      if (generation.atLeast(LeiosPrototype.W42) && !bt.valid() && !bt.witnessSet().hasPlutus()) {
+        out.add(HEX.formatHex(bt.tx().txId()) + ": bean phase-2 VALID but is_valid=false");
+      }
       boolean txExceeded = exceedsMaxTxExUnits(rules.params(), bt.witnessSet().redeemers());
       if (bt.witnessSet().hasPlutus() && !txExceeded && !blockExUnitsExceeded) {
         String id = HEX.formatHex(bt.tx().txId());

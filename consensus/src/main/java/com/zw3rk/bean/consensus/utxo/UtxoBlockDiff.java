@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.consensus.runtime.StandaloneTxEnvelope;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.storage.UtxoKey;
@@ -129,13 +130,31 @@ public final class UtxoBlockDiff {
    */
   public static Map<UtxoKey, UtxoLookup> of(
       ConwayBlockBody rbBody, List<byte[]> endorserBlockTxBodies, TxLevelProjection levels) {
+    return of(rbBody, endorserBlockTxBodies, levels, LeiosPrototype.active());
+  }
+
+  /**
+   * {@link #of(ConwayBlockBody, List, TxLevelProjection)} under an explicit generation. Under W42
+   * each closure entry is a {@code block_transaction}, and a refusal propagates: the closure is not
+   * applied in part. Below W42 a payload that does not decode is still skipped (#172-B).
+   */
+  public static Map<UtxoKey, UtxoLookup> of(
+      ConwayBlockBody rbBody,
+      List<byte[]> endorserBlockTxBodies,
+      TxLevelProjection levels,
+      LeiosPrototype prototype) {
     Map<UtxoKey, UtxoLookup> diff = new LinkedHashMap<>();
     for (ConwayBlockBody.BlockTransaction bt : rbBody.transactions()) {
       applyTx(bt, diff, levels);
     }
+    boolean w42 = prototype.atLeast(LeiosPrototype.W42);
     for (byte[] ebTx : endorserBlockTxBodies) {
+      if (w42) {
+        applyEndorserTx(ebTx, diff, levels, prototype);
+        continue;
+      }
       try {
-        applyEndorserTx(ebTx, diff, levels);
+        applyEndorserTx(ebTx, diff, levels, prototype);
       } catch (RuntimeException notApplicable) {
         // #172-B: a synthetic / non-Conway EB payload (the magic-164 Leios prototype injects
         // load transactions that hash-verify against the EB references but never parse as Conway)
@@ -181,7 +200,7 @@ public final class UtxoBlockDiff {
    * lode/research/leios/eb-park-cascade.md} hole 1. Package-visible for the diff test.
    */
   static void applyEndorserTx(byte[] ebTx, Map<UtxoKey, UtxoLookup> diff) {
-    applyEndorserTx(ebTx, diff, TxLevelProjection.active());
+    applyEndorserTx(ebTx, diff, TxLevelProjection.active(), LeiosPrototype.active());
   }
 
   /**
@@ -192,6 +211,24 @@ public final class UtxoBlockDiff {
    */
   static void applyEndorserTx(
       byte[] ebTx, Map<UtxoKey, UtxoLookup> diff, TxLevelProjection levels) {
+    applyEndorserTx(ebTx, diff, levels, LeiosPrototype.active());
+  }
+
+  /**
+   * {@link #applyEndorserTx(byte[], Map, TxLevelProjection)} under an explicit generation. Under
+   * W42 the entry is a 4-element {@code block_transaction} and {@code is_valid = false} takes the
+   * same collateral path as a ranking-block transaction. Below W42 the mempool envelope is
+   * unchanged, and {@code is_valid = false} is still refused.
+   */
+  static void applyEndorserTx(
+      byte[] ebTx,
+      Map<UtxoKey, UtxoLookup> diff,
+      TxLevelProjection levels,
+      LeiosPrototype prototype) {
+    if (prototype.atLeast(LeiosPrototype.W42)) {
+      applyTx(ConwayBlockBody.decodeBlockTransaction(ebTx, levels), diff, levels);
+      return;
+    }
     // A Dijkstra sub_transactions hierarchy cannot be routed through ConwayTx.decodeTransaction /
     // decodeBody at all — the Conway decoder refuses body key 23 — so the envelope is opened
     // STRUCTURALLY first and the hierarchy branch taken before any Conway body decode. On

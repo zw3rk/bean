@@ -26,6 +26,7 @@ import com.zw3rk.bean.ledger.conway.DelegationCerts;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -782,6 +783,10 @@ public final class GovernanceTracker implements BlockSink {
       return;
     }
     for (byte[] payload : endorserBlockTxBodies) {
+      if (LeiosPrototype.active().atLeast(LeiosPrototype.W42)) {
+        collectW42ClosureEntry(govs, dels, acts, cleanups, point, payload, epoch, lifetime);
+        continue;
+      }
       byte[] ebBody;
       boolean valid;
       try {
@@ -812,6 +817,42 @@ public final class GovernanceTracker implements BlockSink {
       collectTxGovernance(
           govs, dels, acts, cleanups, ebBody, "EB tx at slot " + point.slot(), epoch, lifetime);
     }
+  }
+
+  /**
+   * One W42 closure entry for governance. A valid {@code block_transaction} is tabled from its body
+   * bytes. {@code is_valid = false} tables nothing: collateral moves in the UTxO and σ folds, and
+   * certificates, withdrawals, and governance do not. An entry that is not a 4-element {@code
+   * block_transaction} is a drop, the same record the mempool-envelope path already keeps.
+   */
+  private void collectW42ClosureEntry(
+      java.util.List<GovState.TxGov> govs,
+      java.util.List<DelegationCerts.TxDelegations> dels,
+      java.util.List<DRepActivity.TxActivity> acts,
+      java.util.List<DRepVoteCleanup> cleanups,
+      LedgerPoint point,
+      byte[] payload,
+      long epoch,
+      long lifetime) {
+    ConwayBlockBody.BlockTransaction bt;
+    try {
+      bt = ConwayBlockBody.decodeBlockTransaction(payload, TxLevelProjection.active());
+    } catch (RuntimeException e) {
+      recordDrop("EB tx envelope", "slot " + point.slot(), e);
+      return;
+    }
+    if (!bt.valid()) {
+      return;
+    }
+    collectTxGovernance(
+        govs,
+        dels,
+        acts,
+        cleanups,
+        bt.bodyBytes(),
+        "EB tx at slot " + point.slot(),
+        epoch,
+        lifetime);
   }
 
   /** The epoch of {@code slot} for proposal meta, or -1 when meta capture is off. */
