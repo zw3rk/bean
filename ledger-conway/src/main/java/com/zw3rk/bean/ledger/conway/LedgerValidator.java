@@ -1751,6 +1751,12 @@ public final class LedgerValidator implements AdmissionRules {
         certState = certAccumulator.state();
       }
       certAccumulator.apply(tx.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
+      // The maps are live, the committee is an immutable value a tag-14/15 certificate replaces:
+      // re-read the view so a later transaction of the pass sees the new committee (NDC-4 K).
+      certState = certAccumulator.state();
+    } else if (certState != null && !tx.certificates().isEmpty()) {
+      // No deposits to record (no pparams), but the committee fold needs none: keep it advancing.
+      certState = certStateAfterCertificates(tx);
     }
     recordDRepDelegationEffects(tx);
   }
