@@ -120,9 +120,8 @@ final class W42PoolReapBlsStampTest {
 
   /**
    * A and B already share a VRF (the pre-uniqueness shape). A moves away. C still cannot take the
-   * key while B holds it, and can once B has moved too. {@code 9df9f98c} also refuses A
-   * re-registering the shared VRF; bean's active-VRF exemption still allows that, and this batch
-   * does not change it.
+   * key while B holds it, and can once B has moved too. A's own re-registration of the shared key
+   * is the occurrence-count rule ({@code W42PoolVrfOccurrenceTest}).
    */
   @Test
   void aSharedVrfStaysTakenWhenOneHolderMovesAway() {
@@ -208,6 +207,42 @@ final class W42PoolReapBlsStampTest {
     assertArrayEquals(
         leiosKey(0x01),
         s.currentPoolParametersOf(POOL_HEX).orElseThrow().rawLeiosKey().orElseThrow());
+  }
+
+  /**
+   * W42-7-N1: a same-key adoption with no live stamp and no historical floor leaves the stamp
+   * unknown. {@code orElse(epoch)} would have written the POOLREAP epoch.
+   */
+  @Test
+  void aSameKeyAdoptionDoesNotInventAStampWhenNoneExists() {
+    LedgerState s = w42();
+    byte[] vrf = filled(32, 0x11);
+    PoolParameters params = withKey(0x01);
+    s.seedPoolVrfKeys(Map.of(POOL_HEX, vrf));
+    s.seedCurrentPoolParams(Map.of(POOL_HEX, params));
+    s.seedFutureStakePools(Map.of(POOL_HEX, new FutureStakePool(vrf, params)));
+    assertTrue(s.w42BlsStamp(POOL_HEX).isEmpty());
+    assertTrue(s.leiosKeyStampFor(POOL_HEX, EPOCH + 2).isEmpty());
+    s.tickEpoch();
+    assertTrue(s.w42BlsStamp(POOL_HEX).isEmpty());
+    assertTrue(s.leiosKeyStampFor(POOL_HEX, EPOCH + 2).isEmpty());
+  }
+
+  /**
+   * W42-7-N1: a same-key adoption with no live stamp copies the epoch-set floor. The adoption epoch
+   * is the POOLREAP epoch, and the live stamp stays the historical one.
+   */
+  @Test
+  void aSameKeyAdoptionKeepsAHistoricalStamp() {
+    LedgerState s = seeded(LeiosPrototype.W36);
+    register(s, POOL, filled(32, 0x11), withKey(0x01));
+    assertEquals(Optional.of(300L), s.leiosKeyStampFor(POOL_HEX, EPOCH + 2));
+    assertTrue(s.w42BlsStamp(POOL_HEX).isEmpty());
+    s.setLeiosPrototype(LeiosPrototype.W42);
+    register(s, POOL, filled(32, 0x11), withKey(0x01));
+    assertTrue(s.w42BlsStamp(POOL_HEX).isEmpty());
+    s.tickEpoch();
+    assertEquals(300L, s.w42BlsStamp(POOL_HEX).orElseThrow().registeredIn());
   }
 
   private static LedgerState w42() {

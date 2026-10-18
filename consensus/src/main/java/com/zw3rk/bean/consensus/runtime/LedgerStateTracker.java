@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
@@ -1849,6 +1850,33 @@ public final class LedgerStateTracker
    */
   public synchronized Optional<String> poolVrfKeyHashOwner(String vrfHex, String excludePoolIdHex) {
     return ledgerState.poolVrfKeyHashOwner(vrfHex, excludePoolIdHex);
+  }
+
+  /**
+   * W42-7-R1: {@link LedgerState#poolVrfKeyHashOccurrences}, under this tracker's lock. The ledger
+   * itself is unsynchronized.
+   */
+  public synchronized int poolVrfKeyHashOccurrences(
+      String vrfHex, java.util.Set<String> excludePoolIds) {
+    return ledgerState.poolVrfKeyHashOccurrences(vrfHex, excludePoolIds);
+  }
+
+  /**
+   * The live VRF source for admission, forge, and the block path. {@code owner} is the pre-W42
+   * query; {@code occurrencesExcluding} is the W42 count. Both run under this tracker's lock.
+   */
+  public synchronized LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource() {
+    return new LedgerValidator.PoolVrfKeyHashSource() {
+      @Override
+      public Optional<String> owner(String vrfHex, String excludePoolIdHex) {
+        return poolVrfKeyHashOwner(vrfHex, excludePoolIdHex);
+      }
+
+      @Override
+      public int occurrencesExcluding(String vrfHex, java.util.Set<String> excludePoolIds) {
+        return poolVrfKeyHashOccurrences(vrfHex, excludePoolIds);
+      }
+    };
   }
 
   /** The point of the last applied block — for the multi-peer tracker/chainDb consistency check. */

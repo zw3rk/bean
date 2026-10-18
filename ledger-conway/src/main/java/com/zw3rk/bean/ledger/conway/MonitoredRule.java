@@ -125,7 +125,17 @@ public enum MonitoredRule {
    * LedgerValidator}. {@code HeaderMonitor} and {@code PeerHeaderValidator} count it, and {@code
    * /metrics} publishes {@code bean_leios_cert_cross_epoch_total}.
    */
-  LEIOS_CERT_CROSS_EPOCH("cardano.bean.leiosCertCrossEpoch.blockEnforce");
+  LEIOS_CERT_CROSS_EPOCH("cardano.bean.leiosCertCrossEpoch.blockEnforce"),
+
+  /**
+   * W42-7-R1, owner decision D2: under W42 a pool registration's VRF key must occur exactly once
+   * when it is that pool's active or future key, and must be absent otherwise ({@code 9df9f98c}
+   * {@code Dijkstra/Rules/Pool.hs:265-274}). Count-only on the block path until a respun chain has
+   * shown the count agrees. {@code -Dcardano.bean.leiosPoolVrfOccurrence.blockEnforce=true} refuses
+   * the transaction. Admission and the forge re-check enforce the count from the start and do not
+   * read this property. Below W42 the block path still counts {@link #POOL_VRF_DUPLICATE}.
+   */
+  LEIOS_POOL_VRF_OCCURRENCE("cardano.bean.leiosPoolVrfOccurrence.blockEnforce");
 
   /**
    * WS65 (2026-10-01, owner decision): the rules flipped to enforcing-by-default on the block path.

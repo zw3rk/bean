@@ -1333,8 +1333,9 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
-   * {@code registerBlsKey} ({@code 9df9f98c} {@code StakePool.hs}): the same key keeps its epoch; a
-   * different key, or a key where the pool had none, starts a lifetime at {@code epoch}; dropping
+   * {@code registerBlsKey} ({@code 9df9f98c} {@code StakePool.hs}). The same key keeps its live
+   * stamp. With no live stamp, a historical floor is copied and an absent floor stays unknown. A
+   * different key, or a key where the pool had none, starts a lifetime at {@code epoch}. Dropping
    * the key clears the live pair. {@code epoch} is {@code cEpoch} for a new registration and the
    * epoch POOLREAP is entering for a re-registration.
    */
@@ -1349,9 +1350,11 @@ public final class LedgerState implements RewardAccountView {
     }
     byte[] adopted = adoptedKey.get();
     if (activeKey.isPresent() && Arrays.equals(activeKey.get(), adopted)) {
+      // W42-7-N1: a missing live stamp copies the historical floor. An absent floor stays unknown
+      // (tag 40 refuses). The POOLREAP epoch is not written in its place.
       if (!w42BlsStamps.containsKey(poolIdHex)) {
-        long registered = leiosKeyStampFor(poolIdHex, epoch + 1).orElse(epoch);
-        putW42BlsStamp(poolIdHex, adopted, registered);
+        leiosKeyStampFor(poolIdHex, epoch + 1)
+            .ifPresent(registered -> putW42BlsStamp(poolIdHex, adopted, registered));
       }
       return;
     }
@@ -2271,6 +2274,10 @@ public final class LedgerState implements RewardAccountView {
    * once this rule is enforced (every registration/re-registration is checked against it), so the
    * gap only matters for real chain history that already contained a duplicate before the network's
    * own crossing — unverifiable here without that live history (WS47 report).
+   *
+   * <p>W42 ({@code 9df9f98c} {@code Pool.hs:176-186,265-274}) counts every reference. {@link
+   * #poolVrfKeyHashOccurrences} is that count. This method stays the single-owner query the pre-W42
+   * rule uses.
    */
   public java.util.Optional<String> poolVrfKeyHashOwner(String vrfHex, String excludePoolIdHex) {
     for (java.util.Map.Entry<String, byte[]> e : registeredPools.entrySet()) {
@@ -2285,6 +2292,40 @@ public final class LedgerState implements RewardAccountView {
       }
     }
     return java.util.Optional.empty();
+  }
+
+  /**
+   * References to {@code vrfHex} held by registered pools outside {@code excludePoolIds}. One for
+   * each active key, plus one for a future key that differs from that pool's active key ({@code
+   * 9df9f98c} {@code Dijkstra/Rules/Pool.hs:176-186}). A future on a pool that is not registered
+   * does not count. POOLREAP releases a superseded active key by replacing it and clearing the
+   * future row, so this scan follows that release without a separate map.
+   */
+  public int poolVrfKeyHashOccurrences(String vrfHex, Set<String> excludePoolIds) {
+    Set<String> excluded = excludePoolIds == null ? Set.of() : excludePoolIds;
+    int n = 0;
+    for (Map.Entry<String, byte[]> e : registeredPools.entrySet()) {
+      if (excluded.contains(e.getKey()) || e.getValue() == null) {
+        continue;
+      }
+      if (HEX.formatHex(e.getValue()).equals(vrfHex)) {
+        n++;
+      }
+    }
+    for (Map.Entry<String, FutureStakePool> e : futureStakePools.entrySet()) {
+      if (excluded.contains(e.getKey()) || !registeredPools.containsKey(e.getKey())) {
+        continue;
+      }
+      byte[] active = registeredPools.get(e.getKey());
+      byte[] future = e.getValue().vrfKeyHash();
+      if (future == null || (active != null && Arrays.equals(active, future))) {
+        continue;
+      }
+      if (HEX.formatHex(future).equals(vrfHex)) {
+        n++;
+      }
+    }
+    return n;
   }
 
   /**

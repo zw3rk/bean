@@ -534,6 +534,16 @@ public final class LedgerValidator implements AdmissionRules {
      * holds it.
      */
     Optional<String> owner(String vrfHex, String excludePoolIdHex);
+
+    /**
+     * How many references to {@code vrfHex} pools outside {@code excludePoolIds} hold: one for each
+     * registered pool's active key, plus one for a future key that differs from that pool's active
+     * key. {@code -1} when this source cannot count. The W42 rule then falls back to {@link
+     * #owner}, which can see only one other holder.
+     */
+    default int occurrencesExcluding(String vrfHex, Set<String> excludePoolIds) {
+      return -1;
+    }
   }
 
   /** null => {@link #requirePoolVrfKeyNotDuplicated} is not judged (unknown is not a mismatch). */
@@ -1177,10 +1187,11 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void requireLevelStateRules(Transaction tx) {
     if (tx.certificates().poolRegistration()) {
-      // WS47: re-check VRF uniqueness too — incremental mempool revalidation and the forge-subset
-      // re-check reach this through requireParentStateRules, and DijkstraLedgerValidator's
-      // per-level path calls it directly (its levels' certificates never reach applyTransaction).
-      requirePoolVrfKeyNotDuplicated(tx);
+      // WS47 / W42-7-R1: re-check VRF uniqueness. Incremental mempool revalidation and the
+      // forge-subset re-check reach this through requireParentStateRules, and
+      // DijkstraLedgerValidator's per-level path calls it directly (its levels' certificates never
+      // reach applyTransaction). Under W42 the check is the occurrence count.
+      requirePoolVrfKey(tx);
     }
     // The registration rules an armed validator judges (the mempool, the forge re-check): the tip
     // may have gained or lost the DRep a held certificate names. Inert on every other validator.
@@ -1569,8 +1580,14 @@ public final class LedgerValidator implements AdmissionRules {
       // WS47: POOL Sum 6 VRFKeyHashAlreadyRegistered — count-and-log on the follow path, like every
       // other newly-added rule pending soak evidence (MonitoredRule); a canonical block the network
       // already accepted must never be rejected here. Enforced unconditionally at admission/forge
-      // (applyTransaction, requireParentStateRules) instead.
-      blockMonitored(MonitoredRule.POOL_VRF_DUPLICATE, () -> requirePoolVrfKeyNotDuplicated(tx));
+      // (applyTransaction, requireParentStateRules) instead. Under W42 the occurrence count is a
+      // separate monitored rule (W42-7-R1, D2); the pre-W42 exemption stays on POOL_VRF_DUPLICATE.
+      if (withdrawalPrototype.atLeast(LeiosPrototype.W42)) {
+        blockMonitored(
+            MonitoredRule.LEIOS_POOL_VRF_OCCURRENCE, () -> requireW42PoolVrfOccurrence(tx));
+      } else {
+        blockMonitored(MonitoredRule.POOL_VRF_DUPLICATE, () -> requirePoolVrfKeyNotDuplicated(tx));
+      }
     }
     // requireExUnits (ExUnitsTooBigUTxO) used to sit here; L-EXU hoisted it above requireMinFee.
     //
@@ -3775,7 +3792,7 @@ public final class LedgerValidator implements AdmissionRules {
     requireCertificateDeposits(tx);
     requireStakeRegistrations(tx); // DELEG membership at the tip; armed validators only
     requireDRepRegistrations(tx); // GOVCERT membership at the tip; armed validators only
-    requirePoolVrfKeyNotDuplicated(tx); // WS47: POOL Sum 6 VRFKeyHashAlreadyRegistered
+    requirePoolVrfKey(tx); // WS47 / W42-7-R1: POOL Sum 6 VRFKeyHashAlreadyRegistered
     requirePoolRewardAccountNetwork(tx); // POOL Sum 4 WrongNetworkPOOL
     requirePoolMetadataHash(tx); // POOL Sum 5 PoolMedataHashTooBig
     requireLeiosKeyRegistrations(tx, true); // D-POP: CERT tag-19 rule (both halves)
@@ -4549,7 +4566,19 @@ public final class LedgerValidator implements AdmissionRules {
    * <p>Fail-open like every other gate in this class: inert below the threshold, with no
    * certificates, and when {@link #setPoolVrfKeyHashSource} is not wired (a bare unit-test
    * validator, or one built without a live ledger state) — never a false reject.
+   *
+   * <p>Under W42 {@link #requirePoolVrfKey} dispatches to {@link #requireW42PoolVrfOccurrence}.
+   * That rule counts occurrences and refuses a pool re-registering a key another pool also holds
+   * ({@code 9df9f98c} {@code Dijkstra/Rules/Pool.hs:265-274}). This method stays the pre-W42 rule.
    */
+  private void requirePoolVrfKey(Transaction tx) {
+    if (withdrawalPrototype.atLeast(LeiosPrototype.W42)) {
+      requireW42PoolVrfOccurrence(tx);
+    } else {
+      requirePoolVrfKeyNotDuplicated(tx);
+    }
+  }
+
   private void requirePoolVrfKeyNotDuplicated(Transaction tx) {
     if (poolVrfKeyHashSource == null
         || protocolMajor < VRF_DUPLICATE_DISALLOWED_MAJOR
@@ -4597,6 +4626,102 @@ public final class LedgerValidator implements AdmissionRules {
         futureVrf.put(poolIdHex, vrfHex);
       }
     }
+  }
+
+  /**
+   * W42-7-R1 ({@code 9df9f98c} {@code Dijkstra/Rules/Pool.hs:265-274}). A re-registration whose VRF
+   * is this pool's active or future key must occur exactly once. Every other VRF must be absent.
+   * One reference is the active key of a registered pool, plus one more when that pool's future key
+   * differs ({@code Pool.hs:176-186}). The pass-local maps are the authority for the pools they
+   * contain; {@link PoolVrfKeyHashSource#occurrencesExcluding} counts everyone else. A source that
+   * only answers {@link PoolVrfKeyHashSource#owner} contributes one outside holder when that holder
+   * is not already in the pass-local set.
+   */
+  private void requireW42PoolVrfOccurrence(Transaction tx) {
+    if (poolVrfKeyHashSource == null
+        || protocolMajor < VRF_DUPLICATE_DISALLOWED_MAJOR
+        || tx.certificates().certs().isEmpty()) {
+      return;
+    }
+    Map<String, String> activeVrf =
+        certState == null ? new HashMap<>() : new HashMap<>(certState.poolVrfKeyHashes());
+    Map<String, String> futureVrf =
+        certState == null ? new HashMap<>() : new HashMap<>(certState.poolFutureVrfKeyHashes());
+    for (Cert c : tx.certificates().certs()) {
+      if (!(c instanceof Cert.PoolRegister reg)) {
+        continue;
+      }
+      String poolIdHex = HEX.formatHex(reg.poolId());
+      String vrfHex = HEX.formatHex(reg.vrfKeyHash());
+      String myActiveVrf = activeVrf.get(poolIdHex);
+      int occurrences = w42VrfOccurrences(vrfHex, poolIdHex, activeVrf, futureVrf);
+      boolean own = vrfHex.equals(myActiveVrf) || vrfHex.equals(futureVrf.get(poolIdHex));
+      int expected = own ? 1 : 0;
+      if (occurrences != expected) {
+        throw new ValidationException(
+            "pool "
+                + poolIdHex
+                + " VRF key hash "
+                + vrfHex
+                + " occurs "
+                + occurrences
+                + " times, expected "
+                + expected
+                + " (VRFKeyHashAlreadyRegistered) in tx "
+                + id(tx),
+            new ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered(reg.poolId(), reg.vrfKeyHash()));
+      }
+      // Same post-guard update as requirePoolVrfKeyNotDuplicated: a new pool claims its active
+      // key, and a re-registration replaces its future key, releasing the previous future reference
+      // for the next certificate in this fold.
+      if (myActiveVrf == null) {
+        activeVrf.put(poolIdHex, vrfHex);
+      } else {
+        futureVrf.put(poolIdHex, vrfHex);
+      }
+    }
+  }
+
+  private int w42VrfOccurrences(
+      String vrfHex,
+      String poolIdHex,
+      Map<String, String> activeVrf,
+      Map<String, String> futureVrf) {
+    Set<String> local = new HashSet<>();
+    local.addAll(activeVrf.keySet());
+    local.addAll(futureVrf.keySet());
+    int outside = poolVrfKeyHashSource.occurrencesExcluding(vrfHex, local);
+    if (outside < 0) {
+      outside = 0;
+      Optional<String> owner = poolVrfKeyHashSource.owner(vrfHex, poolIdHex);
+      if (owner.isPresent() && !local.contains(owner.get())) {
+        outside = 1;
+      }
+    }
+    return outside + w42LocalOccurrences(vrfHex, activeVrf, futureVrf);
+  }
+
+  /**
+   * Active references, plus a future reference only when it differs from that pool's active key.
+   */
+  private static int w42LocalOccurrences(
+      String vrfHex, Map<String, String> activeVrf, Map<String, String> futureVrf) {
+    int n = 0;
+    for (Map.Entry<String, String> e : activeVrf.entrySet()) {
+      if (vrfHex.equals(e.getValue())) {
+        n++;
+      }
+    }
+    for (Map.Entry<String, String> e : futureVrf.entrySet()) {
+      String active = activeVrf.get(e.getKey());
+      if (active == null || active.equals(e.getValue())) {
+        continue;
+      }
+      if (vrfHex.equals(e.getValue())) {
+        n++;
+      }
+    }
+    return n;
   }
 
   /**
