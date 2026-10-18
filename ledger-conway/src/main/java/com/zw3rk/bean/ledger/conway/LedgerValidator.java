@@ -5120,8 +5120,10 @@ public final class LedgerValidator implements AdmissionRules {
    * pre-Conway array): the rule is then inert, as {@code keyDeposit}/{@code drepDeposit} are. A
    * genuine minimum of zero accepts every cost, so the two readings agree.
    *
-   * <p>Pure function of the transaction and the parameters, so it holds at admission, in the forge
-   * re-check and (count-first, {@link MonitoredRule#POOL_MIN_COST}) on the block path.
+   * <p>Pure function of the transaction and the parameters. It holds at admission and in the forge
+   * re-check through {@link #requirePoolMinCostArmed} (armed validators only, since {@link
+   * #applyTransaction} also folds chain data) and, count-first under {@link
+   * MonitoredRule#POOL_MIN_COST}, on the block path.
    */
   private void requirePoolMinCost(Transaction tx) {
     if (pparams == null || tx.certificates().certs().isEmpty()) {
