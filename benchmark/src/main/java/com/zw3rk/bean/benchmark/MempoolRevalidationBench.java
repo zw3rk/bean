@@ -150,6 +150,17 @@ import org.openjdk.jmh.annotations.Warmup;
  * sites. {@code CertState.Accumulator} folds in place: incremental 4000 went 1,223 to 10.3 ms (1.5x
  * pay), full 4000 1,121 to 553 ms (1.9x pay).
  *
+ * <p>Re-measured after the half-live fix ({@code c341e9ac5}: a fold FROM an accumulator's live view
+ * now copies every map, not only the written ones; same host, flags and protocol, each log headed
+ * by the tree's sha). Nothing moved: admitBurst delegate 1000 373.0 +- 151.5, 4000 4,552.5 +- 674.0
+ * (a first run gave 5,775 +- 14,160 while another stream's Gradle job shared the host, and 4,552.5
+ * on the repeat with the host idle); fullRevalidate delegate 1000 135.4 +- 9.3, 4000 554.7 +- 64.9;
+ * incrementalRevalidate delegate 1000 2.22 +- 0.10, 4000 10.6 +- 1.1; pay rows 70.1 / 284.5
+ * (admitBurst), 73.6 / 296.6 (full), 1.37 / 6.64 (incremental). That is expected: the single-level
+ * admission and revalidation paths never fold from the live view (the validator detaches into its
+ * own accumulator), so the extra copies fall only on the multi-level hierarchy loops and the
+ * governance return-account check, neither of which this bench exercises.
+ *
  * <p>What is left, and why it stays. {@code admitBurst} with 4000 held delegations is 4.6 s, i.e.
  * 1.15 ms per admission (0.37 ms at 1000, 0.07 ms for a payment): every admission of a stateful
  * transaction opens a pass that unions the held set's credentials and pool ids, asks the source for
