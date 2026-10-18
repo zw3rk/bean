@@ -88,6 +88,34 @@ public final class StatefulValidationWiring {
       AtomicReference<LedgerStateTracker> treasurySource,
       AtomicReference<LedgerStateTracker> sigmaFoldReport,
       CommitteeStateSource committee) {
+    armLedgerStateSources(
+        producerMode,
+        mempool,
+        ledgerStateTracker,
+        governanceTracker,
+        blockValidator,
+        treasurySource,
+        sigmaFoldReport,
+        committee,
+        null);
+  }
+
+  /**
+   * {@link #armLedgerStateSources} with the slot-to-epoch schedule the ledger tracker and the
+   * RATIFY monitor already share (NDC-B20): the mempool's forge state then carries the forging
+   * slot's epoch on every boot arm, snapshot and from-genesis alike, which the forge's boundary
+   * withhold ({@code ForgeRetention}) compares with the ledger's and the monitor's epoch.
+   */
+  static void armLedgerStateSources(
+      boolean producerMode,
+      Mempool mempool,
+      LedgerStateTracker ledgerStateTracker,
+      GovernanceTracker governanceTracker,
+      BlockValidator blockValidator,
+      AtomicReference<LedgerStateTracker> treasurySource,
+      AtomicReference<LedgerStateTracker> sigmaFoldReport,
+      CommitteeStateSource committee,
+      java.util.function.LongUnaryOperator epochOfSlot) {
     // Stateful rules must never be conditionally left unarmed on a producer that can admit and
     // forge transactions. Abort explicitly before any source/require pair is wired: arming a
     // null source would fail every affected transaction, while silently skipping require would
@@ -103,12 +131,22 @@ public final class StatefulValidationWiring {
         mempool.isFullValidationEnabled(),
         governanceTracker != null,
         "governance state");
+    // NDC-B20: with a committee seam wired, the forge's boundary withhold compares the forging
+    // slot's epoch with the ledger's and the monitor's. A producer with no slot-to-epoch map would
+    // read the forging slot's epoch as unknown and sign what a stock node refuses at the boundary,
+    // silently; refuse to start instead. An unwired committee (no RATIFY seed) never prunes
+    // anything, so nothing is compared and nothing is required (NDC-B1).
+    requireProducerValidationStateSource(
+        producerMode,
+        mempool.isFullValidationEnabled(),
+        epochOfSlot != null || !committee.wired(),
+        "slot-to-epoch schedule (forge-epoch bounds: committee/governance boundary withhold)");
     // Publish the live σ tracker to the always-on status loop (see sigmaFoldReport above) so the
     // σ-fold census — including any drop the boot replay already recorded on this same
     // LedgerState — is re-reported every 30s instead of scrolling away.
     treasurySource.set(ledgerStateTracker); // L-RAT: arm the governance enactor's treasury pot
     sigmaFoldReport.set(ledgerStateTracker);
-    wireLedgerStateIntoMempool(ledgerStateTracker, mempool, blockValidator, committee);
+    wireLedgerStateIntoMempool(ledgerStateTracker, mempool, blockValidator, committee, epochOfSlot);
   }
 
   /**
@@ -134,6 +172,21 @@ public final class StatefulValidationWiring {
       Mempool mempool,
       BlockValidator blockValidator,
       CommitteeStateSource committee) {
+    wireLedgerStateIntoMempool(ledgerStateTracker, mempool, blockValidator, committee, null);
+  }
+
+  /**
+   * {@link #wireLedgerStateIntoMempool(LedgerStateTracker, Mempool, BlockValidator,
+   * CommitteeStateSource)} with the slot-to-epoch schedule (NDC-B20): {@code epochOfSlot} gives the
+   * forge state the forging slot's epoch, and the committee seam gives it the epoch the RATIFY
+   * monitor has entered (NDC-B21). Null {@code epochOfSlot} leaves the mempool's map as it is.
+   */
+  static void wireLedgerStateIntoMempool(
+      LedgerStateTracker ledgerStateTracker,
+      Mempool mempool,
+      BlockValidator blockValidator,
+      CommitteeStateSource committee,
+      java.util.function.LongUnaryOperator epochOfSlot) {
     if (ledgerStateTracker != null) {
       mempool.setSigmaDependentStateReady(ledgerStateTracker::sigmaDependentStateReady);
     }
@@ -161,6 +214,14 @@ public final class StatefulValidationWiring {
       // NDC-B18 fix4 (m1): the epoch the ledger has reached, so the forge's committee withhold
       // keys on the epoch relation itself and not only on the treasury pots being seeded.
       mempool.setLedgerEpochSource(ledgerStateTracker::currentEpoch);
+      if (epochOfSlot != null) {
+        // NDC-B20: the forging slot's epoch on every boot arm, in the tracker's own schedule. The
+        // snapshot arms set the same map in buildSnapshotValidators; the from-genesis arm set none,
+        // so its forge read the epoch as unknown and the boundary withhold never fired.
+        mempool.setEpochOfSlot(epochOfSlot);
+      }
+      // NDC-B21: the epoch the RATIFY monitor has entered; null (not wired) without a monitor.
+      mempool.setRatifyEnteredEpochSource(committee.enteredEpochSource());
       // WS11: drepDelegs lives on the ledger. Empty after a pre-v10 restore is unknown, not a
       // reject. The boolean delegation view stays the governance tracker's.
       LedgerValidator.DRepDelegatorIndex delegators =

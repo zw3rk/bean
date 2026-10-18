@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.LongUnaryOperator;
 import java.util.function.Supplier;
 
@@ -56,7 +57,7 @@ import java.util.function.Supplier;
 final class CommitteeStateSource {
 
   /** No committee wired: every decorator is the identity. */
-  static final CommitteeStateSource UNWIRED = new CommitteeStateSource(null, null);
+  static final CommitteeStateSource UNWIRED = new CommitteeStateSource(null, null, null);
 
   private static final System.Logger LOG = System.getLogger(CommitteeStateSource.class.getName());
 
@@ -78,16 +79,24 @@ final class CommitteeStateSource {
   /** The committee at an exact point; empty answer when that point is not retained. Or null. */
   private final Function<LedgerPoint, Optional<ConstitutionalCommitteeState>> atPoint;
 
+  /**
+   * The newest epoch whose RATIFY boundary work is done ({@code LiveCommittee#enteredEpoch}), or
+   * null when this source has no RATIFY monitor behind it (NDC-B20/B21).
+   */
+  private final LongSupplier enteredEpoch;
+
   private CommitteeStateSource(
       Supplier<ConstitutionalCommitteeState> source,
-      Function<LedgerPoint, Optional<ConstitutionalCommitteeState>> atPoint) {
+      Function<LedgerPoint, Optional<ConstitutionalCommitteeState>> atPoint,
+      LongSupplier enteredEpoch) {
     this.source = source;
     this.atPoint = atPoint;
+    this.enteredEpoch = enteredEpoch;
   }
 
   /** A source over an arbitrary supplier (tests, and the boot composition below). */
   static CommitteeStateSource of(Supplier<ConstitutionalCommitteeState> source) {
-    return source == null ? UNWIRED : new CommitteeStateSource(source, null);
+    return source == null ? UNWIRED : new CommitteeStateSource(source, null, null);
   }
 
   /**
@@ -126,7 +135,8 @@ final class CommitteeStateSource {
         point ->
             tracker.committeeMarkersKnown()
                 ? pendingOrKnown(tracker, committee, epochOfSlot, point)
-                : Optional.of(ConstitutionalCommitteeState.UNKNOWN));
+                : Optional.of(ConstitutionalCommitteeState.UNKNOWN),
+        committee::enteredEpoch);
   }
 
   /**
@@ -159,7 +169,7 @@ final class CommitteeStateSource {
   static CommitteeStateSource of(
       Supplier<ConstitutionalCommitteeState> live,
       Function<LedgerPoint, Optional<ConstitutionalCommitteeState>> atPoint) {
-    return live == null ? UNWIRED : new CommitteeStateSource(live, atPoint);
+    return live == null ? UNWIRED : new CommitteeStateSource(live, atPoint, null);
   }
 
   /**
@@ -184,6 +194,15 @@ final class CommitteeStateSource {
 
   boolean wired() {
     return source != null;
+  }
+
+  /**
+   * NDC-B20/B21: the epoch the RATIFY monitor has entered, as a lock-free read for the mempool's
+   * forge state; null when this source has no monitor behind it ({@link #UNWIRED}, or a source over
+   * a bare supplier). The forge then withholds nothing for the boundary.
+   */
+  LongSupplier enteredEpochSource() {
+    return enteredEpoch;
   }
 
   /** The committee as the trackers hold it now; {@code UNKNOWN} when unwired. */

@@ -664,6 +664,25 @@ public final class Mempool {
       }
       return total;
     }
+
+    private final java.util.concurrent.atomic.AtomicLong boundaryWithheld =
+        new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * Count one governance transaction the forge left out because the RATIFY boundary work for the
+     * forging slot's epoch was not known to be done (NDC-B20/B21). Lock-free: the forge calls it.
+     */
+    void noteBoundaryWithheld() {
+      boundaryWithheld.incrementAndGet();
+    }
+
+    /**
+     * Governance transactions the forge withheld for the boundary (a monotonic total; compute the
+     * rate between two samples).
+     */
+    public long boundaryWithheld() {
+      return boundaryWithheld.get();
+    }
   }
 
   private final RegistrationRefusals registrationRefusals = new RegistrationRefusals();
@@ -731,13 +750,26 @@ public final class Mempool {
       Supplier<LedgerValidator.EnactedGovView> enactedGovView) {}
 
   /**
+   * The two suppliers a forge re-reads AFTER it took the certificate snapshot (NDC-B21/R7): the
+   * epoch the ledger has reached and the epoch the RATIFY monitor has entered. A rollback across a
+   * boundary between the first read and the snapshot lowers either; the forge then withholds (the
+   * first read decides only while it still holds). Either may be null (not wired).
+   */
+  public record BoundaryClock(
+      java.util.function.LongSupplier ledgerEpoch,
+      java.util.function.LongSupplier ratifyEnteredEpoch) {}
+
+  /**
    * Parent state pinned for one final forge-subset validation pass. {@code networkId} is the
    * mempool's own expected network (L-NET), or {@code -1} in the no-network test mode. {@code
    * forgeEpoch} is the epoch of the forging slot ({@link #forgeValidationState(long)}), or {@code
    * -1} when it is not known; a declared {@code current_treasury_value} is then judged against the
    * current treasury, as before X45. {@code ledgerEpoch} is the epoch the ledger state the sources
    * describe has reached ({@code ledgerEpochSource}, NDC-B18 fix4), or {@code -1} when no such
-   * source is wired.
+   * source is wired. {@code ratifyEnteredEpoch} is the newest epoch whose RATIFY boundary work
+   * (committee adoption, hot-key prune, proposal prune, roots) was done when the forge took this
+   * state, read BEFORE the governance state, or {@code -1} when no such source is wired (NDC-B21).
+   * {@code boundaryClock} re-reads both epochs after the forge's certificate snapshot (R7).
    */
   public record ForgeValidationState(
       Map<Transaction.Input, UtxoEntry> base,
@@ -755,7 +787,51 @@ public final class Mempool {
       LedgerValidator.HardForkBase hardForkBase,
       long forgeEpoch,
       LedgerValidator.EnactedGovView enactedGovView,
-      long ledgerEpoch) {
+      long ledgerEpoch,
+      long ratifyEnteredEpoch,
+      BoundaryClock boundaryClock) {
+
+    /**
+     * Callers that predate the RATIFY entered epoch (NDC-B21): it is then not known ({@code -1})
+     * and there is no boundary clock.
+     */
+    public ForgeValidationState(
+        Map<Transaction.Input, UtxoEntry> base,
+        ProtocolParams pparams,
+        CertStateSource certState,
+        boolean certStateRequired,
+        GovState govState,
+        boolean govStateRequired,
+        int networkId,
+        LedgerValidator.TreasuryView treasury,
+        LedgerValidator.DRepDelegationView drepDelegations,
+        int protocolMajor,
+        LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+        RegistrationRefusals registrationRefusals,
+        LedgerValidator.HardForkBase hardForkBase,
+        long forgeEpoch,
+        LedgerValidator.EnactedGovView enactedGovView,
+        long ledgerEpoch) {
+      this(
+          base,
+          pparams,
+          certState,
+          certStateRequired,
+          govState,
+          govStateRequired,
+          networkId,
+          treasury,
+          drepDelegations,
+          protocolMajor,
+          poolVrfKeyHashSource,
+          registrationRefusals,
+          hardForkBase,
+          forgeEpoch,
+          enactedGovView,
+          ledgerEpoch,
+          -1L,
+          null);
+    }
 
     /** Callers that predate the ledger epoch (NDC-B18 fix4): it is then not known. */
     public ForgeValidationState(
@@ -888,7 +964,9 @@ public final class Mempool {
           // when the forging slot's rules differ from the tip's). The boundary may have enacted a
           // root or a constitution the tip's view does not show, so the view is dropped.
           null,
-          ledgerEpoch);
+          ledgerEpoch,
+          ratifyEnteredEpoch,
+          boundaryClock);
     }
 
     /** X45: this parent state for a forge in {@code epoch}, everything else unchanged. */
@@ -909,7 +987,9 @@ public final class Mempool {
           hardForkBase,
           epoch,
           enactedGovView,
-          ledgerEpoch);
+          ledgerEpoch,
+          ratifyEnteredEpoch,
+          boundaryClock);
     }
   }
 
@@ -2338,6 +2418,16 @@ public final class Mempool {
     if (sources == null || forgeRebuildPending || forgeViewEpoch != epoch) {
       return null;
     }
+    // NDC-B21/R3: the RATIFY entered epoch is read FIRST, before the governance state. RATIFY
+    // prunes
+    // the proposal set and then publishes the epoch (RatifyMonitor.enterEpoch), so a governance
+    // state read after the prune can only pair with an entered epoch at least as new, while one
+    // read
+    // before it pairs with an older value and the forge detects the window. The ledger epoch stays
+    // read LAST (NDC-B18 fix4 m1): the snapshot it describes is at least that new.
+    java.util.function.LongSupplier enteredSource = ratifyEnteredEpochSource; // volatile
+    java.util.function.LongSupplier ledgerSource = ledgerEpochSource; // volatile
+    long ratifyEntered = enteredSource == null ? -1L : enteredSource.getAsLong();
     return new ForgeValidationState(
         sources.base(),
         sources.pparams(),
@@ -2354,7 +2444,11 @@ public final class Mempool {
         sources.hardForkBase() == null ? null : sources.hardForkBase().get(),
         -1L,
         sources.enactedGovView() == null ? null : sources.enactedGovView().get(),
-        ledgerEpochSource == null ? -1L : ledgerEpochSource.getAsLong());
+        ledgerSource == null ? -1L : ledgerSource.getAsLong(),
+        ratifyEntered,
+        enteredSource == null && ledgerSource == null
+            ? null
+            : new BoundaryClock(ledgerSource, enteredSource));
   }
 
   /**
@@ -2583,13 +2677,31 @@ public final class Mempool {
    * NDC-B18 fix4 (m1): the epoch the ledger state behind the forge's certificate state has reached
    * ({@code LedgerStateTracker#currentEpoch}). {@link ForgeRetention} withholds a committee-reading
    * transaction when it is behind the forging slot's epoch, whether or not the treasury pots are
-   * seeded. Read lock-free by {@link #forgeValidationState()}; {@code null} = not wired.
+   * seeded. Read on every non-empty forge ({@link #forgeValidationState()}, and again after the
+   * certificate snapshot); the production supplier {@code LedgerStateTracker::currentEpoch} is
+   * {@code synchronized}, a monitor the forge already takes for the certificate snapshot, so this
+   * adds no new class of blocking. {@code null} = not wired.
    */
   private volatile java.util.function.LongSupplier ledgerEpochSource;
 
   /** Wire {@link #ledgerEpochSource}; rebuilds nothing. */
   public synchronized void setLedgerEpochSource(java.util.function.LongSupplier source) {
     this.ledgerEpochSource = source;
+  }
+
+  /**
+   * NDC-B20/B21: the newest epoch whose RATIFY boundary work (committee adoption, hot-key prune,
+   * proposal prune, roots) is done, as the committee seam publishes it ({@code
+   * LiveCommittee#enteredEpoch}, a volatile read). {@link ForgeRetention} withholds a
+   * boundary-sensitive governance transaction while it is behind the forging slot's epoch. {@code
+   * null} = not wired, which is {@code -1} on the forge state and withholds nothing; a wired
+   * source's value is taken literally, so an unseeded {@code Long.MIN_VALUE} fails safe.
+   */
+  private volatile java.util.function.LongSupplier ratifyEnteredEpochSource;
+
+  /** Wire {@link #ratifyEnteredEpochSource}; rebuilds nothing. */
+  public synchronized void setRatifyEnteredEpochSource(java.util.function.LongSupplier source) {
+    this.ratifyEnteredEpochSource = source;
   }
 
   /** Wire the treasury (see {@link #treasury}); rebuilds nothing, read per validator. */
