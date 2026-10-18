@@ -191,7 +191,19 @@ public final class DeferredRules {
               "HE-B3 residue — NDC-4 committee",
               posture ->
                   !(MonitoredRule.COMMITTEE_CERTS.isEnforced()
-                      && MonitoredRule.COMMITTEE_VOTERS.isEnforced())));
+                      && MonitoredRule.COMMITTEE_VOTERS.isEnforced())),
+          new Candidate(
+              "Plutus text memory per semantics variant (block path)",
+              "appendString/equalsString/encodeUtf8 size a Text argument by characters under the"
+                  + " pre-vanRossem variants A-C (protocol major below 11) and by UTF-8 bytes quot"
+                  + " 4 from variant D on. The block path still charges the bytes measure there and"
+                  + " only counts the transactions the character measure would have failed"
+                  + " (MonitoredRule.PLUTUS_TEXT_MEMORY); it charges the character measure only"
+                  + " with -Dcardano.bean.plutusTextMemory.blockEnforce=true. No effect at protocol"
+                  + " major 11 and above; mempool admission already enforces it",
+              "HE-C5 residue — NDC-1: the from-genesis --phase2 replays and the monitored soak,"
+                  + " then the flip",
+              posture -> true));
 
   /** The rules still deferred under {@code posture}, in catalogue order. */
   public static List<Deferred> deferred(Posture posture) {

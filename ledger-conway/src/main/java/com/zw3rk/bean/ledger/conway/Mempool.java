@@ -6652,7 +6652,10 @@ public final class Mempool {
               working,
               slotTime,
               protocolMajor, // BEAN-AR2-26: the ENACTED major, not the compiled-in constant
-              plan);
+              plan,
+              // NDC-1: admission always costs a Text argument by the semantics variant's measure
+              // (characters under A-C); only the block path counts before it enforces.
+              com.zw3rk.bean.plutus.uplc.CostModel.TextMeasureMode.ENFORCE);
       if (r.valid()) {
         return Optional.empty();
       }

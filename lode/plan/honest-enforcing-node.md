@@ -501,6 +501,13 @@ live testnet/mainnet soak host (owner/infra-gated). Order within a workstream is
       traffic (937 blocks > 5 KB). Report: lode/reports/2026-06-24-hec5-windowed-phase2-differential.md. (deps: HE-C4)
       **→ The gate is SAFE (0 dangerous) AND byte-exact (0 divergences) on TWO networks: Preview (A6,
       4246) + Preprod (10087 settled + 12247 live), ~14 k blocks total.**
+      **NDC-1 (2026-10-18):** the HE-C5 figures above predate the `Text` argument measure fix (a
+      `(con string)` was sized by UTF-8 bytes `quot` 4 under every semantics variant; upstream
+      sizes it by characters under A/B/C, protocol major below 11). The fix is count-only on the
+      block path (`MonitoredRule.PLUTUS_TEXT_MEMORY`); the figure is re-established by the
+      from-genesis `--phase2` replays and the monitored soak listed in
+      `lode/research/multi-network/system-properties.md`'s row for
+      `cardano.bean.plutusTextMemory.blockEnforce`.
 - [x] **HE-C6** — block-path phase-2 enforce mechanism landed (`-Dcardano.bean.phase2.enforce`,
       recompute → reject on `is_valid` mismatch; `FullNodeMain` → `BlockValidator.setPhase2Enforce`).
       **Decision (A6 re-run, 2026-06-24): stays DEFAULT-OFF / opt-in — for now.** With the bench

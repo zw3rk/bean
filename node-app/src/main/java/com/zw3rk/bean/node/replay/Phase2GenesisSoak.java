@@ -339,6 +339,14 @@ public final class Phase2GenesisSoak {
       new LongAdder(); // bean VALID, chain is_valid=false — MUST be 0
   private final LongAdder safeDirection = new LongAdder(); // bean INVALID, chain is_valid=true
   private final LongAdder threw = new LongAdder(); // phase-2 evaluation threw (a divergence)
+  // NDC-1 (MonitoredRule.PLUTUS_TEXT_MEMORY, count mode): script txs the legacy bytes measure
+  // passed but the semantics variant's character measure would have failed. A chain-VALID one is
+  // the
+  // harmful direction (the rule would reject what the chain accepted) and must be 0; a
+  // chain-INVALID
+  // one is the benign repair. Both are zero when the rule is enforced (the verdict itself moved).
+  private final LongAdder textHarmful = new LongAdder();
+  private final LongAdder textRepaired = new LongAdder();
 
   /**
    * WS74: the L-SDH replay. Off unless {@link #enableScriptIntegrityReplay} is called. Each decoded
@@ -1103,6 +1111,13 @@ public final class Phase2GenesisSoak {
       Phase2Validator.Result r =
           Phase2Validator.evaluateScripts(
               tx, witnessSet, epochParams, utxoView, slotTime, protocolMajor);
+      if (r.textMeasureDisagreements() > 0) {
+        (chainValid ? textHarmful : textRepaired).increment();
+        System.err.printf(
+            "[phase2] text-measure %s %s: the character measure fails %d redeemer(s) the bytes"
+                + " measure passed (is_valid=%s)%n",
+            chainValid ? "HARMFUL" : "repair", id, r.textMeasureDisagreements(), chainValid);
+      }
       if (r.valid() == chainValid) {
         matched.increment();
         return;
@@ -1289,6 +1304,9 @@ public final class Phase2GenesisSoak {
         dangerousN,
         safeDirection.sum(),
         threw.sum());
+    System.out.printf(
+        "[phase2] text-measure (NDC-1, count mode): harmful=%d repaired=%d%n",
+        textHarmful.sum(), textRepaired.sum());
     long divergences = dangerousN + safeDirection.sum() + threw.sum();
     if (dangerousN != 0) {
       System.err.printf(
@@ -1327,6 +1345,18 @@ public final class Phase2GenesisSoak {
   /** Phase-2-evaluated Conway blocks (arm 7 — PlutusV1 + PlutusV2 + PlutusV3). */
   public long conwayBlocks() {
     return conwayBlocks;
+  }
+
+  /**
+   * NDC-1: chain-valid script txs the character Text measure would fail (count mode); must be 0.
+   */
+  public long textMeasureHarmful() {
+    return textHarmful.sum();
+  }
+
+  /** NDC-1: chain-invalid script txs the character Text measure fails, as the chain did. */
+  public long textMeasureRepaired() {
+    return textRepaired.sum();
   }
 
   /** Script-bearing txs evaluated across all phase-2 eras. */

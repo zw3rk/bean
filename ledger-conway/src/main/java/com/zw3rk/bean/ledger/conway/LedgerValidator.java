@@ -17,6 +17,8 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.plutus.uplc.CostModel;
+import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1975,6 +1977,7 @@ public final class LedgerValidator implements AdmissionRules {
     // M5: evaluate Plutus phase-2 scripts. Deferred-authorized for now — all scripts
     // pass until full ScriptContext construction and per-redeemer evaluation is wired.
     Phase2Validator.Result phase2 = evaluatePhase2(tx, blockTx.witnessSet(), scriptPlan, slot);
+    noteTextMeasure(tx, blockTx, phase2);
     // B11 (LED-5): for a FOLLOWED block the chain's is_valid flag is authoritative; live phase-2 is
     // MONITOR-ONLY (§M5). Record a disagreement between bean's phase-2 verdict and the chain flag
     // as
@@ -2454,7 +2457,65 @@ public final class LedgerValidator implements AdmissionRules {
       }
     }
     return Phase2Validator.evaluateScripts(
-        tx, witnessSet, pparams, utxo, phase2SlotTime, protocolMajor, plan);
+        tx,
+        witnessSet,
+        pparams,
+        utxo,
+        phase2SlotTime,
+        protocolMajor,
+        plan,
+        blockEnforced.contains(MonitoredRule.PLUTUS_TEXT_MEMORY)
+            ? CostModel.TextMeasureMode.ENFORCE
+            : CostModel.TextMeasureMode.COUNT);
+  }
+
+  /**
+   * NDC-1, {@link MonitoredRule#PLUTUS_TEXT_MEMORY}: record what the semantics variant's {@code
+   * Text} measure (characters under A-C, below protocol major 11) would have changed in {@code
+   * phase2}, which was costed with the legacy measure (count mode). A chain-valid transaction the
+   * variant measure would have failed is a harmful divergence: the rule would reject a transaction
+   * the chain accepted, so it is counted per rule and logged, and must be zero before the rule may
+   * be enforced. A chain-invalid ({@code is_valid = false}) one is the benign direction, a repair:
+   * the variant measure agrees with the chain where the legacy one did not; it is logged only.
+   * Nothing here changes the transition. When the rule is enforced the measure is already in {@code
+   * phase2}'s verdict and the count is zero.
+   */
+  private void noteTextMeasure(
+      Transaction tx, ConwayBlockBody.BlockTransaction blockTx, Phase2Validator.Result phase2) {
+    if (blockTx.witnessSet().hasPlutus() && protocolMajor < CostModelFromFlat.VAN_ROSSEM_PV) {
+      noteJudged(MonitoredRule.PLUTUS_TEXT_MEMORY); // a Plutus tx costed under variants A-C
+    }
+    if (phase2.textMeasureDisagreements() == 0) {
+      return;
+    }
+    if (!blockTx.valid()) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "[phase2] text-measure repair "
+              + id(tx)
+              + " (is_valid=false; the character measure fails it)");
+      return;
+    }
+    String detail =
+        "tx "
+            + id(tx)
+            + ": the character-count Text measure exhausts "
+            + phase2.textMeasureDisagreements()
+            + " redeemer budget(s) the legacy bytes/4 measure stayed within, though the chain"
+            + " accepted the scripts";
+    monitoredDivergences.merge(MonitoredRule.PLUTUS_TEXT_MEMORY, 1L, Long::sum);
+    monitoredDetails
+        .computeIfAbsent(MonitoredRule.PLUTUS_TEXT_MEMORY, ignored -> new ArrayList<>())
+        .add(detail);
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "[ledger] ⚠ "
+            + MonitoredRule.PLUTUS_TEXT_MEMORY
+            + " divergence: "
+            + detail
+            + " (monitor-only; -D"
+            + MonitoredRule.PLUTUS_TEXT_MEMORY.property()
+            + "=true enforces)");
   }
 
   /**
