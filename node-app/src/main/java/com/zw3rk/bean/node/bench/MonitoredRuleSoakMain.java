@@ -263,6 +263,11 @@ public final class MonitoredRuleSoakMain {
       validator.setEnactedProtocolMajor(() -> major);
       validator.setTreasury(ledger::treasuryInEpoch);
       validator.setRewardAccounts(ledger);
+      // SOAK-WIRE (PLAN 4/6.7): the production targeted cert-state source
+      // (StatefulValidationWiring wires the same method). Without it the NDC-4 DELEG/POOL block
+      // rules read no state, report judged == 0 and a vacuous pass. Wiring it also lets the
+      // earlier cert-state rules judge, as they do on the node.
+      validator.setValidationCertStateSource(ledger::certStateForValidation);
       validator.setDRepDelegations(
           staker -> governance.delegationState().delegationOf(staker).isPresent());
       validator.setGovStateSource(governance::govState);

@@ -109,13 +109,14 @@ The fixtures' protocol parameters carry keys bean's ledger does not apply (`Para
 model, so a new key without a decision fails). Nothing is dropped silently:
 
 - **applied**: carried into `ProtocolParams` (a fixture whose reference-script tier or cap differs
-  from bean's fixed values is refused).
+  from bean's fixed values is refused). `min_stake_pool_cost` is applied since NDC-4
+  (`ProtocolParams.minPoolCost`, the bound of `StakePoolCostTooLowPOOL`), so an `$override` of it
+  runs.
 - **tolerated**: the shared preset's value runs and the report says so. `implementation.posture.
   parameters_not_applied` lists each key with its reason, the NDC item for the rule it would feed
-  (`min_stake_pool_cost` is the NDC-4 gap behind 00110 and 00111: bean has no `minPoolCost`), how many
-  fixtures carry it and which it affects (a pool registration below the preset's cost). The details
-  file adds `params_not_applied` and `params_not_applied_affecting` per fixture. Tolerating a value
-  is not a pass: 00110 and 00111 stay failures.
+  (none remains: the last one, `min_stake_pool_cost`, is applied), how many fixtures carry it and
+  which it affects. The details file adds `params_not_applied` and `params_not_applied_affecting`
+  per fixture. Tolerating a value is not a pass.
 - **refused**: an `$override` of a tolerated key, a nonzero `min_utxo_deposit_constant`, and any key
   without a decision make the fixture unsupported. It is reported as a non-pass named
   `bean:Unsupported` and pinned by the ratchet; it is never run with inputs bean does not apply.
