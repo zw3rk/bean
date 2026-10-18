@@ -69,11 +69,9 @@ final class PredicateMapping {
           Map.entry("MaxTxSize", "MaxTxSizeUTxO"),
           Map.entry("MissingScripts", "MissingScriptWitnessesUTXOW"),
           Map.entry("ExtraneousScripts", "ExtraneousScriptWitnessesUTXOW"),
-          // ConwayApplyTxErr.MalformedScripts is UTXOW Sum 16 = MalformedScriptWitnesses only
-          // (ConwayApplyTxErr.java:191-194; the codec decodes tag 16 into it and does not decode
-          // tag 17, HardForkApplyTxErrCodec.java:359-369). Upstream's MalformedReferenceScripts
-          // (Sum 17, fixtures 00151 and 00283) has NO bean variant yet: when NDC-2 adds one it must
-          // be a variant of its own, mapped separately, never a reuse of this entry.
+          // ConwayApplyTxErr.MalformedScripts is UTXOW Sum 16 = MalformedScriptWitnesses only;
+          // MalformedReferenceScripts is its own variant, UTXOW Sum 17 (fixtures 00151 and 00283).
+          // NDC-2 gave Sum 17 a variant of its own; never fold the two into one entry.
           Map.entry("MalformedScripts", "MalformedScriptWitnesses"),
           Map.entry("MissingMetadataHash", "MissingTxBodyMetadataHash"),
           Map.entry("MissingMetadata", "MissingTxMetadata"),
@@ -121,7 +119,9 @@ final class PredicateMapping {
           Map.entry("ValidationTagMismatch", "ValidationTagMismatch"),
           Map.entry("InvalidPrevGovActionId", "InvalidPrevGovActionId"),
           Map.entry("ProposalCantFollow", "ProposalCantFollow"),
-          Map.entry("InvalidGuardrailsScriptHash", "InvalidGuardrailsScriptHash"));
+          Map.entry("InvalidGuardrailsScriptHash", "InvalidGuardrailsScriptHash"),
+          // NDC-2: UTXOW Sum 17 (see MalformedScripts above for Sum 16)
+          Map.entry("MalformedReferenceScripts", "MalformedReferenceScripts"));
 
   /**
    * Structured variants with no vocabulary name. They are reported as {@code bean:<Variant>} and

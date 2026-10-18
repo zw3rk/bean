@@ -109,7 +109,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.BadTranslation,
         ConwayApplyTxErr.ValidationTagMismatch,
         ConwayApplyTxErr.ProposalCantFollow,
-        ConwayApplyTxErr.InvalidGuardrailsScriptHash {
+        ConwayApplyTxErr.InvalidGuardrailsScriptHash,
+        ConwayApplyTxErr.MalformedReferenceScripts {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -189,7 +190,9 @@ public sealed interface ConwayApplyTxErr
   }
 
   /**
-   * {@code MalformedScriptWitnesses} (UTXOW Sum 16) — script witnesses that fail to deserialize.
+   * {@code MalformedScriptWitnesses} (UTXOW Sum 16) — the witness-set scripts that fail to
+   * deserialize. This is the witness half only: the reference-script half is the separate {@link
+   * MalformedReferenceScripts} (Sum 17).
    */
   record MalformedScripts(List<byte[]> scriptHashes) implements ConwayApplyTxErr {
     public MalformedScripts {
@@ -1012,6 +1015,20 @@ public sealed interface ConwayApplyTxErr
     public InvalidGuardrailsScriptHash {
       provided = provided == null ? null : provided.clone();
       expected = expected == null ? null : expected.clone();
+    }
+  }
+
+  /**
+   * {@code MalformedReferenceScripts} (UTXOW Sum 17, {@code NonEmptySet ScriptHash}) — the
+   * reference scripts of the transaction's outputs and collateral-return output that fail to
+   * deserialize at the ledger's protocol version (NDC-2; cardano-ledger {@code a8202cd7f3} {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs:249-290}; tag {@code
+   * cardano-ledger-conway-1.22.1.0} {@code :253-277}; Conway {@code Sum 17} at {@code
+   * Conway/Rules/Utxow.hs:255}, pin).
+   */
+  record MalformedReferenceScripts(List<byte[]> scriptHashes) implements ConwayApplyTxErr {
+    public MalformedReferenceScripts {
+      scriptHashes = copyHashes(scriptHashes);
     }
   }
 

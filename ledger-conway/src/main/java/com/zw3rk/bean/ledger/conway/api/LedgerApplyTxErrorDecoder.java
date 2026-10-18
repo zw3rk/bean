@@ -108,6 +108,18 @@ public final class LedgerApplyTxErrorDecoder {
     }
   }
 
+  /** UTXOW Sum 17, {@code MalformedReferenceScripts}: output / collateral-return scriptRefs. */
+  public record MalformedReferenceScripts(List<byte[]> scriptHashes) implements Failure {
+    public MalformedReferenceScripts {
+      scriptHashes = copyBytes(scriptHashes);
+    }
+
+    @Override
+    public List<byte[]> scriptHashes() {
+      return copyBytes(scriptHashes);
+    }
+  }
+
   public record MissingMetadataHash(byte[] auxDataHash) implements Failure {
     public MissingMetadataHash {
       auxDataHash = copy(auxDataHash);
@@ -740,6 +752,8 @@ public final class LedgerApplyTxErrorDecoder {
       case ConwayApplyTxErr.FailingNativeScripts f -> new FailingNativeScripts(f.scriptHashes());
       case ConwayApplyTxErr.ExtraneousScripts f -> new ExtraneousScripts(f.scriptHashes());
       case ConwayApplyTxErr.MalformedScripts f -> new MalformedScripts(f.scriptHashes());
+      case ConwayApplyTxErr.MalformedReferenceScripts f ->
+          new MalformedReferenceScripts(f.scriptHashes());
       case ConwayApplyTxErr.MissingMetadataHash f -> new MissingMetadataHash(f.auxDataHash());
       case ConwayApplyTxErr.MissingMetadata f -> new MissingMetadata(f.auxDataHash());
       case ConwayApplyTxErr.MissingSignatories f -> new MissingSignatories(f.keyHashes());

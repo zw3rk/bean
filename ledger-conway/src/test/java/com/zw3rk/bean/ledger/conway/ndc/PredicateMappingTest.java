@@ -368,9 +368,10 @@ final class PredicateMappingTest {
     assertFalse(PredicateMapping.VARIANTS.containsKey("BadTranslation"));
     assertFalse(PredicateMapping.VARIANTS.containsKey("BootstrapAddrAttrsTooBig"));
     // MalformedScripts is UTXOW Sum 16 (witnesses) only; the reference-script predicate (Sum 17,
-    // 00151 and 00283) must get a variant of its own, never reuse this entry.
+    // 00151 and 00283) is the variant of its own that NDC-2 added, never a reuse of this entry.
     assertEquals("MalformedScriptWitnesses", PredicateMapping.VARIANTS.get("MalformedScripts"));
-    assertFalse(PredicateMapping.VARIANTS.containsValue("MalformedReferenceScripts"));
+    assertEquals(
+        "MalformedReferenceScripts", PredicateMapping.VARIANTS.get("MalformedReferenceScripts"));
   }
 
   // ---- matches(): the only place that decides "pass" -----------------------------------------

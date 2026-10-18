@@ -358,7 +358,12 @@ public final class HardForkApplyTxErrCodec {
         return Optional.of(new ConwayApplyTxErr.InvalidWitnesses(readPlainList(r)));
       }
       if (utxowLen == 2
-          && (utxowTag == 2 || utxowTag == 3 || utxowTag == 4 || utxowTag == 9 || utxowTag == 16)) {
+          && (utxowTag == 2
+              || utxowTag == 3
+              || utxowTag == 4
+              || utxowTag == 9
+              || utxowTag == 16
+              || utxowTag == 17)) {
         List<byte[]> hashes = readHashSet(r); // NonEmptySet KeyHash/ScriptHash
         return Optional.of(
             switch ((int) utxowTag) {
@@ -366,7 +371,9 @@ public final class HardForkApplyTxErrCodec {
               case 3 -> new ConwayApplyTxErr.MissingScripts(hashes);
               case 4 -> new ConwayApplyTxErr.FailingNativeScripts(hashes);
               case 9 -> new ConwayApplyTxErr.ExtraneousScripts(hashes);
-              default -> new ConwayApplyTxErr.MalformedScripts(hashes); // 16
+              case 16 -> new ConwayApplyTxErr.MalformedScripts(hashes);
+              // NDC-2: MalformedReferenceScripts (UTXOW Sum 17)
+              default -> new ConwayApplyTxErr.MalformedReferenceScripts(hashes); // 17
             });
       }
       if (utxowLen == 2 && (utxowTag == 5 || utxowTag == 6)) { // single TxAuxDataHash
@@ -1055,6 +1062,9 @@ public final class HardForkApplyTxErrCodec {
           encodeUtxowHashSet(w, 4, fns.scriptHashes());
       case ConwayApplyTxErr.ExtraneousScripts es -> encodeUtxowHashSet(w, 9, es.scriptHashes());
       case ConwayApplyTxErr.MalformedScripts mws -> encodeUtxowHashSet(w, 16, mws.scriptHashes());
+      // NDC-2: UTXOW Sum 17, MalformedReferenceScripts (NonEmptySet ScriptHash)
+      case ConwayApplyTxErr.MalformedReferenceScripts mrs ->
+          encodeUtxowHashSet(w, 17, mrs.scriptHashes());
       case ConwayApplyTxErr.MissingMetadataHash mmh ->
           encodeUtxowSingleHash(w, 5, mmh.auxDataHash());
       case ConwayApplyTxErr.MissingMetadata mm -> encodeUtxowSingleHash(w, 6, mm.auxDataHash());
@@ -2197,7 +2207,12 @@ public final class HardForkApplyTxErrCodec {
       return Optional.of(new ConwayApplyTxErr.InvalidWitnesses(readPlainList(r)));
     }
     if (utxowLen == 2
-        && (utxowTag == 2 || utxowTag == 3 || utxowTag == 4 || utxowTag == 9 || utxowTag == 16)) {
+        && (utxowTag == 2
+            || utxowTag == 3
+            || utxowTag == 4
+            || utxowTag == 9
+            || utxowTag == 16
+            || utxowTag == 17)) {
       List<byte[]> hashes = readHashSet(r);
       return Optional.of(
           switch ((int) utxowTag) {
@@ -2205,7 +2220,9 @@ public final class HardForkApplyTxErrCodec {
             case 3 -> new ConwayApplyTxErr.MissingScripts(hashes);
             case 4 -> new ConwayApplyTxErr.FailingNativeScripts(hashes);
             case 9 -> new ConwayApplyTxErr.ExtraneousScripts(hashes);
-            default -> new ConwayApplyTxErr.MalformedScripts(hashes);
+            case 16 -> new ConwayApplyTxErr.MalformedScripts(hashes);
+            // NDC-2: MalformedReferenceScripts (UTXOW Sum 17)
+            default -> new ConwayApplyTxErr.MalformedReferenceScripts(hashes);
           });
     }
     if (utxowLen == 2 && (utxowTag == 5 || utxowTag == 6)) {
