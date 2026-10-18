@@ -21,8 +21,11 @@ import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import java.lang.foreign.MemorySegment;
+import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -30,6 +33,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * The Conway certificate state — the delegation/pool/deposit/DRep state folded from the chain
@@ -140,14 +145,30 @@ public record CertState(
 
   /** Defensive immutable copies (rejects null values, per {@link Map#copyOf}). */
   public CertState {
-    stakeDeposits = Map.copyOf(stakeDeposits);
-    delegations = Map.copyOf(delegations);
-    poolDeposits = Map.copyOf(poolDeposits);
-    drepDeposits = Map.copyOf(drepDeposits);
-    voteDelegations = Map.copyOf(voteDelegations);
-    poolVrfKeyHashes = Map.copyOf(poolVrfKeyHashes);
-    poolFutureVrfKeyHashes = Map.copyOf(poolFutureVrfKeyHashes);
+    stakeDeposits = frozen(stakeDeposits);
+    delegations = frozen(delegations);
+    poolDeposits = frozen(poolDeposits);
+    drepDeposits = frozen(drepDeposits);
+    voteDelegations = frozen(voteDelegations);
+    poolVrfKeyHashes = frozen(poolVrfKeyHashes);
+    poolFutureVrfKeyHashes = frozen(poolFutureVrfKeyHashes);
     committee = java.util.Objects.requireNonNull(committee, "committee");
+  }
+
+  /**
+   * The immutable copy the record promises, except for the live views of an {@link Accumulator},
+   * which are kept as they are: their whole point is to not be copied.
+   */
+  private static <K, V> Map<K, V> frozen(Map<K, V> map) {
+    return map instanceof LiveMap ? map : Map.copyOf(map);
+  }
+
+  /**
+   * Whether this state is the live view of an {@link Accumulator}: its maps change when the
+   * accumulator is applied to, so it is a value only while nobody applies to it.
+   */
+  public boolean isLive() {
+    return stakeDeposits instanceof LiveMap;
   }
 
   /**
@@ -315,9 +336,11 @@ public record CertState(
    * targeted parent snapshot before it judges a candidate, and since the DELEG membership rules
    * that happens on every admission of a delegation. Per-certificate copying made that fold cost
    * {@code O(held x |snapshot|)} per admission, which a delegation burst turns into {@code
-   * O(held^3)}; measured as ~80x on {@code MempoolRevalidationBench.admitBurst} (1000 delegations,
-   * the second number in that bench's Javadoc). One builder per pass bounds the copying at {@code
-   * O(held + |snapshot|)}; the measured post-fix cost is recorded in that Javadoc once taken.
+   * O(held^3)}; measured on {@code MempoolRevalidationBench.admitBurst} (1000 delegations, same
+   * host, back to back) as 12,724 ms/op before and 389 ms/op with the batch (the pay-shape burst is
+   * 70 ms/op). One builder per pass bounds the copying at {@code O(held + |snapshot|)}. It does not
+   * help a pass that folds one transaction at a time and reads between them; that is {@link
+   * Accumulator}.
    */
   public CertState applyAllCertificates(
       Iterable<Certificates> batch, long keyDeposit, long poolDeposit, long drepDeposit) {
@@ -337,6 +360,107 @@ public record CertState(
   /** Fold one certificate. Package-visible for unit testing the per-cert effect. */
   CertState applyCert(Cert c, long keyDeposit, long poolDeposit, long drepDeposit) {
     return new Builder(this).applyCert(c, keyDeposit, poolDeposit, drepDeposit).build();
+  }
+
+  /**
+   * A certificate state that is folded in place: the mutable form of a pass that applies one
+   * transaction's certificates after another and reads the result in between (NDC-4, PLAN 6.16).
+   *
+   * <p>{@link #applyCertificates} and {@link #applyAllCertificates} return a new value, so a pass
+   * that folds N transactions into a state of N entries copies N maps of N entries: {@code O(N^2)}
+   * per pass, which a profile of {@code MempoolRevalidationBench.incrementalRevalidate} with {@code
+   * shape = delegate} puts at nearly all of its runnable time ({@code HashMap.putMapEntries} and
+   * {@code Map.copyOf} under {@code Mempool.applyDelta} and {@code
+   * LedgerValidator.replayCertificateEffects}). An accumulator copies each map once, on its first
+   * write, and then writes in place: that benchmark at 4000 held delegations went from 1,223 to
+   * 10.3 ms per pass (a payment-only pool: 6.7 ms), same host, back to back (the table is in {@code
+   * MempoolRevalidationBench}'s Javadoc).
+   *
+   * <p>{@link #state()} is a LIVE view: it is the same object after every {@link #apply}, and reads
+   * whatever has been applied so far. Use it for what the pass reads while it runs, never as a
+   * value to keep: a fold FROM it ({@code state().applyCertificates(..)}) copies and is safe, but a
+   * reference held across an {@link #apply} sees the later effects. Not thread-safe: one pass, one
+   * thread, under the lock that owns the pass.
+   */
+  public static final class Accumulator {
+    private final Builder builder;
+    private CertState live;
+
+    /** Start from {@code base}, which is not modified. */
+    public Accumulator(CertState base) {
+      this.builder = new Builder(base, true);
+      this.live = builder.live();
+    }
+
+    /**
+     * The live view of everything applied so far. The maps follow the builder; the committee is an
+     * immutable value that a tag-14/15 certificate replaces, so a view made before such a
+     * certificate is replaced by a fresh one (cheap: seven thin wrappers). Re-read after {@link
+     * #apply}.
+     */
+    public CertState state() {
+      if (live.committee() != builder.committee) {
+        live = builder.live();
+      }
+      return live;
+    }
+
+    /** Fold one transaction's certificates, in order, into this state. */
+    public void apply(Certificates certs, long keyDeposit, long poolDeposit, long drepDeposit) {
+      builder.applyCertificates(certs, keyDeposit, poolDeposit, drepDeposit);
+    }
+  }
+
+  /**
+   * A read-only view of the map a {@link Builder} currently holds. Reads go straight to it (no
+   * allocation); the bulk views are the JDK's unmodifiable wrappers.
+   */
+  private static final class LiveMap<K, V> extends AbstractMap<K, V> {
+    private final Supplier<Map<K, V>> source;
+
+    LiveMap(Supplier<Map<K, V>> source) {
+      this.source = source;
+    }
+
+    @Override
+    public V get(Object key) {
+      return source.get().get(key);
+    }
+
+    @Override
+    public boolean containsKey(Object key) {
+      return source.get().containsKey(key);
+    }
+
+    @Override
+    public boolean containsValue(Object value) {
+      return source.get().containsValue(value);
+    }
+
+    @Override
+    public int size() {
+      return source.get().size();
+    }
+
+    @Override
+    public boolean isEmpty() {
+      return source.get().isEmpty();
+    }
+
+    @Override
+    public Set<Entry<K, V>> entrySet() {
+      return Collections.unmodifiableMap(source.get()).entrySet();
+    }
+
+    @Override
+    public Set<K> keySet() {
+      return Collections.unmodifiableMap(source.get()).keySet();
+    }
+
+    @Override
+    public Collection<V> values() {
+      return Collections.unmodifiableMap(source.get()).values();
+    }
   }
 
   /**
@@ -370,6 +494,15 @@ public record CertState(
     private final CertState base;
 
     Builder(CertState base) {
+      this(base, false);
+    }
+
+    /**
+     * {@code detach}: copy every map now, so a later write to a live {@code base} (an accumulator
+     * still being applied to) cannot show through. An accumulator needs that; a one-shot fold that
+     * finishes before the base is next written does not.
+     */
+    Builder(CertState base, boolean detach) {
       this.base = base;
       stakeDeposits = base.stakeDeposits;
       delegations = base.delegations;
@@ -379,6 +512,31 @@ public record CertState(
       poolVrfKeyHashes = base.poolVrfKeyHashes;
       poolFutureVrfKeyHashes = base.poolFutureVrfKeyHashes;
       committee = base.committee;
+      if (detach && base.isLive()) {
+        stake();
+        delegations();
+        pools();
+        dreps();
+        votes();
+        vrf();
+        futureVrf();
+      }
+    }
+
+    /**
+     * A {@link CertState} whose maps read this builder's CURRENT maps: the copy-on-first-write
+     * swaps a map in place, so each view follows the field, not the map it held when it was made.
+     */
+    CertState live() {
+      return new CertState(
+          new LiveMap<>(() -> stakeDeposits),
+          new LiveMap<>(() -> delegations),
+          new LiveMap<>(() -> poolDeposits),
+          new LiveMap<>(() -> drepDeposits),
+          new LiveMap<>(() -> voteDelegations),
+          new LiveMap<>(() -> poolVrfKeyHashes),
+          new LiveMap<>(() -> poolFutureVrfKeyHashes),
+          committee);
     }
 
     /** The folded state; the base itself when no certificate wrote to any map. */

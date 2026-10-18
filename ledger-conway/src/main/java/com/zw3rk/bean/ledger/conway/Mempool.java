@@ -608,8 +608,19 @@ public final class Mempool {
 
   private boolean certStateRequired;
 
-  /** Parent certificate snapshot plus earlier accepted transactions in the current pass. */
+  /**
+   * Parent certificate snapshot plus earlier accepted transactions in the current pass. This is the
+   * LIVE view of {@link #certAccumulatorPass}: it reads what the pass has folded so far and is not
+   * a value to keep across {@link #applyDelta}.
+   */
   private CertState certStatePass;
+
+  /**
+   * NDC-4 (PLAN 6.16): the pass's certificate state, folded in place. Set with {@link
+   * #certStatePass} and cleared with it. A new immutable state per kept transaction copied every
+   * map each time, which made an incremental revalidation of N held delegations O(N^2).
+   */
+  private CertState.Accumulator certAccumulatorPass;
 
   /**
    * The DRep registrations the currently-open pass judges against (the tip plus what the pass
@@ -2691,8 +2702,11 @@ public final class Mempool {
       tipCertState = certStateSource.snapshot(credentials, poolIds);
     }
     certStatePass = needsCertState ? tipCertState : null;
+    certAccumulatorPass = null;
     if (certStatePass != null) {
-      certStatePass = applyReplayCertificates(certStatePass, replay);
+      certAccumulatorPass = new CertState.Accumulator(certStatePass);
+      applyReplayCertificates(certAccumulatorPass, replay);
+      certStatePass = certAccumulatorPass.state();
     }
     drepPass =
         needsDReps && tipCertState != null ? new CertState.DRepRegistrations(tipCertState) : null;
@@ -2743,6 +2757,7 @@ public final class Mempool {
   private void endAccountsPass() {
     accountsPass = null;
     certStatePass = null;
+    certAccumulatorPass = null;
     govStatePass = null;
     hardForkBasePass = null;
     enactedGovViewPass = null;
@@ -2854,28 +2869,38 @@ public final class Mempool {
   }
 
   /**
-   * Fold the certificates of every level of the already-held {@code replay} into the pass's parent
-   * snapshot, in arrival order, as one batch: {@link CertState#applyAllCertificates} copies each
-   * map once for the whole set where a per-transaction fold copied the growing maps once per level.
-   * That fold runs on every admission of a stateful transaction, which since the NDC-4 DELEG rules
-   * includes every delegation, so its cost is the admission burst's (PLAN 6.16; the number is in
-   * {@code MempoolRevalidationBench}'s Javadoc). Levels without certificates contribute nothing and
-   * are skipped.
+   * Fold the certificates of every level of the already-held {@code replay} into the pass's
+   * accumulator, in arrival order. That fold runs on every admission of a stateful transaction,
+   * which since the NDC-4 DELEG rules includes every delegation, so its cost is the admission
+   * burst's (PLAN 6.16; the numbers are in {@code MempoolRevalidationBench}'s Javadoc). The
+   * accumulator copies each map once for the whole set, where a per-level fold copied the growing
+   * maps once per level. Levels without certificates contribute nothing.
    */
-  private CertState applyReplayCertificates(CertState state, Collection<Tx> replay) {
-    if (pparams == null || replay.isEmpty()) {
-      return state;
+  private void applyReplayCertificates(CertState.Accumulator accumulator, Collection<Tx> replay) {
+    if (pparams == null) {
+      return;
     }
-    List<Certificates> batch = new ArrayList<>();
     for (Tx tx : replay) {
       for (TxLevelProjection.TxLevel level : tx.levels()) {
         Certificates certs = level.conway().certificates();
         if (!certs.isEmpty()) {
-          batch.add(certs);
+          accumulator.apply(certs, pparams.keyDeposit(), pparams.poolDeposit(), 0L);
         }
       }
     }
-    return state.applyAllCertificates(batch, pparams.keyDeposit(), pparams.poolDeposit(), 0L);
+  }
+
+  /**
+   * A kept transaction's certificates, folded in place into the pass's accumulator (no copy: this
+   * runs once per held transaction on every incremental revalidation).
+   */
+  private void foldIntoCertStatePass(Transaction tx) {
+    if (certAccumulatorPass == null || pparams == null || tx.certificates().isEmpty()) {
+      return;
+    }
+    certAccumulatorPass.apply(tx.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
+    // A committee certificate (tag 14/15) replaces the immutable committee value; the maps are live.
+    certStatePass = certAccumulatorPass.state();
   }
 
   /**
@@ -5138,9 +5163,7 @@ public final class Mempool {
     if (drepPass != null) {
       drepPass.applyValidated(tx); // the same "this tx stays" decision, for the DRep set
     }
-    if (certStatePass != null) {
-      certStatePass = applyCertificates(certStatePass, tx);
-    }
+    foldIntoCertStatePass(tx);
     if (validator != null) {
       if (certStatePass != null) {
         validator.replayCertificateEffects(tx); // includes the DRep-delegation overlay
@@ -7041,9 +7064,7 @@ public final class Mempool {
       if (drepPass != null) {
         drepPass.applyValidated(levelTx);
       }
-      if (certStatePass != null) {
-        certStatePass = applyCertificates(certStatePass, levelTx);
-      }
+      foldIntoCertStatePass(levelTx);
       if (validator != null) {
         if (certStatePass != null) {
           validator.replayCertificateEffects(levelTx);

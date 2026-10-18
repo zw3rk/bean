@@ -113,6 +113,59 @@ import org.openjdk.jmh.annotations.Warmup;
  *
  * The cause is the per-admission fold of the whole held set into the pass's parent snapshot, one
  * copy of the growing maps per level: O(held x |snapshot|) per admission, O(held^3) per burst.
+ *
+ * <p><b>Post-fix (NDC-C3, 2026-10-18; aarch64-darwin-4, an otherwise idle M1, JDK 25.0.3, {@code -f
+ * 1 -wi 2 -i 3 -w 1 -r 1}, ms/op, +- is the 99.9% half-width of 3 iterations).</b> All three
+ * columns ran on that one host, back to back, so unlike the laptop figures above they are
+ * comparable with each other. {@code before} is {@code 7011a4cdd} (the DELEG rules, a per-level
+ * fold of the held set), {@code batch} is {@code 35ecbcfb8} (that fold in one {@code
+ * CertState.applyAllCertificates}), {@code accum} is the tree with {@code CertState.Accumulator}
+ * (every kept transaction folded in place):
+ *
+ * <pre>
+ *   benchmark              held  shape     before          batch            accum
+ *   admitBurst             1000  pay       70.6  +- 3.7    70.3  +- 0.8     70.4  +- 3.9
+ *   admitBurst             4000  pay       286.8 +- 17.0   285.4 +- 25.8    285.0 +- 20.1
+ *   admitBurst             1000  delegate  12,724 +- 172   388.6 +- 204.8   371.2 +- 151.2
+ *   admitBurst             4000  delegate  not run*        4,769 +- 1,225   4,604 +- 265
+ *   fullRevalidate         1000  delegate  175.6 +- 11.3   175.7 +- 23.5    135.7 +- 7.4
+ *   fullRevalidate         4000  delegate  not run*        1,121 +- 858     552.5 +- 92.4
+ *   incrementalRevalidate  1000  delegate  73.2  +- 7.8    71.3  +- 12.6    2.13  +- 0.07
+ *   incrementalRevalidate  4000  delegate  not run*        1,223 +- 90      10.3  +- 0.31
+ *   fullRevalidate         1000  pay       73.3  +- 9.7    73.6  +- 11.6    73.4  +- 6.7
+ *   fullRevalidate         4000  pay       298.0 +- 31.4   297.1 +- 65.6    297.5 +- 10.6
+ *   incrementalRevalidate  1000  pay       1.34  +- 0.05   1.50  +- 0.06    1.35  +- 0.09
+ *   incrementalRevalidate  4000  pay       6.56  +- 0.31   6.70  +- 0.49    6.69  +- 1.81
+ * </pre>
+ *
+ * *Not run: the 4000-delegation fixture admission on the {@code before} tree is O(held^3) (1000
+ * already takes 12.7 s per burst). The pay rows are the control: no change beyond noise.
+ *
+ * <p>What each step did. The batch fold fixed the admission burst (1000: 12.7 s to 0.39 s) and
+ * nothing else: the per-kept-transaction folds ({@code Mempool.applyDelta}, {@code
+ * LedgerValidator.replayCertificateEffects}) still copied the growing maps once per held
+ * delegation, so an incremental revalidation, the path the live loop takes on every adopted block,
+ * cost 1.2 s at 4000 (pay: 6.7 ms). A {@code -prof stack} run of that benchmark put essentially all
+ * runnable samples in {@code HashMap.putMapEntries} and {@code Map.copyOf} under those two call
+ * sites. {@code CertState.Accumulator} folds in place: incremental 4000 went 1,223 to 10.3 ms (1.5x
+ * pay), full 4000 1,121 to 553 ms (1.9x pay).
+ *
+ * <p>What is left, and why it stays. {@code admitBurst} with 4000 held delegations is 4.6 s, i.e.
+ * 1.15 ms per admission (0.37 ms at 1000, 0.07 ms for a payment): every admission of a stateful
+ * transaction opens a pass that unions the held set's credentials and pool ids, asks the source for
+ * them and replays the held set's certificates. A profile of that benchmark is flat across those
+ * steps ({@code HexFormat} of pool ids, the credential and pool unions, the snapshot map, the
+ * per-admission accumulator), each a few percent, with nothing that one change would remove. Taking
+ * it down means keeping the replayed pass state across admissions, keyed on the held set, which is
+ * a different design with its own staleness risk; at about a millisecond per delegation admitted
+ * into a full 24 MiB mempool it is not needed, and it is recorded as backlog.
+ *
+ * <p>The forge's re-check of the packed subset ({@code ForgeRetention}) still folds each kept
+ * transaction into an immutable state ({@code currentCertState}). It is not in this bench, so
+ * {@code CertStateFoldBench} prices it: for a block of 450 delegations (a full block is {@code
+ * maxBlockBodySize} / ~250 B) that fold is 12.6 ms once per forged block, against 0.035 ms for an
+ * accumulator; at 4000 it would be 1,594 ms, but a block cannot carry 4000. 12.6 ms against a 1 s
+ * slot does not matter, so it is left as it is.
  */
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.MILLISECONDS)

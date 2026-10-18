@@ -111,6 +111,14 @@ public final class LedgerValidator implements AdmissionRules {
   // pool-registration txs keep their conservation carve-out (no behaviour change, no false-reject),
   // so this is safe to ship before the CertState seed (B2.6) + the cardano-node cross-check land.
   private CertState certState;
+
+  /**
+   * NDC-4 (PLAN 6.16): the accumulator whose live view {@link #certState} is, once this validator
+   * has folded an accepted transaction's certificates. Null while {@link #certState} is what {@link
+   * #setCertState} was given. A fold per accepted transaction copied the whole state each time.
+   */
+  private CertState.Accumulator certAccumulator;
+
   private boolean certStateRequired;
 
   /** D-POP: this validator's own tag-19 PoP verifier; null => the process-wide installed one. */
@@ -1035,6 +1043,7 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void setCertState(CertState certState) {
     this.certState = certState;
+    this.certAccumulator = null; // a state given from outside is not ours to write into
   }
 
   /**
@@ -1427,7 +1436,20 @@ public final class LedgerValidator implements AdmissionRules {
 
   /** Fold one already-validated transaction into this pass's certificate overlay. */
   void replayCertificateEffects(Transaction tx) {
+    if (certState != null && certState.isLive() && !ownsCertState()) {
+      // The caller handed this validator the live state of its own accumulator
+      // (Mempool.beginAccountsPass) and folds every replayed transaction into it before calling
+      // here, so folding again would only repeat it on a copy. The DRep-delegation overlay is the
+      // validator's own and is still advanced.
+      recordDRepDelegationEffects(tx);
+      return;
+    }
     recordCertificateEffects(tx);
+  }
+
+  /** Whether {@link #certState} is the live view of this validator's own accumulator. */
+  private boolean ownsCertState() {
+    return certAccumulator != null && certAccumulator.state() == certState;
   }
 
   /** Fold one already-validated transaction into this pass's governance overlay. */
@@ -1696,7 +1718,15 @@ public final class LedgerValidator implements AdmissionRules {
    * re-registration, while a rejected transaction contributes no state.
    */
   private void recordCertificateEffects(Transaction tx) {
-    certState = certStateAfterCertificates(tx);
+    if (certState != null && pparams != null && !tx.certificates().isEmpty()) {
+      if (!ownsCertState()) {
+        // First accepted certificate of this state: copy it once, then fold in place. A live
+        // state given from outside is copied too, so this validator never writes into it.
+        certAccumulator = new CertState.Accumulator(certState);
+        certState = certAccumulator.state();
+      }
+      certAccumulator.apply(tx.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
+    }
     recordDRepDelegationEffects(tx);
   }
 

@@ -41,8 +41,8 @@ import org.junit.jupiter.api.Test;
  */
 final class CertStateBatchFoldTest {
 
-  private static final long KEY_DEPOSIT = 2_000_000L;
-  private static final long POOL_DEPOSIT = 500_000_000L;
+  static final long KEY_DEPOSIT = 2_000_000L;
+  static final long POOL_DEPOSIT = 500_000_000L;
   private static final HexFormat HEX = HexFormat.of();
 
   /**
@@ -118,7 +118,7 @@ final class CertStateBatchFoldTest {
    * public immutable folds and a test-local pair of VRF maps. It deliberately shares no code with
    * {@code CertState.Builder}.
    */
-  private static CertState reference(CertState base, List<Certificates> batch) {
+  static CertState reference(CertState base, List<Certificates> batch) {
     CertState s = base;
     Map<String, String> vrf = new java.util.HashMap<>(base.poolVrfKeyHashes());
     Map<String, String> future = new java.util.HashMap<>(base.poolFutureVrfKeyHashes());
@@ -256,9 +256,9 @@ final class CertStateBatchFoldTest {
   private static final Credential[] STAKES = {cred(0xA1), cred(0xA2), cred(0xA3), cred(0xA4)};
   private static final Credential[] DREPS = {cred(0xB1), cred(0xB2)};
   private static final byte[][] POOLS = {bytes(28, 0xC1), bytes(28, 0xC2), bytes(28, 0xC3)};
-  private static final byte[][] VRFS = {bytes(32, 0xD1), bytes(32, 0xD2)};
+  static final byte[][] VRFS = {bytes(32, 0xD1), bytes(32, 0xD2)};
 
-  private static CertState randomBase(Random random) {
+  static CertState randomBase(Random random) {
     CertState state = CertState.EMPTY;
     for (Credential stake : STAKES) {
       if (random.nextBoolean()) {
@@ -290,7 +290,7 @@ final class CertStateBatchFoldTest {
     return state;
   }
 
-  private static Certificates randomCertificates(Random random) {
+  static Certificates randomCertificates(Random random) {
     int n = random.nextInt(4); // 0..3 certificates, so empty transactions are in the mix
     List<Cert> certs = new ArrayList<>();
     for (int i = 0; i < n; i++) {
@@ -337,19 +337,19 @@ final class CertStateBatchFoldTest {
     };
   }
 
-  private static Cert poolRegister(byte[] pool, byte[] vrf) {
+  static Cert poolRegister(byte[] pool, byte[] vrf) {
     return new Cert.PoolRegister(pool, vrf, null, 0, 0, 0.0, null, List.of(), List.of());
   }
 
-  private static Certificates certs(Cert... certs) {
+  static Certificates certs(Cert... certs) {
     return new Certificates(0, 0, false, 0, 0, List.of(certs));
   }
 
-  private static Credential cred(int fill) {
+  static Credential cred(int fill) {
     return Credential.keyHash(bytes(28, fill));
   }
 
-  private static byte[] bytes(int n, int fill) {
+  static byte[] bytes(int n, int fill) {
     byte[] out = new byte[n];
     Arrays.fill(out, (byte) fill);
     return out;

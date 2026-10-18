@@ -116,4 +116,32 @@ final class CertStateCommitteeFoldTest {
     assertSame(
         ConstitutionalCommitteeState.UNKNOWN, CertState.decode(withCommittee.encode()).committee());
   }
+
+  /**
+   * Integration of NDC-4 K (committee seam) with NDC-4 D (batch / accumulator fold): tags 14/15 must
+   * reach the committee through the batch fold and through a mempool pass's accumulator, exactly as
+   * through the per-certificate fold. The accumulator's maps are live; its committee is an
+   * immutable value, so {@code state()} must hand out a view carrying the replaced one.
+   */
+  @Test
+  void theBatchFoldAndTheAccumulatorFoldCommitteeCertsLikeTheSingleFold() {
+    Certificates auth =
+        new Certificates(
+            0, 0, false, 0L, 0L, List.of(new Cert.AuthHotCommittee(key(1), key(9))));
+    Certificates resign =
+        new Certificates(0, 0, false, 0L, 0L, List.of(new Cert.ResignColdCommittee(key(1))));
+    CertState single =
+        known().applyCertificates(auth, 0L, 0L, 0L).applyCertificates(resign, 0L, 0L, 0L);
+
+    CertState batch = known().applyAllCertificates(List.of(auth, resign), 0L, 0L, 0L);
+    assertEquals(single.committee(), batch.committee());
+
+    CertState.Accumulator acc = new CertState.Accumulator(known());
+    assertTrue(acc.state().committee().authorizedHot().isEmpty());
+    acc.apply(auth, 0L, 0L, 0L);
+    assertEquals(Set.of(key(9)), acc.state().committee().authorizedHot());
+    acc.apply(resign, 0L, 0L, 0L);
+    assertTrue(acc.state().committee().isResigned(key(1)));
+    assertEquals(single.committee(), acc.state().committee());
+  }
 }
