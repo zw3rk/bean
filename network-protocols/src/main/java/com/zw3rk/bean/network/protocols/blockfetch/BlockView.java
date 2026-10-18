@@ -90,6 +90,31 @@ public record BlockView(
   }
 
   /**
+   * Certificate and transaction facts for the upstream {@code blockMatchesHeader} check
+   * (ouroboros-consensus {@code 840e789b} {@code Shelley/Ledger/Block.hs:224-236}). Empty when this
+   * is not a Dijkstra body whose certificate slot and transaction list can be read. A segregated
+   * ranking block keeps the certificate in segment 4 and the transactions in segment 0.
+   */
+  public Optional<DijkstraNonSegregatedBody.LeiosEnvelope> leiosEnvelope() {
+    if (!isDijkstra()) {
+      return Optional.empty();
+    }
+    if (isNonSegregatedDijkstra()) {
+      return DijkstraNonSegregatedBody.leiosEnvelope(bodySegments.get(0));
+    }
+    if (bodySegments.size() < 6) {
+      return Optional.empty();
+    }
+    try {
+      boolean transactions = DijkstraNonSegregatedBody.nonEmptyArray(bodySegments.get(0));
+      boolean certificate = DijkstraNonSegregatedBody.certificatePresent(bodySegments.get(4));
+      return Optional.of(new DijkstraNonSegregatedBody.LeiosEnvelope(certificate, transactions));
+    } catch (RuntimeException malformed) {
+      return Optional.empty();
+    }
+  }
+
+  /**
    * A block whose Praos header and segwit body segments bean parses — Conway <em>or</em> Dijkstra.
    * Both carry the 10-field Praos header layout and the four Conway body segments (Dijkstra appends
    * two Leios {@code StrictMaybe} segments: the announced EB and its certificate). Eras bean does

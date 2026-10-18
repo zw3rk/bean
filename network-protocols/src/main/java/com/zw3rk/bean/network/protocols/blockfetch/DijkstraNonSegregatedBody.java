@@ -261,7 +261,9 @@ public final class DijkstraNonSegregatedBody {
     return serializeW36(FRAMING, transactions, leiosCertificate, perasCertificate);
   }
 
-  /** {@link #serializeW36(List, Optional, Optional)} with an explicit {@code transactions} framing. */
+  /**
+   * {@link #serializeW36(List, Optional, Optional)} with an explicit {@code transactions} framing.
+   */
   public static byte[] serializeW36(
       Framing framing,
       List<byte[]> transactions,
@@ -383,6 +385,63 @@ public final class DijkstraNonSegregatedBody {
       recordHeal("verify", committedHash);
     }
     return healed;
+  }
+
+  /**
+   * The two facts upstream checks beside the body hash. {@code blockMatchesHeader}
+   * (ouroboros-consensus {@code 840e789b} {@code Shelley/Ledger/Block.hs:224-236}) requires the
+   * header cert bit to equal the body's certificate, and {@code not (bodyContainsCert &&
+   * bodyContainsTxs)}. The body hash does not cover either claim. The comment there: "A CertRB
+   * carries a certificate instead of transactions, never both."
+   *
+   * @param certificate the body carries a Leios certificate
+   * @param transactions the body's transaction list is non-empty
+   */
+  public record LeiosEnvelope(boolean certificate, boolean transactions) {}
+
+  /**
+   * Certificate and transaction facts for a non-segregated body. Empty when {@code wireBody} is not
+   * a 3-field (w36) or 4-field (w35) body, or those fields do not parse. A certificate of CBOR nil
+   * or the legacy empty array is absent, matching {@code DijkstraBlock.strictMaybe}, so a peer that
+   * still emits {@code []} is not a CertRB.
+   */
+  public static Optional<LeiosEnvelope> leiosEnvelope(byte[] wireBody) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(wireBody));
+      long fields = r.readArrayHeader();
+      if (fields != BODY_FIELDS && fields != W36_BODY_FIELDS) {
+        return Optional.empty();
+      }
+      if (fields == BODY_FIELDS) {
+        readStrictMaybe(r);
+      }
+      boolean transactions = !readTransactions(r).isEmpty();
+      boolean certificate = certificatePresent(readStrictMaybe(r).orElse(null));
+      return Optional.of(new LeiosEnvelope(certificate, transactions));
+    } catch (RuntimeException malformed) {
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * Whether {@code item} is a present Leios certificate. Nil and the one-byte empty array are
+   * absent.
+   */
+  static boolean certificatePresent(byte[] item) {
+    return item != null && !(item.length == 1 && (item[0] == CBOR_NULL || item[0] == (byte) 0x80));
+  }
+
+  /** True when {@code cbor} is an array that contains at least one element. */
+  static boolean nonEmptyArray(byte[] cbor) {
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    long n = r.readArrayHeader();
+    if (n == 0) {
+      return false;
+    }
+    if (n > 0) {
+      return true;
+    }
+    return !r.tryReadBreak();
   }
 
   /**
