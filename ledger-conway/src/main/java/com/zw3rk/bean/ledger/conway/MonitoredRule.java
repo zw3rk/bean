@@ -112,7 +112,146 @@ public enum MonitoredRule {
    * block path unless {@code -Dcardano.bean.blockExUnits.blockEnforce=true} or {@code
    * cardano.bean.ratify.enact} is active (IF-BLOCKEXU-2, W4-S302-3).
    */
-  BLOCK_EX_UNITS("cardano.bean.blockExUnits.blockEnforce");
+  BLOCK_EX_UNITS("cardano.bean.blockExUnits.blockEnforce"),
+
+  /**
+   * NDC-2, {@code MalformedScriptWitnesses} (UTXOW Sum 16) and {@code MalformedReferenceScripts}
+   * (UTXOW Sum 17): {@code validateScriptsWellFormed} judges every witness script and every
+   * reference script of the outputs and the collateral return ({@code
+   * Babbage/Rules/Utxow.hs:249-290, 394} at cardano-ledger {@code a8202cd7f3}; tag {@code
+   * cardano-ledger-conway-1.22.1.0} {@code :253-277, 378}; Dijkstra {@code
+   * Dijkstra/Rules/Utxow.hs:301} and, per sub-transaction level, {@code SubUtxow.hs:262-263}). A
+   * Plutus script is valid iff {@code deserialiseScript} succeeds at the ledger's protocol version
+   * (plutus {@code 48e9bf08f4} {@code SerialisedScript.hs:244-275}); the Plutus Core
+   * language-version gate is phase 2 ({@code Eval.hs:311-316}), not well-formedness. UTXOW sits
+   * above the {@code is_valid} split, so the rule binds on both arms. Count-only on the block path:
+   * a wrongly malformed script would reject a block every stock node adopts. Admission enforces
+   * independently of this enum.
+   */
+  SCRIPT_WELL_FORMED("cardano.bean.scriptWellFormed.blockEnforce"),
+
+  /**
+   * NDC-4 DELEG, {@code StakeKeyNotRegisteredDELEG} (DELEG Sum 3) on a delegation certificate from
+   * an unregistered credential ({@code Conway/Rules/Deleg.hs:284-287} at cardano-ledger {@code
+   * a8202cd7f3} and tag {@code cardano-ledger-conway-1.22.1.0}; Dijkstra {@code
+   * Dijkstra/Rules/Deleg.hs:8-17} reuses the Conway transition). Certificates apply in order, so a
+   * registration earlier in the same transaction counts. Count-only on the block path.
+   */
+  DELEG_DELEGATOR_REGISTERED("cardano.bean.delegatorRegistered.blockEnforce"),
+
+  /**
+   * NDC-4 DELEG, {@code DelegateeStakePoolNotRegisteredDELEG} (DELEG Sum 6): the pool a stake
+   * delegation names must be registered ({@code Conway/Rules/Deleg.hs:218-222, 231-233}, called at
+   * {@code :283} for {@code ConwayDelegCert} and {@code :299} for {@code ConwayRegDelegCert};
+   * cardano-ledger {@code a8202cd7f3} and tag {@code cardano-ledger-conway-1.22.1.0}, same lines).
+   * A pool in retirement is still registered until POOLREAP. Count-only on the block path.
+   */
+  DELEG_DELEGATEE_POOL("cardano.bean.delegateePool.blockEnforce"),
+
+  /**
+   * NDC-4 DELEG, {@code DelegateeDRepNotRegisteredDELEG} (DELEG Sum 5): the DRep a vote delegation
+   * names must be registered, except {@code DRepAlwaysAbstain} and {@code DRepAlwaysNoConfidence},
+   * and not at all in the bootstrap phase, protocol major 9 ({@code Conway/Rules/Deleg.hs:223-229}
+   * at cardano-ledger {@code a8202cd7f3}; tag {@code Era.hs:175-176}, pin {@code Era.hs:257-258}).
+   * Count-only on the block path.
+   */
+  DELEG_DELEGATEE_DREP("cardano.bean.delegateeDRep.blockEnforce"),
+
+  /**
+   * NDC-4 POOL, {@code StakePoolCostTooLowPOOL} (POOL Sum 3): a pool registration's cost must be at
+   * least {@code ppMinPoolCost} ({@code Shelley/Rules/Pool.hs:252-261} at cardano-ledger {@code
+   * a8202cd7f3}; tag {@code :256-265}; Dijkstra {@code Dijkstra/Rules/Pool.hs:131-140}), checked
+   * after the network and metadata-hash tests and before the VRF test. Count-only on the block
+   * path.
+   */
+  POOL_MIN_COST("cardano.bean.poolMinCost.blockEnforce"),
+
+  /**
+   * NDC-4 POOL, {@code StakePoolNotRegisteredOnKeyPOOL} (POOL Sum 0): a {@code PoolRetire} must
+   * name a registered pool ({@code Shelley/Rules/Pool.hs:308} at cardano-ledger {@code a8202cd7f3};
+   * tag {@code :312}; Dijkstra {@code Dijkstra/Rules/Pool.hs:191}), checked before the
+   * retirement-epoch bound. Count-only on the block path.
+   */
+  POOL_RETIRE_REGISTERED("cardano.bean.poolRetireRegistered.blockEnforce"),
+
+  /**
+   * NDC-4 committee, GOVCERT {@code ConwayCommitteeHasPreviouslyResigned} (Sum 3) and {@code
+   * ConwayCommitteeIsUnknown} (Sum 5) on {@code AuthCommitteeHotKey} / {@code
+   * ResignCommitteeColdKey} certificates ({@code Conway/Rules/GovCert.hs:188-207} at cardano-ledger
+   * {@code a8202cd7f3}; tag {@code :191-210}; Dijkstra {@code Dijkstra/Rules/GovCert.hs:116} reuses
+   * the Conway transition). The resignation test comes first; a cold credential is known iff it is
+   * in the enacted committee or in {@code added} of a tabled {@code UpdateCommittee} proposal from
+   * before this transaction. Count-only on the block path.
+   */
+  COMMITTEE_CERTS("cardano.bean.committeeCerts.blockEnforce"),
+
+  /**
+   * NDC-4 committee, the committee-voter half of GOV {@code VotersDoNotExist} (GOV Sum 14: a hot
+   * credential not authorised after this transaction's own certificates, {@code
+   * Conway/Rules/Gov.hs:474, 593-604} at cardano-ledger {@code a8202cd7f3}; tag {@code :485,
+   * 605-616}) and GOV {@code UnelectedCommitteeVoters} (Sum 18, from protocol major 11 by {@code
+   * hardforkConwayDisallowUnelectedCommitteeFromVoting}: {@code Gov.hs:652-664}, {@code
+   * Era.hs:262-263}; tag {@code Gov.hs:489-492}); Dijkstra {@code Dijkstra/Rules/Gov.hs:220} reuses
+   * the Conway transition. The DRep and pool voters belong to {@link #GOV_VOTERS_EXIST}. Count-only
+   * on the block path.
+   */
+  COMMITTEE_VOTERS("cardano.bean.committeeVoters.blockEnforce"),
+
+  /**
+   * NDC-3 GOV, {@code VotingOnExpiredGovAction}: {@code checkVotesAreNotForExpiredActions} refuses
+   * a vote on an action whose {@code gasExpiresAfter} is before the current epoch ({@code
+   * Conway/Rules/Gov.hs:356-362, 607} at cardano-ledger {@code a8202cd7f3}; tag {@code :367-373,
+   * 619}). Run on the known votes, after {@code VotersDoNotExist} and {@code GovActionsDoNotExist}.
+   * Dijkstra reuses the Conway transition ({@code Dijkstra/Rules/Gov.hs:220}). Count-only on the
+   * block path.
+   */
+  GOV_VOTE_EXPIRY("cardano.bean.govVoteExpiry.blockEnforce"),
+
+  /**
+   * NDC-3 GOV, {@code InvalidPrevGovActionId}: a proposal's parent must be the root of its own
+   * purpose or an action of the same purpose already in the proposal graph, an earlier proposal of
+   * the same transaction included ({@code Governance/Proposals.hs:297-333} byte-identical at both
+   * revisions, raised at {@code Conway/Rules/Gov.hs:564-566} at cardano-ledger {@code a8202cd7f3};
+   * tag {@code :576-578}). Count-only on the block path.
+   */
+  GOV_PREV_ACTION("cardano.bean.govPrevAction.blockEnforce"),
+
+  /**
+   * NDC-3 GOV, the DRep and stake-pool half of {@code VotersDoNotExist} (GOV Sum 14): a voter that
+   * is not registered after CERTS ({@code Conway/Rules/Gov.hs:473, 593-604} at cardano-ledger
+   * {@code a8202cd7f3}; tag {@code :484, 605-616}). The committee voters belong to {@link
+   * #COMMITTEE_VOTERS}. Count-only on the block path.
+   */
+  GOV_VOTERS_EXIST("cardano.bean.govVotersExist.blockEnforce"),
+
+  /**
+   * NDC-3 GOV, {@code TreasuryWithdrawalReturnAccountsDoNotExist} (GOV Sum 17): outside the
+   * bootstrap phase every treasury-withdrawal account must be registered after CERTS ({@code
+   * Conway/Rules/Gov.hs:504-519} at cardano-ledger {@code a8202cd7f3}; tag {@code :515-530}; the
+   * failure is a {@code NonEmpty AccountAddress}). Dijkstra reuses the Conway transition.
+   * Count-only on the block path.
+   */
+  GOV_TREASURY_ACCOUNTS("cardano.bean.govTreasuryAccounts.blockEnforce"),
+
+  /**
+   * NDC-3 GOV, {@code InvalidGuardrailsScriptHash}: the guardrails script hash a {@code
+   * ParameterChange} or {@code TreasuryWithdrawals} proposal carries must equal the constitution's
+   * ({@code checkGuardrailsScriptHash}, {@code Conway/Rules/Gov.hs:420-426, 539-547, 557-558} at
+   * cardano-ledger {@code a8202cd7f3}; tag {@code :431-437, 550-558, 569-570}). Presence
+   * differences fail too. Count-only on the block path.
+   */
+  GOV_GUARDRAILS("cardano.bean.govGuardrails.blockEnforce"),
+
+  /**
+   * NDC-1, plutus text-argument memory per builtin semantics variant: {@code appendString}, {@code
+   * equalsString} and {@code encodeUtf8} size a {@code Text} argument by character count under
+   * variants A, B and C and by UTF-8 bytes {@code quot} 4 under D and E (plutus {@code 48e9bf08f4}
+   * {@code ExMemoryUsage.hs:325-340}, {@code Default/Builtins.hs:1502-1582}; master {@code
+   * c3077e3665} identical). The harmful direction is a variant measure that rejects a chain-valid
+   * transaction; the benign one refuses an {@code is_valid = false} transaction the older measure
+   * accepted. Count-only on the block path.
+   */
+  PLUTUS_TEXT_MEMORY("cardano.bean.plutusTextMemory.blockEnforce");
 
   /**
    * WS65 (2026-10-01, owner decision): the rules flipped to enforcing-by-default on the block path.

@@ -953,7 +953,35 @@ public final class LedgerValidator implements AdmissionRules {
      */
     STAKE_NONZERO_BALANCE,
     /** GOV {@code VotersDoNotExist}: a vote by a DRep that is not registered. */
-    VOTER_NOT_REGISTERED;
+    VOTER_NOT_REGISTERED,
+    /**
+     * DELEG {@code DelegateeStakePoolNotRegisteredDELEG} (Sum 6): a stake delegation to a pool that
+     * is not registered ({@code Conway/Rules/Deleg.hs:218-222} at cardano-ledger {@code
+     * a8202cd7f3}). NDC-4 DELEG.
+     */
+    DELEGATEE_POOL_NOT_REGISTERED,
+    /**
+     * DELEG {@code DelegateeDRepNotRegisteredDELEG} (Sum 5): a vote delegation to a DRep that is
+     * not registered ({@code Conway/Rules/Deleg.hs:223-229}). NDC-4 DELEG.
+     */
+    DELEGATEE_DREP_NOT_REGISTERED,
+    /**
+     * POOL {@code StakePoolNotRegisteredOnKeyPOOL} (Sum 0): a {@code PoolRetire} of a pool that is
+     * not registered ({@code Shelley/Rules/Pool.hs:308}). NDC-4 POOL.
+     */
+    POOL_NOT_REGISTERED,
+    /**
+     * GOVCERT {@code ConwayCommitteeIsUnknown} (Sum 5): a hot-key authorisation or resignation of a
+     * cold credential that is neither a committee member nor proposed ({@code
+     * Conway/Rules/GovCert.hs:188-207}). NDC-4 committee.
+     */
+    COMMITTEE_UNKNOWN,
+    /**
+     * GOVCERT {@code ConwayCommitteeHasPreviouslyResigned} (Sum 3): an authorisation or resignation
+     * of a cold credential that already resigned ({@code Conway/Rules/GovCert.hs:188-207}). NDC-4
+     * committee.
+     */
+    COMMITTEE_RESIGNED;
 
     /** The registration rule {@code refusal} came from, or empty for any other rule. */
     public static Optional<RegistrationRule> of(ValidationException refusal) {
@@ -974,6 +1002,16 @@ public final class LedgerValidator implements AdmissionRules {
                         Optional.of(STAKE_NONZERO_BALANCE);
                     case ConwayApplyTxErr.VotersDoNotExist ignored ->
                         Optional.of(VOTER_NOT_REGISTERED);
+                    case ConwayApplyTxErr.DelegateeStakePoolNotRegistered ignored ->
+                        Optional.of(DELEGATEE_POOL_NOT_REGISTERED);
+                    case ConwayApplyTxErr.DelegateeDRepNotRegistered ignored ->
+                        Optional.of(DELEGATEE_DREP_NOT_REGISTERED);
+                    case ConwayApplyTxErr.PoolNotRegistered ignored ->
+                        Optional.of(POOL_NOT_REGISTERED);
+                    case ConwayApplyTxErr.UnknownCommitteeMember ignored ->
+                        Optional.of(COMMITTEE_UNKNOWN);
+                    case ConwayApplyTxErr.CommitteeHasPreviouslyResigned ignored ->
+                        Optional.of(COMMITTEE_RESIGNED);
                     default -> Optional.empty();
                   });
     }
