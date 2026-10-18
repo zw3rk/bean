@@ -143,29 +143,40 @@ public record CertState(
    */
   public static final long DEPOSIT_UNKNOWN = -1L;
 
-  /** Defensive immutable copies (rejects null values, per {@link Map#copyOf}). */
+  /**
+   * Defensive immutable copies (rejects null values, per {@link Map#copyOf}), with ONE exception:
+   * when every map is a live view of an {@link Accumulator} (only {@code Builder.live()} builds
+   * that), they are kept as they are, since their whole point is to not be copied. Any other mix is
+   * copied in full, a live view included: a value built from a live view, by a fold ({@link
+   * #applyCertificates}, {@link #registerStakeKey}, ...) or by hand, must never keep following the
+   * accumulator through the maps the fold did not write. So a state is either entirely live or
+   * entirely a value, and {@link #isLive()} can answer from one map.
+   */
   public CertState {
-    stakeDeposits = frozen(stakeDeposits);
-    delegations = frozen(delegations);
-    poolDeposits = frozen(poolDeposits);
-    drepDeposits = frozen(drepDeposits);
-    voteDelegations = frozen(voteDelegations);
-    poolVrfKeyHashes = frozen(poolVrfKeyHashes);
-    poolFutureVrfKeyHashes = frozen(poolFutureVrfKeyHashes);
+    boolean live =
+        stakeDeposits instanceof LiveMap
+            && delegations instanceof LiveMap
+            && poolDeposits instanceof LiveMap
+            && drepDeposits instanceof LiveMap
+            && voteDelegations instanceof LiveMap
+            && poolVrfKeyHashes instanceof LiveMap
+            && poolFutureVrfKeyHashes instanceof LiveMap;
+    if (!live) {
+      stakeDeposits = Map.copyOf(stakeDeposits);
+      delegations = Map.copyOf(delegations);
+      poolDeposits = Map.copyOf(poolDeposits);
+      drepDeposits = Map.copyOf(drepDeposits);
+      voteDelegations = Map.copyOf(voteDelegations);
+      poolVrfKeyHashes = Map.copyOf(poolVrfKeyHashes);
+      poolFutureVrfKeyHashes = Map.copyOf(poolFutureVrfKeyHashes);
+    }
     committee = java.util.Objects.requireNonNull(committee, "committee");
   }
 
   /**
-   * The immutable copy the record promises, except for the live views of an {@link Accumulator},
-   * which are kept as they are: their whole point is to not be copied.
-   */
-  private static <K, V> Map<K, V> frozen(Map<K, V> map) {
-    return map instanceof LiveMap ? map : Map.copyOf(map);
-  }
-
-  /**
    * Whether this state is the live view of an {@link Accumulator}: its maps change when the
-   * accumulator is applied to, so it is a value only while nobody applies to it.
+   * accumulator is applied to, so it is a value only while nobody applies to it. The canonical
+   * constructor keeps live maps only when all seven are live, so one map answers for all.
    */
   public boolean isLive() {
     return stakeDeposits instanceof LiveMap;
@@ -327,20 +338,19 @@ public record CertState(
   }
 
   /**
-   * Fold several transactions' {@link Certificates}, in order, with ONE copy of each touched map
-   * instead of one per certificate. Semantically {@link #applyCertificates(Certificates, long,
-   * long, long)} applied to each element in turn (the same {@link Builder} does both); what differs
-   * is the cost.
+   * The value-returning batch fold: several transactions' {@link Certificates}, in order, with ONE
+   * copy of each touched map instead of one per certificate. Semantically {@link
+   * #applyCertificates(Certificates, long, long, long)} applied to each element in turn (the same
+   * {@link Builder} does both); what differs is the cost: one builder for the whole batch bounds
+   * the copying at {@code O(batch + |state|)} where per-transaction folds cost {@code O(batch x
+   * |state|)}.
    *
-   * <p>Why it exists (NDC-4, PLAN 6.16): a mempool pass folds the whole already-held set into its
-   * targeted parent snapshot before it judges a candidate, and since the DELEG membership rules
-   * that happens on every admission of a delegation. Per-certificate copying made that fold cost
-   * {@code O(held x |snapshot|)} per admission, which a delegation burst turns into {@code
-   * O(held^3)}; measured on {@code MempoolRevalidationBench.admitBurst} (1000 delegations, same
-   * host, back to back) as 12,724 ms/op before and 389 ms/op with the batch (the pay-shape burst is
-   * 70 ms/op). One builder per pass bounds the copying at {@code O(held + |snapshot|)}. It does not
-   * help a pass that folds one transaction at a time and reads between them; that is {@link
-   * Accumulator}.
+   * <p>It was the first NDC-4 (PLAN 6.16) fix for the mempool pass's replay of the held set, which
+   * took {@code MempoolRevalidationBench.admitBurst} (1000 delegations, same host, back to back)
+   * from 12,724 to 389 ms/op. That pass now folds in place through an {@link Accumulator}, the form
+   * for a pass that folds one transaction at a time and reads between them, so no production path
+   * calls this today; it stays as the batch API for a caller that wants a value, and as the batch
+   * form {@code CertStateBatchFoldTest} and the bench compare against.
    */
   public CertState applyAllCertificates(
       Iterable<Certificates> batch, long keyDeposit, long poolDeposit, long drepDeposit) {
@@ -378,9 +388,12 @@ public record CertState(
    *
    * <p>{@link #state()} is a LIVE view: it is the same object after every {@link #apply}, and reads
    * whatever has been applied so far. Use it for what the pass reads while it runs, never as a
-   * value to keep: a fold FROM it ({@code state().applyCertificates(..)}) copies and is safe, but a
-   * reference held across an {@link #apply} sees the later effects. Not thread-safe: one pass, one
-   * thread, under the lock that owns the pass.
+   * value to keep: a reference held across an {@link #apply} sees the later effects. A fold FROM it
+   * ({@code state().applyCertificates(..)}, or any single-map fold) is a value: the canonical
+   * constructor copies every map that is still a live view, the ones the fold did not write
+   * included, so the result never follows a later {@link #apply} ({@code CertStateAccumulatorTest}
+   * pins both directions). Only this class's view is ever live ({@link CertState#isLive()}). Not
+   * thread-safe: one pass, one thread, under the lock that owns the pass.
    */
   public static final class Accumulator {
     private final Builder builder;
@@ -539,7 +552,11 @@ public record CertState(
           committee);
     }
 
-    /** The folded state; the base itself when no certificate wrote to any map. */
+    /**
+     * The folded state; the base itself when no certificate wrote to any map. When the base is a
+     * live view ({@code detach} false), the maps no certificate wrote are still its live maps here,
+     * and the canonical constructor copies them, so the value does not alias the accumulator.
+     */
     CertState build() {
       if (!(ownStake
           || ownDelegations

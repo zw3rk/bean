@@ -1444,6 +1444,12 @@ public final class LedgerValidator implements AdmissionRules {
       recordDRepDelegationEffects(tx);
       return;
     }
+    // Backlog (NDC-4 review, pre-existing with the immutable fold): once applyTransaction has
+    // accepted a certificate transaction this validator owns its own accumulator, and the caller's
+    // applyDelta of that same transaction reaches here and folds it a second time. Every fold is
+    // idempotent except PoolRegister, whose repeat stages the pool's own vrf as its future vrf
+    // for the rest of the pass; the pass is discarded at the next beginAccountsPass. Skipping the
+    // repeat needs the validator to remember the last transaction it folded; not done here.
     recordCertificateEffects(tx);
   }
 

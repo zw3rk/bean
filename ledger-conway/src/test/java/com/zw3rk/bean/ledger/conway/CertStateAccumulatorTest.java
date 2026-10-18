@@ -20,6 +20,7 @@ import static com.zw3rk.bean.ledger.conway.CertStateBatchFoldTest.KEY_DEPOSIT;
 import static com.zw3rk.bean.ledger.conway.CertStateBatchFoldTest.POOL_DEPOSIT;
 import static com.zw3rk.bean.ledger.conway.CertStateBatchFoldTest.certs;
 import static com.zw3rk.bean.ledger.conway.CertStateBatchFoldTest.cred;
+import static com.zw3rk.bean.ledger.conway.CertStateBatchFoldTest.poolRegister;
 import static com.zw3rk.bean.ledger.conway.CertStateBatchFoldTest.randomBase;
 import static com.zw3rk.bean.ledger.conway.CertStateBatchFoldTest.randomCertificates;
 import static com.zw3rk.bean.ledger.conway.CertStateBatchFoldTest.reference;
@@ -31,7 +32,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Random;
 import org.junit.jupiter.api.Test;
@@ -124,12 +127,20 @@ final class CertStateAccumulatorTest {
         "nor are its bulk views");
   }
 
-  /** A fold FROM the live view copies: the result is a value, the view is unchanged. */
+  /**
+   * A fold FROM the live view copies EVERY map, not only the one the fold wrote: the result is a
+   * value, the view is unchanged, and the maps the fold did not touch do not follow the
+   * accumulator's later writes either. (Before the fix the untouched maps stayed live views, so a
+   * fold that wrote {@code stakeDeposits} produced a value whose {@code delegations}, {@code
+   * poolDeposits} and {@code voteDelegations} silently followed the accumulator while {@code
+   * isLive()} said false; this is the test that caught nothing then.)
+   */
   @Test
   void aFoldFromTheLiveViewIsAValueAndLeavesTheViewAlone() {
     CertState.Accumulator acc = new CertState.Accumulator(CertState.EMPTY);
     Credential a = cred(0x54);
     Credential b = cred(0x55);
+    byte[] pool = CertStateBatchFoldTest.bytes(28, 0x5A);
     acc.apply(
         certs(new Cert.RegStaking(a, OptionalLong.of(KEY_DEPOSIT))), KEY_DEPOSIT, POOL_DEPOSIT, 0L);
     CertState folded =
@@ -142,12 +153,98 @@ final class CertStateAccumulatorTest {
     assertTrue(folded.isStakeRegistered(a) && folded.isStakeRegistered(b));
     assertFalse(folded.isLive(), "the fold's result is an immutable value");
     assertFalse(acc.state().isStakeRegistered(b), "the view did not take the speculative write");
+    Map<Credential, String> delegationsBefore = Map.copyOf(folded.delegations());
+    Map<String, Long> poolsBefore = Map.copyOf(folded.poolDeposits());
+    Map<Credential, Cert.DRep> votesBefore = Map.copyOf(folded.voteDelegations());
+    // Later writes to the accumulator, one per map the fold above did NOT touch.
+    acc.apply(
+        certs(
+            new Cert.UnRegStaking(a, OptionalLong.of(KEY_DEPOSIT)),
+            poolRegister(pool, CertStateBatchFoldTest.bytes(32, 0x5B)),
+            new Cert.DelegStaking(b, new Cert.Delegatee.Stake(pool)),
+            new Cert.DelegStaking(b, new Cert.Delegatee.Vote(new Cert.DRep.AlwaysAbstain()))),
+        KEY_DEPOSIT,
+        POOL_DEPOSIT,
+        0L);
+    assertTrue(folded.isStakeRegistered(a), "the value did not take the later stake write");
+    assertFalse(
+        folded.isPoolRegistered(HexFormat.of().formatHex(pool)),
+        "the value's pool map does not follow the accumulator");
+    assertTrue(folded.delegationOf(b).isEmpty(), "nor does its delegation map");
+    assertEquals(delegationsBefore, folded.delegations());
+    assertEquals(poolsBefore, folded.poolDeposits());
+    assertEquals(votesBefore, folded.voteDelegations());
+    assertTrue(acc.state().isPoolRegistered(HexFormat.of().formatHex(pool)), "the view does");
+  }
+
+  /**
+   * The same from the other side: a fold from the live view that touches only {@code delegations}
+   * is not live, and its {@code stakeDeposits} (untouched by the fold) does not follow a later
+   * registration in the accumulator. {@code isLive()} inspects {@code stakeDeposits}, so this is
+   * the case a one-map check would get wrong.
+   */
+  @Test
+  void aFoldTouchingOnlyDelegationsIsAValueWhoseStakeMapDoesNotFollow() {
+    CertState.Accumulator acc = new CertState.Accumulator(CertState.EMPTY);
+    Credential a = cred(0x5C);
+    Credential later = cred(0x5D);
+    byte[] pool = CertStateBatchFoldTest.bytes(28, 0x5E);
+    acc.apply(
+        certs(new Cert.RegStaking(a, OptionalLong.of(KEY_DEPOSIT))), KEY_DEPOSIT, POOL_DEPOSIT, 0L);
+    CertState folded =
+        acc.state()
+            .applyCertificates(
+                certs(new Cert.DelegStaking(a, new Cert.Delegatee.Stake(pool))),
+                KEY_DEPOSIT,
+                POOL_DEPOSIT,
+                0L);
+    assertFalse(folded.isLive());
+    assertEquals(HexFormat.of().formatHex(pool), folded.delegationOf(a).orElseThrow());
+    acc.apply(
+        certs(new Cert.RegStaking(later, OptionalLong.of(KEY_DEPOSIT))),
+        KEY_DEPOSIT,
+        POOL_DEPOSIT,
+        0L);
+    assertFalse(folded.isStakeRegistered(later), "the value's stake map does not follow");
+    assertTrue(acc.state().isStakeRegistered(later), "the view does");
+    // The single-map immutable folds are values too, whatever map they write.
+    CertState one = acc.state().delegate(later, HexFormat.of().formatHex(pool));
+    assertFalse(one.isLive());
     acc.apply(
         certs(new Cert.UnRegStaking(a, OptionalLong.of(KEY_DEPOSIT))),
         KEY_DEPOSIT,
         POOL_DEPOSIT,
         0L);
-    assertTrue(folded.isStakeRegistered(a), "and the value did not take the later write either");
+    assertTrue(one.isStakeRegistered(a), "a registerStakeKey/delegate result does not follow");
+    assertFalse(acc.state().isStakeRegistered(a));
+  }
+
+  /** Only {@code Accumulator.state()} is live; a state rebuilt from a live view's maps is not. */
+  @Test
+  void onlyTheAccumulatorsViewIsLive() {
+    CertState.Accumulator acc = new CertState.Accumulator(CertState.EMPTY);
+    Credential a = cred(0x5F);
+    acc.apply(
+        certs(new Cert.RegStaking(a, OptionalLong.of(KEY_DEPOSIT))), KEY_DEPOSIT, POOL_DEPOSIT, 0L);
+    CertState view = acc.state();
+    CertState rebuilt =
+        new CertState(
+            view.stakeDeposits(),
+            Map.of(),
+            view.poolDeposits(),
+            view.drepDeposits(),
+            view.voteDelegations(),
+            view.poolVrfKeyHashes(),
+            view.poolFutureVrfKeyHashes());
+    assertTrue(view.isLive());
+    assertFalse(rebuilt.isLive(), "a mix of live and plain maps is detached, not half-live");
+    acc.apply(
+        certs(new Cert.UnRegStaking(a, OptionalLong.of(KEY_DEPOSIT))),
+        KEY_DEPOSIT,
+        POOL_DEPOSIT,
+        0L);
+    assertTrue(rebuilt.isStakeRegistered(a));
+    assertFalse(view.isStakeRegistered(a));
   }
 
   /** An accumulator over another accumulator's view is detached from it, both ways. */

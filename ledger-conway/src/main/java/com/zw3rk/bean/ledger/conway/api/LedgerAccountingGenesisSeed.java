@@ -167,9 +167,8 @@ final class LedgerAccountingGenesisSeed {
     Map<String, Object> protocol = obj(genesis, "protocolParams");
     // NDC-4 POOL: carries minPoolCost, which the 5-arg compat constructor leaves unset, so a state
     // built from this parse arms StakePoolCostTooLowPOOL. Today only tests call this directly; the
-    // production route is assembleShelleyPParamsArray -> era translation ->
-    // protocolParamsFromArray,
-    // which already carries it. A production caller of this parse inherits the stricter genesis
+    // production route (assembleShelleyPParamsArray -> era translation -> protocolParamsFromArray)
+    // already carries it. A production caller of this parse inherits the stricter genesis
     // requirement (minPoolCost must be present).
     return new ProtocolParams(
             longField(protocol, "minFeeA"),
