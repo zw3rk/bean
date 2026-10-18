@@ -6611,7 +6611,20 @@ public final class Mempool {
     // txs
     // remain unsupported (refused) as before. This is the mempool half of the M5 flip; the
     // block-follow path stays monitor-only until the zero-divergence soak (BlockValidator).
-    if (hasPlutus(tx, working)) {
+    // NDC-5 O1 (00071): for a Plutus tx the UTXO phase-1 rules — validity interval, pool-retirement
+    // epoch, BLS proof of possession, reference-script cap, fee — run BEFORE phase 2, as in
+    // cardano-ledger (Babbage Utxo.hs: inInterval :374 and feesOK :386 precede UTXOS :460, where
+    // the scripts run), so a fee-short or expired Plutus tx is refused by the cheap rule with no
+    // CEK
+    // run. The ExUnits cap stays ahead of both (L-EXU: the fee prices the declared units). A pure
+    // reorder: the same reads run, the same rules reject, only the first reported failure of a tx
+    // with several defects moves. A tx without Plutus keeps its place for the block, after the
+    // script-integrity, auxiliary-data and metadata checks (so its reports do not move at all).
+    final boolean plutus = hasPlutus(tx, working);
+    TxAdmissionSeam seam = null; // resolved under full validation only; before phase 2 for Plutus
+    boolean seamClaimed = false;
+    boolean phase1Done = false;
+    if (plutus) {
       AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE2); // WS74-B: default-off probe
       // LED-1 / C2 / POOL-02 (mempool DoS): enforce the cheap declared exec-units cap BEFORE
       // phase-2 CEK evaluation. Phase2Validator.evaluateScripts evaluates each redeemer within its
@@ -6633,6 +6646,15 @@ public final class Mempool {
           return Optional.of(Reject.of(tooBig));
         }
       }
+      if (fullValidation) {
+        seam = activeTxAdmissionSeam();
+        seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
+      }
+      Optional<Reject> phase1 = requireUtxoPhase1(tx, seamClaimed);
+      if (phase1.isPresent()) {
+        return phase1;
+      }
+      phase1Done = true;
       Optional<Reject> phase2 = validatePhase2(tx);
       if (phase2.isPresent()) {
         return phase2;
@@ -6666,56 +6688,12 @@ public final class Mempool {
           ? Optional.empty()
           : Optional.of(Reject.text("invalid vkey witness"));
     }
-    TxAdmissionSeam seam = activeTxAdmissionSeam();
-    boolean seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
-    if (!seamClaimed && validator != null) {
-      try {
-        // NDC-5 O1 (00055-00057): LEDGER's validateRefScriptSize (Ledger.hs:381) precedes every
-        // UTXO
-        // rule (interval :374, feesOK :386), so a reference-script total over the cap is reported
-        // as
-        // RefScriptsSizeTooBig and not as the fee shortfall it also causes (the tiered ref-script
-        // fee grows with the size). applyTransaction repeats it: one walk over the reference
-        // inputs.
-        validator.requireRefScriptSizeCap(tx.transaction());
-        // TX-4: the tx's validity interval must contain the current slot (the network's mempool
-        // checks this against the wall-clock slot; otherwise we admit and diffuse
-        // expired/not-yet-valid
-        // txs). Side-effect-free, so run before applyTransaction mutates the working UTxO.
-        validator.requireValidityInterval(tx.transaction(), effectiveSlot());
-        // L-PRET: a pool_retirement certificate's epoch must lie in (cepoch, cepoch + eMax]. Bound
-        // here as well as on the follow path, or bean admits, diffuses and packs a certificate the
-        // network refuses — and reaps the pool locally at the next boundary, taking every
-        // delegation
-        // to it out of bean's own σ denominator. Side-effect-free, so it runs beside TX-4.
-        validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
-        // LF4: rc-2026w41's POOL proof-of-possession rule reads the key from the certificate bytes,
-        // which only this path holds. Inert before W41; stateless, so admission is the only check.
-        validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody());
-        // The min-fee and max-size rules bind in the mempool too — otherwise we admit a transaction
-        // the network will reject (and then never prune). applyTransaction omits them; enforce them
-        // here, sized over the block-transaction (3-element min-fee) form, BEFORE applyTransaction
-        // mutates the working UTxO (so a rejection leaves the mempool state untouched). Only when
-        // the
-        // raw bytes are present to compute that size (validation-only txs carry no fee context).
-        if (tx.rawBody() != null) {
-          long minFeeSize =
-              new ConwayBlockBody.BlockTransaction(
-                      tx.transaction(),
-                      tx.rawBody(),
-                      tx.witnessSet(),
-                      tx.rawWitnessSet(),
-                      tx.rawAuxiliaryData(),
-                      tx.valid())
-                  .size();
-          // L-FEE: pass the witness set so the redeemers' execution units are priced into the
-          // minimum (txscriptfee). Without it the mempool admits an underpriced script transaction
-          // and diffuses it, and the producer packs it — the network charges the script fee.
-          validator.requireFeeAndSize(tx.transaction(), tx.witnessSet(), minFeeSize);
-        }
-      } catch (ValidationException rejected) {
-        registrationRefusals.note(rejected);
-        return Optional.of(Reject.of(rejected));
+    if (!phase1Done) {
+      seam = activeTxAdmissionSeam();
+      seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
+      Optional<Reject> phase1 = requireUtxoPhase1(tx, seamClaimed);
+      if (phase1.isPresent()) {
+        return phase1;
       }
     }
     boolean stateful = false;
@@ -6743,6 +6721,67 @@ public final class Mempool {
     } finally {
       endAccountsPass();
     }
+  }
+
+  /**
+   * The side-effect-free UTXO phase-1 rules {@link #validate} runs ahead of the accounts pass: the
+   * validity interval (TX-4), the pool-retirement epoch (L-PRET), the BLS proof of possession
+   * (LF4), the reference-script cap (RUL-03, NDC-5 O1) and the min fee and max size (L-FEE). Every
+   * one is a read; none touches the working UTxO, so a rejection leaves the mempool untouched.
+   * Applies only under full validation, with a validator and no Dijkstra seam claim (the seam runs
+   * its own per-level phase 1); otherwise empty.
+   */
+  private Optional<Reject> requireUtxoPhase1(Tx tx, boolean seamClaimed) {
+    if (!fullValidation || seamClaimed || validator == null) {
+      return Optional.empty();
+    }
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PRECHECKS);
+    try {
+      // NDC-5 O1 (00055-00057): LEDGER's validateRefScriptSize (Ledger.hs:381) precedes every UTXO
+      // rule (interval :374, feesOK :386), so a reference-script total over the cap is reported as
+      // RefScriptsSizeTooBig and not as the fee shortfall it also causes (the tiered ref-script
+      // fee grows with the size). applyTransaction repeats it: one walk over the reference inputs.
+      validator.requireRefScriptSizeCap(tx.transaction());
+      // TX-4: the tx's validity interval must contain the current slot (the network's mempool
+      // checks this against the wall-clock slot; otherwise we admit and diffuse
+      // expired/not-yet-valid
+      // txs). Side-effect-free, so run before applyTransaction mutates the working UTxO.
+      validator.requireValidityInterval(tx.transaction(), effectiveSlot());
+      // L-PRET: a pool_retirement certificate's epoch must lie in (cepoch, cepoch + eMax]. Bound
+      // here as well as on the follow path, or bean admits, diffuses and packs a certificate the
+      // network refuses — and reaps the pool locally at the next boundary, taking every
+      // delegation
+      // to it out of bean's own σ denominator. Side-effect-free, so it runs beside TX-4.
+      validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
+      // LF4: rc-2026w41's POOL proof-of-possession rule reads the key from the certificate bytes,
+      // which only this path holds. Inert before W41; stateless, so admission is the only check.
+      validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody());
+      // The min-fee and max-size rules bind in the mempool too — otherwise we admit a transaction
+      // the network will reject (and then never prune). applyTransaction omits them; enforce them
+      // here, sized over the block-transaction (3-element min-fee) form, BEFORE applyTransaction
+      // mutates the working UTxO (so a rejection leaves the mempool state untouched). Only when
+      // the
+      // raw bytes are present to compute that size (validation-only txs carry no fee context).
+      if (tx.rawBody() != null) {
+        long minFeeSize =
+            new ConwayBlockBody.BlockTransaction(
+                    tx.transaction(),
+                    tx.rawBody(),
+                    tx.witnessSet(),
+                    tx.rawWitnessSet(),
+                    tx.rawAuxiliaryData(),
+                    tx.valid())
+                .size();
+        // L-FEE: pass the witness set so the redeemers' execution units are priced into the
+        // minimum (txscriptfee). Without it the mempool admits an underpriced script transaction
+        // and diffuses it, and the producer packs it — the network charges the script fee.
+        validator.requireFeeAndSize(tx.transaction(), tx.witnessSet(), minFeeSize);
+      }
+    } catch (ValidationException rejected) {
+      registrationRefusals.note(rejected);
+      return Optional.of(Reject.of(rejected));
+    }
+    return Optional.empty();
   }
 
   /**
