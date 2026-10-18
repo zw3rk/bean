@@ -471,7 +471,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
 
   /**
    * {@code GetStakeDistribution2} result = {@code PoolDistr = [map<poolId, IndividualPoolStake>,
-   * totalActiveStake]}. An unsynced node answers the empty distribution {@code [{}, 0]}.
+   * totalActiveStake]}. An unsynced node answers the empty distribution {@code [{}, 1]}
+   * ({@code 82 a0 01}).
    */
   private static byte[] poolDistrOrEmpty(byte[] distr) {
     // Unsynced / no distribution: the 9df9f98c empty PoolDistr, total NonZero 1, not Coin 0.
