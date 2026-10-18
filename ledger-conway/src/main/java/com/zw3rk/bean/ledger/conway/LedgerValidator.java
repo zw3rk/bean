@@ -1926,9 +1926,9 @@ public final class LedgerValidator implements AdmissionRules {
     // they
     // pass by construction; only adversarial/non-canonical txs are newly rejected.
     // (Collateral-input
-    // existence is covered by requireCollateralRules on the redeemers-bearing arm and the
-    // chain-invalid branch, and by requireCollateralInputsResolve on the redeemer-less arm —
-    // L-COLW; value size/too-big is already pre-split above.)
+    // existence is covered by requireCollateralRules on the redeemers-bearing arm and by
+    // requireCollateralInputsResolve on the redeemer-less arm, for both is_valid arms —
+    // L-COLW, NDC-5 (a); value size/too-big is already pre-split above.)
     requireInputs(tx); // BadInputsUTxO (spend∪ref) + InputSetEmptyUTxO
     requireNetwork(tx); // WrongNetwork (outputs + withdrawal reward accounts)
     requireOutputAddresses(tx, true); // L-NET-POINTER: the tightening is monitored
@@ -1950,27 +1950,32 @@ public final class LedgerValidator implements AdmissionRules {
     // BEAN-AR2-02 — feesOK Part 2 (Babbage Rules/Utxo.hs:194-196 at 9edd1c66):
     //   unless (null $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL) $
     //     validateTotalCollateral pp txBody utxoCollateral
-    // binds on EVERY redeemers-bearing tx, is_valid irrelevant. The chain-INVALID branch reaches
-    // the same family through applyInvalid below (unconditionally, see its javadoc), so only the
-    // chain-VALID branch needs it here. Ordered AFTER the ExUnits cap so the cheap
-    // attacker-declared-budget gate keeps firing first (LED-1/C2/POOL-02); upstream's STS
-    // accumulates every failure, so the relative order of two rejections is free.
+    // binds on EVERY redeemers-bearing tx, is_valid irrelevant. Ordered AFTER the ExUnits cap so
+    // the cheap attacker-declared-budget gate keeps firing first (LED-1/C2/POOL-02); upstream's
+    // STS accumulates every failure, so the relative order of two rejections is free.
+    // NDC-5 (a), vector 00052: the split runs for BOTH is_valid arms, ahead of the phase-2 verdict.
+    // UTXO (feesOK, then validateBadInputsUTxO over allInputs) sits below UTXOW and above UTXOS,
+    // where the is_valid claim is judged, so a chain-invalid tx whose collateral does not resolve
+    // is BadInputsUTxO, not the tag mismatch. No verdict moves: applyInvalid re-runs
+    // requireCollateralRules for the same transaction (idempotent, read-only), and the only code
+    // between here and there (followScriptPlan, requireScriptIntegrity, evaluatePhase2) mutates
+    // no state; requireCollateralInputsResolve fails a subset of what requireCollateralRules does.
     if (blockTx.valid()) {
       // D-POP: the tag-19 proof of possession is a CERTS rule, and LEDGER runs CERTS only for
       // IsValid True (Conway Rules/Ledger.hs:361, Dijkstra :392). Judging it on a chain-invalid
       // transaction would reject a block the network accepts.
       requireLeiosKeyRegistrations(tx, false);
-      if (!blockTx.witnessSet().redeemers().isEmpty()) {
-        requireCollateralRules(tx);
-      } else {
-        // L-COLW. requireCollateralRules is the only thing that resolves collateral against the
-        // UTxO, and upstream gates it on the redeemers — but `validateBadInputsUTxO utxo allInputs`
-        // is NOT gated, and allInputs includes the collateral. Cover the redeemer-less hole.
-        requireCollateralInputsResolve(tx);
-      }
     }
-    // The chain-INVALID branch needs neither arm: applyInvalid runs requireCollateralRules
-    // unconditionally (see its javadoc), which subsumes both.
+    if (!blockTx.witnessSet().redeemers().isEmpty()) {
+      requireCollateralRules(tx);
+    } else {
+      // L-COLW. requireCollateralRules is the only thing that resolves collateral against the
+      // UTxO, and upstream gates it on the redeemers — but `validateBadInputsUTxO utxo allInputs`
+      // is NOT gated, and allInputs includes the collateral. Cover the redeemer-less hole.
+      requireCollateralInputsResolve(tx);
+    }
+    // The chain-INVALID branch still re-runs requireCollateralRules in applyInvalid
+    // (unconditionally, see its javadoc), after witnesses.
     ScriptPurposePlan.Plan scriptPlan = followScriptPlan(tx, blockTx.witnessSet());
     // L-SDH: UTXOW's script_data_hash binding. Like D-AUX above, it sits above the is_valid split.
     requireScriptIntegrity(blockTx, scriptPlan);
