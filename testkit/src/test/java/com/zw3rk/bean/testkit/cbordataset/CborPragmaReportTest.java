@@ -140,7 +140,7 @@ class CborPragmaReportTest {
       };
 
   @Test
-  void aRefusedSampleOfAnotherRuleIsNotGivenTheTypedObjectCause() {
+  void aRefusedSampleIsBookedAsAnEncoderThatWroteNoBytes() {
     EraResult r = run(corpus("t"), SHORT, roundTrip("t", REFUSES));
     Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN));
     List<Object> failures = (List<Object>) rep.get("failures");
@@ -156,19 +156,6 @@ class CborPragmaReportTest {
     }
     // still a non-pass in the strict accounting
     assertEquals(0L, rule(rep, "t").get("generated_decoded_reencoded_actual"));
-  }
-
-  @Test
-  void aRefusedCertificateSampleKeepsTheTypedObjectCause() {
-    EraResult r = run(corpus("certificate"), SHORT, roundTrip("certificate", REFUSES));
-    Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN));
-    List<Object> failures = (List<Object>) rep.get("failures");
-    assertEquals(2, failures.size(), failures.toString());
-    for (Object f : failures) {
-      Map<String, Object> m = (Map<String, Object>) f;
-      assertEquals(CborPragmaReport.REFUSED_CLASS, m.get("class"));
-      assertTrue(((String) m.get("reason")).contains("typed object cannot carry"));
-    }
   }
 
   @Test

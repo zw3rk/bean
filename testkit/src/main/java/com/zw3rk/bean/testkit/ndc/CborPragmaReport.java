@@ -51,7 +51,7 @@ import java.util.Map;
  * "reencoding": "not-implemented"} and {@code generated_decoded_not_reencoded}, the number of valid
  * samples bean decoded and did not re-encode, so a reader sees what was decoded. A rule that is
  * compared byte for byte carries {@code "reencoding": "verified"}, and, when its mapping states how
- * the bytes are produced (the typed re-encoders of NDC #15), a {@code "reencoding_basis"}. The
+ * the bytes are produced (the production encoders of NDC-13), a {@code "reencoding_basis"}. The
  * top-level {@code note} states this, and {@code harness_totals} holds the harness's own counts for
  * comparison. The extra fields are scalars, as the scenario schema's {@code outcome} definition
  * requires, and are not summed by the suite's score ({@code totals} only, keys ending in {@code
@@ -105,11 +105,11 @@ public final class CborPragmaReport {
           + " re-encoded and no valid sample of that rule counts there;"
           + " generated_decoded_not_reencoded is the number it decoded without re-encoding."
           + " harness_totals holds the counts of the dataset harness, which books those decoded"
-          + " samples as re-encoded. A rule with a reencoding_basis was re-encoded by a test-scope"
-          + " encoder from the typed object bean's production decoder built, serialised field by"
-          + " field (a memoised upstream item inside a record is bean's retained slice of it);"
-          + " the basis names the upstream type and what bean's typed object cannot carry. No"
-          + " production code is involved in the encoders.";
+          + " samples as re-encoded. A rule with a reencoding_basis was re-encoded by a production"
+          + " encoder (ConwayEncoders and the codec encoders named in the basis) from the typed"
+          + " object bean's production decoder built, serialised field by field (a memoised"
+          + " upstream item inside a record is bean's retained slice of it); the basis names the"
+          + " upstream type. The encoders are never a verdict input and never a hash input.";
 
   private CborPragmaReport() {}
 
@@ -222,7 +222,7 @@ public final class CborPragmaReport {
       b.append("    {\"sample\": ").append(quote(d.sampleId()));
       b.append(", \"rule\": ").append(quote(d.rule()));
       boolean refused = refusal(d);
-      b.append(", \"class\": ").append(quote(refused ? refusedClass(d) : d.label()));
+      b.append(", \"class\": ").append(quote(refused ? REFUSED_NO_BYTES_CLASS : d.label()));
       b.append(", \"reason\": ").append(quote(refused ? refusalReason(d, result) : d.reason()));
       b.append('}');
     }
@@ -232,61 +232,35 @@ public final class CborPragmaReport {
   }
 
   /**
-   * The rule whose refusals are known: the typed {@code Cert} of the NDC certificate re-encoder
-   * cannot carry the anchor of tags 15 and 18 (nor a pool registration), and refuses those arms.
-   */
-  private static final String CERTIFICATE_RULE = "certificate";
-
-  /**
-   * The {@code failures[].class} of a {@code certificate} sample bean decoded but its typed
-   * re-encoder refused to write: the cause is known (the typed {@code Cert} drops part of it).
-   */
-  public static final String REFUSED_CLASS =
-      "re-encoding refused: the typed object cannot carry the sample";
-
-  /**
-   * The {@code failures[].class} of any other rule's refused sample: all the harness saw is that
-   * the test-scope re-encoder returned no bytes, so the report says that and no more.
+   * The {@code failures[].class} of a valid sample bean's decoder accepted and whose production
+   * encoder refused to write (it returned no bytes). All the harness sees is that the encoder wrote
+   * nothing, so the report says that and no more.
    */
   public static final String REFUSED_NO_BYTES_CLASS =
-      "re-encoding refused: the test-scope re-encoder wrote no bytes";
+      "re-encoding refused: the production encoder wrote no bytes";
 
   /**
-   * True for a valid sample bean's decoder accepted and whose test-scope re-encoder refused to
-   * write (it returned no bytes). The harness books it as {@code REENCODE_UNNORMALISABLE} with the
-   * empty re-encoding ({@code "bean wrote "} and nothing after it), which reads as a malformed
-   * re-encoding unless said otherwise. That the typed object cannot carry the sample is known only
-   * for {@link #CERTIFICATE_RULE}; for any other rule the cause is not recorded.
+   * True for a valid sample bean's decoder accepted and whose production encoder refused to write
+   * (it returned no bytes). The harness books it as {@code REENCODE_UNNORMALISABLE} with the empty
+   * re-encoding ({@code "bean wrote "} and nothing after it), which reads as a malformed
+   * re-encoding unless said otherwise. The cause of the refusal is not carried through the harness.
    */
   private static boolean refusal(Divergence d) {
     return "REENCODE_UNNORMALISABLE".equals(d.note()) && d.reason().endsWith("\nbean wrote ");
   }
 
-  private static String refusedClass(Divergence d) {
-    return CERTIFICATE_RULE.equals(d.rule()) ? REFUSED_CLASS : REFUSED_NO_BYTES_CLASS;
-  }
-
   /**
-   * The reason of a refused sample. {@code certificate}: bean decoded it, the typed object cannot
-   * carry all of it (the rule's re-encoding basis says what it drops: the anchor of tags 15 and 18,
-   * a pool registration), so it is not re-encoded and does not score. Any other rule: the
-   * re-encoder wrote no bytes and the cause is not known to the report.
+   * The reason of a refused sample: the encoder returned no bytes and the cause is not known to the
+   * report; the rule's re-encoding basis names the encoder.
    */
   private static String refusalReason(Divergence d, EraResult result) {
     RuleResult r = result.rules().get(d.rule());
     String basis = r == null || r.mapping().reason() == null ? "" : r.mapping().reason();
-    String effect =
-        " the sample is not re-encoded and does not score (the normaliser's \"truncated item\" is"
-            + " only the empty re-encoding). Rule basis: "
-            + basis;
-    if (CERTIFICATE_RULE.equals(d.rule())) {
-      return "bean's decoder accepted this sample, but its typed object cannot carry all of it, so"
-          + " the test-scope re-encoder refused to write it:"
-          + effect;
-    }
-    return "bean's decoder accepted this sample, but the test-scope re-encoder returned no bytes"
-        + " for it (the cause of the refusal is not recorded for this rule):"
-        + effect;
+    return "bean's decoder accepted this sample, but the production encoder returned no bytes for"
+               + " it (the cause of the refusal is not recorded for this rule): the sample is not"
+               + " re-encoded and does not score (the normaliser's \"truncated item\" is only the"
+               + " empty re-encoding). Rule basis: "
+        + basis;
   }
 
   /** Write {@code <reportDir>/cbor-decoding.json}; returns the file. */

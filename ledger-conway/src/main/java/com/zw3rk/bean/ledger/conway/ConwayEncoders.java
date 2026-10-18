@@ -21,54 +21,72 @@ import com.zw3rk.bean.ledger.conway.WitnessSet.PlutusScript;
 import java.util.List;
 
 /**
- * Test-scope re-encoders of the typed objects bean's production decoders build for the CBOR
- * dataset's decode-only rules (NDC #15). Each one serialises the DECODED TYPED OBJECT field by
- * field, the way the reference's {@code EncCBOR} instance serialises its Haskell value, and never
- * echoes the sample bytes. They exist only to measure bean against the dataset's {@code
- * .expected.cbor}; nothing in production calls them, and bean's forwarding path still uses the wire
- * bytes it received.
+ * Production CBOR encoders of the typed objects bean's wire decoders build (NDC-13). Each method
+ * serialises the DECODED TYPED OBJECT field by field, the way the reference's {@code EncCBOR}
+ * instance serialises its Haskell value, and never echoes the bytes the object was decoded from:
+ * containers are definite, integer heads minimal, {@code Word*} fields unsigned.
  *
- * <h2>Which upstream types are memoised</h2>
+ * <p><b>These encoders are never a verdict input and never a hash input.</b> The transaction id,
+ * script hash, datum hash, auxiliary-data hash and {@code script_data_hash} are computed over the
+ * bytes the decoder retained ({@code DecodedTransaction.rawBody/rawWitnessSet/rawAuxiliaryData},
+ * {@code NativeScriptWitness.rawScript}, {@code Redeemer.redeemerCbor}, {@code OutputDatum.inline},
+ * {@code BlockHeader.rawHeader}). Nothing on the validation, forwarding or forge path calls this
+ * class: its consumers are the CBOR conformance report and tests. Diffusion keeps forwarding the
+ * wire bytes.
  *
- * Citations are {@code cardano-ledger a8202cd7f3}.
+ * <h2>Upstream basis</h2>
  *
- * <ul>
- *   <li>{@code TxIn} ({@code libs/cardano-ledger-core/src/Cardano/Ledger/TxIn.hs:120-124}), {@code
- *       DRep} ({@code DRep.hs:74-88}), the Conway certificates ({@code
- *       eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:490-536} delegation, {@code :646-665}
- *       governance), {@code VotingProcedure} ({@code Conway/Governance/Procedures.hs:500-505}) with
- *       its {@code Anchor} ({@code libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:1013-
- *       1018}), and {@code AlonzoScript} ({@code eras/alonzo/impl/src/Cardano/Ledger/Alonzo/
- *       Scripts.hs:718-726}) are <b>not</b> memoised: the reference builds a fresh encoding from
- *       the fields. These encoders do the same from bean's typed fields.
- *   <li>{@code Data} ({@code Plutus/Data.hs:111-116}; {@code MemoBytes/Internal.hs:167-171}),
- *       {@code BinaryData} ({@code Plutus/Data.hs:217-218}, {@code encodeTag 24 <> encCBOR sbs} of
- *       the bytes it decoded) and {@code Timelock} ({@code Allegra/Scripts.hs:253}) <b>are</b>
- *       memoised: the reference re-emits the bytes it decoded. Where such an item sits inside a
- *       record, the record is rebuilt from fields and the item is the verbatim slice bean's decoder
- *       retained ({@code Redeemer.redeemerCbor}, {@code OutputDatum.inline}, both read by {@code
- *       readRawItem} / {@code readCborInCbor} and consumed by production: the script arguments of
- *       {@code ScriptContextBuilder}, the datum hash of {@code LedgerIndexingProjection}). A
- *       reference script's native part is not spliced: it is encoded from the typed {@link
- *       NativeScript} tree.
- * </ul>
+ * Citations: {@code A} = cardano-ledger {@code a8202cd7f3}, {@code B} = {@code
+ * cardano-ledger-conway-1.22.1.0}; the two revisions agree on every arm, only the offsets differ.
  *
- * <p>The dataset's normaliser (indefinite to definite containers, chunked strings, integer heads,
- * bignum folding) is applied by the harness to the output of these encoders before it is compared
- * with the expected bytes, as it is to every non-hashed rule.
+ * <table>
+ *   <caption>Encoder, upstream encoding, memoisation</caption>
+ *   <tr><th>method</th><th>upstream</th><th>memoised?</th></tr>
+ *   <tr><td>{@link #certificate}</td><td>{@code ConwayTxCert}: A {@code
+ *       eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:490-536} (delegation), {@code
+ *       :646-673} (governance); B {@code :587-614}</td><td>no</td></tr>
+ *   <tr><td>{@link #drep}</td><td>{@code DRep}: A {@code libs/cardano-ledger-core/src/Cardano/Ledger/
+ *       DRep.hs:74-88}; B {@code :71-85}</td><td>no</td></tr>
+ *   <tr><td>{@link #votingProcedure}</td><td>{@code VotingProcedure}: A {@code
+ *       eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:500-505} ({@code Vote} is
+ *       {@code encodeEnum}); B {@code :391-392}</td><td>no</td></tr>
+ *   <tr><td>{@link #anchorOrNil}</td><td>{@code Anchor}: A {@code
+ *       libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:1013-1018}</td><td>no</td></tr>
+ *   <tr><td>{@link #transactionInput}</td><td>{@code TxIn}: A {@code
+ *       libs/cardano-ledger-core/src/Cardano/Ledger/TxIn.hs:120-124}; B {@code :97-103}
+ *       ({@code encodeListLen 2})</td><td>no</td></tr>
+ *   <tr><td>{@link #datumOption}</td><td>{@code Datum}: A {@code
+ *       eras/alonzo/impl/src/Cardano/Ledger/Plutus/Data.hs:297-301}; B {@code :231-233}. The inline
+ *       {@code BinaryData} is {@code encodeTag 24 <> encCBOR sbs} of the bytes it decoded (B
+ *       {@code :151-152})</td><td>the inline data is</td></tr>
+ *   <tr><td>{@link #redeemer}</td><td>the dataset tool's {@code ConwaySingleRedeemer} record; {@code
+ *       Data} is {@code MemoBytes} (B {@code Data.hs:95})</td><td>the data is</td></tr>
+ *   <tr><td>{@link #referenceScript}, {@link #plutusScript}, {@link #nativeScript}</td><td>{@code
+ *       AlonzoScript}: A {@code eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Scripts.hs:709-726}; B
+ *       {@code :600-613}. {@code Timelock}: A {@code Allegra/Scripts.hs:223-232}; Dijkstra adds
+ *       {@code RequireGuard}, tag 6 ({@code d93c6546 eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/
+ *       Scripts.hs:289})</td><td>the {@code Timelock} is (B {@code Allegra/Scripts.hs:187,199});
+ *       {@code rawScript} is that memo, and the typed tree must agree with it</td></tr>
+ * </table>
  *
- * <p>An arm bean's typed object cannot represent faithfully throws {@link IllegalStateException}
- * (the mapping reports it as a re-encoding refusal, a non-pass), never guesses.
+ * <p>The transaction ({@link ConwayTx#encodeTransaction}) and the block ({@code
+ * BlockView.blockBytes}) are records of memoised parts and are assembled from the retained parts.
+ *
+ * <p>An object that holds contradictory fields (a datum with both or neither of hash and inline
+ * data; an output with two reference scripts or none) is refused with {@link
+ * IllegalStateException}: the encoder never guesses a byte the typed object cannot give.
  */
-final class NdcTypedReencoders {
+public final class ConwayEncoders {
 
-  private NdcTypedReencoders() {}
+  private ConwayEncoders() {}
 
-  /** Bound on the nesting of a native script tree: a test-scope guard against a stack overflow. */
+  /** Bound on the nesting of a native script tree: a guard against a stack overflow. */
   private static final int MAX_NATIVE_DEPTH = 256;
 
-  /** {@code TxIn = [tx_id : bytes, index : uint]} (TxIn.hs:120-124; {@code TxIx} is a Word16). */
-  static byte[] transactionInput(Transaction.Input input) {
+  /**
+   * {@code TxIn = [tx_id : bytes, index : uint]} (A {@code TxIn.hs:120-124}; {@code TxIx} Word16).
+   */
+  public static byte[] transactionInput(Transaction.Input input) {
     CborWriter w = new CborWriter();
     w.writeArrayHeader(2);
     w.writeBytes(input.txId());
@@ -78,32 +96,46 @@ final class NdcTypedReencoders {
 
   /**
    * {@code DRep}: {@code [0, key_hash]}, {@code [1, script_hash]}, {@code [2]} (always abstain),
-   * {@code [3]} (always no confidence) (DRep.hs:74-88).
+   * {@code [3]} (always no confidence) (A {@code DRep.hs:74-88}).
    */
-  static byte[] drep(Cert.DRep drep) {
+  public static byte[] drep(Cert.DRep drep) {
     CborWriter w = new CborWriter();
     writeDRep(w, drep);
     return w.toByteArray();
   }
 
-  /** {@code voting_procedure = [vote, anchor / nil]} (Procedures.hs:500-505). */
-  static byte[] votingProcedure(Governance.Vote vote, Cert.Anchor anchor) {
+  /** {@code credential = [0, key_hash] / [1, script_hash]}. */
+  public static byte[] credential(Credential credential) {
+    CborWriter w = new CborWriter();
+    writeCredential(w, credential);
+    return w.toByteArray();
+  }
+
+  /** {@code anchor / nil}; {@code anchor = [url : text, data_hash : bytes]}. */
+  public static byte[] anchorOrNil(Cert.Anchor anchor) {
+    CborWriter w = new CborWriter();
+    writeAnchorOrNil(w, anchor);
+    return w.toByteArray();
+  }
+
+  /** {@code voting_procedure = [vote, anchor / nil]} (A {@code Procedures.hs:500-505}). */
+  public static byte[] votingProcedure(Governance.Vote vote, Cert.Anchor anchor) {
     CborWriter w = new CborWriter();
     w.writeArrayHeader(2);
-    w.writeUInt(vote.ordinal()); // NO 0, YES 1, ABSTAIN 2: encodeEnum on Vote (Procedures.hs:428)
+    w.writeUInt(vote.ordinal()); // NO 0, YES 1, ABSTAIN 2: encodeEnum on Vote
     writeAnchorOrNil(w, anchor);
     return w.toByteArray();
   }
 
   /**
-   * {@code datum_option = [0, hash32] / [1, #6.24(bytes .cbor plutus_data)]} (Plutus/Data.hs:297-
-   * 301). The inline bytes are the {@code BinaryData} bytes bean retained.
+   * {@code datum_option = [0, hash32] / [1, #6.24(bytes .cbor plutus_data)]} (A {@code
+   * Plutus/Data.hs:297-301}). The inline bytes are the {@code BinaryData} bytes bean retained.
    */
-  static byte[] datumOption(Transaction.Output.OutputDatum datum) {
-    CborWriter w = new CborWriter();
+  public static byte[] datumOption(Transaction.Output.OutputDatum datum) {
     if (datum == null || (datum.hash() == null) == (datum.inline() == null)) {
       throw new IllegalStateException("a datum_option holds exactly one of hash and inline");
     }
+    CborWriter w = new CborWriter();
     w.writeArrayHeader(2);
     if (datum.hash() != null) {
       w.writeUInt(0);
@@ -116,10 +148,12 @@ final class NdcTypedReencoders {
   }
 
   /**
-   * {@code script = [0, native_script] / [1 | 2 | 3 | 4, plutus_bytes]} (Alonzo/Scripts.hs:709-
-   * 726), from the typed reference script of an output.
+   * The reference script of an output as the {@code script} item {@code [0, native_script] / [1 | 2
+   * | 3 | 4, plutus_bytes]} (A {@code Alonzo/Scripts.hs:709-726}), from its typed script. Refused
+   * when the output holds no typed script (an unreadable stored script, or a Dijkstra guard script
+   * the typed reader keeps as a hash only) or two.
    */
-  static byte[] script(Transaction.Output output) {
+  public static byte[] referenceScript(Transaction.Output output) {
     PlutusScript plutus = output.referenceScript();
     WitnessSet.NativeScriptWitness nativeScript = output.referenceNativeScript();
     if ((plutus == null) == (nativeScript == null)) {
@@ -127,30 +161,49 @@ final class NdcTypedReencoders {
           "the output holds "
               + (plutus == null ? "no typed reference script" : "two reference scripts"));
     }
+    return plutus != null ? plutusScript(plutus) : nativeScriptItem(nativeScript.script());
+  }
+
+  /** {@code script = [1 | 2 | 3 | 4, plutus_bytes]} for PlutusV1 .. V4. */
+  public static byte[] plutusScript(PlutusScript script) {
     CborWriter w = new CborWriter();
     w.writeArrayHeader(2);
-    if (plutus != null) {
-      w.writeUInt(plutus.language().ordinal() + 1L); // V1 1 .. V4 4
-      w.writeBytes(plutus.cbor());
-    } else {
-      w.writeUInt(0);
-      writeNative(w, nativeScript.script(), 0);
-    }
+    w.writeUInt(script.language().ordinal() + 1L); // V1 1 .. V4 4
+    w.writeBytes(script.cbor());
+    return w.toByteArray();
+  }
+
+  /** {@code script = [0, native_script]}, the native part from the typed tree. */
+  public static byte[] nativeScriptItem(NativeScript script) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(2);
+    w.writeUInt(0);
+    writeNative(w, script, 0);
+    return w.toByteArray();
+  }
+
+  /**
+   * The native script (timelock) tree alone, one constructor at a time (A {@code
+   * Allegra/Scripts.hs:223-232}; Dijkstra {@code Scripts.hs:289}).
+   */
+  public static byte[] nativeScript(NativeScript script) {
+    CborWriter w = new CborWriter();
+    writeNative(w, script, 0);
     return w.toByteArray();
   }
 
   /**
    * One redeemer {@code [tag, index, plutus_data, [mem, steps]]}. The record is built from fields
-   * ({@code ConwaySingleRedeemer}, the dataset tool's own type, {@code LedgerRules.hs:93-96}); the
-   * {@code plutus_data} is the {@code Data} item as bean retained it (memoised upstream).
+   * ({@code ConwaySingleRedeemer}, the dataset tool's own type); the {@code plutus_data} is the
+   * {@code Data} item as bean retained it (memoised upstream).
    */
-  static byte[] redeemer(WitnessSet.Redeemer redeemer) {
+  public static byte[] redeemer(WitnessSet.Redeemer redeemer) {
     if (redeemer.redeemerCbor() == null) {
       throw new IllegalStateException("the redeemer retained no plutus_data item");
     }
     CborWriter w = new CborWriter();
     w.writeArrayHeader(4);
-    w.writeUInt(redeemer.tag().ordinal()); // Conway purpose tags 0 .. 5 (Conway/Scripts.hs:280-285)
+    w.writeUInt(redeemer.tag().ordinal()); // purpose tags 0 .. 5 (Conway), 6 guarding (Dijkstra)
     w.writeUInt(redeemer.index() & 0xffffffffL); // a Word32, held in a signed int
     w.writeEncoded(redeemer.redeemerCbor());
     w.writeArrayHeader(2);
@@ -160,18 +213,11 @@ final class NdcTypedReencoders {
   }
 
   /**
-   * One certificate, from bean's typed {@link Cert} (Conway/TxCert.hs:490-536, :646-665). Refused
-   * for the arms the typed object cannot carry: a pool registration (the margin is a {@code
-   * double}, the relays are strings), a committee resignation (tag 15) and a DRep update (tag 18)
-   * (the typed {@link Cert.ResignColdCommittee} and {@link Cert.UpdateDRep} have no anchor field:
-   * the decoder, {@code ConwayTx.java:1277-1297}, reads that slot and drops it, while the reference
-   * keeps a {@code StrictMaybe Anchor}, {@code TxCert.hs:655-676}), and a Leios key registration
-   * (not a Conway certificate). Writing a {@code nil} for the dropped anchor would be right only
-   * when the sample's anchor happens to be nil and would not come from anything bean decoded, so
-   * those arms are not re-encoded; the report counts them as non-passes (class a: the typed
-   * certificate needs an optional anchor).
+   * One certificate, from bean's typed {@link Cert} (A {@code Conway/TxCert.hs:490-536}, {@code
+   * :646-673}). A pool registration ({@code Cert.PoolRegister}) and a Leios key registration are
+   * refused here: see the phase notes at their arms.
    */
-  static byte[] certificate(Cert cert) {
+  public static byte[] certificate(Cert cert) {
     CborWriter w = new CborWriter();
     switch (cert) {
       case Cert.RegStaking c -> {
@@ -240,9 +286,11 @@ final class NdcTypedReencoders {
         writeCredential(w, c.cold());
         writeCredential(w, c.hot());
       }
-      case Cert.ResignColdCommittee c ->
-          throw new IllegalStateException(
-              "bean's typed ResignColdCommittee drops the anchor; it cannot reproduce tag 15");
+      case Cert.ResignColdCommittee c -> { // ConwayResignCommitteeColdKey cold (StrictMaybe Anchor)
+        head(w, 3, 15);
+        writeCredential(w, c.cold());
+        writeAnchorOrNil(w, c.anchor().orElse(null));
+      }
       case Cert.RegDRep c -> {
         head(w, 4, 16);
         writeCredential(w, c.drep());
@@ -254,9 +302,11 @@ final class NdcTypedReencoders {
         writeCredential(w, c.drep());
         w.writeUInt(c.refund());
       }
-      case Cert.UpdateDRep c ->
-          throw new IllegalStateException(
-              "bean's typed UpdateDRep drops the anchor; it cannot reproduce tag 18");
+      case Cert.UpdateDRep c -> { // ConwayUpdateDRep drep (StrictMaybe Anchor)
+        head(w, 3, 18);
+        writeCredential(w, c.drep());
+        writeAnchorOrNil(w, c.anchor().orElse(null));
+      }
       case Cert.PoolRegister c ->
           throw new IllegalStateException(
               "bean's typed PoolRegister keeps the margin as a double and the relays as strings;"
@@ -289,11 +339,7 @@ final class NdcTypedReencoders {
 
   private static void writeDRep(CborWriter w, Cert.DRep drep) {
     switch (drep) {
-      case Cert.DRep.Cred c -> {
-        w.writeArrayHeader(2);
-        w.writeUInt(c.credential().isScript() ? 1 : 0);
-        w.writeBytes(c.credential().hash());
-      }
+      case Cert.DRep.Cred c -> writeCredential(w, c.credential());
       case Cert.DRep.AlwaysAbstain a -> {
         w.writeArrayHeader(1);
         w.writeUInt(2);
@@ -316,7 +362,7 @@ final class NdcTypedReencoders {
     w.writeBytes(anchor.hash());
   }
 
-  /** The Conway timelock tree, one constructor at a time ({@code Allegra/Scripts.hs:223-232}). */
+  /** The timelock tree, one constructor at a time. */
   private static void writeNative(CborWriter w, NativeScript script, int depth) {
     if (depth > MAX_NATIVE_DEPTH) {
       throw new IllegalStateException("native script nested deeper than " + MAX_NATIVE_DEPTH);
@@ -345,8 +391,11 @@ final class NdcTypedReencoders {
         w.writeUInt(5);
         w.writeUInt(h.slot());
       }
-      case NativeScript.RequireGuard g ->
-          throw new IllegalStateException("the guard script (tag 6) is Dijkstra only");
+      case NativeScript.RequireGuard g -> { // Dijkstra only: [6, credential]
+        w.writeArrayHeader(2);
+        w.writeUInt(6);
+        writeCredential(w, g.credential());
+      }
     }
   }
 

@@ -78,6 +78,20 @@ public final class ConwayTx {
       boolean valid) {}
 
   /**
+   * The standalone Conway transaction {@code [transaction_body, transaction_witness_set, bool
+   * valid, auxiliary_data / null]} as a definite four-element array over the <b>retained</b> parts
+   * of {@code t} (cardano-ledger {@code a8202cd7f3} {@code Alonzo/Tx.hs:496-503}, {@code
+   * toCBORForMempoolSubmission}: the body, the witness set and the auxiliary data are memoised, the
+   * flag is written, {@code encodeNullStrictMaybe} for the auxiliary data). It is {@link
+   * TxEnvelope#conway}, the one writer of this envelope. Never a hash input and never on the
+   * forwarding or forge path: the transaction id and every other hash stay on the retained parts,
+   * and the forge assembles block segments from them ({@code BlockForge.assembleBlock}).
+   */
+  public static byte[] encodeTransaction(DecodedTransaction t) {
+    return TxEnvelope.conway(t.rawBody(), t.rawWitnessSet(), t.valid(), t.rawAuxiliaryData());
+  }
+
+  /**
    * Decode a standalone Conway transaction (as submitted over TxSubmission2 or by a client),
    * preserving each part's raw bytes. The decoded body/witnesses drive validation; the raw bytes
    * drive byte-for-byte block inclusion.
@@ -1274,16 +1288,15 @@ public final class ConwayTx {
               certs.add(new Cert.RegDRep(c, deposit, Optional.ofNullable(anchor)));
               RecordFraming.end(r, fields, hasAnchor ? 4 : 3);
             }
-            case 18 -> { // update_drep: the credential authorizes; anchor dropped
+            case 18 -> { // update_drep: the credential authorizes; anchor kept
               Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
-              certs.add(new Cert.UpdateDRep(c));
               // The anchor slot is anchor / nil (Conway/TxCert.hs:747-763); it is read, so its
-              // size and range are checked, and then dropped.
+              // size and range are checked, and kept (NDC-13: the certificate encoder writes it
+              // back; the ledger state does not retain it).
               boolean hasAnchor = fields < 0 || fields - 2 >= 1;
-              if (hasAnchor) {
-                readAnchor(r);
-              }
+              Cert.Anchor anchor = hasAnchor ? readAnchor(r) : null;
+              certs.add(new Cert.UpdateDRep(c, Optional.ofNullable(anchor)));
               RecordFraming.end(r, fields, hasAnchor ? 3 : 2);
             }
             case 14 -> { // auth_committee_hot: the cold credential authorizes
@@ -1293,14 +1306,12 @@ public final class ConwayTx {
               certs.add(new Cert.AuthHotCommittee(cold, hot));
               RecordFraming.end(r, fields, 3);
             }
-            case 15 -> { // resign_committee_cold: the cold credential authorizes; anchor dropped
+            case 15 -> { // resign_committee_cold: the cold credential authorizes; anchor kept
               Credential cold = readCredential(r);
               addCredWitness(cold, witnesses, scriptWitnesses);
-              certs.add(new Cert.ResignColdCommittee(cold));
-              boolean hasAnchor = fields < 0 || fields - 2 >= 1; // anchor / nil, read then dropped
-              if (hasAnchor) {
-                readAnchor(r);
-              }
+              boolean hasAnchor = fields < 0 || fields - 2 >= 1; // anchor / nil, read and kept
+              Cert.Anchor anchor = hasAnchor ? readAnchor(r) : null;
+              certs.add(new Cert.ResignColdCommittee(cold, Optional.ofNullable(anchor)));
               RecordFraming.end(r, fields, hasAnchor ? 3 : 2);
             }
             case 11 -> { // stake_reg_deleg (to a pool): credential authorizes, then deposit

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -23,9 +24,11 @@ import java.util.OptionalLong;
 /**
  * A Conway transaction certificate, modelled to the detail the Plutus V3 {@code
  * TxInfo.txInfoTxCerts} needs (B4). The on-chain {@code certificate} is a CBOR array {@code [tag,
- * fields…]}; this captures the fields each Plutus {@code TxCert} carries, dropping the on-chain
- * anchors that the ledger drops in translation ({@code transTxCert} in {@code
- * Cardano.Ledger.Conway.TxInfo}). The Plutus constructor index is fixed by upstream {@code
+ * fields…]}; this captures the fields each Plutus {@code TxCert} carries, and also keeps the
+ * on-chain anchors ({@code StrictMaybe Anchor} of tags 15, 16 and 18) that the Plutus translation
+ * drops ({@code transTxCert} in {@code Cardano.Ledger.Conway.TxInfo}): {@link
+ * ConwayEncoders#certificate} needs them to write the certificate back. The anchors are not kept in
+ * the ledger state. The Plutus constructor index is fixed by upstream {@code
  * makeIsDataSchemaIndexed ''TxCert} and is the value in {@code @code} below; {@link
  * ScriptContextBuilder} encodes each variant at that index.
  *
@@ -83,10 +86,37 @@ public sealed interface Cert {
     public byte[] hash() {
       return hash.clone();
     }
+
+    /**
+     * Content equality: the url and the hash bytes (a record's default compares the array by
+     * reference).
+     */
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof Anchor a && url.equals(a.url) && Arrays.equals(hash, a.hash);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * url.hashCode() + Arrays.hashCode(hash);
+    }
   }
 
-  /** {@code TxCertUpdateDRep drepCred} — Plutus tag 5 (on-chain tag 18). */
-  record UpdateDRep(Credential drep) implements Cert {}
+  /**
+   * {@code TxCertUpdateDRep drepCred} — Plutus tag 5 (on-chain tag 18). {@code anchor} is the
+   * update's {@code StrictMaybe Anchor} ({@code [url, hash]} / nil), kept so the certificate can be
+   * written back (Plutus's {@code TxCert} omits it).
+   */
+  record UpdateDRep(Credential drep, Optional<Anchor> anchor) implements Cert {
+    public UpdateDRep {
+      anchor = anchor == null ? Optional.empty() : anchor;
+    }
+
+    /** Without an anchor — the form used wherever the metadata pointer is irrelevant. */
+    public UpdateDRep(Credential drep) {
+      this(drep, Optional.empty());
+    }
+  }
 
   /** {@code TxCertUnRegDRep drepCred refund} — Plutus tag 6 (on-chain tag 17). */
   record UnRegDRep(Credential drep, long refund) implements Cert {}
@@ -234,9 +264,20 @@ public sealed interface Cert {
   record AuthHotCommittee(Credential cold, Credential hot) implements Cert {}
 
   /**
-   * {@code TxCertResignColdCommittee coldCred} — Plutus tag 10 (on-chain tag 15, anchor dropped).
+   * {@code TxCertResignColdCommittee coldCred} — Plutus tag 10 (on-chain tag 15). {@code anchor} is
+   * the resignation's {@code StrictMaybe Anchor} ({@code [url, hash]} / nil), kept so the
+   * certificate can be written back (Plutus's {@code TxCert} omits it).
    */
-  record ResignColdCommittee(Credential cold) implements Cert {}
+  record ResignColdCommittee(Credential cold, Optional<Anchor> anchor) implements Cert {
+    public ResignColdCommittee {
+      anchor = anchor == null ? Optional.empty() : anchor;
+    }
+
+    /** Without an anchor — the form used wherever the metadata pointer is irrelevant. */
+    public ResignColdCommittee(Credential cold) {
+      this(cold, Optional.empty());
+    }
+  }
 
   /**
    * A delegation target ({@code Delegatee}), upstream-indexed: {@code DelegStake}=0, {@code
