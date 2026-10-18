@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static com.zw3rk.bean.node.BootServices.logUtxoOverlayHealth;
 import static com.zw3rk.bean.node.FullNodeMain.GENESIS_POINT;
 import static com.zw3rk.bean.node.FullNodeMain.armFromGenesisMempool;
+import static com.zw3rk.bean.node.FullNodeMain.bootEpochSchedule;
 import static com.zw3rk.bean.node.FullNodeMain.openChainDb;
 import static com.zw3rk.bean.node.MempoolBoot.assembleMempool;
 import static com.zw3rk.bean.node.SnapshotBoot.buildSnapshotValidators;
@@ -29,7 +30,6 @@ import static com.zw3rk.bean.node.SnapshotBoot.snapshotVerificationPolicy;
 
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
-import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointStore;
@@ -328,7 +328,9 @@ final class StorageStage {
               basePoint,
               target,
               praos,
-              bootConfig.vrfKeyBinding());
+              bootConfig.vrfKeyBinding(),
+              shelleyGenesis,
+              bootConfig.leiosParamsForEpoch());
       blockValidator = v.blockValidator();
       headerMonitor = v.headerMonitor();
     } else if (armsFromGenesisMempool(cfg) && snapshotUtxo != null && shelleyGenesis.isPresent()) {
@@ -418,7 +420,7 @@ final class StorageStage {
             snapshotPoint,
             dbDir,
             ledgerResume.map(v -> v.checkpoint().settledPoint()).orElse(null),
-            EpochSchedule.forNetwork(network));
+            bootEpochSchedule(snapshotStateBytes != null, shelleyGenesis, network));
     snapshotPoint = overlayResume.snapshotPoint();
     final boolean sigmaResume = overlayResume.sigmaResume();
 

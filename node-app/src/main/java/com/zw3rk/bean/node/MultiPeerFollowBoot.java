@@ -24,6 +24,7 @@ import static com.zw3rk.bean.node.GovernanceBoot.enactedProtocolMajor;
 
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SlotClock;
+import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
@@ -47,6 +48,7 @@ import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
+import java.util.function.LongFunction;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.HashMap;
@@ -144,6 +146,38 @@ final class MultiPeerFollowBoot {
       PoolDistributionSource liveDistribution,
       SnapshotNodeQueryState snapshotQueryStateForOcert,
       com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding) {
+    return validatorFactory(
+        seedNonces,
+        seedEpoch,
+        seedOcert,
+        leadershipGateEpoch,
+        poolDistr,
+        epochs,
+        praos,
+        liveDistribution,
+        snapshotQueryStateForOcert,
+        vrfKeyBinding,
+        null);
+  }
+
+  /**
+   * As above, with the Leios parameters in force per epoch. A null schedule leaves {@code
+   * leiosParamsAt} null, and under the W41 header rules every Dijkstra header is then {@code
+   * PARAMETERS_UNKNOWN}. Production passes {@code BootConfig.leiosParamsForEpoch()}, the schedule
+   * {@link LeiosBootWiring#leiosScheduleFor} built from {@code dijkstra-genesis.json}.
+   */
+  static java.util.function.Supplier<PeerHeaderValidator> validatorFactory(
+      PraosNonces seedNonces,
+      long seedEpoch,
+      Map<String, Long> seedOcert,
+      long leadershipGateEpoch,
+      PoolDistribution poolDistr,
+      EpochSchedule epochs,
+      PraosParams praos,
+      PoolDistributionSource liveDistribution,
+      SnapshotNodeQueryState snapshotQueryStateForOcert,
+      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding,
+      LongFunction<LeiosParams> leiosParamsForEpoch) {
     return () -> {
       PeerHeaderValidator v =
           PeerHeaderValidator.forSnapshot(
@@ -158,6 +192,9 @@ final class MultiPeerFollowBoot {
       v.setLiveDistribution(liveDistribution); // G1b: leadership σ past the seed epoch
       if (snapshotQueryStateForOcert != null) { // K-OBSOLETE: upstream's ObsoleteNode check
         v.setEnactedProtocolMajor(enactedProtocolMajor(snapshotQueryStateForOcert));
+      }
+      if (leiosParamsForEpoch != null) {
+        v.setLeiosParams(leiosParamsForEpoch);
       }
       return v;
     };
@@ -511,7 +548,10 @@ final class MultiPeerFollowBoot {
       com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding,
       // Fast-sync plan W0: the per-phase timers of the catch-up path (off unless
       // -Dcardano.bean.sync.timers=true).
-      com.zw3rk.bean.node.sync.SyncTimers syncTimers) {
+      com.zw3rk.bean.node.sync.SyncTimers syncTimers,
+      // LF4: the genesis-derived Leios schedule. Null leaves every Dijkstra header
+      // PARAMETERS_UNKNOWN (the 2026-10-18 proto-devnet refusal at slot 725).
+      LongFunction<LeiosParams> leiosParamsForEpoch) {
     // The per-peer validator seed — from the snapshot (the common case) or, on a snapshot-less net
     // (magic-164/leios), from the producer's own from-genesis nonce fold + live distribution.
     final PraosNonces seedNonces;
@@ -663,7 +703,8 @@ final class MultiPeerFollowBoot {
             praos,
             liveDistribution,
             snapshotQueryStateForOcert,
-            vrfKeyBinding);
+            vrfKeyBinding,
+            leiosParamsForEpoch);
     if (nonceCheckpointer != null) {
       Thread.ofVirtual()
           .name("nonce-checkpoint")

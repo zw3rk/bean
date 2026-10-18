@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
@@ -35,6 +36,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongFunction;
 import java.util.function.LongSupplier;
 
 /**
@@ -245,7 +247,57 @@ public final class SettledCatchUpWiring {
         shelleyGenesis,
         vrfKeyBinding,
         v -> {},
-        timers);
+        timers,
+        null);
+  }
+
+  /**
+   * As above, with the Leios parameter schedule the header validator judges Dijkstra headers
+   * against. Null keeps the pre-W42-DEV-1 behaviour: {@code leiosParamsAt} stays null.
+   */
+  public static SettledCatchUpBoot.Deps multiPeer(
+      List<String> peers,
+      NetworkTarget target,
+      String network,
+      byte[] snapshotStateBytes,
+      Point snapshotPoint,
+      PraosParams praos,
+      ChainDb chainDb,
+      Path dbDir,
+      BlockSink coreSink,
+      BlockValidator blockValidator,
+      AnchoredBranchLedger ancestors,
+      boolean producing,
+      BooleanSupplier running,
+      LiveEpochNonce liveEpochNonce,
+      PoolDistributionSource liveDistribution,
+      SnapshotNodeQueryState snapshotQueryState,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding,
+      com.zw3rk.bean.node.sync.SyncTimers timers,
+      LongFunction<LeiosParams> leiosParamsForEpoch) {
+    return multiPeer(
+        peers,
+        target,
+        network,
+        snapshotStateBytes,
+        snapshotPoint,
+        praos,
+        chainDb,
+        dbDir,
+        coreSink,
+        blockValidator,
+        ancestors,
+        producing,
+        running,
+        liveEpochNonce,
+        liveDistribution,
+        snapshotQueryState,
+        shelleyGenesis,
+        vrfKeyBinding,
+        v -> {},
+        timers,
+        leiosParamsForEpoch);
   }
 
   /**
@@ -292,7 +344,8 @@ public final class SettledCatchUpWiring {
         shelleyGenesis,
         vrfKeyBinding,
         validatorObserver,
-        com.zw3rk.bean.node.sync.SyncTimers.OFF);
+        com.zw3rk.bean.node.sync.SyncTimers.OFF,
+        null);
   }
 
   /**
@@ -319,7 +372,8 @@ public final class SettledCatchUpWiring {
       Optional<ShelleyGenesis> shelleyGenesis,
       com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding,
       java.util.function.Consumer<PeerHeaderValidator> validatorObserver,
-      com.zw3rk.bean.node.sync.SyncTimers timers) {
+      com.zw3rk.bean.node.sync.SyncTimers timers,
+      LongFunction<LeiosParams> leiosParamsForEpoch) {
     if (snapshotStateBytes == null || coreSink == null) {
       return null; // not a snapshot boot, or no composed core sink to fold through
     }
@@ -338,7 +392,8 @@ public final class SettledCatchUpWiring {
                 praos,
                 liveDistribution,
                 snapshotQueryState,
-                vrfKeyBinding)
+                vrfKeyBinding,
+                leiosParamsForEpoch)
             .get();
     foldStoredChain(validator, chainDb, seed.seedPoint(), snapshotPoint);
     validatorObserver.accept(validator);

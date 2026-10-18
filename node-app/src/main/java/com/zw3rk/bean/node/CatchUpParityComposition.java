@@ -345,7 +345,8 @@ public final class CatchUpParityComposition implements AutoCloseable {
         bootConfig.shelleyGenesis(),
         bootConfig.vrfKeyBinding(),
         v -> headerValidator = v,
-        bootConfig.syncTimers());
+        bootConfig.syncTimers(),
+        bootConfig.leiosParamsForEpoch());
   }
 
   /**

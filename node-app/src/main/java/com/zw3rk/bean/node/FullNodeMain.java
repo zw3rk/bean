@@ -30,6 +30,7 @@ import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
+import com.zw3rk.bean.ledger.conway.ForecastHorizon;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
@@ -988,6 +989,75 @@ public final class FullNodeMain {
   }
 
   /**
+   * Whether a loaded shelley genesis replaces the named-network clock. {@code --network leios} is a
+   * create-testnet-data name whose table entries ({@link SlotTime#forNetwork}, {@link
+   * EpochSchedule#forNetwork}, {@link ForecastHorizon.EraParams#LEIOS}) pin one respin and go stale
+   * on the next. An unrecognised name has no table entry. Preview, preprod and mainnet keep the
+   * table: their Byron prefix, where they have one, is not in the genesis.
+   */
+  static boolean genesisClockOverridesNamedTable(String network) {
+    if ("leios".equals(network)) {
+      return true;
+    }
+    try {
+      EpochSchedule.forNetwork(network);
+      return false;
+    } catch (IllegalArgumentException unnamed) {
+      return true;
+    }
+  }
+
+  /**
+   * The epoch schedule a boot should judge with. A snapshot-less boot derives it from the genesis
+   * ({@link #followEpochSchedule}). A snapshot boot keeps the per-magic table, except {@code leios}
+   * and any unnamed net, whose table cannot track a respin.
+   */
+  static EpochSchedule bootEpochSchedule(
+      boolean snapshotPresent, Optional<ShelleyGenesis> shelleyGenesis, String network) {
+    if (snapshotPresent
+        && shelleyGenesis.isPresent()
+        && genesisClockOverridesNamedTable(network)) {
+      return EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength());
+    }
+    return followEpochSchedule(
+        !snapshotPresent && shelleyGenesis.isPresent(), shelleyGenesis, network);
+  }
+
+  /**
+   * Forecast-horizon era parameters for a Shelley-from-genesis net: epoch size and {@code
+   * ceiling(3k/f)} from the loaded genesis. {@link ForecastHorizon.EraParams#LEIOS} stays the named
+   * fallback ({@code epochLength 21600}, stability {@code 6480}) for a boot with no genesis.
+   */
+  static ForecastHorizon.EraParams eraParamsFromGenesis(ShelleyGenesis genesis) {
+    return ForecastHorizon.EraParams.fromSecurityParam(
+        0L,
+        0L,
+        genesis.epochLength(),
+        genesis.securityParam(),
+        genesis.activeSlotCoeffRatio());
+  }
+
+  /**
+   * The from-genesis {@link SlotTime}: genesis {@code systemStart}, Shelley from slot 0, the
+   * genesis slot length, and {@link #eraParamsFromGenesis}. Not {@code SlotTime.forNetwork("leios")}
+   * (system start {@code 2026-09-07}, era parameters of the 21600-slot respin).
+   */
+  static SlotTime slotTimeFromGenesis(ShelleyGenesis genesis) {
+    long slotMs = Math.multiplyExact(genesis.slotLengthSeconds(), 1_000L);
+    if (slotMs <= 0L) {
+      throw new IllegalArgumentException(
+          "shelley-genesis slotLength must be positive, got " + genesis.slotLengthSeconds());
+    }
+    return new SlotTime(
+        genesis.systemStartInstant().toEpochMilli(),
+        0L,
+        SlotTime.BYRON_SLOT_MS,
+        slotMs,
+        null,
+        eraParamsFromGenesis(genesis));
+  }
+
+  /**
    * Refuse a from-genesis boot on a network whose own schedule carries a Byron prefix — the one
    * shape {@link EpochSchedule#fromGenesis} cannot express (BEAN-ADR-20260817-18). Unknown network
    * names have no anchor to contradict and pass through untouched.
@@ -1131,10 +1201,7 @@ public final class FullNodeMain {
             ? genesis.protocolParams()
             : refScriptCaps.applyGenesis(genesis.protocolParams());
     mempool.setFullValidation(
-        liveUtxoView,
-        pparams,
-        networkId,
-        SlotTime.of(genesis.systemStartInstant().toEpochMilli(), 0));
+        liveUtxoView, pparams, networkId, slotTimeFromGenesis(genesis));
     // BEAN-AR2-26: the genesis protocol major. A later Dijkstra tip overrides it with 12 inside the
     // mempool (the Dijkstra era is exactly PV12), which is how a from-genesis magic-164 producer
     // reaches PV12 without a served pparams or a recurring-enact sink.

@@ -103,6 +103,18 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   private final EpochSchedule epochScheduleOverride;
 
   /**
+   * Forecast-horizon {@code safeFromTip} ({@code ceiling(3k/f)}) for a magic the named tables do
+   * not cover. {@code null} keeps the historical preview constant {@code 25_920}.
+   */
+  private final Long safeFromTipSlots;
+
+  /**
+   * Shelley-onward slot length in milliseconds for that same magic. {@code null} keeps {@code
+   * 1_000}.
+   */
+  private final Long shelleySlotLengthMs;
+
+  /**
    * The Leios generation of the network, read only for a parameter array whose shape exists in one
    * generation alone: the 54-entry rc-2026w41 Dijkstra array is served in its stock form only from
    * {@link LeiosPrototype#W41} ({@link #protocolParameters()}). Defaults to the armed generation.
@@ -169,6 +181,30 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   }
 
   /**
+   * As above, with the genesis forecast-horizon {@code safeFromTip} and Shelley slot length for a
+   * magic the named tables do not cover. Either {@code null} keeps the historical constant ({@code
+   * 25_920} slots, {@code 1_000} ms).
+   */
+  public LocalStateQueryDispatcher(
+      long networkMagic,
+      NodeQueryState state,
+      Supplier<Era> currentEra,
+      Long systemStartMs,
+      EpochSchedule epochScheduleOverride,
+      Long safeFromTipSlots,
+      Long shelleySlotLengthMs) {
+    this(
+        networkMagic,
+        state,
+        currentEra,
+        systemStartMs,
+        epochScheduleOverride,
+        LeiosPrototype::active,
+        safeFromTipSlots,
+        shelleySlotLengthMs);
+  }
+
+  /**
    * As above, with the Leios {@code generation} given rather than read from {@link
    * LeiosPrototype#active()}: package-private, for tests of the generation-selected replies.
    */
@@ -179,12 +215,34 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       Long systemStartMs,
       EpochSchedule epochScheduleOverride,
       Supplier<LeiosPrototype> generation) {
+    this(
+        networkMagic,
+        state,
+        currentEra,
+        systemStartMs,
+        epochScheduleOverride,
+        generation,
+        null,
+        null);
+  }
+
+  private LocalStateQueryDispatcher(
+      long networkMagic,
+      NodeQueryState state,
+      Supplier<Era> currentEra,
+      Long systemStartMs,
+      EpochSchedule epochScheduleOverride,
+      Supplier<LeiosPrototype> generation,
+      Long safeFromTipSlots,
+      Long shelleySlotLengthMs) {
     this.networkMagic = networkMagic;
     this.state = state;
     this.currentEra = currentEra;
     this.systemStartMs = systemStartMs;
     this.epochScheduleOverride = epochScheduleOverride;
     this.generation = generation;
+    this.safeFromTipSlots = safeFromTipSlots;
+    this.shelleySlotLengthMs = shelleySlotLengthMs;
   }
 
   /** The epoch schedule this dispatcher derives GetEpochNo/GetGenesisConfig/GetEraHistory from. */
@@ -921,10 +979,12 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   private byte[] interpreter() {
     EpochSchedule s = epochSchedule();
     CborWriter w = new CborWriter();
+    long safeFromTip = safeFromTipSlots != null ? safeFromTipSlots : 25_920L;
+    long shelleySlotMs = shelleySlotLengthMs != null ? shelleySlotLengthMs : 1_000L;
     if (!s.hasByronPrefix()) {
-      // Preview: a single open-ended Praos era from genesis.
+      // Preview, or a from-genesis devnet: a single open-ended Praos era from genesis.
       w.writeArrayHeader(1);
-      writeEraSummary(w, 0, 0, 0, null, s.shelleyEpochLength(), 1_000);
+      writeEraSummary(w, 0, 0, 0, null, s.shelleyEpochLength(), shelleySlotMs, safeFromTip);
       return w.toByteArray();
     }
     // PreProd / Mainnet: Byron prefix, then the Shelley-onward era. Byron slots are 20 s, so the
@@ -932,7 +992,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     long boundaryTimeSec = s.shelleyFirstSlot() * 20L;
     long[] boundary = {boundaryTimeSec, s.shelleyFirstSlot(), s.shelleyFirstEpoch()};
     w.writeArrayHeader(2);
-    writeEraSummary(w, 0, 0, 0, boundary, s.byronSlotsPerEpoch(), 20_000); // Byron
+    writeEraSummary(w, 0, 0, 0, boundary, s.byronSlotsPerEpoch(), 20_000, 25_920L); // Byron
     writeEraSummary(
         w,
         boundaryTimeSec,
@@ -940,7 +1000,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
         s.shelleyFirstEpoch(),
         null,
         s.shelleyEpochLength(),
-        1_000); // Shelley+
+        1_000,
+        25_920L); // Shelley+
     return w.toByteArray();
   }
 
@@ -972,7 +1033,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       long startEpoch,
       long[] end,
       long epochSize,
-      long slotLengthMs) {
+      long slotLengthMs,
+      long safeFromTip) {
     w.writeArrayHeader(3) // EraSummary [start, end, params]
         .writeArrayHeader(3); // start Bound [time, slot, epoch]
     writeBoundTimeSeconds(w, startTime); // RelativeTime — picoseconds on the wire
@@ -989,7 +1051,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
         .writeUInt(slotLengthMs)
         .writeArrayHeader(3) // SafeZone = StandardSafeZone
         .writeUInt(0)
-        .writeUInt(25_920)
+        .writeUInt(safeFromTip)
         .writeArrayHeader(1)
         .writeUInt(0) // encodeSafeBeforeEpoch (legacy compat)
         .writeUInt(129_600); // genesisWindow
