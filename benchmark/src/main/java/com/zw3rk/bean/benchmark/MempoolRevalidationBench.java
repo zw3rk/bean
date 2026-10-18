@@ -98,6 +98,21 @@ import org.openjdk.jmh.annotations.Warmup;
  * (~292 ms for 4000 txs) runs only on a pparams change (governance enactment), not per block, and
  * still fits inside one slot. Wide CI bars (3 iterations) — re-run with more iterations for a tight
  * figure; the central estimates and the incremental-vs-full ratio are stable.
+ *
+ * <p><b>Measured (NDC-4 DELEG/POOL, PLAN 6.16, 2026-10-18; the owner's laptop, local serialized JMH
+ * {@code -f 1 -wi 2 -i 3 -w 1 -r 1}, so the absolute numbers are noisy and only the ratios
+ * count).</b> {@code shape = delegate}, one stake delegation per held tx, a distinct stake
+ * credential each; {@code before} is {@code b174290e1} (a delegation opened no pass), {@code rules}
+ * is {@code 3de6d895b} (the DELEG rules, per-level replay fold):
+ *
+ * <pre>
+ *   held txs   admitBurst before   admitBurst rules
+ *   1000       ~402  ms/op         ~32,876 ms/op  (27,584 / 34,030 / 37,013)   ~82x
+ *   4000       ~1,992 ms/op        not measurable: the 4000-tx fixture admission did not finish
+ * </pre>
+ *
+ * The cause is the per-admission fold of the whole held set into the pass's parent snapshot, one
+ * copy of the growing maps per level: O(held x |snapshot|) per admission, O(held^3) per burst.
  */
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.MILLISECONDS)
@@ -134,6 +149,11 @@ public class MempoolRevalidationBench {
    * stake credential (the commonest certificate), with the reward-account view and the
    * certificate-state source wired as the node wires them. NDC-4 made a delegation read the
    * registered accounts, pools and DReps, so this is the shape whose revalidation cost it changed.
+   *
+   * <p>Every delegating transaction carries its OWN stake credential (a second vkey witness), as a
+   * real delegation burst does: the targeted certificate-state snapshot a pass requests then grows
+   * with the held set, which is what makes the pass-level fold's cost visible. One shared
+   * credential would keep that snapshot at one entry and hide it.
    */
   @Param({"pay", "delegate"})
   public String shape;
@@ -141,10 +161,20 @@ public class MempoolRevalidationBench {
   /** The one pool every {@code delegate} transaction targets. */
   private static final byte[] POOL = filled(28, 0x77);
 
+  private static final HexFormat HEX = HexFormat.of();
+
   private Mempool mempool;
   private Map<Transaction.Input, UtxoEntry> dualView;
   private LsmUtxoStore store;
   private Path dir;
+
+  /** The signed held transactions, in admission order, so {@link #admitBurst} re-admits them. */
+  private byte[][] signed;
+
+  /** The registered stake credentials (one per delegating tx) and the tip they are read from. */
+  private Set<Credential> registeredStake;
+
+  private CertState tip;
 
   @Setup(Level.Trial)
   public void setup() throws IOException {
@@ -163,26 +193,63 @@ public class MempoolRevalidationBench {
     LedgerHandle base = LedgerHandle.base(store);
     dualView = viewOf(base);
 
-    // Full-validation mempool at the Leios budget. pparams enable the fee/size rules; networkId=-1
-    // skips the network checks (the fixture's testnet addresses are otherwise fine).
-    mempool = new Mempool(dualView, new ProtocolParams(44, 155_381), -1, LEIOS_MEMPOOL_BYTES);
-
     boolean delegate = shape.equals("delegate");
-    if (delegate) {
-      // The tip, as LedgerStateTracker answers it: the stake credential's account and the pool.
-      Credential stake = Credential.keyHash(keyHash);
-      CertState tip =
-          CertState.EMPTY
-              .registerStakeKey(stake, 2_000_000L)
-              .registerPool(HexFormat.of().formatHex(POOL), 0L);
-      mempool.setRewardAccounts(
+    signed = new byte[txs][];
+    Map<Credential, Long> stakeDeposits = new HashMap<>();
+    for (int i = 0; i < txs; i++) {
+      byte[] body;
+      byte[] wits;
+      byte[] bodyId;
+      if (delegate) {
+        byte[] stakeSeed = stakeSeed(i);
+        byte[] stakeVkey = Ed25519.derivePublicKey(stakeSeed);
+        byte[] stakeHash = Blake2b.hash224(stakeVkey);
+        stakeDeposits.put(Credential.keyHash(stakeHash), 2_000_000L);
+        body = delegatingBody(inputTxId(i), 0, addr, INPUT_COIN - FEE, FEE, stakeHash);
+        bodyId = Blake2b.hash256(body);
+        wits = twoVkeyWitnessSet(vkey, SEED, stakeVkey, stakeSeed, bodyId);
+      } else {
+        body = conwayShapedBody(inputTxId(i), 0, addr, INPUT_COIN - FEE, FEE);
+        bodyId = Blake2b.hash256(body);
+        wits = vkeyWitnessSet(vkey, bodyId);
+      }
+      signed[i] = standaloneConwayTx(body, wits);
+    }
+    registeredStake = Set.copyOf(stakeDeposits.keySet());
+    tip =
+        new CertState(stakeDeposits, Map.of(), Map.of(HEX.formatHex(POOL), 0L), Map.of(), Map.of());
+
+    mempool = freshMempool();
+    int admitted = 0;
+    for (byte[] tx : signed) {
+      if (mempool.admit(tx) instanceof Mempool.Accepted) {
+        admitted++;
+      }
+    }
+    if (admitted != txs) {
+      throw new IllegalStateException("fixture built only " + admitted + "/" + txs + " held txs");
+    }
+  }
+
+  /**
+   * A full-validation mempool at the Leios budget over the off-heap base. pparams enable the
+   * fee/size rules; networkId=-1 skips the network checks (the fixture's testnet addresses are
+   * otherwise fine). For the {@code delegate} shape the reward-account view and the certificate
+   * state source answer as {@code LedgerStateTracker} does: only for what the pass asks about.
+   */
+  private Mempool freshMempool() {
+    Mempool m = new Mempool(dualView, new ProtocolParams(44, 155_381), -1, LEIOS_MEMPOOL_BYTES);
+    if (shape.equals("delegate")) {
+      m.setRewardAccounts(
           new RewardAccountView() {
             @Override
             public Accounts lookup(java.util.Collection<Credential> credentials) {
               Set<Credential> queried = new LinkedHashSet<>(credentials);
               Map<Credential, Long> resolved = new HashMap<>();
-              if (queried.contains(stake)) {
-                resolved.put(stake, 0L);
+              for (Credential c : queried) {
+                if (registeredStake.contains(c)) {
+                  resolved.put(c, 0L);
+                }
               }
               return new Accounts(queried, resolved, 0);
             }
@@ -192,24 +259,33 @@ public class MempoolRevalidationBench {
               return 0;
             }
           });
-      mempool.setCertStateSource((credentials, poolIds) -> tip);
-      mempool.requireCertState();
+      m.setCertStateSource(this::targetedSnapshot);
+      m.requireCertState();
     }
+    return m;
+  }
 
-    int admitted = 0;
-    for (int i = 0; i < txs; i++) {
-      byte[] body =
-          delegate
-              ? delegatingBody(inputTxId(i), 0, addr, INPUT_COIN - FEE, FEE, keyHash)
-              : conwayShapedBody(inputTxId(i), 0, addr, INPUT_COIN - FEE, FEE);
-      byte[] tx = standaloneConwayTx(body, vkeyWitnessSet(vkey, Blake2b.hash256(body)));
-      if (mempool.admit(tx) instanceof Mempool.Accepted) {
-        admitted++;
+  /**
+   * The targeted projection {@code LedgerStateTracker.validationCertState} returns: the requested
+   * credentials and pools that are registered at the tip, nothing else.
+   */
+  private CertState targetedSnapshot(
+      java.util.Collection<Credential> credentials, java.util.Collection<String> poolIds) {
+    Map<Credential, Long> stake = new HashMap<>();
+    for (Credential c : credentials) {
+      Long deposit = tip.stakeDeposits().get(c);
+      if (deposit != null) {
+        stake.put(c, deposit);
       }
     }
-    if (admitted != txs) {
-      throw new IllegalStateException("fixture built only " + admitted + "/" + txs + " held txs");
+    Map<String, Long> pools = new HashMap<>();
+    for (String p : poolIds) {
+      Long deposit = tip.poolDeposits().get(p);
+      if (deposit != null) {
+        pools.put(p, deposit);
+      }
     }
+    return new CertState(stake, Map.of(), pools, Map.of(), Map.of());
   }
 
   @TearDown(Level.Trial)
@@ -244,6 +320,22 @@ public class MempoolRevalidationBench {
   public int incrementalRevalidate() {
     mempool.revalidate();
     return mempool.size();
+  }
+
+  /**
+   * The admission path: a fresh mempool admitting the whole held set one transaction at a time, the
+   * burst a wallet migration or an airdrop produces. Each admission of a stateful transaction opens
+   * a pass over everything already held, so this is where a per-admission O(held) term shows up as
+   * a super-linear burst (NDC-4, PLAN 6.16: a delegation is such a transaction since the DELEG
+   * membership rules).
+   */
+  @Benchmark
+  public int admitBurst() {
+    Mempool fresh = freshMempool();
+    for (byte[] tx : signed) {
+      fresh.admit(tx);
+    }
+    return fresh.size();
   }
 
   // ---- lookup-only TxIn -> UtxoEntry view over a LedgerHandle (the liveView shape) --------------
@@ -348,6 +440,33 @@ public class MempoolRevalidationBench {
         .writeBytes(vkey)
         .writeBytes(Ed25519.sign(SEED, bodyId))
         .toByteArray();
+  }
+
+  /** Two vkey witnesses over the same body hash: the payment key and the delegating stake key. */
+  private static byte[] twoVkeyWitnessSet(
+      byte[] payVkey, byte[] paySeed, byte[] stakeVkey, byte[] stakeSeed, byte[] bodyId) {
+    return new CborWriter()
+        .writeMapHeader(1)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeArrayHeader(2)
+        .writeBytes(payVkey)
+        .writeBytes(Ed25519.sign(paySeed, bodyId))
+        .writeArrayHeader(2)
+        .writeBytes(stakeVkey)
+        .writeBytes(Ed25519.sign(stakeSeed, bodyId))
+        .toByteArray();
+  }
+
+  /** A deterministic distinct Ed25519 seed for the stake key of held-tx {@code i}. */
+  private static byte[] stakeSeed(int i) {
+    byte[] material = new byte[36];
+    System.arraycopy(SEED, 0, material, 0, 32);
+    material[32] = (byte) (i >>> 24);
+    material[33] = (byte) (i >>> 16);
+    material[34] = (byte) (i >>> 8);
+    material[35] = (byte) i;
+    return Blake2b.hash256(material);
   }
 
   private static byte[] standaloneConwayTx(byte[] rawBody, byte[] rawWits) {
