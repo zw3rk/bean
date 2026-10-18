@@ -167,7 +167,7 @@ public final class DeferredRules {
                   + " divergences; -Dcardano.bean.scriptWellFormed.blockEnforce=true rejects",
               "HE-B5 residue — NDC-2 (count-first MonitoredRule, flip after the soak)",
               posture -> !MonitoredRule.SCRIPT_WELL_FORMED.enforcementConfigured()),
-            new Candidate(
+          new Candidate(
               "DELEG delegatee/delegator membership, POOL minPoolCost and retire membership"
                   + " (block path)",
               "enforced at mempool admission; judged on every followed block but only counted"

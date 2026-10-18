@@ -117,7 +117,9 @@ final class Regression_f_deferred_the_banner_is_derived_not_hand_listed {
         List.of(
             "block_body_size declared-equals-actual",
             "validCommitteeTerm",
-            "script well-formedness (block path)"),
+            "script well-formedness (block path)",
+            "DELEG delegatee/delegator membership, POOL minPoolCost and retire membership"
+                + " (block path)"),
         names(enforcing),
         "with every switch armed, only the rules with no switch remain");
   }
