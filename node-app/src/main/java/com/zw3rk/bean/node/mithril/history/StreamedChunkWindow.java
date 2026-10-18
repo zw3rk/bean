@@ -60,9 +60,10 @@ import java.util.stream.Stream;
  * <p><b>Window and disk.</b> At most {@code window} chunks are in flight or spooled ahead of the
  * consumer; the consumer deletes a chunk's spool file as soon as it has read it. The disk footprint
  * is therefore about {@code window} times the largest {@code .chunk} (mainnet today: tens of MB),
- * plus one archive being unpacked per fetch thread in {@code java.io.tmpdir}. The heap holds one
- * chunk per fetch thread while it is verified and one for the consumer; the window itself lives on
- * disk, not in the heap.
+ * plus one archive being unpacked per fetch thread in {@code java.io.tmpdir}. The heap holds about
+ * three copies of a chunk per fetch thread while it is verified (the client's read, the trio's
+ * defensive copy and the accessor's copy, plus the smaller index files) and one for the consumer;
+ * the window itself lives on disk, not in the heap.
  *
  * <p><b>Failure.</b> A chunk that fails verification ends the stream with a {@link
  * VerificationFailure} naming the chunk (never retried, never skipped, never passed on); the
@@ -71,7 +72,9 @@ import java.util.stream.Stream;
  * spool file.
  *
  * <p>One window per work directory (a {@link WorkDirLock}); the directory must hold nothing but
- * this class's spool files.
+ * this class's spool files. {@link #open} deletes stale {@code NNNNN.chunk} files there, so it
+ * refuses (and deletes nothing) a directory that holds a {@code NNNNN.primary} or {@code
+ * NNNNN.secondary}, the mark of an ImmutableDB.
  */
 public final class StreamedChunkWindow implements AutoCloseable {
 
@@ -86,6 +89,10 @@ public final class StreamedChunkWindow implements AutoCloseable {
 
   /** Spool files are exactly {@code NNNNN.chunk}, or {@code NNNNN.chunk.part} while written. */
   private static final Pattern SPOOL_FILE = Pattern.compile("\\d{5,}\\.chunk(\\.part)?");
+
+  /** An ImmutableDB index file; the spool never writes these. */
+  private static final Pattern IMMUTABLE_INDEX_FILE =
+      Pattern.compile("\\d{5,}\\.(primary|secondary)");
 
   private static final Pattern DIGEST_CHUNK_NAME = Pattern.compile("(\\d{5,})\\.chunk");
 
@@ -157,6 +164,7 @@ public final class StreamedChunkWindow implements AutoCloseable {
     }
     WorkDirLock lock = WorkDirLock.acquire(workDir);
     try {
+      refuseImmutableDb(workDir);
       removeSpoolFiles(workDir);
       VerifyingSpool spool = new VerifyingSpool(source, digests, workDir);
       PrefetchingChunkSource prefetch =
@@ -241,6 +249,28 @@ public final class StreamedChunkWindow implements AutoCloseable {
 
   static String spoolName(long chunkNo) {
     return "%05d.chunk".formatted(chunkNo);
+  }
+
+  /**
+   * Refuse a directory that looks like an ImmutableDB: opening and closing delete every {@code
+   * NNNNN.chunk}, so a {@code NNNNN.primary} or {@code NNNNN.secondary} (which the spool never
+   * writes) means the caller pointed {@code --stream-work-dir} at real chain data. Nothing is
+   * deleted.
+   */
+  private static void refuseImmutableDb(Path dir) throws IOException {
+    try (Stream<Path> files = Files.list(dir)) {
+      for (Path p : (Iterable<Path>) files::iterator) {
+        if (IMMUTABLE_INDEX_FILE.matcher(p.getFileName().toString()).matches()) {
+          throw new IOException(
+              "work directory "
+                  + dir
+                  + " holds "
+                  + p.getFileName()
+                  + ": it looks like an ImmutableDB, not a spool directory; refusing to delete"
+                  + " its chunk files (use an empty directory for --stream-work-dir)");
+        }
+      }
+    }
   }
 
   private static void removeSpoolFiles(Path dir) throws IOException {

@@ -210,6 +210,28 @@ final class StreamedChunkWindowTest {
   }
 
   @Test
+  void anImmutableDbDirectoryIsRefusedAndNothingInItIsDeleted(@TempDir Path dir) throws Exception {
+    Files.write(dir.resolve("00000.chunk"), new byte[] {1, 2, 3});
+    Files.write(dir.resolve("00000.primary"), new byte[] {1});
+    Files.write(dir.resolve("00000.secondary"), new byte[] {1});
+    IOException e =
+        assertThrows(
+            IOException.class,
+            () -> StreamedChunkWindow.open(new Fake(), digestsFor(3), dir, 1, 2, 2));
+    assertTrue(e.getMessage().contains("ImmutableDB"), e.getMessage());
+    assertArrayEquals(new byte[] {1, 2, 3}, Files.readAllBytes(dir.resolve("00000.chunk")));
+    assertTrue(Files.exists(dir.resolve("00000.primary")));
+    assertTrue(Files.exists(dir.resolve("00000.secondary")));
+    // The refused open released its lock: a clean directory is not blocked by it.
+    Files.delete(dir.resolve("00000.primary"));
+    Files.delete(dir.resolve("00000.secondary"));
+    try (StreamedChunkWindow w =
+        StreamedChunkWindow.open(new Fake(), digestsFor(3), dir, 1, 2, 2)) {
+      assertArrayEquals(chunkBytes(0), w.take(0));
+    }
+  }
+
+  @Test
   void aSecondWindowOnTheSameDirectoryIsRefused(@TempDir Path dir) throws Exception {
     try (StreamedChunkWindow w =
         StreamedChunkWindow.open(new Fake(), digestsFor(3), dir, 1, 2, 2)) {

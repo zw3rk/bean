@@ -83,7 +83,7 @@ read. The replay gets the same bytes as from an ImmutableDB directory; its valid
 nix develop -c gradle :node-app:genesisReplay -PgenesisHeap=10g -PgenesisArgs="\
   --mithril-stream --network mainnet --phase2 --byron-genesis <f> --shelley-genesis <f> \
   --alonzo-genesis <f> --conway-genesis <f> [--to-chunk N] [--chunks N] [--window 64] \
-  [--fetch-threads 8] [--stream-work-dir <dir>] [--fetch-retry-minutes 30]"
+  [--fetch-threads 4] [--stream-work-dir <dir>] [--fetch-retry-minutes 30]"
 ```
 
 `--to-chunk` defaults to the digest list's last chunk; `--chunks N` still caps the replay at chunks
@@ -91,6 +91,13 @@ nix develop -c gradle :node-app:genesisReplay -PgenesisHeap=10g -PgenesisArgs="\
 thread in `java.io.tmpdir` (set `-Djava.io.tmpdir` via `JAVA_TOOL_OPTIONS` if `/tmp` is small). A
 network failure is retried with a doubling backoff (5 s to 60 s) for `--fetch-retry-minutes`; a chunk
 that fails verification ends the run (exit 2, `FAILED verification at chunk N`), never retried. The
+run also ends with exit 2 (`FAILED fetch at chunk N`) when a fetch still fails after the retry window
+(CDN outage, spool disk full) and when the stream cannot be opened (uncertified digest list, work
+directory that is an ImmutableDB); exit 1 stays "the chain did not validate from genesis". Each fetch
+thread holds about three copies of a chunk in heap while it verifies it, so `--fetch-threads`
+defaults to 4 (raise it only after measuring peak heap on a Conway span). `--stream-work-dir` must be
+an empty or spool-only directory: a directory holding `NNNNN.primary`/`.secondary` (an ImmutableDB)
+is refused and nothing in it is deleted. The
 digest list defaults to the network's public aggregator; `--digests-file`, `--digests-url`,
 `--cdn-template`, `--aggregator` override as in the decode scan. Genesis files may be `.gz`.
 

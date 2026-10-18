@@ -72,7 +72,7 @@ import java.util.concurrent.Future;
  *   --mithril-stream            stream chunks from the Mithril CDN (needs --network; no --immutable)
  *   --to-chunk &lt;N&gt;             last chunk, inclusive (default: the digest list's last)
  *   --window &lt;n&gt;               chunks in flight or spooled ahead of the replay (default 64)
- *   --fetch-threads &lt;n&gt;        parallel archive fetches (default 8, at most --window)
+ *   --fetch-threads &lt;n&gt;        parallel archive fetches (default 4, at most --window; each holds ~3 chunk copies in heap)
  *   --stream-work-dir &lt;dir&gt;    where verified chunks wait (default: &lt;java.io.tmpdir&gt;/genesis-replay-stream)
  *   --fetch-retry-minutes &lt;n&gt;  retry one chunk's network failure for up to n minutes (default 30)
  *   --digests-file &lt;file&gt; | --digests-url &lt;url&gt;   the certified digest list (default: the network's
@@ -139,7 +139,7 @@ public final class GenesisReplayMain {
     boolean mithrilStream = false;
     long toChunk = -1;
     int window = 64;
-    int fetchThreads = 8;
+    int fetchThreads = 4;
     Path streamWorkDir = null;
     int fetchRetryMinutes = 30;
     Path digestsFile = null;
@@ -423,9 +423,11 @@ public final class GenesisReplayMain {
     }
     // The streaming source: verified Mithril chunks through a bounded on-disk window. Opened (and
     // the digest list certified) before the first chunk is asked for; closed in the finally below.
-    final StreamedChunkWindow stream =
-        mithrilStream
-            ? StreamedChunkWindow.openLive(
+    StreamedChunkWindow opened = null;
+    if (mithrilStream) {
+      try {
+        opened =
+            StreamedChunkWindow.openLive(
                 new StreamedChunkWindow.LiveOptions(
                     network,
                     digestsFile,
@@ -440,8 +442,15 @@ public final class GenesisReplayMain {
                     streamWorkDir != null
                         ? streamWorkDir
                         : Path.of(System.getProperty("java.io.tmpdir"), "genesis-replay-stream")),
-                System.out)
-            : null;
+                System.out);
+      } catch (java.io.IOException | IllegalArgumentException e) {
+        // Uncertified digest list, unreachable aggregator, a work directory that is an
+        // ImmutableDB, bad options: none of these is "the chain did not validate" (exit 1).
+        System.err.println("[genesis-replay] FAILED to open the mithril stream: " + e);
+        System.exit(2);
+      }
+    }
+    final StreamedChunkWindow stream = opened;
     // The clock starts after the stream is open: opening certifies the digest list (a minute of
     // certificate-chain verification) and must not be counted in the replay's tx/s.
     long start = System.nanoTime();
@@ -473,6 +482,14 @@ public final class GenesisReplayMain {
             // Never replay past a chunk that does not match the certified digests.
             System.err.println(
                 "[genesis-replay] FAILED verification at chunk " + chunk + ": " + vf);
+            io.shutdownNow();
+            stream.close();
+            System.exit(2);
+          }
+          if (stream != null && e.getCause() instanceof java.io.IOException io2) {
+            // A fetch that failed past the retry window (CDN outage, spool disk full, aggregator
+            // unreachable) is not a validation failure: exit 2, keep exit 1 for "did not validate".
+            System.err.println("[genesis-replay] FAILED fetch at chunk " + chunk + ": " + io2);
             io.shutdownNow();
             stream.close();
             System.exit(2);
