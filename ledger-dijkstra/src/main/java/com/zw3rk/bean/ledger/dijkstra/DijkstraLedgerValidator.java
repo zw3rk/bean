@@ -218,8 +218,11 @@ public final class DijkstraLedgerValidator {
   private long admissionSlot = -1L;
   private boolean enforceRegistrationRules;
 
-  /** NDC-2: see {@link #setBlockPath}. */
-  private boolean blockPath;
+  /**
+   * NDC-2: see {@link #setWellFormedCountOnly}. Named for what it does, because a second flag in
+   * this class (the Leios sub-transaction path, W42) is a different meaning of "block path".
+   */
+  private boolean wellFormedCountOnly;
 
   /**
    * NDC-2: the Conway delegates of a block-path judge, kept so the evidence they count ({@link
@@ -394,8 +397,8 @@ public final class DijkstraLedgerValidator {
    * on its way into the mempool. Script well-formedness ({@code MonitoredRule.SCRIPT_WELL_FORMED})
    * is then count-first; admission (the default) enforces it.
    */
-  public void setBlockPath(boolean blockPath) {
-    this.blockPath = blockPath;
+  public void setWellFormedCountOnly(boolean wellFormedCountOnly) {
+    this.wellFormedCountOnly = wellFormedCountOnly;
   }
 
   /** Times {@code rule} compared a value, summed over the delegates of this block-path judge. */
@@ -515,11 +518,12 @@ public final class DijkstraLedgerValidator {
     }
     validator.setWithdrawalPrototype(prototype);
     validator.setWellFormedGeneration(prototype); // NDC-A12: DijkstraPhase2 evaluates with it
-    validator.setScriptWellFormedMonitored(blockPath); // NDC-2: count-first on a followed block
+    // NDC-2: count-first on a followed block
+    validator.setScriptWellFormedMonitored(wellFormedCountOnly);
     // WS76 (F4): the Dijkstra era is exactly protocol 12 (Era.hs: ProtVerLow = ProtVerHigh = 12).
     // Unset, the delegate judged under the compiled-in 11 — a Conway major for a Dijkstra closure.
     validator.setProtocolMajor(DIJKSTRA_PROTOCOL_MAJOR);
-    if (blockPath) {
+    if (wellFormedCountOnly) {
       monitoredDelegates.add(validator);
     }
     return validator;

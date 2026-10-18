@@ -309,7 +309,7 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // NDC-2: a closure folded here is a certified, followed BLOCK's worth of transactions, not an
     // admission: a bean-only verdict on a new rule must be COUNTED (MonitoredRule, count-first),
     // never decide whether the closure is applied.
-    validator.setBlockPath(true);
+    validator.setWellFormedCountOnly(true);
     try {
       validator.validate(decoded, slot);
     } finally {
