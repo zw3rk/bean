@@ -83,6 +83,18 @@ public final class GenesisReplayMain {
 
   private GenesisReplayMain() {}
 
+  /**
+   * The refusal message when {@code --phase2} runs from a per-epoch cost-model source (EXACT table
+   * or CHAIN-DERIVED fold) on a network with no vendored enacted-PV schedule, else {@code null}.
+   * Package-visible for the fail-closed regression.
+   */
+  static String phase2Refusal(boolean phase2, String network, boolean perEpochCostSource) {
+    if (!phase2 || !perEpochCostSource || EnactedProtocolVersion.forNetwork(network) != null) {
+      return null;
+    }
+    return EnactedProtocolVersion.refusalMessage(network);
+  }
+
   public static void main(String[] args) throws Exception {
     Path immutable = null;
     Path byronGenesis = null;
@@ -149,6 +161,16 @@ public final class GenesisReplayMain {
           "--phase2 requires a cost-model source: a vendored exact per-epoch table (--network with"
               + " a vendored table, e.g. preprod), OR the genesis files (--shelley-genesis"
               + " --alonzo-genesis --conway-genesis), OR --conway-snapshot (static)");
+      System.exit(2);
+      return;
+    }
+    // Fail closed (NDC-1 gate tooling): both the EXACT-table and the CHAIN-DERIVED branches cost
+    // each block under the enacted protocol major; without a vendored schedule they would silently
+    // use the block HEADER's advertised major, which runs ahead of the enacted major across every
+    // hard-fork window (the preview/mainnet false HARMFUL / safe-direction artifact).
+    String refusal = phase2Refusal(phase2, network, hasExactTable || perEpoch);
+    if (refusal != null) {
+      LOG.log(System.Logger.Level.ERROR, refusal);
       System.exit(2);
       return;
     }
@@ -234,6 +256,7 @@ public final class GenesisReplayMain {
       // header PV.
       EnactedProtocolVersion enactedPv =
           network != null ? EnactedProtocolVersion.forNetwork(network) : null;
+      // Invariant (see phase2Refusal): a per-epoch cost source always has a schedule here.
       // Opt-in concurrent phase-2 evaluation (-Dcardano.bean.phase2.parallel=N). Unset/0 keeps the
       // sequential path (today's exact behaviour). N>0 offloads each script tx's CEK evaluation to
       // a
@@ -262,7 +285,7 @@ public final class GenesisReplayMain {
             exactTable.firstEpoch(),
             exactTable.lastEpoch(),
             exactTable.segmentCount(),
-            enactedPv != null ? "koios per-epoch" : "block header",
+            enactedPv != null ? "vendored " + network + " enacted-PV schedule" : "block header",
             network != null ? network : "raw-slot (no --network)",
             phase2Parallel > 0 ? phase2Parallel + " worker(s)" : "sequential");
       } else if (perEpoch) {
@@ -299,7 +322,7 @@ public final class GenesisReplayMain {
                 + " alonzo-genesis, V1/V2 stable from %s, V3 from conway-genesis + Conway gov),"
                 + " enacted-PV=%s, SlotTime=%s, eval=%s%n",
             snapshotPParams != null ? "snapshot" : "(none — Alonzo-genesis V1 only)",
-            enactedPv != null ? "koios per-epoch" : "block header",
+            enactedPv != null ? "vendored " + network + " enacted-PV schedule" : "block header",
             network != null ? network : "raw-slot (no --network)",
             phase2Parallel > 0 ? phase2Parallel + " worker(s)" : "sequential");
       } else {

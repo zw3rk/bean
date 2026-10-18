@@ -27,8 +27,8 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
-import com.zw3rk.bean.plutus.uplc.CostModelFromFlat.CostModelTemplate;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
+import com.zw3rk.bean.plutus.uplc.CostModelFromFlat.CostModelTemplate;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
 import com.zw3rk.bean.plutus.uplc.UplcFlatEncoder;
 import com.zw3rk.bean.plutus.uplc.UplcParser;
@@ -86,9 +86,12 @@ final class Regression_v3_enacted_pv_not_header_pv {
   }
 
   @Test
-  void onlyPreprodIsVendored() {
-    assertEquals(null, EnactedProtocolVersion.forNetwork("preview"), "no preview table");
-    assertEquals(null, EnactedProtocolVersion.forNetwork("mainnet"), "no mainnet table");
+  void onlyPreprodPreviewAndMainnetAreVendored() {
+    assertEquals(
+        null,
+        EnactedProtocolVersion.forNetwork("leios"),
+        "no leios table (--phase2 is refused there)");
+    assertEquals(null, EnactedProtocolVersion.forNetwork(null), "no table without a network");
   }
 
   // ── 2. the soak prefers the enacted PV over the header's advertised PV ──────

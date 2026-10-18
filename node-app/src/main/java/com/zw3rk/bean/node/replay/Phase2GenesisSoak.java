@@ -346,6 +346,16 @@ public final class Phase2GenesisSoak {
   // chain-INVALID
   // one is the benign repair. Both are zero when the rule is enforced (the verdict itself moved).
   private final LongAdder textHarmful = new LongAdder();
+
+  /**
+   * Diagnostic (enacted-PV source wired only): blocks whose header advertised a protocol major
+   * different from the enacted major they were costed under, and the blocks counted. A non-zero
+   * count is the normal hard-fork-window signature (the header runs ahead of the enacted major); it
+   * shows how many blocks the enacted-PV source re-costed relative to the header.
+   */
+  private final LongAdder headerDiffersFromEnacted = new LongAdder();
+
+  private final LongAdder pvBlocksCounted = new LongAdder();
   private final LongAdder textRepaired = new LongAdder();
 
   /**
@@ -828,7 +838,12 @@ public final class Phase2GenesisSoak {
    */
   int protocolMajorFor(long slot, long headerProtocolMajor) {
     if (enactedPv != null) {
-      return enactedPv.forSlot(slot);
+      int enacted = enactedPv.forSlot(slot);
+      pvBlocksCounted.increment();
+      if (enacted != headerProtocolMajor) {
+        headerDiffersFromEnacted.increment();
+      }
+      return enacted;
     }
     return Math.toIntExact(headerProtocolMajor);
   }
@@ -1307,6 +1322,12 @@ public final class Phase2GenesisSoak {
     System.out.printf(
         "[phase2] text-measure (NDC-1, count mode): harmful=%d repaired=%d%n",
         textHarmful.sum(), textRepaired.sum());
+    System.out.printf(
+        "[phase2] header-vs-enacted protocol major: %d of %d block(s) had a header major != the"
+            + " enacted major they were costed under (enacted-PV source %s)%n",
+        headerDiffersFromEnacted.sum(),
+        pvBlocksCounted.sum(),
+        enactedPv != null ? "wired" : "NOT wired — costed under the header major");
     long divergences = dangerousN + safeDirection.sum() + threw.sum();
     if (dangerousN != 0) {
       System.err.printf(
@@ -1326,6 +1347,11 @@ public final class Phase2GenesisSoak {
 
   // ── accessors (the gate predicate + the test assertions) ───────────────────
   // Sum the LongAdders on read. Call close() first in parallel mode so all tasks have completed.
+
+  /** Blocks whose header major differed from the enacted major they were costed under. */
+  public long headerDiffersFromEnactedBlocks() {
+    return headerDiffersFromEnacted.sum();
+  }
 
   /** Total phase-2-evaluated blocks across all eras (Alonzo + Babbage + Conway — ADR-0027 G3). */
   public long phase2Blocks() {
