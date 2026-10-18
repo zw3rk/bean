@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import java.util.List;
 import java.util.function.Predicate;
@@ -157,7 +158,15 @@ public final class DeferredRules {
                   + " no served pparam), so an UpdateCommittee action with an out-of-range term is"
                   + " ratified by bean's fold",
               "HE-B5 residue — 2026-09-21 review (RatifyLoop takes it as satisfied)",
-              posture -> true));
+              posture -> true),
+          new Candidate(
+              "script well-formedness (block path)",
+              "MalformedScriptWitnesses / MalformedReferenceScripts are enforced at mempool"
+                  + " admission; on the follow path they are judged on every block but only counted"
+                  + " (MonitoredRule.SCRIPT_WELL_FORMED) until a monitored soak shows zero"
+                  + " divergences; -Dcardano.bean.scriptWellFormed.blockEnforce=true rejects",
+              "HE-B5 residue — NDC-2 (count-first MonitoredRule, flip after the soak)",
+              posture -> !MonitoredRule.SCRIPT_WELL_FORMED.enforcementConfigured()));
 
   /** The rules still deferred under {@code posture}, in catalogue order. */
   public static List<Deferred> deferred(Posture posture) {

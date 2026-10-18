@@ -135,6 +135,9 @@ public final class LedgerValidator implements AdmissionRules {
   // explicit runtime/test seam. Default OFF until the settled-history differential is clear.
   private boolean scriptPlanEnforce = ScriptPurposePlan.enforcementConfigured();
 
+  /** NDC-2: see {@link #setScriptWellFormedMonitored}. Off: admission enforces. */
+  private boolean scriptWellFormedMonitored;
+
   /**
    * The property for {@link #scriptIntegrityEnforce}: a kill-switch since WS65 (2026-10-01, owner
    * decision — {@code =false} reverts to count-only); before that it was a pure opt-in ({@code
@@ -1659,6 +1662,13 @@ public final class LedgerValidator implements AdmissionRules {
     // D-AUX: UTXOW's auxiliary-data binding. Unconditional, because UTXOW sits above UTXOS where
     // the is_valid split happens, so it binds on the chain-invalid branch too.
     requireAuxiliaryData(blockTx.bodyBytes(), blockTx.auxBytes());
+    // NDC-2: UTXOW's script well-formedness (validateScriptsWellFormed: MalformedScriptWitnesses /
+    // MalformedReferenceScripts), after the metadata test and before the script-integrity hash in
+    // upstream's order (Babbage Rules/Utxow.hs:389-397). Above the is_valid split, so it binds on
+    // the chain-invalid arm too. Count-only until the monitored soak shows zero divergences.
+    blockMonitored(
+        MonitoredRule.SCRIPT_WELL_FORMED,
+        () -> judgeScriptsWellFormed(tx, blockTx.witnessSet(), true));
     // BEAN-AR2-02 — feesOK Part 2 (Babbage Rules/Utxo.hs:194-196 at 9edd1c66):
     //   unless (null $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL) $
     //     validateTotalCollateral pp txBody utxoCollateral
@@ -1857,6 +1867,46 @@ public final class LedgerValidator implements AdmissionRules {
                 + MetadataLabels.DISTINCT_FROM_MAJOR);
       }
     }
+  }
+
+  /**
+   * NDC-2: UTXOW's {@code validateScriptsWellFormed} (cardano-ledger {@code a8202cd7f3} {@code
+   * Babbage/Rules/Utxow.hs:249-290}): every Plutus witness script and every output /
+   * collateral-return reference script must deserialise at the ledger's protocol version, else
+   * {@code MalformedScriptWitnesses} (Sum 16) / {@code MalformedReferenceScripts} (Sum 17). See
+   * {@link ScriptWellFormedness} for what "valid" means and where the phase-2 boundary lies.
+   * Admission calls this directly, so it enforces; the Conway block path runs {@link
+   * #judgeScriptsWellFormed} inside {@link #blockMonitored} and counts a judgement for {@link
+   * MonitoredRule#SCRIPT_WELL_FORMED}.
+   */
+  void requireScriptsWellFormed(Transaction tx, WitnessSet witnessSet) {
+    if (scriptWellFormedMonitored) {
+      // A Dijkstra block-path judge reaches this through requireInputsAndWitnesses: count-first.
+      blockMonitored(
+          MonitoredRule.SCRIPT_WELL_FORMED, () -> judgeScriptsWellFormed(tx, witnessSet, true));
+    } else {
+      // Admission: enforced, and no counter touched (admission validators may be shared).
+      judgeScriptsWellFormed(tx, witnessSet, false);
+    }
+  }
+
+  private void judgeScriptsWellFormed(Transaction tx, WitnessSet witnessSet, boolean count) {
+    ScriptWellFormedness.Verdict verdict =
+        ScriptWellFormedness.judge(tx, witnessSet, protocolMajor, LeiosPrototype.active());
+    if (count && verdict.judged() > 0) {
+      noteJudged(MonitoredRule.SCRIPT_WELL_FORMED);
+    }
+    ScriptWellFormedness.raiseIfMalformed(tx, verdict);
+  }
+
+  /**
+   * NDC-2: route {@link #requireScriptsWellFormed} through {@link
+   * MonitoredRule#SCRIPT_WELL_FORMED}'s count-first posture instead of enforcing it. For a caller
+   * that judges a followed BLOCK through {@link #requireInputsAndWitnesses} or {@link
+   * #applyTransaction} (the Dijkstra hierarchy judge); admission leaves it off and enforces.
+   */
+  public void setScriptWellFormedMonitored(boolean monitored) {
+    this.scriptWellFormedMonitored = monitored;
   }
 
   /**
@@ -3837,6 +3887,7 @@ public final class LedgerValidator implements AdmissionRules {
     // UTXOW
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
+    requireScriptsWellFormed(tx, witnessSet); // NDC-2: UTXOW Sum 16 / 17, enforced at admission
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SCRIPT_PLAN);
     ScriptPurposePlan.enforce(
         tx, witnessSet, utxo, scriptPlanEnforce, protocolMajor, Set.of(), guards);
@@ -3921,6 +3972,9 @@ public final class LedgerValidator implements AdmissionRules {
   public void requireInputsAndWitnesses(Transaction tx, WitnessSet witnessSet) {
     requireInputs(tx);
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
+    // NDC-2: SubUtxow runs validateScriptsWellFormedTxOuts at every level (Dijkstra
+    // Rules/SubUtxow.hs:262-263), the top level the Babbage test (Utxow.hs:301, pin d93c6546).
+    requireScriptsWellFormed(tx, witnessSet);
     ScriptPurposePlan.enforce(
         tx,
         witnessSet,

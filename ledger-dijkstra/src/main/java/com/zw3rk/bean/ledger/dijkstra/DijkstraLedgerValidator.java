@@ -214,6 +214,10 @@ public final class DijkstraLedgerValidator {
   private CertState.DRepRegistrations pinnedDRepRegistrations;
   private LedgerValidator.HardForkBase hardForkBase;
   private boolean enforceRegistrationRules;
+
+  /** NDC-2: see {@link #setBlockPath}. */
+  private boolean blockPath;
+
   private boolean scriptIntegrityEnforce;
 
   /**
@@ -358,6 +362,15 @@ public final class DijkstraLedgerValidator {
     this.enforceRegistrationRules = true;
   }
 
+  /**
+   * NDC-2: this validator judges a followed BLOCK (the Dijkstra hierarchy judge), not a transaction
+   * on its way into the mempool. Script well-formedness ({@code MonitoredRule.SCRIPT_WELL_FORMED})
+   * is then count-first; admission (the default) enforces it.
+   */
+  public void setBlockPath(boolean blockPath) {
+    this.blockPath = blockPath;
+  }
+
   public void setScriptIntegrityEnforce(boolean enforce) {
     this.scriptIntegrityEnforce = enforce;
   }
@@ -427,6 +440,7 @@ public final class DijkstraLedgerValidator {
       validator.enforceRegistrationRules();
     }
     validator.setWithdrawalPrototype(prototype);
+    validator.setScriptWellFormedMonitored(blockPath); // NDC-2: count-first on a followed block
     // WS76 (F4): the Dijkstra era is exactly protocol 12 (Era.hs: ProtVerLow = ProtVerHigh = 12).
     // Unset, the delegate judged under the compiled-in 11 — a Conway major for a Dijkstra closure.
     validator.setProtocolMajor(DIJKSTRA_PROTOCOL_MAJOR);

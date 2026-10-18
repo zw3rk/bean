@@ -807,7 +807,7 @@ public final class Phase2Validator {
    * there. The gate is only worth anything if the CONSENSUS decode passes both — decoding through
    * the ungated overload leaves it inert, which is how it first landed.
    */
-  private static CostModelParamOrder.PlutusLanguage decodeLanguage(
+  static CostModelParamOrder.PlutusLanguage decodeLanguage(
       WitnessSet.PlutusScript.Language language) {
     int id = costModelLanguageId(evaluatorLanguage(language));
     return CostModelParamOrder.PlutusLanguage.forId(id)

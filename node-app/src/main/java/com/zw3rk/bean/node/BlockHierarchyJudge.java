@@ -418,6 +418,7 @@ public final class BlockHierarchyJudge {
     DijkstraLedgerValidator validator =
         new DijkstraLedgerValidator(
             input -> Optional.ofNullable(view.get(input)), params, networkId);
+    validator.setBlockPath(true); // NDC-2: SCRIPT_WELL_FORMED is count-first on a followed block
     validator.setCertState(certState);
     validator.setGovState(govState);
     validator.setPoolVrfKeyHashSource(vrf);

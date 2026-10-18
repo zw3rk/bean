@@ -314,6 +314,7 @@ trust left. (Closing the gated ones to *fully enforced* is the B-stream + phase-
 | `ProposalDepositIncorrect` follow-path skip | `BlockValidator` | **Justified** — monitor-only on the follow path, gated on recurring gov pparam enactment (HE-B1 → CertState); **the mempool still enforces it** |
 | Governance state checks deferred | `LedgerValidator` GOV deferral | **Justified** — gated on the authoritative CertState/GovState (HE-B2/B3); reported by `DeferredRules` |
 | `script_data_hash` decoded, not validated | `ConwayTx` (key 11) | **Justified** — gated on the byte-exact cost-model work (HE-C3), oracle-verified |
+| Script well-formedness (`MalformedScriptWitnesses` / `MalformedReferenceScripts`, UTXOW Sum 16/17) | `LedgerValidator` (`MonitoredRule.SCRIPT_WELL_FORMED`) | **Justified (NDC-2)** — enforced at mempool admission; on the block path judged on both `is_valid` arms but count-only until a monitored soak shows zero divergences (`-Dcardano.bean.scriptWellFormed.blockEnforce=true` rejects); reported by `DeferredRules` |
 
 ---
 

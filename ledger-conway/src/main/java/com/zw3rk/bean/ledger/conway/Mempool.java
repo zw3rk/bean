@@ -6602,6 +6602,18 @@ public final class Mempool {
     if (tx.witnessSet().vkeyWitnesses().size() > MAX_WITNESSES) {
       return Optional.of(Reject.text("too many vkey witnesses (> " + MAX_WITNESSES + ")"));
     }
+    // NDC-2 (00151, 00256, 00283): UTXOW's script well-formedness is PHASE 1 and precedes UTXO and
+    // UTXOS, so a malformed witness script surfaces as MalformedScriptWitnesses and not as the
+    // phase-2 ValidationTagMismatch, and a redeemer-less tx (which never enters the Plutus block
+    // below) with a malformed output scriptRef is refused too. Bounded work: one flat decode per
+    // distinct Plutus script, each capped by MAX_TERM_DEPTH and the tx size.
+    if (validator != null) {
+      try {
+        validator.requireScriptsWellFormed(tx.transaction(), tx.witnessSet());
+      } catch (ValidationException malformed) {
+        return Optional.of(Reject.of(malformed));
+      }
+    }
     // TX-1 / M5: a Plutus (phase-2) transaction. When phase-2 enforcement is enabled and we have a
     // resolved UTxO to build the ScriptContext against (full-validation mode), evaluate the scripts
     // and admit only if they pass — so bean does not diffuse/forge a tx the network's phase-2 would
