@@ -2879,16 +2879,26 @@ public final class Mempool {
    * maps once per level. Levels without certificates contribute nothing.
    */
   private void applyReplayCertificates(CertState.Accumulator accumulator, Collection<Tx> replay) {
-    if (pparams == null) {
-      return;
-    }
     for (Tx tx : replay) {
       for (TxLevelProjection.TxLevel level : tx.levels()) {
         Certificates certs = level.conway().certificates();
         if (!certs.isEmpty()) {
-          accumulator.apply(certs, pparams.keyDeposit(), pparams.poolDeposit(), 0L);
+          foldCertificates(accumulator, certs);
         }
       }
+    }
+  }
+
+  /**
+   * One transaction's certificates into {@code accumulator}. Without protocol parameters there are
+   * no deposits to record, but the committee needs none: tags 14/15 still advance it, as the
+   * pre-integration immutable fold did (NDC fix2, item 3).
+   */
+  private void foldCertificates(CertState.Accumulator accumulator, Certificates certs) {
+    if (pparams == null) {
+      accumulator.applyCommittee(certs);
+    } else {
+      accumulator.apply(certs, pparams.keyDeposit(), pparams.poolDeposit(), 0L);
     }
   }
 
@@ -2897,11 +2907,12 @@ public final class Mempool {
    * runs once per held transaction on every incremental revalidation).
    */
   private void foldIntoCertStatePass(Transaction tx) {
-    if (certAccumulatorPass == null || pparams == null || tx.certificates().isEmpty()) {
+    if (certAccumulatorPass == null || tx.certificates().isEmpty()) {
       return;
     }
-    certAccumulatorPass.apply(tx.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
-    // A committee certificate (tag 14/15) replaces the immutable committee value; the maps are live.
+    foldCertificates(certAccumulatorPass, tx.certificates());
+    // A committee certificate (tag 14/15) replaces the immutable committee value; the maps are
+    // live.
     certStatePass = certAccumulatorPass.state();
   }
 
@@ -5191,7 +5202,8 @@ public final class Mempool {
     foldIntoCertStatePass(tx);
     if (validator != null) {
       if (certStatePass != null) {
-        validator.replayCertificateEffects(tx); // includes the DRep-delegation overlay
+        validator.replayCertificateEffects(
+            tx, certStatePass); // includes the DRep-delegation overlay
       } else {
         validator.replayDRepDelegationEffects(tx);
       }
@@ -7093,7 +7105,7 @@ public final class Mempool {
       foldIntoCertStatePass(levelTx);
       if (validator != null) {
         if (certStatePass != null) {
-          validator.replayCertificateEffects(levelTx);
+          validator.replayCertificateEffects(levelTx, certStatePass);
         } else {
           validator.replayDRepDelegationEffects(levelTx);
         }

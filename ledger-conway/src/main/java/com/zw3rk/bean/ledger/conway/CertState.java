@@ -190,6 +190,11 @@ public record CertState(
     if (committee == this.committee) {
       return this; // identity: folding into an unwired (UNKNOWN) committee allocates nothing
     }
+    if (isLive()) {
+      // A value built FROM a live view must not keep following the accumulator (NDC fix2, item 2):
+      // the canonical constructor keeps an all-live set of maps as it is, so detach them here.
+      return detachedWith(committee);
+    }
     return new CertState(
         stakeDeposits,
         delegations,
@@ -199,6 +204,26 @@ public record CertState(
         poolVrfKeyHashes,
         poolFutureVrfKeyHashes,
         committee);
+  }
+
+  /**
+   * A copy of this state's seven maps (immutable, so never live) with {@code committee}. The one
+   * way to build a value from an all-live set of maps: {@link Map#copyOf} of a {@link LiveMap}
+   * snapshots what the accumulator holds now.
+   */
+  private CertState detachedWith(ConstitutionalCommitteeState committee) {
+    CertState value =
+        new CertState(
+            Map.copyOf(stakeDeposits),
+            Map.copyOf(delegations),
+            Map.copyOf(poolDeposits),
+            Map.copyOf(drepDeposits),
+            Map.copyOf(voteDelegations),
+            Map.copyOf(poolVrfKeyHashes),
+            Map.copyOf(poolFutureVrfKeyHashes),
+            committee);
+    assert !value.isLive() : "a detached CertState must be a value";
+    return value;
   }
 
   // ---- folds (each returns a new value) ------------------------------------------------------
@@ -422,6 +447,16 @@ public record CertState(
     public void apply(Certificates certs, long keyDeposit, long poolDeposit, long drepDeposit) {
       builder.applyCertificates(certs, keyDeposit, poolDeposit, drepDeposit);
     }
+
+    /**
+     * Fold only the committee certificates (tags 14/15) of one transaction. The committee needs no
+     * deposit, so a pass with no protocol parameters keeps its committee advancing through this
+     * (NDC fix2, item 3); every other certificate needs a deposit and is left alone, as in {@link
+     * ConstitutionalCommitteeState#applyCerts}. Re-read {@link #state()} afterwards.
+     */
+    public void applyCommittee(Certificates certs) {
+      builder.committee = builder.committee.applyCerts(certs.certs());
+    }
   }
 
   /**
@@ -567,6 +602,18 @@ public record CertState(
           || ownFutureVrf
           || committee != base.committee)) {
         return base;
+      }
+      if (base.isLive()
+          && !(ownStake
+              || ownDelegations
+              || ownPools
+              || ownDReps
+              || ownVotes
+              || ownVrf
+              || ownFutureVrf)) {
+        // Committee-only change from a LIVE base: every map is still the base's live map, which the
+        // canonical constructor would keep live (NDC fix2, item 2). Return a value instead.
+        return base.detachedWith(committee);
       }
       return new CertState(
           stakeDeposits,

@@ -1453,13 +1453,37 @@ public final class LedgerValidator implements AdmissionRules {
     this.govStateRequired = true;
   }
 
-  /** Fold one already-validated transaction into this pass's certificate overlay. */
+  /**
+   * Fold one already-validated transaction into this pass's certificate overlay, with no view the
+   * caller keeps in step. Kept for callers that fold only here; the mempool uses {@link
+   * #replayCertificateEffects(Transaction, CertState)}.
+   */
   void replayCertificateEffects(Transaction tx) {
+    replayCertificateEffects(tx, null);
+  }
+
+  /**
+   * Fold one already-validated transaction into this pass's certificate overlay.
+   *
+   * <p>{@code callerView} is the view of the caller's own accumulator AFTER the caller folded
+   * {@code tx} into it ({@code Mempool.foldIntoCertStatePass}), or null when the caller folds
+   * nowhere else. The accumulator's maps are live, so a validator holding an earlier view of it
+   * already sees the transaction through them. The committee is not: it is an immutable value a
+   * tag-14/15 certificate replaces, and {@link CertState.Accumulator#state()} then hands out a
+   * fresh view. A validator that kept the old view would judge every later committee vote and
+   * certificate of the pass against the committee as it was before this transaction (NDC fix2, item
+   * 1), so the new view replaces the old one here.
+   */
+  void replayCertificateEffects(Transaction tx, CertState callerView) {
     if (certState != null && certState.isLive() && !ownsCertState()) {
       // The caller handed this validator the live state of its own accumulator
       // (Mempool.beginAccountsPass) and folds every replayed transaction into it before calling
       // here, so folding again would only repeat it on a copy. The DRep-delegation overlay is the
       // validator's own and is still advanced.
+      if (callerView != null && callerView.isLive()) {
+        // Same accumulator, fresh view: take the committee the caller's fold reached.
+        certState = callerView;
+      }
       recordDRepDelegationEffects(tx);
       return;
     }
