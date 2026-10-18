@@ -432,6 +432,9 @@ public final class BlockHierarchyJudge {
     } else {
       validator.setRewardAccounts(accounts);
     }
+    // W42-6 D2: count an invalid-arm treasury or batch ref-script failure. Admission and Gate B
+    // never set this, so they still refuse.
+    validator.monitorInvalidArm();
     return validator;
   }
 

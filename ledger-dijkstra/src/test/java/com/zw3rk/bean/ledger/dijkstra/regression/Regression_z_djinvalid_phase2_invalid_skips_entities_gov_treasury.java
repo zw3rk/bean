@@ -79,7 +79,9 @@ import org.junit.jupiter.api.Test;
  * deposits, BLS key registrations, pool BLS proof-of-possession), {@code GOV} / {@code SUBGOV}
  * (votes, proposals), {@code validateAllRefScriptSize}, and account-overlay mutation are gated on
  * {@code tx ^. isPhase2ValidTxL == Phase2Valid}. Only {@code UTXOW} / {@code SUBUTXOW} (which
- * transition through {@code UTXO} / {@code SUBUTXO} and {@code UTXOS}) run unconditionally.
+ * transition through {@code UTXO} / {@code SUBUTXO} and {@code UTXOS}) run unconditionally. A W42
+ * decode is the exception for the declared treasury and {@code validateAllRefScriptSize} (W42-6):
+ * those run on the invalid arm too. {@code W42InvalidArmTest} keeps the W36 skip.
  *
  * <p>{@link DijkstraLedgerValidator#validate(DijkstraTx.DecodedTransaction, long, boolean)} must
  * skip those {@code Phase2Valid}-gated rules and account-effect folding when {@code phase2Valid ==
@@ -527,7 +529,8 @@ final class Regression_z_djinvalid_phase2_invalid_skips_entities_gov_treasury {
     Map<Transaction.Input, UtxoEntry> map = new HashMap<>();
     Credential pay = account();
     // Parent ref script (60_000) fits under governedCap (100_000), sub ref script (60_000) pushes
-    // batch total to 120_000 > governedCap.
+    // the batch to 120_000. This fixture is decoded as W42, so the invalid arm refuses that batch.
+    // W36 still accepts it (W42InvalidArmTest).
     map.put(
         new Transaction.Input(PARENT_IN, 0),
         new UtxoEntry(PARENT_COIN, pay, MultiAsset.EMPTY, 60_000));
@@ -547,7 +550,12 @@ final class Regression_z_djinvalid_phase2_invalid_skips_entities_gov_treasury {
     DijkstraLedgerValidator v =
         new DijkstraLedgerValidator(input -> Optional.ofNullable(map.get(input)), pp);
     assertThrows(ValidationException.class, () -> v.validate(decoded, -1L, true));
-    assertDoesNotThrow(() -> v.validate(decoded, -1L, false));
+    ValidationException invalidArm =
+        assertThrows(ValidationException.class, () -> v.validate(decoded, -1L, false));
+    assertEquals(
+        new ConwayApplyTxErr.RefScriptsSizeTooBig(120_000, governedCap),
+        invalidArm.structuredError().orElse(null),
+        invalidArm.getMessage());
   }
 
   @Test
@@ -604,7 +612,8 @@ final class Regression_z_djinvalid_phase2_invalid_skips_entities_gov_treasury {
   void phase2InvalidSkipsPerTxRefScriptSizeCapOnSingleAndMultiLevelWhileKeepingUtxoCaps() {
     Map<Transaction.Input, UtxoEntry> map = new HashMap<>(utxo());
     Credential pay = account();
-    // 250_000 bytes > 200 KiB per-tx cap (Dijkstra/Rules/Ledger.hs:425)
+    // 250_000 bytes > the 204_800 cap (Dijkstra/Rules/Ledger.hs:425). This fixture is decoded as
+    // W42, so the invalid arm refuses it. W36 still accepts it (W42InvalidArmTest).
     map.put(
         new Transaction.Input(REF_IN, 0),
         new UtxoEntry(1_000_000L, pay, MultiAsset.EMPTY, 250_000));
@@ -631,7 +640,12 @@ final class Regression_z_djinvalid_phase2_invalid_skips_entities_gov_treasury {
           ConwayApplyTxErr.RefScriptsSizeTooBig.class,
           err.structuredError().orElse(null),
           err.getMessage());
-      assertDoesNotThrow(() -> v.validate(decoded, -1L, false));
+      ValidationException invalidArm =
+          assertThrows(ValidationException.class, () -> v.validate(decoded, -1L, false));
+      assertEquals(
+          new ConwayApplyTxErr.RefScriptsSizeTooBig(250_000, 204_800),
+          invalidArm.structuredError().orElse(null),
+          invalidArm.getMessage());
     }
 
     // UTXO caps (TooManyCollateralInputs) still reject on phase2Valid == false
@@ -1065,8 +1079,9 @@ final class Regression_z_djinvalid_phase2_invalid_skips_entities_gov_treasury {
       assertDoesNotThrow(() -> v.validate(decoded, 100L, false));
     }
 
-    // 2. SEAM-ADMIT-GAPS: treasury value mismatch enforced on single and multi-level when
-    //    phase2Valid == true, skipped when phase2Valid == false.
+    // 2. SEAM-ADMIT-GAPS / W42-6: under a W42 decode the declared treasury is checked on both
+    //    arms, including a sub level. Below W42 the invalid arm still skips it
+    //    (W42InvalidArmTest). Pool retirement above stays skipped on the invalid arm.
     byte[] singleTreasury =
         signed(
             body(
@@ -1095,7 +1110,12 @@ final class Regression_z_djinvalid_phase2_invalid_skips_entities_gov_treasury {
           ConwayApplyTxErr.TreasuryValueMismatch.class,
           ex.structuredError().orElse(null),
           ex.getMessage());
-      assertDoesNotThrow(() -> v.validate(decoded, -1L, false));
+      ValidationException invalidArm =
+          assertThrows(ValidationException.class, () -> v.validate(decoded, -1L, false));
+      assertInstanceOf(
+          ConwayApplyTxErr.TreasuryValueMismatch.class,
+          invalidArm.structuredError().orElse(null),
+          invalidArm.getMessage());
     }
 
     // 3. SEAM-SDH + W4-S303-2: script_data_hash is checked when setScriptIntegrityEnforce(true) is

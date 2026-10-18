@@ -135,7 +135,17 @@ public enum MonitoredRule {
    * the transaction. Admission and the forge re-check enforce the count from the start and do not
    * read this property. Below W42 the block path still counts {@link #POOL_VRF_DUPLICATE}.
    */
-  LEIOS_POOL_VRF_OCCURRENCE("cardano.bean.leiosPoolVrfOccurrence.blockEnforce");
+  LEIOS_POOL_VRF_OCCURRENCE("cardano.bean.leiosPoolVrfOccurrence.blockEnforce"),
+
+  /**
+   * W42-6, owner decision D2: under W42 the invalid arm checks the declared treasury at every level
+   * and the batch non-distinct reference-script size ({@code 9df9f98c} {@code
+   * Dijkstra/Rules/Ledger.hs:315-330}, run at {@code :397}; {@code Dijkstra/UTxO.hs:262-275}).
+   * Count-only on the block path. {@code -Dcardano.bean.leiosInvalidArm.blockEnforce=true} refuses
+   * the transaction. Admission and the forge (Gate B) enforce from the start and do not read this
+   * property. Below W42 the invalid arm keeps DJINVALID-1.
+   */
+  LEIOS_INVALID_ARM("cardano.bean.leiosInvalidArm.blockEnforce");
 
   /**
    * WS65 (2026-10-01, owner decision): the rules flipped to enforcing-by-default on the block path.

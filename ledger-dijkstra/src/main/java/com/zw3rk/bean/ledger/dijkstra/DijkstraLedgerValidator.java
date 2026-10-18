@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.NativeScript;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
@@ -194,6 +195,9 @@ public final class DijkstraLedgerValidator {
    */
   private static final int DIJKSTRA_PROTOCOL_MAJOR = 12;
 
+  private static final System.Logger LOG =
+      System.getLogger(DijkstraLedgerValidator.class.getName());
+
   /**
    * live reward-account state for the Conway withdrawal drain rule; null => fails closed (#204).
    */
@@ -215,6 +219,17 @@ public final class DijkstraLedgerValidator {
   private LedgerValidator.HardForkBase hardForkBase;
   private boolean enforceRegistrationRules;
   private boolean scriptIntegrityEnforce;
+
+  /**
+   * W42-6, owner decision D2. Admission and Gate B leave this false, so the invalid-arm checks
+   * throw. {@link #monitorInvalidArm()} is the block path: a failure is counted as {@link
+   * MonitoredRule#LEIOS_INVALID_ARM} and the transaction is kept, unless {@code
+   * -Dcardano.bean.leiosInvalidArm.blockEnforce=true}.
+   */
+  private boolean monitorInvalidArm;
+
+  private boolean invalidArmEnforced = MonitoredRule.LEIOS_INVALID_ARM.enforcementConfigured();
+  private long invalidArmDivergences;
 
   /**
    * Injected proof-of-possession verifier for tag-19 certificates; null => the process-wide one.
@@ -360,6 +375,57 @@ public final class DijkstraLedgerValidator {
 
   public void setScriptIntegrityEnforce(boolean enforce) {
     this.scriptIntegrityEnforce = enforce;
+  }
+
+  /**
+   * Count {@link MonitoredRule#LEIOS_INVALID_ARM} instead of refusing. The block path ({@code
+   * BlockHierarchyJudge}) is the only production caller. Admission and Gate B leave it unset and
+   * the invalid-arm checks throw.
+   */
+  public void monitorInvalidArm() {
+    this.monitorInvalidArm = true;
+  }
+
+  /**
+   * Override the block-path posture for this validator. {@code true} refuses an invalid-arm
+   * failure; {@code false} counts it. The process default is {@link
+   * MonitoredRule#LEIOS_INVALID_ARM}'s property, which is off.
+   */
+  public void setInvalidArmEnforce(boolean enforce) {
+    this.invalidArmEnforced = enforce;
+  }
+
+  /**
+   * Invalid-arm failures counted while {@link #monitorInvalidArm()} is set and enforcement is off.
+   */
+  public long invalidArmDivergences() {
+    return invalidArmDivergences;
+  }
+
+  /**
+   * Run one W42 invalid-arm check. A {@link ValidationException} is kept only when this validator
+   * is monitoring and enforcement is off; every other caller, and an enforced block path, sees the
+   * throw.
+   */
+  private void judgeInvalidArm(Runnable check) {
+    if (!monitorInvalidArm || invalidArmEnforced) {
+      check.run();
+      return;
+    }
+    try {
+      check.run();
+    } catch (ValidationException violation) {
+      invalidArmDivergences++;
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "[ledger] ⚠ "
+              + MonitoredRule.LEIOS_INVALID_ARM
+              + " divergence: "
+              + violation.getMessage()
+              + " (monitor-only; -D"
+              + MonitoredRule.LEIOS_INVALID_ARM.property()
+              + "=true enforces)");
+    }
   }
 
   /**
@@ -774,9 +840,10 @@ public final class DijkstraLedgerValidator {
               decoded, conway, witnessSet, resolved, List.of(), List.of(), List.of(), resolved));
       if (!phase2Valid) {
         // Z-DJINVALID: in cardano-ledger (Dijkstra/Rules/Ledger.hs:400-467), ENTITIES (withdrawals,
-        // CERTS, direct deposits), GOV, validateAllRefScriptSize, and account/cert/gov state folds
-        // are gated on `tx ^. isPhase2ValidTxL == Phase2Valid`. Only UTXOW (which transitions
-        // through UTXO and UTXOS) runs unconditionally.
+        // CERTS, direct deposits), GOV, and account/cert/gov state folds are gated on `tx ^.
+        // isPhase2ValidTxL == Phase2Valid`. Only UTXOW (which transitions through UTXO and UTXOS)
+        // runs unconditionally. Under W42, validateAllRefScriptSize and the treasury check also
+        // run on this arm (W42-6, Ledger.hs:315-330 at :397); below W42 they stay gated.
         LedgerValidator conwayValidator = conwayValidator(resolved, body.prototype());
         conwayValidator.setGuards(guardCredentials(body)); // T14
         conwayValidator.setPlutusV4WitnessScripts(
@@ -787,7 +854,16 @@ public final class DijkstraLedgerValidator {
         conwayValidator.requireInputsAndWitnesses(
             withoutCertificateDepositChecks(conway), witnessSet);
         requireLevelAdmissionRules(
-            conwayValidator, conway, witnessSet, true, certState, slot, false);
+            conwayValidator, conway, witnessSet, true, certState, slot, false, body.prototype());
+        if (body.prototype().atLeast(LeiosPrototype.W42)) {
+          // The caps above measure the stripped transaction, which is DJINVALID-1 below W42.
+          // W42 still judges the real inputs (txNonDistinctRefScriptsSize). A single level has
+          // no batch sum; the hierarchy path adds that check once, over every level.
+          judgeInvalidArm(
+              () ->
+                  conwayValidator.requireRefScriptsWithinCap(
+                      conwayValidator.referenceScriptsSize(conway), conway));
+        }
         if (!body.prototype().atLeast(LeiosPrototype.W42)) {
           requireAggregateConservation(conway, List.of(), Set.of(), false);
         }
@@ -1157,7 +1233,14 @@ public final class DijkstraLedgerValidator {
     // min-UTxO / maxValueSize / network-id rules off, so a parent that was rejected standalone was
     // accepted the moment it carried key 23. Run them here, for the parent AND for every sub level.
     requireLevelAdmissionRules(
-        parentValidator, parentConway, parentWits, true, parentState.certs(), slot, phase2Valid);
+        parentValidator,
+        parentConway,
+        parentWits,
+        true,
+        parentState.certs(),
+        slot,
+        phase2Valid,
+        parent.prototype());
     if (phase2Valid) {
       requirePoolBlsKeyPossession(parent.prototype(), parentConway, decoded.rawBody()); // LF4
     }
@@ -1214,7 +1297,14 @@ public final class DijkstraLedgerValidator {
       // The sub level's own share of the admission rules (SubUtxo.hs runs the output rules at every
       // level; the fee/size, ex-unit and collateral rules are the parent's alone — see below).
       requireLevelAdmissionRules(
-          subValidator, subConway, subWits, false, subState.certs(), slot, phase2Valid);
+          subValidator,
+          subConway,
+          subWits,
+          false,
+          subState.certs(),
+          slot,
+          phase2Valid,
+          parent.prototype());
       // LF4: SUBPOOL runs the same POOL rule, so a sub level's registration is judged too.
       if (phase2Valid) {
         requirePoolBlsKeyPossession(parent.prototype(), subConway, sub.rawBody());
@@ -1252,6 +1342,12 @@ public final class DijkstraLedgerValidator {
     // constant. Reported against the parent, which is the transaction upstream judges.
     if (phase2Valid) {
       parentValidator.requireRefScriptsWithinCap(batchRefScriptsSize, parentConway);
+    } else if (parent.prototype().atLeast(LeiosPrototype.W42)) {
+      // W42-6: the same batch total, already summed above against the original UTxO, on the
+      // invalid arm. Below W42 the cap stays gated on Phase2Valid (DJINVALID-1).
+      long measuredBatch = batchRefScriptsSize;
+      judgeInvalidArm(
+          () -> parentValidator.requireRefScriptsWithinCap(measuredBatch, parentConway));
     }
 
     // Ordering semantics (CONFIRMED FORBIDDEN, M9.2 P1 — see the class Javadoc): the per-level
@@ -2177,7 +2273,8 @@ public final class DijkstraLedgerValidator {
       boolean topLevel,
       CertState levelCerts,
       long slot,
-      boolean phase2Valid) {
+      boolean phase2Valid,
+      LeiosPrototype prototype) {
     // The Conway originals, not copies of them: min-UTxO, maxValueSize, output/withdrawal/
     // collateral-return network, the structural address check and the body's network_id.
     levelValidator.requireOutputRules(phase2Valid ? level : withoutWithdrawals(level));
@@ -2193,6 +2290,13 @@ public final class DijkstraLedgerValidator {
       levelValidator.requirePoolRetirementEpoch(level, slot);
       requireLeiosKeyRegistrations(level, levelCerts);
       com.zw3rk.bean.ledger.conway.TxAdmissionSeam.requireTreasuryValue(levelValidator, level);
+    } else if (prototype != null && prototype.atLeast(LeiosPrototype.W42)) {
+      // W42-6: every level checks the declared treasury on both arms (9df9f98c). Pool retirement
+      // and the Leios-key registration stay on the valid arm (DJINVALID-1).
+      judgeInvalidArm(
+          () ->
+              com.zw3rk.bean.ledger.conway.TxAdmissionSeam.requireTreasuryValue(
+                  levelValidator, level));
     }
     if (topLevel) {
       // Q20: the top transaction's collateral return (a sub_transaction_body has no key 16).
