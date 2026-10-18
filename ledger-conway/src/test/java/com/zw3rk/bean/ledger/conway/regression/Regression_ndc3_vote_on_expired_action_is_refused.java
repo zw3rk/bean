@@ -41,6 +41,7 @@ import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxAdmissionSeam;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import java.util.List;
 import java.util.Map;
@@ -358,6 +359,64 @@ final class Regression_ndc3_vote_on_expired_action_is_refused {
 
     assertEquals(1, lastSlot.size(), "slot 199 is epoch 1: still votable");
     assertEquals(0, nextEpoch.size(), "slot 200 is epoch 2: the vote expired");
+  }
+
+  /**
+   * (+/-) NDC-B6, the seam. An era admission seam (Dijkstra) is handed the validity-interval slot
+   * {@code max(tip, wall clock)} for the interval and pool-retirement rules, and the expiry slot
+   * separately in its {@link TxAdmissionSeam.Phase1Context}: {@code succ tip} on the chain tip, the
+   * forging slot itself in a forge snapshot, negative before any tip is known.
+   */
+  @Test
+  void theEraSeamIsHandedTheTickedTipSlotAsItsExpirySlot() {
+    java.util.List<long[]> seen = new java.util.ArrayList<>(); // {slot, expiry slot}
+    TxAdmissionSeam recording =
+        new TxAdmissionSeam() {
+          @Override
+          public boolean claims(byte[] rawBody, byte[] rawWitnessSet) {
+            return true;
+          }
+
+          @Override
+          public boolean claims(Mempool.Tx tx) {
+            return true;
+          }
+
+          @Override
+          public java.util.Optional<Mempool.Tx> decode(byte[] cbor, int protocolMajor) {
+            return java.util.Optional.empty();
+          }
+
+          @Override
+          public Phase1Outcome validatePhase1(
+              Mempool.Tx tx,
+              Map<Transaction.Input, com.zw3rk.bean.ledger.conway.UtxoEntry> working,
+              ProtocolParams pparams,
+              int networkId,
+              long slot,
+              com.zw3rk.bean.ledger.conway.RewardAccountView rewardAccounts,
+              com.zw3rk.bean.ledger.conway.RewardAccountView.Overlay accountsPass,
+              com.zw3rk.bean.ledger.conway.CertState certStatePass,
+              boolean certStateRequired,
+              GovState govStatePass,
+              boolean govStateRequired,
+              LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+              boolean phase2Valid,
+              Phase1Context context) {
+            seen.add(new long[] {slot, context.admissionExpirySlot()});
+            return Phase1Outcome.ok();
+          }
+        };
+    Mempool m = NdcGovFixtures.mempool(input(9));
+    m.setProtocolMajor(12);
+    m.setTxAdmissionSeam(recording);
+    m.setCurrentSlot(180);
+    m.setWallClockSlot(() -> EPOCH_TWO + 10);
+    assertTrue(m.add(NdcGovFixtures.held(voting(9, input(9), DREP, ACTION))));
+
+    assertFalse(seen.isEmpty(), "the seam must have been consulted");
+    assertEquals(EPOCH_TWO + 10, seen.get(0)[0], "validity interval: max(tip, wall clock)");
+    assertEquals(181, seen.get(0)[1], "expiry: succ tip, independent of the wall clock");
   }
 
   // ---- the block path ----------------------------------------------------------------------

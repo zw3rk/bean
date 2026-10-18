@@ -387,7 +387,8 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
       validator.pinDRepRegistrations(ctx.drepRegistrations());
       validator.setHardForkBase(ctx.hardForkBase());
       validator.setEnactedGovView(ctx.enactedGovView());
-      validator.setAdmissionSlot(slot);
+      // NDC-B6: vote expiry is judged at epoch(tip slot + 1), not at the wall-clock-driven `slot`
+      validator.setAdmissionSlot(ctx.expirySlotOr(slot));
       if (ctx.enforceRegistrationRules()) {
         validator.enforceRegistrationRules();
       }

@@ -121,6 +121,12 @@ public interface TxAdmissionSeam {
    * Additional mempool phase-1 admission context (L-PRET, ISVALID-GAPS, registration rules, and
    * L-SDH enforcement) forwarded to the era admission seam so the seam's {@code
    * DijkstraLedgerValidator} runs the single canonical implementation of those rules.
+   *
+   * <p>{@code admissionExpirySlot} (NDC-B6) is the slot {@code VotingOnExpiredGovAction} is judged
+   * at: the mempool's {@code succ tip} (the forging slot itself in a forge snapshot), not the
+   * validity-interval {@code slot} that {@code validatePhase1} receives (max of tip and wall
+   * clock). Negative means no tip is known and expiry is unjudged; {@link #UNSET_EXPIRY_SLOT} means
+   * the caller did not supply one and the seam falls back to {@code slot}.
    */
   record Phase1Context(
       java.util.function.LongUnaryOperator epochOfSlot,
@@ -131,10 +137,20 @@ public interface TxAdmissionSeam {
       LedgerValidator.HardForkBase hardForkBase,
       boolean enforceRegistrationRules,
       boolean scriptIntegrityEnforce,
-      LedgerValidator.EnactedGovView enactedGovView) {
+      LedgerValidator.EnactedGovView enactedGovView,
+      long admissionExpirySlot) {
+
+    /** No expiry slot supplied: the seam judges expiry at the validity-interval slot. */
+    public static final long UNSET_EXPIRY_SLOT = Long.MIN_VALUE;
 
     public static final Phase1Context EMPTY =
-        new Phase1Context(null, null, null, null, null, null, false, false, null);
+        new Phase1Context(
+            null, null, null, null, null, null, false, false, null, UNSET_EXPIRY_SLOT);
+
+    /** The slot to judge vote expiry at, given the validity-interval {@code slot}. */
+    public long expirySlotOr(long slot) {
+      return admissionExpirySlot == UNSET_EXPIRY_SLOT ? slot : admissionExpirySlot;
+    }
   }
 
   /** Validate phase-1 ledger rules for a claimed transaction against {@code working}. */

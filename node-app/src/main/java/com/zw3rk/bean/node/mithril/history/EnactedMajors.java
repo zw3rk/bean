@@ -39,12 +39,20 @@ import java.util.TreeMap;
  * {@code GetCurrentPParams} at each epoch boundary, the chain's hard-fork enactments). The major in
  * force at a slot is the entry with the greatest {@code firstSlot} at or below it.
  *
- * <p>Without a table ({@link #unknown()}) the scan can only bound it: the header's major {@code h}
- * satisfies {@code enacted <= h <= enacted + 1} (upstream's {@code HeaderProtVerTooHigh} bounds the
- * header from above by {@code enacted + 1}; a node whose maximum supported major is below the
- * enacted one is {@code ObsoleteNode} and forges nothing), so the enacted major is {@code h} or
- * {@code h - 1}. {@link HistoryBlockDecode} then judges both and calls a script malformed only when
- * BOTH refuse; a split verdict is reported as undetermined, never as clean and never as a hit.
+ * <p>Without a table ({@link #unknown()}) the scan can only bound it, and the bound is a
+ * convention, not a rule. Upstream bounds the header major only from above: {@code
+ * HeaderProtVerTooHigh} (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Bbody.hs:303-321})
+ * refuses a header major above {@code enacted + 1}, and only when the network is Mainnet or the
+ * enacted major is already 12 or more (issue #5763), so preprod/preview Conway history below 12 and
+ * all Babbage history have no upstream upper bound at all. Nothing upstream bounds the stamped
+ * header from below: {@code ObsoleteNode} (Shelley {@code Chain.hs:72}; consensus {@code
+ * EnvelopeChecks.hs:84}) compares the node's maximum SUPPORTED major, not the stamped one. That
+ * {@code enacted <= h <= enacted + 1} holds is cardano-node's habit of hard-coding one protocol
+ * version per era ({@code Protocol/Cardano.hs}); bean relies on it only to pick two candidates,
+ * {@code h} and {@code h - 1}. {@link HistoryBlockDecode} judges both and calls a script malformed
+ * only when BOTH refuse; a split verdict is reported as undetermined, never as clean and never as a
+ * hit. Only a table is decisive, and per-network tables (not hard-coded epochs) are what the A10
+ * gate needs.
  */
 @FunctionalInterface
 public interface EnactedMajors {

@@ -7061,7 +7061,8 @@ public final class Mempool {
                   hardForkBasePass,
                   true,
                   scriptIntegrityEnforce,
-                  enactedGovViewPass));
+                  enactedGovViewPass,
+                  admissionExpirySlot()));
       if (!p1.valid()) {
         if (p1.exception() != null) {
           registrationRefusals.note(p1.exception());
