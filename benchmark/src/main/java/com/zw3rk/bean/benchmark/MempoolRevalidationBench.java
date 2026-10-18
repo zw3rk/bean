@@ -19,9 +19,12 @@ package com.zw3rk.bean.benchmark;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.storage.BloomFilter;
@@ -32,6 +35,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.AbstractMap;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -122,6 +128,19 @@ public class MempoolRevalidationBench {
   @Param({"1000", "4000"})
   public int txs;
 
+  /**
+   * What each held transaction carries. {@code pay}: a plain payment (the original fixture). {@code
+   * delegate}: the same payment plus one stake delegation to a registered pool from a registered
+   * stake credential (the commonest certificate), with the reward-account view and the
+   * certificate-state source wired as the node wires them. NDC-4 made a delegation read the
+   * registered accounts, pools and DReps, so this is the shape whose revalidation cost it changed.
+   */
+  @Param({"pay", "delegate"})
+  public String shape;
+
+  /** The one pool every {@code delegate} transaction targets. */
+  private static final byte[] POOL = filled(28, 0x77);
+
   private Mempool mempool;
   private Map<Transaction.Input, UtxoEntry> dualView;
   private LsmUtxoStore store;
@@ -148,9 +167,41 @@ public class MempoolRevalidationBench {
     // skips the network checks (the fixture's testnet addresses are otherwise fine).
     mempool = new Mempool(dualView, new ProtocolParams(44, 155_381), -1, LEIOS_MEMPOOL_BYTES);
 
+    boolean delegate = shape.equals("delegate");
+    if (delegate) {
+      // The tip, as LedgerStateTracker answers it: the stake credential's account and the pool.
+      Credential stake = Credential.keyHash(keyHash);
+      CertState tip =
+          CertState.EMPTY
+              .registerStakeKey(stake, 2_000_000L)
+              .registerPool(HexFormat.of().formatHex(POOL), 0L);
+      mempool.setRewardAccounts(
+          new RewardAccountView() {
+            @Override
+            public Accounts lookup(java.util.Collection<Credential> credentials) {
+              Set<Credential> queried = new LinkedHashSet<>(credentials);
+              Map<Credential, Long> resolved = new HashMap<>();
+              if (queried.contains(stake)) {
+                resolved.put(stake, 0L);
+              }
+              return new Accounts(queried, resolved, 0);
+            }
+
+            @Override
+            public long accountsVersion() {
+              return 0;
+            }
+          });
+      mempool.setCertStateSource((credentials, poolIds) -> tip);
+      mempool.requireCertState();
+    }
+
     int admitted = 0;
     for (int i = 0; i < txs; i++) {
-      byte[] body = conwayShapedBody(inputTxId(i), 0, addr, INPUT_COIN - FEE, FEE);
+      byte[] body =
+          delegate
+              ? delegatingBody(inputTxId(i), 0, addr, INPUT_COIN - FEE, FEE, keyHash)
+              : conwayShapedBody(inputTxId(i), 0, addr, INPUT_COIN - FEE, FEE);
       byte[] tx = standaloneConwayTx(body, vkeyWitnessSet(vkey, Blake2b.hash256(body)));
       if (mempool.admit(tx) instanceof Mempool.Accepted) {
         admitted++;
@@ -244,6 +295,37 @@ public class MempoolRevalidationBench {
         .writeUInt(coin)
         .writeUInt(2)
         .writeUInt(fee)
+        .toByteArray();
+  }
+
+  /** {@link #conwayShapedBody} plus key 4: one {@code stake_delegation = [2, [0, stake], pool]}. */
+  private static byte[] delegatingBody(
+      byte[] inputTxId, long index, byte[] address, long coin, long fee, byte[] stakeKeyHash) {
+    return new CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0)
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(inputTxId)
+        .writeUInt(index)
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(address)
+        .writeUInt(1)
+        .writeUInt(coin)
+        .writeUInt(2)
+        .writeUInt(fee)
+        .writeUInt(4)
+        .writeArrayHeader(1)
+        .writeArrayHeader(3)
+        .writeUInt(2)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeBytes(stakeKeyHash)
+        .writeBytes(POOL)
         .toByteArray();
   }
 
