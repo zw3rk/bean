@@ -46,12 +46,14 @@ import java.util.Set;
  *       authorizedElectedHotCommitteeCredentials}).
  * </ul>
  *
- * <p><b>Three postures.</b> {@link #UNKNOWN} means the committee is not wired (the validator must
- * not claim a verdict: it neither judges nor refuses, at admission (also under {@code
- * requireCertState}, NDC-B1) and on a followed block, where it is "not judged"). {@link #EMPTY}
- * means the committee is known and there is none (upstream {@code SNothing}): every committee
- * certificate is {@code CommitteeIsUnknown} and every committee voter {@code VotersDoNotExist}.
- * Anything else is a known committee.
+ * <p><b>Postures</b> ({@link Posture}). {@link #BOUNDARY_PENDING} and {@link #FALLBACK} (NDC-B18
+ * fix4) behave as UNKNOWN for the rules and additionally make the forge withhold committee
+ * transactions. {@link #UNKNOWN} means the committee is not wired (the validator must not claim a
+ * verdict: it neither judges nor refuses, at admission (also under {@code requireCertState},
+ * NDC-B1) and on a followed block, where it is "not judged"). {@link #EMPTY} means the committee is
+ * known and there is none (upstream {@code SNothing}): every committee certificate is {@code
+ * CommitteeIsUnknown} and every committee voter {@code VotersDoNotExist}. Anything else is a known
+ * committee.
  *
  * <p>Immutable value: {@link #authorize}/{@link #resign} return a new instance and are the identity
  * on {@link #UNKNOWN} (an unwired committee has nothing to fold into).
@@ -59,15 +61,74 @@ import java.util.Set;
 public record ConstitutionalCommitteeState(
     Map<Credential, Optional<Credential>> authorizations,
     Map<Credential, Long> members,
-    boolean known) {
+    Posture posture) {
+
+  /**
+   * How far the view can be trusted (NDC-B18 fix4). Only {@link #KNOWN} is judged. {@link #UNWIRED}
+   * claims nothing and the forge withholds nothing (NDC-B1). {@link #BOUNDARY_PENDING} and {@link
+   * #FALLBACK} claim nothing either, but the forge must not sign a committee-reading transaction
+   * under them: the view is not the committee of the parent point.
+   */
+  public enum Posture {
+    /** A committee state that is judged. */
+    KNOWN,
+    /** Not wired (NDC-B1): neither judged nor refused, nothing withheld at the forge. */
+    UNWIRED,
+    /**
+     * The parent point is in an epoch the RATIFY monitor has not entered yet: the members and the
+     * hot-key prune of the previous epoch are still in force. Present, not empty.
+     */
+    BOUNDARY_PENDING,
+    /** No consistent parent pair was found and the live view would be another point's. */
+    FALLBACK
+  }
 
   /** Not wired: the validators must not judge committee rules against it. */
   public static final ConstitutionalCommitteeState UNKNOWN =
-      new ConstitutionalCommitteeState(Map.of(), Map.of(), false);
+      new ConstitutionalCommitteeState(Map.of(), Map.of(), Posture.UNWIRED);
 
   /** Known and without a committee (upstream {@code SNothing}) and without authorisations. */
   public static final ConstitutionalCommitteeState EMPTY =
-      new ConstitutionalCommitteeState(Map.of(), Map.of(), true);
+      new ConstitutionalCommitteeState(Map.of(), Map.of(), Posture.KNOWN);
+
+  /**
+   * The epoch of the parent point has not been entered by the RATIFY monitor (NDC-B18 fix4): not
+   * judged, and withheld at the forge.
+   */
+  public static final ConstitutionalCommitteeState BOUNDARY_PENDING =
+      new ConstitutionalCommitteeState(Map.of(), Map.of(), Posture.BOUNDARY_PENDING);
+
+  /**
+   * The parent point's committee was not retained (NDC-B18 fix4): not judged, withheld at the
+   * forge.
+   */
+  public static final ConstitutionalCommitteeState FALLBACK =
+      new ConstitutionalCommitteeState(Map.of(), Map.of(), Posture.FALLBACK);
+
+  /**
+   * The pre-fix4 shape: {@code true} is {@link Posture#KNOWN}, {@code false} {@link
+   * Posture#UNWIRED}.
+   */
+  public ConstitutionalCommitteeState(
+      Map<Credential, Optional<Credential>> authorizations,
+      Map<Credential, Long> members,
+      boolean known) {
+    this(authorizations, members, known ? Posture.KNOWN : Posture.UNWIRED);
+  }
+
+  /** Whether this is a committee state the rules judge against. */
+  public boolean known() {
+    return posture == Posture.KNOWN;
+  }
+
+  /**
+   * Whether the forge must not sign a committee-reading transaction under this view (NDC-B18 fix4):
+   * {@link Posture#BOUNDARY_PENDING} and {@link Posture#FALLBACK}. {@link #UNKNOWN} withholds
+   * nothing.
+   */
+  public boolean withheldFromForge() {
+    return posture == Posture.BOUNDARY_PENDING || posture == Posture.FALLBACK;
+  }
 
   /** Defensive immutable copies. */
   public ConstitutionalCommitteeState {
@@ -78,7 +139,7 @@ public record ConstitutionalCommitteeState(
   /** A known committee state. */
   public static ConstitutionalCommitteeState of(
       Map<Credential, Optional<Credential>> authorizations, Map<Credential, Long> members) {
-    return new ConstitutionalCommitteeState(authorizations, members, true);
+    return new ConstitutionalCommitteeState(authorizations, members, Posture.KNOWN);
   }
 
   /**
@@ -86,7 +147,7 @@ public record ConstitutionalCommitteeState(
    * CommitteeHotCredential hot}. Identity on {@link #UNKNOWN}.
    */
   public ConstitutionalCommitteeState authorize(Credential cold, Credential hot) {
-    return known ? withAuthorization(cold, Optional.of(hot)) : this;
+    return known() ? withAuthorization(cold, Optional.of(hot)) : this;
   }
 
   /**
@@ -94,14 +155,14 @@ public record ConstitutionalCommitteeState(
    * CommitteeMemberResigned}. Identity on {@link #UNKNOWN}.
    */
   public ConstitutionalCommitteeState resign(Credential cold) {
-    return known ? withAuthorization(cold, Optional.empty()) : this;
+    return known() ? withAuthorization(cold, Optional.empty()) : this;
   }
 
   private ConstitutionalCommitteeState withAuthorization(
       Credential cold, Optional<Credential> hot) {
     Map<Credential, Optional<Credential>> next = new HashMap<>(authorizations);
     next.put(cold, hot);
-    return new ConstitutionalCommitteeState(next, members, true);
+    return new ConstitutionalCommitteeState(next, members, Posture.KNOWN);
   }
 
   /**
