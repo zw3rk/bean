@@ -823,7 +823,10 @@ public final class GovernanceTracker implements BlockSink {
    * One W42 closure entry for governance. A valid {@code block_transaction} is tabled from its body
    * bytes. {@code is_valid = false} tables nothing: collateral moves in the UTxO and σ folds, and
    * certificates, withdrawals, and governance do not. An entry that is not a 4-element {@code
-   * block_transaction} is a drop, the same record the mempool-envelope path already keeps.
+   * block_transaction} throws, the same refusal {@link LedgerStateTracker}'s closure fold and
+   * {@code UtxoBlockDiff.applyEndorserTx} already make. The throw leaves this method before
+   * anything is appended, and {@link #fold} has not committed the block, so a later entry is not
+   * tabled either. Below W42 the mempool envelope is still a drop, not a refusal.
    */
   private void collectW42ClosureEntry(
       java.util.List<GovState.TxGov> govs,
@@ -834,13 +837,8 @@ public final class GovernanceTracker implements BlockSink {
       byte[] payload,
       long epoch,
       long lifetime) {
-    ConwayBlockBody.BlockTransaction bt;
-    try {
-      bt = ConwayBlockBody.decodeBlockTransaction(payload, TxLevelProjection.active());
-    } catch (RuntimeException e) {
-      recordDrop("EB tx envelope", "slot " + point.slot(), e);
-      return;
-    }
+    ConwayBlockBody.BlockTransaction bt =
+        ConwayBlockBody.decodeBlockTransaction(payload, TxLevelProjection.active());
     if (!bt.valid()) {
       return;
     }
