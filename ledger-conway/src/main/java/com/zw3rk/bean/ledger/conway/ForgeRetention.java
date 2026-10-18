@@ -138,6 +138,8 @@ final class ForgeRetention {
       if (parentState.forgeEpoch() >= 0) {
         long forgeEpoch = parentState.forgeEpoch();
         parentStateValidator.setEpochOfSlot(ignored -> forgeEpoch);
+        // NDC-3: vote expiry reads an epoch; the map above answers the forge epoch for any slot.
+        parentStateValidator.setAdmissionSlotSource(() -> 0L);
       }
       CertStateSource certStateSource = parentState.certState();
       List<Transaction> packedTransactions = Mempool.transactions(List.of(), packed);
@@ -159,6 +161,8 @@ final class ForgeRetention {
       parentStateValidator.setGovState(currentGovState);
       // Q10: the successor test of a HardForkInitiation, against the base of that same state.
       parentStateValidator.setHardForkBase(parentState.hardForkBase());
+      // NDC-3/NDC-4: the prev-action roots and the constitution's guardrails of that same state.
+      parentStateValidator.setEnactedGovView(parentState.enactedGovView());
       if (parentState.certStateRequired()) {
         parentStateValidator.requireCertState();
       }

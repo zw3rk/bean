@@ -202,10 +202,10 @@ public final class SnapshotGovStateLoader {
 
   /**
    * The pulser's {@code psProposals}: the proposals and votes frozen at the boundary into the
-   * snapshot's epoch. RATIFY at the next boundary consumes this set, not idx 0. Idx 0 is a
-   * superset — it also holds proposals and votes added during the snapshot epoch, which upstream
-   * does not enact until the boundary after that ({@code Epoch.hs} at {@code a8202cd7f3}, the
-   * comment above {@code proposalsApplyEnactment}).
+   * snapshot's epoch. RATIFY at the next boundary consumes this set, not idx 0. Idx 0 is a superset
+   * — it also holds proposals and votes added during the snapshot epoch, which upstream does not
+   * enact until the boundary after that ({@code Epoch.hs} at {@code a8202cd7f3}, the comment above
+   * {@code proposalsApplyEnactment}).
    */
   public static GovState decodePulsingProposals(byte[] rawConwayGovState) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
@@ -225,12 +225,12 @@ public final class SnapshotGovStateLoader {
   }
 
   /**
-   * The snapshot pulser's forced answer. {@code EncCBOR DRepPulsingState} at cardano-ledger
-   * {@code a8202cd7f3} writes {@code DRComplete} (snapshot, {@code RatifyState}), and {@code
-   * RatifyState} is {@code [EnactState, rsEnacted, rsExpired, rsDelayed]} ({@code
-   * Governance/Internal.hs:664-671}). {@code rsEnactState.ensCurPParams} is the protocol
-   * parameters after those enactments; {@code rsEnacted} / {@code rsExpired} are the actions the
-   * boundary into the next epoch removes. The one-shot applies this record. It does not re-tally.
+   * The snapshot pulser's forced answer. {@code EncCBOR DRepPulsingState} at cardano-ledger {@code
+   * a8202cd7f3} writes {@code DRComplete} (snapshot, {@code RatifyState}), and {@code RatifyState}
+   * is {@code [EnactState, rsEnacted, rsExpired, rsDelayed]} ({@code
+   * Governance/Internal.hs:664-671}). {@code rsEnactState.ensCurPParams} is the protocol parameters
+   * after those enactments; {@code rsEnacted} / {@code rsExpired} are the actions the boundary into
+   * the next epoch removes. The one-shot applies this record. It does not re-tally.
    */
   public record DecodedRatifyState(
       byte[] curPParams,
@@ -252,7 +252,9 @@ public final class SnapshotGovStateLoader {
     }
   }
 
-  /** @throws RuntimeException when the pulser is not a decodable {@code DRComplete} RatifyState */
+  /**
+   * @throws RuntimeException when the pulser is not a decodable {@code DRComplete} RatifyState
+   */
   public static DecodedRatifyState decodeRatifyState(byte[] rawConwayGovState) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
     r.readArrayHeader(); // ConwayGovState
@@ -664,6 +666,35 @@ public final class SnapshotGovStateLoader {
     }
     throw new IllegalArgumentException(
         "unexpected futurePParams encoding: tag " + tag + ", length " + length);
+  }
+
+  /**
+   * The guardrails script hash of the constitution in force, from {@code ConwayGovState} idx 2:
+   * {@code Constitution = [anchor, nullable scripthash]} ({@code encodeNullStrictMaybe}: the hash's
+   * bytes, or null for none; cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:1040-1053}). Empty is the
+   * constitution having no guardrails script, not "unknown": a snapshot that cannot be read throws.
+   *
+   * @throws IllegalArgumentException on a gov state without a constitution or one that is not a
+   *     two-element array
+   */
+  public static Optional<byte[]> decodeConstitutionGuardrails(byte[] rawConwayGovState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
+    if (r.readArrayHeader() < 3) {
+      throw new IllegalArgumentException("ConwayGovState has no constitution field");
+    }
+    r.skipValue(); // proposals
+    r.skipValue(); // committee
+    long length = r.readArrayHeader(); // Constitution
+    if (length != 2) {
+      throw new IllegalArgumentException("Constitution is not a two-element array: " + length);
+    }
+    r.skipValue(); // anchor
+    if (r.peekMajorType() == 7) {
+      r.readNull();
+      return Optional.empty();
+    }
+    return Optional.of(CborSegments.bytes(r.readByteString()));
   }
 
   /**

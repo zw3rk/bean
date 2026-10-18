@@ -280,6 +280,11 @@ final class GovernanceBoot {
     // WS59 item 3: and re-deliver it to the served/validator/mempool trio too, the same sink the
     // forward enactment uses (a no-op without the flag, or without a snapshot).
     ratifyMonitor.trackConsensusParams(consensusParamsSink);
+    // NDC-3/NDC-4: the constitution the seed was read from, for the GOV guardrails rule. In memory
+    // only (RatifyMonitor.EnactedChain): a TRUST resume does not know it until a fresh fold.
+    if (seed.bootGuardrails() != null) {
+      ratifyMonitor.bootGuardrails(seed.bootGuardrails().script());
+    }
     if (seed.committee() != null) {
       // WS48: every freeze records the committee its seats are, and a TRUST resume's installed
       // freeze puts it back. WS49: also the live hot keys (captured pre-block, so postEnact's
@@ -445,6 +450,12 @@ final class GovernanceBoot {
           mempoolForEnact,
           sqs::protocolParametersCbor,
           ratifyMonitor::enactedChain);
+      // NDC-3/NDC-4: the prev-action roots and the constitution's guardrails, of the same chain.
+      wireEnactedGovView(
+          blockValidatorForEnact,
+          mempoolForEnact,
+          sqs::protocolParametersCbor,
+          ratifyMonitor::enactedChain);
     }
     return ratifyMonitor;
   }
@@ -497,6 +508,55 @@ final class GovernanceBoot {
     if (mempool != null) {
       mempool.setHardForkBaseSource(base);
     }
+  }
+
+  /**
+   * NDC-3/NDC-4: the enacted view GOV judges a proposal's parent and its guardrails script against
+   * (see {@link LedgerValidator.EnactedGovView}), from the source {@link #wireHardForkBase} reads:
+   * the roots of {@code enactedChain}'s relation, and its constitution's guardrails when the chain
+   * knows them. Answered, as the hard-fork base is, only when the served pparams are of the chain's
+   * own instant ({@link RatifyMonitor.EnactedChain#standsAt}), so the roots are never those of a
+   * boundary the served state has not reached. Unknown guardrails leave the roots answered and the
+   * guardrails rule unjudged; anything unreadable answers {@code null}.
+   *
+   * <p>The roots are exactly those {@link #wireHardForkBase} takes the hard-fork root from, so the
+   * two cannot disagree about a proposal. Either consumer may be {@code null}.
+   */
+  static void wireEnactedGovView(
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.Supplier<byte[]> servedPParams,
+      java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain) {
+    java.util.function.Supplier<LedgerValidator.EnactedGovView> view =
+        enactedGovViewSource(servedPParams, enactedChain);
+    if (blockValidator != null) {
+      blockValidator.setEnactedGovViewSource(view);
+    }
+    if (mempool != null) {
+      mempool.setEnactedGovViewSource(view);
+    }
+  }
+
+  /** The source {@link #wireEnactedGovView} hands both consumers. */
+  static java.util.function.Supplier<LedgerValidator.EnactedGovView> enactedGovViewSource(
+      java.util.function.Supplier<byte[]> servedPParams,
+      java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain) {
+    return () -> {
+      try {
+        RatifyMonitor.EnactedChain chain = enactedChain.get();
+        byte[] served = servedPParams.get();
+        if (chain == null || served == null) {
+          return null;
+        }
+        return chain.standsAt(Enact.protocolVersionOf(served))
+            ? new LedgerValidator.EnactedGovView(
+                com.zw3rk.bean.ledger.conway.GovStateChecks.PrevRoots.of(chain.relation()),
+                chain.guardrails() == null ? null : chain.guardrails().script())
+            : null;
+      } catch (RuntimeException unreadable) {
+        return null; // unknown rather than a guess: those two rules judge less
+      }
+    };
   }
 
   /**
@@ -562,6 +622,10 @@ final class GovernanceBoot {
    * @param committeeMinSize {@code committee_min_size}; meaningless without {@code committee}
    *     (WS49: lets {@code RatifyMonitor.postEnact} rebuild the committee's seats from a fresh
    *     membership and a separately-captured hot-keys map, matching {@link #committeeStateFrom})
+   * @param bootGuardrails NDC-3/NDC-4: the guardrails script of the constitution the seed was read
+   *     from, or {@code null} when this seed does not know it (a snapshot whose constitution does
+   *     not decode, or a boot from {@code conway-genesis.json}, which this node does not read the
+   *     constitution of)
    */
   record RatifySeed(
       EpochSchedule epochs,
@@ -575,7 +639,38 @@ final class GovernanceBoot {
       java.util.function.BiConsumer<GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
           adoptOutcome,
       LiveCommittee committee,
-      long committeeMinSize) {
+      long committeeMinSize,
+      RatifyMonitor.Guardrails bootGuardrails) {
+
+    /** Without the constitution's guardrails: they are not known to the monitor. */
+    RatifySeed(
+        EpochSchedule epochs,
+        long bootstrapEpoch,
+        com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation initialRelation,
+        java.util.function.Supplier<byte[]> currentPParams,
+        java.util.function.LongFunction<
+                com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>
+            bestEffortInputs,
+        java.util.function.Consumer<byte[]> adoptCandidatePParams,
+        String origin,
+        java.util.function.BiConsumer<
+                GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
+            adoptOutcome,
+        LiveCommittee committee,
+        long committeeMinSize) {
+      this(
+          epochs,
+          bootstrapEpoch,
+          initialRelation,
+          currentPParams,
+          bestEffortInputs,
+          adoptCandidatePParams,
+          origin,
+          adoptOutcome,
+          committee,
+          committeeMinSize,
+          null);
+    }
 
     /** Without a committee: the boundary does not prune the committee hot keys. */
     RatifySeed(
@@ -601,7 +696,8 @@ final class GovernanceBoot {
           origin,
           adoptOutcome,
           null,
-          0L);
+          0L,
+          null);
     }
   }
 
@@ -1611,6 +1707,19 @@ final class GovernanceBoot {
       final Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, Long> seedProposedIn =
           proposedIn;
       final long seedActivity = dRepActivityOf(snapshotQueryState.protocolParametersCbor());
+      // NDC-3/NDC-4: the constitution's guardrails script, for the GOV guardrails rule. Unknown,
+      // never guessed, when the snapshot's constitution does not decode.
+      RatifyMonitor.Guardrails bootGuardrails = null;
+      try {
+        bootGuardrails =
+            new RatifyMonitor.Guardrails(
+                SnapshotGovStateLoader.decodeConstitutionGuardrails(
+                    SnapshotLoader.rawConwayGovState(snapshotStateBytes)));
+      } catch (RuntimeException e) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "snapshot constitution unavailable: the GOV guardrails rule is not judged: " + e);
+      }
       return new RatifySeed(
           seed.epochs(),
           seed.bootstrapEpoch(),
@@ -1635,7 +1744,8 @@ final class GovernanceBoot {
           "snapshot",
           committee::adopt,
           committee,
-          seed.committeeMinSize());
+          seed.committeeMinSize(),
+          bootGuardrails);
     }
     if (genesisPParams.get() == null) {
       return null; // no conway-genesis voting thresholds ⇒ no seed

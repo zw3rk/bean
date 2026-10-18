@@ -1063,6 +1063,9 @@ public final class BlockValidator {
     LedgerValidator.HardForkBase candidateBase =
         liveBase == null ? null : liveBase.beforeBoundary();
     fork.hardForkBaseSource = candidateBase == null ? null : () -> candidateBase;
+    // NDC-3/NDC-4: the enacted roots and guardrails of the live tip are not those of a candidate
+    // anchored up to k blocks back, with a boundary possibly between: the fork judges without them.
+    fork.enactedGovViewSource = null;
     return Optional.of(fork);
   }
 
@@ -1219,6 +1222,32 @@ public final class BlockValidator {
   /** Wire {@link #hardForkBaseSource}. Null clears it. */
   public void setHardForkBaseSource(Supplier<LedgerValidator.HardForkBase> source) {
     this.hardForkBaseSource = source;
+  }
+
+  /**
+   * NDC-3/NDC-4: the enacted roots and constitution guardrails of the state {@link #govStateSource}
+   * answers for (see {@link LedgerValidator.EnactedGovView}); the mempool reads the same source.
+   * Null until wired, and a null answer is "unknown": the GOV prev-action and guardrails rules then
+   * judge only what no root can change.
+   */
+  private Supplier<LedgerValidator.EnactedGovView> enactedGovViewSource;
+
+  /** Wire {@link #enactedGovViewSource}. Null clears it. */
+  public void setEnactedGovViewSource(Supplier<LedgerValidator.EnactedGovView> source) {
+    this.enactedGovViewSource = source;
+  }
+
+  /** The enacted view right now, or null when none is wired or it cannot be read. */
+  private LedgerValidator.EnactedGovView enactedGovViewNow() {
+    Supplier<LedgerValidator.EnactedGovView> source = enactedGovViewSource;
+    if (source == null) {
+      return null;
+    }
+    try {
+      return source.get();
+    } catch (RuntimeException unreadable) {
+      return null; // unknown, never a guess
+    }
   }
 
   /** The base right now, or null when none is wired or it cannot be read. */
@@ -1437,6 +1466,8 @@ public final class BlockValidator {
     // successor test is silent.
     LedgerValidator.HardForkBase forkBase = hardForkBaseNow();
     fork.hardForkBaseSource = forkBase == null ? null : () -> forkBase;
+    LedgerValidator.EnactedGovView forkView = enactedGovViewNow();
+    fork.enactedGovViewSource = forkView == null ? null : () -> forkView;
     return fork;
   }
 
@@ -1648,6 +1679,8 @@ public final class BlockValidator {
     GovState gov = govStateSource == null ? null : govStateSource.get();
     // Q10: with it, the enacted protocol version and hard-fork root of that same state.
     LedgerValidator.HardForkBase hardForkBase = hardForkBaseNow();
+    // NDC-3/NDC-4: and its enacted roots and guardrails, read with the same state.
+    LedgerValidator.EnactedGovView enactedGovView = enactedGovViewNow();
     Function<Governance.GovActionId, Optional<Governance.GovAction>> govResolver =
         gov == null
             ? id -> Optional.empty()
@@ -1732,6 +1765,10 @@ public final class BlockValidator {
         hardForkBase == null || legInStateEpoch(firstSlot)
             ? hardForkBase
             : hardForkBase.beforeBoundary());
+    // A leg judged before the fold crosses into the epoch the state is of may have a boundary
+    // between: the boundary can enact a root or a constitution this view does not show, so the
+    // view is withheld (the base above is marked for the same reason).
+    validator.setEnactedGovView(legInStateEpoch(firstSlot) ? enactedGovView : null);
     CertState legCertState = null;
     if (boundary != null && boundary.certState != null) {
       legCertState = withCommittee(boundary.certState);

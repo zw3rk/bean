@@ -834,7 +834,10 @@ public final class Mempool {
           // version the validator judges under, and the successor test is silent.
           hardForkBase,
           forgeEpoch,
-          enactedGovView);
+          // NDC-3/NDC-4: this is the state ticked across a boundary (ProducerWiring calls it only
+          // when the forging slot's rules differ from the tip's). The boundary may have enacted a
+          // root or a constitution the tip's view does not show, so the view is dropped.
+          null);
     }
 
     /** X45: this parent state for a forge in {@code epoch}, everything else unchanged. */

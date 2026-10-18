@@ -432,9 +432,18 @@ live testnet/mainnet soak host (owner/infra-gated). Order within a workstream is
       DRep/committee/gov-action state) maintained across follow **and** reorg. The big enabler.
       *Acceptance:* CertState cross-checks the node oracle at an epoch boundary. (deps: none; **XL** —
       promote to its own sub-plan.)
-- [x] **HE-B3** — enable the deferred governance-state checks on top of CertState: DisallowedVoters,
+- [ ] **HE-B3** — enable the deferred governance-state checks on top of CertState: DisallowedVoters,
       GovActionsDoNotExist, InvalidPrevGovActionId, VotingOnExpiredGovAction, return-account
       existence. *Acceptance:* each enforced + a negative vector (HE-D3) rejects. (deps: HE-B2; **L**)
+      **→ PARTLY DONE (NDC-3/NDC-4, 2026-10-18).** Admission enforces the five predicates
+      `InvalidPrevGovActionId`, `VotingOnExpiredGovAction`, `VotersDoNotExist` (stake pools),
+      `TreasuryWithdrawalReturnAccountsDoNotExist` and `InvalidGuardrailsScriptHash`, each skipped when
+      the state it needs is unknown. On the block path they are count-first `MonitoredRule`s
+      (`govPrevAction`, `govVoteExpiry`, `govVotersExist`, `govTreasuryAccounts`, `govGuardrails`,
+      none default-on); the tick waits for `make monitored-soak` to show `judged > 0` and
+      `divergences = 0` for each, and the flip is its own commit. The constitution's guardrails are
+      held in memory only (not in the checkpoint), so a node resumed from a checkpoint does not
+      judge `InvalidGuardrailsScriptHash` until it has folded from a snapshot.
 - [x] **HE-B4** — include pool-registration in value conservation once pool/deposit CertState exists.
       *Acceptance:* pool-reg conservation enforced; reg/dereg deposit accounted. (deps: HE-B2; **M**)
 - NDC-4 (2026-10-18): DELEG/POOL membership and `minPoolCost` — `StakeKeyNotRegisteredDELEG` on a
@@ -554,11 +563,13 @@ gated on its live-oracle soak — the plan's own monitor→enforce discipline.**
   hand-computed spec vectors; the execution-budget half is already conformance-green (999/999). The
   live *match* (retain original-wire redeemer/datum bytes + cost-model vectors → recompute → reject)
   is the gated flip, like HE-C6.
-- **HE-B3** the four state-dependent GOV checks — `GovActionsDoNotExist`, `VotingOnExpiredGovAction`,
+- **HE-B3** the state-dependent GOV checks — `GovActionsDoNotExist`, `VotingOnExpiredGovAction`,
   `InvalidPrevGovActionId`, return-account existence — implemented + unit-tested in `GovStateChecks`;
-  the two with live backing state run monitor-only via `BlockValidator.governanceDivergences`;
-  `DisallowedVoters` stays enforced (+ a reject-corpus vector). Live enforce is gated on the
-  authoritative-GovState soak (catch-up false-reject risk).
+  `DisallowedVoters` stays enforced (+ a reject-corpus vector). **Correction (NDC-3/NDC-4,
+  2026-10-18):** `VotingOnExpiredGovAction` and `InvalidPrevGovActionId` had no caller; they now bind
+  at admission (with `VotersDoNotExist` for stake pools, `TreasuryWithdrawalReturnAccountsDoNotExist`
+  and `InvalidGuardrailsScriptHash`), and run on the block path as count-only `MonitoredRule`s until
+  the monitored soak clears them. Not ticked until then.
   NDC-4 (2026-10): committee state seam (`ConstitutionalCommitteeState`, the 8th `CertState`
   component, composed per snapshot by `CommitteeStateSource`), GOVCERT committee rules
   (`CommitteeIsUnknown`, `CommitteeHasPreviouslyResigned`) and committee / unelected voters

@@ -538,16 +538,18 @@ public final class LedgerValidator implements AdmissionRules {
    * <p>{@code roots} are the enacted roots of the four lineages (cardano-ledger {@code a8202cd7f3}
    * {@code pRootsL}, the {@code GovRelation}); {@code guardrailScriptHash} is the enacted
    * constitution's guardrails script ({@code constitutionGuardrailsScriptHashL}, {@code
-   * Rules/Ledger.hs:432}), empty when the constitution names none. Both are read together, from one
-   * state. An absent view is not "genesis" and not "no guardrails": prev-action chaining then
-   * judges only what no root can change, and the guardrails are not judged.
+   * Rules/Ledger.hs:432}), empty when the constitution names none, <b>{@code null} when it is not
+   * known</b> (the roots can be known without it, and the guardrails are then not judged). Both are
+   * read from one state. An absent view is not "genesis" and not "no guardrails": prev-action
+   * chaining then judges only what no root can change, and the guardrails are not judged.
    */
   public record EnactedGovView(
       GovStateChecks.PrevRoots roots, Optional<byte[]> guardrailScriptHash) {
 
     public EnactedGovView {
       java.util.Objects.requireNonNull(roots, "roots");
-      guardrailScriptHash = guardrailScriptHash.map(byte[]::clone);
+      guardrailScriptHash =
+          guardrailScriptHash == null ? null : guardrailScriptHash.map(byte[]::clone);
     }
   }
 
@@ -3849,7 +3851,7 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private void requireGuardrails(Transaction tx, Governance.ProposalProcedure proposal) {
     EnactedGovView view = enactedGovView;
-    if (view == null) {
+    if (view == null || view.guardrailScriptHash() == null) {
       return;
     }
     noteJudged(MonitoredRule.GOV_GUARDRAILS);

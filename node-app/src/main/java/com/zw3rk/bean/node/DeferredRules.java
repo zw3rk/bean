@@ -106,9 +106,13 @@ public final class DeferredRules {
       List.of(
           new Candidate(
               "governance vote semantics",
-              "DisallowedVoters / GovActionsDoNotExist / InvalidPrevGovActionId /"
-                  + " VotingOnExpiredGovAction defer until the live gov/cert state is"
-                  + " authoritative and armed",
+              "DisallowedVoters / GovActionsDoNotExist defer until the live gov/cert state is"
+                  + " authoritative and armed. InvalidPrevGovActionId, VotingOnExpiredGovAction,"
+                  + " VotersDoNotExist (stake pools), TreasuryWithdrawalReturnAccountsDoNotExist"
+                  + " and InvalidGuardrailsScriptHash bind at mempool admission once the state is"
+                  + " armed; on the follow path they are only counted (MonitoredRule govPrevAction,"
+                  + " govVoteExpiry, govVotersExist, govTreasuryAccounts, govGuardrails) until a"
+                  + " monitored soak shows no divergence",
               "HE-B2 + HE-B3 (CertState + gov-state checks)",
               posture -> !posture.govStateRequired()),
           new Candidate(
