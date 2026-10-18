@@ -66,8 +66,9 @@ import java.util.Map;
  * {@link Enact} {@code ParameterChange} (the same overlay the live cost-model tracker builds),
  * re-parsed into the {@link ProtocolParams} the soak passes to {@code
  * Phase2Validator.evaluateScripts}. The cost-function <em>shape</em> (variant A/B/D/E) is still
- * selected per-block by the header protocol version (FIX 2) inside {@code Phase2Validator}; this
- * table supplies only the exact per-epoch <em>coefficients</em> that fold onto that shape.
+ * selected per-block by the protocol major the caller passes (FIX 2) inside {@code Phase2Validator}
+ * — the ENACTED major from the vendored schedule, not the header's advertised one; this table
+ * supplies only the exact per-epoch <em>coefficients</em> that fold onto that shape.
  *
  * <p><b>Run-length form.</b> {@code cost_models} change rarely (3 distinct sets across all of
  * preprod Conway), so the vendored file stores only the change points — each carries the full

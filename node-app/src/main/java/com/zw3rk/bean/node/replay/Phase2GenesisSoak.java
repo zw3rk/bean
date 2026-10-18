@@ -1079,9 +1079,11 @@ public final class Phase2GenesisSoak {
   /**
    * Evaluate one script-bearing tx's phase-2 inline (the sequential path) through the production
    * {@link Phase2Validator} against {@code epochParams} (the cost model active at the block's
-   * epoch) at {@code protocolMajor} (the block's header protocol version, which selects the V1/V2
-   * cost-model variant — FIX 2) and classify the verdict vs the chain's {@code is_valid} flag. The
-   * live {@code working} view is the resolution source (an intra-block spend resolves directly).
+   * epoch) at {@code protocolMajor} (the protocol major chosen by {@link #protocolMajorFor}: the
+   * ENACTED major from the vendored schedule, or the block header's only when no schedule is wired;
+   * it selects the V1/V2 cost-model variant — FIX 2) and classify the verdict vs the chain's {@code
+   * is_valid} flag. The live {@code working} view is the resolution source (an intra-block spend
+   * resolves directly).
    */
   private void evaluate(
       ConwayBlockBody.BlockTransaction bt,
