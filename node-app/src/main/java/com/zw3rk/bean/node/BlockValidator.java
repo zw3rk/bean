@@ -396,6 +396,9 @@ public final class BlockValidator {
    *       boundary, in which an action the boundary removed still reads as tabled, so a vote the
    *       chain refuses can be accepted (never the other way round);
    *   <li>the withdrawals-delegated rule when the boundary changes the protocol major;
+   *   <li>a transaction that reads the committee state, in a candidate-branch block past the
+   *       anchor's epoch boundary (NDC-B18, counted by {@link AnchoredBranchLedger}): the committee
+   *       the boundary leaves is not known, so none is judged against;
    *   <li>where no view of the state after the transition exists at all (a validator pinned at
    *       MONITOR hand-off, or a transition that could not be run): every withdrawal amount, every
    *       declared treasury value, and the pool VRF key ownership rule.
@@ -1330,15 +1333,44 @@ public final class BlockValidator {
     Optional<ConstitutionalCommitteeState> at =
         committeeAtPoint == null ? Optional.empty() : committeeAtPoint.apply(point);
     if (at.isEmpty()) {
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "committee view not retained for slot "
-              + point.slot()
-              + ": the committee rules are not judged for the legs built on it (never against the"
-              + " live committee)");
+      // Counted always, logged for the first miss and then every 64th (as CommitteeStateSource
+      // thins its own fallback): every leg built on an unretained point asks again.
+      long misses = committeeMisses.incrementAndGet();
+      if (misses == 1 || misses % COMMITTEE_MISS_LOG_EVERY == 0) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "committee view not retained for slot "
+                + point.slot()
+                + ": the committee rules are not judged for the legs built on it (never against"
+                + " the live committee) (miss #"
+                + misses
+                + ")");
+      }
       return ConstitutionalCommitteeState.UNKNOWN;
     }
     return at.get();
+  }
+
+  /** Log one {@link #committeeAt} miss in this many (the first is always logged). */
+  private static final long COMMITTEE_MISS_LOG_EVERY = 64;
+
+  /** {@link #committeeAt} calls for a point the committee view did not retain. */
+  private final AtomicLong committeeMisses = new AtomicLong();
+
+  /** How many {@link #committeeAt} calls met a point the committee view did not retain. */
+  long committeeMisses() {
+    return committeeMisses.get();
+  }
+
+  /**
+   * NDC-B18: count {@code n} rule judgements a candidate-branch fork left out because its block is
+   * past the anchor's epoch boundary (see {@link AnchoredBranchLedger}), in the counter the leg
+   * path of this validator uses ({@link #boundaryAbstained()}).
+   */
+  void noteBoundaryAbstained(long n) {
+    if (n > 0) {
+      boundaryAbstained.addAndGet(n);
+    }
   }
 
   /** {@code state} with the wired committee; the identity when unwired or {@code state} is null. */

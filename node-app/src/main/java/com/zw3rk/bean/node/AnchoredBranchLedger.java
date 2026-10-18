@@ -280,10 +280,17 @@ public final class AnchoredBranchLedger {
       // epoch, not the ones enacted on the live tip now.
       // NDC-B18: the epoch transition is not run on a candidate, so a block past the anchor's epoch
       // meets a committee the boundary may have changed: it is judged against none.
+      boolean pastAnchorEpoch = certState != null && epoch > anchorEpoch;
       CertState forkCerts =
-          certState != null && epoch > anchorEpoch
+          pastAnchorEpoch
               ? certState.withCommittee(ConstitutionalCommitteeState.UNKNOWN)
               : certState;
+      if (pastAnchorEpoch && blocks.committeeWired()) {
+        // The abstention is a judgement left out, so it is counted where the leg path of the same
+        // validator counts its own (BlockValidator#boundaryAbstained): one per transaction that
+        // reads the committee state.
+        blocks.noteBoundaryAbstained(committeeReaders(body));
+      }
       Optional<BlockValidator> fork =
           blocks.forkForEpoch(epoch, new HandleUtxoMap(view), candidateAccounts, gov, forkCerts);
       if (effectiveParams.isEmpty() || fork.isEmpty()) {
@@ -379,6 +386,17 @@ public final class AnchoredBranchLedger {
       legs.add(new Leg(block, closure.toApply(), false, block.slot()));
     }
     return legs;
+  }
+
+  /** The chain-valid, decoded transactions of {@code body} that read the committee state. */
+  private static long committeeReaders(ConwayBlockBody body) {
+    long readers = 0;
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      if (bt.valid() && bt.decoded() && LedgerValidator.readsCommitteeState(bt.tx())) {
+        readers++;
+      }
+    }
+    return readers;
   }
 
   /** Whether a chain-valid, decoded transaction of {@code bodies} reads the committee state. */
