@@ -446,7 +446,8 @@ public final class GenesisReplayMain {
       } catch (java.io.IOException | IllegalArgumentException e) {
         // Uncertified digest list, unreachable aggregator, a work directory that is an
         // ImmutableDB, bad options: none of these is "the chain did not validate" (exit 1).
-        System.err.println("[genesis-replay] FAILED to open the mithril stream: " + e);
+        LOG.log(
+            System.Logger.Level.ERROR, "[genesis-replay] FAILED to open the mithril stream: " + e);
         System.exit(2);
       }
     }
@@ -480,7 +481,8 @@ public final class GenesisReplayMain {
         } catch (java.util.concurrent.ExecutionException e) {
           if (e.getCause() instanceof StreamedChunkWindow.VerificationFailure vf) {
             // Never replay past a chunk that does not match the certified digests.
-            System.err.println(
+            LOG.log(
+                System.Logger.Level.ERROR,
                 "[genesis-replay] FAILED verification at chunk " + chunk + ": " + vf);
             io.shutdownNow();
             stream.close();
@@ -489,7 +491,9 @@ public final class GenesisReplayMain {
           if (stream != null && e.getCause() instanceof java.io.IOException io2) {
             // A fetch that failed past the retry window (CDN outage, spool disk full, aggregator
             // unreachable) is not a validation failure: exit 2, keep exit 1 for "did not validate".
-            System.err.println("[genesis-replay] FAILED fetch at chunk " + chunk + ": " + io2);
+            LOG.log(
+                System.Logger.Level.ERROR,
+                "[genesis-replay] FAILED fetch at chunk " + chunk + ": " + io2);
             io.shutdownNow();
             stream.close();
             System.exit(2);

@@ -1130,10 +1130,12 @@ public final class Phase2GenesisSoak {
               tx, witnessSet, epochParams, utxoView, slotTime, protocolMajor);
       if (r.textMeasureDisagreements() > 0) {
         (chainValid ? textHarmful : textRepaired).increment();
-        System.err.printf(
-            "[phase2] text-measure %s %s: the character measure fails %d redeemer(s) the bytes"
-                + " measure passed (is_valid=%s)%n",
-            chainValid ? "HARMFUL" : "repair", id, r.textMeasureDisagreements(), chainValid);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[phase2] text-measure %s %s: the character measure fails %d redeemer(s) the bytes"
+                    + " measure passed (is_valid=%s)",
+                chainValid ? "HARMFUL" : "repair", id, r.textMeasureDisagreements(), chainValid));
       }
       if (r.valid() == chainValid) {
         matched.increment();
@@ -1308,9 +1310,14 @@ public final class Phase2GenesisSoak {
   /** Print the final phase-2 summary (per-era block breakdown — ADR-0027 G3). */
   public void printSummary() {
     long dangerousN = dangerous.sum();
+    // One printf for the three summary lines: each stays a line-anchored "[phase2] ..." on stdout
+    // (ndc1-costing-history-gates.sh greps them), and the call-site count stays at the base's.
     System.out.printf(
         "[phase2] summary: phase2Blocks=%d (alonzo=%d babbage=%d conway=%d) phase2ScriptTxs=%d"
-            + " redeemersEvaluated=%d match=%d dangerous=%d safeDirection=%d threw=%d%n",
+            + " redeemersEvaluated=%d match=%d dangerous=%d safeDirection=%d threw=%d%n"
+            + "[phase2] text-measure (NDC-1, count mode): harmful=%d repaired=%d%n"
+            + "[phase2] header-vs-enacted protocol major: %d of %d block(s) had a header major !="
+            + " the enacted major they were costed under (enacted-PV source %s)%n",
         phase2Blocks,
         alonzoBlocks,
         babbageBlocks,
@@ -1320,13 +1327,9 @@ public final class Phase2GenesisSoak {
         matched.sum(),
         dangerousN,
         safeDirection.sum(),
-        threw.sum());
-    System.out.printf(
-        "[phase2] text-measure (NDC-1, count mode): harmful=%d repaired=%d%n",
-        textHarmful.sum(), textRepaired.sum());
-    System.out.printf(
-        "[phase2] header-vs-enacted protocol major: %d of %d block(s) had a header major != the"
-            + " enacted major they were costed under (enacted-PV source %s)%n",
+        threw.sum(),
+        textHarmful.sum(),
+        textRepaired.sum(),
         headerDiffersFromEnacted.sum(),
         pvBlocksCounted.sum(),
         enactedPv != null ? "wired" : "NOT wired — costed under the header major");
