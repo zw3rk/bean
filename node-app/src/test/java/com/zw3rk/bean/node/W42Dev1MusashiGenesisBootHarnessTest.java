@@ -65,8 +65,9 @@ import org.junit.jupiter.api.io.TempDir;
  * BootConfigStage} had already built from {@code dijkstra-genesis.json}. This boots that shape:
  * shelley {@code systemStart 2026-10-18T12:02:38Z}, {@code epochLength 3600}, {@code slotLength 1},
  * and a diffusion period of 7000 ms (certification gap 14). The named {@code --network leios}
- * table (system start 2026-09-07, 86400-slot epochs, {@link ForecastHorizon.EraParams#LEIOS}
- * epoch 21600) stays the fallback for a boot with no genesis.
+ * epoch length is the current Musashi length, 21600 (the same number as {@link
+ * ForecastHorizon.EraParams#LEIOS}). A boot that loaded this rewritten genesis must still answer
+ * 3600, not that fallback.
  *
  * <p>Runs in the boot-harness JVM: {@link BootConfigStage#resolve} arms process-wide latches.
  */
@@ -138,7 +139,7 @@ final class W42Dev1MusashiGenesisBootHarnessTest {
         FullNodeMain.bootEpochSchedule(true, boot.shelleyGenesis(), "preprod"));
     assertTrue(FullNodeMain.genesisClockOverridesNamedTable("leios"));
     assertFalse(FullNodeMain.genesisClockOverridesNamedTable("preview"));
-    assertEquals(86_400L, EpochSchedule.forNetwork("leios").shelleyEpochLength());
+    assertEquals(21_600L, EpochSchedule.forNetwork("leios").shelleyEpochLength());
 
     SlotTime clock = FullNodeMain.slotTimeFromGenesis(genesis);
     assertEquals(DEVNET_START.toEpochMilli(), clock.systemStartMs());
