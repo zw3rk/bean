@@ -140,6 +140,23 @@ public final class UplcFlatDecoder {
    */
   static final int MAX_CONSTANT_TYPE_SIZE = 32;
 
+  /**
+   * The program decodes as a whole (version header, term and end of input) but declares a Plutus
+   * Core language version its ledger language does not enable at the protocol version. Upstream
+   * makes this a PHASE-2 failure ({@code mkTermToEvaluate}, {@code
+   * PlutusLedgerApi/Common/Eval.hs:113-122}; Note [Checking the Plutus Core language version]
+   * {@code :311-316}), so script well-formedness (phase 1, {@code deserialiseScript}) accepts such
+   * a script. A subtype of {@link IllegalArgumentException}: every caller that catches the latter
+   * is unchanged.
+   */
+  public static final class PlcVersionUnavailableException extends IllegalArgumentException {
+    private static final long serialVersionUID = 1L;
+
+    PlcVersionUnavailableException(String message) {
+      super(message);
+    }
+  }
+
   private static UplcAst.Program decodeProgram(
       byte[] bytes,
       CostModelParamOrder.PlutusLanguage language,
@@ -160,9 +177,10 @@ public final class UplcFlatDecoder {
     // version — decoded and evaluated in bean, and a V1/V2 1.1.0 script was additionally granted
     // Constr/Case on a pre-vanRossem chain. See PlcVersionAvailability for the pinned table, which
     // is the release's: 1.2.0 exists only in plutus 1.71's.
+    String unavailable = null;
     if (language != null
         && !PlcVersionAvailability.isAvailable(version, language, protocolMajor, rules)) {
-      throw new IllegalArgumentException(
+      unavailable =
           "flat: Plutus Core language version "
               + version.major()
               + "."
@@ -172,12 +190,29 @@ public final class UplcFlatDecoder {
               + " is not available in language "
               + language
               + " at protocol version "
-              + protocolMajor);
+              + protocolMajor;
     }
     // Term decoding is version-sensitive (Constr/Case are 1.1.0+), so publish the header version on
     // the reader before descending. Reading it and then discarding it let the on-chain path accept
     // sums-of-products terms in a 1.0.0 program that cardano-node rejects.
     r.version = version;
+    if (unavailable != null) {
+      // NDC-2: the version is judged in PHASE 2 upstream, but the rest of the script is judged by
+      // `deserialiseScript` in PHASE 1. Finish the decode so a caller can tell "decodes, but its
+      // declared version is unavailable" (PlcVersionUnavailableException, a well-formed script)
+      // from "does not even decode" (a plain IllegalArgumentException, a malformed one). Every
+      // caller of the unchanged contract still sees one IllegalArgumentException carrying the
+      // version message, so phase 2 behaves exactly as before.
+      try {
+        decodeTerm(r, false);
+        r.requireEndAfterFiller();
+      } catch (RuntimeException brokenToo) {
+        IllegalArgumentException both = new IllegalArgumentException(unavailable);
+        both.addSuppressed(brokenToo);
+        throw both;
+      }
+      throw new PlcVersionUnavailableException(unavailable);
+    }
     UplcAst.Term term = decodeTerm(r, false);
     r.requireEndAfterFiller(); // U-4: reject trailing bytes (RemainderError)
     return new UplcAst.Program(version, term);
