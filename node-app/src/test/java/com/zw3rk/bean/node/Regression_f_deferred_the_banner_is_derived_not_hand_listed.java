@@ -122,7 +122,9 @@ final class Regression_f_deferred_the_banner_is_derived_not_hand_listed {
                 + " (block path)",
             // NDC-4 committee: count-only until the monitored soak flips COMMITTEE_CERTS and
             // COMMITTEE_VOTERS
-            "committee state rules (block path)"),
+            "committee state rules (block path)",
+            // NDC-1: count-only until the history replays and the monitored soak flip it
+            "Plutus text memory per semantics variant (block path)"),
         names(enforcing),
         "with every switch armed, only the rules with no switch remain");
   }
