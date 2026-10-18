@@ -981,7 +981,15 @@ public final class LedgerValidator implements AdmissionRules {
      * of a cold credential that already resigned ({@code Conway/Rules/GovCert.hs:188-207}). NDC-4
      * committee.
      */
-    COMMITTEE_RESIGNED;
+    COMMITTEE_RESIGNED,
+    /**
+     * GOV {@code UnelectedCommitteeVoters} (Sum 18): a committee hot credential that is not an
+     * elected committee member may not vote, from protocol major 11 ({@code
+     * Conway/Rules/Gov.hs:478-481, 652-664} at cardano-ledger {@code a8202cd7f3}; {@code
+     * Era.hs:262-263}). NDC-4 committee. Pre-seeded by R0; the {@link #of} arm lands with stream
+     * K's {@code ConwayApplyTxErr} record.
+     */
+    COMMITTEE_VOTER_UNELECTED;
 
     /** The registration rule {@code refusal} came from, or empty for any other rule. */
     public static Optional<RegistrationRule> of(ValidationException refusal) {

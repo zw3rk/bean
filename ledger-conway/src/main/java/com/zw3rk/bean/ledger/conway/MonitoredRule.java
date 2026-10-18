@@ -119,7 +119,7 @@ public enum MonitoredRule {
    * (UTXOW Sum 17): {@code validateScriptsWellFormed} judges every witness script and every
    * reference script of the outputs and the collateral return ({@code
    * Babbage/Rules/Utxow.hs:249-290, 394} at cardano-ledger {@code a8202cd7f3}; tag {@code
-   * cardano-ledger-conway-1.22.1.0} {@code :253-277, 378}; Dijkstra {@code
+   * cardano-ledger-conway-1.22.1.0} {@code :253-277, 378}; Dijkstra pin {@code d93c6546} {@code
    * Dijkstra/Rules/Utxow.hs:301} and, per sub-transaction level, {@code SubUtxow.hs:262-263}). A
    * Plutus script is valid iff {@code deserialiseScript} succeeds at the ledger's protocol version
    * (plutus {@code 48e9bf08f4} {@code SerialisedScript.hs:244-275}); the Plutus Core
@@ -133,9 +133,9 @@ public enum MonitoredRule {
   /**
    * NDC-4 DELEG, {@code StakeKeyNotRegisteredDELEG} (DELEG Sum 3) on a delegation certificate from
    * an unregistered credential ({@code Conway/Rules/Deleg.hs:284-287} at cardano-ledger {@code
-   * a8202cd7f3} and tag {@code cardano-ledger-conway-1.22.1.0}; Dijkstra {@code
-   * Dijkstra/Rules/Deleg.hs:8-17} reuses the Conway transition). Certificates apply in order, so a
-   * registration earlier in the same transaction counts. Count-only on the block path.
+   * a8202cd7f3} and tag {@code cardano-ledger-conway-1.22.1.0}; Dijkstra pin {@code d93c6546}
+   * {@code Dijkstra/Rules/Deleg.hs:8-17} reuses the Conway transition). Certificates apply in
+   * order, so a registration earlier in the same transaction counts. Count-only on the block path.
    */
   DELEG_DELEGATOR_REGISTERED("cardano.bean.delegatorRegistered.blockEnforce"),
 
@@ -160,17 +160,17 @@ public enum MonitoredRule {
   /**
    * NDC-4 POOL, {@code StakePoolCostTooLowPOOL} (POOL Sum 3): a pool registration's cost must be at
    * least {@code ppMinPoolCost} ({@code Shelley/Rules/Pool.hs:252-261} at cardano-ledger {@code
-   * a8202cd7f3}; tag {@code :256-265}; Dijkstra {@code Dijkstra/Rules/Pool.hs:131-140}), checked
-   * after the network and metadata-hash tests and before the VRF test. Count-only on the block
-   * path.
+   * a8202cd7f3}; tag {@code :256-265}; Dijkstra pin {@code d93c6546} {@code
+   * Dijkstra/Rules/Pool.hs:131-140}), checked after the network and metadata-hash tests and before
+   * the VRF test. Count-only on the block path.
    */
   POOL_MIN_COST("cardano.bean.poolMinCost.blockEnforce"),
 
   /**
    * NDC-4 POOL, {@code StakePoolNotRegisteredOnKeyPOOL} (POOL Sum 0): a {@code PoolRetire} must
    * name a registered pool ({@code Shelley/Rules/Pool.hs:308} at cardano-ledger {@code a8202cd7f3};
-   * tag {@code :312}; Dijkstra {@code Dijkstra/Rules/Pool.hs:191}), checked before the
-   * retirement-epoch bound. Count-only on the block path.
+   * tag {@code :312}; Dijkstra pin {@code d93c6546} {@code Dijkstra/Rules/Pool.hs:191}), checked
+   * before the retirement-epoch bound. Count-only on the block path.
    */
   POOL_RETIRE_REGISTERED("cardano.bean.poolRetireRegistered.blockEnforce"),
 
@@ -178,10 +178,10 @@ public enum MonitoredRule {
    * NDC-4 committee, GOVCERT {@code ConwayCommitteeHasPreviouslyResigned} (Sum 3) and {@code
    * ConwayCommitteeIsUnknown} (Sum 5) on {@code AuthCommitteeHotKey} / {@code
    * ResignCommitteeColdKey} certificates ({@code Conway/Rules/GovCert.hs:188-207} at cardano-ledger
-   * {@code a8202cd7f3}; tag {@code :191-210}; Dijkstra {@code Dijkstra/Rules/GovCert.hs:116} reuses
-   * the Conway transition). The resignation test comes first; a cold credential is known iff it is
-   * in the enacted committee or in {@code added} of a tabled {@code UpdateCommittee} proposal from
-   * before this transaction. Count-only on the block path.
+   * {@code a8202cd7f3}; tag {@code :191-210}; Dijkstra pin {@code d93c6546} {@code
+   * Dijkstra/Rules/GovCert.hs:116} reuses the Conway transition). The resignation test comes first;
+   * a cold credential is known iff it is in the enacted committee or in {@code added} of a tabled
+   * {@code UpdateCommittee} proposal from before this transaction. Count-only on the block path.
    */
   COMMITTEE_CERTS("cardano.bean.committeeCerts.blockEnforce"),
 
@@ -191,9 +191,9 @@ public enum MonitoredRule {
    * Conway/Rules/Gov.hs:474, 593-604} at cardano-ledger {@code a8202cd7f3}; tag {@code :485,
    * 605-616}) and GOV {@code UnelectedCommitteeVoters} (Sum 18, from protocol major 11 by {@code
    * hardforkConwayDisallowUnelectedCommitteeFromVoting}: {@code Gov.hs:652-664}, {@code
-   * Era.hs:262-263}; tag {@code Gov.hs:489-492}); Dijkstra {@code Dijkstra/Rules/Gov.hs:220} reuses
-   * the Conway transition. The DRep and pool voters belong to {@link #GOV_VOTERS_EXIST}. Count-only
-   * on the block path.
+   * Era.hs:262-263}; tag {@code Gov.hs:489-492}); Dijkstra pin {@code d93c6546} {@code
+   * Dijkstra/Rules/Gov.hs:220} reuses the Conway transition. The DRep and pool voters belong to
+   * {@link #GOV_VOTERS_EXIST}. Count-only on the block path.
    */
   COMMITTEE_VOTERS("cardano.bean.committeeVoters.blockEnforce"),
 
@@ -202,8 +202,8 @@ public enum MonitoredRule {
    * a vote on an action whose {@code gasExpiresAfter} is before the current epoch ({@code
    * Conway/Rules/Gov.hs:356-362, 607} at cardano-ledger {@code a8202cd7f3}; tag {@code :367-373,
    * 619}). Run on the known votes, after {@code VotersDoNotExist} and {@code GovActionsDoNotExist}.
-   * Dijkstra reuses the Conway transition ({@code Dijkstra/Rules/Gov.hs:220}). Count-only on the
-   * block path.
+   * Dijkstra (pin {@code d93c6546}) reuses the Conway transition ({@code
+   * Dijkstra/Rules/Gov.hs:220}). Count-only on the block path.
    */
   GOV_VOTE_EXPIRY("cardano.bean.govVoteExpiry.blockEnforce"),
 
