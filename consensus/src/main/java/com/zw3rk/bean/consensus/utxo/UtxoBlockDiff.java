@@ -107,9 +107,13 @@ public final class UtxoBlockDiff {
    * reference order), all newest-wins into one net diff — so an output created by the RB and spent
    * by an EB tx (or vice versa) nets to a {@code Tombstone}, exactly as the layered lookup resolves
    * it. Each EB transaction arrives in its standalone wire form, which is also what our own forge
-   * publishes (N27); {@link #applyEndorserTx} still reads a bare body too (the #129 unit vectors)
-   * and, per the Dijkstra {@code transaction_mempool} rule, rejects a 4-element entry whose {@code
-   * is_valid} is {@code false} (P2b).
+   * publishes (N27); {@link #applyEndorserTx} still reads a bare body too (the #129 unit vectors).
+   * Below W42 a 4-element entry whose {@code is_valid} is {@code false} is rejected (P2b). Under
+   * W42 that entry is a {@code block_transaction} and the flag takes the collateral path. A
+   * CertRB's wire body is empty (ouroboros-consensus {@code 840e789b} {@code Forker.hs:632-633}):
+   * the closure is applied to the unticked parent before {@code tickThenApply}. {@code
+   * CollateralFeeRecorder} prices collateral in this sink's order (ranking-block transactions, then
+   * closure entries).
    *
    * <p><b>#172-B — best-effort per EB tx.</b> A single EB payload that fails to decode/apply (the
    * magic-164 prototype diffuses synthetic load that hash-verifies but is not a Conway transaction)
@@ -188,15 +192,17 @@ public final class UtxoBlockDiff {
    * cases (the canonical key its outputs use), so a later spend of an EB-created output tombstones
    * correctly.
    *
-   * <p><b>P2b — the Dijkstra decode contract</b> ({@code lode/plan/leios-fork-recovery.md}). An EB
-   * closure entry is a Dijkstra {@code transaction_mempool}: either the 3-element {@code
-   * transaction}, or the backwards-compatible 4-element form whose {@code is_valid} is the
-   * <b>literal {@code true}</b>. {@code false} appears in no Dijkstra rule — phase-2 invalidity
-   * moved to the block-level {@code invalid_transactions} index set — so an entry carrying {@code
-   * is_valid = false} is not a Dijkstra transaction at all and is <b>rejected</b> here (the
-   * caller's #172-B best-effort skip then logs it). Applying Conway's collateral-spend +
-   * collateral-return rule to it, as this used to, both diverged the state and made the fold
-   * disagree with Gate B (which decodes with {@code DijkstraTx} and rejects the form) — see {@code
+   * <p><b>P2b — the below-W42 Dijkstra decode contract</b> ({@code
+   * lode/plan/leios-fork-recovery.md}). Below W42 an EB closure entry is a Dijkstra {@code
+   * transaction_mempool}: either the 3-element {@code transaction}, or the backwards-compatible
+   * 4-element form whose {@code is_valid} is the <b>literal {@code true}</b>. {@code false} appears
+   * in no below-W42 Dijkstra rule — phase-2 invalidity moved to the block-level {@code
+   * invalid_transactions} index set — so an entry carrying {@code is_valid = false} is not a
+   * Dijkstra transaction at all and is <b>rejected</b> by the arm below the W42 return (the
+   * caller's #172-B best-effort skip then logs it). Under W42 the generation overload returns first
+   * and applies the 4-element {@code block_transaction}, including {@code is_valid = false}, as
+   * collateral. Applying Conway's collateral rule below W42, as this used to, both diverged the
+   * state and made the fold disagree with Gate B — see {@code
    * lode/research/leios/eb-park-cascade.md} hole 1. Package-visible for the diff test.
    */
   static void applyEndorserTx(byte[] ebTx, Map<UtxoKey, UtxoLookup> diff) {

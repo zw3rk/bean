@@ -22,6 +22,7 @@ import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
@@ -61,9 +62,18 @@ import java.util.Set;
  * Babbage/Rules/Utxo.hs:388-390}), so it means bean's UTxO is not the ledger's; that transaction is
  * not recorded, and the σ fold quarantines on the missing record rather than guess.
  *
- * <p>Only the ranking block's own transactions can be phase-2-invalid: an Endorser-Block entry with
- * {@code is_valid = false} is refused by every fold ({@code UtxoBlockDiff.applyEndorserTx}). They
- * apply before the block's EB transactions, so no collateral input can come from those.
+ * <p>Under W42 a closure entry with {@code is_valid = false} forfeits collateral too.
+ * cardano-ledger {@code 9df9f98c} has no Leios apply module; {@code collAdaBalance} is still {@code
+ * Babbage/Collateral.hs:30-41} and {@code Dijkstra/Rules/Utxo.hs:421} reaches {@code
+ * Babbage.updateUTxOState}. The apply order is ouroboros-consensus {@code 840e789b} {@code
+ * Forker.hs:632-685}: {@code resolveAndApplyLeiosClosure} folds the closure onto the unticked
+ * parent ({@code Leios.hs:173-186}, entries in reference order), then {@code tickThenApply}s the
+ * CertRB. That body's wire form is empty ({@code Forker.hs:632-633}). {@link UtxoBlockDiff#of}
+ * still folds ranking-block transactions first and the closure after them. This recorder uses that
+ * order, so a collateral input created by an earlier ranking-block transaction or an earlier
+ * closure entry resolves from the block. On a CertRB the body is empty and the two orders see the
+ * same coins. Below W42 an {@code is_valid = false} closure entry is still refused and is not
+ * recorded. The key is the ranking block's point plus the transaction id.
  *
  * <p>Recording never throws into the UTxO path: a failure is logged and leaves the record absent;
  * WS81: a storage failure also halts the node (NodeFatal), as upstream does for one anywhere. A
@@ -115,14 +125,14 @@ public final class CollateralFeeRecorder implements BlockSink {
 
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
-    Optional<Balances> balances = beforeApply(point, () -> bodyOf(rawBlock));
+    Optional<Balances> balances = beforeApply(point, () -> bodyOf(rawBlock), List.of());
     utxoSink.applyBlock(point, rawBlock);
     afterApply(point, balances);
   }
 
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
-    Optional<Balances> balances = beforeApply(point, () -> bodyOf(rawBlock));
+    Optional<Balances> balances = beforeApply(point, () -> bodyOf(rawBlock), endorserBlockTxBodies);
     utxoSink.applyBlock(point, rawBlock, endorserBlockTxBodies);
     afterApply(point, balances);
   }
@@ -130,7 +140,7 @@ public final class CollateralFeeRecorder implements BlockSink {
   @Override
   public void applyCertifiedBlock(
       LedgerPoint point, byte[] rawBlock, List<byte[]> certifiedClosure) {
-    Optional<Balances> balances = beforeApply(point, () -> bodyOf(rawBlock));
+    Optional<Balances> balances = beforeApply(point, () -> bodyOf(rawBlock), certifiedClosure);
     utxoSink.applyCertifiedBlock(point, rawBlock, certifiedClosure);
     afterApply(point, balances);
   }
@@ -138,7 +148,10 @@ public final class CollateralFeeRecorder implements BlockSink {
   @Override
   public void applyDecoded(PreDecodedBlock pre) {
     Optional<Balances> balances =
-        beforeApply(pre.point(), () -> pre.decoded() ? pre.body() : bodyOf(pre.rawBlock()));
+        beforeApply(
+            pre.point(),
+            () -> pre.decoded() ? pre.body() : bodyOf(pre.rawBlock()),
+            pre.endorserBlockTxBodies());
     utxoSink.applyDecoded(pre);
     afterApply(pre.point(), balances);
   }
@@ -171,7 +184,7 @@ public final class CollateralFeeRecorder implements BlockSink {
   // ------------------------------------------------------------------------------------------
 
   private Optional<Balances> beforeApply(
-      LedgerPoint point, java.util.function.Supplier<ConwayBlockBody> body) {
+      LedgerPoint point, java.util.function.Supplier<ConwayBlockBody> body, List<byte[]> closure) {
     Optional<LedgerPoint> at = utxoSink.appliedPoint();
     if (at.isPresent() && point.slot() <= at.get().slot()) {
       return Optional.empty(); // the wrapped sink skips a block it already holds
@@ -181,7 +194,7 @@ public final class CollateralFeeRecorder implements BlockSink {
       if (b == null) {
         return Optional.empty();
       }
-      return Optional.of(balances(b, TxLevelProjection.active(), parentUtxo));
+      return Optional.of(balances(b, closure, TxLevelProjection.active(), parentUtxo));
     } catch (RuntimeException e) {
       com.zw3rk.bean.network.mux.NodeFatal.failIfNodeWide("collateral-fee balance", e);
       LOG.log(
@@ -241,7 +254,18 @@ public final class CollateralFeeRecorder implements BlockSink {
    */
   public static Balances balances(
       ConwayBlockBody body, TxLevelProjection levels, CoinLookup parentUtxo) {
-    if (body.transactions().stream().allMatch(ConwayBlockBody.BlockTransaction::valid)) {
+    return balances(body, List.of(), levels, parentUtxo);
+  }
+
+  /**
+   * {@link #balances(ConwayBlockBody, TxLevelProjection, CoinLookup)} plus, under W42, the closure
+   * entries {@link UtxoBlockDiff#of} folds after the ranking-block transactions. Below W42 {@code
+   * closure} is ignored: an {@code is_valid = false} entry is refused there and forfeits nothing.
+   */
+  public static Balances balances(
+      ConwayBlockBody body, List<byte[]> closure, TxLevelProjection levels, CoinLookup parentUtxo) {
+    List<ConwayBlockBody.BlockTransaction> closureTxs = decodeClosure(closure, levels);
+    if (noneInvalid(body, closureTxs)) {
       return NONE; // no phase-2-invalid transaction: nothing forfeited (almost every block)
     }
     Map<UtxoKey, Long> created = new HashMap<>();
@@ -249,36 +273,81 @@ public final class CollateralFeeRecorder implements BlockSink {
     List<CollateralFeeStore.Fee> fees = new ArrayList<>();
     List<String> unresolved = new ArrayList<>();
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      // A hierarchy, or a raw-parts transaction the projection claims: as UtxoBlockDiff.applyTx.
-      if (levels.isHierarchy(bt.bodyBytes())
-          || (!bt.decoded() && levels.claimsRawParts(bt.bodyBytes(), bt.witnessBytes()))) {
-        List<TxLevelProjection.TxLevel> hierarchy;
-        try {
-          hierarchy = levels.levelsOf(bt.bodyBytes());
-        } catch (RuntimeException refused) {
-          continue; // the UTxO fold skips a refused hierarchy whole (UtxoBlockDiff.applyTx)
-        }
-        if (bt.valid()) {
-          for (TxLevelProjection.TxLevel level : hierarchy) {
-            spendAndCreate(level.tx(), level.txId(), created, spent);
-          }
-        } else {
-          TxLevelProjection.TxLevel parent = hierarchy.get(hierarchy.size() - 1);
-          forfeit(parent.tx(), parent.txId(), created, spent, parentUtxo, fees, unresolved);
-        }
-        continue;
-      }
-      if (!bt.decoded()) {
-        continue; // the UTxO fold skips a body bean cannot decode (UtxoBlockDiff.applyTx)
-      }
-      byte[] txId = ConwayTx.txId(bt.bodyBytes());
-      if (bt.valid()) {
-        spendAndCreate(bt.tx(), txId, created, spent);
-      } else {
-        forfeit(bt.tx(), txId, created, spent, parentUtxo, fees, unresolved);
-      }
+      absorb(bt, levels, created, spent, parentUtxo, fees, unresolved);
+    }
+    for (ConwayBlockBody.BlockTransaction bt : closureTxs) {
+      absorb(bt, levels, created, spent, parentUtxo, fees, unresolved);
     }
     return new Balances(fees, unresolved);
+  }
+
+  /** W42 closure entries, decoded as {@code block_transaction}. Empty below W42. */
+  private static List<ConwayBlockBody.BlockTransaction> decodeClosure(
+      List<byte[]> closure, TxLevelProjection levels) {
+    if (closure == null
+        || closure.isEmpty()
+        || !LeiosPrototype.active().atLeast(LeiosPrototype.W42)) {
+      return List.of();
+    }
+    List<ConwayBlockBody.BlockTransaction> decoded = new ArrayList<>(closure.size());
+    for (byte[] entry : closure) {
+      decoded.add(ConwayBlockBody.decodeBlockTransaction(entry, levels));
+    }
+    return decoded;
+  }
+
+  private static boolean noneInvalid(
+      ConwayBlockBody body, List<ConwayBlockBody.BlockTransaction> closureTxs) {
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      if (!bt.valid()) {
+        return false;
+      }
+    }
+    for (ConwayBlockBody.BlockTransaction bt : closureTxs) {
+      if (!bt.valid()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** One transaction, ranking block or closure, in the order {@link UtxoBlockDiff#applyTx} uses. */
+  private static void absorb(
+      ConwayBlockBody.BlockTransaction bt,
+      TxLevelProjection levels,
+      Map<UtxoKey, Long> created,
+      Set<UtxoKey> spent,
+      CoinLookup parentUtxo,
+      List<CollateralFeeStore.Fee> fees,
+      List<String> unresolved) {
+    // A hierarchy, or a raw-parts transaction the projection claims: as UtxoBlockDiff.applyTx.
+    if (levels.isHierarchy(bt.bodyBytes())
+        || (!bt.decoded() && levels.claimsRawParts(bt.bodyBytes(), bt.witnessBytes()))) {
+      List<TxLevelProjection.TxLevel> hierarchy;
+      try {
+        hierarchy = levels.levelsOf(bt.bodyBytes());
+      } catch (RuntimeException refused) {
+        return; // the UTxO fold skips a refused hierarchy whole (UtxoBlockDiff.applyTx)
+      }
+      if (bt.valid()) {
+        for (TxLevelProjection.TxLevel level : hierarchy) {
+          spendAndCreate(level.tx(), level.txId(), created, spent);
+        }
+      } else {
+        TxLevelProjection.TxLevel parent = hierarchy.get(hierarchy.size() - 1);
+        forfeit(parent.tx(), parent.txId(), created, spent, parentUtxo, fees, unresolved);
+      }
+      return;
+    }
+    if (!bt.decoded()) {
+      return; // the UTxO fold skips a body bean cannot decode (UtxoBlockDiff.applyTx)
+    }
+    byte[] txId = ConwayTx.txId(bt.bodyBytes());
+    if (bt.valid()) {
+      spendAndCreate(bt.tx(), txId, created, spent);
+    } else {
+      forfeit(bt.tx(), txId, created, spent, parentUtxo, fees, unresolved);
+    }
   }
 
   private static void spendAndCreate(

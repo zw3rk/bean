@@ -806,15 +806,16 @@ public final class LedgerStateTracker
    * <b>map</b> is a bare body (always valid). {@code applyTransaction} keys on the body, so the
    * fold is identical once the body is recovered.
    *
-   * <p><b>A standalone entry with {@code is_valid = false} is refused, not folded as collateral
-   * (WS44).</b> No Dijkstra rule admits it: {@code decodeDijkstraTopTx} fails with "Value `false`
-   * not allowed for `isPhase2Valid`" (cardano-ledger {@code a8202cd7f3} {@code
+   * <p><b>Below W42, a standalone entry with {@code is_valid = false} is refused, not folded as
+   * collateral (WS44).</b> No below-W42 Dijkstra rule admits it: {@code decodeDijkstraTopTx} fails
+   * with "Value `false` not allowed for `isPhase2Valid`" (cardano-ledger {@code a8202cd7f3} {@code
    * Dijkstra/Tx.hs:154}); phase-2 invalidity is a block-level {@code invalid_transactions} set,
    * which reaches σ through {@link #applyInvalidCollateral} instead. The UTxO fold refuses the same
-   * entry ({@code UtxoBlockDiff.applyEndorserTx}, P2b) and governance does not table it, so σ skips
-   * it and counts the skip, as it already did for a Dijkstra hierarchy with the same flag. Folding
-   * its collateral consumed stake the UTxO sink left unspent and accrued {@code total_collateral}
-   * the ledger never collected.
+   * entry below W42 ({@code UtxoBlockDiff.applyEndorserTx}, P2b) and governance does not table it,
+   * so σ skips it and counts the skip. Under W42 this method is not the closure path: {@link
+   * #foldW42ClosureEntry} folds {@code is_valid = false} as the parent's collateral, and the fee is
+   * the UTxO sink's record. Folding that collateral below W42 consumed stake the UTxO sink left
+   * unspent and accrued {@code total_collateral} the ledger never collected.
    *
    * <p><b>Atomic + counted, not silent.</b> A failure is caught and the transaction is skipped — it
    * must never propagate out and stall the follow loop (cf. {@link GovernanceTracker}; a synthetic
