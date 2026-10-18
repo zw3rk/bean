@@ -776,6 +776,142 @@ class ConwayEncodersTest {
                 new Cert.LeiosKeyRegister(h28(1), fill(2, 96), fill(3, 48))));
   }
 
+  // ---- sets and sequences above 23 elements ----------------------------------------------
+
+  /**
+   * A set or sequence of {@code n} items as upstream's {@code variableListLenEncoding} writes it
+   * (Encoder.hs:442-468): definite up to 23 elements, {@code 9f ... ff} above.
+   */
+  private static byte[] seq(int n, java.util.function.IntFunction<byte[]> item) {
+    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+    out.writeBytes(n <= 23 ? new byte[] {(byte) (0x80 | n)} : hex("9f"));
+    for (int i = 1; i <= n; i++) {
+      out.writeBytes(item.apply(i));
+    }
+    if (n > 23) {
+      out.writeBytes(hex("ff"));
+    }
+    return out.toByteArray();
+  }
+
+  /**
+   * The same items under a definite header of any size: the non-canonical spelling of {@code seq}.
+   */
+  private static byte[] definiteSeq(int n, java.util.function.IntFunction<byte[]> item) {
+    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+    out.writeBytes(n < 24 ? new byte[] {(byte) (0x80 | n)} : hex("98" + String.format("%02x", n)));
+    for (int i = 1; i <= n; i++) {
+      out.writeBytes(item.apply(i));
+    }
+    return out.toByteArray();
+  }
+
+  private static byte[] regCert(int i) {
+    return arr(2, hex("00"), cred(0, i));
+  }
+
+  private static byte[] reencodeCertSet(byte[] set) {
+    DecodedTransaction t = decode(txWithBody(bodyWith(4, set)));
+    return ConwayEncoders.certificates(t.body().certificates().certs());
+  }
+
+  @Test
+  void aCertificateSetOf23IsDefiniteAndOf24IsIndefiniteAsUpstream() {
+    byte[] d23 = cat(hex("d90102"), seq(23, ConwayEncodersTest::regCert));
+    assertEquals(0x97, d23[3] & 0xff);
+    assertEquals(hexOf(d23), hexOf(ConwayEncoders.certificates(decodedCerts(d23))));
+    byte[] d24 = cat(hex("d90102"), seq(24, ConwayEncodersTest::regCert));
+    assertEquals(0x9f, d24[3] & 0xff);
+    assertEquals(0xff, d24[d24.length - 1] & 0xff);
+    assertEquals(hexOf(d24), hexOf(ConwayEncoders.certificates(decodedCerts(d24))));
+  }
+
+  private static List<Cert> decodedCerts(byte[] set) {
+    return decode(txWithBody(bodyWith(4, set))).body().certificates().certs();
+  }
+
+  @Test
+  void aDefiniteCertificateSetOf24ComesOutIndefiniteNotAsTheInput() {
+    byte[] definite = cat(hex("d90102"), definiteSeq(24, ConwayEncodersTest::regCert));
+    byte[] canonical = cat(hex("d90102"), seq(24, ConwayEncodersTest::regCert));
+    byte[] got = reencodeCertSet(definite);
+    assertEquals(hexOf(canonical), hexOf(got));
+    assertFalse(Arrays.equals(definite, got));
+  }
+
+  @Test
+  void aCertificateSetIsAFixedPointOfDecodeAndEncodeAtEverySize() {
+    for (int n : new int[] {0, 1, 22, 23, 24, 25, 40}) {
+      byte[] set = cat(hex("d90102"), seq(n, ConwayEncodersTest::regCert));
+      assertEquals(hexOf(set), hexOf(reencodeCertSet(set)), "n=" + n);
+    }
+  }
+
+  @Test
+  void aCertificateSetOf24ChangesWithOneChangedElement() {
+    byte[] a = cat(hex("d90102"), seq(24, ConwayEncodersTest::regCert));
+    byte[] b =
+        cat(hex("d90102"), seq(24, i -> i == 24 ? arr(2, hex("01"), cred(0, 24)) : regCert(i)));
+    assertNotEquals(hexOf(reencodeCertSet(a)), hexOf(reencodeCertSet(b)));
+  }
+
+  @Test
+  void poolOwnersAndRelaysOf23AreDefiniteAndOf24IndefiniteAsUpstream() {
+    for (int n : new int[] {23, 24}) {
+      byte[] owners = cat(hex("d90102"), seq(n, i -> bstr(h28(i))));
+      byte[] relays = seq(n, i -> arr(2, hex("02"), text("r" + (i % 10))));
+      byte[] cert = canonicalPool(false, HALF, owners, relays);
+      assertEquals(hexOf(cert), hexOf(reencodePool(cert, PV)), "n=" + n);
+    }
+    byte[] owners = cat(hex("d90102"), seq(24, i -> bstr(h28(i))));
+    assertEquals(0x9f, owners[3] & 0xff);
+    byte[] relays = seq(24, i -> arr(2, hex("02"), text("r")));
+    assertEquals(0x9f, relays[0] & 0xff);
+  }
+
+  @Test
+  void definitePoolOwnersAndRelaysOf24ComeOutIndefinite() {
+    byte[] defOwners = cat(hex("d90102"), definiteSeq(24, i -> bstr(h28(i))));
+    byte[] defRelays = definiteSeq(24, i -> arr(2, hex("02"), text("r")));
+    byte[] owners = cat(hex("d90102"), seq(24, i -> bstr(h28(i))));
+    byte[] relays = seq(24, i -> arr(2, hex("02"), text("r")));
+    byte[] input = canonicalPool(false, HALF, defOwners, defRelays);
+    byte[] got = reencodePool(input, PV);
+    assertEquals(hexOf(canonicalPool(false, HALF, owners, relays)), hexOf(got));
+    assertFalse(Arrays.equals(input, got));
+  }
+
+  @Test
+  void aNativeScriptListOf23IsDefiniteAndOf24IndefiniteAsUpstream() {
+    for (int tag : new int[] {1, 2}) {
+      for (int n : new int[] {23, 24}) {
+        byte[] script = cat(hex("820" + tag), seq(n, i -> cat(hex("8200581c"), h28(i))));
+        byte[] wrapped = cat(hex("8200"), script);
+        assertEquals(hexOf(wrapped), hexOf(reencodeScript(wrapped)), "tag " + tag + " n=" + n);
+      }
+    }
+    byte[] mof = cat(hex("8200"), cat(hex("830320"), seq(24, i -> cat(hex("8200581c"), h28(i)))));
+    assertEquals(hexOf(mof), hexOf(reencodeScript(mof)));
+    // nested: a 24-element All inside a 1-element Any
+    byte[] nested =
+        cat(
+            hex("8200"),
+            cat(
+                hex("8202"),
+                seq(1, i -> cat(hex("8201"), seq(24, j -> cat(hex("8200581c"), h28(j)))))));
+    assertEquals(hexOf(nested), hexOf(reencodeScript(nested)));
+  }
+
+  @Test
+  void aDefiniteNativeScriptListOf24ComesOutIndefinite() {
+    byte[] definite =
+        cat(hex("8200"), hex("8201"), definiteSeq(24, i -> cat(hex("8200581c"), h28(i))));
+    byte[] canonical = cat(hex("8200"), hex("8201"), seq(24, i -> cat(hex("8200581c"), h28(i))));
+    byte[] got = reencodeScript(definite);
+    assertEquals(hexOf(canonical), hexOf(got));
+    assertFalse(Arrays.equals(definite, got));
+  }
+
   // ---- the model --------------------------------------------------------------------------
 
   @Test

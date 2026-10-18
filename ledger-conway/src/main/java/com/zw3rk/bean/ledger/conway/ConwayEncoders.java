@@ -31,7 +31,9 @@ import java.util.OptionalInt;
  * Production CBOR encoders of the typed objects bean's wire decoders build (NDC-13). Each method
  * serialises the DECODED TYPED OBJECT field by field, the way the reference's {@code EncCBOR}
  * instance serialises its Haskell value, and never echoes the bytes the object was decoded from:
- * containers are definite, integer heads minimal, {@code Word*} fields unsigned.
+ * records are definite; sets and sequences ({@code Set}, {@code OSet}, {@code StrictSeq}) are
+ * definite up to 23 elements and indefinite above, as upstream's {@code variableListLenEncoding}
+ * writes them; integer heads are minimal and {@code Word*} fields unsigned.
  *
  * <p><b>These encoders are never a verdict input and never a hash input.</b> The transaction id,
  * script hash, datum hash, auxiliary-data hash and {@code script_data_hash} are computed over the
@@ -88,6 +90,9 @@ import java.util.OptionalInt;
 public final class ConwayEncoders {
 
   private ConwayEncoders() {}
+
+  /** Upstream's {@code lengthThreshold}: longer sets and sequences are written indefinite. */
+  private static final int SEQUENCE_DEFINITE_LIMIT = 23;
 
   /** Bound on the nesting of a native script tree: a guard against a stack overflow. */
   private static final int MAX_NATIVE_DEPTH = 256;
@@ -336,15 +341,17 @@ public final class ConwayEncoders {
   /**
    * A certificate set, {@code #6.258([* certificate])}, in the order the transaction carries them:
    * upstream's {@code OSet} writes the set tag and a strict sequence ({@code Data/OSet/Strict.hs:
-   * 112-113}, cardano-ledger {@code a8202cd7f3}), insertion order kept, no sorting.
+   * 112-113}, cardano-ledger {@code a8202cd7f3}), insertion order kept, no sorting. The sequence is
+   * definite up to 23 certificates and indefinite above ({@code encodeStrictSeq}).
    */
   public static byte[] certificates(List<Cert> certs) {
     CborWriter w = new CborWriter();
     w.writeTag(258);
-    w.writeArrayHeader(certs.size());
+    beginSequence(w, certs.size());
     for (Cert cert : certs) {
       w.writeEncoded(certificate(cert));
     }
+    endSequence(w, certs.size());
     return w.toByteArray();
   }
 
@@ -357,8 +364,9 @@ public final class ConwayEncoders {
    * Field by field: the {@code leios_key} slot only when the decoded certificate carried a key
    * (upstream omits it for {@code SNothing}, a decoded {@code nil} slot included), the margin as
    * the reduced {@code #6.30([num, den])}, the owners as a {@code #6.258} set in unsigned byte
-   * order, the relays as a definite array. Refused for a registration that was built rather than
-   * decoded, which holds neither the exact margin nor the wire relays.
+   * order, the relays as a sequence (both definite up to 23 elements, indefinite above). Refused
+   * for a registration that was built rather than decoded, which holds neither the exact margin nor
+   * the wire relays.
    */
   private static void writePoolRegistration(CborWriter w, Cert.PoolRegister c) {
     if (c.marginExact() == null || c.wireRelays() == null) {
@@ -381,14 +389,16 @@ public final class ConwayEncoders {
     List<byte[]> owners = new ArrayList<>(c.owners());
     owners.sort(Arrays::compareUnsigned); // Set (KeyHash Staking): ascending by hash bytes
     w.writeTag(258);
-    w.writeArrayHeader(owners.size());
+    beginSequence(w, owners.size());
     for (byte[] owner : owners) {
       w.writeBytes(owner);
     }
-    w.writeArrayHeader(c.wireRelays().size());
+    endSequence(w, owners.size());
+    beginSequence(w, c.wireRelays().size());
     for (Cert.PoolRelay relay : c.wireRelays()) {
       writeRelay(w, relay);
     }
+    endSequence(w, c.wireRelays().size());
     Cert.PoolRegister.MetadataRef metadata = c.metadata();
     if (metadata == null) {
       w.writeNull();
@@ -405,9 +415,15 @@ public final class ConwayEncoders {
    */
   private static void writeLeiosKey(CborWriter w, byte[] captured) {
     CborReader r = new CborReader(MemorySegment.ofArray(captured));
-    r.readArrayHeader(); // [bstr96, bstr48]: PoolParameters validated the shape when it captured
+    long n = r.readArrayHeader();
+    if (n != 2 && n != -1) {
+      throw new IllegalStateException("leios_key slot is not a two-element array");
+    }
     byte[] publicKey = CborSegments.bytes(r.readByteString());
     byte[] possessionProof = CborSegments.bytes(r.readByteString());
+    if ((n == -1 && !r.tryReadBreak()) || r.hasRemaining()) {
+      throw new IllegalStateException("leios_key slot holds more than [public_key, proof]");
+    }
     w.writeArrayHeader(2);
     w.writeBytes(publicKey);
     w.writeBytes(possessionProof);
@@ -454,6 +470,28 @@ public final class ConwayEncoders {
   }
 
   // ---- shared pieces -----------------------------------------------------------------------
+
+  /**
+   * Opens a {@code Set}, {@code OSet} or {@code StrictSeq} of {@code n} elements the way upstream's
+   * {@code variableListLenEncoding} does: a definite array up to {@code lengthThreshold} = 23
+   * elements, an indefinite array above (A {@code libs/cardano-ledger-binary/src/Cardano/Ledger/
+   * Binary/Encoding/Encoder.hs:442-468}, used by {@code encodeSet}, {@code encodeSeq} and {@code
+   * encodeStrictSeq}). Records ({@code encodeListLen}) stay definite and do not use this.
+   */
+  private static void beginSequence(CborWriter w, int n) {
+    if (n <= SEQUENCE_DEFINITE_LIMIT) {
+      w.writeArrayHeader(n);
+    } else {
+      w.beginIndefiniteArray();
+    }
+  }
+
+  /** Closes what {@link #beginSequence} opened: the break of an indefinite array, else nothing. */
+  private static void endSequence(CborWriter w, int n) {
+    if (n > SEQUENCE_DEFINITE_LIMIT) {
+      w.writeBreak();
+    }
+  }
 
   /** The array header of a certificate of {@code size} elements and its tag. */
   private static void head(CborWriter w, int size, int tag) {
@@ -538,9 +576,10 @@ public final class ConwayEncoders {
   }
 
   private static void writeNativeScripts(CborWriter w, List<NativeScript> scripts, int depth) {
-    w.writeArrayHeader(scripts.size());
+    beginSequence(w, scripts.size());
     for (NativeScript s : scripts) {
       writeNative(w, s, depth + 1);
     }
+    endSequence(w, scripts.size());
   }
 }
