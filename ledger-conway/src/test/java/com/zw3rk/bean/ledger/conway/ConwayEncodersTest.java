@@ -536,6 +536,237 @@ class ConwayEncodersTest {
                 new Cert.UpdateDRep(key, Optional.of(new Cert.Anchor("a", h32(7)))))));
   }
 
+  // ---- pool registration ---------------------------------------------------------------------
+
+  private static byte[] text(String s) {
+    byte[] b = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    return cat(new byte[] {(byte) (0x60 | b.length)}, b);
+  }
+
+  private static final byte[] LEIOS_KEY =
+      cat(hex("82"), bstr(fill(0x44, 96)), bstr(fill(0x45, 48)));
+
+  /** A canonical pool registration, by hand; {@code key} adds the decoder-version-12 slot. */
+  private static byte[] canonicalPool(boolean key, byte[] margin, byte[] owners, byte[] relays) {
+    return cat(
+        hex(key ? "8b03" : "8a03"),
+        bstr(h28(0x81)),
+        bstr(h32(0x82)),
+        key ? LEIOS_KEY : new byte[0],
+        hex("1a000f4240"), // pledge
+        hex("1903e8"), // cost
+        margin,
+        bstr(cat(hex("e1"), h28(0x83))),
+        owners,
+        relays,
+        arr(2, text("u"), bstr(h32(0x84)))); // metadata
+  }
+
+  private static final byte[] HALF = hex("d81e820102");
+  private static final byte[] OWNERS = cat(hex("d90102"), arr(2, bstr(h28(0x01)), bstr(h28(0x02))));
+  private static final byte[] RELAYS =
+      arr(
+          3,
+          arr(4, hex("00"), hex("1901bb"), bstr(fill(0x0a, 4)), hex("f6")),
+          arr(3, hex("01"), hex("f6"), text("a.example")),
+          arr(2, hex("02"), text("b.example")));
+
+  private static byte[] reencodePool(byte[] cert, int pv) {
+    DecodedTransaction t = ConwayTx.decodeTransaction(txWithBody(bodyWith(4, list1(cert))), pv);
+    return ConwayEncoders.certificate(only(t.body().certificates().certs(), "certificate"));
+  }
+
+  @Test
+  void aCanonicalPoolRegistrationRoundTripsWithAndWithoutTheLeiosKey() {
+    byte[] plain = canonicalPool(false, HALF, OWNERS, RELAYS);
+    assertEquals(hexOf(plain), hexOf(reencodePool(plain, PV)));
+    byte[] keyed = canonicalPool(true, HALF, OWNERS, RELAYS);
+    assertEquals(hexOf(keyed), hexOf(reencodePool(keyed, 12)));
+  }
+
+  @Test
+  void everyRelayKindRoundTripsAndNilPartsStayNil() {
+    byte[] relays =
+        arr(
+            6,
+            arr(4, hex("00"), hex("f6"), hex("f6"), hex("f6")), // all nil
+            arr(4, hex("00"), hex("1901bb"), hex("f6"), bstr(fill(0x0b, 16))), // port + ipv6
+            arr(4, hex("00"), hex("f6"), bstr(fill(0x0c, 4)), bstr(fill(0x0d, 16))),
+            arr(3, hex("01"), hex("1901bb"), text("h.example")),
+            arr(3, hex("01"), hex("f6"), text("")),
+            arr(2, hex("02"), text("m")));
+    byte[] cert = canonicalPool(false, HALF, OWNERS, relays);
+    assertEquals(hexOf(cert), hexOf(reencodePool(cert, PV)));
+  }
+
+  @Test
+  void theMarginIsWrittenReducedAndWithAnyWord64Terms() {
+    // 2/4 is written 1/2: Rational reduces on decode
+    assertEquals(
+        hexOf(canonicalPool(false, HALF, OWNERS, RELAYS)),
+        hexOf(reencodePool(canonicalPool(false, hex("d81e820204"), OWNERS, RELAYS), PV)));
+    // terms near 2^64: the reduced pair, as the reference wrote it for the dataset sample shape
+    byte[] big = hex("d81e82" + "1bfffffffffffffe98" + "1bfffffffffffffeaa");
+    byte[] reduced = hex("d81e82" + "1b7fffffffffffff4c" + "1b7fffffffffffff55");
+    assertEquals(
+        hexOf(canonicalPool(false, reduced, OWNERS, RELAYS)),
+        hexOf(reencodePool(canonicalPool(false, big, OWNERS, RELAYS), 12)));
+    // 0 and 1 are the bounds of a unit interval
+    for (String m : List.of("d81e820001", "d81e820101")) {
+      byte[] cert = canonicalPool(false, hex(m), OWNERS, RELAYS);
+      assertEquals(hexOf(cert), hexOf(reencodePool(cert, PV)), m);
+    }
+  }
+
+  @Test
+  void theOwnersAreWrittenAsASortedTaggedSetWhateverTheirInputOrder() {
+    byte[] unsorted = cat(hex("9f"), bstr(h28(0x09)), bstr(h28(0x03)), bstr(h28(0x05)), hex("ff"));
+    byte[] sorted = cat(hex("d90102"), arr(3, bstr(h28(0x03)), bstr(h28(0x05)), bstr(h28(0x09))));
+    byte[] got = reencodePool(canonicalPool(false, HALF, unsorted, RELAYS), PV);
+    assertEquals(hexOf(canonicalPool(false, HALF, sorted, RELAYS)), hexOf(got));
+    assertFalse(Arrays.equals(canonicalPool(false, HALF, unsorted, RELAYS), got));
+    // a tagged, already sorted set and an empty set
+    byte[] empty = cat(hex("d90102"), hex("80"));
+    byte[] cert = canonicalPool(false, HALF, empty, RELAYS);
+    assertEquals(hexOf(cert), hexOf(reencodePool(cert, PV)));
+  }
+
+  @Test
+  void anIndefinitePoolRegistrationComesOutDefinite() {
+    byte[] key =
+        cat(
+            hex("9f"),
+            bstr(fill(0x44, 96)),
+            hex("5f"),
+            bstr(fill(0x45, 24)),
+            bstr(fill(0x45, 24)),
+            hex("ff"),
+            hex("ff"));
+    byte[] indefinite =
+        cat(
+            hex("9f03"),
+            hex("5f"),
+            bstr(h28(0x81)),
+            hex("ff"), // chunked operator
+            bstr(h32(0x82)),
+            key,
+            hex("1a000f4240"),
+            hex("1903e8"),
+            hex("d81e9f0102ff"),
+            bstr(cat(hex("e1"), h28(0x83))),
+            hex("d901029f"),
+            bstr(h28(0x01)),
+            bstr(h28(0x02)),
+            hex("ff"),
+            hex("9f"),
+            hex("9f02"),
+            text("b.example"),
+            hex("ff"),
+            hex("ff"),
+            hex("9f"),
+            text("u"),
+            bstr(h32(0x84)),
+            hex("ff"),
+            hex("ff"));
+    byte[] got = reencodePool(indefinite, 12);
+    assertEquals(
+        hexOf(canonicalPool(true, HALF, OWNERS, arr(1, arr(2, hex("02"), text("b.example"))))),
+        hexOf(got));
+  }
+
+  @Test
+  void aNilMetadataAndANilLeiosSlotAreWrittenAsNilMetadataAndNoSlot() {
+    byte[] cert =
+        cat(
+            hex("8b03"),
+            bstr(h28(0x81)),
+            bstr(h32(0x82)),
+            hex("f6"), // the slot, present and empty: upstream's SNothing
+            hex("00"),
+            hex("00"),
+            HALF,
+            bstr(cat(hex("e1"), h28(0x83))),
+            OWNERS,
+            hex("80"),
+            hex("f6"));
+    byte[] expected =
+        cat(
+            hex("8a03"),
+            bstr(h28(0x81)),
+            bstr(h32(0x82)),
+            hex("00"),
+            hex("00"),
+            HALF,
+            bstr(cat(hex("e1"), h28(0x83))),
+            OWNERS,
+            hex("80"),
+            hex("f6"));
+    assertEquals(hexOf(expected), hexOf(reencodePool(cert, 12)));
+  }
+
+  @Test
+  void aChangedPoolFieldChangesTheBytes() {
+    byte[] base = reencodePool(canonicalPool(false, HALF, OWNERS, RELAYS), PV);
+    byte[] otherMargin = reencodePool(canonicalPool(false, hex("d81e820103"), OWNERS, RELAYS), PV);
+    byte[] otherOwners =
+        reencodePool(
+            canonicalPool(false, HALF, cat(hex("d90102"), arr(1, bstr(h28(0x01)))), RELAYS), PV);
+    byte[] otherRelays =
+        reencodePool(
+            canonicalPool(false, HALF, OWNERS, arr(1, arr(2, hex("02"), text("c.example")))), PV);
+    byte[] withKey = reencodePool(canonicalPool(true, HALF, OWNERS, RELAYS), 12);
+    for (byte[] other : List.of(otherMargin, otherOwners, otherRelays, withKey)) {
+      assertFalse(Arrays.equals(base, other));
+    }
+  }
+
+  @Test
+  void aPoolRegistrationBuiltRatherThanDecodedIsRefused() {
+    assertThrows(
+        IllegalStateException.class,
+        () -> ConwayEncoders.certificate(new Cert.PoolRegister(h28(1), h32(2))));
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            ConwayEncoders.certificate(
+                new Cert.PoolRegister(
+                    h28(1), h32(2), null, 1, 2, 0.5, new byte[0], List.of(), List.of("h"))));
+  }
+
+  @Test
+  void theProjectionViewsOfADecodedPoolRegistrationAreUnchanged() {
+    DecodedTransaction t =
+        decode(txWithBody(bodyWith(4, list1(canonicalPool(false, HALF, OWNERS, RELAYS)))));
+    Cert.PoolRegister p = (Cert.PoolRegister) only(t.body().certificates().certs(), "certificate");
+    assertEquals(0.5, p.margin());
+    assertEquals(List.of("10.10.10.10:443", "a.example", "b.example"), p.relays());
+    assertEquals(3, p.wireRelays().size());
+    assertEquals(Optional.empty(), p.leiosKeySlot());
+    assertEquals(Ratio.of(1, 2), p.marginExact());
+  }
+
+  // ---- certificate sets --------------------------------------------------------------------
+
+  @Test
+  void aCertificateSetIsATaggedSequenceInInsertionOrder() {
+    Credential a = Credential.keyHash(h28(0x61));
+    Credential b = Credential.keyHash(h28(0x62));
+    List<Cert> certs =
+        List.of(
+            new Cert.RegStaking(b, OptionalLong.of(5)),
+            new Cert.UnRegStaking(a, OptionalLong.of(5)));
+    assertEquals(
+        "d90102"
+            + "82"
+            + hexOf(arr(3, hex("07"), cred(0, 0x62), hex("05")))
+            + hexOf(arr(3, hex("08"), cred(0, 0x61), hex("05"))),
+        hexOf(ConwayEncoders.certificates(certs)));
+    assertEquals("d9010280", hexOf(ConwayEncoders.certificates(List.of())));
+    assertNotEquals(
+        hexOf(ConwayEncoders.certificates(certs)),
+        hexOf(ConwayEncoders.certificates(List.of(certs.get(1), certs.get(0)))));
+  }
+
   @Test
   void aLeiosKeyRegistrationIsNotAConwayCertificate() {
     assertThrows(

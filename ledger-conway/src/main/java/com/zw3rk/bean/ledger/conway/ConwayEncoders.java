@@ -16,9 +16,16 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.WitnessSet.PlutusScript;
+import java.lang.foreign.MemorySegment;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
+import java.util.OptionalInt;
 
 /**
  * Production CBOR encoders of the typed objects bean's wire decoders build (NDC-13). Each method
@@ -45,6 +52,8 @@ import java.util.List;
  *   <tr><td>{@link #certificate}</td><td>{@code ConwayTxCert}: A {@code
  *       eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:490-536} (delegation), {@code
  *       :646-673} (governance); B {@code :587-614}</td><td>no</td></tr>
+ *   <tr><td>{@link #certificates}</td><td>{@code OSet}: A {@code libs/cardano-data/src/Data/OSet/
+ *       Strict.hs:112-113} ({@code #6.258} and the sequence, insertion order)</td><td>no</td></tr>
  *   <tr><td>{@link #drep}</td><td>{@code DRep}: A {@code libs/cardano-ledger-core/src/Cardano/Ledger/
  *       DRep.hs:74-88}; B {@code :71-85}</td><td>no</td></tr>
  *   <tr><td>{@link #votingProcedure}</td><td>{@code VotingProcedure}: A {@code
@@ -214,8 +223,9 @@ public final class ConwayEncoders {
 
   /**
    * One certificate, from bean's typed {@link Cert} (A {@code Conway/TxCert.hs:490-536}, {@code
-   * :646-673}). A pool registration ({@code Cert.PoolRegister}) and a Leios key registration are
-   * refused here: see the phase notes at their arms.
+   * :646-673}); the pool registration follows A {@code State/StakePool.hs:649-694}. Refused: a pool
+   * registration that was built rather than decoded (it holds no exact margin or wire relays), and
+   * a Leios key registration, whose tag 19 is in neither pinned ledger.
    */
   public static byte[] certificate(Cert cert) {
     CborWriter w = new CborWriter();
@@ -307,19 +317,140 @@ public final class ConwayEncoders {
         writeCredential(w, c.drep());
         writeAnchorOrNil(w, c.anchor().orElse(null));
       }
-      case Cert.PoolRegister c ->
-          throw new IllegalStateException(
-              "bean's typed PoolRegister keeps the margin as a double and the relays as strings;"
-                  + " it cannot reproduce the certificate's bytes");
+      case Cert.PoolRegister c -> writePoolRegistration(w, c);
       case Cert.PoolRetire c -> {
         head(w, 3, 4);
         w.writeBytes(c.poolId());
         w.writeUInt(c.epoch());
       }
       case Cert.LeiosKeyRegister c ->
-          throw new IllegalStateException("tag 19 is not a Conway certificate");
+          // cardano-ledger#6048 (still open): neither a8202cd7f3 nor the Dijkstra pin d93c6546
+          // (Dijkstra/TxCert.hs:185-188: DijkstraTxCertDeleg | Pool | Gov) has a tag-19
+          // certificate, so there is no upstream encoding to follow and none is guessed.
+          throw new IllegalStateException(
+              "tag 19 (bls_key_registration) is not a certificate of the pinned ledgers");
     }
     return w.toByteArray();
+  }
+
+  /**
+   * A certificate set, {@code #6.258([* certificate])}, in the order the transaction carries them:
+   * upstream's {@code OSet} writes the set tag and a strict sequence ({@code Data/OSet/Strict.hs:
+   * 112-113}, cardano-ledger {@code a8202cd7f3}), insertion order kept, no sorting.
+   */
+  public static byte[] certificates(List<Cert> certs) {
+    CborWriter w = new CborWriter();
+    w.writeTag(258);
+    w.writeArrayHeader(certs.size());
+    for (Cert cert : certs) {
+      w.writeEncoded(certificate(cert));
+    }
+    return w.toByteArray();
+  }
+
+  // ---- pool registration -----------------------------------------------------------------
+
+  /**
+   * {@code pool_registration = [3, operator, vrf, ? leios_key, pledge, cost, margin,
+   * reward_account, owners, relays, metadata / nil]} (A {@code State/StakePool.hs:649-694}, {@code
+   * withStakePoolParamsFlatEncoding}, flat in the certificate; B {@code :552-573}, no Leios slot).
+   * Field by field: the {@code leios_key} slot only when the decoded certificate carried a key
+   * (upstream omits it for {@code SNothing}, a decoded {@code nil} slot included), the margin as
+   * the reduced {@code #6.30([num, den])}, the owners as a {@code #6.258} set in unsigned byte
+   * order, the relays as a definite array. Refused for a registration that was built rather than
+   * decoded, which holds neither the exact margin nor the wire relays.
+   */
+  private static void writePoolRegistration(CborWriter w, Cert.PoolRegister c) {
+    if (c.marginExact() == null || c.wireRelays() == null) {
+      throw new IllegalStateException(
+          "a pool registration that was not decoded from the wire holds the margin as a double and"
+              + " the relays as strings; it cannot reproduce the certificate's bytes");
+    }
+    Optional<byte[]> leiosKey = c.leiosKeySlot();
+    head(w, leiosKey.isPresent() ? 11 : 10, 3);
+    w.writeBytes(c.poolId());
+    w.writeBytes(c.vrfKeyHash());
+    leiosKey.ifPresent(slot -> writeLeiosKey(w, slot));
+    w.writeUInt(c.pledge());
+    w.writeUInt(c.cost());
+    w.writeTag(30); // unit_interval = #6.30([num, den]); Ratio is reduced, as Rational is
+    w.writeArrayHeader(2);
+    w.writeInteger(c.marginExact().numerator());
+    w.writeInteger(c.marginExact().denominator());
+    w.writeBytes(c.rewardAccount());
+    List<byte[]> owners = new ArrayList<>(c.owners());
+    owners.sort(Arrays::compareUnsigned); // Set (KeyHash Staking): ascending by hash bytes
+    w.writeTag(258);
+    w.writeArrayHeader(owners.size());
+    for (byte[] owner : owners) {
+      w.writeBytes(owner);
+    }
+    w.writeArrayHeader(c.wireRelays().size());
+    for (Cert.PoolRelay relay : c.wireRelays()) {
+      writeRelay(w, relay);
+    }
+    Cert.PoolRegister.MetadataRef metadata = c.metadata();
+    if (metadata == null) {
+      w.writeNull();
+    } else {
+      w.writeArrayHeader(2);
+      w.writeText(metadata.url());
+      w.writeBytes(metadata.hash());
+    }
+  }
+
+  /**
+   * The {@code leios_key = [bstr96, bstr48]} slot from the verbatim bytes the decoder captured,
+   * written definite: the captured item may be an indefinite array or hold chunked strings.
+   */
+  private static void writeLeiosKey(CborWriter w, byte[] captured) {
+    CborReader r = new CborReader(MemorySegment.ofArray(captured));
+    r.readArrayHeader(); // [bstr96, bstr48]: PoolParameters validated the shape when it captured
+    byte[] publicKey = CborSegments.bytes(r.readByteString());
+    byte[] possessionProof = CborSegments.bytes(r.readByteString());
+    w.writeArrayHeader(2);
+    w.writeBytes(publicKey);
+    w.writeBytes(possessionProof);
+  }
+
+  /** {@code StakePoolRelay} (A {@code State/StakePool.hs:419-433}). */
+  private static void writeRelay(CborWriter w, Cert.PoolRelay relay) {
+    switch (relay) {
+      case Cert.PoolRelay.SingleHostAddr a -> {
+        w.writeArrayHeader(4);
+        w.writeUInt(0);
+        writePortOrNil(w, a.port());
+        writeBytesOrNil(w, a.ipv4());
+        writeBytesOrNil(w, a.ipv6());
+      }
+      case Cert.PoolRelay.SingleHostName h -> {
+        w.writeArrayHeader(3);
+        w.writeUInt(1);
+        writePortOrNil(w, h.port());
+        w.writeText(h.dnsName());
+      }
+      case Cert.PoolRelay.MultiHostName m -> {
+        w.writeArrayHeader(2);
+        w.writeUInt(2);
+        w.writeText(m.dnsName());
+      }
+    }
+  }
+
+  private static void writePortOrNil(CborWriter w, OptionalInt port) {
+    if (port.isPresent()) {
+      w.writeUInt(port.getAsInt());
+    } else {
+      w.writeNull();
+    }
+  }
+
+  private static void writeBytesOrNil(CborWriter w, byte[] bytes) {
+    if (bytes == null) {
+      w.writeNull();
+    } else {
+      w.writeBytes(bytes);
+    }
   }
 
   // ---- shared pieces -----------------------------------------------------------------------
