@@ -3770,7 +3770,9 @@ public final class LedgerValidator implements AdmissionRules {
       if (returnAccountsJudged
           && proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals targets) {
         // NDC-4: GOV Sum 17, on the state CERTS left, at the return account's bootstrap guard.
-        gate.judge(MonitoredRule.GOV_TREASURY_ACCOUNTS, () -> requireTreasuryAccounts(tx, targets));
+        gate.judge(
+            MonitoredRule.GOV_TREASURY_ACCOUNTS,
+            () -> requireTreasuryAccounts(tx, targets, afterCertificates));
       }
       if (proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals withdrawals) {
         // TreasuryWithdrawalsNetworkIdMismatch: every withdrawal target must be on this network.
@@ -3826,8 +3828,9 @@ public final class LedgerValidator implements AdmissionRules {
    * validator has already failed closed on it, for the return account, ahead of this.
    */
   private void requireTreasuryAccounts(
-      Transaction tx, Governance.GovAction.TreasuryWithdrawals withdrawals) {
-    CertState afterCertificates = certStateAfterCertificates(tx);
+      Transaction tx,
+      Governance.GovAction.TreasuryWithdrawals withdrawals,
+      CertState afterCertificates) {
     if (afterCertificates == null) {
       return;
     }
