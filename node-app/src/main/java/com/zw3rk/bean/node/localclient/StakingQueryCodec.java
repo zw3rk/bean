@@ -528,14 +528,44 @@ final class StakingQueryCodec {
    * {@code GetStakeDistribution2} result = {@code PoolDistr = [ map<poolId,IndividualPoolStake>,
    * pdTotalActiveStake ]} (cardano-ledger {@code PoolDistr}, current 2-field form), where {@code
    * IndividualPoolStake = [ individualPoolStake(#6.30([num,den])), individualTotalPoolStake(coin),
-   * individualPoolStakeVrf(b32), individualPoolStakeBls(StrictMaybe BlsKey) ]}. At Dijkstra the
-   * ledger writes four fields. The fourth is {@code encCBOR} of that {@code StrictMaybe}: {@code
-   * SNothing} is an empty list ({@code 80}) and {@code SJust key} is a one-element list around the
-   * raw {@code [bstr96, bstr48]} key. The vendored {@code 9df9f98c} golden ({@code
-   * 9df9f98c-querySetSnapshotStakePoolDistr.cbor}) has no 3-field pool. Its keyless example, bytes
-   * 4 through 78, is {@code 84} then the ratio, the coin, the VRF hash, and {@code 80}. Pool-id
-   * keys are in unsigned lexicographic ({@code Ord}) order. A {@code dijkstra=false} caller still
-   * omits the fourth field.
+   * individualPoolStakeVrf(b32), ?individualPoolStakeBls(BlsKey) ]}. The deployed Leios ledger —
+   * cardano-ledger {@code d93c654699c8f10c883a625168f65dd387abc695 libs/cardano-ledger-core/src/
+   * Cardano/Ledger/State/PoolDistr.hs:84-98} (verified directly, {@code git show
+   * d93c6546:…/PoolDistr.hs} in {@code /Users/angerman/Projects/iohk/cardano-ledger}; unchanged
+   * w38a→w39, {@code reports/WS100.md} P1) — gives the trailing BLS field NO era/version gate at
+   * all; the shape depends only on whether {@code individualPoolStakeBls} is {@code SJust}:
+   *
+   * <pre>
+   *   -- BlsKey is only supported from version 12 (Dijkstra), but for backwards
+   *   -- compatibility the fourth field is left optional.
+   *   instance EncCBOR IndividualPoolStake where
+   *     encCBOR (IndividualPoolStake stake stakeCoin vrf blsKey) =
+   *       mconcat $
+   *         [ encodeListLen $ case blsKey of
+   *             SJust _ -> 4
+   *             SNothing -> 3
+   *         , encCBOR stake
+   *         , encCBOR stakeCoin
+   *         , encCBOR vrf
+   *         ]
+   *           &lt;&gt; [ encCBOR blsKey | SJust _ &lt;- [blsKey] ]
+   * </pre>
+   *
+   * {@code SNothing} contributes NO 4th item whatsoever (not even an empty array). {@code SJust x}
+   * appends {@code encCBOR (SJust x)}, i.e. {@code StrictMaybe}'s own {@code EncCBOR} ({@code
+   * encodeStrictMaybe}, confirmed at {@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/
+   * Encoding/EncCBOR.hs:313-314} delegating to {@code .../Encoder.hs:331-333}): {@code SJust x ->
+   * encodeListLen 1 <> encCBOR x} (a one-element array wrapping {@code x}) — a different wrapping
+   * from {@code StakePoolParams}'s own {@code leios_key}, which is a bare CDDL optional field
+   * (simply omitted, never wrapped). Pool-id keys in unsigned lexicographic ({@code Ord}) order.
+   *
+   * <p>Independently confirmed against the consensus golden at the pin the Leios node runs ({@code
+   * 7db3f7c0 …/golden/cardano/QueryVersion3/CardanoNodeToClientVersion19/
+   * Result_Dijkstra_StakeDistribution2}): a keyless pool there is the 3-element {@code 83 …} form.
+   * The same golden at the earlier, now-stale pin {@code 27fa649f} (regenerated before the ledger's
+   * {@code cb39a293e3}/{@code ffd8e72184}/{@code 0e901a4d5a} PoolDistr change landed) is the
+   * 4-element {@code 84 … 80 …} form — the WRONG shape bean emitted before WS101 (see {@code
+   * Regression_ws101_pooldistr_d93c6546_form}).
    *
    * <p>This is cardano-ledger {@code poolsByTotalStakeFraction}: each pool's relative stake is
    * {@code activeStake / circulation} (a Haskell {@code Rational}, hence reduced to lowest terms by
@@ -551,14 +581,18 @@ final class StakingQueryCodec {
   }
 
   /**
-   * As {@link #encodePoolDistr(List, long)}. {@code dijkstra=false} (including the no-arg overload)
-   * always writes the 3-field form, even when a BLS key is present on the record. {@code
-   * dijkstra=true} always writes 4 fields: {@code 80} when the pool has no key, and a one-element
-   * list when it has one.
+   * As {@link #encodePoolDistr(List, long)}. The upstream encoder (WS101, above) has no era gate at
+   * all — the 4-vs-3-field shape is decided purely by a pool's own BLS-key presence. Bean keeps
+   * {@code dijkstra} as its own, deliberately more conservative gate on TOP of that rule: a
+   * pre-Dijkstra caller ({@code dijkstra=false}, including the no-arg overload above) always gets
+   * the 3-field form, even if a BLS key somehow ended up on a pool's record (defensive; no
+   * Conway-era pool can actually register one). Only when {@code dijkstra=true} does the real,
+   * unconditional {@code SJust}-vs-{@code SNothing} rule apply.
    *
    * @param circulation {@code maxLovelaceSupply − reserves} — the shared ratio denominator
-   * @param dijkstra {@code false} forces the 3-field form; {@code true} writes the 9df9f98c
-   *     four-field form ({@code 80} or {@code [key]})
+   * @param dijkstra whether the caller is Dijkstra-aware; {@code false} forces the 3-field form
+   *     unconditionally (bean's own back-compat gate, not from upstream), {@code true} applies
+   *     upstream's real, era-independent {@code blsKey}-presence rule (WS101)
    */
   static byte[] encodePoolDistr(
       List<IndividualPoolStake> pools, long circulation, boolean dijkstra) {
@@ -579,18 +613,17 @@ final class StakingQueryCodec {
         num /= g;
         den /= g;
       }
-      // 9df9f98c Dijkstra: always 4 fields. SNothing is StrictMaybe's empty list (0x80);
-      // SJust is a 1-element list around the raw [bstr96, bstr48] BlsKey. dijkstra=false
-      // still omits the field.
-      w.writeBytes(p.poolId()).writeArrayHeader(dijkstra ? 4 : 3);
+      // d93c6546 PoolDistr.hs:89-91: list length is 4 only for SJust, 3 for SNothing — no era
+      // check. Bean's own dijkstra=false gate (above) forces 3 regardless of blsKey presence.
+      boolean withBls = dijkstra && p.blsKey().isPresent();
+      w.writeBytes(p.poolId()).writeArrayHeader(withBls ? 4 : 3);
       w.writeTag(30).writeArrayHeader(2).writeUInt(num).writeUInt(den); // #6.30([num, den])
       w.writeUInt(p.activeStake()).writeBytes(p.vrf());
-      if (dijkstra) {
-        if (p.blsKey().isPresent()) {
-          w.writeArrayHeader(1).writeEncoded(p.blsKey().get());
-        } else {
-          w.writeArrayHeader(0);
-        }
+      if (withBls) {
+        // d93c6546 PoolDistr.hs:96-98 <> StrictMaybe's own EncCBOR: SJust x = encodeListLen 1 <>
+        // encCBOR x -- a 1-element array around the raw [bstr96, bstr48] BlsKey bytes already
+        // held, verbatim. SNothing contributes NOTHING (no 4th item, not even an empty array).
+        w.writeArrayHeader(1).writeEncoded(p.blsKey().get());
       }
     }
     finishVarLen(w, sorted.size());

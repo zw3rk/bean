@@ -53,8 +53,6 @@ import org.junit.jupiter.api.Test;
  * Encoding that total as {@code 0} is what {@code dijkstra query stake-distribution} rejects with
  * {@code DeserialiseFailure "Encountered zero while trying to construct a NonZero value"}. A
  * present BLS key is the golden's {@code 81 <> BlsKey} wrap ({@code PoolDistr.hs} {@code SJust}).
- * A keyless pool is four fields ending in {@code 80} ({@code StrictMaybe} {@code SNothing} as an
- * empty list). The file contains no 3-field pool.
  */
 final class W42Dev5StakeDistributionGoldenTest {
 
@@ -94,50 +92,6 @@ final class W42Dev5StakeDistributionGoldenTest {
     assertEquals(1, r.readMapHeader());
     r.readByteString();
     assertEquals(4, r.readArrayHeader(), "SJust BlsKey makes a 4-field IndividualPoolStake");
-  }
-
-  /**
-   * Golden example two (bytes 4 through 78) is one keyless pool: stake 1, ratio 1/1, and a trailing
-   * {@code 80}. The other keyless entry (bytes 340 through 385) is stake 1000000000 and ratio 1/4,
-   * also ending in {@code 80}. Example three's map is not one circulation, so only that entry is
-   * reproduced.
-   */
-  @Test
-  void dijkstraKeylessPoolsMatchTheGoldenEmptyList() throws IOException {
-    byte[] golden = golden();
-    int threeField = 0;
-    for (byte value : golden) {
-      if (value == (byte) 0x83) {
-        threeField++;
-      }
-    }
-    assertEquals(1, threeField, "the only 0x83 is the outer example array");
-
-    byte[] example = Arrays.copyOfRange(golden, 4, 79);
-    assertEquals(0x84, example[32] & 0xff);
-    assertEquals(0x80, example[73] & 0xff);
-    byte[] out =
-        StakingQueryCodec.encodePoolDistr(
-            List.of(
-                new StakingQueryCodec.IndividualPoolStake(
-                    Arrays.copyOfRange(example, 4, 32), 1L, Arrays.copyOfRange(example, 41, 73))),
-            1L,
-            true);
-    assertArrayEquals(example, out);
-
-    byte[] entry = Arrays.copyOfRange(golden, 340, 386);
-    assertEquals(0x84, entry[0] & 0xff);
-    assertEquals(0x80, entry[45] & 0xff);
-    byte[] fraction =
-        StakingQueryCodec.encodePoolDistr(
-            List.of(
-                new StakingQueryCodec.IndividualPoolStake(
-                    Arrays.copyOfRange(golden, 312, 340),
-                    1_000_000_000L,
-                    Arrays.copyOfRange(entry, 13, 45))),
-            4_000_000_000L,
-            true);
-    assertArrayEquals(entry, Arrays.copyOfRange(fraction, 32, fraction.length - 5));
   }
 
   @Test
