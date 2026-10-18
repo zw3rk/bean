@@ -255,8 +255,10 @@ public final class HeaderMonitor {
 
   // LF4 (rc-2026w41, step 6): the Leios parameters in force per epoch for the Leios header checks
   // (HeaderValidator.leiosHeaderChecks); see setLeiosParams. Read only for a Dijkstra header under
-  // the rc-2026w41 rules.
+  // the rc-2026w41 rules. A missing schedule is this node's configuration (W42-DEV-2): logged once,
+  // not counted as a header divergence.
   private LongFunction<LeiosParams> leiosParams;
+  private boolean loggedMissingLeiosParams;
 
   // The state the last folded header leaves for the Leios header checks of the next one
   // (upstream's praosStateLastSlot + praosStateLeiosAnnouncement); part of every checkpoint, so a
@@ -598,6 +600,14 @@ public final class HeaderMonitor {
     this.leiosParams = paramsForEpoch;
   }
 
+  /**
+   * The schedule {@link #setLeiosParams} installed, or null when this monitor cannot judge a W41
+   * Dijkstra header. {@link NodeFollower#follow} refuses to dial in that case.
+   */
+  LongFunction<LeiosParams> leiosParamsOrNull() {
+    return leiosParams;
+  }
+
   /** The Leios parameters in force at {@code slot}, or {@code null} when none can be had. */
   private LeiosParams leiosParamsAt(long slot) {
     LongFunction<LeiosParams> source = leiosParams;
@@ -784,18 +794,43 @@ public final class HeaderMonitor {
                       slot, issuerForCrossEpoch, detail));
             });
     if (leios.refused()) {
-      leiosHeaderViolations++;
-      flagDivergentHeader(raw);
-      LOG.log(
-          System.Logger.Level.WARNING,
-          String.format(
-              "[hdrmon] DIVERGENCE (Leios header check %s): header at slot %d — %s (LF4)",
-              leios.failure().upstreamName(), slot, leios.detail()));
-      if (enforce) {
-        throw new HeaderValidationException(
-            slot,
-            raw,
-            "Leios header check " + leios.failure().upstreamName() + ": " + leios.detail());
+      if (leios.failure() == HeaderValidator.LeiosHeaderFailure.PARAMETERS_UNKNOWN) {
+        // W42-DEV-2: our schedule is missing. Do not flag a divergence and do not count a Leios
+        // violation. Enforce still refuses the header so it is not adopted; monitor mode keeps
+        // following the adopted chain (the nonce fold below) and reports the header unjudged.
+        if (!loggedMissingLeiosParams) {
+          loggedMissingLeiosParams = true;
+          LOG.log(
+              System.Logger.Level.ERROR,
+              String.format(
+                  "[hdrmon] no Leios parameters for slot %d — the header is not judged. This is"
+                      + " bean's schedule, not a peer divergence (%s)",
+                  slot, leios.detail()));
+        }
+        if (enforce) {
+          throw new HeaderValidationException(
+              slot,
+              raw,
+              "no Leios parameters for slot "
+                  + slot
+                  + " ("
+                  + leios.detail()
+                  + "); bean's schedule is missing");
+        }
+      } else {
+        leiosHeaderViolations++;
+        flagDivergentHeader(raw);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[hdrmon] DIVERGENCE (Leios header check %s): header at slot %d — %s (LF4)",
+                leios.failure().upstreamName(), slot, leios.detail()));
+        if (enforce) {
+          throw new HeaderValidationException(
+              slot,
+              raw,
+              "Leios header check " + leios.failure().upstreamName() + ": " + leios.detail());
+        }
       }
     }
 

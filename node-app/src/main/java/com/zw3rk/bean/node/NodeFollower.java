@@ -307,6 +307,13 @@ public final class NodeFollower {
     BlockSink ledger = p.ledger().orElse(null);
     BlockValidator blockValidator = p.blockValidator().orElse(null);
     HeaderMonitor headerMonitor = p.headerMonitor().orElse(null);
+    // W42-DEV-2: a W41 single-peer follow whose monitor has no Leios schedule would judge every
+    // Dijkstra header PARAMETERS_UNKNOWN after the dial. That is our configuration. Refuse first.
+    // A null monitor does not run those checks. UP_TO_W36 does not either (the live producer).
+    if (headerMonitor != null) {
+      MultiPeerFollowBoot.requireLeiosScheduleWhenW41HeadersAreJudged(
+          headerMonitor.leiosParamsOrNull());
+    }
     LeiosFollowSink leiosSink = p.leiosSink().orElse(null);
     LeiosProducerStore leiosStore = p.leiosStore().orElse(null);
     LeiosRelayStore demoLeiosStore = p.demoLeiosStore().orElse(null);

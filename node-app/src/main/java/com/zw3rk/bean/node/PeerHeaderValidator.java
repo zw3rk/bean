@@ -342,8 +342,11 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   // LF4 (rc-2026w41, step 6): the Leios parameters in force per epoch, for the Leios header checks
   // (HeaderValidator.leiosHeaderChecks). Unwired (null) under rc-2026w41 refuses every Dijkstra
   // header (PARAMETERS_UNKNOWN), so a boot that forgets the wiring cannot admit headers unjudged.
-  // Read only for a Dijkstra header under the rc-2026w41 rules; W35/W36 never read it.
+  // That refusal is this node's missing schedule, not the issuer's header: it is logged once and
+  // not recorded as HEADER_CRYPTO (W42-DEV-2). Read only for a Dijkstra header under the
+  // rc-2026w41 rules; W35/W36 never read it.
   private LongFunction<LeiosParams> leiosParams;
+  private boolean loggedMissingLeiosParams;
 
   // The state the last applied header leaves for the Leios header checks of the next one
   // (upstream's praosStateLastSlot + praosStateLeiosAnnouncement). UNKNOWN until this validator
@@ -616,6 +619,24 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
                       slot, issuerHex, detail));
             });
     if (leios.refused()) {
+      // W42-DEV-2: PARAMETERS_UNKNOWN means this validator was given no schedule. The issuer did
+      // not fail a Leios check we could run. Refuse the header (never admit it unjudged) and log
+      // once. Do not record HEADER_CRYPTO: that bucket de-peers the issuer and the mux then
+      // reconnects on our own configuration. LeiosEbTooBig, LeiosCertTooYoung and
+      // LeiosCertWithoutAnnouncement stay peer violations.
+      if (leios.failure() == HeaderValidator.LeiosHeaderFailure.PARAMETERS_UNKNOWN) {
+        if (!loggedMissingLeiosParams) {
+          loggedMissingLeiosParams = true;
+          LOG.log(
+              System.Logger.Level.ERROR,
+              String.format(
+                  "[multipeer] no Leios parameters for slot %d — refusing the header without"
+                      + " recording HEADER_CRYPTO. This node's schedule is missing, not the"
+                      + " issuer's header (%s)",
+                  slot, leios.detail()));
+        }
+        return false;
+      }
       violations.record(
           new ProtocolViolation(
               "issuer:" + issuerHex,

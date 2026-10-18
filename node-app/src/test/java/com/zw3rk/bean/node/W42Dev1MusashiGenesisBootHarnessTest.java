@@ -62,7 +62,9 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * W42-DEV-1. The 2026-10-18 proto-devnet refused Haskell's Dijkstra header at slot 725 with {@code
  * PARAMETERS_UNKNOWN} because the follow validator never received the schedule {@code
- * BootConfigStage} had already built from {@code dijkstra-genesis.json}. This boots that shape:
+ * BootConfigStage} had already built from {@code dijkstra-genesis.json}. W42-DEV-2 keeps that
+ * refusal and does not record it as {@code HEADER_CRYPTO}: the missing schedule is this node's
+ * configuration. This boots that shape:
  * shelley {@code systemStart 2026-10-18T12:02:38Z}, {@code epochLength 3600}, {@code slotLength 1},
  * and a diffusion period of 7000 ms (certification gap 14). The named {@code --network leios}
  * epoch length is the current Musashi length, 21600 (the same number as {@link
@@ -191,9 +193,8 @@ final class W42Dev1MusashiGenesisBootHarnessTest {
     PeerHeaderValidator withoutSchedule = validator(epochs, boot, null);
     withoutSchedule.setViolationLog(ProtocolViolationLog.counting(unwired::add));
     assertFalse(withoutSchedule.verify(dijkstra(REFUSED_SLOT)));
-    assertEquals(1, unwired.size(), unwired.toString());
-    assertTrue(mentionsMissingParameters(unwired), unwired.toString());
-    assertTrue(unwired.get(0).detail().contains("slot " + REFUSED_SLOT), unwired.toString());
+    assertEquals(0, unwired.size(), unwired.toString());
+    assertFalse(mentionsMissingParameters(unwired));
   }
 
   private static void assertEraHistory(

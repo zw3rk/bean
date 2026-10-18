@@ -377,6 +377,9 @@ public final class SettledCatchUpWiring {
     if (snapshotStateBytes == null || coreSink == null) {
       return null; // not a snapshot boot, or no composed core sink to fold through
     }
+    // The stage dials with this validator. A W41 boot with no schedule must fail here, before
+    // that dial, for the same reason followMultiPeer does (W42-DEV-2).
+    MultiPeerFollowBoot.requireLeiosScheduleWhenW41HeadersAreJudged(leiosParamsForEpoch);
     EpochSchedule epochs = FullNodeMain.followEpochSchedule(false, shelleyGenesis, network);
     long stabilityWindow = praos.randomnessStabilisationWindow();
     MultiPeerFollowBoot.SnapshotSeed seed =
