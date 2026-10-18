@@ -6184,6 +6184,16 @@ public final class Mempool {
     return effectiveProtocolMajor();
   }
 
+  /**
+   * The protocol major last written by {@link #setProtocolMajor}, before the Dijkstra-tip pin.
+   * {@link #protocolMajor()} reports {@link #effectiveProtocolMajor()}, which is 12 whenever the
+   * tip is Dijkstra, so a live Dijkstra producer never observes an intra-era bump through that
+   * accessor. Vote-time closure reuse compares this field's parity.
+   */
+  public int enactedProtocolMajor() {
+    return protocolMajor;
+  }
+
   private volatile TxAdmissionSeam txAdmissionSeam;
 
   /**

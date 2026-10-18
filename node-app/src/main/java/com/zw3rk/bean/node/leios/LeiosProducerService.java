@@ -336,6 +336,13 @@ public final class LeiosProducerService {
    */
   private volatile java.util.function.LongFunction<LeiosParams> paramsForEpoch;
 
+  /**
+   * The mempool whose enacted protocol major tags a vote-time closure check. Retained so the vote
+   * path can read {@link Mempool#enactedProtocolMajor()} rather than the Dijkstra-pinned effective
+   * major.
+   */
+  private final Mempool mempool;
+
   /** Per-pool EB forge driver (one shared mempool ⇒ one notifier is enough). */
   private final LeiosProducerNotifier notifier;
 
@@ -1095,14 +1102,18 @@ public final class LeiosProducerService {
         new java.util.concurrent.atomic.AtomicBoolean();
 
     // Vote-time closure check state (also window-observational, not generation-scoped — same
-    // reasoning as the block above). closureCheckStarted CAS-guards closureCheckOnce so the check
-    // runs at most once per RB even though both the vote pulse and the forge thread can reach it;
-    // closureCheckOutcome is published only once, by whichever thread wins that CAS.
-    // closureInvalidObserved is the ENFORCE-path signal the sweep classifies "closure-invalid"
-    // from; MONITOR never sets it.
+    // reasoning as the block above). closureCheckStarted is true only while a check is in flight,
+    // so the vote pulse and the forge thread never run two checks at once and a caller never
+    // blocks. Below W42 the published outcome is kept for the rest of the RB. Under W42 it is
+    // reused only while the enacted protocol major has the same parity as closureCheckMajor, which
+    // is the major captured when that check started. The major and the outcome are published
+    // together under this object's monitor. closureInvalidObserved is the ENFORCE-path signal the
+    // sweep classifies "closure-invalid" from; MONITOR never sets it, and a later ENFORCE re-check
+    // that is VALID clears it.
     final java.util.concurrent.atomic.AtomicBoolean closureCheckStarted =
         new java.util.concurrent.atomic.AtomicBoolean();
     volatile LeiosVoteClosureCheck.Outcome closureCheckOutcome;
+    volatile int closureCheckMajor;
     volatile boolean closureInvalidObserved;
 
     // P1 cast decomposition. A cast that lands late can be late for three unrelated reasons, and
@@ -1399,6 +1410,7 @@ public final class LeiosProducerService {
     this.params = params;
     this.paramsForEpoch = epoch -> params;
     this.store = store;
+    this.mempool = java.util.Objects.requireNonNull(mempool, "mempool");
     this.notifier = new LeiosProducerNotifier(mempool, store, params.sizeEbTx());
   }
 
@@ -3396,6 +3408,9 @@ public final class LeiosProducerService {
         ctx.closureInvalidObserved = true;
         return;
       }
+      // A later re-check (a new protocol-major parity under W42) can be VALID. Leaving the flag
+      // set would make the sweep say closure-invalid after that revalidation.
+      ctx.closureInvalidObserved = false;
     }
     LeiosIngestProbe.closureGate(ctx.rbHash);
     // Classification only — an unlocked read is enough to say "bean holds no seat anywhere", and
@@ -3648,8 +3663,11 @@ public final class LeiosProducerService {
   }
 
   /**
-   * Run the wired {@link #voteClosureCheck} for {@code ctx}, at most once per RB even though both
-   * the vote pulse and the forge thread ({@code onForgeTick -> onVoteTick}) can reach here.
+   * Run the wired {@link #voteClosureCheck} for {@code ctx}. Below W42 the outcome is published
+   * once per RB. Under W42 it is reused only while {@link Mempool#enactedProtocolMajor()}'s parity
+   * matches the major captured when the check started; a different parity runs the check again.
+   * Bean has no per-transaction validation cache, so the re-check is this whole closure check
+   * (upstream re-applies each cached transaction whose {@code pvMajor} parity differs).
    *
    * <p>Returns the outcome; {@code null} means either nothing is wired (the caller should not have
    * called this) or another thread's check is currently in flight — the caller decides again next
@@ -3658,10 +3676,9 @@ public final class LeiosProducerService {
    * class owns.
    */
   private LeiosVoteClosureCheck.Outcome closureCheckOnce(RbContext ctx) {
-    LeiosVoteClosureCheck.Outcome existing = ctx.closureCheckOutcome;
+    LeiosVoteClosureCheck.Outcome existing = currentPublishedCheck(ctx);
     if (existing != null) {
-      return existing; // already computed and published — never re-run, never re-log, never
-      // re-fire the accounting event
+      return existing; // still current — never re-run, never re-log, never re-fire accounting
     }
     LeiosVoteClosureCheck check = this.voteClosureCheck;
     if (check == null) {
@@ -3670,61 +3687,105 @@ public final class LeiosProducerService {
     if (!ctx.closureCheckStarted.compareAndSet(false, true)) {
       return null; // another thread's check is in flight; try again next tick
     }
-    long startNanos = System.nanoTime();
-    List<byte[]> closure = heldClosureBytes(ctx);
-    LeiosVoteClosureCheck.Outcome outcome;
-    if (closure == null) {
-      outcome = LeiosVoteClosureCheck.Outcome.unavailable("closure not held at check time");
-    } else {
-      try {
-        outcome = check.check(ctx.announceSlot, ctx.ebHash, closure);
-      } catch (RuntimeException e) {
-        outcome = LeiosVoteClosureCheck.Outcome.unavailable("closure check threw: " + e);
+    try {
+      // Capture the major before the check, not after: the published tag is the parity the
+      // outcome was actually validated under.
+      int major = mempool.enactedProtocolMajor();
+      synchronized (ctx) {
+        if (ctx.closureCheckOutcome != null && voteCheckCovers(ctx.closureCheckMajor, major)) {
+          return ctx.closureCheckOutcome;
+        }
       }
+      long startNanos = System.nanoTime();
+      List<byte[]> closure = heldClosureBytes(ctx);
+      LeiosVoteClosureCheck.Outcome outcome;
+      if (closure == null) {
+        outcome = LeiosVoteClosureCheck.Outcome.unavailable("closure not held at check time");
+      } else {
+        try {
+          outcome = check.check(ctx.announceSlot, ctx.ebHash, closure);
+        } catch (RuntimeException e) {
+          outcome = LeiosVoteClosureCheck.Outcome.unavailable("closure check threw: " + e);
+        }
+      }
+      long micros = (System.nanoTime() - startNanos) / 1_000;
+      voteChecksRun.incrementAndGet();
+      voteCheckMicrosTotal.addAndGet(micros);
+      boolean enforced = check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE;
+      switch (outcome.status()) {
+        case INVALID -> {
+          voteChecksInvalid.incrementAndGet();
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "🗳 vote-time closure check %s eb=%s rb=%s announceSlot=%d micros=%d status=%s%s"
+                      + " reason=%s",
+                  enforced ? "REFUSED" : "WOULD REFUSE",
+                  shortHex(ctx.ebHash),
+                  shortHex(ctx.rbHash),
+                  ctx.announceSlot,
+                  micros,
+                  outcome.status(),
+                  statesFragment(outcome),
+                  outcome.reason()));
+        }
+        case UNAVAILABLE -> {
+          voteChecksUnavailable.incrementAndGet();
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "🗳 vote-time closure check %s eb=%s rb=%s announceSlot=%d micros=%d status=%s"
+                      + " reason=%s",
+                  enforced ? "REFUSED" : "WOULD REFUSE",
+                  shortHex(ctx.ebHash),
+                  shortHex(ctx.rbHash),
+                  ctx.announceSlot,
+                  micros,
+                  outcome.status(),
+                  outcome.reason()));
+        }
+        case VALID -> {
+          // Nothing to warn about.
+        }
+      }
+      voteAccounting.onClosureCheck(
+          ctx.rbHash, outcome.status(), enforced, outcome.reason(), micros);
+      synchronized (ctx) {
+        ctx.closureCheckMajor = major;
+        ctx.closureCheckOutcome = outcome; // with the major: a reader never pairs them across runs
+      }
+      return outcome;
+    } finally {
+      ctx.closureCheckStarted.set(false);
     }
-    long micros = (System.nanoTime() - startNanos) / 1_000;
-    voteChecksRun.incrementAndGet();
-    voteCheckMicrosTotal.addAndGet(micros);
-    boolean enforced = check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE;
-    switch (outcome.status()) {
-      case INVALID -> {
-        voteChecksInvalid.incrementAndGet();
-        LOG.log(
-            System.Logger.Level.WARNING,
-            String.format(
-                "🗳 vote-time closure check %s eb=%s rb=%s announceSlot=%d micros=%d status=%s%s"
-                    + " reason=%s",
-                enforced ? "REFUSED" : "WOULD REFUSE",
-                shortHex(ctx.ebHash),
-                shortHex(ctx.rbHash),
-                ctx.announceSlot,
-                micros,
-                outcome.status(),
-                statesFragment(outcome),
-                outcome.reason()));
-      }
-      case UNAVAILABLE -> {
-        voteChecksUnavailable.incrementAndGet();
-        LOG.log(
-            System.Logger.Level.WARNING,
-            String.format(
-                "🗳 vote-time closure check %s eb=%s rb=%s announceSlot=%d micros=%d status=%s"
-                    + " reason=%s",
-                enforced ? "REFUSED" : "WOULD REFUSE",
-                shortHex(ctx.ebHash),
-                shortHex(ctx.rbHash),
-                ctx.announceSlot,
-                micros,
-                outcome.status(),
-                outcome.reason()));
-      }
-      case VALID -> {
-        // Nothing to warn about.
-      }
+  }
+
+  /**
+   * The published closure check when it may still be reused, or {@code null} when there is none or
+   * (under W42) its protocol-major parity no longer matches.
+   */
+  private LeiosVoteClosureCheck.Outcome currentPublishedCheck(RbContext ctx) {
+    LeiosVoteClosureCheck.Outcome existing;
+    int checkedMajor;
+    synchronized (ctx) {
+      existing = ctx.closureCheckOutcome;
+      checkedMajor = ctx.closureCheckMajor;
     }
-    voteAccounting.onClosureCheck(ctx.rbHash, outcome.status(), enforced, outcome.reason(), micros);
-    ctx.closureCheckOutcome = outcome; // published last: a racing reader sees a fully-formed one
-    return outcome;
+    if (existing == null || !voteCheckCovers(checkedMajor, mempool.enactedProtocolMajor())) {
+      return null;
+    }
+    return existing;
+  }
+
+  /**
+   * Below W42 a published check covers every later major. Under W42 it covers only the same parity
+   * of the enacted protocol major.
+   */
+  private boolean voteCheckCovers(int checkedMajor, int enactedMajor) {
+    if (!w42CertRules()) {
+      return true;
+    }
+    return Math.floorMod(checkedMajor, 2) == Math.floorMod(enactedMajor, 2);
   }
 
   /**
