@@ -23,10 +23,13 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
+import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.ConwayEncoders;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.MaryValueEncoder;
+import com.zw3rk.bean.ledger.conway.NativeScript;
 import com.zw3rk.bean.ledger.conway.StockCbor;
 import com.zw3rk.bean.ledger.conway.StockShapes;
 import com.zw3rk.bean.ledger.conway.StockTxOut;
@@ -39,6 +42,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -198,6 +202,20 @@ final class DijkstraCborDatasetMappings {
     return viaTx(rule, entry, reason, wrap, d -> null);
   }
 
+  private static <T> T only(List<T> items, String what) {
+    if (items.size() != 1) {
+      throw new IllegalStateException("expected one " + what + ", found " + items.size());
+    }
+    return items.get(0);
+  }
+
+  private static <K> K onlyKey(Map<K, ?> map, String what) {
+    if (map.size() != 1) {
+      throw new IllegalStateException("expected one " + what + ", found " + map.size());
+    }
+    return map.keySet().iterator().next();
+  }
+
   /**
    * The re-encoding step of a ROUND_TRIP rule. The verdict (ACCEPT/REJECT) belongs to the wire
    * decoder that ran before it. When the encoder itself refuses a sample the decoder accepted it
@@ -332,13 +350,18 @@ final class DijkstraCborDatasetMappings {
         });
   }
 
-  /** {@code transaction_input}: DECODE_ONLY, the one input of the body's key 0. */
+  /**
+   * {@code transaction_input}: ROUND_TRIP, the one input of the body's key 0, re-encoded by {@code
+   * ConwayEncoders.transactionInput} from the typed {@code Transaction.Input} (TxIn.hs:120-124, not
+   * memoised).
+   */
   private static RuleMapping transactionInput() {
-    return decodeOnlyViaTx(
+    return viaTx(
         "transaction_input",
         TX_ENTRY + ", ConwayTx.decodeInputs (ledger-conway ConwayTx.java:1677)",
-        NO_ENCODER + " (the typed Transaction.Input has no encoder; the body keeps its bytes)",
-        in -> txWithBody(bodyWithInput(in)));
+        null,
+        in -> txWithBody(bodyWithInput(in)),
+        d -> encoded(() -> ConwayEncoders.transactionInput(only(d.body().inputs(), "input"))));
   }
 
   /**
@@ -392,31 +415,61 @@ final class DijkstraCborDatasetMappings {
         });
   }
 
-  /** {@code datum_option}: DECODE_ONLY, the datum of a babbage-form output ({@code 2: sample}). */
+  /**
+   * {@code datum_option}: ROUND_TRIP, the datum of a babbage-form output ({@code 2: sample}),
+   * re-encoded by {@code ConwayEncoders.datumOption} from the typed {@code OutputDatum}; the inline
+   * data is bean's retained slice (memoised upstream, Plutus/Data.hs:151-152).
+   */
   private static RuleMapping datumOption() {
-    return decodeOnlyViaTx(
+    return viaTx(
         "datum_option",
         TX_ENTRY
             + ", ConwayOutputCodec.decodeDatumOption (ledger-conway ConwayOutputCodec.java:150)",
-        NO_ENCODER + " (the typed OutputDatum has no encoder)",
-        in -> txWithBody(bodyWithOutput(outputWith(2, in))));
+        null,
+        in -> txWithBody(bodyWithOutput(outputWith(2, in))),
+        d -> encoded(() -> ConwayEncoders.datumOption(only(d.body().outputs(), "output").datum())));
   }
 
   /**
-   * {@code script}: DECODE_ONLY, the reference script of a babbage-form output ({@code 3}).
+   * {@code script}: ROUND_TRIP, the reference script of a babbage-form output ({@code 3}).
    * Production decodes it in {@code ConwayOutputCodec.decodeReferenceScript} (:207): it reads
    * {@code [type, script]}, decodes a native script, and returns {@code RefScript.NONE} on any
    * {@code RuntimeException}. That catch is why the wire path accepts every zapped script sample.
-   * bean keeps the script as raw bytes and hashes them, and has no encoder for the typed script.
+   *
+   * <p>The re-encoding is {@code ConwayEncoders.referenceScript} from the typed script of the
+   * output (Alonzo/Scripts.hs:709-726). The typed output reader keeps a native script that holds
+   * the Dijkstra guard arm ({@code script_require_guard}, tag 6) as a hash only, so for such a
+   * script the tree is built from the sample's script item by the production Dijkstra-version
+   * native decoder, {@code NativeScript.decodeChecked(.., 12)} (the one that types witness-set
+   * scripts, {@code ConwayTx.java:2268}), and written by {@code ConwayEncoders.nativeScriptItem}.
    */
   private static RuleMapping script() {
-    return decodeOnlyViaTx(
+    return RuleMapping.roundTrip(
         "script",
         TX_ENTRY
             + ", script_ref arm (ledger-conway ConwayOutputCodec.java:207, decodeReferenceScript;"
             + " a RuntimeException there yields RefScript.NONE)",
-        NO_ENCODER + " (a reference script is kept as raw bytes and hashed)",
-        in -> txWithBody(bodyWithOutput(outputWith(3, cborInCbor(in)))));
+        input -> {
+          DijkstraTx.DecodedTransaction d =
+              decodeAll(txWithBody(bodyWithOutput(outputWith(3, cborInCbor(oneItem(input))))));
+          return encoded(
+              () -> {
+                Transaction.Output out = only(d.body().outputs(), "output");
+                if (out.referenceScript() != null || out.referenceNativeScript() != null) {
+                  return ConwayEncoders.referenceScript(out);
+                }
+                // the guard arm: typed by the Dijkstra witness decoder from the script item
+                CborReader r = new CborReader(MemorySegment.ofArray(input));
+                r.readArrayHeader();
+                if (r.readUInt() != 0) {
+                  throw new IllegalStateException("only a native script has no typed output");
+                }
+                byte[] script = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+                return ConwayEncoders.nativeScriptItem(
+                    NativeScript.decodeChecked(script, TxEnvelope.DIJKSTRA_DECODER_VERSION));
+              });
+        },
+        REJECTS);
   }
 
   // ---- witness-set items ---------------------------------------------------------------------
@@ -478,37 +531,62 @@ final class DijkstraCborDatasetMappings {
 
   // ---- certificates, governance --------------------------------------------------------------
 
-  /** {@code certificates}: DECODE_ONLY, body key 4. */
+  /**
+   * {@code certificates}: ROUND_TRIP, body key 4, re-encoded by {@code
+   * ConwayEncoders.certificates}: the {@code OSet} of the decoded certificates, {@code #6.258} and
+   * a definite sequence in insertion order (Data/OSet/Strict.hs:112-113).
+   */
   private static RuleMapping certificates() {
-    return decodeOnlyViaTx(
+    return viaTx(
         "certificates",
         TX_ENTRY
             + ", ConwayTx.decodeCertificates (ledger-conway ConwayTx.java:822) after"
             + " DijkstraTx.requireNoRemovedCertificateTags",
-        NO_ENCODER + " (Certificates is a decoded summary)",
-        in -> txWithBody(bodyWith(4, in)));
+        null,
+        in -> txWithBody(bodyWith(4, in)),
+        d -> encoded(() -> ConwayEncoders.certificates(d.body().certificates().certs())));
   }
 
-  /** {@code certificate}: DECODE_ONLY, the one certificate of body key 4. */
+  /**
+   * {@code certificate}: ROUND_TRIP, the one certificate of body key 4, re-encoded by {@code
+   * ConwayEncoders.certificate} from the typed {@code Cert} (DijkstraTxCert, Dijkstra/TxCert.hs:
+   * 90-300, d93c6546: the deleg, pool and governance arms share Conway's wire shapes; pool
+   * registration included, with the Leios key slot from decoder version 12).
+   */
   private static RuleMapping certificate() {
-    return decodeOnlyViaTx(
+    return viaTx(
         "certificate",
         TX_ENTRY + ", ConwayTx.decodeCertificates (ledger-conway ConwayTx.java:822)",
-        NO_ENCODER + " (Certificates is a decoded summary)",
-        in -> txWithBody(bodyWith(4, arr(in))));
+        null,
+        in -> txWithBody(bodyWith(4, arr(in))),
+        d ->
+            encoded(
+                () ->
+                    ConwayEncoders.certificate(
+                        only(d.body().certificates().certs(), "certificate"))));
   }
 
-  /** {@code drep}: DECODE_ONLY, the drep of a vote-delegation certificate (tag 9). */
+  /**
+   * {@code drep}: ROUND_TRIP, the drep of a vote-delegation certificate (tag 9), re-encoded by
+   * {@code ConwayEncoders.drep} from the typed {@code Cert.DRep} (DRep.hs:74-88, not memoised).
+   */
   private static RuleMapping drep() {
-    return decodeOnlyViaTx(
+    return viaTx(
         "drep",
         TX_ENTRY + ", ConwayTx.readDRep (ledger-conway ConwayTx.java:1192) in decodeCertificates",
-        NO_ENCODER
-            + " (the DRep writers in ledger-conway, GovStateCheckpointCodec.java:475 and"
-            + " LedgerAccountingGovernanceState.java:980, are private to their classes, so no test"
-            + " in ledger-dijkstra can call them; whether they write the dataset's wire shape was"
-            + " not checked)",
-        in -> txWithBody(bodyWith(4, arr(arr(uint(9), keyHashCredential(), in)))));
+        null,
+        in -> txWithBody(bodyWith(4, arr(arr(uint(9), keyHashCredential(), in)))),
+        d ->
+            encoded(
+                () -> {
+                  Cert cert = only(d.body().certificates().certs(), "certificate");
+                  if (cert instanceof Cert.DelegStaking g
+                      && g.delegatee() instanceof Cert.Delegatee.Vote v) {
+                    return ConwayEncoders.drep(v.drep());
+                  }
+                  throw new IllegalStateException(
+                      "the wrapper certificate is not a vote delegation");
+                }));
   }
 
   /** {@code relay}: ROUND_TRIP, the relay of a pool registration certificate (tag 3). */
@@ -552,15 +630,30 @@ final class DijkstraCborDatasetMappings {
         in -> txWithBody(bodyWith(19, in)));
   }
 
-  /** {@code voting_procedure}: DECODE_ONLY, the one vote of a one-voter body key 19. */
+  /**
+   * {@code voting_procedure}: ROUND_TRIP, the one vote of a one-voter body key 19, re-encoded by
+   * {@code ConwayEncoders.votingProcedure} from the typed {@code Vote} and {@code Anchor} that
+   * {@code Governance.fromTxBody} builds (Procedures.hs:500-505, not memoised).
+   */
   private static RuleMapping votingProcedure() {
-    return governance(
+    return viaTx(
         "voting_procedure",
         GOV_ENTRY + " -> decodeVotingProceduresWithAnchors (:441)",
-        NO_ENCODER + " (Governance.VotingProcedures is a decoded summary)",
+        null,
         in ->
             txWithBody(
-                bodyWith(19, map(arr(uint(0), bstr(H28)), map(arr(bstr(H32), uint(0)), in)))));
+                bodyWith(19, map(arr(uint(0), bstr(H28)), map(arr(bstr(H32), uint(0)), in)))),
+        d ->
+            encoded(
+                () -> {
+                  Governance.TxGovernance gov = Governance.fromTxBody(d.rawBody());
+                  Governance.Voter voter = onlyKey(gov.votes(), "voter");
+                  Map<Governance.GovActionId, Governance.Vote> votes = gov.votes().get(voter);
+                  Governance.GovActionId action = onlyKey(votes, "action");
+                  Cert.Anchor anchor =
+                      gov.voteAnchors().getOrDefault(voter, Map.of()).get(action); // null when nil
+                  return ConwayEncoders.votingProcedure(votes.get(action), anchor);
+                }));
   }
 
   /** {@code proposal_procedures}: DECODE_ONLY, body key 20. */
