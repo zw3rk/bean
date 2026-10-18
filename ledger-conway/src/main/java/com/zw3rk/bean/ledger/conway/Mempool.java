@@ -735,7 +735,9 @@ public final class Mempool {
    * mempool's own expected network (L-NET), or {@code -1} in the no-network test mode. {@code
    * forgeEpoch} is the epoch of the forging slot ({@link #forgeValidationState(long)}), or {@code
    * -1} when it is not known; a declared {@code current_treasury_value} is then judged against the
-   * current treasury, as before X45.
+   * current treasury, as before X45. {@code ledgerEpoch} is the epoch the ledger state the sources
+   * describe has reached ({@code ledgerEpochSource}, NDC-B18 fix4), or {@code -1} when no such
+   * source is wired.
    */
   public record ForgeValidationState(
       Map<Transaction.Input, UtxoEntry> base,
@@ -752,7 +754,44 @@ public final class Mempool {
       RegistrationRefusals registrationRefusals,
       LedgerValidator.HardForkBase hardForkBase,
       long forgeEpoch,
-      LedgerValidator.EnactedGovView enactedGovView) {
+      LedgerValidator.EnactedGovView enactedGovView,
+      long ledgerEpoch) {
+
+    /** Callers that predate the ledger epoch (NDC-B18 fix4): it is then not known. */
+    public ForgeValidationState(
+        Map<Transaction.Input, UtxoEntry> base,
+        ProtocolParams pparams,
+        CertStateSource certState,
+        boolean certStateRequired,
+        GovState govState,
+        boolean govStateRequired,
+        int networkId,
+        LedgerValidator.TreasuryView treasury,
+        LedgerValidator.DRepDelegationView drepDelegations,
+        int protocolMajor,
+        LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+        RegistrationRefusals registrationRefusals,
+        LedgerValidator.HardForkBase hardForkBase,
+        long forgeEpoch,
+        LedgerValidator.EnactedGovView enactedGovView) {
+      this(
+          base,
+          pparams,
+          certState,
+          certStateRequired,
+          govState,
+          govStateRequired,
+          networkId,
+          treasury,
+          drepDelegations,
+          protocolMajor,
+          poolVrfKeyHashSource,
+          registrationRefusals,
+          hardForkBase,
+          forgeEpoch,
+          enactedGovView,
+          -1L);
+    }
 
     /**
      * Callers that predate the enacted governance view (NDC-3/NDC-4): the prev-action and
@@ -848,7 +887,8 @@ public final class Mempool {
           // NDC-3/NDC-4: this is the state ticked across a boundary (ProducerWiring calls it only
           // when the forging slot's rules differ from the tip's). The boundary may have enacted a
           // root or a constitution the tip's view does not show, so the view is dropped.
-          null);
+          null,
+          ledgerEpoch);
     }
 
     /** X45: this parent state for a forge in {@code epoch}, everything else unchanged. */
@@ -868,7 +908,8 @@ public final class Mempool {
           registrationRefusals,
           hardForkBase,
           epoch,
-          enactedGovView);
+          enactedGovView,
+          ledgerEpoch);
     }
   }
 
@@ -2312,7 +2353,8 @@ public final class Mempool {
         registrationRefusals,
         sources.hardForkBase() == null ? null : sources.hardForkBase().get(),
         -1L,
-        sources.enactedGovView() == null ? null : sources.enactedGovView().get());
+        sources.enactedGovView() == null ? null : sources.enactedGovView().get(),
+        ledgerEpochSource == null ? -1L : ledgerEpochSource.getAsLong());
   }
 
   /**
@@ -2535,6 +2577,19 @@ public final class Mempool {
     if (validator != null) {
       validator.setDRepDelegatorIndex(index);
     }
+  }
+
+  /**
+   * NDC-B18 fix4 (m1): the epoch the ledger state behind the forge's certificate state has reached
+   * ({@code LedgerStateTracker#currentEpoch}). {@link ForgeRetention} withholds a committee-reading
+   * transaction when it is behind the forging slot's epoch, whether or not the treasury pots are
+   * seeded. Read lock-free by {@link #forgeValidationState()}; {@code null} = not wired.
+   */
+  private volatile java.util.function.LongSupplier ledgerEpochSource;
+
+  /** Wire {@link #ledgerEpochSource}; rebuilds nothing. */
+  public synchronized void setLedgerEpochSource(java.util.function.LongSupplier source) {
+    this.ledgerEpochSource = source;
   }
 
   /** Wire the treasury (see {@link #treasury}); rebuilds nothing, read per validator. */

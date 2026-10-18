@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.LongUnaryOperator;
 import java.util.function.Supplier;
 
 /**
@@ -64,8 +65,14 @@ final class CommitteeStateSource {
 
   private final Supplier<ConstitutionalCommitteeState> source;
 
-  /** Snapshots that fell back to the live committee because no consistent parent pair was found. */
+  /**
+   * Snapshots that fell back to the FALLBACK posture because no consistent parent pair was found.
+   */
   private final java.util.concurrent.atomic.AtomicLong fallbacks =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** Snapshots whose committee was {@code BOUNDARY_PENDING} (NDC-B18 fix4): once per boundary. */
+  private final java.util.concurrent.atomic.AtomicLong pendings =
       new java.util.concurrent.atomic.AtomicLong();
 
   /** The committee at an exact point; empty answer when that point is not retained. Or null. */
@@ -84,10 +91,29 @@ final class CommitteeStateSource {
   }
 
   /**
-   * The source over the live trackers, or {@link #UNWIRED} when either is absent: a committee of
-   * which only one half is known is not a committee state.
+   * The source over the live trackers, with no epoch schedule: the point view is never pending.
+   * Tests and callers that have no {@code EpochSchedule}.
    */
   static CommitteeStateSource of(GovernanceTracker tracker, FullNodeMain.LiveCommittee committee) {
+    return of(tracker, committee, null);
+  }
+
+  /**
+   * The source over the live trackers, or {@link #UNWIRED} when either is absent: a committee of
+   * which only one half is known is not a committee state.
+   *
+   * <p>NDC-B18 fix4: with {@code epochOfSlot}, the point view answers {@link
+   * ConstitutionalCommitteeState#BOUNDARY_PENDING} for a point whose epoch the RATIFY monitor has
+   * not entered ({@link FullNodeMain.LiveCommittee#enteredEpoch}). The ledger tracker crosses a
+   * boundary (and the mempool publishes its readiness) BEFORE the monitor adopts the enacted
+   * committee and prunes the hot keys, so for that interval the pair read at the new point is the
+   * previous epoch's committee: neither the one a stock node judges the first block of the epoch
+   * against, nor empty.
+   */
+  static CommitteeStateSource of(
+      GovernanceTracker tracker,
+      FullNodeMain.LiveCommittee committee,
+      LongUnaryOperator epochOfSlot) {
     if (tracker == null || committee == null) {
       return UNWIRED;
     }
@@ -99,16 +125,31 @@ final class CommitteeStateSource {
                 : ConstitutionalCommitteeState.UNKNOWN,
         point ->
             tracker.committeeMarkersKnown()
-                ? tracker
-                    .committeeHotAuthorizationsAt(point)
-                    .flatMap(
-                        keys ->
-                            committee
-                                .membersAt(point)
-                                .map(
-                                    members ->
-                                        new ConstitutionalCommitteeState(keys, members, true)))
+                ? pendingOrKnown(tracker, committee, epochOfSlot, point)
                 : Optional.of(ConstitutionalCommitteeState.UNKNOWN));
+  }
+
+  /**
+   * The point view for {@link #of(GovernanceTracker, FullNodeMain.LiveCommittee,
+   * LongUnaryOperator)}.
+   */
+  private static Optional<ConstitutionalCommitteeState> pendingOrKnown(
+      GovernanceTracker tracker,
+      FullNodeMain.LiveCommittee committee,
+      LongUnaryOperator epochOfSlot,
+      LedgerPoint point) {
+    if (epochOfSlot != null
+        && point != null
+        && epochOfSlot.applyAsLong(point.slot()) > committee.enteredEpoch()) {
+      return Optional.of(ConstitutionalCommitteeState.BOUNDARY_PENDING);
+    }
+    return tracker
+        .committeeHotAuthorizationsAt(point)
+        .flatMap(
+            keys ->
+                committee
+                    .membersAt(point)
+                    .map(members -> new ConstitutionalCommitteeState(keys, members, true)));
   }
 
   /**
@@ -129,9 +170,16 @@ final class CommitteeStateSource {
     return atPoint;
   }
 
-  /** How many snapshots used the live committee instead of the parent's (NDC-B18). */
+  /**
+   * How many snapshots carried the FALLBACK posture instead of the parent's committee (NDC-B18).
+   */
   long fallbackCount() {
     return fallbacks.get();
+  }
+
+  /** How many snapshots carried the pending posture, see {@code BOUNDARY_PENDING}. */
+  long pendingCount() {
+    return pendings.get();
   }
 
   boolean wired() {
@@ -162,8 +210,10 @@ final class CommitteeStateSource {
    * accepted only when that point is the same before and after it was taken, and the committee is
    * then reconstructed at that point ({@link GovernanceTracker#committeeHotAuthorizationsAt}). When
    * no consistent pair is found in {@value #PARENT_READ_ATTEMPTS} attempts, or the hot keys are not
-   * retained for that point, the live view is used as before, and the miss is logged. The identity
-   * when unwired; the live decoration when this source has no point-addressed view.
+   * retained for that point, the snapshot carries {@link ConstitutionalCommitteeState#FALLBACK}
+   * (NDC-B18 fix4: nothing is judged against another point's committee, the forge withholds
+   * committee transactions), and the miss is counted and logged. The identity when unwired; the
+   * live decoration when this source has no point-addressed view.
    */
   CertStateSource decorateAtParent(CertStateSource inner, Supplier<LedgerPoint> appliedPoint) {
     if (inner == null || source == null) {
@@ -182,6 +232,10 @@ final class CommitteeStateSource {
         if (before != null && before.equals(appliedPoint.get())) {
           Optional<ConstitutionalCommitteeState> committee = atPoint.apply(before);
           if (committee.isPresent()) {
+            if (committee.get().posture()
+                == ConstitutionalCommitteeState.Posture.BOUNDARY_PENDING) {
+              notePending();
+            }
             return state.withCommittee(committee.get());
           }
         }
@@ -192,13 +246,29 @@ final class CommitteeStateSource {
       if (misses == 1 || misses % 64 == 0) {
         LOG.log(
             System.Logger.Level.WARNING,
-            "committee view not retained for the parent point of the certificate snapshot; using"
-                + " the live view (fallback #"
+            "committee view not retained for the parent point of the certificate snapshot; the"
+                + " committee rules are not judged and the forge withholds committee transactions"
+                + " (fallback #"
                 + misses
                 + ")");
       }
-      return decorate(inner.snapshot(credentials, poolIds));
+      // NDC-B18 fix4 (m2): a posture, not the live view: the live committee is another point's,
+      // so nothing is judged against it and the forge withholds committee transactions.
+      CertState live = inner.snapshot(credentials, poolIds);
+      return live == null ? null : live.withCommittee(ConstitutionalCommitteeState.FALLBACK);
     };
+  }
+
+  /** Counts a pending snapshot; the first is logged (expected once per epoch boundary). */
+  private void notePending() {
+    long n = pendings.incrementAndGet();
+    if (n == 1) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "committee view of the parent point is BOUNDARY_PENDING (the RATIFY monitor has not"
+              + " entered its epoch): committee transactions are not signed until it has; counted,"
+              + " expected once per epoch boundary");
+    }
   }
 
   /** {@code inner} with every snapshot decorated; {@code inner} itself when unwired. */

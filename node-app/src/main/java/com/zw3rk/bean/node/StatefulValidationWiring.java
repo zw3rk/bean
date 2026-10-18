@@ -158,6 +158,9 @@ public final class StatefulValidationWiring {
       mempool.requireCertState();
       // ISVALID-GAPS item 1: the treasury-value rule. Enforced at admission, monitored on blocks.
       mempool.setTreasury(ledgerStateTracker::treasuryInEpoch);
+      // NDC-B18 fix4 (m1): the epoch the ledger has reached, so the forge's committee withhold
+      // keys on the epoch relation itself and not only on the treasury pots being seeded.
+      mempool.setLedgerEpochSource(ledgerStateTracker::currentEpoch);
       // WS11: drepDelegs lives on the ledger. Empty after a pre-v10 restore is unknown, not a
       // reject. The boolean delegation view stays the governance tracker's.
       LedgerValidator.DRepDelegatorIndex delegators =

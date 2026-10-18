@@ -307,20 +307,34 @@ final class ForgeRetention {
             continue txLoop;
           }
           if (parentStateValidator != null) {
-            if (currentCertState != null
-                && currentCertState.committee().known()
-                && LedgerValidator.readsCommitteeState(levelTx)) {
-              // NDC-B12: the committee view is the one of the parent state. A block in the next
-              // epoch is judged by the ledger ticked across the boundary, where an enacted
-              // UpdateCommittee has replaced the members and pruned the hot keys of those no longer
-              // elected (cardano-ledger a8202cd7f3, Conway/Rules/Epoch.hs:347, 423-427). This
-              // validator holds no boundary view, so a committee vote or hot-key certificate is
-              // left in the mempool: the revalidation after the crossing block judges it against
-              // the new committee. Unknown committee: nothing is claimed, nothing is withheld.
-              if (treasuryAhead == null) {
-                treasuryAhead = forgeEpochTreasuryNotYetHeld(parentState);
+            if (currentCertState != null && LedgerValidator.readsCommitteeState(levelTx)) {
+              ConstitutionalCommitteeState committee = currentCertState.committee();
+              if (committee.withheldFromForge()) {
+                // NDC-B18 fix4: the committee view is not the parent point's. Either the RATIFY
+                // monitor has not yet entered the parent's epoch (the ledger crossed the boundary
+                // first: the members and the hot keys are the previous epoch's, while a stock node
+                // judges this block against the committee after the boundary), or no consistent
+                // parent pair was found. Nothing is claimed; the transaction stays in the mempool
+                // and the next revalidation or forge judges it against a committee state.
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    "⚒️  dropping packed tx "
+                        + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                        + " before signing: it reads the constitutional committee, whose view at"
+                        + " the parent point is "
+                        + committee.posture()
+                        + " (NDC-B18)");
+                continue txLoop;
               }
-              if (treasuryAhead) {
+              if (committee.known() && forgeEpochAhead(parentState)) {
+                // NDC-B12: the committee view is the one of the parent state. A block in the next
+                // epoch is judged by the ledger ticked across the boundary, where an enacted
+                // UpdateCommittee has replaced the members and pruned the hot keys of those no
+                // longer elected (cardano-ledger a8202cd7f3, Conway/Rules/Epoch.hs:347, 423-427).
+                // This validator holds no boundary view, so a committee vote or hot-key certificate
+                // is left in the mempool: the revalidation after the crossing block judges it
+                // against the new committee. Unknown committee: nothing is claimed, nothing is
+                // withheld.
                 LOG.log(
                     System.Logger.Level.WARNING,
                     "⚒️  dropping packed tx "
@@ -502,6 +516,22 @@ final class ForgeRetention {
     return treasury == null || forgeEpoch < 0
         ? treasury
         : asked -> treasury.treasuryInEpoch(forgeEpoch);
+  }
+
+  /**
+   * NDC-B18 fix4 (m1): true when the ledger state behind the parent state has not crossed into the
+   * forging slot's epoch, which is when the committee it holds is the previous epoch's. It is the
+   * relation itself when the mempool has a ledger-epoch source (so it holds with or without
+   * treasury pots), and the X45 treasury proxy otherwise. False when the forge epoch is not known.
+   */
+  private static boolean forgeEpochAhead(Mempool.ForgeValidationState parentState) {
+    if (parentState.forgeEpoch() < 0) {
+      return false;
+    }
+    if (parentState.ledgerEpoch() >= 0) {
+      return parentState.ledgerEpoch() < parentState.forgeEpoch();
+    }
+    return forgeEpochTreasuryNotYetHeld(parentState);
   }
 
   /**

@@ -182,7 +182,9 @@ public final class ReplayGovernance {
     // validator judges and counts the committee rules instead of reporting judged == 0.
     CommitteeStateSource committee =
         CommitteeStateSource.of(
-            governance, wiring.ratifySeed() == null ? null : wiring.ratifySeed().committee());
+            governance,
+            wiring.ratifySeed() == null ? null : wiring.ratifySeed().committee(),
+            wiring.ratifySeed() == null ? null : wiring.ratifySeed().epochs()::epochOf);
     return new Wiring(governance, monitor, sink, committee.supplier(), served);
   }
 }

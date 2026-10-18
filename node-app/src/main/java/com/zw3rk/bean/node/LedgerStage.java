@@ -521,7 +521,9 @@ final class LedgerStage {
         // committee; unwired (UNKNOWN) when this boot keeps no committee.
         CommitteeStateSource.of(
             governanceTracker,
-            govWiring.ratifySeed() == null ? null : govWiring.ratifySeed().committee()));
+            govWiring.ratifySeed() == null ? null : govWiring.ratifySeed().committee(),
+            // NDC-B18 fix4: a point in an epoch the RATIFY monitor has not entered is pending.
+            govWiring.ratifySeed() == null ? null : govWiring.ratifySeed().epochs()::epochOf));
 
     // #204: the forge's mempool-readiness point is deliberately NOT seeded here. The boot replay
     // below has not run yet, so the chain tip at this instant is exactly the stale-derived-state
