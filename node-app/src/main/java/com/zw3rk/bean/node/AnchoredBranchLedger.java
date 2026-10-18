@@ -257,7 +257,11 @@ public final class AnchoredBranchLedger {
     // rides in the candidate's certificate state, where the tag-14/15 certificates of the branch's
     // blocks fold into it like every other certificate effect.
     if (blocks.committeeWired() && readsCommitteeState(bodies)) {
-      certState0 = candidateCerts.orElse(CertState.EMPTY).withCommittee(blocks.committeeAt(anchor));
+      // NDC-B18 fix4 (m3): only on top of a candidate certificate state. Without one (no account
+      // source: test and boot shapes) the leg carries none, every certificate rule abstains, and a
+      // hand-made empty state is not invented for the committee to ride in.
+      certState0 =
+          candidateCerts.map(c -> c.withCommittee(blocks.committeeAt(anchor))).orElse(null);
     }
     Optional<LedgerHandle> exactAnchor = utxo.handleAt(anchor);
     if (exactAnchor.isEmpty()) {
@@ -285,16 +289,17 @@ public final class AnchoredBranchLedger {
           pastAnchorEpoch
               ? certState.withCommittee(ConstitutionalCommitteeState.UNKNOWN)
               : certState;
-      if (pastAnchorEpoch && blocks.committeeWired()) {
-        // The abstention is a judgement left out, so it is counted where the leg path of the same
-        // validator counts its own (BlockValidator#boundaryAbstained): one per transaction that
-        // reads the committee state.
-        blocks.noteBoundaryAbstained(committeeReaders(body));
-      }
       Optional<BlockValidator> fork =
           blocks.forkForEpoch(epoch, new HandleUtxoMap(view), candidateAccounts, gov, forkCerts);
       if (effectiveParams.isEmpty() || fork.isEmpty()) {
         return Outcome.STATE_UNAVAILABLE;
+      }
+      if (pastAnchorEpoch && blocks.committeeWired()) {
+        // The abstention is a judgement left out, so it is counted where the leg path of the same
+        // validator counts its own (BlockValidator#boundaryAbstained): one per transaction that
+        // reads the committee state. NDC-B18 fix4 (m4): only for a leg that is judged below; a
+        // STATE_UNAVAILABLE leg judges nothing and abstains from nothing.
+        blocks.noteBoundaryAbstained(committeeReaders(body));
       }
       ProtocolParams params = effectiveParams.orElseThrow();
       BlockValidator validator = fork.orElseThrow();
