@@ -1109,7 +1109,9 @@ public final class LedgerValidator implements AdmissionRules {
     List<Cert> certs = tx.certificates().certs();
     for (int i = 0; i < certs.size(); i++) {
       Cert cert = certs.get(i);
-      if (cert instanceof Cert.RegDRep || cert instanceof Cert.UnRegDRep) {
+      if (cert instanceof Cert.RegDRep
+          || cert instanceof Cert.UnRegDRep
+          || delegateeDRepOf(cert) != null) {
         return true;
       }
     }
@@ -1121,6 +1123,19 @@ public final class LedgerValidator implements AdmissionRules {
       }
     }
     return false;
+  }
+
+  /**
+   * NDC-4 DELEG: the registered-DRep credential a delegation certificate targets, or null for any
+   * other certificate, a delegation without a credentialed DRep, and {@code DRepAlwaysAbstain} /
+   * {@code DRepAlwaysNoConfidence}.
+   */
+  private static Credential delegateeDRepOf(Cert cert) {
+    return switch (cert) {
+      case Cert.DelegStaking d -> CertStateSource.delegateeDRep(d.delegatee());
+      case Cert.RegDeleg r -> CertStateSource.delegateeDRep(r.delegatee());
+      default -> null;
+    };
   }
 
   /**
@@ -1147,6 +1162,8 @@ public final class LedgerValidator implements AdmissionRules {
         switch (cert) {
           case Cert.RegDRep registration -> dreps.add(registration.drep());
           case Cert.UnRegDRep deregistration -> dreps.add(deregistration.drep());
+          case Cert.DelegStaking delegation -> addDelegateeDRep(dreps, delegation.delegatee());
+          case Cert.RegDeleg registration -> addDelegateeDRep(dreps, registration.delegatee());
           default -> {
             // No other certificate is judged against the DRep registrations.
           }
@@ -1162,6 +1179,13 @@ public final class LedgerValidator implements AdmissionRules {
     return dreps;
   }
 
+  private static void addDelegateeDRep(Set<Credential> into, Cert.Delegatee delegatee) {
+    Credential drep = CertStateSource.delegateeDRep(delegatee);
+    if (drep != null) {
+      into.add(drep);
+    }
+  }
+
   /**
    * Whether a {@link RegistrationRule} reads the registered stake accounts for {@code tx}. A pass
    * over such a transaction needs {@link #collectStakeCredentials} resolved at the tip.
@@ -1171,10 +1195,48 @@ public final class LedgerValidator implements AdmissionRules {
     List<Cert> certs = tx.certificates().certs();
     for (int i = 0; i < certs.size(); i++) {
       Cert cert = certs.get(i);
+      // NDC-4 DELEG: a delegation reads its delegator's registration too (DelegStaking).
       if (cert instanceof Cert.RegStaking
           || cert instanceof Cert.RegDeleg
-          || cert instanceof Cert.UnRegStaking) {
+          || cert instanceof Cert.UnRegStaking
+          || cert instanceof Cert.DelegStaking) {
         return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * NDC-4 DELEG / POOL: whether a {@link RegistrationRule} reads the registered stake pools for
+   * {@code tx}: a delegation to a pool ({@code DelegateeStakePoolNotRegisteredDELEG}) or a
+   * retirement ({@code StakePoolNotRegisteredOnKeyPOOL}). A pool registration is listed too, as its
+   * effect is what a later certificate of the same pass is judged against. A pass over such a
+   * transaction needs {@link CertStateSource#poolIdsFor} resolved at the tip.
+   */
+  public static boolean readsPoolRegistrations(Transaction tx) {
+    // Indexed, no iterator: asked of every held transaction on every pass.
+    List<Cert> certs = tx.certificates().certs();
+    for (int i = 0; i < certs.size(); i++) {
+      switch (certs.get(i)) {
+        case Cert.PoolRegister ignored -> {
+          return true;
+        }
+        case Cert.PoolRetire ignored -> {
+          return true;
+        }
+        case Cert.DelegStaking d -> {
+          if (CertStateSource.delegateePool(d.delegatee()) != null) {
+            return true;
+          }
+        }
+        case Cert.RegDeleg r -> {
+          if (CertStateSource.delegateePool(r.delegatee()) != null) {
+            return true;
+          }
+        }
+        default -> {
+          // No other certificate reads the registered pools.
+        }
       }
     }
     return false;
@@ -1192,6 +1254,7 @@ public final class LedgerValidator implements AdmissionRules {
         case Cert.RegStaking registration -> into.add(registration.stake());
         case Cert.RegDeleg registration -> into.add(registration.stake());
         case Cert.UnRegStaking deregistration -> into.add(deregistration.stake());
+        case Cert.DelegStaking delegation -> into.add(delegation.stake());
         default -> {
           // No other certificate is judged against the registered accounts.
         }
@@ -1265,10 +1328,15 @@ public final class LedgerValidator implements AdmissionRules {
       // re-check reach this through requireParentStateRules, and DijkstraLedgerValidator's
       // per-level path calls it directly (its levels' certificates never reach applyTransaction).
       requirePoolVrfKeyNotDuplicated(tx);
+      // NDC-4: the minimum cost is a pure function of the parameters, but they move at an epoch
+      // boundary, so a held registration is re-checked here like the VRF key.
+      requirePoolMinCostArmed(tx);
     }
     // The registration rules an armed validator judges (the mempool, the forge re-check): the tip
     // may have gained or lost the DRep a held certificate names. Inert on every other validator.
+    requireDelegateePoolsRegistered(tx); // NDC-4: the pool a held delegation names may have retired
     requireDRepRegistrations(tx);
+    requirePoolRetirementsRegistered(tx); // NDC-4: or the pool a held retirement names
     if (!tx.governanceProposals().isEmpty()) {
       requireGovernanceProposals(tx);
     }
@@ -1643,10 +1711,21 @@ public final class LedgerValidator implements AdmissionRules {
     // declared coin, so it does not reach them either. Kept at this position so a chain-valid tx
     // reports them in the same order as before.
     if (blockTx.valid()) {
+      // NDC-4 POOL Sum 0: upstream tests membership before the epoch bound (Pool.hs:308 precedes
+      // :309-321). Count-only (MonitoredRule), like every NDC-4 rule on the block path.
+      blockMonitored(MonitoredRule.POOL_RETIRE_REGISTERED, () -> monitorPoolRetirements(tx));
       requireCertificateDeposits(tx);
+      // NDC-4 DELEG: Deleg.hs:283-299 (delegator, delegatee pool, delegatee DRep), count-only.
+      blockMonitored(
+          MonitoredRule.DELEG_DELEGATOR_REGISTERED, () -> requireDelegatorsRegistered(tx));
+      blockMonitored(MonitoredRule.DELEG_DELEGATEE_POOL, () -> monitorDelegateePools(tx));
+      blockMonitored(MonitoredRule.DELEG_DELEGATEE_DREP, () -> requireDelegateeDRepsRegistered(tx));
       requirePoolRetirementEpoch(tx, slot);
       requirePoolRewardAccountNetwork(tx); // WrongNetworkPOOL: a POOL rule, so this arm only
       requirePoolMetadataHash(tx); // PoolMedataHashTooBig: a POOL rule too (E1)
+      // NDC-4 POOL Sum 3: upstream runs it after the metadata hash, before the VRF test. Count-only
+      // until a soak over real history shows no disagreement (MonitoredRule.POOL_MIN_COST).
+      blockMonitored(MonitoredRule.POOL_MIN_COST, () -> requirePoolMinCost(tx));
       // LF4: POOL Sum 7 BlsKeyInvalidProofOfPossession, rc-2026w41 only; upstream runs it after the
       // metadata hash and before the VRF uniqueness (Dijkstra/Rules/Pool.hs:252-261 at 505fa722).
       requirePoolBlsKeyPossession(tx, blockTx.bodyBytes());
@@ -3915,10 +3994,16 @@ public final class LedgerValidator implements AdmissionRules {
     // trustworthy (BEAN-AR-20260818-04).
     requireCertificateDeposits(tx);
     requireStakeRegistrations(tx); // DELEG membership at the tip; armed validators only
-    requireDRepRegistrations(tx); // GOVCERT membership at the tip; armed validators only
+    // NDC-4 DELEG Sum 6 before Sum 5: Deleg.hs:231-233 checks a StakeVote's pool before its DRep.
+    requireDelegateePoolsRegistered(tx); // armed validators only
+    // GOVCERT membership and the DELEG delegatee DRep at the tip; armed validators only
+    requireDRepRegistrations(tx);
+    // NDC-4 POOL Sum 0, ahead of the epoch bound (Pool.hs:308 precedes :309); armed validators only
+    requirePoolRetirementsRegistered(tx);
     requirePoolVrfKeyNotDuplicated(tx); // WS47: POOL Sum 6 VRFKeyHashAlreadyRegistered
     requirePoolRewardAccountNetwork(tx); // POOL Sum 4 WrongNetworkPOOL
     requirePoolMetadataHash(tx); // POOL Sum 5 PoolMedataHashTooBig
+    requirePoolMinCostArmed(tx); // NDC-4 POOL Sum 3 StakePoolCostTooLowPOOL; armed validators only
     requireLeiosKeyRegistrations(tx, true); // D-POP: CERT tag-19 rule (both halves)
     // GOV
     requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
@@ -4589,6 +4674,66 @@ public final class LedgerValidator implements AdmissionRules {
     }
   }
 
+  /**
+   * {@link #requirePoolMinCost} at admission and in the forge re-check: only on an armed validator
+   * ({@link #enforceRegistrationRules}). {@link #applyTransaction} and {@link
+   * #requireLevelStateRules} are also how chain data is judged (the Dijkstra delegate folds
+   * certified closure transactions and judges block hierarchies through them), and a block-path
+   * verdict change goes through its {@link MonitoredRule}, not through here.
+   */
+  private void requirePoolMinCostArmed(Transaction tx) {
+    if (registrationRules) {
+      requirePoolMinCost(tx);
+    }
+  }
+
+  /**
+   * POOL Sum 3 {@code StakePoolCostTooLowPOOL} (NDC-4): the cost a pool registration declares is at
+   * least the protocol minimum, {@code sppCost >= ppMinPoolCost} (cardano-ledger {@code
+   * a8202cd7f3}, {@code Shelley/Rules/Pool.hs:252-261}, shared by every later era; the relays'
+   * {@code cardano-ledger-conway-1.22.1.0}: {@code :256-265}; Dijkstra pin {@code d93c6546}, {@code
+   * Dijkstra/Rules/Pool.hs:131-140}). Upstream runs it after the network and metadata-hash tests
+   * and before the VRF test, and gates it on no protocol version: it binds from Shelley on.
+   *
+   * <p>Both sides are coins, so the comparison is unsigned: a declared cost of {@code 2^63} or more
+   * arrives as a negative {@code long} and is a large cost, not a small one. {@link
+   * ProtocolParams#minPoolCost()} {@code == 0} is "unset" (a tool/test parameter set, or a
+   * pre-Conway array): the rule is then inert, as {@code keyDeposit}/{@code drepDeposit} are. A
+   * genuine minimum of zero accepts every cost, so the two readings agree.
+   *
+   * <p>Pure function of the transaction and the parameters, so it holds at admission, in the forge
+   * re-check and (count-first, {@link MonitoredRule#POOL_MIN_COST}) on the block path.
+   */
+  private void requirePoolMinCost(Transaction tx) {
+    if (pparams == null || tx.certificates().certs().isEmpty()) {
+      return;
+    }
+    long minimum = pparams.minPoolCost();
+    if (minimum == ProtocolParams.MIN_POOL_COST_UNSET) {
+      return;
+    }
+    for (Cert c : tx.certificates().certs()) {
+      if (!(c instanceof Cert.PoolRegister reg)) {
+        continue;
+      }
+      noteJudged(MonitoredRule.POOL_MIN_COST);
+      if (Long.compareUnsigned(reg.cost(), minimum) < 0) {
+        // ShelleyPoolPredFailure.StakePoolCostTooLowPOOL (POOL Sum 3): Mismatch [supplied,
+        // expected].
+        throw new ValidationException(
+            "pool "
+                + HEX.formatHex(reg.poolId())
+                + " declares cost "
+                + Long.toUnsignedString(reg.cost())
+                + ", below the minimum pool cost "
+                + Long.toUnsignedString(minimum)
+                + " (StakePoolCostTooLowPOOL) in tx "
+                + id(tx),
+            new ConwayApplyTxErr.StakePoolCostTooLow(reg.cost(), minimum));
+      }
+    }
+  }
+
   /** One warning per process when a w41 pool registration's proof meets no verifier. */
   private static final java.util.concurrent.atomic.AtomicBoolean WARNED_UNVERIFIED_POOL_BLS_KEY =
       new java.util.concurrent.atomic.AtomicBoolean();
@@ -5105,6 +5250,21 @@ public final class LedgerValidator implements AdmissionRules {
       switch (c) {
         case Cert.RegStaking r -> registerAccount(tx, accounts, registeredInTx, r.stake());
         case Cert.RegDeleg r -> registerAccount(tx, accounts, registeredInTx, r.stake());
+        case Cert.DelegStaking d -> {
+          // NDC-4 DELEG: StakeKeyNotRegisteredDELEG on the delegating form too (Deleg.hs:284-287,
+          // ConwayDelegCert: lookupAccountStateIntern ... Nothing -> StakeKeyNotRegisteredDELEG).
+          // A delegation changes no registration, so nothing is recorded.
+          Boolean inTx = registeredInTx.get(d.stake());
+          if (!(inTx != null ? inTx : registeredAccount(tx, accounts, d.stake()))) {
+            throw new ValidationException(
+                "delegation from "
+                    + d.stake()
+                    + ", which is not a registered stake credential (StakeKeyNotRegisteredDELEG)"
+                    + " in tx "
+                    + id(tx),
+                new ConwayApplyTxErr.StakeKeyNotRegistered(wireCredential(d.stake())));
+          }
+        }
         case Cert.UnRegStaking u -> {
           Boolean inTx = registeredInTx.put(u.stake(), false);
           if (!(inTx != null ? inTx : registeredAccount(tx, accounts, u.stake()))) {
@@ -5254,8 +5414,283 @@ public final class LedgerValidator implements AdmissionRules {
                 new ConwayApplyTxErr.DRepNotRegistered(wireCredential(u.drep())));
           }
         }
+        case Cert.DelegStaking d ->
+            requireDelegateeDRep(
+                tx, d.delegatee(), registeredInTx, drepRegistrations::isRegistered);
+        case Cert.RegDeleg r ->
+            requireDelegateeDRep(
+                tx, r.delegatee(), registeredInTx, drepRegistrations::isRegistered);
         default -> {
           // No other certificate is judged against the DRep registrations.
+        }
+      }
+    }
+  }
+
+  /**
+   * DELEG Sum 5 {@code DelegateeDRepNotRegisteredDELEG} (NDC-4): the DRep a vote delegation names
+   * is registered, judged against {@code registeredInTx} (what this transaction's earlier
+   * certificates did) and then {@code registeredAtTip}. cardano-ledger {@code a8202cd7f3}, {@code
+   * Conway/Rules/Deleg.hs:223-229}:
+   *
+   * <pre>{@code
+   * DRepAlwaysAbstain -> pure ()
+   * DRepAlwaysNoConfidence -> pure ()
+   * DRepCredential targetDRep ->
+   *   unless (hardforkConwayBootstrapPhase (pp ^. ppProtocolVersionL)) $
+   *     targetDRep `Map.member` dReps ?! DelegateeDRepNotRegisteredDELEG targetDRep
+   * }</pre>
+   *
+   * (the relays' {@code cardano-ledger-conway-1.22.1.0}: {@code :223-229}, {@code
+   * hardforkConwayBootstrapPhase} at {@code Era.hs:175-176}; Dijkstra pin {@code d93c6546} reuses
+   * the Conway transition). The bootstrap phase is protocol major 9, where a vote delegation may
+   * name any DRep; from 10 on it must be registered.
+   */
+  private void requireDelegateeDRep(
+      Transaction tx,
+      Cert.Delegatee delegatee,
+      Map<Credential, Boolean> registeredInTx,
+      java.util.function.Predicate<Credential> registeredAtTip) {
+    if (protocolMajor == CONWAY_BOOTSTRAP_MAJOR) {
+      return;
+    }
+    Credential drep = CertStateSource.delegateeDRep(delegatee);
+    if (drep == null) {
+      return;
+    }
+    noteJudged(MonitoredRule.DELEG_DELEGATEE_DREP);
+    Boolean inTx = registeredInTx.get(drep);
+    if (!(inTx != null ? inTx : registeredAtTip.test(drep))) {
+      throw new ValidationException(
+          "vote delegation to "
+              + drep
+              + ", which is not a registered DRep (DelegateeDRepNotRegisteredDELEG) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.DelegateeDRepNotRegistered(wireCredential(drep)));
+    }
+  }
+
+  /**
+   * Block path, count-first ({@link MonitoredRule#DELEG_DELEGATEE_DREP}): {@link
+   * #requireDelegateeDRep} judged against the leg's {@link #certState}, which {@link
+   * #recordCertificateEffects} advances through the block. Unjudged without one.
+   */
+  private void requireDelegateeDRepsRegistered(Transaction tx) {
+    if (certState == null
+        || protocolMajor == CONWAY_BOOTSTRAP_MAJOR
+        || tx.certificates().certs().isEmpty()) {
+      return;
+    }
+    Map<Credential, Boolean> registeredInTx = new HashMap<>();
+    for (Cert c : tx.certificates().certs()) {
+      switch (c) {
+        case Cert.RegDRep r -> registeredInTx.put(r.drep(), true);
+        case Cert.UnRegDRep u -> registeredInTx.put(u.drep(), false);
+        case Cert.DelegStaking d ->
+            requireDelegateeDRep(tx, d.delegatee(), registeredInTx, certState::isDRepRegistered);
+        case Cert.RegDeleg r ->
+            requireDelegateeDRep(tx, r.delegatee(), registeredInTx, certState::isDRepRegistered);
+        default -> {
+          // No other certificate is judged against the registered DReps here.
+        }
+      }
+    }
+  }
+
+  /**
+   * Block path, count-first ({@link MonitoredRule#DELEG_DELEGATOR_REGISTERED}): DELEG Sum 3 {@code
+   * StakeKeyNotRegisteredDELEG} on a delegation certificate whose delegator has no account (the
+   * admission twin is the {@code DelegStaking} arm of {@link
+   * #requireStakeRegistrations(Transaction, RewardAccountView.AccountFacts)}), judged against the
+   * leg's {@link #certState}. Certificates apply in order, so a registration or deregistration
+   * earlier in the same transaction counts. Unjudged without a certificate state.
+   */
+  private void requireDelegatorsRegistered(Transaction tx) {
+    if (certState == null || tx.certificates().certs().isEmpty()) {
+      return;
+    }
+    Map<Credential, Boolean> registeredInTx = new HashMap<>();
+    for (Cert c : tx.certificates().certs()) {
+      switch (c) {
+        case Cert.RegStaking r -> registeredInTx.put(r.stake(), true);
+        case Cert.RegDeleg r -> registeredInTx.put(r.stake(), true);
+        case Cert.UnRegStaking u -> registeredInTx.put(u.stake(), false);
+        case Cert.DelegStaking d -> {
+          noteJudged(MonitoredRule.DELEG_DELEGATOR_REGISTERED);
+          Boolean inTx = registeredInTx.get(d.stake());
+          if (!(inTx != null ? inTx : certState.isStakeRegistered(d.stake()))) {
+            throw new ValidationException(
+                "delegation from "
+                    + d.stake()
+                    + ", which is not a registered stake credential (StakeKeyNotRegisteredDELEG)"
+                    + " in tx "
+                    + id(tx),
+                new ConwayApplyTxErr.StakeKeyNotRegistered(wireCredential(d.stake())));
+          }
+        }
+        default -> {
+          // No other certificate is judged against the registered accounts here.
+        }
+      }
+    }
+  }
+
+  /**
+   * DELEG Sum 6 {@code DelegateeStakePoolNotRegisteredDELEG} (NDC-4), at admission and in the forge
+   * re-check, on an armed validator ({@link #enforceRegistrationRules}). cardano-ledger {@code
+   * a8202cd7f3}, {@code Conway/Rules/Deleg.hs:218-222} ({@code targetPool `Map.member` pools}),
+   * applied at {@code :231-233} for {@code DelegStake} and {@code DelegStakeVote}, and called at
+   * {@code :283} ({@code ConwayDelegCert}) and {@code :299} ({@code ConwayRegDelegCert}); the
+   * relays' {@code cardano-ledger-conway-1.22.1.0} has the same lines. The pools are {@code
+   * psStakePools}, so a pool scheduled for retirement is still a valid target until POOLREAP.
+   *
+   * <p>Certificates apply in order: a pool an earlier {@code PoolRegister} of this transaction
+   * registered counts, and an earlier transaction of the pass is already folded into {@link
+   * #certState}. With no certificate state the rule cannot be evaluated: that fails closed where
+   * {@link #requireCertState} made missing parent state do so, and is inert otherwise.
+   */
+  private void requireDelegateePoolsRegistered(Transaction tx) {
+    if (!registrationRules || !readsDelegateePool(tx)) {
+      return;
+    }
+    judgeDelegateePools(tx, true);
+  }
+
+  /**
+   * Block path, count-first ({@link MonitoredRule#DELEG_DELEGATEE_POOL}); unjudged without state.
+   */
+  private void monitorDelegateePools(Transaction tx) {
+    if (readsDelegateePool(tx)) {
+      judgeDelegateePools(tx, false);
+    }
+  }
+
+  private static boolean readsDelegateePool(Transaction tx) {
+    List<Cert> certs = tx.certificates().certs();
+    for (int i = 0; i < certs.size(); i++) {
+      Cert cert = certs.get(i);
+      if ((cert instanceof Cert.DelegStaking d
+              && CertStateSource.delegateePool(d.delegatee()) != null)
+          || (cert instanceof Cert.RegDeleg r
+              && CertStateSource.delegateePool(r.delegatee()) != null)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The certificate state a pool-membership rule is judged against, or null when this call cannot
+   * judge it: no state on the block path ({@code admission} false), and no state at admission on a
+   * validator that does not require it. A validator that requires it refuses instead.
+   */
+  private CertState poolMembershipState(Transaction tx, boolean admission, String what) {
+    if (certState != null) {
+      return certState;
+    }
+    if (admission && certStateRequired) {
+      throw new ValidationException(
+          "certificate state unavailable: the " + what + " cannot be checked in tx " + id(tx));
+    }
+    return null;
+  }
+
+  private void judgeDelegateePools(Transaction tx, boolean admission) {
+    CertState state = poolMembershipState(tx, admission, "delegatee pool registration rule");
+    if (state == null) {
+      return;
+    }
+    java.util.Set<String> registeredInTx = new java.util.HashSet<>();
+    for (Cert c : tx.certificates().certs()) {
+      byte[] pool;
+      Credential delegator;
+      if (c instanceof Cert.PoolRegister p) {
+        registeredInTx.add(HEX.formatHex(p.poolId()));
+        continue;
+      } else if (c instanceof Cert.DelegStaking d) {
+        pool = CertStateSource.delegateePool(d.delegatee());
+        delegator = d.stake();
+      } else if (c instanceof Cert.RegDeleg r) {
+        pool = CertStateSource.delegateePool(r.delegatee());
+        delegator = r.stake();
+      } else {
+        continue;
+      }
+      if (pool == null) {
+        continue;
+      }
+      noteJudged(MonitoredRule.DELEG_DELEGATEE_POOL);
+      String poolHex = HEX.formatHex(pool);
+      if (!registeredInTx.contains(poolHex) && !state.isPoolRegistered(poolHex)) {
+        throw new ValidationException(
+            "delegation from "
+                + delegator
+                + " to pool "
+                + poolHex
+                + ", which is not a registered stake pool (DelegateeStakePoolNotRegisteredDELEG)"
+                + " in tx "
+                + id(tx),
+            new ConwayApplyTxErr.DelegateeStakePoolNotRegistered(pool));
+      }
+    }
+  }
+
+  /**
+   * POOL Sum 0 {@code StakePoolNotRegisteredOnKeyPOOL} (NDC-4), at admission and in the forge
+   * re-check, on an armed validator: a {@code PoolRetire} names a registered pool. cardano-ledger
+   * {@code a8202cd7f3}, {@code Shelley/Rules/Pool.hs:308} ({@code Map.member sppId psStakePools}),
+   * before the retirement-epoch bound at {@code :309-321}; the relays' {@code
+   * cardano-ledger-conway-1.22.1.0}: {@code :312}; Dijkstra pin {@code d93c6546}: {@code
+   * Dijkstra/Rules/Pool.hs:191}. A pool an earlier {@code PoolRegister} of this transaction
+   * registered counts; a second retirement of a retiring pool does too (it leaves {@code
+   * psStakePools} only at POOLREAP).
+   */
+  private void requirePoolRetirementsRegistered(Transaction tx) {
+    if (!registrationRules || !readsPoolRetirement(tx)) {
+      return;
+    }
+    judgePoolRetirements(tx, true);
+  }
+
+  /**
+   * Block path, count-first ({@link MonitoredRule#POOL_RETIRE_REGISTERED}); unjudged without state.
+   */
+  private void monitorPoolRetirements(Transaction tx) {
+    if (readsPoolRetirement(tx)) {
+      judgePoolRetirements(tx, false);
+    }
+  }
+
+  private static boolean readsPoolRetirement(Transaction tx) {
+    List<Cert> certs = tx.certificates().certs();
+    for (int i = 0; i < certs.size(); i++) {
+      if (certs.get(i) instanceof Cert.PoolRetire) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private void judgePoolRetirements(Transaction tx, boolean admission) {
+    CertState state = poolMembershipState(tx, admission, "pool retirement registration rule");
+    if (state == null) {
+      return;
+    }
+    java.util.Set<String> registeredInTx = new java.util.HashSet<>();
+    for (Cert c : tx.certificates().certs()) {
+      if (c instanceof Cert.PoolRegister p) {
+        registeredInTx.add(HEX.formatHex(p.poolId()));
+      } else if (c instanceof Cert.PoolRetire r) {
+        noteJudged(MonitoredRule.POOL_RETIRE_REGISTERED);
+        String poolHex = HEX.formatHex(r.poolId());
+        if (!registeredInTx.contains(poolHex) && !state.isPoolRegistered(poolHex)) {
+          throw new ValidationException(
+              "retirement of pool "
+                  + poolHex
+                  + ", which is not a registered stake pool (StakePoolNotRegisteredOnKeyPOOL) in"
+                  + " tx "
+                  + id(tx),
+              new ConwayApplyTxErr.PoolNotRegistered(r.poolId()));
         }
       }
     }

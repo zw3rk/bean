@@ -140,12 +140,11 @@ final class ParamPolicy {
         "min_stake_pool_cost",
         new Entry(
             "min_stake_pool_cost",
-            Kind.TOLERATED,
-            "bean has no minPoolCost (ProtocolParams has no field; the snapshot loader skips"
-                + " index 13), so the POOL rule StakePoolCostTooLowPOOL (Pool.hs:252-256 at"
-                + " a8202cd7f3, :256-260 at 1.22.1.0) does not exist. A pool registration below the"
-                + " preset's cost is accepted: the NDC-4 gap behind 00110 and 00111",
-            "NDC-4"));
+            Kind.APPLIED,
+            "carried into ProtocolParams.minPoolCost, the bound of the POOL rule"
+                + " StakePoolCostTooLowPOOL (Pool.hs:252-256 at a8202cd7f3, :256-260 at 1.22.1.0;"
+                + " NDC-4)",
+            null));
     t.put(
         "min_utxo_deposit_constant",
         new Entry(
@@ -306,20 +305,12 @@ final class ParamPolicy {
 
   /**
    * Whether an unapplied key changes this fixture's verdict, that is whether the rule bean lacks
-   * would fire for it. Only {@code min_stake_pool_cost} can: a pool registration whose cost is
-   * below the fixture's minimum. {@code certs} are the transaction's own certificates.
+   * would fire for it. No tolerated key names a missing transaction-level rule any more ({@code
+   * min_stake_pool_cost}, the last one, is applied since NDC-4), so no entry carries a gap and the
+   * answer is always no; an entry that does carry one has no rule here to ask.
    */
   static boolean affects(Entry e, LedgerFixture fx, List<Cert> certs) {
     if (e.gap() == null) {
-      return false;
-    }
-    if (e.key().equals("min_stake_pool_cost")) {
-      long min = fx.params().minStakePoolCost();
-      for (Cert c : certs) {
-        if (c instanceof Cert.PoolRegister p && p.cost() < min) {
-          return true;
-        }
-      }
       return false;
     }
     throw new IllegalStateException("no affect rule for " + e.key());

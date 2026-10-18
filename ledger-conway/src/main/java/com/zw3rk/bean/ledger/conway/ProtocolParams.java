@@ -23,10 +23,9 @@ import java.math.BigInteger;
  * array (order per cardano-ledger {@code EncCBOR (ConwayPParams Identity)}): the linear min-fee
  * coefficients (idx 0/1), the block-body size limit (idx 2), the max transaction size (idx 3), the
  * stake-key / pool deposits (idx 5/6), the pool-retirement horizon {@code eMax} (idx 7),
- * coins-per-UTxO-byte (idx 14), the execution-unit prices (idx 16, a {@code [priceMem,
- * priceSteps]} rational pair), the transaction execution-unit limit (idx 17), the block
- * execution-unit limit (idx 18), and the reference-script cost per byte (idx 30, the last Conway
- * field).
+ * coins-per-UTxO-byte (idx 14), the execution-unit prices (idx 16, a {@code [priceMem, priceSteps]}
+ * rational pair), the transaction execution-unit limit (idx 17), the block execution-unit limit
+ * (idx 18), and the reference-script cost per byte (idx 30, the last Conway field).
  *
  * <p>{@code priceMem}/{@code priceSteps} are the Plutus execution-unit prices (lovelace per memory
  * unit / per CPU step) as exact rationals — the cardanoscan {@code priceMem}/{@code priceSteps}
@@ -64,7 +63,73 @@ public record ProtocolParams(
     long drepDeposit,
     long eMax,
     long maxRefScriptSizePerTx,
-    long maxRefScriptSizePerBlock) {
+    long maxRefScriptSizePerBlock,
+    long minPoolCost) {
+
+  /**
+   * NDC-4 POOL: {@link #minPoolCost} when the served array carries none, a tool/test parameter set
+   * and every compat constructor. {@code 0} is "unset": {@code StakePoolCostTooLowPOOL} is then not
+   * judged, the same posture {@code keyDeposit}/{@code drepDeposit} take on a tool/test path (a
+   * zero minimum is also what a genuine {@code minPoolCost = 0} network would enforce, so the two
+   * agree).
+   */
+  public static final long MIN_POOL_COST_UNSET = 0L;
+
+  /**
+   * Compat overload: the pre-NDC-4 23-arg canonical signature (no {@code minPoolCost}). The field
+   * is {@link #MIN_POOL_COST_UNSET}: only a decoded pparams array (positional index 13, update key
+   * 16) carries the network's value.
+   */
+  public ProtocolParams(
+      long minFeeA,
+      long minFeeB,
+      long keyDeposit,
+      long poolDeposit,
+      long maxTxSize,
+      long coinsPerUtxoByte,
+      Ratio minFeeRefScriptCostPerByte,
+      long collateralPercentage,
+      long maxValSize,
+      long maxCollateralInputs,
+      long maxTxExUnitsMem,
+      long maxTxExUnitsSteps,
+      long govActionDeposit,
+      CostModels costModels,
+      Ratio priceMem,
+      Ratio priceSteps,
+      long maxBlockBodySize,
+      long maxBlockExUnitsMem,
+      long maxBlockExUnitsSteps,
+      long drepDeposit,
+      long eMax,
+      long maxRefScriptSizePerTx,
+      long maxRefScriptSizePerBlock) {
+    this(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps,
+        drepDeposit,
+        eMax,
+        maxRefScriptSizePerTx,
+        maxRefScriptSizePerBlock,
+        MIN_POOL_COST_UNSET);
+  }
 
   /**
    * {@link #maxRefScriptSizePerTx} when the served array does not carry the field — every Conway
@@ -109,11 +174,29 @@ public record ProtocolParams(
       long eMax,
       long maxRefScriptSizePerTx) {
     this(
-        minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte,
-        minFeeRefScriptCostPerByte, collateralPercentage, maxValSize, maxCollateralInputs,
-        maxTxExUnitsMem, maxTxExUnitsSteps, govActionDeposit, costModels, priceMem, priceSteps,
-        maxBlockBodySize, maxBlockExUnitsMem, maxBlockExUnitsSteps, drepDeposit, eMax,
-        maxRefScriptSizePerTx, MAX_REF_SCRIPT_SIZE_PER_BLOCK_UNSET);
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps,
+        drepDeposit,
+        eMax,
+        maxRefScriptSizePerTx,
+        MAX_REF_SCRIPT_SIZE_PER_BLOCK_UNSET);
   }
 
   /**
@@ -144,10 +227,27 @@ public record ProtocolParams(
       long drepDeposit,
       long eMax) {
     this(
-        minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte,
-        minFeeRefScriptCostPerByte, collateralPercentage, maxValSize, maxCollateralInputs,
-        maxTxExUnitsMem, maxTxExUnitsSteps, govActionDeposit, costModels, priceMem, priceSteps,
-        maxBlockBodySize, maxBlockExUnitsMem, maxBlockExUnitsSteps, drepDeposit, eMax,
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps,
+        drepDeposit,
+        eMax,
         MAX_REF_SCRIPT_SIZE_PER_TX_UNSET);
   }
 
@@ -177,18 +277,38 @@ public record ProtocolParams(
   }
 
   /**
-   * DIJKSTRA-PP31-FROMGENESIS: this parameter set with Dijkstra's two governed reference-script caps
-   * replaced ({@link #MAX_REF_SCRIPT_SIZE_PER_TX_UNSET} / {@link #MAX_REF_SCRIPT_SIZE_PER_BLOCK_UNSET}
-   * clear them). A from-genesis node has no served Dijkstra array to decode them from; it takes them
-   * from {@code dijkstra-genesis.json} and the enacted updates (update keys 34 and 35).
+   * DIJKSTRA-PP31-FROMGENESIS: this parameter set with Dijkstra's two governed reference-script
+   * caps replaced ({@link #MAX_REF_SCRIPT_SIZE_PER_TX_UNSET} / {@link
+   * #MAX_REF_SCRIPT_SIZE_PER_BLOCK_UNSET} clear them). A from-genesis node has no served Dijkstra
+   * array to decode them from; it takes them from {@code dijkstra-genesis.json} and the enacted
+   * updates (update keys 34 and 35).
    */
   public ProtocolParams withRefScriptCaps(long perTx, long perBlock) {
     return new ProtocolParams(
-        minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte,
-        minFeeRefScriptCostPerByte, collateralPercentage, maxValSize, maxCollateralInputs,
-        maxTxExUnitsMem, maxTxExUnitsSteps, govActionDeposit, costModels, priceMem, priceSteps,
-        maxBlockBodySize, maxBlockExUnitsMem, maxBlockExUnitsSteps, drepDeposit, eMax, perTx,
-        perBlock);
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps,
+        drepDeposit,
+        eMax,
+        perTx,
+        perBlock,
+        minPoolCost);
   }
 
   /**
@@ -218,10 +338,27 @@ public record ProtocolParams(
       long maxBlockExUnitsSteps,
       long drepDeposit) {
     this(
-        minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte,
-        minFeeRefScriptCostPerByte, collateralPercentage, maxValSize, maxCollateralInputs,
-        maxTxExUnitsMem, maxTxExUnitsSteps, govActionDeposit, costModels, priceMem, priceSteps,
-        maxBlockBodySize, maxBlockExUnitsMem, maxBlockExUnitsSteps, drepDeposit, 0L);
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps,
+        drepDeposit,
+        0L);
   }
 
   /**
@@ -252,10 +389,26 @@ public record ProtocolParams(
       long maxBlockExUnitsMem,
       long maxBlockExUnitsSteps) {
     this(
-        minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte,
-        minFeeRefScriptCostPerByte, collateralPercentage, maxValSize, maxCollateralInputs,
-        maxTxExUnitsMem, maxTxExUnitsSteps, govActionDeposit, costModels, priceMem, priceSteps,
-        maxBlockBodySize, maxBlockExUnitsMem, maxBlockExUnitsSteps, 0L);
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps,
+        0L);
   }
 
   /** The min-UTxO constant overhead (20 words × 8 bytes), per babbageMinUTxOValue. */

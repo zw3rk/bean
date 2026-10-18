@@ -2577,6 +2577,11 @@ public final class Mempool {
       needsCertState =
           hasPoolRegistration(replay)
               || hasPoolRegistration(candidates)
+              // NDC-4 DELEG/POOL: a delegation to a pool and a pool retirement are judged against
+              // the registered pools. The replayed set needs no lookup of its own: a pool it
+              // registers is already covered by hasPoolRegistration(replay), and the other
+              // certificates leave the pool set unchanged.
+              || readsPoolRegistrations(candidates)
               || hasGovernanceProposals(replay)
               || hasGovernanceProposals(candidates);
     }
@@ -2668,6 +2673,21 @@ public final class Mempool {
     for (Tx tx : txs) {
       for (TxLevelProjection.TxLevel level : tx.levels()) {
         if (level.conway().certificates().poolRegistration()) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * NDC-4: whether any level of {@code txs} reads the registered pools ({@code DELEG}/{@code
+   * POOL}).
+   */
+  private static boolean readsPoolRegistrations(Collection<Tx> txs) {
+    for (Tx tx : txs) {
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        if (LedgerValidator.readsPoolRegistrations(level.conway())) {
           return true;
         }
       }
@@ -6719,6 +6739,9 @@ public final class Mempool {
               || !levelTx.withdrawalEntries().isEmpty()
               || !levelTx.directDeposits().isEmpty()
               || levelTx.certificates().poolRegistration()
+              // NDC-4: the pool-membership rules read the cert-state view, which only a stateful
+              // pass wires.
+              || LedgerValidator.readsPoolRegistrations(levelTx)
               || !levelTx.governance().isEmpty();
       registrations =
           registrations
@@ -7239,7 +7262,8 @@ public final class Mempool {
         || !t.governanceProposals().isEmpty()
         || !t.governance().isEmpty()
         || LedgerValidator.readsDRepRegistrations(t)
-        || LedgerValidator.readsStakeRegistrations(t);
+        || LedgerValidator.readsStakeRegistrations(t)
+        || LedgerValidator.readsPoolRegistrations(t);
   }
 
   private static void bump(java.util.TreeMap<Long, Integer> buckets, long key) {

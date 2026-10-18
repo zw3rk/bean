@@ -100,7 +100,6 @@ final class ParamPolicyTest {
             + "\"pp_economic_group\":R,\"pp_technical_group\":R,\"pp_governance_group\":R,"
             + "\"treasury_withdrawal\":R}";
     Map<String, String> m = new LinkedHashMap<>();
-    m.put("min_stake_pool_cost", "1");
     m.put("max_block_header_size", "1");
     m.put("stake_pool_pledge_influence", ratio);
     m.put("desired_number_of_stake_pools", "1");
@@ -130,17 +129,32 @@ final class ParamPolicyTest {
     }
   }
 
+  /**
+   * NDC-4: {@code min_stake_pool_cost} is applied (ProtocolParams.minPoolCost), so no parameter
+   * names a missing transaction-level rule any more.
+   */
   @Test
-  void onlyTheMissingPoolCostRuleNamesAnNdcGap() {
+  void theMinimumPoolCostIsAppliedAndNoEntryNamesAnNdcGap() {
+    Entry cost = ParamPolicy.TABLE.get("min_stake_pool_cost");
+    assertEquals(Kind.APPLIED, cost.kind());
+    assertTrue(cost.reason().contains("StakePoolCostTooLowPOOL"));
     for (Entry e : ParamPolicy.TABLE.values()) {
-      if (e.key().equals("min_stake_pool_cost")) {
-        assertEquals(Kind.TOLERATED, e.kind());
-        assertEquals("NDC-4", e.gap());
-        assertTrue(e.reason().contains("StakePoolCostTooLowPOOL"));
-      } else {
-        assertNull(e.gap(), e.key());
-      }
+      assertNull(e.gap(), e.key());
     }
+  }
+
+  /** The preset's 340,000,000 reaches ProtocolParams, and an override of it is applied. */
+  @Test
+  void theBuiltProtocolParamsCarryTheFixturesMinimumPoolCost() {
+    assertEquals(340_000_000L, FixtureStateBuilder.build(ref(null)).pparams().minPoolCost());
+    assertEquals(
+        1L, FixtureStateBuilder.build(ref("{\"min_stake_pool_cost\":1}")).pparams().minPoolCost());
+    assertEquals(
+        List.of(),
+        ParamPolicy.requireSupported(ref("{\"min_stake_pool_cost\":1}")).stream()
+            .filter(e -> e.key().equals("min_stake_pool_cost"))
+            .toList(),
+        "an applied key is not reported as unapplied");
   }
 
   // ---- positive: the preset's unapplied values are tolerated and reported --------------------
@@ -244,10 +258,11 @@ final class ParamPolicyTest {
   }
 
   @Test
-  void theRefusalNamesTheNdcGapWhereThereIsOne() {
+  void theRefusalNamesTheFixtureAndTheKey() {
     UnsupportedFixture e =
         refused(
-            () -> ParamPolicy.requireSupported(ref("{\"min_stake_pool_cost\":1}")), "NDC-4 gap");
+            () -> ParamPolicy.requireSupported(ref("{\"max_block_header_size\":1}")),
+            "max_block_header_size");
     assertTrue(e.getMessage().contains("fixture 00001"), e.getMessage());
   }
 
@@ -296,10 +311,7 @@ final class ParamPolicyTest {
   void aRefusedFixtureIsRunAsUnsupportedAndNeverCountsAsAPass() {
     // The synthetic fixture expects Pass; a refused one must still not pass.
     for (LedgerFixture fx :
-        List.of(
-            ref("{\"min_stake_pool_cost\":1}"),
-            inline(withConstant("5")),
-            ref("{\"governance_action_lifetime\":1}"))) {
+        List.of(inline(withConstant("5")), ref("{\"governance_action_lifetime\":1}"))) {
       FixtureRunner.Observed o = FixtureRunner.run(fx);
       assertEquals(FixtureRunner.Outcome.UNSUPPORTED, o.outcome());
       PredicateMapping.Named named = PredicateMapping.name(o, PredicateMapping.Facts.NONE);
@@ -310,23 +322,11 @@ final class ParamPolicyTest {
     assertFalse(FixtureRunner.run(ref(null)).outcome() == FixtureRunner.Outcome.UNSUPPORTED);
   }
 
-  // ---- which fixtures the missing pool-cost rule affects -------------------------------------
+  // ---- no tolerated key is a missing rule any more -------------------------------------------
 
   private static Cert.PoolRegister pool(long cost) {
     return new Cert.PoolRegister(
         new byte[28], new byte[32], null, 0L, cost, 0.0, new byte[29], List.of(), List.of());
-  }
-
-  @Test
-  void aPoolRegistrationBelowThePresetsCostIsAffectedByTheMissingRule() {
-    LedgerFixture fx = ref(null); // min_stake_pool_cost 340,000,000
-    Entry e = ParamPolicy.TABLE.get("min_stake_pool_cost");
-    assertTrue(ParamPolicy.affects(e, fx, List.of(pool(1))));
-    assertTrue(ParamPolicy.affects(e, fx, List.of(pool(339_999_999))));
-    assertFalse(ParamPolicy.affects(e, fx, List.of(pool(340_000_000))));
-    assertFalse(ParamPolicy.affects(e, fx, List.of(pool(500_000_000))));
-    assertFalse(ParamPolicy.affects(e, fx, List.of()));
-    assertFalse(ParamPolicy.affects(e, fx, List.of(new Cert.PoolRetire(new byte[28], 3))));
   }
 
   @Test

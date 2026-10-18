@@ -35,8 +35,8 @@ public interface CertStateSource {
   CertState snapshot(Collection<Credential> credentials, Collection<String> poolIds);
 
   /**
-   * Credentials whose parent state can affect these transactions: stake credentials (membership
-   * and deposit) and, since L-REFUND-DREPSEED, DRep credentials (the recorded deposit a {@code
+   * Credentials whose parent state can affect these transactions: stake credentials (membership and
+   * deposit) and, since L-REFUND-DREPSEED, DRep credentials (the recorded deposit a {@code
    * unreg_drep_cert} must refund exactly). One collection serves both: a projection resolves each
    * requested credential against the stake and the DRep records independently.
    */
@@ -46,7 +46,17 @@ public interface CertStateSource {
       for (Cert cert : tx.certificates().certs()) {
         switch (cert) {
           case Cert.RegStaking registration -> credentials.add(registration.stake());
-          case Cert.RegDeleg registration -> credentials.add(registration.stake());
+          case Cert.RegDeleg registration -> {
+            credentials.add(registration.stake());
+            addDelegateeDRep(credentials, registration.delegatee());
+          }
+          // NDC-4 DELEG: a delegation is judged against its delegator's registration and its
+          // delegatee DRep's, so both are requested; a credential nobody asked about reads as
+          // unregistered.
+          case Cert.DelegStaking delegation -> {
+            credentials.add(delegation.stake());
+            addDelegateeDRep(credentials, delegation.delegatee());
+          }
           case Cert.UnRegStaking deregistration -> credentials.add(deregistration.stake());
           case Cert.RegDRep registration -> credentials.add(registration.drep());
           case Cert.UnRegDRep deregistration -> credentials.add(deregistration.drep());
@@ -65,17 +75,65 @@ public interface CertStateSource {
     return credentials;
   }
 
-  /** Pool ids whose parent membership can affect deposit accounting in these transactions. */
+  /**
+   * Pool ids whose parent membership can affect these transactions: the pools they register
+   * (deposit accounting), the pool a stake delegation names and the pool a retirement names (NDC-4:
+   * {@code DelegateeStakePoolNotRegisteredDELEG}, {@code StakePoolNotRegisteredOnKeyPOOL}).
+   */
   static Set<String> poolIdsFor(Collection<Transaction> transactions) {
     Set<String> poolIds = new LinkedHashSet<>();
+    java.util.HexFormat hex = java.util.HexFormat.of();
     for (Transaction tx : transactions) {
       for (Cert cert : tx.certificates().certs()) {
-        if (cert instanceof Cert.PoolRegister registration) {
-          poolIds.add(java.util.HexFormat.of().formatHex(registration.poolId()));
+        switch (cert) {
+          case Cert.PoolRegister registration -> poolIds.add(hex.formatHex(registration.poolId()));
+          case Cert.PoolRetire retirement -> poolIds.add(hex.formatHex(retirement.poolId()));
+          case Cert.DelegStaking delegation -> addDelegateePool(poolIds, delegation.delegatee());
+          case Cert.RegDeleg registration -> addDelegateePool(poolIds, registration.delegatee());
+          default -> {
+            // No other certificate names a pool whose membership is judged.
+          }
         }
       }
     }
     return poolIds;
+  }
+
+  /** The pool (28-byte key hash) a delegation targets, or null for a vote-only delegation. */
+  static byte[] delegateePool(Cert.Delegatee delegatee) {
+    return switch (delegatee) {
+      case Cert.Delegatee.Stake stake -> stake.poolId();
+      case Cert.Delegatee.StakeVote stakeVote -> stakeVote.poolId();
+      case Cert.Delegatee.Vote ignored -> null;
+    };
+  }
+
+  /**
+   * The registered-DRep credential a delegation targets, or null when it targets none: a stake-only
+   * delegation, {@code DRepAlwaysAbstain} and {@code DRepAlwaysNoConfidence} name no registration.
+   */
+  static Credential delegateeDRep(Cert.Delegatee delegatee) {
+    Cert.DRep drep =
+        switch (delegatee) {
+          case Cert.Delegatee.Stake ignored -> null;
+          case Cert.Delegatee.Vote vote -> vote.drep();
+          case Cert.Delegatee.StakeVote stakeVote -> stakeVote.drep();
+        };
+    return drep instanceof Cert.DRep.Cred cred ? cred.credential() : null;
+  }
+
+  private static void addDelegateeDRep(Set<Credential> into, Cert.Delegatee delegatee) {
+    Credential drep = delegateeDRep(delegatee);
+    if (drep != null) {
+      into.add(drep);
+    }
+  }
+
+  private static void addDelegateePool(Set<String> into, Cert.Delegatee delegatee) {
+    byte[] pool = delegateePool(delegatee);
+    if (pool != null) {
+      into.add(java.util.HexFormat.of().formatHex(pool));
+    }
   }
 
   /** Adapt a fixed immutable state, primarily for tests and already-forked candidate state. */

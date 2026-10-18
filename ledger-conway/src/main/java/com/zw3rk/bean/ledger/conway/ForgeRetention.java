@@ -290,7 +290,8 @@ final class ForgeRetention {
               levelTx.certificates().poolRegistration()
                   || !levelTx.governanceProposals().isEmpty()
                   || !levelTx.governance().votes().isEmpty()
-                  || LedgerValidator.readsDRepRegistrations(levelTx);
+                  || LedgerValidator.readsDRepRegistrations(levelTx)
+                  || LedgerValidator.readsPoolRegistrations(levelTx);
           if (needsParentState && parentStateValidator == null) {
             LOG.log(
                 System.Logger.Level.WARNING,

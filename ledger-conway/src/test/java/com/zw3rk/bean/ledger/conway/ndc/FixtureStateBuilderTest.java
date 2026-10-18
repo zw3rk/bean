@@ -175,7 +175,6 @@ final class FixtureStateBuilderTest {
 
   @Test
   void overridingAKeyBeanDoesNotReadIsRefused() {
-    unsupported(ref(0, "{\"min_stake_pool_cost\":1}"), "min_stake_pool_cost");
     unsupported(ref(0, "{\"governance_action_lifetime\":1}"), "governance_action_lifetime");
     unsupported(
         ref(0, "{\"constitutional_committee_min_size\":1}"), "constitutional_committee_min_size");

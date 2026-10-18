@@ -189,7 +189,9 @@ public final class FixtureStateBuilder {
         p.maxExecutionUnitsPerBlock().steps(),
         p.delegateRepresentativeDeposit(),
         p.stakePoolRetirementEpochBound(),
-        ProtocolParams.MAX_REF_SCRIPT_SIZE_PER_TX_UNSET);
+        ProtocolParams.MAX_REF_SCRIPT_SIZE_PER_TX_UNSET,
+        ProtocolParams.MAX_REF_SCRIPT_SIZE_PER_BLOCK_UNSET,
+        p.minStakePoolCost()); // NDC-4 POOL
   }
 
   private static Ratio ratio(LedgerFixture.Ratio r) {
