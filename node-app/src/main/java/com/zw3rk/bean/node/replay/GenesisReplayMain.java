@@ -452,6 +452,8 @@ public final class GenesisReplayMain {
       }
     }
     final StreamedChunkWindow stream = opened;
+    // Default-off measurement hook (-Dcardano.bean.replay.heapProbe=N): see HeapProbe.
+    final HeapProbe heapProbe = HeapProbe.fromSystemProperties();
     // The clock starts after the stream is open: opening certifies the digest list (a minute of
     // certificate-chain verification) and must not be counted in the replay's tx/s.
     long start = System.nanoTime();
@@ -536,6 +538,9 @@ public final class GenesisReplayMain {
         }
         if (progressEvery > 0 && chunk % progressEvery == 0 && chunk > 0) {
           printProgress(replay, chunk, start);
+        }
+        if (heapProbe != null && chunk > 0 && heapProbe.due(chunk)) {
+          heapProbe.sample(chunk, replay, phase2Soak, start);
         }
       }
     } finally {

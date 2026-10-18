@@ -316,6 +316,11 @@ public final class Phase2GenesisSoak {
    */
   private final Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
 
+  /** The size of the carried full-output UTxO (measurement hook; call on the fold thread). */
+  int carriedUtxoSize() {
+    return utxo.size();
+  }
+
   // ── running tally ────────────────────────────────────────────────────────
   // The block counters are incremented only on the fold thread (ordered, never by a worker), so a
   // plain long is correct. The remaining tallies may be incremented by worker threads in parallel

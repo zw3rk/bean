@@ -515,7 +515,13 @@ tasks.register<JavaExec>("genesisReplay") {
     // the property on the daemon, not on this JavaExec child — so the concurrent-evaluation toggle
     // (ADR-0029, cardano.bean.phase2.parallel=N) and the forensic-capture dir
     // (cardano.bean.phase2.capture=<dir>) must be propagated explicitly, like libsodium above.
-    listOf("cardano.bean.phase2.parallel", "cardano.bean.phase2.capture").forEach { p ->
+    listOf(
+        "cardano.bean.phase2.parallel",
+        "cardano.bean.phase2.capture",
+        // Default-off heap measurement (HeapProbe): sample every N chunks into a directory.
+        "cardano.bean.replay.heapProbe",
+        "cardano.bean.replay.heapProbeDir",
+    ).forEach { p ->
         System.getProperty(p)?.let { systemProperty(p, it) }
     }
     if (project.hasProperty("genesisArgs")) {
