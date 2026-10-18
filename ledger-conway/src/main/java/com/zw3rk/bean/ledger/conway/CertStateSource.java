@@ -70,7 +70,19 @@ public interface CertStateSource {
         if (credential != null) {
           credentials.add(credential);
         }
+        // NDC-4: TreasuryWithdrawalReturnAccountsDoNotExist asks whether each withdrawal target
+        // is registered, so the snapshot must be asked about them.
+        if (proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals withdrawals) {
+          for (byte[] target : withdrawals.rewardAccounts()) {
+            Credential targetCredential = Addresses.rewardAccountCredential(target);
+            if (targetCredential != null) {
+              credentials.add(targetCredential);
+            }
+          }
+        }
       }
+      // NDC-4: VotersDoNotExist asks whether each voting DRep is registered.
+      LedgerValidator.collectDRepVoters(tx, credentials);
     }
     return credentials;
   }
@@ -78,7 +90,8 @@ public interface CertStateSource {
   /**
    * Pool ids whose parent membership can affect these transactions: the pools they register
    * (deposit accounting), the pool a stake delegation names and the pool a retirement names (NDC-4:
-   * {@code DelegateeStakePoolNotRegisteredDELEG}, {@code StakePoolNotRegisteredOnKeyPOOL}).
+   * {@code DelegateeStakePoolNotRegisteredDELEG}, {@code StakePoolNotRegisteredOnKeyPOOL}), and the
+   * existence of a pool that votes ({@code VotersDoNotExist}).
    */
   static Set<String> poolIdsFor(Collection<Transaction> transactions) {
     Set<String> poolIds = new LinkedHashSet<>();
@@ -92,6 +105,14 @@ public interface CertStateSource {
           case Cert.RegDeleg registration -> addDelegateePool(poolIds, registration.delegatee());
           default -> {
             // No other certificate names a pool whose membership is judged.
+          }
+        }
+      }
+      // NDC-4: VotersDoNotExist asks whether each voting stake pool is registered.
+      if (!tx.governance().votes().isEmpty()) {
+        for (Governance.Voter voter : tx.governance().votes().keySet()) {
+          if (voter.role() == Governance.Role.POOL_KEY) {
+            poolIds.add(java.util.HexFormat.of().formatHex(voter.hash()));
           }
         }
       }

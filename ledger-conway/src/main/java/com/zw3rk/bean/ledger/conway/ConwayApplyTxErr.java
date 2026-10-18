@@ -111,6 +111,7 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.ProposalCantFollow,
         ConwayApplyTxErr.InvalidGuardrailsScriptHash,
         ConwayApplyTxErr.MalformedReferenceScripts,
+        ConwayApplyTxErr.TreasuryWithdrawalReturnAccountsDoNotExist,
         ConwayApplyTxErr.UnelectedCommitteeVoters {
 
   /**
@@ -735,6 +736,19 @@ public sealed interface ConwayApplyTxErr
    * type; the decoder matches the tag without reading the (complex) {@code GovAction}.
    */
   record ZeroTreasuryWithdrawals() implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ConwayGovPredFailure.TreasuryWithdrawalReturnAccountsDoNotExist} (GOV Sum 17) — a
+   * treasury-withdrawal proposal pays accounts that are not registered after CERTS. A {@code
+   * NonEmpty AccountAddress}, in the order of upstream's {@code Map.keys}; wire {@code [17,
+   * [account...]]} (cardano-ledger {@code a8202cd7f3} {@code Rules/Gov.hs:215, 254, 296}).
+   */
+  record TreasuryWithdrawalReturnAccountsDoNotExist(List<byte[]> rewardAccounts)
+      implements ConwayApplyTxErr {
+    public TreasuryWithdrawalReturnAccountsDoNotExist {
+      rewardAccounts = copyHashes(rewardAccounts);
+    }
+  }
 
   /**
    * {@code ConwayGovPredFailure.DisallowedProposalDuringBootstrap} (GOV Sum 12) — a non-allowed

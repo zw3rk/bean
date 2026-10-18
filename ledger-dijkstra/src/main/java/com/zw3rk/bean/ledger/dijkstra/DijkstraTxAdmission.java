@@ -386,6 +386,8 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
       validator.setDRepDelegatorIndex(ctx.drepDelegatorIndex());
       validator.pinDRepRegistrations(ctx.drepRegistrations());
       validator.setHardForkBase(ctx.hardForkBase());
+      validator.setEnactedGovView(ctx.enactedGovView());
+      validator.setAdmissionSlot(slot);
       if (ctx.enforceRegistrationRules()) {
         validator.enforceRegistrationRules();
       }

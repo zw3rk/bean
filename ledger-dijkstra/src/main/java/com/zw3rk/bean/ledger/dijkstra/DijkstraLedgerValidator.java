@@ -214,6 +214,8 @@ public final class DijkstraLedgerValidator {
   private LedgerValidator.DRepDelegatorIndex drepDelegatorIndex;
   private CertState.DRepRegistrations pinnedDRepRegistrations;
   private LedgerValidator.HardForkBase hardForkBase;
+  private LedgerValidator.EnactedGovView enactedGovView;
+  private long admissionSlot = -1L;
   private boolean enforceRegistrationRules;
 
   /** NDC-2: see {@link #setBlockPath}. */
@@ -367,6 +369,22 @@ public final class DijkstraLedgerValidator {
     this.hardForkBase = hardForkBase;
   }
 
+  /**
+   * NDC-3/NDC-4: the enacted roots and guardrails the GOV prev-action and guardrails rules judge
+   * against (see {@link LedgerValidator.EnactedGovView}); null leaves them judging less.
+   */
+  public void setEnactedGovView(LedgerValidator.EnactedGovView enactedGovView) {
+    this.enactedGovView = enactedGovView;
+  }
+
+  /**
+   * NDC-3: the slot an admission-path GOV rule is judged at ({@code VotingOnExpiredGovAction} needs
+   * its epoch). Negative leaves it unknown, and the rule unjudged.
+   */
+  public void setAdmissionSlot(long admissionSlot) {
+    this.admissionSlot = admissionSlot;
+  }
+
   public void enforceRegistrationRules() {
     this.enforceRegistrationRules = true;
   }
@@ -487,6 +505,11 @@ public final class DijkstraLedgerValidator {
     validator.setDRepDelegatorIndex(drepDelegatorIndex);
     validator.pinDRepRegistrations(state.dreps());
     validator.setHardForkBase(hardForkBase);
+    validator.setEnactedGovView(enactedGovView);
+    if (admissionSlot >= 0) {
+      long slot = admissionSlot;
+      validator.setAdmissionSlotSource(() -> slot);
+    }
     if (enforceRegistrationRules) {
       validator.enforceRegistrationRules();
     }

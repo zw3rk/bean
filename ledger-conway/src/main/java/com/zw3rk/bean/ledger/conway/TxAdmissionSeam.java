@@ -130,10 +130,11 @@ public interface TxAdmissionSeam {
       CertState.DRepRegistrations drepRegistrations,
       LedgerValidator.HardForkBase hardForkBase,
       boolean enforceRegistrationRules,
-      boolean scriptIntegrityEnforce) {
+      boolean scriptIntegrityEnforce,
+      LedgerValidator.EnactedGovView enactedGovView) {
 
     public static final Phase1Context EMPTY =
-        new Phase1Context(null, null, null, null, null, null, false, false);
+        new Phase1Context(null, null, null, null, null, null, false, false, null);
   }
 
   /** Validate phase-1 ledger rules for a claimed transaction against {@code working}. */

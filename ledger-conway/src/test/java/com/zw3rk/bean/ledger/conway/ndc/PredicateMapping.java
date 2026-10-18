@@ -122,7 +122,10 @@ final class PredicateMapping {
           Map.entry("InvalidGuardrailsScriptHash", "InvalidGuardrailsScriptHash"),
           // NDC-2: UTXOW Sum 17 (see MalformedScripts above for Sum 16)
           Map.entry("MalformedReferenceScripts", "MalformedReferenceScripts"),
-          Map.entry("UnelectedCommitteeVoters", "UnelectedCommitteeVoters"));
+          Map.entry("UnelectedCommitteeVoters", "UnelectedCommitteeVoters"),
+          Map.entry(
+              "TreasuryWithdrawalReturnAccountsDoNotExist",
+              "TreasuryWithdrawalReturnAccountsDoNotExist"));
 
   /**
    * Structured variants with no vocabulary name. They are reported as {@code bean:<Variant>} and

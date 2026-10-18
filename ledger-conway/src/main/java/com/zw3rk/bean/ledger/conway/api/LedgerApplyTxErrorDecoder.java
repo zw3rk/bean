@@ -511,6 +511,22 @@ public final class LedgerApplyTxErrorDecoder {
 
   public record ZeroTreasuryWithdrawals() implements Failure {}
 
+  /**
+   * GOV Sum 17: the treasury-withdrawal accounts that are not registered after CERTS, in upstream's
+   * {@code Map.keys} order.
+   */
+  public record TreasuryWithdrawalReturnAccountsDoNotExist(List<byte[]> rewardAccounts)
+      implements Failure {
+    public TreasuryWithdrawalReturnAccountsDoNotExist {
+      rewardAccounts = copyBytes(rewardAccounts);
+    }
+
+    @Override
+    public List<byte[]> rewardAccounts() {
+      return copyBytes(rewardAccounts);
+    }
+  }
+
   public record DisallowedProposalDuringBootstrap() implements Failure {}
 
   public record TreasuryValueMismatch(long computed, long provided) implements Failure {}
@@ -869,6 +885,8 @@ public final class LedgerApplyTxErrorDecoder {
       case ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch f ->
           new TreasuryWithdrawalNetworkMismatch(f.rewardAccounts(), f.expectedNetwork());
       case ConwayApplyTxErr.ZeroTreasuryWithdrawals ignored -> new ZeroTreasuryWithdrawals();
+      case ConwayApplyTxErr.TreasuryWithdrawalReturnAccountsDoNotExist f ->
+          new TreasuryWithdrawalReturnAccountsDoNotExist(f.rewardAccounts());
       case ConwayApplyTxErr.DisallowedProposalDuringBootstrap ignored ->
           new DisallowedProposalDuringBootstrap();
       case ConwayApplyTxErr.TreasuryValueMismatch f ->

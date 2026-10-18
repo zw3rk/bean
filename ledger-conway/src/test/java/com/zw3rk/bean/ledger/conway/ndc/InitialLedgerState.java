@@ -22,7 +22,9 @@ import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DRepActivity;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.GovStateChecks;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
@@ -76,6 +78,7 @@ final class InitialLedgerState {
   private final LedgerValidator.TreasuryView treasury;
   private final GovState govState;
   private final LedgerValidator.HardForkBase hardForkBase;
+  private final LedgerValidator.EnactedGovView enactedGovView;
   private final List<String> unwired;
 
   private InitialLedgerState(
@@ -87,6 +90,7 @@ final class InitialLedgerState {
       LedgerValidator.TreasuryView treasury,
       GovState govState,
       LedgerValidator.HardForkBase hardForkBase,
+      LedgerValidator.EnactedGovView enactedGovView,
       List<String> unwired) {
     this.utxo = utxo;
     this.certState = certState;
@@ -96,6 +100,7 @@ final class InitialLedgerState {
     this.treasury = treasury;
     this.govState = govState;
     this.hardForkBase = hardForkBase;
+    this.enactedGovView = enactedGovView;
     this.unwired = unwired;
   }
 
@@ -158,7 +163,7 @@ final class InitialLedgerState {
     long treasury = st.treasury();
     LedgerValidator.TreasuryView treasuryView = epoch -> OptionalLong.of(treasury);
 
-    GovState gov = govState(fx, epochOfSlot);
+    GovState gov = govState(fx, epochOfSlot, drepActivity(st));
 
     Optional<Governance.GovActionId> hardForkRoot =
         Optional.ofNullable(st.roots().get("hard_fork"))
@@ -169,6 +174,17 @@ final class InitialLedgerState {
                 fx.params().version().major(), fx.params().version().minor()),
             hardForkRoot,
             false);
+
+    // The fixture states every root it enacted; one it does not state is genesis. The guardrails
+    // script is likewise stated or the constitution has none: both are the fixture's truth.
+    LedgerValidator.EnactedGovView enacted =
+        new LedgerValidator.EnactedGovView(
+            new GovStateChecks.PrevRoots(
+                root(st, "protocol_parameters"),
+                hardForkRoot,
+                root(st, "constitutional_committee"),
+                root(st, "constitution")),
+            Optional.ofNullable(st.guardrail()));
 
     return new InitialLedgerState(
         utxo,
@@ -189,6 +205,7 @@ final class InitialLedgerState {
         treasuryView,
         gov,
         base,
+        enacted,
         unwired(st));
   }
 
@@ -222,25 +239,33 @@ final class InitialLedgerState {
     return ConstitutionalCommitteeState.of(authorizations, members);
   }
 
+  private static Optional<Governance.GovActionId> root(
+      LedgerFixture.InitialState st, String purpose) {
+    return Optional.ofNullable(st.roots().get(purpose))
+        .map(r -> new Governance.GovActionId(r.txId(), r.index()));
+  }
+
+  /**
+   * The DRep expiries and the dormant-epoch counter of the fixture, as the one value the ledger
+   * keeps them in. Untracked when the fixture states neither: bean is then told nothing, and says
+   * so.
+   */
+  private static DRepActivity drepActivity(LedgerFixture.InitialState st) {
+    if (st.dreps().isEmpty() && st.dormantEpochs().isEmpty()) {
+      return DRepActivity.UNTRACKED;
+    }
+    Map<Credential, Long> expiry = new LinkedHashMap<>();
+    for (LedgerFixture.DRep d : st.dreps()) {
+      expiry.put(credential(d.credentialCbor()), d.validUntil());
+    }
+    return DRepActivity.of(expiry, st.dormantEpochs().orElse(0L));
+  }
+
   /** The fixture parts bean has no seam for (design section 5); recorded, never approximated. */
   private static List<String> unwired(LedgerFixture.InitialState st) {
     List<String> out = new ArrayList<>();
-    if (st.guardrail() != null) {
-      out.add("guardrail_script");
-    }
-    for (String k : st.roots().keySet()) {
-      if (!k.equals("hard_fork")) {
-        out.add("proposals_roots." + k);
-      }
-    }
-    if (st.dormantEpochs().isPresent()) {
-      out.add("governance_activity.dormant_epochs");
-    }
     if (st.reserves() > 0) {
       out.add("pots.reserves");
-    }
-    if (!st.dreps().isEmpty()) {
-      out.add("dreps.valid_until");
     }
     return List.copyOf(out);
   }
@@ -278,6 +303,11 @@ final class InitialLedgerState {
 
   LedgerValidator.HardForkBase hardForkBase() {
     return hardForkBase;
+  }
+
+  /** The enacted roots and the constitution's guardrails script the fixture states. */
+  LedgerValidator.EnactedGovView enactedGovView() {
+    return enactedGovView;
   }
 
   /** The seeded-state parts that were carried by the fixture but not wired into bean. */
@@ -320,7 +350,8 @@ final class InitialLedgerState {
    * to bean's rules, so each is the minimal action of its kind, as the reference harness seeds it:
    * an empty parent, an empty parameter update, a zero reward account.
    */
-  private static GovState govState(LedgerFixture fx, LongUnaryOperator epochOfSlot) {
+  private static GovState govState(
+      LedgerFixture fx, LongUnaryOperator epochOfSlot, DRepActivity drepActivity) {
     LedgerFixture.InitialState st = fx.initialState();
     long deposit = fx.params().governanceActionDeposit();
     long epoch = epochOfSlot.applyAsLong(fx.point().slot());
@@ -358,7 +389,7 @@ final class InitialLedgerState {
                   new Governance.UnitInterval(BigInteger.ONE, BigInteger.TWO))));
       meta.put(id, new GovState.ProposalMeta(epoch, epoch + 6, new byte[0]));
     }
-    return GovState.restore(tabled, Map.of(), meta);
+    return GovState.restore(tabled, Map.of(), meta).withDRepActivity(drepActivity);
   }
 
   /** The stand-in action of a lineage kind. Unknown kinds are an error, not a guess. */

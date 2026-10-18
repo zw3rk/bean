@@ -677,6 +677,16 @@ public final class Mempool {
   private LedgerValidator.HardForkBase hardForkBasePass;
 
   /**
+   * NDC-3/NDC-4: the enacted roots and constitution guardrails the GOV prev-action and guardrails
+   * rules are judged against (see {@link LedgerValidator.EnactedGovView}). Null until wired, and a
+   * null answer is "unknown": those two rules then judge only what no root can change. Read with
+   * {@link #govStateSource}, once for a pass, so the two are of one instant.
+   */
+  private Supplier<LedgerValidator.EnactedGovView> enactedGovViewSource;
+
+  private LedgerValidator.EnactedGovView enactedGovViewPass;
+
+  /**
    * One lock-free publication of every input needed to re-check mutable parent-state rules at forge
    * time. The suppliers themselves remain live: {@link #forgeValidationState()} resolves them after
    * reading this single volatile configuration, so the forge never takes the mempool monitor and
@@ -706,7 +716,8 @@ public final class Mempool {
       boolean govStateRequired,
       int networkId,
       int protocolMajor,
-      Supplier<LedgerValidator.HardForkBase> hardForkBase) {}
+      Supplier<LedgerValidator.HardForkBase> hardForkBase,
+      Supplier<LedgerValidator.EnactedGovView> enactedGovView) {}
 
   /**
    * Parent state pinned for one final forge-subset validation pass. {@code networkId} is the
@@ -729,7 +740,45 @@ public final class Mempool {
       LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
       RegistrationRefusals registrationRefusals,
       LedgerValidator.HardForkBase hardForkBase,
-      long forgeEpoch) {
+      long forgeEpoch,
+      LedgerValidator.EnactedGovView enactedGovView) {
+
+    /**
+     * Callers that predate the enacted governance view (NDC-3/NDC-4): the prev-action and
+     * guardrails rules are then judged without roots and constitution, which is to say less.
+     */
+    public ForgeValidationState(
+        Map<Transaction.Input, UtxoEntry> base,
+        ProtocolParams pparams,
+        CertStateSource certState,
+        boolean certStateRequired,
+        GovState govState,
+        boolean govStateRequired,
+        int networkId,
+        LedgerValidator.TreasuryView treasury,
+        LedgerValidator.DRepDelegationView drepDelegations,
+        int protocolMajor,
+        LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+        RegistrationRefusals registrationRefusals,
+        LedgerValidator.HardForkBase hardForkBase,
+        long forgeEpoch) {
+      this(
+          base,
+          pparams,
+          certState,
+          certStateRequired,
+          govState,
+          govStateRequired,
+          networkId,
+          treasury,
+          drepDelegations,
+          protocolMajor,
+          poolVrfKeyHashSource,
+          registrationRefusals,
+          hardForkBase,
+          forgeEpoch,
+          null);
+    }
 
     /**
      * Callers that predate the treasury, DRep, and major fields. A null view skips that re-check.
@@ -759,7 +808,8 @@ public final class Mempool {
           null,
           null, // no mempool to count a registration refusal on
           null,
-          -1L);
+          -1L,
+          null);
     }
 
     /**
@@ -783,7 +833,8 @@ public final class Mempool {
           // Q10: the base stays the parent state's. Under a new major it no longer names the
           // version the validator judges under, and the successor test is silent.
           hardForkBase,
-          forgeEpoch);
+          forgeEpoch,
+          enactedGovView);
     }
 
     /** X45: this parent state for a forge in {@code epoch}, everything else unchanged. */
@@ -802,7 +853,8 @@ public final class Mempool {
           poolVrfKeyHashSource,
           registrationRefusals,
           hardForkBase,
-          epoch);
+          epoch,
+          enactedGovView);
     }
   }
 
@@ -1602,7 +1654,8 @@ public final class Mempool {
             govStateRequired,
             networkId,
             effectiveProtocolMajor(),
-            hardForkBaseSource);
+            hardForkBaseSource,
+            enactedGovViewSource);
   }
 
   /**
@@ -2078,6 +2131,19 @@ public final class Mempool {
     updateForgeValidationSources();
   }
 
+  /**
+   * NDC-3/NDC-4: wire the enacted roots and constitution guardrails the GOV prev-action and
+   * guardrails rules are judged against (see {@link LedgerValidator.EnactedGovView}); the block
+   * path reads the same source. The supplier is called under this monitor and must not block on a
+   * lock whose holder calls into this mempool. Null, or a null answer, leaves those rules judging
+   * only what no root can change.
+   */
+  public synchronized void setEnactedGovViewSource(
+      Supplier<LedgerValidator.EnactedGovView> enactedGovViewSource) {
+    this.enactedGovViewSource = enactedGovViewSource;
+    updateForgeValidationSources();
+  }
+
   /** Wire the live σ-fold quarantine predicate; null restores the standalone/test default. */
   public synchronized void setSigmaDependentStateReady(
       java.util.function.BooleanSupplier stateReady) {
@@ -2161,6 +2227,7 @@ public final class Mempool {
     govStateSource = sources.govState();
     govStateRequired = sources.govStateRequired();
     hardForkBaseSource = sources.hardForkBase(); // Q10: silent when its major is not `major`
+    enactedGovViewSource = sources.enactedGovView();
     protocolMajor = major;
     // The Dijkstra era is exactly protocol 12, and a Dijkstra block carries Dijkstra-shaped txs.
     dijkstraTip = major >= DIJKSTRA_PROTOCOL_MAJOR ? () -> true : () -> false;
@@ -2229,7 +2296,8 @@ public final class Mempool {
         poolVrfKeyHashSource,
         registrationRefusals,
         sources.hardForkBase() == null ? null : sources.hardForkBase().get(),
-        -1L);
+        -1L,
+        sources.enactedGovView() == null ? null : sources.enactedGovView().get());
   }
 
   /**
@@ -2374,6 +2442,9 @@ public final class Mempool {
       v.setGovState(govStatePass);
     }
     v.setHardForkBase(hardForkBasePass); // Q10: the pass's; null outside one
+    v.setEnactedGovView(enactedGovViewPass); // NDC-3/4: the pass's; null outside one
+    // NDC-3: admission has no slot of its own; VotingOnExpiredGovAction reads the mempool's clock.
+    v.setAdmissionSlotSource(this::effectiveSlot);
     if (certStatePass != null) {
       v.setCertState(certStatePass);
     }
@@ -2586,7 +2657,9 @@ public final class Mempool {
               || hasGovernanceProposals(candidates)
               // NDC-4 committee: the committee rides in the CertState snapshot
               || hasCommitteeState(replay)
-              || hasCommitteeState(candidates);
+              || hasCommitteeState(candidates)
+              || hasPoolVoters(replay)
+              || hasPoolVoters(candidates);
     }
     // The registration rules read the DRep set at the tip for the candidates only: what a replayed
     // transaction did to it is folded in below without a lookup. ONE snapshot serves both views,
@@ -2643,6 +2716,8 @@ public final class Mempool {
     // governance state they belong to.
     hardForkBasePass =
         needsGovState && hardForkBaseSource != null ? hardForkBaseSource.get() : null;
+    enactedGovViewPass =
+        needsGovState && enactedGovViewSource != null ? enactedGovViewSource.get() : null;
     if (govStatePass != null) {
       for (Tx tx : replay) {
         for (TxLevelProjection.TxLevel level : tx.levels()) {
@@ -2657,6 +2732,7 @@ public final class Mempool {
         validator.setCertState(certStatePass);
         validator.setGovState(govStatePass);
         validator.setHardForkBase(hardForkBasePass);
+        validator.setEnactedGovView(enactedGovViewPass);
       }
     }
     return overlay;
@@ -2670,6 +2746,7 @@ public final class Mempool {
     certStatePass = null;
     govStatePass = null;
     hardForkBasePass = null;
+    enactedGovViewPass = null;
     drepPass = null;
     if (validator != null) {
       validator.pinAccounts(null);
@@ -2708,6 +2785,19 @@ public final class Mempool {
     for (Tx tx : txs) {
       for (TxLevelProjection.TxLevel level : tx.levels()) {
         if (LedgerValidator.readsCommitteeState(level.conway())) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** NDC-4: a stake-pool vote reads the pool set, which only a snapshot that names it holds. */
+  private static boolean hasPoolVoters(Collection<Tx> txs) {
+    for (Tx tx : txs) {
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        if (!level.conway().governance().votes().isEmpty()
+            && LedgerValidator.hasPoolVoters(level.conway())) {
           return true;
         }
       }
@@ -6876,7 +6966,8 @@ public final class Mempool {
                   drepPass,
                   hardForkBasePass,
                   true,
-                  scriptIntegrityEnforce));
+                  scriptIntegrityEnforce,
+                  enactedGovViewPass));
       if (!p1.valid()) {
         if (p1.exception() != null) {
           registrationRefusals.note(p1.exception());

@@ -275,6 +275,11 @@ public final class HardForkApplyTxErrCodec {
                   ? new ConwayApplyTxErr.DisallowedVoters(votes)
                   : new ConwayApplyTxErr.VotingOnExpiredActions(votes));
         }
+        // NDC-3/4 (GOV): TreasuryWithdrawalReturnAccountsDoNotExist [17, NonEmpty AccountAddress]
+        if (govTag == 17 && govLen == 2) {
+          return Optional.of(
+              new ConwayApplyTxErr.TreasuryWithdrawalReturnAccountsDoNotExist(readPlainList(r)));
+        }
         return Optional.empty(); // other GOV failures not yet modelled
       }
       if (ledgerTag == 4) { // ConwayWdrlNotDelegatedToDRep [4, NonEmpty KeyHash] (plain list)
@@ -1203,6 +1208,17 @@ public final class HardForkApplyTxErrCodec {
       case ConwayApplyTxErr.ZeroTreasuryWithdrawals() ->
           // ConwayGovFailure(3) → ZeroTreasuryWithdrawals (GOV Sum 15); GovAction arg dropped.
           w.writeArrayHeader(2).writeUInt(3).writeArrayHeader(1).writeUInt(15);
+      // NDC-3/4 (GOV): ConwayGovFailure(3) → TreasuryWithdrawalReturnAccountsDoNotExist (GOV
+      // Sum 17) [17, NonEmpty AccountAddress]; a NonEmpty is a plain list, as GovActionsDoNotExist.
+      case ConwayApplyTxErr.TreasuryWithdrawalReturnAccountsDoNotExist twr -> {
+        w.writeArrayHeader(2).writeUInt(3);
+        w.writeArrayHeader(2).writeUInt(17);
+        boolean indef = beginColl(w, twr.rewardAccounts().size());
+        for (byte[] account : twr.rewardAccounts()) {
+          w.writeBytes(account);
+        }
+        endColl(w, indef);
+      }
       case ConwayApplyTxErr.DisallowedProposalDuringBootstrap() ->
           // ConwayGovFailure(3) → DisallowedProposalDuringBootstrap (GOV Sum 12); arg dropped.
           w.writeArrayHeader(2).writeUInt(3).writeArrayHeader(1).writeUInt(12);
@@ -2149,6 +2165,11 @@ public final class HardForkApplyTxErrCodec {
             govTag == 5
                 ? new ConwayApplyTxErr.DisallowedVoters(votes)
                 : new ConwayApplyTxErr.VotingOnExpiredActions(votes));
+      }
+      // NDC-3/4 (GOV): TreasuryWithdrawalReturnAccountsDoNotExist [17, NonEmpty AccountAddress]
+      if (govTag == 17 && govLen == 2) {
+        return Optional.of(
+            new ConwayApplyTxErr.TreasuryWithdrawalReturnAccountsDoNotExist(readPlainList(r)));
       }
       return Optional.empty();
     }

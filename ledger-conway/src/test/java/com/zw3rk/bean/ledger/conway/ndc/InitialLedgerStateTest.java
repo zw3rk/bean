@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway.ndc;
 import static com.zw3rk.bean.ledger.conway.ndc.SyntheticLedgerFixtures.ERA_REF;
 import static com.zw3rk.bean.ledger.conway.ndc.SyntheticLedgerFixtures.fixture;
 import static com.zw3rk.bean.ledger.conway.ndc.SyntheticLedgerFixtures.paramsRef;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -166,8 +167,43 @@ final class InitialLedgerStateTest {
     assertEquals(new Governance.ProtocolVersion(10, 0), st.hardForkBase().enacted());
     assertFalse(st.hardForkBase().boundaryPending());
 
+    // The roots and the guardrails script reach bean as one value: the fixture's hard-fork root,
+    // genesis for every root it does not state, and no guardrails script it does not state.
+    assertEquals(Optional.of(id), st.enactedGovView().roots().hardFork());
+    assertEquals(Optional.empty(), st.enactedGovView().roots().pparamUpdate());
+    assertEquals(Optional.empty(), st.enactedGovView().roots().committee());
+    assertEquals(Optional.empty(), st.enactedGovView().roots().constitution());
+    assertEquals(Optional.empty(), st.enactedGovView().guardrailScriptHash());
+
+    // dreps.valid_until: the DRep's expiry, in the one value the ledger keeps it in.
+    assertTrue(st.govState().drepActivity().tracked());
+    assertTrue(st.govState().drepActivity().expiredAt(drep, 101));
+    assertFalse(st.govState().drepActivity().expiredAt(drep, 100));
+
     // What bean has no seam for is recorded, never wired.
-    assertEquals(List.of("dreps.valid_until"), st.unwired());
+    assertEquals(List.of(), st.unwired());
+  }
+
+  @Test
+  void theStatedRootsAndGuardrailsScriptAreWired() {
+    String state =
+        "{\"proposals_roots\":{\"protocol_parameters\":{\"transaction_id\":\""
+            + H32_TX
+            + "\",\"proposal_index\":3},\"constitution\":{\"transaction_id\":\""
+            + H32_TX
+            + "\",\"proposal_index\":4}},\"guardrail_script\":\""
+            + H28_DREP
+            + "\"}";
+    InitialLedgerState st = build(fixtureWith(state, "84a0"));
+    Governance.GovActionId pparams = new Governance.GovActionId(HexHelper.bytes(H32_TX), 3);
+    Governance.GovActionId constitution = new Governance.GovActionId(HexHelper.bytes(H32_TX), 4);
+    assertEquals(Optional.of(pparams), st.enactedGovView().roots().pparamUpdate());
+    assertEquals(Optional.of(constitution), st.enactedGovView().roots().constitution());
+    assertEquals(Optional.empty(), st.enactedGovView().roots().hardFork());
+    assertArrayEquals(
+        HexHelper.bytes(H28_DREP), st.enactedGovView().guardrailScriptHash().orElseThrow());
+    assertFalse(st.govState().drepActivity().tracked(), "no DRep and no dormant counter stated");
+    assertTrue(st.unwired().isEmpty());
   }
 
   @Test

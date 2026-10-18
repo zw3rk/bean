@@ -531,6 +531,89 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * NDC-3/NDC-4 (GOV): what the enacted governance state says about the roots a proposal chains
+   * from and the constitution's guardrails script, as of the state the validator's transactions are
+   * judged against.
+   *
+   * <p>{@code roots} are the enacted roots of the four lineages (cardano-ledger {@code a8202cd7f3}
+   * {@code pRootsL}, the {@code GovRelation}); {@code guardrailScriptHash} is the enacted
+   * constitution's guardrails script ({@code constitutionGuardrailsScriptHashL}, {@code
+   * Rules/Ledger.hs:432}), empty when the constitution names none. Both are read together, from one
+   * state. An absent view is not "genesis" and not "no guardrails": prev-action chaining then
+   * judges only what no root can change, and the guardrails are not judged.
+   */
+  public record EnactedGovView(
+      GovStateChecks.PrevRoots roots, Optional<byte[]> guardrailScriptHash) {
+
+    public EnactedGovView {
+      java.util.Objects.requireNonNull(roots, "roots");
+      guardrailScriptHash = guardrailScriptHash.map(byte[]::clone);
+    }
+  }
+
+  /** Null: nobody supplied one. See {@link EnactedGovView}. */
+  private EnactedGovView enactedGovView;
+
+  /** Supply the enacted roots and guardrails (see {@link EnactedGovView}), or null when unknown. */
+  public void setEnactedGovView(EnactedGovView view) {
+    this.enactedGovView = view;
+  }
+
+  /**
+   * The slot an admission-path check is judged at ({@code VotingOnExpiredGovAction} needs the
+   * current epoch, and admission has no slot of its own, unlike a block). Read on every judgement,
+   * so a live source follows the mempool's clock. A negative answer, or no source, is "unknown".
+   */
+  private java.util.function.LongSupplier admissionSlot;
+
+  /** Wire the admission slot source (see {@link #admissionSlot}); null leaves expiry unjudged. */
+  public void setAdmissionSlotSource(java.util.function.LongSupplier admissionSlot) {
+    this.admissionSlot = admissionSlot;
+  }
+
+  /**
+   * How a GOV rule that binds at admission is run. {@link #armedGate} runs it where the
+   * registration rules are armed (the mempool and the forge re-check, never chain data), and the
+   * block path passes {@link #blockMonitored} so the same rule is counted before it is enforced.
+   */
+  @FunctionalInterface
+  private interface GovGate {
+    void judge(MonitoredRule rule, Runnable check);
+  }
+
+  /**
+   * Admission: the rule runs, and refuses, only on a validator armed for the registration rules.
+   */
+  private final GovGate armedGate =
+      (rule, check) -> {
+        if (this.registrationRules) {
+          check.run();
+        }
+      };
+
+  /** Count a verdict and refuse with it; an unjudged verdict does neither. */
+  private void settle(MonitoredRule rule, GovTxRules.Verdict verdict) {
+    if (verdict.judged()) {
+      noteJudged(rule);
+    }
+    if (verdict.refusal() != null) {
+      throw verdict.refusal();
+    }
+  }
+
+  /** The epoch of {@code slot}, or empty when the slot or the slot-to-epoch map is unknown. */
+  private OptionalLong judgementEpoch(OptionalLong slot) {
+    long at =
+        slot.isPresent()
+            ? slot.getAsLong()
+            : admissionSlot == null ? -1L : admissionSlot.getAsLong();
+    if (epochOfSlot == null || at < 0) {
+      return OptionalLong.empty();
+    }
+    return OptionalLong.of(epochOfSlot.applyAsLong(at));
+  }
+
+  /**
    * L-PRET — the network's absolute-slot → epoch map, or {@code null} when the composition root has
    * not wired one.
    *
@@ -1158,6 +1241,22 @@ public final class LedgerValidator implements AdmissionRules {
     };
   }
 
+  /**
+   * Add to {@code into} the DRep credentials {@code tx} votes as: the ones GOV's {@code
+   * VotersDoNotExist} looks up in the certificate state.
+   */
+  public static void collectDRepVoters(Transaction tx, Set<Credential> into) {
+    if (tx.governance().votes().isEmpty()) {
+      return;
+    }
+    for (Governance.Voter voter : tx.governance().votes().keySet()) {
+      Credential drep = drepOf(voter);
+      if (drep != null) {
+        into.add(drep);
+      }
+    }
+  }
+
   /** The DRep credentials the {@link RegistrationRule}s look up at the tip for {@code txs}. */
   public static Set<Credential> drepCredentials(Collection<Transaction> txs) {
     Set<Credential> dreps = new LinkedHashSet<>();
@@ -1385,12 +1484,14 @@ public final class LedgerValidator implements AdmissionRules {
     requireDRepRegistrations(tx);
     requirePoolRetirementsRegistered(tx); // NDC-4: or the pool a held retirement names
     if (!tx.governanceProposals().isEmpty()) {
-      requireGovernanceProposals(tx);
+      requireGovernanceProposals(tx, armedGate);
     }
     if (!tx.governance().votes().isEmpty()) {
       requireElectedCommitteeVoters(tx); // GOV Sum 18 (pv > 10)
       requireVotersRegistered(tx);
+      requirePoolVotersExist(tx, armedGate); // NDC-4: GOV VotersDoNotExist, stake pools
       requireDisallowedVoters(tx);
+      requireVotesNotExpired(tx, armedGate, OptionalLong.empty()); // NDC-3: GOV Sum 9
     }
   }
 
@@ -1925,8 +2026,12 @@ public final class LedgerValidator implements AdmissionRules {
     blockMonitored(MonitoredRule.WITHDRAWALS_DELEGATED, () -> requireWithdrawalsDelegated(tx));
     requireWithdrawals(tx, withdrawalRuleFor(tx, blockTx.witnessSet()));
     requireValueConservation(tx);
-    requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
+    requireGovernanceProposals(tx, this::blockMonitored); // GOV: deposit + reward-account network
+    // NDC-3/NDC-4 (GOV): the voter and expiry rules count here (MonitoredRule) until soak evidence
+    // flips them; admission enforces the same rules (applyTransaction).
+    blockMonitored(MonitoredRule.GOV_VOTERS_EXIST, () -> requireVotersExistOnBlock(tx));
     requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
+    requireVotesNotExpired(tx, this::blockMonitored, slot);
     spendAndProduce(tx);
     // #204: only the chain-VALID branch reaches here — a chain-invalid tx returned above via
     // applyInvalid, and consumes collateral only, so it drains no account and registers nothing.
@@ -3555,13 +3660,32 @@ public final class LedgerValidator implements AdmissionRules {
    *       TreasuryWithdrawalsNetworkIdMismatch}).
    * </ul>
    *
-   * The remaining <em>governance-state-dependent</em> GOV checks stay separate — vote semantics
-   * ({@code GovActionsDoNotExist}, {@code DisallowedVoters}, {@code VotersDoNotExist}, {@code
-   * VotingOnExpiredGovAction}), prev-action chaining ({@code InvalidPrevGovActionId}), and
-   * committee/DRep membership — because bean's live governance view is not yet authoritative during
-   * every per-tx validation path. A no-op for a tx with no proposals.
+   * Four more rules judge against the enacted or accumulated state and run through {@code gate}:
+   *
+   * <ul>
+   *   <li>a treasury withdrawal's target accounts must be registered after this transaction's
+   *       certificates ({@code TreasuryWithdrawalReturnAccountsDoNotExist}, {@link
+   *       MonitoredRule#GOV_TREASURY_ACCOUNTS}), at the same bootstrap guard as the return account;
+   *   <li>a {@code ParameterChange} or {@code TreasuryWithdrawals} must carry the enacted
+   *       constitution's guardrails script ({@code InvalidGuardrailsScriptHash}, {@link
+   *       MonitoredRule#GOV_GUARDRAILS}), judged when {@link EnactedGovView} is supplied;
+   *   <li>a proposal's parent must be its lineage's enacted root or a tabled action of that lineage
+   *       ({@code InvalidPrevGovActionId}, {@link MonitoredRule#GOV_PREV_ACTION}).
+   * </ul>
+   *
+   * Admission passes {@link #armedGate}; the block path counts them ({@link #blockMonitored}). The
+   * remaining GOV checks stay separate — vote semantics ({@link #requireDisallowedVoters}, {@link
+   * #requireVotesNotExpired}) and voter existence ({@link #requireVotersRegistered}, {@link
+   * #requirePoolVotersExist}). A no-op for a tx with no proposals.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Gov.hs:497-570} runs, per proposal,
+   * the return account, the treasury accounts, the deposit, the return network, then for a treasury
+   * withdrawal the target network, the guardrails and the zero sum (for a parameter change the
+   * guardrails), and last the parent. This method keeps its own earlier positions for the deposit
+   * and the return account (the NDC-5 order work owns them) and inserts the new rules at their
+   * upstream positions relative to their neighbours.
    */
-  private void requireGovernanceProposals(Transaction tx) {
+  private void requireGovernanceProposals(Transaction tx, GovGate gate) {
     if (tx.governanceProposals().isEmpty()) {
       return;
     }
@@ -3602,7 +3726,9 @@ public final class LedgerValidator implements AdmissionRules {
                 + id(tx));
       }
     }
-    for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
+    List<Governance.ProposalProcedure> proposals = tx.governanceProposals();
+    for (int proposalIndex = 0; proposalIndex < proposals.size(); proposalIndex++) {
+      Governance.ProposalProcedure proposal = proposals.get(proposalIndex);
       if (pparams != null
           && pparams.govActionDeposit() > 0
           && proposal.deposit() != pparams.govActionDeposit()) {
@@ -3639,19 +3765,14 @@ public final class LedgerValidator implements AdmissionRules {
                 + "(ProposalReturnAccountDoesNotExist) in tx "
                 + id(tx));
       }
+      if (returnAccountsJudged
+          && proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals targets) {
+        // NDC-4: GOV Sum 17, on the state CERTS left, at the return account's bootstrap guard.
+        gate.judge(MonitoredRule.GOV_TREASURY_ACCOUNTS, () -> requireTreasuryAccounts(tx, targets));
+      }
       if (proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals withdrawals) {
-        // ZeroTreasuryWithdrawals: the withdrawals must sum to a positive coin (an empty or
-        // all-zero map is rejected — cardano-ledger `F.fold wdrls /= mempty`). The total is an
-        // exact unsigned magnitude (A-HIGH-13): a `long` sum of two uint64 coins ≥ 2^63 wraps to 0
-        // and false-rejects a block the network accepts.
-        if (withdrawals.totalWithdrawal().signum() <= 0) {
-          // ConwayGovPredFailure.ZeroTreasuryWithdrawals (GOV Sum 15, GovAction arg dropped)
-          // (#102).
-          throw new ValidationException(
-              "treasury withdrawal sums to zero (ZeroTreasuryWithdrawals) in tx " + id(tx),
-              new ConwayApplyTxErr.ZeroTreasuryWithdrawals());
-        }
         // TreasuryWithdrawalsNetworkIdMismatch: every withdrawal target must be on this network.
+        // Upstream tests it before the guardrails and the zero sum (Gov.hs:539-549).
         if (networkId >= 0) {
           for (byte[] target : withdrawals.rewardAccounts()) {
             if (target.length > 0 && (target[0] & 0x0F) != networkId) {
@@ -3670,7 +3791,76 @@ public final class LedgerValidator implements AdmissionRules {
             }
           }
         }
+        gate.judge(MonitoredRule.GOV_GUARDRAILS, () -> requireGuardrails(tx, proposal));
+        // ZeroTreasuryWithdrawals: the withdrawals must sum to a positive coin (an empty or
+        // all-zero map is rejected — cardano-ledger `F.fold wdrls /= mempty`). The total is an
+        // exact unsigned magnitude (A-HIGH-13): a `long` sum of two uint64 coins ≥ 2^63 wraps to 0
+        // and false-rejects a block the network accepts.
+        if (withdrawals.totalWithdrawal().signum() <= 0) {
+          // ConwayGovPredFailure.ZeroTreasuryWithdrawals (GOV Sum 15, GovAction arg dropped)
+          // (#102).
+          throw new ValidationException(
+              "treasury withdrawal sums to zero (ZeroTreasuryWithdrawals) in tx " + id(tx),
+              new ConwayApplyTxErr.ZeroTreasuryWithdrawals());
+        }
+      } else if (proposal.action() instanceof Governance.GovAction.ParameterChange) {
+        gate.judge(MonitoredRule.GOV_GUARDRAILS, () -> requireGuardrails(tx, proposal));
       }
+      // NDC-3: proposalsAddAction, the last test of a proposal (Gov.hs:564-566).
+      final int index = proposalIndex;
+      gate.judge(
+          MonitoredRule.GOV_PREV_ACTION,
+          () ->
+              settle(
+                  MonitoredRule.GOV_PREV_ACTION,
+                  GovTxRules.prevActionChains(tx, index, govState, enactedGovView)));
+    }
+  }
+
+  /**
+   * GOV {@code TreasuryWithdrawalReturnAccountsDoNotExist} (Sum 17) for one treasury-withdrawal
+   * proposal, judged on the certificate state this transaction's certificates leave (see {@link
+   * GovStateChecks#unregisteredTreasuryAccounts}). Not judged without a certificate state: an armed
+   * validator has already failed closed on it, for the return account, ahead of this.
+   */
+  private void requireTreasuryAccounts(
+      Transaction tx, Governance.GovAction.TreasuryWithdrawals withdrawals) {
+    CertState afterCertificates = certStateAfterCertificates(tx);
+    if (afterCertificates == null) {
+      return;
+    }
+    noteJudged(MonitoredRule.GOV_TREASURY_ACCOUNTS);
+    List<byte[]> missing =
+        GovStateChecks.unregisteredTreasuryAccounts(withdrawals, afterCertificates);
+    if (!missing.isEmpty()) {
+      throw new ValidationException(
+          missing.size()
+              + " treasury withdrawal account(s) not registered"
+              + " (TreasuryWithdrawalReturnAccountsDoNotExist) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.TreasuryWithdrawalReturnAccountsDoNotExist(missing));
+    }
+  }
+
+  /**
+   * GOV {@code InvalidGuardrailsScriptHash} (Sum 11) for one proposal (see {@link
+   * GovStateChecks#guardrailMismatch}). Not judged without an {@link EnactedGovView}: the
+   * constitution is never guessed.
+   */
+  private void requireGuardrails(Transaction tx, Governance.ProposalProcedure proposal) {
+    EnactedGovView view = enactedGovView;
+    if (view == null) {
+      return;
+    }
+    noteJudged(MonitoredRule.GOV_GUARDRAILS);
+    Optional<ConwayApplyTxErr.InvalidGuardrailsScriptHash> mismatch =
+        GovStateChecks.guardrailMismatch(proposal.action(), view.guardrailScriptHash());
+    if (mismatch.isPresent()) {
+      throw new ValidationException(
+          "proposal guardrails script hash differs from the constitution's"
+              + " (InvalidGuardrailsScriptHash) in tx "
+              + id(tx),
+          mismatch.get());
     }
   }
 
@@ -4062,10 +4252,12 @@ public final class LedgerValidator implements AdmissionRules {
     requirePoolMinCostArmed(tx); // NDC-4 POOL Sum 3 StakePoolCostTooLowPOOL; armed validators only
     requireLeiosKeyRegistrations(tx, true); // D-POP: CERT tag-19 rule (both halves)
     // GOV
-    requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
+    requireGovernanceProposals(tx, armedGate); // GOV: proposal deposit + reward-account network
     requireElectedCommitteeVoters(tx); // GOV Sum 18 (pv > 10), before VotersDoNotExist
     requireVotersRegistered(tx); // GOV: a DRep/committee voter exists; armed validators only
+    requirePoolVotersExist(tx, armedGate); // GOV: a stake-pool voter exists; armed validators only
     requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
+    requireVotesNotExpired(tx, armedGate, OptionalLong.empty()); // GOV: not an expired action
     // UTXOW
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
@@ -5937,7 +6129,7 @@ public final class LedgerValidator implements AdmissionRules {
    * left: a hot credential is known iff it is one of the non-resigned hot credentials of {@code
    * authorizedHotCommitteeCredentials}, elected or not ({@code Gov.hs:593-604, 474}). The unknown
    * voters of both kinds are reported in one failure, in upstream's {@code Set Voter} order. An
-   * unknown stake pool is not judged here: that needs the pool set.
+   * unknown stake pool is judged by {@link #requirePoolVotersExist}, which needs the pool set.
    */
   private void requireVotersRegistered(Transaction tx) {
     if (!registrationRules || tx.governance().votes().isEmpty()) {
@@ -6172,6 +6364,137 @@ public final class LedgerValidator implements AdmissionRules {
               + id(tx),
           new ConwayApplyTxErr.VotersDoNotExist(sortedWireVoters(unknown)));
     }
+  }
+
+  /**
+   * GOV {@code VotersDoNotExist} (Sum 14) for stake-pool voters: a pool that votes must be in the
+   * pool set CERTS left (see {@link GovTxRules#unknownPoolVoters}). Judged at admission only on an
+   * armed validator ({@link #armedGate}), against the certificate state the pass pinned; an armed
+   * validator whose state is missing fails closed when {@link #requireCertState} says so, and
+   * otherwise judges nothing. The block path counts the same verdict inside {@link
+   * #requireVotersExistOnBlock}.
+   */
+  private void requirePoolVotersExist(Transaction tx, GovGate gate) {
+    gate.judge(
+        MonitoredRule.GOV_VOTERS_EXIST,
+        () -> {
+          if (!hasPoolVoters(tx)) {
+            return;
+          }
+          if (certState == null) {
+            if (certStateRequired) {
+              throw new ValidationException(
+                  "certificate state unavailable: VotersDoNotExist cannot be checked in tx "
+                      + id(tx));
+            }
+            return;
+          }
+          noteJudged(MonitoredRule.GOV_VOTERS_EXIST);
+          List<ConwayApplyTxErr.Voter> unknown = GovTxRules.unknownPoolVoters(tx, certState);
+          if (!unknown.isEmpty()) {
+            throw new ValidationException(
+                unknown.size()
+                    + " vote(s) by a stake pool that is not registered (VotersDoNotExist) in tx "
+                    + id(tx),
+                new ConwayApplyTxErr.VotersDoNotExist(unknown));
+          }
+        });
+  }
+
+  /** Whether {@code tx} has a vote cast by a stake pool. */
+  static boolean hasPoolVoters(Transaction tx) {
+    for (Governance.Voter voter : tx.governance().votes().keySet()) {
+      if (voter.role() == Governance.Role.POOL_KEY) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Block path: GOV {@code VotersDoNotExist} for the DRep and stake-pool voters of a followed
+   * transaction, one list as upstream reports it, against the certificate state before the
+   * transaction and this transaction's own certificates (CERTS runs first). Counted as {@link
+   * MonitoredRule#GOV_VOTERS_EXIST}: the block path has the cert state, not the pass-pinned DRep
+   * registrations the admission rule reads, and a voter missing from bean's record shows here as a
+   * divergence long before it may reject. A transaction whose cert state is unknown is not judged.
+   */
+  private void requireVotersExistOnBlock(Transaction tx) {
+    if (tx.governance().votes().isEmpty() || certState == null) {
+      return;
+    }
+    Map<Credential, Boolean> dRepsHere = null;
+    List<Governance.Voter> unknown = new ArrayList<>();
+    for (Governance.Voter voter : tx.governance().votes().keySet()) {
+      Credential drep = drepOf(voter);
+      if (drep != null) {
+        if (dRepsHere == null) {
+          dRepsHere = new HashMap<>();
+          for (Cert c : tx.certificates().certs()) {
+            switch (c) {
+              case Cert.RegDRep r -> dRepsHere.put(r.drep(), true);
+              case Cert.UnRegDRep u -> dRepsHere.put(u.drep(), false);
+              default -> {
+                // No other certificate changes which DReps are registered.
+              }
+            }
+          }
+        }
+        Boolean here = dRepsHere.get(drep);
+        if (!(here != null ? here : certState.isDRepRegistered(drep))) {
+          unknown.add(voter);
+        }
+      }
+    }
+    boolean judgedDReps = !unknown.isEmpty() || hasDRepVoters(tx);
+    boolean judgedPools = hasPoolVoters(tx);
+    if (judgedDReps || judgedPools) {
+      noteJudged(MonitoredRule.GOV_VOTERS_EXIST);
+    }
+    if (judgedPools) {
+      for (ConwayApplyTxErr.Voter pool : GovTxRules.unknownPoolVoters(tx, certState)) {
+        unknown.add(new Governance.Voter(Governance.Role.POOL_KEY, pool.hash()));
+      }
+    }
+    if (!unknown.isEmpty()) {
+      unknown.sort(GovTxRules::compareVoters);
+      List<ConwayApplyTxErr.Voter> wire = new ArrayList<>();
+      for (Governance.Voter voter : unknown) {
+        wire.add(GovTxRules.wireVoter(voter));
+      }
+      throw new ValidationException(
+          wire.size()
+              + " vote(s) by a voter that is not registered (VotersDoNotExist) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.VotersDoNotExist(wire));
+    }
+  }
+
+  private static boolean hasDRepVoters(Transaction tx) {
+    for (Governance.Voter voter : tx.governance().votes().keySet()) {
+      if (drepOf(voter) != null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * GOV {@code VotingOnExpiredGovAction} (Sum 9): a vote cast after the voted action's last epoch
+   * (see {@link GovTxRules#votesNotExpired}). {@code slot} is the block's slot on the block path;
+   * admission passes none and reads the admission slot source. Not judged for an action without
+   * recorded expiry, or when the epoch or the governance state is unknown.
+   */
+  private void requireVotesNotExpired(Transaction tx, GovGate gate, OptionalLong slot) {
+    if (tx.governance().votes().isEmpty()) {
+      return;
+    }
+    gate.judge(
+        MonitoredRule.GOV_VOTE_EXPIRY,
+        () ->
+            settle(
+                MonitoredRule.GOV_VOTE_EXPIRY,
+                GovTxRules.votesNotExpired(tx, govState, judgementEpoch(slot))));
   }
 
   /**

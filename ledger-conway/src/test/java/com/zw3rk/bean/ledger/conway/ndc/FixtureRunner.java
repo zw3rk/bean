@@ -170,6 +170,7 @@ final class FixtureRunner {
     mempool.setGovStateSource(st::govState);
     mempool.requireGovState();
     mempool.setHardForkBaseSource(st::hardForkBase);
+    mempool.setEnactedGovViewSource(st::enactedGovView);
     mempool.setDRepDelegations(st.drepDelegations());
     mempool.setDRepDelegatorIndex(st.drepDelegatorIndex());
     mempool.setTreasury(st.treasury());
@@ -232,6 +233,7 @@ final class FixtureRunner {
     lv.requireGovState();
     lv.setGovState(st.govState());
     lv.setHardForkBase(st.hardForkBase());
+    lv.setEnactedGovView(st.enactedGovView());
     lv.setCertState(st.certState());
     lv.setRewardAccounts(st.rewardAccounts());
 
