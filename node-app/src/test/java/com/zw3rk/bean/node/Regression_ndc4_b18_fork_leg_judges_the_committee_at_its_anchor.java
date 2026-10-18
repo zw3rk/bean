@@ -198,7 +198,7 @@ final class Regression_ndc4_b18_fork_leg_judges_the_committee_at_its_anchor {
             new BlockValidator.BranchBlock(
                 block.point().slot(), ConwayShapedBody.of(BlockView.decode(block.raw()))));
     AnchoredBranchLedger.Outcome outcome =
-        new AnchoredBranchLedger(sink, validator, null, governance)
+        new AnchoredBranchLedger(sink, validator, tracker, governance)
             .judge(
                 own2.point(),
                 blocks,

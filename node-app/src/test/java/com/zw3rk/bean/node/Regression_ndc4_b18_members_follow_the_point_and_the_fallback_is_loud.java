@@ -144,10 +144,11 @@ final class Regression_ndc4_b18_members_follow_the_point_and_the_fallback_is_lou
   // ---- the fallback is loud ---------------------------------------------------------------------
 
   /**
-   * (-) When no consistent parent pair is found the live committee is used, counted, and logged at
-   * WARNING (it was DEBUG, which is silent in production). The node's {@code System.Logger} backend
-   * writes WARNING and above to {@code System.err}, which is captured here (the project's idiom,
-   * see {@code Regression_ws57_l2c_no_pin_logs_loudly}).
+   * (-) When no consistent parent pair is found the snapshot carries the FALLBACK posture (fix4; it
+   * was the live committee), counted, and logged at WARNING (it was DEBUG, which is silent in
+   * production). The node's {@code System.Logger} backend writes WARNING and above to {@code
+   * System.err}, which is captured here (the project's idiom, see {@code
+   * Regression_ws57_l2c_no_pin_logs_loudly}).
    */
   @Test
   void theLiveFallbackIsCountedAndLoggedAtWarning() {
@@ -166,7 +167,10 @@ final class Regression_ndc4_b18_members_follow_the_point_and_the_fallback_is_lou
       System.setErr(savedErr);
     }
 
-    assertEquals(live, state.committee(), "the live committee is what the miss falls back to");
+    assertEquals(
+        ConstitutionalCommitteeState.FALLBACK,
+        state.committee(),
+        "NDC-B18 fix4: the miss yields the FALLBACK posture, not the live committee");
     assertEquals(1, source.fallbackCount());
     assertTrue(
         errBuf.toString().contains("committee view not retained"),

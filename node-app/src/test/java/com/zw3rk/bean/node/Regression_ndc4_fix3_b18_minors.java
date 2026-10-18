@@ -223,7 +223,7 @@ final class Regression_ndc4_fix3_b18_minors {
             new BlockValidator.BranchBlock(
                 block.point().slot(), ConwayShapedBody.of(BlockView.decode(block.raw()))));
     AnchoredBranchLedger.Outcome outcome =
-        new AnchoredBranchLedger(sink, validator, null, governance)
+        new AnchoredBranchLedger(sink, validator, tracker, governance)
             .judge(
                 own2.point(),
                 blocks,

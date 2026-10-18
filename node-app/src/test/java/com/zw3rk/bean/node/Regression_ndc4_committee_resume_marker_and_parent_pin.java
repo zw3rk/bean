@@ -314,7 +314,10 @@ final class Regression_ndc4_committee_resume_marker_and_parent_pin {
     assertEquals(java.util.Set.of(HOT), state.committee().authorizedHot());
   }
 
-  /** (-) With no consistent point, or no retained point, the live view is used, never nothing. */
+  /**
+   * (-) With no consistent point, or no retained point, the snapshot carries the FALLBACK posture
+   * (NDC-B18 fix4; it was the live view): not judged, withheld at the forge, never nothing.
+   */
   @Test
   void withoutAConsistentPointTheLiveViewIsUsed() {
     CommitteeStateSource source = twoPoints();
@@ -324,13 +327,13 @@ final class Regression_ndc4_committee_resume_marker_and_parent_pin {
             .decorateAtParent(
                 (credentials, pools) -> CertState.EMPTY, () -> point(reads.incrementAndGet()))
             .snapshot(List.of(), List.of());
-    assertTrue(moving.committee().isResigned(COLD), "live: resigned");
+    assertEquals(ConstitutionalCommitteeState.FALLBACK, moving.committee());
 
     CertState notRetained =
         source
             .decorateAtParent((credentials, pools) -> CertState.EMPTY, () -> point(15))
             .snapshot(List.of(), List.of());
-    assertTrue(notRetained.committee().isResigned(COLD), "live: resigned");
+    assertEquals(ConstitutionalCommitteeState.FALLBACK, notRetained.committee());
   }
 
   /** A null snapshot stays null, and an unwired source is the identity. */

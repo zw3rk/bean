@@ -41,10 +41,11 @@ import org.junit.jupiter.api.io.TempDir;
  * NDC-2 review: Gate B ({@code LeiosEbValidatingGate} over {@link LedgerHandleTxApplier}) folds a
  * certified, FOLLOWED closure. A new rule's verdict there is block-path evidence, so it goes
  * through {@link MonitoredRule#SCRIPT_WELL_FORMED}'s count-first posture: counted, not enforced,
- * until the rule is. Before, the applier built its validator without {@code setBlockPath(true)}, so
- * a malformed output scriptRef (UTXOW Sum 17, {@code Babbage/Rules/Utxow.hs:249-290}) threw out of
- * {@code apply}, and the gate parked or body-only'd a closure while {@code
- * cardano.bean.scriptWellFormed.blockEnforce} said off.
+ * until the rule is. Before, the applier built its validator without {@code
+ * setWellFormedCountOnly(true)} (then named {@code setBlockPath}), so a malformed output scriptRef
+ * (UTXOW Sum 17, {@code Babbage/Rules/Utxow.hs:249-290}) threw out of {@code apply}, and the gate
+ * parked or body-only'd a closure while {@code cardano.bean.scriptWellFormed.blockEnforce} said
+ * off.
  */
 final class Regression_ndc2_gate_b_counts_script_well_formedness {
 
