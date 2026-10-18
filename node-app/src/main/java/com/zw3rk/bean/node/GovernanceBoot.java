@@ -265,6 +265,10 @@ final class GovernanceBoot {
             (point, outcome) -> {
               // L-RATFRZ: a committee change the chain just enacted must reach the NEXT boundary's
               // committee. Read the enacted actions before the prune below removes them.
+              if (seed.committee() != null) {
+                // NDC-B18: the members change with the block that folds this boundary.
+                seed.committee().adoptingAt(point.slot());
+              }
               seed.adoptOutcome().accept(governanceTracker.govState(), outcome);
               governanceTracker.pruneRatified(point, outcome.enactedIds(), outcome.expiredIds());
               // WS48: then EPOCH intersects the committee state with the committee just put in

@@ -187,6 +187,7 @@ public final class StatefulValidationWiring {
         blockValidator.setRewardHistoryClock(ledgerStateTracker::historyPinStale);
         blockValidator.setValidationCertStateSource(ledgerStateTracker::certStateForValidation);
         blockValidator.setCommitteeSource(committee.supplier());
+        blockValidator.setCommitteeAtPoint(committee.atPoint());
         blockValidator.setCertHistory(ledgerStateTracker::certStateAt);
         blockValidator.requireValidationCertState();
         blockValidator.setPoolVrfKeyHashSource(ledgerStateTracker::poolVrfKeyHashOwner);

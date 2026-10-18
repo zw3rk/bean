@@ -689,9 +689,24 @@ public final class FullNodeMain {
    * ({@link #restore}), not the snapshot's.
    */
   static final class LiveCommittee {
+    /** Adoptions kept for {@link #membersAt}: committee changes are rare (one per enactment). */
+    private static final int HISTORY_LIMIT = 16;
+
+    /** The members in force BEFORE the adoption made while folding the block at {@code slot}. */
+    private record Adoption(long slot, Map<Credential, Long> before) {}
+
     private Map<Credential, Long> members;
     private com.zw3rk.bean.ledger.conway.Ratio quorum;
     private boolean present;
+
+    /** Newest last. The membership changes only at an epoch boundary, when the monitor adopts. */
+    private final java.util.ArrayDeque<Adoption> history = new java.util.ArrayDeque<>();
+
+    /** The slot of the block whose fold is adopting, or -1 when none declared (no history kept). */
+    private long adoptingSlot = -1L;
+
+    /** Points before this slot are not answered by {@link #membersAt}: their adoptions dropped. */
+    private long retainedFromSlot = Long.MIN_VALUE;
 
     LiveCommittee(
         Map<Credential, Long> members,
@@ -702,8 +717,55 @@ public final class FullNodeMain {
       this.present = present;
     }
 
+    /**
+     * NDC-B18: the next {@link #adopt} is made while folding the block at {@code slot} (the first
+     * block of the epoch the enactment takes effect in), so {@link #membersAt} can answer for the
+     * points before it. Not called: the change is applied and no history is kept.
+     */
+    synchronized void adoptingAt(long slot) {
+      this.adoptingSlot = slot;
+    }
+
+    /**
+     * NDC-B18: the members in force at {@code point}: the live ones, less every adoption made by a
+     * block after it. Empty when {@code point} is older than the history kept. Monitor-local like
+     * the committee itself: a reorg across a boundary does not roll the adoption back, so a point
+     * on a competing branch below the adopting block gets the members before it, which is right
+     * for the point and is what the branch's own fold re-derives.
+     */
+    synchronized Optional<Map<Credential, Long>> membersAt(
+        com.zw3rk.bean.ledger.conway.LedgerPoint point) {
+      if (point == null || point.slot() < retainedFromSlot) {
+        return Optional.empty();
+      }
+      Map<Credential, Long> at = members;
+      for (java.util.Iterator<Adoption> it = history.descendingIterator(); it.hasNext(); ) {
+        Adoption adoption = it.next();
+        if (point.slot() >= adoption.slot()) {
+          break;
+        }
+        at = adoption.before();
+      }
+      return Optional.of(at);
+    }
+
     /** Apply the committee half of an outcome's enacted actions, read from {@code gov}. */
     synchronized void adopt(GovState gov, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome o) {
+      Map<Credential, Long> membersBefore = members;
+      try {
+        adoptEnacted(gov, o);
+      } finally {
+        if (adoptingSlot >= 0 && !members.equals(membersBefore)) {
+          history.addLast(new Adoption(adoptingSlot, membersBefore));
+          while (history.size() > HISTORY_LIMIT) {
+            retainedFromSlot = Math.max(retainedFromSlot, history.removeFirst().slot());
+          }
+        }
+        adoptingSlot = -1L;
+      }
+    }
+
+    private void adoptEnacted(GovState gov, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome o) {
       for (com.zw3rk.bean.ledger.conway.Governance.GovActionId id : o.enactedIds()) {
         var action = gov.proposal(id).map(p -> p.action()).orElse(null);
         if (action
@@ -740,6 +802,7 @@ public final class FullNodeMain {
       members = Map.copyOf(committee.members());
       quorum = committee.quorum();
       present = committee.present();
+      history.clear(); // the adoptions of the state this replaces say nothing about the restored one
     }
 
     synchronized com.zw3rk.bean.ledger.conway.Ratio quorum() {

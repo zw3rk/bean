@@ -372,6 +372,33 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * The slot of the block this validator is judging, or -1 when none was declared. Set by the block
+   * path per block ({@link #noteBlockSlot}); read only to attribute the committee rules'
+   * divergences (NDC-B18).
+   */
+  private long blockSlot = -1L;
+
+  /**
+   * NDC-B18: declare the slot of the block about to be judged. A committee divergence is then
+   * recorded with it, so a count taken across an epoch boundary or on a fork leg can be read, and
+   * excluded, by slot.
+   */
+  public void noteBlockSlot(long slot) {
+    this.blockSlot = slot;
+  }
+
+  /**
+   * The detail line of a count-mode divergence. The committee rules judge a state that changes at
+   * epoch boundaries and differs between fork legs, so their lines carry the slot of the block
+   * (NDC-B18); the other rules keep their message as it was.
+   */
+  private String slotAttributed(MonitoredRule rule, String message) {
+    boolean committee =
+        rule == MonitoredRule.COMMITTEE_CERTS || rule == MonitoredRule.COMMITTEE_VOTERS;
+    return committee && blockSlot >= 0 ? "slot " + blockSlot + ": " + message : message;
+  }
+
+  /**
    * Run a block-path {@code check} for {@code rule}. A violation rejects only when the rule is
    * enforced; otherwise it is counted and logged, and the transaction applies as the chain says.
    */
@@ -386,7 +413,7 @@ public final class LedgerValidator implements AdmissionRules {
       monitoredDivergences.merge(rule, 1L, Long::sum);
       monitoredDetails
           .computeIfAbsent(rule, ignored -> new ArrayList<>())
-          .add(violation.getMessage());
+          .add(slotAttributed(rule, violation.getMessage()));
       LOG.log(
           System.Logger.Level.WARNING,
           "[ledger] ⚠ "

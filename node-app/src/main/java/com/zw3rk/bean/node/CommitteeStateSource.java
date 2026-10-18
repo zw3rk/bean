@@ -46,8 +46,11 @@ import java.util.function.Supplier;
  * pre-marker sidecar, {@link GovernanceTracker#committeeMarkersKnown}).
  *
  * <p>Immutable: no state of its own beyond the sources it reads at each call. {@link
- * #decorateAtParent} pins the hot keys to the ledger point of the certificate snapshot they ride in
- * (NDC-B12), so the two halves of one {@link CertState} describe one parent state.
+ * #decorateAtParent} pins BOTH halves to the ledger point of the certificate snapshot they ride in
+ * (NDC-B12, NDC-B18: the members come from {@code LiveCommittee#membersAt}), so the halves of one
+ * {@link CertState} describe one parent state. {@link #atPoint()} is the same view for the block
+ * path, which judges captured MONITOR hand-offs and anchored fork legs against the committee of
+ * their own parent (never the live one).
  */
 final class CommitteeStateSource {
 
@@ -60,6 +63,10 @@ final class CommitteeStateSource {
   private static final int PARENT_READ_ATTEMPTS = 3;
 
   private final Supplier<ConstitutionalCommitteeState> source;
+
+  /** Snapshots that fell back to the live committee because no consistent parent pair was found. */
+  private final java.util.concurrent.atomic.AtomicLong fallbacks =
+      new java.util.concurrent.atomic.AtomicLong();
 
   /** The committee at an exact point; empty answer when that point is not retained. Or null. */
   private final Function<LedgerPoint, Optional<ConstitutionalCommitteeState>> atPoint;
@@ -94,7 +101,13 @@ final class CommitteeStateSource {
             tracker.committeeMarkersKnown()
                 ? tracker
                     .committeeHotAuthorizationsAt(point)
-                    .map(keys -> new ConstitutionalCommitteeState(keys, committee.members(), true))
+                    .flatMap(
+                        keys ->
+                            committee
+                                .membersAt(point)
+                                .map(
+                                    members ->
+                                        new ConstitutionalCommitteeState(keys, members, true)))
                 : Optional.of(ConstitutionalCommitteeState.UNKNOWN));
   }
 
@@ -106,6 +119,19 @@ final class CommitteeStateSource {
       Supplier<ConstitutionalCommitteeState> live,
       Function<LedgerPoint, Optional<ConstitutionalCommitteeState>> atPoint) {
     return live == null ? UNWIRED : new CommitteeStateSource(live, atPoint);
+  }
+
+  /**
+   * The committee as of {@code point} (both halves, NDC-B18); empty when not retained. The function
+   * a block validator pins its legs with. Null when this source has no point-addressed view.
+   */
+  Function<LedgerPoint, Optional<ConstitutionalCommitteeState>> atPoint() {
+    return atPoint;
+  }
+
+  /** How many snapshots used the live committee instead of the parent's (NDC-B18). */
+  long fallbackCount() {
+    return fallbacks.get();
   }
 
   boolean wired() {
@@ -160,10 +186,17 @@ final class CommitteeStateSource {
           }
         }
       }
-      LOG.log(
-          System.Logger.Level.DEBUG,
-          "committee view not retained for the parent point of the certificate snapshot; using the"
-              + " live view");
+      // The live view is another point's: it is what NDC-B12/B18 pin against, so a miss is loud
+      // (WARNING, counted; the log is thinned to the first and then every 64th).
+      long misses = fallbacks.incrementAndGet();
+      if (misses == 1 || misses % 64 == 0) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "committee view not retained for the parent point of the certificate snapshot; using"
+                + " the live view (fallback #"
+                + misses
+                + ")");
+      }
       return decorate(inner.snapshot(credentials, poolIds));
     };
   }

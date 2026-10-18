@@ -23,11 +23,13 @@ import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.CertStateSource;
+import com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -241,6 +243,7 @@ public final class AnchoredBranchLedger {
     // unreg_drep must refund exactly (Conway GovCert.hs:234-242).
     Set<Credential> certCredentials = collectCertCredentials(bodies, touchedAccounts);
     boolean touchesCertState = !touchedPools.isEmpty() || !certCredentials.isEmpty();
+    CertState certState0 = null;
     Optional<CertState> candidateCerts =
         accounts == null
             ? Optional.empty()
@@ -249,6 +252,13 @@ public final class AnchoredBranchLedger {
       return Outcome.STATE_UNAVAILABLE;
     }
 
+    // NDC-B18: the committee rules judge the committee of the branch's ANCHOR, not the live tip's:
+    // it
+    // rides in the candidate's certificate state, where the tag-14/15 certificates of the branch's
+    // blocks fold into it like every other certificate effect.
+    if (blocks.committeeWired() && readsCommitteeState(bodies)) {
+      certState0 = candidateCerts.orElse(CertState.EMPTY).withCommittee(blocks.committeeAt(anchor));
+    }
     Optional<LedgerHandle> exactAnchor = utxo.handleAt(anchor);
     if (exactAnchor.isEmpty()) {
       return Outcome.STATE_UNAVAILABLE;
@@ -256,7 +266,8 @@ public final class AnchoredBranchLedger {
     LedgerHandle handle = exactAnchor.orElseThrow();
     CandidateAccounts candidateAccounts = new CandidateAccounts(accountBase.orElseThrow());
     GovState gov = candidateGov.orElse(null);
-    CertState certState = candidateCerts.orElse(null);
+    CertState certState = certState0 != null ? certState0 : candidateCerts.orElse(null);
+    long anchorEpoch = epochOfSlot.applyAsLong(anchor.slot());
     // The UTxO a leg is judged on. It is the candidate handle, except for a certifying block,
     // which is judged on the handle with its closure applied.
     LedgerHandle view = handle;
@@ -267,8 +278,14 @@ public final class AnchoredBranchLedger {
       Optional<ProtocolParams> effectiveParams = blocks.protocolParamsForEpoch(epoch);
       // L-A4r: the fork carries the parameters AND the protocol major in force for this block's
       // epoch, not the ones enacted on the live tip now.
+      // NDC-B18: the epoch transition is not run on a candidate, so a block past the anchor's epoch
+      // meets a committee the boundary may have changed: it is judged against none.
+      CertState forkCerts =
+          certState != null && epoch > anchorEpoch
+              ? certState.withCommittee(ConstitutionalCommitteeState.UNKNOWN)
+              : certState;
       Optional<BlockValidator> fork =
-          blocks.forkForEpoch(epoch, new HandleUtxoMap(view), candidateAccounts, gov, certState);
+          blocks.forkForEpoch(epoch, new HandleUtxoMap(view), candidateAccounts, gov, forkCerts);
       if (effectiveParams.isEmpty() || fork.isEmpty()) {
         return Outcome.STATE_UNAVAILABLE;
       }
@@ -362,6 +379,18 @@ public final class AnchoredBranchLedger {
       legs.add(new Leg(block, closure.toApply(), false, block.slot()));
     }
     return legs;
+  }
+
+  /** Whether a chain-valid, decoded transaction of {@code bodies} reads the committee state. */
+  private static boolean readsCommitteeState(List<ConwayBlockBody> bodies) {
+    for (ConwayBlockBody body : bodies) {
+      for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+        if (bt.valid() && bt.decoded() && LedgerValidator.readsCommitteeState(bt.tx())) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private static Set<Credential> collectAccounts(List<ConwayBlockBody> bodies) {

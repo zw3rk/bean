@@ -224,6 +224,14 @@ public final class BlockValidator {
    */
   private java.util.function.Supplier<ConstitutionalCommitteeState> committeeSource;
 
+  /**
+   * NDC-B18: the committee at an exact ledger point, for the legs whose parent is not the live tip
+   * (a captured MONITOR hand-off, an anchored fork). Empty answer: the point is not retained. Null:
+   * not wired, and such a leg is then not judged against any committee (never the live one).
+   */
+  private java.util.function.Function<LedgerPoint, Optional<ConstitutionalCommitteeState>>
+      committeeAtPoint;
+
   private boolean validationCertStateRequired;
 
   // Phase-2: the network's slot→POSIX SlotTime for the ScriptContext validity interval. Wired after
@@ -1066,6 +1074,9 @@ public final class BlockValidator {
     // NDC-3/NDC-4: the enacted roots and guardrails of the live tip are not those of a candidate
     // anchored up to k blocks back, with a boundary possibly between: the fork judges without them.
     fork.enactedGovViewSource = null;
+    // NDC-B18: the candidate's committee is the caller's, as of its anchor, and rides in its
+    // certificate state; the live committee is not the committee of a branch below the tip.
+    fork.committeeSource = null;
     return Optional.of(fork);
   }
 
@@ -1289,11 +1300,65 @@ public final class BlockValidator {
     this.committeeSource = committeeSource;
   }
 
+  /**
+   * Wire the point-addressed committee (NDC-B18). With it, a leg whose parent is a known ledger
+   * point (a captured MONITOR hand-off, an anchored fork) judges the committee rules against the
+   * committee as of that point; without it such a leg is not judged against any committee.
+   */
+  public void setCommitteeAtPoint(
+      java.util.function.Function<LedgerPoint, Optional<ConstitutionalCommitteeState>>
+          committeeAtPoint) {
+    this.committeeAtPoint = committeeAtPoint;
+  }
+
+  /** Whether the committee seam is wired on this validator. */
+  boolean committeeWired() {
+    return committeeSource != null;
+  }
+
+  /**
+   * NDC-B18: the committee as of {@code point}, for a leg whose parent is not the live tip. {@link
+   * ConstitutionalCommitteeState#UNKNOWN} (neither judged nor counted) when the seam is not wired,
+   * or when the point is not retained or no point-addressed view is wired: a committee of another
+   * point is never substituted. The miss is logged at WARNING, since it silently removes a rule's
+   * coverage for the leg.
+   */
+  ConstitutionalCommitteeState committeeAt(LedgerPoint point) {
+    if (committeeSource == null || point == null) {
+      return ConstitutionalCommitteeState.UNKNOWN;
+    }
+    Optional<ConstitutionalCommitteeState> at =
+        committeeAtPoint == null ? Optional.empty() : committeeAtPoint.apply(point);
+    if (at.isEmpty()) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "committee view not retained for slot "
+              + point.slot()
+              + ": the committee rules are not judged for the legs built on it (never against the"
+              + " live committee)");
+      return ConstitutionalCommitteeState.UNKNOWN;
+    }
+    return at.get();
+  }
+
   /** {@code state} with the wired committee; the identity when unwired or {@code state} is null. */
   private CertState withCommittee(CertState state) {
     return state == null || committeeSource == null
         ? state
         : state.withCommittee(committeeSource.get());
+  }
+
+  /**
+   * As {@link #withCommittee(CertState)}, for the first leg of an epoch the state behind the views
+   * has not entered (NDC-B18). The boundary enacts and prunes the committee before the leg's first
+   * block, and that transition is not run for the committee, so the committee of the state is the
+   * wrong one for the leg: it is left unknown, and the rules neither judge nor count.
+   */
+  private CertState withLegCommittee(CertState state, boolean pastBoundary) {
+    if (state == null || committeeSource == null || !pastBoundary) {
+      return withCommittee(state);
+    }
+    return state.withCommittee(ConstitutionalCommitteeState.UNKNOWN);
   }
 
   /** Arm fail-closed pool-registration validation after the production source is wired. */
@@ -1506,6 +1571,12 @@ public final class BlockValidator {
     RewardAccountView accounts = pinnedRewards(parent);
     BlockValidator fork = forkFor(utxo, accounts, gov, null, pparams);
     fork.setValidationCertStateSource(pinnedCerts(parent));
+    if (parent != null && committeeSource != null) {
+      // NDC-B18: the committee of the parent, not whatever the live source says when the worker
+      // gets to it (or, here, at the instant of the capture: the two halves are read at one point).
+      ConstitutionalCommitteeState atParent = committeeAt(parent);
+      fork.committeeSource = () -> atParent;
+    }
     fork.setEpochOfSlot(epochOfSlot);
     fork.setDRepDelegatorIndex(drepDelegatorIndex);
     fork.setTreasury(frozenTreasury(parent));
@@ -1772,16 +1843,27 @@ public final class BlockValidator {
     // between: the boundary can enact a root or a constitution this view does not show, so the
     // view is withheld (the base above is marked for the same reason).
     validator.setEnactedGovView(legInStateEpoch(firstSlot) ? enactedGovView : null);
+    // NDC-B18: a leg that starts in an epoch the state has not entered is judged against no
+    // committee (see withLegCommittee); the transactions that read it are counted as abstained.
+    boolean committeePastBoundary = boundary != null && committeeSource != null;
+    if (committeePastBoundary) {
+      for (Transaction tx : certJudgedTransactions) {
+        if (LedgerValidator.readsCommitteeState(tx)) {
+          boundary.abstained++;
+        }
+      }
+    }
     CertState legCertState = null;
     if (boundary != null && boundary.certState != null) {
-      legCertState = withCommittee(boundary.certState);
+      legCertState = withLegCommittee(boundary.certState, committeePastBoundary);
       validator.setCertState(legCertState);
     } else if (validationCertStateSource != null) {
       legCertState =
-          withCommittee(
+          withLegCommittee(
               validationCertStateSource.snapshot(
                   CertStateSource.credentialsFor(transactions),
-                  CertStateSource.poolIdsFor(certJudgedTransactions)));
+                  CertStateSource.poolIdsFor(certJudgedTransactions)),
+              committeePastBoundary);
       validator.setCertState(legCertState);
     }
     // #204 — see setRewardAccounts
@@ -2794,6 +2876,7 @@ public final class BlockValidator {
       long slot,
       boolean closure) {
     validator.beginBlock();
+    validator.noteBlockSlot(slot); // NDC-B18: committee divergences are attributed to their slot
     // T2: verify every transaction's vkey witnesses in ONE parallel batch up front. Witness
     // verification is pure (a signature over the txid), independent of the sequential UTxO
     // application, and CPU-heavy at block scale (hundreds–thousands of Ed25519 verifies). When all
