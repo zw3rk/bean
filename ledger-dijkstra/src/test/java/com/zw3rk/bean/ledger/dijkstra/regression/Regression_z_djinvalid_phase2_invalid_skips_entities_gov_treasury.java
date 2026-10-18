@@ -60,6 +60,8 @@ import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
 import com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.Field;
+import com.zw3rk.bean.plutus.uplc.UplcAst;
+import com.zw3rk.bean.plutus.uplc.UplcFlatEncoder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -820,8 +822,7 @@ final class Regression_z_djinvalid_phase2_invalid_skips_entities_gov_treasury {
     // W4-C303-8: when setScriptPlanEnforce(true) is wired, stripping certificate deposit checks on
     // phase2Valid == false must preserve certificate script credentials so certificate script
     // witnesses and CERT redeemers are not rejected as extraneous.
-    WitnessSet.PlutusScript certV3Script =
-        new WitnessSet.PlutusScript(WitnessSet.PlutusScript.Language.V3, new byte[] {0x45, 0x03});
+    WitnessSet.PlutusScript certV3Script = wellFormedV3(0x03);
     byte[] scriptUnregBadRefund =
         new CborWriter()
             .writeArrayHeader(3)
@@ -1183,8 +1184,7 @@ final class Regression_z_djinvalid_phase2_invalid_skips_entities_gov_treasury {
     // unneeded PlutusV4 reference script on REF_IN, and both V3 and V4 cost models in pparams,
     // script_data_hash hashes Set.of(Language.V3) and rejects Set.of(Language.V3, Language.V4) or
     // Set.of().
-    WitnessSet.PlutusScript v3NeededScript =
-        new WitnessSet.PlutusScript(WitnessSet.PlutusScript.Language.V3, new byte[] {0x45, 0x02});
+    WitnessSet.PlutusScript v3NeededScript = wellFormedV3(0x02);
     byte[] scriptRewardAccount = new byte[29];
     scriptRewardAccount[0] = (byte) 0xF0;
     System.arraycopy(v3NeededScript.scriptHash(), 0, scriptRewardAccount, 1, 28);
@@ -1349,5 +1349,21 @@ final class Regression_z_djinvalid_phase2_invalid_skips_entities_gov_treasury {
             com.zw3rk.bean.ledger.conway.ScriptPurposePlan.ENFORCE_PROPERTY, prevEnforce);
       }
     }
+  }
+
+  /**
+   * NDC-2: a WELL-FORMED PlutusV3 script, distinct per {@code marker}. UTXOW's script
+   * well-formedness ({@code validateScriptsWellFormed}, Babbage {@code Rules/Utxow.hs:249-290})
+   * deserialises every witness script, so a placeholder byte string is no longer a script.
+   */
+  private static WitnessSet.PlutusScript wellFormedV3(int marker) {
+    UplcAst.Program program =
+        new UplcAst.Program(
+            new UplcAst.Version(1, 0, 0),
+            new UplcAst.Term.Constant(
+                new UplcAst.Const.IntegerValue(java.math.BigInteger.valueOf(marker))));
+    return new WitnessSet.PlutusScript(
+        WitnessSet.PlutusScript.Language.V3,
+        new CborWriter().writeBytes(UplcFlatEncoder.encode(program)).toByteArray());
   }
 }
