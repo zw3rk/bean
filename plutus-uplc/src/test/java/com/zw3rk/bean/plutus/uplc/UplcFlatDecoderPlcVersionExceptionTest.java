@@ -23,7 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
+import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -115,5 +118,279 @@ final class UplcFlatDecoderPlcVersionExceptionTest {
   @Test
   void theUngatedToolingPathNeverReportsTheVersion() {
     assertDoesNotThrow(() -> UplcFlatDecoder.decode(script(2, 0, 0)));
+  }
+
+  // ---- NDC-2 review: bean-only decode bounds must not decide a phase-1 refusal
+  // --------------------
+  //
+  // Upstream decodes the version as three unbounded Naturals (PlutusCore/FlatInstances.hs:176-178)
+  // and a de Bruijn index as a Word64 (DeBruijn/Internal.hs:102), and judges both only in
+  // mkTermToEvaluate (Eval.hs:118-125): PHASE 2. A script using either is therefore well-formed.
+
+  /** Minimal MSB-first flat bit writer (matches FlatReader.readBit). */
+  private static final class W {
+    final List<Byte> out = new ArrayList<>();
+    int cur;
+    int n;
+
+    void bit(int b) {
+      cur = (cur << 1) | (b & 1);
+      if (++n == 8) {
+        out.add((byte) cur);
+        cur = 0;
+        n = 0;
+      }
+    }
+
+    void bits(int v, int k) {
+      for (int i = k - 1; i >= 0; i--) {
+        bit((v >> i) & 1);
+      }
+    }
+
+    /** A flat natural: 7-bit chunks, least significant first, each preceded by a "more" bit. */
+    void natural(BigInteger v) {
+      do {
+        int chunk = v.and(BigInteger.valueOf(0x7f)).intValue();
+        v = v.shiftRight(7);
+        bit(v.signum() != 0 ? 1 : 0);
+        bits(chunk, 7);
+      } while (v.signum() != 0);
+    }
+
+    void natural(long v) {
+      natural(BigInteger.valueOf(v));
+    }
+
+    void filler() {
+      while (n != 7) {
+        bit(0);
+      }
+      bit(1);
+    }
+
+    byte[] done() {
+      if (n > 0) {
+        cur <<= (8 - n);
+        out.add((byte) cur);
+      }
+      byte[] a = new byte[out.size()];
+      for (int i = 0; i < a.length; i++) {
+        a[i] = out.get(i);
+      }
+      return a;
+    }
+  }
+
+  private static final BigInteger TWO_32_PLUS_1 = BigInteger.ONE.shiftLeft(32).add(BigInteger.ONE);
+
+  /** {@code (program major.minor.patch (con unit ()))}, the components written unbounded. */
+  private static byte[] unitProgram(BigInteger major, BigInteger minor, BigInteger patch) {
+    W w = new W();
+    w.natural(major);
+    w.natural(minor);
+    w.natural(patch);
+    w.bits(4, 4); // CONST
+    w.bit(1);
+    w.bits(3, 4); // type list [unit]
+    w.bit(0);
+    w.filler();
+    return w.done();
+  }
+
+  /** {@code (program 1.0.0 (var <index>))}. */
+  private static byte[] varProgram(BigInteger index) {
+    W w = new W();
+    w.natural(1);
+    w.natural(0);
+    w.natural(0);
+    w.bits(0, 4); // VAR
+    w.natural(index);
+    w.filler();
+    return w.done();
+  }
+
+  /** {@code (program 1.0.0 (var <index>))} with the term list cut off after the variable. */
+  private static byte[] varThenTruncated(BigInteger index) {
+    W w = new W();
+    w.natural(1);
+    w.natural(0);
+    w.natural(0);
+    w.bits(3, 4); // APPLY
+    w.bits(0, 4); // VAR
+    w.natural(index);
+    // the argument term is missing: end of input
+    return w.done();
+  }
+
+  // + : a version component above Integer.MAX_VALUE is an unavailable version, not an undecodable
+  // one
+
+  @Test
+  void aVersionComponentAboveIntMaxIsTheUnavailableCaseNotAnUndecodableOne() {
+    for (BigInteger huge : List.of(TWO_32_PLUS_1, BigInteger.ONE.shiftLeft(70))) {
+      byte[] major = unitProgram(huge, BigInteger.ZERO, BigInteger.ZERO);
+      byte[] minor = unitProgram(BigInteger.ONE, huge, BigInteger.ZERO);
+      byte[] patch = unitProgram(BigInteger.ONE, BigInteger.ZERO, huge);
+      for (byte[] bytes : List.of(major, minor, patch)) {
+        for (int pv : new int[] {PV10, 11}) {
+          UplcFlatDecoder.PlcVersionUnavailableException e =
+              assertThrows(
+                  UplcFlatDecoder.PlcVersionUnavailableException.class,
+                  () -> UplcFlatDecoder.decode(bytes, PlutusLanguage.PLUTUS_V3, pv),
+                  "huge " + huge + " pv " + pv);
+          assertTrue(e.getMessage().contains(huge.toString()), e.getMessage());
+        }
+      }
+    }
+  }
+
+  @Test
+  void aWrappedVersionNeverBecomesAnAvailableOne() {
+    // 2^32 + 1 narrows to 1 under (int): 4294967297.1.0 must stay unavailable, never 1.1.0.
+    byte[] bytes = unitProgram(TWO_32_PLUS_1, BigInteger.ONE, BigInteger.ZERO);
+    assertThrows(
+        UplcFlatDecoder.PlcVersionUnavailableException.class,
+        () -> UplcFlatDecoder.decode(bytes, PlutusLanguage.PLUTUS_V3, 11));
+  }
+
+  @Test
+  void theConstrCaseGateIsComputedOnTheUnboundedComponents() {
+    // 1.4294967297.0 >= 1.1.0 upstream (minor above 1), so a Constr is allowed by the decoder and
+    // the program is only version-unavailable; 1.0.4294967297 < 1.1.0, so the Constr is refused
+    // by the decoder itself (phase 1).
+    W constr = new W();
+    constr.natural(BigInteger.ONE);
+    constr.natural(TWO_32_PLUS_1);
+    constr.natural(BigInteger.ZERO);
+    constr.bits(8, 4); // CONSTR
+    constr.natural(0); // tag
+    constr.bit(0); // no fields
+    constr.filler();
+    byte[] allowed = constr.done();
+    assertThrows(
+        UplcFlatDecoder.PlcVersionUnavailableException.class,
+        () -> UplcFlatDecoder.decode(allowed, PlutusLanguage.PLUTUS_V3, 11));
+
+    W refused = new W();
+    refused.natural(BigInteger.ONE);
+    refused.natural(BigInteger.ZERO);
+    refused.natural(TWO_32_PLUS_1);
+    refused.bits(8, 4);
+    refused.natural(0);
+    refused.bit(0);
+    refused.filler();
+    byte[] notAllowed = refused.done();
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> UplcFlatDecoder.decode(notAllowed, PlutusLanguage.PLUTUS_V3, 11));
+    assertFalse(e instanceof UplcFlatDecoder.Phase2DecodeFailure, e.toString());
+    // The version message is what phase 2 reads; the decoder's own refusal rides along.
+    assertEquals(1, e.getSuppressed().length);
+    assertTrue(
+        e.getSuppressed()[0].getMessage().contains("requires UPLC version >= 1.1.0"),
+        e.getSuppressed()[0].getMessage());
+  }
+
+  // - : a version component above Integer.MAX_VALUE does not excuse an undecodable program
+
+  @Test
+  void aHugeVersionWithATruncatedTermIsStillUndecodable() {
+    W w = new W();
+    w.natural(TWO_32_PLUS_1);
+    w.natural(0);
+    w.natural(0);
+    byte[] header = w.done();
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> UplcFlatDecoder.decode(header, PlutusLanguage.PLUTUS_V3, PV10));
+    assertFalse(e instanceof UplcFlatDecoder.Phase2DecodeFailure, e.toString());
+  }
+
+  @Test
+  void theUngatedToolingPathStillRefusesAHugeVersion() {
+    byte[] bytes = unitProgram(TWO_32_PLUS_1, BigInteger.ZERO, BigInteger.ZERO);
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> UplcFlatDecoder.decode(bytes));
+    assertFalse(e instanceof UplcFlatDecoder.Phase2DecodeFailure, e.toString());
+  }
+
+  // + : a de Bruijn index in [2^31, 2^64) decodes upstream and is a phase-2 scope failure
+
+  @Test
+  void aDeBruijnIndexAboveIntMaxIsAPhaseTwoFreeVariableNotAnUndecodableTerm() {
+    BigInteger word64Max = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+    for (BigInteger index : List.of(BigInteger.ONE.shiftLeft(31), TWO_32_PLUS_1, word64Max)) {
+      byte[] bytes = varProgram(index);
+      UplcFlatDecoder.FreeVariableException e =
+          assertThrows(
+              UplcFlatDecoder.FreeVariableException.class,
+              () -> UplcFlatDecoder.decode(bytes, PlutusLanguage.PLUTUS_V3, PV10),
+              "index " + index);
+      assertTrue(e.getMessage().contains(index.toString()), e.getMessage());
+      // The phase-2 contract is unchanged: it is still an IllegalArgumentException.
+      assertThrows(IllegalArgumentException.class, () -> UplcFlatDecoder.decode(bytes));
+    }
+  }
+
+  @Test
+  void theLargestIndexTheAstCarriesStillDecodes() {
+    byte[] bytes = varProgram(BigInteger.valueOf(Integer.MAX_VALUE));
+    UplcAst.Program program =
+        assertDoesNotThrow(() -> UplcFlatDecoder.decode(bytes, PlutusLanguage.PLUTUS_V3, PV10));
+    assertEquals(
+        new UplcAst.Term.Variable(UplcAst.Name.deBruijn(Integer.MAX_VALUE)), program.term());
+  }
+
+  // - : an index that does not fit a Word64, or an undecodable remainder, is still phase 1
+
+  @Test
+  void anIndexWiderThanWord64IsUndecodable() {
+    byte[] bytes = varProgram(BigInteger.ONE.shiftLeft(64));
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> UplcFlatDecoder.decode(bytes, PlutusLanguage.PLUTUS_V3, PV10));
+    assertFalse(e instanceof UplcFlatDecoder.Phase2DecodeFailure, e.toString());
+  }
+
+  @Test
+  void aHugeIndexFollowedByATruncatedTermIsUndecodable() {
+    byte[] bytes = varThenTruncated(TWO_32_PLUS_1);
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> UplcFlatDecoder.decode(bytes, PlutusLanguage.PLUTUS_V3, PV10));
+    assertFalse(e instanceof UplcFlatDecoder.Phase2DecodeFailure, e.toString());
+  }
+
+  @Test
+  void aHugeIndexWithTrailingBytesIsUndecodable() {
+    byte[] whole = varProgram(TWO_32_PLUS_1);
+    byte[] withRemainder = Arrays.copyOf(whole, whole.length + 1);
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> UplcFlatDecoder.decode(withRemainder, PlutusLanguage.PLUTUS_V3, PV10));
+    assertFalse(e instanceof UplcFlatDecoder.Phase2DecodeFailure, e.toString());
+  }
+
+  @Test
+  void anUnavailableVersionAndAFreeVariableTogetherStayPhaseTwo() {
+    W w = new W();
+    w.natural(2);
+    w.natural(0);
+    w.natural(0);
+    w.bits(0, 4);
+    w.natural(TWO_32_PLUS_1);
+    w.filler();
+    byte[] bytes = w.done();
+    UplcFlatDecoder.PlcVersionUnavailableException e =
+        assertThrows(
+            UplcFlatDecoder.PlcVersionUnavailableException.class,
+            () -> UplcFlatDecoder.decode(bytes, PlutusLanguage.PLUTUS_V3, PV10));
+    assertTrue(e.getMessage().contains("de Bruijn variable index out of range"), e.getMessage());
   }
 }

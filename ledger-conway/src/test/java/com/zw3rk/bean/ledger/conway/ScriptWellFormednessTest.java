@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.plutus.uplc.UplcAst;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -389,5 +390,116 @@ final class ScriptWellFormednessTest {
         ScriptWellFormedness.require(
             tx, witnesses(NdcWellFormedFixture.good(V2)), PV10, GENERATION);
     assertEquals(2, v.judged());
+  }
+
+  // ---- NDC-2 review: bean-only decode bounds are not phase-1 refusals
+  // -----------------------------
+
+  private static final BigInteger TWO_32_PLUS_1 = BigInteger.ONE.shiftLeft(32).add(BigInteger.ONE);
+
+  @Test
+  void aVersionComponentAboveIntMaxIsWellFormedUpstreamAndHere() {
+    // Upstream decodes the version as three unbounded Naturals and refuses an unavailable one only
+    // in mkTermToEvaluate (Eval.hs:118-122): phase 2. So deserialiseScript accepts it.
+    for (BigInteger huge : List.of(TWO_32_PLUS_1, BigInteger.ONE.shiftLeft(70))) {
+      for (byte[] flat :
+          List.of(
+              NdcWellFormedFixture.flatUnitProgram(huge, BigInteger.ZERO, BigInteger.ZERO),
+              NdcWellFormedFixture.flatUnitProgram(BigInteger.ONE, huge, BigInteger.ZERO),
+              NdcWellFormedFixture.flatUnitProgram(BigInteger.ONE, BigInteger.ZERO, huge))) {
+        WitnessSet.PlutusScript script =
+            NdcWellFormedFixture.script(V3, NdcWellFormedFixture.wrapped(flat));
+        assertTrue(wellFormed(script), "witness, " + huge);
+        ScriptWellFormedness.Verdict asReference =
+            judge(txWithOutputReference(script), witnesses());
+        assertFalse(asReference.malformed(), "output scriptRef, " + huge);
+        assertEquals(1, asReference.judged());
+      }
+    }
+  }
+
+  @Test
+  void aHugeVersionDoesNotExcuseAnUndecodableTerm() {
+    byte[] truncated = new byte[] {0x01, 0x00, 0x00}; // header only
+    // 4294967297.0.0 written by hand, then no term at all.
+    byte[] hugeHeaderOnly =
+        Arrays.copyOf(
+            NdcWellFormedFixture.flatUnitProgram(TWO_32_PLUS_1, BigInteger.ZERO, BigInteger.ZERO),
+            7); // the three naturals of the header (5 + 1 + 1 bytes), the CONST term cut off
+    assertFalse(
+        wellFormed(NdcWellFormedFixture.script(V3, NdcWellFormedFixture.wrapped(hugeHeaderOnly))));
+    assertFalse(
+        wellFormed(NdcWellFormedFixture.script(V3, NdcWellFormedFixture.wrapped(truncated))));
+  }
+
+  @Test
+  void aDeBruijnIndexAboveIntMaxIsWellFormedUpstreamAndHere() {
+    // Upstream's Index is a Word64; a free variable is refused by checkScope in phase 2 only.
+    BigInteger word64Max = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+    for (BigInteger index : List.of(BigInteger.ONE.shiftLeft(31), TWO_32_PLUS_1, word64Max)) {
+      WitnessSet.PlutusScript script =
+          NdcWellFormedFixture.script(
+              V3, NdcWellFormedFixture.wrapped(NdcWellFormedFixture.flatVariableProgram(index)));
+      assertTrue(wellFormed(script), "witness, index " + index);
+      assertFalse(
+          judge(txWithOutputReference(script), witnesses()).malformed(),
+          "output scriptRef, index " + index);
+    }
+  }
+
+  @Test
+  void anIndexWiderThanWord64IsMalformed() {
+    WitnessSet.PlutusScript script =
+        NdcWellFormedFixture.script(
+            V3,
+            NdcWellFormedFixture.wrapped(
+                NdcWellFormedFixture.flatVariableProgram(BigInteger.ONE.shiftLeft(64))));
+    assertFalse(wellFormed(script));
+  }
+
+  // ---- PlutusV4 witness scripts (witness-set key 8; WitnessSet does not carry them) -------------
+
+  private static WitnessSet.PlutusScript v4(byte[] cbor) {
+    return NdcWellFormedFixture.script(WitnessSet.PlutusScript.Language.V4, cbor);
+  }
+
+  private static ScriptWellFormedness.Verdict judgeWithV4(
+      Transaction tx, WitnessSet ws, WitnessSet.PlutusScript... v4Witnesses) {
+    return ScriptWellFormedness.judge(tx, ws, List.of(v4Witnesses), PV10, GENERATION);
+  }
+
+  @Test
+  void aMalformedV4WitnessScriptIsReportedAsAMalformedWitness() {
+    WitnessSet.PlutusScript bad = v4(NdcWellFormedFixture.truncated(V3, 0).cbor());
+    ScriptWellFormedness.Verdict v = judgeWithV4(txWithOutputReference(null), witnesses(), bad);
+    assertEquals(1, v.malformedWitnesses().size());
+    assertArrayEquals(bad.scriptHash(), v.malformedWitnesses().get(0));
+    assertTrue(v.malformedReferenceScripts().isEmpty());
+    assertEquals(1, v.judged());
+  }
+
+  @Test
+  void aWellFormedV4WitnessScriptPasses() {
+    WitnessSet.PlutusScript good = v4(NdcWellFormedFixture.good(V3).cbor());
+    ScriptWellFormedness.Verdict v = judgeWithV4(txWithOutputReference(null), witnesses(), good);
+    assertFalse(v.malformed());
+    assertEquals(1, v.judged());
+  }
+
+  @Test
+  void aV4WitnessScriptAlsoUsedAsAnOutputReferenceIsJudgedOnce() {
+    WitnessSet.PlutusScript bad = v4(NdcWellFormedFixture.truncated(V3, 0).cbor());
+    ScriptWellFormedness.Verdict v = judgeWithV4(txWithOutputReference(bad), witnesses(), bad);
+    assertEquals(1, v.judged(), "one decode for a script in both sets");
+    assertEquals(1, v.malformedWitnesses().size());
+    assertEquals(1, v.malformedReferenceScripts().size());
+  }
+
+  @Test
+  void withoutV4WitnessScriptsTheVerdictIsTheOldOne() {
+    assertEquals(
+        judge(txWithOutputReference(null), witnesses(NdcWellFormedFixture.good(V3))).judged(),
+        judgeWithV4(txWithOutputReference(null), witnesses(NdcWellFormedFixture.good(V3)))
+            .judged());
   }
 }

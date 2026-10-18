@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -359,5 +360,134 @@ final class Regression_ndc2_malformed_scripts_are_phase1 {
     Transaction tx = transfer(0x39, NdcWellFormedFixture.truncated(V3, 0), false);
     LedgerValidator v = blockValidator(utxoFor(tx));
     assertThrows(ValidationException.class, () -> v.applyTransaction(tx, witnessSet()));
+  }
+
+  // ---- bean-only decode bounds are not admission refusals (review round 2) -------------------
+
+  private static final BigInteger TWO_32_PLUS_1 = BigInteger.ONE.shiftLeft(32).add(BigInteger.ONE);
+
+  @Test
+  @DisplayName(
+      "(l+) a version component above Integer.MAX_VALUE in an output scriptRef is ADMITTED")
+  void aHugeVersionComponentIsNotARefusalAtAdmission() {
+    // Upstream decodes the version as three unbounded Naturals and refuses an unavailable one in
+    // mkTermToEvaluate only (Eval.hs:118-122: phase 2). A redeemer-less transaction never reaches
+    // phase 2, so upstream admits it; bean used to refuse it as MalformedReferenceScripts.
+    WitnessSet.PlutusScript script =
+        NdcWellFormedFixture.script(
+            V3,
+            NdcWellFormedFixture.wrapped(
+                NdcWellFormedFixture.flatUnitProgram(
+                    TWO_32_PLUS_1, BigInteger.ZERO, BigInteger.ZERO)));
+    Transaction.Input in = input(0x27);
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(in, UtxoEntry.ofCoin(COIN));
+    Mempool mempool = mempoolOver(utxo);
+    assertInstanceOf(
+        Mempool.Accepted.class,
+        mempool.admit(NdcWellFormedFixture.transfer(in, COIN, script, null, null)));
+  }
+
+  @Test
+  @DisplayName("(l+) a de Bruijn index above Integer.MAX_VALUE in an output scriptRef is ADMITTED")
+  void aHugeDeBruijnIndexIsNotARefusalAtAdmission() {
+    WitnessSet.PlutusScript script =
+        NdcWellFormedFixture.script(
+            V3,
+            NdcWellFormedFixture.wrapped(NdcWellFormedFixture.flatVariableProgram(TWO_32_PLUS_1)));
+    Transaction.Input in = input(0x28);
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(in, UtxoEntry.ofCoin(COIN));
+    Mempool mempool = mempoolOver(utxo);
+    assertInstanceOf(
+        Mempool.Accepted.class,
+        mempool.admit(NdcWellFormedFixture.transfer(in, COIN, script, null, null)));
+  }
+
+  @Test
+  @DisplayName("(l-) a version wider than the AST does not excuse a truncated term: still refused")
+  void aHugeVersionWithNoTermIsStillRefusedAtAdmission() {
+    byte[] header =
+        java.util.Arrays.copyOf(
+            NdcWellFormedFixture.flatUnitProgram(TWO_32_PLUS_1, BigInteger.ZERO, BigInteger.ZERO),
+            7);
+    WitnessSet.PlutusScript script =
+        NdcWellFormedFixture.script(V3, NdcWellFormedFixture.wrapped(header));
+    Transaction.Input in = input(0x29);
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(in, UtxoEntry.ofCoin(COIN));
+    Mempool mempool = mempoolOver(utxo);
+    Mempool.Rejected rejected =
+        assertInstanceOf(
+            Mempool.Rejected.class,
+            mempool.admit(NdcWellFormedFixture.transfer(in, COIN, script, null, null)));
+    assertInstanceOf(
+        ConwayApplyTxErr.MalformedReferenceScripts.class, rejected.structured().orElseThrow());
+  }
+
+  @Test
+  @DisplayName("(g+) a huge-version script on a followed block is judged and is NO divergence")
+  void aHugeVersionOnTheBlockPathIsNoDivergence() {
+    // The block path's false-divergence class: count a script upstream accepted and, once the rule
+    // is flipped, reject the canonical block.
+    WitnessSet.PlutusScript script =
+        NdcWellFormedFixture.script(
+            V3,
+            NdcWellFormedFixture.wrapped(
+                NdcWellFormedFixture.flatUnitProgram(
+                    TWO_32_PLUS_1, BigInteger.ZERO, BigInteger.ZERO)));
+    Transaction tx = transfer(0x3A, script, false);
+    LedgerValidator v = blockValidator(utxoFor(tx));
+    v.setBlockEnforce(MonitoredRule.SCRIPT_WELL_FORMED, true);
+    assertDoesNotThrow(() -> v.applyBlockTransaction(block(tx, witnessSet(), true), 0L));
+    assertEquals(1, v.monitoredJudged(MonitoredRule.SCRIPT_WELL_FORMED));
+    assertEquals(0, v.monitoredDivergenceCount(MonitoredRule.SCRIPT_WELL_FORMED));
+  }
+
+  // ---- PlutusV4 witness scripts of a Dijkstra level -------------------------------------------
+
+  @Test
+  @DisplayName("(m+) a malformed PlutusV4 witness script (key 8) is MalformedScriptWitnesses")
+  void aMalformedV4WitnessScriptIsRefused() {
+    WitnessSet.PlutusScript bad =
+        NdcWellFormedFixture.script(
+            WitnessSet.PlutusScript.Language.V4, NdcWellFormedFixture.truncated(V3, 0).cbor());
+    Transaction tx = transfer(0x3B, null, false);
+
+    LedgerValidator admission = blockValidator(utxoFor(tx));
+    admission.setPlutusV4WitnessScripts(List.of(bad));
+    ValidationException rejected =
+        assertThrows(ValidationException.class, () -> admission.applyTransaction(tx, witnessSet()));
+    ConwayApplyTxErr.MalformedScripts err =
+        assertInstanceOf(
+            ConwayApplyTxErr.MalformedScripts.class, rejected.structuredError().orElseThrow());
+    assertArrayEquals(bad.scriptHash(), err.scriptHashes().get(0));
+
+    // A hierarchy level hands them over for well-formedness only, and counts on a followed block.
+    LedgerValidator level = blockValidator(utxoFor(tx));
+    level.setScriptWellFormedMonitored(true);
+    level.setPlutusV4ScriptsForWellFormedness(List.of(bad));
+    assertDoesNotThrow(() -> level.requireInputsAndWitnesses(tx, witnessSet()));
+    assertEquals(1, level.monitoredDivergenceCount(MonitoredRule.SCRIPT_WELL_FORMED));
+    assertTrue(
+        level
+            .monitoredDivergenceDetails(MonitoredRule.SCRIPT_WELL_FORMED)
+            .get(0)
+            .contains("MalformedScriptWitnesses"));
+  }
+
+  @Test
+  @DisplayName("(m-) a well-formed PlutusV4 witness script is judged and diverges nowhere")
+  void aWellFormedV4WitnessScriptIsJudged() {
+    WitnessSet.PlutusScript good =
+        NdcWellFormedFixture.script(
+            WitnessSet.PlutusScript.Language.V4, NdcWellFormedFixture.good(V3).cbor());
+    Transaction tx = transfer(0x3C, null, false);
+    LedgerValidator level = blockValidator(utxoFor(tx));
+    level.setScriptWellFormedMonitored(true);
+    level.setPlutusV4ScriptsForWellFormedness(List.of(good));
+    assertDoesNotThrow(() -> level.requireInputsAndWitnesses(tx, witnessSet()));
+    assertEquals(1, level.monitoredJudged(MonitoredRule.SCRIPT_WELL_FORMED));
+    assertEquals(0, level.monitoredDivergenceCount(MonitoredRule.SCRIPT_WELL_FORMED));
   }
 }

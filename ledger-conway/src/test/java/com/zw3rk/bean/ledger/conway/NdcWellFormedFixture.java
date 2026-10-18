@@ -95,6 +95,77 @@ final class NdcWellFormedFixture {
     return new UplcAst.Term.Constr(BigInteger.ZERO, List.of());
   }
 
+  /** Hand-written flat: the bounds bean's AST has (int version components, int indices) do not. */
+  private static final class FlatBits {
+    private final java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+    private int cur;
+    private int n;
+
+    void bit(int b) {
+      cur = (cur << 1) | (b & 1);
+      if (++n == 8) {
+        out.write(cur);
+        cur = 0;
+        n = 0;
+      }
+    }
+
+    void bits(int v, int k) {
+      for (int i = k - 1; i >= 0; i--) {
+        bit((v >> i) & 1);
+      }
+    }
+
+    void natural(BigInteger value) {
+      BigInteger v = value;
+      do {
+        int chunk = v.and(BigInteger.valueOf(0x7f)).intValue();
+        v = v.shiftRight(7);
+        bit(v.signum() != 0 ? 1 : 0);
+        bits(chunk, 7);
+      } while (v.signum() != 0);
+    }
+
+    byte[] finish() {
+      while (n != 7) {
+        bit(0);
+      }
+      bit(1); // the filler: zeros to the byte boundary, ending in a one
+      return out.toByteArray();
+    }
+  }
+
+  /**
+   * {@code (program major.minor.patch (con unit ()))} with the version components written as the
+   * unbounded Naturals upstream decodes (PlutusCore/FlatInstances.hs:176-178).
+   */
+  static byte[] flatUnitProgram(BigInteger major, BigInteger minor, BigInteger patch) {
+    FlatBits w = new FlatBits();
+    w.natural(major);
+    w.natural(minor);
+    w.natural(patch);
+    w.bits(4, 4); // CONST
+    w.bit(1);
+    w.bits(3, 4); // type list [unit]
+    w.bit(0);
+    return w.finish();
+  }
+
+  /**
+   * {@code (program 1.0.0 (lam x (var index)))}, the de Bruijn index written as the Word64 upstream
+   * decodes (DeBruijn/Internal.hs:102). A free variable for a large index: a phase-2 failure.
+   */
+  static byte[] flatVariableProgram(BigInteger index) {
+    FlatBits w = new FlatBits();
+    w.natural(BigInteger.ONE);
+    w.natural(BigInteger.ZERO);
+    w.natural(BigInteger.ZERO);
+    w.bits(2, 4); // LAMBDA
+    w.bits(0, 4); // VAR
+    w.natural(index);
+    return w.finish();
+  }
+
   static byte[] filled(int n, int b) {
     byte[] a = new byte[n];
     Arrays.fill(a, (byte) b);

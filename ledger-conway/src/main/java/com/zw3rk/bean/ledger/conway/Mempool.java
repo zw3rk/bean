@@ -6608,11 +6608,13 @@ public final class Mempool {
     // below) with a malformed output scriptRef is refused too. Bounded work: one flat decode per
     // distinct Plutus script, each capped by MAX_TERM_DEPTH and the tx size.
     if (validator != null) {
+      AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WELL_FORMED); // default-off probe
       try {
         validator.requireScriptsWellFormed(tx.transaction(), tx.witnessSet());
       } catch (ValidationException malformed) {
         return Optional.of(Reject.of(malformed));
       }
+      AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PRECHECKS);
     }
     // TX-1 / M5: a Plutus (phase-2) transaction. When phase-2 enforcement is enabled and we have a
     // resolved UTxO to build the ScriptContext against (full-validation mode), evaluate the scripts

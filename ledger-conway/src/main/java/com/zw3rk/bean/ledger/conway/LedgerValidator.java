@@ -139,6 +139,13 @@ public final class LedgerValidator implements AdmissionRules {
   private boolean scriptWellFormedMonitored;
 
   /**
+   * NDC-2: the PlutusV4 witness scripts of the judged level ({@link WitnessSet} does not carry
+   * them), judged by {@link ScriptWellFormedness} like any other witness script. Empty before
+   * rc-2026w41.
+   */
+  private List<WitnessSet.PlutusScript> plutusV4WellFormedScripts = List.of();
+
+  /**
    * The property for {@link #scriptIntegrityEnforce}: a kill-switch since WS65 (2026-10-01, owner
    * decision — {@code =false} reverts to count-only); before that it was a pure opt-in ({@code
    * =true} required).
@@ -304,6 +311,25 @@ public final class LedgerValidator implements AdmissionRules {
 
   private void noteJudged(MonitoredRule rule) {
     monitoredJudged.merge(rule, 1L, Long::sum);
+  }
+
+  /**
+   * Fold counts another validator accumulated for {@code rule} into this one's. For a caller whose
+   * judgement runs in short-lived delegates (the Dijkstra hierarchy judge builds one Conway
+   * validator per level) and would otherwise lose the evidence {@code BlockValidator} reads from
+   * the leg's validator. Counts only: the delegate has already enforced or not.
+   */
+  public void foldMonitored(
+      MonitoredRule rule, long judged, long divergences, List<String> details) {
+    if (judged != 0) {
+      monitoredJudged.merge(rule, judged, Long::sum);
+    }
+    if (divergences != 0) {
+      monitoredDivergences.merge(rule, divergences, Long::sum);
+    }
+    if (!details.isEmpty()) {
+      monitoredDetails.computeIfAbsent(rule, ignored -> new ArrayList<>()).addAll(details);
+    }
   }
 
   /**
@@ -795,6 +821,17 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void setPlutusV4WitnessScripts(Collection<WitnessSet.PlutusScript> scripts) {
     witnesses.setPlutusV4WitnessHashes(scripts == null ? Set.of() : scriptHashesOf(scripts));
+    setPlutusV4ScriptsForWellFormedness(scripts);
+  }
+
+  /**
+   * NDC-2: the PlutusV4 witness scripts {@link #requireScriptsWellFormed} judges, and nothing else.
+   * {@link #setPlutusV4WitnessScripts} sets them too, and also feeds the TX-10 witness-hash rules;
+   * a caller whose level must keep its TX-10 behaviour (a hierarchy level, judged against the
+   * hierarchy's scripts) calls only this.
+   */
+  public void setPlutusV4ScriptsForWellFormedness(Collection<WitnessSet.PlutusScript> scripts) {
+    this.plutusV4WellFormedScripts = scripts == null ? List.of() : List.copyOf(scripts);
   }
 
   private static Set<String> scriptHashesOf(Collection<WitnessSet.PlutusScript> scripts) {
@@ -1891,8 +1928,11 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   private void judgeScriptsWellFormed(Transaction tx, WitnessSet witnessSet, boolean count) {
+    // The generation phase 2 itself reads (Phase2Validator.evaluateScripts): one plutus release for
+    // a script's well-formedness and its evaluation.
     ScriptWellFormedness.Verdict verdict =
-        ScriptWellFormedness.judge(tx, witnessSet, protocolMajor, LeiosPrototype.active());
+        ScriptWellFormedness.judge(
+            tx, witnessSet, plutusV4WellFormedScripts, protocolMajor, LeiosPrototype.active());
     if (count && verdict.judged() > 0) {
       noteJudged(MonitoredRule.SCRIPT_WELL_FORMED);
     }
@@ -3887,6 +3927,7 @@ public final class LedgerValidator implements AdmissionRules {
     // UTXOW
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WELL_FORMED);
     requireScriptsWellFormed(tx, witnessSet); // NDC-2: UTXOW Sum 16 / 17, enforced at admission
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SCRIPT_PLAN);
     ScriptPurposePlan.enforce(

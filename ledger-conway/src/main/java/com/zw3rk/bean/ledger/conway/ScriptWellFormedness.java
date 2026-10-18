@@ -53,22 +53,51 @@ import java.util.Map;
  * <p><b>The phase boundary.</b> The Plutus Core <em>language version</em> a program declares is
  * <em>not</em> part of well-formedness: upstream checks it in {@code mkTermToEvaluate} ({@code
  * PlutusLedgerApi/Common/Eval.hs:113-122}; Note {@code :311-316}: "makes it a phase 2 failure").
- * {@link UplcFlatDecoder} reports that case with {@link
- * UplcFlatDecoder.PlcVersionUnavailableException} only after the rest of the program decoded, so
- * such a script is well-formed here, and a script that is both version-unavailable and undecodable
- * is malformed. Calling the first "malformed" would turn a canonical {@code is_valid=false} block
- * into a phase-1 rejection.
+ * Nor is the scope check ({@code checkScope}, {@code :123-125}). {@link UplcFlatDecoder} reports
+ * both cases with a {@link UplcFlatDecoder.Phase2DecodeFailure} ({@link
+ * UplcFlatDecoder.PlcVersionUnavailableException}: a declared version outside {@code
+ * plcVersionsAvailableIn}, whatever the width of its components; {@link
+ * UplcFlatDecoder.FreeVariableException}: a de Bruijn index {@code Word64} wider than bean's AST)
+ * only after the rest of the program decoded, so such a script is well-formed here, and a script
+ * that is also undecodable is malformed. Calling the first "malformed" would turn a canonical
+ * {@code is_valid=false} block into a phase-1 rejection, and would refuse at admission a
+ * transaction upstream admits.
  *
  * <p>Not judged (documented limits): the ledger-language <em>introduction</em> gate ({@code
  * LedgerLanguageNotAvailableError}, {@code SerialisedScript.hs:256-259}), which no transaction of a
  * Babbage-or-later chain can trip because the transaction decoders already refuse a language before
- * its era; and Dijkstra PlutusV4 witness scripts, which {@link WitnessSet} does not carry.
+ * its era.
  *
  * <p>State-free: every method is a function of its arguments.
  */
-final class ScriptWellFormedness {
+public final class ScriptWellFormedness {
 
   private ScriptWellFormedness() {}
+
+  /**
+   * History-scan entry (NDC-2 count-first evidence): the description of the scripts of {@code tx}
+   * that upstream's {@code validateScriptsWellFormed} would refuse at {@code protocolMajor}, or
+   * empty when none is malformed. On a chain every Babbage-or-later transaction passed this test on
+   * both {@code is_valid} arms, so a scan over settled history must find none; a hit is a bean-only
+   * bound (a divergence) or a wrong {@code protocolMajor}. Reads the plutus release the process's
+   * generation runs, as phase 2 does.
+   *
+   * @param protocolMajor the major protocol version in force at the transaction's block
+   */
+  public static java.util.Optional<String> describeMalformed(
+      Transaction tx, WitnessSet ws, int protocolMajor) {
+    Verdict verdict = judge(tx, ws, protocolMajor, LeiosPrototype.active());
+    if (!verdict.malformed()) {
+      return java.util.Optional.empty();
+    }
+    return java.util.Optional.of(
+        "MalformedScriptWitnesses "
+            + hexes(verdict.malformedWitnesses())
+            + ", MalformedReferenceScripts "
+            + hexes(verdict.malformedReferenceScripts())
+            + " at protocol major "
+            + protocolMajor);
+  }
 
   /** First protocol major of Babbage, where the rule starts (Alonzo's UTXOW has no such rule). */
   static final int FIRST_PROTOCOL_MAJOR = 7;
@@ -106,6 +135,22 @@ final class ScriptWellFormedness {
    */
   static Verdict judge(
       Transaction tx, WitnessSet ws, int protocolMajor, LeiosPrototype generation) {
+    return judge(tx, ws, List.of(), protocolMajor, generation);
+  }
+
+  /**
+   * {@link #judge(Transaction, WitnessSet, int, LeiosPrototype)} with the PlutusV4 witness scripts
+   * of witness-set key 8 ({@code extraWitnessScripts}), which {@link WitnessSet} does not carry
+   * (rc-2026w41; none before). Upstream's {@code scriptTxWitsL} holds every witness script of every
+   * language, and the ledger runs V4 through V3's entry points, so a V4 script is judged as V3
+   * ({@link Phase2Validator#decodeLanguage}).
+   */
+  static Verdict judge(
+      Transaction tx,
+      WitnessSet ws,
+      List<WitnessSet.PlutusScript> extraWitnessScripts,
+      int protocolMajor,
+      LeiosPrototype generation) {
     if (protocolMajor < FIRST_PROTOCOL_MAJOR) {
       return NOTHING;
     }
@@ -117,6 +162,9 @@ final class ScriptWellFormedness {
           witnessScripts.putIfAbsent(hex(script.scriptHash()), script);
         }
       }
+    }
+    for (WitnessSet.PlutusScript script : extraWitnessScripts) {
+      witnessScripts.putIfAbsent(hex(script.scriptHash()), script);
     }
     Map<String, WitnessSet.PlutusScript> referenceScripts = new LinkedHashMap<>();
     for (Transaction.Output output : tx.outputs()) {
@@ -187,7 +235,7 @@ final class ScriptWellFormedness {
           plutusMajor,
           rules);
       return true;
-    } catch (UplcFlatDecoder.PlcVersionUnavailableException phase2Case) {
+    } catch (UplcFlatDecoder.Phase2DecodeFailure phase2Case) {
       return true; // decodes whole; the declared PLC version is a phase-2 failure upstream
     } catch (Throwable malformed) {
       return false;
