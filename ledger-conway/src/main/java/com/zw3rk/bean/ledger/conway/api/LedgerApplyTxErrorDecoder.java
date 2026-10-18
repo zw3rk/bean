@@ -228,6 +228,34 @@ public final class LedgerApplyTxErrorDecoder {
     }
   }
 
+  /** UTXO Sum 8 (Conway only): every withdrawal account on a network other than {@code network}. */
+  public record WrongNetworkWithdrawal(int network, List<byte[]> rewardAccounts)
+      implements Failure {
+    public WrongNetworkWithdrawal {
+      rewardAccounts = copyBytes(rewardAccounts);
+    }
+
+    @Override
+    public List<byte[]> rewardAccounts() {
+      return copyBytes(rewardAccounts);
+    }
+  }
+
+  /** UTXO Sum 16 (Dijkstra Sum 15): the body's network id is not the node's. */
+  public record WrongNetworkInTxBody(int expected, int supplied) implements Failure {}
+
+  /** GOV Sum 16: a proposal's deposit-return account is not registered. */
+  public record ProposalReturnAccountDoesNotExist(byte[] rewardAccount) implements Failure {
+    public ProposalReturnAccountDoesNotExist {
+      rewardAccount = copy(rewardAccount);
+    }
+
+    @Override
+    public byte[] rewardAccount() {
+      return copy(rewardAccount);
+    }
+  }
+
   public record GovernanceProposalDepositMismatch(long provided, long required)
       implements Failure {}
 
@@ -799,6 +827,12 @@ public final class LedgerApplyTxErrorDecoder {
       case ConwayApplyTxErr.ExecutionUnitsTooLarge f ->
           new ExecutionUnitsTooLarge(f.providedMem(), f.providedSteps(), f.maxMem(), f.maxSteps());
       case ConwayApplyTxErr.WrongNetwork f -> new WrongNetwork(f.network(), f.addresses());
+      case ConwayApplyTxErr.WrongNetworkWithdrawal f ->
+          new WrongNetworkWithdrawal(f.network(), f.rewardAccounts());
+      case ConwayApplyTxErr.WrongNetworkInTxBody f ->
+          new WrongNetworkInTxBody(f.expected(), f.supplied());
+      case ConwayApplyTxErr.ProposalReturnAccountDoesNotExist f ->
+          new ProposalReturnAccountDoesNotExist(f.rewardAccount());
       case ConwayApplyTxErr.GovernanceProposalDepositMismatch f ->
           new GovernanceProposalDepositMismatch(f.provided(), f.required());
       case ConwayApplyTxErr.OutputTooBig f ->

@@ -125,7 +125,12 @@ final class PredicateMapping {
           Map.entry("UnelectedCommitteeVoters", "UnelectedCommitteeVoters"),
           Map.entry(
               "TreasuryWithdrawalReturnAccountsDoNotExist",
-              "TreasuryWithdrawalReturnAccountsDoNotExist"));
+              "TreasuryWithdrawalReturnAccountsDoNotExist"),
+          // NDC-5 (g): the structured form of three rejections that used to be text only; the
+          // TEXT_RULES for the same names stay for a rejection that still carries no structure.
+          Map.entry("WrongNetworkWithdrawal", "WrongNetworkWithdrawal"),
+          Map.entry("WrongNetworkInTxBody", "WrongNetworkInTxBody"),
+          Map.entry("ProposalReturnAccountDoesNotExist", "ProposalReturnAccountDoesNotExist"));
 
   /**
    * Structured variants with no vocabulary name. They are reported as {@code bean:<Variant>} and

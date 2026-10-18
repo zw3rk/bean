@@ -444,6 +444,8 @@ live testnet/mainnet soak host (owner/infra-gated). Order within a workstream is
       `divergences = 0` for each, and the flip is its own commit. The constitution's guardrails are
       held in memory only (not in the checkpoint), so a node resumed from a checkpoint does not
       judge `InvalidGuardrailsScriptHash` until it has folded from a snapshot.
+      NDC-5: return-account existence now has a structured reply (`ProposalReturnAccountDoesNotExist`,
+      GOV 16) beside the text reason.
 - [x] **HE-B4** — include pool-registration in value conservation once pool/deposit CertState exists.
       *Acceptance:* pool-reg conservation enforced; reg/dereg deposit accounted. (deps: HE-B2; **M**)
 - NDC-4 (2026-10-18): DELEG/POOL membership and `minPoolCost` — `StakeKeyNotRegisteredDELEG` on a

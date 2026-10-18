@@ -112,7 +112,10 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.InvalidGuardrailsScriptHash,
         ConwayApplyTxErr.MalformedReferenceScripts,
         ConwayApplyTxErr.TreasuryWithdrawalReturnAccountsDoNotExist,
-        ConwayApplyTxErr.UnelectedCommitteeVoters {
+        ConwayApplyTxErr.UnelectedCommitteeVoters,
+        ConwayApplyTxErr.WrongNetworkWithdrawal,
+        ConwayApplyTxErr.WrongNetworkInTxBody,
+        ConwayApplyTxErr.ProposalReturnAccountDoesNotExist {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -417,6 +420,43 @@ public sealed interface ConwayApplyTxErr
   record WrongNetwork(int network, List<byte[]> addresses) implements ConwayApplyTxErr {
     public WrongNetwork {
       addresses = copyHashes(addresses);
+    }
+  }
+
+  /**
+   * {@code WrongNetworkWithdrawal} (UTXO Sum 8) — withdrawal reward accounts bound to a different
+   * network. Wire {@code [8, expectedNetwork, NonEmptySet AccountAddress]} (tag 258 set of raw
+   * account bytes). Conway only: the Dijkstra UTXO sum has no such constructor, so a Dijkstra-major
+   * rejection stays text-only. Carries every offending account, in {@code Set} order.
+   */
+  record WrongNetworkWithdrawal(int network, List<byte[]> rewardAccounts)
+      implements ConwayApplyTxErr {
+    public WrongNetworkWithdrawal {
+      rewardAccounts = copyHashes(rewardAccounts);
+    }
+  }
+
+  /**
+   * {@code WrongNetworkInTxBody} (UTXO Sum 16; Dijkstra Sum 15) — the body's declared {@code
+   * network_id} differs from the node's. A {@code Mismatch RelEQ Network}: Conway writes it {@code
+   * ToGroup (swapMismatch mm)} → {@code [16, expected, supplied]}; Dijkstra writes {@code To mm} →
+   * {@code [15, [supplied, expected]]}.
+   */
+  record WrongNetworkInTxBody(int expected, int supplied) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ConwayGovPredFailure.ProposalReturnAccountDoesNotExist} (GOV Sum 16, also Dijkstra) — a
+   * proposal's deposit-return account is not a registered account. Wire {@code [16,
+   * AccountAddress]} under the {@code ConwayGovFailure} wrapper.
+   */
+  record ProposalReturnAccountDoesNotExist(byte[] rewardAccount) implements ConwayApplyTxErr {
+    public ProposalReturnAccountDoesNotExist {
+      rewardAccount = rewardAccount.clone();
+    }
+
+    @Override
+    public byte[] rewardAccount() {
+      return rewardAccount.clone();
     }
   }
 
