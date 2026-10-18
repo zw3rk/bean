@@ -39,6 +39,7 @@ import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import java.util.List;
@@ -296,6 +297,67 @@ final class Regression_ndc3_vote_on_expired_action_is_refused {
     v.setAdmissionSlotSource(() -> EPOCH_TWO);
 
     assertDoesNotThrow(() -> v.applyTransaction(voting(1, input(1), DREP, ACTION), noWits()));
+  }
+
+  // ---- NDC-B6: the mempool judges at epoch(tip slot + 1), not at the wall clock ----------------
+
+  /**
+   * (+) NDC-B6. The tip is a block of epoch 1; the wall clock has crossed into epoch 2. Upstream's
+   * mempool ticks to {@code succ (ledgerTipSlot st)} (ouroboros-consensus {@code
+   * release-ouroboros-consensus-4.2.0.0}, {@code Mempool/Impl/Common.hs:326-338}), which is still
+   * epoch 1, so a vote on an action that expires after epoch 1 is admitted. Bean judged at the wall
+   * clock and refused it.
+   */
+  @Test
+  void aVoteIsAdmittedWhileTheTickedTipSlotIsStillInTheLastEpochDespiteTheWallClock() {
+    Mempool m = NdcGovFixtures.mempool(input(5));
+    m.setGovStateSource(() -> govWithExpiry(1));
+    m.setCurrentSlot(180); // tip in epoch 1; succ = 181, still epoch 1
+    m.setWallClockSlot(() -> EPOCH_TWO + 10); // the wall clock is in epoch 2
+    assertTrue(m.add(NdcGovFixtures.held(voting(5, input(5), DREP, ACTION))));
+  }
+
+  /**
+   * (-) NDC-B6. The tip is the last slot of epoch 1, so {@code succ tip} opens epoch 2: the vote is
+   * refused even with a wall clock that is still in epoch 1 (a lagging clock does not rescue it).
+   */
+  @Test
+  void aVoteIsRefusedWhenTheTickedTipSlotOpensTheNextEpochDespiteTheWallClock() {
+    Mempool m = NdcGovFixtures.mempool(input(6));
+    m.setGovStateSource(() -> govWithExpiry(1));
+    m.setCurrentSlot(EPOCH_TWO - 51); // slot 199: the last slot of epoch 1; succ = 200, epoch 2
+    m.setWallClockSlot(() -> EPOCH_ONE); // the wall clock lags in epoch 1
+    assertFalse(m.add(NdcGovFixtures.held(voting(6, input(6), DREP, ACTION))));
+  }
+
+  /** (+) Before any tip is known there is no slot: expiry is unjudged, never guessed. */
+  @Test
+  void aMempoolWithoutATipDoesNotJudgeExpiryEvenWithAWallClock() {
+    Mempool m = NdcGovFixtures.mempool(input(7));
+    m.setGovStateSource(() -> govWithExpiry(1));
+    m.setWallClockSlot(() -> EPOCH_TWO + 10);
+    assertTrue(m.add(NdcGovFixtures.held(voting(7, input(7), DREP, ACTION))));
+  }
+
+  /**
+   * (+/-) NDC-B6, the forge side. A block forged in a KNOWN slot is judged at that slot itself
+   * ({@code ForgeInKnownSlot}), not its successor: the vote survives forging the last slot of epoch
+   * 1 and is dropped when the forging slot opens epoch 2.
+   */
+  @Test
+  void theForgeSnapshotJudgesExpiryAtTheForgingSlotItself() {
+    Mempool m = NdcGovFixtures.mempool(input(8));
+    m.setGovStateSource(() -> govWithExpiry(1));
+    m.setCurrentSlot(180);
+    Mempool.Tx vote = NdcGovFixtures.held(voting(8, input(8), DREP, ACTION));
+    assertTrue(m.add(vote));
+    ProtocolParams params = new ProtocolParams(0, 0);
+
+    java.util.List<Mempool.Tx> lastSlot = m.forgeSnapshotUnder(EPOCH_TWO - 51, params, 10);
+    java.util.List<Mempool.Tx> nextEpoch = m.forgeSnapshotUnder(EPOCH_TWO - 50, params, 10);
+
+    assertEquals(1, lastSlot.size(), "slot 199 is epoch 1: still votable");
+    assertEquals(0, nextEpoch.size(), "slot 200 is epoch 2: the vote expired");
   }
 
   // ---- the block path ----------------------------------------------------------------------

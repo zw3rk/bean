@@ -2246,6 +2246,7 @@ public final class Mempool {
     // The Dijkstra era is exactly protocol 12, and a Dijkstra block carries Dijkstra-shaped txs.
     dijkstraTip = major >= DIJKSTRA_PROTOCOL_MAJOR ? () -> true : () -> false;
     currentSlot = slot;
+    forgeSlotKnown = true; // NDC-B6: expiry is judged at this very slot, not at its successor
     wallClockSlot = null; // judged at the forging slot, not the wall clock
     setTip(sources.base()); // rebuild the validator under the copied posture
     beginAccountsPass(List.of(), held);
@@ -2457,8 +2458,9 @@ public final class Mempool {
     }
     v.setHardForkBase(hardForkBasePass); // Q10: the pass's; null outside one
     v.setEnactedGovView(enactedGovViewPass); // NDC-3/4: the pass's; null outside one
-    // NDC-3: admission has no slot of its own; VotingOnExpiredGovAction reads the mempool's clock.
-    v.setAdmissionSlotSource(this::effectiveSlot);
+    // NDC-3: admission has no slot of its own; VotingOnExpiredGovAction is judged at the slot the
+    // stock mempool ticks to (NDC-B6), not at the wall clock.
+    v.setAdmissionSlotSource(this::admissionExpirySlot);
     if (certStatePass != null) {
       v.setCertState(certStatePass);
     }
@@ -4315,6 +4317,29 @@ public final class Mempool {
    */
   public synchronized long currentSlot() {
     return effectiveSlot();
+  }
+
+  /**
+   * NDC-B6: whether {@link #currentSlot} is the slot a block is being forged in (the scratch
+   * mempool of {@link #forgeSnapshotUnder}), as opposed to the chain tip.
+   */
+  private boolean forgeSlotKnown;
+
+  /**
+   * The slot {@code VotingOnExpiredGovAction} is judged at. Upstream's mempool ticks the ledger to
+   * {@code succ (ledgerTipSlot st)} (ouroboros-consensus {@code
+   * release-ouroboros-consensus-4.2.0.0}, {@code Mempool/Impl/Common.hs:326-338}, {@code
+   * tickLedgerState (ForgeInUnknownSlot st)}), and GOV reads the epoch of that ticked state ({@code
+   * Rules/Ledger.hs:428-431}); the wall clock plays no part. When a block is being forged in a
+   * known slot ({@code ForgeInKnownSlot}) that slot itself is the judgement slot. Negative: no tip
+   * is known, so expiry is unjudged.
+   */
+  private long admissionExpirySlot() {
+    long tip = currentSlot; // read once, unlocked like effectiveSlot: a stale slot is one tip old
+    if (tip < 0) {
+      return -1L;
+    }
+    return forgeSlotKnown ? tip : tip + 1;
   }
 
   /** The validity-interval slot: max(tip, wall-clock) when a wall-clock source is set, else tip. */
