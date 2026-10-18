@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway.ndc;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.CertState;
+import com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
@@ -63,6 +64,9 @@ final class InitialLedgerState {
 
   /** The reward account the reference harness gives a seeded proposal: header 0xE0, zero hash. */
   private static final byte[] STAND_IN_REWARD_ACCOUNT = standInRewardAccount();
+
+  /** The id of the stand-in UpdateCommittee that tables the members holding no term. */
+  private static final byte[] MEMBER_ELECT_TX = filled(32, 0xCE);
 
   private final Map<Transaction.Input, UtxoEntry> utxo;
   private final CertState certState;
@@ -134,7 +138,15 @@ final class InitialLedgerState {
       drepDeposits.put(credential(d.credentialCbor()), d.deposit());
     }
     CertState certState =
-        new CertState(stakeDeposits, delegations, poolDeposits, drepDeposits, voteDelegations);
+        new CertState(
+            stakeDeposits,
+            delegations,
+            poolDeposits,
+            drepDeposits,
+            voteDelegations,
+            Map.of(),
+            Map.of(),
+            committee(st.committee()));
 
     Map<Credential, Set<Credential>> delegatorsByDrep = new HashMap<>();
     for (Map.Entry<Credential, Cert.DRep> e : voteDelegations.entrySet()) {
@@ -180,12 +192,39 @@ final class InitialLedgerState {
         unwired(st));
   }
 
+  /**
+   * The committee seam (NDC-4 committee) from the fixture's {@code committee} field, which is
+   * authoritative: an absent or empty field is a known state with no committee and no authorisation
+   * (upstream {@code SNothing}), never "not wired".
+   *
+   * <p>Per entry: {@code status} a hex credential is that member's authorised hot credential,
+   * {@code "resigned"} is {@code CommitteeMemberResigned}, absent is no entry (never authorised);
+   * {@code valid_until} present makes the cold credential a member of the enacted committee (the
+   * term itself is read by no rule here), null or absent leaves it out of the committee, which
+   * keeps an authorised hot credential of a non-member ({@code CommitteeState} is keyed by any cold
+   * credential GOVCERT accepted) without electing it. Such a member is a potential future member
+   * for GOVCERT: {@link #govState} tables the stand-in {@code UpdateCommittee} that adds it.
+   */
+  static ConstitutionalCommitteeState committee(List<LedgerFixture.Committee> entries) {
+    Map<Credential, Optional<Credential>> authorizations = new LinkedHashMap<>();
+    Map<Credential, Long> members = new LinkedHashMap<>();
+    for (LedgerFixture.Committee entry : entries) {
+      Credential cold = credential(entry.coldCbor());
+      if (entry.resigned()) {
+        authorizations.put(cold, Optional.empty());
+      } else if (entry.hotCbor() != null) {
+        authorizations.put(cold, Optional.of(credential(entry.hotCbor())));
+      }
+      if (entry.validUntil().isPresent()) {
+        members.put(cold, entry.validUntil().getAsLong());
+      }
+    }
+    return ConstitutionalCommitteeState.of(authorizations, members);
+  }
+
   /** The fixture parts bean has no seam for (design section 5); recorded, never approximated. */
   private static List<String> unwired(LedgerFixture.InitialState st) {
     List<String> out = new ArrayList<>();
-    if (!st.committee().isEmpty()) {
-      out.add("committee(" + st.committee().size() + ")");
-    }
     if (st.guardrail() != null) {
       out.add("guardrail_script");
     }
@@ -293,6 +332,32 @@ final class InitialLedgerState {
           id, new Governance.ProposalProcedure(deposit, STAND_IN_REWARD_ACCOUNT, action(p.kind())));
       meta.put(id, new GovState.ProposalMeta(epoch, p.expiresAfter(), new byte[0]));
     }
+    // A committee member holding no term (valid_until absent) is "still a state a member can
+    // authorize a hot credential from" (the fixture schema): it is not in the enacted committee
+    // (00171: its hot credential is unelected) yet GOVCERT accepts its hot-key authorisation and
+    // resignation (00211, 00212). Upstream knows exactly one such class of cold credential, the
+    // potential future member that a TABLED UpdateCommittee adds (GovCert.hs:188-207), so the
+    // adapter tables that one stand-in action, naming every such member.
+    List<Governance.CommitteeMember> elect = new ArrayList<>();
+    for (LedgerFixture.Committee c : st.committee()) {
+      if (c.validUntil().isEmpty()) {
+        elect.add(new Governance.CommitteeMember(credential(c.coldCbor()), epoch + 1));
+      }
+    }
+    if (!elect.isEmpty()) {
+      Governance.GovActionId id = new Governance.GovActionId(MEMBER_ELECT_TX, 0);
+      tabled.put(
+          id,
+          new Governance.ProposalProcedure(
+              deposit,
+              STAND_IN_REWARD_ACCOUNT,
+              new Governance.GovAction.UpdateCommittee(
+                  Optional.empty(),
+                  List.of(),
+                  elect,
+                  new Governance.UnitInterval(BigInteger.ONE, BigInteger.TWO))));
+      meta.put(id, new GovState.ProposalMeta(epoch, epoch + 6, new byte[0]));
+    }
     return GovState.restore(tabled, Map.of(), meta);
   }
 
@@ -327,6 +392,12 @@ final class InitialLedgerState {
         }
         throw new IllegalArgumentException("unknown proposal kind " + kind);
     }
+  }
+
+  private static byte[] filled(int n, int value) {
+    byte[] out = new byte[n];
+    java.util.Arrays.fill(out, (byte) value);
+    return out;
   }
 
   private static byte[] standInRewardAccount() {
