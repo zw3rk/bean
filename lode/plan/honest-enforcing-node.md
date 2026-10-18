@@ -437,6 +437,13 @@ live testnet/mainnet soak host (owner/infra-gated). Order within a workstream is
       existence. *Acceptance:* each enforced + a negative vector (HE-D3) rejects. (deps: HE-B2; **L**)
 - [x] **HE-B4** — include pool-registration in value conservation once pool/deposit CertState exists.
       *Acceptance:* pool-reg conservation enforced; reg/dereg deposit accounted. (deps: HE-B2; **M**)
+- NDC-4 (2026-10-18): DELEG/POOL membership and `minPoolCost` — `StakeKeyNotRegisteredDELEG` on a
+  delegation, `DelegateeStakePoolNotRegisteredDELEG`, `DelegateeDRepNotRegisteredDELEG` (not in the
+  protocol-9 bootstrap phase), `StakePoolCostTooLowPOOL` and `StakePoolNotRegisteredOnKeyPOOL` on a
+  retirement. Admission and the forge re-check enforce; the block path counts first
+  (`MonitoredRule.DELEG_DELEGATOR_REGISTERED`, `DELEG_DELEGATEE_POOL`, `DELEG_DELEGATEE_DREP`,
+  `POOL_MIN_COST`, `POOL_RETIRE_REGISTERED`). Flip criterion = a monitored soak with judged > 0 and
+  divergences 0 on all three networks (HE-B3 itself stays [x]).
 - [x] **HE-B5** — audit every decode-but-don't-validate (`ConwayTx` `skipValue`) for a
       validity-relevant field; emit a startup `DEFERRED:<rule>` list so the node is honest about gaps.
       *Acceptance:* audit doc + the `DEFERRED:` list printed. (deps: none; **M**)

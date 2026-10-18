@@ -166,7 +166,18 @@ public final class DeferredRules {
                   + " (MonitoredRule.SCRIPT_WELL_FORMED) until a monitored soak shows zero"
                   + " divergences; -Dcardano.bean.scriptWellFormed.blockEnforce=true rejects",
               "HE-B5 residue — NDC-2 (count-first MonitoredRule, flip after the soak)",
-              posture -> !MonitoredRule.SCRIPT_WELL_FORMED.enforcementConfigured()));
+              posture -> !MonitoredRule.SCRIPT_WELL_FORMED.enforcementConfigured()),
+            new Candidate(
+              "DELEG delegatee/delegator membership, POOL minPoolCost and retire membership"
+                  + " (block path)",
+              "enforced at mempool admission; judged on every followed block but only counted"
+                  + " (MonitoredRule.DELEG_DELEGATOR_REGISTERED / DELEG_DELEGATEE_POOL /"
+                  + " DELEG_DELEGATEE_DREP / POOL_MIN_COST / POOL_RETIRE_REGISTERED); each rejects"
+                  + " only with its -Dcardano.bean.<rule>.blockEnforce=true, pending a follow soak"
+                  + " on mainnet, preprod and preview that shows zero disagreements",
+              "HE-B5 residue — NDC-4 flip: the five rules move into MonitoredRule.DEFAULT_ENFORCED"
+                  + " after the soak",
+              posture -> true));
 
   /** The rules still deferred under {@code posture}, in catalogue order. */
   public static List<Deferred> deferred(Posture posture) {
