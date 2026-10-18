@@ -45,38 +45,63 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
- * W42-DEV-5 — {@code GetStakeDistribution2} (tag 37) against cardano-ledger {@code 9df9f98c}.
+ * W42-DEV-5 — {@code GetStakeDistribution2} (tag 37) is core {@code PoolDistr}.
  *
- * <p>The vendored golden is {@code libs/cardano-ledger-api/golden/dijkstra/cbor/
- * querySetSnapshotStakePoolDistr.cbor}. Its first example is {@code def}: an empty {@code
- * PoolDistr} whose {@code pdTotalActiveStake} is {@code knownNonZeroCoin @1} ({@code 82 a0 01}).
- * Encoding that total as {@code 0} is what {@code dijkstra query stake-distribution} rejects with
- * {@code DeserialiseFailure "Encountered zero while trying to construct a NonZero value"}. A
- * present BLS key is the golden's {@code 81 <> BlsKey} wrap ({@code PoolDistr.hs} {@code SJust}).
+ * <p>The oracle is ouroboros-consensus {@code 840e789b}
+ * {@code Result_Dijkstra_StakeDistribution2} (byte-identical at {@code 7db3f7c0}). Its leading
+ * {@code 81} is the cardano example wrapper {@code [result]}. The {@code PoolDistr} under it is one
+ * keyless pool: three fields, ratio 1/1, coin 1, total 1. {@code PoolDistr.hs} at {@code 9df9f98c}
+ * and at {@code d93c6546} writes {@code SNothing} as 3 fields and {@code SJust} as 4. The trailing
+ * {@code 80} form is the tag-36 API {@code QueryResultIndividualPoolStake}, not this query.
+ *
+ * <p>An empty distribution's total is still {@code knownNonZeroCoin @1} ({@code 82 a0 01}). This
+ * golden is populated, so that check is the literal default. Writing {@code 0} is what {@code
+ * dijkstra query stake-distribution} rejects with {@code DeserialiseFailure "Encountered zero
+ * while trying to construct a NonZero value"}.
  */
 final class W42Dev5StakeDistributionGoldenTest {
 
   private static final long SUPPLY = 45_000_000_000_000_000L;
 
   @Test
-  void emptyPoolDistrMatchesThe9df9f98cDefault() throws IOException {
-    byte[] golden = golden();
-    // Outer array of examples, then the first PoolDistr: 82 a0 01.
-    assertEquals(0x83, golden[0] & 0xff);
+  void emptyPoolDistrTotalIsNonZeroOne() {
     assertArrayEquals(
-        Arrays.copyOfRange(golden, 1, 4),
+        new byte[] {(byte) 0x82, (byte) 0xa0, 0x01},
         StakingQueryCodec.encodePoolDistr(List.of(), SUPPLY, true));
   }
 
   @Test
-  void dijkstraKeyCarriesTheGoldenStrictMaybeWrap() throws IOException {
-    byte[] golden = golden();
-    byte[] marker = new byte[] {(byte) 0x81, (byte) 0x82, (byte) 0x58, (byte) 0x60};
-    int at = indexOf(golden, marker);
-    assertTrue(at >= 0, "golden contains an SJust BlsKey");
-    // SJust wrap is 150 bytes: 81 + 82 + 58 60 + 96 + 58 30 + 48.
-    byte[] wrap = Arrays.copyOfRange(golden, at, at + 150);
-    byte[] rawKey = Arrays.copyOfRange(wrap, 1, wrap.length);
+  void keylessPoolMatchesThe840e789bResult() throws IOException {
+    byte[] wrapped = golden();
+    assertEquals(75, wrapped.length);
+    assertEquals(0x81, wrapped[0] & 0xff, "cardano query-result wrapper [result]");
+    byte[] poolDistr = Arrays.copyOfRange(wrapped, 1, wrapped.length);
+    assertEquals(0x82, poolDistr[0] & 0xff);
+    assertEquals(0x83, poolDistr[32] & 0xff, "SNothing is 3 fields");
+    assertEquals(0x01, poolDistr[38] & 0xff, "individualTotalPoolStake");
+    assertEquals(0x01, poolDistr[73] & 0xff, "total is the byte after the VRF");
+    byte[] out =
+        StakingQueryCodec.encodePoolDistr(
+            List.of(
+                new StakingQueryCodec.IndividualPoolStake(
+                    Arrays.copyOfRange(poolDistr, 4, 32),
+                    1L,
+                    Arrays.copyOfRange(poolDistr, 41, 73))),
+            1L,
+            true);
+    assertArrayEquals(poolDistr, out);
+  }
+
+  /**
+   * {@code SJust} is not in the tag-37 golden. {@code PoolDistr.hs} wraps the raw key in
+   * {@code 81}.
+   */
+  @Test
+  void dijkstraKeyIsFourFieldsAroundTheRawKey() {
+    byte[] rawKey = rawBlsKey();
+    byte[] wrap = new byte[rawKey.length + 1];
+    wrap[0] = (byte) 0x81;
+    System.arraycopy(rawKey, 0, wrap, 1, rawKey.length);
 
     byte[] out =
         StakingQueryCodec.encodePoolDistr(
@@ -85,7 +110,7 @@ final class W42Dev5StakeDistributionGoldenTest {
                     h28(0x07), 100, h32(0x99), Optional.of(rawKey))),
             1000,
             true);
-    assertTrue(indexOf(out, wrap) >= 0, "encoded 4th field is the golden SJust wrap");
+    assertTrue(indexOf(out, wrap) >= 0, "encoded 4th field is 81 <> raw BlsKey");
 
     CborReader r = new CborReader(MemorySegment.ofArray(out));
     assertEquals(2, r.readArrayHeader());
@@ -105,7 +130,7 @@ final class W42Dev5StakeDistributionGoldenTest {
                 Credential.keyHash(h28(0x55)),
                 List.of(Credential.keyHash(h28(0xaa))),
                 List.of(new Relay.Host("relay.bean", 3001)))
-            .withLeiosKey(Optional.of(rawKeyFromGolden()));
+            .withLeiosKey(Optional.of(rawBlsKey()));
     ls.applyStakeCerts(
         new StakeDelegationCerts.TxStakeCerts(
             List.of(),
@@ -140,22 +165,26 @@ final class W42Dev5StakeDistributionGoldenTest {
     assertEquals(100L, r.readUInt(), "pdTotalActiveStake");
   }
 
-  private static byte[] rawKeyFromGolden() {
-    try {
-      byte[] golden = golden();
-      byte[] marker = new byte[] {(byte) 0x81, (byte) 0x82, (byte) 0x58, (byte) 0x60};
-      int at = indexOf(golden, marker);
-      return Arrays.copyOfRange(golden, at + 1, at + 150);
-    } catch (IOException e) {
-      throw new AssertionError(e);
-    }
+  /**
+   * Raw {@code BlsKey} CBOR: {@code [bstr96, bstr48]}. Not taken from the tag-36 API golden.
+   */
+  private static byte[] rawBlsKey() {
+    byte[] raw = new byte[149];
+    raw[0] = (byte) 0x82;
+    raw[1] = 0x58;
+    raw[2] = 0x60;
+    Arrays.fill(raw, 3, 99, (byte) 0x11);
+    raw[99] = 0x58;
+    raw[100] = 0x30;
+    Arrays.fill(raw, 101, 149, (byte) 0x22);
+    return raw;
   }
 
   private static byte[] golden() throws IOException {
     try (InputStream in =
         W42Dev5StakeDistributionGoldenTest.class.getResourceAsStream(
-            "/w42/9df9f98c-querySetSnapshotStakePoolDistr.cbor")) {
-      assertNotNull(in, "vendored 9df9f98c golden");
+            "/w42/840e789b-Result_Dijkstra_StakeDistribution2.cbor")) {
+      assertNotNull(in, "vendored 840e789b Result_Dijkstra_StakeDistribution2");
       return in.readAllBytes();
     }
   }

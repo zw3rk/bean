@@ -385,11 +385,10 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           // GetStakePoolParams — `query pool-params`. Result is map<poolId, StakePoolParams>.
           case 17 -> poolParamsOrEmpty(state.poolParamsCbor(arg));
           // GetStakeDistribution2 — `query stake-distribution` (modern; tag 5 deprecated). Result
-          // is
-          // PoolDistr = [map<poolId, IndividualPoolStake>, totalActiveStake]. WS87: each
-          // IndividualPoolStake carries a trailing BLS-key field at decoder version >= 12
-          // (Dijkstra) — eraIndex is this query's OWN envelope arm (not the tracked tip era),
-          // exactly the signal cardano-ledger's own per-era encoder is selected by.
+          // is core PoolDistr = [map<poolId, IndividualPoolStake>, totalActiveStake]. At Dijkstra,
+          // SJust is 4 fields and SNothing is 3 (9df9f98c and d93c6546 PoolDistr.hs). eraIndex is
+          // this query's own envelope arm. Tag 36 (GetPoolDistr2, the API form that writes 4
+          // fields at version >= 12, including 80 for SNothing) is not served.
           case 37 -> poolDistrOrEmpty(state.stakeDistributionCbor(eraIndex == DIJKSTRA_ERA_INDEX));
           // GetFilteredVoteDelegatees — the 3rd query `query stake-address-info` fires (Conway).
           // The
