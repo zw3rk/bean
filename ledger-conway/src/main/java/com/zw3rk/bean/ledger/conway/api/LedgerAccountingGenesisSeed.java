@@ -165,12 +165,16 @@ final class LedgerAccountingGenesisSeed {
   static ProtocolParams parseShelleyProtocolParams(String json) {
     Map<String, Object> genesis = asObject(JsonParser.parse(json), "shelley-genesis");
     Map<String, Object> protocol = obj(genesis, "protocolParams");
+    // NDC-4 POOL: minPoolCost from the genesis, so StakePoolCostTooLowPOOL is armed from genesis
+    // and
+    // not only once a Conway array is decoded (the 5-arg compat constructor leaves it unset).
     return new ProtocolParams(
-        longField(protocol, "minFeeA"),
-        longField(protocol, "minFeeB"),
-        longField(protocol, "keyDeposit"),
-        longField(protocol, "poolDeposit"),
-        longField(protocol, "maxTxSize"));
+            longField(protocol, "minFeeA"),
+            longField(protocol, "minFeeB"),
+            longField(protocol, "keyDeposit"),
+            longField(protocol, "poolDeposit"),
+            longField(protocol, "maxTxSize"))
+        .withMinPoolCost(longField(protocol, "minPoolCost"));
   }
 
   static byte[] assembleShelleyPParamsArray(String shelleyJson) {

@@ -230,8 +230,8 @@ public record CertState(
   /**
    * Register (or re-register) a pool, recording the pool deposit it paid. Deposit-only: leaves
    * VRF-key-hash tracking untouched. {@link #applyCert}'s {@code PoolRegister} case does not call
-   * this directly — it calls {@link #applyPoolRegisterCert}, which folds the deposit AND the WS53
-   * VRF bookkeeping together — so this stays the plain, VRF-agnostic fold the pre-WS53 callers
+   * this directly — the {@code Builder}'s {@code applyPoolRegisterCert} folds the deposit AND the
+   * WS53 VRF bookkeeping together — so this stays the plain, VRF-agnostic fold the pre-WS53 callers
    * (including tests exercising deposit/membership alone) already use.
    */
   public CertState registerPool(String poolIdHex, long deposit) {
@@ -285,36 +285,6 @@ public record CertState(
         committee);
   }
 
-  /**
-   * Fold a {@code PoolRegister} certificate's full effect: the deposit ({@link #registerPool}'s
-   * existing semantics) AND the POOL Sum 6 VRF-key-hash bookkeeping (cardano-ledger {@code
-   * a8202cd7f3}, {@code Shelley/Rules/Pool.hs:264-306}) that {@link LedgerValidator
-   * #requirePoolVrfKeyNotDuplicated} judges against (WS53; WS51 finding H1).
-   *
-   * <p>A brand-new pool id (absent from {@link #poolDeposits}, mirroring upstream's {@code
-   * Map.lookup sppId psStakePools == Nothing}) claims {@code vrfHex} as its ACTIVE vrf immediately
-   * ({@code psVRFKeyHashesL %~ Map.insert sppVrf 1}, Pool.hs:266-268). An already-known pool id — a
-   * re-registration — stages {@code vrfHex} as its FUTURE (POOLREAP-pending) vrf, which simply
-   * <em>replaces</em> whatever it had staged before: this map holds at most one current entry per
-   * pool id, so overwriting the old value is exactly upstream's {@code updateFutureVRFKeyHash}
-   * deleting the superseded future vrf from {@code psVRFKeyHashes} before inserting the new one
-   * (Pool.hs:283-293) — the old value is no longer present in {@link #poolFutureVrfKeyHashes} once
-   * put() has overwritten the entry, so it reads as "no longer claimed" with no separate removal
-   * step.
-   */
-  private CertState applyPoolRegisterCert(String poolIdHex, long deposit, String vrfHex) {
-    boolean isNewPool = !poolDeposits.containsKey(poolIdHex);
-    return new CertState(
-        stakeDeposits,
-        delegations,
-        put(poolDeposits, poolIdHex, deposit),
-        drepDeposits,
-        voteDelegations,
-        isNewPool ? put(poolVrfKeyHashes, poolIdHex, vrfHex) : poolVrfKeyHashes,
-        isNewPool ? poolFutureVrfKeyHashes : put(poolFutureVrfKeyHashes, poolIdHex, vrfHex),
-        committee);
-  }
-
   // ---- fold the decoded certificates (B2.2) --------------------------------------------------
 
   /**
@@ -329,53 +299,289 @@ public record CertState(
    */
   public CertState applyCertificates(
       Certificates certs, long keyDeposit, long poolDeposit, long drepDeposit) {
-    CertState s = this;
-    for (Cert c : certs.certs()) {
-      s = s.applyCert(c, keyDeposit, poolDeposit, drepDeposit);
+    if (certs.certs().isEmpty()) {
+      return this;
     }
-    return s;
+    return new Builder(this).applyCertificates(certs, keyDeposit, poolDeposit, drepDeposit).build();
+  }
+
+  /**
+   * Fold several transactions' {@link Certificates}, in order, with ONE copy of each touched map
+   * instead of one per certificate. Semantically {@link #applyCertificates(Certificates, long,
+   * long, long)} applied to each element in turn (the same {@link Builder} does both); what differs
+   * is the cost.
+   *
+   * <p>Why it exists (NDC-4, PLAN 6.16): a mempool pass folds the whole already-held set into its
+   * targeted parent snapshot before it judges a candidate, and since the DELEG membership rules
+   * that happens on every admission of a delegation. Per-certificate copying made that fold cost
+   * {@code O(held x |snapshot|)} per admission, which a delegation burst turns into {@code
+   * O(held^3)}; measured as ~80x on {@code MempoolRevalidationBench.admitBurst} (1000 delegations,
+   * the second number in that bench's Javadoc). One builder per pass bounds the copying at {@code
+   * O(held + |snapshot|)}; the measured post-fix cost is recorded in that Javadoc once taken.
+   */
+  public CertState applyAllCertificates(
+      Iterable<Certificates> batch, long keyDeposit, long poolDeposit, long drepDeposit) {
+    Builder builder = null;
+    for (Certificates certs : batch) {
+      if (certs.certs().isEmpty()) {
+        continue;
+      }
+      if (builder == null) {
+        builder = new Builder(this);
+      }
+      builder.applyCertificates(certs, keyDeposit, poolDeposit, drepDeposit);
+    }
+    return builder == null ? this : builder.build();
   }
 
   /** Fold one certificate. Package-visible for unit testing the per-cert effect. */
   CertState applyCert(Cert c, long keyDeposit, long poolDeposit, long drepDeposit) {
-    return switch (c) {
-      case Cert.RegStaking r -> registerStakeKey(r.stake(), r.deposit().orElse(keyDeposit));
-      case Cert.UnRegStaking u -> unregisterStakeKey(u.stake());
-      case Cert.DelegStaking d -> delegateTo(d.stake(), d.delegatee());
-      case Cert.RegDeleg r ->
-          registerStakeKey(r.stake(), r.deposit()).delegateTo(r.stake(), r.delegatee());
-      case Cert.RegDRep r -> registerDRep(r.drep(), r.deposit());
-      case Cert.UnRegDRep u -> unregisterDRep(u.drep());
-      case Cert.PoolRegister p ->
-          applyPoolRegisterCert(
-              java.util.HexFormat.of().formatHex(p.poolId()),
-              poolDeposit,
-              java.util.HexFormat.of().formatHex(p.vrfKeyHash()));
-      // Scheduled / governance VState — no immediate effect on these core maps (applied in B2.7):
-      case Cert.UpdateDRep ignored -> this;
-      case Cert.PoolRetire ignored -> this; // retirement is applied at the scheduled epoch boundary
-      // Committee VState (NDC-4 K): the hot-key authorisation / resignation is folded into the
-      // committee seam; the identity while the committee is not wired (UNKNOWN).
-      case Cert.AuthHotCommittee a -> withCommittee(committee.authorize(a.cold(), a.hot()));
-      case Cert.ResignColdCommittee r -> withCommittee(committee.resign(r.cold()));
-      // The Leios voting-key registration (on-chain tag 19) touches none of these core maps: it
-      // neither registers nor delegates nor deposits, it only sets the pool's BLS key. That key
-      // lives in LedgerState#putPoolLeiosKey, alongside the pool's other registration state.
-      case Cert.LeiosKeyRegister ignored -> this;
-    };
+    return new Builder(this).applyCert(c, keyDeposit, poolDeposit, drepDeposit).build();
   }
 
-  private CertState delegateTo(Credential stake, Cert.Delegatee delegatee) {
-    return switch (delegatee) {
-      case Cert.Delegatee.Stake s ->
-          delegate(stake, java.util.HexFormat.of().formatHex(s.poolId()));
-      // Stake-and-vote sets BOTH the pool and the DRep target (HE-B1 DRep-stake foundation).
-      case Cert.Delegatee.StakeVote sv ->
-          delegate(stake, java.util.HexFormat.of().formatHex(sv.poolId()))
-              .delegateVote(stake, sv.drep());
-      // Vote-only delegation sets the DRep target, no pool.
-      case Cert.Delegatee.Vote v -> delegateVote(stake, v.drep());
-    };
+  /**
+   * The one implementation of "what a certificate does to this projection", over copy-on-write
+   * maps: a map is copied the first time a certificate writes to it and never again, so folding one
+   * certificate costs what the immutable folds above cost (one copy of the one map it changes) and
+   * folding a thousand costs one copy of each map they touch. The base's maps are {@link Map#copyOf
+   * immutable}, so a write that forgot to copy would throw rather than leak into the base.
+   *
+   * <p>{@code CertStateBatchFoldTest} pins that a batch fold and the per-transaction folds agree on
+   * every certificate kind, and that the base is left untouched.
+   */
+  private static final class Builder {
+    private Map<Credential, Long> stakeDeposits;
+    private Map<Credential, String> delegations;
+    private Map<String, Long> poolDeposits;
+    private Map<Credential, Long> drepDeposits;
+    private Map<Credential, Cert.DRep> voteDelegations;
+    private Map<String, String> poolVrfKeyHashes;
+    private Map<String, String> poolFutureVrfKeyHashes;
+    private boolean ownStake;
+    private boolean ownDelegations;
+    private boolean ownPools;
+    private boolean ownDReps;
+    private boolean ownVotes;
+    private boolean ownVrf;
+    private boolean ownFutureVrf;
+    // NDC-4 K: the committee seam is an immutable value; tags 14/15 replace it wholesale.
+    private ConstitutionalCommitteeState committee;
+
+    private final CertState base;
+
+    Builder(CertState base) {
+      this.base = base;
+      stakeDeposits = base.stakeDeposits;
+      delegations = base.delegations;
+      poolDeposits = base.poolDeposits;
+      drepDeposits = base.drepDeposits;
+      voteDelegations = base.voteDelegations;
+      poolVrfKeyHashes = base.poolVrfKeyHashes;
+      poolFutureVrfKeyHashes = base.poolFutureVrfKeyHashes;
+      committee = base.committee;
+    }
+
+    /** The folded state; the base itself when no certificate wrote to any map. */
+    CertState build() {
+      if (!(ownStake
+          || ownDelegations
+          || ownPools
+          || ownDReps
+          || ownVotes
+          || ownVrf
+          || ownFutureVrf
+          || committee != base.committee)) {
+        return base;
+      }
+      return new CertState(
+          stakeDeposits,
+          delegations,
+          poolDeposits,
+          drepDeposits,
+          voteDelegations,
+          poolVrfKeyHashes,
+          poolFutureVrfKeyHashes,
+          committee);
+    }
+
+    Builder applyCertificates(
+        Certificates certs, long keyDeposit, long poolDeposit, long drepDeposit) {
+      for (Cert c : certs.certs()) {
+        applyCert(c, keyDeposit, poolDeposit, drepDeposit);
+      }
+      return this;
+    }
+
+    Builder applyCert(Cert c, long keyDeposit, long poolDeposit, long drepDeposit) {
+      switch (c) {
+        case Cert.RegStaking r -> registerStakeKey(r.stake(), r.deposit().orElse(keyDeposit));
+        case Cert.UnRegStaking u -> unregisterStakeKey(u.stake());
+        case Cert.DelegStaking d -> delegateTo(d.stake(), d.delegatee());
+        case Cert.RegDeleg r -> {
+          registerStakeKey(r.stake(), r.deposit());
+          delegateTo(r.stake(), r.delegatee());
+        }
+        case Cert.RegDRep r -> registerDRep(r.drep(), r.deposit());
+        case Cert.UnRegDRep u -> unregisterDRep(u.drep());
+        case Cert.PoolRegister p ->
+            applyPoolRegisterCert(
+                java.util.HexFormat.of().formatHex(p.poolId()),
+                poolDeposit,
+                java.util.HexFormat.of().formatHex(p.vrfKeyHash()));
+        // Scheduled / governance VState — no immediate effect on these core maps (applied in
+        // B2.7):
+        case Cert.UpdateDRep ignored -> {}
+        case Cert.PoolRetire ignored -> {} // retirement is applied at the scheduled epoch boundary
+        // Committee VState (NDC-4 K): the hot-key authorisation / resignation is folded into the
+        // committee seam; the identity while the committee is not wired (UNKNOWN).
+        case Cert.AuthHotCommittee a -> committee = committee.authorize(a.cold(), a.hot());
+        case Cert.ResignColdCommittee r -> committee = committee.resign(r.cold());
+        // The Leios voting-key registration (on-chain tag 19) touches none of these core maps: it
+        // neither registers nor delegates nor deposits, it only sets the pool's BLS key. That key
+        // lives in LedgerState#putPoolLeiosKey, alongside the pool's other registration state.
+        case Cert.LeiosKeyRegister ignored -> {}
+      }
+      return this;
+    }
+
+    private void delegateTo(Credential stake, Cert.Delegatee delegatee) {
+      switch (delegatee) {
+        case Cert.Delegatee.Stake s ->
+            delegate(stake, java.util.HexFormat.of().formatHex(s.poolId()));
+        // Stake-and-vote sets BOTH the pool and the DRep target (HE-B1 DRep-stake foundation).
+        case Cert.Delegatee.StakeVote sv -> {
+          delegate(stake, java.util.HexFormat.of().formatHex(sv.poolId()));
+          delegateVote(stake, sv.drep());
+        }
+        // Vote-only delegation sets the DRep target, no pool.
+        case Cert.Delegatee.Vote v -> delegateVote(stake, v.drep());
+      }
+    }
+
+    /** {@link CertState#registerStakeKey}. */
+    private void registerStakeKey(Credential cred, long deposit) {
+      stake().put(cred, deposit);
+    }
+
+    /** {@link CertState#unregisterStakeKey}: deposit, pool delegation and vote delegation go. */
+    private void unregisterStakeKey(Credential cred) {
+      if (stakeDeposits.containsKey(cred)) {
+        stake().remove(cred);
+      }
+      if (delegations.containsKey(cred)) {
+        delegations().remove(cred);
+      }
+      if (voteDelegations.containsKey(cred)) {
+        votes().remove(cred);
+      }
+    }
+
+    /** {@link CertState#delegate}. */
+    private void delegate(Credential cred, String poolIdHex) {
+      delegations().put(cred, poolIdHex);
+    }
+
+    /** {@link CertState#delegateVote}. */
+    private void delegateVote(Credential cred, Cert.DRep drep) {
+      votes().put(cred, drep);
+    }
+
+    /** {@link CertState#registerDRep}. */
+    private void registerDRep(Credential cred, long deposit) {
+      dreps().put(cred, deposit);
+    }
+
+    /** {@link CertState#unregisterDRep}. */
+    private void unregisterDRep(Credential cred) {
+      if (drepDeposits.containsKey(cred)) {
+        dreps().remove(cred);
+      }
+    }
+
+    /**
+     * Fold a {@code PoolRegister} certificate's full effect: the deposit ({@link
+     * CertState#registerPool}'s existing semantics) AND the POOL Sum 6 VRF-key-hash bookkeeping
+     * (cardano-ledger {@code a8202cd7f3}, {@code Shelley/Rules/Pool.hs:264-306}) that {@link
+     * LedgerValidator #requirePoolVrfKeyNotDuplicated} judges against (WS53; WS51 finding H1).
+     *
+     * <p>A brand-new pool id (absent from {@link CertState#poolDeposits}, mirroring upstream's
+     * {@code Map.lookup sppId psStakePools == Nothing}) claims {@code vrfHex} as its ACTIVE vrf
+     * immediately ({@code psVRFKeyHashesL %~ Map.insert sppVrf 1}, Pool.hs:266-268). An
+     * already-known pool id — a re-registration — stages {@code vrfHex} as its FUTURE
+     * (POOLREAP-pending) vrf, which simply <em>replaces</em> whatever it had staged before: this
+     * map holds at most one current entry per pool id, so overwriting the old value is exactly
+     * upstream's {@code updateFutureVRFKeyHash} deleting the superseded future vrf from {@code
+     * psVRFKeyHashes} before inserting the new one (Pool.hs:283-293) — the old value is no longer
+     * present in {@link CertState#poolFutureVrfKeyHashes} once put() has overwritten the entry, so
+     * it reads as "no longer claimed" with no separate removal step.
+     */
+    private void applyPoolRegisterCert(String poolIdHex, long deposit, String vrfHex) {
+      boolean isNewPool = !poolDeposits.containsKey(poolIdHex);
+      pools().put(poolIdHex, deposit);
+      if (isNewPool) {
+        vrf().put(poolIdHex, vrfHex);
+      } else {
+        futureVrf().put(poolIdHex, vrfHex);
+      }
+    }
+
+    // ---- copy-on-first-write accessors ----------------------------------------------------
+
+    private Map<Credential, Long> stake() {
+      if (!ownStake) {
+        stakeDeposits = new HashMap<>(stakeDeposits);
+        ownStake = true;
+      }
+      return stakeDeposits;
+    }
+
+    private Map<Credential, String> delegations() {
+      if (!ownDelegations) {
+        delegations = new HashMap<>(delegations);
+        ownDelegations = true;
+      }
+      return delegations;
+    }
+
+    private Map<String, Long> pools() {
+      if (!ownPools) {
+        poolDeposits = new HashMap<>(poolDeposits);
+        ownPools = true;
+      }
+      return poolDeposits;
+    }
+
+    private Map<Credential, Long> dreps() {
+      if (!ownDReps) {
+        drepDeposits = new HashMap<>(drepDeposits);
+        ownDReps = true;
+      }
+      return drepDeposits;
+    }
+
+    private Map<Credential, Cert.DRep> votes() {
+      if (!ownVotes) {
+        voteDelegations = new HashMap<>(voteDelegations);
+        ownVotes = true;
+      }
+      return voteDelegations;
+    }
+
+    private Map<String, String> vrf() {
+      if (!ownVrf) {
+        poolVrfKeyHashes = new HashMap<>(poolVrfKeyHashes);
+        ownVrf = true;
+      }
+      return poolVrfKeyHashes;
+    }
+
+    private Map<String, String> futureVrf() {
+      if (!ownFutureVrf) {
+        poolFutureVrfKeyHashes = new HashMap<>(poolFutureVrfKeyHashes);
+        ownFutureVrf = true;
+      }
+      return poolFutureVrfKeyHashes;
+    }
   }
 
   // ---- queries (the consumers: HE-B3 gov-state checks, HE-B4 conservation) --------------------

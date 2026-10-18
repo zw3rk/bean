@@ -312,6 +312,39 @@ public record ProtocolParams(
   }
 
   /**
+   * NDC-4 POOL: this parameter set with {@link #minPoolCost} replaced. A from-genesis parameter set
+   * takes it from the Shelley genesis {@code protocolParams.minPoolCost}; a served Conway array
+   * carries it at positional index 13 (see {@code SnapshotLoader}).
+   */
+  public ProtocolParams withMinPoolCost(long newMinPoolCost) {
+    return new ProtocolParams(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps,
+        drepDeposit,
+        eMax,
+        maxRefScriptSizePerTx,
+        maxRefScriptSizePerBlock,
+        newMinPoolCost);
+  }
+
+  /**
    * Compat overload: the pre-L-PRET 20-arg canonical signature (no {@code eMax}). {@code eMax = 0}
    * is "unset", which the pool-retirement bound treats as "do not enforce" — the same posture
    * {@code keyDeposit}/{@code govActionDeposit}/{@code drepDeposit} take on a tool/test path.

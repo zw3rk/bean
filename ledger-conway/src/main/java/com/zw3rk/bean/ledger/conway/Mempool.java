@@ -2692,11 +2692,7 @@ public final class Mempool {
     }
     certStatePass = needsCertState ? tipCertState : null;
     if (certStatePass != null) {
-      for (Tx tx : replay) {
-        for (TxLevelProjection.TxLevel level : tx.levels()) {
-          certStatePass = applyCertificates(certStatePass, level.conway());
-        }
-      }
+      certStatePass = applyReplayCertificates(certStatePass, replay);
     }
     drepPass =
         needsDReps && tipCertState != null ? new CertState.DRepRegistrations(tipCertState) : null;
@@ -2855,6 +2851,31 @@ public final class Mempool {
     }
     return state.applyCertificates(
         tx.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
+  }
+
+  /**
+   * Fold the certificates of every level of the already-held {@code replay} into the pass's parent
+   * snapshot, in arrival order, as one batch: {@link CertState#applyAllCertificates} copies each
+   * map once for the whole set where a per-transaction fold copied the growing maps once per level.
+   * That fold runs on every admission of a stateful transaction, which since the NDC-4 DELEG rules
+   * includes every delegation, so its cost is the admission burst's (PLAN 6.16; the number is in
+   * {@code MempoolRevalidationBench}'s Javadoc). Levels without certificates contribute nothing and
+   * are skipped.
+   */
+  private CertState applyReplayCertificates(CertState state, Collection<Tx> replay) {
+    if (pparams == null || replay.isEmpty()) {
+      return state;
+    }
+    List<Certificates> batch = new ArrayList<>();
+    for (Tx tx : replay) {
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        Certificates certs = level.conway().certificates();
+        if (!certs.isEmpty()) {
+          batch.add(certs);
+        }
+      }
+    }
+    return state.applyAllCertificates(batch, pparams.keyDeposit(), pparams.poolDeposit(), 0L);
   }
 
   /**
