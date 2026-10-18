@@ -33,6 +33,7 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.StakeSnapshots;
 import com.zw3rk.bean.node.leios.LeiosLedgerCertVerifier;
+import com.zw3rk.bean.node.leios.LeiosProducerService;
 import com.zw3rk.bean.node.localclient.W42StakingQueries.BlsKeyState;
 import com.zw3rk.bean.node.localclient.W42StakingQueries.Committee;
 import com.zw3rk.bean.node.localclient.W42StakingQueries.FuturePoolParams;
@@ -59,8 +60,11 @@ import java.util.function.LongFunction;
  * LeiosParams, LeiosPrototype)} under {@link LeiosPrototype#W42} over {@link
  * LedgerState#leiosCommitteeDistributionForEpoch}, joined with {@link
  * LeiosLedgerCertVerifier#frozenKeyLookup} for the current epoch and the mark snapshot's frozen
- * parameters for the next one. Tag 41 is served only at W42, so the cutoff is the W42 count rule
- * even when {@link LeiosPrototype#active()} is still unarmed in a unit test.
+ * parameters for the next one. The size is the one captured with that committee's mark, via {@link
+ * LeiosProducerService#seatingParamsFor}: epoch {@code E}'s committee uses the size in force in
+ * {@code E - 1}, and the future committee uses the size in force in {@code E}. Tag 41 is served
+ * only at W42, so the cutoff is the W42 count rule even when {@link LeiosPrototype#active()} is
+ * still unarmed in a unit test.
  */
 final class W42LedgerQueries {
 
@@ -131,6 +135,12 @@ final class W42LedgerQueries {
    * {@code [current, StrictMaybe future]} for {@code GetLeiosCommittee}, or {@code null} when the
    * set snapshot, the governed parameters, or the key-age bound is missing. A missing mark snapshot
    * is {@code SNothing} for the future, not an empty committee wrapped as {@code SJust}.
+   *
+   * <p>The seat count is {@link LeiosProducerService#seatingParamsFor}: the current committee (the
+   * set) was selected when its mark was created, so it uses the size in force in {@code epoch - 1}.
+   * The future committee (the mark) uses the size in force in {@code epoch}. τ and the other fields
+   * stay those of the committee's own epoch. A schedule that cannot answer {@code epoch + 1}, or
+   * the epoch whose size was captured, refuses the query.
    */
   static Committee committee(
       LedgerState ledger, LongFunction<LeiosParams> paramsForEpoch, long maxKeyAgeEpochs) {
@@ -142,7 +152,7 @@ final class W42LedgerQueries {
       return null;
     }
     long epoch = snaps.get().currentEpoch();
-    LeiosParams currentParams = paramsForEpoch.apply(epoch);
+    LeiosParams currentParams = seatingParams(paramsForEpoch, epoch);
     if (currentParams == null) {
       return null;
     }
@@ -162,7 +172,7 @@ final class W42LedgerQueries {
     if (mark == null) {
       return new Committee(currentSeats, Optional.empty());
     }
-    LeiosParams nextParams = paramsForEpoch.apply(epoch + 1);
+    LeiosParams nextParams = seatingParams(paramsForEpoch, epoch + 1);
     if (nextParams == null) {
       return null;
     }
@@ -176,6 +186,21 @@ final class W42LedgerQueries {
       return null;
     }
     return new Committee(currentSeats, Optional.of(futureSeats));
+  }
+
+  /**
+   * {@link LeiosProducerService#seatingParamsFor} when both the in-force parameters and the
+   * parameters that captured the committee size are present. Either gap is a refusal: that method
+   * dereferences both, and a missing schedule must not escape this query as an exception.
+   */
+  private static LeiosParams seatingParams(LongFunction<LeiosParams> paramsFor, long epoch) {
+    if (paramsFor.apply(epoch) == null) {
+      return null;
+    }
+    if (paramsFor.apply(Math.max(0L, epoch - 1L)) == null) {
+      return null;
+    }
+    return LeiosProducerService.seatingParamsFor(paramsFor, epoch);
   }
 
   /** Sentinel: the pool has a Leios key and no registration epoch to put on it. */

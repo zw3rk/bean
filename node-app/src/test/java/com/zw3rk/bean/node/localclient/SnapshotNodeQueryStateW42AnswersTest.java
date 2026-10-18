@@ -19,11 +19,14 @@ package com.zw3rk.bean.node.localclient;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeLoader;
+import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.LeiosSeatCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosVotingKeys;
@@ -45,10 +48,12 @@ import com.zw3rk.bean.node.leios.LeiosLedgerCertVerifier;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.LongFunction;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -190,6 +195,76 @@ final class SnapshotNodeQueryStateW42AnswersTest {
     assertArrayEquals(answered, Arrays.copyOfRange(envelope, 1, envelope.length));
   }
 
+  /**
+   * W42-8-R2. Three candidates. Size 2 in E−1, size 1 in E, size 3 in E+1. The current committee
+   * has the two seats captured with the mark (E−1). The future committee has the one seat of E, not
+   * the three of E+1. That current committee is the one {@link LeiosLedgerCertVerifier#fromLedger}
+   * builds for E. On {@code 7d5f7fac2} the current committee had one seat.
+   */
+  @Test
+  void tag41SeatsWithTheSizeCapturedAtTheMark() {
+    long epoch = 5L;
+    LedgerState ledger = threeCandidates(epoch);
+    LongFunction<LeiosParams> schedule =
+        e -> {
+          if (e == epoch - 1) {
+            return sized(2);
+          }
+          if (e == epoch) {
+            return sized(1);
+          }
+          if (e == epoch + 1) {
+            return sized(3);
+          }
+          return null;
+        };
+    SnapshotNodeQueryState state = state(ledger);
+    state.bindLeiosCommittee(schedule, 374);
+    byte[] answered = state.leiosCommitteeCbor();
+    assertNotNull(answered);
+    W42StakingQueries.Committee committee = W42StakingQueries.decodeCommittee(answered);
+    assertEquals(2, committee.current().size(), "current committee uses the size in force in E-1");
+    assertTrue(committee.future().isPresent());
+    assertEquals(
+        1, committee.future().orElseThrow().size(), "future committee uses the size in force in E");
+    assertEquals(3, schedule.apply(epoch + 1).committeeSize());
+
+    LeiosLedgerCertVerifier.EpochCommittee cert =
+        LeiosLedgerCertVerifier.fromLedger(
+                () -> epoch, e -> joinedSet(ledger, e, epoch), schedule, LeiosPrototype.W42)
+            .apply(epoch)
+            .orElseThrow();
+    assertSeatsMatch(committee.current(), cert);
+    assertEquals(
+        committee.current().get(0).weight(), committee.future().orElseThrow().get(0).weight());
+  }
+
+  /**
+   * (−) A schedule that cannot answer epoch + 1 refuses, including when the mark snapshot exists.
+   */
+  @Test
+  void tag41RefusesWhenTheNextEpochHasNoParameters() {
+    long epoch = 5L;
+    SnapshotNodeQueryState state = state(threeCandidates(epoch));
+    state.bindLeiosCommittee(e -> e == epoch || e == epoch - 1 ? sized(1) : null, 374);
+    assertNull(state.leiosCommitteeCbor());
+  }
+
+  /**
+   * (−) The size of the current committee is captured in E−1. A schedule that cannot answer E−1
+   * refuses, rather than seating E with E's own size. The mark is absent, so this is not the
+   * epoch+1 refusal.
+   */
+  @Test
+  void tag41RefusesWhenTheCapturedSizeEpochHasNoParameters() {
+    long epoch = 5L;
+    LedgerState ledger = new LedgerState();
+    ledger.seedSnapshots(null, candidateSnapshot(), emptySnapshot(), epoch);
+    SnapshotNodeQueryState state = state(ledger);
+    state.bindLeiosCommittee(e -> e == epoch || e == epoch + 1 ? sized(1) : null, 374);
+    assertNull(state.leiosCommitteeCbor());
+  }
+
   /** (−) No snapshots, or no governed size: refuse. Do not answer the empty committee. */
   @Test
   void tag41RefusesWhenTheCommitteeCannotBeBuilt() {
@@ -257,5 +332,78 @@ final class SnapshotNodeQueryStateW42AnswersTest {
   @Test
   void tag40RefusesWhenNoLedgerIsBound() {
     assertNull(state(null).stakePoolStateCbor(NOTHING, true));
+  }
+
+  private static LeiosParams sized(int committeeSize) {
+    return new LeiosParams(1, 4, 40, 90_000, 65_536, 12_000_000, 1, 1, 3, 4, committeeSize, 1);
+  }
+
+  /** Three registered pools, stakes 300, 200 and 100, frozen into both the set and the mark. */
+  private static LedgerState threeCandidates(long epoch) {
+    LedgerState ledger = new LedgerState();
+    ledger.seedSnapshots(candidateSnapshot(), candidateSnapshot(), emptySnapshot(), epoch);
+    return ledger;
+  }
+
+  private static StakeSnapshot candidateSnapshot() {
+    int[] ids = {0x11, 0x22, 0x33};
+    long[] stakes = {300L, 200L, 100L};
+    Map<Credential, Long> stake = new HashMap<>();
+    Map<Credential, byte[]> delegations = new HashMap<>();
+    Map<String, byte[]> vrfs = new HashMap<>();
+    Map<String, PoolParameters> params = new HashMap<>();
+    for (int i = 0; i < ids.length; i++) {
+      byte[] pool = filled(28, ids[i]);
+      String hex = HEX.formatHex(pool);
+      Credential delegator = Credential.keyHash(filled(28, 0xa0 + i));
+      stake.put(delegator, stakes[i]);
+      delegations.put(delegator, pool);
+      vrfs.put(hex, filled(32, ids[i]));
+      params.put(
+          hex,
+          plainParams()
+              .withLeiosKey(
+                  Optional.of(
+                      PoolParameters.encodeLeiosKey(filled(96, ids[i]), filled(48, ids[i])))));
+    }
+    return new StakeSnapshot(stake, delegations, vrfs, params);
+  }
+
+  private static StakeSnapshot emptySnapshot() {
+    return new StakeSnapshot(Map.of(), Map.of(), Map.of(), Map.of());
+  }
+
+  private static Optional<LeiosBlsStakeDistribution> joinedSet(
+      LedgerState ledger, long asked, long epoch) {
+    if (asked != epoch) {
+      return Optional.empty();
+    }
+    return ledger
+        .leiosCommitteeDistributionForEpoch(epoch)
+        .map(
+            distribution ->
+                LeiosBlsStakeLoader.join(
+                    distribution, LeiosLedgerCertVerifier.frozenKeyLookup(ledger, epoch, 374)));
+  }
+
+  /**
+   * The query seat is keyless ({@code null}) where the certificate committee stores the 96-zero
+   * placeholder. Stake order and weight are the membership.
+   */
+  private static void assertSeatsMatch(
+      List<W42StakingQueries.Seat> seats, LeiosLedgerCertVerifier.EpochCommittee cert) {
+    List<LeiosCommittee.Member> members = cert.committee().members();
+    assertEquals(members.size(), seats.size());
+    long total = cert.committee().totalActiveStake();
+    for (int i = 0; i < members.size(); i++) {
+      assertEquals(Ratio.of(members.get(i).stake(), total), seats.get(i).weight());
+      byte[] queryKey = seats.get(i).verificationKey();
+      byte[] certKey = cert.keys().get(i);
+      if (queryKey == null) {
+        assertArrayEquals(new byte[96], certKey);
+      } else {
+        assertArrayEquals(queryKey, certKey);
+      }
+    }
   }
 }
