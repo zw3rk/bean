@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.CertStateSource;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -30,6 +31,7 @@ import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
 import com.zw3rk.bean.storage.LedgerHandle;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -43,10 +45,10 @@ import java.util.function.Supplier;
  * that phase-1-validates a certified EB's transaction closure against the magic-164 rules and
  * reports the result. It does not decide the fold: a certified closure is applied whatever this
  * says (see "the verdict is not the routing" below), so what it produces is a divergence
- * measurement — the soak evidence an enforce flip needs.
- * It is the {@link EbFoldingBlockSink.ClosureValidator} the follow loop installs on the Leios
- * wire — the one place the built-but-unwired validating path (D1 {@link LedgerHandleTxApplier} over
- * O(1)-forkable {@link LedgerHandle}s → {@code DijkstraLedgerValidator}) meets the production loop.
+ * measurement — the soak evidence an enforce flip needs. It is the {@link
+ * EbFoldingBlockSink.ClosureValidator} the follow loop installs on the Leios wire — the one place
+ * the built-but-unwired validating path (D1 {@link LedgerHandleTxApplier} over O(1)-forkable {@link
+ * LedgerHandle}s → {@code DijkstraLedgerValidator}) meets the production loop.
  *
  * <h2>What it does</h2>
  *
@@ -59,10 +61,9 @@ import java.util.function.Supplier;
  * com.zw3rk.bean.consensus.leios.LeiosEbApplicator#applyEb} sequential-apply the D5
  * equivalence gate pins). Each transaction is decoded and phase-1-validated (UTXO inputs-exist →
  * the double-spend check, the validity interval against the EB's slot, UTXOW witnessing, value
- * conservation, and the withdrawal drain rule); the
- * fork is thrown away — the gate only <b>decides</b>, it never publishes state (the existing
- * byte-exact fold does the folding on a FOLD verdict, so a valid EB folds byte-identically to the
- * pre-M9.2 path).
+ * conservation, and the withdrawal drain rule); the fork is thrown away — the gate only
+ * <b>decides</b>, it never publishes state (the existing byte-exact fold does the folding on a FOLD
+ * verdict, so a valid EB folds byte-identically to the pre-M9.2 path).
  *
  * <p><b>Decide and apply are one code path</b> (L-GB / L-SLOT). The speculative apply threading the
  * closure is {@link LedgerHandleTxApplier}, and it folds each transaction exactly as the live UTxO
@@ -90,8 +91,8 @@ import java.util.function.Supplier;
  *       EbFoldingBlockSink.Verdict#park} (park the CertRB).
  * </ul>
  *
- * <p><b>The verdict is not the routing.</b> This gate DECIDES; {@link EbFoldingBlockSink} routes.
- * A rejection no longer drops the closure: a certified EB was validated by a network quorum and
+ * <p><b>The verdict is not the routing.</b> This gate DECIDES; {@link EbFoldingBlockSink} routes. A
+ * rejection no longer drops the closure: a certified EB was validated by a network quorum and
  * upstream applies it without re-validation, so {@code bodyOnly} is FOLDED on the certificate's
  * authority and bean's disagreement is counted and made sticky ({@code LeiosClosureDivergence}).
  * The verdict computation is untouched precisely because that signal is the soak evidence a future
@@ -126,8 +127,7 @@ import java.util.function.Supplier;
  */
 public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureValidator {
 
-  private static final System.Logger LOG =
-      System.getLogger(LeiosEbValidatingGate.class.getName());
+  private static final System.Logger LOG = System.getLogger(LeiosEbValidatingGate.class.getName());
 
   /** Fail-closed posture, staged like the header / phase-2 enforce flip (enforcement-flips.md). */
   public enum Mode {
@@ -181,8 +181,8 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * spent the EB's inputs, so re-validating a FOLD would false-reject. That reason does not apply
    * to PARK — nothing was folded — nor to BODY_ONLY, where what the σ wrapper re-validates is the
    * closure the UTxO wrapper folded on the CERTIFICATE's authority against its own separate state;
-   * either way it recomputes rather than being served a stale answer. Memoizing them instead created
-   * the cascade's ratchet: a PARK computed against one base was served for up to {@link
+   * either way it recomputes rather than being served a stale answer. Memoizing them instead
+   * created the cascade's ratchet: a PARK computed against one base was served for up to {@link
    * #MEMO_RETENTION_SLOTS} slots, including after a reorg onto a fork where the EB WOULD validate.
    */
   /**
@@ -204,14 +204,78 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * <p><b>CLOSED by invalidation instead</b> — see {@link #rollbackTo}. An earlier pass recorded
    * this as blocked because "this class has no rollback hook", which was wrong: {@code
    * EbFoldingBlockSink.rollbackTo} already unwinds {@code LeiosEbReuseSet} for exactly this reason
-   * ("the reuse set is a property of the APPLIED chain, so it unwinds with it"), and Gate B's memo is
-   * a property of the applied chain in precisely the same way. The signal was one line away the
+   * ("the reuse set is a property of the APPLIED chain, so it unwinds with it"), and Gate B's memo
+   * is a property of the applied chain in precisely the same way. The signal was one line away the
    * whole time.
    */
   private final Map<String, Long> foldMemo = new ConcurrentHashMap<>();
 
   /** Closure entries skipped because they are not standalone Dijkstra transactions (P2c). */
   private final AtomicLong undecodableSkips = new AtomicLong();
+
+  /**
+   * NDC-A16: where Gate B's count-first {@link MonitoredRule} totals go besides this gate's own
+   * accessors. Production wires {@code BlockValidator::recordMonitored} (see {@code
+   * FoldSinkStage}), so a rule counted on a certified EB closure lands in the same totals the soak
+   * and the monitored-rule reports read for followed blocks.
+   */
+  @FunctionalInterface
+  public interface MonitoredSink {
+    void record(MonitoredRule rule, long judged, long divergences, List<String> details);
+  }
+
+  private volatile MonitoredSink monitoredSink = (rule, judged, divergences, details) -> {};
+
+  /** Forward every counted closure's monitored totals to {@code sink} (null: this gate only). */
+  public void setMonitoredSink(MonitoredSink sink) {
+    this.monitoredSink = sink == null ? (rule, judged, divergences, details) -> {} : sink;
+  }
+
+  /** This gate's lifetime monitored totals per rule: {judged, divergences}. Guarded by this. */
+  private final Map<MonitoredRule, long[]> monitored = new EnumMap<>(MonitoredRule.class);
+
+  /**
+   * EB hash (hex) → the announce slot of a closure whose monitored totals were already taken, so a
+   * verdict that is recomputed (the sigma sink consults the gate again for every non-FOLD verdict)
+   * does not count one closure twice. Pruned by slot age with {@link #foldMemo}.
+   */
+  private final Map<String, Long> countedClosures = new ConcurrentHashMap<>();
+
+  /** Times {@code rule} compared a value over the certified EB closures validated so far. */
+  public synchronized long monitoredJudged(MonitoredRule rule) {
+    long[] counts = monitored.get(rule);
+    return counts == null ? 0 : counts[0];
+  }
+
+  /** Count-first divergences of {@code rule} over the certified EB closures validated so far. */
+  public synchronized long monitoredDivergenceCount(MonitoredRule rule) {
+    long[] counts = monitored.get(rule);
+    return counts == null ? 0 : counts[1];
+  }
+
+  /**
+   * Take {@code applier}'s monitored totals once per closure: into this gate's accessors and the
+   * {@link MonitoredSink}. Vote-time validation never calls this (it would count the same closure
+   * again at certification).
+   */
+  private void absorbMonitored(String ebKey, long announceSlot, LedgerHandleTxApplier applier) {
+    if (countedClosures.putIfAbsent(ebKey, announceSlot) != null) {
+      return;
+    }
+    for (MonitoredRule rule : MonitoredRule.values()) {
+      long judged = applier.monitoredJudged(rule);
+      long divergences = applier.monitoredDivergenceCount(rule);
+      if (judged == 0 && divergences == 0) {
+        continue;
+      }
+      synchronized (this) {
+        long[] counts = monitored.computeIfAbsent(rule, ignored -> new long[2]);
+        counts[0] += judged;
+        counts[1] += divergences;
+      }
+      monitoredSink.record(rule, judged, divergences, applier.monitoredDivergenceDetails(rule));
+    }
+  }
 
   /**
    * @param liveBase the current live UTxO handle the EB builds on — typically {@code
@@ -284,11 +348,13 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
       // re-validating against the state its fold just advanced.
       return EbFoldingBlockSink.Verdict.FOLD;
     }
-    EbFoldingBlockSink.Verdict verdict = computeVerdict(announceSlot, ebHash, closure);
+    EbFoldingBlockSink.Verdict verdict = computeVerdict(announceSlot, ebHash, closure, true);
     if (verdict.decision() == EbFoldingBlockSink.Verdict.Decision.FOLD) {
       // BEAN-AR-20260818-18: memoise by the CERTIFY slot — the slot at which this verdict joins the
-      // applied chain. The announce slot is up to MIN_CERTIFICATION_GAP slots EARLIER, so a rollback
-      // into the announce→certify window unwound the fold and the reuse marks while leaving the memo
+      // applied chain. The announce slot is up to MIN_CERTIFICATION_GAP slots EARLIER, so a
+      // rollback
+      // into the announce→certify window unwound the fold and the reuse marks while leaving the
+      // memo
       // in place; fork B's certifying RB then hit it and folded without re-validation. certifySlot
       // is never below announceSlot on the production path, but max() keeps the invariant local.
       long memoAt = Math.max(announceSlot, certifySlot);
@@ -314,17 +380,17 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    *   <li>reading it would serve a verdict computed for the fold-sink pairing's own reason (the σ
    *       sink must not re-validate against a base its sibling UTxO fold already advanced) to a
    *       caller with an entirely different base and timing, which is simply the wrong answer;
-   *   <li>writing it would put a vote-time verdict into fold-routing state that {@link
-   *       #rollbackTo} governs for the certified-fold cascade (BEAN-AR-20260818-18) and that a
-   *       stale entry can bypass a park under {@link Mode#ENFORCE} (BEAN-AR-20260818-32) — a hazard
-   *       this new caller has no business introducing.
+   *   <li>writing it would put a vote-time verdict into fold-routing state that {@link #rollbackTo}
+   *       governs for the certified-fold cascade (BEAN-AR-20260818-18) and that a stale entry can
+   *       bypass a park under {@link Mode#ENFORCE} (BEAN-AR-20260818-32) — a hazard this new caller
+   *       has no business introducing.
    * </ul>
    *
    * <p>So this always recomputes, via {@link #computeVerdict}, same as a memo miss would.
    */
   public EbFoldingBlockSink.Verdict validateForVote(
       long announceSlot, byte[] ebHash, List<byte[]> closure) {
-    return computeVerdict(announceSlot, ebHash, closure);
+    return computeVerdict(announceSlot, ebHash, closure, false);
   }
 
   /**
@@ -334,7 +400,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * closure. The forked handles are immutable and discarded.
    */
   private EbFoldingBlockSink.Verdict computeVerdict(
-      long announceSlot, byte[] ebHash, List<byte[]> closure) {
+      long announceSlot, byte[] ebHash, List<byte[]> closure, boolean countMonitored) {
     LedgerHandle base = liveBase == null ? null : liveBase.get();
     if (base == null) {
       return ledgerBearing
@@ -388,6 +454,10 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
       return foldClosure(applier, base, announceSlot, ebHash, closure);
     } finally {
       applier.endAccountsPass();
+      if (countMonitored) {
+        // NDC-A16: the count-first rules judged on this closure (the applier runs block-path).
+        absorbMonitored(HexFormat.of().formatHex(ebHash), announceSlot, applier);
+      }
     }
   }
 
@@ -512,9 +582,9 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * BEAN-AR-20260818-32 — drop every memoised verdict at or above the rollback point.
    *
    * <p>The memo is keyed by EB hash alone, so nothing in the key ties a verdict to the UTxO base it
-   * was computed against; slot-age pruning alone let a rollback-and-re-advance re-present the same EB
-   * and be served the pre-reorg answer. Harmless under MONITOR, a park-bypass under ENFORCE on a net
-   * with documented equal-height races.
+   * was computed against; slot-age pruning alone let a rollback-and-re-advance re-present the same
+   * EB and be served the pre-reorg answer. Harmless under MONITOR, a park-bypass under ENFORCE on a
+   * net with documented equal-height races.
    *
    * <p>BEAN-AR-20260818-18: the value compared here is the <b>certify</b> slot (see {@link
    * #validate(long, long, byte[], java.util.List)}) — the slot the verdict joined the applied chain
@@ -552,6 +622,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
 
   private void pruneMemo(long nowSlot) {
     foldMemo.values().removeIf(at -> nowSlot - at > MEMO_RETENTION_SLOTS);
+    countedClosures.values().removeIf(at -> nowSlot - at > MEMO_RETENTION_SLOTS);
   }
 
   private static String shortHex(byte[] b) {

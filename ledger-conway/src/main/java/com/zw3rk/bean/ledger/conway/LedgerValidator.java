@@ -704,6 +704,25 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private LeiosPrototype withdrawalPrototype = LeiosPrototype.W35;
 
+  /**
+   * NDC-A12: the plutus release generation {@link #judgeScriptsWellFormed} decodes scripts under,
+   * or {@code null} for the process-wide {@link LeiosPrototype#active()} (what Conway phase 2
+   * reads). A Dijkstra per-level delegate is armed with its transaction's own generation, the one
+   * {@code DijkstraPhase2} evaluates with ({@code top.prototype()}), so a script's well-formedness
+   * and its evaluation read one plutus release.
+   */
+  private LeiosPrototype wellFormedGeneration;
+
+  /** Judge script well-formedness under {@code generation}; null restores the process default. */
+  public void setWellFormedGeneration(LeiosPrototype generation) {
+    this.wellFormedGeneration = generation;
+  }
+
+  /** The generation script well-formedness is judged under (see {@link #wellFormedGeneration}). */
+  public LeiosPrototype wellFormedGeneration() {
+    return wellFormedGeneration == null ? LeiosPrototype.active() : wellFormedGeneration;
+  }
+
   /** Arm this validator with {@code prototype}'s withdrawal semantics (see the field javadoc). */
   public void setWithdrawalPrototype(LeiosPrototype prototype) {
     this.withdrawalPrototype = prototype == null ? LeiosPrototype.W35 : prototype;
@@ -2224,11 +2243,12 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   private void judgeScriptsWellFormed(Transaction tx, WitnessSet witnessSet, boolean count) {
-    // The generation phase 2 itself reads (Phase2Validator.evaluateScripts): one plutus release for
-    // a script's well-formedness and its evaluation.
+    // The generation phase 2 itself reads (Phase2Validator.evaluateScripts on Conway, the
+    // transaction's own on a Dijkstra level, NDC-A12): one plutus release for a script's
+    // well-formedness and its evaluation.
     ScriptWellFormedness.Verdict verdict =
         ScriptWellFormedness.judge(
-            tx, witnessSet, plutusV4WellFormedScripts, protocolMajor, LeiosPrototype.active());
+            tx, witnessSet, plutusV4WellFormedScripts, protocolMajor, wellFormedGeneration());
     if (count && verdict.judged() > 0) {
       noteJudged(MonitoredRule.SCRIPT_WELL_FORMED);
     }

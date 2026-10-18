@@ -256,7 +256,9 @@ final class UplcFlatDecoderPlcVersionExceptionTest {
                   UplcFlatDecoder.PlcVersionUnavailableException.class,
                   () -> UplcFlatDecoder.decode(bytes, PlutusLanguage.PLUTUS_V3, pv),
                   "huge " + huge + " pv " + pv);
-          assertTrue(e.getMessage().contains(huge.toString()), e.getMessage());
+          // NDC-A15: a component wider than 64 bits is named by its width, never printed in full.
+          assertTrue(
+              e.getMessage().contains(UplcFlatDecoder.renderComponent(huge)), e.getMessage());
         }
       }
     }

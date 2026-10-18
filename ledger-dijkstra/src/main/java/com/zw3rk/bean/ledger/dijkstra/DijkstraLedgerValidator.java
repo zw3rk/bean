@@ -514,6 +514,7 @@ public final class DijkstraLedgerValidator {
       validator.enforceRegistrationRules();
     }
     validator.setWithdrawalPrototype(prototype);
+    validator.setWellFormedGeneration(prototype); // NDC-A12: DijkstraPhase2 evaluates with it
     validator.setScriptWellFormedMonitored(blockPath); // NDC-2: count-first on a followed block
     // WS76 (F4): the Dijkstra era is exactly protocol 12 (Era.hs: ProtVerLow = ProtVerHigh = 12).
     // Unset, the delegate judged under the compiled-in 11 — a Conway major for a Dijkstra closure.
@@ -527,6 +528,13 @@ public final class DijkstraLedgerValidator {
   /** The protocol major the Conway delegate of {@code prototype} judges under (WS76 F4). */
   int delegateProtocolMajor(LeiosPrototype prototype) {
     return conwayValidator(Map.of(), prototype).protocolMajor();
+  }
+
+  /**
+   * The plutus release generation the delegate of {@code prototype} judges well-formedness under.
+   */
+  LeiosPrototype delegateWellFormedGeneration(LeiosPrototype prototype) {
+    return conwayValidator(Map.of(), prototype).wellFormedGeneration();
   }
 
   /**

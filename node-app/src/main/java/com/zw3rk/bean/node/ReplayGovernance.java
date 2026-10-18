@@ -48,21 +48,39 @@ import java.util.Optional;
 public final class ReplayGovernance {
 
   /**
-   * The governance tracker, the monitor, and the composed follow sink. {@code committeeSource} is
-   * the committee view the node's block validator judges the COMMITTEE_CERTS / COMMITTEE_VOTERS
-   * rules against (NDC-4 committee, {@link CommitteeStateSource}), or null when the snapshot keeps
-   * no committee seed (those rules then judge and count nothing).
+   * The governance tracker, the monitor, the composed follow sink, the committee view and the
+   * served state. {@code committeeSource} is the committee view the node's block validator judges
+   * the COMMITTEE_CERTS / COMMITTEE_VOTERS rules against (NDC-4 committee, {@link
+   * CommitteeStateSource}), or null when the snapshot keeps no committee seed (those rules then
+   * judge and count nothing). {@code served} is the served state the monitor and the enactors keep
+   * current (the source of the served protocol parameters).
    */
   public record Wiring(
       GovernanceTracker governance,
       RatifyMonitor monitor,
       BlockSink sink,
       java.util.function.Supplier<com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState>
-          committeeSource) {
-    /** A wiring without a committee view. */
-    public Wiring(GovernanceTracker governance, RatifyMonitor monitor, BlockSink sink) {
-      this(governance, monitor, sink, null);
-    }
+          committeeSource,
+      SnapshotNodeQueryState served) {}
+
+  /**
+   * SOAK-WIRE: hand {@code validator} the enacted governance view the node's block validator reads
+   * (the prev-action roots, the constitution's guardrails), from the same lambdas {@link
+   * GovernanceBoot#wireEnactedGovView} installs on a node: the served pparams and {@code
+   * governed}'s monitor's enacted chain. {@link #snapshotBoot} hands the enactors no validator, so
+   * without this call the validator's {@code GOV_PREV_ACTION} roots half and {@code GOV_GUARDRAILS}
+   * judge nothing and report {@code judged == 0}, a vacuous pass.
+   */
+  public static void wireEnactedGovView(BlockValidator validator, Wiring governed) {
+    wireEnactedGovView(validator, governed.served()::protocolParametersCbor, governed.monitor());
+  }
+
+  /** {@link #wireEnactedGovView(BlockValidator, Wiring)} over an explicit served-pparams source. */
+  static void wireEnactedGovView(
+      BlockValidator validator,
+      java.util.function.Supplier<byte[]> servedPParams,
+      RatifyMonitor monitor) {
+    GovernanceBoot.wireEnactedGovView(validator, null, servedPParams, monitor::enactedChain);
   }
 
   private ReplayGovernance() {}
@@ -165,6 +183,6 @@ public final class ReplayGovernance {
     CommitteeStateSource committee =
         CommitteeStateSource.of(
             governance, wiring.ratifySeed() == null ? null : wiring.ratifySeed().committee());
-    return new Wiring(governance, monitor, sink, committee.supplier());
+    return new Wiring(governance, monitor, sink, committee.supplier(), served);
   }
 }

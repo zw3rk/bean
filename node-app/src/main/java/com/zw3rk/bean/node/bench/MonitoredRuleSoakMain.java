@@ -275,6 +275,9 @@ public final class MonitoredRuleSoakMain {
       validator.setDRepDelegations(
           staker -> governance.delegationState().delegationOf(staker).isPresent());
       validator.setGovStateSource(governance::govState);
+      // SOAK-WIRE: the enacted roots and guardrails (GOV_PREV_ACTION roots half, GOV_GUARDRAILS),
+      // from the node's own lambdas. Without it those rules read no view and judge nothing.
+      ReplayGovernance.wireEnactedGovView(validator, governed);
 
       BlockSink sink = governed.sink();
       ReplayCursor cursor = replay(chainDb, sink, validator, chunkFiles, point.hash());

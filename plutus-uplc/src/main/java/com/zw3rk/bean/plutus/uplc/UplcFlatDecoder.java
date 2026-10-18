@@ -218,7 +218,7 @@ public final class UplcFlatDecoder {
             || !PlcVersionAvailability.isAvailable(version, language, protocolMajor, rules))) {
       unavailable =
           "flat: Plutus Core language version "
-              + r.versionText
+              + r.versionText()
               + " is not available in language "
               + language
               + " at protocol version "
@@ -292,8 +292,20 @@ public final class UplcFlatDecoder {
      */
     String versionOutOfRange;
 
-    /** The version as written, unsaturated, for messages. */
-    String versionText;
+    /** The version components as written, unsaturated; {@link #versionText} renders them. */
+    BigInteger[] versionParts;
+
+    /**
+     * The version as written, for messages: built on demand (the error path only) and bounded, see
+     * {@link UplcFlatDecoder#renderComponent}.
+     */
+    String versionText() {
+      return renderComponent(versionParts[0])
+          + "."
+          + renderComponent(versionParts[1])
+          + "."
+          + renderComponent(versionParts[2]);
+    }
 
     /** Non-null when a de Bruijn index did not fit an {@code int}: the first such index. */
     String freeIndex;
@@ -493,11 +505,26 @@ public final class UplcFlatDecoder {
     BigInteger major = r.readNatural();
     BigInteger minor = r.readNatural();
     BigInteger patch = r.readNatural();
-    r.versionText = major + "." + minor + "." + patch;
+    r.versionParts = new BigInteger[] {major, minor, patch};
     return new UplcAst.Version(
         versionComponent(r, "major", major),
         versionComponent(r, "minor", minor),
         versionComponent(r, "patch", patch));
+  }
+
+  /** Components of up to this many bits are printed as decimals; wider ones by bit length. */
+  private static final int RENDER_DECIMAL_MAX_BITS = 64;
+
+  /**
+   * NDC-A15: a bounded rendering of a version component for an error message. Formatting an
+   * unbounded natural as decimal text is quadratic-ish in its size (13.5 ms for a 112,000-bit
+   * component in a 16 KB script, 27 times a normal decode, and the text then travelled into the
+   * redeemer error and the N2C reject reason), so a component wider than {@value
+   * #RENDER_DECIMAL_MAX_BITS} bits is named by its bit length only.
+   */
+  static String renderComponent(BigInteger value) {
+    int bits = value.bitLength();
+    return bits <= RENDER_DECIMAL_MAX_BITS ? value.toString() : "<" + bits + "-bit natural>";
   }
 
   /**
@@ -515,7 +542,8 @@ public final class UplcFlatDecoder {
   private static int versionComponent(FlatReader r, String which, BigInteger value) {
     if (value.bitLength() > 31) {
       if (r.versionOutOfRange == null) {
-        r.versionOutOfRange = "flat: version " + which + " component too large: " + value;
+        r.versionOutOfRange =
+            "flat: version " + which + " component too large: " + renderComponent(value);
       }
       return Integer.MAX_VALUE;
     }

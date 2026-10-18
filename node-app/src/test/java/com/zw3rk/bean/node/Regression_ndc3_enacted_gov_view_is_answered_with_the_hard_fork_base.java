@@ -278,4 +278,36 @@ final class Regression_ndc3_enacted_gov_view_is_answered_with_the_hard_fork_base
   void theRootsAreThoseOfTheRelation() {
     assertEquals(Optional.of(PPARAMS_ROOT), GovStateChecks.PrevRoots.of(relation()).pparamUpdate());
   }
+
+  // ---- SOAK-WIRE: the monitored-rule soak reads the same view ------------------------------
+
+  /**
+   * The soak's snapshot boot hands the enactors no validator, so nothing wired the validator's
+   * enacted view and {@code GOV_PREV_ACTION} (roots half) and {@code GOV_GUARDRAILS} judged
+   * nothing. {@link ReplayGovernance#wireEnactedGovView} installs the node's own source.
+   */
+  @Test
+  void theSoakWiringGivesTheBlockValidatorTheEnactedView() {
+    BlockValidator validator = new BlockValidator(new java.util.HashMap<>(), null, 0, false);
+    assertNull(validator.enactedGovViewNow(), "(-) unwired: no view, the rules judge nothing");
+
+    RatifyMonitor monitor = monitor(relation());
+    monitor.bootGuardrails(Optional.of(SCRIPT));
+    ReplayGovernance.wireEnactedGovView(validator, () -> SERVED_10_0, monitor);
+
+    LedgerValidator.EnactedGovView view = validator.enactedGovViewNow();
+    assertNotNull(view, "(+) wired: the monitor's chain at the served version");
+    assertEquals(Optional.of(PPARAMS_ROOT), view.roots().pparamUpdate());
+    assertEquals(Optional.of(HARD_FORK_ROOT), view.roots().hardFork());
+    assertArrayEquals(SCRIPT, view.guardrailScriptHash().orElseThrow());
+  }
+
+  /** (-) The soak wiring answers nothing while the served version is unreadable. */
+  @Test
+  void theSoakWiringAnswersNothingForUnreadableServedParameters() {
+    BlockValidator validator = new BlockValidator(new java.util.HashMap<>(), null, 0, false);
+    ReplayGovernance.wireEnactedGovView(
+        validator, () -> new byte[] {(byte) 0x80}, monitor(relation()));
+    assertNull(validator.enactedGovViewNow());
+  }
 }

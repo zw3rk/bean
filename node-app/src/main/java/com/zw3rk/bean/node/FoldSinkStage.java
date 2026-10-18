@@ -368,6 +368,12 @@ final class FoldSinkStage {
                   networkId,
                   ledgerStateTracker,
                   governanceTracker);
+      // NDC-A16: Gate B counts count-first rules (SCRIPT_WELL_FORMED, ...) on every certified
+      // closure; fold them into the live BlockValidator's monitored totals, the ones the soak and
+      // the monitored-rule reports read, instead of leaving them on a per-closure applier.
+      if (ledgerContext.blockValidatorForEnact() != null) {
+        concreteEbGate.setMonitoredSink(ledgerContext.blockValidatorForEnact()::recordMonitored);
+      }
       LOG.log(
           System.Logger.Level.INFO,
           String.format(

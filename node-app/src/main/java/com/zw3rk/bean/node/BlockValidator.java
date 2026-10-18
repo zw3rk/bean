@@ -1237,8 +1237,11 @@ public final class BlockValidator {
     this.enactedGovViewSource = source;
   }
 
-  /** The enacted view right now, or null when none is wired or it cannot be read. */
-  private LedgerValidator.EnactedGovView enactedGovViewNow() {
+  /**
+   * The enacted view right now, or null when none is wired or it cannot be read. Package-visible
+   * for the soak-wiring regression.
+   */
+  LedgerValidator.EnactedGovView enactedGovViewNow() {
     Supplier<LedgerValidator.EnactedGovView> source = enactedGovViewSource;
     if (source == null) {
       return null;

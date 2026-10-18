@@ -50,6 +50,11 @@ final class Regression_ndc2_history_scan_counts_script_well_formedness {
 
   /** A Conway header (protocol major 9) committing to {@code bodyHash}. */
   private static byte[] header(byte[] bodyHash) {
+    return header(bodyHash, 9);
+  }
+
+  /** A Conway header carrying protocol major {@code major}, committing to {@code bodyHash}. */
+  private static byte[] header(byte[] bodyHash, int major) {
     return new CborWriter()
         .writeArrayHeader(2)
         .writeArrayHeader(10)
@@ -69,7 +74,7 @@ final class Regression_ndc2_history_scan_counts_script_well_formedness {
         .writeUInt(0)
         .writeBytes(filled(64, 0x66))
         .writeArrayHeader(2)
-        .writeUInt(9)
+        .writeUInt(major)
         .writeUInt(0)
         .writeBytes(filled(448, 0x77))
         .toByteArray();
@@ -90,6 +95,13 @@ final class Regression_ndc2_history_scan_counts_script_well_formedness {
 
   /** One transaction whose only output carries {@code scriptRef} (a V3 script's CBOR bytes). */
   private static byte[] blockWithOutputScriptRef(byte[] v3Cbor) {
+    return blockWithOutputScriptRef(v3Cbor, 9);
+  }
+
+  /**
+   * {@link #blockWithOutputScriptRef(byte[])} whose header carries protocol major {@code major}.
+   */
+  private static byte[] blockWithOutputScriptRef(byte[] v3Cbor, int major) {
     byte[] script =
         new CborWriter().writeArrayHeader(2).writeUInt(3).writeBytes(v3Cbor).toByteArray();
     byte[] output =
@@ -120,11 +132,11 @@ final class Regression_ndc2_history_scan_counts_script_well_formedness {
     byte[] witnesses = new CborWriter().writeArrayHeader(1).writeMapHeader(0).toByteArray();
     byte[] hash = new byte[32];
     try {
-      hash = BlockView.decode(block(header(hash), bodies, witnesses)).computedBodyHash();
+      hash = BlockView.decode(block(header(hash, major), bodies, witnesses)).computedBodyHash();
     } catch (RuntimeException refused) {
       // keep the zero hash; the decode below then reports the real refusal
     }
-    return block(header(hash), bodies, witnesses);
+    return block(header(hash, major), bodies, witnesses);
   }
 
   private static byte[] enterprise() {
@@ -213,5 +225,139 @@ final class Regression_ndc2_history_scan_counts_script_well_formedness {
         HistoryBlockDecode.decode(blockWithOutputScriptRef(malformedV3()), null);
     assertEquals(1, o.txCount());
     assertEquals(0, o.findings().size(), "off by default: the decoder gate is unchanged");
+  }
+
+  // ---- NDC-A17: judged at the ENACTED major, not the header's ----------------------------------
+
+  /**
+   * A V3 script using {@code ripemd_160}, a batch-5 builtin: available to PlutusV3 from Plomin (PV
+   * 10), not at Chang (PV 9) (plutus-ledger-api {@code Spec/Versions.hs testPermittedBuiltins}). A
+   * header stamped 10 over an enacted 9 therefore hides it from a scan that trusts the header.
+   */
+  private static byte[] ripemdV3() {
+    return new CborWriter()
+        .writeBytes(
+            UplcFlatEncoder.encode(
+                UplcParser.toDeBruijn(
+                    UplcParser.parse("(program 1.0.0 (lam ctx (builtin ripemd_160)))"))))
+        .toByteArray();
+  }
+
+  private static EnactedMajors enactedFrom(String... lines) {
+    return EnactedMajors.parse(java.util.List.of(lines));
+  }
+
+  /** (-) The old scan trusted the header: a script malformed at the enacted 9 was MISSED. */
+  @Test
+  void aScriptMalformedAtTheEnactedMajorIsAFindingWhenTheHeaderSignalsTheNext() {
+    System.setProperty(HistoryBlockDecode.SCRIPT_WELL_FORMED_PROP, "true");
+    byte[] block = blockWithOutputScriptRef(ripemdV3(), 10);
+    HistoryBlockDecode.Outcome o = HistoryBlockDecode.decode(block, null, enactedFrom("0 9"));
+    assertEquals(1, o.findings().size(), o.findings().toString());
+    assertTrue(
+        o.findings().get(0).cause().getMessage().contains("at protocol major 9"),
+        o.findings().get(0).cause().getMessage());
+  }
+
+  /** (+) The same block is clean once the table says the ledger enacted 10 from that slot. */
+  @Test
+  void theSameBlockIsCleanWhenTheEnactedMajorIsTheHeadersOwn() {
+    System.setProperty(HistoryBlockDecode.SCRIPT_WELL_FORMED_PROP, "true");
+    byte[] block = blockWithOutputScriptRef(ripemdV3(), 10);
+    assertEquals(
+        0, HistoryBlockDecode.decode(block, null, enactedFrom("0 9", "100 10")).findings().size());
+  }
+
+  /** (+) The enacted major is the table's floor entry at the block's slot (slot 100 here). */
+  @Test
+  void theTableIsReadAtTheBlocksSlot() {
+    System.setProperty(HistoryBlockDecode.SCRIPT_WELL_FORMED_PROP, "true");
+    byte[] block = blockWithOutputScriptRef(ripemdV3(), 10);
+    // The block is at slot 100: the entry starting at 101 is not yet in force.
+    assertEquals(
+        1, HistoryBlockDecode.decode(block, null, enactedFrom("0 9", "101 10")).findings().size());
+    assertEquals(
+        0, HistoryBlockDecode.decode(block, null, enactedFrom("0 9", "100 10")).findings().size());
+  }
+
+  /**
+   * (-) Without a table the scan cannot tell 9 from 10: a split verdict is neither clean nor a hit,
+   * it is reported as UNDETERMINED so a clean count cannot hide it.
+   */
+  @Test
+  void withoutATableASplitVerdictIsReportedAsUndetermined() {
+    System.setProperty(HistoryBlockDecode.SCRIPT_WELL_FORMED_PROP, "true");
+    byte[] block = blockWithOutputScriptRef(ripemdV3(), 10);
+    HistoryBlockDecode.Outcome o = HistoryBlockDecode.decode(block, null, EnactedMajors.unknown());
+    assertEquals(1, o.findings().size(), o.findings().toString());
+    assertTrue(
+        o.findings().get(0).cause().getMessage().contains("UNDETERMINED"),
+        o.findings().get(0).cause().getMessage());
+  }
+
+  /** (-) Refused at both candidate majors is a definite hit, with no undetermined qualifier. */
+  @Test
+  void withoutATableARefusalAtBothCandidatesIsADefiniteHit() {
+    System.setProperty(HistoryBlockDecode.SCRIPT_WELL_FORMED_PROP, "true");
+    byte[] block = blockWithOutputScriptRef(malformedV3(), 10);
+    HistoryBlockDecode.Outcome o = HistoryBlockDecode.decode(block, null, EnactedMajors.unknown());
+    assertEquals(1, o.findings().size(), o.findings().toString());
+    String message = o.findings().get(0).cause().getMessage();
+    assertTrue(message.contains("MalformedReferenceScripts"), message);
+    assertTrue(!message.contains("UNDETERMINED"), message);
+  }
+
+  /** (+) Accepted at both candidates is clean. */
+  @Test
+  void withoutATableAcceptanceAtBothCandidatesIsClean() {
+    System.setProperty(HistoryBlockDecode.SCRIPT_WELL_FORMED_PROP, "true");
+    byte[] block = blockWithOutputScriptRef(wellFormedV3(), 10);
+    assertEquals(
+        0, HistoryBlockDecode.decode(block, null, EnactedMajors.unknown()).findings().size());
+  }
+
+  /** The candidate below the header never leaves the block's own era (Conway enacts from 9). */
+  @Test
+  void theLowerCandidateStaysInsideTheBlocksEra() {
+    assertEquals(7, HistoryBlockDecode.eraFloorMajor(6));
+    assertEquals(9, HistoryBlockDecode.eraFloorMajor(BlockView.CONWAY_BLOCK));
+    assertEquals(12, HistoryBlockDecode.eraFloorMajor(BlockView.DIJKSTRA_BLOCK));
+  }
+
+  // ---- the table format ----------------------------------------------------------------------
+
+  @Test
+  void theTableParsesCommentsAndTakesTheFloorEntry() {
+    EnactedMajors t = enactedFrom("# header", "", "50 9  # chang", "200 10");
+    assertTrue(t.at(10).isEmpty(), "before the first entry nothing is known");
+    assertEquals(9, t.at(50).getAsInt());
+    assertEquals(9, t.at(199).getAsInt());
+    assertEquals(10, t.at(200).getAsInt());
+    assertEquals(10, t.at(Long.MAX_VALUE).getAsInt());
+  }
+
+  @Test
+  void aMalformedOrRegressingTableIsRefused() {
+    assertThrows(IllegalArgumentException.class, () -> enactedFrom("100"));
+    assertThrows(IllegalArgumentException.class, () -> enactedFrom("a 9"));
+    assertThrows(IllegalArgumentException.class, () -> enactedFrom("1 9", "1 10"));
+    assertThrows(IllegalArgumentException.class, () -> enactedFrom("1 10", "5 9"));
+  }
+
+  @Test
+  void thePropertyNamesTheTableFileForTheTwoArgumentDecode(
+      @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws java.io.IOException {
+    java.nio.file.Path table = dir.resolve("enacted.tsv");
+    java.nio.file.Files.writeString(table, "0 9\n");
+    System.setProperty(HistoryBlockDecode.SCRIPT_WELL_FORMED_PROP, "true");
+    System.setProperty(EnactedMajors.PROPERTY, table.toString());
+    try {
+      HistoryBlockDecode.Outcome o =
+          HistoryBlockDecode.decode(blockWithOutputScriptRef(ripemdV3(), 10), null);
+      assertEquals(1, o.findings().size(), o.findings().toString());
+      assertTrue(o.findings().get(0).cause().getMessage().contains("at protocol major 9"));
+    } finally {
+      System.clearProperty(EnactedMajors.PROPERTY);
+    }
   }
 }

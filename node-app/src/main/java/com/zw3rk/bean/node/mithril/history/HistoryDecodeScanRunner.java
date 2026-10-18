@@ -121,6 +121,13 @@ public final class HistoryDecodeScanRunner {
   private final String network;
   private final byte[] firstPrevHash;
   private final ImmutableChunkInfo chunkInfo;
+
+  /** NDC-A17: the enacted majors the well-formedness scan judges at (read once, fail fast). */
+  private final EnactedMajors enactedMajors =
+      Boolean.getBoolean(HistoryBlockDecode.SCRIPT_WELL_FORMED_PROP)
+          ? EnactedMajors.fromProperty()
+          : EnactedMajors.unknown();
+
   private Consumer<String> progressSink = line -> {};
   private long progressIntervalNanos = 60_000_000_000L;
 
@@ -218,7 +225,7 @@ public final class HistoryDecodeScanRunner {
             unframeable
                 ? new HistoryBlockDecode.Outcome(
                     -1, false, -1, new byte[0], new byte[0], 0, List.of())
-                : HistoryBlockDecode.decode(raw.bytes(), chunkInfo);
+                : HistoryBlockDecode.decode(raw.bytes(), chunkInfo, enactedMajors);
         List<HistoryBlockDecode.Finding> findings = new ArrayList<>(o.findings());
         if ((findings.isEmpty() || unframeable) && raw.framingRefusal() != null) {
           findings.add(
