@@ -58,11 +58,40 @@ public record CertState(
     Map<Credential, Long> drepDeposits,
     Map<Credential, Cert.DRep> voteDelegations,
     Map<String, String> poolVrfKeyHashes,
-    Map<String, String> poolFutureVrfKeyHashes) {
+    Map<String, String> poolFutureVrfKeyHashes,
+    ConstitutionalCommitteeState committee) {
 
-  /** The empty state (no registrations) — the bootstrap value before any cert is folded. */
+  /**
+   * The empty state (no registrations) — the bootstrap value before any cert is folded. Its
+   * committee is {@link ConstitutionalCommitteeState#UNKNOWN}: nothing is wired.
+   */
   public static final CertState EMPTY =
-      new CertState(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+      new CertState(Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+
+  /**
+   * NDC-4 back-compat: every caller that predates the committee seam built a {@link CertState} from
+   * the seven stake/pool/DRep/VRF components. Kept so those call sites compile unchanged; the
+   * instance carries {@link ConstitutionalCommitteeState#UNKNOWN} (no committee wired), on which
+   * the committee rules neither judge nor count.
+   */
+  public CertState(
+      Map<Credential, Long> stakeDeposits,
+      Map<Credential, String> delegations,
+      Map<String, Long> poolDeposits,
+      Map<Credential, Long> drepDeposits,
+      Map<Credential, Cert.DRep> voteDelegations,
+      Map<String, String> poolVrfKeyHashes,
+      Map<String, String> poolFutureVrfKeyHashes) {
+    this(
+        stakeDeposits,
+        delegations,
+        poolDeposits,
+        drepDeposits,
+        voteDelegations,
+        poolVrfKeyHashes,
+        poolFutureVrfKeyHashes,
+        ConstitutionalCommitteeState.UNKNOWN);
+  }
 
   /**
    * WS53 back-compat: every pre-WS53 caller built a {@link CertState} from the five original
@@ -118,6 +147,26 @@ public record CertState(
     voteDelegations = Map.copyOf(voteDelegations);
     poolVrfKeyHashes = Map.copyOf(poolVrfKeyHashes);
     poolFutureVrfKeyHashes = Map.copyOf(poolFutureVrfKeyHashes);
+    committee = java.util.Objects.requireNonNull(committee, "committee");
+  }
+
+  /**
+   * This state with {@code committee} as its committee view. The committee is composed per snapshot
+   * by the node (it is never persisted here, see {@link #encode}).
+   */
+  public CertState withCommittee(ConstitutionalCommitteeState committee) {
+    if (committee == this.committee) {
+      return this; // identity: folding into an unwired (UNKNOWN) committee allocates nothing
+    }
+    return new CertState(
+        stakeDeposits,
+        delegations,
+        poolDeposits,
+        drepDeposits,
+        voteDelegations,
+        poolVrfKeyHashes,
+        poolFutureVrfKeyHashes,
+        committee);
   }
 
   // ---- folds (each returns a new value) ------------------------------------------------------
@@ -131,7 +180,8 @@ public record CertState(
         drepDeposits,
         voteDelegations,
         poolVrfKeyHashes,
-        poolFutureVrfKeyHashes);
+        poolFutureVrfKeyHashes,
+        committee);
   }
 
   /** Unregister a stake credential — removes its deposit, pool delegation, and vote delegation. */
@@ -143,7 +193,8 @@ public record CertState(
         drepDeposits,
         remove(voteDelegations, cred),
         poolVrfKeyHashes,
-        poolFutureVrfKeyHashes);
+        poolFutureVrfKeyHashes,
+        committee);
   }
 
   /** Delegate a (registered) stake credential to a pool (hex id). */
@@ -155,7 +206,8 @@ public record CertState(
         drepDeposits,
         voteDelegations,
         poolVrfKeyHashes,
-        poolFutureVrfKeyHashes);
+        poolFutureVrfKeyHashes,
+        committee);
   }
 
   /**
@@ -171,7 +223,8 @@ public record CertState(
         drepDeposits,
         put(voteDelegations, cred, drep),
         poolVrfKeyHashes,
-        poolFutureVrfKeyHashes);
+        poolFutureVrfKeyHashes,
+        committee);
   }
 
   /**
@@ -189,7 +242,8 @@ public record CertState(
         drepDeposits,
         voteDelegations,
         poolVrfKeyHashes,
-        poolFutureVrfKeyHashes);
+        poolFutureVrfKeyHashes,
+        committee);
   }
 
   /** Retire a pool — removes it from the registered set (the deposit refund is the caller's). */
@@ -201,7 +255,8 @@ public record CertState(
         drepDeposits,
         voteDelegations,
         poolVrfKeyHashes,
-        poolFutureVrfKeyHashes);
+        poolFutureVrfKeyHashes,
+        committee);
   }
 
   /** Register a DRep, recording its deposit. */
@@ -213,7 +268,8 @@ public record CertState(
         put(drepDeposits, cred, deposit),
         voteDelegations,
         poolVrfKeyHashes,
-        poolFutureVrfKeyHashes);
+        poolFutureVrfKeyHashes,
+        committee);
   }
 
   /** Unregister a DRep. */
@@ -225,7 +281,8 @@ public record CertState(
         remove(drepDeposits, cred),
         voteDelegations,
         poolVrfKeyHashes,
-        poolFutureVrfKeyHashes);
+        poolFutureVrfKeyHashes,
+        committee);
   }
 
   /**
@@ -254,7 +311,8 @@ public record CertState(
         drepDeposits,
         voteDelegations,
         isNewPool ? put(poolVrfKeyHashes, poolIdHex, vrfHex) : poolVrfKeyHashes,
-        isNewPool ? poolFutureVrfKeyHashes : put(poolFutureVrfKeyHashes, poolIdHex, vrfHex));
+        isNewPool ? poolFutureVrfKeyHashes : put(poolFutureVrfKeyHashes, poolIdHex, vrfHex),
+        committee);
   }
 
   // ---- fold the decoded certificates (B2.2) --------------------------------------------------
@@ -262,9 +320,10 @@ public record CertState(
   /**
    * Fold a transaction's {@link Certificates} (in order) into the state (HE-B2.2). Immediate-effect
    * certs — stake/DRep registration, delegation, pool registration — update the maps here;
-   * scheduled or governance-VState certs (pool retirement, committee hot-key/resign, DRep anchor
-   * update) are no-ops on these core maps and are applied by the later VState/epoch-boundary steps
-   * (B2.7). {@code keyDeposit}/{@code poolDeposit}/{@code drepDeposit} are the protocol-parameter
+   * scheduled or governance-VState certs (pool retirement, DRep anchor update) are no-ops on these
+   * core maps and are applied by the later VState/epoch-boundary steps (B2.7); the committee
+   * hot-key/resign certs (tags 14/15) fold into {@link #committee()} (the identity while it is
+   * unwired). {@code keyDeposit}/{@code poolDeposit}/{@code drepDeposit} are the protocol-parameter
    * defaults used when a cert does not carry its own deposit (Conway records the deposit that was
    * paid, which HE-B4 conservation reads).
    */
@@ -295,8 +354,10 @@ public record CertState(
       // Scheduled / governance VState — no immediate effect on these core maps (applied in B2.7):
       case Cert.UpdateDRep ignored -> this;
       case Cert.PoolRetire ignored -> this; // retirement is applied at the scheduled epoch boundary
-      case Cert.AuthHotCommittee ignored -> this;
-      case Cert.ResignColdCommittee ignored -> this;
+      // Committee VState (NDC-4 K): the hot-key authorisation / resignation is folded into the
+      // committee seam; the identity while the committee is not wired (UNKNOWN).
+      case Cert.AuthHotCommittee a -> withCommittee(committee.authorize(a.cold(), a.hot()));
+      case Cert.ResignColdCommittee r -> withCommittee(committee.resign(r.cold()));
       // The Leios voting-key registration (on-chain tag 19) touches none of these core maps: it
       // neither registers nor delegates nor deposits, it only sets the pool's BLS key. That key
       // lives in LedgerState#putPoolLeiosKey, alongside the pool's other registration state.
