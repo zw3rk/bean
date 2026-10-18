@@ -177,7 +177,17 @@ public final class DeferredRules {
                   + " on mainnet, preprod and preview that shows zero disagreements",
               "HE-B5 residue — NDC-4 flip: the five rules move into MonitoredRule.DEFAULT_ENFORCED"
                   + " after the soak",
-              posture -> true));
+              posture -> true),
+          new Candidate(
+              "committee state rules (block path)",
+              "CommitteeIsUnknown / CommitteeHasPreviouslyResigned / committee VotersDoNotExist /"
+                  + " UnelectedCommitteeVoters are enforced at admission and forge; on followed"
+                  + " blocks they are counted only (MonitoredRule.COMMITTEE_CERTS,"
+                  + " MonitoredRule.COMMITTEE_VOTERS) pending a monitored soak",
+              "HE-B3 residue — NDC-4 committee",
+              posture ->
+                  !(MonitoredRule.COMMITTEE_CERTS.isEnforced()
+                      && MonitoredRule.COMMITTEE_VOTERS.isEnforced())));
 
   /** The rules still deferred under {@code posture}, in catalogue order. */
   public static List<Deferred> deferred(Posture posture) {

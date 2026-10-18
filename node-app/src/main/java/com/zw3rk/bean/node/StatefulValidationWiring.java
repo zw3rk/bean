@@ -63,6 +63,31 @@ public final class StatefulValidationWiring {
       BlockValidator blockValidator,
       AtomicReference<LedgerStateTracker> treasurySource,
       AtomicReference<LedgerStateTracker> sigmaFoldReport) {
+    armLedgerStateSources(
+        producerMode,
+        mempool,
+        ledgerStateTracker,
+        governanceTracker,
+        blockValidator,
+        treasurySource,
+        sigmaFoldReport,
+        CommitteeStateSource.UNWIRED);
+  }
+
+  /**
+   * {@link #armLedgerStateSources} with the committee seam (NDC-4 committee): the validators judge
+   * the committee certificates and committee voters against {@code committee}. {@link
+   * CommitteeStateSource#UNWIRED} keeps the pre-committee behaviour.
+   */
+  static void armLedgerStateSources(
+      boolean producerMode,
+      Mempool mempool,
+      LedgerStateTracker ledgerStateTracker,
+      GovernanceTracker governanceTracker,
+      BlockValidator blockValidator,
+      AtomicReference<LedgerStateTracker> treasurySource,
+      AtomicReference<LedgerStateTracker> sigmaFoldReport,
+      CommitteeStateSource committee) {
     // Stateful rules must never be conditionally left unarmed on a producer that can admit and
     // forge transactions. Abort explicitly before any source/require pair is wired: arming a
     // null source would fail every affected transaction, while silently skipping require would
@@ -83,7 +108,7 @@ public final class StatefulValidationWiring {
     // LedgerState — is re-reported every 30s instead of scrolling away.
     treasurySource.set(ledgerStateTracker); // L-RAT: arm the governance enactor's treasury pot
     sigmaFoldReport.set(ledgerStateTracker);
-    wireLedgerStateIntoMempool(ledgerStateTracker, mempool, blockValidator);
+    wireLedgerStateIntoMempool(ledgerStateTracker, mempool, blockValidator, committee);
   }
 
   /**
@@ -95,6 +120,20 @@ public final class StatefulValidationWiring {
    */
   public static void wireLedgerStateIntoMempool(
       LedgerStateTracker ledgerStateTracker, Mempool mempool, BlockValidator blockValidator) {
+    wireLedgerStateIntoMempool(
+        ledgerStateTracker, mempool, blockValidator, CommitteeStateSource.UNWIRED);
+  }
+
+  /**
+   * {@link #wireLedgerStateIntoMempool(LedgerStateTracker, Mempool, BlockValidator)} with the
+   * committee seam: the mempool's certificate snapshots (and through them the forge re-check) and
+   * the block validator's carry {@code committee}, so the committee rules have a state to judge.
+   */
+  static void wireLedgerStateIntoMempool(
+      LedgerStateTracker ledgerStateTracker,
+      Mempool mempool,
+      BlockValidator blockValidator,
+      CommitteeStateSource committee) {
     if (ledgerStateTracker != null) {
       mempool.setSigmaDependentStateReady(ledgerStateTracker::sigmaDependentStateReady);
     }
@@ -110,7 +149,7 @@ public final class StatefulValidationWiring {
     // A null tracker is therefore reported loudly rather than passed over in silence.
     if (ledgerStateTracker != null) {
       mempool.setRewardAccounts(ledgerStateTracker);
-      mempool.setCertStateSource(ledgerStateTracker::certStateForValidation);
+      mempool.setCertStateSource(committee.decorate(ledgerStateTracker::certStateForValidation));
       mempool.requireCertState();
       // ISVALID-GAPS item 1: the treasury-value rule. Enforced at admission, monitored on blocks.
       mempool.setTreasury(ledgerStateTracker::treasuryInEpoch);
@@ -142,6 +181,7 @@ public final class StatefulValidationWiring {
         // pin had (SnapshotUtxoLsm.parentPinStale).
         blockValidator.setRewardHistoryClock(ledgerStateTracker::historyPinStale);
         blockValidator.setValidationCertStateSource(ledgerStateTracker::certStateForValidation);
+        blockValidator.setCommitteeSource(committee.supplier());
         blockValidator.setCertHistory(ledgerStateTracker::certStateAt);
         blockValidator.requireValidationCertState();
         blockValidator.setPoolVrfKeyHashSource(ledgerStateTracker::poolVrfKeyHashOwner);

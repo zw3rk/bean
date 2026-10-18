@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.CertStateSource;
+import com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -214,6 +215,14 @@ public final class BlockValidator {
 
   /** Atomic targeted certificate state for enforced phase-1 certificate and proposal rules. */
   private CertStateSource validationCertStateSource;
+
+  /**
+   * NDC-4 committee: the committee the transaction rules judge against, composed into every
+   * certificate-state snapshot this validator hands its ledger validator (the tracker's snapshots
+   * and the epoch-boundary view carry none). Null: not wired, and the committee rules judge and
+   * count nothing.
+   */
+  private java.util.function.Supplier<ConstitutionalCommitteeState> committeeSource;
 
   private boolean validationCertStateRequired;
 
@@ -1239,6 +1248,22 @@ public final class BlockValidator {
     this.validationCertStateSource = validationCertStateSource;
   }
 
+  /**
+   * Wire the committee seam (NDC-4 committee). Null leaves it unwired (the committee rules judge
+   * and count nothing on a followed block).
+   */
+  public void setCommitteeSource(
+      java.util.function.Supplier<ConstitutionalCommitteeState> committeeSource) {
+    this.committeeSource = committeeSource;
+  }
+
+  /** {@code state} with the wired committee; the identity when unwired or {@code state} is null. */
+  private CertState withCommittee(CertState state) {
+    return state == null || committeeSource == null
+        ? state
+        : state.withCommittee(committeeSource.get());
+  }
+
   /** Arm fail-closed pool-registration validation after the production source is wired. */
   public void requireValidationCertState() {
     this.validationCertStateRequired = true;
@@ -1387,6 +1412,10 @@ public final class BlockValidator {
     fork.govStateRequired = govStateRequired;
     fork.validationCertStateSource = certState == null ? null : CertStateSource.fixed(certState);
     fork.validationCertStateRequired = validationCertStateRequired;
+    // NDC-4 committee: the committee as of NOW, as a value, like the enacted major below.
+    ConstitutionalCommitteeState forkCommittee =
+        committeeSource == null ? null : committeeSource.get();
+    fork.committeeSource = forkCommittee == null ? null : () -> forkCommittee;
     // N20: the fork bounds a pool_retirement epoch with the same map this validator does. A fork
     // of a fork keeps the map it was given.
     fork.retirementEpochOfSlot = epochOfSlot != null ? epochOfSlot : retirementEpochOfSlot;
@@ -1705,13 +1734,14 @@ public final class BlockValidator {
             : hardForkBase.beforeBoundary());
     CertState legCertState = null;
     if (boundary != null && boundary.certState != null) {
-      legCertState = boundary.certState;
+      legCertState = withCommittee(boundary.certState);
       validator.setCertState(legCertState);
     } else if (validationCertStateSource != null) {
       legCertState =
-          validationCertStateSource.snapshot(
-              CertStateSource.credentialsFor(transactions),
-              CertStateSource.poolIdsFor(certJudgedTransactions));
+          withCommittee(
+              validationCertStateSource.snapshot(
+                  CertStateSource.credentialsFor(transactions),
+                  CertStateSource.poolIdsFor(certJudgedTransactions)));
       validator.setCertState(legCertState);
     }
     // #204 — see setRewardAccounts

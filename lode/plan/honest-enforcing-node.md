@@ -559,6 +559,12 @@ gated on its live-oracle soak — the plan's own monitor→enforce discipline.**
   the two with live backing state run monitor-only via `BlockValidator.governanceDivergences`;
   `DisallowedVoters` stays enforced (+ a reject-corpus vector). Live enforce is gated on the
   authoritative-GovState soak (catch-up false-reject risk).
+  NDC-4 (2026-10): committee state seam (`ConstitutionalCommitteeState`, the 8th `CertState`
+  component, composed per snapshot by `CommitteeStateSource`), GOVCERT committee rules
+  (`CommitteeIsUnknown`, `CommitteeHasPreviouslyResigned`) and committee / unelected voters
+  (`VotersDoNotExist` committee arm, `UnelectedCommitteeVoters` from protocol major 11) enforced at
+  admission and forge, count-only on followed blocks (`MonitoredRule.COMMITTEE_CERTS`,
+  `COMMITTEE_VOTERS`; `DeferredRules` row "committee state rules (block path)").
 - **HE-E1** `RejectTelemetry` (structured events + divergence alarm); **HE-E3** kill-switch verified;
   **HE-E4** trust-point register at "none unjustified"; **HE-B5** `DeferredRules` startup self-report.
 - **HE-B2** CertState **sub-plan** ([certstate.md](certstate.md)) — B2.1 skeleton, B2.2 certificate

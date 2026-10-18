@@ -502,7 +502,12 @@ final class LedgerStage {
         governanceTracker,
         blockValidator,
         treasurySource,
-        sigmaFoldReport);
+        sigmaFoldReport,
+        // NDC-4 committee: the hot-key fold of the governance tracker over the monitor's enacted
+        // committee; unwired (UNKNOWN) when this boot keeps no committee.
+        CommitteeStateSource.of(
+            governanceTracker,
+            govWiring.ratifySeed() == null ? null : govWiring.ratifySeed().committee()));
 
     // #204: the forge's mempool-readiness point is deliberately NOT seeded here. The boot replay
     // below has not run yet, so the chain tip at this instant is exactly the stale-derived-state

@@ -2583,7 +2583,10 @@ public final class Mempool {
               // certificates leave the pool set unchanged.
               || readsPoolRegistrations(candidates)
               || hasGovernanceProposals(replay)
-              || hasGovernanceProposals(candidates);
+              || hasGovernanceProposals(candidates)
+              // NDC-4 committee: the committee rides in the CertState snapshot
+              || hasCommitteeState(replay)
+              || hasCommitteeState(candidates);
     }
     // The registration rules read the DRep set at the tip for the candidates only: what a replayed
     // transaction did to it is folded in below without a lookup. ONE snapshot serves both views,
@@ -2628,8 +2631,13 @@ public final class Mempool {
         }
       }
     }
+    // A committee certificate reads the tabled UpdateCommittee proposals (a potential future
+    // member), so it needs the governance state although it carries no governance of its own.
     boolean needsGovState =
-        parentStateViews && (hasGovernance(replay) || hasGovernance(candidates));
+        parentStateViews
+            && (hasGovernance(replay)
+                || hasGovernance(candidates)
+                || hasCommitteeState(candidates));
     govStatePass = needsGovState && govStateSource != null ? govStateSource.get() : null;
     // Q10: the version and the root a HardForkInitiation is judged against, read with the
     // governance state they belong to.
@@ -2695,6 +2703,18 @@ public final class Mempool {
     return false;
   }
 
+  /** Whether any level reads the committee state (a tag-14/15 certificate or a committee voter). */
+  private static boolean hasCommitteeState(Collection<Tx> txs) {
+    for (Tx tx : txs) {
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        if (LedgerValidator.readsCommitteeState(level.conway())) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private static boolean hasGovernanceProposals(Collection<Tx> txs) {
     for (Tx tx : txs) {
       for (TxLevelProjection.TxLevel level : tx.levels()) {
@@ -2733,8 +2753,12 @@ public final class Mempool {
   }
 
   private CertState applyCertificates(CertState state, Transaction tx) {
-    if (pparams == null || tx.certificates().isEmpty()) {
+    if (tx.certificates().isEmpty()) {
       return state;
+    }
+    if (pparams == null) {
+      // No deposits to record, but the committee fold needs none (NDC-4 committee).
+      return state.withCommittee(state.committee().applyCerts(tx.certificates().certs()));
     }
     return state.applyCertificates(
         tx.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
@@ -6742,7 +6766,9 @@ public final class Mempool {
               // NDC-4: the pool-membership rules read the cert-state view, which only a stateful
               // pass wires.
               || LedgerValidator.readsPoolRegistrations(levelTx)
-              || !levelTx.governance().isEmpty();
+              || !levelTx.governance().isEmpty()
+              // a tag-14/15 certificate alone carries no governance, yet needs the committee
+              || LedgerValidator.readsCommitteeState(levelTx);
       registrations =
           registrations
               || LedgerValidator.readsDRepRegistrations(levelTx)
@@ -7263,7 +7289,8 @@ public final class Mempool {
         || !t.governance().isEmpty()
         || LedgerValidator.readsDRepRegistrations(t)
         || LedgerValidator.readsStakeRegistrations(t)
-        || LedgerValidator.readsPoolRegistrations(t);
+        || LedgerValidator.readsPoolRegistrations(t)
+        || LedgerValidator.readsCommitteeState(t);
   }
 
   private static void bump(java.util.TreeMap<Long, Integer> buckets, long key) {
