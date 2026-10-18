@@ -385,6 +385,13 @@ public final class LedgerApplyTxErrorDecoder {
     }
   }
 
+  /** GOV Sum 18 {@code UnelectedCommitteeVoters}: committee hot credentials, in wire order. */
+  public record UnelectedCommitteeVoters(List<Cred> hotCredentials) implements Failure {
+    public UnelectedCommitteeVoters {
+      hotCredentials = List.copyOf(hotCredentials);
+    }
+  }
+
   public record VoterVote(Voter voter, LedgerTransactionProjection.Input proposal) {
     public VoterVote {
       Objects.requireNonNull(voter, "voter");
@@ -829,6 +836,9 @@ public final class LedgerApplyTxErrorDecoder {
           new DRepIncorrectDeposit(f.provided(), f.expected());
       case ConwayApplyTxErr.VotersDoNotExist f ->
           new VotersDoNotExist(f.voters().stream().map(LedgerApplyTxErrorDecoder::voter).toList());
+      case ConwayApplyTxErr.UnelectedCommitteeVoters f ->
+          new UnelectedCommitteeVoters(
+              f.hotCredentials().stream().map(LedgerApplyTxErrorDecoder::cred).toList());
       case ConwayApplyTxErr.DisallowedVoters f -> new DisallowedVoters(votes(f.votes()));
       case ConwayApplyTxErr.VotingOnExpiredActions f ->
           new VotingOnExpiredActions(votes(f.votes()));

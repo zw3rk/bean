@@ -264,6 +264,10 @@ public final class HardForkApplyTxErrCodec {
           }
           return Optional.of(new ConwayApplyTxErr.VotersDoNotExist(voters));
         }
+        // NDC-4 committee: UnelectedCommitteeVoters [18, NonEmpty (Credential HotCommitteeRole)]
+        if (govTag == 18 && govLen == 2) {
+          return Optional.of(new ConwayApplyTxErr.UnelectedCommitteeVoters(readCredentialList(r)));
+        }
         if (govLen == 2 && (govTag == 5 || govTag == 9)) { // (Voter, GovActionId) vote lists
           List<ConwayApplyTxErr.VoterVote> votes = readVotes(r);
           return Optional.of(
@@ -1126,6 +1130,25 @@ public final class HardForkApplyTxErrCodec {
         }
         endColl(w, indef);
       }
+      // NDC-4 committee. ConwayGovFailure(3) → UnelectedCommitteeVoters (GOV Sum 18)
+      // [18, NonEmpty (Credential HotCommitteeRole)]. A NonEmpty is a plain list (EncCBOR NonEmpty
+      // = encCBOR . toList), not the tag-258 set ConflictingCommitteeUpdate writes; the elements
+      // are the Set's ascending order (data Credential = ScriptHashObj | KeyHashObj, derived Ord):
+      // script (wire kind 1) before key (kind 0), then the hash bytes. The Dijkstra encoder falls
+      // through to this arm: DijkstraGovPredFailure Sum 18 has the identical shape.
+      case ConwayApplyTxErr.UnelectedCommitteeVoters ucv -> {
+        w.writeArrayHeader(2).writeUInt(3);
+        w.writeArrayHeader(2).writeUInt(18);
+        List<ConwayApplyTxErr.Cred> ordered = new ArrayList<>(ucv.hotCredentials());
+        ordered.sort(
+            Comparator.comparingInt((ConwayApplyTxErr.Cred c) -> c.kind() == 1 ? 0 : 1)
+                .thenComparing(ConwayApplyTxErr.Cred::hash, Arrays::compareUnsigned));
+        boolean indef = beginColl(w, ordered.size());
+        for (ConwayApplyTxErr.Cred c : ordered) {
+          w.writeArrayHeader(2).writeUInt(c.kind()).writeBytes(c.hash()); // [kind, hash]
+        }
+        endColl(w, indef);
+      }
       case ConwayApplyTxErr.StakeKeyAlreadyRegistered sar -> {
         beginDelegFailure(w);
         w.writeArrayHeader(2).writeUInt(2); // [2, Credential]
@@ -1626,6 +1649,19 @@ public final class HardForkApplyTxErrCodec {
     return n == 0 ? OptionalLong.empty() : OptionalLong.of(r.readUInt());
   }
 
+  /**
+   * Read a {@code NonEmpty Credential} (a plain list of {@code [kind, hash]}); kind 0=key,
+   * 1=script.
+   */
+  private static List<ConwayApplyTxErr.Cred> readCredentialList(CborReader r) {
+    long n = r.readArrayHeader();
+    List<ConwayApplyTxErr.Cred> creds = new ArrayList<>();
+    for (long i = 0; i < n; i++) {
+      creds.add(readCredential(r));
+    }
+    return creds;
+  }
+
   /** Read a {@code Set Credential} ({@code 258([ [kind, hash], … ])}); kind 0=key, 1=script. */
   private static List<ConwayApplyTxErr.Cred> readCredentialSet(CborReader r) {
     r.readTag(); // 258 (set)
@@ -2102,6 +2138,10 @@ public final class HardForkApplyTxErrCodec {
           voters.add(new ConwayApplyTxErr.Voter(tag, h));
         }
         return Optional.of(new ConwayApplyTxErr.VotersDoNotExist(voters));
+      }
+      // NDC-4 committee: DijkstraGovPredFailure.UnelectedCommitteeVoters [18, NonEmpty Credential]
+      if (govTag == 18 && govLen == 2) {
+        return Optional.of(new ConwayApplyTxErr.UnelectedCommitteeVoters(readCredentialList(r)));
       }
       if (govLen == 2 && (govTag == 5 || govTag == 9)) {
         List<ConwayApplyTxErr.VoterVote> votes = readVotes(r);

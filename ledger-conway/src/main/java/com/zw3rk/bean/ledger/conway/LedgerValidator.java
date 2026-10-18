@@ -21,6 +21,7 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -1026,8 +1027,9 @@ public final class LedgerValidator implements AdmissionRules {
      * GOV {@code UnelectedCommitteeVoters} (Sum 18): a committee hot credential that is not an
      * elected committee member may not vote, from protocol major 11 ({@code
      * Conway/Rules/Gov.hs:478-481, 652-664} at cardano-ledger {@code a8202cd7f3}; {@code
-     * Era.hs:262-263}). NDC-4 committee. Pre-seeded by R0; the {@link #of} arm lands with stream
-     * K's {@code ConwayApplyTxErr} record.
+     * Era.hs:262-263}). NDC-4 committee. Pre-seeded by R0; {@link #of} names it from {@link
+     * ConwayApplyTxErr.UnelectedCommitteeVoters}. Below protocol major 11 the mempool refuses the
+     * same set as a text failure with no structured error, which {@link #of} cannot name.
      */
     COMMITTEE_VOTER_UNELECTED;
 
@@ -1060,6 +1062,8 @@ public final class LedgerValidator implements AdmissionRules {
                         Optional.of(COMMITTEE_UNKNOWN);
                     case ConwayApplyTxErr.CommitteeHasPreviouslyResigned ignored ->
                         Optional.of(COMMITTEE_RESIGNED);
+                    case ConwayApplyTxErr.UnelectedCommitteeVoters ignored ->
+                        Optional.of(COMMITTEE_VOTER_UNELECTED);
                     default -> Optional.empty();
                   });
     }
@@ -1262,6 +1266,49 @@ public final class LedgerValidator implements AdmissionRules {
     }
   }
 
+  /**
+   * Whether a rule reads the constitutional-committee state for {@code tx} (NDC-4 committee): a
+   * hot-key authorisation or resignation certificate (tags 14/15, GOVCERT), or a vote cast by a
+   * committee hot credential (GOV). A pass over such a transaction needs the committee in its
+   * {@link CertState} snapshot ({@link CertState#committee()}), else the rule fails closed under
+   * {@link #requireCertState}.
+   */
+  public static boolean readsCommitteeState(Transaction tx) {
+    // Indexed, no iterator: asked of every held transaction on every pass.
+    List<Cert> certs = tx.certificates().certs();
+    for (int i = 0; i < certs.size(); i++) {
+      Cert cert = certs.get(i);
+      if (cert instanceof Cert.AuthHotCommittee || cert instanceof Cert.ResignColdCommittee) {
+        return true;
+      }
+    }
+    if (!tx.governance().votes().isEmpty()) {
+      for (Governance.Voter voter : tx.governance().votes().keySet()) {
+        if (hotOf(voter) != null) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The committee hot credential {@code voter} votes as, or null when it is a DRep, a stake pool,
+   * or a hash no credential can carry. The {@link Governance.Role} ordinal is the wire voter tag (0
+   * hot key, 1 hot script).
+   */
+  private static Credential hotOf(Governance.Voter voter) {
+    byte[] hash = voter.hash();
+    if (hash.length != 28) {
+      return null;
+    }
+    return switch (voter.role()) {
+      case CC_HOT_KEY -> Credential.keyHash(hash);
+      case CC_HOT_SCRIPT -> Credential.scriptHash(hash);
+      case DREP_KEY, DREP_SCRIPT, POOL_KEY -> null;
+    };
+  }
+
   /** Pin the exact parent/pass-local governance state used for vote validation. */
   public void setGovState(GovState govState) {
     this.govState = govState;
@@ -1341,7 +1388,9 @@ public final class LedgerValidator implements AdmissionRules {
       requireGovernanceProposals(tx);
     }
     if (!tx.governance().votes().isEmpty()) {
+      requireElectedCommitteeVoters(tx); // GOV Sum 18 (pv > 10)
       requireVotersRegistered(tx);
+      requireNotUnelectedBeforeEleven(tx); // the mempool's policy (pv <= 10)
       requireDisallowedVoters(tx);
     }
   }
@@ -1632,8 +1681,12 @@ public final class LedgerValidator implements AdmissionRules {
    * it: a transaction rejected by GOV must contribute no certificate effects to the pass.
    */
   private CertState certStateAfterCertificates(Transaction tx) {
-    if (certState == null || pparams == null || tx.certificates().isEmpty()) {
+    if (certState == null || tx.certificates().isEmpty()) {
       return certState;
+    }
+    if (pparams == null) {
+      // No deposits to record, but the committee fold needs none: keep it advancing in a pass.
+      return certState.withCommittee(certState.committee().applyCerts(tx.certificates().certs()));
     }
     return certState.applyCertificates(
         tx.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
@@ -1734,6 +1787,10 @@ public final class LedgerValidator implements AdmissionRules {
       // already accepted must never be rejected here. Enforced unconditionally at admission/forge
       // (applyTransaction, requireParentStateRules) instead.
       blockMonitored(MonitoredRule.POOL_VRF_DUPLICATE, () -> requirePoolVrfKeyNotDuplicated(tx));
+      // NDC-4 committee: GOVCERT Sum 3/5 on the tag-14/15 certificates, then the committee voters
+      // (GOV Sum 18 from major 11, Sum 14). Count-only, and silent while the committee is unwired.
+      blockMonitored(MonitoredRule.COMMITTEE_CERTS, () -> judgeCommitteeCertificates(tx));
+      blockMonitored(MonitoredRule.COMMITTEE_VOTERS, () -> judgeCommitteeVotersOnBlock(tx));
     }
     // requireExUnits (ExUnitsTooBigUTxO) used to sit here; L-EXU hoisted it above requireMinFee.
     //
@@ -4007,7 +4064,10 @@ public final class LedgerValidator implements AdmissionRules {
     requireLeiosKeyRegistrations(tx, true); // D-POP: CERT tag-19 rule (both halves)
     // GOV
     requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
-    requireVotersRegistered(tx); // GOV: a DRep voter exists; armed validators only
+    requireElectedCommitteeVoters(tx); // GOV Sum 18 (pv > 10), before VotersDoNotExist
+    requireVotersRegistered(tx); // GOV: a DRep/committee voter exists; armed validators only
+    requireNotUnelectedBeforeEleven(
+        tx); // the mempool's policy (pv <= 10), after the structured one
     requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
     // UTXOW
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
@@ -5378,21 +5438,30 @@ public final class LedgerValidator implements AdmissionRules {
    * #recordDRepRegistrationEffects} or by the pass driver.
    */
   private void requireDRepRegistrations(Transaction tx) {
-    if (!registrationRules || !readsDRepRegistrations(tx)) {
+    if (!registrationRules) {
       return;
     }
-    if (drepRegistrations == null) {
-      if (certStateRequired) {
-        throw new ValidationException(
-            "certificate state unavailable: the DRep registration rules cannot be checked in tx "
-                + id(tx));
-      }
+    boolean readsDReps = readsDRepRegistrations(tx);
+    boolean committeeCerts = hasCommitteeCertificate(tx);
+    if (!readsDReps && !committeeCerts) {
+      return;
+    }
+    if (readsDReps && drepRegistrations == null && certStateRequired) {
+      throw new ValidationException(
+          "certificate state unavailable: the DRep registration rules cannot be checked in tx "
+              + id(tx));
+    }
+    final boolean dreps = readsDReps && drepRegistrations != null;
+    ConstitutionalCommitteeState committee =
+        committeeCerts ? committeeForAdmission(tx, "the committee certificate rules") : null;
+    if (!dreps && committee == null) {
       return;
     }
     Map<Credential, Boolean> registeredInTx = new HashMap<>();
+    Map<Credential, Boolean> resignedInTx = new HashMap<>();
     for (Cert c : tx.certificates().certs()) {
       switch (c) {
-        case Cert.RegDRep r -> {
+        case Cert.RegDRep r when dreps -> {
           Boolean inTx = registeredInTx.put(r.drep(), true);
           if (inTx != null ? inTx : drepRegistrations.isRegistered(r.drep())) {
             throw new ValidationException(
@@ -5403,7 +5472,7 @@ public final class LedgerValidator implements AdmissionRules {
                 new ConwayApplyTxErr.DRepAlreadyRegistered(wireCredential(r.drep())));
           }
         }
-        case Cert.UnRegDRep u -> {
+        case Cert.UnRegDRep u when dreps -> {
           Boolean inTx = registeredInTx.put(u.drep(), false);
           if (!(inTx != null ? inTx : drepRegistrations.isRegistered(u.drep()))) {
             throw new ValidationException(
@@ -5420,8 +5489,157 @@ public final class LedgerValidator implements AdmissionRules {
         case Cert.RegDeleg r ->
             requireDelegateeDRep(
                 tx, r.delegatee(), registeredInTx, drepRegistrations::isRegistered);
+        case Cert.AuthHotCommittee a when committee != null ->
+            judgeCommitteeCertificate(tx, a.cold(), false, committee, resignedInTx);
+        case Cert.ResignColdCommittee r when committee != null ->
+            judgeCommitteeCertificate(tx, r.cold(), true, committee, resignedInTx);
         default -> {
-          // No other certificate is judged against the DRep registrations.
+          // No other certificate is judged against the DRep registrations or the committee.
+        }
+      }
+    }
+  }
+
+  /** Whether {@code tx} carries a committee hot-key authorisation or resignation (tags 14/15). */
+  private static boolean hasCommitteeCertificate(Transaction tx) {
+    List<Cert> certs = tx.certificates().certs();
+    for (int i = 0; i < certs.size(); i++) {
+      Cert cert = certs.get(i);
+      if (cert instanceof Cert.AuthHotCommittee || cert instanceof Cert.ResignColdCommittee) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The committee view this validator judges against, or null when it is not wired (the {@link
+   * ConstitutionalCommitteeState#UNKNOWN} posture): nothing may then be claimed about a committee
+   * certificate or a committee voter.
+   */
+  private ConstitutionalCommitteeState wiredCommittee() {
+    if (certState == null) {
+      return null;
+    }
+    ConstitutionalCommitteeState committee = certState.committee();
+    return committee.known() ? committee : null;
+  }
+
+  /**
+   * {@link #wiredCommittee} for an armed (admission) validator: with no committee wired, a
+   * validator that {@link #requireCertState made missing state fail closed} refuses the
+   * transaction, and any other stays inert (null), the posture of the DRep rules.
+   */
+  private ConstitutionalCommitteeState committeeForAdmission(Transaction tx, String what) {
+    ConstitutionalCommitteeState committee = wiredCommittee();
+    if (committee == null && certStateRequired) {
+      throw new ValidationException(
+          "committee state unavailable: " + what + " cannot be checked in tx " + id(tx));
+    }
+    return committee;
+  }
+
+  /**
+   * GOVCERT {@code checkAndOverwriteCommitteeMemberState} for one committee certificate
+   * (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/GovCert.hs:188-207}; the relays' {@code
+   * cardano-ledger-conway-1.22.1.0}: {@code :191-210}, the same text, and Dijkstra {@code d93c6546}
+   * reuses the Conway transition):
+   *
+   * <pre>{@code
+   * coldCredResigned = Map.lookup coldCred csCommitteeCreds >>= \case
+   *   CommitteeMemberResigned {} -> Just coldCred; CommitteeHotCredential {} -> Nothing
+   * failOnJust coldCredResigned $ injectFailure . ConwayCommitteeHasPreviouslyResigned
+   * isCurrentMember || isPotentialFutureMember ?! (injectFailure . ConwayCommitteeIsUnknown) coldCred
+   * }</pre>
+   *
+   * The resignation test comes first, so a cold credential that is resigned and no longer a member
+   * reports {@code CommitteeHasPreviouslyResigned}. CERTS applies the certificates in order: {@code
+   * resignedInTx} carries what the earlier ones of this transaction left, a resignation before an
+   * authorisation included. A cold credential is a potential future member when a tabled {@code
+   * UpdateCommittee} proposal lists it in {@code added}; the proposals are the governance state
+   * before this transaction (this transaction's own {@code UpdateCommittee} does not count: GOV
+   * runs after CERTS), which is what the pinned {@link #govState} is.
+   */
+  private void judgeCommitteeCertificate(
+      Transaction tx,
+      Credential cold,
+      boolean resigning,
+      ConstitutionalCommitteeState committee,
+      Map<Credential, Boolean> resignedInTx) {
+    Boolean inTx = resignedInTx.put(cold, resigning);
+    if (inTx != null ? inTx : committee.isResigned(cold)) {
+      throw new ValidationException(
+          (resigning ? "resign_committee_cold" : "auth_committee_hot")
+              + " of "
+              + cold
+              + ", which has already resigned (ConwayCommitteeHasPreviouslyResigned) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.CommitteeHasPreviouslyResigned(wireCredential(cold)));
+    }
+    if (!committee.isMember(cold) && !proposesCommitteeMember(tx, cold)) {
+      throw new ValidationException(
+          (resigning ? "resign_committee_cold" : "auth_committee_hot")
+              + " of "
+              + cold
+              + ", which is neither a committee member nor proposed as one"
+              + " (ConwayCommitteeIsUnknown) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.UnknownCommitteeMember(wireCredential(cold)));
+    }
+  }
+
+  /**
+   * Whether a tabled {@code UpdateCommittee} lists {@code cold} in {@code added}. With no
+   * governance state the answer is unknown, never "no": a validator that {@link #requireGovState
+   * made missing state fail closed} refuses, any other judges the credential a potential member
+   * rather than reject on a gap in bean's own record.
+   */
+  private boolean proposesCommitteeMember(Transaction tx, Credential cold) {
+    if (govState == null) {
+      if (govStateRequired) {
+        throw new ValidationException(
+            "governance state unavailable: ConwayCommitteeIsUnknown cannot be checked in tx "
+                + id(tx));
+      }
+      return true;
+    }
+    for (Governance.ProposalProcedure proposal : govState.tabledProposals().values()) {
+      if (proposal.action() instanceof Governance.GovAction.UpdateCommittee update) {
+        for (Governance.CommitteeMember member : update.added()) {
+          if (member.coldCredential().equals(cold)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Block path: the committee half of GOVCERT for the followed block's {@code tx} ({@link
+   * MonitoredRule#COMMITTEE_CERTS}). Ungated by {@link #registrationRules} (the block path is never
+   * armed); it judges nothing, and counts nothing, while the committee is not wired. Judged against
+   * the pre-transaction {@link #certState}, which the chain-valid arm advances after each
+   * transaction.
+   */
+  private void judgeCommitteeCertificates(Transaction tx) {
+    if (!hasCommitteeCertificate(tx)) {
+      return;
+    }
+    ConstitutionalCommitteeState committee = wiredCommittee();
+    if (committee == null) {
+      return;
+    }
+    noteJudged(MonitoredRule.COMMITTEE_CERTS);
+    Map<Credential, Boolean> resignedInTx = new HashMap<>();
+    for (Cert c : tx.certificates().certs()) {
+      switch (c) {
+        case Cert.AuthHotCommittee a ->
+            judgeCommitteeCertificate(tx, a.cold(), false, committee, resignedInTx);
+        case Cert.ResignColdCommittee r ->
+            judgeCommitteeCertificate(tx, r.cold(), true, committee, resignedInTx);
+        default -> {
+          // No other certificate is a committee certificate.
         }
       }
     }
@@ -5717,56 +5935,276 @@ public final class LedgerValidator implements AdmissionRules {
    * certStateAfterCERTS}), so this transaction's own DRep certificates count: a DRep it registers
    * may vote in it, and one it deregisters may not.
    *
-   * <p>Only DRep voters are judged. The same upstream partition also drops an unknown stake pool
-   * and an unauthorised committee hot credential; those need the pool set and the committee state,
-   * which this validator does not read here.
+   * <p>The committee voters are judged against the committee state ({@link CertState#committee()})
+   * with this transaction's own tag-14/15 certificates folded in, as GOV reads the state CERTS
+   * left: a hot credential is known iff it is one of the non-resigned hot credentials of {@code
+   * authorizedHotCommitteeCredentials}, elected or not ({@code Gov.hs:593-604, 474}). The unknown
+   * voters of both kinds are reported in one failure, in upstream's {@code Set Voter} order. An
+   * unknown stake pool is not judged here: that needs the pool set.
    */
   private void requireVotersRegistered(Transaction tx) {
     if (!registrationRules || tx.governance().votes().isEmpty()) {
       return;
     }
     Map<Governance.Voter, Credential> drepVoters = new LinkedHashMap<>();
+    boolean committeeVoter = false;
     for (Governance.Voter voter : tx.governance().votes().keySet()) {
       Credential drep = drepOf(voter);
       if (drep != null) {
         drepVoters.put(voter, drep);
+      } else if (hotOf(voter) != null) {
+        committeeVoter = true;
       }
     }
-    if (drepVoters.isEmpty()) {
+    if (drepVoters.isEmpty() && !committeeVoter) {
       return;
     }
-    if (drepRegistrations == null) {
+    boolean judgeDReps = !drepVoters.isEmpty();
+    if (judgeDReps && drepRegistrations == null) {
       if (certStateRequired) {
         throw new ValidationException(
             "certificate state unavailable: VotersDoNotExist cannot be checked in tx " + id(tx));
       }
+      judgeDReps = false;
+    }
+    ConstitutionalCommitteeState committee =
+        committeeVoter ? committeeForAdmission(tx, "VotersDoNotExist") : null;
+    if (!judgeDReps && committee == null) {
       return;
     }
-    Map<Credential, Boolean> afterCertificates = new HashMap<>();
-    for (Cert c : tx.certificates().certs()) {
-      switch (c) {
-        case Cert.RegDRep r -> afterCertificates.put(r.drep(), true);
-        case Cert.UnRegDRep u -> afterCertificates.put(u.drep(), false);
-        default -> {
-          // No other certificate changes which DReps are registered.
+    List<Governance.Voter> unknown = new ArrayList<>();
+    if (judgeDReps) {
+      Map<Credential, Boolean> afterCertificates = new HashMap<>();
+      for (Cert c : tx.certificates().certs()) {
+        switch (c) {
+          case Cert.RegDRep r -> afterCertificates.put(r.drep(), true);
+          case Cert.UnRegDRep u -> afterCertificates.put(u.drep(), false);
+          default -> {
+            // No other certificate changes which DReps are registered.
+          }
+        }
+      }
+      for (Map.Entry<Governance.Voter, Credential> voter : drepVoters.entrySet()) {
+        Boolean inTx = afterCertificates.get(voter.getValue());
+        if (!(inTx != null ? inTx : drepRegistrations.isRegistered(voter.getValue()))) {
+          unknown.add(voter.getKey());
         }
       }
     }
-    List<ConwayApplyTxErr.Voter> unknown = new ArrayList<>();
-    for (Map.Entry<Governance.Voter, Credential> voter : drepVoters.entrySet()) {
-      Boolean inTx = afterCertificates.get(voter.getValue());
-      if (!(inTx != null ? inTx : drepRegistrations.isRegistered(voter.getValue()))) {
-        // The Governance.Role ordinal is the wire Voter tag (2 DRep key, 3 DRep script).
-        unknown.add(
-            new ConwayApplyTxErr.Voter(voter.getKey().role().ordinal(), voter.getKey().hash()));
-      }
+    if (committee != null) {
+      unknown.addAll(unknownCommitteeVoters(tx, committee));
     }
     if (!unknown.isEmpty()) {
       throw new ValidationException(
           unknown.size()
-              + " vote(s) by a DRep that is not registered (VotersDoNotExist) in tx "
+              + " vote(s) by a voter that does not exist (VotersDoNotExist) in tx "
               + id(tx),
-          new ConwayApplyTxErr.VotersDoNotExist(unknown));
+          new ConwayApplyTxErr.VotersDoNotExist(sortedWireVoters(unknown)));
+    }
+  }
+
+  /**
+   * The committee voters of {@code tx} that are not an authorised hot credential once this
+   * transaction's own committee certificates are applied (GOV reads {@code certStateAfterCERTS},
+   * cardano-ledger {@code a8202cd7f3} {@code Rules/Ledger.hs:410-433}).
+   */
+  private static List<Governance.Voter> unknownCommitteeVoters(
+      Transaction tx, ConstitutionalCommitteeState committee) {
+    Set<Credential> known = committee.applyCerts(tx.certificates().certs()).authorizedHot();
+    List<Governance.Voter> unknown = new ArrayList<>();
+    for (Governance.Voter voter : tx.governance().votes().keySet()) {
+      Credential hot = hotOf(voter);
+      if (hot != null && !known.contains(hot)) {
+        unknown.add(voter);
+      }
+    }
+    return unknown;
+  }
+
+  /**
+   * {@code voters} as the wire {@code Voter}s in the order of upstream's {@code Set Voter}: the
+   * constructor first (committee, DRep, stake pool), a script before a key hash within one, then
+   * the hash bytes ({@code data Credential = ScriptHashObj | KeyHashObj}, derived {@code Ord}).
+   */
+  private static List<ConwayApplyTxErr.Voter> sortedWireVoters(List<Governance.Voter> voters) {
+    List<Governance.Voter> sorted = new ArrayList<>(voters);
+    sorted.sort(
+        Comparator.comparingInt((Governance.Voter v) -> voterConstructor(v.role()))
+            .thenComparing(v -> !voterIsScript(v.role()))
+            .thenComparing(Governance.Voter::hash, Arrays::compareUnsigned));
+    List<ConwayApplyTxErr.Voter> wire = new ArrayList<>(sorted.size());
+    for (Governance.Voter voter : sorted) {
+      // The Governance.Role ordinal is the wire Voter tag (0/1 committee, 2/3 DRep, 4 stake pool).
+      wire.add(new ConwayApplyTxErr.Voter(voter.role().ordinal(), voter.hash()));
+    }
+    return wire;
+  }
+
+  private static int voterConstructor(Governance.Role role) {
+    return switch (role) {
+      case CC_HOT_KEY, CC_HOT_SCRIPT -> 0;
+      case DREP_KEY, DREP_SCRIPT -> 1;
+      case POOL_KEY -> 2;
+    };
+  }
+
+  private static boolean voterIsScript(Governance.Role role) {
+    return role == Governance.Role.CC_HOT_SCRIPT || role == Governance.Role.DREP_SCRIPT;
+  }
+
+  /**
+   * GOV {@code UnelectedCommitteeVoters} (Sum 18), from protocol major 11. Judged only on an armed
+   * validator ({@link #enforceRegistrationRules}).
+   *
+   * <p>cardano-ledger {@code a8202cd7f3} ({@code cardano-ledger-conway-1.22.1.0}):
+   *
+   * <pre>{@code
+   * when (hardforkConwayDisallowUnelectedCommitteeFromVoting pv) $         -- Gov.hs:478-481 (:489-492)
+   *   failOnNonEmpty (unelectedCommitteeVoters committee committeeState votes)
+   *                  (injectFailure . UnelectedCommitteeVoters)
+   * unelectedCommitteeVoters: hot voters not in authorizedElectedHotCommitteeCredentials
+   *   = csCommitteeCreds `Map.intersection` committeeMembers elected          -- Governance.hs:581-592
+   * }</pre>
+   *
+   * The hardfork test is {@code pvMajor > 10} ({@code Era.hs:262-263}, tag {@code :180-181}). GOV
+   * judges the state CERTS left, so this transaction's own certificates count. It runs before
+   * {@code VotersDoNotExist} ({@link #requireVotersRegistered}), as upstream does. Below major 11
+   * the same set is only the mempool's policy, {@link #requireNotUnelectedBeforeEleven}.
+   */
+  private void requireElectedCommitteeVoters(Transaction tx) {
+    if (!registrationRules
+        || protocolMajor <= 10
+        || tx.governance().votes().isEmpty()
+        || !hasCommitteeVoter(tx)) {
+      return;
+    }
+    ConstitutionalCommitteeState committee = committeeForAdmission(tx, "UnelectedCommitteeVoters");
+    if (committee == null) {
+      return;
+    }
+    List<Credential> unelected =
+        unelectedCommitteeVoters(tx, committee.applyCerts(tx.certificates().certs()));
+    if (!unelected.isEmpty()) {
+      throw unelectedVotersRefusal(tx, unelected);
+    }
+  }
+
+  /**
+   * The mempool's refusal of unelected committee voters below protocol major 11 (cardano-ledger
+   * {@code a8202cd7f3} {@code Conway/Rules/Mempool.hs:127-141}, {@code ConwayMempoolFailure} =
+   * LEDGER Sum 7 carrying {@code Text}, so no structured error):
+   *
+   * <pre>{@code
+   * unless (hardforkConwayDisallowUnelectedCommitteeFromVoting protVer) $
+   *   failOnNonEmpty (unelectedCommitteeVoters committee committeeState votes) (ConwayMempoolFailure ...)
+   * }</pre>
+   *
+   * It judges the ledger state <em>before</em> this transaction (its own certificates do not count)
+   * and is admission policy only: the LEDGER rule does not have it, so a block is never judged by
+   * it. Called after {@link #requireVotersRegistered} because that failure is the ledger's and
+   * structured; a voter it names is also unelected, so nothing the mempool refuses is admitted.
+   */
+  private void requireNotUnelectedBeforeEleven(Transaction tx) {
+    if (!registrationRules
+        || protocolMajor > 10
+        || tx.governance().votes().isEmpty()
+        || !hasCommitteeVoter(tx)) {
+      return;
+    }
+    ConstitutionalCommitteeState committee =
+        committeeForAdmission(tx, "the unelected committee voter policy");
+    if (committee == null) {
+      return;
+    }
+    List<Credential> unelected = unelectedCommitteeVoters(tx, committee);
+    if (!unelected.isEmpty()) {
+      throw new ValidationException(
+          "Unelected committee members are not allowed to cast votes: "
+              + unelected
+              + " in tx "
+              + id(tx));
+    }
+  }
+
+  private static boolean hasCommitteeVoter(Transaction tx) {
+    for (Governance.Voter voter : tx.governance().votes().keySet()) {
+      if (hotOf(voter) != null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The distinct committee hot credentials of {@code tx}'s votes that are not an authorised hot
+   * credential of a member of the enacted committee, in upstream's {@code Set (Credential
+   * HotCommitteeRole)} order (a script before a key hash, then the hash bytes).
+   */
+  private static List<Credential> unelectedCommitteeVoters(
+      Transaction tx, ConstitutionalCommitteeState committee) {
+    Set<Credential> elected = committee.authorizedElectedHot();
+    java.util.TreeSet<Credential> unelected = new java.util.TreeSet<>(CREDENTIAL_ORDER);
+    for (Governance.Voter voter : tx.governance().votes().keySet()) {
+      Credential hot = hotOf(voter);
+      if (hot != null && !elected.contains(hot)) {
+        unelected.add(hot);
+      }
+    }
+    return new ArrayList<>(unelected);
+  }
+
+  /**
+   * Haskell {@code Ord (Credential kr)}: {@code ScriptHashObj} before {@code KeyHashObj}, then
+   * hash.
+   */
+  private static final Comparator<Credential> CREDENTIAL_ORDER =
+      Comparator.comparing((Credential c) -> !c.isScript())
+          .thenComparing(Credential::hash, Arrays::compareUnsigned);
+
+  private ValidationException unelectedVotersRefusal(Transaction tx, List<Credential> unelected) {
+    List<ConwayApplyTxErr.Cred> wire = new ArrayList<>(unelected.size());
+    for (Credential hot : unelected) {
+      wire.add(wireCredential(hot));
+    }
+    return new ValidationException(
+        unelected.size()
+            + " vote(s) by a committee hot credential that is not an elected member"
+            + " (UnelectedCommitteeVoters) in tx "
+            + id(tx),
+        new ConwayApplyTxErr.UnelectedCommitteeVoters(wire));
+  }
+
+  /**
+   * Block path: the committee voters of the followed block's {@code tx} ({@link
+   * MonitoredRule#COMMITTEE_VOTERS}): {@code UnelectedCommitteeVoters} first, from protocol major
+   * 11 only (below it the check is the mempool's policy, not the ledger's), then the committee half
+   * of {@code VotersDoNotExist}, as GOV orders them. Judges, and counts, nothing while the
+   * committee is not wired; counts one judgement per transaction with a committee voter.
+   */
+  private void judgeCommitteeVotersOnBlock(Transaction tx) {
+    if (!hasCommitteeVoter(tx)) {
+      return;
+    }
+    ConstitutionalCommitteeState committee = wiredCommittee();
+    if (committee == null) {
+      return;
+    }
+    noteJudged(MonitoredRule.COMMITTEE_VOTERS);
+    if (protocolMajor > 10) {
+      List<Credential> unelected =
+          unelectedCommitteeVoters(tx, committee.applyCerts(tx.certificates().certs()));
+      if (!unelected.isEmpty()) {
+        throw unelectedVotersRefusal(tx, unelected);
+      }
+    }
+    List<Governance.Voter> unknown = unknownCommitteeVoters(tx, committee);
+    if (!unknown.isEmpty()) {
+      throw new ValidationException(
+          unknown.size()
+              + " vote(s) by a committee hot credential that is not authorised"
+              + " (VotersDoNotExist) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.VotersDoNotExist(sortedWireVoters(unknown)));
     }
   }
 

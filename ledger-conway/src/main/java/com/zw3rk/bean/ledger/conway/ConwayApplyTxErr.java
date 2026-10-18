@@ -110,7 +110,8 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.ValidationTagMismatch,
         ConwayApplyTxErr.ProposalCantFollow,
         ConwayApplyTxErr.InvalidGuardrailsScriptHash,
-        ConwayApplyTxErr.MalformedReferenceScripts {
+        ConwayApplyTxErr.MalformedReferenceScripts,
+        ConwayApplyTxErr.UnelectedCommitteeVoters {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -527,6 +528,19 @@ public sealed interface ConwayApplyTxErr
    * {@code ConwayCommitteeHasPreviouslyResigned} (GOVCERT Sum 3) — a member who already resigned.
    */
   record CommitteeHasPreviouslyResigned(Cred member) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ConwayGovPredFailure.UnelectedCommitteeVoters} (GOV Sum 18, from protocol major 11) —
+   * votes by committee hot credentials that are not authorised hot credentials of an elected
+   * member. A {@code NonEmpty (Credential HotCommitteeRole)}, wire-encoded as a plain list (not a
+   * tagged set) in {@code Set} order: a script before a key hash, then the hash bytes.
+   * cardano-ledger {@code a8202cd7f3} {@code Conway/Rules/Gov.hs:220, 302-303, 478-481}.
+   */
+  record UnelectedCommitteeVoters(List<Cred> hotCredentials) implements ConwayApplyTxErr {
+    public UnelectedCommitteeVoters {
+      hotCredentials = List.copyOf(hotCredentials);
+    }
+  }
 
   /**
    * {@code ConwayGovPredFailure.GovActionsDoNotExist} (LEDGER {@code ConwayGovFailure}=3 → GOV Sum
