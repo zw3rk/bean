@@ -120,11 +120,23 @@ final class GovTxRules {
    * without a governance state, for a proposal that does not chain, or when neither the roots nor
    * the parent are known.
    *
+   * <p>Two halves are not judged either. A parent that is neither the root nor tabled nor proposed
+   * earlier in the transaction is a verdict on the completeness of the tabled set, so it is judged
+   * only when {@code govStateRequired} says that set is authoritative (as {@code
+   * LedgerValidator#requireDisallowedVoters} does for an action it cannot resolve); a parent tabled
+   * under another lineage, and a missing parent where a root exists, hold whatever is tabled. And a
+   * proposal behind an earlier proposal of the same transaction that already fails was never
+   * reached: upstream's fold stops at the first failure, so nothing is said of it.
+   *
    * <p>The refusal carries the proposal's anchor when the decoder kept it; a hand-built proposal
    * has none, and is refused with the text reason only (never with invented anchor bytes).
    */
   static Verdict prevActionChains(
-      Transaction tx, int index, GovState gov, LedgerValidator.EnactedGovView enacted) {
+      Transaction tx,
+      int index,
+      GovState gov,
+      LedgerValidator.EnactedGovView enacted,
+      boolean govStateRequired) {
     if (gov == null) {
       return Verdict.UNJUDGED;
     }
@@ -149,8 +161,14 @@ final class GovTxRules {
     List<GovStateChecks.InvalidPrev> failed =
         GovStateChecks.invalidPrevActions(
             proposals.subList(0, index + 1), roots, tabled, tx.txId());
-    if (failed.isEmpty() || failed.get(0).index() != index) {
+    if (failed.isEmpty()) {
       return Verdict.PASSED;
+    }
+    if (failed.get(0).index() != index) {
+      return Verdict.UNJUDGED; // the fold stopped at an earlier proposal; this one was not reached
+    }
+    if (prev.isPresent() && !parentKnown && !govStateRequired) {
+      return Verdict.UNJUDGED; // "not tabled" is only a verdict on an authoritative tabled set
     }
     String text =
         failed.get(0).detail() + " (InvalidPrevGovActionId) in tx " + LedgerValidator.id(tx);

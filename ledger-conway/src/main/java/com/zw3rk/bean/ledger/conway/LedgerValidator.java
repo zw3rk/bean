@@ -1492,8 +1492,9 @@ public final class LedgerValidator implements AdmissionRules {
       requireElectedCommitteeVoters(tx); // GOV Sum 18 (pv > 10)
       requireVotersRegistered(tx);
       requirePoolVotersExist(tx, armedGate); // NDC-4: GOV VotersDoNotExist, stake pools
-      requireDisallowedVoters(tx);
+      requireVoteActionsAndBootstrap(tx);
       requireVotesNotExpired(tx, armedGate, OptionalLong.empty()); // NDC-3: GOV Sum 9
+      requireDisallowedVoters(tx);
     }
   }
 
@@ -2032,8 +2033,9 @@ public final class LedgerValidator implements AdmissionRules {
     // NDC-3/NDC-4 (GOV): the voter and expiry rules count here (MonitoredRule) until soak evidence
     // flips them; admission enforces the same rules (applyTransaction).
     blockMonitored(MonitoredRule.GOV_VOTERS_EXIST, () -> requireVotersExistOnBlock(tx));
-    requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
+    requireVoteActionsAndBootstrap(tx); // GOV: action exists, bootstrap-phase voters
     requireVotesNotExpired(tx, this::blockMonitored, slot);
+    requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
     spendAndProduce(tx);
     // #204: only the chain-VALID branch reaches here — a chain-invalid tx returned above via
     // applyInvalid, and consumes collateral only, so it drains no account and registers nothing.
@@ -3817,7 +3819,8 @@ public final class LedgerValidator implements AdmissionRules {
           () ->
               settle(
                   MonitoredRule.GOV_PREV_ACTION,
-                  GovTxRules.prevActionChains(tx, index, govState, enactedGovView)));
+                  GovTxRules.prevActionChains(
+                      tx, index, govState, enactedGovView, govStateRequired)));
     }
   }
 
@@ -4046,14 +4049,50 @@ public final class LedgerValidator implements AdmissionRules {
    * completeness judgement), so an incomplete governance view can never cause a false reject. A
    * no-op when the tx casts no votes or no resolver is configured.
    *
-   * <p>GOV {@code DisallowedVotesDuringBootstrap} is judged here too, on the same resolved action
-   * and ahead of {@code DisallowedVoters}, as {@code conwayGovTransition} orders the two tests
-   * (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Gov.hs:606-608}): see {@link
-   * #voterMayVoteDuringBootstrap}. It binds only while {@link #protocolMajor} is the bootstrap
-   * major, so a validator no enacted major was wired into (the compiled-in default) never judges
-   * it.
+   * <p>This is the last test of the vote group. {@code GovActionsDoNotExist} and {@code
+   * DisallowedVotesDuringBootstrap} come before it, and {@code VotingOnExpiredGovAction} between
+   * (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Gov.hs:605-608}): see {@link
+   * #requireVoteActionsAndBootstrap} and {@link #requireVotesNotExpired}.
    */
   private void requireDisallowedVoters(Transaction tx) {
+    for (Map.Entry<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> entry :
+        tx.governance().votes().entrySet()) {
+      Governance.Voter voter = entry.getKey();
+      for (Governance.GovActionId actionId : entry.getValue().keySet()) {
+        Optional<Governance.GovAction> action = votedAction(tx, actionId);
+        if (action.isPresent() && !voterMayVoteOn(voter.role(), action.get())) {
+          // ConwayGovPredFailure.DisallowedVoters (GOV Sum 5): NonEmpty (Voter, GovActionId). The
+          // Governance.Role ordinal is exactly the wire Voter tag (0 CC-key … 4 pool) (#102).
+          ConwayApplyTxErr.Voter wireVoter =
+              new ConwayApplyTxErr.Voter(voter.role().ordinal(), voter.hash());
+          throw new ValidationException(
+              "voter "
+                  + voter.role()
+                  + " not allowed to vote on "
+                  + action.get().getClass().getSimpleName()
+                  + " (DisallowedVoters) in tx "
+                  + id(tx),
+              new ConwayApplyTxErr.DisallowedVoters(
+                  List.of(
+                      new ConwayApplyTxErr.VoterVote(
+                          wireVoter, new Transaction.Input(actionId.txId(), actionId.index())))));
+        }
+      }
+    }
+  }
+
+  /**
+   * The first two tests of the vote group, in the order {@code conwayGovTransition} runs them
+   * (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Gov.hs:605-607}; the same lines in
+   * {@code cardano-ledger-conway-1.22.1.0}): {@code GovActionsDoNotExist} when the governance state
+   * is required (a vote on an action bean cannot resolve is otherwise deferred), then {@code
+   * DisallowedVotesDuringBootstrap} while {@link #protocolMajor} is the bootstrap major. They run
+   * before {@code VotingOnExpiredGovAction} ({@link #requireVotesNotExpired}), which runs before
+   * the role matrix ({@link #requireDisallowedVoters}), so a transaction with several of these
+   * defects is named as the stock node names it. The verdict of a transaction is the same in any
+   * order.
+   */
+  private void requireVoteActionsAndBootstrap(Transaction tx) {
     for (Map.Entry<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> entry :
         tx.governance().votes().entrySet()) {
       Governance.Voter voter = entry.getKey();
@@ -4077,23 +4116,6 @@ public final class LedgerValidator implements AdmissionRules {
                   + action.get().getClass().getSimpleName()
                   + " during the bootstrap phase (DisallowedVotesDuringBootstrap) in tx "
                   + id(tx));
-        }
-        if (action.isPresent() && !voterMayVoteOn(voter.role(), action.get())) {
-          // ConwayGovPredFailure.DisallowedVoters (GOV Sum 5): NonEmpty (Voter, GovActionId). The
-          // Governance.Role ordinal is exactly the wire Voter tag (0 CC-key … 4 pool) (#102).
-          ConwayApplyTxErr.Voter wireVoter =
-              new ConwayApplyTxErr.Voter(voter.role().ordinal(), voter.hash());
-          throw new ValidationException(
-              "voter "
-                  + voter.role()
-                  + " not allowed to vote on "
-                  + action.get().getClass().getSimpleName()
-                  + " (DisallowedVoters) in tx "
-                  + id(tx),
-              new ConwayApplyTxErr.DisallowedVoters(
-                  List.of(
-                      new ConwayApplyTxErr.VoterVote(
-                          wireVoter, new Transaction.Input(actionId.txId(), actionId.index())))));
         }
       }
     }
@@ -4261,8 +4283,9 @@ public final class LedgerValidator implements AdmissionRules {
     requireElectedCommitteeVoters(tx); // GOV Sum 18 (pv > 10), before VotersDoNotExist
     requireVotersRegistered(tx); // GOV: a DRep/committee voter exists; armed validators only
     requirePoolVotersExist(tx, armedGate); // GOV: a stake-pool voter exists; armed validators only
-    requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
+    requireVoteActionsAndBootstrap(tx); // GOV: action exists, bootstrap-phase voters
     requireVotesNotExpired(tx, armedGate, OptionalLong.empty()); // GOV: not an expired action
+    requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
     // UTXOW
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());

@@ -422,18 +422,22 @@ public final class AnchoredBranchLedger {
     return credentials;
   }
 
+  /**
+   * The pool ids whose certificate state at the anchor the branch can read: what {@link
+   * CertStateSource#poolIdsFor} names for the branch's transactions, which is the set a block asks
+   * a live certificate source for. That is every pool a transaction registers, and every stake pool
+   * that votes (NDC-4, VotersDoNotExist: Gov.hs knownStakePools). The fixed snapshot a candidate
+   * fork reads (P9) must hold the latter too, else GOV_VOTERS_EXIST sees a registered voting pool
+   * as absent on every candidate branch.
+   */
   private static Set<String> collectPools(List<ConwayBlockBody> bodies) {
     Set<String> pools = new LinkedHashSet<>();
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction blockTransaction : body.transactions()) {
         if (!blockTransaction.valid() || !blockTransaction.decoded()) {
-          continue; // an undecodable transaction declares no pool registrations we can read
+          continue; // as in collectCertCredentials: its certificates and votes are never applied
         }
-        for (Cert cert : blockTransaction.tx().certificates().certs()) {
-          if (cert instanceof Cert.PoolRegister registration) {
-            pools.add(java.util.HexFormat.of().formatHex(registration.poolId()));
-          }
-        }
+        pools.addAll(CertStateSource.poolIdsFor(List.of(blockTransaction.tx())));
       }
     }
     return pools;

@@ -97,6 +97,15 @@ final class Regression_ndc3_prev_action_must_chain_in_its_own_purpose {
     return v;
   }
 
+  /**
+   * As {@link #admission}, with the tabled set declared authoritative ({@code requireGovState}).
+   */
+  private static LedgerValidator authoritativeAdmission(LedgerValidator.EnactedGovView view) {
+    LedgerValidator v = admission(view);
+    v.requireGovState();
+    return v;
+  }
+
   private static ValidationException refusal(LedgerValidator v, Transaction tx) {
     return assertThrows(ValidationException.class, () -> v.applyTransaction(tx, noWits()));
   }
@@ -153,7 +162,57 @@ final class Regression_ndc3_prev_action_must_chain_in_its_own_purpose {
 
     assertInstanceOf(
         ConwayApplyTxErr.InvalidPrevGovActionId.class,
-        refusal(admission(roots()), tx).structuredError().orElseThrow());
+        refusal(authoritativeAdmission(roots()), tx).structuredError().orElseThrow());
+  }
+
+  /**
+   * (+) The same parent is not judged while the tabled set is not declared authoritative: "not
+   * tabled" is only a verdict on a complete set, as an unresolvable vote target is for the voter
+   * rules. Nothing is counted.
+   */
+  @Test
+  void anUntabledParentIsNotJudgedWhileTheTabledSetIsNotAuthoritative() {
+    GovActionId nowhere = new GovActionId(id(0x74), 0);
+    LedgerValidator v = admission(roots());
+    assertDoesNotThrow(
+        () ->
+            v.applyTransaction(
+                proposing(
+                    1,
+                    input(1),
+                    proposalWithAnchor(
+                        RETURN_ACCOUNT, parameterChange(Optional.of(nowhere), Optional.empty()))),
+                noWits()));
+    assertEquals(0, v.monitoredJudged(MonitoredRule.GOV_PREV_ACTION));
+  }
+
+  /**
+   * (-) A proposal behind one that already fails was never reached by upstream's fold, so it is
+   * neither a pass nor a divergence: the block path counts the transaction once.
+   */
+  @Test
+  void aProposalBehindAFailingOneIsNotJudgedOnTheBlockPath() {
+    Transaction tx =
+        proposing(
+            1,
+            input(1),
+            proposalWithAnchor(
+                RETURN_ACCOUNT,
+                parameterChange(Optional.of(TABLED_CONSTITUTION), Optional.empty())),
+            proposalWithAnchor(
+                RETURN_ACCOUNT,
+                parameterChange(Optional.of(TABLED_CONSTITUTION), Optional.empty())));
+
+    LedgerValidator counting = blockValidator(input(1));
+    counting.setGovState(tabled());
+    counting.setEnactedGovView(roots());
+    counting.beginBlock();
+    assertDoesNotThrow(() -> counting.applyBlockTransaction(inBlock(tx), 10));
+    assertEquals(1, counting.monitoredDivergenceCount(MonitoredRule.GOV_PREV_ACTION));
+    assertEquals(
+        1,
+        counting.monitoredJudged(MonitoredRule.GOV_PREV_ACTION),
+        "the second proposal was not reached, so it is not a spurious pass");
   }
 
   /** (-) After a root was enacted, an empty parent no longer chains (00150's shape). */
@@ -182,7 +241,7 @@ final class Regression_ndc3_prev_action_must_chain_in_its_own_purpose {
 
     ConwayApplyTxErr.InvalidPrevGovActionId err =
         (ConwayApplyTxErr.InvalidPrevGovActionId)
-            refusal(admission(roots()), tx).structuredError().orElseThrow();
+            refusal(authoritativeAdmission(roots()), tx).structuredError().orElseThrow();
     assertEquals(3, err.govActionType());
   }
 

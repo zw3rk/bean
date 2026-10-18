@@ -157,6 +157,64 @@ final class Regression_ndc3_vote_on_expired_action_is_refused {
     assertTrue(onTime.add(NdcGovFixtures.held(voting(4, input(4), DREP, ACTION))));
   }
 
+  /**
+   * (-) A transaction with both defects is named as the stock node names it: a stake pool voting on
+   * an expired constitution action fails {@code checkVotesAreNotForExpiredActions} ({@code
+   * Gov.hs:607}) before {@code checkVotersAreValid} ({@code :608}), so the structured error is
+   * {@code VotingOnExpiredGovAction}, not {@code DisallowedVoters}. The verdict is the same.
+   */
+  @Test
+  void expiryIsNamedBeforeDisallowedVotersWhenAPoolVotesOnAnExpiredConstitution() {
+    Governance.ProposalProcedure constitution =
+        new Governance.ProposalProcedure(
+            0,
+            NdcGovFixtures.account(0x60),
+            new Governance.GovAction.NewConstitution(java.util.Optional.empty()));
+    GovState gov =
+        GovState.restore(
+            Map.of(ACTION, constitution),
+            Map.of(),
+            Map.of(ACTION, new GovState.ProposalMeta(0, 1, new byte[0])));
+    LedgerValidator v = admission(gov, EPOCH_TWO);
+
+    ValidationException refused =
+        assertThrows(
+            ValidationException.class,
+            () -> v.applyTransaction(voting(1, input(1), POOL, ACTION), noWits()));
+
+    ConwayApplyTxErr.VotingOnExpiredActions err =
+        assertInstanceOf(
+            ConwayApplyTxErr.VotingOnExpiredActions.class, refused.structuredError().orElseThrow());
+    assertEquals(4, err.votes().get(0).voter().tag(), "the stake pool");
+  }
+
+  /**
+   * (+) The same pool vote on the same action in its last epoch is refused as {@code
+   * DisallowedVoters} alone: the role matrix still binds after expiry passes.
+   */
+  @Test
+  void aPoolVoteOnAConstitutionInTheLastEpochIsStillADisallowedVoter() {
+    Governance.ProposalProcedure constitution =
+        new Governance.ProposalProcedure(
+            0,
+            NdcGovFixtures.account(0x60),
+            new Governance.GovAction.NewConstitution(java.util.Optional.empty()));
+    GovState gov =
+        GovState.restore(
+            Map.of(ACTION, constitution),
+            Map.of(),
+            Map.of(ACTION, new GovState.ProposalMeta(0, 1, new byte[0])));
+    LedgerValidator v = admission(gov, EPOCH_ONE);
+
+    ValidationException refused =
+        assertThrows(
+            ValidationException.class,
+            () -> v.applyTransaction(voting(1, input(1), POOL, ACTION), noWits()));
+
+    assertInstanceOf(
+        ConwayApplyTxErr.DisallowedVoters.class, refused.structuredError().orElseThrow());
+  }
+
   // ---- (+) ---------------------------------------------------------------------------------
 
   /** (+) The last epoch of an action is still votable (curEpoch <= gasExpiresAfter). */
