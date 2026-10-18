@@ -149,7 +149,12 @@ public final class StatefulValidationWiring {
     // A null tracker is therefore reported loudly rather than passed over in silence.
     if (ledgerStateTracker != null) {
       mempool.setRewardAccounts(ledgerStateTracker);
-      mempool.setCertStateSource(committee.decorate(ledgerStateTracker::certStateForValidation));
+      // NDC-B12: the committee rides in the snapshot at the ledger point the snapshot describes,
+      // for admission, revalidation and the forge re-check alike.
+      mempool.setCertStateSource(
+          committee.decorateAtParent(
+              ledgerStateTracker::certStateForValidation,
+              () -> ledgerStateTracker.appliedPoint().orElse(null)));
       mempool.requireCertState();
       // ISVALID-GAPS item 1: the treasury-value rule. Enforced at admission, monitored on blocks.
       mempool.setTreasury(ledgerStateTracker::treasuryInEpoch);

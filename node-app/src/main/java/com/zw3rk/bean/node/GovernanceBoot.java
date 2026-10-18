@@ -1377,6 +1377,22 @@ final class GovernanceBoot {
   }
 
   /**
+   * NDC-B11: whether the sidecar a TRUST resume reads carries the resigned markers. False for a
+   * format 4 file, whose hot keys are exact but which forgot every member that resigned; the caller
+   * then marks both governance trackers ({@link GovernanceTracker#markCommitteeMarkersUnknown}) so
+   * the committee rules read an unknown committee and the next checkpoint says so too. A sidecar
+   * that cannot be read answers false: the committee is then unknown, never complete.
+   */
+  static boolean resumedCommitteeMarkersKnown(Path dbDir, Point settled) {
+    return com.zw3rk.bean.diagnostics.checkpoint.PulserFreezeSidecarStore.loadCommittee(
+            dbDir, settled)
+        .map(
+            com.zw3rk.bean.diagnostics.checkpoint.PulserFreezeSidecarStore.CommitteeKeys
+                ::markersKnown)
+        .orElse(false);
+  }
+
+  /**
    * Seed {@code tracker}'s committee cold → hot keys, the same way for the live and the settled
    * governance tracker. A TRUST resume takes the keys at the checkpoint's settled point; a snapshot
    * boot the snapshot's VState; from genesis there are none and every authorization is folded off

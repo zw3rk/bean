@@ -523,6 +523,76 @@ public final class GovernanceTracker implements BlockSink {
   }
 
   /**
+   * NDC-B11: whether {@link #committeeHotAuthorizations} carries every resigned member's marker.
+   * False only after a TRUST resume from a sidecar that predates the marker ({@link
+   * #markCommitteeMarkersUnknown}): its hot keys are exact, but a member that resigned before the
+   * checkpoint reads as "never authorised", so GOVCERT could not tell a re-authorisation from a
+   * first one. Sticky for the life of the process: only a fresh fold or a snapshot boot restores
+   * the markers, and the checkpoint this tracker feeds records the flag, so the next boot does not
+   * mistake the keys for complete either.
+   */
+  private boolean committeeMarkersKnown = true;
+
+  /**
+   * Record that the seeded committee authorizations lack the resigned markers (an older sidecar).
+   * The committee view built from this tracker is then not a committee state ({@code
+   * ConstitutionalCommitteeState.UNKNOWN}) and RATIFY, which reads an absent and a resigned member
+   * alike, is unaffected.
+   */
+  public synchronized void markCommitteeMarkersUnknown() {
+    committeeMarkersKnown = false;
+  }
+
+  /** Whether the committee authorizations carry every resigned marker; see the field. */
+  public synchronized boolean committeeMarkersKnown() {
+    return committeeMarkersKnown;
+  }
+
+  /**
+   * NDC-B12: the committee authorizations at an exact retained canonical point, without changing
+   * the live tracker or consuming rollback history: the live map at the applied tip, otherwise the
+   * live map with the undo deltas of every checkpoint above {@code point} put back (the committee
+   * twin of {@link #govStateAt}). Empty when {@code point} is not the tip and is not retained.
+   */
+  public synchronized java.util.Optional<java.util.Map<Credential, java.util.Optional<Credential>>>
+      committeeHotAuthorizationsAt(LedgerPoint point) {
+    if (point == null) {
+      return java.util.Optional.empty();
+    }
+    if (currentPoint != null && currentPoint.equals(point)) {
+      return java.util.Optional.of(new java.util.LinkedHashMap<>(committeeHotKeys));
+    }
+    java.util.Map<Credential, java.util.Optional<java.util.Optional<Credential>>> overrides =
+        new java.util.LinkedHashMap<>();
+    boolean found = false;
+    for (java.util.Iterator<Checkpoint> it = history.descendingIterator(); it.hasNext(); ) {
+      Checkpoint checkpoint = it.next();
+      if (checkpoint.point().equals(point)) {
+        found = true;
+        break;
+      }
+      if (checkpoint.point().slot() <= point.slot()) {
+        break;
+      }
+      overrides.putAll(checkpoint.priorCommitteeHot());
+    }
+    if (!found) {
+      return java.util.Optional.empty();
+    }
+    java.util.Map<Credential, java.util.Optional<Credential>> at =
+        new java.util.LinkedHashMap<>(committeeHotKeys);
+    overrides.forEach(
+        (cold, entry) -> {
+          if (entry.isPresent()) {
+            at.put(cold, entry.get());
+          } else {
+            at.remove(cold);
+          }
+        });
+    return java.util.Optional.of(at);
+  }
+
+  /**
    * The live committee cold → hot authorizations, in the {@code Optional}-valued shape {@code
    * SnapshotGovStateLoader.buildInputs} consumes: a hot credential, or {@link
    * java.util.Optional#empty()} for a member that RESIGNED (upstream's {@code

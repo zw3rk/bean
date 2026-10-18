@@ -70,12 +70,44 @@ public final class PulserFreezeSidecarStore {
    * sidecars (already refused above), so this costs production no extra refold; it protects only a
    * dev/soak box that ran an intermediate integration build between WS48 and WS44.
    */
-  static final int FORMAT_VERSION = 4;
+  /**
+   * NDC-B11: 5, an additive bump. Format 4 stored only the PRESENT committee hot keys, so the
+   * {@code CommitteeMemberResigned} marker of a member that resigned was lost on every TRUST
+   * resume, and a resigned member's re-authorisation would read as a first one (GOVCERT's {@code
+   * ConwayCommitteeHasPreviouslyResigned} then never fires). Format 5 stores the marker too (a pair
+   * whose hot credential is CBOR null) and a trailing flag that says whether the markers are
+   * complete.
+   *
+   * <p>Both versions are read. A format 4 file is a good freeze with exact hot keys, so a TRUST
+   * resume from it stays valid, but its committee carries no markers ({@link CommitteeKeys
+   * #markersKnown} is false) and the node reads the committee as unknown until a fresh fold. A
+   * format 4 reader meets a format 5 file as another version and refuses it, which costs one fresh
+   * fold and is the safe direction.
+   */
+  static final int FORMAT_VERSION = 5;
+
+  /** The last format that stored present hot keys only; still read, committee markers unknown. */
+  static final int FORMAT_VERSION_NO_MARKERS = 4;
 
   private static final int ARITY = 5;
 
-  /** WS46 (b): the same fields, then the committee cold → hot keys at the point. */
+  /** WS46 (b): the same fields, then the committee cold → hot keys at the point (format 4). */
   private static final int ARITY_WITH_COMMITTEE = 6;
+
+  /** Format 5: the same fields, the committee pairs, then whether the markers are complete. */
+  private static final int ARITY_WITH_COMMITTEE_MARKERS = 7;
+
+  /**
+   * The committee keys a sidecar stores. {@code keys} maps a cold credential to its hot credential
+   * or to {@link Optional#empty()}, the resigned marker. {@code markersKnown} is false when the
+   * keys are exact but a member that resigned is absent rather than marked (a format 4 file, or a
+   * node that resumed from one).
+   */
+  public record CommitteeKeys(Map<Credential, Optional<Credential>> keys, boolean markersKnown) {
+    public CommitteeKeys {
+      keys = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(keys));
+    }
+  }
 
   /** Script flag first, then unsigned-lexicographic hash: the gov checkpoint codec's order. */
   private static final Comparator<Credential> CRED_ORDER =
@@ -105,13 +137,29 @@ public final class PulserFreezeSidecarStore {
   /**
    * Write {@code payload} and the committee cold → hot keys at {@code point}, atomically. WS46 (b):
    * the gov checkpoint does not carry these keys, so the settled checkpointer stores its settled
-   * governance's keys here, beside the freeze a TRUST resume already requires. Only present hot
-   * keys are stored, as {@code GovernanceTracker} holds them.
+   * governance's keys here, beside the freeze a TRUST resume already requires. NDC-B11: a resigned
+   * member is stored as its marker ({@link Optional#empty()}), and the markers are declared
+   * complete.
    *
    * @param committeeHotKeys the keys at {@code point}, or {@code null} to store none
    */
   public static void write(
       Path dir, Point point, byte[] payload, Map<Credential, Optional<Credential>> committeeHotKeys)
+      throws IOException {
+    write(dir, point, payload, committeeHotKeys, true);
+  }
+
+  /**
+   * As above, with {@code markersKnown} false when the keys come from a tracker that resumed from a
+   * format 4 sidecar and so lacks the markers of members that resigned before its checkpoint: the
+   * next boot then reads the committee as unknown too. Ignored when no keys are stored.
+   */
+  public static void write(
+      Path dir,
+      Point point,
+      byte[] payload,
+      Map<Credential, Optional<Credential>> committeeHotKeys,
+      boolean markersKnown)
       throws IOException {
     Objects.requireNonNull(dir, "dir");
     Objects.requireNonNull(point, "point");
@@ -119,7 +167,7 @@ public final class PulserFreezeSidecarStore {
     Files.createDirectories(dir);
     Path file = defaultPath(dir);
     Path tmp = Files.createTempFile(dir, FILE_NAME + ".", ".tmp");
-    byte[] body = encodeBody(point, payload, committeeHotKeys);
+    byte[] body = encodeBody(point, payload, committeeHotKeys, markersKnown);
     byte[] digest = sha256(body);
     byte[] out = new byte[body.length + digest.length];
     System.arraycopy(body, 0, out, 0, body.length);
@@ -152,7 +200,20 @@ public final class PulserFreezeSidecarStore {
    */
   public static Optional<Map<Credential, Optional<Credential>>> loadCommitteeHotKeys(
       Path dir, Point expected) {
-    return loadDecoded(dir, expected).map(Decoded::committeeHotKeys);
+    return loadCommittee(dir, expected).map(CommitteeKeys::keys);
+  }
+
+  /**
+   * As {@link #loadCommitteeHotKeys}, with whether the resigned markers are complete: true for a
+   * format 5 file written by a node that had them, false for a format 4 file (NDC-B11).
+   */
+  public static Optional<CommitteeKeys> loadCommittee(Path dir, Point expected) {
+    return loadDecoded(dir, expected)
+        .flatMap(
+            d ->
+                d.committeeHotKeys() == null
+                    ? Optional.empty()
+                    : Optional.of(new CommitteeKeys(d.committeeHotKeys(), d.markersKnown())));
   }
 
   private static Optional<Decoded> loadDecoded(Path dir, Point expected) {
@@ -192,32 +253,42 @@ public final class PulserFreezeSidecarStore {
       long slot,
       byte[] hash,
       byte[] payload,
-      Map<Credential, Optional<Credential>> committeeHotKeys) {}
+      Map<Credential, Optional<Credential>> committeeHotKeys,
+      boolean markersKnown) {}
 
   /**
-   * {@code [magic, version, slot, hash, payload]}, plus {@code [[cold, hot], ...]} sorted by cold
-   * credential when keys are stored. A credential is {@code [isScript, hash]}.
+   * {@code [magic, version, slot, hash, payload]}, plus {@code [[cold, hot|null], ...]} sorted by
+   * cold credential and a trailing {@code markersKnown} flag when keys are stored (format 5; a null
+   * hot credential is the resigned marker). A credential is {@code [isScript, hash]}.
    */
   private static byte[] encodeBody(
-      Point point, byte[] payload, Map<Credential, Optional<Credential>> committeeHotKeys) {
+      Point point,
+      byte[] payload,
+      Map<Credential, Optional<Credential>> committeeHotKeys,
+      boolean markersKnown) {
     CborWriter w =
         new CborWriter()
-            .writeArrayHeader(committeeHotKeys == null ? ARITY : ARITY_WITH_COMMITTEE)
+            .writeArrayHeader(committeeHotKeys == null ? ARITY : ARITY_WITH_COMMITTEE_MARKERS)
             .writeText(MAGIC)
             .writeUInt(FORMAT_VERSION)
             .writeInt(point.slotNo())
             .writeBytes(point.hash())
             .writeBytes(payload);
     if (committeeHotKeys != null) {
-      List<Map.Entry<Credential, Credential>> pairs = new ArrayList<>();
-      committeeHotKeys.forEach((cold, hot) -> hot.ifPresent(h -> pairs.add(Map.entry(cold, h))));
+      List<Map.Entry<Credential, Optional<Credential>>> pairs =
+          new ArrayList<>(committeeHotKeys.entrySet());
       pairs.sort(Map.Entry.comparingByKey(CRED_ORDER));
       w.writeArrayHeader(pairs.size());
-      for (Map.Entry<Credential, Credential> e : pairs) {
+      for (Map.Entry<Credential, Optional<Credential>> e : pairs) {
         w.writeArrayHeader(2);
         writeCredential(w, e.getKey());
-        writeCredential(w, e.getValue());
+        if (e.getValue().isPresent()) {
+          writeCredential(w, e.getValue().get());
+        } else {
+          w.writeNull(); // CommitteeMemberResigned
+        }
       }
+      w.writeBool(markersKnown);
     }
     return w.toByteArray();
   }
@@ -225,20 +296,28 @@ public final class PulserFreezeSidecarStore {
   private static Decoded decodeBody(byte[] body) {
     CborReader r = new CborReader(java.lang.foreign.MemorySegment.ofArray(body));
     long n = r.readArrayHeader();
-    if (n != ARITY && n != ARITY_WITH_COMMITTEE) {
+    if (n != ARITY && n != ARITY_WITH_COMMITTEE && n != ARITY_WITH_COMMITTEE_MARKERS) {
       throw new IllegalStateException("pulser sidecar arity " + n);
     }
     if (!MAGIC.equals(r.readTextString())) {
       throw new IllegalStateException("pulser sidecar magic");
     }
-    if (r.readUInt() != FORMAT_VERSION) {
+    long version = r.readUInt();
+    // The arity names the layout, the version vouches for it: format 4 is arity 5 or 6, format 5
+    // is arity 5 or 7. Anything else is another format and is refused.
+    boolean v5 = version == FORMAT_VERSION;
+    if (!v5 && version != FORMAT_VERSION_NO_MARKERS) {
       throw new IllegalStateException("pulser sidecar version");
+    }
+    if (v5 ? n == ARITY_WITH_COMMITTEE : n == ARITY_WITH_COMMITTEE_MARKERS) {
+      throw new IllegalStateException("pulser sidecar arity " + n + " for version " + version);
     }
     long slot = r.readInt();
     byte[] hash = CborSegments.bytes(r.readByteString());
     byte[] payload = CborSegments.bytes(r.readByteString());
     Map<Credential, Optional<Credential>> committee = null;
-    if (n == ARITY_WITH_COMMITTEE) {
+    boolean markersKnown = false; // a format 4 file never stored a marker
+    if (n == ARITY_WITH_COMMITTEE || n == ARITY_WITH_COMMITTEE_MARKERS) {
       long pairs = r.readArrayHeader();
       if (pairs < 0) {
         throw new IllegalStateException("pulser sidecar committee length");
@@ -249,16 +328,26 @@ public final class PulserFreezeSidecarStore {
           throw new IllegalStateException("pulser sidecar committee pair");
         }
         Credential cold = readCredential(r);
-        if (committee.put(cold, Optional.of(readCredential(r))) != null) {
+        Optional<Credential> hot;
+        if (v5 && r.peekMajorType() == 7) { // CBOR simple value: null, the resigned marker
+          r.readNull();
+          hot = Optional.empty();
+        } else {
+          hot = Optional.of(readCredential(r));
+        }
+        if (committee.put(cold, hot) != null) {
           throw new IllegalStateException("pulser sidecar committee duplicate cold key");
         }
+      }
+      if (n == ARITY_WITH_COMMITTEE_MARKERS) {
+        markersKnown = r.readBool();
       }
       committee = java.util.Collections.unmodifiableMap(committee);
     }
     if (r.hasRemaining()) {
       throw new IllegalStateException("pulser sidecar trailing bytes");
     }
-    return new Decoded(slot, hash, payload, committee);
+    return new Decoded(slot, hash, payload, committee, markersKnown);
   }
 
   private static void writeCredential(CborWriter w, Credential c) {

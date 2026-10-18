@@ -20,6 +20,9 @@ import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.CertStateSource;
 import com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import java.util.Optional;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -35,28 +38,42 @@ import java.util.function.Supplier;
  *   <li>the <b>enacted members</b> are the RATIFY monitor's {@link FullNodeMain.LiveCommittee}.
  * </ul>
  *
- * <p>A boot without a committee seed has {@link #UNWIRED}: the decorators are the identity, the
- * validators see {@link ConstitutionalCommitteeState#UNKNOWN}, a committee-reading transaction is
- * refused at admission under {@code requireCertState} (fail closed) and nothing is counted on a
- * followed block (never a false verdict).
+ * <p>A boot without a committee seed has {@link #UNWIRED}: the decorators are the identity and the
+ * validators see {@link ConstitutionalCommitteeState#UNKNOWN}. UNKNOWN neither judges nor refuses
+ * (NDC-B1): a committee-reading transaction is admitted as it was before the committee rules
+ * existed, and nothing is counted on a followed block (never a false verdict). The same view is
+ * served when the tracker's hot keys lack the resigned markers (NDC-B11: a TRUST resume from a
+ * pre-marker sidecar, {@link GovernanceTracker#committeeMarkersKnown}).
  *
- * <p>Immutable: no state of its own beyond the two sources it reads at each call, so a snapshot is
- * as current as the trackers are.
+ * <p>Immutable: no state of its own beyond the sources it reads at each call. {@link
+ * #decorateAtParent} pins the hot keys to the ledger point of the certificate snapshot they ride in
+ * (NDC-B12), so the two halves of one {@link CertState} describe one parent state.
  */
 final class CommitteeStateSource {
 
   /** No committee wired: every decorator is the identity. */
-  static final CommitteeStateSource UNWIRED = new CommitteeStateSource(null);
+  static final CommitteeStateSource UNWIRED = new CommitteeStateSource(null, null);
+
+  private static final System.Logger LOG = System.getLogger(CommitteeStateSource.class.getName());
+
+  /** Attempts to read a certificate snapshot and the committee at one and the same point. */
+  private static final int PARENT_READ_ATTEMPTS = 3;
 
   private final Supplier<ConstitutionalCommitteeState> source;
 
-  private CommitteeStateSource(Supplier<ConstitutionalCommitteeState> source) {
+  /** The committee at an exact point; empty answer when that point is not retained. Or null. */
+  private final Function<LedgerPoint, Optional<ConstitutionalCommitteeState>> atPoint;
+
+  private CommitteeStateSource(
+      Supplier<ConstitutionalCommitteeState> source,
+      Function<LedgerPoint, Optional<ConstitutionalCommitteeState>> atPoint) {
     this.source = source;
+    this.atPoint = atPoint;
   }
 
   /** A source over an arbitrary supplier (tests, and the boot composition below). */
   static CommitteeStateSource of(Supplier<ConstitutionalCommitteeState> source) {
-    return source == null ? UNWIRED : new CommitteeStateSource(source);
+    return source == null ? UNWIRED : new CommitteeStateSource(source, null);
   }
 
   /**
@@ -69,8 +86,26 @@ final class CommitteeStateSource {
     }
     return new CommitteeStateSource(
         () ->
-            new ConstitutionalCommitteeState(
-                tracker.committeeHotAuthorizations(), committee.members(), true));
+            tracker.committeeMarkersKnown()
+                ? new ConstitutionalCommitteeState(
+                    tracker.committeeHotAuthorizations(), committee.members(), true)
+                : ConstitutionalCommitteeState.UNKNOWN,
+        point ->
+            tracker.committeeMarkersKnown()
+                ? tracker
+                    .committeeHotAuthorizationsAt(point)
+                    .map(keys -> new ConstitutionalCommitteeState(keys, committee.members(), true))
+                : Optional.of(ConstitutionalCommitteeState.UNKNOWN));
+  }
+
+  /**
+   * A source over an arbitrary live supplier and a point-addressed view, for tests of {@link
+   * #decorateAtParent} that do not run a governance tracker.
+   */
+  static CommitteeStateSource of(
+      Supplier<ConstitutionalCommitteeState> live,
+      Function<LedgerPoint, Optional<ConstitutionalCommitteeState>> atPoint) {
+    return live == null ? UNWIRED : new CommitteeStateSource(live, atPoint);
   }
 
   boolean wired() {
@@ -90,6 +125,47 @@ final class CommitteeStateSource {
   /** {@code state} with the current committee; the identity when unwired or {@code state} null. */
   CertState decorate(CertState state) {
     return state == null || source == null ? state : state.withCommittee(source.get());
+  }
+
+  /**
+   * NDC-B12: {@code inner} with every snapshot's committee read at the ledger point the snapshot
+   * describes, not at the instant the decoration runs. The certificate snapshot is the parent state
+   * of the judged (forged) block; the governance tracker that holds the hot keys is a separate
+   * object, so a block folded between the two reads would pair a parent's accounts with another
+   * point's committee. {@code appliedPoint} is the ledger tracker's applied point; the snapshot is
+   * accepted only when that point is the same before and after it was taken, and the committee is
+   * then reconstructed at that point ({@link GovernanceTracker#committeeHotAuthorizationsAt}). When
+   * no consistent pair is found in {@value #PARENT_READ_ATTEMPTS} attempts, or the hot keys are not
+   * retained for that point, the live view is used as before, and the miss is logged. The identity
+   * when unwired; the live decoration when this source has no point-addressed view.
+   */
+  CertStateSource decorateAtParent(CertStateSource inner, Supplier<LedgerPoint> appliedPoint) {
+    if (inner == null || source == null) {
+      return inner;
+    }
+    if (atPoint == null || appliedPoint == null) {
+      return decorate(inner);
+    }
+    return (credentials, poolIds) -> {
+      for (int attempt = 0; attempt < PARENT_READ_ATTEMPTS; attempt++) {
+        LedgerPoint before = appliedPoint.get();
+        CertState state = inner.snapshot(credentials, poolIds);
+        if (state == null) {
+          return null;
+        }
+        if (before != null && before.equals(appliedPoint.get())) {
+          Optional<ConstitutionalCommitteeState> committee = atPoint.apply(before);
+          if (committee.isPresent()) {
+            return state.withCommittee(committee.get());
+          }
+        }
+      }
+      LOG.log(
+          System.Logger.Level.DEBUG,
+          "committee view not retained for the parent point of the certificate snapshot; using the"
+              + " live view");
+      return decorate(inner.snapshot(credentials, poolIds));
+    };
   }
 
   /** {@code inner} with every snapshot decorated; {@code inner} itself when unwired. */
