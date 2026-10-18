@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.NativeScript;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
@@ -218,6 +219,14 @@ public final class DijkstraLedgerValidator {
   /** NDC-2: see {@link #setBlockPath}. */
   private boolean blockPath;
 
+  /**
+   * NDC-2: the Conway delegates of a block-path judge, kept so the evidence they count ({@link
+   * MonitoredRule}s that are count-first on a followed block) is not lost with them: each level is
+   * judged by a fresh delegate. Empty off the block path (admission validators are long-lived and
+   * count nothing).
+   */
+  private final List<LedgerValidator> monitoredDelegates = new ArrayList<>();
+
   private boolean scriptIntegrityEnforce;
 
   /**
@@ -371,6 +380,48 @@ public final class DijkstraLedgerValidator {
     this.blockPath = blockPath;
   }
 
+  /** Times {@code rule} compared a value, summed over the delegates of this block-path judge. */
+  public long monitoredJudged(MonitoredRule rule) {
+    long sum = 0;
+    for (LedgerValidator delegate : monitoredDelegates) {
+      sum += delegate.monitoredJudged(rule);
+    }
+    return sum;
+  }
+
+  /** Divergences of {@code rule} counted instead of rejected, summed over the delegates. */
+  public long monitoredDivergenceCount(MonitoredRule rule) {
+    long sum = 0;
+    for (LedgerValidator delegate : monitoredDelegates) {
+      sum += delegate.monitoredDivergenceCount(rule);
+    }
+    return sum;
+  }
+
+  /** The count-mode messages of {@code rule}, over the delegates in the order they were built. */
+  public List<String> monitoredDivergenceDetails(MonitoredRule rule) {
+    List<String> out = new ArrayList<>();
+    for (LedgerValidator delegate : monitoredDelegates) {
+      out.addAll(delegate.monitoredDivergenceDetails(rule));
+    }
+    return out;
+  }
+
+  /**
+   * Fold what the delegates counted into {@code sink} (the leg's validator, whose counters {@code
+   * BlockValidator} reads) and forget them, so a second call never counts twice.
+   */
+  public void foldMonitoredInto(LedgerValidator sink) {
+    for (MonitoredRule rule : MonitoredRule.values()) {
+      sink.foldMonitored(
+          rule,
+          monitoredJudged(rule),
+          monitoredDivergenceCount(rule),
+          monitoredDivergenceDetails(rule));
+    }
+    monitoredDelegates.clear();
+  }
+
   public void setScriptIntegrityEnforce(boolean enforce) {
     this.scriptIntegrityEnforce = enforce;
   }
@@ -444,6 +495,9 @@ public final class DijkstraLedgerValidator {
     // WS76 (F4): the Dijkstra era is exactly protocol 12 (Era.hs: ProtVerLow = ProtVerHigh = 12).
     // Unset, the delegate judged under the compiled-in 11 — a Conway major for a Dijkstra closure.
     validator.setProtocolMajor(DIJKSTRA_PROTOCOL_MAJOR);
+    if (blockPath) {
+      monitoredDelegates.add(validator);
+    }
     return validator;
   }
 
@@ -1153,6 +1207,10 @@ public final class DijkstraLedgerValidator {
         conwayValidator(parentResolved, parent.prototype(), parentState);
     parentValidator.setGuards(guardCredentials(parent)); // T14
     parentValidator.setHierarchyScripts(hierarchyScripts);
+    // NDC-2: the parent's PlutusV4 witness scripts are scripts of its UTXOW (well-formedness only;
+    // the hierarchy's TX-10 rules are not given them here).
+    parentValidator.setPlutusV4ScriptsForWellFormedness(
+        DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), parent.prototype()));
     disableScriptPlanIfGuarded(parentValidator, parent, parentWits);
     // UTXO Sum 2 at the top level, ahead of the fee rule exactly as dijkstraUtxoTransition orders
     // them (Utxo.hs:374 then :396). Each sub level gets its own, below.
@@ -1217,6 +1275,9 @@ public final class DijkstraLedgerValidator {
       LedgerValidator subValidator = conwayValidator(subResolved, parent.prototype(), subState);
       subValidator.setGuards(guardCredentials(sub.body())); // T14: the level's own guards
       subValidator.setHierarchyScripts(hierarchyScripts);
+      // NDC-2: SUBUTXOW judges the sub level's own witness scripts, V4 of key 8 included.
+      subValidator.setPlutusV4ScriptsForWellFormedness(
+          DijkstraWitnessSet.plutusV4Scripts(sub.rawWitnessSet(), parent.prototype()));
       disableScriptPlanIfGuarded(subValidator, sub.body(), subWits);
       // SUBUTXO Sum 2 — dijkstraSubUtxoTransition's FIRST check (SubUtxo.hs:232 @ 1587f21a, :238 @
       // 9edd1c66): every sub level's own [invalid_before, invalid_hereafter) is judged against the

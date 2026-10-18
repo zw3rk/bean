@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -96,6 +97,16 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
   private CertState certState;
   private GovState govState;
   private final boolean requireLiveState;
+
+  /**
+   * NDC-2: what the count-first {@link MonitoredRule}s counted over the transactions applied so far
+   * (summed over every level of every transaction). Per applier, i.e. per EB closure.
+   */
+  private final java.util.Map<MonitoredRule, long[]> monitored =
+      new java.util.EnumMap<>(MonitoredRule.class);
+
+  private final java.util.Map<MonitoredRule, java.util.List<String>> monitoredDetails =
+      new java.util.EnumMap<>(MonitoredRule.class);
 
   /** live reward-account state for the withdrawal drain rule; null => fails closed (#204). */
   private RewardAccountView rewardAccounts;
@@ -204,6 +215,38 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     accountsPass = LedgerValidator.openAccountsPass(rewardAccounts, projected);
   }
 
+  private synchronized void recordMonitored(DijkstraLedgerValidator validator) {
+    for (MonitoredRule rule : MonitoredRule.values()) {
+      long judged = validator.monitoredJudged(rule);
+      long divergences = validator.monitoredDivergenceCount(rule);
+      if (judged != 0 || divergences != 0) {
+        long[] counts = monitored.computeIfAbsent(rule, ignored -> new long[2]);
+        counts[0] += judged;
+        counts[1] += divergences;
+        monitoredDetails
+            .computeIfAbsent(rule, ignored -> new java.util.ArrayList<>())
+            .addAll(validator.monitoredDivergenceDetails(rule));
+      }
+    }
+  }
+
+  /** Times {@code rule} compared a value over the transactions applied so far. */
+  public synchronized long monitoredJudged(MonitoredRule rule) {
+    long[] counts = monitored.get(rule);
+    return counts == null ? 0 : counts[0];
+  }
+
+  /** Divergences of {@code rule} counted (not enforced) over the transactions applied so far. */
+  public synchronized long monitoredDivergenceCount(MonitoredRule rule) {
+    long[] counts = monitored.get(rule);
+    return counts == null ? 0 : counts[1];
+  }
+
+  /** The count-mode messages of {@code rule}, each naming its transaction. */
+  public synchronized java.util.List<String> monitoredDivergenceDetails(MonitoredRule rule) {
+    return java.util.List.copyOf(monitoredDetails.getOrDefault(rule, java.util.List.of()));
+  }
+
   /** Close the pass opened by {@link #beginAccountsPass}, so later work resolves fresh state. */
   public void endAccountsPass() {
     accountsPass = null;
@@ -263,7 +306,15 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // applyLeiosClosure), which runs no validity-interval check, in a mempool env whose slot is
     // getTipSlot of the parent state, and a CertRB's parent is the announcing RB. So no rule is
     // ever judged at the certifying RB's slot.
-    validator.validate(decoded, slot);
+    // NDC-2: a closure folded here is a certified, followed BLOCK's worth of transactions, not an
+    // admission: a bean-only verdict on a new rule must be COUNTED (MonitoredRule, count-first),
+    // never decide whether the closure is applied.
+    validator.setBlockPath(true);
+    try {
+      validator.validate(decoded, slot);
+    } finally {
+      recordMonitored(validator);
+    }
 
     // (3) Success: extend the handle with this tx's forward diff (a standalone Dijkstra tx is
     // always phase-1 valid, so it spends its inputs and creates all its outputs) — LEVEL BY LEVEL,

@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.byron.ByronBlock;
 import com.zw3rk.bean.ledger.byron.ByronTx;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.DelegationCerts;
+import com.zw3rk.bean.ledger.conway.ScriptWellFormedness;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -81,6 +82,26 @@ import java.util.List;
 public final class HistoryBlockDecode {
 
   private HistoryBlockDecode() {}
+
+  /**
+   * NDC-2 count-first evidence, OFF by default: also judge every Babbage-or-later transaction (both
+   * {@code is_valid} arms) with {@link ScriptWellFormedness#describeMalformed} at the major
+   * protocol version its block header carries, and report a malformed script as a finding. Every
+   * such transaction on a chain passed upstream's {@code validateScriptsWellFormed}, so the count
+   * over settled history must be exactly zero before {@code MonitoredRule.SCRIPT_WELL_FORMED} may
+   * be enforced on the block path; a hit is a bean-only bound. The header's major is the closest
+   * thing a decode-only scan has to the ledger's enacted major; a hit within a block or two of a
+   * hard fork is re-judged by hand at the neighbouring major before it is believed. Costs one flat
+   * decode per distinct Plutus script, so it is a separate opt-in run, not part of the decoder
+   * gate.
+   */
+  public static final String SCRIPT_WELL_FORMED_PROP = "cardano.bean.scan.scriptWellFormed";
+
+  /**
+   * The block arm of Babbage, where UTXOW's script well-formedness starts (the telescope index of
+   * Babbage).
+   */
+  private static final int BABBAGE_ARM = 6;
 
   /**
    * One refusal: a transaction left undecoded ({@code txIndex >= 0}) or a block that could not be
@@ -168,6 +189,7 @@ public final class HistoryBlockDecode {
     EraHeaderPoint point = null;
     ConwayBlockBody body;
     byte[] preConwayBodyHash = null;
+    int headerMajor = -1;
     try {
       if (tag == BlockView.CONWAY_BLOCK || tag == BlockView.DIJKSTRA_BLOCK) {
         BlockView view = BlockView.decode(raw);
@@ -192,6 +214,7 @@ public final class HistoryBlockDecode {
       // arms 2..5, PraosHeader for 6..8). HeaderValidator.verify (VRF, KES) needs ledger state
       // and is NOT run here.
       HeaderFacts facts = HeaderFacts.decodeBlockArm(tag, headerCbor);
+      headerMajor = facts.protocolMajor();
       if (preConwayBodyHash != null
           && !java.util.Arrays.equals(preConwayBodyHash, facts.blockBodyHash())) {
         throw new IllegalStateException("body hash does not match the header's body hash");
@@ -201,14 +224,23 @@ public final class HistoryBlockDecode {
     }
     List<Finding> findings = new ArrayList<>();
     List<ConwayBlockBody.BlockTransaction> txs = body.transactions();
+    boolean scanWellFormed = Boolean.getBoolean(SCRIPT_WELL_FORMED_PROP);
     for (int i = 0; i < txs.size(); i++) {
       ConwayBlockBody.BlockTransaction t = txs.get(i);
       if (!t.decoded()) {
         findings.add(new Finding(i, t.decodeFailure()));
-      } else if (t.valid()) {
-        Throwable refused = foldReaders(tag, t.bodyBytes());
-        if (refused != null) {
-          findings.add(new Finding(i, refused));
+      } else {
+        if (t.valid()) {
+          Throwable refused = foldReaders(tag, t.bodyBytes());
+          if (refused != null) {
+            findings.add(new Finding(i, refused));
+          }
+        }
+        if (scanWellFormed && tag >= BABBAGE_ARM) {
+          Throwable malformed = wellFormedness(t, headerMajor);
+          if (malformed != null) {
+            findings.add(new Finding(i, malformed));
+          }
         }
       }
     }
@@ -235,6 +267,27 @@ public final class HistoryBlockDecode {
     } catch (RuntimeException | StackOverflowError e) {
       return e;
     }
+  }
+
+  /**
+   * NDC-2: {@link ScriptWellFormedness} over one decoded transaction (the property {@link
+   * #SCRIPT_WELL_FORMED_PROP}). Returns the finding, or null when every script is well-formed.
+   */
+  private static Throwable wellFormedness(ConwayBlockBody.BlockTransaction t, int headerMajor) {
+    try {
+      return ScriptWellFormedness.describeMalformed(t.tx(), t.witnessSet(), headerMajor)
+          .<Throwable>map(
+              why ->
+                  new IllegalStateException(
+                      "script well-formedness (NDC-2) " + why + " in tx " + hexId(t)))
+          .orElse(null);
+    } catch (RuntimeException | StackOverflowError e) {
+      return e; // not a verdict: the judge itself could not run, which a clean count cannot hide
+    }
+  }
+
+  private static String hexId(ConwayBlockBody.BlockTransaction t) {
+    return java.util.HexFormat.of().formatHex(t.tx().txId());
   }
 
   private static Outcome failed(
