@@ -145,7 +145,19 @@ public enum MonitoredRule {
    * the transaction. Admission and the forge (Gate B) enforce from the start and do not read this
    * property. Below W42 the invalid arm keeps DJINVALID-1.
    */
-  LEIOS_INVALID_ARM("cardano.bean.leiosInvalidArm.blockEnforce");
+  LEIOS_INVALID_ARM("cardano.bean.leiosInvalidArm.blockEnforce"),
+
+  /**
+   * W42-5-R1, owner decision D2: under W42 {@code getTotalExUnits} is the top plus every
+   * sub-transaction ({@code 9df9f98c} {@code Dijkstra/Tx.hs:417-422}). On a followed block the fee
+   * and {@code ExUnitsTooBigUTxO} stay the top's own redeemers, and a total that would fail is
+   * counted here. Count-only until a respun chain has shown the count agrees. {@code
+   * -Dcardano.bean.leiosSubtxExunits.blockEnforce=true} refuses the transaction with the total's
+   * own verdict. Admission and the forge enforce the total from the start and do not read this
+   * property. Below W42 the total is already the top, so this rule is not judged. {@link
+   * #BLOCK_EX_UNITS} remains the block-body sum.
+   */
+  LEIOS_SUBTX_EXUNITS("cardano.bean.leiosSubtxExunits.blockEnforce");
 
   /**
    * WS65 (2026-10-01, owner decision): the rules flipped to enforcing-by-default on the block path.

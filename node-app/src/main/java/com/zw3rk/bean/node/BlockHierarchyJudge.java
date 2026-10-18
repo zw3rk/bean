@@ -435,6 +435,9 @@ public final class BlockHierarchyJudge {
     // W42-6 D2: count an invalid-arm treasury or batch ref-script failure. Admission and Gate B
     // never set this, so they still refuse.
     validator.monitorInvalidArm();
+    // W42-5-R1 D2: price and cap the top's redeemers. A W42 total that would fail is counted.
+    // Admission and Gate B never set this, so they still enforce the total.
+    validator.setBlockPath(true);
     return validator;
   }
 

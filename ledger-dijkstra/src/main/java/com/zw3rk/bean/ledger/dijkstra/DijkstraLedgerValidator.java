@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.AdmissionRules;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.CertState;
+import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
@@ -232,6 +233,18 @@ public final class DijkstraLedgerValidator {
   private long invalidArmDivergences;
 
   /**
+   * W42-5-R1, owner decision D2. {@link #setBlockPath} is the followed-block path ({@code
+   * BlockHierarchyJudge}): the fee and {@code ExUnitsTooBigUTxO} use the top's redeemers, and a W42
+   * total that would fail is counted as {@link MonitoredRule#LEIOS_SUBTX_EXUNITS} unless {@code
+   * -Dcardano.bean.leiosSubtxExunits.blockEnforce=true}. Admission and the forge leave this false
+   * and enforce the total.
+   */
+  private boolean blockPath;
+
+  private boolean subtxExUnitsEnforced = MonitoredRule.LEIOS_SUBTX_EXUNITS.enforcementConfigured();
+  private long subtxExUnitsDivergences;
+
+  /**
    * Injected proof-of-possession verifier for tag-19 certificates; null => the process-wide one.
    */
   private LeiosPossessionProofVerifier leiosPopVerifier;
@@ -396,6 +409,32 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
+   * Judge a followed block. The fee and {@code ExUnitsTooBigUTxO} then use the top transaction's
+   * own redeemers. {@code BlockHierarchyJudge} is the production caller. Admission and Gate B leave
+   * it unset, so they still price {@code getTotalExUnits}.
+   */
+  public void setBlockPath(boolean blockPath) {
+    this.blockPath = blockPath;
+  }
+
+  /**
+   * Override {@link MonitoredRule#LEIOS_SUBTX_EXUNITS} for this validator. {@code true} refuses a
+   * followed block whose W42 total would fail the fee or the ex-units cap. {@code false} counts
+   * that failure. The process default is the rule's property, which is off. Admission ignores this
+   * flag.
+   */
+  public void setSubtxExUnitsEnforce(boolean enforce) {
+    this.subtxExUnitsEnforced = enforce;
+  }
+
+  /**
+   * W42 totals counted on the block path while {@link #setBlockPath} is set and enforcement is off.
+   */
+  public long subtxExUnitsDivergences() {
+    return subtxExUnitsDivergences;
+  }
+
+  /**
    * Invalid-arm failures counted while {@link #monitorInvalidArm()} is set and enforcement is off.
    */
   public long invalidArmDivergences() {
@@ -426,6 +465,60 @@ public final class DijkstraLedgerValidator {
               + MonitoredRule.LEIOS_INVALID_ARM.property()
               + "=true enforces)");
     }
+  }
+
+  /**
+   * W42-5-R1. On the block path a W42 total that fails the fee or {@code ExUnitsTooBigUTxO} is
+   * counted, unless the rule is enforced, in which case that total's own refusal is thrown. A
+   * maximum-size failure is not this rule. Below W42 there is no separate total.
+   */
+  private void judgeSubTransactionExUnits(
+      LedgerValidator parentValidator,
+      Transaction parentConway,
+      List<WitnessSet.Redeemer> totalExUnits,
+      long size) {
+    if (totalExUnits == null) {
+      return;
+    }
+    ValidationException violation =
+        subTransactionExUnitsViolation(parentValidator, parentConway, totalExUnits, size);
+    if (violation == null) {
+      return;
+    }
+    if (subtxExUnitsEnforced) {
+      throw violation;
+    }
+    subtxExUnitsDivergences++;
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "[ledger] ⚠ "
+            + MonitoredRule.LEIOS_SUBTX_EXUNITS
+            + " divergence: "
+            + violation.getMessage()
+            + " (monitor-only; -D"
+            + MonitoredRule.LEIOS_SUBTX_EXUNITS.property()
+            + "=true enforces)");
+  }
+
+  /** The fee failure, else the ex-units failure, of pricing {@code totalExUnits}. */
+  private static ValidationException subTransactionExUnitsViolation(
+      LedgerValidator parentValidator,
+      Transaction parentConway,
+      List<WitnessSet.Redeemer> totalExUnits,
+      long size) {
+    try {
+      parentValidator.requireFeeAndSize(parentConway, totalExUnits, size);
+    } catch (ValidationException fee) {
+      if (fee.structuredError().orElse(null) instanceof ConwayApplyTxErr.FeeTooSmall) {
+        return fee;
+      }
+    }
+    try {
+      parentValidator.requireExUnits(parentConway, totalExUnits);
+    } catch (ValidationException units) {
+      return units;
+    }
+    return null;
   }
 
   /**
@@ -1224,15 +1317,22 @@ public final class DijkstraLedgerValidator {
     // At W42 it is the top plus every sub-transaction (9df9f98c getTotalExUnits,
     // Dijkstra/Tx.hs:417-422). The fee runs before ExUnitsTooBigUTxO. A sub level carries no fee
     // and SubUtxo runs neither rule, so the sub loop below does not price or cap units.
+    // W42-5-R1 (D2): a followed block prices and caps the top's own redeemers and counts
+    // LEIOS_SUBTX_EXUNITS when the W42 total would fail. Admission and the forge leave blockPath
+    // unset and still refuse on the total.
     List<WitnessSet.Redeemer> totalExUnits =
         parent.prototype().atLeast(LeiosPrototype.W42)
             ? DijkstraExUnits.total(parent.prototype(), parentWits, subWitnessSets)
             : null;
-    if (totalExUnits == null) {
-      parentValidator.requireFeeAndSize(parentConway, parentWits, canonicalStandaloneSize(decoded));
+    long txSize = canonicalStandaloneSize(decoded);
+    List<WitnessSet.Redeemer> pricedExUnits = blockPath ? null : totalExUnits;
+    if (blockPath) {
+      judgeSubTransactionExUnits(parentValidator, parentConway, totalExUnits, txSize);
+    }
+    if (pricedExUnits == null) {
+      parentValidator.requireFeeAndSize(parentConway, parentWits, txSize);
     } else {
-      parentValidator.requireFeeAndSize(
-          parentConway, totalExUnits, canonicalStandaloneSize(decoded));
+      parentValidator.requireFeeAndSize(parentConway, pricedExUnits, txSize);
     }
     // LF4 (rc-2026w41): in non-legacy mode the top transaction's supplemental datums may also name
     // its sub-transactions' datum hashes (UTxO.hs:201, 213-230 and Rules/Utxow.hs:282-285 at
@@ -1259,7 +1359,7 @@ public final class DijkstraLedgerValidator {
         slot,
         phase2Valid,
         parent.prototype(),
-        totalExUnits);
+        pricedExUnits);
     if (phase2Valid) {
       requirePoolBlsKeyPossession(parent.prototype(), parentConway, decoded.rawBody()); // LF4
     }
@@ -2287,8 +2387,9 @@ public final class DijkstraLedgerValidator {
    * checkable as the refactor it is.
    *
    * @param topExUnitRedeemers the redeemers {@code ExUnitsTooBigUTxO} sums when {@code topLevel} is
-   *     true, or {@code null} to sum {@code levelWits} alone. At W42 the hierarchy passes the top
-   *     plus every sub-transaction. A sub level ignores the list. The collateral gate stays the top
+   *     true, or {@code null} to sum {@code levelWits} alone. At W42 admission and the forge pass
+   *     the top plus every sub-transaction. A followed block passes {@code null}, so the cap stays
+   *     the top's own redeemers. A sub level ignores the list. The collateral gate stays the top
    *     level's own redeemers.
    */
   private void requireLevelAdmissionRules(
