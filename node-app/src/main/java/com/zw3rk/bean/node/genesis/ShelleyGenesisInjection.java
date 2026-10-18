@@ -85,10 +85,12 @@ import java.util.Optional;
  * silently treating an unread sidecar as "no funds" is the exact failure mode this class exists to
  * prevent.
  *
- * <p>Only the {@code vrf} field of a genesis pool's parameters is consumed (the VRF key hash that
- * keeps the pool in {@code StakeSnapshots.distributionOf}); every other field is ignored, so the
- * {@code "leiosKey": null} that upstream now emits on {@code stakePools} entries — and any future
- * optional field — is carried harmlessly.
+ * <p>{@link #parse} consumes only the {@code vrf} field of a genesis pool (the VRF key hash that
+ * keeps the pool in {@code StakeSnapshots.distributionOf}). {@link #stakePoolParameters} also reads
+ * {@code leiosKey} when it is an object with {@code leiosPubKey} and {@code leiosPossessionProof},
+ * and stores the registration slot {@code [bstr96, bstr48]}. An absent or JSON {@code null}
+ * {@code leiosKey} stays empty, upstream's {@code SNothing}, including the {@code "leiosKey":
+ * null} upstream emits. Any other optional field is ignored.
  *
  * @param initialFunds {@code addressHex → coin}, in genesis order (the raw {@code serialiseAddr}
  *     hex, the key {@code GenesisUtxo.fromShelleyInitialFunds} hashes into the pseudo TxIn)
@@ -141,6 +143,11 @@ public record ShelleyGenesisInjection(
    * Shelley/Genesis.hs} {@code sgsPools :: ListMap (KeyHash StakePool) StakePoolParams}; the w38a
    * oracle's epoch-0 {@code stakePoolsSnapShot}). Without them {@code RewardsCalculator} skips the
    * pool and its members.
+   *
+   * <p>A present {@code leiosKey} object is that pool's BLS verification key and proof of
+   * possession, stored as {@link PoolParameters#rawLeiosKey()}. Absent or JSON {@code null} leaves
+   * the slot empty. A present object with the wrong shape or the wrong lengths throws: dropping it
+   * would seat the pool with no key.
    *
    * <p>Lenient per pool: an entry without a readable {@code pledge}, {@code cost}, {@code margin}
    * and reward account ({@code accountAddress}, or the older {@code rewardAccount}, each {@code
@@ -211,7 +218,29 @@ public record ShelleyGenesisInjection(
             List.of(),
             Optional.empty(),
             Optional.empty(),
-            Optional.empty()));
+            leiosKeyOf(params.get("leiosKey"))));
+  }
+
+  /**
+   * The genesis {@code leiosKey} object as the on-chain slot {@code [bstr96, bstr48]}, or empty
+   * when the field is absent or JSON {@code null}.
+   */
+  private static Optional<byte[]> leiosKeyOf(Object leiosKey) {
+    if (leiosKey == null) {
+      return Optional.empty();
+    }
+    if (!(leiosKey instanceof Map<?, ?> key)) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: leiosKey must be an object or null");
+    }
+    if (!(key.get("leiosPubKey") instanceof String pubHex)
+        || !(key.get("leiosPossessionProof") instanceof String proofHex)) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: leiosKey needs string leiosPubKey and leiosPossessionProof");
+    }
+    return Optional.of(
+        PoolParameters.encodeLeiosKey(
+            HexFormat.of().parseHex(pubHex), HexFormat.of().parseHex(proofHex)));
   }
 
   /** {@code {credential: {keyHash: hex}}} (or the spaced / script spellings), else empty. */
