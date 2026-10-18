@@ -267,6 +267,9 @@ public final class HeaderMonitor {
 
   private long leiosHeaderViolations; // headers that failed a Leios header check (LF4)
 
+  // W42-4b D2: cross-epoch certificates counted while LEIOS_CERT_CROSS_EPOCH is not enforced.
+  private long leiosCertCrossEpochCount;
+
   /**
    * Cap on tracked divergent header hashes — a healthy chain records none; bounds a pathological
    * run.
@@ -757,14 +760,29 @@ public final class HeaderMonitor {
     // LeiosCertWithoutAnnouncement / LeiosCertTooYoung against the predecessor this monitor folded
     // — before the KES and VRF checks, as upstream runs them (ouroboros-consensus 5cc95f4c
     // PolyPraos.hs:608-615). Dijkstra headers under the rc-2026w41 rules only; every other header
-    // passes unjudged. Armed W42 also refuses a certificate whose announcement is in an earlier
-    // epoch: the epoch tick clears it. Before the tick, so the enforce refusal has nothing to
-    // unwind. Monitor mode
-    // logs, flags and folds it (the block is adopted anyway); the verdict is false either way, so a
-    // candidate branch carrying such a header is refused (validateCandidate).
+    // passes unjudged. Armed W42 observes a certificate whose announcement is in an earlier epoch
+    // (the epoch tick clears it). D2 counts and logs that case, then keeps the W41 verdict, unless
+    // -Dcardano.bean.leiosCertCrossEpoch.blockEnforce=true, which refuses it. Before the tick, so
+    // an enforce refusal has nothing to unwind. Monitor mode logs, flags and folds a real refusal
+    // (the block is adopted anyway); the verdict is false either way, so a candidate branch
+    // carrying such a header is refused (validateCandidate).
+    String issuerForCrossEpoch = HexFormat.of().formatHex(header.issuerVkeyHash());
     HeaderValidator.LeiosHeaderVerdict leios =
-        HeaderValidator.leiosHeaderChecks(
-            header, leiosPredecessor, this::leiosParamsAt, epochs::epochOf);
+        HeaderValidator.leiosBlockPathChecks(
+            header,
+            leiosPredecessor,
+            this::leiosParamsAt,
+            epochs::epochOf,
+            detail -> {
+              leiosCertCrossEpochCount++;
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  String.format(
+                      "[hdrmon] LEIOS_CERT_CROSS_EPOCH: header at slot %d issuer %s — %s"
+                          + " (D2, count only; -Dcardano.bean.leiosCertCrossEpoch.blockEnforce=true"
+                          + " refuses)",
+                      slot, issuerForCrossEpoch, detail));
+            });
     if (leios.refused()) {
       leiosHeaderViolations++;
       flagDivergentHeader(raw);
@@ -1390,6 +1408,15 @@ public final class HeaderMonitor {
    */
   public long leiosHeaderViolationCount() {
     return leiosHeaderViolations;
+  }
+
+  /**
+   * Cross-epoch certificates observed while {@code LEIOS_CERT_CROSS_EPOCH} is count-only (D2). Zero
+   * on a chain that never certifies across an epoch, and zero while W42 is unarmed. The enforcing
+   * property does not increment this; those headers are {@link #leiosHeaderViolationCount()}.
+   */
+  public long leiosCertCrossEpochCount() {
+    return leiosCertCrossEpochCount;
   }
 
   /** The highest protocol major version seen on the followed chain (CONS-10; -1 before any). */

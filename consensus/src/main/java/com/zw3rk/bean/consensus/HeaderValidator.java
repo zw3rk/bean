@@ -24,6 +24,7 @@ import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
 import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
@@ -32,6 +33,7 @@ import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.function.LongFunction;
 import java.util.function.LongUnaryOperator;
 
@@ -602,9 +604,17 @@ public final class HeaderValidator {
    * @param failure why the header is refused, or {@code null} when it passed (or was not judged)
    * @param detail the numbers behind a refusal, empty otherwise
    * @param next the state this header leaves for its successor once applied
+   * @param crossEpochDetail the W42 epoch-clear text when a certificate's announcement is in an
+   *     earlier epoch, or {@code null}. Set even when {@link #leiosBlockPathChecks} then falls
+   *     through to the W41 verdict.
    */
   public record LeiosHeaderVerdict(
-      LeiosHeaderFailure failure, String detail, LeiosPredecessor next) {
+      LeiosHeaderFailure failure, String detail, LeiosPredecessor next, String crossEpochDetail) {
+
+    /** A verdict with no cross-epoch observation. */
+    public LeiosHeaderVerdict(LeiosHeaderFailure failure, String detail, LeiosPredecessor next) {
+      this(failure, detail, next, null);
+    }
 
     /** Whether the header is refused. */
     public boolean refused() {
@@ -666,7 +676,9 @@ public final class HeaderValidator {
    * map. While {@link LeiosPrototype#active()} is at least {@link LeiosPrototype#W42}, an
    * announcement whose slot falls in an earlier epoch than the header has been cleared by the epoch
    * tick, and a certificate of it is {@link LeiosHeaderFailure#CERT_WITHOUT_ANNOUNCEMENT}. A null
-   * map, or a process that has not armed W42, keeps the W41 verdict.
+   * map, or a process that has not armed W42, keeps the W41 verdict. This is the rule itself. The
+   * block path applies D2 through {@link #leiosBlockPathChecks}: count by default, enforce only
+   * when {@link MonitoredRule#LEIOS_CERT_CROSS_EPOCH} is configured.
    */
   public static LeiosHeaderVerdict leiosHeaderChecks(
       BlockHeader header,
@@ -713,12 +725,17 @@ public final class HeaderValidator {
     // case. Armed W42 also clears an announcement that the epoch tick has passed
     // (PolyPraos.hs:584-585), before the age check, so a crossing is this failure.
     String cleared = announcementClearedByEpoch(epochOfSlot, predecessor.slot(), h.slot());
+    // An announcement the predecessor did make, cleared only because the epoch ticked. The block
+    // path counts this unless LEIOS_CERT_CROSS_EPOCH is enforced. A predecessor that announced
+    // nothing is the W41 failure and is not this observation.
+    String crossEpoch = cleared != null && predecessor.announced() ? cleared : null;
     if (!predecessor.announced() || cleared != null) {
       String detail =
           cleared != null
               ? cleared
               : "the predecessor at slot " + predecessor.slot() + " announced no endorser block";
-      return new LeiosHeaderVerdict(LeiosHeaderFailure.CERT_WITHOUT_ANNOUNCEMENT, detail, next);
+      return new LeiosHeaderVerdict(
+          LeiosHeaderFailure.CERT_WITHOUT_ANNOUNCEMENT, detail, next, crossEpoch);
     }
     // 3. LeiosCertTooYoung: `when (slot < earliestAllowed)`.
     long gap = params.minCertificationGap();
@@ -736,6 +753,30 @@ public final class HeaderValidator {
           next);
     }
     return new LeiosHeaderVerdict(null, "", next);
+  }
+
+  /**
+   * The header block path's view of {@link #leiosHeaderChecks}. A cross-epoch certificate is {@link
+   * MonitoredRule#LEIOS_CERT_CROSS_EPOCH}: counted, then re-judged with a null epoch map so the W41
+   * age check still decides, unless {@code -Dcardano.bean.leiosCertCrossEpoch.blockEnforce=true},
+   * which keeps today's refusal. {@code onCount} receives the observation text only in count mode.
+   * The forge does not call this.
+   */
+  public static LeiosHeaderVerdict leiosBlockPathChecks(
+      BlockHeader header,
+      LeiosPredecessor predecessor,
+      LongFunction<LeiosParams> paramsAtSlot,
+      LongUnaryOperator epochOfSlot,
+      Consumer<String> onCount) {
+    LeiosHeaderVerdict verdict = leiosHeaderChecks(header, predecessor, paramsAtSlot, epochOfSlot);
+    if (verdict.crossEpochDetail() == null
+        || MonitoredRule.LEIOS_CERT_CROSS_EPOCH.enforcementConfigured()) {
+      return verdict;
+    }
+    if (onCount != null) {
+      onCount.accept(verdict.crossEpochDetail());
+    }
+    return leiosHeaderChecks(header, predecessor, paramsAtSlot, null);
   }
 
   /**

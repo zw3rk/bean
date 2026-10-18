@@ -112,7 +112,20 @@ public enum MonitoredRule {
    * block path unless {@code -Dcardano.bean.blockExUnits.blockEnforce=true} or {@code
    * cardano.bean.ratify.enact} is active (IF-BLOCKEXU-2, W4-S302-3).
    */
-  BLOCK_EX_UNITS("cardano.bean.blockExUnits.blockEnforce");
+  BLOCK_EX_UNITS("cardano.bean.blockExUnits.blockEnforce"),
+
+  /**
+   * W42-4b, owner decision D2: a certificate whose announcement sits in an earlier epoch. Upstream
+   * clears {@code praosStateLeiosAnnouncement} on the epoch tick (ouroboros-consensus {@code
+   * 840e789b} {@code PolyPraos.hs:584-585}). Count-only on the header block path until a respun
+   * chain has passed at least three epoch boundaries with zero observations. {@code
+   * -Dcardano.bean.leiosCertCrossEpoch.blockEnforce=true} refuses the header as {@code
+   * LeiosCertWithoutAnnouncement}, which is what {@code 76bfbb096} did unconditionally. The forge
+   * (W42-4a) enforces from the start and does not read this property. Not judged by {@code
+   * LedgerValidator}. {@code HeaderMonitor} and {@code PeerHeaderValidator} count it, and {@code
+   * /metrics} publishes {@code bean_leios_cert_cross_epoch_total}.
+   */
+  LEIOS_CERT_CROSS_EPOCH("cardano.bean.leiosCertCrossEpoch.blockEnforce");
 
   /**
    * WS65 (2026-10-01, owner decision): the rules flipped to enforcing-by-default on the block path.

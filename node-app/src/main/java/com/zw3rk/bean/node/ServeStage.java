@@ -145,6 +145,12 @@ final class ServeStage {
     if (metricsServer != null) {
       // #202: the monitor-mode header VRF-key binding mismatches (0 in enforce/off).
       metricsServer.vrfBindingMonitorMismatches(bootConfig.vrfKeyBinding()::monitorMismatches);
+      metricsServer.leiosCertCrossEpoch(
+          () -> {
+            HeaderMonitor monitor = bootStorage.headerMonitor();
+            long fromMonitor = monitor == null ? 0L : monitor.leiosCertCrossEpochCount();
+            return fromMonitor + PeerHeaderValidator.leiosCertCrossEpochObservations();
+          });
     }
     if (liveMetrics != null) {
       liveMetrics.start();

@@ -96,7 +96,8 @@ public final class ReplayBenchmarkMain {
       // across the replayed range — should be zero across real epoch boundaries.
       long headerDivergences,
       long ocertViolations,
-      long futureProtocolVersions) {
+      long futureProtocolVersions,
+      long leiosCertCrossEpoch) {
 
     /** A copy with {@code correct} replaced (the rest unchanged). */
     public ReplayResult withCorrect(boolean correct) {
@@ -113,7 +114,8 @@ public final class ReplayBenchmarkMain {
           gcMillis,
           headerDivergences,
           ocertViolations,
-          futureProtocolVersions);
+          futureProtocolVersions,
+          leiosCertCrossEpoch);
     }
 
     /** A copy with the heap/GC measurements filled in. */
@@ -131,12 +133,16 @@ public final class ReplayBenchmarkMain {
           gcMillis,
           headerDivergences,
           ocertViolations,
-          futureProtocolVersions);
+          futureProtocolVersions,
+          leiosCertCrossEpoch);
     }
 
     /** A copy with the header-monitor stats filled in. */
     public ReplayResult withHeaderStats(
-        long headerDivergences, long ocertViolations, long futureProtocolVersions) {
+        long headerDivergences,
+        long ocertViolations,
+        long futureProtocolVersions,
+        long leiosCertCrossEpoch) {
       return new ReplayResult(
           blocks,
           slots,
@@ -150,7 +156,8 @@ public final class ReplayBenchmarkMain {
           gcMillis,
           headerDivergences,
           ocertViolations,
-          futureProtocolVersions);
+          futureProtocolVersions,
+          leiosCertCrossEpoch);
     }
   }
 
@@ -214,7 +221,7 @@ public final class ReplayBenchmarkMain {
     Map<StageTimer.Stage, Long> stages =
         timer instanceof RecordingStageTimer r ? r.totalsByStage() : Map.of();
     return new ReplayResult(
-        corpus.size(), slots, bytes, wall, stages, correct, tipSlot, tipBlockNo, 0, 0, 0, 0, 0);
+        corpus.size(), slots, bytes, wall, stages, correct, tipSlot, tipBlockNo, 0, 0, 0, 0, 0, 0);
   }
 
   // ── the full benchmark (real snapshot; exercised with real data) ─────────
@@ -438,7 +445,8 @@ public final class ReplayBenchmarkMain {
           .withHeaderStats(
               headerMonitor != null ? headerMonitor.divergenceCount() : 0,
               headerMonitor != null ? headerMonitor.ocertViolationCount() : 0,
-              headerMonitor != null ? headerMonitor.futureProtocolVersionCount() : 0);
+              headerMonitor != null ? headerMonitor.futureProtocolVersionCount() : 0,
+              headerMonitor != null ? headerMonitor.leiosCertCrossEpochCount() : 0);
     } finally {
       deleteRecursively(tmp);
     }
@@ -499,6 +507,7 @@ public final class ReplayBenchmarkMain {
       hdr.put("divergences", r.headerDivergences());
       hdr.put("ocertViolations", r.ocertViolations());
       hdr.put("futureProtocolVersions", r.futureProtocolVersions());
+      hdr.put("leiosCertCrossEpoch", r.leiosCertCrossEpoch());
       ro.put("headerValidation", hdr);
       runArr.add(ro);
     }

@@ -69,6 +69,17 @@ public final class MetricsServer implements AutoCloseable {
     this.vrfBindingMonitorMismatches = source == null ? () -> 0L : source;
   }
 
+  /**
+   * W42-4b D2: cross-epoch certificates counted on the header path. Default 0 until ServeStage
+   * wires the followers.
+   */
+  private volatile java.util.function.LongSupplier leiosCertCrossEpoch = () -> 0L;
+
+  /** Export {@code bean_leios_cert_cross_epoch_total} (default: always 0). */
+  public void leiosCertCrossEpoch(java.util.function.LongSupplier source) {
+    this.leiosCertCrossEpoch = source == null ? () -> 0L : source;
+  }
+
   private final Supplier<String> peersJson;
 
   /**
@@ -355,7 +366,8 @@ public final class MetricsServer implements AutoCloseable {
                             this.mempool.get(),
                             this.gate.get(),
                             this.rejections.get(),
-                            this.vrfBindingMonitorMismatches.getAsLong())
+                            this.vrfBindingMonitorMismatches.getAsLong(),
+                            this.leiosCertCrossEpoch.getAsLong())
                         // Late-registered sections (the Mithril signer starts after this server).
                         + MetricsSections.shared().render())
                     .getBytes(StandardCharsets.UTF_8);
@@ -529,6 +541,18 @@ public final class MetricsServer implements AutoCloseable {
       GateGauges gate,
       RejectionGauges rejections,
       long vrfBindingMonitorMismatches) {
+    return renderPrometheus(s, ingest, mempool, gate, rejections, vrfBindingMonitorMismatches, 0L);
+  }
+
+  /** As above, also rendering the W42-4b cross-epoch certificate count. */
+  static String renderPrometheus(
+      Snapshot s,
+      TxIngestActivity ingest,
+      MempoolGauges mempool,
+      GateGauges gate,
+      RejectionGauges rejections,
+      long vrfBindingMonitorMismatches,
+      long leiosCertCrossEpoch) {
     StringBuilder b = new StringBuilder(1024);
     counter(b, "bean_blocks_noticed_total", "Block headers noticed (cumulative)", s.noticedCount());
     counter(b, "bean_blocks_adopted_total", "Blocks adopted (cumulative)", s.adoptedCount());
@@ -556,6 +580,13 @@ public final class MetricsServer implements AutoCloseable {
         "Headers whose VRF key did not hash to the pool's registered hash, admitted because"
             + " -Dcardano.bean.peer.vrfKeyBinding=monitor (cumulative; always 0 in enforce/off)",
         vrfBindingMonitorMismatches);
+    counter(
+        b,
+        "bean_leios_cert_cross_epoch_total",
+        "Leios certificates whose announcement is in an earlier epoch, counted while"
+            + " -Dcardano.bean.leiosCertCrossEpoch.blockEnforce is not true (W42-4b D2;"
+            + " HeaderMonitor plus every PeerHeaderValidator; cumulative)",
+        leiosCertCrossEpoch);
     peerThreadFailures(b, PeerThreadFailures.shared().counts());
     return b.toString();
   }
