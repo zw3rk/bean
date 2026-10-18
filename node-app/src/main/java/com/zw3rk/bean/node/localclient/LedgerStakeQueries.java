@@ -153,4 +153,32 @@ final class LedgerStakeQueries {
     }
     return out;
   }
+
+  /**
+   * {@code GetStakeDistribution2} (37) — {@code poolsByTotalStakeFraction}. The relative stake is
+   * {@code activeStake / circulation} ({@code circulation = maxLovelaceSupply − reserves}). {@code
+   * null} when no ledger is bound, the pots are unseeded, or no pool has an active delegator: the
+   * dispatcher then emits the empty {@code PoolDistr} ({@code [{}, 1]}, a {@code NonZero} total).
+   * {@code dijkstra} selects the 9df9f98c BLS-key shape (present key → 4 fields, absent → 3).
+   */
+  static byte[] stakeDistribution(LedgerState ls, long maxLovelaceSupply, boolean dijkstra) {
+    if (ls == null) {
+      return null;
+    }
+    var circulationOpt = ls.circulation(maxLovelaceSupply);
+    if (circulationOpt.isEmpty()) {
+      return null;
+    }
+    List<LedgerState.TotalStakePool> distr = ls.totalStakeFractionDistribution();
+    if (distr.isEmpty()) {
+      return null;
+    }
+    List<StakingQueryCodec.IndividualPoolStake> pools = new ArrayList<>(distr.size());
+    for (LedgerState.TotalStakePool p : distr) {
+      pools.add(
+          new StakingQueryCodec.IndividualPoolStake(
+              p.poolId(), p.activeStake(), p.vrfKeyHash(), p.rawBlsKey()));
+    }
+    return StakingQueryCodec.encodePoolDistr(pools, circulationOpt.get(), dijkstra);
+  }
 }

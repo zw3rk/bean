@@ -589,14 +589,6 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     return new StakeSnapshotsView(perPool, markTotal, setTotal, goTotal);
   }
 
-  /**
-   * The aggregated {@code GetStakeDistribution2} inputs, extracted from the live ledger under the
-   * fold's monitor: one entry per registered pool (thousands) plus the circulation denominator, so
-   * the reply CBOR is encoded <em>after</em> the monitor is released.
-   */
-  private record StakeDistribution(
-      List<StakingQueryCodec.IndividualPoolStake> pools, long circulation) {}
-
   @Override
   public byte[] stakeDistributionCbor() {
     return stakeDistributionCbor(false); // Conway-only, 3-field form (pre-WS87 behaviour)
@@ -606,51 +598,13 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   public byte[] stakeDistributionCbor(boolean dijkstra) {
     LedgerReadGate gate = ledgerGate;
     if (gate == null) {
-      return null; // unsynced → [{}, 0]
+      return null; // unsynced → [{}, 1]
     }
+    // One hold of the fold's monitor: circulation and the per-pool numerators must be from the
+    // same fold position. totalStakeFractionDistribution walks the delegations map, which
+    // applyTransaction mutates in place (A-MED-24).
     long supply = maxLovelaceSupply;
-    StakeDistribution d = gate.read(ls -> stakeDistribution(ls, supply));
-    return d == null
-        ? null
-        : StakingQueryCodec.encodePoolDistr(d.pools(), d.circulation(), dijkstra);
-  }
-
-  /**
-   * Aggregate the live total-stake-fraction distribution. Both reads happen in one hold of the
-   * fold's monitor: the {@code circulation} denominator and the per-pool numerators must be from
-   * the same fold position, and {@code totalStakeFractionDistribution()} walks the whole
-   * delegations map (~1.3M entries on mainnet), which {@code applyTransaction} mutates in place —
-   * unlocked that walk threw {@link java.util.ConcurrentModificationException} or silently mixed
-   * two ledger states (A-MED-24). Holding the monitor for the single pass is the cheapest correct
-   * option; copying the map first is the same O(n) walk under the same lock plus an n-sized
-   * allocation.
-   */
-  private static StakeDistribution stakeDistribution(LedgerState ls, long maxLovelaceSupply) {
-    if (ls == null) {
-      return null; // unsynced → [{}, 0]
-    }
-    // GetStakeDistribution2 is cardano-ledger's poolsByTotalStakeFraction (Shelley API/Wallet.hs):
-    // computed from the LIVE ledger state (the incremental stake + reward balances aggregated per
-    // registered pool), NOT a frozen set/mark snapshot — distinct from poolDistributionForEpoch,
-    // which VRF leader election uses. Each pool's relative stake is activeStake / circulation,
-    // where
-    // circulation = maxLovelaceSupply − reserves.
-    var circulationOpt = ls.circulation(maxLovelaceSupply);
-    if (circulationOpt.isEmpty()) {
-      return null; // reserves (pots) not seeded → cannot denominate → empty
-    }
-    long circulation = circulationOpt.get();
-    List<LedgerState.TotalStakePool> distr = ls.totalStakeFractionDistribution();
-    if (distr.isEmpty()) {
-      return null; // no registered pools yet → empty distribution
-    }
-    List<StakingQueryCodec.IndividualPoolStake> pools = new java.util.ArrayList<>(distr.size());
-    for (LedgerState.TotalStakePool p : distr) {
-      pools.add(
-          new StakingQueryCodec.IndividualPoolStake(
-              p.poolId(), p.activeStake(), p.vrfKeyHash(), p.rawBlsKey()));
-    }
-    return new StakeDistribution(pools, circulation);
+    return gate.read(ls -> LedgerStakeQueries.stakeDistribution(ls, supply, dijkstra));
   }
 
   // ---- I5: GetFilteredVoteDelegatees (28) -----------------------------------------------------

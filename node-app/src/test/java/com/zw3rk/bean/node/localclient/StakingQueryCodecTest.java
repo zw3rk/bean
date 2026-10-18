@@ -581,21 +581,24 @@ final class StakingQueryCodecTest {
 
   @Test
   void poolDistrZeroStakePoolEmitsZeroOverOne() {
-    // A registered pool with zero active stake → the Haskell Rational normal form 0 % 1, totalStake
-    // 0, and it does not add to pdTotalActiveStake (still 0).
+    // A registered pool with zero active stake → the Haskell Rational normal form 0 % 1 and an
+    // individual total of 0. The PoolDistr total is NonZero, so a zero sum is encoded as 1.
     var ips = new StakingQueryCodec.IndividualPoolStake(h28(0x07), 0, h32(0x99));
     byte[] out = StakingQueryCodec.encodePoolDistr(List.of(ips), 1000);
     String pool = "581c" + "07".repeat(28);
     String ratio = "d81e82 00 01"; // #6.30([0, 1])
     String total = "00"; // 0
     String vrf = "5820" + "99".repeat(32);
-    String activeTotal = "00"; // pdTotalActiveStake = 0
+    // 9df9f98c: pdTotalActiveStake is NonZero. A zero sum is encoded as 1, the empty-distribution
+    // normal form (knownNonZeroCoin @1), not as Coin 0.
+    String activeTotal = "01";
     assertArrayEquals(hex("82 a1" + pool + "83" + ratio + total + vrf + activeTotal), out);
   }
 
   @Test
-  void poolDistrEmptyIsEmptyMapZeroTotal() {
-    assertArrayEquals(hex("82 a0 00"), StakingQueryCodec.encodePoolDistr(List.of(), 1000));
+  void poolDistrEmptyIsTheNonZeroOneForm() {
+    // 9df9f98c querySetSnapshotStakePoolDistr golden, first example (`def`): `82 a0 01`.
+    assertArrayEquals(hex("82 a0 01"), StakingQueryCodec.encodePoolDistr(List.of(), 1000));
   }
 
   // ---- I3/I4 query-argument decoders ------------------------------------------------------------

@@ -712,7 +712,10 @@ final class LedgerStage {
         ledgerStateTracker,
         governanceTracker,
         networkId,
-        snapshotStateBytes);
+        snapshotStateBytes,
+        shelleyGenesis
+            .map(ShelleyGenesis::maxLovelaceSupply)
+            .orElse(FullNodeMain.MAX_LOVELACE_SUPPLY));
 
     startStakeConsistencyCheck(ledgerStateTracker, snapshotUtxo, running);
     return new LedgerContext(

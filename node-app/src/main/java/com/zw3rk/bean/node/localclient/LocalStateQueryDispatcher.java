@@ -474,9 +474,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * totalActiveStake]}. An unsynced node answers the empty distribution {@code [{}, 0]}.
    */
   private static byte[] poolDistrOrEmpty(byte[] distr) {
-    return distr != null
-        ? distr
-        : new CborWriter().writeArrayHeader(2).writeMapHeader(0).writeUInt(0).toByteArray();
+    // Unsynced / no distribution: the 9df9f98c empty PoolDistr, total NonZero 1, not Coin 0.
+    return distr != null ? distr : StakingQueryCodec.encodePoolDistr(java.util.List.of(), 1);
   }
 
   /**

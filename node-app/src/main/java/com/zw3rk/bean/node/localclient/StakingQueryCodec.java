@@ -627,7 +627,12 @@ final class StakingQueryCodec {
       }
     }
     finishVarLen(w, sorted.size());
-    w.writeUInt(pdTotalActiveStake);
+    // 9df9f98c PoolDistr.pdTotalActiveStake is NonZero Coin (PoolDistr.hs). The empty
+    // distribution's Default is knownNonZeroCoin @1, and that is the first example in
+    // golden/dijkstra/cbor/querySetSnapshotStakePoolDistr.cbor (`82 a0 01`). A zero sum cannot
+    // be encoded; writing 0 is what `dijkstra query stake-distribution` rejects with
+    // "Encountered zero while trying to construct a NonZero value".
+    w.writeUInt(pdTotalActiveStake == 0 ? 1 : pdTotalActiveStake);
     return w.toByteArray();
   }
 
