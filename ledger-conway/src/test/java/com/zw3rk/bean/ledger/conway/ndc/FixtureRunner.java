@@ -132,7 +132,7 @@ final class FixtureRunner {
       if (d == null) {
         return admit(fx, b, st, null, Path.DECODE, t0);
       }
-      return d.valid() ? admit(fx, b, st, true, Path.ADMISSION, t0) : block(fx, b, st, d, t0);
+      return d.valid() ? admit(fx, b, st, d, Path.ADMISSION, t0) : block(fx, b, st, d, t0);
     } catch (RuntimeException e) {
       // Admission returns a verdict and the block path catches its own ValidationException, so
       // anything arriving here is not a rule verdict: production code (or a setter) threw.
@@ -158,9 +158,10 @@ final class FixtureRunner {
       LedgerFixture fx,
       FixtureStateBuilder.Built b,
       InitialLedgerState st,
-      Boolean isValid,
+      ConwayTx.DecodedTransaction decoded,
       Path path,
       long t0) {
+    Boolean isValid = decoded == null ? null : Boolean.TRUE;
     Mempool mempool = new Mempool(st.freshUtxo(), b.pparams(), b.networkId(), MEMPOOL_BYTES);
     mempool.setFullValidation(st.freshUtxo(), b.pparams(), b.networkId(), b.slotTime());
     mempool.setEpochOfSlot(b.epochOfSlot());
@@ -194,6 +195,12 @@ final class FixtureRunner {
           null);
     }
     Mempool.Rejected rej = (Mempool.Rejected) r;
+    if (decoded != null && isMempoolOnly(rej.structured())) {
+      // The reference harness judges a transaction as part of a block: a failure that only the
+      // MEMPOOL rule raises is dropped (amaru ValidatePhaseOne/Run.hs:345-356). Judge the LEDGER
+      // rule the way a followed block would be, on the same state.
+      return ledgerRule(fx, b, st, decoded, path, t0);
+    }
     boolean malformed = rej.reason().startsWith("malformed transaction: ");
     Optional<ConwayApplyTxErr> s = rej.structured();
     return new Observed(
@@ -211,6 +218,19 @@ final class FixtureRunner {
         s.orElse(null));
   }
 
+  /**
+   * Whether {@code error} is a refusal only the MEMPOOL rule raises, never a block's LEDGER rule:
+   * the unelected-committee-voters policy below protocol major 11 ({@code ConwayMempoolFailure},
+   * cardano-ledger {@code a8202cd7f3} {@code Conway/Rules/Mempool.hs:126-140}). Recognised by its
+   * structured error and the upstream text prefix, never by a fixture id. The other {@code
+   * ConwayMempoolFailure} (all inputs spent) is not a LEDGER rule either, but bean raises it as
+   * {@code BadInputsUtxo}, which the reference normalises the same way.
+   */
+  static boolean isMempoolOnly(Optional<ConwayApplyTxErr> error) {
+    return error.orElse(null) instanceof ConwayApplyTxErr.MempoolFailure f
+        && f.isUnelectedVotersPolicy();
+  }
+
   // ---- block path -----------------------------------------------------------------------------
 
   private static Observed block(
@@ -218,6 +238,19 @@ final class FixtureRunner {
       FixtureStateBuilder.Built b,
       InitialLedgerState st,
       ConwayTx.DecodedTransaction d,
+      long t0) {
+    return ledgerRule(fx, b, st, d, Path.BLOCK, t0);
+  }
+
+  /**
+   * {@link LedgerValidator#applyBlockTransaction} over the fixture state, reported on {@code path}.
+   */
+  private static Observed ledgerRule(
+      LedgerFixture fx,
+      FixtureStateBuilder.Built b,
+      InitialLedgerState st,
+      ConwayTx.DecodedTransaction d,
+      Path path,
       long t0) {
     LedgerValidator lv =
         new LedgerValidator(st.freshUtxo(), b.pparams(), b.networkId(), b.slotTime());
@@ -252,8 +285,8 @@ final class FixtureRunner {
     } catch (ValidationException rejected) {
       Optional<ConwayApplyTxErr> s = rejected.structuredError();
       return new Observed(
-          Path.BLOCK,
-          false,
+          path,
+          d.valid(),
           Outcome.REJECTED,
           rejected.getMessage(),
           s.map(e -> e.getClass().getSimpleName()).orElse(null),
@@ -266,8 +299,8 @@ final class FixtureRunner {
           s.orElse(null));
     }
     return new Observed(
-        Path.BLOCK,
-        false,
+        path,
+        d.valid(),
         Outcome.ACCEPTED,
         null,
         null,

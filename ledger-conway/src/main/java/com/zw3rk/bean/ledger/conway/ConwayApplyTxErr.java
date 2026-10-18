@@ -113,6 +113,7 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.MalformedReferenceScripts,
         ConwayApplyTxErr.TreasuryWithdrawalReturnAccountsDoNotExist,
         ConwayApplyTxErr.UnelectedCommitteeVoters,
+        ConwayApplyTxErr.MempoolFailure,
         ConwayApplyTxErr.WrongNetworkWithdrawal,
         ConwayApplyTxErr.WrongNetworkInTxBody,
         ConwayApplyTxErr.ProposalReturnAccountDoesNotExist {
@@ -580,6 +581,33 @@ public sealed interface ConwayApplyTxErr
   record UnelectedCommitteeVoters(List<Cred> hotCredentials) implements ConwayApplyTxErr {
     public UnelectedCommitteeVoters {
       hotCredentials = List.copyOf(hotCredentials);
+    }
+  }
+
+  /**
+   * {@code ConwayLedgerPredFailure.ConwayMempoolFailure Text} (LEDGER Sum 7) — a refusal of the
+   * MEMPOOL rule that wraps LEDGER, not of a block's LEDGER rule (cardano-ledger {@code a8202cd7f3}
+   * {@code Conway/Rules/Ledger.hs:129, 254, 273}, {@code Conway/Rules/Mempool.hs:126-140}; the
+   * relays' {@code cardano-ledger-conway-1.22.1.0}: {@code :145, 267, 286}, {@code Mempool.hs:
+   * 120-134}). bean raises it for one policy: below protocol major 11 an unelected committee voter
+   * is refused by the mempool alone ({@link #UNELECTED_VOTERS_PREFIX}); a block carrying the vote
+   * is valid. A consumer that judges LEDGER semantics (the reference harness) drops it with {@link
+   * #isUnelectedVotersPolicy}.
+   *
+   * @param text the failure text, as upstream's {@code Text} field
+   */
+  record MempoolFailure(String text) implements ConwayApplyTxErr {
+    /** The text upstream prefixes to the unelected-voters refusal ({@code Mempool.hs:131}). */
+    public static final String UNELECTED_VOTERS_PREFIX =
+        "Unelected committee members are not allowed to cast votes: ";
+
+    public MempoolFailure {
+      java.util.Objects.requireNonNull(text, "text");
+    }
+
+    /** Whether this is the mempool-only refusal of unelected committee voters (major &lt;= 10). */
+    public boolean isUnelectedVotersPolicy() {
+      return text.startsWith(UNELECTED_VOTERS_PREFIX);
     }
   }
 

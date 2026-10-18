@@ -1115,8 +1115,9 @@ public final class LedgerValidator implements AdmissionRules {
      * elected committee member may not vote, from protocol major 11 ({@code
      * Conway/Rules/Gov.hs:478-481, 652-664} at cardano-ledger {@code a8202cd7f3}; {@code
      * Era.hs:262-263}). NDC-4 committee. Pre-seeded by R0; {@link #of} names it from {@link
-     * ConwayApplyTxErr.UnelectedCommitteeVoters}. Below protocol major 11 nothing is refused: the
-     * node mempool's text policy is not a ledger rule (see {@code requireElectedCommitteeVoters}).
+     * ConwayApplyTxErr.UnelectedCommitteeVoters}, and, below protocol major 11, from the
+     * mempool-only {@link ConwayApplyTxErr.MempoolFailure} text (see {@code
+     * requireNotUnelectedBeforeEleven}).
      */
     COMMITTEE_VOTER_UNELECTED;
 
@@ -1150,6 +1151,8 @@ public final class LedgerValidator implements AdmissionRules {
                     case ConwayApplyTxErr.CommitteeHasPreviouslyResigned ignored ->
                         Optional.of(COMMITTEE_RESIGNED);
                     case ConwayApplyTxErr.UnelectedCommitteeVoters ignored ->
+                        Optional.of(COMMITTEE_VOTER_UNELECTED);
+                    case ConwayApplyTxErr.MempoolFailure f when f.isUnelectedVotersPolicy() ->
                         Optional.of(COMMITTEE_VOTER_UNELECTED);
                     default -> Optional.empty();
                   });
@@ -1487,13 +1490,18 @@ public final class LedgerValidator implements AdmissionRules {
     requireDelegateePoolsRegistered(tx); // NDC-4: the pool a held delegation names may have retired
     requireDRepRegistrations(tx);
     requirePoolRetirementsRegistered(tx); // NDC-4: or the pool a held retirement names
+    if (!tx.governance().votes().isEmpty()) {
+      // NDC-B4: GOV runs the unelected-voters test before the proposal fold (Gov.hs:478-481 against
+      // :568-570), so its structured failure is the first one reported.
+      requireElectedCommitteeVoters(tx); // GOV Sum 18 (pv > 10)
+    }
     if (!tx.governanceProposals().isEmpty()) {
       requireGovernanceProposals(tx, armedGate);
     }
     if (!tx.governance().votes().isEmpty()) {
-      requireElectedCommitteeVoters(tx); // GOV Sum 18 (pv > 10)
       requireVotersRegistered(tx);
       requirePoolVotersExist(tx, armedGate); // NDC-4: GOV VotersDoNotExist, stake pools
+      requireNotUnelectedBeforeEleven(tx); // the MEMPOOL rule's policy (pv <= 10), after GOV's
       requireVoteActionsAndBootstrap(tx);
       requireVotesNotExpired(tx, armedGate, OptionalLong.empty()); // NDC-3: GOV Sum 9
       requireDisallowedVoters(tx);
@@ -4411,10 +4419,12 @@ public final class LedgerValidator implements AdmissionRules {
     requirePoolMinCostArmed(tx); // NDC-4 POOL Sum 3 StakePoolCostTooLowPOOL; armed validators only
     requireLeiosKeyRegistrations(tx, true); // D-POP: CERT tag-19 rule (both halves)
     // GOV
+    // NDC-B4: GOV Sum 18 precedes the proposal fold (Gov.hs:478-481 against :568-570)
+    requireElectedCommitteeVoters(tx); // GOV Sum 18 (pv > 10), before the proposals
     requireGovernanceProposals(tx, armedGate); // GOV: proposal deposit + reward-account network
-    requireElectedCommitteeVoters(tx); // GOV Sum 18 (pv > 10), before VotersDoNotExist
     requireVotersRegistered(tx); // GOV: a DRep/committee voter exists; armed validators only
     requirePoolVotersExist(tx, armedGate); // GOV: a stake-pool voter exists; armed validators only
+    requireNotUnelectedBeforeEleven(tx); // MEMPOOL rule (pv <= 10), after the structured ones
     requireVoteActionsAndBootstrap(tx); // GOV: action exists, bootstrap-phase voters
     requireVotesNotExpired(tx, armedGate, OptionalLong.empty()); // GOV: not an expired action
     requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
@@ -5832,10 +5842,12 @@ public final class LedgerValidator implements AdmissionRules {
                 new ConwayApplyTxErr.DRepNotRegistered(wireCredential(u.drep())));
           }
         }
-        case Cert.DelegStaking d ->
+        // The DELEG arms read drepRegistrations like the two arms above: with no DRep
+        // registrations wired (a committee-only pass, NDC integration review) they are skipped.
+        case Cert.DelegStaking d when dreps ->
             requireDelegateeDRep(
                 tx, d.delegatee(), registeredInTx, drepRegistrations::isRegistered);
-        case Cert.RegDeleg r ->
+        case Cert.RegDeleg r when dreps ->
             requireDelegateeDRep(
                 tx, r.delegatee(), registeredInTx, drepRegistrations::isRegistered);
         case Cert.AuthHotCommittee a when committee != null ->
@@ -5874,16 +5886,34 @@ public final class LedgerValidator implements AdmissionRules {
     return committee.known() ? committee : null;
   }
 
+  /** Set once the first committee rule met an unwired committee, so the warning prints once. */
+  private static final java.util.concurrent.atomic.AtomicBoolean UNKNOWN_COMMITTEE_WARNED =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
   /**
-   * {@link #wiredCommittee} for an armed (admission) validator: with no committee wired, a
-   * validator that {@link #requireCertState made missing state fail closed} refuses the
-   * transaction, and any other stays inert (null), the posture of the DRep rules.
+   * {@link #wiredCommittee} for an armed (admission) validator. An unwired committee ({@link
+   * ConstitutionalCommitteeState#UNKNOWN}: a boot without a RATIFY seed, or a source that has no
+   * answer) neither judges nor refuses, even under {@link #requireCertState}: the contract of the
+   * seam is that UNKNOWN claims nothing about a committee certificate or a committee voter, so the
+   * transaction is accepted as it was before the committee rules existed (NDC-B1). Only a known
+   * committee is judged. The first skip is logged at WARNING, once per process, because a node that
+   * should have a committee and has none enforces nothing here.
+   *
+   * <p>Failing closed was wrong for a committee: upstream accepts an elected member's vote and hot
+   * key rotation, so refusing every one of them on a node that merely lacks the view refused what
+   * the chain accepts at admission, at held-set revalidation, at the forge re-check and at Dijkstra
+   * admission.
    */
   private ConstitutionalCommitteeState committeeForAdmission(Transaction tx, String what) {
     ConstitutionalCommitteeState committee = wiredCommittee();
-    if (committee == null && certStateRequired) {
-      throw new ValidationException(
-          "committee state unavailable: " + what + " cannot be checked in tx " + id(tx));
+    if (committee == null && UNKNOWN_COMMITTEE_WARNED.compareAndSet(false, true)) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "committee state is not wired: the committee rules ("
+              + what
+              + ") are skipped, first in tx "
+              + id(tx)
+              + "; only a known committee is judged");
     }
     return committee;
   }
@@ -6288,8 +6318,10 @@ public final class LedgerValidator implements AdmissionRules {
    * with this transaction's own tag-14/15 certificates folded in, as GOV reads the state CERTS
    * left: a hot credential is known iff it is one of the non-resigned hot credentials of {@code
    * authorizedHotCommitteeCredentials}, elected or not ({@code Gov.hs:593-604, 474}). The unknown
-   * voters of both kinds are reported in one failure, in upstream's {@code Set Voter} order. An
-   * unknown stake pool is judged by {@link #requirePoolVotersExist}, which needs the pool set.
+   * voters of all three kinds (committee, DRep, stake pool) are reported in one failure, in
+   * upstream's {@code Set Voter} order (NDC-B9); the pool voters join when the certificate state
+   * that knows the pool set is pinned, and {@link #requirePoolVotersExist} keeps the posture for
+   * state that is missing.
    */
   private void requireVotersRegistered(Transaction tx) {
     if (!registrationRules || tx.governance().votes().isEmpty()) {
@@ -6305,7 +6337,11 @@ public final class LedgerValidator implements AdmissionRules {
         committeeVoter = true;
       }
     }
-    if (drepVoters.isEmpty() && !committeeVoter) {
+    // NDC-B9: upstream reports DRep, stake-pool and committee voters in ONE VotersDoNotExist
+    // (Gov.hs:593-604), so the pool voters are folded in here whenever the certificate state that
+    // knows them is pinned; requirePoolVotersExist still owns the unavailable-state posture.
+    boolean judgePools = hasPoolVoters(tx) && certState != null;
+    if (drepVoters.isEmpty() && !committeeVoter && !judgePools) {
       return;
     }
     boolean judgeDReps = !drepVoters.isEmpty();
@@ -6318,7 +6354,7 @@ public final class LedgerValidator implements AdmissionRules {
     }
     ConstitutionalCommitteeState committee =
         committeeVoter ? committeeForAdmission(tx, "VotersDoNotExist") : null;
-    if (!judgeDReps && committee == null) {
+    if (!judgeDReps && committee == null && !judgePools) {
       return;
     }
     List<Governance.Voter> unknown = new ArrayList<>();
@@ -6342,6 +6378,11 @@ public final class LedgerValidator implements AdmissionRules {
     }
     if (committee != null) {
       unknown.addAll(unknownCommitteeVoters(tx, committee));
+    }
+    if (judgePools) {
+      for (ConwayApplyTxErr.Voter pool : GovTxRules.unknownPoolVoters(tx, certState)) {
+        unknown.add(new Governance.Voter(Governance.Role.POOL_KEY, pool.hash()));
+      }
     }
     if (!unknown.isEmpty()) {
       throw new ValidationException(
@@ -6419,12 +6460,9 @@ public final class LedgerValidator implements AdmissionRules {
    * judges the state CERTS left, so this transaction's own certificates count. It runs before
    * {@code VotersDoNotExist} ({@link #requireVotersRegistered}), as upstream does.
    *
-   * <p><b>Below major 11 nothing is refused here.</b> Upstream's node mempool alone refuses the
-   * same set then, as a {@code ConwayMempoolFailure} text with no structured error ({@code
-   * Conway/Rules/Mempool.hs:127-141}); the LEDGER rule has no such test, so a block carrying such a
-   * vote is valid and the reference fixtures 00154, 00167 and 00168 expect {@code Pass} at major
-   * 10. A producer that refused it would forge less than the chain accepts, and the refusal has no
-   * N2C form (text only), so bean admits what the LEDGER rule accepts.
+   * <p><b>Below major 11 nothing is refused here.</b> The same set is refused by the MEMPOOL rule
+   * alone, which admission runs ({@link #requireNotUnelectedBeforeEleven}); a block carries such a
+   * vote validly, so the followed-block path never judges it.
    */
   private void requireElectedCommitteeVoters(Transaction tx) {
     if (!registrationRules
@@ -6442,6 +6480,68 @@ public final class LedgerValidator implements AdmissionRules {
     if (!unelected.isEmpty()) {
       throw unelectedVotersRefusal(tx, unelected);
     }
+  }
+
+  /**
+   * The MEMPOOL rule's refusal of unelected committee voters below protocol major 11
+   * (cardano-ledger {@code a8202cd7f3} {@code Conway/Rules/Mempool.hs:126-140}; the relays' {@code
+   * cardano-ledger-conway-1.22.1.0}: {@code :120-134}), a {@code ConwayMempoolFailure} (LEDGER Sum
+   * 7, {@link ConwayApplyTxErr.MempoolFailure}):
+   *
+   * <pre>{@code
+   * unless (hardforkConwayDisallowUnelectedCommitteeFromVoting protVer) $
+   *   failOnNonEmpty (unelectedCommitteeVoters committee committeeState votes)
+   *                  (ConwayMempoolFailure . ("Unelected committee members are not allowed to cast votes: " <>) ...)
+   * }</pre>
+   *
+   * Both upstream revisions run it in {@code applyTx} (MEMPOOL wraps LEDGER: {@code Conway.hs:57},
+   * tag {@code :53-55}), so production admission, the held-set revalidation and the forge re-check
+   * refuse what every stock node's mempool refuses. It judges the ledger state <em>before</em> this
+   * transaction (its own certificates do not count) and is admission policy only: the LEDGER rule a
+   * block runs has no such test, so the followed-block path never judges it, and a consumer that
+   * judges LEDGER semantics drops it by its structured error ({@link
+   * ConwayApplyTxErr.MempoolFailure#isUnelectedVotersPolicy}). Called after {@link
+   * #requireVotersRegistered} because that failure is the ledger's and structured; a voter it names
+   * is also unelected, so nothing the mempool refuses is admitted.
+   */
+  private void requireNotUnelectedBeforeEleven(Transaction tx) {
+    if (!registrationRules
+        || protocolMajor > 10
+        || tx.governance().votes().isEmpty()
+        || !hasCommitteeVoter(tx)) {
+      return;
+    }
+    ConstitutionalCommitteeState committee =
+        committeeForAdmission(tx, "the unelected committee voter policy");
+    if (committee == null) {
+      return;
+    }
+    List<Credential> unelected = unelectedCommitteeVoters(tx, committee);
+    if (!unelected.isEmpty()) {
+      throw new ValidationException(
+          ConwayApplyTxErr.MempoolFailure.UNELECTED_VOTERS_PREFIX
+              + hsShowCredentials(unelected)
+              + " in tx "
+              + id(tx),
+          new ConwayApplyTxErr.MempoolFailure(
+              ConwayApplyTxErr.MempoolFailure.UNELECTED_VOTERS_PREFIX
+                  + hsShowCredentials(unelected)));
+    }
+  }
+
+  /** Haskell {@code show} of a {@code [Credential kr]}, as the mempool text embeds it. */
+  private static String hsShowCredentials(List<Credential> credentials) {
+    StringBuilder out = new StringBuilder("[");
+    for (int i = 0; i < credentials.size(); i++) {
+      Credential c = credentials.get(i);
+      String hex = java.util.HexFormat.of().formatHex(c.hash());
+      out.append(i == 0 ? "" : ",")
+          .append(
+              c.isScript()
+                  ? "ScriptHashObj (ScriptHash \"" + hex + "\")"
+                  : "KeyHashObj (KeyHash {unKeyHash = \"" + hex + "\"})");
+    }
+    return out.append(']').toString();
   }
 
   private static boolean hasCommitteeVoter(Transaction tx) {

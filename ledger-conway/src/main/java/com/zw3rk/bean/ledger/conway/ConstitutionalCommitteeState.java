@@ -47,10 +47,11 @@ import java.util.Set;
  * </ul>
  *
  * <p><b>Three postures.</b> {@link #UNKNOWN} means the committee is not wired (the validator must
- * not claim a verdict: fail closed at admission under {@code requireCertState}, inert otherwise,
- * and "not judged" on a followed block). {@link #EMPTY} means the committee is known and there is
- * none (upstream {@code SNothing}): every committee certificate is {@code CommitteeIsUnknown} and
- * every committee voter {@code VotersDoNotExist}. Anything else is a known committee.
+ * not claim a verdict: it neither judges nor refuses, at admission (also under {@code
+ * requireCertState}, NDC-B1) and on a followed block, where it is "not judged"). {@link #EMPTY}
+ * means the committee is known and there is none (upstream {@code SNothing}): every committee
+ * certificate is {@code CommitteeIsUnknown} and every committee voter {@code VotersDoNotExist}.
+ * Anything else is a known committee.
  *
  * <p>Immutable value: {@link #authorize}/{@link #resign} return a new instance and are the identity
  * on {@link #UNKNOWN} (an unwired committee has nothing to fold into).

@@ -172,12 +172,15 @@ final class Regression_ndc4_committee_state_travels_through_the_mempool {
     assertEquals(1, Mempool.retainForgeable(held, held, null, m.forgeValidationState()).size());
   }
 
-  /** (-) With no committee in the snapshot the rule fails closed under requireCertState. */
+  /**
+   * (+) NDC-B1: with no committee in the snapshot (UNKNOWN) a committee certificate is neither
+   * judged nor refused, under requireCertState too. See Regression_ndc4_unknown_committee_is_inert.
+   */
   @Test
-  void anUnwiredCommitteeRefusesACommitteeCertificate() {
+  void anUnwiredCommitteeAdmitsACommitteeCertificate() {
     Transaction.Input in = input(9);
     Mempool m = mempool(new AtomicReference<>(ConstitutionalCommitteeState.UNKNOWN), 10, in);
-    assertFalse(m.add(held(certTx(9, in, new Cert.AuthHotCommittee(MEMBER, HOT)))));
+    assertTrue(m.add(held(certTx(9, in, new Cert.AuthHotCommittee(MEMBER, HOT)))));
   }
 
   /** (+) ...and a transaction with no committee content is unaffected by an unwired committee. */

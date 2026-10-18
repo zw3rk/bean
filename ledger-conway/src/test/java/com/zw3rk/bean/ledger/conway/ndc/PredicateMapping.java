@@ -180,7 +180,11 @@ final class PredicateMapping {
           "MissingRedeemers",
           "MissingCostModels",
           "BadTranslation",
-          "ConflictingCommitteeUpdate");
+          "ConflictingCommitteeUpdate",
+          // NDC-B5: the MEMPOOL rule's text failure (LEDGER Sum 7). FixtureRunner drops the
+          // unelected-voters policy as mempool-only; any other text is reported as
+          // bean:MempoolFailure.
+          "MempoolFailure");
 
   /** A message fragment that names a predicate and the predicate it names. */
   private record TextRule(String fragment, String name) {}

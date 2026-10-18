@@ -312,6 +312,9 @@ public final class HardForkApplyTxErrCodec {
         }
         return Optional.of(new ConwayApplyTxErr.IncompleteWithdrawals(entries));
       }
+      if (ledgerTag == 7) { // ConwayMempoolFailure [7, Text] (Rules/Ledger.hs:273)
+        return Optional.of(new ConwayApplyTxErr.MempoolFailure(r.readTextString()));
+      }
       if (ledgerTag
           == 6) { // ConwayTxRefScriptsSizeTooBig [6, measured, max] (ToGroup Mismatch Int)
         long measured = r.readUInt();
@@ -1413,6 +1416,10 @@ public final class HardForkApplyTxErrCodec {
           // ConwayTreasuryValueMismatch (LEDGER Sum 5) !> ToGroup(swapMismatch) → [5, computed,
           // prov].
           w.writeArrayHeader(3).writeUInt(5).writeUInt(tv.computed()).writeUInt(tv.provided());
+      case ConwayApplyTxErr.MempoolFailure mf ->
+          // NDC-4 (committee) ConwayMempoolFailure Text (LEDGER Sum 7) !> To t → [7, text]
+          // (a8202cd7f3 Rules/Ledger.hs:254).
+          w.writeArrayHeader(2).writeUInt(7).writeText(mf.text());
       case ConwayApplyTxErr.ScriptsNotPaidUtxo snp -> {
         beginConwayUtxoFailure(w);
         // ScriptsNotPaidUTxO [13, UTxO]; UTxO = CBOR map {TxIn: TxOut}.

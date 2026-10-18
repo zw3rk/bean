@@ -31,7 +31,6 @@ import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.votes
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.withVotes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState;
@@ -216,14 +215,25 @@ final class Regression_ndc4_committee_voters_judged_at_the_tip {
 
   // ---- availability and arming ----------------------------------------------------------------
 
-  /** (-) An unwired committee fails closed for a committee voter under requireCertState. */
+  /**
+   * (+) NDC-B1: an unwired committee neither judges nor refuses a committee voter under
+   * requireCertState, at any protocol major (the unelected-voters policy included).
+   */
   @Test
-  void anUnwiredCommitteeFailsClosedForACommitteeVoter() {
-    LedgerValidator v = armed(certState(ConstitutionalCommitteeState.UNKNOWN), gov(), PV10, true);
-    ValidationException refused =
-        assertThrows(
-            ValidationException.class, () -> v.requireLevelStateRules(withVotes(13, hotKey(HOT))));
-    assertTrue(refused.getMessage().contains("committee state unavailable"), refused.getMessage());
+  void anUnwiredCommitteeNeitherJudgesNorRefusesACommitteeVoter() {
+    for (int major : new int[] {10, PV10 + 1}) {
+      LedgerValidator v =
+          armed(certState(ConstitutionalCommitteeState.UNKNOWN), gov(), major, true);
+      assertEquals(
+          Optional.empty(), structuredRefusal(v, withVotes(13, hotKey(HOT))), "major " + major);
+    }
+  }
+
+  /** (-) ...while a KNOWN committee under the same posture still refuses an unauthorised voter. */
+  @Test
+  void aKnownCommitteeStillRefusesAnUnauthorisedVoterUnderRequireCertState() {
+    LedgerValidator v = armed(certState(committee(Map.of(), MEMBER)), gov(), PV10, true);
+    assertEquals("NoVoter:[0/1111]", refusal(v, withVotes(16, hotKey(HOT))));
   }
 
   /** (+) Without that posture it judges nothing. */

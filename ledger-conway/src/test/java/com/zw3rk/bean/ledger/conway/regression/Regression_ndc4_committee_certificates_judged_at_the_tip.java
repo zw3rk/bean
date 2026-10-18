@@ -269,15 +269,37 @@ final class Regression_ndc4_committee_certificates_judged_at_the_tip {
 
   // ---- availability ---------------------------------------------------------------------------
 
-  /** (-) A validator that fails closed refuses a committee certificate it cannot judge. */
+  /**
+   * (+) NDC-B1: an unwired committee neither judges nor refuses a committee certificate, even on a
+   * validator that fails closed on missing certificate state. Upstream accepts an elected member's
+   * hot key rotation; a node that merely lacks the committee view must not refuse it.
+   */
   @Test
-  void anUnwiredCommitteeFailsClosedUnderRequireCertState() {
+  void anUnwiredCommitteeNeitherJudgesNorRefusesUnderRequireCertState() {
     LedgerValidator v = armed(certState(ConstitutionalCommitteeState.UNKNOWN), gov(), PV, true);
-    ValidationException refused =
-        assertThrows(
-            ValidationException.class,
-            () -> v.requireLevelStateRules(withCerts(18, new Cert.AuthHotCommittee(MEMBER, HOT))));
-    assertTrue(refused.getMessage().contains("committee state unavailable"), refused.getMessage());
+    assertDoesNotThrow(
+        () -> v.requireLevelStateRules(withCerts(18, new Cert.AuthHotCommittee(MEMBER, HOT))));
+    assertDoesNotThrow(
+        () -> v.requireLevelStateRules(withCerts(21, new Cert.ResignColdCommittee(STRANGER))));
+  }
+
+  /** (-) ...while a KNOWN committee under the same posture is judged: only UNKNOWN is inert. */
+  @Test
+  void aKnownCommitteeIsStillJudgedUnderRequireCertState() {
+    LedgerValidator v = armed(certState(electedMember()), gov(), PV, true);
+    assertEquals(
+        unknown(STRANGER), refusal(v, withCerts(22, new Cert.AuthHotCommittee(STRANGER, HOT))));
+  }
+
+  /**
+   * (+) A validator with no certificate state pinned at all (a committee-only transaction that
+   * opened no pass) is as inert as an unwired committee.
+   */
+  @Test
+  void noPinnedCertificateStateIsInertForACommitteeCertificate() {
+    LedgerValidator v = armed(null, gov(), PV, true);
+    assertDoesNotThrow(
+        () -> v.requireLevelStateRules(withCerts(23, new Cert.AuthHotCommittee(MEMBER, HOT))));
   }
 
   /** (+) Without that posture an unwired committee judges nothing, never a false refusal. */

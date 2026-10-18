@@ -420,6 +420,15 @@ public final class LedgerApplyTxErrorDecoder {
     }
   }
 
+  /**
+   * LEDGER Sum 7 {@code ConwayMempoolFailure}: a refusal of the MEMPOOL rule, with upstream's text.
+   */
+  public record MempoolFailure(String text) implements Failure {
+    public MempoolFailure {
+      Objects.requireNonNull(text, "text");
+    }
+  }
+
   public record VoterVote(Voter voter, LedgerTransactionProjection.Input proposal) {
     public VoterVote {
       Objects.requireNonNull(voter, "voter");
@@ -889,6 +898,7 @@ public final class LedgerApplyTxErrorDecoder {
       case ConwayApplyTxErr.UnelectedCommitteeVoters f ->
           new UnelectedCommitteeVoters(
               f.hotCredentials().stream().map(LedgerApplyTxErrorDecoder::cred).toList());
+      case ConwayApplyTxErr.MempoolFailure f -> new MempoolFailure(f.text());
       case ConwayApplyTxErr.DisallowedVoters f -> new DisallowedVoters(votes(f.votes()));
       case ConwayApplyTxErr.VotingOnExpiredActions f ->
           new VotingOnExpiredActions(votes(f.votes()));
