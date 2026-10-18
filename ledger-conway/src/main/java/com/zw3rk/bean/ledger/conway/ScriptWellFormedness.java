@@ -86,7 +86,17 @@ public final class ScriptWellFormedness {
    */
   public static java.util.Optional<String> describeMalformed(
       Transaction tx, WitnessSet ws, int protocolMajor) {
-    Verdict verdict = judge(tx, ws, protocolMajor, LeiosPrototype.active());
+    return describeMalformed(tx, ws, protocolMajor, LeiosPrototype.active());
+  }
+
+  /**
+   * {@link #describeMalformed(Transaction, WitnessSet, int)} under an explicit generation: the
+   * plutus release the judged chain's node runs ({@link Phase2Validator#plutusRules}), which for a
+   * Dijkstra-era (magic-164) block is not the process default.
+   */
+  public static java.util.Optional<String> describeMalformed(
+      Transaction tx, WitnessSet ws, int protocolMajor, LeiosPrototype generation) {
+    Verdict verdict = judge(tx, ws, protocolMajor, generation);
     if (!verdict.malformed()) {
       return java.util.Optional.empty();
     }

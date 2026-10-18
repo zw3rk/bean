@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.byron.ByronBlock;
 import com.zw3rk.bean.ledger.byron.ByronTx;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.DelegationCerts;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.ScriptWellFormedness;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
@@ -224,7 +225,18 @@ public final class HistoryBlockDecode {
     }
     List<Finding> findings = new ArrayList<>();
     List<ConwayBlockBody.BlockTransaction> txs = body.transactions();
-    boolean scanWellFormed = Boolean.getBoolean(SCRIPT_WELL_FORMED_PROP);
+    boolean scanWellFormed = Boolean.getBoolean(SCRIPT_WELL_FORMED_PROP) && tag >= BABBAGE_ARM;
+    LeiosPrototype scanGeneration = null;
+    if (scanWellFormed) {
+      try {
+        scanGeneration = scanGeneration(tag);
+      } catch (IllegalStateException | IllegalArgumentException noGeneration) {
+        // Not a verdict: the judge cannot run at a generation it does not know, which a clean
+        // count must not hide. One finding on the block; its transactions are not judged.
+        findings.add(blockFinding(noGeneration));
+        scanWellFormed = false;
+      }
+    }
     for (int i = 0; i < txs.size(); i++) {
       ConwayBlockBody.BlockTransaction t = txs.get(i);
       if (!t.decoded()) {
@@ -236,8 +248,8 @@ public final class HistoryBlockDecode {
             findings.add(new Finding(i, refused));
           }
         }
-        if (scanWellFormed && tag >= BABBAGE_ARM) {
-          Throwable malformed = wellFormedness(t, headerMajor);
+        if (scanWellFormed) {
+          Throwable malformed = wellFormedness(t, headerMajor, scanGeneration);
           if (malformed != null) {
             findings.add(new Finding(i, malformed));
           }
@@ -270,12 +282,42 @@ public final class HistoryBlockDecode {
   }
 
   /**
-   * NDC-2: {@link ScriptWellFormedness} over one decoded transaction (the property {@link
-   * #SCRIPT_WELL_FORMED_PROP}). Returns the finding, or null when every script is well-formed.
+   * The Leios prototype generation the well-formedness scan judges a block of arm {@code tag}
+   * under: it selects the plutus release ({@code Phase2Validator.plutusRules}), whose protocol
+   * version mapping and tables differ between the W35/W36 (plutus 1.68) and the W41 (plutus 1.71)
+   * node. A Babbage or Conway block (arms 6..7, mainnet / preprod / preview) is judged at {@link
+   * LeiosPrototype#active()}: {@link LeiosPrototype#W35} unless overridden, exactly what those
+   * nodes arm. A Dijkstra block (arm 8) exists only on magic-164, whose node arms the generation
+   * from its genesis; a decode-only scan has no genesis, so it refuses to judge under the process
+   * default and requires {@code -D}{@value LeiosPrototype#PROPERTY}{@code =<w35|w36|w41>} to name
+   * the generation that node runs. A missing property is an {@link IllegalStateException}; an
+   * unknown value is the {@link IllegalArgumentException} of {@link
+   * LeiosPrototype#resolveOverride}.
    */
-  private static Throwable wellFormedness(ConwayBlockBody.BlockTransaction t, int headerMajor) {
+  static LeiosPrototype scanGeneration(int tag) {
+    if (tag >= BlockView.DIJKSTRA_BLOCK) {
+      String named = System.getProperty(LeiosPrototype.PROPERTY);
+      if (LeiosPrototype.resolveOverride(named).isEmpty()) {
+        throw new IllegalStateException(
+            "script well-formedness scan (NDC-2): a Dijkstra block is judged under the plutus"
+                + " release of the magic-164 node's generation, which this scan cannot read from"
+                + " a genesis; set -D"
+                + LeiosPrototype.PROPERTY
+                + "=<w35|w36|w41> to the generation that node arms");
+      }
+    }
+    return LeiosPrototype.active();
+  }
+
+  /**
+   * NDC-2: {@link ScriptWellFormedness} over one decoded transaction (the property {@link
+   * #SCRIPT_WELL_FORMED_PROP}) under {@code generation} ({@link #scanGeneration}). Returns the
+   * finding, or null when every script is well-formed.
+   */
+  private static Throwable wellFormedness(
+      ConwayBlockBody.BlockTransaction t, int headerMajor, LeiosPrototype generation) {
     try {
-      return ScriptWellFormedness.describeMalformed(t.tx(), t.witnessSet(), headerMajor)
+      return ScriptWellFormedness.describeMalformed(t.tx(), t.witnessSet(), headerMajor, generation)
           .<Throwable>map(
               why ->
                   new IllegalStateException(

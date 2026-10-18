@@ -448,6 +448,35 @@ final class ScriptWellFormednessTest {
   }
 
   @Test
+  void aZeroPaddedIndexOfUpToTenChunksIsWellFormed() {
+    // dWord64 (Strict.hs:165-183, lastStep :228-239): a zero tenth payload decodes.
+    for (int chunks : new int[] {2, 9, 10}) {
+      WitnessSet.PlutusScript script =
+          NdcWellFormedFixture.script(
+              V3,
+              NdcWellFormedFixture.wrapped(
+                  NdcWellFormedFixture.flatVariableProgramPadded(BigInteger.ONE, chunks)));
+      assertTrue(wellFormed(script), chunks + " chunks");
+    }
+  }
+
+  @Test
+  void anIndexWrittenInElevenChunksIsMalformedAsAWitnessAndAsAnOutputReference() {
+    // The review's admission false accept: value 1 as 80 80 80 80 80 80 80 80 80 80 01 is refused
+    // by upstream's dWord64 ("Unexpected extra byte"), so deserialiseScript fails: phase 1.
+    WitnessSet.PlutusScript script =
+        NdcWellFormedFixture.script(
+            V3,
+            NdcWellFormedFixture.wrapped(
+                NdcWellFormedFixture.flatVariableProgramPadded(BigInteger.ONE, 11)));
+    assertFalse(wellFormed(script), "witness");
+    ScriptWellFormedness.Verdict v = judge(txWithOutputReference(script), witnesses());
+    assertTrue(v.malformed(), "output scriptRef");
+    assertEquals(1, v.malformedReferenceScripts().size());
+    assertTrue(v.malformedWitnesses().isEmpty());
+  }
+
+  @Test
   void anIndexWiderThanWord64IsMalformed() {
     WitnessSet.PlutusScript script =
         NdcWellFormedFixture.script(

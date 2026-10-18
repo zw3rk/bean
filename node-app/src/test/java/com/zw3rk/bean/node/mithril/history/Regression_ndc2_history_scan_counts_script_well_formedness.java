@@ -17,9 +17,11 @@
 package com.zw3rk.bean.node.mithril.history;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.plutus.uplc.UplcFlatEncoder;
 import com.zw3rk.bean.plutus.uplc.UplcParser;
@@ -163,6 +165,46 @@ final class Regression_ndc2_history_scan_counts_script_well_formedness {
         HistoryBlockDecode.decode(blockWithOutputScriptRef(wellFormedV3()), null);
     assertEquals(1, o.txCount());
     assertEquals(0, o.findings().size(), o.findings().toString());
+  }
+
+  // ---- the generation the scan judges under (review round 2) ----------------------------------
+
+  @AfterEach
+  void clearGeneration() {
+    System.clearProperty(LeiosPrototype.PROPERTY);
+  }
+
+  @Test
+  void aBabbageOrConwayBlockIsJudgedAtTheProcessGeneration() {
+    System.clearProperty(LeiosPrototype.PROPERTY);
+    assertEquals(LeiosPrototype.active(), HistoryBlockDecode.scanGeneration(6));
+    assertEquals(
+        LeiosPrototype.active(), HistoryBlockDecode.scanGeneration(BlockView.CONWAY_BLOCK));
+  }
+
+  @Test
+  void aDijkstraBlockIsNotJudgedUnderTheDefaultGeneration() {
+    System.clearProperty(LeiosPrototype.PROPERTY);
+    IllegalStateException e =
+        assertThrows(
+            IllegalStateException.class,
+            () -> HistoryBlockDecode.scanGeneration(BlockView.DIJKSTRA_BLOCK));
+    assertTrue(e.getMessage().contains(LeiosPrototype.PROPERTY), e.getMessage());
+    System.setProperty(LeiosPrototype.PROPERTY, "  ");
+    assertThrows(
+        IllegalStateException.class,
+        () -> HistoryBlockDecode.scanGeneration(BlockView.DIJKSTRA_BLOCK));
+  }
+
+  @Test
+  void aDijkstraBlockIsJudgedAtTheNamedGeneration() {
+    System.setProperty(LeiosPrototype.PROPERTY, "w36");
+    assertEquals(
+        LeiosPrototype.active(), HistoryBlockDecode.scanGeneration(BlockView.DIJKSTRA_BLOCK));
+    System.setProperty(LeiosPrototype.PROPERTY, "not-a-generation");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> HistoryBlockDecode.scanGeneration(BlockView.DIJKSTRA_BLOCK));
   }
 
   @Test

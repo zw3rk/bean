@@ -162,6 +162,23 @@ final class UplcFlatDecoderPlcVersionExceptionTest {
       natural(BigInteger.valueOf(v));
     }
 
+    /**
+     * A flat natural written in exactly {@code chunks} 7-bit chunks, the high ones zero: the
+     * encoding upstream's {@code dUnsigned} accepts without bound and {@code dWord64} accepts only
+     * up to ten chunks (the tenth carrying at most bit 63).
+     */
+    void paddedNatural(BigInteger v, int chunks) {
+      for (int i = 0; i < chunks; i++) {
+        int chunk = v.and(BigInteger.valueOf(0x7f)).intValue();
+        v = v.shiftRight(7);
+        bit(i + 1 < chunks ? 1 : 0);
+        bits(chunk, 7);
+      }
+      if (v.signum() != 0) {
+        throw new IllegalArgumentException("value does not fit " + chunks + " chunks");
+      }
+    }
+
     void filler() {
       while (n != 7) {
         bit(0);
@@ -375,6 +392,121 @@ final class UplcFlatDecoderPlcVersionExceptionTest {
             IllegalArgumentException.class,
             () -> UplcFlatDecoder.decode(withRemainder, PlutusLanguage.PLUTUS_V3, PV10));
     assertFalse(e instanceof UplcFlatDecoder.Phase2DecodeFailure, e.toString());
+  }
+
+  // ---- NDC-2 review round 2: a Word64 field is read as upstream's dWord64, not "fits 64 bits"
+  //
+  // plutus 48e9bf08f4 plutus-core/flat/src/PlutusCore/Flat/Decoder/Strict.hs:165-183 (dWord64 =
+  // nine wordSteps then lastStep 63) and :228-239 (lastStep: a continuation bit on the tenth chunk
+  // is "Unexpected extra byte", a tenth payload with countLeadingZeros < 63, i.e. above 1, fails).
+  // A de Bruijn index (Index = Word64) and a Constr tag are both read so.
+
+  /** {@code (program 1.0.0 (var <index>))}, the index written in exactly {@code chunks} chunks. */
+  private static byte[] varProgramPadded(BigInteger index, int chunks) {
+    W w = new W();
+    w.natural(1);
+    w.natural(0);
+    w.natural(0);
+    w.bits(0, 4); // VAR
+    w.paddedNatural(index, chunks);
+    w.filler();
+    return w.done();
+  }
+
+  /** {@code (program 1.1.0 (constr <tag>))}, the tag written in exactly {@code chunks} chunks. */
+  private static byte[] constrProgramPadded(BigInteger tag, int chunks) {
+    W w = new W();
+    w.natural(1);
+    w.natural(1);
+    w.natural(0);
+    w.bits(8, 4); // CONSTR
+    w.paddedNatural(tag, chunks);
+    w.bit(0); // no fields
+    w.filler();
+    return w.done();
+  }
+
+  private static final BigInteger TWO_63 = BigInteger.ONE.shiftLeft(63);
+
+  private static void assertPhaseOne(byte[] bytes, String what) {
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> UplcFlatDecoder.decode(bytes, PlutusLanguage.PLUTUS_V3, PV10),
+            what);
+    assertFalse(e instanceof UplcFlatDecoder.Phase2DecodeFailure, what + ": " + e);
+  }
+
+  // + : what dWord64 decodes, bean decodes
+
+  @Test
+  void aTenChunkIndexWhoseTenthPayloadIsOneIsTwoToTheSixtyThreeAndAFreeVariable() {
+    byte[] bytes = varProgramPadded(TWO_63, 10);
+    UplcFlatDecoder.FreeVariableException e =
+        assertThrows(
+            UplcFlatDecoder.FreeVariableException.class,
+            () -> UplcFlatDecoder.decode(bytes, PlutusLanguage.PLUTUS_V3, PV10));
+    assertTrue(e.getMessage().contains(TWO_63.toString()), e.getMessage());
+  }
+
+  @Test
+  void aZeroPaddedTenChunkIndexDecodesToItsValue() {
+    // lastStep 63 with a zero tenth payload: countLeadingZeros 0 = 64, not < 63, so it decodes.
+    for (int chunks = 2; chunks <= 10; chunks++) {
+      byte[] bytes = varProgramPadded(BigInteger.ONE, chunks);
+      UplcAst.Program program =
+          assertDoesNotThrow(
+              () -> UplcFlatDecoder.decode(bytes, PlutusLanguage.PLUTUS_V3, PV10),
+              chunks + " chunks");
+      assertEquals(new UplcAst.Term.Variable(UplcAst.Name.deBruijn(1)), program.term());
+    }
+  }
+
+  @Test
+  void aTenChunkConstrTagWhoseTenthPayloadIsOneDecodes() {
+    byte[] bytes = constrProgramPadded(TWO_63, 10);
+    UplcAst.Program program =
+        assertDoesNotThrow(() -> UplcFlatDecoder.decode(bytes, PlutusLanguage.PLUTUS_V3, PV10));
+    assertEquals(new UplcAst.Term.Constr(TWO_63, List.of()), program.term());
+    byte[] padded = constrProgramPadded(BigInteger.TWO, 10);
+    assertEquals(
+        new UplcAst.Term.Constr(BigInteger.TWO, List.of()),
+        assertDoesNotThrow(() -> UplcFlatDecoder.decode(padded, PlutusLanguage.PLUTUS_V3, PV10))
+            .term());
+  }
+
+  // - : what dWord64 refuses is undecodable (phase 1), however small the value
+
+  @Test
+  void anElevenChunkZeroPaddedIndexIsUndecodable() {
+    assertPhaseOne(varProgramPadded(BigInteger.ONE, 11), "11 chunks");
+    assertPhaseOne(varProgramPadded(BigInteger.ONE, 12), "12 chunks");
+    assertPhaseOne(varProgramPadded(BigInteger.ZERO, 11), "11 zero chunks");
+  }
+
+  @Test
+  void aTenthChunkPayloadAboveOneIsUndecodable() {
+    assertPhaseOne(varProgramPadded(BigInteger.ONE.shiftLeft(64), 10), "payload 2 (2^64)");
+    assertPhaseOne(varProgramPadded(TWO_63.multiply(BigInteger.valueOf(3)), 10), "payload 3");
+    assertPhaseOne(varProgramPadded(BigInteger.ONE.shiftLeft(69), 10), "payload 64");
+  }
+
+  @Test
+  void aConstrTagDwordSixtyFourRefusesIsUndecodable() {
+    assertPhaseOne(constrProgramPadded(BigInteger.ONE, 11), "constr tag, 11 chunks");
+    assertPhaseOne(constrProgramPadded(BigInteger.ONE.shiftLeft(64), 10), "constr tag 2^64");
+  }
+
+  @Test
+  void aPaddedIndexDoesNotBecomePhaseTwoUnderAnUnavailableVersion() {
+    W w = new W();
+    w.natural(2);
+    w.natural(0);
+    w.natural(0);
+    w.bits(0, 4);
+    w.paddedNatural(BigInteger.ONE, 11);
+    w.filler();
+    assertPhaseOne(w.done(), "unavailable version + 11-chunk index");
   }
 
   @Test

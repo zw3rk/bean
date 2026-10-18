@@ -126,6 +126,16 @@ final class NdcWellFormedFixture {
       } while (v.signum() != 0);
     }
 
+    /** {@code value} in exactly {@code chunks} 7-bit chunks, the high ones zero-padded. */
+    void paddedNatural(BigInteger value, int chunks) {
+      BigInteger v = value;
+      for (int i = 0; i < chunks; i++) {
+        bit(i + 1 < chunks ? 1 : 0);
+        bits(v.and(BigInteger.valueOf(0x7f)).intValue(), 7);
+        v = v.shiftRight(7);
+      }
+    }
+
     byte[] finish() {
       while (n != 7) {
         bit(0);
@@ -133,6 +143,22 @@ final class NdcWellFormedFixture {
       bit(1); // the filler: zeros to the byte boundary, ending in a one
       return out.toByteArray();
     }
+  }
+
+  /**
+   * {@link #flatVariableProgram} with the index written in exactly {@code chunks} chunks, the high
+   * ones zero: upstream's {@code dWord64} decodes at most ten (the tenth carrying only bit 63), so
+   * eleven is a script {@code deserialiseScript} refuses whatever the value.
+   */
+  static byte[] flatVariableProgramPadded(BigInteger index, int chunks) {
+    FlatBits w = new FlatBits();
+    w.natural(BigInteger.ONE);
+    w.natural(BigInteger.ZERO);
+    w.natural(BigInteger.ZERO);
+    w.bits(2, 4); // LAMBDA
+    w.bits(0, 4); // VAR
+    w.paddedNatural(index, chunks);
+    return w.finish();
   }
 
   /**

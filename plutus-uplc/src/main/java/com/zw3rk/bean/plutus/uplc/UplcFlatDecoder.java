@@ -416,17 +416,44 @@ public final class UplcFlatDecoder {
     }
 
     /**
-     * Read a natural that must fit an unsigned 64-bit field. Upstream's Constr tag is a {@code
-     * Word64}, so the signed-long bound {@link #readNaturalLong()} applies would reject a legal tag
-     * in [2^63, 2^64) — bean rejecting a script the reference evaluates is as much a divergence as
-     * accepting one.
+     * Read an unsigned 64-bit field exactly as upstream's {@code dWord64} does ({@code
+     * PlutusCore/Flat/Decoder/Strict.hs:165-183}: nine {@code wordStep}s, then {@code lastStep 63},
+     * {@code :228-239}). A de Bruijn index ({@code Index = Word64}, {@code
+     * DeBruijn/Internal.hs:102}) and a Constr tag ({@code Constr !ann !Word64}) are both read this
+     * way. The rule is NOT "any chunk sequence whose value fits 64 bits": the tenth chunk must be
+     * the last ({@code "Unexpected extra byte"} otherwise, so an eleventh, zero-padded chunk is a
+     * decode failure) and its payload may carry only bit 63 ({@code countLeadingZeros w < 63}
+     * fails, so a tenth payload above 1 is a decode failure, while a zero tenth payload, i.e. a
+     * ten-chunk zero-padded encoding of a small value, decodes). The former {@code bitLength() <=
+     * 64} check accepted a zero-padded 11+-chunk encoding upstream refuses in {@code
+     * deserialiseScript}: a phase-1 (NDC-2 script well-formedness) false accept at admission. A tag
+     * in [2^63, 2^64) stays legal — bean rejecting a script the reference evaluates is as much a
+     * divergence as accepting one — and the signed-long bound of {@link #readNaturalLong()}
+     * therefore does not apply here.
      */
     BigInteger readNaturalWord64() {
-      BigInteger n = readNatural();
-      if (n.bitLength() > 64) {
-        throw new IllegalArgumentException("flat: natural too large for an unsigned 64-bit field");
+      long low = 0; // bits 0..62: the first nine chunks
+      for (int i = 0; i < 9; i++) {
+        boolean more = readBit() == 1;
+        long chunk = readBits(7);
+        low |= chunk << (7 * i);
+        if (!more) {
+          return BigInteger.valueOf(low); // < 2^63, never negative
+        }
       }
-      return n;
+      // lastStep 63: the tenth chunk must end the field and may hold only bit 63.
+      boolean more = readBit() == 1;
+      int chunk = readBits(7);
+      if (more) {
+        throw new IllegalArgumentException(
+            "flat: unexpected extra byte in an unsigned 64-bit field (more than ten chunks)");
+      }
+      if (chunk > 1) {
+        throw new IllegalArgumentException(
+            "flat: unsigned 64-bit field overflows: tenth chunk payload " + chunk);
+      }
+      BigInteger value = BigInteger.valueOf(low);
+      return chunk == 1 ? value.setBit(63) : value;
     }
 
     long readNaturalLong() {
