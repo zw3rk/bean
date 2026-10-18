@@ -281,6 +281,12 @@ public final class MonitoredRuleSoakMain {
       // SOAK-WIRE: the live VRF-key-hash ownership source (StatefulValidationWiring wires the same
       // method). Without it POOL_VRF_DUPLICATE is inert and reports judged == 0, a vacuous pass.
       validator.setPoolVrfKeyHashSource(ledger::poolVrfKeyHashOwner);
+      // SOAK-WIRE (FS-J2): the ticked ledger StatefulValidationWiring wires. Without it
+      // BlockValidator.legInStateEpoch is false for every leg, so setEnactedGovView(null) and
+      // setHardForkBase(beforeBoundary()) reach the validator: GOV_PREV_ACTION's roots half and
+      // GOV_GUARDRAILS judge nothing (judged == 0, a vacuous pass even in a window full of
+      // proposals), and the first block of an epoch is judged before the boundary transition.
+      validator.setTickedLedger(ledger);
       // SOAK-WIRE (NDC-4 committee): the committee view the node composes from the governance
       // tracker's hot keys and the RATIFY monitor's enacted committee, so COMMITTEE_CERTS and
       // COMMITTEE_VOTERS judge here as they do on the node. Null (no seed) leaves them silent.
