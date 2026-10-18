@@ -35,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.ScriptPurposePlan;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.BlockValidator;
 import com.zw3rk.bean.node.NativeCrypto;
@@ -277,6 +278,9 @@ public final class MonitoredRuleSoakMain {
       // rules read no state, report judged == 0 and a vacuous pass. Wiring it also lets the
       // earlier cert-state rules judge, as they do on the node.
       validator.setValidationCertStateSource(ledger::certStateForValidation);
+      // SOAK-WIRE: the live VRF-key-hash ownership source (StatefulValidationWiring wires the same
+      // method). Without it POOL_VRF_DUPLICATE is inert and reports judged == 0, a vacuous pass.
+      validator.setPoolVrfKeyHashSource(ledger::poolVrfKeyHashOwner);
       // SOAK-WIRE (NDC-4 committee): the committee view the node composes from the governance
       // tracker's hot keys and the RATIFY monitor's enacted committee, so COMMITTEE_CERTS and
       // COMMITTEE_VOTERS judge here as they do on the node. Null (no seed) leaves them silent.
@@ -431,6 +435,10 @@ public final class MonitoredRuleSoakMain {
           cursor.started = true;
           cursor.firstSlot = view.header().slot();
         }
+        // D-BSIZE: the per-block body-size judge runs at the follow's fetch boundary
+        // (NodeFollower.validateFetchedBlock), not inside adoptDecodedBlock, so the soak calls it
+        // here; without it BLOCK_BODY_SIZE reports judged == 0, a vacuous pass.
+        validator.judgeBlockBodySize(view, new Point(view.header().slot(), hash));
         ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
         NodeFollower.adoptDecodedBlock(
             chainDb,
