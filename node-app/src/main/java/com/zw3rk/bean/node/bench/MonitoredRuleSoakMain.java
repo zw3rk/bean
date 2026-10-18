@@ -268,6 +268,10 @@ public final class MonitoredRuleSoakMain {
       // rules read no state, report judged == 0 and a vacuous pass. Wiring it also lets the
       // earlier cert-state rules judge, as they do on the node.
       validator.setValidationCertStateSource(ledger::certStateForValidation);
+      // SOAK-WIRE (NDC-4 committee): the committee view the node composes from the governance
+      // tracker's hot keys and the RATIFY monitor's enacted committee, so COMMITTEE_CERTS and
+      // COMMITTEE_VOTERS judge here as they do on the node. Null (no seed) leaves them silent.
+      validator.setCommitteeSource(governed.committeeSource());
       validator.setDRepDelegations(
           staker -> governance.delegationState().delegationOf(staker).isPresent());
       validator.setGovStateSource(governance::govState);

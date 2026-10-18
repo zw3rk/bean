@@ -47,8 +47,23 @@ import java.util.Optional;
  */
 public final class ReplayGovernance {
 
-  /** The governance tracker, the monitor, and the composed follow sink. */
-  public record Wiring(GovernanceTracker governance, RatifyMonitor monitor, BlockSink sink) {}
+  /**
+   * The governance tracker, the monitor, and the composed follow sink. {@code committeeSource} is
+   * the committee view the node's block validator judges the COMMITTEE_CERTS / COMMITTEE_VOTERS
+   * rules against (NDC-4 committee, {@link CommitteeStateSource}), or null when the snapshot keeps
+   * no committee seed (those rules then judge and count nothing).
+   */
+  public record Wiring(
+      GovernanceTracker governance,
+      RatifyMonitor monitor,
+      BlockSink sink,
+      java.util.function.Supplier<com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState>
+          committeeSource) {
+    /** A wiring without a committee view. */
+    public Wiring(GovernanceTracker governance, RatifyMonitor monitor, BlockSink sink) {
+      this(governance, monitor, sink, null);
+    }
+  }
 
   private ReplayGovernance() {}
 
@@ -145,6 +160,11 @@ public final class ReplayGovernance {
             null,
             null,
             collateralFees);
-    return new Wiring(governance, monitor, sink);
+    // NDC-4 committee (SOAK-WIRE): the composition the node uses in LedgerStage, so a soak's block
+    // validator judges and counts the committee rules instead of reporting judged == 0.
+    CommitteeStateSource committee =
+        CommitteeStateSource.of(
+            governance, wiring.ratifySeed() == null ? null : wiring.ratifySeed().committee());
+    return new Wiring(governance, monitor, sink, committee.supplier());
   }
 }
