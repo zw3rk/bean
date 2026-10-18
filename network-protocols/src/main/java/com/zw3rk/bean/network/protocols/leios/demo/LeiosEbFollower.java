@@ -2253,10 +2253,11 @@ public final class LeiosEbFollower {
             instanceof DemoLeiosFetch.BlockTxs reply)) {
           return verified; // the peer broke the protocol shape — bail out, never wedge
         }
-        if (wire == WireGeneration.W42) {
-          // The reply no longer echoes the request. Bean sends one request and waits, so this
-          // batch is the head of the outstanding-request FIFO (upstream pipelines; the match is
-          // still against that head). A count other than the requested bit count applies nothing.
+        if (wire == WireGeneration.W42 && reply.shape() == DemoLeiosFetch.BlockTxsShape.TAG_PIN) {
+          // Tag pin (840e789b): the reply does not echo the request. Bean sends one request
+          // and waits, so this batch is the head of the outstanding-request FIFO. A count
+          // other than the requested bit count applies nothing.
+          LeiosFetchReplyShapes.observe(fetch.mux().peerLabel(), reply.shape());
           int accepted =
               checkBody(point, () -> acceptW42Closure(batch, reply.txs(), eb.references(), bodies));
           if (accepted < 0) {
@@ -2269,6 +2270,27 @@ public final class LeiosEbFollower {
                     + " txs; the head outstanding request asked for "
                     + batch.size()
                     + ". Not applied");
+            return verified;
+          }
+          verified += accepted;
+          missing -= accepted;
+        } else if (wire == WireGeneration.W42) {
+          // Published binary (be822b1f :322-328). The echoed point and bitmaps are checked
+          // against this outstanding request (be822b1f's client discarded them; bean does not).
+          LeiosFetchReplyShapes.observe(
+              fetch.mux().peerLabel(), DemoLeiosFetch.BlockTxsShape.PUBLISHED);
+          java.util.List<DemoLeiosFetch.ChunkBitmap> sent = DemoLeiosFetch.selectIndices(batch);
+          int accepted =
+              checkBody(
+                  point, () -> acceptPublishedClosure(point, sent, reply, eb.references(), bodies));
+          if (accepted < 0) {
+            LOG.log(
+                System.Logger.Level.WARNING,
+                "🌿 LeiosFetch: published MsgLeiosBlockTxs for "
+                    + point
+                    + " echoed "
+                    + reply.point()
+                    + " and bitmaps that are not the outstanding request. Not applied");
             return verified;
           }
           verified += accepted;
@@ -2328,6 +2350,43 @@ public final class LeiosEbFollower {
     for (int k = 0; k < requested.size(); k++) {
       int idx = requested.get(k);
       byte[] tx = txs.get(k);
+      if (idx >= 0
+          && idx < n
+          && bodies[idx] == null
+          && Arrays.equals(Blake2b.hash256(tx), refs.get(idx).txHash())) {
+        bodies[idx] = tx;
+        accepted++;
+      }
+    }
+    return accepted;
+  }
+
+  /**
+   * Apply a published-binary {@code MsgLeiosBlockTxs} only when its echoed point and bitmaps are
+   * the outstanding request. A mismatch returns {@code -1} and writes nothing. When they match,
+   * each body is accepted only when its Blake2b-256 equals that reference's hash, as on W41. The
+   * codec has already required the tx count to equal the bitmap popcount ({@code be822b1f} {@code
+   * LeiosDemoOnlyTestFetch.hs:378-385}).
+   */
+  static int acceptPublishedClosure(
+      DemoPoint requestedPoint,
+      java.util.List<DemoLeiosFetch.ChunkBitmap> requestedBitmaps,
+      DemoLeiosFetch.BlockTxs reply,
+      java.util.List<DemoLeiosFetch.TxRef> refs,
+      byte[][] bodies) {
+    if (reply.shape() != DemoLeiosFetch.BlockTxsShape.PUBLISHED
+        || requestedPoint == null
+        || !requestedPoint.equals(reply.point())
+        || !requestedBitmaps.equals(reply.bitmaps())) {
+      return -1;
+    }
+    java.util.List<Integer> replyIndices = DemoLeiosFetch.selectedIndices(reply.bitmaps());
+    int accepted = 0;
+    int n = bodies.length;
+    int pairs = Math.min(replyIndices.size(), reply.txs().size());
+    for (int k = 0; k < pairs; k++) {
+      int idx = replyIndices.get(k);
+      byte[] tx = reply.txs().get(k);
       if (idx >= 0
           && idx < n
           && bodies[idx] == null

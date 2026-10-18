@@ -30,8 +30,9 @@ import org.junit.jupiter.api.Test;
 
 /**
  * W42-1: {@link WireGeneration#W42} keeps the rc-2026w41 limits and tag numbers. {@code
- * MsgLeiosBlockTxs} is the W42-2 shape and is not in the shared list. A W36 golden is re-checked
- * here so a shared {@code case W41, W42} cannot move the W36 bytes.
+ * MsgLeiosBlockTxs} is not in the shared list: the tag pin differs from W41, and the published
+ * shape is covered by {@code DemoLeiosFetchW42BlockTxsTest}. A W36 golden is re-checked here so a
+ * shared {@code case W41, W42} cannot move the W36 bytes.
  */
 final class WireGenerationW42SharesW41Test {
 

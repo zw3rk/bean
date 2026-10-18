@@ -31,24 +31,71 @@ import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * W42-2: {@code MsgLeiosBlockTxs} is {@code [4, [* #6.24(bytes)]]}.
+ * W42 {@code MsgLeiosBlockTxs} is accepted in both consensus shapes.
  *
- * <p>Oracle: ouroboros-consensus {@code 840e789b1cd112e161820a20d30d4546f30e6209}, {@code
- * ouroboros-consensus/src/ouroboros-consensus/LeiosDemoOnlyTestFetch.hs:319-323} (definite {@code
- * [4, list]}) and {@code :364-380} (definite or indefinite, count checked before any tx), and
- * {@code LeiosDemoTypes.hs} {@code encodeLeiosTx} ({@code #6.24(bytes)}). The decoder cases are the
- * port of {@code test/consensus-test/Test/LeiosDemoTypes.hs} {@code
- * prop_decodeBlockTxsChecksCount}. Blueprint {@code 0460c5a6} {@code messages.cddl} names the same
- * shape: {@code msgLeiosBlockTxs = [4, tx_list]}, {@code leios_tx = #6.24(bytes)}.
+ * <p>Tag pin {@code [4, [* #6.24(bytes)]]}. Oracle: ouroboros-consensus {@code
+ * 840e789b1cd112e161820a20d30d4546f30e6209}, {@code LeiosDemoOnlyTestFetch.hs:319-323} (definite
+ * {@code [4, list]}) and {@code :364-380} (definite or indefinite, count checked before any tx),
+ * and {@code LeiosDemoTypes.hs:1220-1222} {@code encodeNestedCborBytes}. Blueprint {@code 0460c5a6}
+ * {@code messages.cddl} names that shape: {@code msgLeiosBlockTxs = [4, tx_list]}, {@code leios_tx
+ * = #6.24(bytes)}.
+ *
+ * <p>Published binary {@code [4, point, bitmaps, [* bytes]]}. Oracle: {@code
+ * be822b1f5650135412dcb0be870642749682ff50}, {@code LeiosDemoOnlyTestFetch.hs:322-328} and the
+ * popcount check at {@code :378-385}, with plain {@code encodeBytes} at {@code
+ * LeiosDemoTypes.hs:1220-1222}. {@code c1d3fb83}'s {@code #6.24} is the length-2 reply, so a tag 24
+ * where that shape expects a byte string is refused.
  */
 final class DemoLeiosFetchW42BlockTxsTest {
 
   private static final HexFormat HEX = HexFormat.of();
 
   private static final int MAX = 17_142;
+
+  /** Slot 9, 32 bytes of {@code 0xAB}. Same point bytes as the W41 golden. */
+  private static final String POINT_HEX = "8209" + "5820" + "ab".repeat(32);
+
+  /**
+   * {@code {_ 0 => 0xC000000000000000 }}: indices 0 and 1. {@code be822b1f} {@code encodeBitmaps}.
+   */
+  private static final String BITMAPS_HEX = "bf" + "00" + "1bc000000000000000" + "ff";
+
+  /**
+   * Published shape, written from {@code be822b1f} {@code LeiosDemoOnlyTestFetch.hs:322-328} and
+   * plain {@code encodeBytes} at {@code LeiosDemoTypes.hs:1220-1222}: {@code [4, point, bitmaps,
+   * [h'0102', h'03']]}.
+   */
+  private static final String PUBLISHED_HEX =
+      "8404" + POINT_HEX + BITMAPS_HEX + "82" + "420102" + "4103";
+
+  /**
+   * Tag pin for the same two bodies, written from {@code 840e789b} {@code
+   * LeiosDemoOnlyTestFetch.hs:319-323} and {@code encodeNestedCborBytes} at {@code
+   * LeiosDemoTypes.hs:1220-1222}: {@code [4, [#6.24(h'0102'), #6.24(h'03')]]}.
+   */
+  private static final String TAG_PIN_HEX = "820482" + "d818420102" + "d8184103";
+
+  private static final DemoPoint POINT = new DemoPoint(9, filled(32, 0xAB));
+
+  private static final List<DemoLeiosFetch.ChunkBitmap> BITMAPS =
+      List.of(new DemoLeiosFetch.ChunkBitmap(0, 0xC000_0000_0000_0000L));
+
+  private static final List<byte[]> TWO_TXS = List.of(new byte[] {1, 2}, new byte[] {3});
+
+  @AfterEach
+  void clearObservedReplyShapes() {
+    LeiosFetchReplyShapes.clearForTesting();
+  }
+
+  private static byte[] filled(int length, int value) {
+    byte[] b = new byte[length];
+    java.util.Arrays.fill(b, (byte) value);
+    return b;
+  }
 
   @Test
   void oneTransactionMatchesTheConsensusEncoder() {
@@ -98,32 +145,144 @@ final class DemoLeiosFetchW42BlockTxsTest {
   }
 
   @Test
-  void aW41ReplyIsRefusedUnderW42AndTheLogNamesThePeer() {
-    DemoLeiosFetch.BlockTxs w41 =
-        new DemoLeiosFetch.BlockTxs(
-            new DemoPoint(9, new byte[32]),
-            List.of(new DemoLeiosFetch.ChunkBitmap(0, 0x8000_0000_0000_0000L)),
-            List.of(new byte[] {1, 2}));
-    byte[] asW41 = w41.encode(WireGeneration.W41);
-    byte[] asW42 = w41.encode(WireGeneration.W42);
-    assertTrue(asW41[0] == (byte) 0x84);
-    assertTrue(asW42[0] == (byte) 0x82);
-    IllegalStateException onW42 =
+  void bothConsensusGoldensRoundTripOnTheW42Wire() {
+    byte[] published = HEX.parseHex(PUBLISHED_HEX);
+    byte[] tagPin = HEX.parseHex(TAG_PIN_HEX);
+    assertEquals(PUBLISHED_HEX, HEX.formatHex(publishedMessage().encode(WireGeneration.W42)));
+    assertEquals(TAG_PIN_HEX, HEX.formatHex(tagPinMessage().encode(WireGeneration.W42)));
+    assertEquals(PUBLISHED_HEX, HEX.formatHex(publishedMessage().encode(WireGeneration.W41)));
+
+    DemoLeiosFetch.BlockTxs fromPublished =
+        (DemoLeiosFetch.BlockTxs) DemoLeiosFetch.decode(published, WireGeneration.W42);
+    assertEquals(DemoLeiosFetch.BlockTxsShape.PUBLISHED, fromPublished.shape());
+    assertEquals(POINT, fromPublished.point());
+    assertEquals(BITMAPS, fromPublished.bitmaps());
+    assertArrayEquals(new byte[] {1, 2}, fromPublished.txs().get(0));
+    assertArrayEquals(new byte[] {3}, fromPublished.txs().get(1));
+    assertEquals(PUBLISHED_HEX, HEX.formatHex(fromPublished.encode(WireGeneration.W42)));
+
+    DemoLeiosFetch.BlockTxs fromTagPin =
+        (DemoLeiosFetch.BlockTxs) DemoLeiosFetch.decode(tagPin, WireGeneration.W42);
+    assertEquals(DemoLeiosFetch.BlockTxsShape.TAG_PIN, fromTagPin.shape());
+    assertNull(fromTagPin.point());
+    assertTrue(fromTagPin.bitmaps().isEmpty());
+    assertArrayEquals(new byte[] {1, 2}, fromTagPin.txs().get(0));
+    assertEquals(TAG_PIN_HEX, HEX.formatHex(fromTagPin.encode(WireGeneration.W42)));
+
+    // The server answers in the peer's shape even when it still holds the request echo.
+    assertEquals(
+        TAG_PIN_HEX,
+        HEX.formatHex(
+            new DemoLeiosFetch.BlockTxs(
+                    POINT, BITMAPS, TWO_TXS, DemoLeiosFetch.BlockTxsShape.TAG_PIN)
+                .encode(WireGeneration.W42)));
+  }
+
+  @Test
+  void theRequestBytesDoNotSayWhichReplyToSend() {
+    DemoLeiosFetch.BlockTxsRequest request = new DemoLeiosFetch.BlockTxsRequest(POINT, BITMAPS);
+    String w41 = HEX.formatHex(request.encode(WireGeneration.W41));
+    assertEquals(w41, HEX.formatHex(request.encode(WireGeneration.W42)));
+    assertTrue(w41.startsWith("8303"), w41);
+  }
+
+  @Test
+  void aPublishedReplyWhoseCountDisagreesWithItsBitmapsIsRefused() {
+    // Two bits set, one plain tx. be822b1f LeiosDemoOnlyTestFetch.hs:378-385.
+    String bad = "8404" + POINT_HEX + BITMAPS_HEX + "81" + "420102";
+    IllegalStateException e =
         assertThrows(
-            IllegalStateException.class, () -> DemoLeiosFetch.decode(asW41, WireGeneration.W42));
-    assertTrue(onW42.getMessage().contains("apparent generation is W41"), onW42.getMessage());
+            IllegalStateException.class,
+            () -> DemoLeiosFetch.decode(HEX.parseHex(bad), WireGeneration.W42));
+    assertTrue(e.getMessage().contains("does not match"), e.getMessage());
+  }
+
+  @Test
+  void cborInCborDoesNotApplyToThePublishedShape() {
+    // c1d3fb83 LeiosDemoTypes.hs:1220-1222 wraps #6.24 on the length-2 reply only.
+    String tagged = "8404" + POINT_HEX + BITMAPS_HEX + "82" + "d818420102" + "4103";
+    IllegalStateException e =
+        assertThrows(
+            IllegalStateException.class,
+            () -> DemoLeiosFetch.decode(HEX.parseHex(tagged), WireGeneration.W42));
+    assertTrue(e.getMessage().contains("byte string"), e.getMessage());
+  }
+
+  @Test
+  void aW41WireStillRefusesTheTagPinAndABadLengthIsAttributed() {
     IllegalStateException onW41 =
         assertThrows(
-            IllegalStateException.class, () -> DemoLeiosFetch.decode(asW42, WireGeneration.W41));
+            IllegalStateException.class,
+            () -> DemoLeiosFetch.decode(HEX.parseHex(TAG_PIN_HEX), WireGeneration.W41));
     assertTrue(onW41.getMessage().contains("apparent generation is W42"), onW41.getMessage());
 
+    IllegalStateException badLength =
+        assertThrows(
+            IllegalStateException.class,
+            () -> DemoLeiosFetch.decode(HEX.parseHex("830400"), WireGeneration.W42));
+    assertTrue(badLength.getMessage().contains("length 3"), badLength.getMessage());
     List<ProtocolViolation> seen = new ArrayList<>();
     Responders.endOnViolation(
-        ProtocolViolationLog.counting(seen::add), "in /203.0.113.5:3001", "leios-fetch", onW42);
+        ProtocolViolationLog.counting(seen::add), "in /203.0.113.5:3001", "leios-fetch", badLength);
     assertEquals(1, seen.size());
     assertEquals("in /203.0.113.5:3001", seen.get(0).peer());
-    assertTrue(seen.get(0).detail().contains("apparent generation is W41"), seen.get(0).detail());
     assertTrue(seen.get(0).detail().contains("leios-fetch"), seen.get(0).detail());
+  }
+
+  @Test
+  void theEchoedPointAndBitmapsMustMatchTheOutstandingRequest() {
+    DemoLeiosFetch.BlockTxs reply =
+        (DemoLeiosFetch.BlockTxs)
+            DemoLeiosFetch.decode(HEX.parseHex(PUBLISHED_HEX), WireGeneration.W42);
+    List<DemoLeiosFetch.TxRef> refs =
+        List.of(
+            new DemoLeiosFetch.TxRef(Blake2b.hash256(TWO_TXS.get(0)), 2),
+            new DemoLeiosFetch.TxRef(Blake2b.hash256(TWO_TXS.get(1)), 1));
+    byte[][] bodies = new byte[2][];
+    assertEquals(2, LeiosEbFollower.acceptPublishedClosure(POINT, BITMAPS, reply, refs, bodies));
+    assertArrayEquals(TWO_TXS.get(0), bodies[0]);
+    assertArrayEquals(TWO_TXS.get(1), bodies[1]);
+
+    byte[][] wrongPoint = new byte[2][];
+    assertEquals(
+        -1,
+        LeiosEbFollower.acceptPublishedClosure(
+            new DemoPoint(10, filled(32, 0xAB)), BITMAPS, reply, refs, wrongPoint));
+    assertNull(wrongPoint[0]);
+
+    byte[][] wrongBits = new byte[2][];
+    assertEquals(
+        -1,
+        LeiosEbFollower.acceptPublishedClosure(
+            POINT,
+            List.of(new DemoLeiosFetch.ChunkBitmap(0, 0x8000_0000_0000_0000L)),
+            reply,
+            refs,
+            wrongBits));
+    assertNull(wrongBits[0]);
+  }
+
+  @Test
+  void anUnseenPeerIsAnsweredWithTheTagPin() {
+    assertEquals(
+        DemoLeiosFetch.BlockTxsShape.TAG_PIN,
+        LeiosFetchReplyShapes.answer("10.0.0.8:3001", "out 10.0.0.8:3001"));
+    LeiosFetchReplyShapes.observe("out 10.0.0.8:3001", DemoLeiosFetch.BlockTxsShape.PUBLISHED);
+    assertEquals(
+        DemoLeiosFetch.BlockTxsShape.PUBLISHED, LeiosFetchReplyShapes.answer("10.0.0.8:3001", "?"));
+    assertEquals(
+        DemoLeiosFetch.BlockTxsShape.TAG_PIN,
+        LeiosFetchReplyShapes.answer("other:3001", "out other:3001"));
+  }
+
+  private static DemoLeiosFetch.BlockTxs publishedMessage() {
+    return new DemoLeiosFetch.BlockTxs(
+        POINT, BITMAPS, TWO_TXS, DemoLeiosFetch.BlockTxsShape.PUBLISHED);
+  }
+
+  private static DemoLeiosFetch.BlockTxs tagPinMessage() {
+    return new DemoLeiosFetch.BlockTxs(
+        null, List.of(), TWO_TXS, DemoLeiosFetch.BlockTxsShape.TAG_PIN);
   }
 
   @Test

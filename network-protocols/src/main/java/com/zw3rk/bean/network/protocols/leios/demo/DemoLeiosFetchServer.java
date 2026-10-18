@@ -119,11 +119,19 @@ public final class DemoLeiosFetchServer {
                       + " — skipping (offered without a retained body); serve stays alive");
             }
           }
-          case DemoLeiosFetch.BlockTxsRequest req ->
-              channel.send(
-                  new DemoLeiosFetch.BlockTxs(
-                          req.point(), req.bitmaps(), store.txs(req.point(), req.bitmaps()))
-                      .encode(wire));
+          case DemoLeiosFetch.BlockTxsRequest req -> {
+            // The request bytes are the same at be822b1f and 840e789b, so they do not say which
+            // reply shape this peer decodes. Answer in the shape it has used itself, or the tag
+            // pin until then (LeiosFetchReplyShapes).
+            DemoLeiosFetch.BlockTxsShape shape =
+                wire == WireGeneration.W42
+                    ? LeiosFetchReplyShapes.answer(peer, channel.mux().peerLabel())
+                    : DemoLeiosFetch.BlockTxsShape.PUBLISHED;
+            channel.send(
+                new DemoLeiosFetch.BlockTxs(
+                        req.point(), req.bitmaps(), store.txs(req.point(), req.bitmaps()), shape)
+                    .encode(wire));
+          }
           case DemoLeiosFetch.Done ignored -> {
             return;
           }

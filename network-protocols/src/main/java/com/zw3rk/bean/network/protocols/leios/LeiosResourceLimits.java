@@ -136,9 +136,11 @@ public final class LeiosResourceLimits {
    *       #W41_MAX_BLOCK_MESSAGE_BYTES} / {@value #W41_MAX_BLOCK_TXS_MESSAGE_BYTES} bytes per
    *       {@code MsgLeiosBlock} / {@code MsgLeiosBlockTxs}.
    *   <li>{@link #W42}: rc-2026w42. Ordered after {@link #W41}, with the same limits and the same
-   *       tag numbers. {@code MsgLeiosBlockTxs} is {@code [4, [* #6.24(bytes)]]}. Every other
-   *       LeiosFetch and LeiosNotify message stays on the W41 table, so {@code atLeast(W41)} still
-   *       selects those rules.
+   *       tag numbers. {@code MsgLeiosBlockTxs} decodes both the tag pin {@code [4, [*
+   *       #6.24(bytes)]]} and the published-binary {@code [4, point, bitmaps, [* bytes]]}. The
+   *       answer shape is per peer ({@code LeiosFetchReplyShapes}), defaulting to the tag pin.
+   *       Every other LeiosFetch and LeiosNotify message stays on the W41 table, so {@code
+   *       atLeast(W41)} still selects those rules.
    * </ul>
    */
   public enum WireGeneration {
