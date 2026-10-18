@@ -57,6 +57,13 @@ public final class DemoLeiosFetchServer {
   private final ProtocolViolationLog violations;
   private final WireGeneration wire;
 
+  /**
+   * Used only when {@code store} is not the node's {@link LeiosRelayStore}. A connection-local
+   * registry cannot see replies learned on another link, so those servers stay on the tag pin until
+   * this connection itself is observed.
+   */
+  private LeiosFetchReplyShapes localShapes;
+
   public DemoLeiosFetchServer(MuxChannel channel, Store store) {
     this(channel, store, "?", ProtocolViolationLog.shared());
   }
@@ -92,6 +99,22 @@ public final class DemoLeiosFetchServer {
   }
 
   /**
+   * The registry this server answers from. The node's {@link LeiosRelayStore} shares one instance
+   * with the follower. Any other store gets a registry that lives only on this server.
+   */
+  LeiosFetchReplyShapes replyShapes() {
+    if (store instanceof LeiosRelayStore relay) {
+      return relay.replyShapes();
+    }
+    LeiosFetchReplyShapes local = localShapes;
+    if (local == null) {
+      local = new LeiosFetchReplyShapes();
+      localShapes = local;
+    }
+    return local;
+  }
+
+  /**
    * Serve requests until the peer sends {@code Done} or {@code running} goes false / the link
    * drops.
    */
@@ -121,11 +144,11 @@ public final class DemoLeiosFetchServer {
           }
           case DemoLeiosFetch.BlockTxsRequest req -> {
             // The request bytes are the same at be822b1f and 840e789b, so they do not say which
-            // reply shape this peer decodes. Answer in the shape it has used itself, or the tag
-            // pin until then (LeiosFetchReplyShapes).
+            // reply shape this peer decodes. Answer in the shape its host has used, or the tag
+            // pin until then. The node's LeiosRelayStore holds that registry.
             DemoLeiosFetch.BlockTxsShape shape =
                 wire == WireGeneration.W42
-                    ? LeiosFetchReplyShapes.answer(peer, channel.mux().peerLabel())
+                    ? replyShapes().answer(peer, channel.mux().peerLabel())
                     : DemoLeiosFetch.BlockTxsShape.PUBLISHED;
             channel.send(
                 new DemoLeiosFetch.BlockTxs(

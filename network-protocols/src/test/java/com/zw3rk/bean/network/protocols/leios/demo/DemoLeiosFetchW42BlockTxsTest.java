@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -31,7 +32,6 @@ import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -85,11 +85,6 @@ final class DemoLeiosFetchW42BlockTxsTest {
       List.of(new DemoLeiosFetch.ChunkBitmap(0, 0xC000_0000_0000_0000L));
 
   private static final List<byte[]> TWO_TXS = List.of(new byte[] {1, 2}, new byte[] {3});
-
-  @AfterEach
-  void clearObservedReplyShapes() {
-    LeiosFetchReplyShapes.clearForTesting();
-  }
 
   private static byte[] filled(int length, int value) {
     byte[] b = new byte[length];
@@ -264,15 +259,68 @@ final class DemoLeiosFetchW42BlockTxsTest {
 
   @Test
   void anUnseenPeerIsAnsweredWithTheTagPin() {
+    LeiosFetchReplyShapes shapes = new LeiosFetchReplyShapes();
+    assertEquals(
+        DemoLeiosFetch.BlockTxsShape.TAG_PIN, shapes.answer("10.0.0.8:3001", "out 10.0.0.8:3001"));
+    shapes.observe("out 10.0.0.8:3001", DemoLeiosFetch.BlockTxsShape.PUBLISHED);
+    assertEquals(DemoLeiosFetch.BlockTxsShape.PUBLISHED, shapes.answer("10.0.0.8:3001", "?"));
+    assertEquals(
+        DemoLeiosFetch.BlockTxsShape.TAG_PIN, shapes.answer("other:3001", "out other:3001"));
+  }
+
+  @Test
+  void aReconnectAndAnInboundFetchShareTheHostLearnedOnTheOutboundDial() {
+    LeiosFetchReplyShapes shapes = new LeiosFetchReplyShapes();
+    shapes.observe("out 10.0.0.8:3001", DemoLeiosFetch.BlockTxsShape.PUBLISHED);
+    for (int port = 40_000; port < 41_000; port++) {
+      shapes.observe("in /10.0.0.8:" + port, DemoLeiosFetch.BlockTxsShape.PUBLISHED);
+      assertEquals(
+          DemoLeiosFetch.BlockTxsShape.PUBLISHED,
+          shapes.answer("inbound:/10.0.0.8:" + port, "in /10.0.0.8:" + port));
+    }
+    assertEquals(1, shapes.observedHosts());
+    assertEquals(1, shapes.loggedHosts());
+    assertEquals("10.0.0.8", LeiosFetchReplyShapes.hostKey("inbound:/10.0.0.8:54321"));
+    assertEquals("2001:db8::1", LeiosFetchReplyShapes.hostKey("in /[2001:db8::1]:41002"));
+    shapes.observe("out [2001:db8::1]:3001", DemoLeiosFetch.BlockTxsShape.PUBLISHED);
+    assertEquals(
+        DemoLeiosFetch.BlockTxsShape.PUBLISHED,
+        shapes.answer("inbound:/[2001:db8::1]:41002", "in /[2001:db8::1]:41002"));
+    assertEquals(2, shapes.observedHosts());
+    // A dialled name is not looked up, so it does not meet the inbound IP.
+    shapes.observe("out relay.example:3001", DemoLeiosFetch.BlockTxsShape.PUBLISHED);
     assertEquals(
         DemoLeiosFetch.BlockTxsShape.TAG_PIN,
-        LeiosFetchReplyShapes.answer("10.0.0.8:3001", "out 10.0.0.8:3001"));
-    LeiosFetchReplyShapes.observe("out 10.0.0.8:3001", DemoLeiosFetch.BlockTxsShape.PUBLISHED);
+        shapes.answer("inbound:/192.0.2.9:9", "in /192.0.2.9:9"));
+  }
+
+  @Test
+  void theRelayStoreOwnsTheRegistryTheFetchServerAnswersFrom() {
+    LeiosRelayStore store = new LeiosRelayStore();
+    LeiosRelayStore other = new LeiosRelayStore();
+    assertSame(store.replyShapes(), store.replyShapes());
+    store.replyShapes().observe("out 10.1.2.3:3001", DemoLeiosFetch.BlockTxsShape.PUBLISHED);
+    DemoLeiosFetchServer server = new DemoLeiosFetchServer(null, store);
+    assertSame(store.replyShapes(), server.replyShapes());
     assertEquals(
-        DemoLeiosFetch.BlockTxsShape.PUBLISHED, LeiosFetchReplyShapes.answer("10.0.0.8:3001", "?"));
+        DemoLeiosFetch.BlockTxsShape.PUBLISHED,
+        server.replyShapes().answer("inbound:/10.1.2.3:55555", "in /10.1.2.3:55555"));
     assertEquals(
         DemoLeiosFetch.BlockTxsShape.TAG_PIN,
-        LeiosFetchReplyShapes.answer("other:3001", "out other:3001"));
+        other.replyShapes().answer("inbound:/10.1.2.3:55555", "in /10.1.2.3:55555"));
+  }
+
+  @Test
+  void loggingManyClientHostsStaysWithinTheCapAndDoesNotForgetAShape() {
+    LeiosFetchReplyShapes shapes = new LeiosFetchReplyShapes(2);
+    shapes.observe("out 10.0.0.1:3001", DemoLeiosFetch.BlockTxsShape.PUBLISHED);
+    shapes.answer("10.0.0.1:3001", "out 10.0.0.1:3001");
+    shapes.answer("10.0.0.2:3001", "out 10.0.0.2:3001");
+    shapes.answer("10.0.0.3:3001", "out 10.0.0.3:3001");
+    assertEquals(2, shapes.loggedHosts());
+    assertEquals(1, shapes.observedHosts());
+    assertEquals(
+        DemoLeiosFetch.BlockTxsShape.PUBLISHED, shapes.answer("inbound:/10.0.0.1:60000", "?"));
   }
 
   private static DemoLeiosFetch.BlockTxs publishedMessage() {

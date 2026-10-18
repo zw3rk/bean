@@ -138,7 +138,7 @@ public final class LeiosResourceLimits {
    *   <li>{@link #W42}: rc-2026w42. Ordered after {@link #W41}, with the same limits and the same
    *       tag numbers. {@code MsgLeiosBlockTxs} decodes both the tag pin {@code [4, [*
    *       #6.24(bytes)]]} and the published-binary {@code [4, point, bitmaps, [* bytes]]}. The
-   *       answer shape is per peer ({@code LeiosFetchReplyShapes}), defaulting to the tag pin.
+   *       answer shape is per remote host, on the node's relay store, defaulting to the tag pin.
    *       Every other LeiosFetch and LeiosNotify message stays on the W41 table, so {@code
    *       atLeast(W41)} still selects those rules.
    * </ul>

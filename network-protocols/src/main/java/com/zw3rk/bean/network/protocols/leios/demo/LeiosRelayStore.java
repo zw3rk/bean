@@ -110,6 +110,11 @@ public final class LeiosRelayStore implements LeiosServable {
     this.maxSubscriberLag = maxSubscriberLag;
   }
 
+  /** The reply-shape registry for peers of this store. The same instance for the store's life. */
+  LeiosFetchReplyShapes replyShapes() {
+    return replyShapes;
+  }
+
   /**
    * The most unconsumed log WEIGHT one subscription may hold before it is dropped. A notification
    * weighs 1, a vote batch one per vote, so a peer feeding 65536-vote batches reaches the bound in
@@ -119,6 +124,14 @@ public final class LeiosRelayStore implements LeiosServable {
   static final long MAX_SUBSCRIBER_LAG = 262_144L;
 
   private final long maxSubscriberLag;
+
+  /**
+   * W42 {@code MsgLeiosBlockTxs} reply shapes for remote hosts this store follows and serves. The
+   * follower writes it; a {@link DemoLeiosFetchServer} built on this store reads it. The map lives
+   * as long as the store, which is the node's Leios relay, and is keyed by remote host so a
+   * reconnect does not add an entry.
+   */
+  private final LeiosFetchReplyShapes replyShapes = new LeiosFetchReplyShapes();
 
   /** Total weight appended so far; a subscription's lag is this minus what it has taken. */
   private final java.util.concurrent.atomic.AtomicLong appendedWeight =

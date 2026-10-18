@@ -80,8 +80,9 @@ import java.util.List;
  * encodeLeiosTx} to {@code #6.24} at the same lines, but that revision already emits the length-2
  * reply, so the tag does not apply to the published shape. The request {@code [3, point, bitmaps]}
  * is the same text at {@code be822b1f} {@code :317-321} and {@code 840e789b} {@code :314-318}, so a
- * request does not say which reply to send. {@link LeiosFetchReplyShapes} records the shape each
- * peer used in its own replies and answers in that shape, defaulting to the tag pin.
+ * request does not say which reply to send. The node's {@link LeiosRelayStore} holds one {@link
+ * LeiosFetchReplyShapes}, keyed by remote host, and answers in the shape that host used in its own
+ * replies, defaulting to the tag pin.
  */
 public sealed interface DemoLeiosFetch {
 

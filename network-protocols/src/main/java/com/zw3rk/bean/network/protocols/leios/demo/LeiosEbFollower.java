@@ -2257,7 +2257,7 @@ public final class LeiosEbFollower {
           // Tag pin (840e789b): the reply does not echo the request. Bean sends one request
           // and waits, so this batch is the head of the outstanding-request FIFO. A count
           // other than the requested bit count applies nothing.
-          LeiosFetchReplyShapes.observe(fetch.mux().peerLabel(), reply.shape());
+          store.replyShapes().observe(fetch.mux().peerLabel(), reply.shape());
           int accepted =
               checkBody(point, () -> acceptW42Closure(batch, reply.txs(), eb.references(), bodies));
           if (accepted < 0) {
@@ -2277,8 +2277,9 @@ public final class LeiosEbFollower {
         } else if (wire == WireGeneration.W42) {
           // Published binary (be822b1f :322-328). The echoed point and bitmaps are checked
           // against this outstanding request (be822b1f's client discarded them; bean does not).
-          LeiosFetchReplyShapes.observe(
-              fetch.mux().peerLabel(), DemoLeiosFetch.BlockTxsShape.PUBLISHED);
+          store
+              .replyShapes()
+              .observe(fetch.mux().peerLabel(), DemoLeiosFetch.BlockTxsShape.PUBLISHED);
           java.util.List<DemoLeiosFetch.ChunkBitmap> sent = DemoLeiosFetch.selectIndices(batch);
           int accepted =
               checkBody(
