@@ -310,6 +310,25 @@ final class GovernanceBoot {
       // NDC-B18 fix4: publish the epoch the monitor has entered (after its adopt and prune) so the
       // committee view of a point in a later epoch is BOUNDARY_PENDING, not the old pair.
       ratifyMonitor.setEnteredEpochSink(seed.committee()::enteredEpoch);
+      // NDC fix5 (L2/R4): a boundary that skipped its tally leaves the committee view of its epoch
+      // stale; the seam answers FALLBACK for those points until a tallied boundary or a sidecar.
+      ratifyMonitor.setBoundarySink(
+          new RatifyMonitor.BoundarySink() {
+            @Override
+            public void skipped(long epoch) {
+              seed.committee().skipped(epoch);
+            }
+
+            @Override
+            public void tallied(long epoch) {
+              seed.committee().tallied(epoch);
+            }
+
+            @Override
+            public void rolledBack(long epoch) {
+              seed.committee().rolledBack(epoch);
+            }
+          });
     }
     {
       // sigma-8a (#31): return the deposits of the actions enacted each boundary

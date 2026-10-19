@@ -283,9 +283,54 @@ public final class RatifyMonitor implements BlockSink {
     this.enteredEpochSink = sink != null ? sink : epoch -> {};
   }
 
-  /** The one writer of {@link #lastMonitoredEpoch}: records it and tells the sink. */
-  private void enterEpoch(long epoch) {
+  /**
+   * NDC fix5 (L2/R4): how the monitor entered an epoch, for the committee seam. A boundary that
+   * skipped its tally (a missing prior pulser, or a tally that threw) did not apply that boundary's
+   * enactments, so the committee, the proposal set and the roots may differ from the chain's from
+   * that epoch on; the seam then answers FALLBACK for those points until a tallied boundary or a
+   * sidecar. Called under this monitor's lock; it must only publish (volatile writes).
+   */
+  interface BoundarySink {
+    /** The boundary into {@code epoch} skipped its tally. Called BEFORE the entered epoch. */
+    void skipped(long epoch);
+
+    /** The boundary into {@code epoch} was tallied (or restored from a sidecar). */
+    void tallied(long epoch);
+
+    /** A rollback lowered the entered epoch to {@code epoch}: the re-crossing re-decides. */
+    void rolledBack(long epoch);
+  }
+
+  private BoundarySink boundarySink = null;
+
+  /** NDC fix5 (L2/R4): install the sink that learns how each epoch was entered; null removes it. */
+  synchronized void setBoundarySink(BoundarySink sink) {
+    this.boundarySink = sink;
+  }
+
+  /** How {@link #enterEpoch(long, Entry)} was reached. */
+  private enum Entry {
+    TALLIED,
+    SKIPPED,
+    ROLLED_BACK
+  }
+
+  /**
+   * The one writer of {@link #lastMonitoredEpoch}: records it and tells the sinks. The order is the
+   * contract of the seam: a skip is announced BEFORE the epoch is published as entered, so no
+   * reader sees the epoch entered without also seeing it stale; a tally or rollback clears the
+   * stale mark before the epoch is published.
+   */
+  private void enterEpoch(long epoch, Entry how) {
     lastMonitoredEpoch = epoch;
+    BoundarySink sink = boundarySink;
+    if (sink != null) {
+      switch (how) {
+        case SKIPPED -> sink.skipped(epoch);
+        case TALLIED -> sink.tallied(epoch);
+        case ROLLED_BACK -> sink.rolledBack(epoch);
+      }
+    }
     enteredEpochSink.accept(epoch);
   }
 
@@ -913,7 +958,7 @@ public final class RatifyMonitor implements BlockSink {
       // known here, and a constitution enacted since the snapshot would make a guess wrong.
       guardrails = null;
       threadRelation(rel, pp);
-      enterEpoch(epoch);
+      enterEpoch(epoch, Entry.TALLIED);
       // The freeze's parameter array is this monitor's enacted chain at that epoch, so its
       // dRepActivity is the one in force at the resume point; the boot seeded the snapshot's.
       dRepActivityOf(pp).ifPresent(activity -> currentDRepActivity = activity);
@@ -2106,7 +2151,7 @@ public final class RatifyMonitor implements BlockSink {
       // not need one — run it anyway so a member dropped from the committee some other way is not
       // carried in the hot-key map until the next boundary that DOES tally.
       runPruneCommitteeHotKeysOnSkip(point);
-      enterEpoch(epoch);
+      enterEpoch(epoch, Entry.SKIPPED);
       return;
     }
     RatifyLoop.Outcome computed;
@@ -2154,10 +2199,10 @@ public final class RatifyMonitor implements BlockSink {
       // WS57 L1: same reasoning as the missing-pulser branch above — the tally threw, so there is
       // no outcome for pruneRatified, but the committee-hot-key prune is independent of it.
       runPruneCommitteeHotKeysOnSkip(point);
-      enterEpoch(epoch);
+      enterEpoch(epoch, Entry.SKIPPED);
       return;
     }
-    enterEpoch(epoch);
+    enterEpoch(epoch, Entry.TALLIED);
     // HE-B1 flip hook (default no-op = monitor-only): when the operator has enabled the
     // soak-verified recurring enactment, apply the candidate pparams to the served state.
     // L-ENACT2: a throw here is a PARTIAL fan-out — some consumers may already hold the candidate —
@@ -2233,7 +2278,7 @@ public final class RatifyMonitor implements BlockSink {
     }
     // Re-arm so a re-crossed boundary is re-monitored.
     if (point != null && epochs.epochOf(point.slot()) < lastMonitoredEpoch) {
-      enterEpoch(epochs.epochOf(point.slot()));
+      enterEpoch(epochs.epochOf(point.slot()), Entry.ROLLED_BACK);
     }
     if (point != null) {
       long epoch = epochs.epochOf(point.slot());

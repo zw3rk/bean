@@ -726,6 +726,16 @@ public final class FullNodeMain {
       this.present = present;
     }
 
+    /**
+     * NDC fix5 (L2/R4): the first epoch whose boundary the RATIFY monitor SKIPPED (a missing prior
+     * pulser, or a tally that threw) and no later tallied boundary, sidecar or rollback has
+     * cleared; {@code Long.MAX_VALUE} when none. From that epoch on the members, the hot keys, the
+     * proposal set and the roots may differ from the chain's, so the committee view of such a point
+     * is not a committee state (see {@code CommitteeStateSource}). Volatile and never read under
+     * the monitor's lock, like {@link #enteredEpoch}; the monitor is its only writer.
+     */
+    private volatile long staleFromEpoch = Long.MAX_VALUE;
+
     /** The seed of {@link #enteredEpoch()}: the last epoch the boot did NOT monitor. */
     LiveCommittee enteredEpochSeed(long bootstrapEpoch) {
       this.enteredEpoch = bootstrapEpoch;
@@ -740,6 +750,30 @@ public final class FullNodeMain {
     /** The newest epoch whose boundary work this committee has seen; see the field. */
     long enteredEpoch() {
       return enteredEpoch;
+    }
+
+    /** The boundary into {@code epoch} skipped its tally; see {@link #staleFromEpoch}. */
+    void skipped(long epoch) {
+      staleFromEpoch = Math.min(staleFromEpoch, epoch);
+    }
+
+    /** A tallied boundary (or a sidecar) at or after the stale epoch re-establishes the view. */
+    void tallied(long epoch) {
+      if (epoch >= staleFromEpoch) {
+        staleFromEpoch = Long.MAX_VALUE;
+      }
+    }
+
+    /** A rollback below the stale epoch: the re-crossing re-decides. */
+    void rolledBack(long epoch) {
+      if (epoch < staleFromEpoch) {
+        staleFromEpoch = Long.MAX_VALUE;
+      }
+    }
+
+    /** The first epoch whose boundary was skipped and not since repaired; see the field. */
+    long staleFromEpoch() {
+      return staleFromEpoch;
     }
 
     /**
@@ -828,6 +862,7 @@ public final class FullNodeMain {
       quorum = committee.quorum();
       present = committee.present();
       history.clear(); // the adoptions of the state this replaces say nothing about the restored one
+      staleFromEpoch = Long.MAX_VALUE; // an exact committee from a sidecar repairs a skipped one
     }
 
     synchronized com.zw3rk.bean.ledger.conway.Ratio quorum() {

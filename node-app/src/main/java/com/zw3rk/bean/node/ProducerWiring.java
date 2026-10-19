@@ -993,12 +993,12 @@ final class ProducerWiring {
                           + " bodies until live UTxO + pparams validation is armed"));
         }
         capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, false, held, 0, 0, 0, held > 0);
+        submitForgeBodyTelemetry(sink, slot, false, held, 0, 0, 0, held > 0, mempool);
         return List.of();
       }
       if (heldSnapshot.isEmpty()) {
         capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, true, 0, 0, 0, 0, false);
+        submitForgeBodyTelemetry(sink, slot, true, 0, 0, 0, 0, false, mempool);
         return List.of();
       }
       // H-10: an EB reservation is non-destructive, so its transactions remain in the mempool
@@ -1045,7 +1045,7 @@ final class ProducerWiring {
       forgeSnapshot = withholdDescendantsOfWithheld(heldSnapshot, forgeSnapshot, slot, sink);
       if (forgeSnapshot.isEmpty()) {
         capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
+        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, mempool);
         return List.of();
       }
       // FORGE-REFSCRIPT-BUDGET: the body may resolve at most maxRefScriptSizePerBlock bytes of
@@ -1057,7 +1057,7 @@ final class ProducerWiring {
       Mempool.ForgeValidationState parentState = mempool.forgeValidationState(slot);
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
         capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
+        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, mempool);
         return List.of();
       }
       // WS76 F5: the first block of an epoch whose rules differ from the ones the held set was
@@ -1075,7 +1075,7 @@ final class ProducerWiring {
             mempool.forgeSnapshotUnder(slot, ticked.params(), ticked.major());
         if (rejudged == null) {
           capturedEbOverflow.set(List.of());
-          submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
+          submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, mempool);
           return List.of(); // no ticked view to judge against: sign no transaction
         }
         forgeSnapshot = retainRejudged(forgeSnapshot, rejudged, slot, ticked.major(), sink);
@@ -1090,7 +1090,7 @@ final class ProducerWiring {
       // under the previous epoch; packing it would sign a stale body (WS23).
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
         capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
+        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, mempool);
         return List.of();
       }
       BlockPacker.Packed<Mempool.Tx> packed =
@@ -1119,7 +1119,7 @@ final class ProducerWiring {
       // inside either one has already moved the epoch; do not sign that body or its overflow.
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
         capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
+        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, mempool);
         return List.of();
       }
       capturedEbOverflow.set(overflow);
@@ -1131,7 +1131,8 @@ final class ProducerWiring {
           packed.rawTxs().size(),
           packed.bodySize(),
           overflow.size(),
-          false);
+          false,
+          mempool);
       int dropped = packed.droppedForSize() + packed.droppedForExUnits();
       if (dropped > 0) {
         sink.submit(
@@ -1161,19 +1162,24 @@ final class ProducerWiring {
       int packed,
       long bodyBytes,
       int ebOverflow,
-      boolean relaxedWithTxs) {
+      boolean relaxedWithTxs,
+      Mempool mempool) {
     sink.submit(
         () ->
             LOG.log(
                 System.Logger.Level.INFO,
                 String.format(
-                    "🌿 forge tick slot=%d armed=%b mempool=%d packed=%d body=%dB ebOverflow=%d%s",
+                    "🌿 forge tick slot=%d armed=%b mempool=%d packed=%d body=%dB ebOverflow=%d"
+                        + " govWithheld=%d%s",
                     slot,
                     armed,
                     held,
                     packed,
                     bodyBytes,
                     ebOverflow,
+                    // NDC fix5 (R5): governance transactions the forge left out for the epoch
+                    // boundary (NDC-B20/B21), a monotonic total; read the rate between two ticks.
+                    mempool == null ? 0L : mempool.registrationRefusals().boundaryWithheld(),
                     relaxedWithTxs
                         ? " — RELAXED-WITH-TXS: forging EMPTY despite held txs (arming missed)"
                         : "")));

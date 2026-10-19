@@ -134,6 +134,9 @@ public record ConstitutionalCommitteeState(
   public ConstitutionalCommitteeState {
     authorizations = Map.copyOf(authorizations);
     members = Map.copyOf(members);
+    // NDC fix5 (R9): a null posture would be read as "not withheld" (it equals no constant) and
+    // as "not known", i.e. silently treated as an unwired view; refuse it where it is made.
+    posture = java.util.Objects.requireNonNull(posture, "posture");
   }
 
   /** A known committee state. */

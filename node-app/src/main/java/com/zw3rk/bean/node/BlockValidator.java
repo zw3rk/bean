@@ -1348,7 +1348,30 @@ public final class BlockValidator {
       }
       return ConstitutionalCommitteeState.UNKNOWN;
     }
-    return at.get();
+    ConstitutionalCommitteeState view = at.get();
+    if (view.posture() == ConstitutionalCommitteeState.Posture.BOUNDARY_PENDING) {
+      // NDC fix5 (R9): count-only. The leg still abstains through !known() (never a false verdict
+      // on a block); the count says how often a leg was built on an epoch the monitor had not
+      // entered, which would otherwise be invisible next to the mempool-side pending count.
+      long pending = committeePending.incrementAndGet();
+      if (pending == 1) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            "committee view for slot "
+                + point.slot()
+                + " is BOUNDARY_PENDING on the block path (the RATIFY monitor has not entered its"
+                + " epoch): the committee rules abstain for the legs built on it; counted");
+      }
+    }
+    return view;
+  }
+
+  /** {@link #committeeAt} answers that were {@code BOUNDARY_PENDING} (NDC fix5 R9). */
+  private final AtomicLong committeePending = new AtomicLong();
+
+  /** How many {@link #committeeAt} answers were {@code BOUNDARY_PENDING} (count-only). */
+  long committeePending() {
+    return committeePending.get();
   }
 
   /** Log one {@link #committeeAt} miss in this many (the first is always logged). */

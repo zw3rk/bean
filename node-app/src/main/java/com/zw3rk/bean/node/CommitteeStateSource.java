@@ -72,9 +72,24 @@ final class CommitteeStateSource {
   private final java.util.concurrent.atomic.AtomicLong fallbacks =
       new java.util.concurrent.atomic.AtomicLong();
 
-  /** Snapshots whose committee was {@code BOUNDARY_PENDING} (NDC-B18 fix4): once per boundary. */
+  /**
+   * Snapshots whose committee was {@code BOUNDARY_PENDING} (NDC-B18 fix4): one per pending
+   * snapshot, so a boundary counts as many as there are snapshots taken while it is pending; the
+   * first is logged at INFO and a pending view that persists into a second block of the same epoch
+   * at WARNING (NDC fix5 R5).
+   */
   private final java.util.concurrent.atomic.AtomicLong pendings =
       new java.util.concurrent.atomic.AtomicLong();
+
+  /**
+   * Point views of an epoch the RATIFY monitor SKIPPED (NDC fix5 L2): counted whether or not the
+   * {@code FALLBACK} mapping is on.
+   */
+  private final java.util.concurrent.atomic.AtomicLong skipFallbacks;
+
+  /** The last skipped epoch the WARNING was logged for: one line per skipped epoch. */
+  private final java.util.concurrent.atomic.AtomicLong lastSkipLoggedEpoch =
+      new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
 
   /** The committee at an exact point; empty answer when that point is not retained. Or null. */
   private final Function<LedgerPoint, Optional<ConstitutionalCommitteeState>> atPoint;
@@ -89,9 +104,33 @@ final class CommitteeStateSource {
       Supplier<ConstitutionalCommitteeState> source,
       Function<LedgerPoint, Optional<ConstitutionalCommitteeState>> atPoint,
       LongSupplier enteredEpoch) {
+    this(source, atPoint, enteredEpoch, new java.util.concurrent.atomic.AtomicLong(), null);
+  }
+
+  /** The slot-to-epoch map of the pending test, or null; for the persistent-pending WARNING. */
+  private final LongUnaryOperator epochOfSlot;
+
+  private CommitteeStateSource(
+      Supplier<ConstitutionalCommitteeState> source,
+      Function<LedgerPoint, Optional<ConstitutionalCommitteeState>> atPoint,
+      LongSupplier enteredEpoch,
+      java.util.concurrent.atomic.AtomicLong skipFallbacks,
+      LongUnaryOperator epochOfSlot) {
     this.source = source;
     this.atPoint = atPoint;
     this.enteredEpoch = enteredEpoch;
+    this.skipFallbacks = skipFallbacks;
+    this.epochOfSlot = epochOfSlot;
+  }
+
+  /**
+   * NDC fix5 (L2/R4): whether a point in an epoch whose boundary the RATIFY monitor skipped is
+   * answered {@code FALLBACK}. Default on ({@code -Dcardano.bean.forge.skipFallback=false} turns it
+   * off): the hazard is a refused block, the cost is the governance transactions of one epoch after
+   * an event that is already a WARNING. The count and the WARNING are on either way.
+   */
+  static boolean skipFallbackDefault() {
+    return Boolean.parseBoolean(System.getProperty("cardano.bean.forge.skipFallback", "true"));
   }
 
   /** A source over an arbitrary supplier (tests, and the boot composition below). */
@@ -123,20 +162,41 @@ final class CommitteeStateSource {
       GovernanceTracker tracker,
       FullNodeMain.LiveCommittee committee,
       LongUnaryOperator epochOfSlot) {
+    return of(tracker, committee, epochOfSlot, skipFallbackDefault());
+  }
+
+  /**
+   * As above, with the skipped-boundary mapping explicit (NDC fix5 L2/R4): with {@code
+   * skipFallback}, a point in an epoch at or after {@link
+   * FullNodeMain.LiveCommittee#staleFromEpoch} is answered {@link
+   * ConstitutionalCommitteeState#FALLBACK}.
+   */
+  static CommitteeStateSource of(
+      GovernanceTracker tracker,
+      FullNodeMain.LiveCommittee committee,
+      LongUnaryOperator epochOfSlot,
+      boolean skipFallback) {
     if (tracker == null || committee == null) {
       return UNWIRED;
     }
-    return new CommitteeStateSource(
-        () ->
-            tracker.committeeMarkersKnown()
-                ? new ConstitutionalCommitteeState(
-                    tracker.committeeHotAuthorizations(), committee.members(), true)
-                : ConstitutionalCommitteeState.UNKNOWN,
-        point ->
-            tracker.committeeMarkersKnown()
-                ? pendingOrKnown(tracker, committee, epochOfSlot, point)
-                : Optional.of(ConstitutionalCommitteeState.UNKNOWN),
-        committee::enteredEpoch);
+    java.util.concurrent.atomic.AtomicLong skipFallbacks =
+        new java.util.concurrent.atomic.AtomicLong();
+    CommitteeStateSource[] self = new CommitteeStateSource[1];
+    self[0] =
+        new CommitteeStateSource(
+            () ->
+                tracker.committeeMarkersKnown()
+                    ? new ConstitutionalCommitteeState(
+                        tracker.committeeHotAuthorizations(), committee.members(), true)
+                    : ConstitutionalCommitteeState.UNKNOWN,
+            point ->
+                tracker.committeeMarkersKnown()
+                    ? pendingOrKnown(self[0], tracker, committee, epochOfSlot, skipFallback, point)
+                    : Optional.of(ConstitutionalCommitteeState.UNKNOWN),
+            committee::enteredEpoch,
+            skipFallbacks,
+            epochOfSlot);
+    return self[0];
   }
 
   /**
@@ -144,14 +204,28 @@ final class CommitteeStateSource {
    * LongUnaryOperator)}.
    */
   private static Optional<ConstitutionalCommitteeState> pendingOrKnown(
+      CommitteeStateSource self,
       GovernanceTracker tracker,
       FullNodeMain.LiveCommittee committee,
       LongUnaryOperator epochOfSlot,
+      boolean skipFallback,
       LedgerPoint point) {
     if (epochOfSlot != null
         && point != null
         && epochOfSlot.applyAsLong(point.slot()) > committee.enteredEpoch()) {
       return Optional.of(ConstitutionalCommitteeState.BOUNDARY_PENDING);
+    }
+    if (epochOfSlot != null && point != null) {
+      long pointEpoch = epochOfSlot.applyAsLong(point.slot());
+      long stale = committee.staleFromEpoch();
+      if (pointEpoch >= stale) {
+        // NDC fix5 (L2/R4): the monitor skipped the boundary into `stale`, so the members, the
+        // hot keys, the proposal set and the roots from there on may differ from the chain's.
+        self.noteSkipFallback(stale, pointEpoch, skipFallback);
+        if (skipFallback) {
+          return Optional.of(ConstitutionalCommitteeState.FALLBACK);
+        }
+      }
     }
     return tracker
         .committeeHotAuthorizationsAt(point)
@@ -190,6 +264,33 @@ final class CommitteeStateSource {
   /** How many snapshots carried the pending posture, see {@code BOUNDARY_PENDING}. */
   long pendingCount() {
     return pendings.get();
+  }
+
+  /**
+   * How many point views fell in an epoch whose boundary the monitor skipped (NDC fix5 L2), whether
+   * or not they were answered {@code FALLBACK}.
+   */
+  long skipFallbackCount() {
+    return skipFallbacks.get();
+  }
+
+  /** Counts a view of a skipped epoch; logs once per skipped epoch (WARNING). */
+  private void noteSkipFallback(long staleFromEpoch, long pointEpoch, boolean skipFallback) {
+    skipFallbacks.incrementAndGet();
+    long previous = lastSkipLoggedEpoch.getAndSet(staleFromEpoch);
+    if (previous != staleFromEpoch) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "committee view of epoch "
+              + pointEpoch
+              + " follows a RATIFY boundary the monitor SKIPPED (epoch "
+              + staleFromEpoch
+              + "): the members, hot keys, proposal set and roots may differ from the chain's; "
+              + (skipFallback
+                  ? "the view is FALLBACK and the forge withholds governance transactions"
+                  : "the FALLBACK mapping is off (-Dcardano.bean.forge.skipFallback=false)")
+              + " until a tallied boundary or a sidecar repairs it");
+    }
   }
 
   boolean wired() {
@@ -253,7 +354,7 @@ final class CommitteeStateSource {
           if (committee.isPresent()) {
             if (committee.get().posture()
                 == ConstitutionalCommitteeState.Posture.BOUNDARY_PENDING) {
-              notePending();
+              notePending(before);
             }
             return state.withCommittee(committee.get());
           }
@@ -278,16 +379,82 @@ final class CommitteeStateSource {
     };
   }
 
-  /** Counts a pending snapshot; the first is logged (expected once per epoch boundary). */
-  private void notePending() {
+  /** The pending run being watched: the epoch, the first slot seen and the last slot counted. */
+  private long pendingEpoch = Long.MIN_VALUE;
+
+  private long pendingFirstSlot;
+  private long pendingLastSlot;
+
+  /** Pending snapshots of the watched epoch at a slot after the first (the WARNING case). */
+  private long pendingRepeats;
+
+  /**
+   * Counts a pending snapshot at {@code point}. The first is logged at INFO (a pending view is
+   * expected for the instant between the ledger crossing a boundary and the RATIFY monitor entering
+   * it). A pending snapshot for the SAME epoch at a DIFFERENT slot means a second block of the
+   * epoch was applied while the view is still pending: the monitor is not entering the epoch, and
+   * committee and governance transactions stay withheld at the forge. That is logged at WARNING
+   * (NDC fix5 R5), thinned to the first and then every 64th. Snapshots at one slot are one block
+   * read many times (admission, revalidation, every forge tick) and say nothing.
+   */
+  private void notePending(LedgerPoint point) {
     long n = pendings.incrementAndGet();
     if (n == 1) {
       LOG.log(
           System.Logger.Level.INFO,
           "committee view of the parent point is BOUNDARY_PENDING (the RATIFY monitor has not"
-              + " entered its epoch): committee transactions are not signed until it has; counted,"
-              + " expected once per epoch boundary");
+              + " entered its epoch): committee and governance transactions are not signed until"
+              + " it has; counted, expected for the instant after each epoch boundary");
     }
+    if (point == null || epochOfSlot == null) {
+      return;
+    }
+    long epoch = epochOfSlot.applyAsLong(point.slot());
+    long repeats;
+    long firstSlot;
+    synchronized (this) {
+      if (epoch != pendingEpoch) {
+        pendingEpoch = epoch;
+        pendingFirstSlot = point.slot();
+        pendingLastSlot = point.slot();
+        pendingRepeats = 0;
+        return;
+      }
+      if (point.slot() == pendingLastSlot) {
+        return;
+      }
+      pendingLastSlot = point.slot();
+      repeats = ++pendingRepeats;
+      firstSlot = pendingFirstSlot;
+    }
+    if (repeats == 1 || repeats % 64 == 0) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "committee view still BOUNDARY_PENDING at slot "
+              + point.slot()
+              + " (epoch "
+              + epoch
+              + "), first seen at slot "
+              + firstSlot
+              + ": the RATIFY monitor has not entered "
+              + epoch
+              + "; committee and governance transactions are withheld at the forge (pending"
+              + " repeat #"
+              + repeats
+              + ")");
+    }
+  }
+
+  /**
+   * The committee counters as one status line (NDC fix5 R5), for the 30 s status loop: pending and
+   * fallback snapshots, point views of a skipped epoch, and the block path's pending answers
+   * ({@code blockPathPending}, from {@code BlockValidator#committeePending}). Totals: compute the
+   * marginal rate between two lines.
+   */
+  String statusLine(long blockPathPending) {
+    return String.format(
+        "committee pending=%d fallback=%d skipFallback=%d blockPathPending=%d",
+        pendings.get(), fallbacks.get(), skipFallbacks.get(), blockPathPending);
   }
 
   /** {@code inner} with every snapshot decorated; {@code inner} itself when unwired. */
