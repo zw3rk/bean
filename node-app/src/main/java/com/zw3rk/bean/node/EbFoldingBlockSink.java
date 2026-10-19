@@ -484,7 +484,13 @@ public final class EbFoldingBlockSink implements BlockSink {
    */
   private static final LongSupplier NO_SETTLED_FRONTIER = () -> Long.MIN_VALUE;
 
-  private final BlockSink delegate;
+  /**
+   * The sink this folder folds into. Not final: the collateral recorder is interposed here at
+   * wiring time, because a certified closure is applied to this delegate and a wrapper around the
+   * folder never sees it. Volatile so the follow thread observes that one replacement. Boot does
+   * it before the follow loop starts, and a second call leaves the recorder in place.
+   */
+  private volatile BlockSink delegate;
   private final ClosureResolver ebClosure;
   private final Function<byte[], Optional<Announced>> parentAnnouncementFallback;
   private final long closureWaitMillis;
@@ -778,6 +784,17 @@ public final class EbFoldingBlockSink implements BlockSink {
   /** The sink this decorator folds into (WS94: {@code PreFoldGovernanceSink} finds the tracker). */
   BlockSink delegate() {
     return delegate;
+  }
+
+  /**
+   * Put {@code next} in front of the current delegate. Wiring only, before any block is applied.
+   * The caller keeps this idempotent: a second collateral recorder must not nest.
+   */
+  void interposeDelegate(BlockSink next) {
+    if (next == null) {
+      throw new IllegalArgumentException("delegate");
+    }
+    this.delegate = next;
   }
 
   /**

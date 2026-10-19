@@ -228,11 +228,11 @@ final class NodeBootstrap {
 
   /**
    * As above, recording each block's forfeited collateral into {@code collateralFees} (WS44). The
-   * UTxO slot is wrapped in a {@link CollateralFeeRecorder}, which resolves every phase-2-invalid
-   * transaction's collateral balance against {@code utxo} (the query view the UTxO sink publishes,
-   * i.e. the block's parent) before the block applies, and records it after. The σ tracker further
-   * down the fan-out reads that record for the same block. {@code null} records nothing; a σ
-   * tracker that then meets a forfeited collateral quarantines instead of guessing.
+   * UTxO slot records every phase-2-invalid transaction's collateral balance against {@code utxo}
+   * (the query view the UTxO sink publishes, i.e. the block's parent) before the block applies,
+   * and records it after ({@link #recordingUtxoSlot}). The σ tracker further down the fan-out
+   * reads that record for the same block. {@code null} records nothing; a σ tracker that then
+   * meets a forfeited collateral quarantines instead of guessing.
    *
    * <p>This composite is also the boot replay's sink (serial and parallel, the TRUST replay) and
    * the deep re-anchor's re-derive sink, so they all record through the same wrapper.
@@ -295,8 +295,7 @@ final class NodeBootstrap {
     // driven through the multi-fork ledger. Falls back to `utxo` for the non-SnapshotUtxoLsm paths.
     BlockSink utxoSlot = utxoSink != null ? utxoSink : utxo;
     if (collateralFees != null) {
-      utxoSlot =
-          new CollateralFeeRecorder(utxoSlot, CollateralFeeRecorder.of(utxo), collateralFees);
+      utxoSlot = recordingUtxoSlot(utxoSlot, utxo, collateralFees);
     }
     sinks.add(timers.timed(SyncTimers.Phase.UTXO, utxoSlot));
     if (governance != null) {
@@ -367,6 +366,36 @@ final class NodeBootstrap {
       sinks.add(timers.timed(SyncTimers.Phase.RATIFY, ratifyMonitor));
     }
     return sinks.size() == 1 ? sinks.get(0) : new CompositeBlockSink(sinks);
+  }
+
+  /**
+   * The UTxO slot that records forfeited collateral for the σ fold.
+   *
+   * <p>A certified closure is applied by {@link EbFoldingBlockSink} to its delegate, at the
+   * certifying ranking block. A CertRB body is empty, so a recorder wrapped around the folder
+   * prices nothing and σ quarantines. The recorder therefore sits inside the folder. A raw sink,
+   * the non-Leios and WS44 shape, is still wrapped on the outside. A second call on the same
+   * folder is a no-op, so the live follow and the settled-replay wrap share one recorder and a
+   * plain invalid ranking block is not recorded twice. {@code SnapshotBoot}'s from-genesis
+   * backfill already puts the folder outside a recorder and does not use this helper.
+   */
+  static BlockSink recordingUtxoSlot(
+      BlockSink utxoSink, LiveUtxo utxo, com.zw3rk.bean.storage.CollateralFeeStore store) {
+    if (utxoSink == null || store == null) {
+      return utxoSink;
+    }
+    if (utxoSink instanceof CollateralFeeRecorder) {
+      return utxoSink;
+    }
+    if (utxoSink instanceof EbFoldingBlockSink folder) {
+      if (folder.delegate() instanceof CollateralFeeRecorder) {
+        return folder;
+      }
+      folder.interposeDelegate(
+          new CollateralFeeRecorder(folder.delegate(), CollateralFeeRecorder.of(utxo), store));
+      return folder;
+    }
+    return new CollateralFeeRecorder(utxoSink, CollateralFeeRecorder.of(utxo), store);
   }
 
   /**
