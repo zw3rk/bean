@@ -978,9 +978,14 @@ final class ProducerWiring {
     // epoch is a WARNING. One per pool, like capturedEbOverflow.
     final java.util.concurrent.atomic.AtomicLong lastBoundaryEmpty =
         new java.util.concurrent.atomic.AtomicLong(-1L);
+    // NDC-B22 fail closed: once per supplier, the WARNING that an empty body was signed because a
+    // wired epoch source reported an unknown epoch (the counter keeps counting).
+    final java.util.concurrent.atomic.AtomicBoolean warnedEpochUnknownClosed =
+        new java.util.concurrent.atomic.AtomicBoolean();
     // NDC-B22: once per supplier, the loud signal that the empty-body rule is inert on an armed
-    // mempool because an epoch is unknown. Unreachable on a production producer (the boot refuses
-    // to start without the map, and every boot arm seeds the tracker), so a hit is a wiring bug.
+    // mempool because a source is not wired (no map, or no ledger-epoch source). Unreachable on a
+    // production producer (the boot refuses to start without the map and wires the ledger-epoch
+    // source with the tracker), so a hit is a wiring bug.
     final java.util.concurrent.atomic.AtomicBoolean warnedEpochUnknown =
         new java.util.concurrent.atomic.AtomicBoolean();
     return slot -> {
@@ -1055,6 +1060,7 @@ final class ProducerWiring {
       // overflow split, so it rides neither the RB body nor bean's own announced EB.
       forgeSnapshot = withholdDescendantsOfWithheld(heldSnapshot, forgeSnapshot, slot, sink);
       if (forgeSnapshot.isEmpty()) {
+        lastBoundaryEmpty.set(-1L); // every transaction filtered: not a repeated boundary body
         capturedEbOverflow.set(List.of());
         submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
         return List.of();
@@ -1080,6 +1086,42 @@ final class ProducerWiring {
       // this block crosses the boundary, and the next led slot packs what the post-boundary
       // revalidation keeps (#204 path, Mempool.revalidateIncremental). The EB overflow is emptied
       // too: no EB is announced from E-1 verdicts (header field 11 nil).
+      if (Mempool.ledgerBoundaryAhead(parentState)
+          && Mempool.epochUnknownOnWiredSource(parentState)) {
+        // NDC-B22 fail closed: a source is wired but reports no epoch (the ledger tracker was
+        // never seeded, or the slot-to-epoch map has none for this slot). The rule cannot be
+        // evaluated, so the block carries no transaction and announces no EB, exactly as when the
+        // ledger is behind. Unreachable on a producer that booted through the guarded wiring; a
+        // hit is a wiring bug.
+        capturedEbOverflow.set(List.of());
+        long emptied = mempool.registrationRefusals().noteEpochUnknownEmptyBody();
+        final long forgeEpochNow = parentState.forgeEpoch();
+        final long ledgerEpochNow = parentState.ledgerEpoch();
+        final int heldNow = held;
+        if (warnedEpochUnknownClosed.compareAndSet(false, true)) {
+          sink.submit(
+              () ->
+                  LOG.log(
+                      System.Logger.Level.WARNING,
+                      String.format(
+                          "⚒️  WARNING: slot %d: an epoch is unknown on a wired source (forge epoch"
+                              + " %s, ledger epoch %s): forging an EMPTY body and announcing no EB,"
+                              + " %d held tx(s) stay in the mempool (NDC-B22 fail closed,"
+                              + " epochUnknownEmpty=%d; logged once per supplier, the counter keeps"
+                              + " counting)",
+                          slot,
+                          forgeEpochNow == Mempool.ForgeValidationState.EPOCH_UNKNOWN
+                              ? "UNKNOWN"
+                              : Long.toString(forgeEpochNow),
+                          ledgerEpochNow == Mempool.ForgeValidationState.EPOCH_UNKNOWN
+                              ? "UNKNOWN"
+                              : Long.toString(ledgerEpochNow),
+                          heldNow,
+                          emptied)));
+        }
+        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
+        return List.of();
+      }
       if (Mempool.ledgerBoundaryAhead(parentState)) {
         capturedEbOverflow.set(List.of());
         long emptied = mempool.registrationRefusals().noteBoundaryEmptyBody();

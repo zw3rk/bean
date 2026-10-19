@@ -55,8 +55,12 @@ public final class StatefulValidationWiring {
    * then publish the ledger tracker (treasury pot, σ census) and wire and arm its certificate and
    * reward state. Moved verbatim from {@link FullNodeMain#run}.
    *
-   * <p>Legacy entry point (tests): no slot-to-epoch schedule, no NDC-B22 guard; the node boots
-   * through the eight-argument form below.
+   * <p><b>Tests only; production must use the guarded eight-argument overload below.</b> This
+   * legacy form has no slot-to-epoch schedule and no NDC-B22 guard, so a producer armed through it
+   * would not refuse to start without the map. It is package-private and its only caller is a test
+   * ({@code Regression_adversarial_state_tracker_startup}); {@code LedgerStage} calls the guarded
+   * form, and {@code Regression_b22_legacy_overloads_unreachable_from_production} fails if a
+   * production source calls this one.
    */
   static void armLedgerStateSources(
       boolean producerMode,
@@ -116,11 +120,10 @@ public final class StatefulValidationWiring {
         governanceTracker != null,
         "governance state");
     // NDC-B22: the forge signs an empty body when the forging slot's epoch is ahead of the
-    // ledger's.
-    // That needs the forging slot's epoch. A producer with no slot-to-epoch map would read it as
-    // unknown and sign, into the first block of an epoch, what every stock node refuses after the
-    // boundary tick, silently; refuse to start instead. Never fail open (owner decision
-    // 2026-10-19).
+    // ledger's. That needs the forging slot's epoch. A producer with no slot-to-epoch map would
+    // read it as unknown and sign, into the first block of an epoch, what every stock node
+    // refuses after the boundary tick, silently; refuse to start instead. Never fail open (owner
+    // decision 2026-10-19).
     requireProducerValidationStateSource(
         producerMode,
         mempool.isFullValidationEnabled(),
@@ -138,6 +141,13 @@ public final class StatefulValidationWiring {
    * drain rule checks. A null tracker is reported loudly (withdrawal-bearing txs are then refused
    * at admission). Extracted verbatim from the boot sequence (GOD-2); behaviour-identical. Inputs
    * are distinct types, so the extraction introduces no argument transposition.
+   *
+   * <p><b>Tests only; production must use the guarded {@code armLedgerStateSources} (eight
+   * arguments).</b> This form passes no slot-to-epoch schedule, so the mempool's forge epoch stays
+   * as it was and the NDC-B22 empty-body rule is unevaluable for it. It stays {@code public} only
+   * because an existing test in another package ({@code node.regression}) calls it; no production
+   * source does, and {@code Regression_b22_legacy_overloads_unreachable_from_production} fails if
+   * one does.
    */
   public static void wireLedgerStateIntoMempool(
       LedgerStateTracker ledgerStateTracker, Mempool mempool, BlockValidator blockValidator) {

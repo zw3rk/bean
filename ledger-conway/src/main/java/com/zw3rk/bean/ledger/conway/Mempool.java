@@ -670,6 +670,23 @@ public final class Mempool {
     public long boundaryEmptyBodies() {
       return boundaryEmptyBodies.get();
     }
+
+    private final java.util.concurrent.atomic.AtomicLong epochUnknownEmptyBodies =
+        new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * NDC-B22 fail-closed: count one forge that signed an empty body because an epoch the rule
+     * needs was unknown on a state that wired its source ({@link
+     * ForgeValidationState#EPOCH_UNKNOWN}). Lock-free: the forge calls it. Returns the new total.
+     */
+    public long noteEpochUnknownEmptyBody() {
+      return epochUnknownEmptyBodies.incrementAndGet();
+    }
+
+    /** Forges that signed an empty body because a wired epoch source reported an unknown epoch. */
+    public long epochUnknownEmptyBodies() {
+      return epochUnknownEmptyBodies.get();
+    }
   }
 
   private final RegistrationRefusals registrationRefusals = new RegistrationRefusals();
@@ -733,6 +750,12 @@ public final class Mempool {
    * current treasury, as before X45. {@code ledgerEpoch} is the epoch the ledger state the sources
    * describe has reached ({@code ledgerEpochSource}, NDC-B18 fix4), or {@code -1} when no such
    * source is wired.
+   *
+   * <p>NDC-B22 never fails open: {@link #EPOCH_UNKNOWN} ({@code -2}) in either epoch component
+   * means the source <em>is</em> wired but reports no epoch (the tracker was never seeded; the
+   * slot-to-epoch map returned a negative epoch), which is not the same as {@code -1}, a source
+   * that is not wired at all (tests; a production producer refuses to boot without them). See
+   * {@link ForgeRetention#ledgerBoundaryAhead}.
    */
   public record ForgeValidationState(
       Map<Transaction.Input, UtxoEntry> base,
@@ -750,6 +773,12 @@ public final class Mempool {
       LedgerValidator.HardForkBase hardForkBase,
       long forgeEpoch,
       long ledgerEpoch) {
+
+    /**
+     * An epoch component whose source is wired but reports no epoch (NDC-B22). Distinct from
+     * {@code -1}, "no source wired", so an unseeded ledger tracker cannot read as "not applicable".
+     */
+    public static final long EPOCH_UNKNOWN = -2L;
 
     /**
      * Callers that predate the ledger epoch (NDC-B22): it is then not known ({@code -1}), and the
@@ -2293,7 +2322,21 @@ public final class Mempool {
         // NDC-B22: read LAST, after the sources. The snapshot the forge then takes is at least as
         // new as this epoch, so a crossing between the two reads can only make the empty-body
         // predicate more conservative, never less.
-        ledgerEpochSource == null ? -1L : ledgerEpochSource.getAsLong());
+        ledgerEpochFromSource());
+  }
+
+  /**
+   * NDC-B22: the ledger epoch for the forge state. {@code -1} only when no source is wired; a wired
+   * source that reports a negative epoch (an unseeded tracker) is {@link
+   * ForgeValidationState#EPOCH_UNKNOWN}, which the forge treats as behind (fail closed).
+   */
+  private long ledgerEpochFromSource() {
+    java.util.function.LongSupplier source = ledgerEpochSource; // volatile
+    if (source == null) {
+      return -1L;
+    }
+    long epoch = source.getAsLong();
+    return epoch < 0 ? ForgeValidationState.EPOCH_UNKNOWN : epoch;
   }
 
   /**
@@ -2309,7 +2352,14 @@ public final class Mempool {
   public ForgeValidationState forgeValidationState(long slot) {
     ForgeValidationState state = forgeValidationState();
     java.util.function.LongUnaryOperator epochs = epochOfSlot; // volatile, wired once
-    return state == null || epochs == null ? state : state.inForgeEpoch(epochs.applyAsLong(slot));
+    if (state == null || epochs == null) {
+      return state;
+    }
+    // NDC-B22: a wired map that has no epoch for the slot is EPOCH_UNKNOWN, not "no map" (-1). The
+    // schedule the boot wires (EpochSchedule.epochOf) is non-negative for every non-negative slot,
+    // so this is unreachable on a producer; a test map or a future schedule fails closed.
+    long epoch = epochs.applyAsLong(slot);
+    return state.inForgeEpoch(epoch < 0 ? ForgeValidationState.EPOCH_UNKNOWN : epoch);
   }
 
   /**
@@ -6021,6 +6071,13 @@ public final class Mempool {
    */
   public static boolean ledgerBoundaryAhead(ForgeValidationState parentState) {
     return ForgeRetention.ledgerBoundaryAhead(parentState);
+  }
+
+  /**
+   * @see ForgeRetention#epochUnknownOnWiredSource(ForgeValidationState)
+   */
+  public static boolean epochUnknownOnWiredSource(ForgeValidationState parentState) {
+    return ForgeRetention.epochUnknownOnWiredSource(parentState);
   }
 
   /**
