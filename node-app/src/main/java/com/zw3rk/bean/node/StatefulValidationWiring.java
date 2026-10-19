@@ -59,8 +59,8 @@ public final class StatefulValidationWiring {
    * legacy form has no slot-to-epoch schedule and no NDC-B22 guard, so a producer armed through it
    * would not refuse to start without the map. It is package-private and its only caller is a test
    * ({@code Regression_adversarial_state_tracker_startup}); {@code LedgerStage} calls the guarded
-   * form, and {@code Regression_b22_legacy_overloads_unreachable_from_production} fails if a
-   * production source calls this one.
+   * form, and {@code Regression_b22_wiring_invariants} fails if a production source calls this
+   * one.
    */
   static void armLedgerStateSources(
       boolean producerMode,
@@ -146,8 +146,7 @@ public final class StatefulValidationWiring {
    * arguments).</b> This form passes no slot-to-epoch schedule, so the mempool's forge epoch stays
    * as it was and the NDC-B22 empty-body rule is unevaluable for it. It stays {@code public} only
    * because an existing test in another package ({@code node.regression}) calls it; no production
-   * source does, and {@code Regression_b22_legacy_overloads_unreachable_from_production} fails if
-   * one does.
+   * source does, and {@code Regression_b22_wiring_invariants} fails if one does.
    */
   public static void wireLedgerStateIntoMempool(
       LedgerStateTracker ledgerStateTracker, Mempool mempool, BlockValidator blockValidator) {
