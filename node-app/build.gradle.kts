@@ -522,6 +522,8 @@ tasks.register<JavaExec>("genesisReplay") {
         "cardano.bean.replay.heapProbe",
         "cardano.bean.replay.heapProbeDir",
         "cardano.bean.replay.heapProbeCensus",
+        // Default-off: round-trip every compact carried-UTxO entry against LedgerValidator.entryOf.
+        "cardano.bean.replay.compactVerify",
     ).forEach { p ->
         System.getProperty(p)?.let { systemProperty(p, it) }
     }
