@@ -43,8 +43,11 @@ final class HeapProbe {
   private static final String EVERY = "cardano.bean.replay.heapProbe";
   private static final String DIR = "cardano.bean.replay.heapProbeDir";
 
+  private static final String CENSUS = "cardano.bean.replay.heapProbeCensus";
+
   private final int every;
   private final Path dir;
+  private final boolean census = Boolean.getBoolean(CENSUS);
 
   private HeapProbe(int every, Path dir) {
     this.every = every;
@@ -99,6 +102,12 @@ final class HeapProbe {
           dir.resolve(String.format("probe-chunk-%05d.txt", chunk)),
           sb.toString(),
           StandardCharsets.UTF_8);
+      if (census) {
+        Files.writeString(
+            dir.resolve(String.format("census-chunk-%05d.txt", chunk)),
+            FieldCensus.of(soak),
+            StandardCharsets.UTF_8);
+      }
       System.out.printf(
           "    [heap-probe] chunk %d: liveUtxo=%d carriedUtxo=%d heapUsedAfterGc=%d MiB"
               + " (probe %.1fs)%n",

@@ -521,6 +521,7 @@ tasks.register<JavaExec>("genesisReplay") {
         // Default-off heap measurement (HeapProbe): sample every N chunks into a directory.
         "cardano.bean.replay.heapProbe",
         "cardano.bean.replay.heapProbeDir",
+        "cardano.bean.replay.heapProbeCensus",
     ).forEach { p ->
         System.getProperty(p)?.let { systemProperty(p, it) }
     }
