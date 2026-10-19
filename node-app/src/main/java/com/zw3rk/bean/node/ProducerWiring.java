@@ -490,6 +490,31 @@ final class ProducerWiring {
       long extraBodyBytes,
       RewardAccountView rewardAccounts,
       Mempool.ForgeValidationState parentState) {
+    return packForForgeRecheckedReporting(
+            heldSnapshot, snapshot, limits, extraBodyBytes, rewardAccounts, parentState)
+        .packed();
+  }
+
+  /**
+   * NDC fix5 (L4/R6): {@link #packForForgeRechecked} that also reports what the pre-sign re-check
+   * took out of the packed body.
+   *
+   * @param packed the body to sign
+   * @param droppedByRecheck the ids (top-level and sub-level) of the transactions the packer
+   *     selected and {@link Mempool#retainForgeable} then dropped. They are not in {@code packed},
+   *     and the EB overflow share is "everything the body did not take", so unless the caller
+   *     excludes them (and their descendants) they ride bean's own EB: a certified EB that stock
+   *     voters, judging it against the same post-boundary state, refuse.
+   */
+  record Rechecked(BlockPacker.Packed<Mempool.Tx> packed, java.util.Set<String> droppedByRecheck) {}
+
+  static Rechecked packForForgeRecheckedReporting(
+      List<Mempool.Tx> heldSnapshot,
+      List<Mempool.Tx> snapshot,
+      BlockPacker.Limits limits,
+      long extraBodyBytes,
+      RewardAccountView rewardAccounts,
+      Mempool.ForgeValidationState parentState) {
     Runnable probe = forgePackProbe;
     forgePackProbe = null;
     if (probe != null) {
@@ -500,9 +525,39 @@ final class ProducerWiring {
     List<Mempool.Tx> forgeable =
         Mempool.retainForgeable(heldSnapshot, packed.selected(), rewardAccounts, parentState);
     if (forgeable.size() == packed.selected().size()) {
-      return packed;
+      return new Rechecked(packed, java.util.Set.of());
     }
-    return packMempoolSnapshotForForge(forgeable, limits, extraBodyBytes);
+    java.util.Set<String> kept = new java.util.HashSet<>();
+    for (Mempool.Tx tx : forgeable) {
+      kept.add(HexFormat.of().formatHex(tx.transaction().txId()));
+    }
+    java.util.Set<String> dropped = new java.util.HashSet<>();
+    for (Mempool.Tx tx : packed.selected()) {
+      if (!kept.contains(HexFormat.of().formatHex(tx.transaction().txId()))) {
+        dropped.add(HexFormat.of().formatHex(tx.transaction().txId()));
+        for (TxLevelProjection.TxLevel level : tx.levels()) {
+          dropped.add(HexFormat.of().formatHex(level.txId()));
+        }
+      }
+    }
+    return new Rechecked(packMempoolSnapshotForForge(forgeable, limits, extraBodyBytes), dropped);
+  }
+
+  /**
+   * NDC fix5 (L4/R6): {@code snapshot} without the transactions whose top-level id is in {@code
+   * ids}, order preserved. The same list when {@code ids} is empty.
+   */
+  static List<Mempool.Tx> excluding(List<Mempool.Tx> snapshot, java.util.Set<String> ids) {
+    if (ids.isEmpty()) {
+      return snapshot;
+    }
+    List<Mempool.Tx> kept = new java.util.ArrayList<>(snapshot.size());
+    for (Mempool.Tx tx : snapshot) {
+      if (!ids.contains(HexFormat.of().formatHex(tx.transaction().txId()))) {
+        kept.add(tx);
+      }
+    }
+    return kept;
   }
 
   /**
@@ -606,6 +661,25 @@ final class ProducerWiring {
       for (TxLevelProjection.TxLevel level : tx.levels()) {
         withheld.remove(HexFormat.of().formatHex(level.txId()));
       }
+    }
+    return withholdDescendantsOf(withheld, candidates, slot, sink);
+  }
+
+  /**
+   * The fixpoint of {@link #withholdDescendantsOfWithheld}, from an explicit set of withheld ids
+   * (top-level and sub-level): drop every candidate that spends, references, or pledges as
+   * collateral an output of a withheld id, transitively. NDC fix5 (L4/R6) uses it for the EB
+   * overflow, where the withheld set is what the pre-sign re-check took out of the body and NOT
+   * "held minus candidates" (the body's own transactions are not in the overflow, and the overflow
+   * may spend their outputs). {@code withheld} is consumed.
+   */
+  static List<Mempool.Tx> withholdDescendantsOf(
+      java.util.Set<String> withheld,
+      List<Mempool.Tx> candidates,
+      long slot,
+      ForgeTelemetrySink sink) {
+    if (withheld.isEmpty()) {
+      return candidates;
     }
     List<Mempool.Tx> kept = candidates;
     boolean changed = true;
@@ -1093,15 +1167,24 @@ final class ProducerWiring {
         submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, mempool);
         return List.of();
       }
-      BlockPacker.Packed<Mempool.Tx> packed =
-          packForForgeRechecked(
+      Rechecked rechecked =
+          packForForgeRecheckedReporting(
               heldSnapshot,
               bodyCandidates,
               liveLimits.get(),
               extraBodyBytesForForge(major, leiosCertSource, slot),
               mempool.rewardAccountsView(),
               parentState);
-      List<Mempool.Tx> overflow = ebOverflowShare(forgeSnapshot, packed.selected());
+      BlockPacker.Packed<Mempool.Tx> packed = rechecked.packed();
+      // NDC fix5 (L4/R6): what the pre-sign re-check took out of the body is not "left for size"
+      // and must not ride bean's own EB (stock voters judge the EB against the same state that made
+      // the re-check drop it), nor may anything that spends its outputs.
+      List<Mempool.Tx> overflow =
+          ebOverflowShare(
+              excluding(forgeSnapshot, rechecked.droppedByRecheck()), packed.selected());
+      overflow =
+          withholdDescendantsOf(
+              new java.util.HashSet<>(rechecked.droppedByRecheck()), overflow, slot, sink);
       // DIJKSTRA-REFSCRIPT-CAPS: the EB has its own reference-script cap (key 48). Only the tail
       // that fits rides the EB; the rest waits for a later block or EB.
       if (ebRefScriptCap != null) {

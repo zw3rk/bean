@@ -210,6 +210,7 @@ column records this audit's call, not an unappealable ruling.
 | `cardano.bean.leios.eb.serveUpstream` | `LeiosEbFollower.java` (`SERVE_UPSTREAM_PROPERTY`) | LIVE | (ii) | Leios-only |
 | `cardano.bean.forge.protocol-major` | `ForgeServeMain.java` (`FORGE_PROTOCOL_MAJOR_PROP`) | LIVE | (ii) | **must equal the network's enacted protocol major** (see its own javadoc) — the clearest (ii) in the whole audit. Superseded for the real node by `NodeConfig`'s `--producer-protocol-major` CLI arg; this raw `-D` remains the standalone `forge-serve` dev-tool's own path |
 | `cardano.bean.forge.scheduleBuildThreads` | `LeadershipSchedule.java` (`THREADS_PROP`) | LIVE | (i) | thread-pool sizing, a machine property not a chain property |
+| `cardano.bean.forge.skipFallback` | `CommitteeStateSource.java` (`skipFallbackDefault()`, read once per `CommitteeStateSource.of`) | INSTANCE | (ii) | NDC fix5 (L2): default `true`. A point in an epoch whose RATIFY boundary the monitor skipped is answered `FALLBACK` (the forge withholds the governance set until a tallied boundary or a sidecar repairs it); `false` keeps the view `KNOWN` (the skip is still counted and logged). Added after the 2026-08-30 audit |
 
 ## node-diagnostics
 
