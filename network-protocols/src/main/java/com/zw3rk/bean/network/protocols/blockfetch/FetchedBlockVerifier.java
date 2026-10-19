@@ -16,17 +16,13 @@
  */
 package com.zw3rk.bean.network.protocols.blockfetch;
 
-import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
-import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
 import com.zw3rk.bean.network.protocols.era.Era;
-import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Objects;
-import java.util.Optional;
 
 /**
  * Shared CONS-3 boundary check for a block body fetched after a ChainSync header.
@@ -121,7 +117,6 @@ public final class FetchedBlockVerifier {
     verifyHeaderFields(point, expectedHeader, view.header());
     verifyActualBodySizeCeiling(point, view, maxBlockBodySize);
     verifyBodyHash(point, expectedHeader, view);
-    verifyLeiosEnvelope(point, view);
 
     return new VerifiedBlock(view, BlockView.unwrapFetchedBlock(fetchedBlockBytes));
   }
@@ -130,12 +125,12 @@ public final class FetchedBlockVerifier {
    * D-BSIZE (partial): apply the AR4-02 ceiling to the ACTUAL body length, not only to the declared
    * one.
    *
-   * <p>The ceiling above compares {@code maxBlockBodySize} against {@code
-   * expectedHeader.bodySize()} — a number the block's own author chose. A leader declaring {@code
-   * block_body_size = 1} while shipping a megabyte-sized body passes it, and passes the body-hash
-   * check too, because the hash commits to the body's bytes and not to the declared length. The
-   * receive-side bound was therefore bypassable by under-declaring, which is the half of D-BSIZE
-   * this closes: the bound now also binds the bytes actually delivered.
+   * <p>The ceiling above compares {@code maxBlockBodySize} against {@code expectedHeader.bodySize()}
+   * — a number the block's own author chose. A leader declaring {@code block_body_size = 1} while
+   * shipping a megabyte-sized body passes it, and passes the body-hash check too, because the hash
+   * commits to the body's bytes and not to the declared length. The receive-side bound was
+   * therefore bypassable by under-declaring, which is the half of D-BSIZE this closes: the bound now
+   * also binds the bytes actually delivered.
    *
    * <p><b>Why this bounds the received bytes and not the declared-size equality.</b> The received
    * length is not upstream's comparand: `rb-67555-dijkstra-nonseg-330tx.cbor` declares 66 007, the
@@ -254,58 +249,6 @@ public final class FetchedBlockVerifier {
     }
     if (!Arrays.equals(fetchedHeader.bodyHash(), expectedHeader.bodyHash())) {
       throw new ProtocolException("block-fetch header body hash mismatch at " + point);
-    }
-  }
-
-  /**
-   * The half of upstream {@code blockMatchesHeader} that the body hash does not cover
-   * (ouroboros-consensus {@code 840e789b} {@code Shelley/Ledger/Block.hs:224-236}): the header cert
-   * bit equals the body's certificate, and a body does not carry both a certificate and
-   * transactions. A CertRB's wire body is empty, which is why folding its transactions before the
-   * closure agrees with upstream. A body that carries both is structurally invalid, so the fold
-   * never sees it.
-   *
-   * <p>The fold sink observes the same shape and rejects it only when {@code
-   * cardano.bean.leios.cert.structural.enforce} is set. This gate refuses it on every peer fetch. A
-   * header the active header rules cannot re-read skips the bit comparison; the certificate-XOR
-   * transactions check does not need that re-read.
-   */
-  private static void verifyLeiosEnvelope(Point point, BlockView view) {
-    Optional<DijkstraNonSegregatedBody.LeiosEnvelope> envelope = view.leiosEnvelope();
-    if (envelope.isEmpty()) {
-      return;
-    }
-    DijkstraNonSegregatedBody.LeiosEnvelope facts = envelope.get();
-    if (facts.certificate() && facts.transactions()) {
-      throw new ProtocolException(
-          "block-fetch CertRB carries both a leios certificate and transactions at "
-              + point
-              + " (blockMatchesHeader: a certificate instead of transactions, never both)");
-    }
-    Boolean headerCert = headerContainsLeiosCert(view);
-    if (headerCert != null && headerCert != facts.certificate()) {
-      throw new ProtocolException(
-          "block-fetch leios certificate bit does not match the body at "
-              + point
-              + ": header "
-              + headerCert
-              + ", body "
-              + facts.certificate()
-              + " (blockMatchesHeader)");
-    }
-  }
-
-  /**
-   * The header's {@code leios_certified} bit, or {@code null} when the active header rules cannot
-   * re-read this header. A 10-field header has no bit and answers {@code false}.
-   */
-  private static Boolean headerContainsLeiosCert(BlockView view) {
-    try {
-      return PraosHeaderCodec.read(
-              new CborReader(MemorySegment.ofArray(view.headerCbor())), view.eraIndex())
-          .leiosCertified();
-    } catch (RuntimeException unreadable) {
-      return null;
     }
   }
 
