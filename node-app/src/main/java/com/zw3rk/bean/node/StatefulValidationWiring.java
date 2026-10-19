@@ -54,6 +54,9 @@ public final class StatefulValidationWiring {
    * Boot step: refuse a full-validation producer whose ledger or governance tracker is missing,
    * then publish the ledger tracker (treasury pot, σ census) and wire and arm its certificate and
    * reward state. Moved verbatim from {@link FullNodeMain#run}.
+   *
+   * <p>Legacy entry point (tests): no slot-to-epoch schedule, no NDC-B22 guard; the node boots
+   * through the eight-argument form below.
    */
   static void armLedgerStateSources(
       boolean producerMode,
@@ -87,6 +90,49 @@ public final class StatefulValidationWiring {
   }
 
   /**
+   * {@link #armLedgerStateSources} with the slot-to-epoch schedule the ledger tracker and the
+   * RATIFY monitor already share (NDC-B20): the mempool's forge state then carries the forging
+   * slot's epoch on every boot arm, snapshot and from-genesis alike, which the forge's NDC-B22
+   * empty-body rule compares with the ledger's epoch. A full-validation producer without the
+   * schedule refuses to start (never fail open).
+   */
+  static void armLedgerStateSources(
+      boolean producerMode,
+      Mempool mempool,
+      LedgerStateTracker ledgerStateTracker,
+      GovernanceTracker governanceTracker,
+      BlockValidator blockValidator,
+      AtomicReference<LedgerStateTracker> treasurySource,
+      AtomicReference<LedgerStateTracker> sigmaFoldReport,
+      java.util.function.LongUnaryOperator epochOfSlot) {
+    requireProducerValidationStateSource(
+        producerMode,
+        mempool.isFullValidationEnabled(),
+        ledgerStateTracker != null,
+        "certificate/reward ledger state");
+    requireProducerValidationStateSource(
+        producerMode,
+        mempool.isFullValidationEnabled(),
+        governanceTracker != null,
+        "governance state");
+    // NDC-B22: the forge signs an empty body when the forging slot's epoch is ahead of the
+    // ledger's.
+    // That needs the forging slot's epoch. A producer with no slot-to-epoch map would read it as
+    // unknown and sign, into the first block of an epoch, what every stock node refuses after the
+    // boundary tick, silently; refuse to start instead. Never fail open (owner decision
+    // 2026-10-19).
+    requireProducerValidationStateSource(
+        producerMode,
+        mempool.isFullValidationEnabled(),
+        epochOfSlot != null,
+        "slot-to-epoch schedule (forge epoch: the NDC-B22 empty body at an epoch boundary, X45,"
+            + " pool-retirement bound)");
+    treasurySource.set(ledgerStateTracker); // L-RAT: arm the governance enactor's treasury pot
+    sigmaFoldReport.set(ledgerStateTracker);
+    wireLedgerStateIntoMempool(ledgerStateTracker, mempool, blockValidator, epochOfSlot);
+  }
+
+  /**
    * Wire the live ledger-state tracker into the mempool and (if present) the block validator: the
    * σ-dependent readiness gate and the #204 reward/registration + cert state that the withdrawal
    * drain rule checks. A null tracker is reported loudly (withdrawal-bearing txs are then refused
@@ -95,6 +141,19 @@ public final class StatefulValidationWiring {
    */
   public static void wireLedgerStateIntoMempool(
       LedgerStateTracker ledgerStateTracker, Mempool mempool, BlockValidator blockValidator) {
+    wireLedgerStateIntoMempool(ledgerStateTracker, mempool, blockValidator, null);
+  }
+
+  /**
+   * {@link #wireLedgerStateIntoMempool(LedgerStateTracker, Mempool, BlockValidator)} with the
+   * slot-to-epoch schedule (NDC-B20): {@code epochOfSlot} gives the forge state the forging slot's
+   * epoch. Null {@code epochOfSlot} leaves the mempool's map as it is.
+   */
+  static void wireLedgerStateIntoMempool(
+      LedgerStateTracker ledgerStateTracker,
+      Mempool mempool,
+      BlockValidator blockValidator,
+      java.util.function.LongUnaryOperator epochOfSlot) {
     if (ledgerStateTracker != null) {
       mempool.setSigmaDependentStateReady(ledgerStateTracker::sigmaDependentStateReady);
     }
@@ -114,6 +173,15 @@ public final class StatefulValidationWiring {
       mempool.requireCertState();
       // ISVALID-GAPS item 1: the treasury-value rule. Enforced at admission, monitored on blocks.
       mempool.setTreasury(ledgerStateTracker::treasuryInEpoch);
+      // NDC-B18 fix4 (m1): the epoch the ledger has reached, so the forge's NDC-B22 empty-body rule
+      // keys on the epoch relation itself.
+      mempool.setLedgerEpochSource(ledgerStateTracker::currentEpoch);
+      if (epochOfSlot != null) {
+        // NDC-B20: the forging slot's epoch on every boot arm, in the tracker's own schedule. The
+        // snapshot arms set the same map in buildSnapshotValidators; the from-genesis arm set none,
+        // so its forge read the epoch as unknown and the boundary rule never fired.
+        mempool.setEpochOfSlot(epochOfSlot);
+      }
       // WS11: drepDelegs lives on the ledger. Empty after a pre-v10 restore is unknown, not a
       // reject. The boolean delegation view stays the governance tracker's.
       LedgerValidator.DRepDelegatorIndex delegators =

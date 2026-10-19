@@ -502,7 +502,10 @@ final class LedgerStage {
         governanceTracker,
         blockValidator,
         treasurySource,
-        sigmaFoldReport);
+        sigmaFoldReport,
+        // NDC-B20: the forge epoch map is the schedule the ledger tracker and the monitor share
+        // (GovernanceBoot.govEpochs), on the from-genesis arm too.
+        govEpochs::epochOf);
 
     // #204: the forge's mempool-readiness point is deliberately NOT seeded here. The boot replay
     // below has not run yet, so the chain tip at this instant is exactly the stale-derived-state
