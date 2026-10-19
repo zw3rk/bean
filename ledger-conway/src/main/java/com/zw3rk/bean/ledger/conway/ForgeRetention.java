@@ -81,6 +81,22 @@ final class ForgeRetention {
       List<Tx> packed,
       RewardAccountView accounts,
       Mempool.ForgeValidationState parentState) {
+    if (ledgerBoundaryAhead(parentState)) {
+      // NDC-B22 belt: the production body supplier returns before it packs (ProducerWiring); a
+      // packed list reaching this point with the ledger behind the forging slot's epoch means that
+      // layer was bypassed, so this WARNING is itself a signal.
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "⚒️  signing no packed transaction: the block is in epoch "
+              + parentState.forgeEpoch()
+              + ", which the ledger (epoch "
+              + parentState.ledgerEpoch()
+              + ") has not entered (NDC-B22)");
+      if (parentState.registrationRefusals() != null) {
+        parentState.registrationRefusals().noteBoundaryEmptyBody();
+      }
+      return List.of();
+    }
     Set<Credential> union = new LinkedHashSet<>();
     Mempool.collectWithdrawalCredentials(packed, union);
     for (Tx tx : packed) {
@@ -489,6 +505,23 @@ final class ForgeRetention {
         && forgeEpoch >= 0
         && treasury.treasuryInEpoch(forgeEpoch).isEmpty()
         && treasury.treasuryInEpoch(-1L).isPresent();
+  }
+
+  /**
+   * NDC-B22: the ledger state behind {@code s} has not crossed into the forging slot's epoch, so
+   * every verdict that reads account balances, the pool set, deposits or governance state is the
+   * previous epoch's. Upstream ticks the ledger to the slot before it takes the mempool snapshot
+   * (ouroboros-consensus {@code 0ce94ef21}, {@code NodeKernel.hs:672-701}: {@code applyChainTick},
+   * then {@code getSnapshotFor}); bean's held set and every forge re-check read the parent's state.
+   * False when either epoch is not known (no map, no source): a production producer has both
+   * ({@code StatefulValidationWiring}, and the boot refuses to start without the map); unit
+   * fixtures and the IT producers without them keep packing.
+   */
+  static boolean ledgerBoundaryAhead(Mempool.ForgeValidationState s) {
+    return s != null
+        && s.forgeEpoch() >= 0
+        && s.ledgerEpoch() >= 0
+        && s.ledgerEpoch() < s.forgeEpoch();
   }
 
   /**
