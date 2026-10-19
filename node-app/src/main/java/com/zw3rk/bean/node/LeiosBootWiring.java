@@ -47,6 +47,7 @@ import com.zw3rk.bean.node.leios.LeiosPoolCredentials;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
 import com.zw3rk.bean.node.leios.LeiosVoteClosureCheck;
 import com.zw3rk.bean.storage.EbTxStore;
+import com.zw3rk.bean.storage.LedgerHandle;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
@@ -94,9 +95,23 @@ final class LeiosBootWiring {
             }
 
             @Override
+            public LedgerHandle announcerLedger() {
+              return voteGate.liveBaseForVote();
+            }
+
+            @Override
             public Outcome check(long announceSlot, byte[] ebHash, List<byte[]> closure) {
+              return check(announceSlot, ebHash, closure, null);
+            }
+
+            @Override
+            public Outcome check(
+                long announceSlot,
+                byte[] ebHash,
+                List<byte[]> closure,
+                LedgerHandle announcerLedger) {
               EbFoldingBlockSink.Verdict verdict =
-                  voteGate.validateForVote(announceSlot, ebHash, closure);
+                  voteGate.validateForVote(announceSlot, ebHash, closure, announcerLedger);
               return verdict.decision() == EbFoldingBlockSink.Verdict.Decision.FOLD
                   ? Outcome.VALID_OUTCOME
                   // Carry Gate B's measurement through verbatim — the failing entry's index and

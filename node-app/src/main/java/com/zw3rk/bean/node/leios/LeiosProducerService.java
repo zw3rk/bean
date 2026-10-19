@@ -27,6 +27,7 @@ import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.storage.LedgerHandle;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
@@ -1115,6 +1116,13 @@ public final class LeiosProducerService {
     volatile LeiosVoteClosureCheck.Outcome closureCheckOutcome;
     volatile int closureCheckMajor;
     volatile boolean closureInvalidObserved;
+
+    /**
+     * Selected-fork ledger from the first in-window tick while the tip was this announcing RB. The
+     * handle is immutable, so the post-deadline check revalidates that UTxO. Null until that tick,
+     * and when the check supplies no snapshot.
+     */
+    volatile LedgerHandle voteLedger;
 
     // P1 cast decomposition. A cast that lands late can be late for three unrelated reasons, and
     // the single "now" on the cast line cannot tell them apart: we may have LEARNED of the RB late,
@@ -2901,7 +2909,8 @@ public final class LeiosProducerService {
               long deadline = paramsAt(ctx.announceSlot).voteDeadlineSlot(ctx.announceSlot);
               // MONITOR ONLY, and only once the window has already closed on a vote WE cast: this
               // measures what ENFORCE would have refused, strictly after the vote has left, so it
-              // can never delay or suppress it. ENFORCE runs earlier, inside tryVoteRespin.
+              // can never delay or suppress it. ENFORCE runs earlier, inside tryVoteRespin. Both
+              // validate ctx.voteLedger, captured while the tip was the announcer.
               LeiosVoteClosureCheck check = voteClosureCheck;
               if (check != null
                   && check.mode() == LeiosVoteClosureCheck.Mode.MONITOR
@@ -3341,6 +3350,35 @@ public final class LeiosProducerService {
   }
 
   /**
+   * First non-null announcer ledger wins. Called only after the tip gate and the vote window have
+   * both passed, so the supplier's handle is this announcing RB. A snapshot failure must not
+   * suppress the vote.
+   */
+  private void captureAnnouncerLedger(RbContext ctx) {
+    if (ctx.voteLedger != null) {
+      return;
+    }
+    LeiosVoteClosureCheck check = voteClosureCheck;
+    if (check == null) {
+      return;
+    }
+    LedgerHandle captured;
+    try {
+      captured = check.announcerLedger();
+    } catch (RuntimeException ignored) {
+      return;
+    }
+    if (captured == null) {
+      return;
+    }
+    synchronized (ctx) {
+      if (ctx.voteLedger == null) {
+        ctx.voteLedger = captured;
+      }
+    }
+  }
+
+  /**
    * Cast this bean's committee votes judged against the producer wall-clock slot {@code now} — the
    * respin rule: only when bean's <b>currently selected tip IS an announcing RB</b>, inside the
    * {@code [announce+3, announce+7]} window, with the announced EB's closure held; at most once per
@@ -3368,6 +3406,7 @@ public final class LeiosProducerService {
     if (!paramsAt(ctx.announceSlot).withinVoteWindow(ctx.announceSlot, now)) {
       return; // before the 3-slot wait, or past the +7 deadline (TooLate)
     }
+    captureAnnouncerLedger(ctx);
     ctx.sawTipMatchInWindow = true; // WP5: the tip gate passed at least once in-window
     if (!closureHeld(ctx)) {
       return; // the announced EB's txs are not all here yet (AcquiredEbTxs pending)
@@ -3667,7 +3706,8 @@ public final class LeiosProducerService {
    * once per RB. Under W42 it is reused only while {@link Mempool#enactedProtocolMajor()}'s parity
    * matches the major captured when the check started; a different parity runs the check again.
    * Bean has no per-transaction validation cache, so the re-check is this whole closure check
-   * (upstream re-applies each cached transaction whose {@code pvMajor} parity differs).
+   * (upstream re-applies each cached transaction whose {@code pvMajor} parity differs). A W42
+   * parity re-check uses {@code ctx.voteLedger} again, not the tip at the later major.
    *
    * <p>Returns the outcome; {@code null} means either nothing is wired (the caller should not have
    * called this) or another thread's check is currently in flight — the caller decides again next
@@ -3703,7 +3743,7 @@ public final class LeiosProducerService {
         outcome = LeiosVoteClosureCheck.Outcome.unavailable("closure not held at check time");
       } else {
         try {
-          outcome = check.check(ctx.announceSlot, ctx.ebHash, closure);
+          outcome = check.check(ctx.announceSlot, ctx.ebHash, closure, ctx.voteLedger);
         } catch (RuntimeException e) {
           outcome = LeiosVoteClosureCheck.Outcome.unavailable("closure check threw: " + e);
         }

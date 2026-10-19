@@ -282,7 +282,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
       // re-validating against the state its fold just advanced.
       return EbFoldingBlockSink.Verdict.FOLD;
     }
-    EbFoldingBlockSink.Verdict verdict = computeVerdict(announceSlot, ebHash, closure);
+    EbFoldingBlockSink.Verdict verdict = computeVerdict(announceSlot, ebHash, closure, null);
     if (verdict.decision() == EbFoldingBlockSink.Verdict.Decision.FOLD) {
       // BEAN-AR-20260818-18: memoise by the CERTIFY slot — the slot at which this verdict joins the
       // applied chain. The announce slot is up to MIN_CERTIFICATION_GAP slots EARLIER, so a
@@ -304,8 +304,18 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   }
 
   /**
-   * Vote-time entry point: phase-1-validate a closure the Leios producer is about to vote on,
-   * against the announcing RB's live UTxO base.
+   * The supplier's current handle: the ledger a vote is checked against when the caller has not
+   * pinned one. Production wires the supplier to the selected fork. The producer calls this once
+   * while that fork is still the announcing RB.
+   */
+  public LedgerHandle liveBaseForVote() {
+    return liveBase == null ? null : liveBase.get();
+  }
+
+  /**
+   * Vote-time entry point: phase-1-validate a closure the Leios producer is about to vote on.
+   * {@link #validateForVote(long, byte[], List, LedgerHandle)} carries the announcing RB's ledger.
+   * This overload reads {@code liveBase}.
    *
    * <p><b>Deliberately bypasses {@link #foldMemo} in both directions</b> — it neither reads nor
    * writes it:
@@ -324,7 +334,19 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    */
   public EbFoldingBlockSink.Verdict validateForVote(
       long announceSlot, byte[] ebHash, List<byte[]> closure) {
-    return computeVerdict(announceSlot, ebHash, closure);
+    return validateForVote(announceSlot, ebHash, closure, null);
+  }
+
+  /**
+   * As {@link #validateForVote(long, byte[], List)}, against {@code announcerLedger} when it is
+   * non-null. That handle is the selected fork captured while the tip was the announcing RB. A
+   * null handle reads {@code liveBase}. The post-deadline sweep passes the capture so a ranking
+   * block adopted after the vote cannot tombstone an input the announcer still holds. Still
+   * bypasses {@link #foldMemo}.
+   */
+  public EbFoldingBlockSink.Verdict validateForVote(
+      long announceSlot, byte[] ebHash, List<byte[]> closure, LedgerHandle announcerLedger) {
+    return computeVerdict(announceSlot, ebHash, closure, announcerLedger);
   }
 
   /**
@@ -334,8 +356,11 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * closure. The forked handles are immutable and discarded.
    */
   private EbFoldingBlockSink.Verdict computeVerdict(
-      long announceSlot, byte[] ebHash, List<byte[]> closure) {
-    LedgerHandle base = liveBase == null ? null : liveBase.get();
+      long announceSlot, byte[] ebHash, List<byte[]> closure, LedgerHandle announcerLedger) {
+    // The fold path passes null and reads liveBase, which that caller sampled before the CertRB.
+    // A vote passes the announcer snapshot and must not fall through to the tip.
+    LedgerHandle base =
+        announcerLedger != null ? announcerLedger : (liveBase == null ? null : liveBase.get());
     if (base == null) {
       return ledgerBearing
           ? invalidVerdict("certified ledger-bearing EB has no live UTxO base")
