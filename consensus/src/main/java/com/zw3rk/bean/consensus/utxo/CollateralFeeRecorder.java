@@ -72,8 +72,9 @@ import java.util.Set;
  * still folds ranking-block transactions first and the closure after them. This recorder uses that
  * order, so a collateral input created by an earlier ranking-block transaction or an earlier
  * closure entry resolves from the block. On a CertRB the body is empty and the two orders see the
- * same coins. Below W42 an {@code is_valid = false} closure entry is still refused and is not
- * recorded. The key is the ranking block's point plus the transaction id.
+ * same coins. In MONITOR a non-empty CertRB is folded RB-first, the accepted count-first trade-off.
+ * Below W42 an {@code is_valid = false} closure entry is still refused and is not recorded. The key
+ * is the ranking block's point plus the transaction id.
  *
  * <p>Recording never throws into the UTxO path: a failure is logged and leaves the record absent;
  * WS81: a storage failure also halts the node (NodeFatal), as upstream does for one anywhere. A

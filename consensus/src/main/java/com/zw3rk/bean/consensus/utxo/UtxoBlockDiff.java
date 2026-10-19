@@ -113,7 +113,8 @@ public final class UtxoBlockDiff {
    * CertRB's wire body is empty (ouroboros-consensus {@code 840e789b} {@code Forker.hs:632-633}):
    * the closure is applied to the unticked parent before {@code tickThenApply}. {@code
    * CollateralFeeRecorder} prices collateral in this sink's order (ranking-block transactions, then
-   * closure entries).
+   * closure entries). In MONITOR a non-empty CertRB is folded RB-first, the accepted count-first
+   * trade-off.
    *
    * <p><b>#172-B — best-effort per EB tx.</b> A single EB payload that fails to decode/apply (the
    * magic-164 prototype diffuses synthetic load that hash-verifies but is not a Conway transaction)
