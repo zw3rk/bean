@@ -27,7 +27,6 @@ import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
-import com.zw3rk.bean.storage.LedgerHandle;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
@@ -40,6 +39,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.storage.LedgerHandle;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1120,7 +1120,15 @@ public final class LeiosProducerService {
     /**
      * Selected-fork ledger from the first in-window tick while the tip was this announcing RB. The
      * handle is immutable, so the post-deadline check revalidates that UTxO. Null until that tick,
-     * and when the check supplies no snapshot.
+     * when the check supplies no snapshot, and again once this context is pruned.
+     *
+     * <p>Holding it does not pin store state. {@link LedgerHandle} keeps an immutable overlay chain
+     * and one shared {@code SettledStore} reference ({@code head} / {@code settled}; {@code
+     * settled()} returns that same backing). It has no {@code close} and no refcount. LSM reads are
+     * lock-free and the only lock is the store's single-writer directory lock, so a handle does not
+     * keep a run file open; compaction still drops superseded runs. The overlay diffs stay
+     * reachable only while this field does. {@code byRbHash} is the only long-lived owner; {@link
+     * #sweepMissedWindows} nulls the field when it prunes the context.
      */
     volatile LedgerHandle voteLedger;
 
@@ -2909,8 +2917,10 @@ public final class LeiosProducerService {
               long deadline = paramsAt(ctx.announceSlot).voteDeadlineSlot(ctx.announceSlot);
               // MONITOR ONLY, and only once the window has already closed on a vote WE cast: this
               // measures what ENFORCE would have refused, strictly after the vote has left, so it
-              // can never delay or suppress it. ENFORCE runs earlier, inside tryVoteRespin. Both
-              // validate ctx.voteLedger, captured while the tip was the announcer.
+              // can never delay or suppress it. ENFORCE runs earlier, inside tryVoteRespin. A
+              // captured ctx.voteLedger is the announcer snapshot. No snapshot means the EB was
+              // seen only after the tip moved: closureCheckOnce records NOT JUDGED and does not
+              // fall back to the moved tip.
               LeiosVoteClosureCheck check = voteClosureCheck;
               if (check != null
                   && check.mode() == LeiosVoteClosureCheck.Mode.MONITOR
@@ -2976,7 +2986,20 @@ public final class LeiosProducerService {
                     ctx.rbHash, tallyAtDeadline.fraction(), tallyAtDeadline.signers());
               }
             });
-    byRbHash.entrySet().removeIf(e -> now > e.getValue().announceSlot + CONTEXT_RETENTION_SLOTS);
+    // voteLedger's only long-lived owner is this map. Null the field as the context leaves,
+    // so the immutable overlay chain becomes unreachable with the prune rather than waiting
+    // on whatever still holds the RbContext. The handle pins no LSM run (see the field).
+    byRbHash
+        .entrySet()
+        .removeIf(
+            e -> {
+              RbContext ctx = e.getValue();
+              boolean drop = now > ctx.announceSlot + CONTEXT_RETENTION_SLOTS;
+              if (drop) {
+                ctx.voteLedger = null;
+              }
+              return drop;
+            });
   }
 
   /**
@@ -3741,6 +3764,12 @@ public final class LeiosProducerService {
       LeiosVoteClosureCheck.Outcome outcome;
       if (closure == null) {
         outcome = LeiosVoteClosureCheck.Outcome.unavailable("closure not held at check time");
+      } else if (ctx.voteLedger == null && check.mode() == LeiosVoteClosureCheck.Mode.MONITOR) {
+        // No announcer snapshot: the EB was seen only after the tip moved. Do not call the
+        // check. A null handle would fall through to liveBase, which is that moved tip, and
+        // the same false WOULD REFUSE would land in the count-first invalid bucket.
+        outcome =
+            LeiosVoteClosureCheck.Outcome.unavailable("not judged: announcer ledger not captured");
       } else {
         try {
           outcome = check.check(ctx.announceSlot, ctx.ebHash, closure, ctx.voteLedger);
@@ -3760,7 +3789,7 @@ public final class LeiosProducerService {
               String.format(
                   "🗳 vote-time closure check %s eb=%s rb=%s announceSlot=%d micros=%d status=%s%s"
                       + " reason=%s",
-                  enforced ? "REFUSED" : "WOULD REFUSE",
+                  closureCheckVerb(enforced, outcome),
                   shortHex(ctx.ebHash),
                   shortHex(ctx.rbHash),
                   ctx.announceSlot,
@@ -3776,7 +3805,7 @@ public final class LeiosProducerService {
               String.format(
                   "🗳 vote-time closure check %s eb=%s rb=%s announceSlot=%d micros=%d status=%s"
                       + " reason=%s",
-                  enforced ? "REFUSED" : "WOULD REFUSE",
+                  closureCheckVerb(enforced, outcome),
                   shortHex(ctx.ebHash),
                   shortHex(ctx.rbHash),
                   ctx.announceSlot,
@@ -3838,6 +3867,22 @@ public final class LeiosProducerService {
   static String statesFragment(LeiosVoteClosureCheck.Outcome outcome) {
     String detail = outcome.detail();
     return detail == null || detail.isEmpty() ? "" : " states=[" + detail + "]";
+  }
+
+  /**
+   * Log verb for one closure-check outcome. ENFORCE always says {@code REFUSED}. MONITOR says
+   * {@code NOT JUDGED} only when the reason starts with {@code not judged} (no announcer snapshot,
+   * so the moved tip was not consulted) and {@code WOULD REFUSE} for a real judgement.
+   */
+  static String closureCheckVerb(boolean enforced, LeiosVoteClosureCheck.Outcome outcome) {
+    if (enforced) {
+      return "REFUSED";
+    }
+    String reason = outcome.reason();
+    if (reason != null && reason.startsWith("not judged")) {
+      return "NOT JUDGED";
+    }
+    return "WOULD REFUSE";
   }
 
   /** WP-vote-validate: the vote-time closure check summary for the periodic status line. */
