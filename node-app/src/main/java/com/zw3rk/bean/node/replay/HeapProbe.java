@@ -40,6 +40,8 @@ import javax.management.ObjectName;
  */
 final class HeapProbe {
 
+  private static final System.Logger LOG = System.getLogger(HeapProbe.class.getName());
+
   private static final String EVERY = "cardano.bean.replay.heapProbe";
   private static final String DIR = "cardano.bean.replay.heapProbeDir";
 
@@ -111,16 +113,18 @@ final class HeapProbe {
             FieldCensus.of(soak),
             StandardCharsets.UTF_8);
       }
-      System.out.printf(
-          "    [heap-probe] chunk %d: liveUtxo=%d carriedUtxo=%d heapUsedAfterGc=%d MiB"
-              + " (probe %.1fs)%n",
-          chunk,
-          replay.utxoSize(),
-          soak == null ? -1 : soak.carriedUtxoSize(),
-          usedAfterGc >> 20,
-          probeSeconds);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "[heap-probe] chunk %d: liveUtxo=%d carriedUtxo=%d heapUsedAfterGc=%d MiB"
+                  + " (probe %.1fs)",
+              chunk,
+              replay.utxoSize(),
+              soak == null ? -1 : soak.carriedUtxoSize(),
+              usedAfterGc >> 20,
+              probeSeconds));
     } catch (Exception e) {
-      System.out.println("    [heap-probe] chunk " + chunk + " FAILED: " + e);
+      LOG.log(System.Logger.Level.WARNING, "[heap-probe] chunk " + chunk + " FAILED: " + e);
     }
   }
 }
