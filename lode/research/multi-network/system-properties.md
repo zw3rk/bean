@@ -195,6 +195,10 @@ column records this audit's call, not an unappealable ruling.
 | `cardano.bean.nonce.verify.slot` | `HeaderMonitor.java:293` | INSTANCE | (iii) | " |
 | `cardano.bean.phase2.parallel` | `GenesisReplayMain.java:239` | LIVE (tool) | (iii) | batch replay tool config |
 | `cardano.bean.replay.offheap` | `GenesisReplayMain.java:317` | LIVE (tool) | (iii) | " |
+| `cardano.bean.replay.heapProbe` | `node/replay/HeapProbe.java` (`EVERY`), installed by `GenesisReplayMain` | LIVE (tool) | (iii) | Default off (0); `N` > 0 samples the from-genesis replay every N chunks, and needs `cardano.bean.replay.heapProbeDir`. Each sample writes the replay's live and carried UTxO counts, the heap used after a forced GC, `GC.heap_info` and the full `GC.class_histogram`. Measurement aid; changes no validation state. Forwarded to the `genesisReplay` JVM. |
+| `cardano.bean.replay.heapProbeDir` | `node/replay/HeapProbe.java` (`DIR`) | LIVE (tool) | (iii) | Output directory of the heap probe; the probe stays off when it is unset. |
+| `cardano.bean.replay.heapProbeCensus` | `node/replay/HeapProbe.java` (`CENSUS`), `FieldCensus.java` | LIVE (tool) | (iii) | Default off; `true` makes each heap-probe sample also write `census-chunk-N.txt`, a read-only reflective walk from the phase-2 soak giving field path, type, element count and one sample key/value class for every Map, Collection and large array held by bean objects. |
+| `cardano.bean.replay.compactVerify` | `node/replay/CompactUtxoMap.java` (constructor) | LIVE (tool) | (iii) | Default off; `true` round-trips every put of the phase-2 soak's compact carried-UTxO map against `entryOf`, for verification at a large slowdown. Harness only; no ledger, costing or evaluation change. |
 | `cardano.bean.ratify.explain` | `GenesisStakingReplay.java:92` (`RATIFY_EXPLAIN`) | FROZEN | (iii) | |
 | `cardano.bean.sync.fetch.deadline.millis` | `FromGenesisSync.java:154` | LIVE | (i) | from-genesis catch-up safety timeout |
 | `cardano.bean.sync.header.deadline.millis` | `FromGenesisSync.java:158` | LIVE | (i) | " |
