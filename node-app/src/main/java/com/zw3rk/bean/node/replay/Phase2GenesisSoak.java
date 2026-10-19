@@ -136,8 +136,9 @@ import java.util.concurrent.atomic.LongAdder;
  * full-output view populated only when {@code --phase2} is on. Outputs are accumulated from every
  * <b>segwit-era</b> block (Shelley onward) so a Conway script tx can resolve an input produced in
  * any prior segwit era; Byron outputs are coin-only and not script-spendable, so they are not
- * carried here. (Incr 1 keeps this on-heap; the off-heap genesis-scale store is a later increment —
- * ADR-0027.)
+ * carried here. The carry is a {@link CompactUtxoMap} (NDC-R8): one packed byte array per output,
+ * decoded to a {@link UtxoEntry} only when a script transaction resolves it, because the decoded
+ * form (795-935 bytes per entry, measured) does not fit a 10 GB heap at mainnet's ~11-12 M entries.
  *
  * <p><b>Threading.</b> The fold itself is single-threaded — feed blocks from the one replay thread;
  * {@link #observeChunk}/{@link #checkConwayBlock} are not safe to call concurrently. The
@@ -312,13 +313,27 @@ public final class Phase2GenesisSoak {
    * The carried full-output UTxO: {@code (txId, index) -> resolved entry}. Populated from every
    * segwit-era block's outputs (Shelley onward) and consumed as inputs are spent, so a Conway
    * script tx resolves any prior segwit output. Distinct from {@link GenesisReplayMain}'s coin-only
-   * genesis-scale map.
+   * genesis-scale map. Held compactly ({@link CompactUtxoMap}); {@link UtxoEntry} objects exist
+   * only for what a transaction reads.
    */
-  private final Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+  private final CompactUtxoMap utxo = new CompactUtxoMap();
 
   /** The size of the carried full-output UTxO (measurement hook; call on the fold thread). */
   int carriedUtxoSize() {
     return utxo.size();
+  }
+
+  /**
+   * The carried UTxO's structure split (measurement hook for the heap probe; fold thread only):
+   * entries in the compact form, entries kept as full objects, and the compact bytes retained.
+   */
+  String carriedUtxoStats() {
+    return "carriedCompact="
+        + utxo.compactSize()
+        + " carriedOverflow="
+        + utxo.overflowSize()
+        + " carriedCompactBytes="
+        + utxo.compactBytesEstimate();
   }
 
   // ── running tally ────────────────────────────────────────────────────────
@@ -955,7 +970,7 @@ public final class Phase2GenesisSoak {
     consumeInputs(tx);
     List<Transaction.Output> outs = tx.outputs();
     for (int i = 0; i < outs.size(); i++) {
-      utxo.put(new Transaction.Input(txId, i), LedgerValidator.entryOf(outs.get(i)));
+      utxo.putOutput(new Transaction.Input(txId, i), outs.get(i));
     }
   }
 
@@ -1075,7 +1090,7 @@ public final class Phase2GenesisSoak {
           UtxoEntry e = LedgerValidator.entryOf(outs.get(i));
           Transaction.Input in = new Transaction.Input(bt.tx().txId(), i);
           working.put(in, e);
-          utxo.put(in, e);
+          utxo.putOutput(in, outs.get(i));
         }
       }
     }
@@ -1232,7 +1247,7 @@ public final class Phase2GenesisSoak {
       consumeInputs(bt.tx());
       List<Transaction.Output> outs = bt.tx().outputs();
       for (int i = 0; i < outs.size(); i++) {
-        utxo.put(new Transaction.Input(bt.tx().txId(), i), LedgerValidator.entryOf(outs.get(i)));
+        utxo.putOutput(new Transaction.Input(bt.tx().txId(), i), outs.get(i));
       }
     }
   }
@@ -1244,7 +1259,7 @@ public final class Phase2GenesisSoak {
   private void applyCollateral(Transaction tx, Map<Transaction.Input, UtxoEntry> working) {
     Transaction.Collateral col = tx.collateral();
     for (Transaction.Input in : col.inputs()) {
-      utxo.remove(in);
+      utxo.discard(in);
       working.remove(in);
     }
     Transaction.Output ret = col.returnOutput();
@@ -1252,7 +1267,7 @@ public final class Phase2GenesisSoak {
       Transaction.Input in = new Transaction.Input(tx.txId(), tx.outputs().size());
       UtxoEntry e = LedgerValidator.entryOf(ret);
       working.put(in, e);
-      utxo.put(in, e);
+      utxo.putOutput(in, ret);
     }
   }
 
@@ -1264,7 +1279,7 @@ public final class Phase2GenesisSoak {
   /** Remove a valid tx's spent inputs from the carried full-output map (keeps it bounded). */
   private void consumeInputs(Transaction tx) {
     for (Transaction.Input in : tx.inputs()) {
-      utxo.remove(in);
+      utxo.discard(in);
     }
   }
 

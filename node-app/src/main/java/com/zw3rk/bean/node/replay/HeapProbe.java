@@ -92,6 +92,9 @@ final class HeapProbe {
       sb.append("liveUtxo=").append(replay.utxoSize()).append('\n');
       sb.append("liveUtxoOffHeapBytes=").append(replay.utxoOffHeapBytes()).append('\n');
       sb.append("carriedUtxo=").append(soak == null ? -1 : soak.carriedUtxoSize()).append('\n');
+      if (soak != null) {
+        sb.append(soak.carriedUtxoStats().replace(' ', '\n')).append('\n');
+      }
       sb.append("heapUsedAfterGcBytes=").append(usedAfterGc).append('\n');
       sb.append("heapTotalBytes=").append(rt.totalMemory()).append('\n');
       sb.append("heapMaxBytes=").append(rt.maxMemory()).append('\n');
