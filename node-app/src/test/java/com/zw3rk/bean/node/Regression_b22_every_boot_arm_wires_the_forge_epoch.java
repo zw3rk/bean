@@ -189,19 +189,19 @@ final class Regression_b22_every_boot_arm_wires_the_forge_epoch {
   }
 
   /**
-   * (+) A tracker whose ledger was never seeded reports epoch {@code -1}, which is "not known": the
-   * rule is inert for it (and the producer's unknown-epoch WARNING names it). Every boot arm seeds
-   * the tracker before the producer wiring runs.
+   * (-) A tracker whose ledger was never seeded reports epoch {@code -1}. The source IS wired, so
+   * the state carries {@code EPOCH_UNKNOWN} and the forge fails closed (owner decision 2026-10-19:
+   * never fail open). Every boot arm seeds the tracker before the producer wiring runs.
    */
   @Test
-  void anUnseededLedgerReadsAsUnknownNotAsBehind() {
+  void anUnseededLedgerFailsClosed() {
     Mempool mempool = fullValidationMempool();
     arm(true, mempool, new LedgerStateTracker(), EPOCHS::epochOf);
 
     Mempool.ForgeValidationState state = mempool.forgeValidationState(LATER_SLOT);
     assertEquals(7L, state.forgeEpoch());
-    assertEquals(-1L, state.ledgerEpoch());
-    assertFalse(Mempool.ledgerBoundaryAhead(state));
+    assertEquals(Mempool.ForgeValidationState.EPOCH_UNKNOWN, state.ledgerEpoch());
+    assertTrue(Mempool.ledgerBoundaryAhead(state));
   }
 
   /**
