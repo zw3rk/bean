@@ -217,8 +217,8 @@ final class BootConfigStage {
       // Under W42 the era decides the forged header shape (the 12-field header w42 left unchanged).
       // A v1 mode that contradicts it stops the boot here.
       cfg.leiosHeaderMode().requireConsistentWith(leiosPrototype);
-      // A 24-key genesis is W42. arm() refuses it until W42-10 unless
-      // -Dcardano.bean.leios.w42.allowIncomplete=true, and a refusal leaves the process unarmed.
+      // A 24-key genesis is W42. arm() accepts it. -Dcardano.bean.leios.w42.allowIncomplete is
+      // ignored.
       LeiosPrototype.arm(leiosPrototype);
       if (leiosPrototype.atLeast(LeiosPrototype.W42)) {
         // Entries 46-53 from the genesis. Not spliced into the served array: a from-genesis

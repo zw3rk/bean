@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
@@ -46,7 +45,7 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * W42-0-R1: a node without {@code --leios} is {@link LeiosPrototype#NONE}, so {@code atLeast(W36)}
  * and {@code atLeast(W42)} are false on mainnet, preview and preprod. A 16-key Leios genesis arms
- * W36. A 24-key one resolves to W42 and the boot refuses it.
+ * W36. A 24-key one resolves to W42 and the boot arms it. The incomplete opt-in is ignored.
  *
  * <p>Runs in the boot-harness JVM: {@link BootConfigStage#resolve} arms process-wide latches.
  */
@@ -98,24 +97,25 @@ final class W42NonLeiosBootConfigBootHarnessTest {
   }
 
   /**
-   * (−) Twenty-four top-level keys are detected as W42 and the boot refuses them until W42-10.
-   * Nothing is armed.
+   * (+) Twenty-four top-level keys are detected as W42 and the boot arms them. The incomplete
+   * opt-in is not set. The banner names rc-2026w42.
    */
   @Test
-  void a24KeyLeiosGenesisIsDetectedAsW42AndRefusesToBoot() throws Exception {
+  void a24KeyLeiosGenesisIsDetectedAsW42AndArms() throws Exception {
     String twentyFour = resource("/genesis/synthetic-dijkstra-genesis-w41.json");
     assertEquals(24, topLevelKeys(twentyFour));
-    assertSame(LeiosPrototype.W42, DijkstraGenesis.parse(twentyFour).prototype());
+    DijkstraGenesis parsed = DijkstraGenesis.parse(twentyFour);
+    assertSame(LeiosPrototype.W42, parsed.prototype());
+    String banner = parsed.describe(1000, 90_112);
+    assertTrue(banner.startsWith("rc-2026w42"), banner);
 
     Path shelley = copyResource("/genesis/leios-164-shelley-genesis.json", "shelley-genesis.json");
     Files.writeString(dir.resolve("dijkstra-genesis.json"), twentyFour);
-    IllegalStateException e =
-        assertThrows(
-            IllegalStateException.class, () -> BootConfigStage.resolve(leiosArgs(shelley, true)));
-    assertTrue(e.getMessage().contains("W42-10"), e.getMessage());
-    assertSame(LeiosPrototype.NONE, LeiosPrototype.active());
-    assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W36));
-    assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W42));
+    assertFalse(LeiosPrototype.incompleteW42Allowed());
+    BootConfigStage.resolve(leiosArgs(shelley, true));
+    assertSame(LeiosPrototype.W42, LeiosPrototype.active());
+    assertTrue(LeiosPrototype.active().atLeast(LeiosPrototype.W36));
+    assertTrue(LeiosPrototype.active().atLeast(LeiosPrototype.W42));
   }
 
   /** (+) The dev/test opt-in arms the same 24-key genesis as W42. */

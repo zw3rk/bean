@@ -250,17 +250,25 @@ Mempool capacity, in bytes:
 
 Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
 
+- `-Dcardano.bean.leios.prototype=w42` (also `2026w42` or `rc-2026w42`) asserts that
+  `dijkstra-genesis.json` is the 24-key W42 document. `w36`, `2026w36` and `prototype-2026w36`
+  assert the 16-key W36 document. The property does not select a generation: unset, the key count
+  decides, and a value that contradicts the file refuses boot. `w35` and `w41` are not generations
+  of this build. `-Dcardano.bean.leios.w42.allowIncomplete` is ignored. W42 arms from a 24-key
+  genesis without it.
 - `--leios-min-offer-lead <slots>` (N ≥ 0; default 3600, the stock node's) is the stock node's
-  `LeiosMinOfferLead`. bean offers an endorser block to an rc-2026w41 peer only while the block's
-  slot is at least this many slots above its own immutable tip. Set the network's value: a network
-  whose immutable tip trails the chain by fewer slots than the lead never offers anything (the
-  rc-2026w41 devnet uses 30). It is a node setting, not a protocol parameter.
+  `LeiosMinOfferLead`. On `--leios-wire demo` bean offers an endorser block to an rc-2026w42 peer
+  only while the block's slot is at least this many slots above its own immutable tip. Set the
+  network's value: a network whose immutable tip trails the chain by fewer slots than the lead
+  never offers anything (the rc-2026w42 proto-devnet uses 30). It is a node setting, not a protocol
+  parameter. The 2026-10-18 Musashi nix config does not set `LeiosMinOfferLead`, so a boot that
+  does not pass this flag uses 3600.
 - On such a link bean also announces an endorser block (its announcing header) before it offers it,
   offers each part at most once, and states the size of the reference list. A peer that offers
   without announcing, offers twice, offers below bean's immutable tip, or claims a size of 0 or
   above 600 000 bytes ends that Leios mini-protocol.
-- The w36-line wire the live testnet runs is unchanged and ignores the setting. Until bean speaks
-  rc-2026w41 on a network, the setting has no effect.
+- The 16-key W36 wire ignores the setting. A 24-key boot prints `🌿 leios wire: W42 pop_dst=POP_SUITE
+  (rc-2026w42 · …)`.
 
 ## Snapshot trust: pinned Mithril roots (FullNodeMain `--snapshot`)
 

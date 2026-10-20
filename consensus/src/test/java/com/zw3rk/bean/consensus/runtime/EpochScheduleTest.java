@@ -67,9 +67,10 @@ final class EpochScheduleTest {
   void leiosTestnetIsAFromGenesisSchedule() {
     // The named "leios" case stays so a genesis-absent forNetwork("leios") does not throw (the B3
     // drop crashed unconditional callers with "unknown network: leios"). Its length is the current
-    // Musashi shelley genesis, epochLength 21600, the same number as ForecastHorizon.EraParams.LEIOS.
+    // Musashi shelley genesis, epochLength 21600, the same number as
+    // ForecastHorizon.EraParams.LEIOS.
     // 86400 was the pre-respin table: slot 21600 is epoch 1 here and was epoch 0 on that table.
-    // A boot that loaded a genesis must use fromGenesis; the next respin will not be 21600.
+    // A boot that loaded a genesis must use fromGenesis. The 2026-10-18 respin kept 21600.
     EpochSchedule leios = EpochSchedule.forNetwork("leios");
     assertEquals(EpochSchedule.fromGenesis(21_600), leios, "leios ≡ fromGenesis(21600)");
     assertFalse(leios.hasByronPrefix(), "no Byron prefix (Praos from genesis)");

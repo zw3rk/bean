@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -39,9 +40,9 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * A 24-key dijkstra genesis beside {@code --leios} is detected as {@link LeiosPrototype#W42} and
- * refused at boot until W42-10. {@code -Dcardano.bean.leios.w42.allowIncomplete=true} arms it.
- * {@code -Dcardano.bean.leios.prototype} only asserts: a value that contradicts the key count stops
- * the boot and leaves the process unarmed. Without {@code --leios} the sibling is not read and the
+ * armed at boot. {@code -Dcardano.bean.leios.w42.allowIncomplete} is ignored. {@code
+ * -Dcardano.bean.leios.prototype} only asserts: a value that contradicts the key count stops the
+ * boot and leaves the process unarmed. Without {@code --leios} the sibling is not read and the
  * process stays {@link LeiosPrototype#NONE}. A 16-key sibling still arms W36.
  *
  * <p>The 24-key document is the w36 shape plus the eight keys cardano-ledger {@code 505fa722}
@@ -65,16 +66,13 @@ final class Lf4aW41GenesisBootHarnessTest {
     DijkstraCertificateSlots.resetForTesting();
   }
 
-  /** (−) {@code --leios} beside a 24-key genesis refuses to boot, and nothing is armed. */
+  /** (+) {@code --leios} beside a 24-key genesis arms W42. The incomplete opt-in is not set. */
   @Test
-  void withLeiosA24KeyGenesisRefusesToBootUntilW42_10() throws Exception {
-    Exception e =
-        assertThrows(
-            IllegalStateException.class,
-            () -> BootConfigStage.resolve(args(true, "synthetic-dijkstra-genesis-w41.json")));
-    assertChainMentions(e, "W42-10");
-    assertSame(LeiosPrototype.NONE, LeiosPrototype.active());
-    assertSame(TxLevelProjection.CONWAY, TxLevelProjection.active());
+  void withLeiosA24KeyGenesisArmsW42WithoutTheIncompleteOptIn() throws Exception {
+    assertFalse(LeiosPrototype.incompleteW42Allowed());
+    BootConfigStage.resolve(args(true, "synthetic-dijkstra-genesis-w41.json"));
+    assertSame(LeiosPrototype.W42, LeiosPrototype.active());
+    assertSame(DijkstraTxLevels.INSTANCE, TxLevelProjection.active());
   }
 
   /** (+) The same 24-key genesis arms W42 when the dev/test opt-in is set. */

@@ -130,9 +130,11 @@ Quirk: **BEAN10 uses `BEAN0.json`** (ticker BEAN0) because `BEAN10.json` 404s.
 ### Registering a Leios voting key (tag 19 / `leios_key`)
 
 The PoP domain-separation tag is decided by the wire generation — `W35 -> SIGNING_SUITE`,
-`W36 -> POP_SUITE` (`LeiosPopDst`). The respun chain is **W36**, confirmed by the node's boot
-line `🌿 leios wire: W36 (prototype-2026w36 …)`. There is **no wire signal and no error** when
-this is wrong: a mismatched proof seats the pool KEYLESS forever.
+`W36 -> POP_SUITE`, and W42 keeps `POP_SUITE` (`LeiosPopDst`). The 2026-10-18 chain is **W42**.
+The boot line is `🌿 leios wire: W42 pop_dst=POP_SUITE (rc-2026w42 · …)`. The abandoned 2026-09-07
+chain was W36, with the same tag, and its boot line was `🌿 leios wire: W36 (prototype-2026w36 …)`.
+There is **no wire signal and no error** when this is wrong: a mismatched proof seats the pool
+KEYLESS forever.
 
 Generate the key material with the node-operations tool (needs the native lib paths):
 
@@ -176,8 +178,10 @@ change to reappear before building the next.
    registered without a Leios key. `LeiosKeyRegistrationMain` exists in the tree and the per-pool
    `leios-bls.skey` / `leios-reg.signed` artifacts are already on disk.
 2. **Stale opcerts.** `[forge] pool=… LED but skipped: KES keyPeriod=-2 outside [0,62)`. Issued
-   16 Aug against the pre-respin timeline; the respun chain (systemStart 2026-09-07) puts us two
-   KES periods before the valid range. Every led slot is skipped.
+   16 Aug against the pre-respin timeline; the 2026-09-07 chain (systemStart 2026-09-07) put those
+   certs two KES periods before the valid range. The 2026-10-18 respin moves `systemStart` again,
+   so a cert counted from 2026-09-07 is not valid on the new chain. KES periods are counted from
+   `2026-10-18T00:00:00Z`.
 
 Also: all 10 pools registered with `pool_metadata = null`, so the roll-call's `our seats []`
 under-reports regardless of actual on-chain seats — it matches "ours" by ticker prefix from the
@@ -186,7 +190,43 @@ Fixable with `pool reregister` / `REREG=1` (no new deposit).
 
 ---
 
-## 3. Network parameters (magic-164, respun 2026-09-07)
+## 3. Network parameters
+
+### Current respin, 2026-10-18 (W42)
+
+Source: iohk-nix `d68984be9f18e8a17afed32adf43a0e7cf7ecd70`, `cardano-lib/leios/`. The files are
+taken as published. `book.play` `environments-pre/leios` still serves the abandoned 2026-09-07 set.
+A supervisor whose genesis watcher fetches that URL will reinstall it over this set. Pin the
+verified files in bean-ops, or point `CFG_URL_BASE` at a source that serves them, before starting
+the producer.
+
+| parameter | value |
+|---|---|
+| systemStart | `2026-10-18T00:00:00Z` (`1_792_281_600_000` ms). Named fallback `SlotTime.forNetwork("leios")` |
+| epochLength | 21600 slots (6 h), slotLength 1 s. Unchanged from 2026-09-07. Named fallback `EpochSchedule.forNetwork("leios")` |
+| securityParam k | 108 |
+| activeSlotsCoeff f | 0.05, so `3k/f = 6480`. `ForecastHorizon.EraParams.LEIOS` is unchanged |
+| shelley blake2b-256 (η0) | `d1b19e006c1198fb7ac9d53073c1a9f77acb1a9474c92310006ae4418290cda3` |
+| network magic | 164. Relay `leios-node.play.dev.cardano.org:3001` (`NetworkTarget`) |
+| TestDijkstraHardForkAtEpoch | 0 |
+| dijkstra genesis | 24 top-level keys, generation W42. Boot banner `rc-2026w42` |
+| genesis pool | `6f1b0794…` under `extraConfig.stakePools` |
+| keyDeposit / poolDeposit / minPoolCost | 2,000,000 / 500,000,000 / 170,000,000 |
+| maxBlockBodySize | 90,112 |
+| slotsPerKESPeriod / maxKESEvolutions | 129600 / 62 |
+| protocol tau | 0.2. Leios quorum `leiosQuorumStakeThreshold` is 0.75, not this tau |
+| leios periods | announcement 1000 ms, vote 4000 ms, diffusion 7000 ms, committee 900 |
+| EB limits | references 40,000 B; txs 260,000 B; ref scripts per EB 1,048,576 B |
+| LeiosMinOfferLead | not set in that nix config. bean's `--leios-min-offer-lead` default is 3600. The proto-devnet uses 30 |
+| assertion flag | `-Dcardano.bean.leios.prototype=w42` asserts the 24-key file. It does not select the generation. `-Dcardano.bean.leios.w42.allowIncomplete` is ignored |
+
+A boot that loaded a shelley genesis derives `systemStart` and `epochLength` from that file. The
+named fallbacks above are what a genesis-absent `--network leios` path uses. A proto-devnet with a
+different `systemStart` or `epochLength` keeps its own. On this respin `S_EB-tx` is 260,000, so
+`2·(90,112 + 260,000) = 700,224`, still below the 24,090,112 mempool floor. The budget sized at
+boot stays that floor unless governance raises `maxEndorserBlockTxsSize` above about 11.95 MB.
+
+### Previous respin, 2026-09-07 (W36, abandoned)
 
 | parameter | value |
 |---|---|
@@ -201,7 +241,7 @@ Fixable with `pool reregister` / `REREG=1` (no new deposit).
 Stake snapshot lag is **2 epoch boundaries** (a delegation at 01:30Z in epoch 20 first counted in
 the epoch 22 committee).
 
-### Endorser-block limits (from `dijkstra-genesis.json`, read 2026-09-21)
+### Endorser-block limits on the abandoned chain (from `dijkstra-genesis.json`, read 2026-09-21)
 
 | parameter | value |
 |---|---|
@@ -213,7 +253,7 @@ the epoch 22 committee).
 | `maxBlockBodySize` (shelley) | 90,112 |
 
 These are **governed** since w36, so they can change without a node release. bean's Leios mempool
-budget is derived from them — `2·(S_RB + S_EB-tx)` = 2,180,224 B today, floored at the pinned
+budget is derived from them — `2·(S_RB + S_EB-tx)` = 2,180,224 B on that chain, floored at the pinned
 24,090,112 B (`FullNodeMain.leiosMempoolBytes`). Nothing to do unless `maxEndorserBlockTxsSize`
 rises above ~11.95 MB — and then a **restart**: the mempool budget is sized once at boot. The other
 governed values (committee size, τ, the EB limits, the three period lengths) are followed at runtime

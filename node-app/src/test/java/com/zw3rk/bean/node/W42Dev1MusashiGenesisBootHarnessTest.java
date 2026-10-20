@@ -64,12 +64,11 @@ import org.junit.jupiter.api.io.TempDir;
  * PARAMETERS_UNKNOWN} because the follow validator never received the schedule {@code
  * BootConfigStage} had already built from {@code dijkstra-genesis.json}. W42-DEV-2 keeps that
  * refusal and does not record it as {@code HEADER_CRYPTO}: the missing schedule is this node's
- * configuration. This boots that shape:
- * shelley {@code systemStart 2026-10-18T12:02:38Z}, {@code epochLength 3600}, {@code slotLength 1},
- * and a diffusion period of 7000 ms (certification gap 14). The named {@code --network leios}
- * epoch length is the current Musashi length, 21600 (the same number as {@link
- * ForecastHorizon.EraParams#LEIOS}). A boot that loaded this rewritten genesis must still answer
- * 3600, not that fallback.
+ * configuration. This boots that shape: shelley {@code systemStart 2026-10-18T12:02:38Z}, {@code
+ * epochLength 3600}, {@code slotLength 1}, and a diffusion period of 7000 ms (certification gap
+ * 14). The named {@code --network leios} epoch length is the current Musashi length, 21600 (the
+ * same number as {@link ForecastHorizon.EraParams#LEIOS}). A boot that loaded this rewritten
+ * genesis must still answer 3600, not that fallback.
  *
  * <p>Runs in the boot-harness JVM: {@link BootConfigStage#resolve} arms process-wide latches.
  */
@@ -78,8 +77,11 @@ final class W42Dev1MusashiGenesisBootHarnessTest {
   /** The differential's shelley {@code systemStart}. */
   private static final Instant DEVNET_START = Instant.parse("2026-10-18T12:02:38Z");
 
-  /** The named-table anchor {@link SlotTime#forNetwork}{@code ("leios")} still publishes. */
-  private static final long NAMED_LEIOS_SYSTEM_START_MS = 1_788_739_200_000L;
+  /**
+   * {@link SlotTime#forNetwork}{@code ("leios")} after the 2026-10-18 respin. This devnet's own
+   * start is 12:02:38Z the same day, so the two clocks stay distinct.
+   */
+  private static final long NAMED_LEIOS_SYSTEM_START_MS = 1_792_281_600_000L;
 
   /** Slot 725 is the header the differential refused. Under a 3600-slot epoch it is epoch 0. */
   private static final long REFUSED_SLOT = 725L;
@@ -119,10 +121,10 @@ final class W42Dev1MusashiGenesisBootHarnessTest {
     assertEquals(DEVNET_START, genesis.systemStartInstant());
     assertEquals(3600L, genesis.epochLength());
     assertEquals(1L, genesis.slotLengthSeconds());
-    assertEquals(DEVNET_START, FullNodeMain.networkSystemStart(164L, boot.shelleyGenesis()).orElseThrow());
+    assertEquals(
+        DEVNET_START, FullNodeMain.networkSystemStart(164L, boot.shelleyGenesis()).orElseThrow());
 
-    EpochSchedule epochs =
-        FullNodeMain.followEpochSchedule(true, boot.shelleyGenesis(), "leios");
+    EpochSchedule epochs = FullNodeMain.followEpochSchedule(true, boot.shelleyGenesis(), "leios");
     assertEquals(3600L, epochs.shelleyEpochLength());
     assertNotEquals(86_400L, epochs.shelleyEpochLength());
     assertNotEquals(21_600L, epochs.shelleyEpochLength());
@@ -169,7 +171,8 @@ final class W42Dev1MusashiGenesisBootHarnessTest {
     assertNotEquals(W35_COMPILED, atEpoch0);
     assertNotEquals(10L, atEpoch0.minCertificationGap());
 
-    assertNull(BootServices.n2cSafeFromTip(new NetworkTarget("preview", 1, 2L), boot.shelleyGenesis()));
+    assertNull(
+        BootServices.n2cSafeFromTip(new NetworkTarget("preview", 1, 2L), boot.shelleyGenesis()));
     assertNull(
         BootServices.n2cShelleySlotLengthMs(
             new NetworkTarget("preview", 1, 2L), boot.shelleyGenesis()));
@@ -334,7 +337,9 @@ final class W42Dev1MusashiGenesisBootHarnessTest {
     };
   }
 
-  /** The shelley document after the devnet rewrite, read back so a second slot length can be set. */
+  /**
+   * The shelley document after the devnet rewrite, read back so a second slot length can be set.
+   */
   private String genesisFileText() throws IOException {
     return Files.readString(dir.resolve("shelley-genesis.json"));
   }
@@ -353,7 +358,8 @@ final class W42Dev1MusashiGenesisBootHarnessTest {
 
   private Path copy(String resource, String name) throws IOException {
     Path target = dir.resolve(name);
-    try (InputStream in = W42Dev1MusashiGenesisBootHarnessTest.class.getResourceAsStream(resource)) {
+    try (InputStream in =
+        W42Dev1MusashiGenesisBootHarnessTest.class.getResourceAsStream(resource)) {
       if (in == null) {
         throw new IllegalStateException("missing fixture " + resource);
       }

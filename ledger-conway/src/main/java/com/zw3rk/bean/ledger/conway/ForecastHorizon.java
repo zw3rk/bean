@@ -128,9 +128,10 @@ public record ForecastHorizon(long endSlot, OptionalLong endEpoch, Kind kind) {
     public static final EraParams PREVIEW = new EraParams(0L, 0L, 86_400L, 25_920L);
 
     /**
-     * Leios prototype testnet parameters ({@code leios-164-shelley-genesis.json}): start slot 0
-     * (epoch 0), {@code epochLength = 21,600}, {@code securityParam = 108}, {@code activeSlotsCoeff
-     * = 0.05} &rarr; {@code 3k/f = 6,480}.
+     * Leios prototype testnet parameters for the 2026-10-18 Musashi respin. Start slot 0 (epoch 0),
+     * {@code epochLength = 21,600}, {@code securityParam = 108}, {@code activeSlotsCoeff = 0.05}
+     * &rarr; {@code 3k/f = 6,480}. The abandoned 2026-09-07 chain used the same window. {@code
+     * systemStart} moved and lives on {@link SlotTime#forNetwork(String)}, not here.
      */
     public static final EraParams LEIOS = new EraParams(0L, 0L, 21_600L, 6_480L);
 

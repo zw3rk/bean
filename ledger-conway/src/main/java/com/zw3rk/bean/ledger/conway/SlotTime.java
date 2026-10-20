@@ -96,11 +96,13 @@ public record SlotTime(
    *   <li>mainnet — 2017-09-23T21:44:51Z; Shelley from slot 4492800 (208 Byron epochs).
    *   <li>preprod — 2022-06-01T00:00:00Z (grounded from byron/shelley genesis); Shelley from 86400.
    *   <li>preview — 2022-10-25T00:00:00Z; no Byron prefix (Shelley from slot 0).
-   *   <li>leios — the magic-164 Leios prototype testnet, <b>as respun</b> on 2026-09-07T00:00:00Z
-   *       ({@code 1_788_739_200_000L}, {@code leios-164-shelley-genesis.json}); no Byron prefix
-   *       (Shelley/Conway from slot 0, 1 s slots). A {@code create-testnet-data} net — re-pin if
-   *       the deployment's start moves; prefer deriving from the loaded shelley-genesis where one
-   *       is available.
+   *   <li>leios — the magic-164 Leios prototype testnet, <b>as respun</b> on 2026-10-18T00:00:00Z
+   *       ({@code 1_792_281_600_000L}). The 2026-09-07 chain ({@code 1_788_739_200_000L}) is
+   *       abandoned. No Byron prefix (Shelley/Conway from slot 0, 1 s slots). This respin kept
+   *       {@code epochLength 21600}, {@code securityParam 108} and {@code activeSlotsCoeff 0.05}. A
+   *       boot that loaded a shelley genesis derives its clock from that file; this named value is
+   *       the fallback when no genesis is loaded, including a proto-devnet whose own {@code
+   *       systemStart} differs.
    * </ul>
    */
   public static SlotTime forNetwork(String network) {
@@ -109,7 +111,7 @@ public record SlotTime(
       case "mainnet" -> of(1_506_203_091_000L, 4_492_800L).withEraParams(era);
       case "preprod" -> of(1_654_041_600_000L, 86_400L).withEraParams(era);
       case "preview" -> of(1_666_656_000_000L, 0L).withEraParams(era);
-      case "leios" -> of(1_788_739_200_000L, 0L).withEraParams(era);
+      case "leios" -> of(1_792_281_600_000L, 0L).withEraParams(era);
       default -> throw new IllegalArgumentException("unknown network: " + network);
     };
   }

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.zw3rk.bean.cbor.CborReader;
@@ -42,9 +43,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * W42-DEV-1-R1. The live darwin-2 producer boots {@code --network leios --shelley-genesis} with no
- * snapshot. This loads that genesis unchanged (system start 2026-09-07, epoch length 21600, slot
- * length 1, k = 108) and checks the epoch of live slot 2222845, and the epoch boundary, on every
- * schedule the boot can hand out.
+ * snapshot. This loads the abandoned 2026-09-07 genesis unchanged (epoch length 21600, slot length
+ * 1, k = 108) and checks the epoch of slot 2222845, and the epoch boundary, on every schedule the
+ * boot can hand out. The named {@code SlotTime.forNetwork("leios")} start is the 2026-10-18 respin,
+ * so it no longer equals this file.
  *
  * <p>Runs in the boot-harness JVM: {@link BootConfigStage#resolve} arms process-wide latches.
  */
@@ -52,8 +54,11 @@ final class W42Dev1LiveMusashiGenesisBootHarnessTest {
 
   private static final Instant LIVE_START = Instant.parse("2026-09-07T00:00:00Z");
 
-  /** {@code SlotTime.forNetwork("leios")} system start. It already matches this genesis. */
-  private static final long NAMED_SYSTEM_START_MS = 1_788_739_200_000L;
+  /** This fixture's system start: the abandoned 2026-09-07 chain. */
+  private static final long ABANDONED_SYSTEM_START_MS = 1_788_739_200_000L;
+
+  /** {@code SlotTime.forNetwork("leios")} after the 2026-10-18 respin. */
+  private static final long NAMED_SYSTEM_START_MS = 1_792_281_600_000L;
 
   /** A slot the live chain has adopted. 2222845 / 21600 = 102; 2222845 / 86400 = 25. */
   private static final long LIVE_SLOT = 2_222_845L;
@@ -89,7 +94,8 @@ final class W42Dev1LiveMusashiGenesisBootHarnessTest {
     assertEquals(108, boot.securityParamK());
     assertEquals(LIVE_STABILITY_WINDOW, boot.praos().randomnessStabilisationWindow());
     assertEquals(LIVE_START, FullNodeMain.networkSystemStart(164L, loaded).orElseThrow());
-    assertEquals(NAMED_SYSTEM_START_MS, BootServices.n2cSystemStartMillis(boot.target(), loaded));
+    assertEquals(
+        ABANDONED_SYSTEM_START_MS, BootServices.n2cSystemStartMillis(boot.target(), loaded));
 
     long epoch = LIVE_SLOT / genesis.epochLength();
     long boundary = genesis.epochLength() * (epoch + 1);
@@ -101,25 +107,18 @@ final class W42Dev1LiveMusashiGenesisBootHarnessTest {
     assertEpoch("bootEpochSchedule(snapshot-less)", bootEpoch(false, loaded), epoch, boundary);
     assertEpoch("bootEpochSchedule(snapshot)", bootEpoch(true, loaded), epoch, boundary);
     assertEpoch(
-        "forgeEpochsFor",
-        ProducerWiring.forgeEpochsFor(true, loaded, "leios"),
-        epoch,
-        boundary);
+        "forgeEpochsFor", ProducerWiring.forgeEpochsFor(true, loaded, "leios"), epoch, boundary);
     assertEpoch(
         "scheduleEpochsFor",
         BootServices.scheduleEpochsFor(true, loaded, "leios"),
         epoch,
         boundary);
     assertEpoch(
-        "n2cEpochSchedule",
-        BootServices.n2cEpochSchedule(boot.target(), loaded),
-        epoch,
-        boundary);
+        "n2cEpochSchedule", BootServices.n2cEpochSchedule(boot.target(), loaded), epoch, boundary);
     // SettledCatchUpWiring asks for this schedule only after it has seen snapshot bytes. The live
     // launcher passes none, so that method returns before the call. The function it would call is
     // the named fallback, which now has to agree with this genesis.
-    assertEpoch(
-        "followEpochSchedule(named fallback)", follow(false, loaded), epoch, boundary);
+    assertEpoch("followEpochSchedule(named fallback)", follow(false, loaded), epoch, boundary);
     assertEpoch("forNetwork(leios)", EpochSchedule.forNetwork("leios"), epoch, boundary);
     assertEquals(
         EpochSchedule.forNetwork("preview"),
@@ -129,24 +128,23 @@ final class W42Dev1LiveMusashiGenesisBootHarnessTest {
     assertEquals(86_400L, EpochSchedule.forNetwork("preprod").shelleyFirstSlot());
 
     SlotTime clock = FullNodeMain.slotTimeFromGenesis(genesis);
-    assertEquals(NAMED_SYSTEM_START_MS, clock.systemStartMs());
+    assertEquals(ABANDONED_SYSTEM_START_MS, clock.systemStartMs());
     assertEquals(1_000L, clock.shelleySlotMs());
     assertNull(clock.horizon());
     assertEquals(LIVE_EPOCH_LENGTH, clock.eraParams().epochSize());
     assertEquals(LIVE_SAFE_FROM_TIP, clock.eraParams().safeFromTip());
     assertEquals(ForecastHorizon.EraParams.LEIOS, SlotTime.forNetwork("leios").eraParams());
     assertEquals(NAMED_SYSTEM_START_MS, SlotTime.forNetwork("leios").systemStartMs());
+    assertNotEquals(ABANDONED_SYSTEM_START_MS, SlotTime.forNetwork("leios").systemStartMs());
     assertEquals(LIVE_SAFE_FROM_TIP, BootServices.n2cSafeFromTip(boot.target(), loaded));
     assertEquals(1_000L, BootServices.n2cShelleySlotLengthMs(boot.target(), loaded));
     assertEquals(
-        25_920L,
-        ForecastHorizon.EraParams.PREVIEW.safeFromTip(),
-        "25920 stays preview's window");
+        25_920L, ForecastHorizon.EraParams.PREVIEW.safeFromTip(), "25920 stays preview's window");
     assertEraHistory(
         BootServices.n2cEpochSchedule(boot.target(), loaded),
         LIVE_SAFE_FROM_TIP,
         1_000L,
-        NAMED_SYSTEM_START_MS);
+        ABANDONED_SYSTEM_START_MS);
   }
 
   private static EpochSchedule follow(boolean fromGenesis, Optional<ShelleyGenesis> genesis) {
@@ -209,7 +207,8 @@ final class W42Dev1LiveMusashiGenesisBootHarnessTest {
   }
 
   private String[] liveArgs() throws IOException {
-    Path shelley = copy("/genesis/leios-164-shelley-genesis-2026-09-07.json", "shelley-genesis.json");
+    Path shelley =
+        copy("/genesis/leios-164-shelley-genesis-2026-09-07.json", "shelley-genesis.json");
     copy("/genesis/synthetic-dijkstra-genesis-w36.json", "dijkstra-genesis.json");
     return new String[] {
       "--network",

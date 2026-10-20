@@ -284,9 +284,9 @@ final class Regression_x67_w41_time_translation_past_horizon {
     assertEquals(21_600L, ForecastHorizon.EraParams.LEIOS.epochSize());
     assertEquals(6_480L, ForecastHorizon.EraParams.LEIOS.safeFromTip());
     assertEquals(ForecastHorizon.EraParams.LEIOS, SlotTime.forNetwork("leios").eraParams());
-    // 2026-09-07T00:00:00Z
-    assertEquals(1_788_739_200_000L, SlotTime.forNetwork("leios").systemStartMs());
-    assertEquals(1_788_739_201_000L, SlotTime.forNetwork("leios").posixMillis(1));
+    // 2026-10-18T00:00:00Z. The 2026-09-07 start 1_788_739_200_000L is the abandoned chain.
+    assertEquals(1_792_281_600_000L, SlotTime.forNetwork("leios").systemStartMs());
+    assertEquals(1_792_281_601_000L, SlotTime.forNetwork("leios").posixMillis(1));
 
     ForecastHorizon unscheduled =
         ForecastHorizon.unscheduled(ForecastHorizon.EraParams.LEIOS, OptionalLong.of(1_000L));
