@@ -27,8 +27,8 @@ import com.zw3rk.bean.consensus.leios.LeiosBlsStakeLoader;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.LeiosSeatCommittee;
 import com.zw3rk.bean.crypto.BlsVote;
-import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import java.math.BigInteger;
@@ -39,29 +39,34 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * W42-DEV-3: a proto-devnet shelley genesis carries each genesis pool's BLS key in {@code
- * staking.pools.&lt;id&gt;.leiosKey}. Seeding that object stores the registration slot. JSON {@code
- * null} stays empty, and a present object with the wrong shape throws.
+ * W42-DEV-3, retargeted by W42-DEV-13. A proto-devnet shelley genesis carries each genesis pool's
+ * BLS key in {@code staking.pools.&lt;id&gt;.blsKey}, the object {@code {"blsPubKey",
+ * "blsPossessionProof"}} from {@code instance ToJSON BlsKey} at cardano-ledger {@code 9df9f98c}
+ * {@code StakePool.hs:505-515}. The same object is in ouroboros-leios {@code
+ * demo/proto-devnet/config/genesis/shelley-genesis.json} at {@code 1ec0d368} and {@code 49f7c4a2}.
+ * Seeding it stores the registration slot. JSON {@code null} stays empty, and a present object with
+ * the wrong shape throws.
  *
- * <p>The three proto-devnet proofs verify under {@link BlsVote.PopDst#SIGNING_SUITE} and not under
- * {@link BlsVote.PopDst#POP_SUITE}. W36 and W42 seating use the PoP tag, so those seats stay
- * keyless after the bytes are stored. A genesis proof made under the PoP tag is seated keyed. The
- * pairs are copied from ouroboros-leios {@code
- * demo/proto-devnet/config/genesis/shelley-genesis.json}. The fixture {@code
- * leios-164-shelley-genesis.json} keeps {@code "leiosKey": null}.
+ * <p>This class originally spelled that field {@code leiosKey} with {@code leiosPubKey} and {@code
+ * leiosPossessionProof}. Those names were bean's (9616f7cff): the pubkey bytes were copied from the
+ * proto-devnet file, whose real field is {@code blsKey}. No pinned revision emits {@code leiosKey}.
+ * {@code POP_A} is the older signing-suite proof this test copied, not the proof now in that file.
+ * The fixture {@code leios-164-shelley-genesis.json} still carries the historical {@code
+ * "leiosKey": null}. {@code leios-164-shelley-genesis-2026-09-07.json} has {@code "blsKey": null}.
+ *
+ * <p>The three proofs below verify under {@link BlsVote.PopDst#SIGNING_SUITE} and not under {@link
+ * BlsVote.PopDst#POP_SUITE}. W36 and W42 seating use the PoP tag, so those seats stay keyless after
+ * the bytes are stored. A genesis proof made under the PoP tag is seated keyed.
  */
 final class W42Dev3GenesisLeiosKeyTest {
 
   private static final HexFormat HEX = HexFormat.of();
 
-  private static final String POOL_A =
-      "169ff24fd5db8ccf3b2a97dfeb583fd1c5fcefba2389ce3a1a48ae82";
+  private static final String POOL_A = "169ff24fd5db8ccf3b2a97dfeb583fd1c5fcefba2389ce3a1a48ae82";
   private static final String VRF_A =
       "757124837642b979540d94d3e43f81ec35d4bb8754e608d0467306ecf4168688";
-  private static final String REWARD_A =
-      "eacb1c2d8b7ee194c67ffb6ff23177b4dbcf2f5fde174dd5b783f718";
-  private static final String CRED_A =
-      "b9fa485ab33acd079d3553f42dac2ce5e12f1e1120fd1158d506e50b";
+  private static final String REWARD_A = "eacb1c2d8b7ee194c67ffb6ff23177b4dbcf2f5fde174dd5b783f718";
+  private static final String CRED_A = "b9fa485ab33acd079d3553f42dac2ce5e12f1e1120fd1158d506e50b";
   private static final String PUB_A =
       "99786f625a1c9973d15990047f23120c0c1f9fa801b31ce241440935d224a79f"
           + "39be5ce7fa9158964b99d66d8d2376cc0825294de6eca720541716ca8794e549"
@@ -70,14 +75,11 @@ final class W42Dev3GenesisLeiosKeyTest {
       "98f08ec21b63e8f7cbf042dd4df9c1527f1d14cc973cc2fd7367289ca552cef3"
           + "7a099b05bd7d3dc056df193a816e4229";
 
-  private static final String POOL_B =
-      "901059533982d22aab41d27686024dc0f0d156cfa32b409578b54087";
+  private static final String POOL_B = "901059533982d22aab41d27686024dc0f0d156cfa32b409578b54087";
   private static final String VRF_B =
       "5d5b26f71119e1c7ae6b134d72829418f99a6f61fb71ccc5b1b75448d966ea9a";
-  private static final String REWARD_B =
-      "c044c912736379b939beae6728bacccaddd443b7bb4b73cec840d23a";
-  private static final String CRED_B =
-      "95936e06ca168da5788019e78625166a2ea47bea1f2537ffd88ab426";
+  private static final String REWARD_B = "c044c912736379b939beae6728bacccaddd443b7bb4b73cec840d23a";
+  private static final String CRED_B = "95936e06ca168da5788019e78625166a2ea47bea1f2537ffd88ab426";
   private static final String PUB_B =
       "948a726e70c21af0535f0c5b58b7b1bac46e94300d348b8c65abf4ed86998714"
           + "192674ef612d52de5647c5eb4bc3a5db0f44f1f02a61628805000f0719428578"
@@ -86,14 +88,11 @@ final class W42Dev3GenesisLeiosKeyTest {
       "b5ec54340ad8d7d168e03cf6cfc9d0f90fc92bfa2de52f82fea9565c1c3c1895"
           + "f6aaf7b6b226c33072f8cf6bc2d73df0";
 
-  private static final String POOL_C =
-      "eb8865c72876f93e07d3db55c14c03a542afa1ab8ad83065723a3204";
+  private static final String POOL_C = "eb8865c72876f93e07d3db55c14c03a542afa1ab8ad83065723a3204";
   private static final String VRF_C =
       "aa68ef148b1f702c6d6be3c8ab3d39f7543396a32f122c2f0657eb0cadc531b3";
-  private static final String REWARD_C =
-      "b61a5b4d65f90e29aeb02489ec65d18ba8d443e39237f070f9c6eb07";
-  private static final String CRED_C =
-      "f8980f8134623b0799aad76616474a9574ef4616a2c945d4ea8ebf23";
+  private static final String REWARD_C = "b61a5b4d65f90e29aeb02489ec65d18ba8d443e39237f070f9c6eb07";
+  private static final String CRED_C = "f8980f8134623b0799aad76616474a9574ef4616a2c945d4ea8ebf23";
   private static final String PUB_C =
       "ae23eff571532a2e0542b2f7a4e8ae59c1dc40aafdec0ce3a3e2d36d0240e1bb"
           + "b02d417f56388cd44bd553679e6c6dc40173b5c7dcb94ba6f08a1ba20796d0c2"
@@ -140,21 +139,20 @@ final class W42Dev3GenesisLeiosKeyTest {
   void malformedLeiosKeyThrows() {
     assertThrows(
         IllegalArgumentException.class,
-        () -> ShelleyGenesisInjection.stakePoolParameters(document(poolWithRawLeios(POOL_A, "\"x\""))));
+        () ->
+            ShelleyGenesisInjection.stakePoolParameters(
+                document(poolWithRawLeios(POOL_A, "\"x\""))));
     assertThrows(
         IllegalArgumentException.class,
         () ->
             ShelleyGenesisInjection.stakePoolParameters(
-                document(poolWithRawLeios(POOL_A, "{\"leiosPubKey\": \"" + PUB_A + "\"}"))));
+                document(poolWithRawLeios(POOL_A, "{\"blsPubKey\": \"" + PUB_A + "\"}"))));
     IllegalArgumentException cip =
         assertThrows(
             IllegalArgumentException.class,
             () ->
                 ShelleyGenesisInjection.stakePoolParameters(
-                    document(
-                        poolWithRawLeios(
-                            POOL_A,
-                            keyObject(PUB_A, POP_A + POP_A)))));
+                    document(poolWithRawLeios(POOL_A, keyObject(PUB_A, POP_A + POP_A)))));
     assertTrue(
         cip.getMessage().contains("96-byte") || cip.getMessage().contains("KEYLESS"),
         cip.getMessage());
@@ -163,7 +161,8 @@ final class W42Dev3GenesisLeiosKeyTest {
   @Test
   void injectionLayoutReadsTheSameKey() {
     String json =
-        "{\"staking\": {\"pools\": {}, \"stake\": {}}, \"extraConfig\": {\"stakePools\": {\"data\": {"
+        "{\"staking\": {\"pools\": {}, \"stake\": {}}, \"extraConfig\": {\"stakePools\": {\"data\":"
+            + " {"
             + poolWithKey(POOL_A, VRF_A, REWARD_A, PUB_A, POP_A)
             + "}}}}";
     PoolParameters pp = ShelleyGenesisInjection.stakePoolParameters(json).get(POOL_A);
@@ -205,7 +204,7 @@ final class W42Dev3GenesisLeiosKeyTest {
     LeiosSeatCommittee all = LeiosSeatCommittee.select(entries, params(4), LeiosPrototype.W42);
     assertEquals(4, all.size());
     assertFalse(seat(all, POOL_C).keyed());
-    assertFalse(seat(all, POOL_NULL).keyed(), "a null leiosKey stays a keyless seat");
+    assertFalse(seat(all, POOL_NULL).keyed(), "a null blsKey stays a keyless seat");
   }
 
   /** The same seed path seats a pool when its genesis proof was made under the W42 PoP tag. */
@@ -231,7 +230,8 @@ final class W42Dev3GenesisLeiosKeyTest {
             + "\"}}}";
     LedgerState ledger = new LedgerState();
     GenesisStakeDistribution.seedInto(ledger, json);
-    PoolParameters.BlsKey stored = ledger.currentPoolParametersOf(id).orElseThrow().blsKey().orElseThrow();
+    PoolParameters.BlsKey stored =
+        ledger.currentPoolParametersOf(id).orElseThrow().blsKey().orElseThrow();
     assertArrayEquals(pub, stored.publicKey());
     assertArrayEquals(pop, stored.possessionProof());
     assertTrue(BlsVote.verifyPossessionProof(pub, pop, BlsVote.PopDst.POP_SUITE));
@@ -241,7 +241,8 @@ final class W42Dev3GenesisLeiosKeyTest {
                 ledger.poolDistributionForEpoch(0L).orElseThrow(), ledger::currentPoolParametersOf)
             .entries();
     assertTrue(entry(entries, id).hasRegisteredKey());
-    LeiosSeatCommittee committee = LeiosSeatCommittee.select(entries, params(1), LeiosPrototype.W42);
+    LeiosSeatCommittee committee =
+        LeiosSeatCommittee.select(entries, params(1), LeiosPrototype.W42);
     assertEquals(1, committee.size());
     assertTrue(seat(committee, id).keyed());
     assertArrayEquals(pub, seat(committee, id).verificationKey());
@@ -356,11 +357,11 @@ final class W42Dev3GenesisLeiosKeyTest {
         + "\"}, \"network\": \"Testnet\"}}";
   }
 
-  private static String poolWithRawLeios(String id, String leiosKeyJson) {
-    return poolWithRawLeios(id, VRF_A, REWARD_A, leiosKeyJson);
+  private static String poolWithRawLeios(String id, String blsKeyJson) {
+    return poolWithRawLeios(id, VRF_A, REWARD_A, blsKeyJson);
   }
 
-  private static String poolWithRawLeios(String id, String vrf, String reward, String leiosKeyJson) {
+  private static String poolWithRawLeios(String id, String vrf, String reward, String blsKeyJson) {
     return "\""
         + id
         + "\": {\"cost\": 0, \"margin\": 0, \"pledge\": 0, \"owners\": [], \"relays\": [],"
@@ -368,12 +369,12 @@ final class W42Dev3GenesisLeiosKeyTest {
         + vrf
         + "\", \"rewardAccount\": {\"credential\": {\"keyHash\": \""
         + reward
-        + "\"}, \"network\": \"Testnet\"}, \"leiosKey\": "
-        + leiosKeyJson
+        + "\"}, \"network\": \"Testnet\"}, \"blsKey\": "
+        + blsKeyJson
         + "}";
   }
 
   private static String keyObject(String pubHex, String popHex) {
-    return "{\"leiosPubKey\": \"" + pubHex + "\", \"leiosPossessionProof\": \"" + popHex + "\"}";
+    return "{\"blsPubKey\": \"" + pubHex + "\", \"blsPossessionProof\": \"" + popHex + "\"}";
   }
 }
