@@ -495,7 +495,8 @@ public final class GenesisReplayMain {
             // unreachable) is not a validation failure: exit 2, keep exit 1 for "did not validate".
             LOG.log(
                 System.Logger.Level.ERROR,
-                "[genesis-replay] FAILED fetch at chunk " + chunk + ": " + io2);
+                "[genesis-replay] FAILED fetch at chunk " + chunk + ": " + io2,
+                io2); // with the cause chain: IOException("closed", cause) hides its cause
             io.shutdownNow();
             stream.close();
             System.exit(2);
