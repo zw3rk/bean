@@ -17,8 +17,8 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
@@ -72,15 +72,21 @@ final class LeiosBootWiringWireTest {
     assertEquals(WireGeneration.W42, LeiosBootWiring.wireOf(LeiosPrototype.W42));
   }
 
+  /**
+   * An unarmed process speaks W36. Arming W42 needs no opt-in and speaks {@link
+   * WireGeneration#W42}. After a reset, W36 still speaks W36.
+   */
   @Test
-  void anUnarmedProcessAndARefusedW42ArmStayOnW36() {
+  void anUnarmedProcessStaysOnW36AndAnArmedW42SpeaksW42() {
     assertEquals(LeiosPrototype.NONE, LeiosPrototype.active());
     assertEquals(WireGeneration.W36, LeiosBootWiring.wireOf(LeiosPrototype.active()));
 
-    assertThrows(IllegalStateException.class, () -> LeiosPrototype.arm(LeiosPrototype.W42));
-    assertEquals(LeiosPrototype.NONE, LeiosPrototype.active());
-    assertEquals(WireGeneration.W36, LeiosBootWiring.wireOf(LeiosPrototype.active()));
+    assertFalse(LeiosPrototype.incompleteW42Allowed());
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    assertEquals(LeiosPrototype.W42, LeiosPrototype.active());
+    assertEquals(WireGeneration.W42, LeiosBootWiring.wireOf(LeiosPrototype.active()));
 
+    LeiosPrototype.resetForTesting();
     LeiosPrototype.arm(LeiosPrototype.W36);
     assertEquals(WireGeneration.W36, LeiosBootWiring.wireOf(LeiosPrototype.active()));
   }

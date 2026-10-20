@@ -29,9 +29,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * A stored re-read of update key 49 uses {@link PParamUpdateGrammar.Rules#STORED} until a
- * successful W42 arm, and {@link PParamUpdateGrammar.Rules#STORED_W41} after it. A refused arm
- * leaves the key set alone.
+ * A stored re-read of update key 49 uses {@link PParamUpdateGrammar.Rules#STORED} until a W42 arm,
+ * and {@link PParamUpdateGrammar.Rules#STORED_W41} after it. Arming W42 does not need {@link
+ * LeiosPrototype#ALLOW_INCOMPLETE_W42}. Arming W36 leaves the key set alone.
  */
 final class EnactedParamUpdateW42KeysTest {
 
@@ -44,13 +44,13 @@ final class EnactedParamUpdateW42KeysTest {
     LeiosPrototype.resetForTesting();
   }
 
+  /** (+) Arming W42 with the property unset widens the stored key set and reads key 49 back. */
   @Test
-  void aRefusedW42ArmDoesNotWidenTheStoredKeySet() {
-    assertThrows(IllegalStateException.class, () -> LeiosPrototype.arm(LeiosPrototype.W42));
-    assertFalse(PParamUpdateGrammar.widerUpdateKeys());
-    TxPartGrammar.Refused refused =
-        assertThrows(TxPartGrammar.Refused.class, () -> EnactedParamUpdate.decode(KEY_49));
-    assertTrue(refused.getMessage().contains("unknown field key"), refused.getMessage());
+  void armingW42WithoutTheOptInReadsKey49Back() {
+    assertFalse(LeiosPrototype.incompleteW42Allowed());
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    assertTrue(PParamUpdateGrammar.widerUpdateKeys());
+    assertDoesNotThrow(() -> EnactedParamUpdate.decode(KEY_49));
   }
 
   @Test

@@ -19,7 +19,6 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.PParamUpdateGrammar;
@@ -41,8 +40,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Boot installs the proto-devnet's entries 46–53 only after {@link LeiosPrototype#arm} accepts W42.
- * A refused arm stores nothing and does not widen update keys 49–56.
+ * Boot installs the proto-devnet's entries 46–53 when {@link LeiosPrototype#arm} accepts W42. That
+ * arm does not need {@link LeiosPrototype#ALLOW_INCOMPLETE_W42}. A W36 boot stores nothing and does
+ * not widen update keys 49–56.
  */
 final class W42ParameterEntriesBootHarnessTest {
 
@@ -61,14 +61,18 @@ final class W42ParameterEntriesBootHarnessTest {
     DijkstraCertificateSlots.resetForTesting();
   }
 
+  /** (+) A 24-key boot arms W42 with the property unset and stores entries 46–53. */
   @Test
-  void aRefusedW42BootStoresNoParameterEntries() throws Exception {
-    assertThrows(
-        IllegalStateException.class,
-        () -> BootConfigStage.resolve(args(true, "synthetic-dijkstra-genesis-w41.json")));
-    assertSame(LeiosPrototype.NONE, LeiosPrototype.active());
-    assertFalse(PParamUpdateGrammar.widerUpdateKeys());
-    assertEquals(List.of(), DijkstraW41Parameters.initialEntries());
+  void aW42BootWithoutTheOptInStoresTheProtoDevnetEntries() throws Exception {
+    assertFalse(LeiosPrototype.incompleteW42Allowed());
+    BootConfigStage.resolve(args(true, "synthetic-dijkstra-genesis-w41.json"));
+    assertSame(LeiosPrototype.W42, LeiosPrototype.active());
+    assertTrue(PParamUpdateGrammar.widerUpdateKeys());
+    StringBuilder sb = new StringBuilder();
+    for (byte[] entry : DijkstraW41Parameters.initialEntries()) {
+      sb.append(HEX.formatHex(entry)).append(' ');
+    }
+    assertEquals("00 d81e820101 00 00 80 d81e820001 00 00", sb.toString().trim());
   }
 
   @Test
