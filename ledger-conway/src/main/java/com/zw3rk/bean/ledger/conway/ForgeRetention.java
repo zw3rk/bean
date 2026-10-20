@@ -81,6 +81,30 @@ final class ForgeRetention {
       List<Tx> packed,
       RewardAccountView accounts,
       Mempool.ForgeValidationState parentState) {
+    if (ledgerBoundaryAhead(parentState)) {
+      // NDC-B22 belt: the production body supplier returns before it packs (ProducerWiring); a
+      // packed list reaching this point with the ledger behind the forging slot's epoch (or an
+      // epoch unknown on a wired source) means that layer was bypassed, so this WARNING is itself
+      // a signal.
+      boolean unknown = epochUnknownOnWiredSource(parentState);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "⚒️  signing no packed transaction: the block is in epoch "
+              + describeEpoch(parentState.forgeEpoch())
+              + ", which the ledger (epoch "
+              + describeEpoch(parentState.ledgerEpoch())
+              + ") has not entered (NDC-B22"
+              + (unknown ? ", an epoch is unknown on a wired source: failing closed" : "")
+              + ")");
+      if (parentState.registrationRefusals() != null) {
+        if (unknown) {
+          parentState.registrationRefusals().noteEpochUnknownEmptyBody();
+        } else {
+          parentState.registrationRefusals().noteBoundaryEmptyBody();
+        }
+      }
+      return List.of();
+    }
     Set<Credential> union = new LinkedHashSet<>();
     Mempool.collectWithdrawalCredentials(packed, union);
     for (Tx tx : packed) {
@@ -489,6 +513,58 @@ final class ForgeRetention {
         && forgeEpoch >= 0
         && treasury.treasuryInEpoch(forgeEpoch).isEmpty()
         && treasury.treasuryInEpoch(-1L).isPresent();
+  }
+
+  /**
+   * NDC-B22: the ledger state behind {@code s} has not crossed into the forging slot's epoch, so
+   * every verdict that reads account balances, the pool set, deposits or governance state is the
+   * previous epoch's. Upstream ticks the ledger to the slot before it takes the mempool snapshot
+   * (ouroboros-consensus {@code 0ce94ef21}, {@code NodeKernel.hs:672-701}: {@code applyChainTick},
+   * then {@code getSnapshotFor}); bean's held set and every forge re-check read the parent's state.
+   *
+   * <p>Never fails open (owner decision 2026-10-19). True when
+   *
+   * <ul>
+   *   <li>both epochs are known and {@code ledgerEpoch < forgeEpoch}; or
+   *   <li>the forge epoch is known and the ledger-epoch source is wired but reports no epoch
+   *       ({@link Mempool.ForgeValidationState#EPOCH_UNKNOWN}: the tracker was never seeded); or
+   *   <li>the slot-to-epoch map is wired but has no epoch for the slot ({@code EPOCH_UNKNOWN}).
+   * </ul>
+   *
+   * False only when a source is not wired at all ({@code -1}: no map, no ledger-epoch source),
+   * which a production producer cannot be ({@code StatefulValidationWiring} wires both and the
+   * boot refuses to start without the map); unit fixtures and the IT producers without them keep
+   * packing.
+   */
+  static boolean ledgerBoundaryAhead(Mempool.ForgeValidationState s) {
+    if (s == null) {
+      return false;
+    }
+    long forge = s.forgeEpoch();
+    long ledger = s.ledgerEpoch();
+    if (forge == Mempool.ForgeValidationState.EPOCH_UNKNOWN) {
+      return true;
+    }
+    if (forge >= 0 && ledger == Mempool.ForgeValidationState.EPOCH_UNKNOWN) {
+      return true;
+    }
+    return forge >= 0 && ledger >= 0 && ledger < forge;
+  }
+
+  /** NDC-B22: an epoch for a log line; {@code EPOCH_UNKNOWN} and {@code -1} read as such. */
+  static String describeEpoch(long epoch) {
+    return epoch >= 0 ? Long.toString(epoch) : epoch == -1L ? "not wired" : "UNKNOWN";
+  }
+
+  /**
+   * NDC-B22: whether {@link #ledgerBoundaryAhead} holds because an epoch is unknown on a wired
+   * source, rather than because the ledger is behind. Drives the WARNING and the separate counter.
+   */
+  static boolean epochUnknownOnWiredSource(Mempool.ForgeValidationState s) {
+    return s != null
+        && (s.forgeEpoch() == Mempool.ForgeValidationState.EPOCH_UNKNOWN
+            || (s.forgeEpoch() >= 0
+                && s.ledgerEpoch() == Mempool.ForgeValidationState.EPOCH_UNKNOWN));
   }
 
   /**

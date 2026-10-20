@@ -672,3 +672,15 @@ Recovery:
    snapshot, or from genesis, so the monitor freezes a pulser at the next boundary it completes.
 4. Confirm the WARNING has stopped. Restarting the same process without a sidecar or a refold logs
    the same WARNING on every later epoch.
+
+## Empty bodies — the forge signed empty bodies because the ledger did not advance (NDC-B22)
+
+A forge signs an EMPTY body and announces no EB when the ledger has not crossed into the forging
+slot's epoch, or when a wired epoch source reports no epoch. One is normal at the first forge of an
+epoch. A run of them is a stalled ledger fold (sigma-fold stall). Grep a bounded tail (section 6)
+for `[forge-empty-body]` (WARNING from the second consecutive boundary one; for epoch-unknown, the
+first and every 10th consecutive), the `boundaryEmpty=N epochUnknownEmpty=M` fields on the
+`🌿 forge tick` line, or the `/metrics` counters `bean_forge_empty_body_boundary_total` and
+`bean_forge_empty_body_epoch_unknown_total`; read a rising counter as a marginal rate between
+samples. The counters tick only while the mempool holds transactions. The same strings serve a
+mainnet node-1 producer (there is no separate mainnet runbook under `lode/runbooks/`).

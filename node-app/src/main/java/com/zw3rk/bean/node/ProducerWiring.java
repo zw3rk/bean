@@ -68,6 +68,10 @@ final class ProducerWiring {
 
   private static final System.Logger LOG = System.getLogger(ProducerWiring.class.getName());
 
+  /** NDC-B22: the empty-body counters are registered on {@code /metrics} once per process. */
+  private static final java.util.concurrent.atomic.AtomicBoolean EMPTY_BODY_METRICS =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
   @FunctionalInterface
   interface ReservedTxPredicate {
     boolean test(byte[] txId, long slot);
@@ -973,6 +977,24 @@ final class ProducerWiring {
       ForgePoisonBench poisonBench,
       java.util.function.LongUnaryOperator ebRefScriptCap,
       java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot) {
+    // NDC-B22: the ledger epoch of the last body this supplier signed empty at an epoch boundary
+    // (-1 = none, or a body since packed), so a second consecutive empty body for the same ledger
+    // epoch is a WARNING. One per pool, like capturedEbOverflow.
+    final java.util.concurrent.atomic.AtomicLong lastBoundaryEmpty =
+        new java.util.concurrent.atomic.AtomicLong(-1L);
+    // NDC-B22 fail closed: the WARNING that an empty body was signed because a wired epoch source
+    // reported an unknown epoch: the first of a consecutive run, then every 10th (the counter and
+    // the forge tick line keep counting).
+    // Second guard: the consecutive epoch-unknown empty bodies of this supplier (reset by any other
+    // outcome), so the WARNING repeats at the first and every 10th of a run, not once ever.
+    final java.util.concurrent.atomic.AtomicLong consecutiveEpochUnknown =
+        new java.util.concurrent.atomic.AtomicLong();
+    // NDC-B22: once per supplier, the loud signal that the empty-body rule is inert on an armed
+    // mempool because a source is not wired (no map, or no ledger-epoch source). Unreachable on a
+    // production producer (the boot refuses to start without the map and wires the ledger-epoch
+    // source with the tracker), so a hit is a wiring bug.
+    final java.util.concurrent.atomic.AtomicBoolean warnedEpochUnknown =
+        new java.util.concurrent.atomic.AtomicBoolean();
     return slot -> {
       boolean armed = mempool != null && mempool.isFullValidationEnabled();
       // Copied with the epoch. A later bump means a pparams rebuild armed or committed, and this
@@ -980,6 +1002,9 @@ final class ProducerWiring {
       long forgeEpoch = mempool == null ? 0L : mempool.forgeViewEpoch();
       List<Mempool.Tx> heldSnapshot = mempool == null ? List.of() : mempool.forgeSnapshot();
       int held = heldSnapshot.size();
+      // NDC-B22: the empty-body counters the forge tick line prints (null: no mempool).
+      final Mempool.RegistrationRefusals refusals =
+          mempool == null ? null : mempool.registrationRefusals();
       ForgeTelemetrySink configured = telemetry == null ? null : telemetry.get();
       ForgeTelemetrySink sink = configured == null ? ForgeTelemetrySink.DIRECT : configured;
       if (!armed) {
@@ -993,12 +1018,14 @@ final class ProducerWiring {
                           + " bodies until live UTxO + pparams validation is armed"));
         }
         capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, false, held, 0, 0, 0, held > 0);
+        submitForgeBodyTelemetry(sink, slot, false, held, 0, 0, 0, held > 0, refusals);
         return List.of();
       }
       if (heldSnapshot.isEmpty()) {
+        lastBoundaryEmpty.set(-1L);
+        consecutiveEpochUnknown.set(0L);
         capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, true, 0, 0, 0, 0, false);
+        submitForgeBodyTelemetry(sink, slot, true, 0, 0, 0, 0, false, refusals);
         return List.of();
       }
       // H-10: an EB reservation is non-destructive, so its transactions remain in the mempool
@@ -1044,8 +1071,10 @@ final class ProducerWiring {
       // overflow split, so it rides neither the RB body nor bean's own announced EB.
       forgeSnapshot = withholdDescendantsOfWithheld(heldSnapshot, forgeSnapshot, slot, sink);
       if (forgeSnapshot.isEmpty()) {
+        lastBoundaryEmpty.set(-1L); // every transaction filtered: not a repeated boundary body
+        consecutiveEpochUnknown.set(0L);
         capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
+        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, refusals);
         return List.of();
       }
       // FORGE-REFSCRIPT-BUDGET: the body may resolve at most maxRefScriptSizePerBlock bytes of
@@ -1057,8 +1086,105 @@ final class ProducerWiring {
       Mempool.ForgeValidationState parentState = mempool.forgeValidationState(slot);
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
         capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
+        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, refusals);
         return List.of();
+      }
+      // NDC-B22: the first block of an epoch, forged before any block of that epoch was applied.
+      // Upstream ticks the ledger to the slot (NEWEPOCH: reward update, pool reap, deposit returns,
+      // enacted withdrawals, RATIFY) and re-applies the mempool against it (ouroboros-consensus
+      // 0ce94ef21, NodeKernel.hs:672-701); bean's held set and every forge re-check read the
+      // parent's state. No per-rule list is complete by construction, so the block carries no
+      // transaction: the body is empty, nothing is dropped from the mempool, the self-adoption of
+      // this block crosses the boundary, and the next led slot packs what the post-boundary
+      // revalidation keeps (#204 path, Mempool.revalidateIncremental). The EB overflow is emptied
+      // too: no EB is announced from E-1 verdicts (header field 11 nil).
+      if (Mempool.ledgerBoundaryAhead(parentState)
+          && Mempool.epochUnknownOnWiredSource(parentState)) {
+        // NDC-B22 fail closed: a source is wired but reports no epoch (the ledger tracker was
+        // never seeded, or the slot-to-epoch map has none for this slot). The rule cannot be
+        // evaluated, so the block carries no transaction and announces no EB, exactly as when the
+        // ledger is behind. Unreachable on a producer that booted through the guarded wiring; a
+        // hit is a wiring bug.
+        capturedEbOverflow.set(List.of());
+        long emptied = mempool.registrationRefusals().noteEpochUnknownEmptyBody();
+        lastBoundaryEmpty.set(-1L); // a different empty body: not a repeated boundary one
+        final long consecutive = consecutiveEpochUnknown.incrementAndGet();
+        final long forgeEpochNow = parentState.forgeEpoch();
+        final long ledgerEpochNow = parentState.ledgerEpoch();
+        final int heldNow = held;
+        if (ForgeEmptyBodyStatus.warnEpochUnknown(consecutive)) {
+          sink.submit(
+              () ->
+                  LOG.log(
+                      System.Logger.Level.WARNING,
+                      String.format(
+                          "⚒️  WARNING: "
+                              + ForgeEmptyBodyStatus.LOG_TAG
+                              + " slot %d: an epoch is unknown on a wired source (forge epoch"
+                              + " %s, ledger epoch %s): forging an EMPTY body and announcing no EB,"
+                              + " %d held tx(s) stay in the mempool (NDC-B22 fail closed,"
+                              + " epochUnknownEmpty=%d, consecutive=%d; logged at the first and"
+                              + " every %dth consecutive one, the counter keeps counting)",
+                          slot,
+                          forgeEpochNow == Mempool.ForgeValidationState.EPOCH_UNKNOWN
+                              ? "UNKNOWN"
+                              : Long.toString(forgeEpochNow),
+                          ledgerEpochNow == Mempool.ForgeValidationState.EPOCH_UNKNOWN
+                              ? "UNKNOWN"
+                              : Long.toString(ledgerEpochNow),
+                          heldNow,
+                          emptied,
+                          consecutive,
+                          ForgeEmptyBodyStatus.EPOCH_UNKNOWN_WARN_EVERY)));
+        }
+        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, refusals);
+        return List.of();
+      }
+      if (Mempool.ledgerBoundaryAhead(parentState)) {
+        capturedEbOverflow.set(List.of());
+        long emptied = mempool.registrationRefusals().noteBoundaryEmptyBody();
+        consecutiveEpochUnknown.set(0L); // a different empty body: ends an epoch-unknown run
+        final long forgeEpochNow = parentState.forgeEpoch();
+        final long ledgerEpochNow = parentState.ledgerEpoch();
+        final int heldNow = held;
+        boolean repeat = lastBoundaryEmpty.getAndSet(ledgerEpochNow) == ledgerEpochNow;
+        sink.submit(
+            () ->
+                LOG.log(
+                    repeat ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
+                    String.format(
+                        "⚒️  "
+                            + ForgeEmptyBodyStatus.LOG_TAG
+                            + " slot %d is in epoch %d but the ledger has only reached epoch %d:"
+                            + " forging an EMPTY body; %d held tx(s) stay in the mempool and are"
+                            + " re-judged after the boundary; no EB announced (NDC-B22,"
+                            + " boundaryEmpty=%d)%s",
+                        slot,
+                        forgeEpochNow,
+                        ledgerEpochNow,
+                        heldNow,
+                        emptied,
+                        repeat
+                            ? " — SECOND consecutive empty body for the same ledger epoch: bean's"
+                                + " own crossing block did not advance the ledger (displaced by a"
+                                + " reorg, or the SIGMA sink is not folding)"
+                            : "")));
+        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, refusals);
+        return List.of();
+      }
+      if (parentState != null
+          && (parentState.forgeEpoch() < 0 || parentState.ledgerEpoch() < 0)
+          && warnedEpochUnknown.compareAndSet(false, true)) {
+        final boolean mapKnown = parentState.forgeEpoch() >= 0;
+        final boolean sourceKnown = parentState.ledgerEpoch() >= 0;
+        sink.submit(
+            () ->
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    String.format(
+                        "⚒️  WARNING: forge epoch or ledger epoch unknown on an armed mempool: the"
+                            + " NDC-B22 empty-body rule is inert (map=%b, source=%b)",
+                        mapKnown, sourceKnown)));
       }
       // WS76 F5: the first block of an epoch whose rules differ from the ones the held set was
       // judged under (its tip's) carries only what the new rules accept. Upstream ticks the ledger
@@ -1075,7 +1201,7 @@ final class ProducerWiring {
             mempool.forgeSnapshotUnder(slot, ticked.params(), ticked.major());
         if (rejudged == null) {
           capturedEbOverflow.set(List.of());
-          submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
+          submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, refusals);
           return List.of(); // no ticked view to judge against: sign no transaction
         }
         forgeSnapshot = retainRejudged(forgeSnapshot, rejudged, slot, ticked.major(), sink);
@@ -1090,7 +1216,7 @@ final class ProducerWiring {
       // under the previous epoch; packing it would sign a stale body (WS23).
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
         capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
+        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, refusals);
         return List.of();
       }
       BlockPacker.Packed<Mempool.Tx> packed =
@@ -1119,7 +1245,7 @@ final class ProducerWiring {
       // inside either one has already moved the epoch; do not sign that body or its overflow.
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
         capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
+        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, refusals);
         return List.of();
       }
       capturedEbOverflow.set(overflow);
@@ -1131,7 +1257,10 @@ final class ProducerWiring {
           packed.rawTxs().size(),
           packed.bodySize(),
           overflow.size(),
-          false);
+          false,
+          refusals);
+      lastBoundaryEmpty.set(-1L); // a body was packed: the next empty one is not a repeat
+      consecutiveEpochUnknown.set(0L);
       int dropped = packed.droppedForSize() + packed.droppedForExUnits();
       if (dropped > 0) {
         sink.submit(
@@ -1161,19 +1290,23 @@ final class ProducerWiring {
       int packed,
       long bodyBytes,
       int ebOverflow,
-      boolean relaxedWithTxs) {
+      boolean relaxedWithTxs,
+      Mempool.RegistrationRefusals refusals) {
+    // Read now, on the forge thread: the line reports the counters as of THIS forge decision.
+    final String emptyBodies = ForgeEmptyBodyStatus.statusFragment(refusals);
     sink.submit(
         () ->
             LOG.log(
                 System.Logger.Level.INFO,
                 String.format(
-                    "🌿 forge tick slot=%d armed=%b mempool=%d packed=%d body=%dB ebOverflow=%d%s",
+                    "🌿 forge tick slot=%d armed=%b mempool=%d packed=%d body=%dB ebOverflow=%d%s%s",
                     slot,
                     armed,
                     held,
                     packed,
                     bodyBytes,
                     ebOverflow,
+                    emptyBodies,
                     relaxedWithTxs
                         ? " — RELAXED-WITH-TXS: forging EMPTY despite held txs (arming missed)"
                         : "")));
@@ -2400,6 +2533,12 @@ final class ProducerWiring {
         shelleyGenesis
             .map(com.zw3rk.bean.node.genesis.ShelleyGenesis::protocolParams)
             .orElse(null);
+    // NDC-B22: the empty-body counters on /metrics (added names only), once per process: the
+    // mempool is shared by every pool of this producer.
+    if (mempool != null && EMPTY_BODY_METRICS.compareAndSet(false, true)) {
+      ForgeEmptyBodyStatus.register(
+          com.zw3rk.bean.node.perf.MetricsSections.shared(), mempool);
+    }
     int started = 0;
     java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
     for (Path keysDir : keyDirs) {
