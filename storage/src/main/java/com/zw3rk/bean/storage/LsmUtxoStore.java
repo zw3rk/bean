@@ -474,12 +474,18 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
    * collapses (memtable rank 0 wins). Mirrors {@link #lookup}'s memtable-first order.
    */
   public void scanLive(java.util.function.BiConsumer<byte[], byte[]> visitor) {
+    // Across compaction retries each live key is emitted at most once: the retry restarts the
+    // merge from the first key, so keys at or below the last emitted key are skipped. The
+    // visitor runs outside the reclaimed-run catch, so a visitor IllegalStateException
+    // propagates immediately instead of being mistaken for a reclaimed run and retried.
+    byte[] lastEmittedKey = null;
     for (int attempt = 0; ; attempt++) {
+      final PriorityQueue<ScanCursor> pq;
       try {
         List<MemTable.KeyLookup> memSnapshot = memtable.snapshotSorted();
         captureGapHookForTest();
         List<RunRef> rs = runs.get();
-        PriorityQueue<ScanCursor> pq =
+        pq =
             new PriorityQueue<>(
                 Comparator.<ScanCursor, byte[]>comparing(ScanCursor::key, UtxoRun::compareKey)
                     .thenComparingInt(ScanCursor::rank));
@@ -493,30 +499,53 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
             pq.add(c);
           }
         }
-        while (!pq.isEmpty()) {
+      } catch (IllegalStateException runReclaimed) {
+        // A run was reclaimed between the list capture and the merge setup; retry.
+        if (attempt >= 16) {
+          throw runReclaimed;
+        }
+        continue;
+      }
+      boolean reclaimed = false;
+      while (!pq.isEmpty()) {
+        final byte[] key;
+        final byte[] emit;
+        try {
           ScanCursor first = pq.poll();
-          byte[] key = first.key();
+          byte[] k = first.key();
           UtxoLookup winner = first.value();
           first.step();
           if (first.has()) {
             pq.add(first);
           }
-          while (!pq.isEmpty() && UtxoRun.compareKey(pq.peek().key(), key) == 0) {
+          while (!pq.isEmpty() && UtxoRun.compareKey(pq.peek().key(), k) == 0) {
             ScanCursor s = pq.poll();
             s.step();
             if (s.has()) {
               pq.add(s);
             }
           }
-          if (winner instanceof UtxoLookup.Present p) {
-            visitor.accept(key, p.value());
+          key = k;
+          emit = (winner instanceof UtxoLookup.Present p) ? p.value() : null;
+        } catch (IllegalStateException runReclaimed) {
+          // A concurrent compaction closed a run under this scan; retry with the fresh list.
+          if (attempt >= 16) {
+            throw runReclaimed;
           }
+          reclaimed = true;
+          break;
         }
+        if (emit == null) {
+          continue; // tombstoned: nothing to emit, and not an emission frontier
+        }
+        if (lastEmittedKey != null && UtxoRun.compareKey(key, lastEmittedKey) <= 0) {
+          continue; // already emitted before the reclaim; never re-emit
+        }
+        visitor.accept(key, emit);
+        lastEmittedKey = key.clone();
+      }
+      if (!reclaimed) {
         return;
-      } catch (IllegalStateException reclaimed) {
-        if (attempt >= 16) {
-          throw reclaimed;
-        }
       }
     }
   }

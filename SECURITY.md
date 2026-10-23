@@ -1331,7 +1331,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [ ] Fix the defect
     - [ ] Add a failing test and a passing test
 
-- [ ] **STO4-1. [medium] [security] `LsmUtxoStore.scanLive` re-emits already-visited keys after mid-scan compaction and swallows visitor `IllegalStateException`**
+- [x] **STO4-1. [medium] [security] `LsmUtxoStore.scanLive` re-emits already-visited keys after mid-scan compaction and swallows visitor `IllegalStateException`**
   - Status: Open — Confirmed
   - Shard: `storage`
   - Location: `storage/src/main/java/com/zw3rk/bean/storage/LsmUtxoStore.java:476-522`
@@ -1344,5 +1344,5 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Tracking `byte[] lastEmittedKey = null` across retry attempts in `scanLive`, skipping any merged key with `lastEmittedKey != null && UtxoRun.compareKey(key, lastEmittedKey) <= 0`, and invoking `visitor.accept(key, p.value())` outside the run-reclaimed `catch (IllegalStateException)` block (or rethrowing visitor exceptions immediately) guarantees at-most-once ascending key emission and immediate propagation of visitor exceptions.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
