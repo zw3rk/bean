@@ -60,8 +60,8 @@ import org.junit.jupiter.api.Test;
  * eligibility: those prove the header was produced by the key it claims, not that the key was
  * entitled to that slot.
  *
- * <p><b>What is pinned.</b> Availability and membership are now represented separately, so the
- * #149 unsettled-frontier posture survives untouched while a known zero-stake issuer is rejected in
+ * <p><b>What is pinned.</b> Availability and membership are now represented separately, so the #149
+ * unsettled-frontier posture survives untouched while a known zero-stake issuer is rejected in
  * ENFORCE and reported by MONITOR. The four distribution states are covered: included winner,
  * included loser, absent issuer, genuinely unavailable distribution.
  */
@@ -200,12 +200,16 @@ final class Regression_a2_absent_issuer_skips_enforce {
     // The #149 posture, preserved: with NO distribution in force there is genuinely nothing to
     // judge against, so the sigma-independent chain alone decides admission. This is the case the
     // original condition was written for, and it must not become a rejection.
+    //
+    // CON3-3: an explicitly supplied EMPTY snapshot map is settled and in force, so the header
+    // under test is verified one epoch PAST the snapshot epoch with no live source answering —
+    // the genuinely unavailable shape (the validator wiring is untouched).
     RecordingCrypto crypto = new RecordingCrypto();
     crypto.leadershipPasses = false; // would fail if ever asked — it must not be asked
     PeerHeaderValidator v = validator(crypto, Map.of());
     assertTrue(
-        v.verify(header(5, ISSUER_ABSENT, 0x20)),
-        "no distribution in force ⇒ leadership is not judged, exactly as before");
+        v.verify(header(15, ISSUER_ABSENT, 0x20)),
+        "no distribution in force past the snapshot epoch ⇒ leadership is not judged");
     assertEquals(
         List.of(false),
         crypto.leadershipSeen,

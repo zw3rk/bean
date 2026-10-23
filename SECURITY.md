@@ -1119,7 +1119,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **CON3-3. [medium] [security] `PeerHeaderValidator.verifyAndApply` treats a settled empty `PoolDistribution` as unavailable**
+- [x] **CON3-3. [medium] [security] `PeerHeaderValidator.verifyAndApply` treats a settled empty `PoolDistribution` as unavailable**
   - Status: Open — Confirmed
   - Shard: `node-validation`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/PeerHeaderValidator.java:740-747`
@@ -1132,8 +1132,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Distinguishing an unconfigured `PoolDistribution.EMPTY` sentinel (`pd != PoolDistribution.EMPTY`) or settled epoch distribution from an actually supplied empty `new PoolDistribution(Map.of(), BigInteger.ZERO)` ensures `distributionInForce` remains `true` when an empty pool distribution is explicitly supplied/settled while keeping unseeded tests (`PoolDistribution.EMPTY`) working.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **NET3-1. [high] [security] `Mux` node-wide `MuxIngressBudget` never releases bytes when `MuxChannel.compact()` drains a channel without a new inbound SDU**
   - Status: Open — Confirmed

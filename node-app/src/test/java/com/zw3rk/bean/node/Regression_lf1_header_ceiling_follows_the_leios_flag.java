@@ -113,12 +113,16 @@ final class Regression_lf1_header_ceiling_follows_the_leios_flag {
   }
 
   private static PeerHeaderValidator peerValidator(long enactedMajor) {
+    // CON3-3: an explicitly supplied EMPTY snapshot map is settled and in force, so this ceiling
+    // test — whose subject is the protocol-major gate, not leadership — wires no snapshot epoch
+    // (-1L, the established "no snapshot in force" test idiom): the header epoch never matches,
+    // leadership is skipped exactly as before, and only the major gate judges.
     PeerHeaderValidator v =
         new PeerHeaderValidator(
             nonces(),
             0L,
             Map.of(),
-            0L,
+            -1L,
             Map.of(),
             EpochSchedule.forNetwork("preview"),
             HeaderMonitor.randomnessStabilisationWindow(432),
