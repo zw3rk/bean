@@ -25,6 +25,7 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -744,6 +745,10 @@ public final class HardForkApplyTxErrCodec {
                         .writeUInt(7)
                         .writeText(ctxErr.detail())
                         .toByteArray()));
+        case REFERENCE_INPUTS_NOT_DISJOINT_FROM_INPUTS ->
+            Optional.of(
+                new ConwayApplyTxErr.BadTranslation(
+                    encodeReferenceInputsNotDisjoint(ctxErr.nonDisjointRefInputs())));
         case REDEEMER_POINTER_POINTS_TO_NOTHING -> {
           WitnessSet.Redeemer.Tag tag = ctxErr.redeemerTag().orElse(null);
           yield tag == null || tag.ordinal() > 5
@@ -838,6 +843,26 @@ public final class HardForkApplyTxErrCodec {
                   .writeText(detail)
                   .toByteArray()));
     }
+    if (inner.startsWith("ReferenceInputsNotDisjointFromInputs: ")) {
+      String detail = inner.substring("ReferenceInputsNotDisjointFromInputs: ".length()).trim();
+      if (!detail.isEmpty()) {
+        try {
+          List<Transaction.Input> inputs = new ArrayList<>();
+          for (String part : detail.split(", ")) {
+            int hash = part.lastIndexOf('#');
+            byte[] txId = HexFormat.of().parseHex(part.substring(0, hash));
+            long ix = Long.parseUnsignedLong(part.substring(hash + 1));
+            inputs.add(new Transaction.Input(txId, ix));
+          }
+          if (!inputs.isEmpty()) {
+            return Optional.of(
+                new ConwayApplyTxErr.BadTranslation(encodeReferenceInputsNotDisjoint(inputs)));
+          }
+        } catch (RuntimeException malformed) {
+          return Optional.empty();
+        }
+      }
+    }
     return Optional.empty();
   }
 
@@ -873,6 +898,61 @@ public final class HardForkApplyTxErrCodec {
           .toByteArray();
     }
     return encodeTxOutSourceCbor(ctxErr.detail());
+  }
+
+  /**
+   * Encode {@code ReferenceInputsNotDisjointFromInputs} (Conway {@code ContextError} tag 15) as
+   * {@code [15, nonEmptySet<TxIn>]}: the set carries the 258 tag and the inputs in canonical {@code
+   * TxIn} order.
+   */
+  private static byte[] encodeReferenceInputsNotDisjoint(List<Transaction.Input> inputs) {
+    CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(15);
+    writeTxInSet(w, inputs);
+    return w.toByteArray();
+  }
+
+  /** Write a 258-tagged set of TxIns in canonical {@code TxIn} order (definite or indefinite). */
+  private static void writeTxInSet(CborWriter w, List<Transaction.Input> inputs) {
+    List<Transaction.Input> ordered = inputs.stream().sorted(TXIN_ORDER).toList();
+    w.writeTag(SET_TAG);
+    boolean indef = beginColl(w, ordered.size());
+    for (Transaction.Input in : ordered) {
+      w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());
+    }
+    endColl(w, indef);
+  }
+
+  /**
+   * Read a 258-tagged set of TxIns — definite or indefinite — the inverse of {@link #writeTxInSet}.
+   */
+  private static List<Transaction.Input> readTxInSet(CborReader r) {
+    r.readTag(); // 258 (set)
+    List<Transaction.Input> inputs = new ArrayList<>();
+    readArrayElements(
+        r,
+        () -> {
+          r.readArrayHeader(); // TxIn = [txId, index]
+          byte[] txId = CborSegments.bytes(r.readByteString());
+          inputs.add(new Transaction.Input(txId, r.readUInt()));
+        });
+    return inputs;
+  }
+
+  /**
+   * Read a Conway {@code ContextError} in its wire form. Only tag 15 ({@code
+   * ReferenceInputsNotDisjointFromInputs}, {@code [15, nonEmptySet<TxIn>]}) is modelled; any other
+   * shape reads as empty.
+   */
+  public static Optional<ScriptContextBuilder.ContextError> readConwayContextError(CborReader r) {
+    long len = r.readArrayHeader();
+    if (len != 2 || r.readUInt() != 15) {
+      return Optional.empty();
+    }
+    List<Transaction.Input> inputs = readTxInSet(r);
+    return inputs.isEmpty()
+        ? Optional.empty()
+        : Optional.of(
+            ScriptContextBuilder.ContextError.referenceInputsNotDisjointFromInputs(inputs));
   }
 
   private static byte[] encodeTxOutSourceCbor(String detail) {
