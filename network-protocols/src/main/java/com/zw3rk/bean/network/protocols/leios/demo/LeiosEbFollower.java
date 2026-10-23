@@ -2110,6 +2110,11 @@ public final class LeiosEbFollower {
           // W36 only: under W41 a Done without our MsgQuit does not reach here.
           return new Stats(ebs, txBatches, votes, verifiedTxs);
         }
+        case DemoLeiosNotify.BlockAnnouncement announcement -> {
+          if (wire.atLeast(WireGeneration.W41)) {
+            store.putAnnouncement(announcement);
+          }
+        }
         default -> {
           /* bare announcement — nothing to fetch */
         }
