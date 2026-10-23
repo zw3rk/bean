@@ -1527,7 +1527,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **NET5-1. [medium] [security] `ChainSync`, `BlockFetch`, `LocalTxSubmission`, and `LocalTxMonitor` narrow 64-bit CBOR message tags to `int` before dispatch**
+- [x] **NET5-1. [medium] [security] `ChainSync`, `BlockFetch`, `LocalTxSubmission`, and `LocalTxMonitor` narrow 64-bit CBOR message tags to `int` before dispatch**
   - Status: Open — Confirmed
   - Shard: `network-protocols`
   - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/ChainSync.java:151-152,195-196`, `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/blockfetch/BlockFetch.java:90-91,106-107`, `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxsubmission/LocalTxSubmission.java:52-53`, `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxmonitor/LocalTxMonitor.java:142-143`
@@ -1540,10 +1540,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Checking `if (tag < 0 || tag > Integer.MAX_VALUE)` (or the exact protocol tag range) before narrowing `tag` to `int` in `ChainSync`, `BlockFetch`, `LocalTxSubmission`, and `LocalTxMonitor` rejects 64-bit truncated message tags with `ProtocolException`.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **NET5-2. [medium] [security] `MempoolTxMonitor.snapshot()` captures transactions and byte size non-atomically and `LocalTxMonitorServer` omits `StIdle`/`StAcquired` state guards**
+- [x] **NET5-2. [medium] [security] `MempoolTxMonitor.snapshot()` captures transactions and byte size non-atomically and `LocalTxMonitorServer` omits `StIdle`/`StAcquired` state guards**
   - Status: Open — Confirmed
   - Shard: `node-localclient`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/localclient/MempoolTxMonitor.java:56-98`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java:6079-6110`, `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxmonitor/LocalTxMonitorServer.java:65-103`
@@ -1556,10 +1556,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Computing `usedBytes` directly from the atomically captured `snap.txs()` (or including `totalBytes` inside `Mempool.SnapshotWithCapacity` under the single `synchronized (this)` lock in `Mempool.snapshotWithCapacity()`) and tracking `boolean acquired` in `LocalTxMonitorServer.serve` so `MsgDone` requires `!acquired` and `MsgRelease`/queries require `acquired` (throwing `ProtocolException` otherwise) fixes both defects.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **NET5-3. [medium] [security] `Mux.noteDrained` and `Mux.ingressLoop` compute `bufferedIngressBytes()` outside `sharedLock`, allowing stale drain snapshots to overwrite `MuxIngressBudget`**
+- [x] **NET5-3. [medium] [security] `Mux.noteDrained` and `Mux.ingressLoop` compute `bufferedIngressBytes()` outside `sharedLock`, allowing stale drain snapshots to overwrite `MuxIngressBudget`**
   - Status: Open — Confirmed
   - Shard: `network-mux`
   - Location: `network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java:408-418,809-818`
@@ -1572,10 +1572,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Computing `long buffered = bufferedIngressBytes();` *inside* `synchronized (sharedLock)` in both `Mux.noteDrained` and `Mux.ingressLoop` makes the per-connection buffered byte snapshot and `shared.report(sharedReported, buffered)` update mutually atomic.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **NET5-4. [medium] [security] `BlockFetchServer.serveRange` bypasses `paceFor` on `CapExceeded`/`NotOnChain` after walking up to 4,096 headers and emits unthrottled `INFO` logs**
+- [x] **NET5-4. [medium] [security] `BlockFetchServer.serveRange` bypasses `paceFor` on `CapExceeded`/`NotOnChain` after walking up to 4,096 headers and emits unthrottled `INFO` logs**
   - Status: Open — Confirmed
   - Shard: `network-protocols`
   - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/blockfetch/BlockFetchServer.java:233-316`
@@ -1588,8 +1588,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Recording the number of headers inspected in `NotOnChain` and `CapExceeded`, charging a synthetic byte cost (`Math.max(1024L, headersWalked * 1024L)`) to `paceFor(...)` when `preflight` returns `NotOnChain` or `CapExceeded`, and rate-limiting repeated `CapExceeded` `INFO` logs per `BlockFetchServer` instance closes the unpaced preflight walk and log amplification.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [x] **STO5-1. [medium] [security] `SnapshotNodeQueryState.poolState` serves current `poolDeposit` protocol parameter instead of historical paid deposit from `LedgerState.poolDepositOf`**
   - Status: Open — Confirmed

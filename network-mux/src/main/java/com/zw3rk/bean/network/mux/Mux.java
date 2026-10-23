@@ -410,8 +410,11 @@ public final class Mux implements AutoCloseable {
     if (shared == null) {
       return;
     }
-    long buffered = bufferedIngressBytes();
     synchronized (sharedLock) {
+      // NET5-3: snapshot inside the lock so the read and the report are atomic: a frame
+      // arriving between a pre-lock read and the report would be erased from the shared
+      // budget while remaining buffered in the channel queue.
+      long buffered = bufferedIngressBytes();
       shared.report(sharedReported, buffered);
       sharedReported = buffered;
     }
@@ -808,11 +811,11 @@ public final class Mux implements AutoCloseable {
         // fatal for the connection.
         MuxIngressBudget shared = sharedIngress;
         if (shared != null) {
-          if (buffered < 0) {
-            buffered = bufferedIngressBytes();
-          }
           long total;
           synchronized (sharedLock) {
+            // NET5-3: snapshot inside the lock (see noteDrained): a pre-lock read can go
+            // stale while this thread waits for the lock.
+            buffered = bufferedIngressBytes();
             total = shared.report(sharedReported, buffered);
             sharedReported = buffered;
           }

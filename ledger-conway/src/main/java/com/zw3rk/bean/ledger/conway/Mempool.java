@@ -6044,6 +6044,20 @@ public final class Mempool {
   }
 
   /**
+   * NET5-2: the accepted transactions together with the running byte total, captured under a single
+   * monitor hold. Pairing {@link #snapshot()} with a separate {@link #byteSize()} call let an
+   * admission land between the two acquisitions, so a LocalTxMonitor snapshot could report a byte
+   * size from a different mempool state than its transaction list.
+   */
+  public record SnapshotWithCapacity(List<Tx> txs, long usedBytes) {}
+
+  /** One lock acquisition returning the transaction list and the byte total of the same state. */
+  public synchronized SnapshotWithCapacity snapshotWithCapacity() {
+    refreshForgeSnapshot();
+    return new SnapshotWithCapacity(cachedSnapshot, bytes);
+  }
+
+  /**
    * One named WS87 LocalTxMonitor measure: the sum over the held transactions ({@code size}) and
    * the mempool's own budget for that dimension ({@code capacity}) — the node-neutral form {@code
    * LocalTxMonitorMessage.Measure} is built from. Era-neutral so {@code ledger-conway} need not
@@ -6077,6 +6091,16 @@ public final class Mempool {
    * {@code GetSizes} reports), set at construction exactly as a real node's byte capacity is.
    */
   public synchronized List<MeasureAggregate> measures(List<Tx> txs) {
+    return measures(txs, byteSize());
+  }
+
+  /**
+   * NET5-2: the WS87 measures over an already-taken {@code txs} snapshot and the byte total
+   * captured with it (see {@link #snapshotWithCapacity()}), so {@code transaction_bytes} describes
+   * the same mempool state as the snapshot instead of re-reading {@link #byteSize()} under a second
+   * lock acquisition.
+   */
+  public synchronized List<MeasureAggregate> measures(List<Tx> txs, long usedBytes) {
     long exMem = 0;
     long exSteps = 0;
     long refScriptBytes = 0;
@@ -6105,7 +6129,7 @@ public final class Mempool {
             ? 0
             : LedgerValidator.refScriptSizeCapPerBlock(effectiveProtocolMajor(), pparams);
     return List.of(
-        new MeasureAggregate("transaction_bytes", byteSize(), capacityBytes()),
+        new MeasureAggregate("transaction_bytes", usedBytes, capacityBytes()),
         new MeasureAggregate("ex_units_memory", exMem, maxMem),
         new MeasureAggregate("ex_units_steps", exSteps, maxSteps),
         new MeasureAggregate("reference_scripts_bytes", refScriptBytes, refCap));

@@ -50,6 +50,12 @@ public final class LocalTxSubmission {
   public static LocalTxSubmissionMessage decode(CborReader r) {
     long arity = r.readArrayHeader();
     long tag = r.readUInt();
+    // NET5-1: validate the 64-bit tag before narrowing: a tag >= 2^32 whose low 32 bits alias a
+    // valid message must not truncate into dispatch.
+    if (tag < 0 || tag > Integer.MAX_VALUE) {
+      throw new ProtocolException(
+          "unknown LocalTxSubmission message tag " + Long.toUnsignedString(tag));
+    }
     return switch ((int) tag) {
       case 0 -> {
         if (arity != 2) throw new ProtocolException("SubmitTx expected arity 2, got " + arity);

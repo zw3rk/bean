@@ -88,6 +88,15 @@ public final class BlockFetchServer {
   private final long maxRangeBytes;
   private final ByteRateLimiter rateLimiter;
 
+  /**
+   * NET5-4: minimum gap between repeated CapExceeded INFO logs from this responder instance. A peer
+   * flooding over-cap ranges must not fill the logs at one INFO per ~70-byte request.
+   */
+  private static final long CAP_EXCEEDED_LOG_INTERVAL_NANOS = 30_000_000_000L;
+
+  /** Last {@link System#nanoTime} a CapExceeded refusal was logged (see above). */
+  private long lastCapExceededLogNanos = Long.MIN_VALUE;
+
   public BlockFetchServer(MuxChannel channel, ChainReader reader) {
     this(channel, reader, "?", ProtocolViolationLog.shared());
   }
@@ -205,6 +214,28 @@ public final class BlockFetchServer {
   }
 
   /**
+   * NET5-4: the synthetic serve cost of a refused range that walked {@code headersWalked} headers
+   * in preflight: 1 KiB per walked header, floored at 1 KiB so even a zero-walk refusal pays.
+   */
+  static long refusedCost(long headersWalked) {
+    return Math.max(1024L, headersWalked * 1024L);
+  }
+
+  /**
+   * NET5-4: whether a CapExceeded refusal may log at {@code nowNanos}, throttling repeats to one
+   * INFO per {@link #CAP_EXCEEDED_LOG_INTERVAL_NANOS} per responder instance. Package-private for
+   * unit testing.
+   */
+  boolean capExceededLogDue(long nowNanos) {
+    if (lastCapExceededLogNanos == Long.MIN_VALUE
+        || nowNanos - lastCapExceededLogNanos >= CAP_EXCEEDED_LOG_INTERVAL_NANOS) {
+      lastCapExceededLogNanos = nowNanos;
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * NET-16: sleep the bucket's required wait for this batch's bytes. Interrupt ends the responder
    * (the peer went away mid-pace); anything else propagates to the violation path.
    */
@@ -232,8 +263,14 @@ public final class BlockFetchServer {
 
   private void serveRange(BlockFetchRequest.RequestRange range) {
     switch (preflight(range)) {
-      case RangePreflight.NotOnChain ignored -> channel.send(BlockFetch.noBlocks());
+      case RangePreflight.NotOnChain notOnChain -> {
+        // NET5-4: a refused range still pays for the headers preflight walked, so pipelined
+        // failing requests cannot walk the chain for free.
+        paceFor(refusedCost(notOnChain.headersWalked()));
+        channel.send(BlockFetch.noBlocks());
+      }
       case RangePreflight.CapExceeded cap -> {
+        paceFor(refusedCost(cap.headersWalked()));
         // DIFF-9: we HOLD this range but it exceeds a responder cap (block count / byte budget), so
         // per spec we still answer MsgNoBlocks — one batch cannot carry it — yet we log it
         // DISTINCTLY
@@ -241,12 +278,16 @@ public final class BlockFetchServer {
         // with "not on our chain". Honest ouroboros clients stay well within the caps; a client
         // that
         // trips this must split its request into smaller ranges.
-        LOG.log(
-            System.Logger.Level.INFO,
-            String.format(
-                "📦 block-fetch: %s requested a held range over the responder cap (%s) — replying"
-                    + " MsgNoBlocks; the client must split it into smaller ranges",
-                peer, cap.detail()));
+        // NET5-4: throttle repeats to one INFO per interval — a peer flooding over-cap ranges
+        // must not fill the logs at one line per ~70-byte request.
+        if (capExceededLogDue(System.nanoTime())) {
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "📦 block-fetch: %s requested a held range over the responder cap (%s) — replying"
+                      + " MsgNoBlocks; the client must split it into smaller ranges",
+                  peer, cap.detail()));
+        }
         channel.send(BlockFetch.noBlocks());
       }
       case RangePreflight.Serve serve -> {
@@ -282,7 +323,7 @@ public final class BlockFetchServer {
     if (range.from().isOrigin()
         || range.to().isOrigin()
         || range.to().slotNo() < range.from().slotNo()) {
-      return new RangePreflight.NotOnChain();
+      return new RangePreflight.NotOnChain(0);
     }
     // N-BFPRE, phase 1 — THE COUNT CAP IS DECIDED FROM HEADERS ALONE.
     //
@@ -298,19 +339,20 @@ public final class BlockFetchServer {
     points.add(cursor);
     while (!cursor.equals(range.to())) {
       if (points.size() >= maxRangeBlocks) {
-        return new RangePreflight.CapExceeded("range exceeds the " + maxRangeBlocks + "-block cap");
+        return new RangePreflight.CapExceeded(
+            "range exceeds the " + maxRangeBlocks + "-block cap", points.size());
       }
       Point previous = cursor;
       Optional<ChainReader.ServedHeader> next = owner(() -> reader.nextHeader(previous));
       if (next.isEmpty()) {
         // Either `from` is not on our chain at all (the first iteration) or the range runs off our
         // tip before reaching `to` — both a genuine don't-have.
-        return new RangePreflight.NotOnChain();
+        return new RangePreflight.NotOnChain(points.size());
       }
       cursor = next.get().point();
       if (cursor.slotNo() > range.to().slotNo()) {
-        return new RangePreflight
-            .NotOnChain(); // walked past `to`: it is not a descendant of `from`
+        return new RangePreflight.NotOnChain(
+            points.size()); // walked past `to`: it is not a descendant of `from`
       }
       points.add(cursor);
     }
@@ -323,7 +365,8 @@ public final class BlockFetchServer {
     for (Point point : points) {
       OptionalLong size = owner(() -> reader.blockSize(point));
       if (size.isEmpty()) {
-        return new RangePreflight.NotOnChain(); // a hole in a range whose headers are contiguous
+        return new RangePreflight.NotOnChain(
+            points.size()); // a hole in a range whose headers are contiguous
       }
       bodyBytes += size.getAsLong();
       if (bodyBytes > maxRangeBytes) {
@@ -332,7 +375,8 @@ public final class BlockFetchServer {
                 + bodyBytes
                 + "B exceeds the "
                 + maxRangeBytes
-                + "B batch byte budget");
+                + "B batch byte budget",
+            points.size());
       }
     }
     return new RangePreflight.Serve(List.copyOf(points), bodyBytes);
@@ -350,11 +394,18 @@ public final class BlockFetchServer {
      */
     record Serve(List<Point> points, long bodyBytes) implements RangePreflight {}
 
-    /** The range (or a body within it) is not on our chain — a genuine MsgNoBlocks. */
-    record NotOnChain() implements RangePreflight {}
+    /**
+     * The range (or a body within it) is not on our chain — a genuine MsgNoBlocks. {@code
+     * headersWalked} is how many headers preflight inspected before giving up, charged to {@code
+     * paceFor} by the NET5-4 refusal pacing.
+     */
+    record NotOnChain(long headersWalked) implements RangePreflight {}
 
-    /** We hold the range but it exceeds a responder cap — MsgNoBlocks plus a distinct log. */
-    record CapExceeded(String detail) implements RangePreflight {}
+    /**
+     * We hold the range but it exceeds a responder cap — MsgNoBlocks plus a distinct log. {@code
+     * headersWalked} as above.
+     */
+    record CapExceeded(String detail, long headersWalked) implements RangePreflight {}
   }
 
   /** Typed local-chain race: a rollback removed a body after a successful range preflight. */
