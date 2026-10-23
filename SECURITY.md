@@ -2247,6 +2247,18 @@ Independent double-verified findings from the Round 8 `GPT-6-Astra` (`xhigh`) 3-
   - **Impact**: When `HeaderMonitor.check` refuses a header in enforce mode after advancing `ocertCounters` (e.g., on a Praos crypto or leadership failure), the issuer's operational-certificate counter remains advanced in `ocertCounters`, causing a subsequent valid header from that issuer with its previous counter to be falsely rejected under the `m <= n <= m + 1` rule.
   - **Remediation**: Snapshot `long preCheckMaxProtocolMajor = maxProtocolMajor;` and `Long preCheckOcertCounter = ocertCounters.get(issuerHex);` before mutating them in `HeaderMonitor.check`, and restore `maxProtocolMajor` and `ocertCounters` alongside `nonces` and `currentEpoch` on every enforce-mode unwind path (`:1017-1018, 1106-1107, 1185-1186`).
 
+---
+
+## 18. Round 20 Findings (`kimi` K3-256k Conformance & Defensive Security Pass — 2026-10-24)
+
+- [ ] `CON20-1` (**MEDIUM** / `consensus`): `EbCertVerifier.verifyFa` (`EbCertVerifier.java:235, 248`) and `FaEbCertifier.addNonPersistent` (`FaEbCertifier.java:121-122`) pass `registry.committeeSize()` (the total committee target size `n`) to `LeiosSortition.isEligible(...)` instead of `registry.committeeSize() - registry.persistentCount()` (the non-persistent committee seat count `n - n_persistent`), diverging from upstream `ouroboros-leios` `crypto-benchmarks.rs/src/vote.rs:123, 146` (`let nonpersistent_voters = reg.voters - reg.persistent_id.len(); ... voter_check(nonpersistent_voters, &s, &p) > 0`).
+  - **Impact**: Passing `n` instead of `n - n_persistent` inflates `x = votes * s` in `LeiosSortition.voterCheck`, making non-persistent voter sortition strictly more permissive and causing `EbCertVerifier.verifyFa` and `FaEbCertifier.addVote` to accept non-persistent signers whose `sigma_eid` wins `voterCheck(n, s, p)` (`> 0`) but loses `voter_check(n - n_persistent, s, p)` (`== 0`).
+  - **Remediation**: In `EbCertVerifier.verifyFa` (`EbCertVerifier.java:235`) and `FaEbCertifier.addNonPersistent` (`FaEbCertifier.java:121-122`), pass `registry.committeeSize() - registry.persistentCount()` to `LeiosSortition.isEligible`.
+- [ ] `DJK20-1` (**LOW** / `ledger-dijkstra`): `DijkstraGuards.decode` (`DijkstraGuards.java:144-146`) throws `IllegalStateException("guards (body key 14) must be a non-empty set")` when `credentials.isEmpty()`, whereas upstream `Cardano/Ledger/Dijkstra/TxBody.hs:399-401` decodes body key 14 via `decodeGuards` (`decodeOSet` -> `decodeSetLikeEnforceNoDuplicates`) without `failOnNull` (`conformance/catalogue/15-cddl-vs-code.md` `CDL-06`, `MUST-INHERIT`, test vector `a40080018002000e80`).
+  - **Impact**: Any Dijkstra transaction carrying an empty `guards` set (`14: []` or `14: #6.258([])`) that enters `DijkstraTxAdmission` (mempool admission) or `DijkstraTxLevels.requireEraDecodes` (any Dijkstra block transaction with keys `23..27` or sub-transactions carrying `14: []`) throws `IllegalStateException` and is rejected instead of decoded as an empty guard credential list.
+  - **Remediation**: Remove the `if (credentials.isEmpty())` throw in `DijkstraGuards.decode` (`DijkstraGuards.java:144-146`) and update its Javadoc (`DijkstraGuards.java:83-85`) to cite `CDL-06` (`Cardano/Ledger/Dijkstra/TxBody.hs:399-401`), returning `new DijkstraGuards(credentials)` with an empty list when `14: []` is decoded.
+
+
 
 
 
