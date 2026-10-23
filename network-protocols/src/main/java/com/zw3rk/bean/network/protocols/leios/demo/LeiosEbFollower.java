@@ -1454,6 +1454,17 @@ public final class LeiosEbFollower {
       long offeredSize,
       long maxEbTxsSize,
       LeiosRelayStore store) {
+    java.util.Set<java.nio.ByteBuffer> seenTxHashes =
+        new java.util.HashSet<>(Math.max(16, eb.references().size() * 2));
+    for (DemoLeiosFetch.TxRef ref : eb.references()) {
+      if (!seenTxHashes.add(java.nio.ByteBuffer.wrap(ref.txHash()))) {
+        throw w41BodyRejected(
+            point,
+            "its reference list repeats tx hash "
+                + java.util.HexFormat.of().formatHex(ref.txHash())
+                + " (MsgLeiosBlock duplicate tx hashes)");
+      }
+    }
     long size = DemoLeiosFetch.announcedEbSize(eb.references());
     long closure = eb.totalTxBytes();
     boolean wrongSize = offeredSize != NO_OFFERED_SIZE && size != offeredSize;
