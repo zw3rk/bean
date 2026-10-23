@@ -23,6 +23,7 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -3563,6 +3564,30 @@ public final class LedgerValidator implements AdmissionRules {
                       List.of(target), networkId));
             }
           }
+        }
+      } else if (proposal.action()
+          instanceof Governance.GovAction.UpdateCommittee updateCommittee) {
+        // ConflictingCommitteeUpdate: no cold credential may be both removed and added
+        // (cardano-ledger Gov.hs:551-553: Set.intersection (Map.keysSet membersToAdd)
+        // membersToRemove).
+        Set<Credential> toRemove = new HashSet<>(updateCommittee.removed());
+        List<Credential> conflicting =
+            updateCommittee.added().stream()
+                .map(Governance.CommitteeMember::coldCredential)
+                .filter(toRemove::contains)
+                .distinct()
+                .sorted(
+                    Comparator.<Credential>comparingInt(c -> c.isScript() ? 0 : 1)
+                        .thenComparing(Credential::hash, Arrays::compareUnsigned))
+                .toList();
+        if (!conflicting.isEmpty()) {
+          List<ConwayApplyTxErr.Cred> members =
+              conflicting.stream().map(LedgerValidator::wireCredential).toList();
+          throw new ValidationException(
+              "update_committee adds and removes the same cold credential "
+                  + "(ConflictingCommitteeUpdate) in tx "
+                  + id(tx),
+              new ConwayApplyTxErr.ConflictingCommitteeUpdate(members));
         }
       }
     }
