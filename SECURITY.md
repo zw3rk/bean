@@ -1135,7 +1135,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [ ] Fix the defect
     - [ ] Add a failing test and a passing test
 
-- [ ] **NET3-1. [high] [security] `Mux` node-wide `MuxIngressBudget` never releases bytes when `MuxChannel.compact()` drains a channel without a new inbound SDU**
+- [x] **NET3-1. [high] [security] `Mux` node-wide `MuxIngressBudget` never releases bytes when `MuxChannel.compact()` drains a channel without a new inbound SDU**
   - Status: Open — Confirmed
   - Shard: `network-mux`
   - Location: `network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java:788-806`, `network-mux/src/main/java/com/zw3rk/bean/network/mux/MuxChannel.java:827-857`
@@ -1148,8 +1148,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Wiring a drain callback from `MuxChannel.compact()` to `Mux` (synchronized with `sharedIngress` / `sharedReported` updates so drained bytes immediately reduce the connection's reservation in `MuxIngressBudget`) ensures idle connections with empty channel buffers hold `0` bytes in `MuxIngressBudget`.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **NET3-2. [medium] [security] `LocalStateQueryServer` and `LocalStateQueryDispatcher` do not retain an acquired ledger snapshot across queries**
   - Status: Open — Confirmed

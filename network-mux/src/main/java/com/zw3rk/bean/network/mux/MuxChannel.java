@@ -854,5 +854,13 @@ public final class MuxChannel {
     }
     bufferedBytes = writePos - readPos; // N-SINK: publish for the bearer's aggregate budget
     resetFrame(); // the framed item is gone; frame the next message from the new readPos
+    // NET3-1: the drain above lowered this bearer's backlog without a new inbound SDU, so the
+    // ingress loop will not report it — release the drained bytes from the node-wide budget now.
+    // A no-op unless the Bearer [REDACTED] a shared budget; lock-safe (see Mux#noteDrained). The
+    // null
+    // guard keeps the established unit-test seam (channels built with a null mux).
+    if (mux != null) {
+      mux.noteDrained();
+    }
   }
 }
