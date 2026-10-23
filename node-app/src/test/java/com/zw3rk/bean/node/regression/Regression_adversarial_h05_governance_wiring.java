@@ -104,12 +104,38 @@ final class Regression_adversarial_h05_governance_wiring {
     Transaction.Input in = input(4);
     Mempool mempool = new Mempool(tip(in), PP, -1, 1 << 20);
 
-    StatefulValidationWiring.wireGovernanceValidation(
-        mempool, null, new GovernanceTracker(), null);
+    StatefulValidationWiring.wireGovernanceValidation(mempool, null, new GovernanceTracker(), null);
 
     assertFalse(
         mempool.forgeValidationState().govStateRequired(),
         "the step is guarded on both validators: no block validator, no governance arming");
+  }
+
+  @Test
+  void fromGenesisMempoolWiresAndArmsLiveGovernanceWithoutBlockValidator() {
+    byte[] proposer = id(10);
+    GovActionId tabled = new GovActionId(proposer, 0);
+    GovernanceTracker tracker =
+        new GovernanceTracker(
+            GovState.EMPTY.applyTx(proposer, new TxGovernance(List.of(infoProposal()), Map.of())),
+            VoteDelegationState.EMPTY);
+    Transaction.Input in1 = input(11);
+    Transaction.Input in2 = input(12);
+    Map<Transaction.Input, UtxoEntry> tip = new HashMap<>(tip(in1));
+    tip.put(in2, UtxoEntry.ofCoin(1_000));
+    Mempool mempool = new Mempool(tip, PP, -1, 1 << 20);
+
+    StatefulValidationWiring.wireGovernanceValidation(mempool, null, tracker, null, false, true);
+
+    assertTrue(
+        mempool.forgeValidationState().govStateRequired(),
+        "from-genesis full-validation mempool is armed even when blockValidator is null");
+    assertTrue(
+        mempool.add(new Mempool.Tx(voteTx(11, in1, tabled), noWits(), 100)),
+        "a vote on an action the from-genesis tracker holds is admitted");
+    assertFalse(
+        mempool.add(new Mempool.Tx(voteTx(12, in2, new GovActionId(id(99), 0)), noWits(), 100)),
+        "a vote on an unknown action is rejected once the from-genesis mempool is armed");
   }
 
   private static Governance.ProposalProcedure infoProposal() {
