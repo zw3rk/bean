@@ -165,15 +165,21 @@ public final class TxSubmission2Client {
             }
           }
           case TxSubmission2Message.RequestTxs r -> serve(r);
-          // The consumer never sends these to us; treat as end-of-conversation.
+          // The consumer never sends these to us: Init is ours to send, and ReplyTxIds /
+          // ReplyTxs are client-agency answers the provider must never receive. A peer
+          // sending them violates mini-protocol agency, so fail loudly with a
+          // ProtocolException instead of silently dropping diffusion. Only the
+          // consumer Done is a clean end-of-conversation.
           case TxSubmission2Message.Init ignored -> {
-            return;
+            throw new ProtocolException("TxSubmission2 provider received Init (consumer agency)");
           }
           case TxSubmission2Message.ReplyTxIds ignored -> {
-            return;
+            throw new ProtocolException(
+                "TxSubmission2 provider received ReplyTxIds (consumer agency)");
           }
           case TxSubmission2Message.ReplyTxs ignored -> {
-            return;
+            throw new ProtocolException(
+                "TxSubmission2 provider received ReplyTxs (consumer agency)");
           }
           case TxSubmission2Message.Done ignored -> {
             return;

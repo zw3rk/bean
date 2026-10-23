@@ -182,7 +182,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [ ] Fix the defect
     - [ ] Add a failing test and a passing test
 
-- [ ] **NET-8. [low] [security] TxSubmission2 inner items skip the exact-arity check**
+- [x] **NET-8. [low] [security] TxSubmission2 inner items skip the exact-arity check**
   - Status: Confirmed
   - Shard: `network-protocols`
   - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2.java:185,205,221`
@@ -194,11 +194,11 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2.java:180-228`: Line 185 (`rr.readArrayHeader(); // [txId, size]`), line 205 (`rr.readArrayHeader(); // [era, tag24(txBytes)]`), and line 221 (`rr.readArrayHeader(); // [eraTag, hash32]`) all discard the return value of `readArrayHeader()` without checking `arity == 2`, unlike outer message decoding (`:164`) and other mini-protocol codecs (`KeepAlive.java:61-64`).
   - Reason: Discarding `readArrayHeader()` at lines 185, 205, and 221 violates the CDDL 2-tuple grammar for `TxIdAndSize`, era-tagged transactions, and era-tagged txids.
   - Work:
-    - [ ] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **NET-9. [low] [security] TxSubmission2 provider silently ends on agency-violating messages**
+- [x] **NET-9. [low] [security] TxSubmission2 provider silently ends on agency-violating messages**
   - Status: Confirmed
   - Shard: `network-protocols`
   - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2Client.java:169-181`
@@ -210,9 +210,9 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2Client.java:165-185`: `TxSubmission2Client.run` decodes incoming messages with `TxSubmission2.decode(channel.receive())` (`:167`) rather than `TxSubmission2.decodeServerAgency` (`TxSubmission2.java:136-148`) and switches on `msg` (`:169-181`), where `case TxSubmission2.Init _, TxSubmission2.ReplyTxIds _, TxSubmission2.ReplyTxs _, TxSubmission2.Done _ -> { return; }` exits cleanly without throwing `ProtocolException`.
   - Reason: Treating client-agency messages (`Init`, `ReplyTxIds`, `ReplyTxs`) received by the provider as a normal `Done` exit suppresses protocol-violation detection and peer attribution.
   - Work:
-    - [ ] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **NET-10. [low] [security] ChainSync point hashes from the wire are never length-checked**
   - Status: Confirmed
