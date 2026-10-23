@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.StrictCborReader;
@@ -46,6 +47,13 @@ public sealed interface Relay permits Relay.Address, Relay.Host, Relay.Srv {
   /** A literal IP address (4 or 16 bytes, big-endian) + TCP port — directly dialable. */
   record Address(byte[] ip, int port) implements Relay {
     public Address {
+      // NET-5: the length domain is enforced at construction, so no decoded relay can carry a
+      // non-4/16-byte IP into LedgerPeerSource.peerAddress, where it used to throw an uncaught
+      // IllegalStateException that killed the ledger-peer follow loop.
+      if (ip == null || (ip.length != 4 && ip.length != 16)) {
+        throw new CborException(
+            "relay IP must be 4 or 16 bytes, got " + (ip == null ? "null" : ip.length));
+      }
       ip = ip.clone();
     }
 
@@ -118,8 +126,8 @@ public sealed interface Relay permits Relay.Address, Relay.Host, Relay.Srv {
     switch (tag) {
       case 0 -> { // single_host_addr = [0, port/nil, ipv4/nil, ipv6/nil]
         int port = readOptPort(r);
-        byte[] ipv4 = readOptBytes(r);
-        byte[] ipv6 = readOptBytes(r);
+        byte[] ipv4 = readOptBytes(r, 4, "ipv4");
+        byte[] ipv6 = readOptBytes(r, 16, "ipv6");
         read += 3;
         if (port >= 0) {
           if (ipv4 != null) {
@@ -154,10 +162,10 @@ public sealed interface Relay permits Relay.Address, Relay.Host, Relay.Srv {
    *
    * <p>{@code port} is genuinely {@code uint .size 2}: cardano-ledger's {@code Port} is a {@code
    * Word16} whose derived {@code DecCBOR} fails above 65535, so a wider value cannot reach the
-   * chain. Read it as a checked {@code uint16} rather than a narrowing cast (review finding
-   * L-W35): {@code (int) readUInt()} turned {@code 0x1_0000_0000} into port 0 and {@code
-   * 0xFFFF_FFFF} into {@code -1} — the <em>nil</em> sentinel this method returns — so a malformed
-   * port silently became "not dialable" instead of a reject.
+   * chain. Read it as a checked {@code uint16} rather than a narrowing cast (review finding L-W35):
+   * {@code (int) readUInt()} turned {@code 0x1_0000_0000} into port 0 and {@code 0xFFFF_FFFF} into
+   * {@code -1} — the <em>nil</em> sentinel this method returns — so a malformed port silently
+   * became "not dialable" instead of a reject.
    */
   private static int readOptPort(CborReader r) {
     if (r.peekMajorType() == 7) {
@@ -167,12 +175,24 @@ public sealed interface Relay permits Relay.Address, Relay.Host, Relay.Srv {
     return new StrictCborReader(r).readUInt16Exact();
   }
 
-  /** {@code ipvN / nil} → the address bytes, or {@code null} when nil. */
-  private static byte[] readOptBytes(CborReader r) {
+  /**
+   * {@code ipvN / nil} → the address bytes, or {@code null} when nil.
+   *
+   * <p>NET-5: the CDDL {@code .size 4} / {@code .size 16} constraint is enforced here — a malformed
+   * relay IP fails the decode (like the checked port above) instead of reaching {@code
+   * LedgerPeerSource.peerAddress} as a wrong-length array that threw an uncaught {@code
+   * IllegalStateException} in the ledger-peer follow loop.
+   */
+  private static byte[] readOptBytes(CborReader r, int expected, String what) {
     if (r.peekMajorType() == 7) {
       r.readNull();
       return null;
     }
-    return CborSegments.bytes(r.readByteString());
+    byte[] ip = CborSegments.bytes(r.readByteString());
+    if (ip.length != expected) {
+      throw new CborException(
+          "relay " + what + " must be " + expected + " bytes, got " + ip.length);
+    }
+    return ip;
   }
 }
