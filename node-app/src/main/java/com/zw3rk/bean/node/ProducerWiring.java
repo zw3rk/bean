@@ -1871,6 +1871,44 @@ final class ProducerWiring {
     }
   }
 
+  /**
+   * CON-14: this pool's live relative stake σ for an epoch, memoized per epoch — but only once
+   * the epoch is settled.
+   *
+   * <p>{@code poolDistributionForEpoch} answers epoch {@code e} from the {@code mark} snapshot as
+   * soon as the ledger fold crosses into {@code e - 1}, before the fold reaches the {@code 3k/f}
+   * settlement frontier — and a boundary-crossing reorg can still replace that {@code mark}.
+   * Memoizing that first non-empty answer froze a re-orgable snapshot for the rest of the epoch.
+   * So an answer is cached only when {@code epoch <= distributions.leadershipSettledEpoch()} (the
+   * {@link com.zw3rk.bean.ledger.conway.PoolDistributionSource} contract: settled ⇒
+   * immutable); anything earlier — or an empty distribution — returns {@code null} so the caller
+   * recomputes next slot and the memoizer ({@link EpochMemoizer}, which never caches {@code null})
+   * stays clean. The frontier is read BEFORE the answer (the {@code SettledDistributionCache} rule
+   * in {@code CatchUpParityComposition}): an epoch settled now was settled when the answer was
+   * computed.
+   *
+   * <p>Package-private as a test seam ({@code Regression_con14_sigma_memoizer_settlement_gate}).
+   */
+  static java.util.function.LongFunction<Ratio> memoizedSigmaForPool(
+      com.zw3rk.bean.ledger.conway.PoolDistributionSource distributions,
+      String beanPoolIdHex) {
+    java.util.function.LongFunction<Ratio> uncached =
+        epoch -> {
+          boolean immutable = epoch <= distributions.leadershipSettledEpoch();
+          java.util.Optional<com.zw3rk.bean.ledger.conway.PoolDistribution> pd =
+              distributions.poolDistributionForEpoch(epoch);
+          if (pd.isEmpty() || !immutable) {
+            return null; // not available yet, or not settled — recompute next slot
+          }
+          return pd.get().pools().stream()
+              .filter(p -> HexFormat.of().formatHex(p.poolId()).equals(beanPoolIdHex))
+              .findFirst()
+              .map(p -> Ratio.of(p.stakeNumerator(), p.stakeDenominator()))
+              .orElse(Ratio.ZERO); // settled and bean absent ⇒ genuine 0, safe to cache
+        };
+    return EpochMemoizer.memoize(uncached);
+  }
+
   static void startBlockProducer(ProducerSpec spec) {
     var poolKeysDirs = spec.poolKeysDirs();
     var protocolMajorArg = spec.protocolMajorArg();
@@ -2561,21 +2599,10 @@ final class ProducerWiring {
         // after a restart), a query for a not-yet-reached epoch returns an EMPTY distribution. We
         // return null there so the memoizer does NOT cache that transient miss — otherwise the
         // epoch would be poisoned with σ=0 and bean would not forge once it caught up. A present
-        // distribution with bean absent is a genuine 0 and IS cached.
+        // distribution with bean absent is a genuine 0 and IS cached — but only once the epoch is
+        // settled (CON-14).
         java.util.function.LongFunction<Ratio> memoizedSigma =
-            EpochMemoizer.memoize(
-                epoch -> {
-                  java.util.Optional<com.zw3rk.bean.ledger.conway.PoolDistribution> pd =
-                      tracker.poolDistributionForEpoch(epoch);
-                  if (pd.isEmpty()) {
-                    return null; // not available yet — recompute next slot, never memoize a miss
-                  }
-                  return pd.get().pools().stream()
-                      .filter(p -> HexFormat.of().formatHex(p.poolId()).equals(beanPoolId))
-                      .findFirst()
-                      .map(p -> Ratio.of(p.stakeNumerator(), p.stakeDenominator()))
-                      .orElse(Ratio.ZERO); // present but bean absent ⇒ genuine 0, safe to cache
-                });
+            memoizedSigmaForPool(tracker, beanPoolId);
         java.util.function.LongFunction<Ratio> sigmaForEpoch =
             epoch -> {
               Ratio r = memoizedSigma.apply(epoch);
