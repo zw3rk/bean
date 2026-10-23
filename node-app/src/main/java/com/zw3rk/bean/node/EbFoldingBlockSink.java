@@ -973,7 +973,7 @@ public final class EbFoldingBlockSink implements BlockSink {
       malformed = "is a certifying block with no parent hash to verify the certificate against";
     }
     if (malformed != null) {
-      if (certObservation.malformed(blockHex, malformed) && certJournal != null) {
+      if (certObservation.malformed(blockHex, point.slot(), malformed) && certJournal != null) {
         certJournal.malformed(point.hash(), point.slot(), malformed);
       }
       if (certStructuralEnforce) {
@@ -994,6 +994,7 @@ public final class EbFoldingBlockSink implements BlockSink {
     CertVerdict verdict =
         certObservation.observe(
             blockHex,
+            point.slot(),
             () -> {
               if (certJournal != null) {
                 certJournal.certBlock(point.hash(), point.slot(), parentHash);
@@ -1241,10 +1242,11 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   /**
    * Unwind for a deep re-anchor re-derive: as {@link #rollbackTo} but the shared certificate
-   * verifier keeps its seat evidence. The re-derive resets the UTxO to the snapshot base, yet the
-   * certificates in blocks (base, ancestor] stay on the canonical chain and the replay cannot
-   * re-record them (the observation memo answers without calling the verifier); the reorg that
-   * triggered the re-derive already rolled the verifier to the ancestor.
+   * verifier keeps its seat evidence, and this method does not invalidate the observation memo.
+   * The re-derive resets the UTxO to the snapshot base, yet the certificates in blocks (base,
+   * ancestor] stay on the canonical chain and the replay cannot re-record them (the observation
+   * memo answers without calling the verifier); the reorg that triggered the re-derive already
+   * rolled the verifier and the memo to the ancestor.
    */
   public void rollbackForRederive(LedgerPoint point) {
     unwind(point);
@@ -1255,7 +1257,10 @@ public final class EbFoldingBlockSink implements BlockSink {
   public void rollbackTo(LedgerPoint point) {
     unwind(point);
     // WS93: a certificate in a rolled-back block is no longer network evidence about the committee.
+    // Drop the memo with the book. A cached VALID returns without calling the verifier, so
+    // re-adopting the same block would otherwise leave its certificate unrecorded.
     certVerifier.rollbackTo(point.slot());
+    certObservation.rollbackTo(point.slot());
     delegate.rollbackTo(point);
   }
 

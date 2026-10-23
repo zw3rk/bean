@@ -215,6 +215,74 @@ final class Regression_ws93_seat_evidence_wiring {
     assertEquals(1000, rolledTo.get(), "and the sink's rollback");
   }
 
+  /**
+   * A certifying block, its rollback, and the same block adopted again. The observation memo used
+   * to answer VALID without calling the verifier, so the evidence book stayed empty after the
+   * certificate was immutable again.
+   */
+  private record Adopted(
+      EbFoldingBlockSink sink,
+      LeiosSeatEvidenceBook book,
+      SyntheticLeiosBlocks.Built announcer,
+      SyntheticLeiosBlocks.Built certRb) {}
+
+  private static Adopted adoptCertifyingChild() {
+    LeiosSeatEvidenceBook book = new LeiosSeatEvidenceBook();
+    EbFoldingBlockSink sink =
+        new EbFoldingBlockSink(new NullSink(), (slot, eb) -> Optional.of(List.of(filled(8, 1))));
+    sink.setCertVerifier(verifierWith(book));
+    SyntheticLeiosBlocks.Built announcer =
+        SyntheticLeiosBlocks.v2Block(
+            0,
+            1000,
+            new byte[32],
+            SyntheticLeiosBlocks.announcement(filled(32, 0x0E), 1082),
+            false,
+            null,
+            List.of());
+    sink.applyBlock(new LedgerPoint(1000, announcer.headerHash()), announcer.block());
+    byte[] cert = certBy(committee(), List.of(0, 1), announcer.headerHash());
+    SyntheticLeiosBlocks.Built certRb =
+        SyntheticLeiosBlocks.v2Block(1, 1015, announcer.headerHash(), null, true, cert, List.of());
+    sink.applyBlock(new LedgerPoint(1015, certRb.headerHash()), certRb.block());
+    return new Adopted(sink, book, announcer, certRb);
+  }
+
+  @Test
+  void reAdoptedValidCertificateRestoresEvidenceOnlyWhenImmutable() {
+    Adopted adopted = adoptCertifyingChild();
+    List<byte[]> keys = committee().keys();
+    assertEquals(0, adopted.book.evidenceFor(1, keys, 1014).certificateCount());
+    assertEquals(1, adopted.book.evidenceFor(1, keys, 1015).certificateCount());
+    assertEquals(Set.of(), adopted.book.evidenceFor(1, keys, 1015).provable(Set.of(0)));
+    assertEquals(Set.of(0, 1), adopted.book.evidenceFor(1, keys, 1015).provable(Set.of(0, 1)));
+    assertEquals(1, adopted.sink.certObservation().verifiedCount());
+
+    adopted.sink.rollbackTo(new LedgerPoint(1000, adopted.announcer.headerHash()));
+    assertEquals(0, adopted.book.size(), "the rolled-back certificate left the book");
+
+    adopted.sink.applyBlock(
+        new LedgerPoint(1015, adopted.certRb.headerHash()), adopted.certRb.block());
+    assertEquals(2, adopted.sink.certObservation().verifiedCount(), "re-adoption verifies again");
+    assertEquals(0, adopted.book.evidenceFor(1, keys, 1014).certificateCount());
+    LeiosSeatEvidence restored = adopted.book.evidenceFor(1, keys, 1015);
+    assertEquals(1, restored.certificateCount());
+    assertEquals(Set.of(), restored.provable(Set.of(0)), "an incomplete atom stays unprovable");
+    assertEquals(Set.of(0, 1), restored.provable(Set.of(0, 1)));
+  }
+
+  /** Re-derive keeps ancestor evidence. The memo must still answer, or the replay cannot record. */
+  @Test
+  void rederiveKeepsAncestorEvidenceAndDoesNotReverify() {
+    Adopted adopted = adoptCertifyingChild();
+    adopted.sink.rollbackForRederive(new LedgerPoint(1000, adopted.announcer.headerHash()));
+    assertEquals(1, adopted.book.size(), "re-derive does not drop the certificate");
+    adopted.sink.applyBlock(
+        new LedgerPoint(1015, adopted.certRb.headerHash()), adopted.certRb.block());
+    assertEquals(1, adopted.sink.certObservation().verifiedCount(), "the memo still answers");
+    assertEquals(1, adopted.book.evidenceFor(1, committee().keys(), 1015).certificateCount());
+  }
+
   // ---------------------------------------------------------------------------------------------
   // The producer embeds only proven bits
   // ---------------------------------------------------------------------------------------------

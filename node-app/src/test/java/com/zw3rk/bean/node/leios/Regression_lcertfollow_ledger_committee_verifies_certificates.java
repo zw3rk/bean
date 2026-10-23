@@ -384,6 +384,7 @@ final class Regression_lcertfollow_ledger_committee_verifies_certificates {
     for (int sink = 0; sink < 3; sink++) {
       obs.observe(
           "ab",
+          1L,
           () -> {
             checks.incrementAndGet();
             return CertVerdict.VALID;
