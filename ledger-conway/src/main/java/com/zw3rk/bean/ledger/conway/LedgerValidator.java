@@ -1095,7 +1095,9 @@ public final class LedgerValidator implements AdmissionRules {
     List<Cert> certs = tx.certificates().certs();
     for (int i = 0; i < certs.size(); i++) {
       Cert cert = certs.get(i);
-      if (cert instanceof Cert.RegDRep || cert instanceof Cert.UnRegDRep) {
+      if (cert instanceof Cert.RegDRep
+          || cert instanceof Cert.UnRegDRep
+          || cert instanceof Cert.UpdateDRep) {
         return true;
       }
     }
@@ -1133,6 +1135,7 @@ public final class LedgerValidator implements AdmissionRules {
         switch (cert) {
           case Cert.RegDRep registration -> dreps.add(registration.drep());
           case Cert.UnRegDRep deregistration -> dreps.add(deregistration.drep());
+          case Cert.UpdateDRep update -> dreps.add(update.drep());
           default -> {
             // No other certificate is judged against the DRep registrations.
           }
@@ -5348,6 +5351,10 @@ public final class LedgerValidator implements AdmissionRules {
    *
    * (the relays: {@code :213-215} and {@code :237-244}).
    *
+   * <p>An {@code UpdateDRep} names no deposit but still names its DRep: it is judged the same way
+   * ({@code Conway/Rules/GovCert.hs:255-258}), refused with {@code ConwayDRepNotRegistered} when
+   * its DRep is neither registered at the tip nor registered earlier in the transaction.
+   *
    * <p>{@link #requireCertificateDeposits} cannot stand in for either. Its refund bound accepts any
    * {@code unreg_drep_cert} whose refund does not exceed {@code ppDRepDeposit}, registered or not,
    * and {@link #requireValueConservation} then credits that refund to the consumed side. And it
@@ -5394,6 +5401,16 @@ public final class LedgerValidator implements AdmissionRules {
                     + u.drep()
                     + ", which is not a registered DRep (ConwayDRepNotRegistered) in tx "
                     + id(tx),
+                new ConwayApplyTxErr.DRepNotRegistered(wireCredential(u.drep())));
+          }
+        }
+        case Cert.UpdateDRep u -> {
+          Boolean inTx = registeredInTx.get(u.drep());
+          boolean currentlyRegistered =
+              inTx != null ? inTx : drepRegistrations.isRegistered(u.drep());
+          if (!currentlyRegistered) {
+            throw new ValidationException(
+                "update_drep certificate for unregistered DRep: " + u.drep(),
                 new ConwayApplyTxErr.DRepNotRegistered(wireCredential(u.drep())));
           }
         }
