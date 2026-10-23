@@ -366,6 +366,12 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
 
   /** Refold the store to close the holes; say whether it worked. */
   private void healFromStore() {
+    if (chainDbForRefold == null || !chainDbForRefold.holdsGenesis()) {
+      // CON7-3: without the genesis prefix a refold cannot reproduce the canonical state — the
+      // refold would clear the front-prune hole, fold a prefix-less chain, and serve a wrong η.
+      // Leave the hole (and its forging veto) in place.
+      return;
+    }
     int before = holes.size();
     refoldFromStore();
     if (holes.isEmpty()) {
@@ -444,8 +450,10 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     holes.clear(); // re-recorded by the refold if a stored block still cannot fold
     boolean outer = bulkFolding;
     bulkFolding = true;
+    Optional<StoredBlock> first = Optional.empty();
     try {
       Optional<StoredBlock> cursor = readBlockOrRecordHole(() -> chainDbForRefold.next(null), 0L);
+      first = cursor;
       while (cursor.isPresent()) {
         StoredBlock b = cursor.get();
         applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
@@ -454,6 +462,22 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
       }
     } finally {
       bulkFolding = outer;
+    }
+    recordFrontPrunedHole(first, chainDbForRefold);
+  }
+
+  /**
+   * CON7-3: a store that no longer holds the genesis prefix (snapshot-bootstrapped or pruned)
+   * cannot reproduce the canonical nonce — every block before its oldest is an unrecorded VRF
+   * contribution. Record the front-prune as a hole so η past it stays vetoed for forging instead of
+   * silently serving a prefix-less nonce.
+   */
+  private void recordFrontPrunedHole(Optional<StoredBlock> first, ChainDb chainDb) {
+    if (first.isPresent() && (first.get().blockNo() != 0 || !chainDb.holdsGenesis())) {
+      recordHole(
+          0L,
+          UNKNOWN_STABILITY_WINDOW,
+          "front-pruned store starts at block " + first.get().blockNo());
     }
   }
 
@@ -491,7 +515,10 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
    * <p>Cost, measured on the live magic-164 producer: 4.0s for 115 424 blocks, once per 6h epoch.
    */
   private void maybeReconcileAtEpochRollover() {
-    if (bulkFolding || chainDbForRefold == null) {
+    if (bulkFolding || chainDbForRefold == null || !chainDbForRefold.holdsGenesis()) {
+      // CON7-3: reconciling against a front-pruned store would "correct" the live fold toward a
+      // prefix-less refold — the wrong canonical state. The rebuild-time hole already vetoes
+      // forging; healing and reconciliation stay out until a genesis-holding store is wired.
       return;
     }
     long cur = replay.currentEpoch();
@@ -589,8 +616,10 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
             total));
     boolean outer = bulkFolding;
     bulkFolding = true; // #198b: a boot rebuild is store-exact by construction — never reconcile
+    Optional<StoredBlock> first = Optional.empty();
     try {
       Optional<StoredBlock> cursor = readBlockOrRecordHole(() -> chainDb.next(null), 0L);
+      first = cursor;
       while (cursor.isPresent()) {
         StoredBlock b = cursor.get();
         applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
@@ -600,6 +629,7 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     } finally {
       bulkFolding = outer;
     }
+    recordFrontPrunedHole(first, chainDb);
     lastReconciledEpoch = replay.currentEpoch();
     if (!holes.isEmpty()) {
       LOG.log(
