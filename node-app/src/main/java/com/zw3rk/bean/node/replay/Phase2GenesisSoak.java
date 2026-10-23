@@ -1103,7 +1103,7 @@ public final class Phase2GenesisSoak {
       Phase2Validator.Result r =
           Phase2Validator.evaluateScripts(
               tx, witnessSet, epochParams, utxoView, slotTime, protocolMajor);
-      if (r.valid() == chainValid) {
+      if (r.planValid() && r.valid() == chainValid) {
         matched.increment();
         return;
       }

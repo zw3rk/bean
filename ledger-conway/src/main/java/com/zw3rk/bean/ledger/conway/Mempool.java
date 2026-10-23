@@ -775,8 +775,8 @@ public final class Mempool {
       long ledgerEpoch) {
 
     /**
-     * An epoch component whose source is wired but reports no epoch (NDC-B22). Distinct from
-     * {@code -1}, "no source wired", so an unseeded ledger tracker cannot read as "not applicable".
+     * An epoch component whose source is wired but reports no epoch (NDC-B22). Distinct from {@code
+     * -1}, "no source wired", so an unseeded ledger tracker cannot read as "not applicable".
      */
     public static final long EPOCH_UNKNOWN = -2L;
 
@@ -6399,21 +6399,30 @@ public final class Mempool {
     // M-GOD2 (see admit): the second section commits the off-monitor verdict if its capture still
     // describes the state; the first section defers; every other caller evaluates here, as before.
     int major = effectiveProtocolMajor(); // the Dijkstra tip forces its major (captured too)
+    SlotTime effectiveSt = effectivePhase2SlotTime(slotTime);
     Phase2Verdict pre =
         precomputedPhase2.isEmpty()
             ? null
             : precomputedPhase2.remove(HEX.formatHex(tx.transaction().txId())); // one use
     if (pre != null) {
-      if (pre.capture().describes(pparams, slotTime, major, scriptPlanEnforce, working)) {
+      if (pre.capture().describes(pparams, effectiveSt, major, scriptPlanEnforce, working)) {
         return pre.reject();
       }
       phase2Reevaluations++;
     } else if (phase2DeferArmed) {
       deferredPhase2 =
-          Phase2Job.capture(tx, pparams, slotTime, major, scriptPlanEnforce, seam, working);
+          Phase2Job.capture(tx, pparams, effectiveSt, major, scriptPlanEnforce, seam, working);
       return Optional.of(PHASE2_DEFERRED);
     }
-    return evaluatePhase2(tx, pparams, working, slotTime, major, scriptPlanEnforce, seam);
+    return evaluatePhase2(tx, pparams, working, effectiveSt, major, scriptPlanEnforce, seam);
+  }
+
+  private SlotTime effectivePhase2SlotTime(SlotTime st) {
+    if (st != null && st.horizon() == null && st.eraParams() != null && currentSlot >= 0L) {
+      return st.withHorizon(
+          ForecastHorizon.forMempool(st.eraParams(), java.util.OptionalLong.of(currentSlot)));
+    }
+    return st;
   }
 
   // ----- M-GOD2: phase-2 evaluation off the monitor -----
@@ -6467,6 +6476,7 @@ public final class Mempool {
     }
     TxAdmissionSeam seam = activeTxAdmissionSeam();
     int major = effectiveProtocolMajor();
+    SlotTime effectiveSt = effectivePhase2SlotTime(st);
     OverlayUtxoMap view = new OverlayUtxoMap(base);
     for (Tx tx : replayed) {
       applyDeltaTo(view, tx);
@@ -6474,7 +6484,7 @@ public final class Mempool {
     List<Phase2Job> jobs = new ArrayList<>();
     for (Tx tx : sequence) {
       if (hasPlutus(tx, view)) {
-        jobs.add(Phase2Job.capture(tx, pp, st, major, scriptPlanEnforce, seam, view));
+        jobs.add(Phase2Job.capture(tx, pp, effectiveSt, major, scriptPlanEnforce, seam, view));
       }
       applyDeltaTo(view, tx);
     }
@@ -6713,7 +6723,7 @@ public final class Mempool {
               .or(
                   () ->
                       HardForkApplyTxErrCodec.conwayContextError(
-                          uncollectable.getMessage(), tx.transaction(), tx.rawBody()));
+                          uncollectable, tx.transaction(), tx.rawBody()));
       if (seam != null
           && protocolMajor >= DIJKSTRA_PROTOCOL_MAJOR
           && seam.generationOverride().map(g -> g.atLeast(LeiosPrototype.W42)).orElse(false)) {
@@ -6792,8 +6802,7 @@ public final class Mempool {
         try {
           redeemers.addAll(TxLevelProjection.active().subTransactionRedeemers(tx.rawBody()));
         } catch (RuntimeException seam) {
-          return Optional.of(
-              Reject.text("sub-transaction execution units: " + seam.getMessage()));
+          return Optional.of(Reject.text("sub-transaction execution units: " + seam.getMessage()));
         }
         try {
           validator.requireExUnits(tx.transaction(), redeemers);

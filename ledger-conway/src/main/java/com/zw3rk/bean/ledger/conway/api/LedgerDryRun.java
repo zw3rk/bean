@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
+import com.zw3rk.bean.ledger.conway.ForecastHorizon;
 import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
@@ -373,7 +374,7 @@ public final class LedgerDryRun {
                   : major)
               : major;
       ProtocolParams protocolParams = decodeProtocolParams(request.protocolParamsCbor());
-      SlotTime slotTime = adapt(request.slotClock);
+      SlotTime slotTime = adapt(request.slotClock, request.validationSlot);
       Map<Transaction.Input, UtxoEntry> resolved = new HashMap<>();
       Set<Transaction.Input> attempted = new HashSet<>();
       boolean ordinaryInputsResolved =
@@ -427,10 +428,17 @@ public final class LedgerDryRun {
                       () ->
                           planBuilds(transaction, decoded.witnessSet(), preSpend, major)
                               ? HardForkApplyTxErrCodec.conwayContextError(
-                                  phaseOne.getMessage(), transaction, decoded.rawBody())
+                                  phaseOne, transaction, decoded.rawBody())
                               : Optional.empty());
           return rejected(
               transactionId, Rejection.PHASE_ONE, messageOf(phaseOne), structured, wireMajor);
+        }
+        if (!phaseTwo.planValid()) {
+          String details =
+              phaseTwo.errors().isEmpty()
+                  ? "redeemer(s) " + phaseTwo.failedRedeemers()
+                  : String.join("; ", phaseTwo.errors());
+          return rejected(transactionId, Rejection.PHASE_ONE, details, Optional.empty(), wireMajor);
         }
         if (!phaseTwo.valid()) {
           String details =
@@ -672,14 +680,43 @@ public final class LedgerDryRun {
     };
   }
 
-  private static SlotTime adapt(SlotClock clock) {
-    return clock == null
-        ? null
-        : new SlotTime(
-            clock.systemStartMilliseconds(),
-            clock.shelleyFirstSlot(),
-            clock.byronSlotMilliseconds(),
-            clock.shelleySlotMilliseconds());
+  private static SlotTime adapt(SlotClock clock, OptionalLong validationSlot) {
+    if (clock == null) {
+      return null;
+    }
+    ForecastHorizon.EraParams eraParams = knownEraParams(clock);
+    ForecastHorizon horizon =
+        eraParams != null && validationSlot != null && validationSlot.isPresent()
+            ? ForecastHorizon.forMempool(eraParams, validationSlot)
+            : null;
+    return new SlotTime(
+        clock.systemStartMilliseconds(),
+        clock.shelleyFirstSlot(),
+        clock.byronSlotMilliseconds(),
+        clock.shelleySlotMilliseconds(),
+        horizon,
+        eraParams);
+  }
+
+  private static ForecastHorizon.EraParams knownEraParams(SlotClock clock) {
+    if (clock.byronSlotMilliseconds() == SlotTime.BYRON_SLOT_MS
+        && clock.shelleySlotMilliseconds() == SlotTime.SHELLEY_SLOT_MS) {
+      if (clock.systemStartMilliseconds() == 1_506_203_091_000L
+          && clock.shelleyFirstSlot() == 4_492_800L) {
+        return ForecastHorizon.EraParams.MAINNET;
+      }
+      if (clock.systemStartMilliseconds() == 1_654_041_600_000L
+          && clock.shelleyFirstSlot() == 86_400L) {
+        return ForecastHorizon.EraParams.PREPROD;
+      }
+      if (clock.systemStartMilliseconds() == 1_666_656_000_000L && clock.shelleyFirstSlot() == 0L) {
+        return ForecastHorizon.EraParams.PREVIEW;
+      }
+      if (clock.systemStartMilliseconds() == 1_792_281_600_000L && clock.shelleyFirstSlot() == 0L) {
+        return ForecastHorizon.EraParams.LEIOS;
+      }
+    }
+    return null;
   }
 
   private static void requireExactConwayEnvelope(byte[] transactionCbor) {

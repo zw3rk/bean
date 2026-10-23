@@ -80,7 +80,7 @@ actual=$(cd "$ROOT" && printf '%s\n' "$files" | tr '\n' '\0' \
   | xargs -0 grep -h -E '^[[:space:]]*import[[:space:]]+com\.zw3rk\.bean\.diagnostics\.' \
   | sed -e 's/^[[:space:]]*import[[:space:]]*//' -e 's/;.*$//' \
     -e 's/^static[[:space:]]*//' -e 's/[[:space:]]*$//' \
-  | sort -u)
+  | sort -u || true)
 
 # A manifest entry may name a nested member (`…SnapshotUtxoStores.RawBaseFactory`), and a qualified
 # use trails a member too (`…MithrilMerkle.verifyBatchMembership`, `…SnapshotUtxoStores.Stores`).

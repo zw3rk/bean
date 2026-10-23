@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -25,6 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.ledger.conway.api.LedgerDryRun;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
 import com.zw3rk.bean.plutus.uplc.UplcFlatEncoder;
@@ -34,7 +37,9 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -772,5 +777,296 @@ final class Regression_x67_time_translation_past_horizon {
         System.setProperty(LedgerValidator.PAST_HORIZON_BLOCK_ENFORCE_PROP, prev);
       }
     }
+  }
+
+  /**
+   * (X67-UNWIRED, W4-X-2, W4-S304-2) {@link Mempool#admit(byte[])} and {@link
+   * LedgerDryRun#validate(LedgerDryRun.Request)} derive {@link ForecastHorizon#forMempool} from
+   * {@code currentSlot} / {@code validationSlot} when wired with a network {@link SlotTime} /
+   * {@link LedgerDryRun.SlotClock} carrying no explicit horizon, rejecting {@code invalidHereafter
+   * == endSlot} with {@code TimeTranslationPastHorizon} and admitting {@code endSlot - 1} (and
+   * admitting {@code endSlot} once {@code currentSlot} advances across the safe-zone threshold).
+   */
+  @Test
+  void mempoolAndLedgerDryRunDeriveHorizonFromCurrentAndValidationSlot() {
+    WitnessSet.PlutusScript script = alwaysSucceeds(WitnessSet.PlutusScript.Language.V3);
+    byte[] seed = filled(32, 0x31);
+    byte[] vkey = Ed25519.derivePublicKey(seed);
+    byte[] keyHash = Blake2b.hash224(vkey);
+    Map<Transaction.Input, UtxoEntry> baseUtxo = new HashMap<>();
+    baseUtxo.put(
+        SPENT,
+        new UtxoEntry(2_000_000, Credential.scriptHash(script.scriptHash()), MultiAsset.EMPTY));
+    baseUtxo.put(
+        COLLATERAL, new UtxoEntry(5_000_000, Credential.keyHash(keyHash), MultiAsset.EMPTY));
+
+    // Preview at slot 10,000 -> horizon endSlot = 86,400.
+    long bound = 86_400L;
+    byte[] validTxCbor = signedPlutusSpendTxCbor(script, seed, vkey, 100L, bound - 1L);
+    byte[] pastTxCbor = signedPlutusSpendTxCbor(script, seed, vkey, 100L, bound);
+
+    Mempool mempool = new Mempool(new HashMap<>(baseUtxo), pparams(), -1, 1_000_000L);
+    mempool.setFullValidation(
+        new HashMap<>(baseUtxo), pparams(), -1, SlotTime.forNetwork("preview"));
+    mempool.setCurrentSlot(10_000L);
+
+    Mempool.Rejected rejected = assertInstanceOf(Mempool.Rejected.class, mempool.admit(pastTxCbor));
+    ConwayApplyTxErr.BadTranslation bt =
+        assertInstanceOf(
+            ConwayApplyTxErr.BadTranslation.class, rejected.structured().orElseThrow());
+    assertTrue(HexFormat.of().formatHex(bt.contextError()).startsWith("82088207"));
+
+    assertInstanceOf(Mempool.Accepted.class, mempool.admit(validTxCbor));
+
+    // Advance currentSlot to 60,480 (nextTip 60,481 + 25,920 = 86,401 -> horizon 172,800):
+    // pastTxCbor (invalidHereafter = 86,400) is now within the horizon and admitted.
+    Mempool advancedPool = new Mempool(new HashMap<>(baseUtxo), pparams(), -1, 1_000_000L);
+    advancedPool.setFullValidation(
+        new HashMap<>(baseUtxo), pparams(), -1, SlotTime.forNetwork("preview"));
+    advancedPool.setCurrentSlot(60_480L);
+    assertInstanceOf(Mempool.Accepted.class, advancedPool.admit(pastTxCbor));
+
+    // LedgerDryRun with preview SlotClock and validationSlot = 10,000:
+    LedgerDryRun.SlotClock previewClock =
+        new LedgerDryRun.SlotClock(
+            1_666_656_000_000L, 0L, SlotTime.BYRON_SLOT_MS, SlotTime.SHELLEY_SLOT_MS);
+    LedgerDryRun.InputResolver resolver =
+        in -> {
+          UtxoEntry e = baseUtxo.get(new Transaction.Input(in.transactionId(), in.index()));
+          if (e == null) {
+            return Optional.empty();
+          }
+          byte[] addr = new byte[29];
+          addr[0] = (byte) (e.paymentCredential().isScript() ? 0x71 : 0x61);
+          System.arraycopy(e.paymentCredential().hash(), 0, addr, 1, 28);
+          return Optional.of(
+              new CborWriter()
+                  .writeMapHeader(2)
+                  .writeUInt(0)
+                  .writeBytes(addr)
+                  .writeUInt(1)
+                  .writeUInt(e.coin())
+                  .toByteArray());
+        };
+
+    LedgerDryRun.Outcome dryRunPast =
+        LedgerDryRun.validate(
+            new LedgerDryRun.Request(
+                pastTxCbor,
+                resolver,
+                null,
+                -1,
+                previewClock,
+                OptionalLong.of(10_000L),
+                LedgerDryRun.ValidationMode.PHASE_ONE_AND_SCRIPTS));
+    assertFalse(dryRunPast.accepted());
+    assertEquals(LedgerDryRun.Rejection.PHASE_ONE, dryRunPast.rejection());
+    assertTrue(dryRunPast.reason().contains("TimeTranslationPastHorizon"));
+
+    LedgerDryRun.Outcome dryRunValid =
+        LedgerDryRun.validate(
+            new LedgerDryRun.Request(
+                validTxCbor,
+                resolver,
+                null,
+                -1,
+                previewClock,
+                OptionalLong.of(10_000L),
+                LedgerDryRun.ValidationMode.PHASE_ONE_AND_SCRIPTS));
+    assertTrue(dryRunValid.accepted(), () -> String.valueOf(dryRunValid.reason()));
+  }
+
+  /**
+   * (W4-C303-17) {@link HardForkApplyTxErrCodec#conwayContextError(ValidationException,
+   * Transaction, byte[])} reads the typed {@link ValidationException#scriptLanguage()} and {@link
+   * ValidationException#contextError()} fields directly without fragile message substring matching
+   * or throwing on malformed detail strings.
+   */
+  @Test
+  void typedContextErrorAndLanguagePreventV1V2FeatureMisclassification() {
+    Transaction txWithDonation = tx(OptionalLong.empty(), OptionalLong.empty(), 500L);
+    byte[] rawBodyWithDonation =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(SPENT.txId())
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(0)
+            .writeUInt(2)
+            .writeUInt(100_000)
+            .writeUInt(22)
+            .writeUInt(500)
+            .toByteArray();
+
+    // PlutusV3 ByronTxOutInContext with arbitrary exception text (no "for the PlutusV3 script"
+    // substring) still encodes [8, [0, [0, [txId, 0]]]] rather than V1/V2's [14, 500].
+    ScriptContextBuilder.ContextError byronErr =
+        new ScriptContextBuilder.ContextError(
+            ScriptContextBuilder.ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT,
+            "ByronTxOutInContext",
+            "TxOutFromInput",
+            SPENT,
+            -1,
+            null,
+            0);
+    ValidationException v3Ex =
+        new ValidationException(
+            "custom message without language tag", WitnessSet.PlutusScript.Language.V3, byronErr);
+    ConwayApplyTxErr.BadTranslation btByron =
+        assertInstanceOf(
+            ConwayApplyTxErr.BadTranslation.class,
+            HardForkApplyTxErrCodec.conwayContextError(v3Ex, txWithDonation, rawBodyWithDonation)
+                .orElseThrow());
+    byte[] expectedByron =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(8)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeBytes(SPENT.txId())
+            .writeUInt(0)
+            .toByteArray();
+    assertArrayEquals(expectedByron, btByron.contextError());
+
+    // Typed RedeemerPointerPointsToNothing on PlutusV3 encodes [8, [2, [2, 3]]].
+    ScriptContextBuilder.ContextError ptrErr =
+        ScriptContextBuilder.ContextError.redeemerPointerPointsToNothing(
+            WitnessSet.Redeemer.Tag.CERT, 3);
+    ValidationException ptrEx =
+        new ValidationException("pointer error", WitnessSet.PlutusScript.Language.V3, ptrErr);
+    ConwayApplyTxErr.BadTranslation btPtr =
+        assertInstanceOf(
+            ConwayApplyTxErr.BadTranslation.class,
+            HardForkApplyTxErrCodec.conwayContextError(ptrEx, txWithDonation, rawBodyWithDonation)
+                .orElseThrow());
+    byte[] expectedPtr =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(8)
+            .writeArrayHeader(2)
+            .writeUInt(2)
+            .writeArrayHeader(2)
+            .writeUInt(2)
+            .writeUInt(3)
+            .toByteArray();
+    assertArrayEquals(expectedPtr, btPtr.contextError());
+
+    // Legacy string fallback does not throw on malformed hex/index in TxOutFromInput.
+    assertDoesNotThrow(
+        () ->
+            assertTrue(
+                HardForkApplyTxErrCodec.conwayContextError(
+                        "CollectErrors [BadTranslation (ByronTxOutInContext: TxOutFromInput"
+                            + " zzz#notanint)] for the PlutusV3 script",
+                        txWithDonation,
+                        rawBodyWithDonation)
+                    .isEmpty()));
+  }
+
+  private static byte[] signedPlutusSpendTxCbor(
+      WitnessSet.PlutusScript script,
+      byte[] seed,
+      byte[] vkey,
+      long invalidBefore,
+      long invalidHereafter) {
+    byte[] rawWitnessForHash =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(5)
+            .writeMapHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeEncoded(REDEEMER)
+            .writeArrayHeader(2)
+            .writeUInt(BUDGET)
+            .writeUInt(BUDGET)
+            .writeUInt(7)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeBytes(script.cbor())
+            .toByteArray();
+    byte[] sdh =
+        ScriptIntegrity.scriptDataHash(
+                rawWitnessForHash,
+                Set.of(WitnessSet.PlutusScript.Language.V3),
+                pparams().costModels(),
+                PROTOCOL_MAJOR)
+            .orElseThrow();
+    byte[] outAddr = new byte[57];
+    outAddr[0] = 0x01;
+    Arrays.fill(outAddr, 1, 57, (byte) 0xCC);
+    byte[] bodyBytes =
+        new CborWriter()
+            .writeMapHeader(7)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(SPENT.txId())
+            .writeUInt(SPENT.index())
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(outAddr)
+            .writeUInt(1)
+            .writeUInt(1_900_000L)
+            .writeUInt(2)
+            .writeUInt(100_000L)
+            .writeUInt(3)
+            .writeUInt(invalidHereafter)
+            .writeUInt(8)
+            .writeUInt(invalidBefore)
+            .writeUInt(11)
+            .writeBytes(sdh)
+            .writeUInt(13)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(COLLATERAL.txId())
+            .writeUInt(COLLATERAL.index())
+            .toByteArray();
+    byte[] txId = Blake2b.hash256(bodyBytes);
+    byte[] sig = Ed25519.sign(seed, txId);
+    byte[] witnessBytes =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(vkey)
+            .writeBytes(sig)
+            .writeUInt(5)
+            .writeMapHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeEncoded(REDEEMER)
+            .writeArrayHeader(2)
+            .writeUInt(BUDGET)
+            .writeUInt(BUDGET)
+            .writeUInt(7)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeBytes(script.cbor())
+            .toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(bodyBytes)
+        .writeEncoded(witnessBytes)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
   }
 }

@@ -673,21 +673,111 @@ public final class HardForkApplyTxErrCodec {
 
   /**
    * Resolve the Conway {@link ConwayApplyTxErr.BadTranslation} for a Phase-2 script-collection
-   * {@link ValidationException} raised by {@link Phase2Validator}. Only PlutusV1 and PlutusV2
-   * scripts run {@link ScriptContextBuilder#guardConwayFeaturesForPlutusV1V2}; a PlutusV3 script
-   * failing context translation (such as {@code ByronTxOutInContext}) on a transaction that also
-   * carries a Conway-only body field must encode its own context error rather than a V1/V2 feature
-   * refusal.
+   * {@link ValidationException} raised by {@link Phase2Validator}, inspecting the typed {@link
+   * ValidationException#scriptLanguage()} and {@link ValidationException#contextError()} fields
+   * before falling back to message inspection.
    */
   public static Optional<ConwayApplyTxErr> conwayContextError(
-      String phase2Message, Transaction tx, byte[] rawBody) {
-    boolean isV3 = phase2Message != null && phase2Message.contains("for the PlutusV3 script");
-    if (!isV3) {
+      ValidationException phase2Exception, Transaction tx, byte[] rawBody) {
+    if (phase2Exception == null) {
+      return Optional.empty();
+    }
+    WitnessSet.PlutusScript.Language lang = phase2Exception.scriptLanguage().orElse(null);
+    ScriptContextBuilder.ContextError ctxErr = phase2Exception.contextError().orElse(null);
+    if (lang == WitnessSet.PlutusScript.Language.V1
+        || lang == WitnessSet.PlutusScript.Language.V2) {
       Optional<ConwayApplyTxErr> v1v2 = plutusV1V2ContextError(tx, rawBody);
       if (v1v2.isPresent()) {
         return v1v2;
       }
     }
+    if (ctxErr != null) {
+      return switch (ctxErr.reason()) {
+        case BYRON_TX_OUT_IN_CONTEXT -> {
+          byte[] src = encodeTxOutSourceCbor(ctxErr);
+          yield src == null
+              ? Optional.empty()
+              : Optional.of(
+                  new ConwayApplyTxErr.BadTranslation(
+                      new CborWriter()
+                          .writeArrayHeader(2)
+                          .writeUInt(8)
+                          .writeArrayHeader(2)
+                          .writeUInt(0)
+                          .writeEncoded(src)
+                          .toByteArray()));
+        }
+        case TIME_TRANSLATION_PAST_HORIZON ->
+            Optional.of(
+                new ConwayApplyTxErr.BadTranslation(
+                    new CborWriter()
+                        .writeArrayHeader(2)
+                        .writeUInt(8)
+                        .writeArrayHeader(2)
+                        .writeUInt(7)
+                        .writeText(ctxErr.detail())
+                        .toByteArray()));
+        case REDEEMER_POINTER_POINTS_TO_NOTHING -> {
+          WitnessSet.Redeemer.Tag tag = ctxErr.redeemerTag().orElse(null);
+          yield tag == null || tag.ordinal() > 5
+              ? Optional.empty()
+              : Optional.of(
+                  new ConwayApplyTxErr.BadTranslation(
+                      new CborWriter()
+                          .writeArrayHeader(2)
+                          .writeUInt(8)
+                          .writeArrayHeader(2)
+                          .writeUInt(2)
+                          .writeArrayHeader(2)
+                          .writeUInt(tag.ordinal())
+                          .writeUInt(Integer.toUnsignedLong(ctxErr.redeemerIndex()))
+                          .toByteArray()));
+        }
+        case CURRENT_TREASURY_FIELD_NOT_SUPPORTED,
+            VOTING_PROCEDURES_FIELD_NOT_SUPPORTED,
+            PROPOSAL_PROCEDURES_FIELD_NOT_SUPPORTED,
+            TREASURY_DONATION_FIELD_NOT_SUPPORTED ->
+            lang == null
+                    || lang == WitnessSet.PlutusScript.Language.V1
+                    || lang == WitnessSet.PlutusScript.Language.V2
+                ? plutusV1V2ContextError(tx, rawBody)
+                : Optional.empty();
+        default -> Optional.empty();
+      };
+    }
+    if (lang != null) {
+      // Language was known (and not V1/V2 above, or V1/V2 had no Conway feature error) and no typed
+      // ContextError was attached; inspect only the message detail without re-running the V1/V2
+      // feature guard.
+      return conwayContextErrorFromDetail(phase2Exception.getMessage());
+    }
+    return conwayContextError(phase2Exception.getMessage(), tx, rawBody);
+  }
+
+  /**
+   * Resolve the Conway {@link ConwayApplyTxErr.BadTranslation} for a Phase-2 script-collection
+   * {@link ValidationException} message raised by {@link Phase2Validator}. Only PlutusV1 and
+   * PlutusV2 scripts run {@link ScriptContextBuilder#guardConwayFeaturesForPlutusV1V2}; a PlutusV3
+   * or PlutusV4 script failing context translation (such as {@code ByronTxOutInContext}) on a
+   * transaction that also carries a Conway-only body field must encode its own context error rather
+   * than a V1/V2 feature refusal.
+   */
+  public static Optional<ConwayApplyTxErr> conwayContextError(
+      String phase2Message, Transaction tx, byte[] rawBody) {
+    boolean isV1OrV2 =
+        phase2Message == null
+            || phase2Message.contains("for the PlutusV1 script")
+            || phase2Message.contains("for the PlutusV2 script");
+    if (isV1OrV2) {
+      Optional<ConwayApplyTxErr> v1v2 = plutusV1V2ContextError(tx, rawBody);
+      if (v1v2.isPresent()) {
+        return v1v2;
+      }
+    }
+    return conwayContextErrorFromDetail(phase2Message);
+  }
+
+  private static Optional<ConwayApplyTxErr> conwayContextErrorFromDetail(String phase2Message) {
     if (phase2Message == null) {
       return Optional.empty();
     }
@@ -737,25 +827,53 @@ public final class HardForkApplyTxErrCodec {
     return msg.substring(start + prefix.length(), end);
   }
 
-  private static byte[] encodeTxOutSourceCbor(String detail) {
-    if (detail.startsWith("TxOutFromOutput ")) {
-      long ix = Long.parseUnsignedLong(detail.substring("TxOutFromOutput ".length()).trim());
-      return new CborWriter().writeArrayHeader(2).writeUInt(1).writeUInt(ix).toByteArray();
+  private static byte[] encodeTxOutSourceCbor(ScriptContextBuilder.ContextError ctxErr) {
+    if (ctxErr.sourceInput().isPresent()) {
+      Transaction.Input in = ctxErr.sourceInput().get();
+      return new CborWriter()
+          .writeArrayHeader(2)
+          .writeUInt(0)
+          .writeArrayHeader(2)
+          .writeBytes(in.txId())
+          .writeUInt(in.index())
+          .toByteArray();
     }
-    if (detail.startsWith("TxOutFromInput ")) {
-      String ref = detail.substring("TxOutFromInput ".length()).trim();
-      int hash = ref.indexOf('#');
-      if (hash > 0) {
-        byte[] txId = java.util.HexFormat.of().parseHex(ref.substring(0, hash));
-        long ix = Long.parseUnsignedLong(ref.substring(hash + 1));
-        return new CborWriter()
-            .writeArrayHeader(2)
-            .writeUInt(0)
-            .writeArrayHeader(2)
-            .writeBytes(txId)
-            .writeUInt(ix)
-            .toByteArray();
+    if (ctxErr.sourceOutputIndex().isPresent()) {
+      return new CborWriter()
+          .writeArrayHeader(2)
+          .writeUInt(1)
+          .writeUInt(ctxErr.sourceOutputIndex().getAsInt())
+          .toByteArray();
+    }
+    return encodeTxOutSourceCbor(ctxErr.detail());
+  }
+
+  private static byte[] encodeTxOutSourceCbor(String detail) {
+    if (detail == null) {
+      return null;
+    }
+    try {
+      if (detail.startsWith("TxOutFromOutput ")) {
+        long ix = Long.parseUnsignedLong(detail.substring("TxOutFromOutput ".length()).trim());
+        return new CborWriter().writeArrayHeader(2).writeUInt(1).writeUInt(ix).toByteArray();
       }
+      if (detail.startsWith("TxOutFromInput ")) {
+        String ref = detail.substring("TxOutFromInput ".length()).trim();
+        int hash = ref.indexOf('#');
+        if (hash > 0) {
+          byte[] txId = java.util.HexFormat.of().parseHex(ref.substring(0, hash));
+          long ix = Long.parseUnsignedLong(ref.substring(hash + 1));
+          return new CborWriter()
+              .writeArrayHeader(2)
+              .writeUInt(0)
+              .writeArrayHeader(2)
+              .writeBytes(txId)
+              .writeUInt(ix)
+              .toByteArray();
+        }
+      }
+    } catch (RuntimeException malformed) {
+      return null;
     }
     return null;
   }

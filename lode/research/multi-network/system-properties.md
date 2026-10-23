@@ -123,6 +123,9 @@ column records this audit's call, not an unappealable ruling.
 | `cardano.bean.leiosPoolVrfOccurrence.blockEnforce` | `MonitoredRule.java` (`LEIOS_POOL_VRF_OCCURRENCE`), sampled per `LedgerValidator` when `withdrawalPrototype` is at least W42 | INSTANCE (mutable) | (ii) | W42-7-R1 D2: `9df9f98c` `Pool.hs:265-274` occurrence count (exactly one when the VRF is the pool's active or future key, absent otherwise). Off by default on the block path: counted and logged. `=true` refuses the transaction. Admission and the forge re-check enforce from the start and do not read this property. Below W42 the block path still counts `poolVrfDuplicate` — enforcement rollout posture |
 | `cardano.bean.leiosInvalidArm.blockEnforce` | `MonitoredRule.java` (`LEIOS_INVALID_ARM`), sampled per `DijkstraLedgerValidator` when the body is at least W42 and `is_valid` is false | INSTANCE (mutable) | (ii) | W42-6 D2: invalid-arm treasury at every level, and the batch non-distinct reference-script cap. Off by default on the block path: counted and logged (`bean_leios_invalid_arm_total`). `=true` refuses the transaction. Admission and Gate B enforce from the start and do not read this property. Below W42 the invalid arm keeps DJINVALID-1 — enforcement rollout posture |
 | `cardano.bean.leiosSubtxExunits.blockEnforce` | `MonitoredRule.java` (`LEIOS_SUBTX_EXUNITS`), sampled per `DijkstraLedgerValidator` on the block path when the body is at least W42 | INSTANCE (mutable) | (ii) | W42-5-R1/R2 D2: the W42 total (top plus every sub-transaction) would fail the fee or `ExUnitsTooBigUTxO`. Off by default on the block path: the top's own redeemers are priced, and the total is counted and logged (`bean_leios_subtx_exunits_total`). `=true` refuses the transaction with the total's verdict. Admission and the forge enforce the total from the start and do not read this property. Below W42 the total is the top — enforcement rollout posture |
+| `cardano.bean.blockExUnits.blockEnforce` | `MonitoredRule.java` (`BLOCK_EX_UNITS`), sampled per `BlockValidator` | INSTANCE (mutable) | (ii) | Z-BLOCKEXU / IF-BLOCKEXU-4: Alonzo/Conway/Dijkstra BBODY `TooManyExUnits` over the block's top-level transactions. Enforced when `=true` or when `enforce && cardano.bean.ratify.enact=true`; `=false` is the kill-switch back to count-only — enforcement rollout posture |
+| `cardano.bean.w36Guard.blockEnforce` | `MonitoredRule.java` (`W36_GUARD_PHASE1`), read by `BlockHierarchyJudge` | LIVE | (ii) | W36GUARD-1 / W4-C303-10: phase-1 validation on folded-only W36 tag-6 guarded transactions on the block path. Off by default (counted and logged via `w36GuardPhase1MonitoredCount`); `=true` refuses the block — enforcement rollout posture |
+| `cardano.bean.pastHorizon.blockEnforce` | `LedgerValidator.java` (`PAST_HORIZON_BLOCK_ENFORCE_PROP`) and `BlockValidator.java` | LIVE | (ii) | X67 / W4-S304-1: Plutus validity-interval `TimeTranslationPastHorizon` on the block path when no explicit `ForecastHorizon` is attached. Off by default (counted in O(1) via `pastHorizonMonitoredCount`); `=true` enforces the per-block horizon — enforcement rollout posture |
 
 ## network-protocols
 
@@ -199,6 +202,10 @@ column records this audit's call, not an unappealable ruling.
 | `cardano.bean.leios.eb.serveUpstream` | `LeiosEbFollower.java` (`SERVE_UPSTREAM_PROPERTY`) | LIVE | (ii) | Leios-only |
 | `cardano.bean.forge.protocol-major` | `ForgeServeMain.java` (`FORGE_PROTOCOL_MAJOR_PROP`) | LIVE | (ii) | **must equal the network's enacted protocol major** (see its own javadoc) — the clearest (ii) in the whole audit. Superseded for the real node by `NodeConfig`'s `--producer-protocol-major` CLI arg; this raw `-D` remains the standalone `forge-serve` dev-tool's own path |
 | `cardano.bean.forge.scheduleBuildThreads` | `LeadershipSchedule.java` (`THREADS_PROP`) | LIVE | (i) | thread-pool sizing, a machine property not a chain property |
+| `cardano.bean.w36guard.phase1Enforce` | `BlockHierarchyJudge.java` (`W36_GUARD_PHASE1_ENFORCE_PROP`) | LIVE | (ii) | W36GUARD-1 / W4-C303-10: companion switch for enforcing phase-1 checks on folded-only W36 tag-6 guarded transactions on the block path (default off = count-only) |
+| `cardano.bean.n2c.maxWholeUtxoBytes` | `SnapshotUtxoLsm.java` (`MAX_WHOLE_UTXO_BYTES_PROPERTY`) | LIVE | (i) | Z-UTXOWHOLE: hard byte ceiling (default 64 MiB) on N2C `GetUTxOWhole` / `GetUTxOByAddress` responses before throwing `WholeUtxoCapExceededException` |
+| `cardano.bean.sync.certify.timers` | `node/sync/CertifiedChunkSource.java`, `node/sync/CertifiedChunkStore.java` (`TIMERS_PROPERTY`) | LIVE (boot) | (iii) | Fast-sync W6 per-phase timer diagnostic for certified chunk verification and decode (default off) |
+| `cardano.bean.leios.w42.allowIncomplete` | `LeiosLedgerCertVerifier.java` (`ALLOW_INCOMPLETE_PROPERTY`) | LIVE (boot) | (ii) | Leios W42 prototype roll-in escape hatch before W42-10 completion |
 
 ## node-diagnostics
 
@@ -206,6 +213,7 @@ column records this audit's call, not an unappealable ruling.
 |---|---|---|---|---|
 | `cardano.bean.ledger.checkpoint` | `LedgerCheckpointResume.java:100` (`mode()`) | LIVE | (iii) | diagnostics-package feature, opt-in |
 | `cardano.bean.ledger.checkpoint.trust` | same, `mode()` | LIVE | (iii) | " |
+| `cardano.bean.mithril.verify.maxMetadataBytes` | `BoundedFileReader.java` (`MAX_METADATA_BYTES_PROPERTY`) | LIVE | (i) | Z-MITHRILOOM / IF-MITH-2: upper bound (default 64 MiB) on regular metadata/manifest/certificate-chain files read during Mithril snapshot download and verification |
 
 ## node-diffusion
 
@@ -217,6 +225,7 @@ column records this audit's call, not an unappealable ruling.
 | `cardano.bean.leios.relay.serveVotes` | `RelayUpstreamClient.java` (`SERVE_LEIOS_VOTES_PROPERTY`; checked in `serve()` per (re)connection) | LIVE | (i) | PLAN-RELAY-leios-carriage.md §5: serve our cast votes (mux 18, votes-only) on the authenticated `--relay` backhaul. Default OFF; harmless when on for a non-Leios network (no layer supplied ⇒ no-op) |
 | `bean.diffusion.csv` | `DiffusionTracker.java` (`DIFFUSION_CSV_PROPERTY`) | LIVE (once, at `DiffusionTracker` construction) | (i) | path override; `MetricsCsvPath` already auto-scopes the *default* path by network, so the override itself is a pure ops escape hatch |
 | `cardano.bean.relay.promotionTimeoutMillis` | `RelayUpstreamClient.java` (`PROMOTION_TIMEOUT_PROPERTY`, read in `promotionTimeoutMillis()`) | LIVE | (i) | N-PROMO: failure bound (ms, default 30 000) on waiting for the relay to promote the backhaul; sized from the relay's own handshake+auth and RELAY-7 bounds, not from the network |
+| `cardano.bean.relay.proxyPerIpCap` | `RelayServer.java` (`PROXY_PER_IP_CAP_PROP`) | INSTANCE (mutable) | (i) | Z-PROXYIPCAP / IF-MUX-2: enforce the per-IP connection cap on real client IPs parsed from PROXY-v2 headers behind trusted forwarders (default off = shadow count via `proxiedOverIpCapCount`) |
 
 ## node-observability-api
 
@@ -265,6 +274,7 @@ snapshot`/startup, not per block).
 | `cardano.bean.mithril.http.maxRedirects` | " | (i) |
 | `cardano.bean.mithril.extract.maxTotalBytes` | LIVE (once, per extract call) | (i) |
 | `cardano.bean.mithril.extract.maxEntryBytes` | " | (i) |
+| `cardano.bean.mithril.extract.maxSingleEntryBytes` | " | (i) |
 | `cardano.bean.mithril.extract.maxEntries` | " | (i) |
 | `cardano.bean.mithril.extract.maxRatio` | " | (i) |
 | `cardano.bean.mithril.extract.ratioFloorBytes` | " | (i) |

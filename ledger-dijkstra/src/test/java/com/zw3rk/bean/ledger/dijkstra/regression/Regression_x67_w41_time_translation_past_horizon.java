@@ -20,30 +20,40 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.ForecastHorizon;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.ScriptIntegrity;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTransaction;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraTxAdmission;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
 import com.zw3rk.bean.ledger.dijkstra.plutus.PlutusV4Data;
 import com.zw3rk.bean.ledger.dijkstra.plutus.V4TopTxInfoBuilder;
 import com.zw3rk.bean.ledger.dijkstra.plutus.V4TxInfoBuilder;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
 import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -543,5 +553,137 @@ final class Regression_x67_w41_time_translation_past_horizon {
     assertTrue(
         invalidRefused.collectErrors().getFirst().detail().startsWith("TimeTranslationPastHorizon"),
         invalidRefused.collectErrors().getFirst().toString());
+  }
+
+  /**
+   * (X67-UNWIRED, W4-X-2, W4-S304-2) {@link Mempool#admit(byte[])} with {@link DijkstraTxAdmission}
+   * derives {@link ForecastHorizon#forMempool} from {@code currentSlot} when wired with {@code
+   * SlotTime.forNetwork("leios")} (carrying no explicit horizon), rejecting a Plutus V4 guarded
+   * transaction at {@code invalidHereafter == endSlot} with {@code BadTranslation([16, [8, [8, [7,
+   * text]]]])} and admitting {@code endSlot - 1} (and admitting {@code endSlot} once {@code
+   * currentSlot} advances across the safe-zone threshold).
+   */
+  @Test
+  void dijkstraMempoolAdmitDerivesHorizonFromCurrentSlot() {
+    byte[] seed = filled(32, 0x21);
+    byte[] vkey = Ed25519.derivePublicKey(seed);
+    byte[] keyHash = Blake2b.hash224(vkey);
+    Map<Transaction.Input, UtxoEntry> baseUtxo = new HashMap<>();
+    baseUtxo.put(
+        new Transaction.Input(TXID_1, 0),
+        new UtxoEntry(
+            5_000_000L,
+            Credential.keyHash(keyHash),
+            null,
+            MultiAsset.EMPTY,
+            null,
+            null,
+            null,
+            null,
+            0));
+
+    // At currentSlot = 5,000 on leios (epochSize=21,600, safeFromTip=6,480):
+    // nextTip = 5,001, hiSlot = 11,481 -> horizon endSlot = 21,600.
+    long bound = 21_600L;
+    byte[] validTxCbor = signedW42GuardTx(seed, vkey, 100L, bound - 1L);
+    byte[] pastTxCbor = signedW42GuardTx(seed, vkey, 100L, bound);
+
+    TxLevelProjection.resetForTesting();
+    try {
+      TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W42));
+      Mempool mempool = new Mempool(new HashMap<>(baseUtxo), pparams(), -1, 1_000_000L);
+      mempool.setDijkstraTip(() -> true);
+      mempool.setTxAdmissionSeam(DijkstraTxAdmission.of(LeiosPrototype.W42));
+      mempool.setFullValidation(
+          new HashMap<>(baseUtxo), pparams(), -1, SlotTime.forNetwork("leios"));
+      mempool.setCurrentSlot(5_000L);
+
+      Mempool.Rejected rejected =
+          assertInstanceOf(Mempool.Rejected.class, mempool.admit(pastTxCbor));
+      ConwayApplyTxErr.BadTranslation bt =
+          assertInstanceOf(
+              ConwayApplyTxErr.BadTranslation.class, rejected.structured().orElseThrow());
+      String expectedDetail =
+          ForecastHorizon.forMempool(ForecastHorizon.EraParams.LEIOS, OptionalLong.of(5_000L))
+              .pastHorizonDetail(bound);
+      byte[] expectedWire =
+          encoded(
+              w ->
+                  w.writeArrayHeader(2)
+                      .writeUInt(16)
+                      .writeArrayHeader(2)
+                      .writeUInt(8)
+                      .writeArrayHeader(2)
+                      .writeUInt(8)
+                      .writeArrayHeader(2)
+                      .writeUInt(7)
+                      .writeText(expectedDetail));
+      assertArrayEquals(expectedWire, bt.contextError());
+
+      assertInstanceOf(Mempool.Accepted.class, mempool.admit(validTxCbor));
+
+      // Advance currentSlot to 16,000 (nextTip 16,001 + 6,480 = 22,481 -> horizon 43,200):
+      // pastTxCbor (invalidHereafter = 21,600) is now within the horizon and admitted.
+      Mempool advancedPool = new Mempool(new HashMap<>(baseUtxo), pparams(), -1, 1_000_000L);
+      advancedPool.setDijkstraTip(() -> true);
+      advancedPool.setTxAdmissionSeam(DijkstraTxAdmission.of(LeiosPrototype.W42));
+      advancedPool.setFullValidation(
+          new HashMap<>(baseUtxo), pparams(), -1, SlotTime.forNetwork("leios"));
+      advancedPool.setCurrentSlot(16_000L);
+      assertInstanceOf(Mempool.Accepted.class, advancedPool.admit(pastTxCbor));
+    } finally {
+      TxLevelProjection.resetForTesting();
+    }
+  }
+
+  private static byte[] signedW42GuardTx(
+      byte[] seed, byte[] vkey, long invalidBefore, long invalidHereafter) {
+    byte[] redeemersCbor = redeemers(6, 0);
+    Map<WitnessSet.PlutusScript.Language, long[]> views =
+        new EnumMap<>(WitnessSet.PlutusScript.Language.class);
+    views.put(
+        WitnessSet.PlutusScript.Language.V4,
+        pparams().costModels().forLanguage(CostModels.PLUTUS_V4).orElseThrow());
+    byte[] sdh =
+        ScriptIntegrity.scriptDataHash(redeemersCbor, null, ScriptIntegrity.languageViews(views))
+            .orElseThrow();
+    byte[] outAddr = new byte[29];
+    outAddr[0] = 0x60;
+    System.arraycopy(KH_B, 0, outAddr, 1, 28);
+    Map<Integer, byte[]> body = new HashMap<>();
+    body.put(0, inputs(0));
+    body.put(
+        1,
+        encoded(
+            w ->
+                w.writeArrayHeader(1)
+                    .writeMapHeader(2)
+                    .writeUInt(0)
+                    .writeBytes(outAddr)
+                    .writeUInt(1)
+                    .writeUInt(4_800_000L)));
+    body.put(2, encoded(w -> w.writeUInt(200_000L)));
+    body.put(3, encoded(w -> w.writeUInt(invalidHereafter)));
+    body.put(8, encoded(w -> w.writeUInt(invalidBefore)));
+    body.put(11, encoded(w -> w.writeBytes(sdh)));
+    body.put(13, inputs(0));
+    body.put(14, guards(true, SUCCEEDS_V4.scriptHash()));
+    byte[] rawBody = map(body);
+    byte[] txId = Blake2b.hash256(rawBody);
+    byte[] sig = Ed25519.sign(seed, txId);
+    Map<Integer, byte[]> ws = new HashMap<>();
+    ws.put(
+        0,
+        encoded(
+            w ->
+                w.writeTag(258)
+                    .writeArrayHeader(1)
+                    .writeArrayHeader(2)
+                    .writeBytes(vkey)
+                    .writeBytes(sig)));
+    ws.put(5, redeemersCbor);
+    ws.put(8, scripts(SUCCEEDS_V4));
+    return encoded(
+        w -> w.writeArrayHeader(3).writeEncoded(rawBody).writeEncoded(map(ws)).writeNull());
   }
 }

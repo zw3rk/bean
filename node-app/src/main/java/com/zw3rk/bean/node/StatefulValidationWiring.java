@@ -59,8 +59,7 @@ public final class StatefulValidationWiring {
    * legacy form has no slot-to-epoch schedule and no NDC-B22 guard, so a producer armed through it
    * would not refuse to start without the map. It is package-private and its only caller is a test
    * ({@code Regression_adversarial_state_tracker_startup}); {@code LedgerStage} calls the guarded
-   * form, and {@code Regression_b22_wiring_invariants} fails if a production source calls this
-   * one.
+   * form, and {@code Regression_b22_wiring_invariants} fails if a production source calls this one.
    */
   static void armLedgerStateSources(
       boolean producerMode,
@@ -260,26 +259,47 @@ public final class StatefulValidationWiring {
       GovernanceTracker governanceTracker,
       SnapshotNodeQueryState snapshotQueryState,
       boolean resumed) {
+    wireGovernanceValidation(
+        mempool, blockValidator, governanceTracker, snapshotQueryState, resumed, false);
+  }
+
+  /**
+   * As above. {@code fromGenesisMempool} is true when a from-genesis boot enabled full mempool
+   * validation without a snapshot-seeded {@link BlockValidator} ({@code
+   * bootStorage.fromGenesisMempoolBase() != null}).
+   */
+  public static void wireGovernanceValidation(
+      Mempool mempool,
+      BlockValidator blockValidator,
+      GovernanceTracker governanceTracker,
+      SnapshotNodeQueryState snapshotQueryState,
+      boolean resumed,
+      boolean fromGenesisMempool) {
     // GOV: wire the live governance state into the phase-1 block monitor so the DisallowedVoters
     // vote check can resolve each voted action's type (it defers to "unknown" until wired). The
     // proposal-deposit/network/treasury GOV checks already run in the monitor regardless.
-    if (blockValidator != null && governanceTracker != null) {
-      mempool.setGovStateSource(governanceTracker::govState);
-      blockValidator.setGovStateSource(governanceTracker::govState);
-      mempool.requireGovState();
-      blockValidator.requireGovState();
-      // ISVALID-GAPS item 2: withdrawals from key-hash accounts need a DRep delegation (PV10-11).
-      // The tracker's state holds the parent block's delegations; the validator overlays the
-      // block's own. Enforced at admission, monitored on blocks.
+    if (governanceTracker != null
+        && (blockValidator != null || (fromGenesisMempool && mempool != null))) {
       com.zw3rk.bean.ledger.conway.LedgerValidator.DRepDelegationView drepDelegations =
           staker -> governanceTracker.delegationState().delegationOf(staker).isPresent();
-      mempool.setDRepDelegations(drepDelegations);
-      blockValidator.setDRepDelegations(drepDelegations);
-      // MONITOR pins the delegation object at hand-off. The live view above stays synchronous.
-      blockValidator.setDrepStateSource(governanceTracker::delegationState);
+      if (mempool != null) {
+        mempool.setGovStateSource(governanceTracker::govState);
+        mempool.requireGovState();
+        mempool.setDRepDelegations(drepDelegations);
+      }
+      if (blockValidator != null) {
+        blockValidator.setGovStateSource(governanceTracker::govState);
+        blockValidator.requireGovState();
+        // ISVALID-GAPS item 2: withdrawals from key-hash accounts need a DRep delegation (PV10-11).
+        // The tracker's state holds the parent block's delegations; the validator overlays the
+        // block's own. Enforced at admission, monitored on blocks.
+        blockValidator.setDRepDelegations(drepDelegations);
+        // MONITOR pins the delegation object at hand-off. The live view above stays synchronous.
+        blockValidator.setDrepStateSource(governanceTracker::delegationState);
+      }
       // The rule is gated on the enacted major (gone in Dijkstra), and the mempool learns it
       // only from the enact sink. Seed it from the served pparams, the block path's own source.
-      if (snapshotQueryState != null) {
+      if (snapshotQueryState != null && mempool != null) {
         try {
           int major = Math.toIntExact(enactedProtocolMajor(snapshotQueryState).getAsLong());
           mempool.setProtocolMajor(major);

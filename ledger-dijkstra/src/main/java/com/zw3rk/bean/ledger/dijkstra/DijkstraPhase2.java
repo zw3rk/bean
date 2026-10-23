@@ -103,10 +103,9 @@ import java.util.Set;
  *       DijkstraLedgerValidator#conwayProjection}: the key-hash guards as signatories, the Dijkstra
  *       id). A V1–V3 script of a sub-transaction is context error 19 ({@code
  *       UnsupportedScriptInSubTx}, {@code :521-532}): a {@code BadTranslation} of that
- *       sub-transaction's redeemer, and the batch does not run. Upstream
- *       runs Conway's {@code guardConwayFeaturesForPlutusV1V2} before these for V1 and V2 ({@code
- *       :341}, {@code :400}); bean's V1/V2 context does not model that guard on any network, here
- *       as in Conway.
+ *       sub-transaction's redeemer, and the batch does not run. Upstream runs Conway's {@code
+ *       guardConwayFeaturesForPlutusV1V2} before these for V1 and V2 ({@code :341}, {@code :400});
+ *       bean's V1/V2 context does not model that guard on any network, here as in Conway.
  *   <li><b>Evaluation</b> ({@link Phase2Validator#evaluateWithArguments}): each script within its
  *       redeemer's execution units, under the plutus release of the generation (plutus 1.71 for
  *       W41: PlutusV3's profile at protocol version 12 for V3 and V4, which must end in unit; V1/V2
@@ -119,9 +118,8 @@ import java.util.Set;
  * the top's redeemers below W42, and at W42 the top plus every sub-transaction ({@code 9df9f98c}
  * {@code Dijkstra/Tx.hs:417-422}). {@link DijkstraExUnits} is that sum; bean checks it in {@code
  * LedgerValidator.requireExUnits}, not here. {@code TimeTranslationPastHorizon} (a validity bound
- * past the hard-fork horizon) is not
- * modelled: bean's {@link SlotTime} is a fixed schedule with no horizon, the same for every
- * language and era; modelling it needs the consensus horizon, not a phase-2 rule.
+ * past the hard-fork horizon) is checked during context translation when the supplied {@link
+ * SlotTime} carries a {@link ForecastHorizon} (X67).
  *
  * <p><b>Generation.</b> A rule of {@link LeiosPrototype#W41}. The live testnet's {@code d93c6546}
  * runs no V4 script ({@code eraMaxLanguage = PlutusV3}, {@code Dijkstra/Scripts.hs:469}) and keeps
@@ -131,9 +129,9 @@ import java.util.Set;
  * bean follows with V4 scripts.
  *
  * <p>Plutus V4 step L6 wires it into the block path's phase-2 pass ({@code BlockValidator} in
- * {@code node-app}), for every rc-2026w41 transaction the Conway decoder keeps as raw parts; {@link
- * DijkstraLedgerValidator} judges the same transactions' phase 1. The mempool does not admit such a
- * transaction (its Conway decoder refuses it), so it has no caller there.
+ * {@code node-app}) and the mempool's {@link DijkstraTxAdmission} seam, for every rc-2026w41
+ * transaction the Conway decoder keeps as raw parts; {@link DijkstraLedgerValidator} judges the
+ * same transactions' phase 1.
  */
 public final class DijkstraPhase2 {
 
@@ -426,7 +424,8 @@ public final class DijkstraPhase2 {
     TopContext topContext = new TopContext(transaction, batch, utxo, slotTime, protocolMajor);
     List<CollectError> errors = new ArrayList<>();
     List<Collected> collected = new ArrayList<>();
-    collectLevel(batch.topUsed(), batch.topWitnesses().typed(), topContext, pparams, errors, collected);
+    collectLevel(
+        batch.topUsed(), batch.topWitnesses().typed(), topContext, pparams, errors, collected);
     for (int i = 0; i < batch.subs().size(); i++) {
       SubLevel sub = batch.subs().get(i);
       collectLevel(
@@ -513,8 +512,7 @@ public final class DijkstraPhase2 {
                 script,
                 OptionalInt.of(19),
                 "UnsupportedScriptInSubTx",
-                Optional.of(
-                    encodeUnsupportedScriptInSubTx(refused.language, refused.subTxId))));
+                Optional.of(encodeUnsupportedScriptInSubTx(refused.language, refused.subTxId))));
       } catch (V4TxInfoBuilder.ContextError e) {
         errors.add(
             error(
@@ -891,8 +889,7 @@ public final class DijkstraPhase2 {
     private byte[] v4TxInfoData;
     private V4TxInfoBuilder.ContextError v4TxInfoError;
 
-    SubContext(
-        SubLevel sub, int index, Map<Transaction.Input, UtxoEntry> utxo, SlotTime slotTime) {
+    SubContext(SubLevel sub, int index, Map<Transaction.Input, UtxoEntry> utxo, SlotTime slotTime) {
       this.sub = sub;
       this.utxo = utxo;
       this.slotTime = slotTime;
@@ -920,9 +917,9 @@ public final class DijkstraPhase2 {
       V4TxInfoBuilder.scriptPurpose(pointer, body, hashes);
       Optional<byte[]> datum =
           Optional.ofNullable(
-              Phase2Validator.spendingDatum(redeemer, body.conway(), utxo, sub.witnesses().typed()));
-      byte[] scriptInfo =
-          V4TxInfoBuilder.scriptInfo(pointer, body, datum, Optional.empty());
+              Phase2Validator.spendingDatum(
+                  redeemer, body.conway(), utxo, sub.witnesses().typed()));
+      byte[] scriptInfo = V4TxInfoBuilder.scriptInfo(pointer, body, datum, Optional.empty());
       byte[] redeemerData =
           redeemer.redeemerCbor() != null
               ? redeemer.redeemerCbor()

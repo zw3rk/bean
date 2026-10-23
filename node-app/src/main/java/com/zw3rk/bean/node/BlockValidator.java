@@ -40,6 +40,7 @@ import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
+import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
 import com.zw3rk.bean.ledger.conway.ScriptPurposePlan;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
@@ -2859,7 +2860,7 @@ public final class BlockValidator {
    * spends is a follow-up.
    */
   public List<String> phase2Divergences(ConwayBlockBody body) {
-    return phase2DivergencesOver(liveView, liveRules(), body);
+    return phase2DivergencesOver(liveView, liveRules(), OptionalLong.empty(), body);
   }
 
   /**
@@ -2868,11 +2869,14 @@ public final class BlockValidator {
    */
   List<String> phase2DivergencesOver(
       Map<Transaction.Input, UtxoEntry> view, long slot, ConwayBlockBody body) {
-    return phase2DivergencesOver(view, rulesForSlot(slot), body);
+    return phase2DivergencesOver(view, rulesForSlot(slot), OptionalLong.of(slot), body);
   }
 
   private List<String> phase2DivergencesOver(
-      Map<Transaction.Input, UtxoEntry> view, Rules rules, ConwayBlockBody body) {
+      Map<Transaction.Input, UtxoEntry> view,
+      Rules rules,
+      OptionalLong blockSlot,
+      ConwayBlockBody body) {
     List<String> out = new ArrayList<>();
     // Evolve a working view across the block so an intra-block Plutus spend — a tx spending an
     // output created by an EARLIER tx in the same block — resolves its script. Against the static
@@ -2893,7 +2897,7 @@ public final class BlockValidator {
       if (!bt.decoded()) {
         // Before rc-2026w41 nothing decoded to evaluate (see #undecodableSkipped); from it, the
         // Dijkstra transaction is evaluated by the Dijkstra rules (J4).
-        dijkstraPhase2(bt, rules, working, out, blockExUnitsExceeded);
+        dijkstraPhase2(bt, rules, blockSlot, working, out, blockExUnitsExceeded);
         continue;
       }
       // Z-P2DECL: Alonzo/Rules/Utxo.hs:361-379 validateExUnitsTooBigUTxO runs in Phase-1 UTXO
@@ -3005,6 +3009,7 @@ public final class BlockValidator {
   private void dijkstraPhase2(
       ConwayBlockBody.BlockTransaction bt,
       Rules rules,
+      OptionalLong blockSlot,
       Map<Transaction.Input, UtxoEntry> working,
       List<String> out,
       boolean blockExUnitsExceeded) {
@@ -3037,8 +3042,20 @@ public final class BlockValidator {
         && !exceedsMaxTxExUnits(rules.params(), decoded, generation)
         && !hasMissingInput(decoded, working)) {
       try {
+        SlotTime effectiveSt = slotTime;
+        if (slotTime != null && blockSlot != null && blockSlot.isPresent()) {
+          boolean explicitHorizon = slotTime.horizon() != null;
+          boolean enforceAutoHorizon =
+              Boolean.getBoolean(LedgerValidator.PAST_HORIZON_BLOCK_ENFORCE_PROP);
+          if (explicitHorizon || enforceAutoHorizon) {
+            effectiveSt = slotTime.forValidationAtSlot(blockSlot.getAsLong(), true);
+          } else if (!redeemersOf(bt, generation).isEmpty()) {
+            monitorDijkstraHorizon(
+                decoded, slotTime.forValidationAtSlot(blockSlot.getAsLong(), true));
+          }
+        }
         DijkstraPhase2.Result r =
-            DijkstraPhase2.evaluate(decoded, working, rules.params(), slotTime, rules.major());
+            DijkstraPhase2.evaluate(decoded, working, rules.params(), effectiveSt, rules.major());
         if (!r.collected()) {
           List<String> errors = new ArrayList<>();
           for (DijkstraPhase2.CollectError e : r.collectErrors()) {
@@ -3081,6 +3098,28 @@ public final class BlockValidator {
       }
     }
     produceLevels(decoded, bt.valid(), working);
+  }
+
+  private static void monitorDijkstraHorizon(
+      DijkstraTx.DecodedTransaction decoded, SlotTime monitorSlotTime) {
+    if (monitorSlotTime == null || monitorSlotTime.horizon() == null) {
+      return;
+    }
+    List<TxLevelProjection.TxLevel> levels;
+    try {
+      levels = DijkstraLedgerValidator.conwayLevels(decoded);
+    } catch (RuntimeException unfoldable) {
+      return;
+    }
+    for (TxLevelProjection.TxLevel level : levels) {
+      try {
+        ScriptContextBuilder.guardValidityIntervalHorizon(
+            level.tx().validityInterval(), monitorSlotTime);
+      } catch (ScriptContextBuilder.ContextError e) {
+        LedgerValidator.recordPastHorizonMonitored(HEX.formatHex(level.txId()), e.getMessage());
+        return;
+      }
+    }
   }
 
   /**

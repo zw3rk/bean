@@ -76,7 +76,12 @@ final class ValidationStage {
       GovernanceBoot.followDRepMajor(governanceTracker, ledgerStateTracker);
     }
     StatefulValidationWiring.wireGovernanceValidation(
-        mempool, blockValidator, governanceTracker, snapshotQueryState, bootStorage.sigmaResume());
+        mempool,
+        blockValidator,
+        governanceTracker,
+        snapshotQueryState,
+        bootStorage.sigmaResume(),
+        bootStorage.fromGenesisMempoolBase() != null);
 
     // WS56: a from-genesis boot armed its monitor (and the updates sink) in LedgerStage, before the
     // rebuild folded the local chain through it; that monitor carries the rebuilt freezes, so it is

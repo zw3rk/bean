@@ -1260,8 +1260,8 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
-   * {@link #requireTransactionCaps(Transaction, WitnessSet)} over an explicit redeemer list. At
-   * W42 a hierarchy passes the top's redeemers plus every sub-transaction's, so {@code
+   * {@link #requireTransactionCaps(Transaction, WitnessSet)} over an explicit redeemer list. At W42
+   * a hierarchy passes the top's redeemers plus every sub-transaction's, so {@code
    * ExUnitsTooBigUTxO} reports that total. The collateral-input count and the reference-script cap
    * stay the level's own.
    */
@@ -2032,6 +2032,23 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * Record and log a count-mode past-horizon validity interval observed during block validation
+   * when {@link #PAST_HORIZON_BLOCK_ENFORCE_PROP} is not set.
+   */
+  public static void recordPastHorizonMonitored(String txIdHex, String detail) {
+    PAST_HORIZON_MONITORED_COUNT.incrementAndGet();
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "[ledger] ⚠ past-horizon validity interval in tx "
+            + txIdHex
+            + ": "
+            + detail
+            + " (monitor-only; set -D"
+            + PAST_HORIZON_BLOCK_ENFORCE_PROP
+            + "=true to enforce)");
+  }
+
+  /**
    * Wire an explicit {@link ForecastHorizon} for phase-2 validity-interval slot→POSIX translation
    * ({@code TimeTranslationPastHorizon}). When set and {@link #slotTime} is non-null, overrides any
    * horizon already carried by {@code slotTime}.
@@ -2112,16 +2129,7 @@ public final class LedgerValidator implements AdmissionRules {
       try {
         ScriptContextBuilder.guardValidityIntervalHorizon(tx.validityInterval(), monitorSlotTime);
       } catch (ScriptContextBuilder.ContextError e) {
-        PAST_HORIZON_MONITORED_COUNT.incrementAndGet();
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "[ledger] ⚠ past-horizon validity interval in tx "
-                + id(tx)
-                + ": "
-                + e.getMessage()
-                + " (monitor-only; set -D"
-                + PAST_HORIZON_BLOCK_ENFORCE_PROP
-                + "=true to enforce)");
+        recordPastHorizonMonitored(id(tx), e.getMessage());
       }
     }
     return Phase2Validator.evaluateScripts(

@@ -28,6 +28,8 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
 
 /**
  * Assembles a Plutus {@code ScriptContext} ({@code Data}) for a redeemer and applies it to a script
@@ -164,15 +166,34 @@ public final class ScriptContextBuilder {
 
     private final Reason reason;
     private final String detail;
+    private final transient Transaction.Input sourceInput;
+    private final int sourceOutputIndex;
+    private final WitnessSet.Redeemer.Tag redeemerTag;
+    private final int redeemerIndex;
 
     ContextError(Reason reason, String message) {
-      this(reason, message, message);
+      this(reason, message, message, null, -1, null, 0);
     }
 
     ContextError(Reason reason, String message, String detail) {
+      this(reason, message, detail, null, -1, null, 0);
+    }
+
+    ContextError(
+        Reason reason,
+        String message,
+        String detail,
+        Transaction.Input sourceInput,
+        int sourceOutputIndex,
+        WitnessSet.Redeemer.Tag redeemerTag,
+        int redeemerIndex) {
       super(message);
       this.reason = reason;
       this.detail = detail;
+      this.sourceInput = sourceInput;
+      this.sourceOutputIndex = sourceOutputIndex;
+      this.redeemerTag = redeemerTag;
+      this.redeemerIndex = redeemerIndex;
     }
 
     /** The upstream {@code ContextError} arm this failure corresponds to. */
@@ -185,21 +206,61 @@ public final class ScriptContextBuilder {
       return detail;
     }
 
+    /** The spent or reference input that triggered a {@code TxOutSource} error, if any. */
+    public Optional<Transaction.Input> sourceInput() {
+      return Optional.ofNullable(sourceInput);
+    }
+
+    /** The created output index that triggered a {@code TxOutSource} error, if any. */
+    public OptionalInt sourceOutputIndex() {
+      return sourceOutputIndex >= 0 ? OptionalInt.of(sourceOutputIndex) : OptionalInt.empty();
+    }
+
+    /** The redeemer tag for {@link Reason#REDEEMER_POINTER_POINTS_TO_NOTHING}, if typed. */
+    public Optional<WitnessSet.Redeemer.Tag> redeemerTag() {
+      return Optional.ofNullable(redeemerTag);
+    }
+
+    /** The raw redeemer index for {@link Reason#REDEEMER_POINTER_POINTS_TO_NOTHING}. */
+    public int redeemerIndex() {
+      return redeemerIndex;
+    }
+
     /**
      * A {@link ContextError} for {@code RedeemerPointerPointsToNothing (tag, index)} when a
      * redeemer pointer does not resolve to an entry in the transaction body.
      */
     public static ContextError redeemerPointerPointsToNothing(
         WitnessSet.Redeemer.Tag tag, int index) {
-      return contextError(
+      String detail = "(" + tag + ", " + Integer.toUnsignedLong(index) + ")";
+      return new ContextError(
           Reason.REDEEMER_POINTER_POINTS_TO_NOTHING,
-          "(" + tag + ", " + Integer.toUnsignedLong(index) + ")");
+          Reason.REDEEMER_POINTER_POINTS_TO_NOTHING.upstreamName() + ": " + detail,
+          detail,
+          null,
+          -1,
+          tag,
+          index);
     }
   }
 
   /** A {@link ContextError} whose message leads with the upstream constructor name. */
   private static ContextError contextError(ContextError.Reason reason, String detail) {
     return new ContextError(reason, reason.upstreamName() + ": " + detail, detail);
+  }
+
+  /** A {@link ContextError} originating from a spent or reference input {@code in}. */
+  private static ContextError contextErrorFromInput(
+      ContextError.Reason reason, Transaction.Input in) {
+    String detail = fromInput(in);
+    return new ContextError(reason, reason.upstreamName() + ": " + detail, detail, in, -1, null, 0);
+  }
+
+  /** A {@link ContextError} originating from created output {@code outputIndex}. */
+  private static ContextError contextErrorFromOutput(ContextError.Reason reason, int outputIndex) {
+    String detail = fromOutput(outputIndex);
+    return new ContextError(
+        reason, reason.upstreamName() + ": " + detail, detail, null, outputIndex, null, 0);
   }
 
   /** A {@link ContextError} for {@code TimeTranslationPastHorizon Text} (X67). */
@@ -526,11 +587,18 @@ public final class ScriptContextBuilder {
    * ({@code eras/babbage/impl/src/Cardano/Ledger/Babbage/TxInfo.hs:206-213}).
    */
   private static ContextError guardingInLegacyContext(WitnessSet.Redeemer redeemer) {
-    return contextError(
-        ContextError.Reason.REDEEMER_POINTER_POINTS_TO_NOTHING,
+    String detail =
         "guarding redeemer "
             + Integer.toUnsignedLong(redeemer.index())
-            + " in a PlutusV1-V3 context");
+            + " in a PlutusV1-V3 context";
+    return new ContextError(
+        ContextError.Reason.REDEEMER_POINTER_POINTS_TO_NOTHING,
+        ContextError.Reason.REDEEMER_POINTER_POINTS_TO_NOTHING.upstreamName() + ": " + detail,
+        detail,
+        null,
+        -1,
+        redeemer.tag(),
+        redeemer.index());
   }
 
   /**
@@ -1504,15 +1572,15 @@ public final class ScriptContextBuilder {
     if (e == null) {
       // Phase 1 normally pre-empts this with BadInputsUTxO; reaching it means something upstream is
       // wrong, and upstream still fails loudly rather than inventing an input.
-      throw contextError(ContextError.Reason.TRANSLATION_LOGIC_MISSING_INPUT, fromInput(in));
+      throw contextErrorFromInput(ContextError.Reason.TRANSLATION_LOGIC_MISSING_INPUT, in);
     }
     if (protocolMajor >= BABBAGE_PV
         && protocolMajor < CONWAY_PV
         && e.referenceScriptHash() != null) {
-      throw contextError(ContextError.Reason.REFERENCE_SCRIPTS_NOT_SUPPORTED, fromInput(in));
+      throw contextErrorFromInput(ContextError.Reason.REFERENCE_SCRIPTS_NOT_SUPPORTED, in);
     }
     if (protocolMajor >= BABBAGE_PV && e.datum() != null && e.datum().inline() != null) {
-      throw contextError(ContextError.Reason.INLINE_DATUMS_NOT_SUPPORTED, fromInput(in));
+      throw contextErrorFromInput(ContextError.Reason.INLINE_DATUMS_NOT_SUPPORTED, in);
     }
     Credential pay = e.paymentCredential();
     if (pay == null) {
@@ -1521,7 +1589,7 @@ public final class ScriptContextBuilder {
       if (protocolMajor < BABBAGE_PV) {
         return null;
       }
-      throw contextError(ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT, fromInput(in));
+      throw contextErrorFromInput(ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT, in);
     }
     return txOutV1(
         address(pay, e.stakingCredential(), e.stakingPointer()),
@@ -1538,11 +1606,11 @@ public final class ScriptContextBuilder {
    */
   private static byte[] resolvedTxOutV2(Transaction.Input in, UtxoEntry e) {
     if (e == null) {
-      throw contextError(ContextError.Reason.TRANSLATION_LOGIC_MISSING_INPUT, fromInput(in));
+      throw contextErrorFromInput(ContextError.Reason.TRANSLATION_LOGIC_MISSING_INPUT, in);
     }
     Credential pay = e.paymentCredential();
     if (pay == null) {
-      throw contextError(ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT, fromInput(in));
+      throw contextErrorFromInput(ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT, in);
     }
     return txOutV2(
         address(pay, e.stakingCredential(), e.stakingPointer()),
@@ -1564,17 +1632,17 @@ public final class ScriptContextBuilder {
       if (protocolMajor >= BABBAGE_PV
           && protocolMajor < CONWAY_PV
           && o.referenceScriptHash() != null) {
-        throw contextError(ContextError.Reason.REFERENCE_SCRIPTS_NOT_SUPPORTED, fromOutput(ix));
+        throw contextErrorFromOutput(ContextError.Reason.REFERENCE_SCRIPTS_NOT_SUPPORTED, ix);
       }
       if (protocolMajor >= BABBAGE_PV && o.datum() != null && o.datum().inline() != null) {
-        throw contextError(ContextError.Reason.INLINE_DATUMS_NOT_SUPPORTED, fromOutput(ix));
+        throw contextErrorFromOutput(ContextError.Reason.INLINE_DATUMS_NOT_SUPPORTED, ix);
       }
       Credential pay = Addresses.paymentCredentialOf(o.address());
       if (pay == null) {
         if (protocolMajor < BABBAGE_PV) {
           continue; // Alonzo drops a Byron output rather than failing or fabricating one.
         }
-        throw contextError(ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT, fromOutput(ix));
+        throw contextErrorFromOutput(ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT, ix);
       }
       out.add(
           txOutV1(
@@ -1653,7 +1721,7 @@ public final class ScriptContextBuilder {
   private static byte[] outputAddress(Transaction.Output o, int index) {
     Credential pay = Addresses.paymentCredentialOf(o.address());
     if (pay == null) {
-      throw contextError(ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT, fromOutput(index));
+      throw contextErrorFromOutput(ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT, index);
     }
     return address(
         pay, Addresses.stakeCredentialOf(o.address()), Addresses.stakePointerOf(o.address()));

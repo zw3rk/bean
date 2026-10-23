@@ -172,7 +172,9 @@ public final class Phase2Validator {
                     + redeemer.tag()
                     + " "
                     + Integer.toUnsignedLong(redeemer.index()),
-                null);
+                null,
+                null,
+                e);
           }
           errors.add("redeemer " + i + " (tag=" + redeemer.tag() + "): " + e.getMessage());
           failed.set(i);
@@ -257,7 +259,9 @@ public final class Phase2Validator {
                   + redeemer.tag()
                   + " "
                   + Integer.toUnsignedLong(redeemer.index()),
-              null);
+              null,
+              script.language(),
+              e);
         }
         errors.add(
             "redeemer "
@@ -380,7 +384,9 @@ public final class Phase2Validator {
                 + purpose.tag()
                 + " "
                 + purpose.index(),
-            structured);
+            structured,
+            language,
+            e);
       }
     }
   }
