@@ -58,7 +58,8 @@ public final class MuxConnectionManager implements ConnectionManager {
       // prior explicit mux.start() here was a redundant no-op.
       mux = Mux.connectTcp(sa.getHostString(), sa.getPort(), connectTimeoutMillis);
       HandshakeResult result =
-          HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
+          HandshakeClient.negotiateWithPeerSharing(
+              mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
       if (result instanceof HandshakeResult.Accepted accepted) {
         // DIFF-10: honour the NEGOTIATED PeerSharing willingness. The default
         // isPeerSharingCapable()=true would let the selection loop ask a peer that did NOT enable
