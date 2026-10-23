@@ -34,8 +34,9 @@ import org.junit.jupiter.api.Test;
  * poolDistributionForEpoch} answer — but the tracker answers epoch {@code e} from the unsettled
  * {@code mark} as soon as the fold crosses into {@code e - 1}, so a boundary-crossing reorg could
  * leave the memoizer poisoned with pre-reorg stake for the rest of the epoch. Answers are now
- * cached only once {@code epoch <= leadershipSettledEpoch()}; anything earlier recomputes every
- * slot until it settles.
+ * cached only once {@code epoch <= leadershipSettledEpoch()}; anything earlier serves the live
+ * answer every slot without caching it until it settles (returning null there would starve the
+ * producer — the forge maps null to ZERO — whenever an epoch is unsettled).
  */
 final class Regression_con14_sigma_memoizer_settlement_gate {
 
@@ -72,17 +73,17 @@ final class Regression_con14_sigma_memoizer_settlement_gate {
   }
 
   @Test
-  @DisplayName("CON-14: an unsettled epoch is recomputed every slot, never memoized")
+  @DisplayName("CON-14: an unsettled epoch serves the live answer every slot, never memoized")
   void unsettledEpochNeverMemoized() {
     FakeDistributions dist = new FakeDistributions();
     dist.settledEpoch.set(4); // epoch 5 is still mark: re-orgable
     LongFunction<Ratio> sigma = ProducerWiring.memoizedSigmaForPool(dist, hex7());
 
-    // Null (the forge-time ZERO comes from the caller's null→ZERO map, unchanged): the point is
-    // the lookup runs every time instead of serving a frozen first answer.
-    assertEquals(null, sigma.apply(5));
-    assertEquals(null, sigma.apply(5));
-    assertEquals(null, sigma.apply(5));
+    // Live ratio (never null: null would starve the producer via the caller's null→ZERO map);
+    // the point is the lookup runs every time instead of serving a frozen first answer.
+    assertEquals(Ratio.of(1, 4), sigma.apply(5));
+    assertEquals(Ratio.of(1, 4), sigma.apply(5));
+    assertEquals(Ratio.of(1, 4), sigma.apply(5));
     assertEquals(
         3, dist.lookups.get(), "an unsettled answer must be recomputed on every call (pre-fix: 1)");
   }
@@ -106,18 +107,19 @@ final class Regression_con14_sigma_memoizer_settlement_gate {
     dist.settledEpoch.set(4); // epoch 5 from the pre-reorg mark
     LongFunction<Ratio> sigma = ProducerWiring.memoizedSigmaForPool(dist, hex7());
 
-    assertEquals(null, sigma.apply(5));
+    assertEquals(Ratio.of(1, 4), sigma.apply(5)); // pre-reorg live mark
     // A boundary-crossing reorg replaces the mark before it settles.
     dist.numerator = 1;
     dist.denominator = 8;
-    assertEquals(
-        null, sigma.apply(5), "unsettled answers recompute (and would track the live mark)");
+    assertEquals(Ratio.of(1, 8), sigma.apply(5), "unsettled answers track the live mark, uncached");
 
     dist.settledEpoch.set(5); // the (new) mark settles: now it must pin
     assertEquals(Ratio.of(1, 8), sigma.apply(5));
+    assertEquals(3, dist.lookups.get(), "settling pins with exactly one settled compute");
     dist.numerator = 1;
     dist.denominator = 2; // any later change must NOT leak into the memo
     assertEquals(Ratio.of(1, 8), sigma.apply(5), "a settled answer is immutable");
+    assertEquals(3, dist.lookups.get(), "a settled answer serves from the memo");
   }
 
   @Test

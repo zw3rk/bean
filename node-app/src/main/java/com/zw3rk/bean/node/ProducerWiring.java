@@ -76,6 +76,7 @@ final class ProducerWiring {
   interface ReservedTxPredicate {
     boolean test(byte[] txId, long slot);
   }
+
   private ProducerWiring() {}
 
   /**
@@ -138,8 +139,9 @@ final class ProducerWiring {
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(
-              "⚒️  WARNING: allowing explicit --protocol-major %d on public producer magic=%d because"
-                  + " BEAN_ALLOW_PUBLIC_PRODUCER_PROTOCOL_MAJOR_OVERRIDE is set (dev/test only)",
+              "⚒️  WARNING: allowing explicit --protocol-major %d on public producer magic=%d"
+                  + " because BEAN_ALLOW_PUBLIC_PRODUCER_PROTOCOL_MAJOR_OVERRIDE is set (dev/test"
+                  + " only)",
               protocolMajorArg, networkMagic));
       return;
     }
@@ -179,8 +181,8 @@ final class ProducerWiring {
           LOG.log(
               System.Logger.Level.WARNING,
               String.format(
-                  "⚒️  WARNING: explicit --protocol-major %d override is active; using it instead of"
-                      + " live enacted pparams (devnet/test only)",
+                  "⚒️  WARNING: explicit --protocol-major %d override is active; using it instead"
+                      + " of live enacted pparams (devnet/test only)",
                   protocolMajorArg));
         }
         return protocolMajorArg;
@@ -302,8 +304,8 @@ final class ProducerWiring {
    * {@code -Dcardano.bean.forge.emptyOnUnreconciled=true}.
    *
    * <p>Default OFF. The #204 behaviour — skip the slot — is the conservative one and stays the
-   * default until the empty-body trade has been demonstrated under sustained load on a testnet.
-   * The regression suite for #204 pins the default, unchanged.
+   * default until the empty-body trade has been demonstrated under sustained load on a testnet. The
+   * regression suite for #204 pins the default, unchanged.
    */
   static final String EMPTY_ON_UNRECONCILED = "cardano.bean.forge.emptyOnUnreconciled";
 
@@ -396,8 +398,7 @@ final class ProducerWiring {
     if (adoptionSink == null) {
       return;
     }
-    adoptionSink.applyBlock(
-        new LedgerPoint(forged.slot(), forged.hash()), forged.cardanoBlock());
+    adoptionSink.applyBlock(new LedgerPoint(forged.slot(), forged.hash()), forged.cardanoBlock());
   }
 
   /**
@@ -408,8 +409,8 @@ final class ProducerWiring {
    * onForged}. A reorg can land in between: chain selection switches to a competing block and rolls
    * the sinks back. Applying the forged block after that folds an orphan — ledger, rewards,
    * governance and nonce state advanced by a block the network will never adopt — and draining its
-   * transactions strands them. Slot-based idempotency guards cannot catch it when the competitor has
-   * the lower slot.
+   * transactions strands them. Slot-based idempotency guards cannot catch it when the competitor
+   * has the lower slot.
    *
    * <p>"Still selected" means the selected chain holds this exact hash at this block number. With
    * the production {@link AdoptionSinkCoordinator} the check, the apply and the drain run under its
@@ -472,8 +473,8 @@ final class ProducerWiring {
    */
   /**
    * One-shot probe invoked at the start of {@link #packForForgeRechecked}. Production leaves it
-   * null. A test arms a protocol-parameter rebuild here to show the body supplier must not return
-   * a snapshot copied before that rebuild.
+   * null. A test arms a protocol-parameter rebuild here to show the body supplier must not return a
+   * snapshot copied before that rebuild.
    */
   static Runnable forgePackProbe;
 
@@ -510,28 +511,30 @@ final class ProducerWiring {
   }
 
   /**
-   * BEAN-AR-20260818-04 — retain only the candidates whose validity interval <b>contains the forging
-   * slot</b>.
+   * BEAN-AR-20260818-04 — retain only the candidates whose validity interval <b>contains the
+   * forging slot</b>.
    *
-   * <p>The rule is upstream's {@code inInterval} verbatim (cardano-ledger 9edd1c66,
-   * {@code eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs:504-509}: {@code bottom <= slot &&
-   * slot < top}, an absent bound unconstrained), applied at the block's own slot by
-   * {@code validateOutsideValidityIntervalUTxO} ({@code
-   * eras/allegra/impl/src/Cardano/Ledger/Allegra/Rules/Utxo.hs:175,235-237}), which Conway inherits.
-   * It is the same predicate {@code LedgerValidator.requireValidityInterval} enforces on the follow
-   * path — so a packed transaction failing it is a block <b>every stock node rejects</b>.
+   * <p>The rule is upstream's {@code inInterval} verbatim (cardano-ledger 9edd1c66, {@code
+   * eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs:504-509}: {@code bottom <= slot && slot
+   * < top}, an absent bound unconstrained), applied at the block's own slot by {@code
+   * validateOutsideValidityIntervalUTxO} ({@code
+   * eras/allegra/impl/src/Cardano/Ledger/Allegra/Rules/Utxo.hs:175,235-237}), which Conway
+   * inherits. It is the same predicate {@code LedgerValidator.requireValidityInterval} enforces on
+   * the follow path — so a packed transaction failing it is a block <b>every stock node
+   * rejects</b>.
    *
-   * <p>Nothing else re-checked it at forge time. The mempool checks the interval at admission and in
-   * {@code revalidate}, whose only production callers are block-adoption events: across a quiet
-   * window (no block adopted between admission and expiry) nothing prunes, and {@code setCurrentSlot}
-   * advances the clock without pruning. A transaction admitted with a short remaining TTL therefore
-   * survived into a body signed at a slot past its {@code invalid_hereafter}. bean folds its own
-   * block byte-exact (no self phase-1 validation), so the divergence lands silently.
+   * <p>Nothing else re-checked it at forge time. The mempool checks the interval at admission and
+   * in {@code revalidate}, whose only production callers are block-adoption events: across a quiet
+   * window (no block adopted between admission and expiry) nothing prunes, and {@code
+   * setCurrentSlot} advances the clock without pruning. A transaction admitted with a short
+   * remaining TTL therefore survived into a body signed at a slot past its {@code
+   * invalid_hereafter}. bean folds its own block byte-exact (no self phase-1 validation), so the
+   * divergence lands silently.
    *
-   * <p>Applied to the <b>snapshot before packing</b> rather than to the packed subset, so the packer
-   * fills the body with the transactions that are actually forgeable instead of leaving the dropped
-   * one's bytes unused; the EB overflow share of the same snapshot is filtered by construction.
-   * Drops are logged through the caller's telemetry sink (never inline — T22).
+   * <p>Applied to the <b>snapshot before packing</b> rather than to the packed subset, so the
+   * packer fills the body with the transactions that are actually forgeable instead of leaving the
+   * dropped one's bytes unused; the EB overflow share of the same snapshot is filtered by
+   * construction. Drops are logged through the caller's telemetry sink (never inline — T22).
    */
   static List<Mempool.Tx> retainValidAtForgeSlot(
       List<Mempool.Tx> candidates, long slot, ForgeTelemetrySink sink) {
@@ -700,8 +703,8 @@ final class ProducerWiring {
    *
    * <p>Dropping transactions from a candidate list can only lower this total, so the packer and the
    * forge recheck, which select a subset, keep the body within the cap. With no parent UTxO (an
-   * unarmed or test mempool) the scripts cannot be resolved and the list is returned unchanged,
-   * the posture {@code ForgeRetention} takes for its own parent-state checks.
+   * unarmed or test mempool) the scripts cannot be resolved and the list is returned unchanged, the
+   * posture {@code ForgeRetention} takes for its own parent-state checks.
    */
   static List<Mempool.Tx> retainWithinRefScriptBudget(
       List<Mempool.Tx> candidates,
@@ -887,14 +890,14 @@ final class ProducerWiring {
 
   /**
    * Opt in to excluding {@link ForgePoisonBench}-benched transactions from forged bodies (and from
-   * the EB overflow share, which is carved from the same snapshot).
-   * {@code -Dcardano.bean.forge.poisonBench=true}.
+   * the EB overflow share, which is carved from the same snapshot). {@code
+   * -Dcardano.bean.forge.poisonBench=true}.
    *
    * <p>Default OFF — body selection is byte-for-byte unchanged, the {@code emptyOnUnreconciled}
    * landing pattern. Bench <b>detection</b> (the {@code [forge-poison]} orphan-run alarm and the
    * strike ledger) is always on for a producer; only this forge-side filter is gated. See the
-   * 2026-08-28 magic-164 orphan-run RCA: a mempool residue the network refuses re-forged into
-   * every non-empty body for 8.5 h with no containment and no alarm.
+   * 2026-08-28 magic-164 orphan-run RCA: a mempool residue the network refuses re-forged into every
+   * non-empty body for 8.5 h with no containment and no alarm.
    */
   static final String POISON_BENCH = "cardano.bean.forge.poisonBench";
 
@@ -1063,7 +1066,8 @@ final class ProducerWiring {
         forgeSnapshot = unbenched;
       }
       // BEAN-AR-20260818-04: the interval must contain THIS slot. Nothing between admission and the
-      // forge re-checks it (revalidate runs on adoption events only), so a short-TTL transaction held
+      // forge re-checks it (revalidate runs on adoption events only), so a short-TTL transaction
+      // held
       // across a quiet window is otherwise signed into a block every stock node rejects.
       forgeSnapshot = retainValidAtForgeSlot(forgeSnapshot, slot, sink);
       // M-FORGEDEP: every filter above can withhold a PARENT whose child it keeps. Judged against
@@ -1299,7 +1303,8 @@ final class ProducerWiring {
             LOG.log(
                 System.Logger.Level.INFO,
                 String.format(
-                    "🌿 forge tick slot=%d armed=%b mempool=%d packed=%d body=%dB ebOverflow=%d%s%s",
+                    "🌿 forge tick slot=%d armed=%b mempool=%d packed=%d body=%dB"
+                        + " ebOverflow=%d%s%s",
                     slot,
                     armed,
                     held,
@@ -1511,8 +1516,8 @@ final class ProducerWiring {
           LOG.log(
               System.Logger.Level.WARNING,
               String.format(
-                  "⛔ forge veto #%d: network partition (no delivery %ds, %d solo blocks would orphan) —"
-                      + " skipping slot %d",
+                  "⛔ forge veto #%d: network partition (no delivery %ds, %d solo blocks would"
+                      + " orphan) — skipping slot %d",
                   confirmedForgeSlotHits.incrementAndGet(),
                   ps.droughtSeconds(),
                   ps.soloBlocks(),
@@ -1844,17 +1849,16 @@ final class ProducerWiring {
       com.zw3rk.bean.consensus.ForgeLoop.BlockPushSink blockPushSink,
       java.util.function.BooleanSupplier running,
       // WS76 F5: the rules of a forging slot's epoch (BlockValidator::rulesForSlot), or null.
-      java.util.function.LongFunction<BlockValidator.Rules> forgeRulesForSlot
-      ) {}
+      java.util.function.LongFunction<BlockValidator.Rules> forgeRulesForSlot) {}
 
   /**
-   * DEF-5 escalation (owner decision 2026-08-24): the pool-start loop below isolates one broken
-   * key dir from the others (a missing/corrupt {@code kes.skey}/{@code vrf.skey}/{@code
-   * opcert.cert} must not kill a healthy BEAN2..BEAN10-style sibling pool), but when {@code
-   * keyDirs} is non-empty and EVERY dir failed, {@code started} comes out at zero — a configured
-   * {@code --producer} that cannot forge at all. Degrading silently to a healthy-looking follower
-   * hides that from a supervisor that only watches the exit code / log level, so this throws
-   * instead: a configured producer that cannot forge is an incident, not a quiet mode change.
+   * DEF-5 escalation (owner decision 2026-08-24): the pool-start loop below isolates one broken key
+   * dir from the others (a missing/corrupt {@code kes.skey}/{@code vrf.skey}/{@code opcert.cert}
+   * must not kill a healthy BEAN2..BEAN10-style sibling pool), but when {@code keyDirs} is
+   * non-empty and EVERY dir failed, {@code started} comes out at zero — a configured {@code
+   * --producer} that cannot forge at all. Degrading silently to a healthy-looking follower hides
+   * that from a supervisor that only watches the exit code / log level, so this throws instead: a
+   * configured producer that cannot forge is an incident, not a quiet mode change.
    *
    * <p>{@code keyDirs.isEmpty()} is excluded on purpose — it is the "no --producer" case (never
    * actually reached from {@link #startBlockProducer}, since an empty {@code poolKeysDirs} is
@@ -1872,41 +1876,66 @@ final class ProducerWiring {
   }
 
   /**
-   * CON-14: this pool's live relative stake σ for an epoch, memoized per epoch — but only once
-   * the epoch is settled.
+   * CON-14: this pool's live relative stake σ for an epoch, memoized per epoch — but only once the
+   * epoch is settled.
    *
    * <p>{@code poolDistributionForEpoch} answers epoch {@code e} from the {@code mark} snapshot as
    * soon as the ledger fold crosses into {@code e - 1}, before the fold reaches the {@code 3k/f}
    * settlement frontier — and a boundary-crossing reorg can still replace that {@code mark}.
-   * Memoizing that first non-empty answer froze a re-orgable snapshot for the rest of the epoch.
-   * So an answer is cached only when {@code epoch <= distributions.leadershipSettledEpoch()} (the
+   * Memoizing that first non-empty answer froze a re-orgable snapshot for the rest of the epoch. So
+   * an answer is cached only when {@code epoch <= distributions.leadershipSettledEpoch()} (the
    * {@link com.zw3rk.bean.ledger.conway.PoolDistributionSource} contract: settled ⇒
-   * immutable); anything earlier — or an empty distribution — returns {@code null} so the caller
-   * recomputes next slot and the memoizer ({@link EpochMemoizer}, which never caches {@code null})
-   * stays clean. The frontier is read BEFORE the answer (the {@code SettledDistributionCache} rule
-   * in {@code CatchUpParityComposition}): an epoch settled now was settled when the answer was
-   * computed.
+   * immutable). An unsettled epoch serves its LIVE answer every slot without caching it — returning
+   * {@code null} there would starve the producer (the forge-time {@code sigmaForEpoch} maps {@code
+   * null} to {@code Ratio.ZERO}) whenever an epoch is unsettled. Only an empty distribution returns
+   * {@code null}, so the caller recomputes next slot and the memoizer ({@link EpochMemoizer}, which
+   * never caches {@code null}) stays clean. The frontier is read BEFORE the answer (the {@code
+   * SettledDistributionCache} rule in {@code CatchUpParityComposition}): an epoch settled now was
+   * settled when the answer was computed.
    *
    * <p>Package-private as a test seam ({@code Regression_con14_sigma_memoizer_settlement_gate}).
    */
   static java.util.function.LongFunction<Ratio> memoizedSigmaForPool(
       com.zw3rk.bean.ledger.conway.PoolDistributionSource distributions,
       String beanPoolIdHex) {
-    java.util.function.LongFunction<Ratio> uncached =
-        epoch -> {
-          boolean immutable = epoch <= distributions.leadershipSettledEpoch();
-          java.util.Optional<com.zw3rk.bean.ledger.conway.PoolDistribution> pd =
-              distributions.poolDistributionForEpoch(epoch);
-          if (pd.isEmpty() || !immutable) {
-            return null; // not available yet, or not settled — recompute next slot
-          }
-          return pd.get().pools().stream()
-              .filter(p -> HexFormat.of().formatHex(p.poolId()).equals(beanPoolIdHex))
-              .findFirst()
-              .map(p -> Ratio.of(p.stakeNumerator(), p.stakeDenominator()))
-              .orElse(Ratio.ZERO); // settled and bean absent ⇒ genuine 0, safe to cache
-        };
-    return EpochMemoizer.memoize(uncached);
+    // Settled epochs are immutable: safe to memoize (a settled miss stays null and recomputes;
+    // a settled present answer — or genuine ZERO when bean is absent — pins exactly once).
+    java.util.function.LongFunction<Ratio> settledMemo =
+        EpochMemoizer.memoize(
+            epoch -> {
+              java.util.Optional<com.zw3rk.bean.ledger.conway.PoolDistribution> pd =
+                  distributions.poolDistributionForEpoch(epoch);
+              if (pd.isEmpty()) {
+                return null; // not available yet — recompute next slot, never cached
+              }
+              return sigmaFromDistribution(pd.get(), beanPoolIdHex);
+            });
+    return epoch -> {
+      // The frontier is read BEFORE the answer (the SettledDistributionCache rule in
+      // CatchUpParityComposition): an epoch settled now was settled when the answer was computed.
+      boolean immutable = epoch <= distributions.leadershipSettledEpoch();
+      if (!immutable) {
+        // Unsettled epochs are still re-orgable: serve the LIVE answer every slot without
+        // caching it (returning null here would starve the producer — the caller maps null
+        // to Ratio.ZERO — whenever an epoch is unsettled, e.g. a quiet devnet before 3k/f).
+        java.util.Optional<com.zw3rk.bean.ledger.conway.PoolDistribution> pd =
+            distributions.poolDistributionForEpoch(epoch);
+        if (pd.isEmpty()) {
+          return null;
+        }
+        return sigmaFromDistribution(pd.get(), beanPoolIdHex);
+      }
+      return settledMemo.apply(epoch);
+    };
+  }
+
+  private static Ratio sigmaFromDistribution(
+      com.zw3rk.bean.ledger.conway.PoolDistribution pd, String beanPoolIdHex) {
+    return pd.pools().stream()
+        .filter(p -> HexFormat.of().formatHex(p.poolId()).equals(beanPoolIdHex))
+        .findFirst()
+        .map(p -> Ratio.of(p.stakeNumerator(), p.stakeDenominator()))
+        .orElse(Ratio.ZERO); // bean absent ⇒ genuine 0
   }
 
   static void startBlockProducer(ProducerSpec spec) {
@@ -2138,7 +2167,11 @@ final class ProducerWiring {
                     String.format(
                         "⚒️  not leading slot %d: bean tip %d behind network %d / wall-clock %d"
                             + " (net signal %s) — catching up before forging",
-                        wallClockSlot, beanTip, netTip, wallClockSlot, netFresh ? "fresh" : "STALE"));
+                        wallClockSlot,
+                        beanTip,
+                        netTip,
+                        wallClockSlot,
+                        netFresh ? "fresh" : "STALE"));
               }
               return false;
             }
@@ -2150,9 +2183,9 @@ final class ProducerWiring {
                 LOG.log(
                     System.Logger.Level.WARNING,
                     String.format(
-                        "⚒️  not leading slot %d: bean tip block %d is behind a validated peer chain at"
-                            + " block %d — provably behind the network by height, skipping rather than"
-                            + " forging a born-orphan",
+                        "⚒️  not leading slot %d: bean tip block %d is behind a validated peer"
+                            + " chain at block %d — provably behind the network by height, skipping"
+                            + " rather than forging a born-orphan",
                         wallClockSlot, ourBlockNo, candBlk));
               }
               return false;
@@ -2173,8 +2206,8 @@ final class ProducerWiring {
                 LOG.log(
                     System.Logger.Level.WARNING,
                     String.format(
-                        "⚒️  not leading slot %d: bean tip block %d loses to candidate block %d (%s…) —"
-                            + " %s, skipping rather than forging a born-orphan",
+                        "⚒️  not leading slot %d: bean tip block %d loses to candidate block %d"
+                            + " (%s…) — %s, skipping rather than forging a born-orphan",
                         wallClockSlot,
                         ourBlockNo,
                         candBlk,
@@ -2217,8 +2250,8 @@ final class ProducerWiring {
                         aheadWallClockSlot,
                         aheadOurBlockNo,
                         aheadEnforce
-                            ? "skipping so the network out-grows our frozen tip and the reorg reclaims"
-                                + " us"
+                            ? "skipping so the network out-grows our frozen tip and the reorg"
+                                  + " reclaims us"
                             : "forging anyway (monitor)"));
               }
               if (aheadEnforce) {
@@ -2241,9 +2274,9 @@ final class ProducerWiring {
                 LOG.log(
                     System.Logger.Level.WARNING,
                     String.format(
-                        "⚒️  not forging: enacted protocol major %d exceeds bean's forgeable %d — bean"
-                            + " is too old for this era; upgrade bean (refusing rather than forging"
-                            + " invalid blocks)",
+                        "⚒️  not forging: enacted protocol major %d exceeds bean's forgeable %d —"
+                            + " bean is too old for this era; upgrade bean (refusing rather than"
+                            + " forging invalid blocks)",
                         enactedMajor, Era.highestForgeableProtocolMajor()));
               }
               return false;
@@ -2392,8 +2425,8 @@ final class ProducerWiring {
                     System.Logger.Level.WARNING,
                     String.format(
                         "⏭️  [pre-forge #171] leader slot %d: tip block %d is a private fork (the"
-                            + " follow loop has a competing network branch buffered) — SKIP; we forge"
-                            + " on the network tip once it adopts",
+                            + " follow loop has a competing network branch buffered) — SKIP; we"
+                            + " forge on the network tip once it adopts",
                         leaderSlot, ourTipBlk));
                 return ForgeLoop.Verdict.skip(); // defer to the follow loop's reorg
               }
@@ -2431,7 +2464,9 @@ final class ProducerWiring {
     if (emptyOnUnreconciled) {
       LOG.log(
           System.Logger.Level.INFO,
-          "⚒️  forge: -D" + EMPTY_ON_UNRECONCILED + "=true — a led slot whose mempool is behind"
+          "⚒️  forge: -D"
+              + EMPTY_ON_UNRECONCILED
+              + "=true — a led slot whose mempool is behind"
               + " will be taken with an EMPTY body rather than skipped (outside a reorg).");
     }
     ForgeLoop.ForgeableGate forgeableGate =
@@ -2545,7 +2580,8 @@ final class ProducerWiring {
     if (leios != null) {
       // Align the vote pulse to the slot boundary the vote window opens on. Without this the gate
       // is evaluated at an arbitrary phase and ~125ms is given away on every vote (measured p50 was
-      // 149ms), which is a large fraction of a race that certificates settle in well under a second.
+      // 149ms), which is a large fraction of a race that certificates settle in well under a
+      // second.
       leios.startVotePulse(
           () -> forgeSlotClock.currentSlot(Clock.systemUTC()),
           running,
@@ -2581,7 +2617,8 @@ final class ProducerWiring {
     java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
     for (Path keysDir : keyDirs) {
       try {
-        // C-KESOC: the forging load refuses a kes.skey the op-cert does not authorize, or an op-cert
+        // C-KESOC: the forging load refuses a kes.skey the op-cert does not authorize, or an
+        // op-cert
         // whose cold signature does not verify — either makes every forged block invalid. The
         // IOException lands in the per-pool catch below: this pool is disabled loudly, the others
         // keep forging, and requireStartedPools fails the boot if none is left.
@@ -2627,8 +2664,7 @@ final class ProducerWiring {
             new java.util.concurrent.atomic.AtomicReference<>(List.of());
         // Poison-bench filter: armed only under -Dcardano.bean.forge.poisonBench=true (opt-in;
         // detection stays on regardless via the verdict-stream feed below / in FullNodeMain).
-        final ForgePoisonBench poisonBenchFilter =
-            poisonBenchEnabled() ? spec.poisonBench() : null;
+        final ForgePoisonBench poisonBenchFilter = poisonBenchEnabled() ? spec.poisonBench() : null;
         if (spec.poisonBench() != null) {
           LOG.log(
               System.Logger.Level.INFO,
@@ -2784,7 +2820,9 @@ final class ProducerWiring {
             System.Logger.Level.INFO,
             String.format(
                 "⚒️  --producer: forging as the pool in %s (id %s…, protocol major %d)",
-                keysDir, beanPoolId.substring(0, Math.min(16, beanPoolId.length())), protocolMajor));
+                keysDir,
+                beanPoolId.substring(0, Math.min(16, beanPoolId.length())),
+                protocolMajor));
         started++;
       } catch (Exception e) {
         // DELIBERATE multi-pool isolation (DEF-5: KEEP-BROAD): one broken pool dir (missing or
@@ -2981,8 +3019,8 @@ final class ProducerWiring {
                     LOG.log(
                         System.Logger.Level.INFO,
                         String.format(
-                            "[σ-watch] DROP pool %s… live stake %d → %d (delegators=%d, registered=%b)"
-                                + " at tip slot %d",
+                            "[σ-watch] DROP pool %s… live stake %d → %d (delegators=%d,"
+                                + " registered=%b) at tip slot %d",
                             tag, prev, stake, cnt, reg, tipSlot));
                   }
                   // The σ=0 symptom is delegated stake present but VRF key absent (distributionOf
@@ -2991,8 +3029,8 @@ final class ProducerWiring {
                     LOG.log(
                         System.Logger.Level.INFO,
                         String.format(
-                            "[σ-watch] UNREGISTERED pool %s… liveStake=%d (delegators=%d) but NO VRF"
-                                + " key → σ=0 at tip slot %d",
+                            "[σ-watch] UNREGISTERED pool %s… liveStake=%d (delegators=%d) but NO"
+                                + " VRF key → σ=0 at tip slot %d",
                             tag, stake, cnt, tipSlot));
                   }
                   if (fullDump) {
