@@ -1057,6 +1057,17 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     return slot < tipSlot ? AcquireOutcome.POINT_TOO_OLD : AcquireOutcome.POINT_NOT_ON_CHAIN;
   }
 
+  /**
+   * NET10-1: this dispatcher retains only the current tip's state, which equals the immutable tip
+   * at origin ({@code []}) and is ahead of the immutable tip once the chain has advanced — so an
+   * immutable-tip acquire succeeds only before any block is adopted.
+   */
+  @Override
+  public AcquireOutcome acquireImmutableTip() {
+    Optional<Tip> tip = state.tip();
+    return tip.isEmpty() ? AcquireOutcome.ACQUIRED : AcquireOutcome.POINT_TOO_OLD;
+  }
+
   /** {@code Point}: GenesisPoint {@code []}, or {@code [slot, hash]} at the chain tip. */
   private byte[] chainPoint() {
     Optional<Tip> tip = state.tip();

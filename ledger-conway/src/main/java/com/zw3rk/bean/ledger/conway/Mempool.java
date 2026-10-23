@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.AbstractMap;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -6104,6 +6105,37 @@ public final class Mempool {
     long exMem = 0;
     long exSteps = 0;
     long refScriptBytes = 0;
+    // MEM9-1: measure reference scripts against a progressive view rooted at the pre-mempool
+    // base, not the live post-spend working set. Held transactions already spent their inputs out
+    // of working, so resolving through the admission validator undercounts; each measured
+    // transaction instead sees its own inputs pre-spend plus the outputs of the earlier
+    // transactions in this snapshot (chained dependents resolve their producers).
+    OverlayUtxoMap measureUtxo = null;
+    LedgerValidator measureValidator = null;
+    if (validator != null) {
+      Map<Transaction.Input, UtxoEntry> rootBase =
+          validationBase != null ? validationBase : Map.of();
+      Map<Transaction.Input, UtxoEntry> fallthrough =
+          new AbstractMap<>() {
+            @Override
+            public UtxoEntry get(Object key) {
+              UtxoEntry e = rootBase.get(key);
+              return e != null ? e : working.get(key);
+            }
+
+            @Override
+            public boolean containsKey(Object key) {
+              return get(key) != null;
+            }
+
+            @Override
+            public Set<Entry<Transaction.Input, UtxoEntry>> entrySet() {
+              throw new UnsupportedOperationException("measure view is not iterable");
+            }
+          };
+      measureUtxo = new OverlayUtxoMap(fallthrough);
+      measureValidator = newValidator(measureUtxo, pparams);
+    }
     for (Tx tx : txs) {
       for (WitnessSet.Redeemer r : tx.witnessSet().redeemers()) {
         exMem += r.exUnitsMem();
@@ -6116,9 +6148,12 @@ public final class Mempool {
         exMem += r.exUnitsMem();
         exSteps += r.exUnitsSteps();
       }
-      if (validator != null) {
+      if (measureValidator != null) {
         for (TxLevelProjection.TxLevel level : tx.levels()) {
-          refScriptBytes += validator.referenceScriptsSize(level.conway());
+          refScriptBytes += measureValidator.referenceScriptsSize(level.conway());
+        }
+        for (TxLevelProjection.TxLevel level : tx.levels()) {
+          applyDeltaTo(measureUtxo, level.conway());
         }
       }
     }

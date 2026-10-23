@@ -961,6 +961,11 @@ public final class Mux implements AutoCloseable {
                 + role
                 + ")");
       }
+      // NET9-1: a zero-length SDU carries no mini-protocol message — ouroboros-network
+      // rejects mhLength == 0 as an SDUDecodeError ("short SDU"). Refuse it before allocating.
+      if (sdu.length() == 0) {
+        throw new MuxException("short SDU: SDU length must be > 0 for mini-protocol " + protocolId);
+      }
       // MUX-A1: a single SDU cannot legitimately exceed the protocol's reassembly cap (the node's
       // per-protocol ingress queue bounds it the same way), so reject an over-cap SDU before
       // allocating its payload — a conformant SDU is at most the egress SDU size, under the cap.
