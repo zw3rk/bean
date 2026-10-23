@@ -1203,7 +1203,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **PLT4-2. [medium] [security] `EnactedParamUpdate` and `LedgerState.applyEnactedParameterUpdates` ignore enacted `poolDeposit` (key 6) updates**
+- [x] **PLT4-2. [medium] [security] `EnactedParamUpdate` and `LedgerState.applyEnactedParameterUpdates` ignore enacted `poolDeposit` (key 6) updates**
   - Status: Open — Confirmed
   - Shard: `ledger-conway`
   - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/EnactedParamUpdate.java:46-52,119-138`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/LedgerState.java:1195-1201,1515-1524,2922-2952`
@@ -1216,8 +1216,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Adding `OptionalLong poolDeposit` to `EnactedParamUpdate` (extracted from key `6` in `fromMapBytes` and index `6` in `fromServedPParamsArray`, with a delegating constructor for backwards compatibility) and updating `this.poolDeposit = u.poolDeposit().getAsLong()` in `LedgerState.applyEnactedParameterUpdates` keeps `LedgerState.poolDeposit` in sync with enacted protocol parameters.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **PLT4-3. [high] [security] `BuiltinBls.blsG1MultiScalarMul` and `blsG2MultiScalarMul` omit 4096-bit scalar bounds check on unpaired scalar suffixes**
   - Status: Open — Confirmed
