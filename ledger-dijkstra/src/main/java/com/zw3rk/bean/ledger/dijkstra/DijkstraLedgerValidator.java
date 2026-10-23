@@ -992,6 +992,13 @@ public final class DijkstraLedgerValidator {
             false,
             body.prototype(),
             null);
+        if (witnessSet.redeemers().isEmpty()) {
+          // PLT3-6: upstream dijkstraUtxoTransition runs validateBadInputsUTxO over allInputs
+          // (spend ∪ collateral ∪ reference) unconditionally (Utxo.hs:354-360), but
+          // requireCollateralRules is gated on redeemers. With none, resolve collateral inputs
+          // directly so a nonexistent collateral input fails with BadInputsUTxO (L-COLW).
+          conwayValidator.requireCollateralInputsResolve(conway);
+        }
         if (body.prototype().atLeast(LeiosPrototype.W42)) {
           // The caps above measure the stripped transaction, which is DJINVALID-1 below W42.
           // W42 still judges the real inputs (txNonDistinctRefScriptsSize). A single level has
@@ -1407,6 +1414,11 @@ public final class DijkstraLedgerValidator {
     // are judged inside the call above.
     if (parentWits.redeemers().isEmpty() && anySubTransactionHasRedeemers(subs)) {
       parentValidator.requireCollateralRules(parentConway);
+    }
+    if (parentWits.redeemers().isEmpty() && !anySubTransactionHasRedeemers(subs)) {
+      // PLT3-6: no level carries redeemers, so requireCollateralRules runs nowhere; upstream
+      // still scans the top transaction's collateral against the UTxO (Utxo.hs:354-360).
+      parentValidator.requireCollateralInputsResolve(parentConway);
     }
     // RUL-81: batchNonDistinctRefScriptsSize — the parent's txNonDistinctRefScriptsSize plus each
     // sub level's, every level measured against the ORIGINAL UTxO (Dijkstra/UTxO.hs:262-275).
