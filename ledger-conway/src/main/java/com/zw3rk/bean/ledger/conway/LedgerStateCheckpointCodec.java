@@ -463,18 +463,34 @@ public final class LedgerStateCheckpointCodec {
       w.writeNull();
       return;
     }
-    // v8: a sixth element only when something is staged, so an untouched state encodes exactly as
-    // v7 did (see FORMAT_VERSION).
-    w.writeArrayHeader(staged.isEmpty() ? 5 : 6);
-    writeRewardParamFields(w, rp.get());
+    // LED18-1: the Dijkstra CIP-50 pledge-leverage cap (RewardParams.maxPledgeLeverage) travels
+    // with the params it caps. The sixth element is the current leverage ratio when set, the
+    // last element is the staged map when non-empty — so an unleveled, unstaged state still
+    // encodes exactly as v7/v8 did (5 elements), and either extension alone adds one element (6),
+    // both together two (7). Each staged entry likewise carries its own leverage as an optional
+    // sixth field.
+    RewardParams current = rp.get();
+    boolean hasCurrentLeverage = current.maxPledgeLeverage() != null;
+    w.writeArrayHeader(5 + (hasCurrentLeverage ? 1 : 0) + (staged.isEmpty() ? 0 : 1));
+    writeRewardParamFields(w, current);
+    if (hasCurrentLeverage) {
+      writeRatio(w, current.maxPledgeLeverage());
+    }
     if (!staged.isEmpty()) {
       List<Long> epochs = new ArrayList<>(staged.keySet());
       epochs.sort(Comparator.naturalOrder());
       w.writeMapHeader(epochs.size());
       for (Long epoch : epochs) {
+        RewardParams sp = staged.get(epoch);
         w.writeUInt(epoch);
-        w.writeArrayHeader(5);
-        writeRewardParamFields(w, staged.get(epoch));
+        if (sp.maxPledgeLeverage() == null) {
+          w.writeArrayHeader(5);
+          writeRewardParamFields(w, sp);
+        } else {
+          w.writeArrayHeader(6);
+          writeRewardParamFields(w, sp);
+          writeRatio(w, sp.maxPledgeLeverage());
+        }
       }
     }
   }
@@ -950,7 +966,9 @@ public final class LedgerStateCheckpointCodec {
 
   /**
    * Read the reward-params entry; {@code staged} is non-null only for a v8+ stream, which alone may
-   * carry the sixth (staged) element — a pre-v8 stream claiming one is malformed.
+   * carry the sixth/seventh (leverage/staged) elements — a pre-v8 stream claiming one is malformed.
+   * LED18-1: with 6 elements the sixth is disambiguated by its major type — an array is the current
+   * leverage ratio, a map is the staged map (an unleveled v8 stream keeps its exact old shape).
    */
   private static Optional<RewardParams> readOptionalRewardParams(
       CborReader r, Map<Long, RewardParams> staged) {
@@ -958,20 +976,61 @@ public final class LedgerStateCheckpointCodec {
       return Optional.empty();
     }
     long n = r.readArrayHeader();
-    if (n != 5 && !(n == 6 && staged != null)) {
-      throw new IllegalStateException(
-          "reward params: expected 5" + (staged != null ? " or 6" : "") + " elements, got " + n);
-    }
-    RewardParams current = readRewardParamFields(r);
-    if (n == 6) {
-      long m = requireMap(r, "staged reward params");
-      for (long i = 0; i < m; i++) {
-        long epoch = r.readUInt();
-        requireArray(r, 5, "staged reward params entry");
-        staged.put(epoch, readRewardParamFields(r));
+    if (staged == null) {
+      if (n != 5) {
+        throw new IllegalStateException("reward params: expected 5 elements, got " + n);
       }
+    } else if (n < 5 || n > 7) {
+      throw new IllegalStateException("reward params: expected 5, 6, or 7 elements, got " + n);
+    }
+    RewardParams base = readRewardParamFields(r);
+    RewardParams current = base;
+    if (n == 6) {
+      if (r.peekMajorType() == 4) {
+        Ratio leverage = readRatio(r);
+        current =
+            new RewardParams(base.rho(), base.tau(), base.a0(), base.nOpt(), base.d(), leverage);
+      } else {
+        readStagedRewardParamsMap(r, staged);
+      }
+    } else if (n == 7) {
+      Ratio leverage = readRatio(r);
+      current =
+          new RewardParams(base.rho(), base.tau(), base.a0(), base.nOpt(), base.d(), leverage);
+      readStagedRewardParamsMap(r, staged);
     }
     return Optional.of(current);
+  }
+
+  /**
+   * LED18-1: read the staged reward-params map; each entry carries its own optional sixth element,
+   * the leverage ratio in force for that enactment.
+   */
+  private static void readStagedRewardParamsMap(CborReader r, Map<Long, RewardParams> staged) {
+    long m = requireMap(r, "staged reward params");
+    for (long i = 0; i < m; i++) {
+      long epoch = r.readUInt();
+      long entryLen = r.readArrayHeader();
+      if (entryLen != 5 && entryLen != 6) {
+        throw new IllegalStateException(
+            "staged reward params entry: expected 5 or 6 elements, got " + entryLen);
+      }
+      RewardParams entryBase = readRewardParamFields(r);
+      if (entryLen == 6) {
+        Ratio entryLeverage = readRatio(r);
+        staged.put(
+            epoch,
+            new RewardParams(
+                entryBase.rho(),
+                entryBase.tau(),
+                entryBase.a0(),
+                entryBase.nOpt(),
+                entryBase.d(),
+                entryLeverage));
+      } else {
+        staged.put(epoch, entryBase);
+      }
+    }
   }
 
   private static RewardParams readRewardParamFields(CborReader r) {
