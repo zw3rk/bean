@@ -1219,7 +1219,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **PLT4-3. [high] [security] `BuiltinBls.blsG1MultiScalarMul` and `blsG2MultiScalarMul` omit 4096-bit scalar bounds check on unpaired scalar suffixes**
+- [x] **PLT4-3. [high] [security] `BuiltinBls.blsG1MultiScalarMul` and `blsG2MultiScalarMul` omit 4096-bit scalar bounds check on unpaired scalar suffixes**
   - Status: Open — Confirmed
   - Shard: `plutus-uplc`
   - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinBls.java:249-288`
@@ -1232,8 +1232,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Validating `constInteger` and `checkMsmScalarBound` across all elements of `scalars.elements()` (and `constBlsG1`/`constBlsG2` across `points.elements()`) before truncating to `n = Math.min(scalars.elements().size(), points.elements().size())` aligns `BuiltinBls` with `plutus-core`'s eager list conversion and `any msmScalarOutOfBounds ss` check.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **CON4-1. [medium] [security] `EbFoldingBlockSink.observeCertificate` does not restore `LeiosSeatEvidenceBook` when a rolled-back `CertRB` is re-adopted within the `LeiosCertObservation` cache**
   - Status: Open — Confirmed
