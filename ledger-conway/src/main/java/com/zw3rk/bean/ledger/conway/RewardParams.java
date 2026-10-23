@@ -20,17 +20,28 @@ package com.zw3rk.bean.ledger.conway;
  * The protocol parameters that drive the epoch reward calculation: {@code rho} (monetary expansion,
  * the fraction of reserves released each epoch), {@code tau} (treasury cut), {@code a0} (pledge
  * influence), {@code nOpt} (the desired number of pools {@code k}, giving the saturation point
- * {@code z0 = 1/nOpt}), and {@code d} (the decentralization parameter that scales the expected
- * blocks in η — see {@link Rewards#efficiency} and
- * lode/research/ledger/reward-decentralization.md). {@code rho/tau/a0/nOpt} are positional indices
- * 8–11 of the protocol-parameter array; {@code d} is absent in Conway (implicitly 0) and read from
- * a separate index for the pre-Conway eras.
+ * {@code z0 = 1/nOpt}), {@code d} (the decentralization parameter that scales the expected blocks
+ * in η — see {@link Rewards#efficiency} and lode/research/ledger/reward-decentralization.md), and
+ * {@code maxPledgeLeverage} (the Dijkstra CIP-50 pledge-leverage cap, protocol-parameter update key
+ * 38, served-array entry {@code Enact.arrayIndexForUpdateKey(38)}). {@code rho/tau/a0/nOpt} are
+ * positional indices 8–11 of the protocol-parameter array; {@code d} is absent in Conway
+ * (implicitly 0) and read from a separate index for the pre-Conway eras; {@code maxPledgeLeverage}
+ * is {@code null} when unset (every Conway array and a Dijkstra array carrying {@code null}).
  */
-public record RewardParams(Ratio rho, Ratio tau, Ratio a0, long nOpt, Ratio d) {
+public record RewardParams(
+    Ratio rho, Ratio tau, Ratio a0, long nOpt, Ratio d, Ratio maxPledgeLeverage) {
 
   /** Conway (post-decentralisation): {@code d = 0}, recovering the original 4-field shape. */
   public RewardParams(Ratio rho, Ratio tau, Ratio a0, long nOpt) {
-    this(rho, tau, a0, nOpt, Ratio.ZERO);
+    this(rho, tau, a0, nOpt, Ratio.ZERO, null);
+  }
+
+  /**
+   * The pre-leverage shape: {@code d} in force, no pledge-leverage cap. A checkpoint that predates
+   * the Dijkstra era decodes to this, which is exactly the unset-leverage state.
+   */
+  public RewardParams(Ratio rho, Ratio tau, Ratio a0, long nOpt, Ratio d) {
+    this(rho, tau, a0, nOpt, d, null);
   }
 
   /**
@@ -42,6 +53,6 @@ public record RewardParams(Ratio rho, Ratio tau, Ratio a0, long nOpt, Ratio d) {
    * Immutable-record idiom — the original instance is untouched.
    */
   public RewardParams withDecentralisation(Ratio newD) {
-    return new RewardParams(rho, tau, a0, nOpt, newD);
+    return new RewardParams(rho, tau, a0, nOpt, newD, maxPledgeLeverage);
   }
 }

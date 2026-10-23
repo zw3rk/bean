@@ -363,17 +363,18 @@ public final class SnapshotLoader {
   }
 
   /**
-   * L-RWPP: the reward-formula parameters (ρ idx 10, τ idx 11, a₀ idx 9, nOpt idx 8) of a served
-   * Conway PParams positional array — the {@code protocolParamsFromArray} counterpart for the four
-   * fields {@link ProtocolParams} does not carry. The SAME decoder {@link #loadRewardParams} seeds
-   * the boot value with, so an enacted array that leaves them alone decodes to an equal value.
+   * L-RWPP: the reward-formula parameters (ρ idx 10, τ idx 11, a₀ idx 9, nOpt idx 8, plus the
+   * Dijkstra CIP-50 {@code maxPledgeLeverage} tail when the array carries it) of a served PParams
+   * positional array — the {@code protocolParamsFromArray} counterpart for the fields {@link
+   * ProtocolParams} does not carry. The SAME decoder {@link #loadRewardParams} seeds the boot value
+   * with, so an enacted array that leaves them alone decodes to an equal value.
    */
   public static RewardParams rewardParamsFromArray(byte[] pparamsArrayCbor) {
     return decodeRewardParams(new CborReader(MemorySegment.ofArray(pparamsArrayCbor)));
   }
 
   private static RewardParams decodeRewardParams(CborReader r) {
-    r.readArrayHeader();
+    long fieldCount = r.readArrayHeader();
     for (int i = 0; i < 8; i++) {
       r.skipValue(); // 0..7 (minFees, sizes, deposits, EMax, nOpt is next)
     }
@@ -381,7 +382,42 @@ public final class SnapshotLoader {
     Ratio a0 = readBoundedRatio(r); // 9  pledge influence (a0)
     Ratio rho = readBoundedRatio(r); // 10 monetary expansion (rho)
     Ratio tau = readBoundedRatio(r); // 11 treasury cut (tau)
-    return new RewardParams(rho, tau, a0, nOpt);
+    return new RewardParams(rho, tau, a0, nOpt, Ratio.ZERO, readLeverageTail(r, fieldCount));
+  }
+
+  /**
+   * Dijkstra CIP-50 {@code maxPledgeLeverage} (update key 38) from the tail of a served PParams
+   * positional array. A Conway array ends at entry 30, before the slot, so the leverage is unset
+   * ({@code null}); a Dijkstra array carries it at {@code Enact.arrayIndexForUpdateKey(38)} — the
+   * very slot {@link Enact#applyParameterChange} writes an enacted key-38 update to — either as a
+   * CBOR null (explicitly unset) or as a tag-30 ratio. Anything else in that slot is a malformed
+   * array.
+   */
+  private static Ratio readLeverageTail(CborReader r, long fieldCount) {
+    int leverageIdx = Enact.arrayIndexForUpdateKey(EnactedParamUpdate.MAX_PLEDGE_LEVERAGE_KEY);
+    if (fieldCount >= 0) {
+      if (fieldCount <= leverageIdx) {
+        return null; // Conway-length array: no leverage slot
+      }
+      for (int i = 12; i < leverageIdx; i++) {
+        r.skipValue();
+      }
+    } else {
+      for (int i = 12; i < leverageIdx; i++) {
+        if (r.tryReadBreak()) {
+          return null; // indefinite array ending early: no leverage slot
+        }
+        r.skipValue();
+      }
+      if (r.tryReadBreak()) {
+        return null;
+      }
+    }
+    if (r.peekMajorType() == 7) {
+      r.readNull(); // StrictMaybe SNothing: explicitly unset
+      return null;
+    }
+    return readBoundedRatio(r);
   }
 
   /**

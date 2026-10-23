@@ -1187,7 +1187,7 @@ A confirmed item was checked against the cited source by an independent reader. 
 
 ## Round 4 Audit Findings (2026-10-23, Codex Sol & Astra `xhigh`)
 
-- [ ] **PLT4-1. [medium] [security] Dijkstra `Rewards.optimalRewardExact`, `RewardParams`, `SnapshotLoader`, and `EnactedParamUpdate` ignore `maxPledgeLeverage` (CIP-50, key 38)**
+- [x] **PLT4-1. [medium] [security] Dijkstra `Rewards.optimalRewardExact`, `RewardParams`, `SnapshotLoader`, and `EnactedParamUpdate` ignore `maxPledgeLeverage` (CIP-50, key 38)**
   - Status: Open — Confirmed
   - Shard: `ledger-conway`
   - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Rewards.java:200-210`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/RewardsCalculator.java:239-241`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/RewardParams.java:29`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/SnapshotLoader.java:375-384`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/EnactedParamUpdate.java:46-52,76-87`
@@ -1200,8 +1200,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Adding an optional `Ratio maxPledgeLeverage` (`null` when unset/Conway, preserving existing constructors as delegating overloads) to `RewardParams`, parsing key 38 in `EnactedParamUpdate` and `SnapshotLoader.rewardParamsFromArray`, capping `sigmaPrime` by `min(sigmaPrime, maxPledgeLeverage * pR)` in `Rewards.optimalRewardExact` when `maxPledgeLeverage != null`, and clamping the resulting reward at `Math.max(0L, ...)` (so `cardano-bean` is also immune to `UPSTREAM-LEDGER-1` when `maxPledgeLeverage < 1`) aligns Dijkstra reward calculation with `cardano-ledger`.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **PLT4-2. [medium] [security] `EnactedParamUpdate` and `LedgerState.applyEnactedParameterUpdates` ignore enacted `poolDeposit` (key 6) updates**
   - Status: Open — Confirmed
