@@ -79,8 +79,8 @@ import java.util.Optional;
  * <p><b>Validation before visibility (H-01).</b> Production construction supplies a {@link
  * SinglePeerValidationWindow}. Once a branch becomes preferred, that window reconstructs exact
  * bounded ancestor state and validates the complete candidate header/ledger progression in
- * isolation. An invalid branch, or one whose exact state has fallen outside the retained window,
- * is rejected before {@link ReorgCoordinator} mutates the chain or sinks. Candidate nonce/op-cert
+ * isolation. An invalid branch, or one whose exact state has fallen outside the retained window, is
+ * rejected before {@link ReorgCoordinator} mutates the chain or sinks. Candidate nonce/op-cert
  * state becomes live only after the coordinated switch succeeds.
  */
 public final class SinglePeerForkReorg {
@@ -408,8 +408,11 @@ public final class SinglePeerForkReorg {
             prepared.verdict() == SinglePeerValidationWindow.Verdict.INVALID
                 ? Result.REJECTED_INVALID
                 : Result.REJECTED_STATE_UNAVAILABLE;
+        byte[] rejectedTip = branch.isEmpty() ? null : branch.getLast().stored().hash();
         reset();
-        return rejected;
+        return rejected == Result.REJECTED_INVALID
+            ? rejectWithoutRetention(rejectedTip, rejected)
+            : rejected;
       }
     }
     try {
