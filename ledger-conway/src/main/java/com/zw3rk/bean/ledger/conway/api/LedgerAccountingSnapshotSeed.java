@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepActivity;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
+import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -77,7 +78,14 @@ final class LedgerAccountingSnapshotSeed {
     ledger.seedPoolParams(SnapshotLoader.loadPoolParameters(state, 2));
     ledger.seedPots(SnapshotLoader.loadPots(state));
     ledger.seedLiveFeePot(SnapshotLoader.loadUtxosFees(state));
-    ledger.seedRewardParams(SnapshotLoader.loadRewardParams(state));
+    // LED12-2: the reward update at the next boundary rewards epoch E - 1, so it reads the
+    // previous-epoch parameters (cgsPrevPParams, field 4); the current ones (field 3) are staged
+    // at the snapshot epoch for the boundary after. Staging is a no-op when both are equal, so
+    // snapshots with cgsCurPParams == cgsPrevPParams seed byte-identical checkpoints.
+    RewardParams curRewardParams = SnapshotLoader.loadRewardParams(state);
+    RewardParams prevRewardParams = SnapshotLoader.loadPreviousRewardParams(state, curRewardParams);
+    ledger.seedRewardParams(prevRewardParams);
+    ledger.stageRewardParams(epoch, curRewardParams);
     ledger.seedBlocksPrevEpoch(SnapshotLoader.loadBlocks(state, true));
     ledger.seedBlocksThisEpoch(SnapshotLoader.loadBlocks(state, false));
 
@@ -117,7 +125,18 @@ final class LedgerAccountingSnapshotSeed {
     // psFutureStakePoolParams is not replayed either. A PState shorter than three fields
     // contributes nothing. Activation is the boundary's, not this seed's.
     ledger.seedFutureStakePools(SnapshotLoader.loadFutureStakePoolParams(state));
-    var gov = SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(state));
+    byte[] rawConwayGov = SnapshotLoader.rawConwayGovState(state);
+    var gov = SnapshotGovStateLoader.decode(rawConwayGov);
+    // LED12-1: adopt the snapshot's completed RatifyState (DRComplete) at the first boundary.
+    // Synthetic hand-built test snapshots may write a null/empty RatifyState; fall back to
+    // pulser tallying then.
+    SnapshotGovStateLoader.DecodedRatifyState snapshotRatify = null;
+    try {
+      snapshotRatify = SnapshotGovStateLoader.decodeRatifyState(rawConwayGov);
+    } catch (RuntimeException ignored) {
+      // Synthetic hand-built test snapshots may write null/empty RatifyState; fall back to
+      // pulser tallying.
+    }
     ledger.seedProposalDeposits(gov.govState().tabledProposals(), gov.expiresAfter());
     ledger.seedGovActionLifetime(SnapshotLoader.loadGovActionLifetime(rawProtocol));
 
@@ -153,11 +172,12 @@ final class LedgerAccountingSnapshotSeed {
             SnapshotGovStateLoader.decodeCommitteeAuthorizations(SnapshotLoader.rawVState(state)),
             epoch,
             drepActivity,
-            SnapshotGovStateLoader.decodePulsingProposals(SnapshotLoader.rawConwayGovState(state)),
+            SnapshotGovStateLoader.decodePulsingProposals(rawConwayGov),
             pool ->
                 ledger
                     .currentPoolParametersOf(HexFormat.of().formatHex(pool.hash()))
-                    .map(PoolParameters::rewardAccount));
+                    .map(PoolParameters::rewardAccount),
+            snapshotRatify);
     return new Seeded(
         ledger,
         rawProtocol,

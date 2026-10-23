@@ -289,6 +289,26 @@ public final class LedgerState implements RewardAccountView {
   private final IncrementalStake stake = new IncrementalStake();
 
   /**
+   * LED13-2: the pre-Conway certificate registration pointers: {@code Ptr(slot, txIx, certIx) →
+   * credential} named by stake registrations, with the inverse {@link #pointerByCredential}.
+   * Pointer-address UTxO coin ({@code IncrementalStake.byPointer}) resolves to its credential
+   * through this map at snapshot time ({@code resolveShelleyInstantStake}, {@code Stake.hs:158}).
+   * Empty (and ignored) unless {@link #pointerStakeActive}.
+   */
+  private final Map<Addresses.StakePointer, Credential> stakePointers = new HashMap<>();
+
+  /** LED13-2: the inverse of {@link #stakePointers}: credential → its registration pointer. */
+  private final Map<Credential, Addresses.StakePointer> pointerByCredential = new HashMap<>();
+
+  /**
+   * LED13-2: whether pointer-address UTxO coin counts toward frozen stake snapshots. True while
+   * folding pre-Conway eras (Shelley–Babbage), false from the Conway transition on ({@code
+   * SnapShots.hs:649} stops resolving pointer stake in Conway). Journaled so a rollback across the
+   * transition boundary restores it.
+   */
+  private boolean pointerStakeActive = false;
+
+  /**
    * the rotating mark/set/go snapshots; {@code null} until {@link #seedSnapshots} from bootstrap.
    */
   private StakeSnapshots snapshots;
@@ -574,13 +594,89 @@ public final class LedgerState implements RewardAccountView {
    * recorded by id and take effect only at the epoch boundary ({@link #reapRetiredPools}). MIR is a
    * pre-Conway effect (tag 6), always empty on the live Conway path.
    */
+  /**
+   * LED13-2: whether pointer-address UTxO coin counts toward frozen stake snapshots (see {@link
+   * #pointerStakeActive}). Journaled: a rollback across the Conway transition boundary restores the
+   * pre-Conway posture.
+   */
+  public void setPointerStakeActive(boolean active) {
+    if (pointerStakeActive == active) {
+      return;
+    }
+    boolean prior = pointerStakeActive;
+    recordUndo(() -> pointerStakeActive = prior);
+    pointerStakeActive = active;
+  }
+
+  /** LED13-2: whether pointer-address UTxO coin counts toward frozen stake snapshots. */
+  public boolean pointerStakeActive() {
+    return pointerStakeActive;
+  }
+
+  /**
+   * LED13-2: record {@code cred}'s certificate registration pointer (journaled on both maps, so a
+   * rollback drops it).
+   */
+  private void putStakePointer(Credential cred, Addresses.StakePointer ptr) {
+    Addresses.StakePointer priorPtr = pointerByCredential.get(cred);
+    Credential priorCred = stakePointers.get(ptr);
+    recordUndo(
+        () -> {
+          if (priorPtr == null) {
+            pointerByCredential.remove(cred);
+          } else {
+            pointerByCredential.put(cred, priorPtr);
+          }
+          if (priorCred == null) {
+            stakePointers.remove(ptr);
+          } else {
+            stakePointers.put(ptr, priorCred);
+          }
+        });
+    pointerByCredential.put(cred, ptr);
+    stakePointers.put(ptr, cred);
+  }
+
+  /** LED13-2: drop {@code cred}'s certificate registration pointer (journaled). */
+  private void removeStakePointer(Credential cred) {
+    Addresses.StakePointer priorPtr = pointerByCredential.remove(cred);
+    if (priorPtr == null) {
+      return;
+    }
+    Credential priorCred = stakePointers.get(priorPtr);
+    if (priorCred != null && priorCred.equals(cred)) {
+      stakePointers.remove(priorPtr);
+    }
+    recordUndo(
+        () -> {
+          pointerByCredential.put(cred, priorPtr);
+          if (priorCred != null && priorCred.equals(cred)) {
+            stakePointers.put(priorPtr, cred);
+          }
+        });
+  }
+
   public void applyStakeCerts(StakeDelegationCerts.TxStakeCerts certs) {
+    applyStakeCerts(certs, -1L, -1);
+  }
+
+  /**
+   * LED13-2: fold one transaction's certificates in wire order, additionally recording the
+   * certificate registration pointers ({@code Ptr(slot, txIx, certIx)}) that pre-Conway
+   * pointer-address UTxO resolves through. {@code slot}/{@code txIx} are the transaction's chain
+   * position; negative values (or a negative {@code certIndex} on a registration, e.g. a
+   * programmatically built one) record no pointer.
+   */
+  public void applyStakeCerts(StakeDelegationCerts.TxStakeCerts certs, long slot, int txIx) {
     // N4: taken before the deposit record below folds this transaction's reg_drep / unreg_drep.
     Map<Credential, Boolean> drepRegistered = drepRegistrationsBefore(certs);
     for (StakeDelegationCerts.StakeCert cert : certs.ordered()) {
       switch (cert) {
         case StakeDelegationCerts.StakeRegistration reg -> {
           addRegistered(reg.cred());
+          if (slot >= 0 && txIx >= 0 && reg.certIndex() >= 0) {
+            putStakePointer(reg.cred(), mkPtrNormalized(slot, txIx, reg.certIndex()));
+          }
           // The deposit the account stores. A Conway reg cert carries it (DELEG requires it to be
           // ppKeyDeposit); X38: a tag-0 registration carries none, and upstream stores
           // ppKeyDeposit for it too (a8202cd7f3 Conway/Rules/Deleg.hs:236-242), so the parameter
@@ -624,6 +720,7 @@ public final class LedgerState implements RewardAccountView {
           removeRegistered(dereg.cred());
           removeDelegation(dereg.cred()); // a deregistered credential no longer delegates
           removeStakeDeposit(dereg.cred()); // the deposit was refunded — no longer owed
+          removeStakePointer(dereg.cred()); // LED13-2: its pointer resolves no more
         }
         case StakeDelegationCerts.LeiosKeyRegistration k ->
             putPoolLeiosKey(HEX.formatHex(k.poolId()), k.blsPubKey(), k.blsPop());
@@ -1048,6 +1145,20 @@ public final class LedgerState implements RewardAccountView {
         });
     registeredStake.remove(c);
     bumpAccountsVersion(); // a de-registered account makes any held withdrawal on it "missing"
+  }
+
+  /**
+   * LED13-2: normalize a registration's chain position into the {@code Ptr} its pointer addresses
+   * name ({@code mkPtrNormalized}, {@code Credential.hs:279-285}): a field outside its width (slot
+   * beyond 32 bits, either index beyond 16) reads as the zero pointer.
+   */
+  private static Addresses.StakePointer mkPtrNormalized(long slot, int txIx, int certIx) {
+    if (Long.compareUnsigned(slot, 0xffff_ffffL) > 0
+        || Long.compareUnsigned(Integer.toUnsignedLong(txIx), 0xffffL) > 0
+        || Long.compareUnsigned(Integer.toUnsignedLong(certIx), 0xffffL) > 0) {
+      return Addresses.StakePointer.ZERO;
+    }
+    return new Addresses.StakePointer(slot, txIx, certIx);
   }
 
   /** X38: the {@link #keyDeposit} a tag-0 registration records, empty while it is not known. */
@@ -1642,7 +1753,21 @@ public final class LedgerState implements RewardAccountView {
   private void recordedProduce(Transaction.Input ref, byte[] address, long coin) {
     Credential cred = Addresses.stakeCredentialOf(address);
     if (cred == null) {
-      return; // no staking credential: produce is a no-op, nothing to record
+      // LED13-2: a pointer address stakes through its certificate pointer, not an inline
+      // credential — journal the pointer aggregate + index exactly like the inline path.
+      Addresses.StakePointer ptr = Addresses.stakePointerOf(address);
+      if (ptr == null) {
+        return; // no staking credential: produce is a no-op, nothing to record
+      }
+      long priorPtrStake = stake.pointerStakeOf(ptr);
+      IncrementalStake.PointerStakeRef priorPtrEntry = stake.peekPointer(ref);
+      recordUndo(
+          () -> {
+            stake.setByPointer(ptr, priorPtrStake);
+            stake.setPointerIndex(ref, priorPtrEntry);
+          });
+      stake.produce(ref, address, coin);
+      return;
     }
     long priorStake = stake.stakeOf(cred);
     IncrementalStake.StakeRef priorEntry = stake.peek(ref);
@@ -1658,7 +1783,19 @@ public final class LedgerState implements RewardAccountView {
   private void recordedConsume(Transaction.Input ref) {
     IncrementalStake.StakeRef entry = stake.peek(ref);
     if (entry == null) {
-      return; // not a tracked stake-bearing output: consume is a no-op, nothing to record
+      // LED13-2: not an inline-credential output — maybe a tracked pointer-address one.
+      IncrementalStake.PointerStakeRef ptrEntry = stake.peekPointer(ref);
+      if (ptrEntry == null) {
+        return; // not a tracked stake-bearing output: consume is a no-op, nothing to record
+      }
+      long priorPtrStake = stake.pointerStakeOf(ptrEntry.pointer());
+      recordUndo(
+          () -> {
+            stake.setByPointer(ptrEntry.pointer(), priorPtrStake);
+            stake.setPointerIndex(ref, ptrEntry);
+          });
+      stake.consume(ref);
+      return;
     }
     long priorStake = stake.stakeOf(entry.credential());
     recordUndo(
@@ -3967,6 +4104,18 @@ public final class LedgerState implements RewardAccountView {
       frozenDelegations.put(c, d.getValue());
       sumUtxo += u;
       sumReward += r;
+    }
+    // LED13-2: pre-Conway pointer-address coin resolves through the registration pointers
+    // (resolveShelleyInstantStake, Stake.hs:158-172): a pointer whose credential is registered
+    // and delegated stakes its coin for that credential. Inert unless pointerStakeActive.
+    if (pointerStakeActive) {
+      for (Map.Entry<Addresses.StakePointer, Long> e : stake.byPointer().entrySet()) {
+        Credential cred = stakePointers.get(e.getKey());
+        if (cred != null && registeredStake.contains(cred) && delegations.containsKey(cred)) {
+          frozenStake.merge(cred, e.getValue(), Long::sum);
+          sumUtxo += e.getValue();
+        }
+      }
     }
     if (FREEZE_DIAG) {
       LOG.log(

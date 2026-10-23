@@ -530,6 +530,9 @@ public final class LedgerAccountingProvider {
         preConwayCheckpoint == null
             ? null
             : LedgerAccountingPreConwayState.decode(preConwayCheckpoint);
+    // LED13-2: a checkpoint resumed pre-Conway resolves pointer-address stake again.
+    ledger.setPointerStakeActive(
+        provider.preConwayState != null && !provider.preConwayState.arrayIsConway());
     if (genesisSeedCheckpoint != null) {
       LedgerAccountingGenesisSeed.Seeded genesis =
           LedgerAccountingGenesisSeed.decode(genesisSeedCheckpoint);
@@ -686,6 +689,8 @@ public final class LedgerAccountingProvider {
             seedLedgerKeyDeposit();
           }
           if (preConwayBoundary.conwayReached()) {
+            // LED13-2: Conway stops resolving pointer-address stake (SnapShots.hs:649).
+            ledger.setPointerStakeActive(false);
             governanceState = governanceState.activateGenesis(completedEpoch + 1L);
             govState = governanceState.govState();
             voteDelegation = governanceState.voteDelegation();
@@ -816,7 +821,10 @@ public final class LedgerAccountingProvider {
       txThisEpoch += transactions.size();
       List<WithdrawalDelta> withdrawals = new ArrayList<>();
       List<LedgerTransactionProjection.TransactionView> transactionViews = new ArrayList<>();
-      for (DecodedEffects effects : transactions) {
+      // LED13-2: the 0-based transaction index positions each registration's certificate pointer
+      // (slot, txIx, certIx) for pre-Conway pointer-address stake resolution.
+      for (int txIx = 0; txIx < transactions.size(); txIx++) {
+        DecodedEffects effects = transactions.get(txIx);
         Transaction transaction = effects.transaction();
         if (effects.valid()) {
           ledger.applyTransaction(transaction);
@@ -825,7 +833,7 @@ public final class LedgerAccountingProvider {
           pendingTreasuryDonation = Math.addExact(pendingTreasuryDonation, transaction.donation());
           TxStakeCerts certificates = effects.stakeCertificates();
           if (certificates.hasLedgerEffect()) {
-            ledger.applyStakeCerts(certificates);
+            ledger.applyStakeCerts(certificates, block.point().slot(), txIx);
           }
           if (effects.bodyFormat() == LedgerStateEventProjection.BodyFormat.CONWAY) {
             long drepActivity =

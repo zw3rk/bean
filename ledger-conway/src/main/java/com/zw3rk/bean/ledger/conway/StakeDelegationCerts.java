@@ -125,11 +125,19 @@ public final class StakeDelegationCerts {
    * deposit} is the explicit {@code coin} the Conway certs carry — empty for the deposit-less tag-0
    * form (the fold then falls back to the {@code keyDeposit} pparam).
    */
-  public record StakeRegistration(Credential cred, java.util.OptionalLong deposit)
+  public record StakeRegistration(Credential cred, java.util.OptionalLong deposit, int certIndex)
       implements StakeCert {
     public StakeRegistration {
       java.util.Objects.requireNonNull(cred, "cred");
       java.util.Objects.requireNonNull(deposit, "deposit");
+    }
+
+    /**
+     * Backwards-compatible registration without a wire position: {@code certIndex} is -1 (no
+     * certificate pointer is recorded for it).
+     */
+    public StakeRegistration(Credential cred, java.util.OptionalLong deposit) {
+      this(cred, deposit, -1);
     }
   }
 
@@ -545,17 +553,21 @@ public final class StakeDelegationCerts {
     List<StakeCert> ordered = new ArrayList<>();
     List<StakeCert> drepCerts = new ArrayList<>();
     List<DRepDelegatorChange> delegatorChanges = new ArrayList<>();
+    // LED13-2: the 0-based wire position of each certificate — a registration's certificate
+    // pointer (slot, txIx, certIx) is resolved from it.
+    int[] certIdx = {0};
     forEachItem(
         r,
         () -> {
           long n = r.readArrayHeader(); // [tag, ...fields]
           int tag = new StrictCborReader(r).readWord32();
           int read = 1; // the discriminant
+          int idx = certIdx[0]++;
           switch (tag) {
             case 0 -> { // (0, stake_credential) — deprecated register, no deposit field
               Credential c = readCredential(r);
               registrations.add(c);
-              ordered.add(new StakeRegistration(c, java.util.OptionalLong.empty()));
+              ordered.add(new StakeRegistration(c, java.util.OptionalLong.empty(), idx));
               read += 1;
             }
             case 7 -> { // (7, stake_credential, coin) — register with explicit deposit
@@ -563,7 +575,7 @@ public final class StakeDelegationCerts {
               long deposit = r.readUInt(); // coin = the paid deposit
               registrations.add(c);
               registrationDeposits.put(c, deposit);
-              ordered.add(new StakeRegistration(c, java.util.OptionalLong.of(deposit)));
+              ordered.add(new StakeRegistration(c, java.util.OptionalLong.of(deposit), idx));
               read += 2;
             }
             case 1, 8 -> { // (1|8, stake_credential[, coin]) — deregister
@@ -603,7 +615,7 @@ public final class StakeDelegationCerts {
               registrations.add(staker);
               poolDelegations.add(d);
               registrationDeposits.put(staker, deposit);
-              ordered.add(new StakeRegistration(staker, java.util.OptionalLong.of(deposit)));
+              ordered.add(new StakeRegistration(staker, java.util.OptionalLong.of(deposit), idx));
               ordered.add(d); // register THEN delegate, within the one cert
               read += 3;
             }
@@ -616,7 +628,7 @@ public final class StakeDelegationCerts {
               delegatorChanges.add(new DRepDelegatorChange.Move(staker, readCredentialedDRep(r)));
               long deposit = r.readUInt(); // coin = field 4
               registrationDeposits.put(staker, deposit);
-              ordered.add(new StakeRegistration(staker, java.util.OptionalLong.of(deposit)));
+              ordered.add(new StakeRegistration(staker, java.util.OptionalLong.of(deposit), idx));
               ordered.add(d); // register THEN delegate, within the one cert
               read += 4;
             }
@@ -626,7 +638,7 @@ public final class StakeDelegationCerts {
               delegatorChanges.add(new DRepDelegatorChange.Move(c, readCredentialedDRep(r)));
               long deposit = r.readUInt(); // coin = field 3
               registrationDeposits.put(c, deposit);
-              ordered.add(new StakeRegistration(c, java.util.OptionalLong.of(deposit)));
+              ordered.add(new StakeRegistration(c, java.util.OptionalLong.of(deposit), idx));
               read += 3;
             }
             case 3 -> { // (3, operator, vrf, pledge, cost, margin, reward_account, owners, …)

@@ -51,6 +51,12 @@ public final class IncrementalStake {
   public record StakeRef(Credential credential, long coin) {}
 
   /**
+   * LED13-2: a spent pointer-address output's contribution: which certificate pointer it stakes
+   * for, and how much ada.
+   */
+  public record PointerStakeRef(Addresses.StakePointer pointer, long coin) {}
+
+  /**
    * staking credential → total controlled lovelace (the aggregate the distribution is built on).
    */
   private final Map<Credential, Long> byCredential = new HashMap<>();
@@ -59,15 +65,33 @@ public final class IncrementalStake {
   private final Map<Transaction.Input, StakeRef> index = new HashMap<>();
 
   /**
+   * LED13-2: certificate pointer → total controlled lovelace of unspent pointer-address outputs.
+   * Populated only for pointer outputs (which carry no inline staking credential); kept separate
+   * from {@link #byCredential}/{@link #index} so those stay strictly inline-credential aggregates.
+   */
+  private final Map<Addresses.StakePointer, Long> byPointer = new HashMap<>();
+
+  /** LED13-2: pointer-address unspent outputs: output ref → (certificate pointer, coin). */
+  private final Map<Transaction.Input, PointerStakeRef> pointerIndex = new HashMap<>();
+
+  /**
    * Record an output entering the UTxO: if its address carries a staking credential, add its coin
    * to that credential's stake and remember the contribution so a later {@link #consume} can undo
-   * it. Outputs with no staking credential (enterprise/pointer/reward/Byron) are ignored. Also the
-   * seeding primitive: replay every snapshot UTxO output through this.
+   * it. A pointer address (no inline staking credential) is tracked in the pointer stake instead
+   * (LED13-2, resolved against the certificate registration pointers at snapshot time). Other
+   * outputs with no staking credential (enterprise/reward/Byron) are ignored. Also the seeding
+   * primitive: replay every snapshot UTxO output through this.
    */
   public void produce(Transaction.Input outRef, byte[] address, long coin) {
     Credential stakeCred = Addresses.stakeCredentialOf(address);
     if (stakeCred == null) {
-      return; // no inline staking credential: contributes no stake
+      Addresses.StakePointer ptr = Addresses.stakePointerOf(address);
+      if (ptr == null) {
+        return; // no inline staking credential: contributes no stake
+      }
+      byPointer.merge(ptr, coin, Long::sum);
+      pointerIndex.put(outRef, new PointerStakeRef(ptr, coin));
+      return;
     }
     byCredential.merge(stakeCred, coin, Long::sum);
     index.put(outRef, new StakeRef(stakeCred, coin));
@@ -75,20 +99,31 @@ public final class IncrementalStake {
 
   /**
    * Record an output leaving the UTxO: if it was a stake-bearing output we indexed, subtract its
-   * coin from its staking credential (dropping the credential when it reaches zero). An input we
+   * coin from its staking credential (dropping the credential when it reaches zero). A tracked
+   * pointer-address output subtracts from its certificate pointer instead (LED13-2). An input we
    * never indexed (an enterprise output, or one outside the seeded set) contributes nothing and is
    * silently ignored.
    */
   public void consume(Transaction.Input outRef) {
     StakeRef ref = index.remove(outRef);
-    if (ref == null) {
+    if (ref != null) {
+      long remaining = byCredential.getOrDefault(ref.credential(), 0L) - ref.coin();
+      if (remaining <= 0) {
+        byCredential.remove(ref.credential());
+      } else {
+        byCredential.put(ref.credential(), remaining);
+      }
       return;
     }
-    long remaining = byCredential.getOrDefault(ref.credential(), 0L) - ref.coin();
+    PointerStakeRef ptrRef = pointerIndex.remove(outRef);
+    if (ptrRef == null) {
+      return;
+    }
+    long remaining = byPointer.getOrDefault(ptrRef.pointer(), 0L) - ptrRef.coin();
     if (remaining <= 0) {
-      byCredential.remove(ref.credential());
+      byPointer.remove(ptrRef.pointer());
     } else {
-      byCredential.put(ref.credential(), remaining);
+      byPointer.put(ptrRef.pointer(), remaining);
     }
   }
 
@@ -168,6 +203,46 @@ public final class IncrementalStake {
     } else {
       index.put(outRef, entry);
     }
+  }
+
+  /** LED13-2: the lovelace controlled by {@code ptr} via pointer-address UTxO (0 if none). */
+  public long pointerStakeOf(Addresses.StakePointer ptr) {
+    return byPointer.getOrDefault(ptr, 0L);
+  }
+
+  /**
+   * LED13-2: the indexed pointer entry for {@code outRef}, or {@code null} if it is not a tracked
+   * pointer-address output.
+   */
+  public PointerStakeRef peekPointer(Transaction.Input outRef) {
+    return pointerIndex.get(outRef);
+  }
+
+  /**
+   * LED13-2: restore a certificate pointer's aggregate to {@code coin} (raw setter for undo):
+   * {@code 0} removes it (the absent state), matching the invariant that a zero balance is never
+   * stored.
+   */
+  public void setByPointer(Addresses.StakePointer ptr, long coin) {
+    if (coin == 0) {
+      byPointer.remove(ptr);
+    } else {
+      byPointer.put(ptr, coin);
+    }
+  }
+
+  /** LED13-2: restore the pointer-index entry for {@code outRef} (raw setter for undo). */
+  public void setPointerIndex(Transaction.Input outRef, PointerStakeRef entry) {
+    if (entry == null) {
+      pointerIndex.remove(outRef);
+    } else {
+      pointerIndex.put(outRef, entry);
+    }
+  }
+
+  /** LED13-2: a read-only view of the per-pointer UTxO stake. */
+  public Map<Addresses.StakePointer, Long> byPointer() {
+    return Collections.unmodifiableMap(byPointer);
   }
 
   /**

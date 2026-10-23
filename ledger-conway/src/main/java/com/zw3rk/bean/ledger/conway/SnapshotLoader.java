@@ -363,6 +363,60 @@ public final class SnapshotLoader {
   }
 
   /**
+   * Load the previous-epoch reward-relevant protocol parameters: {@code cgsPrevPParams}
+   * (ConwayGovState field 4, immediately after {@code cgsCurPParams} at field 3). Upstream's reward
+   * update for epoch {@code E - 1}, computed at the {@code E -> E + 1} boundary, reads {@code
+   * prevPParamsEpochStateL} ({@code PulsingReward.hs:120}), i.e. the parameters in force during the
+   * epoch being rewarded — so a snapshot taken in epoch {@code E} must seed those, and stage field
+   * 3 at {@code E} for the next boundary.
+   *
+   * @throws IllegalArgumentException when field 4 is absent, null or unreadable
+   */
+  public static RewardParams loadPreviousRewardParams(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    enterAndSkipTo(r, 3); // NewEpochState  -> EpochState
+    enterAndSkipTo(r, 1); // EpochState     -> LedgerState
+    enterAndSkipTo(r, 1); // LedgerState    -> UTxOState
+    enterAndSkipTo(r, 3); // UTxOState      -> ConwayGovState
+    long govFields = r.readArrayHeader(); // ConwayGovState
+    if (govFields >= 0 && govFields <= 4) {
+      throw new IllegalArgumentException(
+          "ConwayGovState has no cgsPrevPParams (field 4): arity " + govFields);
+    }
+    for (int i = 0; i < 3; i++) {
+      if (govFields < 0 && r.tryReadBreak()) {
+        throw new IllegalArgumentException("ConwayGovState ended before cgsPrevPParams (field 4)");
+      }
+      r.skipValue(); // proposals, committee, constitution
+    }
+    r.skipValue(); // cgsCurPParams (field 3)
+    if (govFields < 0 && r.tryReadBreak()) {
+      throw new IllegalArgumentException("ConwayGovState has no cgsPrevPParams (field 4)");
+    }
+    if (r.peekMajorType() == 7) {
+      throw new IllegalArgumentException("cgsPrevPParams (field 4) is null");
+    }
+    return decodeRewardParams(r);
+  }
+
+  /**
+   * As {@link #loadPreviousRewardParams(byte[])}, falling back to {@code fallback} when field 4 is
+   * null or unreadable (a synthetic pre-Conway/minimal fixture whose governance state carries no
+   * previous parameters).
+   */
+  public static RewardParams loadPreviousRewardParams(byte[] stateBytes, RewardParams fallback) {
+    try {
+      return loadPreviousRewardParams(stateBytes);
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "cgsPrevPParams unavailable, falling back to cgsCurPParams: " + e.getMessage());
+      return fallback;
+    }
+  }
+
+  /**
    * L-RWPP: the reward-formula parameters (ρ idx 10, τ idx 11, a₀ idx 9, nOpt idx 8, plus the
    * Dijkstra CIP-50 {@code maxPledgeLeverage} tail when the array carries it) of a served PParams
    * positional array — the {@code protocolParamsFromArray} counterpart for the fields {@link
