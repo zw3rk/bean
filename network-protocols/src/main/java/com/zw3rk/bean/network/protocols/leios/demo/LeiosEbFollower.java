@@ -1454,6 +1454,17 @@ public final class LeiosEbFollower {
       long offeredSize,
       long maxEbTxsSize,
       LeiosRelayStore store) {
+    java.util.Set<java.nio.ByteBuffer> seenTxHashes =
+        new java.util.HashSet<>(Math.max(16, eb.references().size() * 2));
+    for (DemoLeiosFetch.TxRef ref : eb.references()) {
+      if (!seenTxHashes.add(java.nio.ByteBuffer.wrap(ref.txHash()))) {
+        throw w41BodyRejected(
+            point,
+            "its reference list repeats tx hash "
+                + java.util.HexFormat.of().formatHex(ref.txHash())
+                + " (MsgLeiosBlock duplicate tx hashes)");
+      }
+    }
     long size = DemoLeiosFetch.announcedEbSize(eb.references());
     long closure = eb.totalTxBytes();
     boolean wrongSize = offeredSize != NO_OFFERED_SIZE && size != offeredSize;
@@ -2099,6 +2110,11 @@ public final class LeiosEbFollower {
           // W36 only: under W41 a Done without our MsgQuit does not reach here.
           return new Stats(ebs, txBatches, votes, verifiedTxs);
         }
+        case DemoLeiosNotify.BlockAnnouncement announcement -> {
+          if (wire.atLeast(WireGeneration.W41)) {
+            store.putAnnouncement(announcement);
+          }
+        }
         default -> {
           /* bare announcement — nothing to fetch */
         }
@@ -2259,7 +2275,14 @@ public final class LeiosEbFollower {
           // other than the requested bit count applies nothing.
           store.replyShapes().observe(fetch.mux().peerLabel(), reply.shape());
           int accepted =
-              checkBody(point, () -> acceptW42Closure(batch, reply.txs(), eb.references(), bodies));
+              checkBody(
+                  point,
+                  () -> {
+                    if (wire.atLeast(WireGeneration.W41)) {
+                      verifyBatchByteSize(point, batch, reply.txs(), eb.references());
+                    }
+                    return acceptW42Closure(batch, reply.txs(), eb.references(), bodies);
+                  });
           if (accepted < 0) {
             LOG.log(
                 System.Logger.Level.WARNING,
@@ -2283,7 +2306,19 @@ public final class LeiosEbFollower {
           java.util.List<DemoLeiosFetch.ChunkBitmap> sent = DemoLeiosFetch.selectIndices(batch);
           int accepted =
               checkBody(
-                  point, () -> acceptPublishedClosure(point, sent, reply, eb.references(), bodies));
+                  point,
+                  () -> {
+                    if (wire.atLeast(WireGeneration.W41)
+                        && point.equals(reply.point())
+                        && sent.equals(reply.bitmaps())) {
+                      verifyBatchByteSize(
+                          point,
+                          DemoLeiosFetch.selectedIndices(reply.bitmaps()),
+                          reply.txs(),
+                          eb.references());
+                    }
+                    return acceptPublishedClosure(point, sent, reply, eb.references(), bodies);
+                  });
           if (accepted < 0) {
             LOG.log(
                 System.Logger.Level.WARNING,
@@ -2302,6 +2337,9 @@ public final class LeiosEbFollower {
           // by hash; anything mispaired/corrupt fails the check and stays missing for the retry.
           java.util.List<Integer> replyIndices =
               checkBody(point, () -> DemoLeiosFetch.selectedIndices(reply.bitmaps()));
+          if (wire.atLeast(WireGeneration.W41) && replyIndices.size() == reply.txs().size()) {
+            verifyBatchByteSize(point, replyIndices, reply.txs(), eb.references());
+          }
           int pairs = Math.min(replyIndices.size(), reply.txs().size());
           for (int k = 0; k < pairs; k++) {
             int idx = replyIndices.get(k);
@@ -2329,6 +2367,42 @@ public final class LeiosEbFollower {
     }
     logPullProfile(point, n, requested, verified, rounds, pullStartNanos, timedOut);
     return verified;
+  }
+
+  /**
+   * rc-2026w41 ({@code checkJobSize}, {@code LeiosDemoLogic.hs:1357-1367,1452-1464}): the fetched
+   * closure's actual serialized byte total must equal the byte total the EB's references committed
+   * to. A body that understates {@code txSize} passes {@link #checkW41Body} while delivering
+   * differently-sized transactions, so the check runs here, per batch, before the bodies are
+   * accepted.
+   *
+   * @throws EbBodyRejected when the totals differ
+   */
+  static void verifyBatchByteSize(
+      DemoPoint point,
+      java.util.List<Integer> indices,
+      java.util.List<byte[]> txs,
+      java.util.List<DemoLeiosFetch.TxRef> refs) {
+    if (txs.size() != indices.size()) {
+      return;
+    }
+    long actualBytes = 0;
+    long committedBytes = 0;
+    for (int k = 0; k < indices.size(); k++) {
+      int idx = indices.get(k);
+      if (idx >= 0 && idx < refs.size()) {
+        actualBytes += txs.get(k).length;
+        committedBytes += refs.get(idx).txSize();
+      }
+    }
+    if (actualBytes != committedBytes) {
+      throw w41BodyRejected(
+          point,
+          "MsgLeiosBlockTxs byte-size mismatch: actual "
+              + actualBytes
+              + " != committed "
+              + committedBytes);
+    }
   }
 
   /**

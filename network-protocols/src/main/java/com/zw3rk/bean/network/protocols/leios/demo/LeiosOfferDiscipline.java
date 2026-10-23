@@ -24,6 +24,7 @@ import java.util.Comparator;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 /**
  * The rc-2026w41 <b>offer discipline</b> of LeiosNotify: when a peer may offer an endorser block
@@ -151,6 +152,8 @@ public final class LeiosOfferDiscipline {
 
     private final LongSupplier immutableTipSlot;
 
+    private final Predicate<DemoLeiosNotify.BlockAnnouncement> announcementValidator;
+
     /** {@code lnpsPruneSlot}: the slot announcements and offers are pruned up to. */
     private long pruneSlot;
 
@@ -166,8 +169,22 @@ public final class LeiosOfferDiscipline {
      *     #ORIGIN} where it is not known
      */
     public Receiver(LongSupplier immutableTipSlot) {
+      this(immutableTipSlot, a -> true);
+    }
+
+    /**
+     * @param immutableTipSlot this node's immutable tip slot, read before each check; {@link
+     *     #ORIGIN} where it is not known
+     * @param announcementValidator whether a received announcement is valid; an invalid
+     *     announcement is refused with {@code ExnLeiosInvalidAnnouncement} before it is recorded
+     */
+    public Receiver(
+        LongSupplier immutableTipSlot,
+        Predicate<DemoLeiosNotify.BlockAnnouncement> announcementValidator) {
       this.immutableTipSlot =
           java.util.Objects.requireNonNull(immutableTipSlot, "immutableTipSlot");
+      this.announcementValidator =
+          java.util.Objects.requireNonNull(announcementValidator, "announcementValidator");
     }
 
     /**
@@ -195,6 +212,10 @@ public final class LeiosOfferDiscipline {
      * announcement itself (age, header, repeats) is not part of the offer discipline.
      */
     public void onAnnouncement(DemoLeiosNotify.BlockAnnouncement announcement) {
+      if (!announcementValidator.test(announcement)) {
+        throw new ProtocolException(
+            "LeiosNotify: rejected BlockAnnouncement (ExnLeiosInvalidAnnouncement)");
+      }
       announcedPoint(announcement).ifPresent(p -> announced.putIfAbsent(p, 0));
       prune();
       while (announced.size() > MAX_TRACKED_POINTS) {

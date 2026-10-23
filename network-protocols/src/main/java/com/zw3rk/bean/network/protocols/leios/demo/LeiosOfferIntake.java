@@ -394,7 +394,13 @@ public final class LeiosOfferIntake {
           // W36 only: under W41 a Done without our MsgQuit does not reach here.
           return new Stats(bodyOffers, closureOffers, votesAdmitted, announcements);
         }
-        default -> announcements++; // BlockAnnouncement: awareness already arrives via ChainSync
+        case DemoLeiosNotify.BlockAnnouncement announcement -> {
+          if (wire.atLeast(WireGeneration.W41)) {
+            store.putAnnouncement(announcement);
+          }
+          announcements++;
+        }
+        default -> announcements++;
       }
     }
     return new Stats(bodyOffers, closureOffers, votesAdmitted, announcements);
