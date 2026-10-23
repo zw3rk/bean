@@ -395,7 +395,19 @@ final class BuiltinCbor {
   }
 
   private static byte[] decodeCborByteString(byte[] cbor, int[] posRef) {
+    return decodeCborByteString(cbor, posRef, 0);
+  }
+
+  private static byte[] decodeCborByteString(byte[] cbor, int[] posRef, int depth) {
+    // PLT-8: bound the chunk-nesting depth — every nested indefinite chunk recurses.
+    if (depth > MAX_DATA_DEPTH) {
+      throw new IllegalArgumentException(
+          "CBOR bytestring nesting exceeds " + MAX_DATA_DEPTH);
+    }
     int pos = posRef[0];
+    if (pos >= cbor.length) {
+      throw new IllegalArgumentException("truncated CBOR bytestring header");
+    }
     int initial = cbor[pos] & 0xFF;
     int majorType = initial >> 5;
     int additional = initial & 0x1F;
@@ -410,13 +422,28 @@ final class BuiltinCbor {
       // Indefinite-length byte string: a run of definite-length chunks terminated
       // by a break (0xFF). Plutus serialises Data bytestrings > 64 bytes this way.
       java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-      while (pos < cbor.length && (cbor[pos] & 0xFF) != 0xFF) {
+      boolean sawBreak = false;
+      while (pos < cbor.length) {
+        if ((cbor[pos] & 0xFF) == 0xFF) {
+          sawBreak = true;
+          pos++; // consume the break
+          break;
+        }
+        // PLT-8: chunks must be definite-length (RFC 8949): a nested indefinite
+        // header (0x5F) is malformed, not a deeper level to recurse into.
+        if ((cbor[pos] & 0x1F) == 31) {
+          throw new IllegalArgumentException(
+              "nested indefinite-length byte-string chunk at offset " + pos);
+        }
         int[] chunkRef = {pos};
-        out.writeBytes(decodeCborByteString(cbor, chunkRef)); // each chunk is definite
+        out.writeBytes(decodeCborByteString(cbor, chunkRef, depth + 1)); // each chunk is definite
         pos = chunkRef[0];
       }
-      if (pos < cbor.length && (cbor[pos] & 0xFF) == 0xFF) {
-        pos++; // consume the break
+      // PLT-8: running out of bytes without the break is truncated CBOR, not a
+      // complete string: fail closed instead of returning the partial bytes.
+      if (!sawBreak) {
+        throw new IllegalArgumentException(
+            "indefinite-length byte string is not terminated by a break");
       }
       posRef[0] = pos;
       return out.toByteArray();
