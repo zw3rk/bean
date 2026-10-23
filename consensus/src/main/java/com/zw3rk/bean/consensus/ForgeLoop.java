@@ -490,6 +490,21 @@ public final class ForgeLoop {
 
     /** The default: never certify (cert slot = nil; the plain-RB forge). */
     LeiosCertifySource NONE = (slot, parentHash, parentSlot) -> Optional.empty();
+
+    /**
+     * When {@link #certFor} returned empty, whether to decline the slot instead of publishing a
+     * plain RB. The default forges the plain RB, which is what every existing source does.
+     *
+     * <p>The producer source returns true only for the direct child of an announcer whose closure
+     * is already held when no certificate will be embedded. Publishing that plain RB ends the EB:
+     * only this child can certify it. A parent that did not announce, a missing closure, and a
+     * ready certificate all stay on the forge path.
+     */
+    default boolean declinePlainRb(long slot, byte[] parentHash, long parentSlot) {
+      // The short-circuit keeps a null parent from being touched; the names are the decision's
+      // inputs, and the constant false is the pre-veto forge.
+      return false && slot == parentSlot && parentHash.length == 0;
+    }
   }
 
   // The respin certify decision (v2 path only). Default NONE ⇒ never certify. Set once at
@@ -1162,6 +1177,23 @@ public final class ForgeLoop {
         (forgeLeiosHeader && parentHash != null)
             ? leiosCertifySource.certFor(slot, parentHash, tipSlot)
             : Optional.empty();
+    // One-shot certify: the direct child is the only block that can carry the certificate. A plain
+    // child, adopted, replaces the parent's announcement with its own (or with nothing). When the
+    // closure is already held and no cert will be embedded, decline the slot instead. The mempool
+    // is not snapshotted and no announcement is reserved. A ready cert does not reach this branch.
+    if (forgeLeiosHeader
+        && parentHash != null
+        && respinCert.isEmpty()
+        && leiosCertifySource.declinePlainRb(slot, parentHash, tipSlot)) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "⏭️  [leios] pool=%s slot=%d LED but skipped: plain RB would end the open EB"
+                  + " (parent announced, closure held, no certificate)",
+              poolLabel, slot));
+      lastDecision = new ForgeDecision(slot, OutcomeReason.FORGE_VETO);
+      return Optional.empty();
+    }
     // An empty body is forced when the gate said so: the chain is settled but the mempool cannot
     // safely supply transactions for THIS tip, and a block is worth more than the fees in it.
     List<RawTx> bodyTxs =
