@@ -326,17 +326,40 @@ public final class UplcFlatDecoder {
     }
 
     /**
-     * Read a natural that must fit an unsigned 64-bit field. Upstream's Constr tag is a {@code
-     * Word64}, so the signed-long bound {@link #readNaturalLong()} applies would reject a legal tag
-     * in [2^63, 2^64) — bean rejecting a script the reference evaluates is as much a divergence as
-     * accepting one.
+     * Read a natural that must fit an unsigned 64-bit field: upstream's {@code dWord64} ({@code
+     * PlutusCore/Flat/Decoder/Strict.hs:165-184,227-239}), nine {@code wordStep}s and a {@code
+     * lastStep 63}. Upstream's Constr tag is a {@code Word64}, so the signed-long bound {@link
+     * #readNaturalLong()} applies would reject a legal tag in [2^63, 2^64) — bean rejecting a
+     * script the reference evaluates is as much a divergence as accepting one. But the width is
+     * exactly ten chunks: an eleventh chunk (or a final chunk past 1) is one the reference never
+     * reads, so accepting it admits a script the reference refuses.
+     *
+     * <p>{@link #readNatural()} stays unbounded: {@code Integer} and {@code Natural} constants
+     * decode with {@code dUnsigned}, whose only bound is {@code bitSizeMaybe} — {@code Nothing} for
+     * those types.
      */
     BigInteger readNaturalWord64() {
-      BigInteger n = readNatural();
-      if (n.bitLength() > 64) {
+      long v = 0;
+      for (int step = 0; step < 9; step++) {
+        boolean more = readBit() == 1;
+        long chunk = readBits(7);
+        v |= chunk << (step * 7);
+        if (!more) {
+          return unsignedLongToBigInteger(v);
+        }
+      }
+      boolean more = readBit() == 1;
+      int lastChunk = readBits(7);
+      if (more || lastChunk > 1) {
         throw new IllegalArgumentException("flat: natural too large for an unsigned 64-bit field");
       }
-      return n;
+      v |= ((long) lastChunk) << 63;
+      return unsignedLongToBigInteger(v);
+    }
+
+    /** {@code v} as an unsigned 64-bit value. */
+    private static BigInteger unsignedLongToBigInteger(long v) {
+      return v >= 0 ? BigInteger.valueOf(v) : BigInteger.valueOf(v & Long.MAX_VALUE).setBit(63);
     }
 
     long readNaturalLong() {

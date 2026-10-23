@@ -1095,7 +1095,9 @@ public final class LedgerValidator implements AdmissionRules {
     List<Cert> certs = tx.certificates().certs();
     for (int i = 0; i < certs.size(); i++) {
       Cert cert = certs.get(i);
-      if (cert instanceof Cert.RegDRep || cert instanceof Cert.UnRegDRep) {
+      if (cert instanceof Cert.RegDRep
+          || cert instanceof Cert.UnRegDRep
+          || cert instanceof Cert.UpdateDRep) {
         return true;
       }
     }
@@ -1133,6 +1135,7 @@ public final class LedgerValidator implements AdmissionRules {
         switch (cert) {
           case Cert.RegDRep registration -> dreps.add(registration.drep());
           case Cert.UnRegDRep deregistration -> dreps.add(deregistration.drep());
+          case Cert.UpdateDRep update -> dreps.add(update.drep());
           default -> {
             // No other certificate is judged against the DRep registrations.
           }
@@ -3050,7 +3053,7 @@ public final class LedgerValidator implements AdmissionRules {
    * here would <em>introduce</em> the reject-valid window, not close one.
    */
   private void requireMinUtxo(Transaction tx) {
-    if (pparams == null || pparams.coinsPerUtxoByte() <= 0) {
+    if (pparams == null || pparams.coinsPerUtxoByte() == 0) {
       return;
     }
     for (Transaction.Output output : tx.outputs()) {
@@ -3061,24 +3064,26 @@ public final class LedgerValidator implements AdmissionRules {
     }
   }
 
-  /** One member of {@code allSizedOutputs} against its minimum coin (see above). */
+  /**
+   * One member of {@code allSizedOutputs} against its minimum coin (see above). Both sides are
+   * unsigned {@code Word64} compared exactly: the price is one even with bit 63 set, the product is
+   * one even past {@code Long.MAX_VALUE}, and an output coin with bit 63 set outranks a small
+   * minimum. The structured minimum narrows only when it fits 64 bits ({@code -1} past that, the
+   * raw bits no coin can carry).
+   */
   private void requireMinUtxo(Transaction tx, Transaction.Output output, String what) {
-    long minCoin = pparams.minUtxo(output.serializedSize());
-    if (output.value().coin() < minCoin) {
+    BigInteger minCoinExact = pparams.minUtxoExact(output.serializedSize());
+    BigInteger outCoinExact = ProtocolParams.unsignedWord64(output.value().coin());
+    if (outCoinExact.compareTo(minCoinExact) < 0) {
       // BabbageOutputTooSmallUTxO (UTXO Sum 21): the offending output + its minimum required
       // value (#102).
+      long minCoinReported = minCoinExact.bitLength() <= 64 ? minCoinExact.longValue() : -1L;
       throw new ValidationException(
-          what
-              + " below min-UTxO ("
-              + output.value().coin()
-              + " < "
-              + minCoin
-              + ") in tx "
-              + id(tx),
+          what + " below min-UTxO (" + outCoinExact + " < " + minCoinExact + ") in tx " + id(tx),
           new ConwayApplyTxErr.BabbageOutputTooSmall(
               List.of(
                   new ConwayApplyTxErr.BabbageOutputTooSmall.Entry(
-                      structuredOutput(output), minCoin))));
+                      structuredOutput(output), minCoinReported))));
     }
   }
 
@@ -5348,6 +5353,10 @@ public final class LedgerValidator implements AdmissionRules {
    *
    * (the relays: {@code :213-215} and {@code :237-244}).
    *
+   * <p>An {@code UpdateDRep} names no deposit but still names its DRep: it is judged the same way
+   * ({@code Conway/Rules/GovCert.hs:255-258}), refused with {@code ConwayDRepNotRegistered} when
+   * its DRep is neither registered at the tip nor registered earlier in the transaction.
+   *
    * <p>{@link #requireCertificateDeposits} cannot stand in for either. Its refund bound accepts any
    * {@code unreg_drep_cert} whose refund does not exceed {@code ppDRepDeposit}, registered or not,
    * and {@link #requireValueConservation} then credits that refund to the consumed side. And it
@@ -5394,6 +5403,16 @@ public final class LedgerValidator implements AdmissionRules {
                     + u.drep()
                     + ", which is not a registered DRep (ConwayDRepNotRegistered) in tx "
                     + id(tx),
+                new ConwayApplyTxErr.DRepNotRegistered(wireCredential(u.drep())));
+          }
+        }
+        case Cert.UpdateDRep u -> {
+          Boolean inTx = registeredInTx.get(u.drep());
+          boolean currentlyRegistered =
+              inTx != null ? inTx : drepRegistrations.isRegistered(u.drep());
+          if (!currentlyRegistered) {
+            throw new ValidationException(
+                "update_drep certificate for unregistered DRep: " + u.drep(),
                 new ConwayApplyTxErr.DRepNotRegistered(wireCredential(u.drep())));
           }
         }

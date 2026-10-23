@@ -476,9 +476,14 @@ public final class DijkstraPhase2 {
   }
 
   /**
-   * Collect {@code used} against {@code witnesses}. A failure is recorded and collection continues,
-   * so one batch reports every level's collect errors; the caller runs nothing when any were
-   * recorded.
+   * Collect {@code used} against {@code witnesses}. A failure is recorded; a later script in the
+   * same level that still needs its arguments applied is then skipped, while a later script with no
+   * redeemer still records its {@code NoRedeemer} — upstream's {@code
+   * Cardano/Ledger/Alonzo/Plutus/Evaluate.hs:175-182} ({@code gg (Right _) (Left cs) = Left cs},
+   * {@code gg (Left a) (Left cs) = Left $ NonEmpty.cons a cs}) skips {@code apply} ({@code
+   * NoCostModel} and {@code BadTranslation}) for subsequent scripts with redeemers once the level
+   * accumulator has failed. Each level (the top, each sub-transaction) is collected on its own, so
+   * a failure in one never skips another; the caller runs nothing when any errors were recorded.
    */
   private static void collectLevel(
       List<Used> used,
@@ -491,16 +496,22 @@ public final class DijkstraPhase2 {
     for (WitnessSet.Redeemer redeemer : witnesses.redeemers()) {
       redeemers.put(pointerKey(redeemer.tag(), redeemer.index()), redeemer);
     }
+    boolean levelFailed = false;
     for (Used script : used) {
       WitnessSet.Redeemer redeemer = redeemers.get(pointerKey(script.tag(), script.index()));
       if (redeemer == null) {
         errors.add(error(CollectFailure.NO_REDEEMER, script, OptionalInt.empty(), "no redeemer"));
+        levelFailed = true;
+        continue;
+      }
+      if (levelFailed) {
         continue;
       }
       WitnessSet.PlutusScript.Language language = script.script().language();
       if (!Phase2Validator.hasCostModel(language, pparams)) {
         errors.add(
             error(CollectFailure.NO_COST_MODEL, script, OptionalInt.empty(), "Plutus" + language));
+        levelFailed = true;
         continue;
       }
       try {
@@ -513,6 +524,7 @@ public final class DijkstraPhase2 {
                 OptionalInt.of(19),
                 "UnsupportedScriptInSubTx",
                 Optional.of(encodeUnsupportedScriptInSubTx(refused.language, refused.subTxId))));
+        levelFailed = true;
       } catch (V4TxInfoBuilder.ContextError e) {
         errors.add(
             error(
@@ -521,6 +533,7 @@ public final class DijkstraPhase2 {
                 OptionalInt.of(e.reason().dijkstraTag()),
                 e.getMessage(),
                 context.encodeV4(e)));
+        levelFailed = true;
       } catch (LegacyRefused e) {
         errors.add(
             error(
@@ -529,6 +542,7 @@ public final class DijkstraPhase2 {
                 OptionalInt.of(e.refusal.dijkstraTag()),
                 e.refusal.upstreamName(),
                 Optional.of(context.encodeLegacy(e.refusal))));
+        levelFailed = true;
       } catch (ScriptContextBuilder.ContextError e) {
         errors.add(
             error(
@@ -537,9 +551,11 @@ public final class DijkstraPhase2 {
                 OptionalInt.of(16),
                 e.getMessage(),
                 context.encodeConway(e, language)));
+        levelFailed = true;
       } catch (IllegalStateException e) {
         errors.add(
             error(CollectFailure.BAD_TRANSLATION, script, OptionalInt.empty(), e.toString()));
+        levelFailed = true;
       }
     }
   }

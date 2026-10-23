@@ -659,4 +659,20 @@ public record ProtocolParams(
   public long minUtxo(long serializedSize) {
     return (MIN_UTXO_OVERHEAD + serializedSize) * coinsPerUtxoByte;
   }
+
+  /**
+   * {@link #minUtxo(long)} without the signed narrowing (LED9-3). {@code coinsPerUtxoByte} is a
+   * {@code CoinPerByte}, an unsigned {@code Word64}: a value with bit 63 set is a price, not a
+   * disabled rule — and {@code (160 + size) * price} can overflow a signed {@code long} long before
+   * it overflows what an output can hold.
+   */
+  public BigInteger minUtxoExact(long serializedSize) {
+    return BigInteger.valueOf(MIN_UTXO_OVERHEAD + serializedSize)
+        .multiply(unsignedWord64(coinsPerUtxoByte));
+  }
+
+  /** {@code v} as an unsigned 64-bit value. */
+  public static BigInteger unsignedWord64(long v) {
+    return v >= 0 ? BigInteger.valueOf(v) : BigInteger.valueOf(v & Long.MAX_VALUE).setBit(63);
+  }
 }

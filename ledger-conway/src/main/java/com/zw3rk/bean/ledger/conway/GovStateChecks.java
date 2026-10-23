@@ -16,12 +16,15 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.PParamUpdateGrammar;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
 import com.zw3rk.bean.ledger.conway.Governance.TxGovernance;
 import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
+import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -224,32 +227,35 @@ public final class GovStateChecks {
   static final int N_OPT_NONZERO_MAJOR = 11;
 
   /**
-   * {@code MalformedProposal} (GOV Sum 1), for the two fields of a {@code protocol_param_update}
-   * that σ keeps itself (A10): why {@code action} is not well formed at {@code protocolMajor}, or
-   * empty.
+   * {@code MalformedProposal} (GOV Sum 1): why the {@code protocol_param_update} of {@code action}
+   * is not well formed at {@code protocolMajor}, or empty.
    *
    * <p>GOV runs {@code actionWellFormed} on every proposal (cardano-ledger {@code a8202cd7f3},
    * {@code eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:393-399}, called at {@code
    * :501-502}); for a {@code ParameterChange} it is {@code ppuWellFormed pv ppd} ({@code
-   * Conway/PParams.hs:936-956}). Of its tests this judges two:
+   * Conway/PParams.hs:936-956}, Dijkstra's at {@code Dijkstra/PParams.hs:1149-1166}). Of its tests
+   * this judges the empty update ({@code ppu /= emptyPParamsUpdate}) and every non-zero test:
    *
    * <ul>
-   *   <li>{@code isValid (/= EpochInterval 0) ppuGovActionLifetimeL}, at every version. A lifetime
-   *       of 0 expires a proposal in the epoch after it is tabled and returns its deposit one
-   *       boundary later.
-   *   <li>{@code pvMajor pv < natVersion @11 || isValid (/= 0) ppuNOptL}. With {@code nOpt} 0 the
-   *       reward formula pays every pool nothing. Dijkstra's instance has the test without the
-   *       version guard ({@code
+   *   <li>ungated {@code /= 0}: keys {@code 2} ({@code maxBlockBodySize}), {@code 3} ({@code
+   *       maxTxSize}), {@code 4} ({@code maxBlockHeaderSize}), {@code 6} ({@code poolDeposit}),
+   *       {@code 22} ({@code maxValueSize}), {@code 23} ({@code collateralPercentage}), {@code 28}
+   *       ({@code committeeMaxTermLength}), {@code 29} ({@code govActionLifetime}), {@code 30}
+   *       ({@code govActionDeposit}), {@code 31} ({@code dRepDeposit}). A lifetime of 0 expires a
+   *       proposal in the epoch after it is tabled and returns its deposit one boundary later; with
+   *       {@code nOpt} 0 the reward formula pays every pool nothing. Dijkstra's instance has the
+   *       {@code nOpt} test without the version guard ({@code
    *       eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:895-913}), and Dijkstra is
    *       major 12, so one bound serves both eras.
+   *   <li>{@code protocolMajor != 9}: key {@code 17} ({@code coinsPerUtxoByte /= 0}).
+   *   <li>{@code protocolMajor >= 11}: key {@code 8} ({@code nOpt /= 0}).
+   *   <li>{@code protocolMajor >= 12}: key {@code 7} ({@code poolRetireMaxEpoch} / {@code eMax /=
+   *       0}).
    * </ul>
    *
    * A field the update does not set passes ({@code isValid}'s {@code SNothing}). The relays' {@code
-   * cardano-ledger-conway-1.22.1.0} has the same two tests ({@code Conway/PParams.hs:934-954},
-   * {@code Conway/Rules/Gov.hs:404-410}, called at {@code :512-513}).
-   *
-   * <p>The other tests of {@code ppuWellFormed} (the zero sizes, deposits and collateral
-   * percentage, the empty update) are not judged here.
+   * cardano-ledger-conway-1.22.1.0} has the same tests ({@code Conway/PParams.hs:934-954}, {@code
+   * Conway/Rules/Gov.hs:404-410}, called at {@code :512-513}).
    *
    * <p>An update that does not decode is not judged either. The decoder is the verdict on its
    * shape, and every wire, block and replay path has typed the update with the reader used here
@@ -260,6 +266,59 @@ public final class GovStateChecks {
     if (!(action instanceof GovAction.ParameterChange change)) {
       return Optional.empty();
     }
+    byte[] raw = change.protocolParamUpdate();
+    try {
+      CborReader head = new CborReader(MemorySegment.ofArray(raw));
+      long len = head.readMapHeader();
+      if (len == 0 || (len < 0 && head.tryReadBreak())) {
+        return Optional.of("empty protocol_param_update");
+      }
+    } catch (RuntimeException notAMap) {
+      return Optional.empty();
+    }
+    long[] badKey = {-1};
+    try {
+      PParamUpdateGrammar.read(
+          new CborReader(MemorySegment.ofArray(raw)),
+          PParamUpdateGrammar.storedRules(),
+          new PParamUpdateGrammar.Sink() {
+            @Override
+            public void word(long key, long value) {
+              if (value != 0 || badKey[0] >= 0) {
+                return;
+              }
+              if (key == 2
+                  || key == 3
+                  || key == 4
+                  || key == 6
+                  || key == 22
+                  || key == 23
+                  || key == 28
+                  || key == 29
+                  || key == 30
+                  || key == 31
+                  || (key == 17 && protocolMajor != 9)
+                  || (key == 8 && protocolMajor >= N_OPT_NONZERO_MAJOR)
+                  || (key == 7 && protocolMajor >= 12)) {
+                badKey[0] = key;
+              }
+            }
+          });
+    } catch (RuntimeException unreadable) {
+      return malformedParameterChangeLegacy(change, protocolMajor);
+    }
+    return badKey[0] >= 0
+        ? Optional.of("protocol_param_update sets key " + badKey[0] + " to 0")
+        : Optional.empty();
+  }
+
+  /**
+   * The pre-LED9-1 verdict (A10): the two update fields σ keeps itself, read through {@link
+   * EnactedParamUpdate}. The grammar walk above reads the same bytes with the same reader, so this
+   * runs only when that walk refuses them.
+   */
+  private static Optional<String> malformedParameterChangeLegacy(
+      GovAction.ParameterChange change, int protocolMajor) {
     EnactedParamUpdate update;
     try {
       update = EnactedParamUpdate.decode(change.protocolParamUpdate());

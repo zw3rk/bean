@@ -303,7 +303,31 @@ public final class Addresses {
         throw new IllegalStateException("invalid bootstrap address attribute key");
       }
       byte[] value = CborSegments.bytes(reader.readByteString());
-      if (key == 2) {
+      if (key == 1) {
+        // LED11-1: key 1 is the HD derivation path, an HDAddressPayload (Cardano/Chain/Common/
+        // AddrAttributes.hs:121-138,178-179) decoded with decodeFull' byronProtVer: one canonical
+        // definite-length CBOR byte string (<= 64 bytes of payload) read whole. An indefinite
+        // item, a non-bytestring, a non-canonical header or trailing bytes is one upstream never
+        // decodes, so an address carrying one is malformed.
+        if (value.length == 0 || (value[0] & 0xff) == 0x5f) {
+          throw new IllegalStateException("invalid bootstrap derivation-path attribute");
+        }
+        CborReader path = new CborReader(MemorySegment.ofArray(value));
+        if (path.peekMajorType() != 2) {
+          throw new IllegalStateException("invalid bootstrap derivation-path attribute");
+        }
+        int ai = value[0] & 0x1f;
+        long len = path.readByteString().byteSize();
+        boolean canonicalHeader =
+            (ai < 24 && len == ai)
+                || (ai == 24 && len >= 24 && len <= 0xffL)
+                || (ai == 25 && len > 0xffL && len <= 0xffffL)
+                || (ai == 26 && len > 0xffffL && len <= 0xffff_ffffL)
+                || (ai == 27 && Long.compareUnsigned(len, 0xffff_ffffL) > 0);
+        if (!canonicalHeader || path.hasRemaining()) {
+          throw new IllegalStateException("invalid bootstrap derivation-path attribute");
+        }
+      } else if (key == 2) {
         CborReader magic = new CborReader(MemorySegment.ofArray(value));
         long protocolMagic = magic.readUInt();
         if (Long.compareUnsigned(protocolMagic, 0xffff_ffffL) > 0 || magic.hasRemaining()) {
