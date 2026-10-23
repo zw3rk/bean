@@ -32,18 +32,53 @@ public final class ValidationException extends RuntimeException {
   // The structured ledger error, when one is modelled. Not part of equals/serialisation — it is a
   // value object reconstructable from the failure, carried alongside the message for the N2C reply.
   private final transient ConwayApplyTxErr structured;
+  private final transient WitnessSet.PlutusScript.Language scriptLanguage;
+  private final transient ScriptContextBuilder.ContextError contextError;
 
   public ValidationException(String message) {
-    this(message, null);
+    this(message, null, null, null);
   }
 
   public ValidationException(String message, ConwayApplyTxErr structured) {
+    this(message, structured, null, null);
+  }
+
+  public ValidationException(
+      String message,
+      WitnessSet.PlutusScript.Language scriptLanguage,
+      ScriptContextBuilder.ContextError contextError) {
+    this(message, null, scriptLanguage, contextError);
+  }
+
+  public ValidationException(
+      String message,
+      ConwayApplyTxErr structured,
+      WitnessSet.PlutusScript.Language scriptLanguage,
+      ScriptContextBuilder.ContextError contextError) {
     super(message);
     this.structured = structured;
+    this.scriptLanguage = scriptLanguage;
+    this.contextError = contextError;
   }
 
   /** The structured Conway {@code ApplyTxErr}, when this failure has a modelled form. */
   public Optional<ConwayApplyTxErr> structuredError() {
     return Optional.ofNullable(structured);
+  }
+
+  /**
+   * The failing Plutus script's language when this exception was raised by {@link Phase2Validator}
+   * script collection ({@code CollectErrors}), or empty when not language-specific.
+   */
+  public Optional<WitnessSet.PlutusScript.Language> scriptLanguage() {
+    return Optional.ofNullable(scriptLanguage);
+  }
+
+  /**
+   * The typed {@link ScriptContextBuilder.ContextError} when this exception was raised by {@link
+   * Phase2Validator} script-context translation ({@code CollectErrors [BadTranslation …]}).
+   */
+  public Optional<ScriptContextBuilder.ContextError> contextError() {
+    return Optional.ofNullable(contextError);
   }
 }
