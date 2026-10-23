@@ -237,7 +237,11 @@ public final class MithrilCertificateChain {
     }
     byte[] decoded = new byte[expectedLength];
     for (int i = 0; i < decoded.length; i++) {
-      int value = ((Number) bytes.get(i)).intValue();
+      Object elem = bytes.get(i);
+      if (!(elem instanceof Long || elem instanceof Integer)) {
+        throw new IllegalArgumentException("protocol key byte is not an integral number: " + elem);
+      }
+      long value = ((Number) elem).longValue();
       if (value < 0 || value > 255) {
         throw new IllegalArgumentException("protocol key byte out of range: " + value);
       }

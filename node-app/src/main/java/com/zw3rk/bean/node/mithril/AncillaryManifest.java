@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node.mithril;
 
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
-
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -198,7 +197,11 @@ public record AncillaryManifest(List<Entry> sortedEntries, byte[] signature) {
     }
     byte[] out = new byte[expectedLen];
     for (int i = 0; i < expectedLen; i++) {
-      int v = ((Number) arr.get(i)).intValue();
+      Object elem = arr.get(i);
+      if (!(elem instanceof Long || elem instanceof Integer)) {
+        throw new IllegalArgumentException("protocol key byte is not an integral number: " + elem);
+      }
+      long v = ((Number) elem).longValue();
       if (v < 0 || v > 255) {
         throw new IllegalArgumentException("protocol key byte out of range: " + v);
       }
