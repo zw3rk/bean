@@ -1591,7 +1591,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [ ] Fix the defect
     - [ ] Add a failing test and a passing test
 
-- [ ] **STO5-1. [medium] [security] `SnapshotNodeQueryState.poolState` serves current `poolDeposit` protocol parameter instead of historical paid deposit from `LedgerState.poolDepositOf`**
+- [x] **STO5-1. [medium] [security] `SnapshotNodeQueryState.poolState` serves current `poolDeposit` protocol parameter instead of historical paid deposit from `LedgerState.poolDepositOf`**
   - Status: Open — Confirmed
   - Shard: `node-localclient`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/localclient/SnapshotNodeQueryState.java:449-450,484-494`
@@ -1604,8 +1604,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Querying `long paid = ls.poolDepositOf(hex); deposits.put(p.poolId(), paid >= 0 ? paid : poolDeposit);` inside the `ledgerGate.read` block in `SnapshotNodeQueryState.poolState` returns each pool's actual recorded deposit while preserving `poolDeposit` fallback when `poolDeposits` is unseeded.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **STO5-2. [medium] [security] `MultiForkUtxo.foldThrough` rebuilds separate `OverlayLayer` chains per fork, breaking `minCommonSettledSlot` object-identity sharing after partial `settleTo`**
   - Status: Open — Confirmed

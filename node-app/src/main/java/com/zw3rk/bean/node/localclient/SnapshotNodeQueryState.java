@@ -487,10 +487,10 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
       if (epoch != null) {
         retiring.put(p.poolId(), epoch);
       }
-      // deposits: the pool deposit per registered pool. bean does not retain the historical
-      // per-pool deposit, so it answers the current poolDeposit pparam (exact while unchanged since
-      // registration — the common case), mirroring the keyDeposit treatment for stake deposits.
-      deposits.put(p.poolId(), poolDeposit);
+      // deposits: each pool's own recorded deposit (paid at registration, STO5-1), falling
+      // back to the current poolDeposit pparam while the per-pool record is unseeded.
+      long paid = ls.poolDepositOf(hex);
+      deposits.put(p.poolId(), paid >= 0 ? paid : poolDeposit);
     }
     return new PoolState(registered, future, retiring, deposits);
   }
