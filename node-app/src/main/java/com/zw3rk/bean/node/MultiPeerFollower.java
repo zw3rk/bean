@@ -4620,10 +4620,17 @@ public final class MultiPeerFollower {
       // durability hole #77 set out to close. Idempotent: a later rejector re-enters this branch
       // but
       // unban() no-ops for the already-lifted peers, so nothing is re-logged.
+      // NET2-2: lift the earlier bans only when a configured seed vouched for this header
+      // (seedRejected) or when no seeds are configured at all (the seedless quorum path). With
+      // seeds configured and none among the rejectors, the quorum is pure non-seed agreement —
+      // possibly sybils in a revolving door — so the earlier bans stand; the current peer still
+      // fails open below (no new ban, hold + retry).
       List<String> lifted = new ArrayList<>();
-      for (String rejector : evidence.rejectors()) {
-        if (registry.unban(rejector)) {
-          lifted.add(rejector);
+      if (decision.seedRejected() || seedPeers.isEmpty()) {
+        for (String rejector : evidence.rejectors()) {
+          if (registry.unban(rejector)) {
+            lifted.add(rejector);
+          }
         }
       }
       // Alert only when a NEW distinct peer joins the rejector set — so the reconnect-poll re-offer
