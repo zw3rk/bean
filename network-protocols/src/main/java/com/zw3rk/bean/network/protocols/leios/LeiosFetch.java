@@ -125,7 +125,11 @@ public sealed interface LeiosFetch {
     int tag = (int) r.readUInt();
     return switch (tag) {
       case 0 -> requireArity(n, 2, new MultiBlockRequest(readByteList(r)));
-      case 1 -> requireArity(n, 3, new Block(EndorserBlock.decode(r), readByteList(r)));
+      case 1 ->
+          // NET14-1: Block bodies arrive off the wire — reject empty reference maps here
+          // (upstream decodeLeiosEb rejects n < 1). The lenient EndorserBlock.decode stays for
+          // the encode∘decode round-trip pinned by LeiosCodecTest.emptyEndorserBlockRoundTrips.
+          requireArity(n, 3, new Block(EndorserBlock.decodeNonEmpty(r), readByteList(r)));
       case 2 -> requireArity(n, 1, new NoMoreBlocks());
       case 3 ->
           requireArity(
