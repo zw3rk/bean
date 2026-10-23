@@ -165,9 +165,23 @@ final class BuiltinValue {
     return new UplcAst.Const.ValueValue(assets);
   }
 
+  /**
+   * Upstream {@code PlutusCore/Value.hs:585-598} {@code valueDataMaxSize}: {@code valueData}
+   * rejects a {@code Value} whose total entry count (the number of {@code (currency, token,
+   * quantity)} triples across all inner maps) exceeds {@code 40_000}.
+   */
+  private static final long VALUE_DATA_MAX_SIZE = 40_000L;
+
   static UplcAst.Const valueData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("valueData"), args, 1);
     var v = getValue(args, 0, "valueData");
+    long totalSize = 0;
+    for (var inner : v.assets().values()) {
+      totalSize += inner.size();
+    }
+    if (totalSize > VALUE_DATA_MAX_SIZE) {
+      throw new CekMachine.CekException("valueData: total size exceeds 40000");
+    }
     List<UplcAst.Const.ProtoPair> outer = new ArrayList<>();
     for (var pe : v.assets().entrySet()) {
       List<UplcAst.Const.ProtoPair> inner = new ArrayList<>();
