@@ -47,8 +47,7 @@ import java.util.Map;
  */
 public final class SnapshotDownloader {
 
-  private static final System.Logger LOG =
-      System.getLogger(SnapshotDownloader.class.getName());
+  private static final System.Logger LOG = System.getLogger(SnapshotDownloader.class.getName());
 
   private SnapshotDownloader() {}
 
@@ -171,7 +170,11 @@ public final class SnapshotDownloader {
   /** Select only the highest exact state/tables pair authenticated by the signed manifest. */
   static Path signedLedgerDir(Path dbRoot) throws IOException {
     AncillaryManifest manifest =
-        AncillaryManifest.parse(Files.readAllBytes(dbRoot.resolve("ancillary_manifest.json")));
+        AncillaryManifest.parse(
+            MithrilArchive.readBoundedRegularFile(
+                dbRoot.resolve("ancillary_manifest.json"),
+                MithrilSnapshotVerification.maxMetadataBytes(),
+                "ancillary_manifest.json"));
     MithrilAncillaryVerifier verifier =
         MithrilAncillaryVerifier.fromVkeyFile(dbRoot.resolve("ancillary.vkey"));
     SnapshotBundleLoader.VerifiedBundle verified = verifier.verifyLatestSnapshot(dbRoot, manifest);
