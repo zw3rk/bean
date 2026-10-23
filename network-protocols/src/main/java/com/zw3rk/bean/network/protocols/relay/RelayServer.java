@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.relay;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.MuxIngressBudget;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.mux.StreamBearer;
@@ -258,6 +259,11 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   private volatile LeiosServable leiosStore; // nullable: when set, also serve the Leios layer
   private volatile WireGeneration leiosWire = WireGeneration.W36;
   private final Semaphore connectionSlots;
+  // NET-1: node-wide cap on buffered-but-unread inbound bytes across all bearers.
+  private final MuxIngressBudget ingressBudget;
+  // NET-3: tip-parked peers (mux label -> park-start nanos) for LRU eviction when full.
+  private final ConcurrentHashMap<String, Long> parkedAtTip = new ConcurrentHashMap<>();
+  private final AtomicLong parkedEvictions = new AtomicLong();
   private final ConcurrentHashMap<InetAddress, Integer> connectionsPerIp =
       new ConcurrentHashMap<>();
   // Live resources retained so close() can tear down and join the complete responder tree.
@@ -938,6 +944,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     this.forwardedInbound = forwardedInbound;
     this.expectProxyHeader = expectProxyHeader;
     this.connectionSlots = new Semaphore(this.maxConnections);
+    this.ingressBudget =
+        new MuxIngressBudget(MuxIngressBudget.defaultForConnections(this.maxConnections));
     this.effectiveMaxConnections =
         this.maxConnections; // no shedding until the governor drives it down
     // Plan B (dispatch): register the primary network so `bindings` always names every magic this
@@ -982,12 +990,71 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   }
 
   /**
+   * NET-1: the listener-wide inbound backlog budget every accepted connection reports to. Sized
+   * from the connection cap, so a scaled producer scales its budget with it.
+   */
+  public MuxIngressBudget ingressBudget() {
+    return ingressBudget;
+  }
+
+  /**
    * Set the soft cap on future accepts (memory governor). Clamped to {@code [1, maxConnections]} —
    * it can throttle inbound but never admit past the hard ceiling.
    */
   @Override
   public void setEffectiveMaxConnections(int n) {
     this.effectiveMaxConnections = Math.max(1, Math.min(n, maxConnections));
+  }
+
+  /**
+   * NET-3: wrap one connection's served reader so a peer parked at our tip is visible to the
+   * listener. The ChainSync responder brackets the park with {@code onAwaitTip} / {@code
+   * onTipAvailable}; those mark and unmark the connection's mux label in {@link #parkedAtTip}.
+   * Keyed by the mux label (not the raw peer string) so eviction resolves the live connection.
+   */
+  private ChainReader trackParkedAtTip(ChainReader delegate, String peer) {
+    String label = muxInboundLabel(peer);
+    return new ParkedAtTipReader(
+        delegate, () -> parkedAtTip.put(label, System.nanoTime()), () -> parkedAtTip.remove(label));
+  }
+
+  /**
+   * NET-3: close the longest tip-parked connection, oldest park first. Entries whose connection is
+   * already gone are pruned, never closed. Returns 1 when a live connection was closed, else 0.
+   * Called when the connection semaphore is full and a newcomer arrives: without it, a handful of
+   * synced peers answering KeepAlive hold every inbound slot forever.
+   */
+  int evictLongestParkedAtTip() {
+    ArrayList<Map.Entry<String, Long>> parked = new ArrayList<>(parkedAtTip.entrySet());
+    parked.sort(Map.Entry.comparingByValue());
+    for (Map.Entry<String, Long> entry : parked) {
+      Mux victim = null;
+      for (Mux m : activeMuxes) {
+        if (entry.getKey().equals(m.peerLabel())) {
+          victim = m;
+          break;
+        }
+      }
+      if (victim == null) {
+        parkedAtTip.remove(entry.getKey(), entry.getValue());
+        continue;
+      }
+      victim.close();
+      parkedAtTip.remove(entry.getKey(), entry.getValue());
+      parkedEvictions.incrementAndGet();
+      return 1;
+    }
+    return 0;
+  }
+
+  /** NET-3: how many tip-parked connections were evicted to admit newcomers. */
+  public long parkedEvictions() {
+    return parkedEvictions.get();
+  }
+
+  /** NET-3: current tip-parked connection count (observability / test seam). */
+  int parkedAtTipCount() {
+    return parkedAtTip.size();
   }
 
   /**
@@ -1064,6 +1131,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         // than
         // spawning unbounded per-connection threads/buffers.
         if (!connectionSlots.tryAcquire()) {
+          evictLongestParkedAtTip(); // NET-3: a newcomer arrived; retire the longest-idle parked
+                                     // peer first
           refusedAtCap.incrementAndGet();
           recordRefusal("at connection cap " + maxConnections, socket.getInetAddress());
           closeQuietly(socket);
@@ -1353,6 +1422,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
               new StreamBearer(muxInput, socket.getOutputStream()),
               Mux.DEFAULT_WRITE_TIMEOUT_MILLIS,
               servedInboundProtocols());
+      mux.sharedIngressBudget(ingressBudget);
       // N-SINK: every mini-protocol here is served through responderChannel — we answer the peer's
       // M=0 requests with M=1 — so an inbound SDU carrying M=1 addresses an initiator channel this
       // bearer never reads. Refuse it at the framing layer instead of buffering into a sink.
@@ -1449,7 +1519,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                   peer, accepted.version(), b.magic()));
           // Per-peer reader decorator (default identity): lets a caller wrap the served reader per
           // connection — node-app logs/times diffusion here; a passive observer passes identity.
-          ChainReader peerReader = b.perPeerReader().apply(b.reader(), peer);
+          ChainReader peerReader =
+              trackParkedAtTip(b.perPeerReader().apply(b.reader(), peer), peer);
           // #48: now a tracked chain consumer (handshake done, about to serve). Keyed by the peer
           // label (the connection/session id) — never the IP, which is 127.0.0.1 for every
           // tunnelled
@@ -1675,6 +1746,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           }
         }
       } finally {
+        parkedAtTip.remove(muxInboundLabel(peer)); // NET-3: never evict a dead connection
         // WS81 item 4: the slots are shared by every inbound connection. Release them even when
         // the teardown above ends in an Error (it reaches this thread's handler after this), or the
         // slot is lost for good and the listener ends up refusing every peer.

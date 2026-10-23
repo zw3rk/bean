@@ -65,11 +65,11 @@ import java.util.concurrent.locks.ReentrantLock;
  * ({@link #rollbackDepthExceedsK}), not fragment-membership-based, so a roll deeper than {@code k}
  * is refused whether or not the settler has physically written those blocks (Ouroboros common
  * prefix). The accepted set of rollback targets is identical to the synchronous version where the
- * fragment was always exactly {@code k}; the async backlog never widens it. Depth is measured
- * from the maximum observed tip, so chained {@code <= k} rollbacks cannot walk back through the
- * backlog either (SECURITY CON-22). A rollback or fork-switch that would clear the whole volatile
- * fragment additionally pauses the settler and drains any in-flight settle first (SECURITY CON-1);
- * an in-fragment rollback truncates only the tail and needs no fence.
+ * fragment was always exactly {@code k}; the async backlog never widens it. Depth is measured from
+ * the maximum observed tip, so chained {@code <= k} rollbacks cannot walk back through the backlog
+ * either (SECURITY CON-22). A rollback or fork-switch that would clear the whole volatile fragment
+ * additionally pauses the settler and drains any in-flight settle first (SECURITY CON-1); an
+ * in-fragment rollback truncates only the tail and needs no fence.
  */
 public final class ChainDb implements AutoCloseable {
 
@@ -868,9 +868,9 @@ public final class ChainDb implements AutoCloseable {
    * #atNumber}). A later coalesced force publishes the separate durable frontier. The settler is
    * the <em>sole</em> remover of the fragment's front: an in-fragment rollback or fork-switch
    * truncates only the tail (it keeps everything at and below its target, including the front),
-   * while any whole-fragment clear pauses the settler and drains the in-flight settle first
-   * ({@link #beginReanchor}; SECURITY CON-1). So {@code front == oldest} below effectively always
-   * holds; it is kept as defence-in-depth.
+   * while any whole-fragment clear pauses the settler and drains the in-flight settle first ({@link
+   * #beginReanchor}; SECURITY CON-1). So {@code front == oldest} below effectively always holds; it
+   * is kept as defence-in-depth.
    *
    * <p><b>Deep re-anchor (LOWLVL-3 / E5).</b> The depth bound does NOT fence a <em>trusted
    * deep</em> re-anchor ({@code allowDeepRollback}), which can clear the whole volatile fragment
@@ -925,15 +925,14 @@ public final class ChainDb implements AutoCloseable {
 
   /**
    * Wait until no settle is in flight — the fence a fenced re-anchor takes so it cannot clear the
-   * volatile fragment while the settler is mid-append of the front (LOWLVL-3 / E5, SECURITY
-   * CON-1 for the settled-tip clear). Caller must <b>not</b> hold {@code this} and must have the
-   * settler paused ({@code reanchorPauses > 0}) first, so no NEW settle can start once this
-   * returns. Bails on {@code close} (and on interrupt, flag restored) so a shutdown never hangs
-   * here.
+   * volatile fragment while the settler is mid-append of the front (LOWLVL-3 / E5, SECURITY CON-1
+   * for the settled-tip clear). Caller must <b>not</b> hold {@code this} and must have the settler
+   * paused ({@code reanchorPauses > 0}) first, so no NEW settle can start once this returns. Bails
+   * on {@code close} (and on interrupt, flag restored) so a shutdown never hangs here.
    *
-   * <p>#197: parks on the dedicated {@link #settleProgressed} condition — the re-anchor runs on
-   * the follow engine's <em>virtual</em> thread (ReorgCoordinator), so it must never enter a
-   * monitor wait. No missed wakeup: {@code settleInFlight} is volatile and re-checked under {@code
+   * <p>#197: parks on the dedicated {@link #settleProgressed} condition — the re-anchor runs on the
+   * follow engine's <em>virtual</em> thread (ReorgCoordinator), so it must never enter a monitor
+   * wait. No missed wakeup: {@code settleInFlight} is volatile and re-checked under {@code
    * settleLock}, and the settler clears it before signalling under the same lock.
    */
   private boolean awaitSettleQuiescent() {
@@ -953,18 +952,17 @@ public final class ChainDb implements AutoCloseable {
 
   /**
    * Enter a fenced re-anchor (a trusted-deep {@code rollbackTo} / {@code switchToFork}, or a
-   * structural rollback / switch past the volatile fragment): pause the settler so it cannot
-   * settle the re-anchor's target block out of the volatile fragment, THEN wait for any already
-   * in-flight settle to finish. On return no settle is in flight and none can start (the pause is
-   * visible to the settler's under-{@code this} re-checks before it would set {@code
-   * settleInFlight}), so the fragment / settled boundary stays frozen for the whole re-anchor.
-   * Balanced by {@link #endReanchor} in a finally. Re-entrant via {@link #reanchorPauses}
-   * (a switchToFork re-anchor nests rollbackTo + restore re-anchors) — LOWLVL-3 (E5); the pause is
-   * what stops the settler draining PAST the target (Regression_183), and the quiescence wait is
-   * what stops a settled-tip clear dropping the fragment's front mid-append (SECURITY CON-1).
-   * (An in-fragment structural rollback truncates only the tail and bypasses this fence.)
-   * Caller must <b>not</b> hold {@code this} (#197: the quiescence
-   * park below runs off the monitor).
+   * structural rollback / switch past the volatile fragment): pause the settler so it cannot settle
+   * the re-anchor's target block out of the volatile fragment, THEN wait for any already in-flight
+   * settle to finish. On return no settle is in flight and none can start (the pause is visible to
+   * the settler's under-{@code this} re-checks before it would set {@code settleInFlight}), so the
+   * fragment / settled boundary stays frozen for the whole re-anchor. Balanced by {@link
+   * #endReanchor} in a finally. Re-entrant via {@link #reanchorPauses} (a switchToFork re-anchor
+   * nests rollbackTo + restore re-anchors) — LOWLVL-3 (E5); the pause is what stops the settler
+   * draining PAST the target (Regression_183), and the quiescence wait is what stops a settled-tip
+   * clear dropping the fragment's front mid-append (SECURITY CON-1). (An in-fragment structural
+   * rollback truncates only the tail and bypasses this fence.) Caller must <b>not</b> hold {@code
+   * this} (#197: the quiescence park below runs off the monitor).
    */
   private boolean beginReanchor() {
     synchronized (this) {
@@ -1124,8 +1122,8 @@ public final class ChainDb implements AutoCloseable {
    * yet written it to disk. With a settle backlog the volatile fragment can hold blocks deeper than
    * {@code k}; a roll to one of those is refused exactly as if it were already settled — the
    * backlog never widens the accepted-target set beyond the synchronous (always-exactly-{@code k})
-   * behaviour. Depth is measured from the maximum observed tip (SECURITY CON-22), so chained
-   * {@code <= k} steps cannot walk back through the backlog either.
+   * behaviour. Depth is measured from the maximum observed tip (SECURITY CON-22), so chained {@code
+   * <= k} steps cannot walk back through the backlog either.
    *
    * <p><b>Settle fence.</b> A rollback to the settled tip pauses the settler and drains any
    * in-flight settle first (SECURITY CON-1), so the whole-fragment clear can never drop the
@@ -1193,10 +1191,10 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
-   * The rollback body proper; caller holds {@code this}. When {@code fenceHeld} is false the
-   * caller runs without the re-anchor fence ({@link #beginReanchor}) and the body must not
-   * displace a settling front: the settled-tip clear then defers (returns {@code null}) so the
-   * caller takes the fence instead. A {@code null} return means "no mutation happened".
+   * The rollback body proper; caller holds {@code this}. When {@code fenceHeld} is false the caller
+   * runs without the re-anchor fence ({@link #beginReanchor}) and the body must not displace a
+   * settling front: the settled-tip clear then defers (returns {@code null}) so the caller takes
+   * the fence instead. A {@code null} return means "no mutation happened".
    */
   private Boolean rollbackToLocked(byte[] hash, boolean allowDeepRollback, boolean fenceHeld) {
     StoredBlock inFragment = fragment.byHash(hash);
@@ -1250,8 +1248,8 @@ public final class ChainDb implements AutoCloseable {
    * i.e. exceed the Ouroboros common-prefix bound. Depth is measured from the MAXIMUM OBSERVED tip
    * ({@link #maxTipBlockNo}), not the current mutable tip (SECURITY CON-22): measuring from the
    * momentary tip lets back-to-back {@code <= k} rollbacks walk all the way back through the whole
-   * unsettled backlog to the settled tip (an effective depth of {@code k + backlog}). The mark
-   * only moves on forward progress, so a single reorg within {@code k} of the high-water mark is
+   * unsettled backlog to the settled tip (an effective depth of {@code k + backlog}). The mark only
+   * moves on forward progress, so a single reorg within {@code k} of the high-water mark is
    * unaffected — only chained walks that abandon more than {@code k} blocks of announced history
    * are refused. Caller holds {@code this}.
    */
