@@ -1511,7 +1511,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [ ] Fix the defect
     - [ ] Add a failing test and a passing test
 
-- [ ] **CON5-1. [high] [security] `GovernanceTracker` leaves uncommitted pre-tick EB closure mutations applied when `fold` fails before `commitCheckpoint` or `rollbackTo(currentPoint)` runs**
+- [x] **CON5-1. [high] [security] `GovernanceTracker` leaves uncommitted pre-tick EB closure mutations applied when `fold` fails before `commitCheckpoint` or `rollbackTo(currentPoint)` runs**
   - Status: Open — Confirmed
   - Shard: `consensus`
   - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/runtime/GovernanceTracker.java:679-705,752-753,1570-1680`
@@ -1524,8 +1524,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Adding a helper `unwindPendingChanges()` in `GovernanceTracker` that applies the uncommitted `pending*` undo overrides (restoring `govState`, `delegationState`, `committeeHotKeys`, `pendingEnactments`, `enactedParamUpdates`, `lastObservedMajorVersion`, and `lastEnactedMajorVersion` to their pre-block state and clearing `pending*`), invoking `unwindPendingChanges()` in a `catch (Throwable t)` block in `fold` if an exception occurs before `commitCheckpoint(point)` completes, and invoking `unwindPendingChanges()` at the start of `rollbackTo` before the `point.slot() >= currentPoint.slot()` early return guarantees atomic rollback of uncommitted governance mutations.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **NET5-1. [medium] [security] `ChainSync`, `BlockFetch`, `LocalTxSubmission`, and `LocalTxMonitor` narrow 64-bit CBOR message tags to `int` before dispatch**
   - Status: Open — Confirmed
