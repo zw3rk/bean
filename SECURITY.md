@@ -1315,7 +1315,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **NET4-2. [medium] [security] `TxSubmission2Client` allows repeated `MsgRequestTxs` for already-served unacknowledged TxIds and unannounced TxIds**
+- [x] **NET4-2. [medium] [security] `TxSubmission2Client` allows repeated `MsgRequestTxs` for already-served unacknowledged TxIds and unannounced TxIds**
   - Status: Open — Confirmed
   - Shard: `network-protocols`
   - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2Client.java:233-238,289-295,324-352`
@@ -1328,8 +1328,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Tracking announced-and-unrequested multiplicity per `txId` alongside `outstanding` / `outstandingOrder`, throwing `ProtocolException` (and closing the mux) if `MsgRequestTxs` requests a `txId` with zero unrequested announcements or duplicates a `txId` beyond its unrequested count, and decrementing the unrequested count when served enforces the `TxSubmission2` state-machine contract.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **STO4-1. [medium] [security] `LsmUtxoStore.scanLive` re-emits already-visited keys after mid-scan compaction and swallows visitor `IllegalStateException`**
   - Status: Open — Confirmed

@@ -21,11 +21,10 @@ import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.function.IntSupplier;
 
 /**
@@ -126,6 +125,12 @@ public final class TxSubmission2Client {
   // per-announcement acknowledgement accounting
   private final LinkedHashMap<String, TxProvider.Entry> outstanding = new LinkedHashMap<>();
   private final ArrayDeque<String> outstandingOrder = new ArrayDeque<>();
+  // NET4-2: per announcement-slot request state, parallel to outstandingOrder (false = announced
+  // but not yet requested), plus the announced-and-unrequested multiplicity per txid. Each
+  // announcement is servable at most once: a RequestTxs for an unknown id, or for more copies of
+  // an id than are currently unrequested, is a protocol violation.
+  private final ArrayList<Boolean> outstandingServed = new ArrayList<>();
+  private final HashMap<String, Integer> unrequested = new HashMap<>();
 
   /** Diffuse with the Conway era arm (backward-compatible default; pre-fork chains). */
   public TxSubmission2Client(MuxChannel channel, TxProvider provider) {
@@ -232,6 +237,12 @@ public final class TxSubmission2Client {
     }
     for (int i = 0; i < request.ackNo(); i++) {
       String ackedKey = outstandingOrder.removeFirst();
+      // NET4-2: an acked announcement slot leaves the unacknowledged window; if it was never
+      // requested its unrequested copy is gone with it (a served slot already decremented the
+      // count when it was served).
+      if (!outstandingServed.remove(0)) {
+        decUnrequested(ackedKey);
+      }
       if (!outstandingOrder.contains(ackedKey)) {
         outstanding.remove(ackedKey);
       }
@@ -290,6 +301,9 @@ public final class TxSubmission2Client {
       cursor++;
       String k = key(e.txId());
       outstandingOrder.addLast(k);
+      outstandingServed.add(false);
+      // NET4-2: every fresh announcement is servable until requested or acknowledged.
+      unrequested.merge(k, 1, Integer::sum);
       outstanding.put(k, e);
       announced.add(new TxSubmission2Message.TxIdAndSize(e.txId(), e.size()));
     }
@@ -322,33 +336,55 @@ public final class TxSubmission2Client {
   }
 
   private void serve(TxSubmission2Message.RequestTxs request) {
-    // N2N-4: de-duplicate the requested ids and bound the reply. A hostile consumer can otherwise
-    // repeat one known txid hundreds of thousands of times in a single RequestTxs (bounded only by
-    // the 16 MiB mux message), forcing us to materialise that many copies of the (multi-KB) tx — an
-    // amplification OOM. Serve each outstanding tx at most once, capped by a byte budget; refuse an
+    // N2N-4: bound the reply. A hostile consumer can otherwise repeat one known txid hundreds of
+    // thousands of times in a single RequestTxs (bounded only by the 16 MiB mux message), forcing
+    // us to materialise that many copies of the (multi-KB) tx — an amplification OOM. Refuse an
     // absurdly large request outright.
+    //
+    // NET4-2: every requested id must be announced and not yet requested, counting multiplicity:
+    // each announcement is servable at most once, so an unknown id — or more copies of an id than
+    // are currently unrequested — is a protocol violation. Mark each served announcement so a
+    // re-request without an intervening ack fails instead of re-transmitting the body.
     if (request.txIds().size() > MAX_REQUEST_TXIDS) {
       throw new ProtocolException(
           "RequestTxs names " + request.txIds().size() + " ids, exceeding " + MAX_REQUEST_TXIDS);
     }
-    Set<String> wanted = new LinkedHashSet<>();
+    LinkedHashMap<String, Integer> need = new LinkedHashMap<>();
     for (byte[] txId : request.txIds()) {
-      wanted.add(key(txId));
+      need.merge(key(txId), 1, Integer::sum);
     }
-    List<byte[]> txs = new ArrayList<>(wanted.size());
-    long bytes = 0;
-    for (String k : wanted) {
-      TxProvider.Entry e = outstanding.get(k);
-      if (e != null) { // a tx we no longer hold is simply omitted (allowed)
-        bytes += e.tx().length;
-        if (bytes > MAX_REPLY_BYTES) {
-          break; // bound the reply; the consumer can re-request the remainder
-        }
-        txs.add(e.tx());
-        // I1: the body is on its way to the peer — the network has it. Marked here, not at
-        // announcement, because an announced-but-never-requested id was never diffused.
-        provider.markServed(e.txId());
+    for (var want : need.entrySet()) {
+      int have = unrequested.getOrDefault(want.getKey(), 0);
+      if (want.getValue() > have) {
+        throw new ProtocolException(
+            "RequestTxs for txid "
+                + want.getKey()
+                + " names "
+                + want.getValue()
+                + " copies with only "
+                + have
+                + " announced-and-unrequested");
       }
+    }
+    List<byte[]> txs = new ArrayList<>(request.txIds().size());
+    long bytes = 0;
+    for (byte[] txId : request.txIds()) {
+      String k = key(txId);
+      TxProvider.Entry e = outstanding.get(k);
+      if (e == null) {
+        // Unreachable: validated above (an unrequested copy implies a live announcement slot,
+        // which implies a map entry). Stop rather than serve a phantom body.
+        break;
+      }
+      bytes += e.tx().length;
+      if (bytes > MAX_REPLY_BYTES) {
+        break; // bound the reply; the remainder stays unrequested and can be re-requested
+      }
+      txs.add(e.tx());
+      markOneServed(k);
+      // I1: the body is on its way to the peer — the network has it. Marked here, not at
+      // announcement, because an announced-but-never-requested id was never diffused.
+      provider.markServed(e.txId());
     }
     // Debug: the peer requested the full transaction bytes — the definitive diffusion hand-off.
     int arm = eraIndex.getAsInt();
@@ -379,6 +415,34 @@ public final class TxSubmission2Client {
       }
     }
     channel.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(txs), arm));
+  }
+
+  /** Mark the earliest unrequested announcement slot for {@code k} as served. */
+  private void markOneServed(String k) {
+    int i = 0;
+    for (String slot : outstandingOrder) {
+      if (slot.equals(k) && !outstandingServed.get(i)) {
+        outstandingServed.set(i, true);
+        decUnrequested(k);
+        return;
+      }
+      i++;
+    }
+    // Unreachable: serve validates the unrequested count before serving, single-threaded.
+    throw new ProtocolException("RequestTxs for txid " + k + " has no unrequested announcement");
+  }
+
+  /** Decrement the announced-and-unrequested multiplicity for {@code k}, dropping zero counts. */
+  private void decUnrequested(String k) {
+    Integer have = unrequested.get(k);
+    if (have == null) {
+      return;
+    }
+    if (have > 1) {
+      unrequested.put(k, have - 1);
+    } else {
+      unrequested.remove(k);
+    }
   }
 
   /** Render a list of tx ids as space-separated hex, for the diffusion debug log. */
