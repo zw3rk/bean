@@ -18,7 +18,6 @@ package com.zw3rk.bean.ledger.conway;
 
 import static com.zw3rk.bean.cbor.CborSegments.bytes;
 import static com.zw3rk.bean.cbor.StrictCborReader.forEachItem;
-import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntryNoDuplicateKeys;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachSetItem;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
@@ -146,6 +145,9 @@ public final class ConwayTx {
 
   private static DecodedTransaction decode(
       int protocolMajor, TxEnvelope.Parts envelope, int rulesVersion) {
+    // The auxiliary-data slot is judged at the tip's major: unknown #6.259 keys are refused at
+    // every version, key 5 (plutus_v4_scripts) needs PV 12, and from PV 12 no key repeats.
+    requireValidMetadata(envelope.auxiliaryData(), protocolMajor);
     return new DecodedTransaction(
         decodeBody(
             envelope.body(),
@@ -237,6 +239,19 @@ public final class ConwayTx {
    * rules ({@code Alonzo/TxAuxData.hs:220-223, :237-248}; {@code Metadata.hs:124-183}).
    */
   public static void requireValidMetadata(byte[] rawAux) {
+    requireValidMetadata(rawAux, 0);
+  }
+
+  /**
+   * As {@link #requireValidMetadata(byte[])}, judging the {@code #6.259} auxiliary-data map keys at
+   * {@code protocolMajor}: upstream {@code auxDataMapDecoder} ({@code
+   * Alonzo/TxAuxData.hs:226,258-301}) is {@code decodeSparseKeyed "AuxiliaryData"}, which rejects
+   * any key outside {@code 0..5}, guards key {@code 5} ({@code plutus_v4_scripts}) on PlutusV4 (PV
+   * {@code >= 12}), and rejects a repeated key at PV {@code >= 12} (below it the last value is
+   * kept). A {@code protocolMajor} of {@code 0} (the 1-arg overload) applies only the
+   * version-independent key-domain check.
+   */
+  public static void requireValidMetadata(byte[] rawAux, int protocolMajor) {
     if (rawAux == null) {
       return;
     }
@@ -255,15 +270,7 @@ public final class ConwayTx {
           throw new IllegalStateException(
               "auxiliary_data under tag 259 is not a map (major type " + r.peekMajorType() + ")");
         }
-        forEachMapEntry(
-            r,
-            key -> {
-              if (key == 0) {
-                walkMetadata(r); // the metadata map — size-bounded
-              } else {
-                r.skipValue(); // native/Plutus scripts — not size-bounded
-              }
-            });
+        requireValidAuxMap(r, protocolMajor);
       }
       case 5 -> walkMetadata(r); // Shelley: the bare metadata map
       case 4 -> { // Allegra/Mary: [ metadata, [* native_script] ]
@@ -277,6 +284,45 @@ public final class ConwayTx {
               "auxiliary_data is neither a map, a list nor a tag (major type "
                   + r.peekMajorType()
                   + ")");
+    }
+  }
+
+  /**
+   * Walk the {@code #6.259} auxiliary-data map, enforcing the key domain at {@code protocolMajor}:
+   * keys are {@code 0..5} ({@code 0} metadata, {@code 1} native scripts, {@code 2..5} Plutus
+   * scripts), key {@code 5} needs protocol major {@code 12}, and from {@code 12} no key repeats.
+   * Only the metadata map (key {@code 0}) is size-bounded ({@link #walkMetadata}); the
+   * native/Plutus scripts carry legitimately larger byte strings and are skipped.
+   */
+  private static void requireValidAuxMap(CborReader r, int protocolMajor) {
+    Set<Long> seenKeys = protocolMajor >= 12 ? new HashSet<>() : null;
+    long n = r.readMapHeader();
+    boolean indef = n < 0;
+    for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+      long key;
+      int head = r.peekMajorType();
+      if (head == 0) {
+        key = r.readUInt();
+      } else if (head == 1) {
+        key = r.readInt();
+      } else {
+        throw new CborException("unknown auxiliary_data map key (major type " + head + ")");
+      }
+      if (key < 0 || key > 5) {
+        throw new CborException("unknown auxiliary_data map key " + key);
+      }
+      if (key == 5 && protocolMajor > 0 && protocolMajor < 12) {
+        throw new CborException(
+            "auxiliary_data key 5 (plutus_v4_scripts) is not supported before protocol major 12");
+      }
+      if (seenKeys != null && !seenKeys.add(key)) {
+        throw new CborException("duplicate auxiliary_data map key " + key);
+      }
+      if (key == 0) {
+        walkMetadata(r); // the metadata map — size-bounded
+      } else {
+        r.skipValue(); // native/Plutus scripts — not size-bounded
+      }
     }
   }
 
