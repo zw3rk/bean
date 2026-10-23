@@ -131,11 +131,18 @@ public final class PParamGroups {
    * Classify the groups touched by a raw {@code protocol_param_update} map. Unknown keys (outside
    * the deployed Conway set) contribute no group — a future parameter would require this table to
    * be extended.
+   *
+   * <p>The W42 keys {@code 49..56} (Dijkstra Peras and reference-input-cost parameters,
+   * cardano-ledger {@code 505fa722} {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/
+   * PParams.hs:229-299,1008-1121}) classify only while {@link LeiosPrototype#W42} is armed: keys
+   * {@code 49..54} are {@code NETWORK + SECURITY}, keys {@code 55..56} are {@code ECONOMIC +
+   * SECURITY}. Disarmed (or {@code W36}) they stay unknown, preserving the W41 behaviour.
    */
   public static Modified modifiedGroups(byte[] rawProtocolParamUpdate) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawProtocolParamUpdate));
     EnumSet<DRepGroup> groups = EnumSet.noneOf(DRepGroup.class);
     boolean security = false;
+    boolean w42 = LeiosPrototype.active().atLeast(LeiosPrototype.W42);
     long n = r.readMapHeader();
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
@@ -144,6 +151,9 @@ public final class PParamGroups {
       if (key >= 0 && key < DREP_GROUP.length && DREP_GROUP[(int) key] != null) {
         groups.add(DREP_GROUP[(int) key]);
         security |= SECURITY[(int) key];
+      } else if (w42 && key >= 49 && key <= 56) {
+        groups.add(key <= 54 ? DRepGroup.NETWORK : DRepGroup.ECONOMIC);
+        security = true;
       }
     }
     return new Modified(groups, security);
