@@ -53,7 +53,11 @@ public final class MempoolTxMonitor implements LocalTxMonitorHandler {
 
   @Override
   public Snapshot snapshot() {
-    List<Mempool.Tx> txs = mempool.snapshot();
+    // NET5-2: the transaction list and the byte total come from one lock acquisition
+    // (snapshotWithCapacity), so the snapshot pairs one mempool state instead of straddling an
+    // admission between two acquisitions.
+    Mempool.SnapshotWithCapacity captured = mempool.snapshotWithCapacity();
+    List<Mempool.Tx> txs = captured.txs();
     List<byte[]> genTxs = new ArrayList<>(txs.size());
     List<byte[]> genTxIds = new ArrayList<>(txs.size());
     for (Mempool.Tx tx : txs) {
@@ -88,11 +92,12 @@ public final class MempoolTxMonitor implements LocalTxMonitorHandler {
     }
     // WS87: GetMeasures' multi-dimensional measures, over the SAME held-tx snapshot above (not a
     // second mempool.snapshot() call, so both answers describe one consistent point in time).
+    // NET5-2: the transaction_bytes measure uses the byte total captured with that snapshot.
     List<LocalTxMonitorMessage.Measure> measures = new ArrayList<>(4);
-    for (Mempool.MeasureAggregate m : mempool.measures(txs)) {
+    for (Mempool.MeasureAggregate m : mempool.measures(txs, captured.usedBytes())) {
       measures.add(new LocalTxMonitorMessage.Measure(m.name(), m.size(), m.capacity()));
     }
     return new Snapshot(
-        slot, genTxs, genTxIds, mempool.capacityBytes(), mempool.byteSize(), measures);
+        slot, genTxs, genTxIds, mempool.capacityBytes(), captured.usedBytes(), measures);
   }
 }

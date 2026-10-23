@@ -61,6 +61,10 @@ public final class LocalTxMonitorServer {
     LocalTxMonitorHandler.Snapshot snapshot = null;
     Set<ByteBuffer> txIdIndex = null;
     int cursor = 0;
+    // NET5-2: the StIdle/StAcquired agency (ouroboros-network LocalTxMonitor/Type.hs): MsgDone is
+    // valid only in StIdle, MsgRelease and every query only in StAcquired. Tracked explicitly so
+    // MsgDone while acquired and MsgRelease while idle raise ProtocolException.
+    boolean acquired = false;
     while (true) {
       LocalTxMonitorMessage message = channel.receive(LocalTxMonitor::decodeClientAgency);
       switch (message) {
@@ -68,36 +72,40 @@ public final class LocalTxMonitorServer {
           snapshot = handler.snapshot(); // (re)acquire a fresh snapshot, reset the cursor
           txIdIndex = indexTxIds(snapshot);
           cursor = 0;
+          acquired = true;
           channel.send(LocalTxMonitor.acquired(snapshot.slotNo()));
         }
         case LocalTxMonitorMessage.NextTx ignored -> {
-          requireAcquired(snapshot);
+          requireAcquired(acquired);
           channel.send(
               cursor < snapshot.txs().size()
                   ? LocalTxMonitor.replyNextTx(snapshot.txs().get(cursor++))
                   : LocalTxMonitor.replyNextTxNone());
         }
         case LocalTxMonitorMessage.HasTx hasTx -> {
-          requireAcquired(snapshot);
+          requireAcquired(acquired);
           channel.send(
               LocalTxMonitor.replyHasTx(txIdIndex.contains(ByteBuffer.wrap(hasTx.txIdCbor()))));
         }
         case LocalTxMonitorMessage.GetSizes ignored -> {
-          requireAcquired(snapshot);
+          requireAcquired(acquired);
           channel.send(
               LocalTxMonitor.replyGetSizes(
                   snapshot.capacityBytes(), snapshot.sizeBytes(), snapshot.txs().size()));
         }
         case LocalTxMonitorMessage.GetMeasures ignored -> {
-          requireAcquired(snapshot);
+          requireAcquired(acquired);
           channel.send(LocalTxMonitor.replyGetMeasures(snapshot.txs().size(), snapshot.measures()));
         }
         case LocalTxMonitorMessage.Release ignored -> {
+          requireAcquired(acquired);
           snapshot = null; // back to idle
           txIdIndex = null;
           cursor = 0;
+          acquired = false;
         }
         case LocalTxMonitorMessage.Done ignored -> {
+          requireIdle(acquired);
           return;
         }
         default -> throw new ProtocolException("client must not send " + message);
@@ -105,9 +113,23 @@ public final class LocalTxMonitorServer {
     }
   }
 
-  private static void requireAcquired(LocalTxMonitorHandler.Snapshot snapshot) {
-    if (snapshot == null) {
+  /**
+   * NET5-2: queries and {@code MsgRelease} are StAcquired-only. Package-private so the state guard
+   * is unit-tested directly.
+   */
+  static void requireAcquired(boolean acquired) {
+    if (!acquired) {
       throw new ProtocolException("LocalTxMonitor: request before Acquire");
+    }
+  }
+
+  /**
+   * NET5-2: {@code MsgDone} is StIdle-only. Package-private so the state guard is unit-tested
+   * directly.
+   */
+  static void requireIdle(boolean acquired) {
+    if (acquired) {
+      throw new ProtocolException("LocalTxMonitor: Done while acquired; Release first");
     }
   }
 

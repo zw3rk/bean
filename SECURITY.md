@@ -1543,7 +1543,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **NET5-2. [medium] [security] `MempoolTxMonitor.snapshot()` captures transactions and byte size non-atomically and `LocalTxMonitorServer` omits `StIdle`/`StAcquired` state guards**
+- [x] **NET5-2. [medium] [security] `MempoolTxMonitor.snapshot()` captures transactions and byte size non-atomically and `LocalTxMonitorServer` omits `StIdle`/`StAcquired` state guards**
   - Status: Open — Confirmed
   - Shard: `node-localclient`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/localclient/MempoolTxMonitor.java:56-98`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java:6079-6110`, `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxmonitor/LocalTxMonitorServer.java:65-103`
@@ -1556,8 +1556,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Computing `usedBytes` directly from the atomically captured `snap.txs()` (or including `totalBytes` inside `Mempool.SnapshotWithCapacity` under the single `synchronized (this)` lock in `Mempool.snapshotWithCapacity()`) and tracking `boolean acquired` in `LocalTxMonitorServer.serve` so `MsgDone` requires `!acquired` and `MsgRelease`/queries require `acquired` (throwing `ProtocolException` otherwise) fixes both defects.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **NET5-3. [medium] [security] `Mux.noteDrained` and `Mux.ingressLoop` compute `bufferedIngressBytes()` outside `sharedLock`, allowing stale drain snapshots to overwrite `MuxIngressBudget`**
   - Status: Open — Confirmed
