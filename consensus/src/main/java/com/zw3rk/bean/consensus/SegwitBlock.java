@@ -107,13 +107,38 @@ public record SegwitBlock(int blockArm, byte[] header, List<byte[]> segments) {
       // The record arity is the era's, as upstream decodeListLikeT: an indefinite array reads
       // exactly the record's items and then REQUIRES the break (cardano-ledger a8202cd7f3
       // Binary/Decoding/Decoder.hs:690-699). Era arities (record items, header included): Shelley
-      // eras/shelley/impl/src/Cardano/Ledger/Shelley/Block.hs:42, Allegra Allegra/BlockBody.hs:58 and
-      // Mary Mary/BlockBody.hs:58 const 4; Alonzo Alonzo/Block.hs:42, Babbage Babbage/BlockBody.hs:52
-      // and Conway Conway/BlockBody.hs:52 const 5; Dijkstra (Leios pin d93c6546) Dijkstra/Block.hs:39
+      // eras/shelley/impl/src/Cardano/Ledger/Shelley/Block.hs:42, Allegra Allegra/BlockBody.hs:58
+      // and
+      // Mary Mary/BlockBody.hs:58 const 4; Alonzo Alonzo/Block.hs:42, Babbage
+      // Babbage/BlockBody.hs:52
+      // and Conway Conway/BlockBody.hs:52 const 5; Dijkstra (Leios pin d93c6546)
+      // Dijkstra/Block.hs:39
       // const 2.
       boolean indefinite = elements < 0;
-      if (!indefinite && elements < 1) {
-        throw new IllegalArgumentException("eraBlock must start with a header");
+      if (!indefinite) {
+        // A definite-length era block states its record arity up front, so it must be the
+        // era's: Byron (arms 0-1) has no such record, and neither does any unknown arm.
+        if (blockArm < 2 || blockArm > 8) {
+          throw new IllegalArgumentException("no block record arity for block arm " + blockArm);
+        }
+        long segmentCount = elements - 1;
+        boolean valid =
+            switch (blockArm) {
+              case 2, 3, 4 -> segmentCount == 3; // Shelley, Allegra, Mary: const 4
+              case 5, 6 -> segmentCount == 4; // Alonzo, Babbage: const 5
+              // Conway: const 5, or 7 with Leios/Peras certificate slots
+              case 7 -> segmentCount == 4 || segmentCount == 6;
+              // Dijkstra (arm 8): const 2 non-segregated, or 5/7 segregated ranking
+              default -> segmentCount == 1 || segmentCount == 4 || segmentCount == 6;
+            };
+        if (!valid) {
+          throw new IllegalArgumentException(
+              "era block arm "
+                  + blockArm
+                  + " with "
+                  + segmentCount
+                  + " segments has no record arity");
+        }
       }
       byte[] header = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
       List<byte[]> segments = new ArrayList<>();
@@ -133,6 +158,9 @@ public record SegwitBlock(int blockArm, byte[] header, List<byte[]> segments) {
       }
       if (indefinite && !r.tryReadBreak()) {
         throw new IllegalArgumentException("excess terms in indefinite-length era block");
+      }
+      if (r.hasRemaining()) {
+        throw new IllegalArgumentException("trailing bytes after era block");
       }
       return new SegwitBlock(blockArm, header, segments);
     } catch (IllegalArgumentException e) {

@@ -65,32 +65,68 @@ public final class ChainSyncResponder {
   // soon we notice a peer disconnect between blocks — it does NOT add latency to the announce path.
   private static final Duration LIVENESS_RECHECK = Duration.ofSeconds(1);
 
+  /**
+   * Idle timeout while the peer holds agency (upstream {@code defaultChainSyncIdleTimeout = 3373},
+   * {@code stateToLimit SingIdle}): a peer that owes us a request must speak within this window or
+   * {@link #run} exits, letting the connection supervisor tear the unresponsive peer down.
+   * Overridable via {@code -Dcardano.bean.chainsync.serverIdleTimeoutMillis}; {@code <= 0} means
+   * untimed.
+   */
+  public static final long DEFAULT_IDLE_TIMEOUT_MILLIS = 3_373_000L;
+
+  /**
+   * The effective idle timeout: the system property above, or {@link #DEFAULT_IDLE_TIMEOUT_MILLIS}.
+   */
+  static long defaultIdleTimeoutMillis() {
+    Long override = Long.getLong("cardano.bean.chainsync.serverIdleTimeoutMillis");
+    return override == null ? DEFAULT_IDLE_TIMEOUT_MILLIS : override;
+  }
+
+  private static long millisToNanos(long millis) {
+    return millis * 1_000_000L;
+  }
+
   private final MuxChannel channel;
   private final ChainReader reader;
   private final RollForwardPayload payload;
   private final boolean answerInitialTipProbe;
   private final String peer; // the connection label, for attributing a violation
   private final ProtocolViolationLog violations;
+  private final long idleTimeoutMillis;
   private Point cursor = Point.ORIGIN;
   private boolean rollbackPending;
   private boolean firstRequest = true;
 
   public ChainSyncResponder(MuxChannel channel, ChainReader reader, RollForwardPayload payload) {
-    this(channel, reader, payload, false, "?", ProtocolViolationLog.shared());
+    this(
+        channel,
+        reader,
+        payload,
+        false,
+        "?",
+        ProtocolViolationLog.shared(),
+        defaultIdleTimeoutMillis());
   }
 
   /**
-   * As above, optionally answering an initial, intersection-free tip probe on a non-archival
-   * reader with a rollback to the current tip. This is only for LocalChainSync: cardano-api's
-   * {@code getLocalChainTip} sends {@code MsgRequestNext} immediately, while an untrusted N2N peer
-   * must still intersect explicitly before a non-genesis anchor can be trusted.
+   * As above, optionally answering an initial, intersection-free tip probe on a non-archival reader
+   * with a rollback to the current tip. This is only for LocalChainSync: cardano-api's {@code
+   * getLocalChainTip} sends {@code MsgRequestNext} immediately, while an untrusted N2N peer must
+   * still intersect explicitly before a non-genesis anchor can be trusted.
    */
   public ChainSyncResponder(
       MuxChannel channel,
       ChainReader reader,
       RollForwardPayload payload,
       boolean answerInitialTipProbe) {
-    this(channel, reader, payload, answerInitialTipProbe, "?", ProtocolViolationLog.shared());
+    this(
+        channel,
+        reader,
+        payload,
+        answerInitialTipProbe,
+        "?",
+        ProtocolViolationLog.shared(),
+        answerInitialTipProbe ? 0L : defaultIdleTimeoutMillis());
   }
 
   /**
@@ -104,7 +140,30 @@ public final class ChainSyncResponder {
       RollForwardPayload payload,
       String peer,
       ProtocolViolationLog violations) {
-    this(channel, reader, payload, false, peer, violations);
+    this(channel, reader, payload, false, peer, violations, defaultIdleTimeoutMillis());
+  }
+
+  /**
+   * As above, with an explicit agency idle timeout in milliseconds ({@code <= 0} means untimed:
+   * block without a deadline).
+   */
+  public ChainSyncResponder(
+      MuxChannel channel, ChainReader reader, RollForwardPayload payload, long idleTimeoutMillis) {
+    this(channel, reader, payload, false, "?", ProtocolViolationLog.shared(), idleTimeoutMillis);
+  }
+
+  /**
+   * As above, attributing any peer protocol violation to {@code peer} and routing it through {@code
+   * violations}, with an explicit agency idle timeout in milliseconds ({@code <= 0} means untimed).
+   */
+  public ChainSyncResponder(
+      MuxChannel channel,
+      ChainReader reader,
+      RollForwardPayload payload,
+      String peer,
+      ProtocolViolationLog violations,
+      long idleTimeoutMillis) {
+    this(channel, reader, payload, false, peer, violations, idleTimeoutMillis);
   }
 
   private ChainSyncResponder(
@@ -113,20 +172,25 @@ public final class ChainSyncResponder {
       RollForwardPayload payload,
       boolean answerInitialTipProbe,
       String peer,
-      ProtocolViolationLog violations) {
+      ProtocolViolationLog violations,
+      long idleTimeoutMillis) {
     this.channel = channel;
     this.reader = reader;
     this.payload = payload;
     this.answerInitialTipProbe = answerInitialTipProbe;
     this.peer = peer;
     this.violations = violations;
+    this.idleTimeoutMillis = idleTimeoutMillis;
   }
 
   /** Serve requests until the peer is done or the channel closes. */
   public void run() {
     try {
       while (true) {
-        ChainSyncRequest request = channel.receive(ChainSync::decodeRequest);
+        ChainSyncRequest request =
+            idleTimeoutMillis > 0
+                ? channel.receive(ChainSync::decodeRequest, millisToNanos(idleTimeoutMillis))
+                : channel.receive(ChainSync::decodeRequest);
         switch (request) {
           case ChainSyncRequest.ClientDone ignored -> {
             return;

@@ -29,9 +29,30 @@ import com.zw3rk.bean.network.protocols.Responders;
  */
 public final class KeepAliveServer {
 
+  /**
+   * Client-agency idle timeout (upstream {@code timeLimitsKeepAlive SingClient = Just 97}): a peer
+   * that holds agency (owes us a probe) must speak within this window or {@link #run} exits,
+   * letting the connection supervisor tear the unresponsive peer down. Overridable via {@code
+   * -Dcardano.bean.keepalive.serverIdleTimeoutMillis}; {@code <= 0} means untimed.
+   */
+  public static final long DEFAULT_IDLE_TIMEOUT_MILLIS = 97_000L;
+
+  /**
+   * The effective idle timeout: the system property above, or {@link #DEFAULT_IDLE_TIMEOUT_MILLIS}.
+   */
+  static long defaultIdleTimeoutMillis() {
+    Long override = Long.getLong("cardano.bean.keepalive.serverIdleTimeoutMillis");
+    return override == null ? DEFAULT_IDLE_TIMEOUT_MILLIS : override;
+  }
+
+  private static long millisToNanos(long millis) {
+    return millis * 1_000_000L;
+  }
+
   private final MuxChannel channel;
   private final String peer; // the connection label, for attributing a violation
   private final ProtocolViolationLog violations;
+  private final long idleTimeoutMillis;
 
   public KeepAliveServer(MuxChannel channel) {
     this(channel, "?", ProtocolViolationLog.shared());
@@ -43,16 +64,29 @@ public final class KeepAliveServer {
    * its identity and counted).
    */
   public KeepAliveServer(MuxChannel channel, String peer, ProtocolViolationLog violations) {
+    this(channel, peer, violations, defaultIdleTimeoutMillis());
+  }
+
+  /**
+   * As above, with an explicit client-agency idle timeout in milliseconds ({@code <= 0} means
+   * untimed: block without a deadline).
+   */
+  public KeepAliveServer(
+      MuxChannel channel, String peer, ProtocolViolationLog violations, long idleTimeoutMillis) {
     this.channel = channel;
     this.peer = peer;
     this.violations = violations;
+    this.idleTimeoutMillis = idleTimeoutMillis;
   }
 
   /** Answer probes until the peer is done or the channel closes. */
   public void run() {
     try {
       while (true) {
-        KeepAlive.Request request = channel.receive(KeepAlive::decodeRequest);
+        KeepAlive.Request request =
+            idleTimeoutMillis > 0
+                ? channel.receive(KeepAlive::decodeRequest, millisToNanos(idleTimeoutMillis))
+                : channel.receive(KeepAlive::decodeRequest);
         switch (request) {
           case KeepAlive.Request.Probe probe -> channel.send(KeepAlive.response(probe.cookie()));
           case KeepAlive.Request.Done ignored -> {
