@@ -17,7 +17,8 @@
 package com.zw3rk.bean.network.protocols.localstatequery;
 
 /**
- * The Node-to-Client LocalStateQuery messages (mini-protocol 7), per {@code local-state-query.cddl}:
+ * The Node-to-Client LocalStateQuery messages (mini-protocol 7), per {@code
+ * local-state-query.cddl}:
  *
  * <pre>
  *   msgAcquire   = [0, point] / [8]   ; client: acquire a state at a point, or [8] the volatile tip
@@ -38,10 +39,28 @@ package com.zw3rk.bean.network.protocols.localstatequery;
  */
 public sealed interface LocalStateQueryMessage {
 
-  /** {@code [0, point]} (acquire a specific point) or {@code [8]} when {@code pointCbor} is null. */
-  record Acquire(byte[] pointCbor) implements LocalStateQueryMessage {
+  /**
+   * {@code [0, point]} (acquire a specific point), {@code [8]}, or {@code [10]} (immutable tip).
+   */
+  record Acquire(byte[] pointCbor, boolean immutableTip) implements LocalStateQueryMessage {
     public Acquire {
       if (pointCbor != null) pointCbor = pointCbor.clone();
+      if (pointCbor != null && immutableTip) {
+        throw new IllegalArgumentException(
+            "acquire cannot name both a point and the immutable tip");
+      }
+    }
+
+    /**
+     * {@code [0, point]} (acquire a specific point) or {@code [8]} when {@code pointCbor} is null.
+     */
+    public Acquire(byte[] pointCbor) {
+      this(pointCbor, false);
+    }
+
+    /** {@code [10]} — acquire the immutable tip. */
+    public static Acquire ofImmutableTip() {
+      return new Acquire(null, true);
     }
   }
 
@@ -68,10 +87,24 @@ public sealed interface LocalStateQueryMessage {
   /** {@code [5]} — release the acquired state (back to idle, still connected). */
   record Release() implements LocalStateQueryMessage {}
 
-  /** {@code [6, point]} (re-acquire a specific point) or {@code [9]} when {@code pointCbor} is null. */
-  record ReAcquire(byte[] pointCbor) implements LocalStateQueryMessage {
+  /** {@code [6, point]}, {@code [9]}, or {@code [11]} (re-acquire the immutable tip). */
+  record ReAcquire(byte[] pointCbor, boolean immutableTip) implements LocalStateQueryMessage {
     public ReAcquire {
       if (pointCbor != null) pointCbor = pointCbor.clone();
+      if (pointCbor != null && immutableTip) {
+        throw new IllegalArgumentException(
+            "re-acquire cannot name both a point and the immutable tip");
+      }
+    }
+
+    /** {@code [6, point]} (re-acquire a specific point) or {@code [9]} when null. */
+    public ReAcquire(byte[] pointCbor) {
+      this(pointCbor, false);
+    }
+
+    /** {@code [11]} — re-acquire the immutable tip. */
+    public static ReAcquire ofImmutableTip() {
+      return new ReAcquire(null, true);
     }
   }
 

@@ -68,6 +68,15 @@ public interface LocalStateQueryHandler {
   }
 
   /**
+   * Decide whether the immutable tip (N2C v16+, {@code MsgAcquireImmutableTip}/{@code
+   * MsgReAcquireImmutableTip}) can be acquired. The default accepts it (a handler with no notion of
+   * a served point, such as a test double).
+   */
+  default AcquireOutcome acquireImmutableTip() {
+    return AcquireOutcome.ACQUIRED;
+  }
+
+  /**
    * Capture the session-pinned view for an {@code Acquire}/{@code ReAcquire} the server just
    * accepted (NET3-2): the server answers every {@code MsgQuery} of that session from the returned
    * handler — refreshed on the next {@code ReAcquire}, dropped on {@code Release}/{@code Done} — so

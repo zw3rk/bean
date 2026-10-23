@@ -83,11 +83,13 @@ public final class LocalStateQueryServer {
    *
    * @return the session-pinned handler for an accepted acquisition, else {@code null}
    */
-  private LocalStateQueryHandler acquire(byte[] pointCbor) {
+  private LocalStateQueryHandler acquire(byte[] pointCbor, boolean immutableTip) {
     LocalStateQueryHandler.AcquireOutcome outcome =
-        pointCbor == null
-            ? LocalStateQueryHandler.AcquireOutcome.ACQUIRED
-            : handler.acquire(pointCbor);
+        immutableTip
+            ? handler.acquireImmutableTip()
+            : (pointCbor == null
+                ? LocalStateQueryHandler.AcquireOutcome.ACQUIRED
+                : handler.acquire(pointCbor));
     if (outcome == LocalStateQueryHandler.AcquireOutcome.ACQUIRED) {
       channel.send(LocalStateQuery.acquired());
       // NET3-2: bind the point-pinned view for this session (also for a volatile-tip acquire):
@@ -125,8 +127,10 @@ public final class LocalStateQueryServer {
         switch (message) {
           // NET3-2: (Re)Acquire (re)binds the session snapshot; a failed ReAcquire releases the
           // earlier acquisition (acquire returns null), per the state machine.
-          case LocalStateQueryMessage.Acquire a -> pinned = acquire(a.pointCbor());
-          case LocalStateQueryMessage.ReAcquire a -> pinned = acquire(a.pointCbor());
+          case LocalStateQueryMessage.Acquire a ->
+              pinned = acquire(a.pointCbor(), a.immutableTip());
+          case LocalStateQueryMessage.ReAcquire a ->
+              pinned = acquire(a.pointCbor(), a.immutableTip());
           case LocalStateQueryMessage.Query q -> {
             if (pinned == null) {
               throw new ProtocolException("LocalStateQuery: Query before Acquire");

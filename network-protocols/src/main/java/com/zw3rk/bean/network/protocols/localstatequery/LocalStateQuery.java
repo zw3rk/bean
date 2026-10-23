@@ -71,6 +71,16 @@ public final class LocalStateQuery {
     return new CborWriter().writeArrayHeader(1).writeUInt(9).toByteArray();
   }
 
+  /** {@code [10]} — acquire the immutable tip (N2C v16+, LocalStateQuery_V2). */
+  public static byte[] acquireImmutableTip() {
+    return new CborWriter().writeArrayHeader(1).writeUInt(10).toByteArray();
+  }
+
+  /** {@code [11]} — re-acquire the immutable tip (N2C v16+, LocalStateQuery_V2). */
+  public static byte[] reAcquireImmutableTip() {
+    return new CborWriter().writeArrayHeader(1).writeUInt(11).toByteArray();
+  }
+
   /** {@code [7]} — done. */
   public static byte[] done() {
     return new CborWriter().writeArrayHeader(1).writeUInt(7).toByteArray();
@@ -86,7 +96,8 @@ public final class LocalStateQuery {
         yield new LocalStateQueryMessage.Acquire(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
       }
       case 8 -> {
-        if (arity != 1) throw new ProtocolException("Acquire volatile tip expected arity 1, got " + arity);
+        if (arity != 1)
+          throw new ProtocolException("Acquire volatile tip expected arity 1, got " + arity);
         yield new LocalStateQueryMessage.Acquire(null); // [8] = acquire volatile tip
       }
       case 1 -> {
@@ -114,8 +125,19 @@ public final class LocalStateQuery {
         yield new LocalStateQueryMessage.ReAcquire(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
       }
       case 9 -> {
-        if (arity != 1) throw new ProtocolException("ReAcquire volatile tip expected arity 1, got " + arity);
+        if (arity != 1)
+          throw new ProtocolException("ReAcquire volatile tip expected arity 1, got " + arity);
         yield new LocalStateQueryMessage.ReAcquire(null); // [9] = re-acquire volatile tip
+      }
+      case 10 -> {
+        if (arity != 1)
+          throw new ProtocolException("Acquire immutable tip expected arity 1, got " + arity);
+        yield LocalStateQueryMessage.Acquire.ofImmutableTip(); // [10] = acquire immutable tip
+      }
+      case 11 -> {
+        if (arity != 1)
+          throw new ProtocolException("ReAcquire immutable tip expected arity 1, got " + arity);
+        yield LocalStateQueryMessage.ReAcquire.ofImmutableTip(); // [11] = re-acquire immutable tip
       }
       case 7 -> {
         if (arity != 1) throw new ProtocolException("Done expected arity 1, got " + arity);
