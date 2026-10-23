@@ -111,8 +111,12 @@ public final class SinglePeerValidationWindow {
       return Prepared.invalid();
     }
     List<BlockHeader> candidateHeaders = branch.stream().map(CandidateBlock::header).toList();
-    Optional<HeaderMonitor.Candidate> headerCandidate =
-        headers.validateCandidate(anchor, candidateHeaders);
+    Optional<HeaderMonitor.Candidate> headerCandidate;
+    try {
+      headerCandidate = headers.validateCandidate(anchor, candidateHeaders);
+    } catch (HeaderValidationException rejected) {
+      return Prepared.invalid();
+    }
     if (headerCandidate.isEmpty()) {
       return Prepared.invalid();
     }

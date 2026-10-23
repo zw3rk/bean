@@ -911,6 +911,10 @@ public final class HeaderMonitor {
     // Processed, whose fixture header also fails crypto.
     PraosNonces preTickNonces = nonces;
     long preTickEpoch = currentEpoch;
+    // CON19-2: alongside the nonce/epoch snapshots, capture the pre-check protocol-major and the
+    // issuer's pre-check opcert counter — both mutate below (CONS-10 observe, CONS-5 advance) ahead
+    // of every post-tick enforce refusal, so a refused header must restore them too.
+    long preCheckMaxProtocolMajor = maxProtocolMajor;
 
     // Advance the maintained nonce to this header's epoch, if newer (normally one boundary):
     // the new epoch nonce is the previous epoch's frozen candidate ⭒ its last-block nonce.
@@ -935,6 +939,9 @@ public final class HeaderMonitor {
     byte[] epochNonce = nonces.epoch().value();
     String issuerHex =
         HexFormat.of().formatHex(header.issuerVkeyHash()); // poolId = hash(cold vkey)
+    // CON19-2: the issuer's pre-check opcert counter (null when the issuer is newly seen) — the
+    // CONS-5 advance below runs ahead of every post-tick enforce refusal.
+    Long preCheckOcertCounter = ocertCounters.get(issuerHex);
 
     // CONS-10: flag when the followed chain's protocol major version increases — an (intra-era)
     // hard fork whose new rules bean's frozen validation may predate. Logged once per new major.
@@ -1014,8 +1021,12 @@ public final class HeaderMonitor {
                 Long.toUnsignedString(m + 1)));
         if (enforce) {
           // BEAN-AR-20260818-09: this header is refused and never folded — unwind the epoch tick.
-          nonces = preTickNonces;
-          currentEpoch = preTickEpoch;
+          unwindEnforceRefusal(
+              preTickNonces,
+              preTickEpoch,
+              preCheckMaxProtocolMajor,
+              issuerHex,
+              preCheckOcertCounter);
           throw new HeaderValidationException(
               slot,
               raw,
@@ -1103,8 +1114,8 @@ public final class HeaderMonitor {
         // The epoch tick above already ran — unwind it, as for every refused header
         // (BEAN-AR-20260818-09), so the wiring failure cannot also leave η ahead of the chain.
         long headerEpoch = currentEpoch;
-        nonces = preTickNonces;
-        currentEpoch = preTickEpoch;
+        unwindEnforceRefusal(
+            preTickNonces, preTickEpoch, preCheckMaxProtocolMajor, issuerHex, preCheckOcertCounter);
         String message =
             "[hdrmon] enforce posture requires the live per-epoch stake distribution"
                 + " (HeaderMonitor.setLiveDistribution) to check the leadership-σ threshold past"
@@ -1182,8 +1193,8 @@ public final class HeaderMonitor {
         // before leaving, so a rejected header cannot leave η permanently ahead of the chain. The
         // message keeps the epoch the verdict was COMPUTED at, which is the one worth reporting.
         long verdictEpoch = currentEpoch;
-        nonces = preTickNonces;
-        currentEpoch = preTickEpoch;
+        unwindEnforceRefusal(
+            preTickNonces, preTickEpoch, preCheckMaxProtocolMajor, issuerHex, preCheckOcertCounter);
         throw new HeaderValidationException(
             slot,
             raw,
@@ -1217,6 +1228,31 @@ public final class HeaderMonitor {
     // speculative branch receives. In particular, a valid crypto proof cannot mask a skipped or
     // replayed opcert counter while SinglePeerValidationWindow is deciding whether to adopt.
     return ok && opcertValid && !leios.refused();
+  }
+
+  /**
+   * CON19-2: restore the pre-check validation state when a header is refused in enforce mode. The
+   * refused header is never folded, so besides the epoch tick (BEAN-AR-20260818-09) the CONS-10
+   * protocol-major observation and the CONS-5 opcert-counter advance — both of which run ahead of
+   * the post-tick enforce refusals — must also be undone: otherwise a refused header permanently
+   * advances the issuer's counter (a later honest header at the old counter reads as a replay) and
+   * the chain's seen major. A newly-seen issuer leaves no entry behind (remove when previously
+   * null).
+   */
+  private void unwindEnforceRefusal(
+      PraosNonces preTickNonces,
+      long preTickEpoch,
+      long preCheckMaxProtocolMajor,
+      String issuerHex,
+      Long preCheckOcertCounter) {
+    nonces = preTickNonces;
+    currentEpoch = preTickEpoch;
+    maxProtocolMajor = preCheckMaxProtocolMajor;
+    if (preCheckOcertCounter == null) {
+      ocertCounters.remove(issuerHex);
+    } else {
+      ocertCounters.put(issuerHex, preCheckOcertCounter);
+    }
   }
 
   /**
