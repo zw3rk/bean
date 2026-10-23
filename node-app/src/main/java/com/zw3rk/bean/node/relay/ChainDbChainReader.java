@@ -21,6 +21,7 @@ import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import com.zw3rk.bean.storage.ImmutableDb.StoredHeader;
 import java.time.Duration;
@@ -224,6 +225,20 @@ public final class ChainDbChainReader implements ChainReader {
     // of
     // the ChainDB serve).
     announceBuffer.ifPresent(b -> b.retractIfAbsent(hash -> !chainDb.contains(hash)));
+    // STO14-1: this cursor may name a volatile block a fork switch evicted — and the switch's new
+    // branch may since have settled past the fork point, so the settled tip below names a block
+    // this follower never followed. The recorded anchor is the intersection the follower must roll
+    // back to instead. Cursors for hashes never held (unknown peers) keep the settled-tip
+    // fallback below.
+    Optional<Optional<ChainExtension.Parent>> recorded = chainDb.rollbackAnchorFor(cursor.hash());
+    if (recorded.isPresent()) {
+      Optional<ChainExtension.Parent> anchor = recorded.get();
+      if (anchor.isEmpty()) {
+        return Optional.of(Point.ORIGIN);
+      }
+      ChainExtension.Parent p = anchor.get();
+      return Optional.of(Point.at(p.slotNo(), p.hash()));
+    }
     return chainDb
         .immutable()
         .tipParent()

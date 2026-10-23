@@ -17,9 +17,12 @@
 package com.zw3rk.bean.storage;
 
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
@@ -171,6 +174,26 @@ public final class ChainDb implements AutoCloseable {
   // removes is the three-structures-by-hand invariant, and the tip read's dependence on the
   // monitor for a whole-chain (never mid-reorg) answer.
   private final VolatileFragment fragment = new VolatileFragment();
+
+  /**
+   * STO14-1: rollback anchors for volatile blocks a {@link #rollbackTo} / {@link #switchToFork}
+   * evicted from the fragment. When a follower sat on an evicted block {@code H} at eviction time,
+   * the mapped anchor is the chain point the follower must roll back to (the rollback target, or
+   * empty when the rollback went back to the origin) — instead of the settled tip, which may sit on
+   * a branch the follower never followed once the new branch settles past the fork point. A
+   * re-appended block is back on chain, so re-appends drop their entry. Bounded (eldest evicted
+   * first); guarded by {@code this} like every other fragment-side mutation.
+   */
+  private static final int MAX_EVICTED_ROLLBACK_ANCHORS = 4096;
+
+  private final Map<ByteBuffer, Optional<ChainExtension.Parent>> evictedRollbackAnchors =
+      new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(
+            Map.Entry<ByteBuffer, Optional<ChainExtension.Parent>> eldest) {
+          return size() > MAX_EVICTED_ROLLBACK_ANCHORS;
+        }
+      };
 
   // How a settled block reaches the immutable store. Production: immutable::append. Guarded only by
   // being final; invoked off the instance monitor by the settler thread.
@@ -615,6 +638,8 @@ public final class ChainDb implements AutoCloseable {
         new StoredBlock(
             block.blockNo(), block.slotNo(), block.hash(), block.header(), block.body());
     fragment.append(stored);
+    // STO14-1: a re-appended block is back on chain — its eviction anchor no longer applies.
+    forgetEvictedRollbackAnchor(stored.hash());
     // SECURITY CON-22: forward progress raises the rollback-depth high-water mark.
     if (block.blockNo() > maxTipBlockNo) {
       maxTipBlockNo = block.blockNo();
@@ -1202,8 +1227,12 @@ public final class ChainDb implements AutoCloseable {
       if (!allowDeepRollback && rollbackDepthExceedsK(inFragment.blockNo())) {
         return false; // a beyond-k (logically immutable) fragment block during a settle backlog
       }
+      List<StoredBlock> evicted = fragment.suffixAfter(hash);
+      Optional<ChainExtension.Parent> anchor = Optional.of(parentOf(inFragment));
       boolean changed = fragment.truncateAfter(hash);
       if (changed) {
+        // STO14-1: remember where the evicted suffix intersects the chain before announcing.
+        recordEvictedRollbackAnchors(evicted, anchor);
         signalTipRolledBack(); // FOLLOW-13: a pure rollback moved the tip — wake awaitTipChange
       }
       return true;
@@ -1220,13 +1249,72 @@ public final class ChainDb implements AutoCloseable {
       if (!fenceHeld && settleInFlight) {
         return null; // the clear could drop the settling front — defer to the fenced path
       }
+      List<StoredBlock> evicted = fragment.toList();
+      Optional<ChainExtension.Parent> anchor =
+          settledTip.map(t -> new ChainExtension.Parent(t.blockNo(), t.slotNo(), t.hash()));
       boolean changed = fragment.clear();
       if (changed) {
+        // STO14-1: the whole volatile fragment was evicted — anchor every block at the settled tip.
+        recordEvictedRollbackAnchors(evicted, anchor);
         signalTipRolledBack(); // FOLLOW-13: cleared the volatile fragment back to the settled tip
       }
       return true;
     }
     return false;
+  }
+
+  /**
+   * STO14-1: record where {@code evicted} blocks (just removed from the fragment by a rollback or
+   * fork switch) intersect the chain, so a follower parked on one of them rolls back to the fork
+   * point instead of the settled tip. {@code anchor} is the rollback target (empty when the
+   * rollback went back to the origin). A deeper rollback also lowers every previously recorded
+   * anchor still above it — a follower evicted earlier intersects no deeper than the new target.
+   * Re-appends drop their entry via {@link #forgetEvictedRollbackAnchor}. Caller holds {@code
+   * this}.
+   */
+  private void recordEvictedRollbackAnchors(
+      List<StoredBlock> evicted, Optional<ChainExtension.Parent> anchor) {
+    Optional<ChainExtension.Parent> stored =
+        anchor.map(p -> new ChainExtension.Parent(p.blockNo(), p.slotNo(), p.hash()));
+    for (Map.Entry<ByteBuffer, Optional<ChainExtension.Parent>> e :
+        evictedRollbackAnchors.entrySet()) {
+      Optional<ChainExtension.Parent> existing = e.getValue();
+      if (existing.isPresent()
+          && (anchor.isEmpty() || existing.get().blockNo() > anchor.get().blockNo())) {
+        e.setValue(stored);
+      }
+    }
+    for (StoredBlock b : evicted) {
+      evictedRollbackAnchors.put(ByteBuffer.wrap(b.hash()), stored);
+    }
+  }
+
+  /**
+   * STO14-1: a re-appended block is back on chain — its eviction anchor, if any, no longer applies.
+   * Caller holds {@code this}.
+   */
+  private void forgetEvictedRollbackAnchor(byte[] hash) {
+    evictedRollbackAnchors.remove(ByteBuffer.wrap(hash));
+  }
+
+  /**
+   * STO14-1: the rollback anchor recorded for the evicted volatile block {@code evictedHash}, if
+   * any: the outer empty means "no anchor recorded" (never evicted, or re-appended since), the
+   * inner empty means "roll back to the origin". The returned parent's hash array is a private
+   * copy.
+   */
+  public synchronized Optional<Optional<ChainExtension.Parent>> rollbackAnchorFor(
+      byte[] evictedHash) {
+    if (evictedHash == null) {
+      return Optional.empty();
+    }
+    Optional<ChainExtension.Parent> anchor =
+        evictedRollbackAnchors.get(ByteBuffer.wrap(evictedHash));
+    if (anchor == null) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        anchor.map(p -> new ChainExtension.Parent(p.blockNo(), p.slotNo(), p.hash())));
   }
 
   /**
@@ -1505,10 +1593,17 @@ public final class ChainDb implements AutoCloseable {
       // The ancestor is not a stored block (a bootstrap switch into an empty store) — clear the
       // volatile fragment back to empty so a failed bootstrap leaves no partial chain.
       // (A `null` deferred clear means no mutation happened, so there is nothing to restore.)
-      fragment.clear();
+      List<StoredBlock> evicted = fragment.toList();
+      boolean changed = fragment.clear();
+      if (changed) {
+        // STO14-1: the partial bootstrap chain is evicted back to the origin.
+        recordEvictedRollbackAnchors(evicted, Optional.empty());
+      }
     }
     for (StoredBlock sb : suffix) {
       fragment.append(sb);
+      // STO14-1: a restored block is back on chain — its eviction anchor no longer applies.
+      forgetEvictedRollbackAnchor(sb.hash());
     }
     if (!suffix.isEmpty()) {
       // HIGH-09: the direct re-append above (not addBlockLocked) does not signal. Without this, a
@@ -1666,10 +1761,35 @@ public final class ChainDb implements AutoCloseable {
       Optional<StoredBlock> settledFirst = immutable.next(null);
       return settledFirst.isPresent() ? settledFirst : Optional.ofNullable(front);
     }
-    // Resolve afterHash's block number from the index alone — never materialise its body just to
-    // learn its number (PERF-6). Only the successor (which we actually return) is read from disk.
-    java.util.OptionalLong fromNo = blockNumberOf(afterHash);
-    return fromNo.isEmpty() ? Optional.empty() : atNumber(fromNo.getAsLong() + 1);
+    // STO14-2: resolve the volatile successor under a single acquisition. Resolving afterHash's
+    // number and then reading the successor in two separate acquisitions lets a concurrent
+    // switchToFork pair afterHash on the old branch with the new branch's block at fromNo + 1.
+    // A settled afterHash (not in the fragment) keeps the old two-step path: settled blocks are
+    // never displaced by a switch, so their successor is well-defined. Number resolution stays
+    // index-only — never materialise a body just to learn a number (PERF-6).
+    java.util.Objects.requireNonNull(afterHash, "afterHash");
+    long nextImmutableNo;
+    synchronized (this) {
+      StoredBlock v = fragment.byHash(afterHash);
+      if (v != null) {
+        long nextNo = v.blockNo() + 1;
+        long immutableTip = immutable.tipNumber().orElse(Long.MIN_VALUE);
+        if (nextNo > immutableTip) {
+          return Optional.ofNullable(fragment.byNumber(nextNo));
+        }
+        nextImmutableNo = nextNo;
+      } else {
+        nextImmutableNo = Long.MIN_VALUE;
+      }
+    }
+    if (nextImmutableNo != Long.MIN_VALUE) {
+      return atNumber(nextImmutableNo);
+    }
+    java.util.OptionalLong fromNo = immutable.blockNo(afterHash);
+    if (fromNo.isEmpty()) {
+      return Optional.empty();
+    }
+    return atNumber(fromNo.getAsLong() + 1);
   }
 
   /**
@@ -1693,8 +1813,29 @@ public final class ChainDb implements AutoCloseable {
           ? settledFirst
           : Optional.ofNullable(front).map(ChainDb::headerOf);
     }
-    java.util.OptionalLong fromNo = blockNumberOf(afterHash);
-    return fromNo.isEmpty() ? Optional.empty() : atNumberHeader(fromNo.getAsLong() + 1);
+    java.util.Objects.requireNonNull(afterHash, "afterHash");
+    long nextImmutableNo;
+    synchronized (this) {
+      StoredBlock v = fragment.byHash(afterHash);
+      if (v != null) {
+        long nextNo = v.blockNo() + 1;
+        long immutableTip = immutable.tipNumber().orElse(Long.MIN_VALUE);
+        if (nextNo > immutableTip) {
+          return Optional.ofNullable(fragment.byNumber(nextNo)).map(ChainDb::headerOf);
+        }
+        nextImmutableNo = nextNo;
+      } else {
+        nextImmutableNo = Long.MIN_VALUE;
+      }
+    }
+    if (nextImmutableNo != Long.MIN_VALUE) {
+      return atNumberHeader(nextImmutableNo);
+    }
+    java.util.OptionalLong fromNo = immutable.blockNo(afterHash);
+    if (fromNo.isEmpty()) {
+      return Optional.empty();
+    }
+    return atNumberHeader(fromNo.getAsLong() + 1);
   }
 
   /** Install (or clear, with {@code null}) the {@link #firstBlockOverlapHookForTest} seam. */

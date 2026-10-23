@@ -79,10 +79,7 @@ public record EndorserBlock(List<TxRef> references) {
   public EndorserBlock {
     if (references.size() > MAX_REFERENCES) {
       throw new IllegalArgumentException(
-          "EB transaction reference limit exceeded: "
-              + references.size()
-              + " > "
-              + MAX_REFERENCES);
+          "EB transaction reference limit exceeded: " + references.size() + " > " + MAX_REFERENCES);
     }
     references = List.copyOf(references);
   }
@@ -149,5 +146,30 @@ public record EndorserBlock(List<TxRef> references) {
       refs.add(new TxRef(hash, size));
     }
     return new EndorserBlock(refs);
+  }
+
+  /**
+   * NET14-1: decode rejecting an empty {@code transaction_references} map. Upstream {@code
+   * decodeLeiosEb} rejects {@code n < 1}; an EndorserBlock with zero references is not a valid
+   * block. The lenient {@link #decode} stays as-is: {@code LeiosCodecTest
+   * .emptyEndorserBlockRoundTrips} pins its encode∘decode round-trip, so the wire-ingress
+   * validation lives here, in this strict entry point.
+   */
+  public static EndorserBlock decodeNonEmpty(byte[] bytes) {
+    return decodeNonEmpty(new CborReader(MemorySegment.ofArray(bytes)));
+  }
+
+  /**
+   * NET14-1: decode from an open reader (so EBs can be parsed inside a larger message), rejecting
+   * an empty {@code transaction_references} map with {@link
+   * com.zw3rk.bean.cbor.CborException}.
+   */
+  public static EndorserBlock decodeNonEmpty(CborReader r) {
+    EndorserBlock eb = decode(r);
+    if (eb.references().isEmpty()) {
+      throw new com.zw3rk.bean.cbor.CborException(
+          "EB transaction_references must be non-empty (upstream decodeLeiosEb rejects n < 1)");
+    }
+    return eb;
   }
 }
