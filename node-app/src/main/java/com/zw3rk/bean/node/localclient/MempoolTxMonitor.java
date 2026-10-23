@@ -29,12 +29,12 @@ import java.util.List;
  * txidBytes]}), plus the byte capacity and used bytes.
  *
  * <p><b>The era arm is per transaction (A-MED-25a).</b> It is derived from each held transaction's
- * own stored shape ({@link GenTx#eraIndexOf}), not hardcoded to Conway. {@code HasTx} is answered by
- * byte-comparing the served {@code GenTxId} with the one the client sends, so a Dijkstra transaction
- * labelled {@code [6, txid]} never matched the {@code [7, txid]} a Dijkstra {@code cardano-cli}
- * sends: {@code query tx-mempool tx-exists} answered <b>false</b> for a transaction the node
- * genuinely held on magic-164 (the mempool admits it — {@code GenTx.extractStandaloneTx} accepts any
- * era index), and {@code NextTx} streamed era-mislabelled GenTxs.
+ * own stored shape ({@link GenTx#eraIndexOf}), not hardcoded to Conway. {@code HasTx} is answered
+ * by byte-comparing the served {@code GenTxId} with the one the client sends, so a Dijkstra
+ * transaction labelled {@code [6, txid]} never matched the {@code [7, txid]} a Dijkstra {@code
+ * cardano-cli} sends: {@code query tx-mempool tx-exists} answered <b>false</b> for a transaction
+ * the node genuinely held on magic-164 (the mempool admits it — {@code GenTx.extractStandaloneTx}
+ * accepts any era index), and {@code NextTx} streamed era-mislabelled GenTxs.
  */
 public final class MempoolTxMonitor implements LocalTxMonitorHandler {
 
@@ -61,7 +61,8 @@ public final class MempoolTxMonitor implements LocalTxMonitorHandler {
           .ifPresent(
               cbor -> {
                 // The era arm of THIS transaction, from the shape the mempool stored (Conway's
-                // 4-element form vs Dijkstra's 3-element one) — the GenTx and its GenTxId must carry
+                // 4-element form vs Dijkstra's 3-element one) — the GenTx and its GenTxId must
+                // carry
                 // the same index or HasTx cannot byte-match the client's id.
                 int eraIndex = GenTx.eraIndexOf(cbor);
                 genTxs.add(GenTx.wrapInCbor(eraIndex, cbor));
@@ -75,8 +76,11 @@ public final class MempoolTxMonitor implements LocalTxMonitorHandler {
       // LF-7 (#186): pin whether LocalTxMonitor (query tx-mempool) sees the mempool. `held` is the
       // mempool's own count; `visible` is what we report (a validation-only tx with no standalone
       // bytes is skipped) — a mismatch would explain "numberOfTxs=0" despite a held tx.
+      // NET-12: DEBUG, not WARNING — this fires on EVERY Acquire, so a local client polling
+      // `query tx-mempool` turned it into an unthrottled WARNING stream. Still available with
+      // the trace flag when diagnosing a visibility mismatch.
       LOG.log(
-          System.Logger.Level.WARNING,
+          System.Logger.Level.DEBUG,
           "[mempool-monitor] query tx-mempool read: held="
               + txs.size()
               + " visible="

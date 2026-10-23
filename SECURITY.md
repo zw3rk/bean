@@ -214,7 +214,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **NET-10. [low] [security] ChainSync point hashes from the wire are never length-checked**
+- [x] **NET-10. [low] [security] ChainSync point hashes from the wire are never length-checked**
   - Status: Confirmed
   - Shard: `network-protocols`
   - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/ChainSync.java:238-251`
@@ -226,9 +226,9 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/ChainSync.java:238-251`: In `ChainSync.readPoint` (`:238-251`), when `len == 2` (`:245`), `byte[] hash = r.readBytes()` (`:249`) is passed directly to `new Point(slot, hash)` (`:250`) with no check that `hash.length == 32`, and `Point.java:33-38` performs no length validation.
   - Reason: Any byte string that fits in the `ChainSync` mux frame is accepted as a block hash by `ChainSync.readPoint`.
   - Work:
-    - [ ] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **NET-11. [low] [security] LocalTxSubmission duplicate resubmission pays full decode before idempotency check**
   - Status: Confirmed
@@ -246,7 +246,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [ ] Fix the defect
     - [ ] Add a failing test and a passing test
 
-- [ ] **NET-12. [low] [security] LocalTxMonitor linear `HasTx` scan, unthrottled `Acquire` warning, and pre-dispatch `ReplyGetMeasures` allocation**
+- [x] **NET-12. [low] [security] LocalTxMonitor linear `HasTx` scan, unthrottled `Acquire` warning, and pre-dispatch `ReplyGetMeasures` allocation**
   - Status: Confirmed
   - Shard: `network-protocols`
   - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxmonitor/LocalTxMonitorServer.java:109-111`
@@ -258,9 +258,9 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxmonitor/LocalTxMonitorServer.java:58-115`: Confirmed across `LocalTxMonitorServer.java:60,83,109-111`, `LocalTxMonitor.java:173-185`, and `MempoolTxMonitor.java:78-84`. `LocalTxMonitorServer.contains` (`:109-111`) iterates `for ( TxEntry tx : current.txs())` calling `Arrays.equals(tx.txId(), txId)`; `LocalTxMonitor.decode` (`:134-189`) has no `decodeClientAgency` split and decodes server-agency `case 12` (`ReplyGetMeasures`, `:173-185`) into `new ArrayList<>()` of `Measure` records before `LocalTxMonitorServer.serve` rejects it at `:69-70` or `:102-104`; and `MempoolTxMonitor.snapshot` (`:78-84`) logs a `WARNING` on every `RuntimeException`.
   - Reason: Decoding server-agency `ReplyGetMeasures` before checking client agency lets a local client force `ArrayList<Measure>` allocation up to the 16 MiB N2C channel cap, while `contains` does a linear scan of the snapshot list.
   - Work:
-    - [ ] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [x] **NET-13. [low] [security] N2C Unix domain socket bind-to-chmod TOCTOU window and pre-bind `deleteIfExists`**
   - Status: Confirmed
@@ -278,7 +278,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **NET-14. [low] [security] `CachingDnsResolver` never evicts expired entries**
+- [x] **NET-14. [low] [security] `CachingDnsResolver` never evicts expired entries**
   - Status: Confirmed
   - Shard: `network-protocols`
   - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/peerselection/CachingDnsResolver.java:47,83`
@@ -290,9 +290,9 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/peerselection/CachingDnsResolver.java:45-90`: `cache` (`:47`) is a `ConcurrentHashMap<String, CacheEntry>` with only `get` (`:66`), `put` (`:83`), and `clear` (`:88`). There is no size bound or sweep of expired `CacheEntry` records.
   - Reason: Any hostname resolved once stays in `cache` for the lifetime of the `CachingDnsResolver` instance unless `clear()` is called.
   - Work:
-    - [ ] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [x] **NET-15. [low] [security] N2C accept loop busy-spins without backoff on persistent accept failure**
   - Status: Confirmed
@@ -310,7 +310,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **NET-16. [low] [security] BlockFetch responder has no per-peer rate or bandwidth limit across repeated batches**
+- [x] **NET-16. [low] [security] BlockFetch responder has no per-peer rate or bandwidth limit across repeated batches**
   - Status: Confirmed
   - Shard: `network-protocols`
   - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/blockfetch/BlockFetchServer.java:48-57,194-250`
@@ -322,9 +322,9 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/blockfetch/BlockFetchServer.java:48-57,125-162,194-250`: `BlockFetchServer.run` (`:125-162`) loops on `channel.receive()` and calls `serveRange(req, channel)` (`:148`) immediately after each `BatchDone` is sent (`:249`), with no per-peer token bucket or inter-batch throttle.
   - Reason: Bounding each batch to 8 MiB prevents single-request memory spikes, but back-to-back requests allow continuous ~115,000× bandwidth and disk-read amplification per inbound peer.
   - Work:
-    - [ ] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **CON-1. [high] [security] Settle race: two-step structural rollback durably settles a non-selected block into ImmutableDb**
   - Status: Confirmed

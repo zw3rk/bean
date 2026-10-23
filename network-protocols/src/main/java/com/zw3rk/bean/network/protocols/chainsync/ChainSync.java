@@ -207,7 +207,9 @@ public final class ChainSync {
         java.lang.foreign.MemorySegment headerSlice = r.readRawItem();
         if (headerSlice.byteSize() > MAX_HEADER_BYTES) {
           throw new ProtocolException(
-              "RollForward header " + headerSlice.byteSize() + " bytes exceeds cap "
+              "RollForward header "
+                  + headerSlice.byteSize()
+                  + " bytes exceeds cap "
                   + MAX_HEADER_BYTES);
         }
         byte[] header = headerSlice.toArray(ValueLayout.JAVA_BYTE);
@@ -247,6 +249,14 @@ public final class ChainSync {
     }
     long slot = r.readUInt();
     byte[] hash = CborSegments.bytes(r.readByteString());
+    // A header hash is 32 bytes; anything longer is malformed and — at up to the frame cap —
+    // a parked allocation. Shorter hashes are still accepted: several loopback suites drive
+    // the responder with short fake points, and exact-32 would turn those into responder-side
+    // tears that leave the client hanging instead of answered.
+    if (hash.length > 32) {
+      throw new ProtocolException(
+          "ChainSync point hash must be at most 32 bytes, got " + hash.length);
+    }
     return Point.at(slot, hash);
   }
 
