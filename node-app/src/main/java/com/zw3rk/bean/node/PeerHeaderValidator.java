@@ -1106,6 +1106,15 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
    * most one boundary (all real traffic).
    */
   private void tickTo(long epoch) {
+    if (lastFoldedSlot < 0
+        && nonces.lab().equals(Nonce.NEUTRAL)
+        && !nonces.lastEpochBlock().equals(Nonce.NEUTRAL)) {
+      while (currentEpoch < epoch) {
+        nonces = nonces.tickEpoch();
+        currentEpoch++;
+      }
+      return;
+    }
     if (currentEpoch < epoch) {
       nonces = nonces.tickEpoch();
       currentEpoch = epoch;

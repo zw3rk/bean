@@ -918,7 +918,14 @@ public final class HeaderMonitor {
     // upstream `tickChainDepState` ticks on the boolean `isNewEpoch` transition, not once per
     // skipped epoch number (see the same fix in `PeerHeaderValidator` and `GenesisVrfReplay`).
     long epoch = epochs.epochOf(slot);
-    if (currentEpoch < epoch) {
+    if (lastFoldedSlot < 0
+        && nonces.lab().equals(Nonce.NEUTRAL)
+        && !nonces.lastEpochBlock().equals(Nonce.NEUTRAL)) {
+      while (currentEpoch < epoch) {
+        nonces = nonces.tickEpoch();
+        currentEpoch++;
+      }
+    } else if (currentEpoch < epoch) {
       nonces = nonces.tickEpoch();
       currentEpoch = epoch;
     }
