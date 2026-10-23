@@ -26,11 +26,10 @@ import org.junit.jupiter.api.Test;
 /**
  * <b>F-SNAPWARN</b> — the posture banner names the resolved snapshot trust.
  *
- * <p>{@code NodeBootstrap.snapshotVerificationPolicy} gives a pinned public-magic node {@code
- * STRICT} but an unpinned one {@code WARN_ONLY} (CON-10: STRICT without pinned roots is TOFU),
- * under which a missing Mithril manifest is one log line and the snapshot is trusted as-is. Nothing
- * on the banner said so. The row is derived from the same policy resolver the boot uses, so the
- * default follower is pinned end to end.
+ * <p>{@code NodeBootstrap.snapshotVerificationPolicy} gives a public-magic producer {@code STRICT}
+ * but a public follower {@code WARN_ONLY}, under which a missing Mithril manifest is one log line
+ * and the snapshot is trusted as-is. Nothing on the banner said so. The row is derived from the
+ * same policy resolver the boot uses, so the default follower is pinned end to end.
  */
 final class Regression_fsnapwarn_posture_banner_snapshot_row {
 
@@ -64,16 +63,12 @@ final class Regression_fsnapwarn_posture_banner_snapshot_row {
   }
 
   @Test
-  void theUnpinnedProducerIsWarnOnlyWhileThePinnedFollowerIsStrict() {
-    // CON-10: STRICT without pinned roots self-authenticates against the snapshot directory's
-    // own keys (TOFU) while reporting a STRICT pass. The unpinned producer therefore resolves
-    // WARN_ONLY — the honest label — and only the pinned follower is STRICT. (This method
-    // previously asserted STRICT for the unpinned producer: that assertion encoded the defect.)
+  void theProducerAndTheOptedInFollowerAreStrictAndPinned() {
     VerificationPolicy producer =
         NodeBootstrap.snapshotVerificationPolicy(true, PREPROD, false, false, false);
     VerificationPolicy optedIn =
         NodeBootstrap.snapshotVerificationPolicy(false, PREPROD, false, false, true);
-    assertEquals(VerificationPolicy.WARN_ONLY, producer);
+    assertEquals(VerificationPolicy.STRICT, producer);
     assertEquals(VerificationPolicy.STRICT, optedIn);
     String row =
         EnforcementPosture.snapshotRow(

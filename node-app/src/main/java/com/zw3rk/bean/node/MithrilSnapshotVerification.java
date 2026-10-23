@@ -45,7 +45,9 @@ import java.util.Optional;
  *       under the enforce posture, where the roots are also pinned to Bean's bundled keys (F4,
  *       {@link EnforcementPosture#resolvePinnedSnapshotRoots}; kill-switch {@code
  *       -Dcardano.bean.snapshot-roots.enforce=false}); missing or mismatched trust artifacts abort
- *       startup before snapshot bytes are loaded.
+ *       startup before snapshot bytes are loaded. CON-10: a STRICT boot with unpinned roots still
+ *       enforces the full layout, but the vkeys it checks are the snapshot's own on-disk files
+ *       (TOFU) — the pass is logged and bannered as a warning, never a clean STRICT pass.
  *   <li>{@link VerificationPolicy#WARN_ONLY} — non-public/dev flows; missing optional artifacts
  *       warn loudly while preserving legacy hand-built snapshot workflows.
  *   <li>{@link VerificationPolicy#INSECURE_DEV_OVERRIDE} — skip entirely for dev/test snapshots,
@@ -160,11 +162,23 @@ final class MithrilSnapshotVerification {
             manifest,
             snapshotState,
             () -> verifyCertificateChain(snapshotDir, manifest, policy, pinnedNetwork));
-    LOG.log(
-        System.Logger.Level.INFO,
-        String.format(
-            "✓ Mithril ancillary signature verified (%d files, base %s)",
-            manifest.sortedEntries().size(), baseDir));
+    if (policy.strict() && pinnedNetwork == null) {
+      // CON-10: the full STRICT layout above was enforced, but against the snapshot directory's
+      // own on-disk vkey files (TOFU) — never log a clean pass for that.
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠ Mithril ancillary signature verified against on-disk vkey files only (%d files,"
+                  + " base %s): TOFU — bundled trust roots not pinned, so this STRICT pass is"
+                  + " weaker than a pinned one. %s",
+              manifest.sortedEntries().size(), baseDir, fetchHint(null)));
+    } else {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "✓ Mithril ancillary signature verified (%d files, base %s)",
+              manifest.sortedEntries().size(), baseDir));
+    }
     return verified;
   }
 

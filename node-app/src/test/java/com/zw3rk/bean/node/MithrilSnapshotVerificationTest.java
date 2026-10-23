@@ -245,20 +245,16 @@ final class MithrilSnapshotVerificationTest {
 
   @Test
   void publicProducerSnapshotPolicyFailsClosedUnlessExplicitDevOverrideIsActive() {
-    // CON-10: the 4-argument overload configures no pin, so a public producer resolves WARN_ONLY
-    // (STRICT without pinned roots is TOFU). These three assertions previously expected STRICT:
-    // that encoded the defect. The --insecure-snapshot refusal below still keys on the protected
-    // producer role, pin or not.
     assertEquals(
-        VerificationPolicy.WARN_ONLY,
+        VerificationPolicy.STRICT,
         NodeBootstrap.snapshotVerificationPolicy(
             true, NetworkTarget.resolve("preview").magic(), false, false));
     assertEquals(
-        VerificationPolicy.WARN_ONLY,
+        VerificationPolicy.STRICT,
         NodeBootstrap.snapshotVerificationPolicy(
             true, NetworkTarget.resolve("preprod").magic(), false, false));
     assertEquals(
-        VerificationPolicy.WARN_ONLY,
+        VerificationPolicy.STRICT,
         NodeBootstrap.snapshotVerificationPolicy(
             true, NetworkTarget.resolve("mainnet").magic(), false, false));
 

@@ -242,7 +242,9 @@ public final class EnforcementPosture {
    * or {@code -Dcardano.bean.snapshot-roots.enforce=false}). Under {@code WARN_ONLY} a missing
    * manifest is one log line and the snapshot is trusted as-is, so the banner names the policy, the
    * outcome and the pin with its kill-switch, and adds a warning line when a public-network node
-   * booted from an unverified snapshot.
+   * booted from an unverified snapshot. CON-10: a {@code STRICT} boot with unpinned roots still
+   * enforced the full layout, but against the snapshot's own on-disk vkey files (TOFU), so the row
+   * adds a warning line instead of reading as a clean {@code STRICT} pass.
    *
    * @param policy the resolved verification policy
    * @param publicMagic whether the node targets a public Cardano network
@@ -291,6 +293,17 @@ public final class EnforcementPosture {
                   : " Under the enforce posture every public node fails closed here; this one has"
                       + " the pin off. ")
           .append(MithrilSnapshotVerification.fetchHint(null))
+          .append('\n');
+    }
+    if (publicMagic
+        && authenticated
+        && policy == MithrilSnapshotVerification.VerificationPolicy.STRICT
+        && pinnedNetwork == null) {
+      // CON-10: the layout was enforced, but against the snapshot's own on-disk vkey files
+      // (TOFU) — never show this as a clean STRICT pass.
+      b.append(
+              " ⚠ SNAPSHOT: STRICT policy verified against on-disk vkey files only (TOFU —"
+                  + " bundled trust roots not pinned).")
           .append('\n');
     }
     return b.toString();
