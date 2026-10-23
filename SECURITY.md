@@ -1,0 +1,835 @@
+# Security
+
+Checklist from the defensive security audit of `cardano-bean` at `master @ 09a64622c67de188a2a16bdffce2bbdd97058059` across three subsystems: Network (`NET-1`–`NET-16`), Consensus and Chain Storage (`CON-1`–`CON-23`), and Plutus/UPLC and Ledger Phase-1/Phase-2 (`PLT-1`–`PLT-8`).
+
+A confirmed item was checked against the cited source by an independent reader. Every critical and high confirmed item was checked by two readers. Tick a confirmed box only after the fix and both tests are done. Refuted items are closed: do not change the code to match those claims.
+
+## Counts
+
+- Confirmed, open: 47 (NET-1–NET-16, CON-1–CON-23, PLT-1–PLT-8)
+- Disputed: 0
+- Refuted: 0
+- Severe findings with only one confirming reader: 0
+- Unverified after a reader ran: 0
+- Held back by the agent budget: 0
+- Hunters that failed: 0
+
+## Index
+
+| Id | Status | Severity | Finding | Location |
+|---|---|---|---|---|
+| NET-1 | confirmed | high | No node-wide mux ingress byte budget — per-bearer 32 MiB × connection cap exceeds the 3 GiB heap | `network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java:683-696` |
+| NET-2 | confirmed | medium | Unbounded `OfferQueue` growth from a hostile Leios upstream | `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosFollow.java:156-203` |
+| NET-3 | confirmed | medium | Inbound N2N slot exhaustion by long-parked synced peers | `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/ChainSyncResponder.java:275-308` |
+| NET-4 | confirmed | medium | Unaggregated per-violation log emission | `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/ProtocolViolationLog.java:129-131` |
+| NET-5 | confirmed | medium | Malformed relay IP in `Relay.decodeOne` crashes the unguarded ledger-peer follow loop | `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Relay.java:170-177` |
+| NET-6 | confirmed | low | N2C server sets no `servedRole` and no steady-state idle timeout | `node-app/src/main/java/com/zw3rk/bean/node/localclient/NodeToClientServer.java:79,229-274` |
+| NET-7 | confirmed | low | LOW-priority egress has no whole-message drain budget | `network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java:1013-1029` |
+| NET-8 | confirmed | low | TxSubmission2 inner items skip the exact-arity check | `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2.java:185,205,221` |
+| NET-9 | confirmed | low | TxSubmission2 provider silently ends on agency-violating messages | `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2Client.java:169-181` |
+| NET-10 | confirmed | low | ChainSync point hashes from the wire are never length-checked | `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/ChainSync.java:238-251` |
+| NET-11 | confirmed | low | LocalTxSubmission duplicate resubmission pays full decode before idempotency check | `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java:3122` |
+| NET-12 | confirmed | low | LocalTxMonitor linear `HasTx` scan, unthrottled `Acquire` warning, and pre-dispatch `ReplyGetMeasures` allocation | `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxmonitor/LocalTxMonitorServer.java:109-111` |
+| NET-13 | confirmed | low | N2C Unix domain socket bind-to-chmod TOCTOU window and pre-bind `deleteIfExists` | `node-app/src/main/java/com/zw3rk/bean/node/localclient/NodeToClientServer.java:137-141` |
+| NET-14 | confirmed | low | `CachingDnsResolver` never evicts expired entries | `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/peerselection/CachingDnsResolver.java:47,83` |
+| NET-15 | confirmed | low | N2C accept loop busy-spins without backoff on persistent accept failure | `node-app/src/main/java/com/zw3rk/bean/node/localclient/NodeToClientServer.java:196-202` |
+| NET-16 | confirmed | low | BlockFetch responder has no per-peer rate or bandwidth limit across repeated batches | `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/blockfetch/BlockFetchServer.java:48-57,194-250` |
+| CON-1 | confirmed | high | Settle race: two-step structural rollback durably settles a non-selected block into ImmutableDb | `storage/src/main/java/com/zw3rk/bean/storage/ChainDb.java:860-900` |
+| CON-2 | confirmed | high | No wall-clock ceiling on header slots — pre-mined future chain wins selection | `consensus/src/main/java/com/zw3rk/bean/consensus/HeaderSlotBound.java:84-113` |
+| CON-3 | confirmed | high | Leios junk-vote CPU DoS: full BLS cost per junk vote, no negative cache, dedup off by default | `consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosVoteTally.java:216-321` |
+| CON-4 | confirmed | high | Invalid/unverifiable Leios certificates are adopted by default; certified closures fold regardless of verdicts | `node-app/src/main/java/com/zw3rk/bean/node/EbFoldingBlockSink.java:963-1016` |
+| CON-5 | confirmed | high | Mithril genesis certificate AVK and protocol parameters are unauthenticated — same-epoch link forges the entire chain | `node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/mithril/MithrilCertificateChain.java:53-121` |
+| CON-6 | confirmed | medium | Slot monotonicity is owner-gated OFF by default at candidate admission; admitted slot-regressing headers skip the nonce fold | `consensus/src/main/java/com/zw3rk/bean/consensus/CandidateFragment.java:204-211` |
+| CON-7 | confirmed | medium | First header off a hash-only anchor carries an unverified `blockNo` into fork-choice clause 1 | `consensus/src/main/java/com/zw3rk/bean/consensus/CandidateFragment.java:195-211` |
+| CON-8 | confirmed | medium | `HeaderMonitor` enforces the leadership-σ threshold against a not-yet-settled `mark` | `node-app/src/main/java/com/zw3rk/bean/node/HeaderMonitor.java:971-1010` |
+| CON-9 | confirmed | medium | Mithril boot-time CPU-DoS: no bound on chain length or per-cert lottery work in `verifyChain`/`parseChain` | `node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/mithril/MithrilCertificateChain.java:139-193` |
+| CON-10 | confirmed | medium | Mithril STRICT policy without pinned roots is self-authenticating TOFU | `node-app/src/main/java/com/zw3rk/bean/node/NodeBootstrap.java:90-130` |
+| CON-11 | confirmed | low | Known-reject headers still pay the full crypto chain in `PeerHeaderValidator` | `node-app/src/main/java/com/zw3rk/bean/node/PeerHeaderValidator.java:662-663,715,721-728,754` |
+| CON-12 | confirmed | low | CONS-5 counter comparison uses signed `long` arithmetic over Word64 and overflows `m + 1` at `Long.MAX_VALUE` | `node-app/src/main/java/com/zw3rk/bean/node/PeerHeaderValidator.java:663` |
+| CON-13 | confirmed | low | Multi-epoch empty-epoch gaps iterate boundary transitions per skipped epoch number | `consensus/src/main/java/com/zw3rk/bean/consensus/GenesisVrfReplay.java:322-329` |
+| CON-14 | confirmed | low | Producer σ memoizer caches `poolDistributionForEpoch` answers without consulting the settlement frontier | `node-app/src/main/java/com/zw3rk/bean/node/ProducerWiring.java:2565-2578` |
+| CON-15 | confirmed | low | `settledEpoch` derives the rollback horizon as `3/10 · epochLength`, assuming `epochLength = 10k/f` | `consensus/src/main/java/com/zw3rk/bean/consensus/runtime/LedgerStateTracker.java:1608-1620` |
+| CON-16 | confirmed | low | `FromGenesisEpochNonce` idempotency guard is slot-only without a same-slot block-hash check | `node-app/src/main/java/com/zw3rk/bean/node/FromGenesisEpochNonce.java:206-208` |
+| CON-17 | confirmed | low | Residual forge-vs-commit TOCTOU after the FOLLOW-5 guard | `node-app/src/main/java/com/zw3rk/bean/node/ChainDbReorgExecutor.java:721-786,845-861` |
+| CON-18 | confirmed | low | Tautological `election_id` check in the production arity-5 Leios certificate path | `consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosCertVerifier.java:84-94,117-121` |
+| CON-19 | confirmed | low | Mithril SSRF DNS-rebinding TOCTOU between `MithrilFetchPolicy.checkUri` and `HttpClient.send` | `node-app/src/main/java/com/zw3rk/bean/node/mithril/MithrilFetchPolicy.java:76-94` |
+| CON-20 | confirmed | low | Mithril ratio-guard multiplication can overflow with an operator override | `node-app/src/main/java/com/zw3rk/bean/node/mithril/MithrilArchive.java:297-300` |
+| CON-21 | confirmed | low | Mithril unbounded archive-body streaming time and 64 MiB per-certificate size cap | `node-app/src/main/java/com/zw3rk/bean/node/mithril/MithrilAggregatorClient.java:110-113,180-215` |
+| CON-22 | confirmed | low | Async settle backlog widens the effective multi-step rollback depth to `k + backlog` | `storage/src/main/java/com/zw3rk/bean/storage/ChainDb.java:64-69,1202-1207` |
+| CON-23 | confirmed | low | Leios dead drift-tolerance code in signer resolution | `consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosVoteTally.java:307-317,350-357` |
+| PLT-1 | confirmed | high | Block-level `maxBlockExUnits` not enforced in any default posture | `node-app/src/main/java/com/zw3rk/bean/node/BlockValidator.java:2754-2773` |
+| PLT-2 | confirmed | medium | Mempool evaluates full CEK phase-2 scripts before phase-1 structural, witness, and UTxO checks | `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java:6770-6889` |
+| PLT-3 | confirmed | medium | Guarded Dijkstra transactions disable `ScriptPurposePlan` enforcement and drop phase-1 redeemer/datum set checks | `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraLedgerValidator.java:2837-2846` |
+| PLT-4 | confirmed | low | Lone-witness-script fallback can mis-resolve CERT/REWARD/VOTE redeemers | `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Phase2Validator.java:1146-1158` |
+| PLT-5 | confirmed | low | Quadratic copying per `Constr` field evaluation in the CEK machine | `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/CekMachine.java:488-496,587-601` |
+| PLT-6 | confirmed | low | Unbudgeted and non-`DeepStack` CEK evaluation entry points are `public` | `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/CekMachine.java:261-299` |
+| PLT-7 | confirmed | low | `skipCborValue` casts 64-bit string lengths to `int` without bounds check and tolerates truncated definite containers | `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinCbor.java:879-942` |
+| PLT-8 | confirmed | low | `decodeCborByteString` indefinite form accepts missing break and recurses into nested indefinite chunks without a depth guard | `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinCbor.java:397-423` |
+
+## Confirmed
+
+- [ ] **NET-1. [high] [security] No node-wide mux ingress byte budget — per-bearer 32 MiB × connection cap exceeds the 3 GiB heap**
+  - Status: Confirmed
+  - Shard: `network-mux`
+  - Location: `network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java:683-696`
+  - Symbol: `ingressLoop`
+  - Confirming reads: 2
+  - Failure: `Mux` bounds unread reassembly bytes only per bearer (`DEFAULT_MAX_INGRESS_BUFFERED_BYTES = 32L << 20`, 32 MiB at `Mux.java:134`, enforced in `ingressLoop` at `:683-696` via `bufferedIngressBytes()` over that mux's own `channels.values()`), with no process-wide ingress byte budget across active connections. `RelayServer` admits up to `MAX_CONNECTIONS = 256` inbound peers (`RelayServer.java:156`) — or `Math.max(256, poolCount * 32)` when scaled (`FullNodeMain.java:533-534`) — at `MAX_CONNECTIONS_PER_IP = 32` per IPv4 or IPv6 `/64` (`RelayServer.java:165,1803`), waived in `--inbound-forwarded` mode when `-Dcardano.bean.relay.proxyPerIpCap` is not enabled (`:1782-1797`), while `FullNodeMain` never wires `RelayServer.setEffectiveMaxConnections` / `shedExcess`.
+  - Impact: Two to eight remote source IPs (or a single source IP behind a trusted forwarder) can park `256 × 32 MiB = 8 GiB` (or `640 × 32 MiB = 20 GiB` at 20 pools) of incomplete CBOR reassembly buffers while trickling 1 SDU per 300 s window to defeat `STEADY_READ_TIMEOUT_MS` (`RelayServer.java:1444`), crashing a `-Xmx3g` node with `OutOfMemoryError`.
+  - Hunter evidence: The only aggregate reassembly bound is per bearer (`DEFAULT_MAX_INGRESS_BUFFERED_BYTES = 32L << 20` at `Mux.java:134`, checked at `Mux.java:683-696`). With `MAX_CONNECTIONS = 256` (`RelayServer.java:156`) or `poolCount × 32` (`FullNodeMain.java:533-534`) and no RSS governor wired in `FullNodeMain`, worst-case parked ingress is 8–20 GiB against a 3 GiB heap.
+  - Verifier `network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java:683-696`: `Mux.DEFAULT_MAX_INGRESS_BUFFERED_BYTES` is `32L << 20` (`Mux.java:134`), stored into the per-instance field `maxIngressBufferedBytes` (`:192,226`) and checked in `ingressLoop()` (`:683-696`) against `bufferedIngressBytes()` (`:649-656`), which sums `ch.bufferedBytes()` across only `this.channels.values()`. There is no static or shared counter across `Mux` instances. `RelayServer` sets `MAX_CONNECTIONS = 256` (`RelayServer.java:156`) and `MAX_CONNECTIONS_PER_IP = 32` (`:165`, IPv6 `/64` prefix in `perIpKey` at `:1800-1823`, bypassed when `trustedForwarders != null && !enforceProxiedPerIpCap` at `:1782-1797`) and constructs each inbound bearer with `new Mux(bearer)` (`:1357`) and `STEADY_READ_TIMEOUT_MS = 300_000` (`:179,1444`). `FullNodeMain.java:533-534` scales the relay limit to `RelayServer.maxConnectionsForPools(config.leiosPoolCount())` and never calls `setEffectiveMaxConnections` (`RelayServer.java:1239`), which is only called from `InboundN2nListener.java:829`.
+  - Reason: Because each bearer independently allows up to 32 MiB of parked incomplete CBOR frames across its protocol channels (sum of N2N responder caps is `462_000 + 2_097_152 + 721_128 + 65_536 + 5_760 + 2 * 16_777_216` > 32 MiB, `MuxChannel.java:71-81`) and no cross-bearer memory cap or active RSS shedding is wired in `FullNodeMain`, a small number of remote peers can exhaust a 3 GiB heap.
+  - Second reader `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/relay/RelayServer.java:156-179,1239-1255,1357-1444,1782-1823`: Confirmed in `Mux.java:134,649-656,683-696`, `RelayServer.java:156,165,179,1239-1255,1357,1444,1782-1823`, and `FullNodeMain.java:527-552`. Each accepted N2N connection gets its own `Mux` with the 32 MiB per-bearer budget, kept alive by any SDU arriving within the 30 s per-SDU deadline (`Mux.java:149,759-782`) and 300 s socket read timeout (`RelayServer.java:179,1444`). `FullNodeMain` instantiates `RelayServer` directly without the `InboundN2nListener` memory governor (`InboundN2nListener.java:822-834`).
+  - Reason: Multiplying the 32 MiB per-bearer cap by 256 (or `32 * poolCount`) concurrent inbound connections exceeds the 3 GiB heap before any per-bearer limit trips.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET-2. [medium] [security] Unbounded `OfferQueue` growth from a hostile Leios upstream**
+  - Status: Confirmed
+  - Shard: `node-leios`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosFollow.java:156-203`
+  - Symbol: `OfferQueue`
+  - Confirming reads: 2
+  - Failure: `LeiosFollow.OfferQueue` stores announced endorsement-block offers in an unbounded `HashMap<String, Offer> byHash = new HashMap<>()` (`LeiosFollow.java:157`) with no entry cap, byte budget, or eviction policy. Both `LeiosAnnounceClient` (`:81`) and the credit-regranting `LeiosBlockNotifyClient` callback (`:92-103`) insert distinct offers via `offers.offer(...)` at wire speed while `fetchLoop` (`:114-149`) drains only one EB per `LeiosFetchClient.fetchEb` round-trip.
+  - Impact: On the single-peer CIP-0164 Leios follow path (`FullNodeMain.shouldOpenCipLeios`, `FullNodeMain.java:1287-1289`), a single remote peer announcing distinct 32-byte EB hashes faster than fetch RTT grows `OfferQueue.byHash` without bound until the node runs out of heap.
+  - Hunter evidence: `OfferQueue.byHash` (`LeiosFollow.java:156-203`) is an unbounded `HashMap<String,Offer>` fed at line rate by `LeiosAnnounce` (`:81`) and credit-regranting `LeiosBlockNotify` (`:92-103`), while `fetchLoop` drains one EB per fetch RTT.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosFollow.java:78-149,156-203`: `OfferQueue` (`LeiosFollow.java:156-203`) backs `offer(byte[] ebHash, long slot)` (`:165-177`) with `private final Map<String, Offer> byHash = new HashMap<>()` (`:157`). `LeiosBlockNotifyClient` is constructed with `initialCredit` (`:92-103`) and immediately re-grants credit after each notification batch, allowing an upstream peer to stream unlimited `Offer` entries into `byHash` while `fetchLoop` (`:114-149`) blocks on `fetchClient.fetchEb(offer.ebHash())` one item at a time.
+  - Reason: Because `LeiosBlockNotifyClient` continuously replenishes notification credit and `OfferQueue.byHash` has no maximum size or eviction, a single upstream Leios peer can force unbounded heap growth.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET-3. [medium] [security] Inbound N2N slot exhaustion by long-parked synced peers**
+  - Status: Confirmed
+  - Shard: `network-protocols`
+  - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/ChainSyncResponder.java:275-308`
+  - Symbol: `awaitNextHeader`
+  - Confirming reads: 2
+  - Failure: `RelayServer` limits inbound N2N connections to `MAX_CONNECTIONS = 256` globally and `MAX_CONNECTIONS_PER_IP = 32` per IPv4 or IPv6 `/64` (`RelayServer.java:156,165`), and once an inbound peer catches up to the local tip, `ChainSyncResponder.awaitNextHeader` (`ChainSyncResponder.java:275-308`) parks indefinitely on `chain.awaitChange(knownChangeSeq, 1_000L)` while ` mux.isOpen()`. Periodic client `KeepAlive` messages reset `STEADY_READ_TIMEOUT_MS = 300_000` (`RelayServer.java:179,1444`), and there is no inbound connection aging, idle-at-tip quota, or LRU eviction when the connection semaphore is full.
+  - Impact: Eight distinct source IPs (32 connections each, or one source IP behind a trusted forwarder when `proxyPerIpCap` is not in enforce mode) can hold all 256 inbound relay slots indefinitely, eclipsing legitimate downstream peers from connecting.
+  - Hunter evidence: `ChainSyncResponder.awaitNextHeader` (`ChainSyncResponder.java:275-308`) parks at tip with a 1 s liveness recheck while the peer's own keepalives satisfy the 300 s `SO_TIMEOUT`, allowing ~8 source IPs to hold all 256 inbound slots in `RelayServer` forever.
+  - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/ChainSyncResponder.java:275-308`: In `ChainSyncResponder.awaitNextHeader` (`:275-308`), when `chain.nextHeader(cursor)` returns `null`, the responder sends `MsgAwaitReply` once (`:282`) and loops on `chain.awaitChange(knownChangeSeq, 1_000L)` (`:287-307`) for as long as `mux.isOpen()` is true. In `RelayServer.java:156,165,179,1444,1738-1748`, `connectionSlots` is a fixed semaphore of `maxConnections` (default 256) with `maxConnectionsPerIp = 32` and no eviction of long-lived connections when `connectionSlots.tryAcquire()` fails.
+  - Reason: Because synced inbound peers answering KeepAlive never trip the socket read timeout and `RelayServer` never preempts old connections when `connectionSlots` is full, 8 `/32` or `/64` prefixes can permanently exhaust all 256 inbound slots.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET-4. [medium] [security] Unaggregated per-violation log emission**
+  - Status: Confirmed
+  - Shard: `network-protocols`
+  - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/ProtocolViolationLog.java:129-131`
+  - Symbol: `Shared.INSTANCE`
+  - Confirming reads: 2
+  - Failure: While pre-handshake connection refusals in `RelayServer` are rate-limited and aggregated per source via `noteRefusal` (`RelayServer.java:1857-1910`), post-handshake mini-protocol violations routed through `Responders.endOnViolation` (`Responders.java:63-88`) into `ProtocolViolationLog.Shared.INSTANCE` (`ProtocolViolationLog.java:129-131`) call `LOG.warning(entry.formatLine())` on every violation with no token bucket, per-peer suppression, or periodic summary aggregation.
+  - Impact: A remote peer repeatedly handshaking and sending a 1-byte malformed mini-protocol frame triggers an unthrottled `WARNING` log line on every connection cycle, enabling remote log/disk flooding and I/O degradation.
+  - Hunter evidence: `ProtocolViolationLog.java:129-131` emits one full `WARNING` line per post-handshake violation via `Responders.endOnViolation`, with no aggregation or rate limit across reconnect cycles.
+  - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/ProtocolViolationLog.java:118-133`: `ProtocolViolationLog.Shared.INSTANCE` (`ProtocolViolationLog.java:129-131`) is `entry -> LOG.warning(entry.formatLine())`, and `ProtocolViolationLog.record` (`:138-159`) invokes `sink.accept(entry)` unconditionally. Every N2N responder (`ChainSyncResponder.java:163-168`, `BlockFetchServer.java:155-160`, `KeepAliveServer.java:92-97`, `PeerSharingServer.java:108-113`) routes `ProtocolException` and `CborException` to `Responders.endOnViolation` (`Responders.java:63-88`), which always calls `ProtocolViolationLog.record`.
+  - Reason: Unlike pre-handshake refusals (`RelayServer.java:1857-1910`), post-handshake protocol violations have no rate limit or per-source aggregation, so rapid connect-handshake-violate loops produce unbounded `WARNING` log output.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET-5. [medium] [security] Malformed relay IP in `Relay.decodeOne` crashes the unguarded ledger-peer follow loop**
+  - Status: Confirmed
+  - Shard: `ledger-conway`
+  - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Relay.java:170-177`
+  - Symbol: `readOptBytes`
+  - Confirming reads: 2
+  - Failure: `Relay.decodeOne` (`Relay.java:119-132`) decodes `single_host_addr` `ipv4` and `ipv6` fields through `readOptBytes` (`:170-177`), which calls `r.readBytes()` without enforcing the CDDL `.size 4` / `.size 16` constraints documented at `Relay.java:33`, and `Relay.SingleHostAddr` (`:55-68`) does not validate array length in its constructor. While live block/tx decoding in `ConwayTx.decodeRelay` (`ConwayTx.java:1205,1650-1651`) checks 4/16-byte lengths before `StakeDelegationCerts.fromTxBody` runs, `SnapshotLoader.stakePoolStateRelays` (`SnapshotLoader.java:1253`) and `SnapshotLoader.readFutureStakePool` (`:1463`) call `Relay.decodeOne` directly. If a non-4/16-byte relay IP enters `LedgerState`, `LedgerPeerSource.peerAddress` (`LedgerPeerSource.java:115-122`) throws `IllegalStateException("relay IP is not 4 or 16 bytes")`, which is uncaught in `PeerSelectionStage.java:179` (`supplier.get()` during boot seeding) and `MultiPeerFollower.java:2161` (`peerSupplier.get()` inside the reconcile loop).
+  - Impact: A malformed relay IP loaded via `Relay.decodeOne` (such as from a snapshot or any caller of `Relay.decodeList`/`Relay.decodeOne`) deterministically throws an uncaught `IllegalStateException` that aborts initial peer seeding (`PeerSelectionStage.java:179`) and kills the `MultiPeerFollower` reconcile/follow loop (`MultiPeerFollower.java:2161`).
+  - Hunter evidence: `Relay.java:170-177` omits `.size 4`/`.size 16` enforcement in `readOptBytes`, while `LedgerPeerSource.java:115-122` throws `IllegalStateException("relay IP is not 4 or 16 bytes")` and `PeerSelectionStage.java:142-179` / `MultiPeerFollower.java:2161` invoke `peerSupplier.get()` without a catch guard.
+  - Verifier `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Relay.java:119-132,170-177`: `Relay.decodeOne` (`Relay.java:119-132`) reads `byte[] ipv4 = readOptBytes(r)` (`:124`) and `byte[] ipv6 = readOptBytes(r)` (`:125`), where `readOptBytes` (`:170-177`) returns `r.readBytes()` with no length check (unlike `ConwayTx.decodeRelay` at `ConwayTx.java:1205,1650-1651`). `SnapshotLoader.java:1253,1463` calls `Relay.decodeOne` directly when loading `mark`/`set`/`go` and future pool parameters. Downstream, `LedgerPeerSource.peerAddress` (`LedgerPeerSource.java:115-122`) throws `new IllegalStateException("relay IP is not 4 or 16 bytes: " + ip.length)`, which propagates through `GovernorPeerProvider.governorPeers` (`GovernorPeerProvider.java:113`) into unguarded `supplier.get()` at `PeerSelectionStage.java:179` and unguarded `peerSupplier.get()` at `MultiPeerFollower.java:2161`.
+  - Reason: `Relay.decodeOne` and `Relay.SingleHostAddr` permit arbitrary-length `ipv4`/`ipv6` byte arrays that `LedgerPeerSource.peerAddress` rejects with an unchecked `IllegalStateException`, and neither `PeerSelectionStage` nor `MultiPeerFollower` guards `peerSupplier.get()`.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET-6. [low] [security] N2C server sets no `servedRole` and no steady-state idle timeout**
+  - Status: Confirmed
+  - Shard: `node-localclient`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/localclient/NodeToClientServer.java:79,229-274`
+  - Symbol: `serve`
+  - Confirming reads: 2
+  - Failure: `NodeToClientServer.serve` constructs `new Mux(SocketBearer.fromChannel(ch), Mux.N2C_PROTOCOLS)` (`NodeToClientServer.java:234-235`) without calling `mux.servedRole(Mux.ServedRole.RESPONDER)` (unlike `RelayServer.java:1359`), and cancels the 10 s handshake watchdog at `:270-274` without arming any steady-state idle timeout (`SocketChannel` streams do not honor `SO_TIMEOUT`, noted at `:85`). A local client can send M=1 initiator-direction SDUs into unread initiator channels up to the 32 MiB per-bearer cap (`Mux.java:134`) or sit silent forever while holding one of `MAX_CONNECTIONS = 64` slots (`:79`).
+  - Impact: Local processes with access to the `0600` N2C Unix socket can permanently occupy all 64 local-client slots and park up to `64 × 32 MiB = 2 GiB` of unread initiator-channel buffers, starving `cardano-cli` and other local tools.
+  - Hunter evidence: `NodeToClientServer.java:79,229-274` never calls `mux.servedRole(Mux.ServedRole.RESPONDER)` and has no post-handshake read/idle timeout across its 64 connection slots.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/localclient/NodeToClientServer.java:79-88,229-274`: At `NodeToClientServer.java:234-235`, `Mux` is created with `Mux.N2C_PROTOCOLS` but `mux.servedRole(...)` remains `ServedRole.BOTH` (`Mux.java:193`), so `ingressLoop` (`Mux.java:797-815`) accepts frames with `header.isFromInitiator() == true` and buffers them in nobody-reads `fromInitiator=true` channels up to 32 MiB per connection. Once `handshakeTimer.cancel(false)` runs at `:270`, no steady-state timeout exists on the `SocketChannel` bearer.
+  - Reason: Omitting `servedRole(ServedRole.RESPONDER)` and post-handshake idle eviction on N2C bearers lets local socket clients hold all 64 slots and buffer up to 2 GiB in unread channels.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET-7. [low] [security] LOW-priority egress has no whole-message drain budget**
+  - Status: Confirmed
+  - Shard: `network-mux`
+  - Location: `network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java:1013-1029`
+  - Symbol: `writeChunksYielding`
+  - Confirming reads: 2
+  - Failure: While `writeChunksAtomic` (`Mux.java:967-1005`, used for `EgressPriority.HIGH`) enforces a whole-message drain deadline `totalBudgetMillis = writeTimeoutMillis + (chunks * perChunkShare)` (`:973-975`), `writeChunksYielding` (`:1013-1029`, used for `EgressPriority.LOW`) only arms the per-chunk 60 s watchdog inside `writeOneChunk` (`:1032-1042`). A slow-reading peer that drains each 12,288-byte SDU chunk (`MAX_SDU_PAYLOAD = 12_288`, `:122`) just under 60 s can stretch a multi-megabyte LOW-priority reply across `60 s × chunkCount` without tripping a timeout.
+  - Impact: A remote peer can pin the responder virtual thread and the already-allocated outbound message buffer for a large `TxSubmission2` `ReplyTxs` or Leios closure reply for tens of minutes per connection.
+  - Hunter evidence: `Mux.java:1013-1029` (`writeChunksYielding`) omits the whole-message drain deadline present in `writeChunksAtomic` (`:967-1005`), arming only the per-chunk 60 s write watchdog.
+  - Verifier `network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java:967-1042`: `writeChunksAtomic` (`Mux.java:967-1005`) computes `deadlineNanos` over the entire message and throws `SocketTimeoutException("mux HIGH message drain exceeded " + totalBudgetMillis + " ms")` (`:986-991`), whereas `writeChunksYielding` (`:1013-1029`) loops over `MAX_SDU_PAYLOAD` chunks calling `writeOneChunk` (`:1032-1042`) with a fresh `writeTimeoutMillis` (default 60,000 ms, `:143`) per chunk and no cumulative message deadline.
+  - Reason: Because each 12 KiB chunk gets its own full 60 s write budget in `writeChunksYielding`, a TCP window-dribbling peer can hold a LOW-priority responder thread and payload buffer for ~60 s per chunk.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET-8. [low] [security] TxSubmission2 inner items skip the exact-arity check**
+  - Status: Confirmed
+  - Shard: `network-protocols`
+  - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2.java:185,205,221`
+  - Symbol: `decode`
+  - Confirming reads: 2
+  - Failure: In `TxSubmission2.decode` (`TxSubmission2.java:162-223`), three inner CBOR array decodes call `rr.readArrayHeader()` and discard the returned arity instead of requiring `== 2`: `ReplyTxIds` `[txId, size]` entries at `:185`, `ReplyTxs` `[era, txBytes]` entries at `:205` (`EraTaggedTx`), and era-tagged `txId` `[eraTag, hash32]` pairs in `readTxId` at `:221`.
+  - Impact: An inner item with arity `< 2` or `> 2` is not rejected at its array header, causing subsequent bytes in the same bounded `TxSubmission2` frame to be misparsed as adjacent fields or items before failing or mis-decoding within the 721,128-byte channel cap.
+  - Hunter evidence: `TxSubmission2.java:185,205,221` calls `rr.readArrayHeader()` and ignores the return value when decoding `ReplyTxIds` entries, `ReplyTxs` era-tagged txs, and era-tagged `txId`s.
+  - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2.java:180-228`: Line 185 (`rr.readArrayHeader(); // [txId, size]`), line 205 (`rr.readArrayHeader(); // [era, tag24(txBytes)]`), and line 221 (`rr.readArrayHeader(); // [eraTag, hash32]`) all discard the return value of `readArrayHeader()` without checking `arity == 2`, unlike outer message decoding (`:164`) and other mini-protocol codecs (`KeepAlive.java:61-64`).
+  - Reason: Discarding `readArrayHeader()` at lines 185, 205, and 221 violates the CDDL 2-tuple grammar for `TxIdAndSize`, era-tagged transactions, and era-tagged txids.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET-9. [low] [security] TxSubmission2 provider silently ends on agency-violating messages**
+  - Status: Confirmed
+  - Shard: `network-protocols`
+  - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2Client.java:169-181`
+  - Symbol: `run`
+  - Confirming reads: 2
+  - Failure: In `TxSubmission2Client.run` (`TxSubmission2Client.java:137-189`), after sending `Init`, the provider loop receives via `TxSubmission2.decode` (`:167`, not `decodeServerAgency`) and handles `Init`, `ReplyTxIds`, `ReplyTxs`, and `Done` in the same branch (`:177-180`) by quietly executing `return;`, without throwing `ProtocolException` or recording a violation in `ProtocolViolationLog`.
+  - Impact: A remote peer acting as `TxSubmission2` consumer can send agency-violating `Init`, `ReplyTxIds`, or `ReplyTxs` messages to terminate transaction diffusion from our node without being logged or penalized as a protocol violator.
+  - Hunter evidence: `TxSubmission2Client.java:169-181` treats `Init`, `ReplyTxIds`, `ReplyTxs`, and `Done` identically as a clean `return` with no `ProtocolException` or `ProtocolViolationLog` attribution.
+  - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2Client.java:165-185`: `TxSubmission2Client.run` decodes incoming messages with `TxSubmission2.decode(channel.receive())` (`:167`) rather than `TxSubmission2.decodeServerAgency` (`TxSubmission2.java:136-148`) and switches on `msg` (`:169-181`), where `case TxSubmission2.Init _, TxSubmission2.ReplyTxIds _, TxSubmission2.ReplyTxs _, TxSubmission2.Done _ -> { return; }` exits cleanly without throwing `ProtocolException`.
+  - Reason: Treating client-agency messages (`Init`, `ReplyTxIds`, `ReplyTxs`) received by the provider as a normal `Done` exit suppresses protocol-violation detection and peer attribution.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET-10. [low] [security] ChainSync point hashes from the wire are never length-checked**
+  - Status: Confirmed
+  - Shard: `network-protocols`
+  - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/ChainSync.java:238-251`
+  - Symbol: `readPoint`
+  - Confirming reads: 2
+  - Failure: `ChainSync.readPoint` (`ChainSync.java:238-251`) decodes a non-origin point as `new Point(slot, r.readBytes())` (`:249-250`) without checking that the block header hash is 32 bytes (or 28/32 bytes if era-specific), and `Point`'s compact constructor (`Point.java:33-38`) only normalizes `null` to `new byte[0]`.
+  - Impact: Peers can send arbitrary-length byte strings (from 0 bytes up to the 462,000-byte `ChainSync` frame cap) as point hashes in `FindIntersect`, `RollBackward`, and `IntersectFound` instead of being rejected at the codec boundary.
+  - Hunter evidence: `ChainSync.java:238-251` (`readPoint`) and `Point.java:33-38` accept any byte-string length as a point hash, unlike `TxSubmission2.readTxId` (`TxSubmission2.java:225-228`) which enforces 32 bytes.
+  - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/ChainSync.java:238-251`: In `ChainSync.readPoint` (`:238-251`), when `len == 2` (`:245`), `byte[] hash = r.readBytes()` (`:249`) is passed directly to `new Point(slot, hash)` (`:250`) with no check that `hash.length == 32`, and `Point.java:33-38` performs no length validation.
+  - Reason: Any byte string that fits in the `ChainSync` mux frame is accepted as a block hash by `ChainSync.readPoint`.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET-11. [low] [security] LocalTxSubmission duplicate resubmission pays full decode before idempotency check**
+  - Status: Confirmed
+  - Shard: `ledger-conway`
+  - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java:3122`
+  - Symbol: `admitInternal`
+  - Confirming reads: 2
+  - Failure: On the N2C `LocalTxSubmission` path (`MempoolTxSink.submit` -> `Mempool.admitWithReason` -> `Mempool.admitInternal`, `Mempool.java:3013-3129`), `admitInternal` runs `Tx.decode(rawTx, ...)` (`:3025-3027`) and `Witnessing.preverify` (`:3054-3081`, when `preverifyVoices` is enabled) before checking `hasTx(tx.txId())` at `:3122`.
+  - Impact: A local N2C client resubmitting the same up-to-1 MiB transaction in a tight loop forces repeated full CBOR transaction decoding (and optional witness pre-verification) on every message without a rate limit before hitting the duplicate `txId` short-circuit.
+  - Hunter evidence: `Mempool.java:3122` checks `hasTx(tx.txId())` only after `Tx.decode` at `:3025`, so duplicate local submissions pay full decode CPU per message.
+  - Verifier `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java:3013-3129`: In `Mempool.admitInternal` (`Mempool.java:3013-3129`), after the `maxTxSize` byte-length check (`:3016-3022`), the method immediately decodes the full transaction via `Tx.decode` (`:3025-3027`) and only checks `if (hasTx(tx.txId()))` at `:3122` after acquiring the monitor at `:3105`.
+  - Reason: Because the transaction ID is derived during `Tx.decode` and no raw-payload hash cache or N2C submission rate limit precedes `Tx.decode`, duplicate local submissions pay full decode cost on every call.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET-12. [low] [security] LocalTxMonitor linear `HasTx` scan, unthrottled `Acquire` warning, and pre-dispatch `ReplyGetMeasures` allocation**
+  - Status: Confirmed
+  - Shard: `network-protocols`
+  - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxmonitor/LocalTxMonitorServer.java:109-111`
+  - Symbol: `contains`
+  - Confirming reads: 2
+  - Failure: Three per-message costs exist on the N2C `LocalTxMonitor` path: (1) `LocalTxMonitorServer.contains` (`LocalTxMonitorServer.java:109-111`) scans `current.txs()` linearly with `Arrays.equals(tx.txId(), txId)` on every `MsgHasTx`; (2) `MempoolTxMonitor.snapshot` (`MempoolTxMonitor.java:78-84`) logs an unthrottled `LOG.log(Level.WARNING, ...)` on every `MsgAcquire`/`MsgAwaitAcquire` if `entriesSnapshot` throws; and (3) `LocalTxMonitorServer.serve` (`LocalTxMonitorServer.java:60,83`) calls `LocalTxMonitor.decode(channel.receive())`, where `case 12` (`LocalTxMonitor.java:173-185`) allocates an unbounded `ArrayList<Measure>` from a client-sent `MsgReplyGetMeasures` frame (up to the 16 MiB N2C mux cap) before the server's `switch` rejects `ReplyGetMeasures` in its `default` branch.
+  - Impact: A local client on the `0600` N2C socket can trigger O(n) mempool scans per `MsgHasTx`, ~8× temporary heap amplification (up to ~128 MiB per 16 MiB frame) via client-sent tag-12 frames before agency rejection, or unthrottled warning logs on snapshot failure.
+  - Hunter evidence: `LocalTxMonitorServer.java:109-111` performs an O(n) linear `Arrays.equals` scan per `HasTx`, `MempoolTxMonitor.java:78-84` logs an unthrottled `WARNING` on `Acquire` errors, and `LocalTxMonitor.java:173-185` decodes an unbounded `ArrayList<Measure>` on case 12 before dispatch rejects it.
+  - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxmonitor/LocalTxMonitorServer.java:58-115`: Confirmed across `LocalTxMonitorServer.java:60,83,109-111`, `LocalTxMonitor.java:173-185`, and `MempoolTxMonitor.java:78-84`. `LocalTxMonitorServer.contains` (`:109-111`) iterates `for ( TxEntry tx : current.txs())` calling `Arrays.equals(tx.txId(), txId)`; `LocalTxMonitor.decode` (`:134-189`) has no `decodeClientAgency` split and decodes server-agency `case 12` (`ReplyGetMeasures`, `:173-185`) into `new ArrayList<>()` of `Measure` records before `LocalTxMonitorServer.serve` rejects it at `:69-70` or `:102-104`; and `MempoolTxMonitor.snapshot` (`:78-84`) logs a `WARNING` on every `RuntimeException`.
+  - Reason: Decoding server-agency `ReplyGetMeasures` before checking client agency lets a local client force `ArrayList<Measure>` allocation up to the 16 MiB N2C channel cap, while `contains` does a linear scan of the snapshot list.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET-13. [low] [security] N2C Unix domain socket bind-to-chmod TOCTOU window and pre-bind `deleteIfExists`**
+  - Status: Confirmed
+  - Shard: `node-localclient`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/localclient/NodeToClientServer.java:137-141`
+  - Symbol: `NodeToClientServer`
+  - Confirming reads: 2
+  - Failure: `NodeToClientServer`'s constructor (`NodeToClientServer.java:135-156`) calls `Files.deleteIfExists(socketPath)` (`:137`), binds the `ServerSocketChannel` at `socketPath` (`:139`) with the process default umask permissions, and only restricts permissions to `rw-------` (`0600`) afterward in `Files.setPosixFilePermissions(socketPath, PosixFilePermissions.fromString("rw-------"))` (`:141`).
+  - Impact: If `socketPath` is configured inside a directory writable or traversable by other local users, a brief race window exists between `bind` (`:139`) and `setPosixFilePermissions` (`:141`) where the socket has default umask permissions, and `Files.deleteIfExists(socketPath)` unlinks whatever regular file or symlink was at `socketPath`.
+  - Hunter evidence: `NodeToClientServer.java:137-141` runs `Files.deleteIfExists(socketPath)` -> `server.bind(...)` -> `Files.setPosixFilePermissions(..., "rw-------")`, leaving a brief umask window between `bind` and `chmod` and unlinking any existing file at `socketPath`.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/localclient/NodeToClientServer.java:135-156`: Lines 137–141 execute `Files.deleteIfExists(socketPath)`, `this.server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)`, `this.server.bind(UnixDomainSocketAddress.of(socketPath))`, and then `Files.setPosixFilePermissions(socketPath, PosixFilePermissions.fromString("rw-------"))` in a `try` block that closes and deletes the socket if `setPosixFilePermissions` fails (`:142-151`).
+  - Reason: Because Java NIO's `ServerSocketChannel.bind` creates the Unix socket inode using the process umask before `setPosixFilePermissions` runs, the socket is briefly accessible under default umask permissions unless placed in a `0700` parent directory.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET-14. [low] [security] `CachingDnsResolver` never evicts expired entries**
+  - Status: Confirmed
+  - Shard: `network-protocols`
+  - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/peerselection/CachingDnsResolver.java:47,83`
+  - Symbol: `resolve`
+  - Confirming reads: 2
+  - Failure: `CachingDnsResolver` stores DNS lookup results in an unbounded `ConcurrentHashMap<String, CacheEntry> cache = new ConcurrentHashMap<>()` (`CachingDnsResolver.java:47`). When `resolve(String host)` (`:64-85`) misses or sees `now >= cached.expiresAtNanos` (`:67`), it inserts or overwrites the key via `cache.put(host, new CacheEntry(resolved, now + ttlNanos))` (`:83`), but never removes expired keys that are not queried again and enforces no maximum map size.
+  - Impact: Over long uptimes, historical on-chain relay DNS names that are no longer queried remain in `CachingDnsResolver.cache` indefinitely, causing slow, monotonically growing heap retention proportional to unique historical relay hostnames.
+  - Hunter evidence: `CachingDnsResolver.java:47,83` uses an unbounded `ConcurrentHashMap` whose expired entries are only overwritten on re-lookup and never evicted.
+  - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/peerselection/CachingDnsResolver.java:45-90`: `cache` (`:47`) is a `ConcurrentHashMap<String, CacheEntry>` with only `get` (`:66`), `put` (`:83`), and `clear` (`:88`). There is no size bound or sweep of expired `CacheEntry` records.
+  - Reason: Any hostname resolved once stays in `cache` for the lifetime of the `CachingDnsResolver` instance unless `clear()` is called.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET-15. [low] [security] N2C accept loop busy-spins without backoff on persistent accept failure**
+  - Status: Confirmed
+  - Shard: `node-localclient`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/localclient/NodeToClientServer.java:196-202`
+  - Symbol: `acceptLoop`
+  - Confirming reads: 2
+  - Failure: In `NodeToClientServer.acceptLoop` (`NodeToClientServer.java:191-227`), when `server.accept()` throws an `IOException` while `running` is still true (for example `EMFILE` / `ENFILE` descriptor exhaustion), the `catch (IOException e)` block (`:196-202`) logs `LOG.log(Level.FINE, "N2C accept failed", e)` and immediately executes `continue;` with no sleep or backoff (unlike `RelayServer.java:1320-1328`, which sleeps 100 ms on accept failure).
+  - Impact: Under persistent `accept()` failure conditions such as file-descriptor exhaustion, the N2C accept virtual thread spins at 100% of a carrier core in a tight `accept()` -> `IOException` loop until descriptors recover or the server stops.
+  - Hunter evidence: `NodeToClientServer.java:196-202` catches `IOException` from `server.accept()`, logs at `FINE`, and immediately `continue`s without any sleep backoff.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/localclient/NodeToClientServer.java:191-204`: In `acceptLoop()` (`:191-204`), `catch (IOException e)` checks `if (!running) { break; }`, logs at `Level.FINE` (`:200`), and executes `continue;` (`:201`) with no `Thread.sleep` backoff.
+  - Reason: A non-closing `IOException` on `server.accept()` immediately re-enters `server.accept()` on the next loop iteration without yielding or sleeping.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET-16. [low] [security] BlockFetch responder has no per-peer rate or bandwidth limit across repeated batches**
+  - Status: Confirmed
+  - Shard: `network-protocols`
+  - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/blockfetch/BlockFetchServer.java:48-57,194-250`
+  - Symbol: `serveRange`
+  - Confirming reads: 2
+  - Failure: `BlockFetchServer` bounds each single `MsgRequestRange` batch to `DEFAULT_MAX_BATCH_BLOCKS = 4_096` blocks (`BlockFetchServer.java:48`) and `DEFAULT_MAX_BATCH_BYTES = 8L * 1024 * 1024` (8 MiB, `:57`), verified via a header-only preflight walk (`:194-250`), but enforces no per-peer or global outbound byte rate limit across back-to-back `RequestRange` requests on the same connection.
+  - Impact: An unauthenticated inbound N2N peer can repeatedly send ~70-byte `MsgRequestRange` frames in a loop to elicit 8 MiB block-batch responses and disk reads at full line rate across up to 256 inbound connections.
+  - Hunter evidence: `BlockFetchServer.java:48-57,194-250` caps individual batches at 4,096 blocks / 8 MiB with a preflight header walk, but imposes no per-peer rate or bandwidth limit across consecutive `RequestRange` requests.
+  - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/blockfetch/BlockFetchServer.java:48-57,125-162,194-250`: `BlockFetchServer.run` (`:125-162`) loops on `channel.receive()` and calls `serveRange(req, channel)` (`:148`) immediately after each `BatchDone` is sent (`:249`), with no per-peer token bucket or inter-batch throttle.
+  - Reason: Bounding each batch to 8 MiB prevents single-request memory spikes, but back-to-back requests allow continuous ~115,000× bandwidth and disk-read amplification per inbound peer.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON-1. [high] [security] Settle race: two-step structural rollback durably settles a non-selected block into ImmutableDb**
+  - Status: Confirmed
+  - Shard: `storage`
+  - Location: `storage/src/main/java/com/zw3rk/bean/storage/ChainDb.java:860-900`
+  - Symbol: `settleOldestBeyondK`
+  - Confirming reads: 2
+  - Failure: `ChainDb.settleOldestBeyondK` (`ChainDb.java:850-900`) peeks `oldest = fragment.peekOldestBeyondK(k)` under `synchronized (this)` (`:860-869`), sets `settleInFlight = true`, releases the monitor while calling `settleAppender.append(oldest)` (`:874`), and then re-acquires `synchronized (this)` to call `fragment.removeSettledFront(oldest.hash)` (`:880`). Structural rollbacks in `rollbackToLocked` (`:1151-1179`) and the `ancestorIsSettledTip` branch of `switchToForkBody` (`:1330-1338,1395-1402`) do not check `settleInFlight` or call `awaitSettleQuiescent()`, relying on `rollbackDepthExceedsK` (`:1202-1207`), which checks `currentTip.getAsLong() - targetBlockNo > k` against the *current* mutable tip. While `settleAppender.append(block_6)` is in flight off-monitor (with `k = 4`, settled tip `5`, fragment `6..10`), a first legal rollback `rollbackTo(hash(6))` (depth `10 - 6 = 4 <= k`) truncates the fragment to `[6]`, and a second legal rollback `rollbackTo(hash(5))` (depth `6 - 5 = 1 <= k`, matching `settledTip`) executes `fragment.clear()` (`:1172`). The in-flight `settleAppender.append(block_6)` then finishes and durably appends orphaned `block_6` into `ImmutableDb` (`5 + 1 == 6`), while `fragment.removeSettledFront` (`VolatileFragment.java:198-208`) silently returns `false`.
+  - Impact: Remotely reachable via two `RollBackward` messages (`NodeFollower.java:2188`) or two `switchToFork` calls (`ChainDbReorgExecutor`), this race durably writes a rolled-back block into `ImmutableDb`, violating the prefix invariant between `ImmutableDb` and `VolatileFragment` and permanently wedging `ChainDb.addBlockLocked` (`:568-583`) against the honest chain's next block at height 6.
+  - Hunter evidence: `ChainDb.java:860-900,1151-1179` runs `settleAppender.append(oldest)` outside `synchronized (this)` while `settleInFlight` only fences deep re-anchors. Two sequential ≤k structural rollbacks (`10 -> 6`, then `6 -> 5`) clear the volatile fragment while block 6 is mid-append, so block 6 is durably settled into `ImmutableDb` after being rolled back.
+  - Verifier `storage/src/main/java/com/zw3rk/bean/storage/ChainDb.java:860-900,1151-1207,1330-1402`: In `settleOldestBeyondK()` (`ChainDb.java:850-900`), `oldest` is peeked while `fragment.count() > k` (`:861`), the monitor is released across `settleAppender.append(oldest)` (`:874`), and on re-entry `fragment.removeSettledFront(oldest.hash)` (`:880`) ignores its boolean return value (`VolatileFragment.java:198-208`). Neither `rollbackToLocked` (`:1151-1179`) nor `switchToForkBody` (`:1330-1402`) waits on `settleInFlight`. Because `rollbackDepthExceedsK` (`:1202-1207`) compares `targetBlockNo` against `tipBlockNumber()` (which drops from 10 to 6 after the first rollback), a second rollback to the settled tip 5 has depth `6 - 5 = 1 <= k` and runs `fragment.clear()` (`:1172`) while `oldest` (block 6) is still being appended to `ImmutableDb`.
+  - Reason: Measuring rollback depth from the post-trim `tipBlockNumber()` allows a two-step rollback to clear the volatile fragment's oldest entry while `settleOldestBeyondK` is appending that entry to `ImmutableDb` off-monitor.
+  - Second reader `storage/src/main/java/com/zw3rk/bean/storage/ChainDb.java:568-583,841-900,1151-1179`: Confirmed in `ChainDb.java:841-900`, `1151-1179`, `1202-1207`, `1330-1402`, and `VolatileFragment.java:185-208`. The comment at `ChainDb.java:841-849` assumes a ≤k rollback can never reach the oldest entry of a `> k` fragment, overlooking that a first ≤k rollback shrinks `fragment.count()` to `<= k` and updates `tipBlockNumber()`, enabling a second ≤k rollback to hit the `settledTip` branch (`:1168-1177`) and call `fragment.clear()` before `settleAppender.append(oldest)` completes. Once `oldest` lands in `ImmutableDb`, `immutable.tip()` advances to block 6 while `fragment` is empty, so the honest chain's block 6 (linking to block 5) is permanently rejected by `addBlockLocked` (`:568-583`).
+  - Reason: The absence of a `settleInFlight` fence on `fragment.clear()` / `truncateAfter` when `fragment.count() <= k` lets an in-flight settle append commit an already-retracted block to `ImmutableDb`.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON-2. [high] [security] No wall-clock ceiling on header slots — pre-mined future chain wins selection**
+  - Status: Confirmed
+  - Shard: `consensus`
+  - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/HeaderSlotBound.java:84-113`
+  - Symbol: `plausible`
+  - Confirming reads: 2
+  - Failure: `HeaderSlotBound.plausible` (`HeaderSlotBound.java:99-113`) bounds an incoming header's slot only relative to the previous header/anchor slot (`MAX_SLOT_ADVANCE = 4_320_000L`, 50 days per hop, `:84,112`) and never compares `headerSlot` against wall-clock time or the ledger forecast horizon (`3k/f`). Neither `CandidateFragment.extend` (`CandidateFragment.java:195-213`), `PeerHeaderValidator.verify` (`PeerHeaderValidator.java:572-579`), `HeaderMonitor.check` (`HeaderMonitor.java:723-728`), nor `MultiPeerSelection.bestPeer` (`MultiPeerSelection.java:91-125`) applies a wall-clock slot ceiling. Because `GenesisVrfReplay.tickTo` (`GenesisVrfReplay.java:322-329`) and `PeerHeaderValidator.tickTo` (`:1030-1035`) willingly tick the candidate nonce across future epochs (`candidate ⭒ lastEpochBlock`), any registered pool with `σ > 0` can offline-compute future slots it wins over the next 50 days per hop, sign valid KES/OpCert headers, and present a longer future-dated chain that wins `ChainOrder.preferCandidate` clause 1 (`ChainOrder.java:72-73`).
+  - Impact: A pool with even 1% stake (~2,160 won slots per 50-day hop) can pre-mine a crypto-valid future chain that exceeds `k` blocks, wins fork choice over the real-time canonical chain, and wedges the node on an unrecoverable `> k` future fork rejected by all upstream `cardano-node` peers.
+  - Hunter evidence: `HeaderSlotBound.java:84` enforces only `MAX_SLOT_ADVANCE = 4_320_000` (50 days) per hop relative to the parent slot, with no wall-clock or forecast-horizon check anywhere in `CandidateFragment`, `PeerHeaderValidator`, `HeaderMonitor`, or `MultiPeerSelection`.
+  - Verifier `consensus/src/main/java/com/zw3rk/bean/consensus/HeaderSlotBound.java:84-113`: `HeaderSlotBound.MAX_SLOT_ADVANCE` is `4_320_000L` (`HeaderSlotBound.java:84`), and `plausible(long headerSlot, long referenceSlot)` (`:99-113`) checks only `headerSlot >= 0` and `(headerSlot - referenceSlot) <= maxAdvance` against the previous header's slot (`CandidateFragment.java:200`, `PeerHeaderValidator.java:573`, `HeaderMonitor.java:724`). `PeerHeaderValidator.verify` (`:700`) sets `leadershipApplicable = distributionInForce && currentEpoch <= settledFrontier`; once the attacker's future headers advance `currentEpoch > settledFrontier`, `PeerHeaderValidator` falls back to crypto-only VRF/KES verification without checking `LeaderElection.isSlotLeader` against a stake distribution, making it even easier for any registered pool VRF key to rapid-mine future epochs.
+  - Reason: Without a wall-clock ceiling or ledger forecast horizon (`3k/f`) on header slots—and with `PeerHeaderValidator` dropping the σ-leadership check once `currentEpoch > settledFrontier`—an attacker can construct a high-`blockNo` future chain that wins `ChainOrder.preferCandidate` and commits `> k` blocks into `ChainDb`.
+  - Second reader `node-app/src/main/java/com/zw3rk/bean/node/PeerHeaderValidator.java:572-579,683-716,1022-1036`: Confirmed across `HeaderSlotBound.java:84-113`, `CandidateFragment.java:195-213`, `PeerHeaderValidator.java:572-579,683-716,1022-1036`, `MultiPeerSelection.java:91-125`, and `ChainOrder.java:70-92`. No wall-clock slot check gates candidate header admission, header validation, or fork selection; furthermore, advancing `currentEpoch` past `settledFrontier` disables the `LeaderElection.isSlotLeader` stake-threshold check in `PeerHeaderValidator.verify` (`:700-716`) while `tickTo` (`:1022-1036`) allows up to `MAX_EPOCH_ADVANCE = 100_000` epochs.
+  - Reason: Both within the current epoch (by pre-mining legitimate future leader slots) and across future epochs beyond `settledFrontier`, the absence of a wall-clock / forecast-horizon slot bound allows a future-dated fork to outgrow the honest chain by `> k` blocks and permanently poison selection.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON-3. [high] [security] Leios junk-vote CPU DoS: full BLS cost per junk vote, no negative cache, dedup off by default**
+  - Status: Confirmed
+  - Shard: `consensus-leios`
+  - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosVoteTally.java:216-321`
+  - Symbol: `offer`
+  - Confirming reads: 2
+  - Failure: In `LeiosVoteTally.offer` (`LeiosVoteTally.java:216-257`), duplicate suppression checks only already-*accepted* votes (`if (signatures.containsKey(voterId))` at `:224`). Every rejected vote calls `resolveSignerSeat` (`:232,292-321`), which runs `BlsVote.verifyDemoVote` (`BlsVote.java:264-281` -> `SodiumBlsVote.verifyUnderDst`, `SodiumBlsVote.java:197-208`), performing a full G2 subgroup check `validG2(mvkCompressed)` on the locally derived committee key (`:198`), `validG1(sigCompressed)` (`:201`), hash-to-G1, two Miller loops, and a final exponentiation; on failure and first trigger per tally (`!driftScanDone`, `LeiosVoteTally.java:301-320`), it also runs `BlsVote.recoverDemoVoteSigner` (`BlsVote.java:300-352`), scanning the entire `committeeKeyring` (`validG2` + pairing per seat). `LeiosResourceLimits.MAX_VOTES_PER_MESSAGE` allows `65_536` votes per message (`LeiosResourceLimits.java:54`), and `LeiosVoteDedupGate` is disabled by default (`DEFAULT_ENABLED = false` at `LeiosVoteDedupGate.java:56`, `LeiosEbFollower.java:248`, `LeiosBootWiring.java:321-328`) and keys on `(rbHash, voterId, signature)` so random-signature junk bypasses it even when enabled.
+  - Impact: An unauthenticated Leios peer sending 65,536-vote batches with invalid signatures for a live RB hash forces tens of thousands of BLS pairings and G1/G2 subgroup checks on the single-threaded `voteDrainExec` (`LeiosProducerService.java:700,3056-3093`), starving honest vote tallying across the ~4–8 slot certification window.
+  - Hunter evidence: `LeiosVoteTally.java:216-257,292-321` caches only accepted votes (`signatures.containsKey(voterId)`), re-runs `validG2` on the trusted committee key plus full BLS pairing on every rejected vote (`SodiumBlsVote.java:197-208`), accepts up to 65,536 votes per message (`LeiosResourceLimits.java:54`), and leaves `LeiosVoteDedupGate` off by default (`LeiosVoteDedupGate.java:56`).
+  - Verifier `consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosVoteTally.java:216-321`: `LeiosVoteTally.offer` (`:216-257`) checks `signatures.containsKey(voterId)` (`:224`), which is populated only after verification succeeds at `:245`. When `resolveSignerSeat` (`:292-321`) is called with a junk signature, `BlsVote.verifyDemoVote` -> `SodiumBlsVote.verifyUnderDst` (`SodiumBlsVote.java:197-208`) runs `validG2(mvkCompressed)` (`:198`) even before checking `sigCompressed.length != G1_COMPRESSED_BYTES` (`:201`), followed by `validG1` and `pairingVerify`. The first invalid vote on each tally also sets `driftScanDone = true` (`:302`) and invokes `BlsVote.recoverDemoVoteSigner` (`:303`), which loops over all `committeeKeyring` seats doing `pairingVerify` (`BlsVote.java:328-349`). `LeiosVoteDedupGate.DEFAULT_ENABLED` is `false` (`LeiosVoteDedupGate.java:56`), and `LeiosResourceLimits.MAX_VOTES_PER_MESSAGE` is `65_536` (`LeiosResourceLimits.java:54`).
+  - Reason: With no negative cache, no per-peer invalid-vote budget, per-call `validG2` re-validation of trusted committee keys, and 65,536 votes allowed per message onto the single-threaded `voteDrainExec`, a peer can saturate vote verification CPU and prevent EB certification.
+  - Second reader `crypto-ffi-sodium/src/main/java/com/zw3rk/bean/crypto/sodium/SodiumBlsVote.java:197-208`: Confirmed across `LeiosVoteTally.java:216-321`, `SodiumBlsVote.java:197-208`, `BlsVote.java:264-352`, `LeiosResourceLimits.java:54`, `LeiosVoteDedupGate.java:56,81-105`, `LeiosEbFollower.java:248,2092-2094`, and `LeiosProducerService.java:700,3056-3093`. Rejected votes are never recorded in `signatures`, `LeiosVoteDedupGate` is off unless `-Dcardano.bean.leios.voteDedup.enable=true`, and each random-signature vote for an active RB reaches `SodiumBlsVote.verifyUnderDst` on `voteDrainExec`.
+  - Reason: Every invalid vote pays full BLS subgroup and pairing checks without negative caching or per-peer throttling, enabling trivial CPU starvation of the Leios certification loop.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON-4. [high] [security] Invalid/unverifiable Leios certificates are adopted by default; certified closures fold regardless of verdicts**
+  - Status: Confirmed
+  - Shard: `node-leios`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/EbFoldingBlockSink.java:963-1016`
+  - Symbol: `observeCertificate`
+  - Confirming reads: 2
+  - Failure: `EbFoldingBlockSink.CERT_ENFORCE_DEFAULT` is `Boolean.getBoolean("cardano.bean.leios.cert.enforce")` (`EbFoldingBlockSink.java:562-563`, default `false`), and `LeiosEbValidatingGate.ENFORCE_DEFAULT` is `Boolean.getBoolean("cardano.bean.leios.eb.enforce")` (`LeiosEbValidatingGate.java:87-98`, default `false`). In `EbFoldingBlockSink.applyBlock` (`:680-740`), `observeCertificate` (`:963-1016`) checks the Leios certificate via `certVerifier.verify(...)` (`:976`), increments `certsInvalid` (`:991`) or `certsUnverifiable` (`:1012`) on failure, and only returns `false` to skip folding when `certEnforce` is `true` (`:999,1013`). Likewise, when `ebGate` returns a non-`FOLD` verdict (`:717-736`), `applyBlock` still folds the EB closure unless `ebGate.enforce()` is `true` (`:721`).
+  - Impact: Under default configuration (`certEnforce == false` and `ebGate.enforce() == false`), a ranking block carrying a cryptographically invalid or quorum-failing Leios certificate—or an invalid EB closure—still has its certified EB closure folded into the node's UTxO and stake-distribution state.
+  - Hunter evidence: `EbFoldingBlockSink.java:562-563,963-1016` and `LeiosEbValidatingGate.java:87-98` leave `cardano.bean.leios.cert.enforce` and `cardano.bean.leios.eb.enforce` off by default, so `observeCertificate` and Gate B log/count `INVALID` and `UNVERIFIABLE` verdicts and still fold the EB closure into ledger state.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/EbFoldingBlockSink.java:562-563,680-740,963-1016`: `CERT_ENFORCE_DEFAULT` (`EbFoldingBlockSink.java:562-563`) defaults to `false`. In `observeCertificate` (`:963-1016`), when `certVerifier.verify` returns `Verdict.INVALID` (`:990-1002`) or `Verdict.UNVERIFIABLE` (`:1003-1015`), the method returns `!certEnforce` (`true` by default). In `applyBlock` (`:693-740`), because `observeCertificate` returned `true` and `ebGate.enforce()` (`LeiosEbValidatingGate.java:87-98`) also defaults to `false`, execution proceeds to `foldClosure(...)` (`:738`), applying the EB transactions to the UTxO and accounting sinks.
+  - Reason: Both Gate A (`certEnforce`) and Gate B (`ebGate.enforce()`) default to monitor-only (`false`), so invalid Leios certificates and invalid EB closures are applied to the ledger state by default.
+  - Second reader `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosEbValidatingGate.java:87-98`: Confirmed in `EbFoldingBlockSink.java:63-67,562-563,693-740,963-1016`, `LeiosLedgerCertVerifier.java:73-77`, and `LeiosEbValidatingGate.java:87-98`. Unless `-Dcardano.bean.leios.cert.enforce=true` and `-Dcardano.bean.leios.eb.enforce=true` are explicitly passed on the JVM command line, neither certificate verification failure nor EB transaction validation failure prevents `foldClosure` from mutating the ledger state.
+  - Reason: By default, Leios certificate and EB validation verdicts are observational only and do not block state mutation in `EbFoldingBlockSink`.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [x] **CON-5. [high] [security] Mithril genesis certificate AVK and protocol parameters are unauthenticated — same-epoch link forges the entire chain**
+  - Status: Confirmed
+  - Shard: `node-mithril`
+  - Location: `node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/mithril/MithrilCertificateChain.java:53-121`
+  - Symbol: `verifyGenesis`
+  - Confirming reads: 2
+  - Failure: `MithrilCertificateChain.verifyGenesis` (`MithrilCertificateChain.java:53-73`) authenticates the terminal genesis certificate solely by checking the Ed25519 `genesis_signature` over `signed_message` (`:67-68`) and `signed_message == protocol_message.computeHash()` (`:63-65`). In a Mithril genesis certificate (verified in `node-app/src/test/resources/mithril/f4-count/genesis-certificates/*.json`), `protocol_message` binds only `current_epoch`, `next_aggregate_verification_key`, and `next_protocol_parameters`; the genesis certificate's own `aggregate_verification_key`, `metadata.parameters` (`k`, `m`, `phi_f`), and certificate `hash` are outside `protocol_message` and are never checked against a pinned genesis certificate hash. Meanwhile, `MithrilCertificateChain.linksTo` (`:82-121`) allows a child certificate with `sameEpoch == true` (`cert.epoch() == prev.epoch()`, `:106`) even when `prev.isGenesis()`, checking `cert.aggregateVerificationKeyHex().equals(prev.aggregateVerificationKeyHex())` (`:108`) and `cert.parameters().equals(prev.parameters())` (`:111`) against those unauthenticated genesis fields.
+  - Impact: An attacker or hostile aggregator holding only the public genesis certificate can keep its valid `genesis_signature` and `signed_message` intact, replace the genesis certificate's `aggregate_verification_key` with an attacker BLS key and `metadata.parameters` with `k=1, m=1, phi_f=1.0`, and append a same-epoch certificate (`epoch == genesis.epoch`) whose STM signature trivially verifies (`MithrilLottery.isWon` returns `true` unconditionally when `phiF == 1.0`, `MithrilLottery.java:52-54`), forging a `Confirmed` `MithrilCertificateChain` and bypassing `CertifiedRoots.requireDigestListCertified` (`CertifiedDigestsSource.java:57-72`).
+  - Hunter evidence: `MithrilCertificateChain.java:53-73` verifies only the Ed25519 signature over `signed_message` (which covers `next_aggregate_verification_key` and `next_protocol_parameters`, not the genesis cert's own AVK or parameters), while `linksTo` (`:106-120`) allows a `sameEpoch` certificate to chain against `prev.aggregateVerificationKeyHex()` and `prev.parameters()` on the genesis cert.
+  - Verifier `node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/mithril/MithrilCertificateChain.java:53-121`: In `verifyGenesis` (`MithrilCertificateChain.java:53-73`), only `cert.signedMessage().equals(cert.protocolMessage().computeHash())` (`:63-65`) and `Ed25519.verify(msg, sig, genesisVerificationKey)` (`:68`) are checked. Inspecting `MithrilCertificate.fromJson` (`MithrilCertificate.java:149-227`) and the real genesis certificates in `node-app/src/test/resources/mithril/f4-count/genesis-certificates/mainnet.json`, `protocol_message.message_parts` contains only `current_epoch` and `next_aggregate_verification_key` (and `next_protocol_parameters` on newer certs); the top-level `aggregate_verification_key` and `metadata.parameters` of the genesis cert are not part of `protocol_message.computeHash()`. In `linksTo` (`MithrilCertificateChain.java:106-114`), when `cert.epoch() == prev.epoch()` (`sameEpoch == true`), `avkChains` checks `cert.aggregateVerificationKeyHex().equals(prev.aggregateVerificationKeyHex())` and `paramsChain` checks `cert.parameters().equals(prev.parameters())` without forbidding `prev.isGenesis()`. With `phi_f = 1.0` and `k = 1`, `MithrilLottery.isWon` (`MithrilLottery.java:52-54`) returns `true` immediately, so the attacker's 1-signer STM certificate passes `MithrilStmVerifier.verify` (`MithrilStmVerifier.java:108-215`).
+  - Reason: Because a genesis certificate's own `aggregate_verification_key` and `metadata.parameters` are not covered by `genesis_signature` and `linksTo` permits `sameEpoch` chaining directly off a genesis certificate, tampering with those unsigned fields lets an attacker forge a valid-verifying certificate chain rooted at the real `genesis.vkey`.
+  - Second reader `node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/mithril/MithrilLottery.java:52-54`: Confirmed across `MithrilCertificateChain.java:53-121,183-214`, `MithrilCertificate.java:149-227`, `MithrilStmVerifier.java:108-215`, `MithrilLottery.java:52-54`, and `CertifiedDigestsSource.java:57-72`. A genesis certificate only authenticates the *next* epoch's AVK (`next_aggregate_verification_key` in `protocol_message`), so any child certificate chaining onto a genesis certificate *must* be at `cert.epoch() == prev.epoch() + 1` (`!sameEpoch`); allowing `sameEpoch` when `prev.isGenesis()` chains onto the genesis cert's unsigned `aggregate_verification_key` and `metadata.parameters`.
+  - Reason: Allowing `sameEpoch` in `linksTo` when `prev.isGenesis()` turns the unauthenticated `aggregate_verification_key` and `metadata.parameters` fields of a valid genesis certificate into an attacker-controlled root of trust.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
+
+- [ ] **CON-6. [medium] [security] Slot monotonicity is owner-gated OFF by default at candidate admission; admitted slot-regressing headers skip the nonce fold**
+  - Status: Confirmed
+  - Shard: `consensus`
+  - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/CandidateFragment.java:204-211`
+  - Symbol: `extend`
+  - Confirming reads: 2
+  - Failure: `CandidateFragment.extend` (`CandidateFragment.java:195-213`) passes `enforceExactBlockNo` as both `requireExactBlockNo` and `requireLaterSlot` into `ChainExtension.accepts(..., enforceExactBlockNo, enforceExactBlockNo)` (`:204-211`). In `EnforcementPosture.resolveExactChainExtensions` (`EnforcementPosture.java:79-81`), that flag defaults to `false` unless both `enforce` and `-Dcardano.bean.chain-extension.enforce=true` are set. When a peer sends a header linking to the fragment tip with `blockNo = tip + 1` but `slot <= tipSlot` in the same epoch, `CandidateFragment.extend` admits it, and `PeerHeaderValidator.verify` (`PeerHeaderValidator.java:603,1045-1047`) treats `slot <= s.lastFoldedSlot` as `redelivered = true`, skipping `foldBlock` so the header's VRF nonce contribution is never folded into `s.nonceState` while the header still extends the candidate fragment and wins selection—only to fail later at `ChainDb.addBlockLocked` (`ChainDb.java:575-582`, which hard-codes `requireLaterSlot = true`).
+  - Impact: Any staked pool that led a prior slot in the current epoch can emit a slot-regressing or same-slot header with `blockNo = tip + 1` that passes `CandidateFragment.extend` and `PeerHeaderValidator.verify` (corrupting the candidate's nonce state by skipping `foldBlock`), wins selection, and triggers repeated fetch/adopt failure churn at `ChainDb.addBlockLocked`.
+  - Hunter evidence: `CandidateFragment.java:204-211` gates `requireLaterSlot` on `enforceExactBlockNo` (default `false` at `EnforcementPosture.java:79-81`), and `PeerHeaderValidator.java:603,1045-1047` treats `slot <= lastFoldedSlot` as a redelivery that skips `foldBlock`.
+  - Verifier `consensus/src/main/java/com/zw3rk/bean/consensus/CandidateFragment.java:195-213`: In `CandidateFragment.extend` (`:195-213`), when `parent.positioned()` is true, `ChainExtension.accepts` (`:204-211`) is called with `requireLaterSlot = enforceExactBlockNo`, which is `false` by default (`EnforcementPosture.java:79-81`). In `PeerHeaderValidator.verify` (`PeerHeaderValidator.java:603`), `boolean redelivered = s.lastFoldedSlot >= 0 && slot <= s.lastFoldedSlot;` causes `if (!redelivered) { foldBlock(s, slot, header, point.hash()); }` (`:747-749`) to skip folding the header's VRF output into `s.nonceState` while still returning `true` (`:754`).
+  - Reason: Coupling `requireLaterSlot` to the default-off `chain-extension.enforce` flag admits slot-regressing headers into candidate fragments and causes `PeerHeaderValidator` to skip their epoch-nonce fold.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON-7. [medium] [security] First header off a hash-only anchor carries an unverified `blockNo` into fork-choice clause 1**
+  - Status: Confirmed
+  - Shard: `consensus`
+  - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/CandidateFragment.java:195-211`
+  - Symbol: `extend`
+  - Confirming reads: 2
+  - Failure: In `CandidateFragment.extend` (`CandidateFragment.java:195-211`), `ChainExtension.accepts` is only called inside `if (parent.positioned())` (`:199`). When a candidate fragment is anchored at a hash-only `Anchor` (`Anchor.ofHash(hash)` with `slot = -1, blockNo = -1`, `Anchor.java:46-48`), such as when `chainDb.extensionParent(anchor)` returns `null` at the snapshot `fallbackStart` point (`MultiPeerFollower.java:4219-4220`), `parent.positioned()` is `false` for the first header extending the anchor. That first header is accepted on `prevHash` equality alone (`:195-197`), and its self-declared `blockNo` (e.g., `Long.MAX_VALUE - 1000`) is stored into the fragment and used by `SelectView.from` / `ChainOrder.preferCandidate` clause 1 (`ChainOrder.java:72-73`), while `ChainDb.addBlockLocked` (`ChainDb.java:575-582`) also defaults `requireExactBlockNo` to `false` (`EnforcementPosture.java:79-81`).
+  - Impact: An adversary elected for a single slot immediately after a freshly snapshot-booted node's unpositioned `fallbackStart` anchor can declare an arbitrarily inflated `blockNo` on that first block, causing its candidate chain to permanently beat every honest peer chain in `ChainOrder.preferCandidate` clause 1.
+  - Hunter evidence: `CandidateFragment.java:195-211` skips `ChainExtension.accepts` when `!parent.positioned()` (which occurs when `chainDb.extensionParent(anchor)` misses at `MultiPeerFollower.java:4219-4220`), letting the first header's self-declared `blockNo` dominate `ChainOrder.preferCandidate` clause 1.
+  - Verifier `consensus/src/main/java/com/zw3rk/bean/consensus/CandidateFragment.java:195-216`: When `MultiPeerFollower.openFragment` (`MultiPeerFollower.java:4215-4225`) cannot resolve `chainDb.extensionParent(anchor)`, it constructs `new CandidateFragment(Anchor.ofHash(anchor.hash()), ...)` (`:4220`), where `anchor.positioned()` is `false` (`Anchor.java:51-53`). On the first `extend(headerHash, header)` call (`CandidateFragment.java:185-216`), `parent` is `anchor`, so `if (parent.positioned())` (`:199`) is skipped and `header.blockNo()` is never checked against the anchor's block number. Subsequent headers increment `blockNo` by 1 from that inflated base, and `ChainDb.addBlockLocked` (`ChainDb.java:575-582`) does not enforce `requireExactBlockNo` by default (`EnforcementPosture.java:79-81`).
+  - Reason: Because an unpositioned anchor provides no baseline `blockNo` and `ChainDb` does not enforce `requireExactBlockNo` by default, the first header off a hash-only anchor can set an arbitrary `blockNo` that wins longest-chain fork choice forever.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON-8. [medium] [security] `HeaderMonitor` enforces the leadership-σ threshold against a not-yet-settled `mark`**
+  - Status: Confirmed
+  - Shard: `node-validation`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/HeaderMonitor.java:971-1010`
+  - Symbol: `check`
+  - Confirming reads: 2
+  - Failure: In `HeaderMonitor.check` (`HeaderMonitor.java:971-1010`), when `poolDistributionForEpoch.apply(currentEpoch)` returns a non-empty stake distribution (`distributionInForce == true`, `:972-975`), the `#149` settlement frontier (`currentEpoch <= settledFrontier`, `:989`) gates *only* the `issuerStake == null` (absent-issuer) branch (`:987-995`), while the `else` branch (`:996-1010`) runs `LeaderElection.isSlotLeader(vrfResult.leaderValue(), issuerStake, activeSlotsCoeff)` unconditionally—even when `currentEpoch > settledFrontier` (in contrast to `PeerHeaderValidator.java:700`, which gates the entire leadership check on `distributionInForce && currentEpoch <= settledFrontier`).
+  - Impact: During boundary catch-up or header-before-block arrival where `currentEpoch == e + 1` is answered from an unsettled `mark` snapshot (`settledFrontier < e + 1`) and a boundary-crossing ≤k reorg changes the frozen `mark`, `HeaderMonitor` in enforce mode can falsely reject a canonical header with `HeaderValidationException` (halting single-peer follow) or cache a verdict against the pre-reorg stake distribution.
+  - Hunter evidence: `HeaderMonitor.java:973-1009` applies the `currentEpoch <= settledFrontier` guard only to the `issuerStake == null` branch (`:987-993`) and runs `LeaderElection.isSlotLeader` unconditionally in the `else` branch (`:996-1010`), unlike `PeerHeaderValidator.java:700`.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/HeaderMonitor.java:971-1010`: At `HeaderMonitor.java:971-975`, `poolDistributionForEpoch.apply(currentEpoch)` can return the `mark` snapshot for `e + 1` as soon as the ledger fold enters epoch `e` (`LedgerState.java:4087-4089`), before the fold reaches the `3k/f` settlement frontier in epoch `e`. At `:987-1010`, `if (issuerStake == null)` checks `currentEpoch <= settledFrontier` (`:989`), but `else` (`:996`) immediately evaluates `!LeaderElection.isSlotLeader(...)` (`:997`) and calls `fail(msg)` (`:1008`) without checking `currentEpoch <= settledFrontier`.
+  - Reason: Gating only `issuerStake == null` on `settledFrontier` leaves the `issuerStake != null` leadership-threshold check exposed to an unsettled `mark` snapshot during the first `3k/f` slots of an epoch.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [x] **CON-9. [medium] [security] Mithril boot-time CPU-DoS: no bound on chain length or per-cert lottery work in `verifyChain`/`parseChain`**
+  - Status: Confirmed
+  - Shard: `node-mithril`
+  - Location: `node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/mithril/MithrilCertificateChain.java:139-193`
+  - Symbol: `verifyChain`
+  - Confirming reads: 2
+  - Failure: `MithrilCertificateChain.parseChain` (`MithrilCertificateChain.java:139-172`) and `verifyChain` (`:183-214`) impose no maximum certificate count on a persisted `certificate-chain.json` (bounded only by the 64 MiB file read cap at `MithrilSnapshotVerification.java:74-76`), unlike `CertifiedRoots.MAX_CHAIN = 20_000` (`CertifiedRoots.java:54`) and `MithrilAggregatorClient.MAX_CHAIN_LENGTH = 20_000` (`MithrilAggregatorClient.java:110`). Furthermore, for each non-genesis certificate, `MithrilStmVerifier.verifyChecked` (`MithrilStmVerifier.java:149-195`) caps lottery indices only *per signer* at `sig.indexes().length > params.m() + 1` (`:154`) without bounding `params.m()` or the total lottery index evaluations across all signers in a certificate before running `MithrilLottery.isWon` (`:185`).
+  - Impact: A hostile aggregator or malicious snapshot directory (or an attacker chaining same-epoch certs via CON-5 with a large `m`) can supply tens of thousands of certificates or certificates with huge total lottery index counts inside the 64 MiB JSON cap, stalling node boot in `MithrilCertificateChain.verifyChain` for hours of Blake2b, Taylor-series `isWon`, and BLS pairing work.
+  - Hunter evidence: `MithrilCertificateChain.java:139-172,183-193` enforces no certificate-count cap in `parseChain`/`verifyChain`, and `MithrilStmVerifier.java:154,181-189` bounds indices only per signer (`<= m + 1`) with no cap on `m` or total lottery evaluations per certificate.
+  - Verifier `node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/mithril/MithrilCertificateChain.java:139-214`: `parseChain` (`:139-172`) parses every element of the top-level JSON array into `List<MithrilCertificate>` with no count cap, and `verifyChain` (`:183-214`) loops `for (int i = 0; i < chain.size() - 1; i++)` calling `MithrilStmVerifier.verify(chain.get(i))` (`:192`). Inside `MithrilStmVerifier.verifyChecked` (`MithrilStmVerifier.java:108-215`), `params.m()` is checked only for `params.m() <= 0` (`:113`), and the inner loop (`:181-189`) runs `evaluateDenseMapping` + `MithrilLottery.isWon` for every index of every signer up to `m + 1` per signer.
+  - Reason: Neither the number of certificates in `parseChain`/`verifyChain` nor the total number of STM lottery index evaluations per certificate is bounded.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
+
+- [x] **CON-10. [medium] [security] Mithril STRICT policy without pinned roots is self-authenticating TOFU**
+  - Status: Confirmed
+  - Shard: `node-mithril`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/NodeBootstrap.java:90-130`
+  - Symbol: `pinnedSnapshotNetwork`
+  - Confirming reads: 2
+  - Failure: When a block producer boots on a public network (`mainnet`, `preprod`, or `preview`) with `enforceValidation` disabled (`BEAN_ENFORCE_VALIDATION=0`), `NodeBootstrap.snapshotVerificationPolicy` (`NodeBootstrap.java:96-116`) still selects `VerificationPolicy.STRICT` (`isProducer` at `:108-110`), while `NodeBootstrap.pinnedSnapshotNetwork` (`:119-129`) returns `null` because `EnforcementPosture.resolvePinnedSnapshotRoots(config.enforceValidation())` (`EnforcementPosture.java:97-99`) returns `false` unless `-Dcardano.bean.mithril.pinRoots=true` is explicitly set. In `MithrilSnapshotVerification.requirePinnedRoot` (`MithrilSnapshotVerification.java:234-237`), `if (network == null) { return; }` is a no-op, so `verifyCertificateChain` (`:193-211`) and `verifyAncillaryManifest` (`:160-175`) load `genesis.vkey` and `ancillary.vkey` directly from the untrusted snapshot directory.
+  - Impact: A producer running under `VerificationPolicy.STRICT` with `BEAN_ENFORCE_VALIDATION=0` logs a `STRICT` Mithril verification pass while trusting attacker-supplied `genesis.vkey` and `ancillary.vkey` files co-located in the snapshot directory, allowing full ledger-state substitution.
+  - Hunter evidence: `NodeBootstrap.java:96-116,119-129` pairs `VerificationPolicy.STRICT` for a producer with `pinnedSnapshotNetwork == null` when `BEAN_ENFORCE_VALIDATION=0` (`EnforcementPosture.java:97-99`), causing `MithrilSnapshotVerification.requirePinnedRoot` (`:234-237`) to no-op and authenticate against co-located keys in the untrusted snapshot directory.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/NodeBootstrap.java:90-130`: In `NodeBootstrap.snapshotVerificationPolicy` (`:96-116`), `isProducer` on a public network magic returns `VerificationPolicy.STRICT` (`:108-110`) regardless of `config.enforceValidation()`. However, `pinnedSnapshotNetwork` (`:119-129`) checks `if (!EnforcementPosture.resolvePinnedSnapshotRoots(config.enforceValidation())) { return null; }` (`:121-123`). When `pinnedNetwork` is `null`, `MithrilSnapshotVerification.requirePinnedRoot` (`MithrilSnapshotVerification.java:234-237`) returns immediately without checking `PinnedMithrilRoots`, and `verifyCertificateChain` (`:193-211`) / `verifyAncillaryManifest` (`:160-175`) verify the chain and ancillary manifest against the unpinned `genesis.vkey` and `ancillary.vkey` files inside the snapshot directory.
+  - Reason: Decoupling `VerificationPolicy.STRICT` from `pinnedSnapshotNetwork` under `BEAN_ENFORCE_VALIDATION=0` turns `STRICT` snapshot verification into self-authenticating TOFU over the snapshot directory's own key files.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
+
+- [ ] **CON-11. [low] [security] Known-reject headers still pay the full crypto chain in `PeerHeaderValidator`**
+  - Status: Confirmed
+  - Shard: `node-validation`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/PeerHeaderValidator.java:662-663,715,721-728,754`
+  - Symbol: `verify`
+  - Confirming reads: 2
+  - Failure: In `PeerHeaderValidator.verify` (`PeerHeaderValidator.java:560-760`), both `counterOk` (`!seen || (n >= m && n <= m + 1)`, `:662-663`) and the absent-issuer / leadership applicability flags (`:700-715`) are known before the expensive cryptographic verification call `crypto.verify(header, slot, epochNonce, s.kesEvolution)` (`:717`), yet `verify` executes `crypto.verify` (OpCert Ed25519 + up to 2× Sum6KES + Praos VRF proof verification) before checking `if (!counterOk)` (`:721`) or `if (!leaderOk)` (`:728`). In addition, `HeaderValidator.verify` (`HeaderValidator.java:264-278`) runs `ocert.verify(issuerColdKey)` before the cheap integer check `KesPeriod.withinWindow`.
+  - Impact: A peer sending a header that is trivially invalid by OpCert counter regression, KES period window, or absent pool registration still forces the node to pay full Ed25519 + Sum6KES + VRF verification before rejecting the header and banning the peer.
+  - Hunter evidence: `PeerHeaderValidator.java:662-663,715,721-728,754` computes `counterOk` and absent-issuer rejection before `crypto.verify` (`:717`) but delays acting on them until after full Ed25519 + KES + VRF verification, while `HeaderValidator.java:264-278` runs `ocert.verify` before `withinWindow`.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/PeerHeaderValidator.java:657-755`: In `PeerHeaderValidator.verify` (`:657-755`), `counterOk` is computed at `:662-663` and `issuerStake = distribution.get(issuerPoolIdHex)` is resolved at `:701-705`, yet `crypto.verify(...)` is called unconditionally at `:717` and the `if (!counterOk || !leaderOk)` rollback/return only happens at `:721-738`. Inside `HeaderValidator.verify` (`HeaderValidator.java:260-285`), `header.ocert().verify(header.issuerColdKey())` (`:264`) runs prior to `KesPeriod.withinWindow(...)` (`:278`).
+  - Reason: Evaluating `crypto.verify` before short-circuiting on `counterOk`, `issuerStake == null`, or `KesPeriod.withinWindow` spends full public-key verification work on headers already known to fail cheap arithmetic/lookup checks.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON-12. [low] [security] CONS-5 counter comparison uses signed `long` arithmetic over Word64 and overflows `m + 1` at `Long.MAX_VALUE`**
+  - Status: Confirmed
+  - Shard: `node-validation`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/PeerHeaderValidator.java:663`
+  - Symbol: `verify`
+  - Confirming reads: 2
+  - Failure: Both `PeerHeaderValidator.verify` (`PeerHeaderValidator.java:663`) and `HeaderMonitor.check` (`HeaderMonitor.java:924`) decode the Word64 operational certificate issue counter into a signed `long` (`PraosHeaderCodec.java:57,349`) and check `n >= m && n <= m + 1`. When a pool's first-seen issue counter `m` is `Long.MAX_VALUE` (`0x7fff_ffff_ffff_ffffL`), `m + 1` overflows in signed 64-bit arithmetic to `Long.MIN_VALUE`, making `n <= m + 1` false even when `n == m`, and signed `<`/`>` comparisons reject any unsigned Word64 counter in `[2^63, 2^64 - 1]`.
+  - Impact: If a registered pool issues a valid operational certificate with `issueNumber == Long.MAX_VALUE` (or any unsigned Word64 value `>= 2^63`), `PeerHeaderValidator` and `HeaderMonitor` falsely reject every subsequent block from that pool while upstream `cardano-node` accepts it.
+  - Hunter evidence: `PeerHeaderValidator.java:663` and `HeaderMonitor.java:924` evaluate `n >= m && n <= m + 1` using signed `long` arithmetic, so `m == Long.MAX_VALUE` wraps `m + 1` to `Long.MIN_VALUE` and rejects `n == m`.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/PeerHeaderValidator.java:658-664`: `PeerHeaderValidator.java:663` computes `boolean counterOk = !seen || (n >= m && n <= m + 1);` and `HeaderMonitor.java:924` checks `if (n < m || n > m + 1)` on signed `long` values `n` and `m`. For `m = Long.MAX_VALUE` and `n = Long.MAX_VALUE`, `m + 1` evaluates to `Long.MIN_VALUE`, so `n <= m + 1` is `false` and `n > m + 1` is `true`.
+  - Reason: Signed `long` evaluation of `m + 1` and `<`/`>` over a CBOR Word64 counter overflows at `Long.MAX_VALUE` and mishandles counters with bit 63 set.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON-13. [low] [security] Multi-epoch empty-epoch gaps iterate boundary transitions per skipped epoch number**
+  - Status: Confirmed
+  - Shard: `consensus`
+  - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/GenesisVrfReplay.java:322-329`
+  - Symbol: `tickTo`
+  - Confirming reads: 2
+  - Failure: Across `GenesisVrfReplay.tickTo` (`GenesisVrfReplay.java:322-329`), `PeerHeaderValidator.tickTo` (`PeerHeaderValidator.java:1030-1035`), `HeaderMonitor.tickTo` (`HeaderMonitor.java:858-862`), and `LedgerStateTracker.advanceEpochTo` (`LedgerStateTracker.java:1223`), advancing across a multi-epoch gap executes `while (currentEpoch < epoch) { nonceState.tickEpoch(); currentEpoch++; }` (and rotates stake snapshots once per skipped epoch). Upstream `ouroboros-consensus` (`tickChainDepStatePolyPraos`) ticks the epoch nonce only once on the boolean `isNewEpoch` transition regardless of how many epoch numbers were skipped, and on the second empty-epoch iteration `PraosNonces.tickEpoch` (`PraosNonces.java:108-115`) sets `lastEpochBlock = lab` (from the already-ticked state) so `evolving/epoch` nonces diverge from upstream.
+  - Impact: If a network ever resumes after a multi-epoch halt with zero blocks in an entire epoch, `cardano-bean` computes a different epoch nonce and stake snapshot rotation than `cardano-node`, causing a permanent consensus split after the empty epoch.
+  - Hunter evidence: `GenesisVrfReplay.java:322-329`, `HeaderMonitor.java:858-862`, `PeerHeaderValidator.java:1030-1035`, and `LedgerStateTracker.java:1223` loop `while (currentEpoch < epoch)` calling `tickEpoch()` once per skipped epoch number, whereas upstream ticks once per block-arrival transition.
+  - Verifier `consensus/src/main/java/com/zw3rk/bean/consensus/GenesisVrfReplay.java:322-329`: Confirmed in `GenesisVrfReplay.java:322-329`, `PeerHeaderValidator.java:1030-1035`, `HeaderMonitor.java:858-862`, and `LedgerStateTracker.java:1223-1240`. Each loop calls `nonceState.tickEpoch()` (`PraosNonces.java:108-115`) for every integer step between `currentEpoch` and `epoch`. On step 1, `lastEpochBlock` becomes `lab`; on step 2 (when an epoch had zero blocks), `epoch` is recomputed as `blake2b256(candidate || lab)` instead of `blake2b256(candidate || previousLastEpochBlock)`.
+  - Reason: Iterating `tickEpoch()` and `rotate()` per skipped epoch number diverges from upstream's single-transition-per-block rule whenever an entire epoch contains zero blocks.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON-14. [low] [security] Producer σ memoizer caches `poolDistributionForEpoch` answers without consulting the settlement frontier**
+  - Status: Confirmed
+  - Shard: `node-app`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/ProducerWiring.java:2565-2578`
+  - Symbol: `startBlockProducer`
+  - Confirming reads: 2
+  - Failure: In `ProducerWiring.startBlockProducer` (`ProducerWiring.java:2565-2578`), `memoizedSigma` caches the first non-empty `Map<String, Rational>` returned by `ledgerTracker.poolDistributionForEpoch(epoch)` in a 4-epoch `ConcurrentHashMap` and returns that cached map on all subsequent lookups (`:2567-2569`). Because `LedgerState.poolDistributionForEpoch(e)` (`LedgerState.java:4087-4089`) answers for epoch `e` from `mark` as soon as the ledger fold crosses into epoch `e - 1`—before the fold reaches the `3k/f` settlement frontier (`ledgerTracker.settledEpoch()`, `LedgerStateTracker.java:1608-1620`)—a live producer check (`BlockProducer.produce` -> `sigmaForEpoch.apply(currentEpoch)`, `BlockProducer.java:185`) during fast catch-up can permanently memoize an unsettled `mark` that is later replaced by a boundary-crossing reorg.
+  - Impact: If the producer queries `memoizedSigma` for epoch `e` while the ledger tracker is in the first `k/f`–`3k/f` slots of `e - 1` and a boundary-crossing reorg subsequently alters `mark`, the producer's `memoizedSigma` cache remains poisoned with the pre-reorg stake distribution for the rest of epoch `e`.
+  - Hunter evidence: `ProducerWiring.java:2565-2578` caches the first non-empty `ledgerTracker.poolDistributionForEpoch(epoch)` result in `memoizedSigma` without checking `ledgerTracker.settledEpoch()`.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/ProducerWiring.java:2565-2578`: At `ProducerWiring.java:2565-2578`, `Function<Long, Map<String, Rational>> sigmaLookup` checks `Map<String, Rational> hit = memoizedSigma.get(epoch)` (`:2567`) and on miss calls `ledgerTracker.poolDistributionForEpoch(epoch)` (`:2571`), storing any non-empty map into `memoizedSigma.put(epoch, computed)` (`:2575`) without consulting `ledgerTracker.settledEpoch()`.
+  - Reason: Memoizing `poolDistributionForEpoch(epoch)` before `epoch <= ledgerTracker.settledEpoch()` freezes a potentially re-orgable `mark` snapshot in `memoizedSigma` for the entire epoch.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON-15. [low] [security] `settledEpoch` derives the rollback horizon as `3/10 · epochLength`, assuming `epochLength = 10k/f`**
+  - Status: Confirmed
+  - Shard: `consensus`
+  - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/runtime/LedgerStateTracker.java:1608-1620`
+  - Symbol: `settledEpoch`
+  - Confirming reads: 2
+  - Failure: `LedgerStateTracker.settledEpoch` (`LedgerStateTracker.java:1608-1620`) computes the leadership settlement horizon as `long stabilityWindowSlots = 3 * epochLength / 10; // 3k/f` (`:1616`), assuming the mainnet/preprod/preview identity `epochLength == 10 * k / f`. On custom or from-genesis devnets where `epochLength` in Shelley genesis is shorter than `10k/f` (for example `epochLength = 600` with `k = 108, f = 0.05`, where `3k/f = 6,480` slots), `stabilityWindowSlots` is computed as `180` slots instead of `6,480`.
+  - Impact: On non-`10k/f` custom networks or devnets, `settledEpoch()` advances to `foldedEpoch + 1` before the rollback horizon (`3k/f`) has actually passed, allowing premature absent-issuer leadership rejections on unsettled `mark` snapshots.
+  - Hunter evidence: `LedgerStateTracker.java:1616` hard-codes `long stabilityWindowSlots = 3 * epochLength / 10; // 3k/f` instead of computing `ceil(3k/f)` from `PraosParams`.
+  - Verifier `consensus/src/main/java/com/zw3rk/bean/consensus/runtime/LedgerStateTracker.java:1608-1620`: Line 1616 computes `long stabilityWindowSlots = 3 * epochLength / 10;` and line 1618 returns `(slotInEpoch >= stabilityWindowSlots) ? foldedEpoch + 1 : foldedEpoch;` without referencing `securityParamK` or `activeSlotsCoeff`.
+  - Reason: Deriving `3k/f` as `0.3 * epochLength` is only valid when `epochLength == 10k/f` and under-estimates the settlement window on custom genesis configurations with smaller `epochLength`.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON-16. [low] [security] `FromGenesisEpochNonce` idempotency guard is slot-only without a same-slot block-hash check**
+  - Status: Confirmed
+  - Shard: `node-app`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/FromGenesisEpochNonce.java:206-208`
+  - Symbol: `applyBlock`
+  - Confirming reads: 2
+  - Failure: In `FromGenesisEpochNonce.applyBlock` (`FromGenesisEpochNonce.java:203-260`), the idempotency guard at `:206-208` checks only `if (point.slot() <= lastFoldedSlot) { return; }` without comparing `point.hash()` against the block hash folded at that slot (unlike `HeaderMonitor.java:681-704` and `LedgerStateTracker.java:651-657`, which verify the hash on same-slot/redelivered blocks after DEF-3).
+  - Impact: If a conflicting block at `slot <= lastFoldedSlot` ever reaches `FromGenesisEpochNonce.applyBlock` without a prior `rollbackTo`, it is silently ignored as an idempotent redelivery instead of raising a divergence/integrity alarm.
+  - Hunter evidence: `FromGenesisEpochNonce.java:206-208` returns silently whenever `point.slot() <= lastFoldedSlot` without recording or comparing the folded block hash in `Step`.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/FromGenesisEpochNonce.java:108-120,203-215`: The undo record `Step` (`:108-120`) stores `slot`, `epoch`, `previousLastFoldedSlot`, and `PraosNonces.Snapshot` without the block hash, and `applyBlock` (`:206-208`) immediately returns when `point.slot() <= lastFoldedSlot`.
+  - Reason: Checking only `point.slot() <= lastFoldedSlot` cannot distinguish an idempotent redelivery of the same block from an un-rolled-back conflicting block at the same or earlier slot.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON-17. [low] [security] Residual forge-vs-commit TOCTOU after the FOLLOW-5 guard**
+  - Status: Confirmed
+  - Shard: `node-app`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/ChainDbReorgExecutor.java:721-786,845-861`
+  - Symbol: `executeReport`
+  - Confirming reads: 2
+  - Failure: In `ChainDbReorgExecutor.executeReport` (`ChainDbReorgExecutor.java:699-843`), `commitGuard.getAsBoolean()` (`MultiPeerFollower.stillPreferredAtCommit`, `MultiPeerFollower.java:5157-5160`) is evaluated at `:721` before calling `coordinator.reorgReporting(...)` at `:785`, while local block forging (`ProducerService`) appends to `ChainDb` without holding `selectionMonitor`. A locally forged block that lands in `ChainDb` between `:721` and `chainDb.switchToFork` inside `ReorgCoordinator.reorgUnguarded` (`ReorgCoordinator.java:225`) is rolled back by `switchToFork` without re-running `stillPreferredAtCommit`. Moreover, on the ledger-gate reject path (`:704`), `displacedAbove` (`:845-861`) walks `chainDb.atHash` / `prevHash` across separate monitor acquisitions before `coordinator.reorgReporting`, so a self-forged block appended after `displacedAbove` is omitted from `displaced` and dropped by `restoreDisplaced` (`:796`).
+  - Impact: A locally forged block that races the narrow window between `commitGuard` / `displacedAbove` and `chainDb.switchToFork` can be silently orphaned by an equal-height peer fork or dropped during `restoreDisplaced` rollback recovery.
+  - Hunter evidence: `ChainDbReorgExecutor.java:721-786` checks `commitGuard` at `:721` before `coordinator.reorgReporting` commits at `:785`, and `displacedAbove` (`:845-861`) snapshots the displaced chain non-atomically before the switch.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/ChainDbReorgExecutor.java:704-861`: At `:704`, `List<ChainDb.Entry> displaced = gate != null ? displacedAbove(fork.ancestor(), fork.branch()) : List.of();` walks backward from `chainDb.tip()` prior to acquiring the `ReorgCoordinator` lock. At `:721`, `if (!commitGuard.getAsBoolean())` runs before `coordinator.reorgReporting(...)` (`:785`), which acquires `synchronized (ReorgCoordinator.this)` and calls `chainDb.switchToFork` (`ReorgCoordinator.java:225`) without re-checking `commitGuard`.
+  - Reason: Because neither `commitGuard` nor `displacedAbove` runs atomically under the same lock that executes `chainDb.switchToFork`, a concurrent local forge landing in that window is not protected by `stillPreferredAtCommit` or included in `displaced`.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON-18. [low] [security] Tautological `election_id` check in the production arity-5 Leios certificate path**
+  - Status: Confirmed
+  - Shard: `consensus-leios`
+  - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosCertVerifier.java:84-94,117-121`
+  - Symbol: `verify`
+  - Confirming reads: 2
+  - Failure: In `LeiosCertVerifier.verify` (`LeiosCertVerifier.java:84-94`), when an arity-5 CIP-0164 certificate is decoded via `EbCertificate.decode(certCbor)` (`:86`), it delegates to `verifyCip(ebHash, cert, committee)` (`:117-121`), which calls `EbCertVerifier.verify(cert, ebHash, cert.electionId(), committee, bls)` (`:119`)—passing the certificate's own `cert.electionId()` as the expected `electionId` parameter. This makes `EbCertVerifier.verify`'s first check `if (!Arrays.equals(certificate.electionId(), electionId))` (`EbCertVerifier.java:113-115`) a tautology (`Arrays.equals(x, x)`).
+  - Impact: In the arity-5 CIP-0164 certificate path of `LeiosCertVerifier`, `electionId` is never verified against an independently derived expected election identifier from the parent slot or ledger state, leaving `EbCertVerifier`'s documented check 1 vacuous unless a caller invokes the 5-argument `EbCertVerifier.verify` directly.
+  - Hunter evidence: `LeiosCertVerifier.java:84-94,117-121` passes `cert.electionId()` as the expected `electionId` argument to `EbCertVerifier.verify`, making `Arrays.equals(certificate.electionId(), electionId)` at `EbCertVerifier.java:113` tautological.
+  - Verifier `consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosCertVerifier.java:84-121`: `LeiosCertVerifier.verifyCip` (`:117-121`) executes `return EbCertVerifier.verify(cert, ebHash, cert.electionId(), committee, bls);`, and `EbCertVerifier.verify` (`EbCertVerifier.java:105-115`) checks `if (!Arrays.equals(certificate.electionId(), electionId)) { return false; }` (`:113-115`). Because `electionId` is literally `cert.electionId()`, the comparison always evaluates to `true`.
+  - Reason: Passing `cert.electionId()` as the expected `electionId` in `LeiosCertVerifier.verifyCip` bypasses independent election-ID binding on the composite arity-5 verifier path.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [x] **CON-19. [low] [security] Mithril SSRF DNS-rebinding TOCTOU between `MithrilFetchPolicy.checkUri` and `HttpClient.send`**
+  - Status: Confirmed
+  - Shard: `node-mithril`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/mithril/MithrilFetchPolicy.java:76-94`
+  - Symbol: `checkUri`
+  - Confirming reads: 2
+  - Failure: `MithrilFetchPolicy.checkUri` (`MithrilFetchPolicy.java:76-94`) resolves the target URI hostname via `resolver.resolve(host)` (`:84`) and verifies that every returned `InetAddress` is a global unicast address (`checkAddress`, `:98-115`), returning only `void`. `MithrilAggregatorClient` (`MithrilAggregatorClient.java:196-232`) then passes the original hostname `URI` to `http.send(req, ...)`, which performs a second independent DNS lookup when opening the TCP socket.
+  - Impact: When an operator configures an untrusted Mithril aggregator URL or a compromised aggregator returns a malicious artifact location URL, a DNS server under attacker control can answer `MithrilFetchPolicy.checkUri` with a public IP and the immediately following `HttpClient.send` lookup with a loopback/link-local/RFC1918 IP (DNS rebinding).
+  - Hunter evidence: `MithrilFetchPolicy.java:76-94` resolves and validates the hostname before returning `void`, and `MithrilAggregatorClient.java:196-232` passes the hostname `URI` to `HttpClient.send`, which re-resolves DNS on connect.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/mithril/MithrilFetchPolicy.java:76-94`: `MithrilFetchPolicy.checkUri(URI uri)` (`:76-94`) calls `InetAddress[] addrs = resolver.resolve(host)` (`:84`) and validates each address (`:90-92`) without pinning or returning the resolved `InetAddress`. In `MithrilAggregatorClient.getBytes` (`MithrilAggregatorClient.java:180-194`) and `getStream` (`:196-215`), `fetchPolicy.checkUri(current)` is followed by `http.send(req, ...)` on `URI current`, which uses the JVM's default `InetAddress` resolution at connect time.
+  - Reason: Separate DNS lookups in `checkUri` and `HttpClient.send` leave a classic time-of-check to time-of-use (TOCTOU) window for low-TTL DNS rebinding.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
+
+- [x] **CON-20. [low] [security] Mithril ratio-guard multiplication can overflow with an operator override**
+  - Status: Confirmed
+  - Shard: `node-mithril`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/mithril/MithrilArchive.java:297-300`
+  - Symbol: `boundedCopy`
+  - Confirming reads: 2
+  - Failure: In `MithrilArchive.boundedCopy` (`MithrilArchive.java:280-313`), the decompression-ratio check at `:297-300` evaluates `if (compressed >= RATIO_CHECK_MIN_COMPRESSED && total > compressed * limits.maxRatio())`. Because `ExtractLimits` (`:65-85`) validates `maxRatio` only with `maxRatio <= 0` (`:78`) and reads `-Dcardano.bean.mithril.extract.maxRatio` via `Long.getLong` (`:55`), an operator override setting a large `maxRatio` causes `compressed * limits.maxRatio()` to overflow signed 64-bit `long` arithmetic into a negative number, making `total > negative` false or erratic instead of saturating.
+  - Impact: If an operator sets a large `-Dcardano.bean.mithril.extract.maxRatio` override, signed `long` multiplication overflow in `compressed * limits.maxRatio()` can corrupt the ratio check (bounded in the worst case by the 16 GiB per-entry and 256 GiB total byte caps).
+  - Hunter evidence: `MithrilArchive.java:297-300` computes `compressed * limits.maxRatio()` in signed `long` arithmetic where `maxRatio` is validated only for `> 0` (`:76-84`).
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/mithril/MithrilArchive.java:50-85,295-305`: `ExtractLimits` (`:65-85`) checks only `maxRatio <= 0` (`:78`), and `boundedCopy` (`:297-300`) computes `compressed * limits.maxRatio()` without `Math.multiplyExact` or division (`total / compressed > limits.maxRatio()`).
+  - Reason: Multiplying `compressed` by an uncapped positive `long` `maxRatio` can overflow `Long.MAX_VALUE` when `compressed >= RATIO_CHECK_MIN_COMPRESSED` (1 MiB).
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
+
+- [x] **CON-21. [low] [security] Mithril unbounded archive-body streaming time and 64 MiB per-certificate size cap**
+  - Status: Confirmed
+  - Shard: `node-mithril`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/mithril/MithrilAggregatorClient.java:110-113,180-215`
+  - Symbol: `certificateChainRaw`
+  - Confirming reads: 2
+  - Failure: In `MithrilAggregatorClient.getStream` (`MithrilAggregatorClient.java:196-215`), `HttpRequest.Builder.timeout(requestTimeout)` (`:200`) bounds only the time until HTTP response headers arrive; the returned `res.body()` `InputStream` (`:209`) has no per-read or total-stream deadline while `MithrilArchive` streams it. Separately, `certificateChainRaw` (`:138-167`) walks up to `MAX_CHAIN_LENGTH = 20_000` certificates (`:110`), fetching each via `certificateRaw` -> `getBytes(uri, META_MAX_BYTES)` where `META_MAX_BYTES = 64L * 1024 * 1024` (64 MiB, `:113`), allowing up to `20,000 × 64 MiB ≈ 1.28 TiB` to be downloaded and appended to `certificate-chain.json` during `SnapshotDownloader` before boot-time verification enforces its 64 MiB file cap.
+  - Impact: A hostile or stalled Mithril aggregator can hang `SnapshotDownloader` indefinitely after sending HTTP 200 headers on an archive stream, or stream up to ~1.28 TiB of padded certificate JSON across 20,000 chain links during snapshot download.
+  - Hunter evidence: `MithrilAggregatorClient.java:110-113,196-212` applies `req.timeout(...)` only to response headers (leaving the archive body `InputStream` untimed) and allows each of the 20,000 certificates in `certificateChainRaw` to be up to `META_MAX_BYTES` (64 MiB).
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/mithril/MithrilAggregatorClient.java:110-167,180-215`: `MAX_CHAIN_LENGTH` is `20_000` (`:110`) and `META_MAX_BYTES` is `64L * 1024 * 1024` (`:113`). `certificateChainRaw` (`:138-167`) loops up to `MAX_CHAIN_LENGTH` times calling `certificateRaw(currentHash)` (`:131-136`), which calls `getBytes(..., META_MAX_BYTES)` (`:135`). In `getStream` (`:196-215`), `HttpRequest.newBuilder(current).timeout(requestTimeout)` (`:200`) sets only the `java.net.http.HttpClient` header-receipt timeout, returning raw `res.body()` (`:209`) with no read-timeout wrapper.
+  - Reason: Neither a per-certificate size cap smaller than `META_MAX_BYTES` (64 MiB) nor a body-stream read timeout is enforced in `MithrilAggregatorClient`.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
+
+- [ ] **CON-22. [low] [security] Async settle backlog widens the effective multi-step rollback depth to `k + backlog`**
+  - Status: Confirmed
+  - Shard: `storage`
+  - Location: `storage/src/main/java/com/zw3rk/bean/storage/ChainDb.java:64-69,1202-1207`
+  - Symbol: `rollbackDepthExceedsK`
+  - Confirming reads: 2
+  - Failure: The `ChainDb` class Javadoc (`ChainDb.java:64-69`) states that the asynchronous settle backlog `MAX_VOLATILE_BACKLOG = 4096` "never widens" the accepted rollback target set compared to a synchronous `k`-block volatile fragment. However, because `rollbackDepthExceedsK` (`:1202-1207`) measures depth relative to the *current* mutable tip (`currentTip.getAsLong() - targetBlockNo > k`) rather than the maximum observed tip (`maxTipBlockNo`), a sequence of back-to-back `rollbackTo` calls (each stepping backward by `<= k` blocks) can walk all the way back through the entire unsettled `fragment` to `settledTip`, yielding an effective multi-step rollback depth of `k + backlog` (up to `k + 4096`) and enabling the CON-1 settle race.
+  - Impact: While `fragment.count() > k` (up to `k + 4096` during catch-up settle backlog), a peer can chain multiple `<= k` `RollBackward` messages to roll back up to `k + 4096` blocks to the settled tip, contradicting the class invariant at `ChainDb.java:64-69` and exposing the in-flight settle front (CON-1).
+  - Hunter evidence: `ChainDb.java:64-69` claims the async settle backlog never widens the accepted rollback target set, but `rollbackDepthExceedsK` (`:1202-1207`) measures depth from the current tip so chained `<= k` rollbacks can traverse `k + backlog` blocks.
+  - Verifier `storage/src/main/java/com/zw3rk/bean/storage/ChainDb.java:64-69,1151-1207`: `rollbackDepthExceedsK` (`:1202-1207`) computes `OptionalLong currentTip = tipBlockNumber(); return currentTip.isPresent() && (currentTip.getAsLong() - targetBlockNo) > k;`. Because `tipBlockNumber()` decreases after each `fragment.truncateAfter(point)` (`:1158`), repeated calls with step `<= k` can walk backward across any unsettled backlog in `fragment` all the way to `settledTip` (`:1168`).
+  - Reason: Measuring rollback depth from the post-rollback `tipBlockNumber()` rather than `settledTip + max(0, maxObservedTip - k)` allows multi-step rollbacks to span the entire unsettled backlog (`k + backlog`) and reach the block currently being settled.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON-23. [low] [security] Leios dead drift-tolerance code in signer resolution**
+  - Status: Confirmed
+  - Shard: `consensus-leios`
+  - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosVoteTally.java:307-317,350-357`
+  - Symbol: `resolveSignerSeat`
+  - Confirming reads: 2
+  - Failure: In `LeiosVoteTally.resolveSignerSeat` (`LeiosVoteTally.java:292-321`), after `BlsVote.recoverDemoVoteSigner` finds a matching seat on another committee index (`recovered >= 0`, `:304-318`), line 307 computes `BigInteger claimedStake = voterId >= 0 && voterId < committee.size() ? committee.members().get(voterId).stake() : BigInteger.ZERO;` and never reads `claimedStake`, hard-coding `return RESOLVE_UNRECOVERABLE;` at `:317`. Meanwhile, `DRIFT_STAKE_TOLERANCE_PPM = 50_000L` (`:350`) and `withinDriftTolerance(BigInteger a, BigInteger b)` (`:353-357`) are dead, unreferenced private members.
+  - Impact: While `RESOLVE_UNRECOVERABLE` fails closed as intended by `L-VOTEID`, `resolveSignerSeat` still executes the expensive O(committee) `BlsVote.recoverDemoVoteSigner` pairing scan on the first invalid vote per tally (`!driftScanDone`, `:301-303`) only to discard `claimedStake` and return `RESOLVE_UNRECOVERABLE`, and leaves dead tolerance helpers that obscure the fail-closed contract.
+  - Hunter evidence: `LeiosVoteTally.java:307,350,353-357` computes `claimedStake` without reading it, hard-codes `RESOLVE_UNRECOVERABLE` at `:316-317`, and leaves `DRIFT_STAKE_TOLERANCE_PPM` and `withinDriftTolerance` unreferenced.
+  - Verifier `consensus/src/main/java/com/zw3rk/bean/consensus/leios/LeiosVoteTally.java:301-320,350-357`: In `resolveSignerSeat` (`:301-320`), when `recovered >= 0`, `claimedStake` is computed at `:307-310`, `driftRecoveredCount++` and `driftSeatRemapDroppedCount++` are incremented (`:311,316`), and `:317` unconditionally returns `RESOLVE_UNRECOVERABLE`. Neither `DRIFT_STAKE_TOLERANCE_PPM` (`:350`) nor `withinDriftTolerance` (`:353-357`) has any caller in the file.
+  - Reason: The `L-VOTEID` fix hard-coded `RESOLVE_UNRECOVERABLE` at line 317 without removing the now-unused `claimedStake` computation or the private `withinDriftTolerance` helper.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT-1. [high] [security] Block-level `maxBlockExUnits` not enforced in any default posture**
+  - Status: Confirmed
+  - Shard: `node-validation`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/BlockValidator.java:2754-2773`
+  - Symbol: `divergencesInAccountsPass`
+  - Confirming reads: 2
+  - Failure: In `BlockValidator.divergencesInAccountsPass` (`BlockValidator.java:2754-2773`), when the sum of declared transaction `ExUnits` in a block exceeds `pparams.maxBlockExUnits()` (`declaredBlockExUnitsExceedMax`, `:2755-2756`), `BlockValidator` records a `TooManyExUnits` divergence (`:2757`) and increments `blockExUnitsExceededCount` (`:2758`), but only throws `LedgerValidationException` when `enforceBlockExUnits` is `true` (`:2759-2772`). In the `BlockValidator` constructor (`:209`), `enforceBlockExUnits` is initialized to `System.getProperty(MonitoredRule.BLOCK_EX_UNITS.enforceProperty()) != null ? MonitoredRule.BLOCK_EX_UNITS.enforcementConfigured() : (enforce && (ratifyEnact || Boolean.getBoolean("cardano.bean.ratify.enact")))`. Because `MonitoredRule.BLOCK_EX_UNITS` is omitted from `MonitoredRule.DEFAULT_ENFORCED` (`MonitoredRule.java:162-177`) and `ratifyEnact` defaults to `false`, `enforceBlockExUnits` is `false` in all default runtime configurations (even when `enforceValidation` is `true`, `NodeConfig.java:409`), whereas upstream `alonzoBbodyTransition` (`Bbody.hs:196-221`) unconditionally rejects blocks whose total `ExUnits` exceed `maxBlockExUnits`.
+  - Impact: Under default configuration (`enforceValidation = true`, `ratify.enact = false`, `cardano.bean.blockExUnits.blockEnforce` unset), `cardano-bean` accepts and extends a block from a slot leader whose cumulative transaction `ExUnits` exceed `maxBlockExUnits`, causing a consensus fork onto a block that upstream `cardano-node` peers reject at the `BBODY` rule.
+  - Hunter evidence: `BlockValidator.java:209,2754-2773` and `MonitoredRule.java:162-199` leave `enforceBlockExUnits` false by default unless `-Dcardano.bean.blockExUnits.blockEnforce=true` or `ratify.enact` is enabled, even when `enforceValidation` is on (`NodeConfig.java:409`).
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/BlockValidator.java:209,2754-2773`: At `BlockValidator.java:209`, `this.enforceBlockExUnits` evaluates to `false` whenever `-Dcardano.bean.blockExUnits.blockEnforce` is unset and both `ratifyEnact` and `-Dcardano.bean.ratify.enact` are `false`, because `MonitoredRule.BLOCK_EX_UNITS` (`MonitoredRule.java:149`) is excluded from `MonitoredRule.DEFAULT_ENFORCED` (`:162-177`). Consequently, in `divergencesInAccountsPass` (`BlockValidator.java:2754-2773`), when `declaredBlockExUnitsExceedMax(txs, pparams, decodedTxs, era)` returns a non-null `TooManyExUnits` message (`:2756`), `if (enforceBlockExUnits)` (`:2759`) is skipped and the block is accepted.
+  - Reason: Excluding `MonitoredRule.BLOCK_EX_UNITS` from `DEFAULT_ENFORCED` and gating the fallback on `ratifyEnact` leaves the block-level `TooManyExUnits` (`BBODY`) check in monitor-only mode under all default node flags.
+  - Second reader `node-app/src/main/java/com/zw3rk/bean/node/MonitoredRule.java:149,162-199`: Confirmed in `BlockValidator.java:209,2754-2773,3163-3210`, `MonitoredRule.java:149,162-199`, and `NodeConfig.java:409`. While per-transaction `maxTxExUnits` is enforced before CEK evaluation (`LedgerValidator.java:1581,3104-3142`), the block-wide sum against `pparams.maxBlockExUnits()` in `BlockValidator.divergencesInAccountsPass` only logs/counts `TooManyExUnits` unless `-Dcardano.bean.blockExUnits.blockEnforce=true` or `-Dcardano.bean.ratify.enact=true` is explicitly configured.
+  - Reason: A block containing multiple transactions that each respect `maxTxExUnits` but collectively exceed `maxBlockExUnits` is accepted by default in `BlockValidator` while upstream `cardano-node` rejects it.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT-2. [medium] [security] Mempool evaluates full CEK phase-2 scripts before phase-1 structural, witness, and UTxO checks**
+  - Status: Confirmed
+  - Shard: `ledger-conway`
+  - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java:6770-6889`
+  - Symbol: `validate`
+  - Confirming reads: 2
+  - Failure: On mempool transaction admission (`Mempool.admitInternal`, `Mempool.java:3013-3210`), when `phase2Validator != null` and the transaction carries redeemers without a pre-computed `phase2Job`, `admitInternal` calls `evaluatePhase2OffMonitor(tx, rawTx)` (`:3084-3090`, running `Phase2Job.evaluate()` at `:2982,6586-6598,6682`), and inside `Mempool.validate(Tx)` (`:6770-6889`), `validatePhase2(tx)` (`:6813`) executes full Plutus CEK script evaluation *before* checking the validity interval (`:6846-6853`), fee and size bounds (`requireFeeAndSize`, `:6864`), and `LedgerValidator.applyTransaction` (`:6889`, which checks UTxO input existence, VKey/native-script witnesses, and value conservation). Moreover, `Witnessing.preverify` (`Witnessing.java:142-155`) returns `Preverified.EMPTY` when `vkeyWitnesses` is empty and drops invalid signatures without rejecting, so an attacker needs zero valid signatures to reach CEK evaluation.
+  - Impact: An attacker submitting transactions via N2N `TxSubmission2` or N2C `LocalTxSubmission` with zero signatures, non-existent inputs (except one reference/resolved script input), zero fee, or an expired validity interval forces the node to run full Plutus CEK evaluation up to `maxTxExUnits` before Phase-1 rejects the transaction at zero fee/collateral cost to the sender.
+  - Hunter evidence: `Mempool.java:6770-6845` runs `validatePhase2` (CEK evaluation) at `:6813` after only `MAX_WITNESSES` and `requireExUnits`, before validity interval (`:6846`), `requireFeeAndSize` (`:6864`), and `applyTransaction` (`:6889`).
+  - Verifier `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java:3054-3092,6586-6598,6770-6889`: In `Mempool.admitInternal` (`:3054-3092`), `Witnessing.preverify` (`Witnessing.java:135-163`) never throws on missing or invalid signatures, and `evaluatePhase2OffMonitor` (`:3088`, `:2954-2986`) runs `Phase2Job.evaluate()` (`:6586-6598`) when `prewarmUtXoView != null`, invoking `Phase2Validator.evaluateScripts` (`:6682`) before the mempool lock is even acquired. Even on the synchronous fallback path inside `validate(Tx)` (`:6770-6889`), only `MAX_WITNESSES` (`:6781`) and `requireExUnits` (`:6808`) precede `validatePhase2(tx)` (`:6813`), whereas `validityInterval` (`:6846`), `requireFeeAndSize` (`:6864`), and `LedgerValidator.applyTransaction` (`:6889`) all run afterward.
+  - Reason: Running `Phase2Job.evaluate()` / `validatePhase2(tx)` ahead of Phase-1 input existence, fee, validity-interval, and witness verification allows unauthenticated, zero-fee, missing-input transactions to consume up to `maxTxExUnits` of CEK CPU per submission.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT-3. [medium] [security] Guarded Dijkstra transactions disable `ScriptPurposePlan` enforcement and drop phase-1 redeemer/datum set checks**
+  - Status: Confirmed
+  - Shard: `ledger-dijkstra`
+  - Location: `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraLedgerValidator.java:2837-2846`
+  - Symbol: `disableScriptPlanIfGuarded`
+  - Confirming reads: 2
+  - Failure: `DijkstraLedgerValidator.disableScriptPlanIfGuarded` (`DijkstraLedgerValidator.java:2837-2846`, called from all four Dijkstra validation entry points at `:979,1016,1347,1436`) checks `hasGuardsOrGuardRedeemers(tx)` and, if any level has a `guards` entry or a `GUARD` redeemer (tag 6), calls `conway.setScriptPlanEnforce(false)` for the entire transaction across all levels. With `scriptPlanEnforce == false`, `LedgerValidator.applyValid` (`LedgerValidator.java:1899-1929`) and `evaluatePhase2` (`:1563-1639`) skip `ScriptPurposePlan.build` (`ScriptPurposePlan.java:244-379`), dropping phase-1 enforcement of `ExtraneousRedeemers` (`:355-366`), `MissingRequiredDatums` (`:310-336`), `NotAllowedSupplementalDatums` (`:368-376`), and `MissingRedeemers` on Plutus-free guarded transactions, and falling back to legacy `Phase2Validator.findScript` (`Phase2Validator.java:1100-1158`) during Conway phase-2 evaluation.
+  - Impact: On Dijkstra (protocol version 12) networks, any transaction that includes a guard credential or a `GUARD` redeemer bypasses `ScriptPurposePlan` phase-1 checks (`ExtraneousRedeemers`, `MissingRequiredDatums`, `NotAllowedSupplementalDatums`, and `MissingRedeemers`), causing `cardano-bean` to accept transactions that upstream `cardano-ledger` (`hasExactSetOfRedeemers` / `checkMissingScripts`) rejects.
+  - Hunter evidence: `DijkstraLedgerValidator.java:2837-2846` (`disableScriptPlanIfGuarded`) sets `conway.setScriptPlanEnforce(false)` whenever any level has a guard or `GUARD` redeemer, disabling `ScriptPurposePlan.build` (`ScriptPurposePlan.java:244-379`) for the entire transaction.
+  - Verifier `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraLedgerValidator.java:2837-2863`: `disableScriptPlanIfGuarded` (`:2837-2846`) returns `false` and executes `conway.setScriptPlanEnforce(false)` (`:2842`) whenever `hasGuardsOrGuardRedeemers(tx)` (`:2848-2863`) sees `!tx.guards().isEmpty()` or any redeemer with `r.tag() == Redeemer.Tag.GUARD` at top level or in any sub-transaction. When `scriptPlanEnforce` is `false` on `LedgerValidator`, `ScriptPurposePlan.build` is bypassed in `LedgerValidator.java:1569,1614,1899`, disabling `ExtraneousRedeemers`, `MissingRequiredDatums`, and `NotAllowedSupplementalDatums` across all levels of that transaction.
+  - Reason: Turning off `scriptPlanEnforce` for the entire transaction whenever any guard is present drops all `ScriptPurposePlan` phase-1 redeemer and datum checks instead of extending `ScriptPurposePlan` to handle `GUARD` purposes.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT-4. [low] [security] Lone-witness-script fallback can mis-resolve CERT/REWARD/VOTE redeemers**
+  - Status: Confirmed
+  - Shard: `ledger-conway`
+  - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Phase2Validator.java:1146-1158`
+  - Symbol: `resolveByCredentialOrFallback`
+  - Confirming reads: 2
+  - Failure: When `Phase2Validator.evaluateScripts` runs on the `plan == null` fallback path (such as when `scriptPlanEnforce == false` in `LedgerDryRun.java:415`, monitor-mode block follow, or guarded Dijkstra transactions via PLT-3), `Phase2Validator.findScript` (`Phase2Validator.java:1100-1144`) resolves `CERT`, `REWARD`, and `VOTE` redeemers through `resolveByCredentialOrFallback(Credential cred, Map<byte[], PlutusScript> allScripts)` (`:1146-1158`). If `cred` is `null` or `cred.type() != Credential.Type.SCRIPT_HASH` (i.e. a `KEY_HASH` credential that requires no script), `:1152-1155` falls back to `if (allScripts.size() == 1) { return allScripts.values().iterator().next(); }`, executing the transaction's single witness script (e.g. a spending or minting script) for a key-credential certificate, withdrawal, or vote.
+  - Impact: On any path where `ScriptPurposePlan` is not enforced (`LedgerDryRun`, monitor-mode validation, or guarded transactions under PLT-3), a `CERT`/`REWARD`/`VOTE` redeemer pointing to a key credential is not rejected as extraneous and instead evaluates the transaction's lone witness script against a mismatched purpose.
+  - Hunter evidence: `Phase2Validator.java:1146-1158` (`resolveByCredentialOrFallback`) returns `allScripts.values().iterator().next()` when `allScripts.size() == 1` even if `cred` is a key credential or `null`.
+  - Verifier `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Phase2Validator.java:1100-1158`: In `resolveByCredentialOrFallback` (`:1146-1158`), when `cred != null && cred.type() == Credential.Type.SCRIPT_HASH` (`:1148`) is false, the method does not return `null`; instead, lines 1154–1156 execute `if (allScripts.size() == 1) { return allScripts.values().iterator().next(); }`.
+  - Reason: Falling back to the lone witness script when `cred` is a `KEY_HASH` credential causes a redeemer targeting a key-locked certificate, reward withdrawal, or vote to execute an unrelated witness script whenever `plan == null`.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT-5. [low] [security] Quadratic copying per `Constr` field evaluation in the CEK machine**
+  - Status: Confirmed
+  - Shard: `plutus-uplc`
+  - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/CekMachine.java:488-496,587-601`
+  - Symbol: `handleReturn`
+  - Confirming reads: 2
+  - Failure: When evaluating a UPLC `Term.Constr` with `n` fields, `CekMachine.stepComputing` (`CekMachine.java:488-496`) copies `constr.fields()` into `new ArrayList<>(constr.fields())` and calls `remaining.removeFirst()` (`:491-492`, an O(n) array shift), and on every field return in `handleReturn` (`:587-601`), `Frame.ConstrArg` allocates `new ArrayList<>(ca.collected())` (`:592`), `new ArrayList<>(ca.remaining())` (`:594`), and calls `nextRemaining.removeFirst()` (`:595`). Evaluating an `n`-field `Constr` term therefore performs `Θ(n²)` `ArrayList` element copies and shifts while charging only `Θ(n)` constant `Constr` step costs.
+  - Impact: A PlutusV3/V4 script containing `Constr` terms with up to the vanRossem `1,024`-field decoder limit (`FlatDecoder`) or repeated medium-arity `Constr` nodes inside a loop forces `Θ(n²)` array copying and allocation churn per `Constr` evaluation relative to the linear ExUnits budget charged.
+  - Hunter evidence: `CekMachine.java:592-599` allocates `new ArrayList<>(ca.collected())` and `new ArrayList<>(ca.remaining())` and calls `nextRemaining.removeFirst()` on each `ConstrArg` frame transition, doing `Θ(n²)` copies for an `n`-field `Constr`.
+  - Verifier `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/CekMachine.java:488-496,587-601`: At `CekMachine.java:491-494`, `var remaining = new ArrayList<>(constr.fields()); var firstTerm = remaining.removeFirst();` copies and shifts `n` elements. Then, for each of the `n - 1` remaining fields in `handleReturn` (`:587-601`), `var newCollected = new ArrayList<>(ca.collected()); newCollected.add(value);` (`:592-593`) and `var nextRemaining = new ArrayList<>(ca.remaining()); var nextTerm = nextRemaining.removeFirst();` (`:594-595`) perform two full list copies plus an O(k) `ArrayList.removeFirst` shift.
+  - Reason: Copying both `collected` and `remaining` `ArrayList`s and shifting `remaining` via `removeFirst()` on every field transition turns `n`-field `Constr` evaluation into `Θ(n²)` time and memory allocation while charging `Θ(n)` CEK steps.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT-6. [low] [security] Unbudgeted and non-`DeepStack` CEK evaluation entry points are `public`**
+  - Status: Confirmed
+  - Shard: `plutus-uplc`
+  - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/CekMachine.java:261-299`
+  - Symbol: `evaluateWithBudget`
+  - Confirming reads: 2
+  - Failure: `CekMachine.evaluate(Term)` (`CekMachine.java:261-271`) and `CekMachine.evaluateWithBudget(Term, CostModel, ProtocolVersion, UplcAst.Version)` (`:282-299`) are `public` methods that run `runUnbudgeted` / `runBudgeted(..., null, ...)` directly on the caller's thread with no budget ceiling (`budgetLimit == null`) and without wrapping execution in `DeepStack.run` (unlike `evaluateWithinBudget` at `:353-372`, which enforces a non-null `limit` and runs on `DeepStack`'s 128 MiB stack worker thread). Production diagnostic helper `ScriptDataBuilderBridge` (`ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ScriptDataBuilderBridge.java:86,104,128,149,196,260`) calls `CekMachine.evaluateWithBudget` directly.
+  - Impact: Calling `CekMachine.evaluate` or `CekMachine.evaluateWithBudget` (for example via `ScriptDataBuilderBridge` or any future caller) on a non-terminating script or a script with deeply nested `Data` constants (up to `MAX_DATA_DEPTH = 100_000`) can loop without a budget ceiling or throw an unguarded `StackOverflowError` on the caller's standard JVM stack.
+  - Hunter evidence: `CekMachine.java:261-299` exposes `public` `evaluate(Term)` (unbudgeted) and `evaluateWithBudget(...)` (no ceiling and not wrapped in `DeepStack`), and `ScriptDataBuilderBridge.java:86,104,128,149,196,260` invokes `evaluateWithBudget`.
+  - Verifier `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/CekMachine.java:261-372`: `evaluate(Term)` (`:261-271`) and both `evaluateWithBudget` overloads (`:273-299`) are `public` and invoke `runUnbudgeted` / `runBudgeted(term, costModel, null, pv, plcVersion)` directly on the calling thread without `DeepStack.run`, whereas `evaluateWithinBudget` (`:353-372`) delegates to `runWithinBudget` inside `DeepStack.run` (`:370`).
+  - Reason: Because recursive `BuiltinCbor` / `ExMemory` Data walkers rely on `DeepStack`'s 128 MiB thread stack to safely traverse up to `MAX_DATA_DEPTH = 100_000`, running `evaluateWithBudget` on a normal thread stack risks `StackOverflowError` and imposes no `ExBudget` ceiling.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT-7. [low] [security] `skipCborValue` casts 64-bit string lengths to `int` without bounds check and tolerates truncated definite containers**
+  - Status: Confirmed
+  - Shard: `plutus-uplc`
+  - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinCbor.java:879-942`
+  - Symbol: `skipCborValue`
+  - Confirming reads: 2
+  - Failure: In `BuiltinCbor.skipCborValue` (`BuiltinCbor.java:857-965`), the definite byte/text string branch (`majorType == 2 || majorType == 3`, `:879-893`) reads `long len = readArgument(data, pos, additional)` (`:891`) and sets `posRef[0] = posHeaderEnd(pos, additional) + (int) len;` (`:892`) with no check that `len >= 0`, `len <= Integer.MAX_VALUE`, or `posHeaderEnd + len <= data.length`. In addition, the definite array (`majorType == 4`, `:914-916`) and definite map (`majorType == 5`, `:938-941`) loops terminate silently when `posRef[0] < data.length` becomes false (`for (long i = 0; i < len && posRef[0] < data.length; i++)`) instead of throwing `CekException`. When `decodeCborMap` (`:577-600`) calls `skipCborValue(cbor, posRef)` to find `keyEnd` (`:587-589`), an out-of-bounds `posRef[0]` is passed to `Arrays.copyOfRange(cbor, keyStart, keyEnd)` (`:589`), which zero-pads `keyBytes` or throws `IllegalArgumentException` if `keyEnd` wrapped negative.
+  - Impact: Currently latent in Phase-2 because `PlutusDataValidator` and `PlutusDataGrammar` pre-validate `DataValue` CBOR bytes at decode time; however, any direct caller of `BuiltinCbor.decodeDataFromCbor` or `skipCborValue` on unvalidated CBOR bytes can get silent zero-padded map keys, silently truncated arrays/maps, or negative-index exceptions instead of a clean `CekException`.
+  - Hunter evidence: `BuiltinCbor.java:892` computes `posRef[0] = posHeaderEnd(pos, additional) + (int) len` without bounds checking `len`, and the definite container loops at `:914,938` stop silently when `posRef[0] >= data.length`, causing `decodeCborMap` (`:589`) to call `Arrays.copyOfRange(cbor, keyStart, keyEnd)` with an unvalidated `keyEnd`.
+  - Verifier `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinCbor.java:577-600,879-942`: At `BuiltinCbor.java:891-892`, `long len = readArgument(data, pos, additional); posRef[0] = posHeaderEnd(pos, additional) + (int) len;` casts `len` directly to `int` and does not check `posRef[0] <= data.length` (unlike `decodeCborByteString` at `:425-431`). At `:914` and `:938`, the `for` loops include `&& posRef[0] < data.length` in their continuation condition instead of throwing `CekException` on truncated elements (unlike `decodeCborArray` at `:546-556` and `decodeCborMap` at `:561-575`). At `:586-589`, `decodeCborMap` records `keyStart = posRef[0]`, calls `skipCborValue(cbor, posRef)`, sets `keyEnd = posRef[0]`, and calls `Arrays.copyOfRange(cbor, keyStart, keyEnd)`.
+  - Reason: Unlike `decodeCborByteString`, `decodeCborArray`, and `decodeCborMap` (which were hardened under AR2-24/AR2-42), `skipCborValue` still narrows 64-bit string lengths to `int` without bounds checks and silently accepts truncated definite containers.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT-8. [low] [security] `decodeCborByteString` indefinite form accepts missing break and recurses into nested indefinite chunks without a depth guard**
+  - Status: Confirmed
+  - Shard: `plutus-uplc`
+  - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinCbor.java:397-423`
+  - Symbol: `decodeCborByteString`
+  - Confirming reads: 2
+  - Failure: In `BuiltinCbor.decodeCborByteString` (`BuiltinCbor.java:397-432`), when `additional == 31` (indefinite-length byte string `0x5F`, `:401`), the chunk loop `while (posRef[0] < cbor.length)` (`:404-421`) exits normally without throwing `CekException` if `cbor` ends before a `0xFF` break byte is encountered (`:405-408`), and calls `byte[] chunk = decodeCborByteString(cbor, posRef);` (`:412`) recursively on each chunk without rejecting nested indefinite byte-string headers (`0x5F`) and without a `depth` parameter or `MAX_DATA_DEPTH` check (unlike `skipCborValue`, which tracks `depth` at `:857-860`).
+  - Impact: Latent in Phase-2 today because `PlutusDataValidator.validateBoundedBytes` (`PlutusDataValidator.java:305-325`) and `PlutusDataGrammar.boundedBytes` (`PlutusDataGrammar.java:226-241`) require definite-length chunks and a `0xFF` break at flat/tx decode time; however, any direct caller of `BuiltinCbor.decodeCborByteString` / `decodeDataFromCbor` on unvalidated bytes accepts RFC 8949-invalid nested `0x5F` chunks and missing `0xFF` breaks with unbounded recursion in `decodeCborByteString`.
+  - Hunter evidence: `BuiltinCbor.java:397-423` (`decodeCborByteString`) exits its `while (posRef[0] < cbor.length)` loop without requiring a `0xFF` break and recursively calls `decodeCborByteString` on inner chunks instead of requiring definite-length byte-string chunks.
+  - Verifier `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinCbor.java:397-432`: In `decodeCborByteString` (`:397-432`), when `additional == 31` (`:401`), the loop `while (posRef[0] < cbor.length)` checks for `0xFF` (`:405-408`), checks `(chunkHeader >> 5) & 0x07 != 2` (`:409-411`), and then recursively calls `decodeCborByteString(cbor, posRef)` (`:412`) without forbidding `(chunkHeader & 0x1F) == 31` and without any recursion depth counter. If `posRef[0]` reaches `cbor.length` without seeing `0xFF`, the loop simply finishes and returns `out.toByteArray()` (`:422`).
+  - Reason: `decodeCborByteString` neither requires a terminating `0xFF` break byte nor rejects nested indefinite-length (`additional == 31`) chunks, and has no depth guard of its own.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
