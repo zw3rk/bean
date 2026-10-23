@@ -1087,7 +1087,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [ ] Fix the defect
     - [ ] Add a failing test and a passing test
 
-- [ ] **CON3-1. [high] [security] `NonSegregatedBlockBody.decode` and `ConwayBlockBody.decodeNonSegregated` reject valid indefinite-length 3/4-element CBOR block bodies**
+- [x] **CON3-1. [high] [security] `NonSegregatedBlockBody.decode` and `ConwayBlockBody.decodeNonSegregated` reject valid indefinite-length 3/4-element CBOR block bodies**
   - Status: Open — Confirmed
   - Shard: `consensus`
   - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/NonSegregatedBlockBody.java:53-112`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayBlockBody.java:638-675`
@@ -1100,8 +1100,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Accepting indefinite-length outer `block_body` arrays (`arity < 0`) in both `NonSegregatedBlockBody.decode` and `ConwayBlockBody.decodeNonSegregated` when they contain 3 or 4 valid elements followed by a closing break (`r.tryReadBreak()`) aligns `cardano-bean` with `decodeRecordNamed` in `cardano-ledger-binary` and `FetchedBlockVerifier`.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **CON3-2. [medium] [security] `BlockPacker` treats enacted zero `maxBlockExUnitsMem` or `maxBlockExUnitsSteps` as unbounded**
   - Status: Open — Confirmed
