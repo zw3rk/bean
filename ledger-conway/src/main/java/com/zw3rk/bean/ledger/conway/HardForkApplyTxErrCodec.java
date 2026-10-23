@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
@@ -165,7 +166,11 @@ public final class HardForkApplyTxErrCodec {
       r.readArrayHeader(); // [Right a]            (len 1)
       r.readArrayHeader(); // [eraIndex, ApplyTxError]  (len 2)
       long eraIndex = r.readUInt(); // eraIndex (Conway = 6, Dijkstra = 7)
-      if (r.readArrayHeader() < 1) {
+      // The failure list is definite below LENGTH_THRESHOLD elements and indefinite (0x9f ...
+      // 0xff) at and above it, matching cardano-ledger-binary's encodeFoldableEncoder: a bare
+      // `readArrayHeader() < 1` check mistakes an indefinite list (header -1) for an empty one.
+      long outerListLen = r.readArrayHeader();
+      if (outerListLen == 0 || (outerListLen < 0 && r.atBreak())) {
         return Optional.empty(); // empty failure list
       }
       if (eraIndex == DIJKSTRA_ERA_INDEX) {
@@ -235,33 +240,32 @@ public final class HardForkApplyTxErrCodec {
         }
         if (govTag == 3 && govLen == 3) { // TreasuryWithdrawalsNetworkIdMismatch [3, Set, net]
           r.readTag(); // 258 (set)
-          long n = r.readArrayHeader();
           List<byte[]> accounts = new ArrayList<>();
-          for (long i = 0; i < n; i++) {
-            accounts.add(CborSegments.bytes(r.readByteString()));
-          }
+          readArrayElements(r, () -> accounts.add(CborSegments.bytes(r.readByteString())));
           long net = r.readUInt();
           return Optional.of(new ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch(accounts, net));
         }
         if (govTag == 0 && govLen == 2) { // GovActionsDoNotExist [0, NonEmpty GovActionId]
-          long n = r.readArrayHeader();
           List<Transaction.Input> ids = new ArrayList<>();
-          for (long i = 0; i < n; i++) {
-            r.readArrayHeader(); // GovActionId [txId, index]
-            byte[] txId = CborSegments.bytes(r.readByteString());
-            ids.add(new Transaction.Input(txId, r.readUInt()));
-          }
+          readArrayElements(
+              r,
+              () -> {
+                r.readArrayHeader(); // GovActionId [txId, index]
+                byte[] txId = CborSegments.bytes(r.readByteString());
+                ids.add(new Transaction.Input(txId, r.readUInt()));
+              });
           return Optional.of(new ConwayApplyTxErr.GovActionsDoNotExist(ids));
         }
         if (govTag == 14 && govLen == 2) { // VotersDoNotExist [14, NonEmpty Voter]
-          long n = r.readArrayHeader();
           List<ConwayApplyTxErr.Voter> voters = new ArrayList<>();
-          for (long i = 0; i < n; i++) {
-            r.readArrayHeader(); // Voter [tag, hash]
-            int tag = (int) r.readUInt();
-            byte[] h = CborSegments.bytes(r.readByteString());
-            voters.add(new ConwayApplyTxErr.Voter(tag, h));
-          }
+          readArrayElements(
+              r,
+              () -> {
+                r.readArrayHeader(); // Voter [tag, hash]
+                int tag = (int) r.readUInt();
+                byte[] h = CborSegments.bytes(r.readByteString());
+                voters.add(new ConwayApplyTxErr.Voter(tag, h));
+              });
           return Optional.of(new ConwayApplyTxErr.VotersDoNotExist(voters));
         }
         if (govLen == 2 && (govTag == 5 || govTag == 9)) { // (Voter, GovActionId) vote lists
@@ -277,24 +281,28 @@ public final class HardForkApplyTxErrCodec {
         return Optional.of(new ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep(readPlainList(r)));
       }
       if (ledgerTag == 8) { // ConwayWithdrawalsMissingAccounts [8, {account => coin}]
-        long n = r.readMapHeader();
         List<ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry> entries = new ArrayList<>();
-        for (long i = 0; i < n; i++) {
-          byte[] account = CborSegments.bytes(r.readByteString());
-          entries.add(new ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry(account, r.readUInt()));
-        }
+        readMapEntries(
+            r,
+            () -> {
+              byte[] account = CborSegments.bytes(r.readByteString());
+              entries.add(
+                  new ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry(account, r.readUInt()));
+            });
         return Optional.of(new ConwayApplyTxErr.WithdrawalsMissingAccounts(entries));
       }
       if (ledgerTag == 9) { // ConwayIncompleteWithdrawals [9, {account => [supplied, expected]}]
-        long n = r.readMapHeader();
         List<ConwayApplyTxErr.IncompleteWithdrawals.Mismatch> entries = new ArrayList<>();
-        for (long i = 0; i < n; i++) {
-          byte[] account = CborSegments.bytes(r.readByteString());
-          r.readArrayHeader(); // Mismatch as a value = [supplied, expected]
-          long supplied = r.readUInt();
-          entries.add(
-              new ConwayApplyTxErr.IncompleteWithdrawals.Mismatch(account, supplied, r.readUInt()));
-        }
+        readMapEntries(
+            r,
+            () -> {
+              byte[] account = CborSegments.bytes(r.readByteString());
+              r.readArrayHeader(); // Mismatch as a value = [supplied, expected]
+              long supplied = r.readUInt();
+              entries.add(
+                  new ConwayApplyTxErr.IncompleteWithdrawals.Mismatch(
+                      account, supplied, r.readUInt()));
+            });
         return Optional.of(new ConwayApplyTxErr.IncompleteWithdrawals(entries));
       }
       if (ledgerTag
@@ -396,8 +404,9 @@ public final class HardForkApplyTxErrCodec {
       }
       if (utxowTag == 10 && utxowLen == 2) { // MissingRedeemers [10, NonEmpty (AsItem, ScriptHash)]
         long n = r.readArrayHeader();
+        boolean indef = n < 0;
         List<ConwayApplyTxErr.SpendRedeemer> redeemers = new ArrayList<>();
-        for (long i = 0; i < n; i++) {
+        for (long i = 0; indef ? !r.atBreak() : i < n; i++) {
           r.readArrayHeader(); // (PlutusPurpose AsItem, ScriptHash)
           r.readArrayHeader(); // PlutusPurpose [tag, item]
           if (r.readUInt() != 0) {
@@ -410,15 +419,19 @@ public final class HardForkApplyTxErrCodec {
           redeemers.add(
               new ConwayApplyTxErr.SpendRedeemer(new Transaction.Input(txId, ix), scriptHash));
         }
+        if (indef && !r.tryReadBreak()) {
+          throw new CborException("missing break after indefinite-length collection");
+        }
         return Optional.of(new ConwayApplyTxErr.MissingRedeemers(redeemers));
       }
       if (utxowTag == 15 && utxowLen == 2) { // ExtraRedeemers [15, NonEmpty PlutusPurpose AsIx]
-        long n = r.readArrayHeader();
         List<ConwayApplyTxErr.RedeemerPointer> pointers = new ArrayList<>();
-        for (long i = 0; i < n; i++) {
-          r.readArrayHeader(); // [tag, index]
-          pointers.add(new ConwayApplyTxErr.RedeemerPointer((int) r.readUInt(), r.readUInt()));
-        }
+        readArrayElements(
+            r,
+            () -> {
+              r.readArrayHeader(); // [tag, index]
+              pointers.add(new ConwayApplyTxErr.RedeemerPointer((int) r.readUInt(), r.readUInt()));
+            });
         return Optional.of(new ConwayApplyTxErr.ExtraneousRedeemers(pointers));
       }
       if (utxowTag != 0) {
@@ -442,8 +455,9 @@ public final class HardForkApplyTxErrCodec {
             return Optional.empty(); // an unmodelled TagMismatchDescription
           }
           long fails = r.readArrayHeader(); // NonEmpty FailureDescription
+          boolean failsIndef = fails < 0;
           List<ConwayApplyTxErr.PlutusFailure> failures = new ArrayList<>();
-          for (long i = 0; i < fails; i++) {
+          for (long i = 0; failsIndef ? !r.atBreak() : i < fails; i++) {
             if (r.readArrayHeader() != 3 || r.readUInt() != 1) {
               return Optional.empty(); // only PlutusFailure(1) exists on the wire
             }
@@ -451,6 +465,9 @@ public final class HardForkApplyTxErrCodec {
             failures.add(
                 new ConwayApplyTxErr.PlutusFailure(
                     description, CborSegments.bytes(r.readByteString())));
+          }
+          if (failsIndef && !r.tryReadBreak()) {
+            throw new CborException("missing break after indefinite-length collection");
           }
           return failures.isEmpty() // NonEmpty on the wire; an empty list is PassedUnexpectedly
               ? Optional.empty()
@@ -460,20 +477,27 @@ public final class HardForkApplyTxErrCodec {
           return Optional.empty();
         }
         long n = r.readArrayHeader(); // NonEmpty CollectError
+        boolean collectIndef = n < 0;
         List<Integer> langs = new ArrayList<>();
         byte[] badTranslation = null;
-        for (long i = 0; i < n; i++) {
+        long collected = 0;
+        while (collectIndef ? !r.atBreak() : collected < n) {
           r.readArrayHeader(); // CollectError [tag, arg]
           long collectTag = r.readUInt();
           if (collectTag == 2) { // NoCostModel → Language
             langs.add((int) r.readUInt());
-          } else if (collectTag == 3 && n == 1) { // BadTranslation → the era's ContextError
+          } else if (collectTag == 3) { // BadTranslation → the era's ContextError
             badTranslation = CborSegments.bytes(r.readRawItem());
           } else {
             r.skipValue(); // other CollectError args (NoRedeemer/NoWitness/BadTranslation)
           }
+          collected++;
         }
-        if (badTranslation != null) {
+        if (collectIndef && !r.tryReadBreak()) {
+          throw new CborException("missing break after indefinite-length collection");
+        }
+        // A lone BadTranslation is the era's ContextError; with siblings only languages report.
+        if (badTranslation != null && (n == 1 || (collectIndef && collected == 1))) {
           return Optional.of(new ConwayApplyTxErr.BadTranslation(badTranslation));
         }
         return langs.isEmpty()
@@ -487,14 +511,15 @@ public final class HardForkApplyTxErrCodec {
       }
       if (predTag == 1 && predLen == 2) { // BadInputsUTxO [1, 258([ [txId,ix], … ])]
         r.readTag(); // 258 (set)
-        long n = r.readArrayHeader(); // the (definite) array of TxIns
         List<Transaction.Input> inputs = new ArrayList<>();
-        for (long i = 0; i < n; i++) {
-          r.readArrayHeader(); // TxIn = [txId, index]
-          byte[] txId = CborSegments.bytes(r.readByteString());
-          long index = r.readUInt();
-          inputs.add(new Transaction.Input(txId, index));
-        }
+        readArrayElements(
+            r,
+            () -> {
+              r.readArrayHeader(); // TxIn = [txId, index]
+              byte[] txId = CborSegments.bytes(r.readByteString());
+              long index = r.readUInt();
+              inputs.add(new Transaction.Input(txId, index));
+            });
         if (!inputs.isEmpty()) {
           return Optional.of(new ConwayApplyTxErr.BadInputsUtxo(inputs));
         }
@@ -554,15 +579,17 @@ public final class HardForkApplyTxErrCodec {
         return Optional.of(new ConwayApplyTxErr.WrongNetwork((int) network, addrs));
       }
       if (predTag == 13 && predLen == 2) { // ScriptsNotPaidUTxO [13, UTxO map {TxIn: TxOut}]
-        long n = r.readMapHeader();
         List<ConwayApplyTxErr.CollateralEntry> entries = new ArrayList<>();
-        for (long i = 0; i < n; i++) {
-          r.readArrayHeader(); // TxIn [txId, index]
-          byte[] txId = CborSegments.bytes(r.readByteString());
-          long ix = r.readUInt();
-          ConwayApplyTxErr.OutputTooBig.Output out = readBabbageOutput(r); // TxOut
-          entries.add(new ConwayApplyTxErr.CollateralEntry(new Transaction.Input(txId, ix), out));
-        }
+        readMapEntries(
+            r,
+            () -> {
+              r.readArrayHeader(); // TxIn [txId, index]
+              byte[] txId = CborSegments.bytes(r.readByteString());
+              long ix = r.readUInt();
+              ConwayApplyTxErr.OutputTooBig.Output out = readBabbageOutput(r); // TxOut
+              entries.add(
+                  new ConwayApplyTxErr.CollateralEntry(new Transaction.Input(txId, ix), out));
+            });
         return Optional.of(new ConwayApplyTxErr.ScriptsNotPaidUtxo(entries));
       }
       if (predTag == 18 && predLen == 3) { // TooManyCollateralInputs [18, maximum, counted]
@@ -571,43 +598,43 @@ public final class HardForkApplyTxErrCodec {
         return Optional.of(new ConwayApplyTxErr.TooManyCollateralInputs(maximum, counted));
       }
       if (predTag == 10 && predLen == 2) { // OutputBootAddrAttrsTooBig [10, NonEmpty TxOut]
-        long n = r.readArrayHeader();
         List<ConwayApplyTxErr.OutputTooBig.Output> outs = new ArrayList<>();
-        for (long i = 0; i < n; i++) {
-          outs.add(readBabbageOutput(r));
-        }
+        readArrayElements(r, () -> outs.add(readBabbageOutput(r)));
         return Optional.of(new ConwayApplyTxErr.BootstrapAddrAttrsTooBig(outs));
       }
       if (predTag == 11 && predLen == 2) { // OutputTooBigUTxO [11, NonEmpty (Int, Int, TxOut)]
-        long n = r.readArrayHeader();
         List<ConwayApplyTxErr.OutputTooBig.Output> outs = new ArrayList<>();
-        for (long i = 0; i < n; i++) {
-          r.readArrayHeader(); // (Int, Int, TxOut)
-          r.readInt();
-          r.readInt(); // the two Ints (size / limit)
-          outs.add(readBabbageOutput(r));
-        }
+        readArrayElements(
+            r,
+            () -> {
+              r.readArrayHeader(); // (Int, Int, TxOut)
+              r.readInt();
+              r.readInt(); // the two Ints (size / limit)
+              outs.add(readBabbageOutput(r));
+            });
         return Optional.of(new ConwayApplyTxErr.OutputTooBig(outs));
       }
       if (predTag == 21 && predLen == 2) { // BabbageOutputTooSmallUTxO [21, NonEmpty (TxOut, Coin)]
-        long n = r.readArrayHeader();
         List<ConwayApplyTxErr.BabbageOutputTooSmall.Entry> entries = new ArrayList<>();
-        for (long i = 0; i < n; i++) {
-          r.readArrayHeader(); // (TxOut, Coin)
-          ConwayApplyTxErr.OutputTooBig.Output out = readBabbageOutput(r);
-          long minRequired = r.readUInt();
-          entries.add(new ConwayApplyTxErr.BabbageOutputTooSmall.Entry(out, minRequired));
-        }
+        readArrayElements(
+            r,
+            () -> {
+              r.readArrayHeader(); // (TxOut, Coin)
+              ConwayApplyTxErr.OutputTooBig.Output out = readBabbageOutput(r);
+              long minRequired = r.readUInt();
+              entries.add(new ConwayApplyTxErr.BabbageOutputTooSmall.Entry(out, minRequired));
+            });
         return Optional.of(new ConwayApplyTxErr.BabbageOutputTooSmall(entries));
       }
       if (predTag == 22 && predLen == 2) { // BabbageNonDisjointRefInputs [22, NonEmpty TxIn]
-        long n = r.readArrayHeader();
         List<Transaction.Input> inputs = new ArrayList<>();
-        for (long i = 0; i < n; i++) {
-          r.readArrayHeader(); // TxIn = [txId, index]
-          byte[] txId = CborSegments.bytes(r.readByteString());
-          inputs.add(new Transaction.Input(txId, r.readUInt()));
-        }
+        readArrayElements(
+            r,
+            () -> {
+              r.readArrayHeader(); // TxIn = [txId, index]
+              byte[] txId = CborSegments.bytes(r.readByteString());
+              inputs.add(new Transaction.Input(txId, r.readUInt()));
+            });
         if (!inputs.isEmpty()) {
           return Optional.of(new ConwayApplyTxErr.BabbageNonDisjointRefInputs(inputs));
         }
@@ -1587,23 +1614,24 @@ public final class HardForkApplyTxErrCodec {
    * Ogmios {@code TransactionOutput} needs; datum/script (keys 2/3) are skipped.
    */
   private static ConwayApplyTxErr.OutputTooBig.Output readBabbageOutput(CborReader r) {
-    byte[] address = new byte[0];
-    long coin = 0;
-    MultiAsset assets = MultiAsset.EMPTY;
-    long fields = r.readMapHeader();
-    for (long i = 0; i < fields; i++) {
-      long key = r.readUInt();
-      if (key == 0) {
-        address = CborSegments.bytes(r.readByteString());
-      } else if (key == 1) {
-        MaryVal v = readMaryValue(r);
-        coin = v.coin();
-        assets = v.assets();
-      } else {
-        r.skipValue(); // datum / script reference
-      }
-    }
-    return new ConwayApplyTxErr.OutputTooBig.Output(address, coin, assets);
+    byte[][] address = {new byte[0]};
+    long[] coin = {0};
+    MultiAsset[] assets = {MultiAsset.EMPTY};
+    readMapEntries(
+        r,
+        () -> {
+          long key = r.readUInt();
+          if (key == 0) {
+            address[0] = CborSegments.bytes(r.readByteString());
+          } else if (key == 1) {
+            MaryVal v = readMaryValue(r);
+            coin[0] = v.coin();
+            assets[0] = v.assets();
+          } else {
+            r.skipValue(); // datum / script reference
+          }
+        });
+    return new ConwayApplyTxErr.OutputTooBig.Output(address[0], coin[0], assets[0]);
   }
 
   /** A decoded MaryValue (coin + asset bundle), the read counterpart of {@link #writeMaryValue}. */
@@ -1617,15 +1645,17 @@ public final class HardForkApplyTxErrCodec {
     r.readArrayHeader(); // [coin, multiasset]
     long coin = r.readUInt();
     Map<AssetId, BigInteger> q = new LinkedHashMap<>();
-    long policies = r.readMapHeader();
-    for (long i = 0; i < policies; i++) {
-      byte[] policy = CborSegments.bytes(r.readByteString());
-      long names = r.readMapHeader();
-      for (long j = 0; j < names; j++) {
-        byte[] name = CborSegments.bytes(r.readByteString());
-        q.put(new AssetId(policy, name), readAssetQuantity(r));
-      }
-    }
+    readMapEntries(
+        r,
+        () -> {
+          byte[] policy = CborSegments.bytes(r.readByteString());
+          readMapEntries(
+              r,
+              () -> {
+                byte[] name = CborSegments.bytes(r.readByteString());
+                q.put(new AssetId(policy, name), readAssetQuantity(r));
+              });
+        });
     return new MaryVal(coin, new MultiAsset(q));
   }
 
@@ -1737,11 +1767,8 @@ public final class HardForkApplyTxErrCodec {
   /** Read a {@code Set Credential} ({@code 258([ [kind, hash], … ])}); kind 0=key, 1=script. */
   private static List<ConwayApplyTxErr.Cred> readCredentialSet(CborReader r) {
     r.readTag(); // 258 (set)
-    long n = r.readArrayHeader();
     List<ConwayApplyTxErr.Cred> creds = new ArrayList<>();
-    for (long i = 0; i < n; i++) {
-      creds.add(readCredential(r));
-    }
+    readArrayElements(r, () -> creds.add(readCredential(r)));
     return creds;
   }
 
@@ -1765,20 +1792,21 @@ public final class HardForkApplyTxErrCodec {
    * Read a {@code NonEmpty (Voter, GovActionId)} vote list (the inverse of {@link #writeVotes}).
    */
   private static List<ConwayApplyTxErr.VoterVote> readVotes(CborReader r) {
-    long n = r.readArrayHeader();
     List<ConwayApplyTxErr.VoterVote> votes = new ArrayList<>();
-    for (long i = 0; i < n; i++) {
-      r.readArrayHeader(); // (Voter, GovActionId) tuple
-      r.readArrayHeader(); // Voter [tag, hash]
-      int tag = (int) r.readUInt();
-      byte[] vh = CborSegments.bytes(r.readByteString());
-      r.readArrayHeader(); // GovActionId [txId, index]
-      byte[] txId = CborSegments.bytes(r.readByteString());
-      long ix = r.readUInt();
-      votes.add(
-          new ConwayApplyTxErr.VoterVote(
-              new ConwayApplyTxErr.Voter(tag, vh), new Transaction.Input(txId, ix)));
-    }
+    readArrayElements(
+        r,
+        () -> {
+          r.readArrayHeader(); // (Voter, GovActionId) tuple
+          r.readArrayHeader(); // Voter [tag, hash]
+          int tag = (int) r.readUInt();
+          byte[] vh = CborSegments.bytes(r.readByteString());
+          r.readArrayHeader(); // GovActionId [txId, index]
+          byte[] txId = CborSegments.bytes(r.readByteString());
+          long ix = r.readUInt();
+          votes.add(
+              new ConwayApplyTxErr.VoterVote(
+                  new ConwayApplyTxErr.Voter(tag, vh), new Transaction.Input(txId, ix)));
+        });
     return votes;
   }
 
@@ -2075,12 +2103,52 @@ public final class HardForkApplyTxErrCodec {
 
   /** Read a plain CBOR list of byte strings ({@code NonEmpty}/list — no set tag). */
   private static List<byte[]> readPlainList(CborReader r) {
-    long n = r.readArrayHeader();
     List<byte[]> items = new ArrayList<>();
-    for (long i = 0; i < n; i++) {
-      items.add(CborSegments.bytes(r.readByteString()));
-    }
+    readArrayElements(r, () -> items.add(CborSegments.bytes(r.readByteString())));
     return items;
+  }
+
+  /**
+   * Read the elements of a CBOR array that is definite or indefinite. The encoder ({@link
+   * #beginColl}) writes a collection with more than {@code LENGTH_THRESHOLD} (23) elements as an
+   * indefinite-length array ({@code 0x9f ... 0xff}), for which {@code readArrayHeader} returns
+   * {@code -1}: a {@code for} loop over that count reads zero elements and leaves the items
+   * unconsumed, so the decode fails. Definite arrays read exactly as before.
+   */
+  private static void readArrayElements(CborReader r, Runnable element) {
+    long n = r.readArrayHeader();
+    if (n < 0) {
+      while (!r.atBreak()) {
+        element.run();
+      }
+      if (!r.tryReadBreak()) {
+        throw new CborException("missing break after indefinite-length collection");
+      }
+    } else {
+      for (long i = 0; i < n; i++) {
+        element.run();
+      }
+    }
+  }
+
+  /**
+   * As {@link #readArrayElements} for a CBOR map: definite or indefinite ({@code 0xbf ... 0xff}).
+   * Definite maps read exactly as before.
+   */
+  private static void readMapEntries(CborReader r, Runnable entry) {
+    long n = r.readMapHeader();
+    if (n < 0) {
+      while (!r.atBreak()) {
+        entry.run();
+      }
+      if (!r.tryReadBreak()) {
+        throw new CborException("missing break after indefinite-length map");
+      }
+    } else {
+      for (long i = 0; i < n; i++) {
+        entry.run();
+      }
+    }
   }
 
   /**
@@ -2161,8 +2229,17 @@ public final class HardForkApplyTxErrCodec {
         r.skipValue();
         long gaLen = r.readArrayHeader();
         int type = (int) r.readUInt();
-        for (long i = 1; i < gaLen; i++) {
-          r.skipValue();
+        if (gaLen < 0) {
+          while (!r.atBreak()) {
+            r.skipValue();
+          }
+          if (!r.tryReadBreak()) {
+            throw new CborException("missing break after indefinite-length collection");
+          }
+        } else {
+          for (long i = 1; i < gaLen; i++) {
+            r.skipValue();
+          }
         }
         r.readArrayHeader();
         String url = r.readTextString();
@@ -2182,33 +2259,32 @@ public final class HardForkApplyTxErrCodec {
       }
       if (govTag == 3 && govLen == 3) {
         r.readTag();
-        long n = r.readArrayHeader();
         List<byte[]> accounts = new ArrayList<>();
-        for (long i = 0; i < n; i++) {
-          accounts.add(CborSegments.bytes(r.readByteString()));
-        }
+        readArrayElements(r, () -> accounts.add(CborSegments.bytes(r.readByteString())));
         long net = r.readUInt();
         return Optional.of(new ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch(accounts, net));
       }
       if (govTag == 0 && govLen == 2) {
-        long n = r.readArrayHeader();
         List<Transaction.Input> ids = new ArrayList<>();
-        for (long i = 0; i < n; i++) {
-          r.readArrayHeader();
-          byte[] txId = CborSegments.bytes(r.readByteString());
-          ids.add(new Transaction.Input(txId, r.readUInt()));
-        }
+        readArrayElements(
+            r,
+            () -> {
+              r.readArrayHeader();
+              byte[] txId = CborSegments.bytes(r.readByteString());
+              ids.add(new Transaction.Input(txId, r.readUInt()));
+            });
         return Optional.of(new ConwayApplyTxErr.GovActionsDoNotExist(ids));
       }
       if (govTag == 14 && govLen == 2) {
-        long n = r.readArrayHeader();
         List<ConwayApplyTxErr.Voter> voters = new ArrayList<>();
-        for (long i = 0; i < n; i++) {
-          r.readArrayHeader();
-          int tag = (int) r.readUInt();
-          byte[] h = CborSegments.bytes(r.readByteString());
-          voters.add(new ConwayApplyTxErr.Voter(tag, h));
-        }
+        readArrayElements(
+            r,
+            () -> {
+              r.readArrayHeader();
+              int tag = (int) r.readUInt();
+              byte[] h = CborSegments.bytes(r.readByteString());
+              voters.add(new ConwayApplyTxErr.Voter(tag, h));
+            });
         return Optional.of(new ConwayApplyTxErr.VotersDoNotExist(voters));
       }
       if (govLen == 2 && (govTag == 5 || govTag == 9)) {
@@ -2272,33 +2348,39 @@ public final class HardForkApplyTxErrCodec {
         return Optional.empty();
       }
       if (entTag == 2 && entLen == 2) { // WithdrawalAccountsMissing [2, {account => coin}]
-        long n = r.readMapHeader();
         List<ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry> entries = new ArrayList<>();
-        for (long i = 0; i < n; i++) {
-          byte[] account = CborSegments.bytes(r.readByteString());
-          entries.add(new ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry(account, r.readUInt()));
-        }
+        readMapEntries(
+            r,
+            () -> {
+              byte[] account = CborSegments.bytes(r.readByteString());
+              entries.add(
+                  new ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry(account, r.readUInt()));
+            });
         return Optional.of(new ConwayApplyTxErr.WithdrawalsMissingAccounts(entries));
       }
       if (entTag == 4 && entLen == 2) { // WithdrawalAmountsInexactInLegacyMode [4, {acct => mm}]
-        long n = r.readMapHeader();
         List<ConwayApplyTxErr.IncompleteWithdrawals.Mismatch> entries = new ArrayList<>();
-        for (long i = 0; i < n; i++) {
-          byte[] account = CborSegments.bytes(r.readByteString());
-          long[] mm = readMismatch(r);
-          entries.add(new ConwayApplyTxErr.IncompleteWithdrawals.Mismatch(account, mm[0], mm[1]));
-        }
+        readMapEntries(
+            r,
+            () -> {
+              byte[] account = CborSegments.bytes(r.readByteString());
+              long[] mm = readMismatch(r);
+              entries.add(
+                  new ConwayApplyTxErr.IncompleteWithdrawals.Mismatch(account, mm[0], mm[1]));
+            });
         return Optional.of(new ConwayApplyTxErr.IncompleteWithdrawals(entries));
       }
       if ((entTag == 3 || entTag == 5) && entLen == 2) {
         // WithdrawalAmountsExceedingOriginalBalance (5 at 505fa722, 3 at d93c6546)
-        long n = r.readMapHeader();
         List<ConwayApplyTxErr.IncompleteWithdrawals.Mismatch> entries = new ArrayList<>();
-        for (long i = 0; i < n; i++) {
-          byte[] account = CborSegments.bytes(r.readByteString());
-          long[] mm = readMismatch(r);
-          entries.add(new ConwayApplyTxErr.IncompleteWithdrawals.Mismatch(account, mm[0], mm[1]));
-        }
+        readMapEntries(
+            r,
+            () -> {
+              byte[] account = CborSegments.bytes(r.readByteString());
+              long[] mm = readMismatch(r);
+              entries.add(
+                  new ConwayApplyTxErr.IncompleteWithdrawals.Mismatch(account, mm[0], mm[1]));
+            });
         return Optional.of(new ConwayApplyTxErr.ExceededBalancesInWithdrawals(entries));
       }
       return Optional.empty();
@@ -2359,8 +2441,9 @@ public final class HardForkApplyTxErrCodec {
     }
     if (utxowTag == 10 && utxowLen == 2) {
       long n = r.readArrayHeader();
+      boolean indef = n < 0;
       List<ConwayApplyTxErr.SpendRedeemer> redeemers = new ArrayList<>();
-      for (long i = 0; i < n; i++) {
+      for (long i = 0; indef ? !r.atBreak() : i < n; i++) {
         r.readArrayHeader();
         r.readArrayHeader();
         if (r.readUInt() != 0) {
@@ -2373,15 +2456,19 @@ public final class HardForkApplyTxErrCodec {
         redeemers.add(
             new ConwayApplyTxErr.SpendRedeemer(new Transaction.Input(txId, ix), scriptHash));
       }
+      if (indef && !r.tryReadBreak()) {
+        throw new CborException("missing break after indefinite-length collection");
+      }
       return Optional.of(new ConwayApplyTxErr.MissingRedeemers(redeemers));
     }
     if (utxowTag == 15 && utxowLen == 2) {
-      long n = r.readArrayHeader();
       List<ConwayApplyTxErr.RedeemerPointer> pointers = new ArrayList<>();
-      for (long i = 0; i < n; i++) {
-        r.readArrayHeader();
-        pointers.add(new ConwayApplyTxErr.RedeemerPointer((int) r.readUInt(), r.readUInt()));
-      }
+      readArrayElements(
+          r,
+          () -> {
+            r.readArrayHeader();
+            pointers.add(new ConwayApplyTxErr.RedeemerPointer((int) r.readUInt(), r.readUInt()));
+          });
       return Optional.of(new ConwayApplyTxErr.ExtraneousRedeemers(pointers));
     }
     if (utxowTag != 0) {
@@ -2404,8 +2491,9 @@ public final class HardForkApplyTxErrCodec {
           return Optional.empty();
         }
         long fails = r.readArrayHeader();
+        boolean failsIndef = fails < 0;
         List<ConwayApplyTxErr.PlutusFailure> failures = new ArrayList<>();
-        for (long i = 0; i < fails; i++) {
+        for (long i = 0; failsIndef ? !r.atBreak() : i < fails; i++) {
           if (r.readArrayHeader() != 3 || r.readUInt() != 1) {
             return Optional.empty();
           }
@@ -2413,6 +2501,9 @@ public final class HardForkApplyTxErrCodec {
           failures.add(
               new ConwayApplyTxErr.PlutusFailure(
                   description, CborSegments.bytes(r.readByteString())));
+        }
+        if (failsIndef && !r.tryReadBreak()) {
+          throw new CborException("missing break after indefinite-length collection");
         }
         return failures.isEmpty()
             ? Optional.empty()
@@ -2422,20 +2513,26 @@ public final class HardForkApplyTxErrCodec {
         return Optional.empty();
       }
       long n = r.readArrayHeader();
+      boolean collectIndef = n < 0;
       List<Integer> langs = new ArrayList<>();
       byte[] badTranslation = null;
-      for (long i = 0; i < n; i++) {
+      long collected = 0;
+      while (collectIndef ? !r.atBreak() : collected < n) {
         r.readArrayHeader();
         long collectTag = r.readUInt();
         if (collectTag == 2) {
           langs.add((int) r.readUInt());
-        } else if (collectTag == 3 && n == 1) {
+        } else if (collectTag == 3) {
           badTranslation = CborSegments.bytes(r.readRawItem());
         } else {
           r.skipValue();
         }
+        collected++;
       }
-      if (badTranslation != null) {
+      if (collectIndef && !r.tryReadBreak()) {
+        throw new CborException("missing break after indefinite-length collection");
+      }
+      if (badTranslation != null && (n == 1 || (collectIndef && collected == 1))) {
         return Optional.of(new ConwayApplyTxErr.BadTranslation(badTranslation));
       }
       return langs.isEmpty()
@@ -2444,13 +2541,14 @@ public final class HardForkApplyTxErrCodec {
     }
     if (predTag == 1 && predLen == 2) { // BadInputsUTxO [1, 258([[txId,ix], …])]
       r.readTag();
-      long n = r.readArrayHeader();
       List<Transaction.Input> inputs = new ArrayList<>();
-      for (long i = 0; i < n; i++) {
-        r.readArrayHeader();
-        byte[] txId = CborSegments.bytes(r.readByteString());
-        inputs.add(new Transaction.Input(txId, r.readUInt()));
-      }
+      readArrayElements(
+          r,
+          () -> {
+            r.readArrayHeader();
+            byte[] txId = CborSegments.bytes(r.readByteString());
+            inputs.add(new Transaction.Input(txId, r.readUInt()));
+          });
       if (!inputs.isEmpty()) {
         return Optional.of(new ConwayApplyTxErr.BadInputsUtxo(inputs));
       }
@@ -2489,22 +2587,20 @@ public final class HardForkApplyTxErrCodec {
       return Optional.of(new ConwayApplyTxErr.WrongNetwork((int) network, addrs));
     }
     if (predTag == 9 && predLen == 2) { // OutputBootAddrAttrsTooBig [9, NonEmpty TxOut]
-      long n = r.readArrayHeader();
       List<ConwayApplyTxErr.OutputTooBig.Output> outs = new ArrayList<>();
-      for (long i = 0; i < n; i++) {
-        outs.add(readBabbageOutput(r));
-      }
+      readArrayElements(r, () -> outs.add(readBabbageOutput(r)));
       return Optional.of(new ConwayApplyTxErr.BootstrapAddrAttrsTooBig(outs));
     }
     if (predTag == 10 && predLen == 2) { // OutputTooBigUTxO [10, NonEmpty (Int, Int, TxOut)]
-      long n = r.readArrayHeader();
       List<ConwayApplyTxErr.OutputTooBig.Output> outs = new ArrayList<>();
-      for (long i = 0; i < n; i++) {
-        r.readArrayHeader();
-        r.readInt();
-        r.readInt();
-        outs.add(readBabbageOutput(r));
-      }
+      readArrayElements(
+          r,
+          () -> {
+            r.readArrayHeader();
+            r.readInt();
+            r.readInt();
+            outs.add(readBabbageOutput(r));
+          });
       return Optional.of(new ConwayApplyTxErr.OutputTooBig(outs));
     }
     if (predTag == 11 && predLen == 3) { // InsufficientCollateral [11, DeltaCoin, Coin]
@@ -2513,15 +2609,16 @@ public final class HardForkApplyTxErrCodec {
       return Optional.of(new ConwayApplyTxErr.InsufficientCollateral(balance, required));
     }
     if (predTag == 12 && predLen == 2) { // ScriptsNotPaidUTxO [12, UTxO]
-      long n = r.readMapHeader();
       List<ConwayApplyTxErr.CollateralEntry> entries = new ArrayList<>();
-      for (long i = 0; i < n; i++) {
-        r.readArrayHeader();
-        byte[] txId = CborSegments.bytes(r.readByteString());
-        long ix = r.readUInt();
-        ConwayApplyTxErr.OutputTooBig.Output out = readBabbageOutput(r);
-        entries.add(new ConwayApplyTxErr.CollateralEntry(new Transaction.Input(txId, ix), out));
-      }
+      readMapEntries(
+          r,
+          () -> {
+            r.readArrayHeader();
+            byte[] txId = CborSegments.bytes(r.readByteString());
+            long ix = r.readUInt();
+            ConwayApplyTxErr.OutputTooBig.Output out = readBabbageOutput(r);
+            entries.add(new ConwayApplyTxErr.CollateralEntry(new Transaction.Input(txId, ix), out));
+          });
       return Optional.of(new ConwayApplyTxErr.ScriptsNotPaidUtxo(entries));
     }
     if (predTag == 13 && predLen == 2) { // ExUnitsTooBigUTxO [13, [provided, max]]
@@ -2553,23 +2650,25 @@ public final class HardForkApplyTxErrCodec {
       return Optional.of(new ConwayApplyTxErr.IncorrectTotalCollateral(provided, declared));
     }
     if (predTag == 20 && predLen == 2) { // BabbageOutputTooSmallUTxO [20, NonEmpty (TxOut, Coin)]
-      long n = r.readArrayHeader();
       List<ConwayApplyTxErr.BabbageOutputTooSmall.Entry> entries = new ArrayList<>();
-      for (long i = 0; i < n; i++) {
-        r.readArrayHeader();
-        ConwayApplyTxErr.OutputTooBig.Output out = readBabbageOutput(r);
-        entries.add(new ConwayApplyTxErr.BabbageOutputTooSmall.Entry(out, r.readUInt()));
-      }
+      readArrayElements(
+          r,
+          () -> {
+            r.readArrayHeader();
+            ConwayApplyTxErr.OutputTooBig.Output out = readBabbageOutput(r);
+            entries.add(new ConwayApplyTxErr.BabbageOutputTooSmall.Entry(out, r.readUInt()));
+          });
       return Optional.of(new ConwayApplyTxErr.BabbageOutputTooSmall(entries));
     }
     if (predTag == 21 && predLen == 2) { // BabbageNonDisjointRefInputs [21, NonEmpty TxIn]
-      long n = r.readArrayHeader();
       List<Transaction.Input> inputs = new ArrayList<>();
-      for (long i = 0; i < n; i++) {
-        r.readArrayHeader();
-        byte[] txId = CborSegments.bytes(r.readByteString());
-        inputs.add(new Transaction.Input(txId, r.readUInt()));
-      }
+      readArrayElements(
+          r,
+          () -> {
+            r.readArrayHeader();
+            byte[] txId = CborSegments.bytes(r.readByteString());
+            inputs.add(new Transaction.Input(txId, r.readUInt()));
+          });
       if (!inputs.isEmpty()) {
         return Optional.of(new ConwayApplyTxErr.BabbageNonDisjointRefInputs(inputs));
       }
