@@ -198,8 +198,9 @@ public record ShelleyGenesisInjection(
     Ratio margin;
     if (params.get("margin") instanceof Long whole) {
       margin = Ratio.of(whole, 1);
-    } else if (params.get("margin") instanceof Double fraction) {
-      BigDecimal d = BigDecimal.valueOf(fraction); // the decimal the JSON wrote, not the double
+    } else if (params.get("margin") instanceof Number fraction) {
+      // GEN14-1: DiagnosticsJson.number() returns BigDecimal for fractional JSON numbers.
+      BigDecimal d = fraction instanceof BigDecimal bd ? bd : new BigDecimal(fraction.toString());
       margin =
           Ratio.of(
               d.unscaledValue().longValueExact(), BigInteger.TEN.pow(d.scale()).longValueExact());
