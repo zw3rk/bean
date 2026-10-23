@@ -1251,7 +1251,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **CON4-2. [medium] [security] `LeiosProducerService.RbContext` does not retry certificate assembly when immutable seat evidence advances after quorum votes arrive**
+- [x] **CON4-2. [medium] [security] `LeiosProducerService.RbContext` does not retry certificate assembly when immutable seat evidence advances after quorum votes arrive**
   - Status: Open — Confirmed
   - Shard: `node-leios`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosProducerService.java:1297-1301,1365-1377,1404-1444`
@@ -1264,8 +1264,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Retrying `finalizeIfQuorum(true)` inside `RbContext.certifyFor` whenever `cert == null && tally != null && tally.hasQuorum()` allows newly settled immutable seat evidence to complete certificate assembly on demand at forge time.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **CON4-3. [high] [security] AB/BA lock-order inversion between `LeiosLedgerCertVerifier.committeeFor` and `LedgerStateTracker` epoch-boundary observer**
   - Status: Open — Confirmed

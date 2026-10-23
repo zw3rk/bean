@@ -1436,6 +1436,14 @@ public final class LeiosProducerService {
     synchronized Optional<byte[]> certificateFor(long currentGeneration) {
       GenerationTally held = this.gen;
       ReadyCertificate ready = held.certificate();
+      if (ready == null && held.tally() != null && held.tally().hasQuorum()) {
+        // CON4-2: quorum arrived while the evidence CertRB was still volatile, so the finalize
+        // on the vote path declined to assemble; the immutable tip may have advanced since.
+        // Retry assembly now that the evidence may have settled, before reporting no certificate.
+        finalizeIfQuorum(true);
+        held = this.gen;
+        ready = held.certificate();
+      }
       if (ready == null
           || held.state().generation() != currentGeneration
           || ready.generation() != currentGeneration) {
