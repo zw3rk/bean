@@ -110,7 +110,8 @@ final class LocalServicesStage {
             n2cSystemStartMs,
             n2cEpochSchedule,
             n2cSafeFromTip(target, shelleyGenesis),
-            n2cShelleySlotLengthMs(target, shelleyGenesis));
+            n2cShelleySlotLengthMs(target, shelleyGenesis),
+            shelleyGenesis.orElse(null));
     SnapshotNodeQueryState snapshotQueryState = n2c.snapshotQueryState();
     ChainNodeQueryState chainQueryState = n2c.chainQueryState();
     LocalStateQueryDispatcher queries = n2c.queries();

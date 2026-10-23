@@ -255,7 +255,7 @@ final class BootConfigStage {
     // shelley genesis maxBlockBodySize, and the period lengths are MILLISECONDS that only the
     // shelley genesis slotLength can turn into the slot counts LeiosParams holds.
     long slotLengthMs =
-        shelleyGenesis.map(g -> g.slotLengthSeconds() * 1000L).orElse(DEFAULT_SLOT_LENGTH_MILLIS);
+        shelleyGenesis.map(ShelleyGenesis::slotLengthMillis).orElse(DEFAULT_SLOT_LENGTH_MILLIS);
     long maxRankingBlockBodySize =
         shelleyGenesis
             .map(g -> g.pparamScalars().getOrDefault("maxBlockBodySize", DEFAULT_MAX_RB_BODY_SIZE))

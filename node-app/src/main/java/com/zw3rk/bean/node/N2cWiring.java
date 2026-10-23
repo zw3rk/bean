@@ -23,6 +23,7 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeQueryState;
+import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.storage.ChainDb;
@@ -123,6 +124,34 @@ final class N2cWiring {
       EpochSchedule epochSchedule,
       Long safeFromTipSlots,
       Long shelleySlotLengthMs) {
+    return buildQueryDispatch(
+        snapshotStateBytes,
+        snapshotUtxo,
+        reader,
+        magic,
+        chainDb,
+        systemStartMs,
+        epochSchedule,
+        safeFromTipSlots,
+        shelleySlotLengthMs,
+        null);
+  }
+
+  /**
+   * As above, with the loaded {@code shelley-genesis.json} so the dispatcher answers {@code
+   * GetGenesisConfig} from the file instead of the named-network table.
+   */
+  static QueryDispatch buildQueryDispatch(
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      ChainDbChainReader reader,
+      long magic,
+      ChainDb chainDb,
+      Long systemStartMs,
+      EpochSchedule epochSchedule,
+      Long safeFromTipSlots,
+      Long shelleySlotLengthMs,
+      ShelleyGenesis shelleyGenesis) {
     SnapshotNodeQueryState snapshotQueryState =
         snapshotStateBytes != null
             ? new SnapshotNodeQueryState(snapshotStateBytes, snapshotUtxo, reader)
@@ -159,7 +188,8 @@ final class N2cWiring {
             // does not name; null for the named public networks.
             epochSchedule,
             safeFromTipSlots,
-            shelleySlotLengthMs);
+            shelleySlotLengthMs,
+            shelleyGenesis);
     return new QueryDispatch(snapshotQueryState, chainQueryState, queries);
   }
 }

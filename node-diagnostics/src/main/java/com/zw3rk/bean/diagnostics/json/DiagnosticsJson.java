@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.diagnostics.json;
 
+import java.math.BigDecimal;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -25,7 +26,7 @@ import java.util.Map;
  * configurations, and the exact historical cost-model tables. Parses objects, arrays, strings
  * (with the standard escapes incl. {@code \\uHHHH}), numbers, and the literals — returning {@link Map}
  * ({@link LinkedHashMap}, insertion order preserved), {@link java.util.List}, {@link String},
- * {@link Long} (integral) or {@link Double} (fractional), {@link Boolean}, or {@code null}. It is
+ * {@link Long} (integral) or {@link BigDecimal} (fractional), {@link Boolean}, or {@code null}. It is
  * not a general-purpose codec (bean speaks CBOR on the wire); it exists solely so node bootstrap
  * can read those small JSON files without a third-party dependency.
  */
@@ -186,7 +187,10 @@ public final class DiagnosticsJson {
     // as Long — not double — so it stays exact if it grows past 2^53 (9.0e15), where a double would
     // start rounding. The verifier consumes these as long (Lottery over BigInteger, AVK
     // stake_be64).
-    // Fractional numbers (e.g. phi_f) stay Double.
+    // Beyond Long.MAX_VALUE the parser keeps its documented Double fallback (no Mithril field
+    // is ever this large). Fractional numbers (e.g. phi_f, genesis rationals) are BigDecimal:
+    // exact decimal digits, so high-precision decimals (>15-17 digits) survive without the double
+    // rounding that used to corrupt ConwayGenesis.unitInterval / ShelleyGenesis rationals.
     if (integral) {
       try {
         return Long.parseLong(token);
@@ -194,7 +198,11 @@ public final class DiagnosticsJson {
         return Double.parseDouble(token);
       }
     }
-    return Double.parseDouble(token);
+    try {
+      return new BigDecimal(token);
+    } catch (NumberFormatException bad) {
+      throw new IllegalArgumentException("Invalid number: " + token, bad);
+    }
   }
 
   private Boolean literalBool() {
