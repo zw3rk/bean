@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.plutus.uplc.Builtins;
@@ -23,6 +24,7 @@ import com.zw3rk.bean.plutus.uplc.UplcAst;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -443,6 +445,7 @@ public final class ScriptDataBuilder {
    */
   public static byte[] changedParameters(byte[] raw) {
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
+    List<Integer> tags = new ArrayList<>();
     List<byte[][]> entries = new ArrayList<>();
     forEachMapEntry(
         r,
@@ -450,9 +453,21 @@ public final class ScriptDataBuilder {
           // The parameter id (key), then dispatch its value's type. Checked before narrowing
           // (D-REFTYPE): 0x1_0000_0000 used to re-encode as parameter 0.
           int tag = new StrictCborReader(r).readSmallTag(Integer.MAX_VALUE);
+          tags.add(tag);
           entries.add(new byte[][] {i(tag), paramValue(tag, r)});
         });
-    return map(entries);
+    // PLT3-4: upstream cardano-ledger emits ChangedParameters in ascending eraPParams
+    // parameter-tag order (Cardano/Ledger/Conway/PParams.hs:193-199,806-840), not wire order.
+    List<Integer> order = new ArrayList<>();
+    for (int k = 0; k < tags.size(); k++) {
+      order.add(k);
+    }
+    order.sort(Comparator.comparingInt(tags::get));
+    List<byte[][]> sorted = new ArrayList<>(entries.size());
+    for (int k : order) {
+      sorted.add(entries.get(k));
+    }
+    return map(sorted);
   }
 
   /**
@@ -489,6 +504,17 @@ public final class ScriptDataBuilder {
       // elsewhere. Refuse loudly rather than invent an encoding: a guessed one would hand a
       // guardrails script a value that is quietly wrong, which is worse than a visible failure on
       // a proposal nobody has yet made. Settle at the release pin.
+      // Peras (cardano-ledger#6002): 50 peras_healing_factor (positive_interval) and 54
+      // peras_quorum_threshold_safety_margin (unit_interval) encode as the ledger ratio form;
+      // 53 peras_bootstrap_round (StrictMaybe Word32) encodes as Just I / Nothing.
+      case 50, 54 -> ratioListData(r);
+      case 53 -> {
+        if (r.peekMajorType() == 7) {
+          r.readNull();
+          yield nothing();
+        }
+        yield just(iBig(r.readBigInteger()));
+      }
       case 38 -> {
         if (r.peekMajorType() == 7) {
           throw new IllegalStateException(
@@ -536,28 +562,40 @@ public final class ScriptDataBuilder {
    * {@code ex_unit_prices = [mem_price, step_price]} (two ratios) → {@code List [ratio, ratio]}.
    */
   private static byte[] pricesData(CborReader r) {
-    r.readArrayHeader(); // [mem_price, step_price]
-    return list(List.of(ratioListData(r), ratioListData(r)));
+    long n = r.readArrayHeader(); // [mem_price, step_price]
+    byte[] result = list(List.of(ratioListData(r), ratioListData(r)));
+    if (n < 0 && !r.tryReadBreak()) {
+      throw new CborException("Expected break at end of indefinite array");
+    }
+    return result;
   }
 
   /** {@code ex_units = [mem, steps]} → {@code List [I mem, I steps]}. */
   private static byte[] exUnitsData(CborReader r) {
-    r.readArrayHeader();
-    return list(List.of(iBig(r.readBigInteger()), iBig(r.readBigInteger())));
+    long n = r.readArrayHeader();
+    byte[] result = list(List.of(iBig(r.readBigInteger()), iBig(r.readBigInteger())));
+    if (n < 0 && !r.tryReadBreak()) {
+      throw new CborException("Expected break at end of indefinite array");
+    }
+    return result;
   }
 
   /** A fixed-length array of {@code unit_interval} → {@code List [ratio…]}. */
   private static byte[] thresholdsData(CborReader r, int count) {
-    r.readArrayHeader();
+    long n = r.readArrayHeader();
     List<byte[]> out = new ArrayList<>(count);
     for (int k = 0; k < count; k++) {
       out.add(ratioListData(r));
+    }
+    if (n < 0 && !r.tryReadBreak()) {
+      throw new CborException("Expected break at end of indefinite array");
     }
     return list(out);
   }
 
   /** {@code cost_models = {lang => [int64…]}} → {@code Map [(I lang, List [I param…])]}. */
   private static byte[] costModelsData(CborReader r) {
+    List<long[]> keys = new ArrayList<>();
     List<byte[][]> langs = new ArrayList<>();
     forEachMapEntry(
         r,
@@ -565,9 +603,21 @@ public final class ScriptDataBuilder {
           long lang = r.readUInt();
           List<byte[]> ps = new ArrayList<>();
           forEachItem(r, () -> ps.add(iBig(r.readBigInteger()))); // int64 (may be negative)
+          keys.add(new long[] {lang});
           langs.add(new byte[][] {i(lang), list(ps)});
         });
-    return map(langs);
+    // PLT3-4: upstream CostModels is a Map keyed by ascending Language; the cost vector of one
+    // language is positional and stays untouched — only languages are reordered.
+    List<Integer> order = new ArrayList<>();
+    for (int k = 0; k < keys.size(); k++) {
+      order.add(k);
+    }
+    order.sort(Comparator.comparingLong(k -> keys.get(k)[0]));
+    List<byte[][]> sorted = new ArrayList<>(langs.size());
+    for (int k : order) {
+      sorted.add(langs.get(k));
+    }
+    return map(sorted);
   }
 
   /** Iterate a CBOR map (definite/indefinite); {@code entry} reads key then value. */

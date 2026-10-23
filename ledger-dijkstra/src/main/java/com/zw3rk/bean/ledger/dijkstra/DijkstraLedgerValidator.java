@@ -992,6 +992,13 @@ public final class DijkstraLedgerValidator {
             false,
             body.prototype(),
             null);
+        if (witnessSet.redeemers().isEmpty()) {
+          // PLT3-6: upstream dijkstraUtxoTransition runs validateBadInputsUTxO over allInputs
+          // (spend ∪ collateral ∪ reference) unconditionally (Utxo.hs:354-360), but
+          // requireCollateralRules is gated on redeemers. With none, resolve collateral inputs
+          // directly so a nonexistent collateral input fails with BadInputsUTxO (L-COLW).
+          conwayValidator.requireCollateralInputsResolve(conway);
+        }
         if (body.prototype().atLeast(LeiosPrototype.W42)) {
           // The caps above measure the stripped transaction, which is DJINVALID-1 below W42.
           // W42 still judges the real inputs (txNonDistinctRefScriptsSize). A single level has
@@ -1407,6 +1414,11 @@ public final class DijkstraLedgerValidator {
     // are judged inside the call above.
     if (parentWits.redeemers().isEmpty() && anySubTransactionHasRedeemers(subs)) {
       parentValidator.requireCollateralRules(parentConway);
+    }
+    if (parentWits.redeemers().isEmpty() && !anySubTransactionHasRedeemers(subs)) {
+      // PLT3-6: no level carries redeemers, so requireCollateralRules runs nowhere; upstream
+      // still scans the top transaction's collateral against the UTxO (Utxo.hs:354-360).
+      parentValidator.requireCollateralInputsResolve(parentConway);
     }
     // RUL-81: batchNonDistinctRefScriptsSize — the parent's txNonDistinctRefScriptsSize plus each
     // sub level's, every level measured against the ORIGINAL UTxO (Dijkstra/UTxO.hs:262-275).
@@ -2050,27 +2062,19 @@ public final class DijkstraLedgerValidator {
    * a false balance.
    *
    * <p>The key/pool-deposit handling matches Conway's single-level path: key deposits are accounted
-   * only when protocol parameters are available ({@code keyDeposit}), and a <em>parent</em> pool
-   * registration is priced exactly when the registered-pool set and the deposit are both wired
-   * (C12, {@link #newPoolDeposits}). Where a registration cannot be priced the ADA EQUALITY is
-   * carved out, as on Conway's path, and only the lower bound is checked: deposits only add to
-   * produced, so {@code consumed >= produced} holds for every legitimate hierarchy and fund
-   * creation is still refused (BEAN-AR-20260818-29). That is the case
+   * only when protocol parameters are available ({@code keyDeposit}), and pool registrations on
+   * <em>every</em> level are priced exactly when the registered-pool set and the deposit are both
+   * wired (C12 ⋊ PLT3-5, {@link #newPoolDeposits}): the levels are priced sequentially, so a pool
+   * first registered by an earlier level counts as a re-registration in a later one (cardano-ledger
+   * {@code a8202cd7f3}, {@code Dijkstra/UTxO.hs:166-195} {@code produced}). Where a registration
+   * cannot be priced the ADA EQUALITY is carved out, as on Conway's path, and only the lower bound
+   * is checked: deposits only add to produced, so {@code consumed >= produced} holds for every
+   * legitimate hierarchy and fund creation is still refused (BEAN-AR-20260818-29). That is the case
+   * without a {@link CertState} or without protocol parameters (the bare test path; the
+   * ledger-bearing closure gate wires both and requires the former). A w36 sub level that registers
+   * a pool is folded (T15); a w35 one is refused ({@link #requireNoUnadjudicatedSubLevelEffects}).
    *
-   * <ul>
-   *   <li>without a {@link CertState} or without protocol parameters (the bare test path; the
-   *       ledger-bearing closure gate wires both and requires the former), and
-   *   <li>when a <em>sub</em> level registers a pool. The reference prices the certificates of the
-   *       whole batch against the pool set as it stood before the transaction (cardano-ledger
-   *       {@code a8202cd7f3}, {@code Dijkstra/UTxO.hs:115-128}, {@code Rules/Utxo.hs:402-409}),
-   *       while {@code cardano-ledger-conway-1.22.1.0} prices each level on its own against the
-   *       pool set left by the sub levels ({@code Dijkstra/UTxO.hs:84-88}, {@code :148-151}, {@code
-   *       Rules/Ledger.hs:421-424}); the two disagree about a sub-level registration, so bean keeps
-   *       the lower bound below for it. A w36 sub level that registers a pool is folded (T15); a
-   *       w35 one is refused ({@link #requireNoUnadjudicatedSubLevelEffects}).
-   * </ul>
-   *
-   * Native-asset conservation is unaffected either way.
+   * <p>Native-asset conservation is unaffected either way.
    */
   private void requireAggregateConservation(Transaction parent, List<Transaction> subs) {
     requireAggregateConservation(parent, subs, Set.of(), true);
@@ -2119,11 +2123,23 @@ public final class DijkstraLedgerValidator {
       }
     }
 
-    boolean poolDepositsPriced = !subPoolRegistration && certState != null && pparams != null;
+    // PLT3-5: when the registered-pool set and the deposit are both wired, price the pool
+    // deposits of EVERY level sequentially, tracking pools registered by earlier levels so a
+    // pool first registered in one level counts as a re-registration in a later one
+    // (cardano-ledger Dijkstra/UTxO.hs:166-195 `produced`). Sub-transaction PoolRegister
+    // certificates then pay the pool deposit and the exact conservation below holds for them.
+    boolean poolDepositsPriced = certState != null && pparams != null;
+    if (poolDepositsPriced) {
+      Set<String> priced = new HashSet<>(registeredBeside);
+      for (Transaction level : allLevels(parent, subs)) {
+        produced = produced.add(newPoolDeposits(level, priced));
+        priced.addAll(poolsRegisteredBy(List.of(level)));
+      }
+    }
     if ((parentPoolRegistration || subPoolRegistration) && !poolDepositsPriced) {
       // CARVE-OUT (mirrors LedgerValidator): a pool deposit is charged only on a FIRST
       // registration, which depends on the registered-pool set. Reached only where that set or the
-      // deposit is not wired, or where a SUB level registers a pool (see the Javadoc).
+      // deposit is not wired (see the Javadoc).
       //
       // BEAN-AR-20260818-29: this used to `return` here and check NOTHING, dropping the ADA
       // equality for the whole aggregate because one level might register a pool. That is more than
@@ -2148,11 +2164,6 @@ public final class DijkstraLedgerValidator {
                 + idHex(parentLevelId(parent)));
       }
       return;
-    }
-
-    if (parentPoolRegistration) {
-      // C12: k is known here, so the equality is no longer carved out for a parent registration.
-      produced = produced.add(newPoolDeposits(parent, registeredBeside));
     }
 
     if (!consumed.equals(produced)) {
@@ -2840,9 +2851,9 @@ public final class DijkstraLedgerValidator {
 
   /**
    * PLT-3: the level body's guards in credential order (key-hash guards counted), so the
-   * script-purpose plan keeps enforcing the phase-1 redeemer checks on guarded transactions
-   * instead of being disabled for them. The GUARD need index is the credential's position —
-   * the same index {@code dijkstraRedeemerPointerInverse} assigns GUARD redeemers.
+   * script-purpose plan keeps enforcing the phase-1 redeemer checks on guarded transactions instead
+   * of being disabled for them. The GUARD need index is the credential's position — the same index
+   * {@code dijkstraRedeemerPointerInverse} assigns GUARD redeemers.
    */
   private static List<com.zw3rk.bean.ledger.conway.Credential> orderedGuardCredentials(
       DijkstraTransaction body) {

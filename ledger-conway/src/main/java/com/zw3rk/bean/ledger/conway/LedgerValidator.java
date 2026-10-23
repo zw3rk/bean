@@ -4040,8 +4040,12 @@ public final class LedgerValidator implements AdmissionRules {
    * runs its scan, would preempt that and change the reported failure for a redeemers-bearing
    * transaction. This method is called only on the arms where {@link #requireCollateralRules} does
    * not run, so it is purely additive: it closes the hole and moves no existing verdict.
+   *
+   * <p>Public for the Dijkstra hierarchy path ({@code DijkstraLedgerValidator}), which reuses this
+   * validator per level but never reaches the arms above: it calls this directly when neither the
+   * top transaction nor any sub-transaction carries redeemers (PLT3-6).
    */
-  private void requireCollateralInputsResolve(Transaction tx) {
+  public void requireCollateralInputsResolve(Transaction tx) {
     List<Transaction.Input> missing = new ArrayList<>();
     for (Transaction.Input input : tx.collateral().inputs()) {
       if (!utxo.containsKey(input)) {
