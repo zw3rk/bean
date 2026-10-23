@@ -27,8 +27,9 @@ import org.junit.jupiter.api.Test;
 /**
  * Regression PLT5-2: string builtins ({@code appendString}, {@code equalsString}, {@code
  * encodeUtf8}) must be costed by character count under {@code VARIANT_A..VARIANT_C} (upstream
- * {@code ExMemoryUsage Text}) and by {@code TextCostedByByteLength} ({@code max(1, utf8 / 4)}) only
- * from {@code VARIANT_D} on ({@code PlutusCore/Default/Builtins.hs:1519-1605}).
+ * {@code ExMemoryUsage Text}) and by {@code TextCostedByByteLength} (plain truncating {@code
+ * utf8ByteLength `quot` 4}) only from {@code VARIANT_D} on ({@code
+ * PlutusCore/Default/Builtins.hs:1519-1605}).
  *
  * <p>Bean previously measured every string by {@code utf8 / 4} regardless of variant,
  * under-charging ASCII strings ~4x on pre-vanRossem scripts (a Phase-2 consensus split).
