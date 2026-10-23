@@ -49,6 +49,19 @@ public final class MithrilCertificateChain {
 
   private MithrilCertificateChain() {}
 
+  /**
+   * The maximum number of certificates in a chain (CON-9). A persisted {@code
+   * certificate-chain.json} is untrusted input bounded otherwise only by the 64 MiB file cap — tens
+   * of thousands of small certificates would stall boot in Blake2b/STM/BLS work. 20,000 matches the
+   * aggregator walk cap ({@code MithrilAggregatorClient}) and {@code CertifiedRoots.MAX_CHAIN},
+   * orders above any legitimate chain (mainnet chains are ~1,000 certificates), and is overridable
+   * with {@code -Dcardano.bean.mithril.verify.maxChainCertificates} for an emergency.
+   */
+  static int maxChainCertificates() {
+    int configured = Integer.getInteger("cardano.bean.mithril.verify.maxChainCertificates", 20_000);
+    return configured > 0 ? configured : 20_000;
+  }
+
   /** Verify the genesis (chain-root) certificate against the pinned Ed25519 genesis vkey. */
   public static boolean verifyGenesis(MithrilCertificate genesis, byte[] genesisVerificationKey) {
     if (!genesis.isGenesis()) {
@@ -100,6 +113,17 @@ public final class MithrilCertificateChain {
     if (!sameEpoch && !nextEpoch) {
       return false; // epochs must be the same or adjacent (no gap)
     }
+    // CON-5: a genesis certificate's own aggregate verification key and metadata parameters are
+    // NOT covered by its Ed25519 genesis_signature (the signed protocol message binds only the
+    // current epoch, the NEXT AVK and the NEXT protocol parameters). A same-epoch child chains
+    // onto exactly those unsigned fields, so anyone holding the public genesis certificate could
+    // substitute an attacker AVK with k=1/m=1/phi_f=1.0 and forge a stake-certified chain. A
+    // child of a genesis certificate must therefore arrive via the signed next-epoch handoff
+    // (cert.AVK == prev's signed next_aggregate_verification_key, params hashing to the signed
+    // next_protocol_parameters), never same-epoch.
+    if (prev.isGenesis() && sameEpoch) {
+      return false;
+    }
     // The AVK chains (the stake distribution hand-off) AND the protocol parameters chain (so an
     // adversarial cert cannot weaken k/m/phi_f to forge a quorum — both are committed in prev's
     // stake-certified message at an epoch boundary, or unchanged within an epoch).
@@ -140,6 +164,9 @@ public final class MithrilCertificateChain {
       List<MithrilCertificate> tipToGenesis, byte[] genesisVerificationKey) {
     if (tipToGenesis.isEmpty()) {
       return false;
+    }
+    if (tipToGenesis.size() > maxChainCertificates()) {
+      return false; // CON-9: bound boot-time verification work before any per-cert crypto
     }
     int last = tipToGenesis.size() - 1;
     // Pass 1: cheap structural and chain-linkage checks + Ed25519 genesis root verification before
@@ -184,6 +211,12 @@ public final class MithrilCertificateChain {
     Object parsed = DiagnosticsJson.parse(new String(chainJson, StandardCharsets.UTF_8));
     if (!(parsed instanceof List<?> arr)) {
       throw new IllegalArgumentException("certificate chain is not a JSON array");
+    }
+    if (arr.size() > maxChainCertificates()) {
+      throw new IllegalArgumentException(
+          "certificate chain exceeds "
+              + maxChainCertificates()
+              + " certificates — refusing to verify");
     }
     List<MithrilCertificate> chain = new ArrayList<>(arr.size());
     for (Object element : arr) {

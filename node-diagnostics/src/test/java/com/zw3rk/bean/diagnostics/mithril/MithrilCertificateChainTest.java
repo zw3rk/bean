@@ -147,28 +147,15 @@ final class MithrilCertificateChainTest {
         MithrilStmVerifier.VERIFY_CALLS.get(),
         "verifyChain must reject an unlinked chain before invoking MithrilStmVerifier.verify");
 
-    // 2. Fully linked chain where linksTo(linkedToGenesis, genesis) is true and all structural
-    // checks pass, failing specifically at verifyGenesis(genesis, wrongGenesisKey).
-    MithrilCertificate linkedToGenesis =
-        new MithrilCertificate(
-            tip.hash(),
-            genesis.hash(),
-            genesis.epoch(),
-            genesis.protocolMessage(),
-            genesis.signedMessage(),
-            genesis.aggregateVerificationKeyHex(),
-            tip.multiSignatureHex(),
-            "",
-            genesis.parameters(),
-            tip.cardanoDatabaseBeacon());
-    assertTrue(
-        MithrilCertificateChain.linksTo(linkedToGenesis, genesis),
-        "precondition: linkedToGenesis must chain onto genesis");
+    // 2. A lone genesis under the wrong key: every structural check passes, failing
+    // specifically at verifyGenesis(genesis, wrongGenesisKey). (A same-epoch child chaining onto
+    // the genesis certificate's unsigned AVK/parameters used to serve this role; CON-5 forbids
+    // that link — see Regression_con5_mithril_same_epoch_off_genesis_rejected — so the lone
+    // genesis carries the genesis-before-STM ordering assertion now.)
     byte[] wrongGenesisKey = genesisVkey();
     wrongGenesisKey[0] ^= 0x01;
     MithrilStmVerifier.VERIFY_CALLS.set(0);
-    assertFalse(
-        MithrilCertificateChain.verifyChain(List.of(linkedToGenesis, genesis), wrongGenesisKey));
+    assertFalse(MithrilCertificateChain.verifyChain(List.of(genesis), wrongGenesisKey));
     assertEquals(
         0L,
         MithrilStmVerifier.VERIFY_CALLS.get(),
