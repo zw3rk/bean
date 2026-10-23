@@ -334,8 +334,8 @@ public final class PeerSelectionLoop {
     ipPromoteWarm.add(peer);
     jobExecutor.execute(
         () -> {
-          safe(conn::activate);
-          completions.add(() -> completeActivate(peer));
+          boolean ok = safeBoolean(conn::activate);
+          completions.add(() -> completeActivate(peer, ok));
         });
   }
 
@@ -410,8 +410,22 @@ public final class PeerSelectionLoop {
     }
   }
 
-  private void completeActivate(PeerAddress peer) {
+  private void completeActivate(PeerAddress peer, boolean ok) {
     ipPromoteWarm.remove(peer);
+    if (!ok) {
+      // NET6-1: a failed activate must not promote the peer to HOT (active). Demote it back to
+      // cold instead: out of the warm (established) set, its connection closed and forgotten, and
+      // recorded as a failure so the quality-weighted policy deprioritises it.
+      active.remove(peer);
+      established.remove(peer);
+      PeerConnection conn = connections.remove(peer);
+      if (conn != null) {
+        safe(conn::close);
+      }
+      establishedNanos.remove(peer);
+      metrics.recordFailure(peer);
+      return;
+    }
     if (established.contains(peer)) {
       active.add(peer);
       metrics.clearTepid(peer); // fully participating again
@@ -608,6 +622,20 @@ public final class PeerSelectionLoop {
       r.run();
     } catch (RuntimeException ignored) {
       // a failed activate/deactivate/close is not fatal to the control loop
+    }
+  }
+
+  /**
+   * Run {@code r}, reporting whether it completed without throwing (NET6-1: an activate that throws
+   * must demote the peer instead of promoting it to HOT).
+   */
+  private static boolean safeBoolean(Runnable r) {
+    try {
+      r.run();
+      return true;
+    } catch (RuntimeException ignored) {
+      // a failed activate is not fatal to the control loop
+      return false;
     }
   }
 

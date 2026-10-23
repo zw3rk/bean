@@ -713,6 +713,18 @@ public final class LeiosProducerService {
   /** The vote-pulse sweep's last swept slot (sweep once per slot, not per poll). */
   private final AtomicLong lastSweptSlot = new AtomicLong(Long.MIN_VALUE);
 
+  /**
+   * Injectable clock for the CON7-2 post-closure vote-window recheck (tests pin it); when null the
+   * recheck falls back to {@link #lastVotePulseSlot}.
+   */
+  private volatile java.util.function.LongSupplier voteClock;
+
+  /**
+   * The slot of the most recent vote-pulse tick (CON7-2): the pulse and the forge tick both funnel
+   * through {@link #onVoteTick}, so this is the freshest slot the service itself observed.
+   */
+  private final AtomicLong lastVotePulseSlot = new AtomicLong(-1L);
+
   /** Idempotence guard for {@link #startVotePulse}. */
   private final java.util.concurrent.atomic.AtomicBoolean votePulseStarted =
       new java.util.concurrent.atomic.AtomicBoolean();
@@ -2678,6 +2690,15 @@ public final class LeiosProducerService {
   }
 
   /**
+   * Install the clock the CON7-2 post-closure recheck reads (tests pin it past the deadline to
+   * prove the vote is withheld). Package-private: production leaves it null and the recheck falls
+   * back to the freshest pulse slot.
+   */
+  void setVoteClock(java.util.function.LongSupplier clock) {
+    this.voteClock = clock;
+  }
+
+  /**
    * Attach the announcement-triggered closure acquirer ({@code null} restores the unwired default —
    * acquisition stays entirely offer/CertRB-backstop-driven). Call once at wiring; see {@link
    * #announcedClosureAcquirer}'s javadoc for what this closes.
@@ -2842,6 +2863,7 @@ public final class LeiosProducerService {
    * #startVotePulse} (and on each forge tick); idempotent within a slot for the sweep half.
    */
   public void onVoteTick(long now) {
+    lastVotePulseSlot.set(now); // CON7-2: the recheck's fallback clock — the freshest pulse slot
     tryVoteRespin(now);
     long previous = lastSweptSlot.getAndAccumulate(now, Math::max);
     if (now > previous) {
@@ -3514,6 +3536,20 @@ public final class LeiosProducerService {
       // A later re-check (a new protocol-major parity under W42) can be VALID. Leaving the flag
       // set would make the sweep say closure-invalid after that revalidation.
       ctx.closureInvalidObserved = false;
+      // CON7-2: the closure check is slow I/O judged against the pre-check clock — re-read the
+      // clock now and re-judge the window before reserving. A vote reserved on the stale timestamp
+      // could land past the deadline; the window is rechecked, the vote is not cast.
+      long postCheckNow = voteClock != null ? voteClock.getAsLong() : lastVotePulseSlot.get();
+      if (postCheckNow >= 0
+          && !paramsAt(ctx.announceSlot).withinVoteWindow(ctx.announceSlot, postCheckNow)) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🗳 vote window elapsed during the closure check, not casting: rb=%s"
+                    + " announceSlot=%d",
+                shortHex(ctx.rbHash), ctx.announceSlot));
+        return;
+      }
     }
     LeiosIngestProbe.closureGate(ctx.rbHash);
     // Classification only — an unlocked read is enough to say "bean holds no seat anywhere", and

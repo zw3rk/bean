@@ -42,11 +42,21 @@ public record DemoPoint(long slot, byte[] ebHash) {
     w.writeArrayHeader(2).writeUInt(slot).writeBytes(ebHash);
   }
 
-  /** Decode {@code [slot, ebHash]} from a lenient reader. */
+  /**
+   * Decode {@code [slot, ebHash]} from a lenient reader. The envelope is strict (exactly 2
+   * elements, a 32-byte endorser-block hash) even though the {@link #DemoPoint(long, byte[])}
+   * constructor stays lenient for test stubs.
+   */
   public static DemoPoint decode(DemoCbor r) {
-    r.readArrayLen(); // 2
+    long len = r.readArrayLen();
+    if (len != 2) {
+      throw new IllegalStateException("LeiosPoint expected array of length 2, got " + len);
+    }
     long slot = r.readUInt();
     byte[] ebHash = r.readBytes();
+    if (ebHash.length != 32) {
+      throw new IllegalStateException("LeiosPoint ebHash must be 32 bytes, got " + ebHash.length);
+    }
     return new DemoPoint(slot, ebHash);
   }
 

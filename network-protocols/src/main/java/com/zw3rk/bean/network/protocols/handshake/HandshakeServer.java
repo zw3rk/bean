@@ -235,7 +235,16 @@ public final class HandshakeServer {
           return new HandshakeResult.Refused(
               "query reply sent (peer probed versions, did not connect)");
         }
-        VersionData ours = new VersionData(networkMagic, false, peerSharing, false);
+        // NET8-1: negotiate the intersection of the capabilities — the agreed version data
+        // carries the peer's initiatorOnly offer and peerSharing only when both sides enable it.
+        boolean agreedInitiatorOnly = offered.initiatorOnly();
+        int agreedPeerSharing =
+            (peerSharing == Handshake.PEER_SHARING_ENABLED
+                    && offered.peerSharing() == Handshake.PEER_SHARING_ENABLED)
+                ? Handshake.PEER_SHARING_ENABLED
+                : Handshake.PEER_SHARING_DISABLED;
+        VersionData ours =
+            new VersionData(networkMagic, agreedInitiatorOnly, agreedPeerSharing, false);
         handshakeChannel.send(Handshake.acceptVersion(version, ours));
         return new HandshakeResult.Accepted(version, ours);
       }

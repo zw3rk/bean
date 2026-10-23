@@ -146,7 +146,7 @@ public record MithrilCertificate(
     return new MithrilCertificate(
         str(c.get("hash"), "hash"),
         str(c.get("previous_hash"), "previous_hash"),
-        (long) ((Number) c.get("epoch")).doubleValue(),
+        longOf(c.get("epoch"), "epoch"),
         protocolMessage,
         str(c.get("signed_message"), "signed_message"),
         str(c.get("aggregate_verification_key"), "aggregate_verification_key"),
@@ -162,10 +162,11 @@ public record MithrilCertificate(
     if (signedEntityType instanceof Map<?, ?> set
         && ((Map<String, Object>) set).get("CardanoDatabase") instanceof Map<?, ?> cdb) {
       Map<String, Object> b = (Map<String, Object>) cdb;
-      if (b.get("epoch") instanceof Number e
-          && b.get("immutable_file_number") instanceof Number n) {
-        return new CardanoDatabaseBeacon(e.longValue(), n.longValue());
-      }
+      return new CardanoDatabaseBeacon(
+          longOf(b.get("epoch"), "signed_entity_type.CardanoDatabase.epoch"),
+          longOf(
+              b.get("immutable_file_number"),
+              "signed_entity_type.CardanoDatabase.immutable_file_number"));
     }
     return null;
   }
@@ -185,11 +186,24 @@ public record MithrilCertificate(
     return s;
   }
 
+  /**
+   * CON8-1: parameters are integral JSON numbers ({@link Long}). A fractional {@link Double} used
+   * to truncate via {@code doubleValue()}, so {@code "k": 5.9} parsed as {@code 5}.
+   */
   private static int intOf(Object v, String name) {
-    if (!(v instanceof Number n)) {
-      throw new IllegalArgumentException("certificate parameter " + name + " is not a number");
+    if (!(v instanceof Long l)) {
+      throw new IllegalArgumentException(
+          "certificate parameter " + name + " is not an integral number");
     }
-    return (int) n.doubleValue();
+    return Math.toIntExact(l);
+  }
+
+  /** CON8-1: as {@link #intOf}, for 64-bit fields (epoch, immutable file number). */
+  private static long longOf(Object v, String name) {
+    if (!(v instanceof Long l)) {
+      throw new IllegalArgumentException("certificate " + name + " is not an integral number");
+    }
+    return l;
   }
 
   private static MessageDigest sha256() {
