@@ -1155,7 +1155,28 @@ public final class GenesisStakingReplay {
       governance.govState().proposal(id).map(p -> p.action()).ifPresent(enacted::add);
     }
     enacted.forEach(this::foldIfUpdateCommittee);
-    settleEnacted(outcome.enactedIds(), enacted);
+    // Drop what this boundary removed from the tabled set — the enacted ids plus the expired
+    // ones and the siblings/descendants upstream's enactment drops with them — from the live
+    // tracker (so nothing removed is ever ratified twice) and from the tabling/expiry maps (so
+    // they stay bounded), and return every removed proposal's deposit, not just the enacted ones'.
+    Set<GovActionId> removed =
+        governance.govState().idsRemovedByEnactment(outcome.enactedIds(), outcome.expiredIds());
+    if (!removed.isEmpty()) {
+      long pruneSlot =
+          epochs != null
+              ? epochs.firstSlotOf(epoch)
+              : (governance.currentPoint() != null ? governance.currentPoint().slot() : epoch);
+      if (governance.currentPoint() != null && pruneSlot <= governance.currentPoint().slot()) {
+        pruneSlot = governance.currentPoint().slot();
+      }
+      governance.pruneRatified(
+          new LedgerPoint(pruneSlot, new byte[32]), outcome.enactedIds(), outcome.expiredIds());
+      tablingEpoch.keySet().removeAll(removed);
+      proposalExpiresAfter.keySet().removeAll(removed);
+    }
+    List<GovActionId> depositRefundIds =
+        removed.isEmpty() ? outcome.enactedIds() : new ArrayList<>(removed);
+    settleEnacted(depositRefundIds, enacted);
   }
 
   /**
