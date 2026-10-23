@@ -22,6 +22,7 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -66,10 +67,67 @@ public record ShelleyGenesis(
     Ratio a0,
     long nOpt,
     Map<String, Long> pparamScalars,
-    Map<String, GenDelegate> genDelegs) {
+    Map<String, GenDelegate> genDelegs,
+    long slotLengthMillis,
+    long slotLengthMicros,
+    Ratio activeSlotCoeffRatio,
+    Ratio decentralisationRatio) {
 
   /** A genesis key's delegation: the delegate's cold-key hash and its VRF key hash (hex). */
   public record GenDelegate(String delegateKeyHash, String vrfKeyHash) {}
+
+  /**
+   * Legacy constructor for callers/tests that build a genesis from decoded scalars: the slot
+   * length is a whole number of seconds, so millis/micros scale exactly and the rational views
+   * are the exact decimals the doubles denote.
+   */
+  public ShelleyGenesis(
+      long networkMagic,
+      String networkId,
+      long epochLength,
+      long slotLengthSeconds,
+      double activeSlotsCoeff,
+      long securityParam,
+      long slotsPerKESPeriod,
+      long maxKesEvolutions,
+      long updateQuorum,
+      long maxLovelaceSupply,
+      String systemStart,
+      int protocolMajor,
+      int protocolMinor,
+      double decentralisationParam,
+      Ratio rho,
+      Ratio tau,
+      Ratio a0,
+      long nOpt,
+      Map<String, Long> pparamScalars,
+      Map<String, GenDelegate> genDelegs) {
+    this(
+        networkMagic,
+        networkId,
+        epochLength,
+        slotLengthSeconds,
+        activeSlotsCoeff,
+        securityParam,
+        slotsPerKESPeriod,
+        maxKesEvolutions,
+        updateQuorum,
+        maxLovelaceSupply,
+        systemStart,
+        protocolMajor,
+        protocolMinor,
+        decentralisationParam,
+        rho,
+        tau,
+        a0,
+        nOpt,
+        pparamScalars,
+        genDelegs,
+        Math.multiplyExact(slotLengthSeconds, 1_000L),
+        Math.multiplyExact(slotLengthSeconds, 1_000_000L),
+        exactRatio(activeSlotsCoeff),
+        exactRatio(decentralisationParam));
+  }
 
   /** The genesis {@code poolDeposit} pparam (lovelace) — the POOLREAP refund amount (sigma-7f). */
   public long poolDeposit() {
@@ -96,12 +154,19 @@ public record ShelleyGenesis(
       genDelegs.put(
           String.valueOf(e.getKey()), new GenDelegate(string(v, "delegate"), string(v, "vrf")));
     }
+    BigDecimal slotLengthDecimal = slotLengthDecimal(m.get("slotLength"));
+    Ratio activeSlotCoeffRatio = ratioField(m, "activeSlotsCoeff", null);
+    Ratio decentralisationRatio = ratioField(pp, "decentralisationParam", null);
+    Ratio rho = ratioField(pp, "rho", null);
+    Ratio tau = ratioField(pp, "tau", null);
+    Ratio a0 = ratioField(pp, "a0", null);
     return new ShelleyGenesis(
         longField(m, "networkMagic"),
         string(m, "networkId"),
         longField(m, "epochLength"),
-        longField(m, "slotLength"),
-        doubleField(m, "activeSlotsCoeff"),
+        slotLengthDecimal.longValue(),
+        activeSlotCoeffRatio.numerator().doubleValue()
+            / activeSlotCoeffRatio.denominator().doubleValue(),
         longField(m, "securityParam"),
         longField(m, "slotsPerKESPeriod"),
         longField(m, "maxKESEvolutions"),
@@ -110,13 +175,18 @@ public record ShelleyGenesis(
         string(m, "systemStart"),
         Math.toIntExact(longField(pv, "major")),
         Math.toIntExact(longField(pv, "minor")),
-        doubleField(pp, "decentralisationParam"),
-        exactRatio(doubleField(pp, "rho")),
-        exactRatio(doubleField(pp, "tau")),
-        exactRatio(doubleField(pp, "a0")),
+        decentralisationRatio.numerator().doubleValue()
+            / decentralisationRatio.denominator().doubleValue(),
+        rho,
+        tau,
+        a0,
         longField(pp, "nOpt"),
         shelleyScalars(pp),
-        genDelegs);
+        genDelegs,
+        slotLengthDecimal.multiply(BigDecimal.valueOf(1_000L)).longValue(),
+        slotLengthDecimal.multiply(BigDecimal.valueOf(1_000_000L)).longValue(),
+        activeSlotCoeffRatio,
+        decentralisationRatio);
   }
 
   /**
@@ -134,6 +204,8 @@ public record ShelleyGenesis(
     s.put("maxBlockHeaderSize", longField(pp, "maxBlockHeaderSize"));
     s.put("stakeAddressDeposit", longField(pp, "keyDeposit"));
     s.put("stakePoolDeposit", longField(pp, "poolDeposit"));
+    s.put("eMax", longFieldOr(pp, "eMax", 0L));
+    s.put("minUTxOValue", longFieldOr(pp, "minUTxOValue", 0L));
     s.put("minPoolCost", longField(pp, "minPoolCost"));
     return s;
   }
@@ -150,6 +222,52 @@ public record ShelleyGenesis(
    * mempool had for them), never falsely reject. NOTE (Dijkstra pv12): bean decodes no on-chain
    * Dijkstra pparams here — this is a genesis seed, flagged as such.
    */
+  /**
+   * The genesis-time Shelley protocol parameters for {@code GetGenesisConfig}'s embedded {@code
+   * sgProtocolParams} ({@code CompactGenesis}), in field order: the scalar fees/sizes/deposits
+   * from {@code protocolParams}, the exact monetary rationals, and the protocol version.
+   */
+  public record InitialPParams(
+      long minFeeA,
+      long minFeeB,
+      long maxBlockBodySize,
+      long maxTxSize,
+      long maxBlockHeaderSize,
+      long keyDeposit,
+      long poolDeposit,
+      long eMax,
+      long nOpt,
+      Ratio a0,
+      Ratio rho,
+      Ratio tau,
+      Ratio decentralisation,
+      int protocolMajor,
+      int protocolMinor,
+      long minUTxOValue,
+      long minPoolCost) {}
+
+  /** The genesis-time Shelley protocol parameters (see {@link InitialPParams}). */
+  public InitialPParams initialPParams() {
+    return new InitialPParams(
+        pparamScalars.getOrDefault("txFeePerByte", 0L),
+        pparamScalars.getOrDefault("txFeeFixed", 0L),
+        pparamScalars.getOrDefault("maxBlockBodySize", 0L),
+        pparamScalars.getOrDefault("maxTxSize", 0L),
+        pparamScalars.getOrDefault("maxBlockHeaderSize", 0L),
+        pparamScalars.getOrDefault("stakeAddressDeposit", 0L),
+        pparamScalars.getOrDefault("stakePoolDeposit", 0L),
+        pparamScalars.getOrDefault("eMax", 0L),
+        nOpt,
+        a0,
+        rho,
+        tau,
+        decentralisationRatio,
+        protocolMajor,
+        protocolMinor,
+        pparamScalars.getOrDefault("minUTxOValue", 0L),
+        pparamScalars.getOrDefault("minPoolCost", 0L));
+  }
+
   public com.zw3rk.bean.ledger.conway.ProtocolParams protocolParams() {
     java.util.function.ToLongFunction<String> scalar =
         key -> pparamScalars.getOrDefault(key, 0L);
@@ -182,7 +300,7 @@ public record ShelleyGenesis(
    * genesis; {@code d} then decays epoch-to-epoch via the pre-Conway update mechanism.)
    */
   public RewardParams rewardParams() {
-    return new RewardParams(rho, tau, a0, nOpt, exactRatio(decentralisationParam));
+    return new RewardParams(rho, tau, a0, nOpt, decentralisationRatio);
   }
 
   /**
@@ -195,20 +313,89 @@ public record ShelleyGenesis(
   }
 
   /**
-   * The active-slot coefficient f as the exact rational its genesis decimal denotes ({@code 0.05 →
-   * 1/20}, {@code 0.1 → 1/10}) — how cardano-node parses it (a {@code PositiveUnitInterval} from a
-   * JSON {@code Scientific}), and NOT the binary double nearest to it. The single source of f for
-   * validation and forging (K-FPARAM, via {@code PraosParams}).
+   * A JSON number → the exact {@link Ratio} cardano uses (e.g. {@code 0.003 → 3/1000}): the decimal
+   * digits the JSON wrote (a {@code PositiveUnitInterval} parsed from a JSON {@code Scientific}),
+   * and NOT the binary double nearest to it. {@link BigDecimal#toString} round-trips the shortest
+   * repr for {@link Double} inputs, so whole-second slot lengths and short decimals keep their
+   * historical values exactly.
    */
-  public Ratio activeSlotCoeffRatio() {
-    return exactRatio(activeSlotsCoeff);
+  private static Ratio exactRatio(Number value) {
+    BigDecimal d = new BigDecimal(value.toString());
+    BigInteger num = d.unscaledValue();
+    int scale = d.scale();
+    if (scale < 0) {
+      return new Ratio(num.multiply(BigInteger.TEN.pow(-scale)), BigInteger.ONE);
+    }
+    return new Ratio(num, BigInteger.TEN.pow(scale));
   }
 
-  /** A JSON decimal → the exact {@link Ratio} cardano uses (e.g. {@code 0.003 → 3/1000}). */
-  private static Ratio exactRatio(double value) {
-    BigDecimal d = BigDecimal.valueOf(value);
-    return Ratio.of(
-        d.unscaledValue().longValueExact(), BigInteger.TEN.pow(d.scale()).longValueExact());
+  /**
+   * A genesis rational field: either a JSON number (exact via {@link #exactRatio(Number)}) or a
+   * {@code {numerator, denominator}} JSON object ({@code BaseTypes.hs:438-456}). Object
+   * numerators/denominators must be integral with a strictly positive denominator (reduced by
+   * {@link Ratio}'s constructor).
+   */
+  private static Ratio ratioField(Map<?, ?> m, String key, Ratio fallback) {
+    Object v = m.get(key);
+    if (v == null) {
+      if (fallback != null) {
+        return fallback;
+      }
+      throw new IllegalArgumentException("shelley-genesis: missing '" + key + "'");
+    }
+    if (v instanceof Number n) {
+      return exactRatio(n);
+    }
+    if (v instanceof Map<?, ?> r) {
+      Object num = r.get("numerator");
+      Object den = r.get("denominator");
+      if (!(num instanceof Number) || !(den instanceof Number)) {
+        throw new IllegalArgumentException(
+            "shelley-genesis: '" + key + "' is not a rational: " + v);
+      }
+      BigInteger numBi;
+      BigInteger denBi;
+      try {
+        numBi = new BigDecimal(num.toString()).toBigIntegerExact();
+        denBi = new BigDecimal(den.toString()).toBigIntegerExact();
+      } catch (ArithmeticException notIntegral) {
+        throw new IllegalArgumentException(
+            "shelley-genesis: '" + key + "' numerator/denominator must be integral: " + v,
+            notIntegral);
+      }
+      if (denBi.signum() <= 0) {
+        throw new IllegalArgumentException(
+            "shelley-genesis: '" + key + "' denominator must be positive: " + v);
+      }
+      return new Ratio(numBi, denBi);
+    }
+    throw new IllegalArgumentException("shelley-genesis: '" + key + "' is not a rational: " + v);
+  }
+
+  /**
+   * The genesis {@code slotLength} as an exact decimal number of seconds: a JSON number (integral
+   * or fractional {@code NominalDiffTimeMicro} seconds) or a {@code {numerator, denominator}}
+   * rational object.
+   */
+  private static BigDecimal slotLengthDecimal(Object v) {
+    if (v instanceof Number n) {
+      return new BigDecimal(n.toString());
+    }
+    if (v instanceof Map<?, ?> r) {
+      Object num = r.get("numerator");
+      Object den = r.get("denominator");
+      if (!(num instanceof Number) || !(den instanceof Number)) {
+        throw new IllegalArgumentException(
+            "shelley-genesis: 'slotLength' is not a rational: " + v);
+      }
+      BigDecimal denBd = new BigDecimal(den.toString());
+      if (denBd.signum() <= 0) {
+        throw new IllegalArgumentException(
+            "shelley-genesis: 'slotLength' denominator must be positive: " + v);
+      }
+      return new BigDecimal(num.toString()).divide(denBd, 12, RoundingMode.HALF_UP);
+    }
+    throw new IllegalArgumentException("shelley-genesis: expected a number for 'slotLength'");
   }
 
   /**
@@ -222,6 +409,11 @@ public record ShelleyGenesis(
    */
   public Instant systemStartInstant() {
     return Instant.parse(systemStart);
+  }
+
+  /** The genesis {@code systemStart} as epoch-millis — slot 0's wall-clock time. */
+  public long systemStartEpochMillis() {
+    return systemStartInstant().toEpochMilli();
   }
 
   /**
@@ -260,6 +452,22 @@ public record ShelleyGenesis(
 
   private static long longField(Map<?, ?> m, String key) {
     return number(m, key).longValue();
+  }
+
+  /**
+   * An optional whole genesis scalar: {@code fallback} when the key is absent (older or minimal
+   * testnet geneses omit {@code eMax}/{@code minUTxOValue}, which {@link #initialPParams} then
+   * reports as 0). Present-but-non-numeric values still throw.
+   */
+  private static long longFieldOr(Map<?, ?> m, String key, long fallback) {
+    Object v = m.get(key);
+    if (v == null) {
+      return fallback;
+    }
+    if (!(v instanceof Number n)) {
+      throw new IllegalArgumentException("shelley-genesis: expected a number for '" + key + "'");
+    }
+    return n.longValue();
   }
 
   private static double doubleField(Map<?, ?> m, String key) {

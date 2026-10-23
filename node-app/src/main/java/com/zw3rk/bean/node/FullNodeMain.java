@@ -1043,7 +1043,7 @@ public final class FullNodeMain {
    * (system start {@code 2026-09-07}, era parameters of the 21600-slot respin).
    */
   static SlotTime slotTimeFromGenesis(ShelleyGenesis genesis) {
-    long slotMs = Math.multiplyExact(genesis.slotLengthSeconds(), 1_000L);
+    long slotMs = genesis.slotLengthMillis();
     if (slotMs <= 0L) {
       throw new IllegalArgumentException(
           "shelley-genesis slotLength must be positive, got " + genesis.slotLengthSeconds());

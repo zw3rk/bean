@@ -178,8 +178,7 @@ final class BootServices {
       NetworkTarget target, Optional<ShelleyGenesis> shelleyGenesis) {
     return switch ((int) target.magic()) {
       case 1, 2, 764_824_073 -> null;
-      default ->
-          shelleyGenesis.map(g -> Math.multiplyExact(g.slotLengthSeconds(), 1_000L)).orElse(null);
+      default -> shelleyGenesis.map(ShelleyGenesis::slotLengthMillis).orElse(null);
     };
   }
 
