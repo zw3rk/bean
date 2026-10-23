@@ -16,7 +16,9 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.crypto.Blake2b;
+import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1888,6 +1890,9 @@ public final class LedgerValidator implements AdmissionRules {
       } catch (RuntimeException badMetadata) {
         throw new ValidationException(badMetadata.getMessage());
       }
+      // CBOR6-2 (batch-2 half): the #6.259 auxiliary-data keys the ledger decodes. See
+      // requireAuxiliaryDataKeys.
+      requireAuxiliaryDataKeys(rawAuxiliaryData, protocolMajor);
     }
     if (protocolMajor >= MetadataLabels.DISTINCT_FROM_MAJOR) {
       // E8: from decoder version 9 the metadata map fails on a repeated label (decodeMap,
@@ -1900,6 +1905,46 @@ public final class LedgerValidator implements AdmissionRules {
                 + ": the metadata map takes no repeated label from protocol major "
                 + MetadataLabels.DISTINCT_FROM_MAJOR);
       }
+    }
+  }
+
+  /**
+   * CBOR6-2 (batch-2 half; batch 1 owns {@link ConwayTx#requireValidMetadata}): the {@code #6.259}
+   * auxiliary-data map takes only the keys the ledger decodes — {@code 0} (transaction metadata),
+   * {@code 1} (native scripts) and {@code 2} to {@code 5} (Plutus V1 to V4 scripts). Key {@code 5}
+   * (Plutus V4 scripts) is admitted only from protocol major 12, and a repeated key is refused from
+   * protocol major 12 (upstream {@code decodeAuxData}, cardano-ledger {@code Alonzo/TxAuxData.hs}).
+   * Any other key is refused at every version: the ledger has no decoder for it, so accepting it
+   * would admit auxiliary data the network drops at decode.
+   */
+  private static void requireAuxiliaryDataKeys(byte[] rawAuxiliaryData, int protocolMajor) {
+    CborReader reader = new CborReader(MemorySegment.ofArray(rawAuxiliaryData));
+    if (reader.peekMajorType() != 6) {
+      return;
+    }
+    if (reader.readTag() != 259) {
+      return;
+    }
+    if (reader.peekMajorType() != 5) {
+      // Not a map: requireValidMetadata already refused it above; nothing more to judge here.
+      return;
+    }
+    long n = reader.readMapHeader();
+    boolean indefinite = n < 0;
+    Set<Long> seenKeys = new HashSet<>();
+    for (long i = 0; indefinite ? !reader.tryReadBreak() : i < n; i++) {
+      long key = reader.readInt();
+      if (key < 0 || key > 5) {
+        throw new ValidationException("unknown auxiliary_data map key " + key);
+      }
+      if (key == 5 && protocolMajor < 12) {
+        throw new ValidationException(
+            "auxiliary_data key 5 (plutus_v4_scripts) is not supported before protocol major 12");
+      }
+      if (protocolMajor >= 12 && !seenKeys.add(key)) {
+        throw new ValidationException("duplicate auxiliary_data map key " + key);
+      }
+      reader.skipValue();
     }
   }
 
