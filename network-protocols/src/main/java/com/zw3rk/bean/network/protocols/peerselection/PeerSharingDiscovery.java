@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.peerselection;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -26,6 +27,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
@@ -94,6 +96,9 @@ public final class PeerSharingDiscovery {
   // Concurrent: grown by the discovery thread, read by the follow thread (see the class doc).
   private final Set<PeerAddress> discovered =
       java.util.Collections.newSetFromMap(new ConcurrentHashMap<>());
+  // NET2-1: insertion order of the pooled addresses (best-effort under concurrency), so a full
+  // pool can evict the OLDEST entry for a novel peer instead of halting discovery forever.
+  private final Deque<PeerAddress> admissionOrder = new ConcurrentLinkedDeque<>();
   private final Map<PeerAddress, Long> cooloffUntil = new ConcurrentHashMap<>();
   private final Map<PeerAddress, Integer> cooloffStrikes =
       Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true));
@@ -121,35 +126,79 @@ public final class PeerSharingDiscovery {
   /**
    * Run one discovery round: pick the next willing established peer, ask it for up to {@code
    * amount} peers, and admit the routable, novel ones into the pool. A no-op when there is no
-   * willing established peer or the pool is already full. Returns the number of newly-admitted
+   * willing established peer. When the pool is full, stale (already-known/self) entries are dropped
+   * first and then the oldest pooled entry is evicted per novel admission, so discovery keeps
+   * refreshing instead of halting at {@code maxPool}. Returns the number of newly-admitted
    * addresses.
    */
   public int discoverOnce(int amount) {
     PeerAddress asker = nextWillingPeer();
-    if (asker == null || discovered.size() >= maxPool) {
-      return 0;
-    }
-    List<PeerAddress> shared = safeRequest(asker, amount);
-    if (shared.isEmpty()) {
+    if (asker == null) {
       return 0;
     }
     // Snapshot the exclusion sets once per round (they are cheap, and a consistent view avoids
     // racing the suppliers mid-round).
     Set<PeerAddress> knownNow = known.get();
     Set<PeerAddress> selfNow = self.get();
+    // NET2-1: never let stale pool entries pin the pool at maxPool forever — drop pooled entries
+    // that have since become established/known or our own address before admitting.
+    List<PeerAddress> stale = new ArrayList<>();
+    for (PeerAddress p : discovered) {
+      if (knownNow.contains(p) || selfNow.contains(p)) {
+        stale.add(p);
+      }
+    }
+    if (!stale.isEmpty()) {
+      discovered.removeAll(stale);
+      admissionOrder.removeAll(stale);
+    }
+    List<PeerAddress> shared = safeRequest(asker, amount);
+    if (shared.isEmpty()) {
+      return 0;
+    }
     long now = nanoTime.get();
     int admitted = 0;
     for (PeerAddress peer : shared) {
-      if (discovered.size() >= maxPool) {
-        break;
+      if (discovered.contains(peer)) {
+        continue; // dedup: already pooled — never evict for a duplicate
       }
-      if (admit(peer, knownNow, selfNow, now)) {
-        if (discovered.add(peer)) {
-          admitted++;
-        }
+      if (!admit(peer, knownNow, selfNow, now)) {
+        continue;
+      }
+      // NET2-1: the pool is full but this peer is novel and admissible — evict the oldest pooled
+      // entry so discovery keeps refreshing instead of halting permanently at maxPool.
+      while (discovered.size() >= maxPool && !evictOldest()) {
+        break; // nothing evictable (should not happen) — keep the pool as is
+      }
+      if (discovered.size() >= maxPool) {
+        break; // still full — cannot admit without exceeding the bound
+      }
+      if (discovered.add(peer)) {
+        admissionOrder.addLast(peer);
+        admitted++;
       }
     }
     return admitted;
+  }
+
+  /**
+   * NET2-1: remove the oldest pooled address (by admission order, best-effort) from the discovery
+   * pool. Returns whether an entry was evicted.
+   */
+  private boolean evictOldest() {
+    PeerAddress oldest;
+    while ((oldest = admissionOrder.pollFirst()) != null) {
+      if (discovered.remove(oldest)) {
+        return true;
+      }
+    }
+    // Fallback: the order queue is drained (e.g. a concurrent recordFailure) but the pool is
+    // still full — drop one pooled entry directly so a novel peer can still be admitted.
+    var it = discovered.iterator();
+    if (it.hasNext()) {
+      return discovered.remove(it.next());
+    }
+    return false;
   }
 
   /**
@@ -184,6 +233,7 @@ public final class PeerSharingDiscovery {
       return;
     }
     discovered.remove(peer);
+    admissionOrder.remove(peer); // keep the NET2-1 eviction order consistent with the pool
     long now = nanoTime.get();
     synchronized (cooloffStrikes) {
       int strikes = cooloffStrikes.merge(peer, 1, Integer::sum);
