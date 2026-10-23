@@ -940,7 +940,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **NET2-2. [low] [security] `MultiPeerFollower.failOpenOrBan` unbans earlier rejectors on any 3-peer agreement without requiring a trusted seed**
+- [x] **NET2-2. [low] [security] `MultiPeerFollower.failOpenOrBan` unbans earlier rejectors on any 3-peer agreement without requiring a trusted seed**
   - Status: Confirmed
   - Shard: `node-app`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/MultiPeerFollower.java:4606-4659`
@@ -952,9 +952,9 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Verifier `node-app/src/main/java/com/zw3rk/bean/node/MultiPeerFollower.java:4606-4659`: Confirmed that `for (String rejector : decision.rejectors()) { if (!rejector.equals(peer)) { registry.unban(rejector); } }` (`:4623-4627`) runs unconditionally on any 3-peer quorum even when `seedPeers` is configured and `decision.seedRejected()` is `false`.
   - Reason: Gating retroactive `registry.unban(rejector)` on `decision.seedRejected() || seedPeers.isEmpty()` preserves seed-backed recovery while preventing non-seed sybil peers from unbanning earlier banned peers when `seedPeers` is configured.
   - Work:
-    - [ ] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **STO2-1. [low] [security] `MithrilArchive.extractTarZst` does not charge tar/PAX header metadata bytes against `ExtractLimits` and retains all entry names in heap**
   - Status: Confirmed
