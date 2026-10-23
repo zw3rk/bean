@@ -160,6 +160,12 @@ public final class Mux implements AutoCloseable {
   // N-SINK: the direction(s) this side serves, and the bearer-wide un-decoded-byte ceiling.
   private volatile ServedRole servedRole = ServedRole.BOTH;
   private volatile long maxIngressBufferedBytes = DEFAULT_MAX_INGRESS_BUFFERED_BYTES;
+  // NET-6: steady-state idle deadline (ms) with no traffic in EITHER direction; 0 disables.
+  // The per-SDU watchdog above only bounds a STARTED frame, and the wait for the first header
+  // byte has no deadline at all — so a connected-but-silent peer held its slot forever.
+  private volatile long idleTimeoutMillis;
+  private volatile long lastActivityNanos = System.nanoTime();
+  private volatile ScheduledFuture<?> idleTask;
   // N-SDU: the deadline for one SDU, from its first header byte to its last payload byte.
   private volatile int sduReadTimeoutMillis = DEFAULT_SDU_READ_TIMEOUT_MILLIS;
   // The scheduler that arms that deadline. Production uses WRITE_WATCHDOG; tests inject one that
@@ -300,6 +306,64 @@ public final class Mux implements AutoCloseable {
   public Mux servedRole(ServedRole role) {
     this.servedRole = role == null ? ServedRole.BOTH : role;
     return this;
+  }
+
+  /**
+   * NET-6: evict the connection after {@code millis} ms with no traffic in either direction. A
+   * non-positive value disables the idle deadline (the default — the prior behaviour, kept for
+   * bearers that have their own liveness bound, e.g. N2N sockets under the relay's steady-state
+   * read timeout). Unix-socket bearers ignore socket timeouts, so the N2C server arms this: a
+   * silent local client could otherwise hold a slot forever. Set it before {@link #start()}.
+   */
+  public Mux idleTimeoutMillis(long millis) {
+    this.idleTimeoutMillis = millis;
+    if (millis <= 0) {
+      cancelIdleTimeout();
+    } else {
+      armIdleTimeout();
+    }
+    return this;
+  }
+
+  /** Record traffic in either direction and re-arm the idle deadline from now. */
+  private void noteActivity() {
+    lastActivityNanos = System.nanoTime();
+    armIdleTimeout();
+  }
+
+  private void armIdleTimeout() {
+    long idle = idleTimeoutMillis;
+    if (idle <= 0) {
+      return;
+    }
+    ScheduledFuture<?> prev = idleTask;
+    if (prev != null) {
+      prev.cancel(false);
+    }
+    idleTask =
+        sduWatchdog.schedule(
+            () -> {
+              // Re-check actual idleness at fire time rather than comparing a stamp: an SDU
+              // that landed between the schedule and the fire must not be evicted.
+              if (System.nanoTime() - lastActivityNanos >= TimeUnit.MILLISECONDS.toNanos(idle)) {
+                closedLocally = true; // our eviction, not a peer reset
+                try {
+                  bearer.close(); // the blocked read throws; ingress teardown follows
+                } catch (RuntimeException ignored) {
+                  // best-effort
+                }
+              }
+            },
+            idle,
+            TimeUnit.MILLISECONDS);
+  }
+
+  private void cancelIdleTimeout() {
+    ScheduledFuture<?> task = idleTask;
+    if (task != null) {
+      idleTask = null;
+      task.cancel(false);
+    }
   }
 
   /**
@@ -655,9 +719,11 @@ public final class Mux implements AutoCloseable {
     long startNanos = System.nanoTime();
     long sdus = 0;
     long bytes = 0;
+    armIdleTimeout(); // a peer that connects and sends nothing is idle from now
     try {
       while (running) {
         Sdu in = readSdu(header);
+        noteActivity();
         SduHeader sdu = in.header();
         int protocolId = sdu.protocolId();
         boolean fromResponder = sdu.responder();
@@ -733,6 +799,7 @@ public final class Mux implements AutoCloseable {
     } finally {
       running = false;
       closed = true;
+      cancelIdleTimeout();
       // Wake any egress writer parked on the priority gate so it fails fast — the bearer is dead,
       // so
       // a LOW writer waiting behind HIGH (or any writer waiting for the slot) must not hang.
@@ -953,6 +1020,7 @@ public final class Mux implements AutoCloseable {
    * the same channel).
    */
   void writeSdu(int protocolId, boolean responder, byte[] payload, int off, int len) {
+    noteActivity(); // our reply is traffic too — a served client is not idle
     EgressPriority priority = EgressPriority.of(protocolId);
     if (priority == EgressPriority.LOW) {
       writeChunksYielding(protocolId, responder, payload, off, len);
@@ -1082,6 +1150,7 @@ public final class Mux implements AutoCloseable {
   public void close() {
     running = false;
     closed = true;
+    cancelIdleTimeout();
     closedLocally =
         true; // we initiated this — distinguishes our churn from a peer reset in the log
     // Wake any egress writer parked on the priority gate so it fails fast rather than hanging on a
