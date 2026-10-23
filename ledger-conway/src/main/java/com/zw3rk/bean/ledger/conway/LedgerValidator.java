@@ -214,14 +214,30 @@ public final class LedgerValidator implements AdmissionRules {
   ScriptPurposePlan.Plan followScriptPlan(Transaction tx, WitnessSet witnesses) {
     if (scriptPlanEnforce) {
       return ScriptPurposePlan.enforce(
-          tx, witnesses, utxo, true, protocolMajor, Set.of(), guards, orderedGuards);
+          tx,
+          witnesses,
+          utxo,
+          true,
+          protocolMajor,
+          Set.of(),
+          guards,
+          orderedGuards,
+          plutusV4WitnessScripts);
     }
     if (!ScriptPurposePlan.countConfigured()) {
       return null;
     }
     scriptPlanJudged++;
     try {
-      ScriptPurposePlan.build(tx, witnesses, utxo, protocolMajor, Set.of(), guards, orderedGuards);
+      ScriptPurposePlan.build(
+          tx,
+          witnesses,
+          utxo,
+          protocolMajor,
+          Set.of(),
+          guards,
+          orderedGuards,
+          plutusV4WitnessScripts);
     } catch (ValidationException violation) {
       scriptPlanDivergences++;
       scriptPlanDetails.add(violation.getMessage());
@@ -775,6 +791,9 @@ public final class LedgerValidator implements AdmissionRules {
     witnesses.setGuards(this.guards);
   }
 
+  /** See {@link #setPlutusV4WitnessScripts}. */
+  private List<WitnessSet.PlutusScript> plutusV4WitnessScripts = List.of();
+
   /** See {@link #setOrderedGuards}. */
   private List<Credential> orderedGuards = List.of();
 
@@ -836,6 +855,12 @@ public final class LedgerValidator implements AdmissionRules {
    * Utxow.hs:215-223}). Unset (every transaction before rc-2026w41), there are none.
    */
   public void setPlutusV4WitnessScripts(Collection<WitnessSet.PlutusScript> scripts) {
+    // PLT6-1: retain the scripts themselves, not only their hashes. The TX-10 missing/extraneous
+    // tests count the hashes (see WitnessValidator); the script-purpose plan binds the scripts as
+    // the providers of the purposes they serve (see followScriptPlan, applyTransaction,
+    // requireInputsAndWitnesses).
+    this.plutusV4WitnessScripts =
+        scripts == null ? List.of() : List.copyOf(new ArrayList<>(scripts));
     witnesses.setPlutusV4WitnessHashes(scripts == null ? Set.of() : scriptHashesOf(scripts));
   }
 
@@ -3855,7 +3880,15 @@ public final class LedgerValidator implements AdmissionRules {
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SCRIPT_PLAN);
     ScriptPurposePlan.enforce(
-        tx, witnessSet, utxo, scriptPlanEnforce, protocolMajor, Set.of(), guards, orderedGuards);
+        tx,
+        witnessSet,
+        utxo,
+        scriptPlanEnforce,
+        protocolMajor,
+        Set.of(),
+        guards,
+        orderedGuards,
+        plutusV4WitnessScripts);
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
     witnesses.requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
     witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
@@ -3961,7 +3994,8 @@ public final class LedgerValidator implements AdmissionRules {
         protocolMajor,
         hierarchySupplementalDatumHashes,
         guards,
-        orderedGuards);
+        orderedGuards,
+        plutusV4WitnessScripts);
     if (!witnesses.judgesHierarchyLevel()) {
       // A19: a hierarchy level leaves both to requireHierarchyScriptWitnesses
       // (setHierarchyScripts).
