@@ -1462,6 +1462,9 @@ public final class DijkstraLedgerValidator {
           subConway, sub.rawBody(), sub.rawWitnessSet(), subResolved, providedPlutusScripts);
       LedgerValidator subValidator = conwayValidator(subResolved, parent.prototype(), subState);
       subValidator.setGuards(guardCredentials(sub.body())); // T14: the level's own guards
+      // J4/PLT6-1: the sub level's own key-8 PlutusV4 witness scripts, like the top level's.
+      subValidator.setPlutusV4WitnessScripts(
+          DijkstraWitnessSet.plutusV4Scripts(sub.rawWitnessSet(), parent.prototype()));
       subValidator.setHierarchyScripts(hierarchyScripts);
       // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
       subValidator.setOrderedGuards(orderedGuardCredentials(sub.body()));

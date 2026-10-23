@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -208,9 +209,44 @@ public final class ScriptPurposePlan {
       Set<String> extraSupplementalDatumHashes,
       Set<Credential> guards,
       List<Credential> orderedGuards) {
+    return enforce(
+        tx,
+        witnesses,
+        utxo,
+        enforce,
+        protocolMajor,
+        extraSupplementalDatumHashes,
+        guards,
+        orderedGuards,
+        List.of());
+  }
+
+  /**
+   * {@link #enforce(Transaction, WitnessSet, Map, boolean, int, Set, Set, List)} where {@code
+   * plutusV4WitnessScripts} are the judged transaction's key-8 PlutusV4 witness scripts (PLT6-1):
+   * {@link WitnessSet} does not hold key 8, so the TX-10 tests count them through {@link
+   * LedgerValidator#setPlutusV4WitnessScripts}, and the plan binds them as providers here.
+   */
+  public static Plan enforce(
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      boolean enforce,
+      int protocolMajor,
+      Set<String> extraSupplementalDatumHashes,
+      Set<Credential> guards,
+      List<Credential> orderedGuards,
+      Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts) {
     return enforce
         ? build(
-            tx, witnesses, utxo, protocolMajor, extraSupplementalDatumHashes, guards, orderedGuards)
+            tx,
+            witnesses,
+            utxo,
+            protocolMajor,
+            extraSupplementalDatumHashes,
+            guards,
+            orderedGuards,
+            plutusV4WitnessScripts)
         : null;
   }
 
@@ -270,8 +306,8 @@ public final class ScriptPurposePlan {
   }
 
   /**
-   * {@link #build(Transaction, WitnessSet, Map, int, Set, Set)} with the guards in credential
-   * order ({@code orderedGuards}), so the plan also covers the guarding script needs ({@code
+   * {@link #build(Transaction, WitnessSet, Map, int, Set, Set)} with the guards in credential order
+   * ({@code orderedGuards}), so the plan also covers the guarding script needs ({@code
    * getDijkstraScriptsNeeded = getConwayScriptsNeeded <> guarding}, {@code Dijkstra/UTxO.hs}).
    * {@code null} (or empty) is every Conway transaction: no GUARD needs, exactly as before.
    */
@@ -283,12 +319,37 @@ public final class ScriptPurposePlan {
       Set<String> extraSupplementalDatumHashes,
       Set<Credential> guards,
       List<Credential> orderedGuards) {
+    return build(
+        tx,
+        witnesses,
+        utxo,
+        protocolMajor,
+        extraSupplementalDatumHashes,
+        guards,
+        orderedGuards,
+        List.of());
+  }
+
+  /**
+   * {@link #build(Transaction, WitnessSet, Map, int, Set, Set, List)} where {@code
+   * plutusV4WitnessScripts} are the judged transaction's key-8 PlutusV4 witness scripts (PLT6-1).
+   */
+  public static Plan build(
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      int protocolMajor,
+      Set<String> extraSupplementalDatumHashes,
+      Set<Credential> guards,
+      List<Credential> orderedGuards,
+      Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts) {
     requireDisjointInputs(tx, protocolMajor);
 
     // WS74-B: every pass below reads only the read set, so resolve it once (see readSet) instead
     // of once per pass. `utxo` is not read again in this method.
     Map<Transaction.Input, UtxoEntry> resolved = readSet(tx, utxo);
-    LinkedHashMap<String, Provider> supplied = suppliedScripts(tx, witnesses, resolved);
+    LinkedHashMap<String, Provider> supplied =
+        suppliedScripts(tx, witnesses, resolved, plutusV4WitnessScripts);
     Set<String> referenceHashes = referenceScriptHashes(tx, resolved);
     List<Need> needs = scriptNeeds(tx, resolved, orderedGuards);
     Set<String> neededHashes = new LinkedHashSet<>();
@@ -299,7 +360,7 @@ public final class ScriptPurposePlan {
     for (WitnessSet.NativeScriptWitness nativeWitness : witnesses.nativeScripts()) {
       rejectExtraneousWitness(nativeWitness.scriptHash(), neededHashes, referenceHashes);
     }
-    for (WitnessSet.PlutusScript script : plutusWitnesses(witnesses)) {
+    for (WitnessSet.PlutusScript script : plutusWitnesses(witnesses, plutusV4WitnessScripts)) {
       rejectExtraneousWitness(script.scriptHash(), neededHashes, referenceHashes);
     }
 
@@ -427,6 +488,13 @@ public final class ScriptPurposePlan {
    * needs is only present and defers nothing.
    */
   private static void deferPlutusV4Runs(Transaction tx, List<Purpose> purposes) {
+    // PLT6-1: from the first Leios generation on, Dijkstra phase 2 judges the V4 runs itself, so
+    // the phase-1 plan no longer defers them. This tree knows no W41 constant (only NONE, W36,
+    // W42), and W41 is the first Leios generation: any armed generation is at least it. NONE keeps
+    // the deferral, so Regression_x50_v4_reference_script_is_a_provider keeps passing.
+    if (LeiosPrototype.active().atLeast(LeiosPrototype.W36)) {
+      return;
+    }
     for (Purpose purpose : purposes) {
       // PLT-3: guarding purposes are exempt. Only the Dijkstra phase-2 path judges them
       // (DijkstraPhase2 builds V4 guard ScriptContexts from rc-2026w41 on), so deferring them
@@ -497,7 +565,7 @@ public final class ScriptPurposePlan {
 
   /**
    * The script needs of {@code tx} as this plan computes them — upstream {@code
-   * getConwayScriptsNeeded} — in the plan's order: spending, minting, certifying, withdrawing,
+   * getConwayScriptsNeeded} — in the plan's order: spending, withdrawing, certifying, minting,
    * voting, proposing. Dijkstra phase 2 reads them for a Dijkstra body's Conway projection and adds
    * the guarding needs ({@code getDijkstraScriptsNeeded = getConwayScriptsNeeded <> guarding},
    * cardano-ledger {@code 505fa722} {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/
@@ -545,7 +613,10 @@ public final class ScriptPurposePlan {
   }
 
   private static LinkedHashMap<String, Provider> suppliedScripts(
-      Transaction tx, WitnessSet witnesses, Map<Transaction.Input, UtxoEntry> utxo) {
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts) {
     LinkedHashMap<String, Provider> supplied = new LinkedHashMap<>();
     for (WitnessSet.NativeScriptWitness nativeWitness : witnesses.nativeScripts()) {
       supplied.putIfAbsent(
@@ -553,7 +624,7 @@ public final class ScriptPurposePlan {
           new Provider(
               ProviderSource.WITNESS, null, nativeWitness.script(), nativeWitness.scriptHash()));
     }
-    for (WitnessSet.PlutusScript script : plutusWitnesses(witnesses)) {
+    for (WitnessSet.PlutusScript script : plutusWitnesses(witnesses, plutusV4WitnessScripts)) {
       supplied.putIfAbsent(
           HEX.formatHex(script.scriptHash()),
           new Provider(ProviderSource.WITNESS, script, null, script.scriptHash()));
@@ -585,11 +656,15 @@ public final class ScriptPurposePlan {
     return supplied;
   }
 
-  private static List<WitnessSet.PlutusScript> plutusWitnesses(WitnessSet witnesses) {
+  private static List<WitnessSet.PlutusScript> plutusWitnesses(
+      WitnessSet witnesses, Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts) {
     List<WitnessSet.PlutusScript> scripts = new ArrayList<>();
     scripts.addAll(witnesses.plutusV1Scripts());
     scripts.addAll(witnesses.plutusV2Scripts());
     scripts.addAll(witnesses.plutusV3Scripts());
+    if (plutusV4WitnessScripts != null) {
+      scripts.addAll(plutusV4WitnessScripts);
+    }
     return scripts;
   }
 
@@ -634,11 +709,18 @@ public final class ScriptPurposePlan {
       }
     }
 
-    // Cardano.Ledger.Alonzo.Tx.rdptr indexes the minted ScriptHash Set. Consume the same shared
-    // order that ScriptContextBuilder uses instead of reconstructing it here.
-    List<byte[]> policies = ScriptContextBuilder.sortedMintPolicies(tx);
-    for (int i = 0; i < policies.size(); i++) {
-      needs.add(new Need(new Pointer(WitnessSet.Redeemer.Tag.MINT, i), policies.get(i), null));
+    // PLT6-3: withdrawals come second, immediately after spending, before certifying and
+    // minting: SPEND -> REWARD -> CERT -> MINT -> VOTE -> PROPOSE -> GUARD, matching
+    // getConwayScriptsNeeded (Conway/UTxO.hs:67-73) and getDijkstraScriptsNeeded
+    // (Dijkstra/UTxO.hs:191-198). rdptr indexes the Withdrawals Map; ScriptContextBuilder owns the
+    // exact RewardAccount Ord.
+    List<Credential> withdrawals = ScriptContextBuilder.sortedWithdrawalCredentials(tx);
+    for (int i = 0; i < withdrawals.size(); i++) {
+      Credential credential = withdrawals.get(i);
+      if (credential.isScript()) {
+        needs.add(
+            new Need(new Pointer(WitnessSet.Redeemer.Tag.REWARD, i), credential.hash(), null));
+      }
     }
 
     List<Cert> certs = tx.certificates().certs();
@@ -649,14 +731,11 @@ public final class ScriptPurposePlan {
       }
     }
 
-    // rdptr indexes the Withdrawals Map; ScriptContextBuilder owns the exact RewardAccount Ord.
-    List<Credential> withdrawals = ScriptContextBuilder.sortedWithdrawalCredentials(tx);
-    for (int i = 0; i < withdrawals.size(); i++) {
-      Credential credential = withdrawals.get(i);
-      if (credential.isScript()) {
-        needs.add(
-            new Need(new Pointer(WitnessSet.Redeemer.Tag.REWARD, i), credential.hash(), null));
-      }
+    // Cardano.Ledger.Alonzo.Tx.rdptr indexes the minted ScriptHash Set. Consume the same shared
+    // order that ScriptContextBuilder uses instead of reconstructing it here.
+    List<byte[]> policies = ScriptContextBuilder.sortedMintPolicies(tx);
+    for (int i = 0; i < policies.size(); i++) {
+      needs.add(new Need(new Pointer(WitnessSet.Redeemer.Tag.MINT, i), policies.get(i), null));
     }
 
     List<Governance.Voter> voters = ScriptContextBuilder.sortedVoters(tx);

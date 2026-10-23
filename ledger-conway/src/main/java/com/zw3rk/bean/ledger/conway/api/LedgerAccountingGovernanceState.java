@@ -130,6 +130,17 @@ final class LedgerAccountingGovernanceState {
   private final boolean committeePresent;
   private final Ratio committeeThreshold;
   private final Map<Credential, Member> committeeMembers;
+
+  /**
+   * LED8-1: hot-key authorizations ({@code Optional.of(hot)}) and cold-key resignations ({@code
+   * Optional.empty()}) for cold credentials that are NOT currently seated in {@link
+   * #committeeMembers} — authorized or resigned ahead of the {@code UpdateCommittee} that seats
+   * them. Upstream keeps such authorizations in the VState across the boundary that does not seat
+   * them (cardano-ledger {@code Epoch.hs:423-427} intersects them back in at the next enactment);
+   * dropping them lost the member's later votes. Empty in every pre-existing state.
+   */
+  private final Map<Credential, Optional<Credential>> pendingAuthorizations;
+
   private final long currentEpoch;
   private final Map<GovActionId, Long> proposalExpiry;
 
@@ -165,6 +176,7 @@ final class LedgerAccountingGovernanceState {
       boolean committeePresent,
       Ratio committeeThreshold,
       Map<Credential, Member> committeeMembers,
+      Map<Credential, Optional<Credential>> pendingAuthorizations,
       long currentEpoch,
       Map<GovActionId, Long> proposalExpiry,
       GovState frozenProposals,
@@ -176,6 +188,8 @@ final class LedgerAccountingGovernanceState {
     this.committeePresent = committeePresent;
     this.committeeThreshold = Objects.requireNonNull(committeeThreshold, "committeeThreshold");
     this.committeeMembers = Map.copyOf(committeeMembers);
+    this.pendingAuthorizations =
+        Map.copyOf(Objects.requireNonNull(pendingAuthorizations, "pendingAuthorizations"));
     this.currentEpoch = currentEpoch;
     this.proposalExpiry = Map.copyOf(proposalExpiry);
     this.frozenProposals =
@@ -194,6 +208,7 @@ final class LedgerAccountingGovernanceState {
         false,
         false,
         Ratio.ZERO,
+        Map.of(),
         Map.of(),
         -1L,
         Map.of(),
@@ -224,6 +239,7 @@ final class LedgerAccountingGovernanceState {
         true,
         genesis.committeeThreshold(),
         members,
+        Map.of(),
         -1L,
         Map.of(),
         GovState.EMPTY,
@@ -249,6 +265,7 @@ final class LedgerAccountingGovernanceState {
         true,
         committeeThreshold,
         committeeMembers,
+        pendingAuthorizations,
         enteredEpoch,
         proposalExpiry,
         frozenProposals,
@@ -371,6 +388,16 @@ final class LedgerAccountingGovernanceState {
                   committeeAuthorizations.getOrDefault(cold, Optional.empty());
               members.put(cold, new Member(hot, termEpoch, authorized && hot.isEmpty()));
             });
+    // LED8-1: authorizations the snapshot carries for colds its committee does not seat stay
+    // pending: the next UpdateCommittee that adds such a cold applies its hot key
+    // (Epoch.hs:423-427).
+    Map<Credential, Optional<Credential>> pending = new LinkedHashMap<>();
+    committeeAuthorizations.forEach(
+        (cold, hot) -> {
+          if (!members.containsKey(cold)) {
+            pending.put(cold, hot);
+          }
+        });
     return new LedgerAccountingGovernanceState(
         snapshot.govState().withDRepActivity(drepActivity),
         snapshotVoteDelegation,
@@ -383,6 +410,7 @@ final class LedgerAccountingGovernanceState {
         snapshot.committeeElected(),
         snapshot.committeeThreshold(),
         members,
+        pending,
         currentEpoch,
         snapshot.expiresAfter(),
         pulserProposals,
@@ -545,6 +573,7 @@ final class LedgerAccountingGovernanceState {
           false,
           Ratio.ZERO,
           Map.of(),
+          Map.of(),
           -1L,
           Map.of(),
           GovState.EMPTY,
@@ -552,6 +581,7 @@ final class LedgerAccountingGovernanceState {
     }
 
     Map<Credential, Member> nextMembers = new LinkedHashMap<>(committeeMembers);
+    Map<Credential, Optional<Credential>> nextPending = new LinkedHashMap<>(pendingAuthorizations);
     for (var event : events.committee()) {
       if (event instanceof CommitteeHotAuthorized authorized) {
         Credential cold = internal(authorized.cold());
@@ -560,12 +590,21 @@ final class LedgerAccountingGovernanceState {
           nextMembers.put(
               cold,
               new Member(Optional.of(internal(authorized.hot())), existing.termEpoch(), false));
+          nextPending.remove(cold);
+        } else if (isProposedInUpdateCommittee(nextGov, cold) || nextPending.containsKey(cold)) {
+          // LED8-1: authorized ahead of the UpdateCommittee that seats this cold key (or one
+          // already pending): hold the hot key pending so the seating boundary applies it
+          // (Epoch.hs:423-427).
+          nextPending.put(cold, Optional.of(internal(authorized.hot())));
         }
       } else if (event instanceof CommitteeColdResigned resigned) {
         Credential cold = internal(resigned.cold());
         Member existing = nextMembers.get(cold);
         if (existing != null) {
           nextMembers.put(cold, new Member(Optional.empty(), existing.termEpoch(), true));
+          nextPending.remove(cold);
+        } else if (isProposedInUpdateCommittee(nextGov, cold) || nextPending.containsKey(cold)) {
+          nextPending.put(cold, Optional.empty());
         }
       }
     }
@@ -599,6 +638,7 @@ final class LedgerAccountingGovernanceState {
         committeePresent,
         committeeThreshold,
         nextMembers,
+        nextPending,
         currentEpoch,
         nextProposalExpiry,
         frozenProposals,
@@ -703,6 +743,11 @@ final class LedgerAccountingGovernanceState {
     }
 
     CommitteeEvolution committee = evolveCommittee(outcome.enactedIds());
+    // LED8-1: after the seating boundary, a pending authorization survives only while it can
+    // still be seated: dropped once its cold is seated, and dropped when no remaining tabled
+    // UpdateCommittee proposes it (Epoch.hs:423-427).
+    Map<Credential, Optional<Credential>> nextPending =
+        prunePendingAuthorizations(pendingAuthorizations, committee.members(), nextGov);
     LedgerAccountingGovernanceState next =
         new LedgerAccountingGovernanceState(
             nextGov,
@@ -712,6 +757,7 @@ final class LedgerAccountingGovernanceState {
             committee.present(),
             committee.threshold(),
             committee.members(),
+            nextPending,
             enteredEpoch,
             nextProposalExpiry,
             // T5: the set the next boundary ratifies is the live one this boundary leaves, frozen
@@ -808,8 +854,11 @@ final class LedgerAccountingGovernanceState {
 
   byte[] encode() {
     CborWriter writer = new CborWriter();
+    // LED8-1: while no authorization pends, the checkpoint keeps the exact 15-element
+    // FORMAT_VERSION = 4 array, byte-identical to every pre-existing encoding. Otherwise a 16th
+    // element carries the pending authorizations.
     writer
-        .writeArrayHeader(TOP_ARITY)
+        .writeArrayHeader(pendingAuthorizations.isEmpty() ? TOP_ARITY : TOP_ARITY + 1)
         .writeText(MAGIC)
         .writeUInt(FORMAT_VERSION)
         .writeBool(supplementalAvailable)
@@ -824,6 +873,9 @@ final class LedgerAccountingGovernanceState {
     writer.writeBytes(GovStateCheckpointCodec.encode(frozenProposals, VoteDelegationState.EMPTY));
     writeOptionalPools(writer, pulser.pools());
     writeMembers(writer, pulser.committee());
+    if (!pendingAuthorizations.isEmpty()) {
+      writePendingAuthorizations(writer, pendingAuthorizations);
+    }
     return writer.toByteArray();
   }
 
@@ -871,9 +923,16 @@ final class LedgerAccountingGovernanceState {
     if (version != FORMAT_VERSION) {
       throw new IllegalStateException("unsupported accounting governance version: " + version);
     }
-    if (arity != TOP_ARITY) {
+    // LED8-1: arity 15 carries no pending authorizations (every pre-existing checkpoint);
+    // arity 16 appends them as the 16th element.
+    if (arity != TOP_ARITY && arity != TOP_ARITY + 1) {
       throw new IllegalStateException(
-          "accounting governance state expected " + TOP_ARITY + " items, got " + arity);
+          "accounting governance state expected "
+              + TOP_ARITY
+              + " or "
+              + (TOP_ARITY + 1)
+              + " items, got "
+              + arity);
     }
     boolean available = reader.readBool();
     GovStateCheckpointCodec.GovStateCheckpoint checkpoint =
@@ -889,6 +948,8 @@ final class LedgerAccountingGovernanceState {
     GovState frozen = GovStateCheckpointCodec.decode(readBytes(reader)).gov();
     List<SpoStake> pools = readOptionalPools(reader);
     Map<Credential, Member> pulserCommittee = readMembers(reader);
+    Map<Credential, Optional<Credential>> pending =
+        arity == TOP_ARITY + 1 ? readPendingAuthorizations(reader) : Map.of();
     requireConsumed(reader);
     LedgerAccountingGovernanceState decoded =
         new LedgerAccountingGovernanceState(
@@ -899,6 +960,7 @@ final class LedgerAccountingGovernanceState {
             committeePresent,
             threshold,
             members,
+            pending,
             currentEpoch,
             proposalExpiry,
             frozen,
@@ -1177,11 +1239,19 @@ final class LedgerAccountingGovernanceState {
         // the member's later votes no longer counted.
         for (Governance.CommitteeMember added : update.added()) {
           Member seated = members.get(added.coldCredential());
-          members.put(
-              added.coldCredential(),
-              seated == null
-                  ? new Member(Optional.empty(), added.epoch(), false)
-                  : new Member(seated.hot(), added.epoch(), seated.resigned()));
+          if (seated == null) {
+            // LED8-1: a cold seated now applies the authorization that pended for it (a hot key
+            // or a pre-seating resignation), instead of starting unauthorized (Epoch.hs:423-427).
+            Optional<Credential> pendingHot = pendingAuthorizations.get(added.coldCredential());
+            members.put(
+                added.coldCredential(),
+                pendingHot == null
+                    ? new Member(Optional.empty(), added.epoch(), false)
+                    : new Member(pendingHot, added.epoch(), pendingHot.isEmpty()));
+          } else {
+            members.put(
+                added.coldCredential(), new Member(seated.hot(), added.epoch(), seated.resigned()));
+          }
         }
         threshold = new Ratio(update.quorum().numerator(), update.quorum().denominator());
       }
@@ -1481,6 +1551,79 @@ final class LedgerAccountingGovernanceState {
       }
     }
     return members;
+  }
+
+  /**
+   * LED8-1: whether any still-tabled {@code UpdateCommittee} proposal of {@code gov} seats {@code
+   * cold}. Only such a cold can still be seated, so only its authorization is held pending.
+   */
+  private static boolean isProposedInUpdateCommittee(GovState gov, Credential cold) {
+    for (Governance.ProposalProcedure proposal : gov.tabledProposals().values()) {
+      if (proposal.action() instanceof GovAction.UpdateCommittee update) {
+        for (Governance.CommitteeMember added : update.added()) {
+          if (added.coldCredential().equals(cold)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * LED8-1: keep the pending authorizations that can still be seated: of a cold proposed by a
+   * still-tabled {@code UpdateCommittee} (cardano-ledger {@code Epoch.hs:423-427}). A pending cold
+   * the boundary just seated is consumed — its hot key (or resignation) now lives in the member —
+   * and a pending cold that is neither seated nor proposed anymore is dropped with it.
+   *
+   * <p>The pending map only ever holds colds outside the committee (both {@link #fromSnapshot} and
+   * {@link #apply} record one only for a non-member), so a pending cold found in {@code members} is
+   * exactly one this boundary seated.
+   */
+  private static Map<Credential, Optional<Credential>> prunePendingAuthorizations(
+      Map<Credential, Optional<Credential>> pending,
+      Map<Credential, Member> members,
+      GovState gov) {
+    if (pending.isEmpty()) {
+      return Map.of();
+    }
+    Map<Credential, Optional<Credential>> kept = new LinkedHashMap<>();
+    pending.forEach(
+        (cold, hot) -> {
+          if (!members.containsKey(cold) && isProposedInUpdateCommittee(gov, cold)) {
+            kept.put(cold, hot);
+          }
+        });
+    return kept;
+  }
+
+  /** LED8-1: pending authorizations in credential order: {@code [[cold, [hot?]]*]}. */
+  private static void writePendingAuthorizations(
+      CborWriter writer, Map<Credential, Optional<Credential>> pending) {
+    List<Credential> colds = new ArrayList<>(pending.keySet());
+    colds.sort(CREDENTIAL_ORDER);
+    writer.writeArrayHeader(colds.size());
+    for (Credential cold : colds) {
+      writer.writeArrayHeader(2);
+      writeCredential(writer, cold);
+      writeOptionalCredential(writer, pending.get(cold));
+    }
+  }
+
+  /** LED8-1: read back {@link #writePendingAuthorizations}. */
+  private static Map<Credential, Optional<Credential>> readPendingAuthorizations(
+      CborReader reader) {
+    long count = requireDefiniteArray(reader, "pending committee authorizations");
+    Map<Credential, Optional<Credential>> pending = new HashMap<>(capacity(count));
+    for (long index = 0; index < count; index++) {
+      requireArray(reader, 2, "pending committee authorization");
+      Credential cold = readCredential(reader);
+      Optional<Credential> hot = readOptionalCredential(reader);
+      if (pending.putIfAbsent(cold, hot) != null) {
+        throw new IllegalStateException("duplicate pending committee authorization");
+      }
+    }
+    return pending;
   }
 
   private static void writeCredentialEpochs(CborWriter writer, Map<Credential, Long> values) {

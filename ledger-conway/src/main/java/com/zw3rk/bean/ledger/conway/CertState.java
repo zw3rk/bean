@@ -250,7 +250,10 @@ public record CertState(
     return new CertState(
         stakeDeposits,
         delegations,
-        put(poolDeposits, poolIdHex, deposit),
+        // LED8-2: a re-registration preserves the deposit the original registration paid
+        // (upstream Shelley/Rules/Pool.hs:262-306 keeps the stake pool's deposit on re-register;
+        // only a new pool records one). Overwriting it refunded the wrong amount at retirement.
+        isNewPool ? put(poolDeposits, poolIdHex, deposit) : poolDeposits,
         drepDeposits,
         voteDelegations,
         isNewPool ? put(poolVrfKeyHashes, poolIdHex, vrfHex) : poolVrfKeyHashes,
@@ -452,6 +455,9 @@ public record CertState(
    *
    * <pre>
    *   v2: [ 2(version), [stakeEntry*], [delegEntry*], [poolEntry*], [drepEntry*], [voteEntry*] ]
+   *   v2+LED8-2: the v2 array with [vrfEntry*] and [futureVrfEntry*] appended (8 elements);
+   *       written only while either VRF-key-hash map is non-empty, so the v2 encoding is
+   *       byte-identical otherwise
    *   v1: [ 1(version), [stakeEntry*], [delegEntry*], [poolEntry*], [drepEntry*] ] (read-compatible)
    *   stake/drepEntry = [ credTag, credHash, deposit ]   credTag: 1 key, 2 script
    *   delegEntry      = [ credTag, credHash, poolId ]
@@ -462,20 +468,32 @@ public record CertState(
    */
   public byte[] encode() {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(6);
+    // LED8-2: while neither VRF-key-hash map carries an entry the codec keeps the 6-element
+    // [2, deposits, pools, poolDeposits, drepDeposits, rewards] array, so every pre-existing
+    // encoding is byte-identical. With either map non-empty it emits the 8-element array with the
+    // two trailing string-to-bytes maps, which decode() reads back.
+    boolean extended = !poolVrfKeyHashes.isEmpty() || !poolFutureVrfKeyHashes.isEmpty();
+    w.writeArrayHeader(extended ? 8 : 6);
     w.writeUInt(2); // version
     writeCredLongMap(w, stakeDeposits);
     writeDelegations(w);
     writePoolDeposits(w);
     writeCredLongMap(w, drepDeposits);
     writeVoteDelegations(w);
+    if (extended) {
+      writeStringBytesMap(w, poolVrfKeyHashes);
+      writeStringBytesMap(w, poolFutureVrfKeyHashes);
+    }
     return w.toByteArray();
   }
 
-  /** Reload a state produced by {@link #encode} (accepts the v1 and v2 formats). */
+  /**
+   * Reload a state produced by {@link #encode} (accepts the v1 format, the 6-element v2 format, and
+   * the 8-element v2 format with the two VRF-key-hash maps).
+   */
   public static CertState decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
-    r.readArrayHeader();
+    long arity = r.readArrayHeader();
     long version = r.readUInt();
     if (version != 1 && version != 2) {
       throw new IllegalStateException("unknown cert-state version " + version);
@@ -485,7 +503,17 @@ public record CertState(
     Map<String, Long> pools = readPoolDeposits(r);
     Map<Credential, Long> dreps = readCredLongMap(r);
     Map<Credential, Cert.DRep> votes = version >= 2 ? readVoteDelegations(r) : Map.of();
-    return new CertState(stake, deleg, pools, dreps, votes);
+    Map<String, String> vrfKeyHashes = Map.of();
+    Map<String, String> futureVrfKeyHashes = Map.of();
+    if (arity == 8) {
+      if (version != 2) {
+        throw new IllegalStateException(
+            "cert-state version " + version + " carries no VRF key-hash maps");
+      }
+      vrfKeyHashes = readStringBytesMap(r);
+      futureVrfKeyHashes = readStringBytesMap(r);
+    }
+    return new CertState(stake, deleg, pools, dreps, votes, vrfKeyHashes, futureVrfKeyHashes);
   }
 
   private static void writeCredLongMap(CborWriter w, Map<Credential, Long> m) {
@@ -550,6 +578,33 @@ public record CertState(
     for (long i = 0; i < n; i++) {
       r.readArrayHeader();
       m.put(HexFormat.of().formatHex(CborSegments.bytes(r.readByteString())), r.readUInt());
+    }
+    return m;
+  }
+
+  /** LED8-2: the VRF-key-hash maps, keyed by pool-id hex with 32-byte VRF key-hash values. */
+  private static void writeStringBytesMap(CborWriter w, Map<String, String> m) {
+    List<Map.Entry<String, String>> es = new ArrayList<>(m.entrySet());
+    es.sort(Map.Entry.comparingByKey());
+    w.writeArrayHeader(es.size());
+    for (Map.Entry<String, String> e : es) {
+      w.writeArrayHeader(2)
+          .writeBytes(HexFormat.of().parseHex(e.getKey()))
+          .writeBytes(HexFormat.of().parseHex(e.getValue()));
+    }
+  }
+
+  /** LED8-2: read back {@link #writeStringBytesMap}. */
+  private static Map<String, String> readStringBytesMap(CborReader r) {
+    long n = r.readArrayHeader();
+    Map<String, String> m = new HashMap<>();
+    for (long i = 0; i < n; i++) {
+      r.readArrayHeader();
+      String key = HexFormat.of().formatHex(CborSegments.bytes(r.readByteString()));
+      String value = HexFormat.of().formatHex(CborSegments.bytes(r.readByteString()));
+      if (m.putIfAbsent(key, value) != null) {
+        throw new IllegalStateException("duplicate VRF key-hash entry for pool " + key);
+      }
     }
     return m;
   }

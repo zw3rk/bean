@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.dijkstra;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
@@ -103,6 +104,11 @@ public record SubTransaction(
     // (two elements are equal iff their serialisations are, the sub-tx id being a hash of the
     // body).
     Set<String> seen = new HashSet<>();
+    // PLT6-2: the transaction id is a hash of the body alone, so two elements can share it while
+    // differing in their witness set or auxiliary data — and would then be validated (and
+    // double-counted in the aggregate balance) twice. The network's OSet admits no such pair, so
+    // neither does this decoder.
+    Set<String> seenTxIds = new HashSet<>();
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
@@ -112,7 +118,12 @@ public record SubTransaction(
             "duplicate element in sub_transactions (body key 23): it is a nonempty_oset, so every"
                 + " sub_transaction must be distinct");
       }
-      subs.add(decodeOne(rawSubTransaction, prototype));
+      SubTransaction sub = decodeOne(rawSubTransaction, prototype);
+      String txIdHex = HEX.formatHex(sub.body().txId());
+      if (!seenTxIds.add(txIdHex)) {
+        throw new CborException("duplicate sub_transaction txId in key 25: " + txIdHex);
+      }
+      subs.add(sub);
     }
     if (subs.isEmpty()) {
       throw new IllegalStateException("sub_transactions (body key 23) must be a non-empty set");
