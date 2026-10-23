@@ -23,17 +23,24 @@ import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
+import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
 import com.zw3rk.bean.storage.LedgerHandle;
 import com.zw3rk.bean.storage.UtxoLookup;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 /**
  * Binds the generic Leios EB applicator's seam — {@link LeiosEbApplicator.TxApplier
@@ -101,6 +108,12 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
   /** live reward-account state for the withdrawal drain rule; null => fails closed (#204). */
   private RewardAccountView rewardAccounts;
 
+  /**
+   * The network slot→POSIX schedule for the CON7-1 Phase-2 judgement (script validity intervals are
+   * POSIX). Never null; wire the live schedule with {@link #setSlotTime} when one is available.
+   */
+  private SlotTime slotTime = SlotTime.of(0L, 0L);
+
   /** shared overlay while a {@link #beginAccountsPass} pass is open; null => per-tx (#204). */
   private RewardAccountView.Overlay accountsPass;
 
@@ -159,6 +172,11 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
   /** Wire the live reward-account state the withdrawal drain rule needs (#204). */
   public void setRewardAccounts(RewardAccountView rewardAccounts) {
     this.rewardAccounts = rewardAccounts;
+  }
+
+  /** Wire the network slot schedule the CON7-1 Phase-2 judgement translates intervals with. */
+  public void setSlotTime(SlotTime slotTime) {
+    this.slotTime = Objects.requireNonNull(slotTime, "slotTime");
   }
 
   /**
@@ -266,6 +284,37 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // ever judged at the certifying RB's slot.
     validator.validate(decoded, slot);
 
+    // CON7-1: phase-1 alone does not judge Plutus — an EB closure entry whose scripts fail
+    // collection or evaluation (or whose is_valid flag disagrees with the phase-2 verdict) must
+    // not fold. From W42 on (the first generation carrying the prototype-2026w41 rules), a
+    // live-state (ledger-bearing) applier therefore also runs Dijkstra Phase-2 over the same
+    // inputs phase-1 resolved, with this applier's cost models, protocol major and slot schedule
+    // — the same judgement the mempool and block paths apply.
+    if (requireLiveState && decoded.body().prototype().atLeast(LeiosPrototype.W42)) {
+      Map<Transaction.Input, UtxoEntry> resolved = new HashMap<>();
+      for (TxLevelProjection.TxLevel level : DijkstraLedgerValidator.conwayLevels(decoded)) {
+        for (Transaction.Input input : level.inputs()) {
+          viewOf(state).resolve(input).ifPresent(entry -> resolved.putIfAbsent(input, entry));
+        }
+      }
+      if (DijkstraPhase2.hasPlutus(decoded, resolved)) {
+        if (pparams == null) {
+          throw new ValidationException(
+              "EB closure transaction carries Plutus scripts but no protocol parameters are wired"
+                  + " for Dijkstra Phase-2 validation");
+        }
+        // Dijkstra pins its era to protocol major 12
+        // (DijkstraLedgerValidator.DIJKSTRA_PROTOCOL_MAJOR).
+        DijkstraPhase2.Result phase2 =
+            DijkstraPhase2.evaluate(decoded, resolved, pparams, slotTime, 12);
+        if (!phase2.collected() || phase2.valid() != decoded.valid()) {
+          throw new ValidationException(
+              "EB closure transaction failed Dijkstra Phase-2 validation: "
+                  + phase2FailureDetail(phase2, decoded.valid()));
+        }
+      }
+    }
+
     // (3) Success: extend the handle with this tx's forward diff, level by level, through the
     // UtxoBlockDiff the live fold uses. A W42 entry with is_valid=false moves only the parent's
     // collateral. Below W42 the mempool envelope is valid and spends its inputs.
@@ -339,5 +388,28 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
    */
   static DijkstraLedgerValidator.UtxoView viewOf(LedgerHandle state) {
     return input -> state.get(input.txId(), input.index()).map(ConwayTx::decodeTxOutEntry);
+  }
+
+  /** Human-readable detail for a failing CON7-1 Phase-2 outcome (collect errors or failed runs). */
+  private static String phase2FailureDetail(DijkstraPhase2.Result result, boolean claimedValid) {
+    if (!result.collected()) {
+      List<String> errors = new ArrayList<>();
+      for (DijkstraPhase2.CollectError e : result.collectErrors()) {
+        errors.add(e.tag() + "#" + e.index() + ": " + e.detail());
+      }
+      return "collect errors: " + String.join("; ", errors);
+    }
+    List<String> failed = new ArrayList<>();
+    for (DijkstraPhase2.ScriptRun run : result.runs()) {
+      if (!run.passed()) {
+        failed.add(run.tag() + "#" + run.index() + " Plutus" + run.language() + ": " + run.error());
+      }
+    }
+    String detail = failed.isEmpty() ? "" : " — " + String.join("; ", failed);
+    return "phase-2 "
+        + (result.valid() ? "VALID" : "INVALID")
+        + " but is_valid="
+        + claimedValid
+        + detail;
   }
 }
