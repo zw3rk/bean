@@ -71,8 +71,8 @@ import org.junit.jupiter.api.Test;
  *   <li><b>key 21 {@code current_treasury_value}</b> — {@code StrictMaybe Coin}, and {@code Coin}
  *       decodes a full {@code Word64} ({@code instance FromCBOR Coin where fromCBOR = Coin .
  *       toInteger &lt;$&gt; Plain.decodeWord64}, {@code
- *       libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs:107-112}). The LEDGER rule then
- *       demands equality with the real treasury:
+ *       libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs:107-112}). The LEDGER rule then demands
+ *       equality with the real treasury:
  *       <pre>
  * -- eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:442-454
  * validateTreasuryValue txBody actualTreasuryValue =
@@ -88,15 +88,19 @@ import org.junit.jupiter.api.Test;
  *       of the admission one.
  * </ul>
  *
- * <p><b>key 3 {@code invalid_hereafter} is deliberately unchanged</b> and pinned below as such:
+ * <p><b>key 3 {@code invalid_hereafter} was deliberately unchanged</b> by AR2 on the theory that
  * {@code inInterval slot (ValidityInterval _ (SJust top)) = slot < top} holds for every
- * representable slot when {@code top >= 2^63}, which is the same verdict bean's "unconstrained"
- * reading gives. There is nothing to close.
+ * representable slot when {@code top >= 2^63}, making "unconstrained" the same verdict. Round-2
+ * audit item <b>PLT2-1</b> refuted that theory on two paths: on Plutus transactions upstream
+ * translates {@code SJust top} through {@code epochInfoSlotToUTCTime}, which fails with {@code
+ * TimeTranslationPastHorizon} instead of yielding {@code PosInf}; and {@code
+ * NativeScript.InvalidHereafter} compares the bound unsigned. The bound is therefore preserved
+ * below (presence flag, unsigned readers), superseding the old unconstrained pin.
  *
  * <p>The fix is per-field range checking at the decode site, <b>not</b> a change to {@code
  * CborReader.readUInt}: upstream accepts values ≥ {@code 2^63} for every genuine {@code Word64}
- * field (fees, coins, quantities), so rejecting them in the reader would be reject-what-the-network-
- * accepts with repo-wide blast radius.
+ * field (fees, coins, quantities), so rejecting them in the reader would be
+ * reject-what-the-network- accepts with repo-wide blast radius.
  */
 final class Regression_ar2_cbor_uint64_max_aliases_absent_body_field {
 
@@ -161,7 +165,8 @@ final class Regression_ar2_cbor_uint64_max_aliases_absent_body_field {
   @Test
   void invalidBeforeAtUint64MaxIsRejected() {
     IllegalStateException e =
-        assertThrows(IllegalStateException.class, () -> ConwayTx.decodeBody(bodyWith(8, UINT64_MAX)));
+        assertThrows(
+            IllegalStateException.class, () -> ConwayTx.decodeBody(bodyWith(8, UINT64_MAX)));
     assertTrue(e.getMessage().contains("invalid_before"), e.getMessage());
   }
 
@@ -250,15 +255,25 @@ final class Regression_ar2_cbor_uint64_max_aliases_absent_body_field {
     assertEquals(-1L, ConwayTx.decodeBody(bodyWithout()).currentTreasuryValue(), "absent stays -1");
   }
 
-  // ---- key 3: invalid_hereafter, deliberately NOT tightened --------------
+  // ---- key 3: invalid_hereafter, preserved per PLT2-1 --------------
 
   @Test
-  void invalidHereafterAtUint64MaxStillDecodesAsUnconstrained() {
-    // Pinned as a deliberate non-change: upstream's `slot < top` holds for every representable
-    // slot when top >= 2^63, so "unconstrained" is the same verdict. Tightening here would be a
-    // false rejection.
+  void invalidHereafterAtUint64MaxIsPreservedNotDropped() {
+    // PLT2-1 supersedes the old unconstrained pin: upstream keeps `SJust top` (the horizon
+    // translation rejects it on Plutus txs with TimeTranslationPastHorizon, and timelocks read
+    // it unsigned), so the bound must survive decode. The raw bits equal the old -1 sentinel,
+    // which is why presence is a separate flag.
     Transaction tx = ConwayTx.decodeBody(bodyWith(3, UINT64_MAX));
-    assertTrue(tx.validityInterval().end().isEmpty());
+    assertTrue(tx.validityInterval().end().isPresent(), "declared 2^64-1 must stay present");
+    assertEquals(-1L, tx.validityInterval().end().getAsLong());
+  }
+
+  @Test
+  void invalidHereafterAtTwoPow63IsPreservedToo() {
+    // The whole [2^63, 2^64-1] range used to alias the sentinel, not just -1.
+    Transaction tx = ConwayTx.decodeBody(bodyWith(3, TWO_POW_63));
+    assertTrue(tx.validityInterval().end().isPresent(), "declared 2^63 must stay present");
+    assertEquals(Long.MIN_VALUE, tx.validityInterval().end().getAsLong());
   }
 
   @Test

@@ -596,7 +596,12 @@ public final class ConwayTx {
     // arm below now range-checks before assigning, so an accepted value is always >= 0 and the
     // sentinel is unambiguous (BEAN-AR2 cbor-Low, upgraded: three of the four were accept-invalid).
     long[] validityStart = {-1}; // invalid_before (key 8); -1 => unconstrained
-    long[] validityEnd = {-1}; // invalid_hereafter (key 3); -1 => unconstrained
+    long[] validityEnd = {-1}; // invalid_hereafter (key 3); raw bits, see validityEndPresent
+    // PLT2-1: presence of key 3 is tracked separately. The raw uint64 bits of 2^64-1 equal the
+    // old -1 "absent" sentinel, and every value in [2^63, 2^64-1] lands negative — conflating
+    // those with "absent" dropped a declared bound to OptionalLong.empty(), bypassing the
+    // ForecastHorizon check on Plutus txs and breaking NativeScript.InvalidHereafter.
+    boolean[] validityEndPresent = {false};
     MultiAsset[] mint = {MultiAsset.EMPTY};
     List<Transaction.Input> referenceInputs = new ArrayList<>();
     int[] networkId = {-1}; // network_id (key 15); -1 => not declared
@@ -636,13 +641,18 @@ public final class ConwayTx {
               }
               fee[0] = v;
             }
-            // invalid_hereafter (ttl). A declared value >= 2^63 lands negative and is read as
-            // "unconstrained" — deliberately left alone, because that is what upstream computes
-            // too: `inInterval slot (ValidityInterval _ (SJust top)) = slot < top`
-            // (cardano-ledger 9edd1c66, eras/allegra/impl/.../Allegra/Scripts.hs:504-509), and no
-            // representable chain slot is >= 2^63, so every such tx is inside its interval either
-            // way. Unlike keys 8/15/21 below there is no divergence to close here.
-            case 3 -> validityEnd[0] = r.readUInt();
+            // invalid_hereafter (ttl). PLT2-1: a declared value in [2^63, 2^64-1]
+            // lands negative as a signed long but stays a huge bound as an unsigned SlotNo.
+            // Upstream keeps it (`ValidityInterval _ (SJust top)`, `inInterval slot ... =
+            // slot < top`, cardano-ledger 9edd1c66, eras/allegra/impl/.../Allegra/Scripts.hs)
+            // and it is inside the interval for every representable chain slot — but on
+            // Plutus txs the horizon translation rejects it with TimeTranslationPastHorizon,
+            // and NativeScript.InvalidHereafter reads it. Presence is therefore tracked with
+            // validityEndPresent, never with the sign of the raw bits.
+            case 3 -> {
+              validityEnd[0] = r.readUInt();
+              validityEndPresent[0] = true;
+            }
             case 4 ->
                 certificates[0] =
                     decodeCertificates(
@@ -791,16 +801,18 @@ public final class ConwayTx {
                 collateralReturn[0],
                 totalCollateral[0],
                 totalCollateralPresent[0]);
+    // PLT2-1: the end bound uses the explicit presence flag — a declared uint64 in
+    // [2^63, 2^64-1] lands negative but is a real bound, not "unconstrained".
     Transaction.ValidityInterval validity =
-        validityStart[0] < 0 && validityEnd[0] < 0
+        validityStart[0] < 0 && !validityEndPresent[0]
             ? Transaction.ValidityInterval.ALWAYS
             : new Transaction.ValidityInterval(
                 validityStart[0] < 0
                     ? java.util.OptionalLong.empty()
                     : java.util.OptionalLong.of(validityStart[0]),
-                validityEnd[0] < 0
-                    ? java.util.OptionalLong.empty()
-                    : java.util.OptionalLong.of(validityEnd[0]));
+                validityEndPresent[0]
+                    ? java.util.OptionalLong.of(validityEnd[0])
+                    : java.util.OptionalLong.empty());
     // GOV: when the tx carries governance procedures, decode the structured proposals + votes for
     // per-tx GOV validation. Reuses Governance.fromTxBody — the same decoder GovState applies to
     // followed blocks — so it is exercised only for governance txs.
