@@ -219,7 +219,7 @@ public record LeiosParams(
       long maxEndorserBlockTxsSize,
       long sizeRb,
       long slotLengthMs) {
-    if (generation.atLeast(LeiosPrototype.W41)
+    if (generation.atLeast(LeiosPrototype.W42)
         && maxEndorserBlockReferencesSize > LeiosResourceLimits.W41_MAX_EB_BYTES) {
       throw new IllegalArgumentException(
           "maxEndorserBlockReferencesSize ("

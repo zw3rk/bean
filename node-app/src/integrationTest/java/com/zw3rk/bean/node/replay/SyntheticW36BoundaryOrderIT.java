@@ -212,7 +212,7 @@ final class SyntheticW36BoundaryOrderIT {
 
   @Test
   void theIdenticalSpanUnderW35ReproducesTodaysValues() {
-    Span s = span(LeiosPrototype.W35);
+    Span s = span(LeiosPrototype.NONE);
 
     s.replay().advanceEpochTo(s.epochs().firstSlotOf(1));
     assertEquals(
@@ -241,7 +241,7 @@ final class SyntheticW36BoundaryOrderIT {
 
   @Test
   void bothGenerationsAgreeOnEveryQuietBoundaryOfTheSpan() {
-    Span w35 = span(LeiosPrototype.W35);
+    Span w35 = span(LeiosPrototype.NONE);
     Span w36 = span(LeiosPrototype.W36);
 
     w35.replay().advanceEpochTo(w35.epochs().firstSlotOf(1));

@@ -316,6 +316,6 @@ final class Regression_e16_sub_level_withdrawal_admitted_and_taken {
         ValidationException.class,
         () ->
             validator.validate(
-                DijkstraTx.decodeTransaction(hierarchy(0L, 400_000L), LeiosPrototype.W35)));
+                DijkstraTx.decodeTransaction(hierarchy(0L, 400_000L), LeiosPrototype.NONE)));
   }
 }

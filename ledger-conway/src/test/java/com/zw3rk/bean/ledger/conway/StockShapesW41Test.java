@@ -116,17 +116,17 @@ final class StockShapesW41Test {
         "08b842dc127d5a475e31667365024e9d39e6524c9cb0e3ffddf7be553ce17810",
         hex(MessageDigest.getInstance("SHA-256").digest(HEX.parseHex(W41_GOLDEN))));
     byte[] held = array(W41_GOLDEN);
-    assertTrue(StockShapes.isProtocolParameters(held, LeiosPrototype.W41));
-    assertArrayEquals(held, StockShapes.protocolParameters(held, LeiosPrototype.W41));
+    assertTrue(StockShapes.isProtocolParameters(held, LeiosPrototype.W42));
+    assertArrayEquals(held, StockShapes.protocolParameters(held, LeiosPrototype.W42));
   }
 
   /** (+) Every spelling a decoder accepts is served as the golden's bytes. */
   @Test
   void aNonCanonicalRc2026w41ArrayIsServedAsTheGolden() {
     byte[] held = HEX.parseHex(W41_NON_CANONICAL);
-    assertTrue(StockShapes.isProtocolParameters(held, LeiosPrototype.W41));
+    assertTrue(StockShapes.isProtocolParameters(held, LeiosPrototype.W42));
     assertEquals(
-        hex(array(W41_GOLDEN)), hex(StockShapes.protocolParameters(held, LeiosPrototype.W41)));
+        hex(array(W41_GOLDEN)), hex(StockShapes.protocolParameters(held, LeiosPrototype.W42)));
   }
 
   /** (+) A present bootstrap round is {@code [x]} in either list form. */
@@ -139,7 +139,7 @@ final class StockShapesW41Test {
         hex(
             StockShapes.protocolParameters(
                 HEX.parseHex(w41Array(w36, String.format(tail, "9f1a000f4240ff"))),
-                LeiosPrototype.W41)));
+                LeiosPrototype.W42)));
   }
 
   /** (-) The bootstrap round in the array is a list of at most one, never the update's null. */
@@ -151,7 +151,7 @@ final class StockShapesW41Test {
       byte[] held = HEX.parseHex(w41Array(w36, String.format(tail, bad)));
       assertThrows(
           CborException.class,
-          () -> StockShapes.protocolParameters(held, LeiosPrototype.W41),
+          () -> StockShapes.protocolParameters(held, LeiosPrototype.W42),
           "bootstrap round " + bad);
     }
   }
@@ -175,7 +175,7 @@ final class StockShapesW41Test {
     byte[] held = array(W41_GOLDEN);
     assertFalse(StockShapes.isProtocolParameters(held));
     assertThrows(CborException.class, () -> StockShapes.protocolParameters(held));
-    for (LeiosPrototype generation : List.of(LeiosPrototype.W35, LeiosPrototype.W36)) {
+    for (LeiosPrototype generation : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
       assertFalse(StockShapes.isProtocolParameters(held, generation), generation.name());
       assertThrows(
           CborException.class,
@@ -187,7 +187,7 @@ final class StockShapesW41Test {
   /** (+) Under rc-2026w41 an update with keys 49-56 is written in field order, 53 as null. */
   @Test
   void theRc2026w41UpdateKeysAreWrittenInFieldOrder() {
-    StockCbor.Shape w41 = StockShapes.pparamsUpdate(LeiosPrototype.W41);
+    StockCbor.Shape w41 = StockShapes.pparamsUpdate(LeiosPrototype.W42);
     String held =
         "a8 1838 182c 1837 01 1836 d81e82 02 08 1835 f6 1834 07 1833 19ffff"
             + " 1832 d81e82 01 1b8ac7230489e80000 1831 1affffffff";
@@ -207,7 +207,7 @@ final class StockShapesW41Test {
     for (StockCbor.Shape shape :
         List.of(
             StockShapes.PPARAMS_UPDATE,
-            StockShapes.pparamsUpdate(LeiosPrototype.W35),
+            StockShapes.pparamsUpdate(LeiosPrototype.NONE),
             StockShapes.pparamsUpdate(LeiosPrototype.W36))) {
       for (int key = 49; key <= 56; key++) {
         byte[] update = HEX.parseHex("a118" + Integer.toHexString(key) + "00");

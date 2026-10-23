@@ -186,6 +186,13 @@ public final class LedgerStateCheckpointCodec {
    * next snapshot seed or enacted change of it. Such a checkpoint is not refused: what it lacks is
    * a record the fold falls back from, not a value it got wrong.
    *
+   * <p>v14 (W42-7) appends the live voting-key stamp ({@link LedgerState.Snapshot#w42BlsStamps()}):
+   * pool id hex → {@code [raw leios_key, bksRegisteredIn]}. A same-key re-registration keeps that
+   * epoch; a rotated key replaces it at POOLREAP. A v14 stream carries the v9–v13 fields even when
+   * they are empty, including a {@code keyDeposit} of {@code -1}. An empty stamp map keeps the
+   * v8–v13 bytes, so a W36 checkpoint stays the version it already was. A v2–v13 checkpoint decodes
+   * with an empty map.
+   *
    * <p>Note this bump is deliberately NOT coupled to the deferred {@code Segment} per-record CRC
    * (AR4-06(a)), despite both being called "a format revision". They are different formats with
    * different mechanics: this codec already versions itself and reads every prior version, so
@@ -206,6 +213,9 @@ public final class LedgerStateCheckpointCodec {
 
   /** Layout that carries {@link LedgerState.Snapshot#keyDeposit()}. */
   private static final int FORMAT_VERSION_V13 = 13;
+
+  /** Layout that carries {@link LedgerState.Snapshot#w42BlsStamps()}. */
+  private static final int FORMAT_VERSION_V14 = 14;
 
   /** {@link LedgerState.Snapshot#keyDeposit()} when the parameter is unknown. */
   private static final long KEY_DEPOSIT_UNKNOWN = -1L;
@@ -233,6 +243,9 @@ public final class LedgerStateCheckpointCodec {
    * top-level fields.
    */
   private static final int TOP_ARITY_V8 = 21;
+
+  /** The v14 top-level arity: v13's plus the live {@code (key, bksRegisteredIn)} map. */
+  private static final int TOP_ARITY_V14 = 28;
 
   /** The v13 top-level arity: v12's plus the {@code keyDeposit} parameter. */
   private static final int TOP_ARITY_V13 = 27;
@@ -263,6 +276,7 @@ public final class LedgerStateCheckpointCodec {
    */
   private static long expectedArity(int version) {
     return switch (version) {
+      case FORMAT_VERSION_V14 -> TOP_ARITY_V14;
       case FORMAT_VERSION_V13 -> TOP_ARITY_V13;
       case FORMAT_VERSION_V12 -> TOP_ARITY_V12;
       case FORMAT_VERSION_V11 -> TOP_ARITY_V11;
@@ -291,29 +305,34 @@ public final class LedgerStateCheckpointCodec {
   /** Serialize a checkpoint to a self-describing, deterministically-ordered CBOR byte string. */
   public static byte[] encode(LedgerState.Snapshot s) {
     CborWriter w = new CborWriter();
-    // v13 only when a known key deposit has to travel (X38).
-    // v12 only when a stored pool deposit has to travel. v11 only when a future-pool
-    // re-registration has to travel. Otherwise v10, v9, or v8 as before. An empty new map does not
-    // change those bytes.
-    boolean v13 = s.keyDeposit() != KEY_DEPOSIT_UNKNOWN;
+    // v14 only when a live W42 voting-key stamp has to travel. v13 only when a known key deposit
+    // has to travel (X38), or when v14 needs the field present. v12 only when a stored pool
+    // deposit has to travel. v11 only when a future-pool re-registration has to travel. Otherwise
+    // v10, v9, or v8 as before. An empty new map does not change those bytes.
+    boolean v14 = !s.w42BlsStamps().isEmpty();
+    boolean v13 = v14 || s.keyDeposit() != KEY_DEPOSIT_UNKNOWN;
     boolean v12 = v13 || !s.poolDeposits().isEmpty();
     boolean v11 = v12 || !s.futureStakePools().isEmpty();
     boolean v10 = v11 || !s.poolRegistrationEpochs().isEmpty() || !s.drepDelegators().isEmpty();
     boolean v9 = v10 || !s.drepDeposits().isEmpty();
     int version =
-        v13
-            ? FORMAT_VERSION_V13
-            : v12
-                ? FORMAT_VERSION_V12
-                : v11
-                    ? FORMAT_VERSION_V11
-                    : v10 ? FORMAT_VERSION : v9 ? FORMAT_VERSION_V9 : FORMAT_VERSION_V8;
+        v14
+            ? FORMAT_VERSION_V14
+            : v13
+                ? FORMAT_VERSION_V13
+                : v12
+                    ? FORMAT_VERSION_V12
+                    : v11
+                        ? FORMAT_VERSION_V11
+                        : v10 ? FORMAT_VERSION : v9 ? FORMAT_VERSION_V9 : FORMAT_VERSION_V8;
     int arity =
-        v13
-            ? TOP_ARITY_V13
-            : v12
-                ? TOP_ARITY_V12
-                : v11 ? TOP_ARITY_V11 : v10 ? TOP_ARITY_V10 : v9 ? TOP_ARITY_V9 : TOP_ARITY_V8;
+        v14
+            ? TOP_ARITY_V14
+            : v13
+                ? TOP_ARITY_V13
+                : v12
+                    ? TOP_ARITY_V12
+                    : v11 ? TOP_ARITY_V11 : v10 ? TOP_ARITY_V10 : v9 ? TOP_ARITY_V9 : TOP_ARITY_V8;
     w.writeArrayHeader(arity).writeText(MAGIC).writeUInt(version);
     writeSnapshots(w, s.snapshots());
     writeCredLongMap(w, s.rewardBalances());
@@ -357,7 +376,23 @@ public final class LedgerStateCheckpointCodec {
     if (v13) {
       w.writeInt(s.keyDeposit()); // signed, like poolDeposit
     }
+    if (v14) {
+      writeW42BlsStamps(w, s.w42BlsStamps());
+    }
     return w.toByteArray();
+  }
+
+  /** Sorted by pool-id hex: {@code {poolId => [raw leios_key, bksRegisteredIn]}}. */
+  private static void writeW42BlsStamps(CborWriter w, Map<String, LedgerState.W42BlsStamp> m) {
+    List<String> keys = sortedKeys(m);
+    w.writeMapHeader(keys.size());
+    for (String key : keys) {
+      LedgerState.W42BlsStamp stamp = m.get(key);
+      w.writeText(key)
+          .writeArrayHeader(2)
+          .writeBytes(stamp.rawKey())
+          .writeUInt(stamp.registeredIn());
+    }
   }
 
   /** Sorted by pool-id hex: {@code {poolId => [vrf, pool parameters]}}. */
@@ -627,7 +662,8 @@ public final class LedgerStateCheckpointCodec {
   public static LedgerState.Snapshot decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
     long topArity = r.readArrayHeader();
-    if (topArity != TOP_ARITY_V13
+    if (topArity != TOP_ARITY_V14
+        && topArity != TOP_ARITY_V13
         && topArity != TOP_ARITY_V12
         && topArity != TOP_ARITY_V11
         && topArity != TOP_ARITY_V10
@@ -637,8 +673,10 @@ public final class LedgerStateCheckpointCodec {
         && topArity != TOP_ARITY_LEGACY) {
       throw new IllegalStateException(
           "ledger checkpoint expected "
-              + TOP_ARITY_V13
+              + TOP_ARITY_V14
               + " (or the older "
+              + TOP_ARITY_V13
+              + " / "
               + TOP_ARITY_V12
               + " / "
               + TOP_ARITY_V11
@@ -660,7 +698,8 @@ public final class LedgerStateCheckpointCodec {
       throw new IllegalStateException("unsupported ledger checkpoint magic: " + magic);
     }
     int version = Math.toIntExact(r.readUInt());
-    if (version != FORMAT_VERSION_V13
+    if (version != FORMAT_VERSION_V14
+        && version != FORMAT_VERSION_V13
         && version != FORMAT_VERSION_V12
         && version != FORMAT_VERSION_V11
         && version != FORMAT_VERSION
@@ -721,6 +760,8 @@ public final class LedgerStateCheckpointCodec {
     Map<String, Long> poolDeposits = version >= FORMAT_VERSION_V12 ? readStrLongMap(r) : Map.of();
     // v13 (X38): unknown before v13, which is the pre-bump behaviour.
     long keyDeposit = version >= FORMAT_VERSION_V13 ? r.readInt() : KEY_DEPOSIT_UNKNOWN;
+    Map<String, LedgerState.W42BlsStamp> w42BlsStamps =
+        version >= FORMAT_VERSION_V14 ? readW42BlsStamps(r) : Map.of();
     requireConsumed(r);
     return new LedgerState.Snapshot(
         snapshots,
@@ -749,7 +790,24 @@ public final class LedgerStateCheckpointCodec {
         drepDelegators,
         futureStakePools,
         poolDeposits,
-        keyDeposit);
+        keyDeposit,
+        w42BlsStamps);
+  }
+
+  private static Map<String, LedgerState.W42BlsStamp> readW42BlsStamps(CborReader r) {
+    long n = requireMap(r, "w42 bls stamps");
+    Map<String, LedgerState.W42BlsStamp> out = new HashMap<>();
+    for (long i = 0; i < n; i++) {
+      String poolId = r.readTextString();
+      long arity = r.readArrayHeader();
+      if (arity != 2) {
+        throw new IllegalStateException("w42 bls stamp is 2 fields, not " + arity);
+      }
+      byte[] rawKey = readBytes(r);
+      long registeredIn = r.readUInt();
+      out.put(poolId, new LedgerState.W42BlsStamp(rawKey, registeredIn));
+    }
+    return out;
   }
 
   private static Map<String, FutureStakePool> readFutureStakePools(CborReader r) {

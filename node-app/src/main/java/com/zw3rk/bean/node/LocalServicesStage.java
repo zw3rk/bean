@@ -17,6 +17,8 @@
 package com.zw3rk.bean.node;
 
 import static com.zw3rk.bean.node.BootServices.n2cEpochSchedule;
+import static com.zw3rk.bean.node.BootServices.n2cSafeFromTip;
+import static com.zw3rk.bean.node.BootServices.n2cShelleySlotLengthMs;
 import static com.zw3rk.bean.node.BootServices.n2cSystemStartMillis;
 import static com.zw3rk.bean.node.BootServices.startMemoryReportLoop;
 import static com.zw3rk.bean.node.BootServices.startOverlayCheckpointLoop;
@@ -106,7 +108,9 @@ final class LocalServicesStage {
             target.magic(),
             chainDb,
             n2cSystemStartMs,
-            n2cEpochSchedule);
+            n2cEpochSchedule,
+            n2cSafeFromTip(target, shelleyGenesis),
+            n2cShelleySlotLengthMs(target, shelleyGenesis));
     SnapshotNodeQueryState snapshotQueryState = n2c.snapshotQueryState();
     ChainNodeQueryState chainQueryState = n2c.chainQueryState();
     LocalStateQueryDispatcher queries = n2c.queries();

@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
@@ -203,18 +204,49 @@ public final class BlockPacker {
             && Long.compareUnsigned(steps, limits.maxBlockExUnitsSteps()) > 0);
   }
 
-  /** The units a transaction's redeemers declare, summed as 64-bit unsigned words. */
+  /**
+   * The units a transaction's redeemers declare, summed as 64-bit unsigned words. The top witness
+   * set is read as before. At W42 the armed projection adds each sub-transaction's redeemers
+   * ({@code getTotalExUnits}). A projection that cannot read the body drops the transaction
+   * ({@code beyondWord}), so a bad hierarchy cannot wedge the forge.
+   */
   private static ExUnits declaredExUnits(RawTx tx) {
-    WitnessSet witnessSet;
+    ExUnits top;
     try {
-      witnessSet = ConwayTx.decodeWitnessSet(tx.witnessSet());
+      WitnessSet witnessSet = ConwayTx.decodeWitnessSet(tx.witnessSet());
+      long mem = 0;
+      long steps = 0;
+      boolean beyondWord = false;
+      for (WitnessSet.Redeemer redeemer : witnessSet.redeemers()) {
+        long nextMem = mem + redeemer.exUnitsMem();
+        long nextSteps = steps + redeemer.exUnitsSteps();
+        beyondWord |=
+            Long.compareUnsigned(nextMem, mem) < 0 || Long.compareUnsigned(nextSteps, steps) < 0;
+        mem = nextMem;
+        steps = nextSteps;
+      }
+      top = new ExUnits(mem, steps, beyondWord);
     } catch (IllegalStateException dijkstraWitnessSet) {
-      return decodeDijkstraExUnits(tx.witnessSet());
+      top = decodeDijkstraExUnits(tx.witnessSet());
     }
-    long mem = 0;
-    long steps = 0;
-    boolean beyondWord = false;
-    for (WitnessSet.Redeemer redeemer : witnessSet.redeemers()) {
+    List<WitnessSet.Redeemer> subs;
+    try {
+      subs = TxLevelProjection.active().subTransactionRedeemers(tx.body());
+    } catch (RuntimeException seam) {
+      return new ExUnits(0L, 0L, true);
+    }
+    return addRedeemers(top, subs);
+  }
+
+  /** {@code top} plus {@code extra}, unsigned. An empty extra list leaves {@code top} unchanged. */
+  private static ExUnits addRedeemers(ExUnits top, List<WitnessSet.Redeemer> extra) {
+    if (extra == null || extra.isEmpty()) {
+      return top;
+    }
+    long mem = top.mem;
+    long steps = top.steps;
+    boolean beyondWord = top.beyondWord;
+    for (WitnessSet.Redeemer redeemer : extra) {
       long nextMem = mem + redeemer.exUnitsMem();
       long nextSteps = steps + redeemer.exUnitsSteps();
       beyondWord |=

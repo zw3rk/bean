@@ -155,6 +155,35 @@ final class BootServices {
   }
 
   /**
+   * The N2C era-history {@code safeFromTip} for a magic the named tables do not cover: {@code
+   * ceiling(3k/f)} from the loaded genesis. {@code null} for the named public networks, where
+   * {@link com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher} keeps its historical
+   * preview constant.
+   */
+  static Long n2cSafeFromTip(NetworkTarget target, Optional<ShelleyGenesis> shelleyGenesis) {
+    return switch ((int) target.magic()) {
+      case 1, 2, 764_824_073 -> null;
+      default ->
+          shelleyGenesis
+              .map(g -> FullNodeMain.eraParamsFromGenesis(g).safeFromTip())
+              .orElse(null);
+    };
+  }
+
+  /**
+   * The N2C Shelley slot length in milliseconds for a magic the named tables do not cover, from the
+   * genesis {@code slotLength}. {@code null} keeps the dispatcher's {@code 1_000} ms constant.
+   */
+  static Long n2cShelleySlotLengthMs(
+      NetworkTarget target, Optional<ShelleyGenesis> shelleyGenesis) {
+    return switch ((int) target.magic()) {
+      case 1, 2, 764_824_073 -> null;
+      default ->
+          shelleyGenesis.map(g -> Math.multiplyExact(g.slotLengthSeconds(), 1_000L)).orElse(null);
+    };
+  }
+
+  /**
    * Boot stage: the always-on 30s memory self-report, which also re-prints the σ-fold census
    * alarm once a tracker is published. Extracted verbatim from {@link FullNodeMain#run}.
    */

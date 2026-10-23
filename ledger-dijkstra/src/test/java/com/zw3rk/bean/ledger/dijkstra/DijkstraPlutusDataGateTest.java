@@ -73,7 +73,7 @@ final class DijkstraPlutusDataGateTest {
   }
 
   private static void decode(String txHex) {
-    DijkstraTx.decodeTransaction(bytes(txHex), LeiosPrototype.W35);
+    DijkstraTx.decodeTransaction(bytes(txHex), LeiosPrototype.NONE);
   }
 
   @Test

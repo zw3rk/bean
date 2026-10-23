@@ -75,7 +75,7 @@ final class Regression_lf4_w41_pool_bls_key_possession {
   /** (−) W41, a followed block: a registration whose proof does not verify is refused. */
   @Test
   void w41RefusesAFollowedRegistrationWithABadProof() {
-    LedgerValidator validator = validator(LeiosPrototype.W41);
+    LedgerValidator validator = validator(LeiosPrototype.W42);
     ValidationException refused =
         assertThrows(
             ValidationException.class,
@@ -88,7 +88,7 @@ final class Regression_lf4_w41_pool_bls_key_possession {
   /** (−) W41, admission: the same registration is refused before it reaches the mempool. */
   @Test
   void w41RefusesTheRegistrationAtAdmission() {
-    LedgerValidator validator = validator(LeiosPrototype.W41);
+    LedgerValidator validator = validator(LeiosPrototype.W42);
     ValidationException refused =
         assertThrows(
             ValidationException.class,
@@ -103,18 +103,18 @@ final class Regression_lf4_w41_pool_bls_key_possession {
   @Test
   void w41AcceptsAVerifyingProofAndAKeylessRegistration() {
     for (byte[] body : List.of(withKey(GOOD_POP), withoutKey())) {
-      LedgerValidator followed = validator(LeiosPrototype.W41);
+      LedgerValidator followed = validator(LeiosPrototype.W42);
       assertDoesNotThrow(() -> followed.applyBlockTransaction(blockTx(body, true), SLOT));
       assertFalse(followed.contains(SPENT), "the registration is applied");
       assertDoesNotThrow(
-          () -> validator(LeiosPrototype.W41).requirePoolBlsKeyPossession(tx(true), body));
+          () -> validator(LeiosPrototype.W42).requirePoolBlsKeyPossession(tx(true), body));
     }
   }
 
   /** (+) W36 and W35 are unchanged: their POOL rule stores the key unverified. */
   @Test
   void beforeW41ABadProofIsNotJudged() {
-    for (LeiosPrototype generation : List.of(LeiosPrototype.W35, LeiosPrototype.W36)) {
+    for (LeiosPrototype generation : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
       LedgerValidator followed = validator(generation);
       assertDoesNotThrow(
           () -> followed.applyBlockTransaction(blockTx(withKey(BAD_POP), true), SLOT),
@@ -127,7 +127,7 @@ final class Regression_lf4_w41_pool_bls_key_possession {
   /** (+) A chain-invalid transaction runs no CERTS rule, so its registration is not judged. */
   @Test
   void aChainInvalidRegistrationIsNotJudged() {
-    LedgerValidator validator = validator(LeiosPrototype.W41);
+    LedgerValidator validator = validator(LeiosPrototype.W42);
     assertDoesNotThrow(
         () -> validator.applyBlockTransaction(blockTx(withKey(BAD_POP), false), SLOT));
     assertTrue(validator.contains(SPENT), "a chain-invalid transaction spends its collateral only");

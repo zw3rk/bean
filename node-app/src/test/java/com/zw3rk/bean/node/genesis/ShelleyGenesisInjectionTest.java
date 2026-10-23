@@ -77,7 +77,7 @@ final class ShelleyGenesisInjectionTest {
         + POOL
         + "\": {\"vrf\": \""
         + VRF
-        + "\", \"leiosKey\": null, \"metadata\": null, \"owners\": [], \"relays\": []}}}}}";
+        + "\", \"blsKey\": null, \"metadata\": null, \"owners\": [], \"relays\": []}}}}}";
   }
 
   private static void assertFullyRead(ShelleyGenesisInjection g, long coin) {
@@ -95,8 +95,9 @@ final class ShelleyGenesisInjectionTest {
     assertFullyRead(ShelleyGenesisInjection.parse(legacy(900_000_000L)), 900_000_000L);
   }
 
-  // (+) THE regressed shape: emptied top level, real data under extraConfig.<block>.data. Note the
-  // "leiosKey": null upstream now emits on genesis pool params — an optional, ignored field.
+  // (+) THE regressed shape: emptied top level, real data under extraConfig.<block>.data. The pool
+  // carries "blsKey": null. cardano-ledger 9df9f98c StakePoolParams ToJSON writes that field
+  // (StakePool.hs:594) and FromJSON reads it as SNothing (StakePool.hs:612).
   @Test
   void readsTheExtraConfigInjectionLayout() {
     assertFullyRead(ShelleyGenesisInjection.parse(injected(900_000_000L)), 900_000_000L);

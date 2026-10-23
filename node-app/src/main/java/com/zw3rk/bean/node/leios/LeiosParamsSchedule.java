@@ -175,12 +175,12 @@ public final class LeiosParamsSchedule {
    * <p>The update is read by {@link PParamUpdateGrammar}, the one typed reader the transaction gate
    * and σ's reader of the same enacted updates ({@code EnactedParamUpdate}) use, so the three agree
    * on what an update is. The era of the proposal is not kept with the bytes, so it reads at {@link
-   * PParamUpdateGrammar.Rules#STORED}: the key set of the pin and the ratio terms of either
-   * revision, nothing a verdict accepted is refused. The threshold is a {@code BoundedRatio}
-   * ({@code libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:295, :544-545} at {@code
-   * a8202cd7f3}): tag 30 over a list in either length form of exactly two terms, any integer below
-   * decoder version 12 and a {@code Word64} from it, and the value is {@code n % d}, reduced, with
-   * the sign on the numerator ({@code BaseTypes.hs:396-403, :419-428}; {@code
+   * PParamUpdateGrammar#storedRules()}: {@link PParamUpdateGrammar.Rules#STORED} until a successful
+   * W42 arm, and {@link PParamUpdateGrammar.Rules#STORED_W41} after it. The threshold is a {@code
+   * BoundedRatio} ({@code libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:295, :544-545}
+   * at {@code a8202cd7f3}): tag 30 over a list in either length form of exactly two terms, any
+   * integer below decoder version 12 and a {@code Word64} from it, and the value is {@code n % d},
+   * reduced, with the sign on the numerator ({@code BaseTypes.hs:396-403, :419-428}; {@code
    * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Plain.hs:159-168}; {@code
    * Decoding/DecCBOR.hs:263-272}). The execution units are a record of two fields in a definite
    * list or an indefinite one closed by its break ({@code
@@ -194,7 +194,7 @@ public final class LeiosParamsSchedule {
     Overlay fields = new Overlay(p);
     PParamUpdateGrammar.read(
         new CborReader(MemorySegment.ofArray(protocolParamUpdate)),
-        PParamUpdateGrammar.Rules.STORED,
+        PParamUpdateGrammar.storedRules(),
         fields);
     return fields.params();
   }

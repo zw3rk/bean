@@ -73,7 +73,7 @@ final class Phase2PlcVersion120Test {
       for (PlutusLanguage language : PlutusLanguage.values()) {
         byte[] flat = flat(language, UplcAst.Version.V1_2_0);
         String where = generation + " " + language + " at ledger PV 12";
-        if (generation.atLeast(LeiosPrototype.W41)) {
+        if (generation.atLeast(LeiosPrototype.W42)) {
           assertEquals(
               UplcAst.Version.V1_2_0,
               UplcFlatDecoder.decode(flat, language, pv, rules).version(),

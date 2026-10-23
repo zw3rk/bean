@@ -39,6 +39,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.storage.LedgerHandle;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -83,7 +84,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * preimage and tallied. At τ=3/4 of committee weight the tally assembles the real {@code
  * [signers_bitfield, 48B aggregate]} {@code LeiosCert}, which {@link #certifyFor} hands the forge
  * under the one-shot rule (parent announced ∧ gap > {@link LeiosParams#minCertificationGap()} ∧
- * closure held ∧ cert assembled).
+ * closure held ∧ cert assembled). When {@link LeiosPrototype#active()} is at least {@link
+ * LeiosPrototype#W42} the gap test is {@code >=} and the certifying slot must fall in the
+ * announcing parent's epoch. That follows the armed generation, not the demo wire.
  *
  * <p><b>Concurrency.</b> The follow/adoption virtual threads call {@link #sink()} callbacks, {@link
  * #onRbAnnouncement} and {@link #onDemoVotes}; the vote pulse calls {@link #onVoteTick}; the forge
@@ -106,8 +109,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * plain RB. That is the fail-closed direction, it costs at most one certification opportunity, and
  * in practice it cannot even arise: the vote window is {@code [announce+3, announce+7]} while
  * certification needs {@code gap > }{@link LeiosParams#minCertificationGap()} ({@code 10} under
- * prototype-2026w35, governed from prototype-2026w36), so three slots separate the last cast from
- * the first slot that could carry its certificate.
+ * prototype-2026w35, governed from prototype-2026w36; {@code >=} when W42 is armed), so the vote
+ * window still closes before the first slot that could carry its certificate.
  *
  * <p>The <b>committee-generation lifecycle</b> is what the rest of it turns on, and it has exactly
  * one rule: every mutable field of an {@link RbContext} — its tally, its ready certificate and its
@@ -334,6 +337,13 @@ public final class LeiosProducerService {
    */
   private volatile java.util.function.LongFunction<LeiosParams> paramsForEpoch;
 
+  /**
+   * The mempool whose enacted protocol major tags a vote-time closure check. Retained so the vote
+   * path can read {@link Mempool#enactedProtocolMajor()} rather than the Dijkstra-pinned effective
+   * major.
+   */
+  private final Mempool mempool;
+
   /** Per-pool EB forge driver (one shared mempool ⇒ one notifier is enough). */
   private final LeiosProducerNotifier notifier;
 
@@ -354,10 +364,10 @@ public final class LeiosProducerService {
   /**
    * The LeiosNotify generation the demo wire speaks ({@link #setDemoWireGeneration}). Under {@link
    * WireGeneration#W41} this producer publishes its own announcing headers into {@link #demoStore}
-   * ({@link #announceForgedBlock}), which a W41 subscriber must see before any offer, and forges
-   * each EB within the reference capacity of {@code maxEndorserBlockReferencesSize} ({@link
-   * #announceOverflow}). W36 by default: the store then gets no announcement and the forge reads no
-   * reference bound, as before.
+   * ({@link #announceForgedBlock}), which a W41 subscriber must see before any offer. The EB
+   * reference cap follows {@link #forgeGeneration()}: the demo wire, or {@link WireGeneration#W42}
+   * when that generation is armed and the demo wire is behind it. W36 by default, and unarmed: the
+   * store then gets no announcement and the forge reads no reference bound, as before.
    */
   private volatile WireGeneration demoWire = WireGeneration.W36;
 
@@ -1093,15 +1103,34 @@ public final class LeiosProducerService {
         new java.util.concurrent.atomic.AtomicBoolean();
 
     // Vote-time closure check state (also window-observational, not generation-scoped — same
-    // reasoning as the block above). closureCheckStarted CAS-guards closureCheckOnce so the check
-    // runs at most once per RB even though both the vote pulse and the forge thread can reach it;
-    // closureCheckOutcome is published only once, by whichever thread wins that CAS.
-    // closureInvalidObserved is the ENFORCE-path signal the sweep classifies "closure-invalid"
-    // from; MONITOR never sets it.
+    // reasoning as the block above). closureCheckStarted is true only while a check is in flight,
+    // so the vote pulse and the forge thread never run two checks at once and a caller never
+    // blocks. Below W42 the published outcome is kept for the rest of the RB. Under W42 it is
+    // reused only while the enacted protocol major has the same parity as closureCheckMajor, which
+    // is the major captured when that check started. The major and the outcome are published
+    // together under this object's monitor. closureInvalidObserved is the ENFORCE-path signal the
+    // sweep classifies "closure-invalid" from; MONITOR never sets it, and a later ENFORCE re-check
+    // that is VALID clears it.
     final java.util.concurrent.atomic.AtomicBoolean closureCheckStarted =
         new java.util.concurrent.atomic.AtomicBoolean();
     volatile LeiosVoteClosureCheck.Outcome closureCheckOutcome;
+    volatile int closureCheckMajor;
     volatile boolean closureInvalidObserved;
+
+    /**
+     * Selected-fork ledger from the first in-window tick while the tip was this announcing RB. The
+     * handle is immutable, so the post-deadline check revalidates that UTxO. Null until that tick,
+     * when the check supplies no snapshot, and again once this context is pruned.
+     *
+     * <p>Holding it does not pin store state. {@link LedgerHandle} keeps an immutable overlay chain
+     * and one shared {@code SettledStore} reference ({@code head} / {@code settled}; {@code
+     * settled()} returns that same backing). It has no {@code close} and no refcount. LSM reads are
+     * lock-free and the only lock is the store's single-writer directory lock, so a handle does not
+     * keep a run file open; compaction still drops superseded runs. The overlay diffs stay
+     * reachable only while this field does. {@code byRbHash} is the only long-lived owner; {@link
+     * #sweepMissedWindows} nulls the field when it prunes the context.
+     */
+    volatile LedgerHandle voteLedger;
 
     // P1 cast decomposition. A cast that lands late can be late for three unrelated reasons, and
     // the single "now" on the cast line cannot tell them apart: we may have LEARNED of the RB late,
@@ -1397,6 +1426,7 @@ public final class LeiosProducerService {
     this.params = params;
     this.paramsForEpoch = epoch -> params;
     this.store = store;
+    this.mempool = java.util.Objects.requireNonNull(mempool, "mempool");
     this.notifier = new LeiosProducerNotifier(mempool, store, params.sizeEbTx());
   }
 
@@ -1534,7 +1564,7 @@ public final class LeiosProducerService {
         operatorSecretsByPoolIdHex,
         localPoolIds,
         W35_COVERAGE_PARAMS,
-        LeiosPrototype.W35);
+        LeiosPrototype.NONE);
   }
 
   /**
@@ -2076,6 +2106,34 @@ public final class LeiosProducerService {
   }
 
   /**
+   * The generation {@link #setDemoWireGeneration} last installed. {@link WireGeneration#W36} until
+   * then.
+   */
+  public WireGeneration demoWireGeneration() {
+    return demoWire;
+  }
+
+  /**
+   * The generation {@link #prepareOverflow} forges under. The demo responders keep {@link
+   * #demoWire}. A CIP-wire producer does not speak the demo tags, but with {@link
+   * LeiosPrototype#W42} armed it still forges inside {@code maxEndorserBlockReferencesSize}: w42
+   * refuses a larger EB ({@code LeiosEbTooBig}, ouroboros-consensus {@code 840e789b}, {@code
+   * PolyPraos.hs:700-711}).
+   */
+  private WireGeneration forgeGeneration() {
+    WireGeneration armed =
+        LeiosPrototype.active().atLeast(LeiosPrototype.W42)
+            ? WireGeneration.W42
+            : WireGeneration.W36;
+    return demoWire.atLeast(armed) ? demoWire : armed;
+  }
+
+  /** W42 certification ({@code gap >= min}, no cross-epoch cert) follows the armed generation. */
+  private boolean w42CertRules() {
+    return LeiosPrototype.active().atLeast(LeiosPrototype.W42);
+  }
+
+  /**
    * rc-2026w41: publish the announcing header of a block this node just forged into the demo store,
    * so every W41 subscriber is sent the announcement, then the offers of this EB, which {@link
    * #prepareOverflow} deposited before the header existed. Upstream's forge does the same in that
@@ -2094,7 +2152,7 @@ public final class LeiosProducerService {
    */
   public boolean announceForgedBlock(byte[] rawBlock) {
     LeiosRelayStore ds = this.demoStore;
-    if (ds == null || demoWire != WireGeneration.W41) {
+    if (ds == null || !demoWire.atLeast(WireGeneration.W41)) {
       return false;
     }
     try {
@@ -2859,7 +2917,10 @@ public final class LeiosProducerService {
               long deadline = paramsAt(ctx.announceSlot).voteDeadlineSlot(ctx.announceSlot);
               // MONITOR ONLY, and only once the window has already closed on a vote WE cast: this
               // measures what ENFORCE would have refused, strictly after the vote has left, so it
-              // can never delay or suppress it. ENFORCE runs earlier, inside tryVoteRespin.
+              // can never delay or suppress it. ENFORCE runs earlier, inside tryVoteRespin. A
+              // captured ctx.voteLedger is the announcer snapshot. No snapshot means the EB was
+              // seen only after the tip moved: closureCheckOnce records NOT JUDGED and does not
+              // fall back to the moved tip.
               LeiosVoteClosureCheck check = voteClosureCheck;
               if (check != null
                   && check.mode() == LeiosVoteClosureCheck.Mode.MONITOR
@@ -2925,7 +2986,20 @@ public final class LeiosProducerService {
                     ctx.rbHash, tallyAtDeadline.fraction(), tallyAtDeadline.signers());
               }
             });
-    byRbHash.entrySet().removeIf(e -> now > e.getValue().announceSlot + CONTEXT_RETENTION_SLOTS);
+    // voteLedger's only long-lived owner is this map. Null the field as the context leaves,
+    // so the immutable overlay chain becomes unreachable with the prune rather than waiting
+    // on whatever still holds the RbContext. The handle pins no LSM run (see the field).
+    byRbHash
+        .entrySet()
+        .removeIf(
+            e -> {
+              RbContext ctx = e.getValue();
+              boolean drop = now > ctx.announceSlot + CONTEXT_RETENTION_SLOTS;
+              if (drop) {
+                ctx.voteLedger = null;
+              }
+              return drop;
+            });
   }
 
   /**
@@ -3085,7 +3159,7 @@ public final class LeiosProducerService {
             overflow,
             inForce.reservationExpirySlot(slot),
             inForce.sizeEbTx(),
-            demoWire,
+            forgeGeneration(),
             inForce.sizeEb());
     if (forged.isEmpty()) {
       return Optional.empty(); // relaxed mempool / every candidate over budget — no announcement
@@ -3130,7 +3204,17 @@ public final class LeiosProducerService {
    * closure is held, (d) the τ-weight cert is assembled <b>under the committee generation in
    * force</b>, and (e) that committee was derived <b>for the epoch {@code parentSlot} (the
    * announcing parent) falls in</b>, the committee a peer verifying the certificate uses; else
-   * empty (⇒ a nil cert slot, a plain RB).
+   * empty (⇒ a nil cert slot, a plain RB). When {@link LeiosPrototype#active()} is at least {@link
+   * LeiosPrototype#W42} the gap test in (b) is {@code >=}, and the certifying slot must fall in the
+   * announcing parent's epoch; a crossing is skipped as {@code cross-epoch}. The demo wire does not
+   * select this. A CIP-wire producer with W42 armed still refuses the cross-epoch certificate.
+   *
+   * <p>Those two W42 forge rules are upstream's (ouroboros-consensus {@code 840e789b}): {@code
+   * decideLeiosCertify} skips while {@code currentSlot - ebSlot < minGap} ({@code
+   * NodeKernel/Forge.hs:344}), and ticking into a new epoch clears the announcement ({@code
+   * PolyPraos.hs:584-585}), so the first ranking block of an epoch carries no certificate. W36 and
+   * W41 keep the strict gap and may certify across that boundary. The header validator is not
+   * changed here.
    *
    * <p><b>(e) is THE INVARIANT</b> (see {@link CommitteeState}), and it is what the generation
    * cannot express. {@code LeiosCommitteeRefresher} is driven by a 15-second poll of the tracker's
@@ -3199,7 +3283,11 @@ public final class LeiosProducerService {
       // certifies an EB the network calls too fresh: the block carries a certificate its peers
       // reject and the leader slot is lost. So read it off the params this service was built with.
       long minCertificationGap = paramsAt(slot).minCertificationGap();
-      boolean gapOk = gap > minCertificationGap;
+      // Armed W42 matches decideLeiosCertify (gap >= min) and refuses a certificate whose slot
+      // has crossed into the next epoch. W36 and an unarmed node keep the one-slot-later gate.
+      boolean w42Cert = w42CertRules();
+      boolean gapOk = w42Cert ? gap >= minCertificationGap : gap > minCertificationGap;
+      boolean sameEpoch = slotToEpoch.applyAsLong(slot) == slotToEpoch.applyAsLong(parentSlot);
       closure = announcer && closureHeld(ctx);
       // ONE guarded read of the context, inside the monitor, returning a clone of the one reference
       // it took. The previous shape read the volatile field twice — `!= null`, then `.clone()` —
@@ -3220,7 +3308,13 @@ public final class LeiosProducerService {
         reason = "parent-not-announcer"; // the tip carries no EB announcement — nothing to certify
         result = Optional.empty();
       } else if (!gapOk) {
-        reason = "gap<=" + minCertificationGap; // announcement too fresh
+        reason = (w42Cert ? "gap<" : "gap<=") + minCertificationGap; // announcement too fresh
+        result = Optional.empty();
+      } else if (w42Cert && !sameEpoch) {
+        // The ticked chain-dep state no longer holds the announcement, so upstream never reaches
+        // a certificate here. Named on its own so a mature announcement is not reported as a
+        // missing closure.
+        reason = "cross-epoch";
         result = Optional.empty();
       } else if (!closure) {
         reason = "no-closure"; // EB not (fully) downloaded — upstream refuses to certify blind
@@ -3279,6 +3373,35 @@ public final class LeiosProducerService {
   }
 
   /**
+   * First non-null announcer ledger wins. Called only after the tip gate and the vote window have
+   * both passed, so the supplier's handle is this announcing RB. A snapshot failure must not
+   * suppress the vote.
+   */
+  private void captureAnnouncerLedger(RbContext ctx) {
+    if (ctx.voteLedger != null) {
+      return;
+    }
+    LeiosVoteClosureCheck check = voteClosureCheck;
+    if (check == null) {
+      return;
+    }
+    LedgerHandle captured;
+    try {
+      captured = check.announcerLedger();
+    } catch (RuntimeException ignored) {
+      return;
+    }
+    if (captured == null) {
+      return;
+    }
+    synchronized (ctx) {
+      if (ctx.voteLedger == null) {
+        ctx.voteLedger = captured;
+      }
+    }
+  }
+
+  /**
    * Cast this bean's committee votes judged against the producer wall-clock slot {@code now} — the
    * respin rule: only when bean's <b>currently selected tip IS an announcing RB</b>, inside the
    * {@code [announce+3, announce+7]} window, with the announced EB's closure held; at most once per
@@ -3306,6 +3429,7 @@ public final class LeiosProducerService {
     if (!paramsAt(ctx.announceSlot).withinVoteWindow(ctx.announceSlot, now)) {
       return; // before the 3-slot wait, or past the +7 deadline (TooLate)
     }
+    captureAnnouncerLedger(ctx);
     ctx.sawTipMatchInWindow = true; // WP5: the tip gate passed at least once in-window
     if (!closureHeld(ctx)) {
       return; // the announced EB's txs are not all here yet (AcquiredEbTxs pending)
@@ -3346,6 +3470,9 @@ public final class LeiosProducerService {
         ctx.closureInvalidObserved = true;
         return;
       }
+      // A later re-check (a new protocol-major parity under W42) can be VALID. Leaving the flag
+      // set would make the sweep say closure-invalid after that revalidation.
+      ctx.closureInvalidObserved = false;
     }
     LeiosIngestProbe.closureGate(ctx.rbHash);
     // Classification only — an unlocked read is enough to say "bean holds no seat anywhere", and
@@ -3598,8 +3725,12 @@ public final class LeiosProducerService {
   }
 
   /**
-   * Run the wired {@link #voteClosureCheck} for {@code ctx}, at most once per RB even though both
-   * the vote pulse and the forge thread ({@code onForgeTick -> onVoteTick}) can reach here.
+   * Run the wired {@link #voteClosureCheck} for {@code ctx}. Below W42 the outcome is published
+   * once per RB. Under W42 it is reused only while {@link Mempool#enactedProtocolMajor()}'s parity
+   * matches the major captured when the check started; a different parity runs the check again.
+   * Bean has no per-transaction validation cache, so the re-check is this whole closure check
+   * (upstream re-applies each cached transaction whose {@code pvMajor} parity differs). A W42
+   * parity re-check uses {@code ctx.voteLedger} again, not the tip at the later major.
    *
    * <p>Returns the outcome; {@code null} means either nothing is wired (the caller should not have
    * called this) or another thread's check is currently in flight — the caller decides again next
@@ -3608,10 +3739,9 @@ public final class LeiosProducerService {
    * class owns.
    */
   private LeiosVoteClosureCheck.Outcome closureCheckOnce(RbContext ctx) {
-    LeiosVoteClosureCheck.Outcome existing = ctx.closureCheckOutcome;
+    LeiosVoteClosureCheck.Outcome existing = currentPublishedCheck(ctx);
     if (existing != null) {
-      return existing; // already computed and published — never re-run, never re-log, never
-      // re-fire the accounting event
+      return existing; // still current — never re-run, never re-log, never re-fire accounting
     }
     LeiosVoteClosureCheck check = this.voteClosureCheck;
     if (check == null) {
@@ -3620,61 +3750,111 @@ public final class LeiosProducerService {
     if (!ctx.closureCheckStarted.compareAndSet(false, true)) {
       return null; // another thread's check is in flight; try again next tick
     }
-    long startNanos = System.nanoTime();
-    List<byte[]> closure = heldClosureBytes(ctx);
-    LeiosVoteClosureCheck.Outcome outcome;
-    if (closure == null) {
-      outcome = LeiosVoteClosureCheck.Outcome.unavailable("closure not held at check time");
-    } else {
-      try {
-        outcome = check.check(ctx.announceSlot, ctx.ebHash, closure);
-      } catch (RuntimeException e) {
-        outcome = LeiosVoteClosureCheck.Outcome.unavailable("closure check threw: " + e);
+    try {
+      // Capture the major before the check, not after: the published tag is the parity the
+      // outcome was actually validated under.
+      int major = mempool.enactedProtocolMajor();
+      synchronized (ctx) {
+        if (ctx.closureCheckOutcome != null && voteCheckCovers(ctx.closureCheckMajor, major)) {
+          return ctx.closureCheckOutcome;
+        }
       }
+      long startNanos = System.nanoTime();
+      List<byte[]> closure = heldClosureBytes(ctx);
+      LeiosVoteClosureCheck.Outcome outcome;
+      if (closure == null) {
+        outcome = LeiosVoteClosureCheck.Outcome.unavailable("closure not held at check time");
+      } else if (ctx.voteLedger == null && check.mode() == LeiosVoteClosureCheck.Mode.MONITOR) {
+        // No announcer snapshot: the EB was seen only after the tip moved. Do not call the
+        // check. A null handle would fall through to liveBase, which is that moved tip, and
+        // the same false WOULD REFUSE would land in the count-first invalid bucket.
+        outcome =
+            LeiosVoteClosureCheck.Outcome.unavailable("not judged: announcer ledger not captured");
+      } else {
+        try {
+          outcome = check.check(ctx.announceSlot, ctx.ebHash, closure, ctx.voteLedger);
+        } catch (RuntimeException e) {
+          outcome = LeiosVoteClosureCheck.Outcome.unavailable("closure check threw: " + e);
+        }
+      }
+      long micros = (System.nanoTime() - startNanos) / 1_000;
+      voteChecksRun.incrementAndGet();
+      voteCheckMicrosTotal.addAndGet(micros);
+      boolean enforced = check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE;
+      switch (outcome.status()) {
+        case INVALID -> {
+          voteChecksInvalid.incrementAndGet();
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "🗳 vote-time closure check %s eb=%s rb=%s announceSlot=%d micros=%d status=%s%s"
+                      + " reason=%s",
+                  closureCheckVerb(enforced, outcome),
+                  shortHex(ctx.ebHash),
+                  shortHex(ctx.rbHash),
+                  ctx.announceSlot,
+                  micros,
+                  outcome.status(),
+                  statesFragment(outcome),
+                  outcome.reason()));
+        }
+        case UNAVAILABLE -> {
+          voteChecksUnavailable.incrementAndGet();
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "🗳 vote-time closure check %s eb=%s rb=%s announceSlot=%d micros=%d status=%s"
+                      + " reason=%s",
+                  closureCheckVerb(enforced, outcome),
+                  shortHex(ctx.ebHash),
+                  shortHex(ctx.rbHash),
+                  ctx.announceSlot,
+                  micros,
+                  outcome.status(),
+                  outcome.reason()));
+        }
+        case VALID -> {
+          // Nothing to warn about.
+        }
+      }
+      voteAccounting.onClosureCheck(
+          ctx.rbHash, outcome.status(), enforced, outcome.reason(), micros);
+      synchronized (ctx) {
+        ctx.closureCheckMajor = major;
+        ctx.closureCheckOutcome = outcome; // with the major: a reader never pairs them across runs
+      }
+      return outcome;
+    } finally {
+      ctx.closureCheckStarted.set(false);
     }
-    long micros = (System.nanoTime() - startNanos) / 1_000;
-    voteChecksRun.incrementAndGet();
-    voteCheckMicrosTotal.addAndGet(micros);
-    boolean enforced = check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE;
-    switch (outcome.status()) {
-      case INVALID -> {
-        voteChecksInvalid.incrementAndGet();
-        LOG.log(
-            System.Logger.Level.WARNING,
-            String.format(
-                "🗳 vote-time closure check %s eb=%s rb=%s announceSlot=%d micros=%d status=%s%s"
-                    + " reason=%s",
-                enforced ? "REFUSED" : "WOULD REFUSE",
-                shortHex(ctx.ebHash),
-                shortHex(ctx.rbHash),
-                ctx.announceSlot,
-                micros,
-                outcome.status(),
-                statesFragment(outcome),
-                outcome.reason()));
-      }
-      case UNAVAILABLE -> {
-        voteChecksUnavailable.incrementAndGet();
-        LOG.log(
-            System.Logger.Level.WARNING,
-            String.format(
-                "🗳 vote-time closure check %s eb=%s rb=%s announceSlot=%d micros=%d status=%s"
-                    + " reason=%s",
-                enforced ? "REFUSED" : "WOULD REFUSE",
-                shortHex(ctx.ebHash),
-                shortHex(ctx.rbHash),
-                ctx.announceSlot,
-                micros,
-                outcome.status(),
-                outcome.reason()));
-      }
-      case VALID -> {
-        // Nothing to warn about.
-      }
+  }
+
+  /**
+   * The published closure check when it may still be reused, or {@code null} when there is none or
+   * (under W42) its protocol-major parity no longer matches.
+   */
+  private LeiosVoteClosureCheck.Outcome currentPublishedCheck(RbContext ctx) {
+    LeiosVoteClosureCheck.Outcome existing;
+    int checkedMajor;
+    synchronized (ctx) {
+      existing = ctx.closureCheckOutcome;
+      checkedMajor = ctx.closureCheckMajor;
     }
-    voteAccounting.onClosureCheck(ctx.rbHash, outcome.status(), enforced, outcome.reason(), micros);
-    ctx.closureCheckOutcome = outcome; // published last: a racing reader sees a fully-formed one
-    return outcome;
+    if (existing == null || !voteCheckCovers(checkedMajor, mempool.enactedProtocolMajor())) {
+      return null;
+    }
+    return existing;
+  }
+
+  /**
+   * Below W42 a published check covers every later major. Under W42 it covers only the same parity
+   * of the enacted protocol major.
+   */
+  private boolean voteCheckCovers(int checkedMajor, int enactedMajor) {
+    if (!w42CertRules()) {
+      return true;
+    }
+    return Math.floorMod(checkedMajor, 2) == Math.floorMod(enactedMajor, 2);
   }
 
   /**
@@ -3687,6 +3867,22 @@ public final class LeiosProducerService {
   static String statesFragment(LeiosVoteClosureCheck.Outcome outcome) {
     String detail = outcome.detail();
     return detail == null || detail.isEmpty() ? "" : " states=[" + detail + "]";
+  }
+
+  /**
+   * Log verb for one closure-check outcome. ENFORCE always says {@code REFUSED}. MONITOR says
+   * {@code NOT JUDGED} only when the reason starts with {@code not judged} (no announcer snapshot,
+   * so the moved tip was not consulted) and {@code WOULD REFUSE} for a real judgement.
+   */
+  static String closureCheckVerb(boolean enforced, LeiosVoteClosureCheck.Outcome outcome) {
+    if (enforced) {
+      return "REFUSED";
+    }
+    String reason = outcome.reason();
+    if (reason != null && reason.startsWith("not judged")) {
+      return "NOT JUDGED";
+    }
+    return "WOULD REFUSE";
   }
 
   /** WP-vote-validate: the vote-time closure check summary for the periodic status line. */

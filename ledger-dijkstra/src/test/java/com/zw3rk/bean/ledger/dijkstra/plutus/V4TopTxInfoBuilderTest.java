@@ -208,7 +208,7 @@ final class V4TopTxInfoBuilderTest {
   }
 
   private static DijkstraTransaction decode(byte[] body) {
-    return DijkstraTx.decodeBody(body, LeiosPrototype.W41);
+    return DijkstraTx.decodeBody(body, LeiosPrototype.W42);
   }
 
   /**

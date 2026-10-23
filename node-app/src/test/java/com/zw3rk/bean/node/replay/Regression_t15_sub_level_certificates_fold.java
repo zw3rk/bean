@@ -128,7 +128,7 @@ final class Regression_t15_sub_level_certificates_fold {
   /** (−) Under w35 the governance fold still reads the refused hierarchy's parent alone. */
   @Test
   void theW35GovernanceFoldStillReadsTheParentAlone() {
-    LeiosPrototype.arm(LeiosPrototype.W35);
+    LeiosPrototype.arm(LeiosPrototype.NONE);
     TxLevelProjection.arm(DijkstraTxLevels.INSTANCE);
 
     GovernanceTracker governance = new GovernanceTracker();

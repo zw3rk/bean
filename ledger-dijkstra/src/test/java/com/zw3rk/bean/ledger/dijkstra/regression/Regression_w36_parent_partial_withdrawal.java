@@ -82,7 +82,7 @@ final class Regression_w36_parent_partial_withdrawal {
                 validator(
                         hierarchyUtxo(PARENT_IN, SUB_IN),
                         registeredAccounts(Map.of(keyRewardCredential(), BALANCE)))
-                    .validate(decode(tx, LeiosPrototype.W35)),
+                    .validate(decode(tx, LeiosPrototype.NONE)),
             "w35 keeps exact drain on the hierarchical path too");
     assertInstanceOf(
         ConwayApplyTxErr.IncompleteWithdrawals.class, rejected.structuredError().orElseThrow());

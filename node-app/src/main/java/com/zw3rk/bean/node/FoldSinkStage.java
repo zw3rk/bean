@@ -215,6 +215,9 @@ final class FoldSinkStage {
     // sweep, same order, same timeouts; log volume and memory are bounded per EB (journal doc).
     final com.zw3rk.bean.node.leios.LeiosClosureFetchJournal closureFetchJournal =
         new com.zw3rk.bean.node.leios.LeiosClosureFetchJournal();
+    final com.zw3rk.bean.consensus.runtime.EpochSchedule closureEpochs =
+        FullNodeMain.followEpochSchedule(
+            snapshotStateBytes == null && shelleyGenesis.isPresent(), shelleyGenesis, network);
     EbFoldingBlockSink.ClosureFetcher targetDial =
         (announceSlot, ebHash) -> {
           var store = demoLeiosStoreRef.get();
@@ -228,14 +231,13 @@ final class FoldSinkStage {
                 com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
                     .TARGETED_REPLY_TIMEOUT_NANOS,
                 (source, point, replyTimeoutNanos) ->
-                    com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
-                        .fetchClosureOutcome(
-                            source.host(),
-                            source.port(),
-                            source.magic(),
-                            point,
-                            store,
-                            replyTimeoutNanos),
+                    LeiosBootWiring.fetchClosureAt(
+                        source,
+                        point,
+                        store,
+                        replyTimeoutNanos,
+                        leiosParamsForEpoch,
+                        closureEpochs),
                 closureFetchJournal);
           } catch (RuntimeException never) {
             // ClosureFetcher contract: NEVER throws. fetchClosure already swallows

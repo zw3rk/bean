@@ -77,7 +77,7 @@ final class Regression_ws93_seat_evidence_wiring {
 
   private static LeiosLedgerCertVerifier.EpochCommittee committee() {
     return LeiosLedgerCertVerifier.fromLedger(
-            () -> 0, e -> Optional.of(LeiosTestStake.keyed(POOLS)), e -> PARAMS, LeiosPrototype.W35)
+            () -> 0, e -> Optional.of(LeiosTestStake.keyed(POOLS)), e -> PARAMS, LeiosPrototype.NONE)
         .apply(0)
         .orElseThrow();
   }

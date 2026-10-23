@@ -84,7 +84,7 @@ final class Regression_w36_withdrawal_fold_subtracts {
 
   @Test
   void aW35FoldStillZeroesTheAccount() {
-    LedgerState state = seeded(LeiosPrototype.W35);
+    LedgerState state = seeded(LeiosPrototype.NONE);
     state.applyTransaction(withdrawing(DECLARED));
     assertEquals(
         0L,
@@ -164,7 +164,7 @@ final class Regression_w36_withdrawal_fold_subtracts {
 
   @Test
   void aReorgRestoresTheBalanceExactlyUnderW35() {
-    LedgerState state = seeded(LeiosPrototype.W35);
+    LedgerState state = seeded(LeiosPrototype.NONE);
     state.enableJournal(10);
     state.beginBlock(new LedgerPoint(10L, filled(32, 0x01)));
     state.applyTransaction(withdrawing(DECLARED));

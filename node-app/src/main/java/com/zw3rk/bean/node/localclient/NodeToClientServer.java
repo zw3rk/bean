@@ -398,7 +398,7 @@ public final class NodeToClientServer implements AutoCloseable {
                 err ->
                     mempool.protocolMajor() >= 12
                         ? HardForkApplyTxErrCodec.encode(
-                            err, mempool.admissionGeneration().orElse(LeiosPrototype.W35))
+                            err, mempool.admissionGeneration().orElse(LeiosPrototype.NONE))
                         : HardForkApplyTxErrCodec.encode(err))
             .orElseGet(() -> new CborWriter().writeText(rejected.reason()).toByteArray());
     return LocalTxSubmitHandler.Verdict.reject(rejectReason);

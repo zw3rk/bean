@@ -147,7 +147,7 @@ final class Regression_q6_legacy_mode_parent_conserves_alone {
     assertDoesNotThrow(
         () ->
             validator(true)
-                .validate(DijkstraTx.decodeTransaction(hierarchy(SHIFTED), LeiosPrototype.W35)));
+                .validate(DijkstraTx.decodeTransaction(hierarchy(SHIFTED), LeiosPrototype.NONE)));
   }
 
   // ---- pool deposits: priced against the pool set the sub-transactions leave ----------------

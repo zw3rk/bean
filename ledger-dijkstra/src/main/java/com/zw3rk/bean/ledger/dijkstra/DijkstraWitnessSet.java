@@ -340,7 +340,7 @@ public final class DijkstraWitnessSet {
    * cardano-ledger-conway-1.22.1.0} {@code invalidField} ({@code :652}), an unknown key.
    */
   public static boolean hasPlutusV4WitnessKey(LeiosPrototype prototype) {
-    return prototype.atLeast(LeiosPrototype.W41);
+    return prototype.atLeast(LeiosPrototype.W42);
   }
 
   /**

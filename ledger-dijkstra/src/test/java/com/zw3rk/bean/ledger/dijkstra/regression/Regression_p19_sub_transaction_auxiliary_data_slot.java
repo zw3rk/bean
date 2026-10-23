@@ -103,7 +103,7 @@ final class Regression_p19_sub_transaction_auxiliary_data_slot {
             assertThrows(
                 IllegalStateException.class,
                 () ->
-                    SubTransaction.decodeOrderedSet(set(subTransaction(third)), LeiosPrototype.W35),
+                    SubTransaction.decodeOrderedSet(set(subTransaction(third)), LeiosPrototype.NONE),
                 name));
   }
 
@@ -137,7 +137,7 @@ final class Regression_p19_sub_transaction_auxiliary_data_slot {
   @Test
   void aNilThirdElementDecodesAsNoAuxiliaryData() {
     byte[] sub = signed(subBody());
-    List<SubTransaction> decoded = SubTransaction.decodeOrderedSet(set(sub), LeiosPrototype.W35);
+    List<SubTransaction> decoded = SubTransaction.decodeOrderedSet(set(sub), LeiosPrototype.NONE);
     assertEquals(1, decoded.size());
     assertNull(decoded.get(0).rawAuxiliaryData());
     assertDoesNotThrow(() -> validate(parent(sub)));
@@ -150,7 +150,7 @@ final class Regression_p19_sub_transaction_auxiliary_data_slot {
         (name, third) -> {
           byte[] sub = subTransaction(third);
           List<SubTransaction> decoded =
-              SubTransaction.decodeOrderedSet(set(sub), LeiosPrototype.W35);
+              SubTransaction.decodeOrderedSet(set(sub), LeiosPrototype.NONE);
           assertEquals(
               HEX.formatHex(third), HEX.formatHex(decoded.get(0).rawAuxiliaryData()), name);
           byte[] rawBody = parent(sub);

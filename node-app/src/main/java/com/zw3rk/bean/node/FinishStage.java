@@ -154,15 +154,15 @@ final class FinishStage {
 
     // WS44: the re-applied window records its forfeited collateral too, so a block the previous
     // run added to the chain store but never applied gets its record for the next boot's σ fold.
+    // The live follow has already interposed one recorder inside a Leios folder. This call shares
+    // that recorder; a raw sink is wrapped here, which is the non-Leios path.
     replayFromGenesisUtxoWindow(
         snapshotStateBytes,
         snapshotUtxo,
         foldedUtxoSink == null || snapshotUtxo == null
             ? foldedUtxoSink
-            : new com.zw3rk.bean.consensus.utxo.CollateralFeeRecorder(
-                foldedUtxoSink,
-                com.zw3rk.bean.consensus.utxo.CollateralFeeRecorder.of(snapshotUtxo),
-                bootStorage.collateralFees()),
+            : NodeBootstrap.recordingUtxoSlot(
+                foldedUtxoSink, snapshotUtxo, bootStorage.collateralFees()),
         chainDb);
 
     // #204: every replay path above has now finished, so this is the first instant at which the

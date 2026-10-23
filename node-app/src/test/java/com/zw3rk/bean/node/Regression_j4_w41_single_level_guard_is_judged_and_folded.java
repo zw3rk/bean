@@ -131,7 +131,7 @@ final class Regression_j4_w41_single_level_guard_is_judged_and_folded {
   private static final long MEM = 14_000_000L;
   private static final long STEPS = 10_000_000_000L;
 
-  private static final TxLevelProjection W41 = DijkstraTxLevels.of(LeiosPrototype.W41);
+  private static final TxLevelProjection W41 = DijkstraTxLevels.of(LeiosPrototype.W42);
   private static final TxLevelProjection W36 = DijkstraTxLevels.of(LeiosPrototype.W36);
 
   @AfterEach
@@ -149,7 +149,7 @@ final class Regression_j4_w41_single_level_guard_is_judged_and_folded {
   @Test
   void phaseOneJudgesASingleLevelGuardedTransaction() {
     byte[] tx = guarded(address(), false, false);
-    List<String> divergences = phase1(LeiosPrototype.W41, W41, block(List.of(tx), List.of()));
+    List<String> divergences = phase1(LeiosPrototype.W42, W41, block(List.of(tx), List.of()));
 
     assertEquals(1, divergences.size(), divergences.toString());
     String id = HexFormat.of().formatHex(Blake2b.hash256(guardedBody(address(), false)));
@@ -170,7 +170,7 @@ final class Regression_j4_w41_single_level_guard_is_judged_and_folded {
       byte[] spend = spend(Blake2b.hash256(guardedBody(address(), !key8)));
       assertEquals(
           List.of(),
-          phase1(LeiosPrototype.W41, W41, block(List.of(tx, spend), List.of())),
+          phase1(LeiosPrototype.W42, W41, block(List.of(tx, spend), List.of())),
           key8 ? "key 8" : "reference script");
     }
   }

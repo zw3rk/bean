@@ -33,6 +33,7 @@ import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -50,6 +51,7 @@ import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
 import com.zw3rk.bean.network.protocols.leios.LeiosBlockNotifyServer;
 import com.zw3rk.bean.network.protocols.leios.LeiosFetchServer;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.LeiosVotesServer;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
@@ -305,6 +307,13 @@ public final class NodeFollower {
     BlockSink ledger = p.ledger().orElse(null);
     BlockValidator blockValidator = p.blockValidator().orElse(null);
     HeaderMonitor headerMonitor = p.headerMonitor().orElse(null);
+    // W42-DEV-2: a W41 single-peer follow whose monitor has no Leios schedule would judge every
+    // Dijkstra header PARAMETERS_UNKNOWN after the dial. That is our configuration. Refuse first.
+    // A null monitor does not run those checks. UP_TO_W36 does not either (the live producer).
+    if (headerMonitor != null) {
+      MultiPeerFollowBoot.requireLeiosScheduleWhenW41HeadersAreJudged(
+          headerMonitor.leiosParamsOrNull());
+    }
     LeiosFollowSink leiosSink = p.leiosSink().orElse(null);
     LeiosProducerStore leiosStore = p.leiosStore().orElse(null);
     LeiosRelayStore demoLeiosStore = p.demoLeiosStore().orElse(null);
@@ -534,6 +543,7 @@ public final class NodeFollower {
           // serve (relay.leiosRelay) instead. Retained behind the seam so a future re-enable of the
           // wire on a NON-chain-syncing link stays a one-line, tested change.
           if (followBearerOpensDemoLeios(demoLeiosStore)) {
+            WireGeneration demoWire = p.demoWire();
             Thread.ofVirtual()
                 .name("serve-demo-leios-notify")
                 .uncaughtExceptionHandler(
@@ -542,7 +552,10 @@ public final class NodeFollower {
                     () ->
                         new DemoLeiosNotifyServer(
                                 mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
-                                demoLeiosStore.notificationSource())
+                                demoLeiosStore.notificationSource(demoWire),
+                                "?",
+                                ProtocolViolationLog.shared(),
+                                demoWire)
                             .serve(running));
             Thread.ofVirtual()
                 .name("serve-demo-leios-fetch")
@@ -552,7 +565,10 @@ public final class NodeFollower {
                     () ->
                         new DemoLeiosFetchServer(
                                 mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
-                                demoLeiosStore)
+                                demoLeiosStore,
+                                "?",
+                                ProtocolViolationLog.shared(),
+                                demoWire)
                             .serve(running));
             // B3.4b (lode/plan/leios-block-adoption-milestone.md): also CONSUME the peer's EBs on
             // the
@@ -577,7 +593,9 @@ public final class NodeFollower {
                             mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID),
                             mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID),
                             demoLeiosStore,
-                            Integer.MAX_VALUE);
+                            Integer.MAX_VALUE,
+                            p.demoWire(),
+                            p.maxEbTxBytesAt());
                       } catch (RuntimeException ignored) {
                         // connection dropped — end the consumer with it, like the servers above.
                       }

@@ -95,19 +95,20 @@ public record EnactedParamUpdate(
    * {@code a8202cd7f3}), so a tag-30 rational in either list form decodes (the indefinite form is
    * valid; the earlier reader refused it) and a malformed field is reported rather than half
    * applied. The era of the proposal is not kept with the bytes, so it reads at {@link
-   * PParamUpdateGrammar.Rules#STORED}: the widest key set and ratio terms, nothing a verdict
-   * accepted is refused here. A ratio is read reduced and kept with the terms the reader reports: a
-   * bounded ratio is a {@code Ratio Word64} whose reduced terms are each at most {@code 2^64 - 1}
-   * ({@code fromRationalBoundedRatio}, {@code libs/cardano-ledger-core/src/Cardano/Ledger/
-   * BaseTypes.hs:349-361}), so a term past {@code Long} is a value the ledger applies and σ's
-   * {@link Ratio} holds it exactly.
+   * PParamUpdateGrammar#storedRules()}: {@link PParamUpdateGrammar.Rules#STORED} until a successful
+   * W42 arm, and {@link PParamUpdateGrammar.Rules#STORED_W41} after it. A refused arm leaves the
+   * key set at {@link PParamUpdateGrammar.Rules#STORED}. A ratio is read reduced and kept with the
+   * terms the reader reports: a bounded ratio is a {@code Ratio Word64} whose reduced terms are
+   * each at most {@code 2^64 - 1} ({@code fromRationalBoundedRatio}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/ BaseTypes.hs:349-361}), so a term past {@code
+   * Long} is a value the ledger applies and σ's {@link Ratio} holds it exactly.
    *
    * @throws RuntimeException when the map does not decode
    */
   public static EnactedParamUpdate decode(byte[] protocolParamUpdate) {
     CborReader r = new CborReader(MemorySegment.ofArray(protocolParamUpdate));
     Collector fields = new Collector();
-    PParamUpdateGrammar.read(r, PParamUpdateGrammar.Rules.STORED, fields);
+    PParamUpdateGrammar.read(r, PParamUpdateGrammar.storedRules(), fields);
     return new EnactedParamUpdate(
         fields.nOpt, fields.a0, fields.rho, fields.tau, fields.lifetime, fields.keyDeposit);
   }

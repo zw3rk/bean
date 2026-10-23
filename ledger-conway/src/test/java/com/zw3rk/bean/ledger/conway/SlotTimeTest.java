@@ -55,10 +55,11 @@ final class SlotTimeTest {
 
   @org.junit.jupiter.api.Test
   void leiosIsTheRespunChainStart() {
-    // The respin restarted magic-164 at 2026-09-07T00:00:00Z (1s slots, no Byron prefix); the old
-    // 2026-05-29 chain is dead — a stale epoch here shifts every phase-2 validRange.
+    // The 2026-10-18 respin restarted magic-164 at 2026-10-18T00:00:00Z (1s slots, no Byron
+    // prefix). The 2026-09-07 chain is abandoned. A stale start here shifts every phase-2
+    // validRange.
     SlotTime leios = SlotTime.forNetwork("leios");
-    org.junit.jupiter.api.Assertions.assertEquals(1_788_739_200_000L, leios.posixMillis(0));
-    org.junit.jupiter.api.Assertions.assertEquals(1_788_739_201_000L, leios.posixMillis(1));
+    org.junit.jupiter.api.Assertions.assertEquals(1_792_281_600_000L, leios.posixMillis(0));
+    org.junit.jupiter.api.Assertions.assertEquals(1_792_281_601_000L, leios.posixMillis(1));
   }
 }

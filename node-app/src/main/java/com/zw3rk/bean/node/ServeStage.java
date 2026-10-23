@@ -21,6 +21,7 @@ import static com.zw3rk.bean.node.FullNodeMain.runIsolatedShutdownSteps;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
@@ -145,6 +146,27 @@ final class ServeStage {
     if (metricsServer != null) {
       // #202: the monitor-mode header VRF-key binding mismatches (0 in enforce/off).
       metricsServer.vrfBindingMonitorMismatches(bootConfig.vrfKeyBinding()::monitorMismatches);
+      metricsServer.leiosCertCrossEpoch(
+          () -> {
+            HeaderMonitor monitor = bootStorage.headerMonitor();
+            long fromMonitor = monitor == null ? 0L : monitor.leiosCertCrossEpochCount();
+            return fromMonitor + PeerHeaderValidator.leiosCertCrossEpochObservations();
+          });
+      // The follower's validator. A forkFor copy keeps its own counters and is not added here.
+      metricsServer.leiosSubtxExUnits(
+          () -> {
+            BlockValidator validator = bootStorage.blockValidator();
+            return validator == null
+                ? 0L
+                : validator.monitoredDivergenceCount(MonitoredRule.LEIOS_SUBTX_EXUNITS);
+          });
+      metricsServer.leiosInvalidArm(
+          () -> {
+            BlockValidator validator = bootStorage.blockValidator();
+            return validator == null
+                ? 0L
+                : validator.monitoredDivergenceCount(MonitoredRule.LEIOS_INVALID_ARM);
+          });
     }
     if (liveMetrics != null) {
       liveMetrics.start();

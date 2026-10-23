@@ -117,7 +117,7 @@ final class Regression_w36_overlay_sequencing {
 
   @Test
   void aW35PassStillZeroesTheAccount() {
-    RewardAccountView.Overlay pass = pass(LeiosPrototype.W35);
+    RewardAccountView.Overlay pass = pass(LeiosPrototype.NONE);
 
     Transaction first = withdrawing(0xA1, BALANCE);
     LedgerValidator.requireWithdrawals(first, pass, LedgerValidator.WithdrawalRule.EXACT_DRAIN);

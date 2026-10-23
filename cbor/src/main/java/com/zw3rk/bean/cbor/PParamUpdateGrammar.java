@@ -20,6 +20,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
 import java.util.BitSet;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The typed reader of a {@code protocol_param_update}, the {@code update} of a parameter-change
@@ -61,7 +62,34 @@ import java.util.BitSet;
  */
 public final class PParamUpdateGrammar {
 
+  /**
+   * Keys 49–56 on the transaction walk and on a stored re-read. Default false. A successful arm of
+   * a generation at least W42 sets it; a refused arm does not, and a test reset clears it.
+   */
+  private static final AtomicBoolean WIDER_UPDATE_KEYS = new AtomicBoolean();
+
   private PParamUpdateGrammar() {}
+
+  /** Whether keys 49–56 are part of an update this process accepts. */
+  public static boolean widerUpdateKeys() {
+    return WIDER_UPDATE_KEYS.get();
+  }
+
+  /**
+   * Select the key set for the transaction walk and the stored re-read. A refused W42 arm must not
+   * call this with {@code true}.
+   */
+  public static void useWiderUpdateKeys(boolean wider) {
+    WIDER_UPDATE_KEYS.set(wider);
+  }
+
+  /**
+   * The rules for an update read back from bean's own state. {@link Rules#STORED_W41} only while
+   * {@link #widerUpdateKeys()} is set; a W36 re-read stays {@link Rules#STORED}.
+   */
+  public static Rules storedRules() {
+    return widerUpdateKeys() ? Rules.STORED_W41 : Rules.STORED;
+  }
 
   /** The decoder-version dependent part of the rule. */
   public record Rules(int maxKey, boolean word64RatioTerms) {

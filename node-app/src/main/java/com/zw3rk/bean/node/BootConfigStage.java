@@ -182,44 +182,52 @@ final class BootConfigStage {
             ? Optional.empty()
             : Optional.of(ShelleyGenesis.parse(shelleyGenesisJson));
     // WHICH LEIOS WIRE THIS NODE SPEAKS, taken from the network's own configuration rather than
-    // from a flag that can drift from it: dijkstra-genesis.json sits next to the shelley genesis
-    // (the same sibling convention as conway-genesis.json above), it is part of the pinned config
-    // set the supervisor fetches from the authoring repository, and prototype-2026w36 added nine
-    // REQUIRED Leios parameters to it that w35 does not have. An explicit
-    // -Dcardano.bean.leios.prototype outranks it, for the interval where a node must speak one
-    // generation while the config still says the other.
+    // from a flag that can drift from it: dijkstra-genesis.json sits next to the shelley genesis.
+    // 16 top-level keys is W36, 24 is W42, and any other count is refused.
+    // -Dcardano.bean.leios.prototype
+    // may only assert that count; a contradiction refuses boot.
     //
     // LF2 (gate G4): only a process that runs the Dijkstra era (--leios) reads it. Without the flag
-    // nothing is taken from it: the Leios parameters are W35's compiled ones either way, and the
-    // reference-script caps stay Conway's constants (200 KiB per transaction, 1 MiB per block;
-    // Conway/PParams.hs:982-983 at cardano-ledger a8202cd7f3, :980-981 at
-    // cardano-ledger-conway-1.22.1.0), never the Dijkstra genesis's update keys 34 and 35.
+    // nothing is taken from it: readers see NONE, and the reference-script caps stay Conway's
+    // constants (200 KiB per transaction, 1 MiB per block; Conway/PParams.hs:982-983 at
+    // cardano-ledger a8202cd7f3, :980-981 at cardano-ledger-conway-1.22.1.0), never the Dijkstra
+    // genesis's update keys 34 and 35.
     Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis =
         cfg.leios()
             ? com.zw3rk.bean.node.genesis.DijkstraGenesis.readSibling(shelleyGenesisFile)
             : Optional.empty();
     // LF2 (step 5, gate G4): the generation, the BLS round trip and the Dijkstra level projection
     // are armed only in a process that runs the Dijkstra era (--leios). Without it nothing is
-    // armed: every reader of LeiosPrototype.active() falls back to W35, the Conway rules (LF1
-    // refuses -Dcardano.bean.leios.prototype without --leios), the level projection stays the
-    // Conway identity, and no BLS backend is needed.
+    // armed: every reader of LeiosPrototype.active() falls back to NONE, the explicit non-Leios
+    // state below W36 (LF1 refuses -Dcardano.bean.leios.prototype without --leios), so
+    // atLeast(W36) and atLeast(W42) stay false. The level projection stays the Conway identity,
+    // and no BLS backend is needed.
     final LeiosPrototype leiosPrototype;
     final com.zw3rk.bean.crypto.BlsVote.PopDst leiosPopDst;
     if (cfg.leios()) {
       leiosPrototype =
-          LeiosPrototype.resolveOverride(System.getProperty(LeiosPrototype.PROPERTY))
-              .orElseGet(
+          dijkstraGenesis
+              .map(com.zw3rk.bean.node.genesis.DijkstraGenesis::prototype)
+              .orElseThrow(
                   () ->
-                      dijkstraGenesis
-                          .map(com.zw3rk.bean.node.genesis.DijkstraGenesis::prototype)
-                          .orElse(LeiosPrototype.W35));
-      // LF4 (w41 batch 5): under rc-2026w41 the era decides the forged header shape, so an
-      // override that contradicts it stops the boot here; the codec then reads every header with
-      // the armed generation's rules.
+                      new IllegalArgumentException(
+                          "--leios requires dijkstra-genesis.json beside the shelley genesis:"
+                              + " 16 top-level keys is W36 and 24 is W42"));
+      LeiosPrototype.requireAssertionAgrees(leiosPrototype);
+      // Under W42 the era decides the forged header shape (the 12-field header w42 left unchanged).
+      // A v1 mode that contradicts it stops the boot here.
       cfg.leiosHeaderMode().requireConsistentWith(leiosPrototype);
+      // A 24-key genesis is W42. arm() accepts it. -Dcardano.bean.leios.w42.allowIncomplete is
+      // ignored.
       LeiosPrototype.arm(leiosPrototype);
+      if (leiosPrototype.atLeast(LeiosPrototype.W42)) {
+        // Entries 46-53 from the genesis. Not spliced into the served array: a from-genesis
+        // boot still serves its Conway parameters, and a 46-entry array stays 46 entries.
+        com.zw3rk.bean.ledger.conway.DijkstraW41Parameters.installInitialEntries(
+            dijkstraGenesis.orElseThrow().w42ParameterEntries());
+      }
       com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.useRules(
-          leiosPrototype.atLeast(LeiosPrototype.W41)
+          leiosPrototype.atLeast(LeiosPrototype.W42)
               ? com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.W41
               : com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.UP_TO_W36);
       // D-POP: the tag-19 proof-of-possession check every LedgerValidator in this process runs —
@@ -232,7 +240,7 @@ final class BootConfigStage {
       leiosPopDst = com.zw3rk.bean.node.leios.LeiosPopVerifier.installProcessWide();
       BootConfigStage.armTransactionLevelProjection();
     } else {
-      leiosPrototype = LeiosPrototype.W35; // what LeiosPrototype.active() answers unarmed
+      leiosPrototype = LeiosPrototype.NONE; // what LeiosPrototype.active() answers unarmed
       leiosPopDst = null;
       installTag19RefusalWithoutLeios();
       // LF2 (step 7, gate G2): the count of Dijkstra items refused where they entered, on /metrics.
@@ -280,8 +288,8 @@ final class BootConfigStage {
                     .map(g -> g.describe(slotLengthMs, maxRankingBlockBodySize))
                     .orElse("no dijkstra-genesis beside the shelley genesis")
                 + ")"
-            : "🌿 leios: off (no --leios) — no generation armed (readers use W35, the Conway"
-                + " rules), no BLS verifier, the Conway transaction-level projection; a tag-19"
+            : "🌿 leios: off (no --leios) — no generation armed (readers use NONE, not a Leios"
+                + " generation), no BLS verifier, the Conway transaction-level projection; a tag-19"
                 + " certificate is refused");
     Path leadershipIcal = cfg.leadershipIcal();
     boolean enforceValidation = cfg.enforceValidation();

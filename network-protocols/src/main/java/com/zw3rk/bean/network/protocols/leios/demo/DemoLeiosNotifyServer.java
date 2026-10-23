@@ -151,6 +151,11 @@ public final class DemoLeiosNotifyServer {
     this.wire = java.util.Objects.requireNonNull(wire, "wire");
   }
 
+  /** The generation this server speaks. */
+  public WireGeneration wire() {
+    return wire;
+  }
+
   /** Emit one trace record per traced vote actually put on the wire, head THROUGH tail. */
   private void traceServed(DemoLeiosNotify served) {
     if (!trace.enabled() || !(served instanceof DemoLeiosNotify.Votes votes)) {
@@ -171,7 +176,7 @@ public final class DemoLeiosNotifyServer {
     try {
       switch (wire) {
         case W36 -> serveW36(running);
-        case W41 -> serveW41(running);
+        case W41, W42 -> serveW41(running);
       }
     } catch (MuxException closed) {
       // peer disconnected — nothing to serve
@@ -238,7 +243,7 @@ public final class DemoLeiosNotifyServer {
    * agency, so the reader stops reading.
    */
   private void serveW41(BooleanSupplier running) throws InterruptedException {
-    W41Requests requests = new W41Requests(Thread.currentThread());
+    W41Requests requests = new W41Requests(Thread.currentThread(), wire);
     Thread.ofVirtual()
         .name("leios-notify-w41-reader")
         // An Error ends the connection, as on every per-connection thread; the reader handles a
@@ -249,11 +254,11 @@ public final class DemoLeiosNotifyServer {
     try {
       while (running.getAsBoolean()) {
         if (!requests.awaitRequest()) {
-          channel.send(new DemoLeiosNotify.Done().encode(WireGeneration.W41));
+          channel.send(new DemoLeiosNotify.Done().encode(wire));
           return;
         }
         DemoLeiosNotify served = requests.answer(source);
-        channel.send(served.encode(WireGeneration.W41));
+        channel.send(served.encode(wire));
         traceServed(served);
       }
     } finally {
@@ -275,6 +280,7 @@ public final class DemoLeiosNotifyServer {
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition changed = lock.newCondition();
     private final Thread server;
+    private final WireGeneration wire;
 
     /** {@code RequestNext} received and not yet taken for an answer. */
     private long pending;
@@ -296,8 +302,9 @@ public final class DemoLeiosNotifyServer {
     /** The reader interrupted the serving thread during the current {@code next()}. */
     private boolean woke;
 
-    W41Requests(Thread server) {
+    W41Requests(Thread server, WireGeneration wire) {
       this.server = server;
+      this.wire = wire;
     }
 
     /** The reader thread: the consumer's messages, until its {@code MsgQuit} or a failure. */
@@ -305,8 +312,7 @@ public final class DemoLeiosNotifyServer {
       RuntimeException failed = null;
       try {
         while (true) {
-          DemoLeiosNotify message =
-              DemoLeiosNotify.decode(channel.receiveItem(), WireGeneration.W41);
+          DemoLeiosNotify message = DemoLeiosNotify.decode(channel.receiveItem(), wire);
           lock.lock();
           try {
             if (stopped) {

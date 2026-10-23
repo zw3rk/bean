@@ -6002,6 +6002,13 @@ public final class Mempool {
         exMem += r.exUnitsMem();
         exSteps += r.exUnitsSteps();
       }
+      // W42 getTotalExUnits adds every sub-transaction. A held body the seam cannot read fails
+      // the measure; admission already refused that body.
+      for (WitnessSet.Redeemer r :
+          TxLevelProjection.active().subTransactionRedeemers(tx.rawBody())) {
+        exMem += r.exUnitsMem();
+        exSteps += r.exUnitsSteps();
+      }
       if (validator != null) {
         for (TxLevelProjection.TxLevel level : tx.levels()) {
           refScriptBytes += validator.referenceScriptsSize(level.conway());
@@ -6319,6 +6326,16 @@ public final class Mempool {
    */
   public synchronized int protocolMajor() {
     return effectiveProtocolMajor();
+  }
+
+  /**
+   * The protocol major last written by {@link #setProtocolMajor}, before the Dijkstra-tip pin.
+   * {@link #protocolMajor()} reports {@link #effectiveProtocolMajor()}, which is 12 whenever the
+   * tip is Dijkstra, so a live Dijkstra producer never observes an intra-era bump through that
+   * accessor. Vote-time closure reuse compares this field's parity.
+   */
+  public int enactedProtocolMajor() {
+    return protocolMajor;
   }
 
   private volatile TxAdmissionSeam txAdmissionSeam;
@@ -6699,7 +6716,7 @@ public final class Mempool {
                           uncollectable.getMessage(), tx.transaction(), tx.rawBody()));
       if (seam != null
           && protocolMajor >= DIJKSTRA_PROTOCOL_MAJOR
-          && seam.generationOverride().map(g -> g.atLeast(LeiosPrototype.W41)).orElse(false)) {
+          && seam.generationOverride().map(g -> g.atLeast(LeiosPrototype.W42)).orElse(false)) {
         structured =
             structured.map(
                 err ->
@@ -6771,8 +6788,15 @@ public final class Mempool {
       // so the cap is moot and skipped (as today); requireExUnits itself no-ops without pparams or
       // for a tx with no redeemers.
       if (validator != null) {
+        List<WitnessSet.Redeemer> redeemers = new ArrayList<>(tx.witnessSet().redeemers());
         try {
-          validator.requireExUnits(tx.transaction(), tx.witnessSet());
+          redeemers.addAll(TxLevelProjection.active().subTransactionRedeemers(tx.rawBody()));
+        } catch (RuntimeException seam) {
+          return Optional.of(
+              Reject.text("sub-transaction execution units: " + seam.getMessage()));
+        }
+        try {
+          validator.requireExUnits(tx.transaction(), redeemers);
         } catch (ValidationException tooBig) {
           return Optional.of(Reject.of(tooBig));
         }

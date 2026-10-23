@@ -257,6 +257,40 @@ public final class TxEnvelope {
     return withAux(w, auxiliaryData);
   }
 
+  /**
+   * The W42 block-inclusion encoding of one transaction: {@code [body, witness_set, auxiliary_data
+   * / nil, is_valid]}, a definite 4-element array. The component bytes are spliced verbatim. {@code
+   * auxiliaryData == null} is CBOR nil ({@code 0xf6}). The flag is one byte, {@code 0xf5} or {@code
+   * 0xf4}.
+   *
+   * <p>This is {@code toCBORForBlockInclusion} (cardano-ledger {@code 9df9f98c} {@code
+   * Dijkstra/Tx.hs}, the block arm {@code [body, wits, aux/nil, bool]}). It is not a re-encode of
+   * the body, the witnesses, or the auxiliary data. A mempool envelope is turned into this form by
+   * {@link #blockInclusionOf(byte[])}.
+   */
+  public static byte[] blockInclusion(
+      byte[] body, byte[] witnessSet, byte[] auxiliaryData, boolean valid) {
+    CborWriter w = new CborWriter().writeArrayHeader(4).writeEncoded(body).writeEncoded(witnessSet);
+    if (auxiliaryData == null) {
+      w.writeNull();
+    } else {
+      w.writeEncoded(auxiliaryData);
+    }
+    w.writeBool(valid);
+    return w.toByteArray();
+  }
+
+  /**
+   * {@link #blockInclusion} of a mempool envelope. {@link #read(byte[])} recovers the original
+   * component bytes, including from an indefinite outer list and from the legacy 4-element form
+   * whose flag sits before the auxiliary data. An absent flag is {@code true}. The returned bytes
+   * are the block encoding, so {@code true} and {@code false} do not hash equal.
+   */
+  public static byte[] blockInclusionOf(byte[] mempoolEnvelope) {
+    Parts parts = read(mempoolEnvelope);
+    return blockInclusion(parts.body(), parts.witnessSet(), parts.auxiliaryData(), parts.valid());
+  }
+
   private static byte[] withAux(CborWriter w, byte[] auxiliaryData) {
     if (auxiliaryData == null) {
       w.writeNull();

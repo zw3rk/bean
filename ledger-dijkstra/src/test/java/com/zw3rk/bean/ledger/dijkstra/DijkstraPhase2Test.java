@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.dijkstra;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -58,20 +59,22 @@ import org.junit.jupiter.api.Test;
  * Plutus V4 step L5 (J4): phase 2 of a Dijkstra transaction of rc-2026w41 ({@link DijkstraPhase2}),
  * end to end with upstream's compiled example scripts (specification T3).
  *
- * <p><b>The rule</b> is cardano-ledger {@code 505fa722} (the W41 reference by the owner's ruling of
- * 2026-10-14), {@code eras/} below. Only the top-level transaction's scripts are collected and run
- * ({@code conway/impl/src/Cardano/Ledger/Conway/Rules/Utxos.hs:248}; {@code
- * dijkstra/impl/src/Cardano/Ledger/Dijkstra/UTxO.hs:258-270}; {@code Dijkstra.hs:110-170}): its
- * needs are Conway's plus a guarding purpose per script-hash guard, indexed by the guard's position
- * ({@code Dijkstra/UTxO.hs:188-199}), resolved against the scripts of the whole batch ({@code
- * :167-186}). Collection fails with {@code NoRedeemer}, {@code NoCostModel} or {@code
- * BadTranslation} ({@code alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Evaluate.hs:131-182}); a V4
- * script gets the V4 {@code ScriptContext} with, at the top, its {@code GuardingScript [ix, Just
- * TopTxInfo]} ({@code Dijkstra/TxInfo.hs:773-807, 927-956}); a V1-V3 script is refused when the
- * body carries direct deposits (20), account balance intervals (21), required top-level guards (23)
- * or a script-hash guard (22), in that order ({@code guardDijkstraFeaturesForPlutusV1toV3}, {@code
- * Dijkstra/TxInfo.hs:486-519}; the pin {@code a8202cd7f3} {@code :494-527} is the same, as is its
- * top-only collection, {@code Dijkstra/UTxO.hs:238-250}).
+ * <p><b>The rule</b> under W42 is cardano-ledger {@code 9df9f98c}: the whole batch is collected and
+ * then run, the top and then each sub-transaction ({@code Dijkstra/UTxO.hs:266-276}). A
+ * sub-transaction's V4 script is translated in its own level ({@code txInfoSubTxIx = Just i}, no
+ * {@code TopTxInfo}; {@code purposeIsWellformedNoDatum} requires {@code isJust txInfoSubTxIx ==
+ * isNothing topTxInfo}). A V1–V3 script in a sub-transaction is context error 19 and nothing runs.
+ * Below W42 this class is not reached. The pin {@code 505fa722} ({@code Dijkstra/UTxO.hs:258-270})
+ * and {@code a8202cd7f3} ({@code :238-250}) collected the top only. A level's needs are Conway's
+ * plus a guarding purpose per script-hash guard, indexed by the guard's position ({@code
+ * Dijkstra/UTxO.hs:188-199}), resolved against the scripts of the whole batch ({@code :167-186}).
+ * Collection fails with {@code NoRedeemer}, {@code NoCostModel} or {@code BadTranslation} ({@code
+ * alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Evaluate.hs:131-182}); a V4 script gets the V4
+ * {@code ScriptContext} ({@code Dijkstra/TxInfo.hs:773-807, 927-956}); a V1-V3 script at the top is
+ * refused when the body carries direct deposits (20), account balance intervals (21), required
+ * top-level guards (23) or a script-hash guard (22), in that order ({@code
+ * guardDijkstraFeaturesForPlutusV1toV3}, {@code Dijkstra/TxInfo.hs:486-519}; the pin {@code
+ * a8202cd7f3} {@code :494-527} is the same).
  *
  * <p>The scripts are {@code libs/cardano-ledger-core/testlib/Test/Cardano/Ledger/Plutus/
  * Examples.hs} at {@code 505fa722}: {@code purposeIsWellformedNoDatum} PlutusV4 ({@code :766-800},
@@ -328,6 +331,18 @@ final class DijkstraPhase2Test {
     return transaction(map(body), witnessSet(6, redeemerIndex, guard));
   }
 
+  /** A sub-transaction whose script guard has no redeemer. */
+  private static byte[] subTransactionScriptWithoutRedeemer(WitnessSet.PlutusScript guard) {
+    Map<Integer, byte[]> body = new HashMap<>();
+    body.put(0, inputs(1));
+    body.put(1, outputs());
+    body.put(14, guards(true, guard.scriptHash()));
+    Map<Integer, byte[]> ws = new HashMap<>();
+    ws.put(guard.language() == WitnessSet.PlutusScript.Language.V4 ? 8 : 7, scripts(guard));
+    return encoded(
+        w -> w.writeArrayHeader(3).writeEncoded(map(body)).writeEncoded(map(ws)).writeNull());
+  }
+
   /** A sub-transaction guarded by {@code guard} (script-hash guard 0), its redeemer and script. */
   private static byte[] guardedSubTransaction(WitnessSet.PlutusScript guard) {
     Map<Integer, byte[]> body = new HashMap<>();
@@ -344,7 +359,7 @@ final class DijkstraPhase2Test {
 
   private static Result evaluate(byte[] tx) {
     return DijkstraPhase2.evaluate(
-        decode(tx, LeiosPrototype.W41), utxo(), pparams(true), SLOTS, 12);
+        decode(tx, LeiosPrototype.W42), utxo(), pparams(true), SLOTS, 12);
   }
 
   // ---- a top-level guard ------------------------------------------------------------------------
@@ -379,7 +394,7 @@ final class DijkstraPhase2Test {
   @Test
   void theGuardChecksItsIndexAndItsTopTxInfo() {
     DijkstraTx.DecodedTransaction decoded =
-        decode(guardedTransaction(WELLFORMED, 1, List.of()), LeiosPrototype.W41);
+        decode(guardedTransaction(WELLFORMED, 1, List.of()), LeiosPrototype.W42);
     Map<Transaction.Input, UtxoEntry> utxo = utxo();
     byte[] sh = WELLFORMED.scriptHash();
     V4TxInfoBuilder.Pointer pointer = new V4TxInfoBuilder.Pointer(V4TxInfoBuilder.Tag.GUARDING, 1);
@@ -409,7 +424,7 @@ final class DijkstraPhase2Test {
     byte[] context =
         PlutusV4Data.scriptContext(info.toData(), REDEEMER, scriptInfo, WELLFORMED.scriptHash());
     return Phase2Validator.evaluateWithArguments(
-        WELLFORMED, List.of(context), MEM, STEPS, pparams(true), 12, LeiosPrototype.W41);
+        WELLFORMED, List.of(context), MEM, STEPS, pparams(true), 12, LeiosPrototype.W42);
   }
 
   /**
@@ -505,7 +520,7 @@ final class DijkstraPhase2Test {
         lockedBy(FAILS, new Transaction.Output.OutputDatum(Blake2b.hash256(witnessed), null)));
     Result result =
         DijkstraPhase2.evaluate(
-            decode(transaction(map(body), map(ws)), LeiosPrototype.W41),
+            decode(transaction(map(body), map(ws)), LeiosPrototype.W42),
             utxo,
             pparams(true),
             SLOTS,
@@ -523,7 +538,7 @@ final class DijkstraPhase2Test {
     utxo.put(new Transaction.Input(TXID_2, 0), lockedBy(FAILS, null));
     Result noDatum =
         DijkstraPhase2.evaluate(
-            decode(transaction(map(body), map(ws)), LeiosPrototype.W41),
+            decode(transaction(map(body), map(ws)), LeiosPrototype.W42),
             utxo,
             pparams(true),
             SLOTS,
@@ -562,7 +577,7 @@ final class DijkstraPhase2Test {
   void withoutAPlutusV4CostModelTheGuardIsNotCollected() {
     Result result =
         DijkstraPhase2.evaluate(
-            decode(guardedTransaction(WELLFORMED, 1, List.of()), LeiosPrototype.W41),
+            decode(guardedTransaction(WELLFORMED, 1, List.of()), LeiosPrototype.W42),
             utxo(),
             pparams(false),
             SLOTS,
@@ -574,22 +589,28 @@ final class DijkstraPhase2Test {
   // ---- sub-transactions -------------------------------------------------------------------------
 
   /**
-   * (−) {@code alwaysFailsNoDatum} guarding a sub-transaction is not run (rc-2026w41 runs the top
-   * level only): the transaction stays phase-2 valid, the top's guard runs (with the
-   * sub-transaction's V4 {@code TxInfo} in its {@code TopTxInfo}) and passes.
+   * (−) A failing sub-transaction script invalidates the batch. The top's guard runs first and
+   * passes; the sub-transaction's {@code alwaysFailsNoDatum} runs second and fails.
    */
   @Test
-  void aSubTransactionsScriptIsNotRun() {
+  void aFailingSubTransactionScriptInvalidatesTheBatch() {
     Result result =
         evaluate(guardedTransaction(WELLFORMED, 1, List.of(guardedSubTransaction(FAILS))));
     assertTrue(result.collected(), () -> result.collectErrors().toString());
-    assertEquals(1, result.runs().size(), "only the top-level guard runs");
-    assertEquals(WELLFORMED.language(), result.runs().getFirst().language());
-    assertTrue(result.runs().getFirst().passed(), result.runs().getFirst().error());
-    assertTrue(result.valid());
+    assertEquals(2, result.runs().size());
+    assertTrue(result.runs().get(0).passed(), result.runs().get(0).error());
+    assertEquals(WELLFORMED.language(), result.runs().get(0).language());
+    assertFalse(result.runs().get(1).passed());
+    assertEquals(FAILS.language(), result.runs().get(1).language());
+    assertFalse(result.valid());
   }
 
-  /** (+) A script a sub-transaction provides serves a top-level need. */
+  /**
+   * (+) A script a sub-transaction provides serves a top-level need, and the sub-transaction's own
+   * guard runs in its level. The top witness set has the redeemer only; both passes prove the
+   * script was shared, and the sub-transaction pass proves {@code Just subTxIx} with no {@code
+   * TopTxInfo}.
+   */
   @Test
   void aSubTransactionsWitnessScriptIsProvidedToTheTop() {
     Map<Integer, byte[]> body = topFields(0);
@@ -598,10 +619,53 @@ final class DijkstraPhase2Test {
     body.put(23, encoded(w -> w.writeTag(258).writeArrayHeader(1).writeEncoded(sub)));
     Map<Integer, byte[]> ws = new HashMap<>();
     ws.put(5, redeemers(6, 0));
-    Result result = evaluate(transaction(map(body), map(ws)));
+    byte[] tx = transaction(map(body), map(ws));
+    assertTrue(DijkstraPhase2.hasPlutus(decode(tx, LeiosPrototype.W42), null));
+    Result result = evaluate(tx);
     assertTrue(result.collected(), () -> result.collectErrors().toString());
-    assertEquals(1, result.runs().size());
-    assertTrue(result.valid(), result.runs().getFirst().error());
+    assertEquals(2, result.runs().size());
+    assertTrue(result.runs().get(0).passed(), result.runs().get(0).error());
+    assertTrue(result.runs().get(1).passed(), result.runs().get(1).error());
+    assertTrue(result.valid());
+  }
+
+  /** (−) A sub-transaction script with no redeemer is {@code NoRedeemer}, and nothing runs. */
+  @Test
+  void aSubTransactionWithoutItsRedeemerRefusesTheBatchBeforeAnyScriptRuns() {
+    Result result =
+        evaluate(
+            guardedTransaction(
+                WELLFORMED, 1, List.of(subTransactionScriptWithoutRedeemer(WELLFORMED))));
+    assertEquals(List.of(), result.runs());
+    assertEquals(1, result.collectErrors().size());
+    assertEquals(CollectFailure.NO_REDEEMER, result.collectErrors().getFirst().failure());
+  }
+
+  /**
+   * (−) A PlutusV3 script in a sub-transaction is context error 19 ({@code
+   * UnsupportedScriptInSubTx}), a {@code BadTranslation} of that sub-transaction, and nothing runs.
+   */
+  @Test
+  void aPlutusV3ScriptInASubTransactionIsContextError19() {
+    byte[] tx = guardedTransaction(WELLFORMED, 1, List.of(guardedSubTransaction(SUCCEEDS_V3)));
+    byte[] subTxId =
+        decode(tx, LeiosPrototype.W42)
+            .body()
+            .subTransactionsDecoded()
+            .orElseThrow()
+            .getFirst()
+            .body()
+            .txId();
+    Result result = evaluate(tx);
+    assertEquals(List.of(), result.runs());
+    assertEquals(1, result.collectErrors().size(), () -> result.collectErrors().toString());
+    CollectError error = result.collectErrors().getFirst();
+    assertEquals(CollectFailure.BAD_TRANSLATION, error.failure());
+    assertEquals(OptionalInt.of(19), error.contextErrorTag());
+    assertArrayEquals(
+        DijkstraPhase2.encodeUnsupportedScriptInSubTx(
+            WitnessSet.PlutusScript.Language.V3, subTxId),
+        error.contextErrorCbor().orElseThrow());
   }
 
   // ---- PlutusV1-V3 at the top -------------------------------------------------------------------
@@ -693,7 +757,7 @@ final class DijkstraPhase2Test {
   @Test
   void anEarlierGenerationIsNotJudged() {
     byte[] tx = v3MintTransaction(Map.of());
-    for (LeiosPrototype generation : List.of(LeiosPrototype.W35, LeiosPrototype.W36)) {
+    for (LeiosPrototype generation : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
       DijkstraTx.DecodedTransaction decoded = decode(tx, generation);
       assertThrows(
           IllegalStateException.class,
@@ -709,10 +773,10 @@ final class DijkstraPhase2Test {
   @Test
   void theWitnessSetTypesTheGuardingRedeemerAndKey8() {
     byte[] tx = guardedTransaction(WELLFORMED, 1, List.of());
-    DijkstraTx.DecodedTransaction decoded = decode(tx, LeiosPrototype.W41);
+    DijkstraTx.DecodedTransaction decoded = decode(tx, LeiosPrototype.W42);
     assertTrue(decoded.witnessSet().isEmpty(), "the decode path still defers the novelty (L6)");
     DijkstraPhase2.Witnesses witnesses =
-        DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), LeiosPrototype.W41);
+        DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), LeiosPrototype.W42);
     assertEquals(WitnessSet.Redeemer.Tag.GUARD, witnesses.typed().redeemers().getFirst().tag());
     assertEquals(List.of(), witnesses.typed().plutusV3Scripts());
     assertEquals(1, witnesses.plutusV4Scripts().size());

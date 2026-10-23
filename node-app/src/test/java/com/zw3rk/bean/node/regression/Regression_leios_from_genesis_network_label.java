@@ -31,10 +31,10 @@ import org.junit.jupiter.api.Test;
  * hits when it builds its {@code LeadershipScheduleProvider} (ProducerWiring:677) — the sibling site
  * ProducerWiring:481 was already gated on {@code fromGenesis}, but :677 was not.
  *
- * <p>magic-164 is a first-class named net: no Byron, 86400-slot epochs from genesis (its
- * shelley-genesis {@code epochLength} is 86400), so the restored named schedule must be byte-exact
- * with {@code fromGenesis(86400)} — that equivalence is what makes the named case correct rather
- * than a hard-coded guess.
+ * <p>The named fallback now matches the current Musashi shelley genesis (2026-09-07, {@code
+ * epochLength} 21600). A boot that loaded a genesis does not use this case: {@code
+ * followEpochSchedule} returns {@code fromGenesis(epochLength)}, including a later respin. 86400
+ * was the pre-respin table and is not this net.
  */
 final class Regression_leios_from_genesis_network_label {
 
@@ -52,10 +52,11 @@ final class Regression_leios_from_genesis_network_label {
   }
 
   @Test
-  void leiosNamedScheduleEqualsItsGenesisEpochLength() {
-    // The shipped magic-164 shelley-genesis has epochLength 86400 — the named schedule the producer
-    // path uses (forNetwork) must equal the ledger schedule the fold uses (fromGenesis), or the two
-    // disagree on epoch boundaries.
-    assertEquals(EpochSchedule.fromGenesis(86_400), EpochSchedule.forNetwork("leios"));
+  void leiosNamedScheduleEqualsTheCurrentMusashiEpochLength() {
+    // Live Musashi shelley genesis, 2026-09-07: epochLength 21600. Slot 2222845 is epoch 102 on
+    // that length and epoch 25 on the old 86400 table. Slot 86400 is epoch 4 here, not epoch 1.
+    assertEquals(EpochSchedule.fromGenesis(21_600), EpochSchedule.forNetwork("leios"));
+    assertEquals(102L, EpochSchedule.forNetwork("leios").epochOf(2_222_845L));
+    assertEquals(4L, EpochSchedule.forNetwork("leios").epochOf(86_400L));
   }
 }

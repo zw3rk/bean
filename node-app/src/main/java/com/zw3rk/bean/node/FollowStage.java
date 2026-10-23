@@ -17,7 +17,10 @@
 package com.zw3rk.bean.node;
 
 import static com.zw3rk.bean.node.FullNodeMain.GENESIS_POINT;
+import static com.zw3rk.bean.node.FullNodeMain.followEpochSchedule;
 import static com.zw3rk.bean.node.FullNodeMain.shouldOpenCipLeios;
+import static com.zw3rk.bean.node.LeiosBootWiring.maxEbTxBytesAt;
+import static com.zw3rk.bean.node.LeiosBootWiring.wireOf;
 import static com.zw3rk.bean.node.MultiPeerFollowBoot.followMultiPeer;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
@@ -26,9 +29,11 @@ import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
@@ -171,7 +176,8 @@ final class FollowStage {
                   snapshotQueryState,
                   shelleyGenesis,
                   bootConfig.vrfKeyBinding(),
-                  bootConfig.syncTimers()));
+                  bootConfig.syncTimers(),
+                  bootConfig.leiosParamsForEpoch()));
       // RCA option 3 (lode/research/storage/utxo-reorg-view-corruption.md): the deep-re-anchor
       // UTxO self-heal, active ONLY on the off-heap LSM path (the sole live path whose settled
       // runs can hold orphaned folded state a rollback cannot value-undo). When a trusted deep
@@ -256,7 +262,8 @@ final class FollowStage {
           // WS57 L2d: publish the gate for /metrics.
           localServices.ledgerGateRef(),
           bootConfig.vrfKeyBinding(),
-          bootConfig.syncTimers());
+          bootConfig.syncTimers(),
+          bootConfig.leiosParamsForEpoch());
       MultiPeerFollower started = followerRef.get();
       if (started != null) {
         peerCandidates.set(started.registry());
@@ -264,6 +271,7 @@ final class FollowStage {
     } else {
       // Single-peer (--target): the stage does not run here (one WARNING when the switch is on).
       com.zw3rk.bean.node.sync.SettledCatchUpBoot.maybeRunSinglePeer();
+      WireGeneration demoWire = wireOf(LeiosPrototype.active());
       NodeFollower.follow(
           FollowParams.builder(
                   target.host(), target.port(), target.magic(), chainDb, running::get, 5_000)
@@ -294,6 +302,16 @@ final class FollowStage {
               // LeiosEbFollower.follow, started above) + the inbound --listen serve
               // (relay.leiosRelay), never this link.
               .withDemoLeiosStore(demoLeiosStore)
+              .withDemoWire(demoWire)
+              .withMaxEbTxBytesAt(
+                  maxEbTxBytesAt(
+                      demoWire,
+                      bootConfig.leiosParamsForEpoch(),
+                      followEpochSchedule(
+                          bootStorage.snapshotStateBytes() == null
+                              && bootConfig.shelleyGenesis().isPresent(),
+                          bootConfig.shelleyGenesis(),
+                          bootConfig.network())))
               // #114: observe EVERY followed (fetched) network block — even ones that don't link
               // to our tip because we forged onto our own fork — so the per-forge adoption
               // verdict

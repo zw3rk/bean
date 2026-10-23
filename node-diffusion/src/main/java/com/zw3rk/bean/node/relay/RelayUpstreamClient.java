@@ -25,6 +25,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosServable;
 import com.zw3rk.bean.network.protocols.relay.DiffusionTimeouts;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
@@ -213,12 +214,11 @@ public final class RelayUpstreamClient {
   }
 
   /**
-   * Parameter object for {@link #serve(ServeSpec)}. It replaces a 12-parameter positional
-   * signature (TEL-1 in the 2026-08-23 code-quality review), where the shorter overloads above
-   * each telescoped into the next by appending one more default. The overloads now build this
-   * record with their defaults and delegate here; {@code serve} destructures the components back
-   * into identically-named locals at the top of the method, so its body is byte-for-byte
-   * unchanged.
+   * Parameter object for {@link #serve(ServeSpec)}. It replaces a 12-parameter positional signature
+   * (TEL-1 in the 2026-08-23 code-quality review), where the shorter overloads above each
+   * telescoped into the next by appending one more default. The overloads now build this record
+   * with their defaults and delegate here; {@code serve} destructures the components back into
+   * identically-named locals at the top of the method, so its body is byte-for-byte unchanged.
    *
    * @param leiosVotes PLAN-RELAY-leios-carriage.md §2.1.A/§A6: nullable supplier of the {@link
    *     LeiosServable} votes-only layer to serve (mux 18) on this authenticated duplex once
@@ -252,6 +252,15 @@ public final class RelayUpstreamClient {
    * {@code null} source (or the flag off) keeps the pure pull behaviour byte-for-byte.
    */
   public static void serve(ServeSpec spec) {
+    serve(spec, WireGeneration.W36);
+  }
+
+  /**
+   * As {@link #serve(ServeSpec)}, speaking {@code leiosWire} on the flag-gated Leios responders.
+   * {@link WireGeneration#W36} is that method.
+   */
+  public static void serve(ServeSpec spec, WireGeneration leiosWire) {
+    java.util.Objects.requireNonNull(leiosWire, "leiosWire");
     var relayHost = spec.relayHost();
     var relayPort = spec.relayPort();
     var networkMagic = spec.networkMagic();
@@ -302,8 +311,7 @@ public final class RelayUpstreamClient {
           // answers, and the relay asks only after it has promoted, so these are safe before the
           // promotion is visible — and they must already run when it is, because the relay's
           // first post-promotion act is a KeepAlive probe with a 1 s deadline.
-          N2nResponders.start(
-              mux, served, transactions == null ? null : transactions.consumer());
+          N2nResponders.start(mux, served, transactions == null ? null : transactions.consumer());
           // PLAN-RELAY-leios-carriage.md §2.1.A/§A6: when a Leios layer is wired AND the flag is
           // on, also serve it on this SAME authenticated duplex. Which mini-protocols that covers
           // depends on the layer the supplier hands us: votesOnlyLayer() serves DemoLeiosNotify
@@ -315,7 +323,7 @@ public final class RelayUpstreamClient {
           if (leiosVotes != null && Boolean.getBoolean(SERVE_LEIOS_VOTES_PROPERTY)) {
             LeiosServable layer = leiosVotes.get();
             if (layer != null) {
-              leios = N2nResponders.startLeios(mux, layer, running);
+              leios = N2nResponders.startLeios(mux, layer, running, leiosWire);
             }
           }
           // N-PROMO: every INITIATOR below sends first (MsgInit on 4, the KeepAlive probe on 8, a
@@ -323,8 +331,7 @@ public final class RelayUpstreamClient {
           // RelayAuth has no acknowledgement, so wait for the relay to speak on a post-auth id.
           awaitPromotion(promoted, relayHost, relayPort);
           // Push our mempool to the relay (initiator half of the diffusion bundle).
-          N2nDuplex.startProvider(
-              mux, transactions, () -> TxSubmission2.CONWAY_ERA, () -> false);
+          N2nDuplex.startProvider(mux, transactions, () -> TxSubmission2.CONWAY_ERA, () -> false);
           // #92: probe the relay ourselves so a silently black-holed backhaul (mode B — the edge
           // proxy still ACKs, so OS keepalive can't see it) is caught in ~1–2 s. On any miss/exit
           // the prober closes the mux, tripping the park loop below into a re-dial. This mirrors
@@ -389,15 +396,15 @@ public final class RelayUpstreamClient {
   }
 
   /**
-   * N-PROMO: block until the relay has promoted this bearer, i.e. until the first SDU arrives on
-   * an id outside {@link RelayUpstreamProtocols#PRE_AUTH_PROTOCOLS}. The relay sends nothing there
+   * N-PROMO: block until the relay has promoted this bearer, i.e. until the first SDU arrives on an
+   * id outside {@link RelayUpstreamProtocols#PRE_AUTH_PROTOCOLS}. The relay sends nothing there
    * before it calls {@code allowedProtocols(PROTOCOLS)}, and after it always starts its KeepAlive
    * probe and chain follow at once, so this is evidence, not a guess.
    *
    * <p>The timeout is a failure bound, not the signal: if no evidence arrives within {@link
    * #promotionTimeoutMillis()} the relay kept this bearer un-promoted (it lost a RELAY-7 preemption
-   * claim, or it is wedged), and starting an initiator would only get the bearer killed. The
-   * thrown exception takes the serve loop's drop path: DOWN, back off, re-dial.
+   * claim, or it is wedged), and starting an initiator would only get the bearer killed. The thrown
+   * exception takes the serve loop's drop path: DOWN, back off, re-dial.
    */
   private static void awaitPromotion(
       CompletableFuture<Integer> promoted, String relayHost, int relayPort)
@@ -474,10 +481,10 @@ public final class RelayUpstreamClient {
   /**
    * The block number of the tip we are currently serving the relay ({@code -1} on any failure).
    *
-   * <p>WS79 (WS77-REVIEW F6): a failure is loud — WARNING, naming the cause — not the silent
-   * {@code -1} this used to return with no trace. This is heartbeat telemetry only: the relay serve
-   * path itself already fails loudly elsewhere (egress status DOWN / reconnect), so the behaviour
-   * here (return {@code -1}) is unchanged and no remedy beyond that is needed — the served-tip gauge
+   * <p>WS79 (WS77-REVIEW F6): a failure is loud — WARNING, naming the cause — not the silent {@code
+   * -1} this used to return with no trace. This is heartbeat telemetry only: the relay serve path
+   * itself already fails loudly elsewhere (egress status DOWN / reconnect), so the behaviour here
+   * (return {@code -1}) is unchanged and no remedy beyond that is needed — the served-tip gauge
    * recovers on its own once the reader does.
    */
   static long servedTipBlockNo(ChainReader chainToServe) {

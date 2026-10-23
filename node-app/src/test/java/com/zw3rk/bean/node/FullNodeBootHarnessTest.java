@@ -54,8 +54,8 @@ import org.junit.jupiter.api.io.TempDir;
  * from-genesis path on the magic-164 Leios devnet:
  *
  * <ul>
- *   <li>{@code --network leios} — {@link NetworkTarget#resolve} maps the name directly to magic
- *       164 (no {@code --target} spec needed; that flag exists only to override host/port for an
+ *   <li>{@code --network leios} — {@link NetworkTarget#resolve} maps the name directly to magic 164
+ *       (no {@code --target} spec needed; that flag exists only to override host/port for an
  *       arbitrary relay, and the magic table already knows "leios").
  *   <li>{@code --shelley-genesis <fixture>} — the re-pinned magic-164 genesis fixture (same file
  *       {@link Regression_extra_config_genesis_seeds_nothing} uses), copied byte-for-byte into the
@@ -74,8 +74,8 @@ import org.junit.jupiter.api.io.TempDir;
  *       default it to {@code <db-dir>/node.socket}, so the harness does not depend on that default.
  *   <li>{@code --peers 127.0.0.1:3001} — a placeholder that is <b>never dialed</b>: {@code run()}
  *       invokes {@code hooks.onWired(...)} strictly before the {@code if (!peers.isEmpty())} follow
- *       dispatch (line ~3441 of {@code FullNodeMain}), and the hook throws before that line runs.
- *       A non-empty list is used (rather than omitting the flag) so the wiring exercises the
+ *       dispatch (line ~3441 of {@code FullNodeMain}), and the hook throws before that line runs. A
+ *       non-empty list is used (rather than omitting the flag) so the wiring exercises the
  *       peers-configured branches (e.g. {@code LiveEpochNonce} construction) and so {@link
  *       BootProbe#peers()} asserts something more meaningful than an empty list.
  *   <li>No {@code --producer}, {@code --relay}, {@code --relay-health}, {@code --ledger-peers},
@@ -87,7 +87,9 @@ import org.junit.jupiter.api.io.TempDir;
  */
 final class FullNodeBootHarnessTest {
 
-  /** The from-genesis magic-164 fixture; see {@link Regression_extra_config_genesis_seeds_nothing}. */
+  /**
+   * The from-genesis magic-164 fixture; see {@link Regression_extra_config_genesis_seeds_nothing}.
+   */
   private static byte[] genesisBytes() throws Exception {
     try (InputStream in =
         FullNodeBootHarnessTest.class.getResourceAsStream(
@@ -103,6 +105,7 @@ final class FullNodeBootHarnessTest {
   private static Path genesisFile(Path dir) throws Exception {
     Path file = dir.resolve("shelley-genesis.json");
     Files.write(file, genesisBytes());
+    W36LeiosSibling.writeBeside(file);
     return file;
   }
 
@@ -117,8 +120,7 @@ final class FullNodeBootHarnessTest {
 
   /**
    * Drive the real boot to the follow seam and return the captured {@link BootProbe} (the StopBoot
-   * unwind pattern the tests above use inline) — shared by the double-boot test, which boots
-   * twice.
+   * unwind pattern the tests above use inline) — shared by the double-boot test, which boots twice.
    */
   private static BootProbe bootToSeam(String[] args) {
     BootProbe[] box = new BootProbe[1];
@@ -136,13 +138,19 @@ final class FullNodeBootHarnessTest {
   void bootWiresTheNodeToTheFollowSeam(@TempDir Path dir) throws Exception {
     List<String> configuredPeers = List.of("127.0.0.1:3001");
     String[] args = {
-      "--network", "leios",
-      "--db-dir", dir.toString(),
-      "--socket", dir.resolve("node.socket").toString(),
-      "--shelley-genesis", genesisFile(dir).toString(),
+      "--network",
+      "leios",
+      "--db-dir",
+      dir.toString(),
+      "--socket",
+      dir.resolve("node.socket").toString(),
+      "--shelley-genesis",
+      genesisFile(dir).toString(),
       "--leios",
-      "--leios-wire", "none",
-      "--peers", String.join(",", configuredPeers),
+      "--leios-wire",
+      "none",
+      "--peers",
+      String.join(",", configuredPeers),
     };
 
     BootProbe[] box = new BootProbe[1];
@@ -200,13 +208,19 @@ final class FullNodeBootHarnessTest {
   void fromGenesisLeiosWireArmsFullValidationAtTheSeam(@TempDir Path dir) throws Exception {
     List<String> configuredPeers = List.of("127.0.0.1:3001");
     String[] args = {
-      "--network", "leios",
-      "--db-dir", dir.toString(),
-      "--socket", dir.resolve("node.socket").toString(),
-      "--shelley-genesis", genesisFile(dir).toString(),
+      "--network",
+      "leios",
+      "--db-dir",
+      dir.toString(),
+      "--socket",
+      dir.resolve("node.socket").toString(),
+      "--shelley-genesis",
+      genesisFile(dir).toString(),
       "--leios",
-      "--leios-wire", "cip",
-      "--peers", String.join(",", configuredPeers),
+      "--leios-wire",
+      "cip",
+      "--peers",
+      String.join(",", configuredPeers),
     };
 
     BootProbe[] box = new BootProbe[1];
@@ -240,22 +254,27 @@ final class FullNodeBootHarnessTest {
    * ({@code LedgerState.seedGovActionLifetime}, via {@code buildLedgerStateTracker}'s genesis
    * bootstrap), arming proposal-deposit tracking from genesis. Every other arm in this harness
    * boots WITHOUT the sibling file (absent → unseeded, the prior behaviour), so before this test
-   * the parse arm had no execution coverage at all. The fixture shape is the parse contract: a
-   * JSON object whose top-level {@code "govActionLifetime"} is a Number (the real musashi
-   * conway-genesis carries more keys; only this one is read).
+   * the parse arm had no execution coverage at all. The fixture shape is the parse contract: a JSON
+   * object whose top-level {@code "govActionLifetime"} is a Number (the real musashi conway-genesis
+   * carries more keys; only this one is read).
    */
   @Test
   void conwayGenesisSiblingSeedsGovActionLifetime(@TempDir Path dir) throws Exception {
     Path shelley = genesisFile(dir);
-    Files.writeString(
-        shelley.resolveSibling("conway-genesis.json"), "{\"govActionLifetime\": 30}");
+    Files.writeString(shelley.resolveSibling("conway-genesis.json"), "{\"govActionLifetime\": 30}");
     String[] args = {
-      "--network", "leios",
-      "--db-dir", dir.toString(),
-      "--socket", dir.resolve("node.socket").toString(),
-      "--shelley-genesis", shelley.toString(),
-      "--leios-wire", "none",
-      "--peers", "127.0.0.1:3001",
+      "--network",
+      "leios",
+      "--db-dir",
+      dir.toString(),
+      "--socket",
+      dir.resolve("node.socket").toString(),
+      "--shelley-genesis",
+      shelley.toString(),
+      "--leios-wire",
+      "none",
+      "--peers",
+      "127.0.0.1:3001",
     };
 
     BootProbe probe = bootToSeam(args);
@@ -279,19 +298,17 @@ final class FullNodeBootHarnessTest {
    * checkpoint, so {@code overlayResumed} stays false.
    *
    * <p><b>What boot #1 leaves behind, and what the test adds.</b> The StopBoot unwind closes only
-   * run()'s try-with-resources members (the N2C localClient — which unlinks its socket, so boot
-   * #2
+   * run()'s try-with-resources members (the N2C localClient — which unlinks its socket, so boot #2
    * can rebind the same path); ChainDb and the off-heap UTxO stores are closed by the
    * JVM-shutdown-hook steps, which never run mid-JVM. Nothing at the seam has written the overlay's
    * point file either ({@code utxo-overlay-lsm-point} is written only by {@code
    * SnapshotUtxoLsm.checkpoint}, reached via persist/persistUpTo/reset). So the test fabricates
    * what a live follow + clean shutdown would leave: {@code setLivePoint} (the adoptHandle-mode
    * production API) advances the overlay to a non-genesis point NO chain store holds, and {@code
-   * persist()} — the unbounded shutdown checkpoint: fold + flush + point-file write — persists
-   * it.
-   * (The bounded {@code persistUpTo} would no-op here: the harness chain store has no durable
-   * tip.) The empty-memtable flush still advances the LSM manifest's highestFlushedSlot to the
-   * fabricated slot, so boot #2's {@code loadCheckpoint} consistency guard (checkpoint slot ==
+   * persist()} — the unbounded shutdown checkpoint: fold + flush + point-file write — persists it.
+   * (The bounded {@code persistUpTo} would no-op here: the harness chain store has no durable tip.)
+   * The empty-memtable flush still advances the LSM manifest's highestFlushedSlot to the fabricated
+   * slot, so boot #2's {@code loadCheckpoint} consistency guard (checkpoint slot ==
    * highestFlushedSlot) ACCEPTS the checkpoint rather than self-healing it away.
    *
    * <p><b>The between-boots close, in production order.</b> The LSM overlay holds a single-writer
@@ -316,12 +333,18 @@ final class FullNodeBootHarnessTest {
   @Test
   void fromGenesisSecondBootResumesTheOverlay(@TempDir Path dir) throws Exception {
     String[] args = {
-      "--network", "leios",
-      "--db-dir", dir.toString(),
-      "--socket", dir.resolve("node.socket").toString(),
-      "--shelley-genesis", genesisFile(dir).toString(),
-      "--leios-wire", "none",
-      "--peers", "127.0.0.1:3001",
+      "--network",
+      "leios",
+      "--db-dir",
+      dir.toString(),
+      "--socket",
+      dir.resolve("node.socket").toString(),
+      "--shelley-genesis",
+      genesisFile(dir).toString(),
+      "--leios-wire",
+      "none",
+      "--peers",
+      "127.0.0.1:3001",
     };
 
     // Boot #1: the proven none-wire from-genesis boot, to the seam.

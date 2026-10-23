@@ -66,7 +66,7 @@ final class Regression_j4_w41_single_level_witness_novelty_is_claimed {
       new WitnessSet.PlutusScript(
           WitnessSet.PlutusScript.Language.V4, HexFormat.of().parseHex("4701000022220011"));
 
-  private static final TxLevelProjection W41 = DijkstraTxLevels.of(LeiosPrototype.W41);
+  private static final TxLevelProjection W41 = DijkstraTxLevels.of(LeiosPrototype.W42);
 
   private static Field guardingRedeemer() {
     return new Field(
@@ -132,7 +132,7 @@ final class Regression_j4_w41_single_level_witness_novelty_is_claimed {
     byte[] body = guardedBody();
     byte[] wits = witnessSet(body, guardingRedeemer());
     assertFalse(
-        DijkstraTxLevels.of(LeiosPrototype.W35).claimsRawParts(body, wits), "W35");
+        DijkstraTxLevels.of(LeiosPrototype.NONE).claimsRawParts(body, wits), "W35");
     assertTrue(
         DijkstraTxLevels.of(LeiosPrototype.W36).claimsRawParts(body, wits),
         "W36 folds a tag-6 body");
@@ -141,7 +141,7 @@ final class Regression_j4_w41_single_level_witness_novelty_is_claimed {
         DijkstraTxLevels.of(LeiosPrototype.W36).judgesRawParts(body, wits),
         "W36 folds the guard and does not judge it");
     assertTrue(
-        DijkstraTxLevels.of(LeiosPrototype.W41).judgesRawParts(body, wits), "W41 judges tag 6");
+        DijkstraTxLevels.of(LeiosPrototype.W42).judgesRawParts(body, wits), "W41 judges tag 6");
     byte[] sub = subBody();
     byte[] hierarchy = parentBody(subTransactions(transaction(sub, witnessSet(sub), null)));
     assertTrue(DijkstraTxLevels.of(LeiosPrototype.W36).claimsRawParts(hierarchy, null));
@@ -185,7 +185,7 @@ final class Regression_j4_w41_single_level_witness_novelty_is_claimed {
   /** (+) One instance per generation, so arming it twice is idempotent. */
   @Test
   void oneInstancePerGeneration() {
-    assertSame(W41, DijkstraTxLevels.of(LeiosPrototype.W41));
-    assertEquals(LeiosPrototype.W41, DijkstraTxLevels.of(LeiosPrototype.W41).generation());
+    assertSame(W41, DijkstraTxLevels.of(LeiosPrototype.W42));
+    assertEquals(LeiosPrototype.W42, DijkstraTxLevels.of(LeiosPrototype.W42).generation());
   }
 }

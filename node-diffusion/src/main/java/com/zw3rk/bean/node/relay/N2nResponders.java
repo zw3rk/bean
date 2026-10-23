@@ -25,6 +25,7 @@ import com.zw3rk.bean.network.protocols.Responders;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
@@ -108,6 +109,18 @@ public final class N2nResponders {
     return leiosLayer == null ? () -> {} : startLeios(mux, leiosLayer, () -> true);
   }
 
+  /** As above, speaking {@code wire}'s LeiosNotify and LeiosFetch. */
+  public static AutoCloseable start(
+      Mux mux,
+      ChainReader reader,
+      TxConsumer txConsumer,
+      IntFunction<List<PeerAddress>> advertisedPeers,
+      LeiosServable leiosLayer,
+      WireGeneration wire) {
+    start(mux, reader, txConsumer, advertisedPeers);
+    return leiosLayer == null ? () -> {} : startLeios(mux, leiosLayer, () -> true, wire);
+  }
+
   /**
    * Start ONLY the Leios relay responders — {@code DemoLeiosNotify} (mux 18) + {@code
    * DemoLeiosFetch} (mux 19) — on {@code mux}, served from {@code layer}. Used where the rest of
@@ -120,11 +133,17 @@ public final class N2nResponders {
    * {@code LeiosRelayStore} subscription blocked on its own log, or a {@code LeiosVoteBuffer}
    * subscription blocked on its own monitor) — {@code mux.close()} alone does not release it. The
    * returned handle's {@code close()} therefore interrupts BOTH responder threads before joining
-   * them (bounded 1 s each), mirroring {@code RelayServer}'s inbound MUX-W2 discipline. Interrupting
-   * the fetch responder too is harmless: it always blocks strictly on the mux channel, which
-   * {@code mux.close()} already releases.
+   * them (bounded 1 s each), mirroring {@code RelayServer}'s inbound MUX-W2 discipline.
+   * Interrupting the fetch responder too is harmless: it always blocks strictly on the mux channel,
+   * which {@code mux.close()} already releases.
    */
   public static AutoCloseable startLeios(Mux mux, LeiosServable layer, BooleanSupplier running) {
+    return startLeios(mux, layer, running, WireGeneration.W36);
+  }
+
+  /** As {@link #startLeios(Mux, LeiosServable, BooleanSupplier)}, speaking {@code wire}. */
+  public static AutoCloseable startLeios(
+      Mux mux, LeiosServable layer, BooleanSupplier running, WireGeneration wire) {
     String peer = mux.peerLabel();
     ProtocolViolationLog violations = ProtocolViolationLog.shared();
     Thread fetch =
@@ -138,7 +157,8 @@ public final class N2nResponders {
                             mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
                             layer,
                             peer,
-                            violations)
+                            violations,
+                            wire)
                         .serve(running));
     Thread notify =
         Thread.ofVirtual()
@@ -149,9 +169,10 @@ public final class N2nResponders {
                 () ->
                     new DemoLeiosNotifyServer(
                             mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
-                            layer.notificationSource(),
+                            layer.notificationSource(wire),
                             peer,
-                            violations)
+                            violations,
+                            wire)
                         .serve(running));
     return () -> {
       fetch.interrupt();
@@ -196,9 +217,9 @@ public final class N2nResponders {
    */
   /**
    * Run an essential responder body and collapse the whole bearer when it ends (return OR throw) —
-   * the dialled-duplex counterpart of RelayServer.startResponder's MUX-W2 teardown (AR4-07). Without
-   * it a malformed message to a served essential protocol on an OUTBOUND link kills that one
-   * responder while the bearer stays healthy, so our service to the peer dies with nothing
+   * the dialled-duplex counterpart of RelayServer.startResponder's MUX-W2 teardown (AR4-07).
+   * Without it a malformed message to a served essential protocol on an OUTBOUND link kills that
+   * one responder while the bearer stays healthy, so our service to the peer dies with nothing
    * reconnecting.
    */
   private static Runnable collapsingOnExit(Mux mux, Runnable body) {
@@ -240,6 +261,16 @@ public final class N2nResponders {
       TxConsumer txConsumer,
       ProtocolViolationLog violations,
       LeiosServable leiosStore) {
+    start(mux, reader, txConsumer, violations, leiosStore, WireGeneration.W36);
+  }
+
+  private static void start(
+      Mux mux,
+      ChainReader reader,
+      TxConsumer txConsumer,
+      ProtocolViolationLog violations,
+      LeiosServable leiosStore,
+      WireGeneration wire) {
     String peer = mux.peerLabel();
     // AR4-07: the ESSENTIAL protocols (ChainSync/BlockFetch) must collapse the whole bearer when
     // their responder ends — one malformed message otherwise kills our service to this peer while
@@ -304,7 +335,8 @@ public final class N2nResponders {
                           mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
                           leiosStore,
                           peer,
-                          violations)
+                          violations,
+                          wire)
                       .serve(() -> true));
       Thread.ofVirtual()
           .name("serve-leios-notify")
@@ -314,9 +346,10 @@ public final class N2nResponders {
               () ->
                   new DemoLeiosNotifyServer(
                           mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
-                          leiosStore.notificationSource(),
+                          leiosStore.notificationSource(wire),
                           peer,
-                          violations)
+                          violations,
+                          wire)
                       .serve(() -> true));
     }
   }

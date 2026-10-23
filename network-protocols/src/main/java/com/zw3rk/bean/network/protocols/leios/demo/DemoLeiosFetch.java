@@ -69,6 +69,20 @@ import java.util.List;
  * LeiosResourceLimits#MAX_TXS_PER_EB_ANY_WIRE}); {@link #encode(WireGeneration)} and {@link
  * #decode(byte[], WireGeneration)} apply the generation's own. {@link #selectFirst} and {@link
  * #selectIndices} stay in the W36 domain.
+ *
+ * <p><b>W42 {@code MsgLeiosBlockTxs} has two shapes</b> on that same tag table. The tag pin
+ * (ouroboros-consensus {@code 840e789b1cd112e161820a20d30d4546f30e6209}, {@code
+ * LeiosDemoOnlyTestFetch.hs:319-323}, {@code encodeLeiosTx} at {@code LeiosDemoTypes.hs:1220-1222})
+ * is {@code [4, [* #6.24(bytes)]]}. The published rc-2026w42 binary (consensus {@code
+ * be822b1f5650135412dcb0be870642749682ff50}, {@code LeiosDemoOnlyTestFetch.hs:322-328}, {@code
+ * encodeLeiosTx} {@code encodeBytes} at {@code LeiosDemoTypes.hs:1220-1222}) is {@code [4, point,
+ * bitmaps, [* bytes]]}. {@code c1d3fb83d1980425f763dfab5371692bc61c5949} changes {@code
+ * encodeLeiosTx} to {@code #6.24} at the same lines, but that revision already emits the length-2
+ * reply, so the tag does not apply to the published shape. The request {@code [3, point, bitmaps]}
+ * is the same text at {@code be822b1f} {@code :317-321} and {@code 840e789b} {@code :314-318}, so a
+ * request does not say which reply to send. The node's {@link LeiosRelayStore} holds one {@link
+ * LeiosFetchReplyShapes}, keyed by remote host, and answers in the shape that host used in its own
+ * replies, defaulting to the tag pin.
  */
 public sealed interface DemoLeiosFetch {
 
@@ -234,10 +248,47 @@ public sealed interface DemoLeiosFetch {
     }
   }
 
-  /** {@code [3, point, bitmaps, [* tx]]} — the requested transactions (each raw tx CBOR bytes). */
-  record BlockTxs(DemoPoint point, List<ChunkBitmap> bitmaps, List<byte[]> txs)
+  /**
+   * Which {@code MsgLeiosBlockTxs} layout a W42 peer speaks. W36 and W41 have only the echoed
+   * layout; the enum still travels on those records so one encode path can tell them apart.
+   */
+  enum BlockTxsShape {
+    /**
+     * Tag pin {@code 840e789b} {@code LeiosDemoOnlyTestFetch.hs:319-323}: {@code [4, [*
+     * #6.24(bytes)]]}. {@code encodeLeiosTx} is {@code LeiosDemoTypes.hs:1220-1222}.
+     */
+    TAG_PIN,
+
+    /**
+     * Published binary {@code be822b1f} {@code LeiosDemoOnlyTestFetch.hs:322-328}: {@code [4,
+     * point, bitmaps, [* bytes]]}. {@code encodeLeiosTx} is plain {@code encodeBytes} at {@code
+     * LeiosDemoTypes.hs:1220-1222}. {@code c1d3fb83}'s {@code #6.24} (same lines) is the length-2
+     * reply, not this shape.
+     */
+    PUBLISHED
+  }
+
+  /**
+   * The requested transactions. On W36 and W41 the message is {@code [key, point, bitmaps, [*
+   * bstr]]}. On W42 the tag pin is {@code [4, [* #6.24(bytes)]]} ({@link BlockTxsShape#TAG_PIN}):
+   * no echoed point or bitmaps, and each transaction is tag 24 around the bytes the EB reference
+   * hashed. The published-binary shape ({@link BlockTxsShape#PUBLISHED}) still echoes the point and
+   * the bitmaps and carries plain bytes. A tag-pin decode leaves {@code point} null and {@code
+   * bitmaps} empty; the client pairs that list with its own outstanding request. A published decode
+   * keeps the echo, and the client checks it against that request.
+   */
+  record BlockTxs(DemoPoint point, List<ChunkBitmap> bitmaps, List<byte[]> txs, BlockTxsShape shape)
       implements DemoLeiosFetch {
+
+    /** A point selects {@link BlockTxsShape#PUBLISHED}; a null point selects the tag pin. */
+    public BlockTxs(DemoPoint point, List<ChunkBitmap> bitmaps, List<byte[]> txs) {
+      this(point, bitmaps, txs, point == null ? BlockTxsShape.TAG_PIN : BlockTxsShape.PUBLISHED);
+    }
+
     public BlockTxs {
+      if (shape == null) {
+        throw new IllegalArgumentException("LeiosFetch BlockTxs shape");
+      }
       validateBitmaps(bitmaps, LeiosResourceLimits.MAX_BITMAP_ENTRIES_ANY_WIRE);
       requireCollectionSize(
           txs.size(), LeiosResourceLimits.MAX_TXS_PER_EB_ANY_WIRE, "LeiosFetch transaction");
@@ -337,12 +388,28 @@ public sealed interface DemoLeiosFetch {
       }
       case BlockTxs m -> {
         requireCollectionSize(m.txs().size(), wire.maxTxsPerEb(), "LeiosFetch transaction");
-        w.writeArrayHeader(4).writeUInt(key);
-        m.point().encode(w);
-        encodeBitmaps(w, m.bitmaps(), wire);
-        w.writeArrayHeader(m.txs().size());
-        for (byte[] tx : m.txs()) {
-          w.writeBytes(tx); // tx = bytes(raw cbor) — cbor-in-cbor
+        if (wire == WireGeneration.W42 && m.shape() == BlockTxsShape.TAG_PIN) {
+          // 840e789b LeiosDemoOnlyTestFetch.hs:319-323. Definite list; the decoder also
+          // accepts indefinite. Each tx is #6.24(bytes) (encodeLeiosTx :1220-1222).
+          w.writeArrayHeader(2).writeUInt(key);
+          w.writeArrayHeader(m.txs().size());
+          for (byte[] tx : m.txs()) {
+            w.writeCborInCbor(tx);
+          }
+        } else {
+          // W36/W41, and the W42 published shape (be822b1f :322-328): echo the point and
+          // bitmaps, then plain encodeBytes (LeiosDemoTypes.hs:1220-1222 at that rev).
+          if (m.point() == null) {
+            throw new IllegalArgumentException(
+                "LeiosFetch MsgLeiosBlockTxs on this shape echoes the request point");
+          }
+          w.writeArrayHeader(4).writeUInt(key);
+          m.point().encode(w);
+          encodeBitmaps(w, m.bitmaps(), wire);
+          w.writeArrayHeader(m.txs().size());
+          for (byte[] tx : m.txs()) {
+            w.writeBytes(tx);
+          }
         }
       }
       case Done ignored -> w.writeArrayHeader(1).writeUInt(key);
@@ -365,7 +432,7 @@ public sealed interface DemoLeiosFetch {
             case BlockTxs ignored -> 3;
             case Done ignored -> 9;
           };
-      case W41 ->
+      case W41, W42 ->
           switch (m) {
             case Done ignored -> 0;
             case BlockRequest ignored -> 1;
@@ -402,6 +469,7 @@ public sealed interface DemoLeiosFetch {
         switch (wire) {
           case W36 -> decodeW36(r);
           case W41 -> decodeW41(r);
+          case W42 -> decodeW42(r);
         };
     requireMessageBytes(message, r.position() - start, wire);
     return message;
@@ -428,6 +496,11 @@ public sealed interface DemoLeiosFetch {
   private static DemoLeiosFetch decodeW41(DemoCbor r) {
     long length = r.readArrayLen();
     long key = r.readUInt();
+    if (key == 4 && length == 2) {
+      throw new IllegalStateException(
+          "LeiosFetch MsgLeiosBlockTxs on the W41 wire has the W42 shape"
+              + " [4, [* #6.24(bytes)]]. The peer's apparent generation is W42");
+    }
     if (length != w41Length(key)) {
       throw new IllegalStateException(
           "unexpected LeiosFetch key (" + key + ", length " + length + ") on the W41 wire");
@@ -440,6 +513,101 @@ public sealed interface DemoLeiosFetch {
       case 4 -> readBlockTxs(r, WireGeneration.W41);
       default -> throw new IllegalStateException("unexpected LeiosFetch key " + key);
     };
+  }
+
+  /**
+   * W42 LeiosFetch. The tag table is W41's. {@code MsgLeiosBlockTxs} is accepted in both shapes:
+   * length 2 is the tag pin ({@code 840e789b} {@code LeiosDemoOnlyTestFetch.hs:319-323, 364-380}),
+   * and length 4 is the published binary ({@code be822b1f} {@code :322-328} and the count check at
+   * {@code :369-386}). Any other length is refused.
+   */
+  private static DemoLeiosFetch decodeW42(DemoCbor r) {
+    long length = r.readArrayLen();
+    long key = r.readUInt();
+    if (key == 4) {
+      if (length == 4) {
+        return readPublishedBlockTxs(r);
+      }
+      if (length != 2) {
+        throw new IllegalStateException(
+            "unexpected LeiosFetch key (4, length " + length + ") on the W42 wire");
+      }
+      return readBlockTxsW42(r);
+    }
+    if (length != w41Length(key)) {
+      throw new IllegalStateException(
+          "unexpected LeiosFetch key (" + key + ", length " + length + ") on the W42 wire");
+    }
+    return switch ((int) key) {
+      case 0 -> new Done();
+      case 1 -> new BlockRequest(DemoPoint.decode(r));
+      case 2 -> readBlock(r, WireGeneration.W42);
+      case 3 -> new BlockTxsRequest(DemoPoint.decode(r), decodeBitmaps(r, WireGeneration.W42));
+      default -> throw new IllegalStateException("unexpected LeiosFetch key " + key);
+    };
+  }
+
+  /**
+   * {@code [* #6.24(bytes)]}. A definite count above {@link WireGeneration#W42}'s {@code
+   * maxTxsPerEb} is refused before any transaction is read. An indefinite list is refused on the
+   * item that would pass that limit, also before that item is read ({@code 840e789b} {@code
+   * LeiosDemoOnlyTestFetch.hs:364-380}).
+   */
+  private static BlockTxs readBlockTxsW42(DemoCbor r) {
+    int max = WireGeneration.W42.maxTxsPerEb();
+    long n = r.readArrayLen();
+    List<byte[]> txs;
+    if (n < 0) {
+      txs = new ArrayList<>();
+      while (!r.tryBreak()) {
+        if (txs.size() >= max) {
+          throw new IllegalStateException(
+              "MsgLeiosBlockTxs: tx count " + (txs.size() + 1) + " exceeds " + max);
+        }
+        txs.add(readTag24Bytes(r));
+      }
+    } else {
+      if (n > max) {
+        throw new IllegalStateException("MsgLeiosBlockTxs: tx count " + n + " exceeds " + max);
+      }
+      txs = new ArrayList<>((int) n);
+      for (long i = 0; i < n; i++) {
+        txs.add(readTag24Bytes(r));
+      }
+    }
+    return new BlockTxs(null, List.of(), txs, BlockTxsShape.TAG_PIN);
+  }
+
+  /**
+   * Published-binary {@code MsgLeiosBlockTxs}: point, bitmaps, then plain bytes ({@code be822b1f}
+   * {@code LeiosDemoOnlyTestFetch.hs:322-328}, {@code decodeLeiosTx} = {@code decodeBytes}). The tx
+   * count must equal the bits set in the echoed bitmaps ({@code :378-385}), which is the check
+   * {@code c1d3fb83} removed when the reply stopped echoing them. {@code #6.24} is not accepted
+   * here: that change ({@code c1d3fb83} {@code LeiosDemoTypes.hs:1220-1222}) landed on the length-2
+   * reply.
+   */
+  private static BlockTxs readPublishedBlockTxs(DemoCbor r) {
+    BlockTxs txs = readBlockTxs(r, WireGeneration.W42);
+    int bits = selectedIndices(txs.bitmaps()).size();
+    if (txs.txs().size() != bits) {
+      throw new IllegalStateException(
+          "MsgLeiosBlockTxs: tx count "
+              + txs.txs().size()
+              + " does not match the "
+              + bits
+              + " txs in the bitmaps");
+    }
+    return txs;
+  }
+
+  /** {@code #6.24(bytes)}: the inner bytes are what the EB reference hashed. */
+  private static byte[] readTag24Bytes(DemoCbor r) {
+    long tag = r.readTag();
+    if (tag != 24) {
+      throw new IllegalStateException(
+          "LeiosFetch transaction must be #6.24(bytes), got tag " + tag);
+    }
+    return r.readBytes();
   }
 
   /**

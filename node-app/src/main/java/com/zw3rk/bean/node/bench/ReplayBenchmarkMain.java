@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
@@ -96,7 +97,10 @@ public final class ReplayBenchmarkMain {
       // across the replayed range — should be zero across real epoch boundaries.
       long headerDivergences,
       long ocertViolations,
-      long futureProtocolVersions) {
+      long futureProtocolVersions,
+      long leiosCertCrossEpoch,
+      long leiosSubtxExUnits,
+      long leiosInvalidArm) {
 
     /** A copy with {@code correct} replaced (the rest unchanged). */
     public ReplayResult withCorrect(boolean correct) {
@@ -113,7 +117,10 @@ public final class ReplayBenchmarkMain {
           gcMillis,
           headerDivergences,
           ocertViolations,
-          futureProtocolVersions);
+          futureProtocolVersions,
+          leiosCertCrossEpoch,
+          leiosSubtxExUnits,
+          leiosInvalidArm);
     }
 
     /** A copy with the heap/GC measurements filled in. */
@@ -131,12 +138,18 @@ public final class ReplayBenchmarkMain {
           gcMillis,
           headerDivergences,
           ocertViolations,
-          futureProtocolVersions);
+          futureProtocolVersions,
+          leiosCertCrossEpoch,
+          leiosSubtxExUnits,
+          leiosInvalidArm);
     }
 
     /** A copy with the header-monitor stats filled in. */
     public ReplayResult withHeaderStats(
-        long headerDivergences, long ocertViolations, long futureProtocolVersions) {
+        long headerDivergences,
+        long ocertViolations,
+        long futureProtocolVersions,
+        long leiosCertCrossEpoch) {
       return new ReplayResult(
           blocks,
           slots,
@@ -150,7 +163,10 @@ public final class ReplayBenchmarkMain {
           gcMillis,
           headerDivergences,
           ocertViolations,
-          futureProtocolVersions);
+          futureProtocolVersions,
+          leiosCertCrossEpoch,
+          leiosSubtxExUnits,
+          leiosInvalidArm);
     }
   }
 
@@ -213,8 +229,31 @@ public final class ReplayBenchmarkMain {
     long slots = corpus.endSlot() - corpus.startSlot();
     Map<StageTimer.Stage, Long> stages =
         timer instanceof RecordingStageTimer r ? r.totalsByStage() : Map.of();
+    long subtxExUnits =
+        validator == null
+            ? 0L
+            : validator.monitoredDivergenceCount(MonitoredRule.LEIOS_SUBTX_EXUNITS);
+    long invalidArm =
+        validator == null
+            ? 0L
+            : validator.monitoredDivergenceCount(MonitoredRule.LEIOS_INVALID_ARM);
     return new ReplayResult(
-        corpus.size(), slots, bytes, wall, stages, correct, tipSlot, tipBlockNo, 0, 0, 0, 0, 0);
+        corpus.size(),
+        slots,
+        bytes,
+        wall,
+        stages,
+        correct,
+        tipSlot,
+        tipBlockNo,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        subtxExUnits,
+        invalidArm);
   }
 
   // ── the full benchmark (real snapshot; exercised with real data) ─────────
@@ -438,7 +477,8 @@ public final class ReplayBenchmarkMain {
           .withHeaderStats(
               headerMonitor != null ? headerMonitor.divergenceCount() : 0,
               headerMonitor != null ? headerMonitor.ocertViolationCount() : 0,
-              headerMonitor != null ? headerMonitor.futureProtocolVersionCount() : 0);
+              headerMonitor != null ? headerMonitor.futureProtocolVersionCount() : 0,
+              headerMonitor != null ? headerMonitor.leiosCertCrossEpochCount() : 0);
     } finally {
       deleteRecursively(tmp);
     }
@@ -499,7 +539,10 @@ public final class ReplayBenchmarkMain {
       hdr.put("divergences", r.headerDivergences());
       hdr.put("ocertViolations", r.ocertViolations());
       hdr.put("futureProtocolVersions", r.futureProtocolVersions());
+      hdr.put("leiosCertCrossEpoch", r.leiosCertCrossEpoch());
       ro.put("headerValidation", hdr);
+      ro.put("leiosSubtxExUnits", r.leiosSubtxExUnits());
+      ro.put("leiosInvalidArm", r.leiosInvalidArm());
       runArr.add(ro);
     }
     m.put("runs", runArr);

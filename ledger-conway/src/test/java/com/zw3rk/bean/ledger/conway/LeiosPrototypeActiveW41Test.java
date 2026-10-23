@@ -17,8 +17,8 @@
 package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -39,18 +39,20 @@ final class LeiosPrototypeActiveW41Test {
     System.clearProperty(LeiosPrototype.PROPERTY);
   }
 
-  /** (-) An unarmed w41 override is refused as "recognised, not yet supported". */
+  /** An unarmed reader ignores the property. A retired name is refused only when parsed. */
   @Test
-  void anUnarmedW41OverrideIsRefused() {
+  void anUnarmedReaderIgnoresTheProperty() {
     System.setProperty(LeiosPrototype.PROPERTY, "w41");
-    IllegalStateException e = assertThrows(IllegalStateException.class, LeiosPrototype::active);
-    assertTrue(e.getMessage().contains("recognised, not yet supported"), e.getMessage());
+    assertEquals(LeiosPrototype.NONE, LeiosPrototype.active());
+    assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W42));
+    assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.resolveOverride("w41"));
   }
 
-  /** (+) An unarmed w36 override is still answered. */
+  /** The property does not select W36 either. Boot asserts it against the genesis, then arms. */
   @Test
-  void anUnarmedW36OverrideIsStillAnswered() {
+  void anUnarmedW36AssertionDoesNotSelect() {
     System.setProperty(LeiosPrototype.PROPERTY, "w36");
-    assertEquals(LeiosPrototype.W36, LeiosPrototype.active());
+    assertEquals(LeiosPrototype.NONE, LeiosPrototype.active());
+    assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W36));
   }
 }

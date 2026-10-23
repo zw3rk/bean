@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -304,7 +305,7 @@ final class Regression_z_p2decl_exunits_cap_and_spent_inputs_before_cek {
     var setLeios =
         BlockValidator.class.getDeclaredMethod("setLeiosPrototype", LeiosPrototype.class);
     setLeios.setAccessible(true);
-    setLeios.invoke(validator, LeiosPrototype.W41);
+    setLeios.invoke(validator, LeiosPrototype.W42);
     validator.setEnactedProtocolMajor(() -> 12);
     validator.setSlotTime(SlotTime.of(1_782_864_000_000L, 0));
 
@@ -375,10 +376,10 @@ final class Regression_z_p2decl_exunits_cap_and_spent_inputs_before_cek {
             Credential.keyHash(Blake2b.hash224(Ed25519.derivePublicKey(SEED))),
             MultiAsset.EMPTY));
 
-    // 1. Sub-transaction carries OMEGA with Long.MAX_VALUE mem and steps while top level is
-    // VKey-only: DijkstraPhase2 collects top-level scripts only
-    // (plutusScriptsWithContextDijkstraStAnnTx)
-    // and SubUtxo.hs has no ExUnits cap, so BlockValidator.check must accept fast without spinning.
+    // 1. Sub-transaction carries OMEGA with Long.MAX_VALUE mem and steps while the top level is
+    // vkey-only. W42-5-R1 counts that total as LEIOS_SUBTX_EXUNITS on the block path and does not
+    // throw. The opt-in property still refuses with ExUnitsTooBigUTxO. Either way the CEK machine
+    // must not run.
     byte[] subBody =
         DijkstraSubTxWire.subTransactionBody(
             SUB_SCRIPT_INPUT.txId(), SUB_SCRIPT_INPUT.index(), keyAddress(), 2_000_000L);
@@ -459,14 +460,9 @@ final class Regression_z_p2decl_exunits_cap_and_spent_inputs_before_cek {
             12,
             DijkstraTxLevels.INSTANCE);
 
-    BlockValidator enforcing = new BlockValidator(view, PPARAMS, -1, true);
-    var setLeios =
-        BlockValidator.class.getDeclaredMethod("setLeiosPrototype", LeiosPrototype.class);
-    setLeios.setAccessible(true);
-    setLeios.invoke(enforcing, LeiosPrototype.W41);
-    enforcing.setEnactedProtocolMajor(() -> 12);
-    enforcing.setSlotTime(SlotTime.of(1_782_864_000_000L, 0));
-    enforcing.setPhase2Enforce(true);
+    BlockValidator enforcing = w42Validator(view);
+    String exUnitsProperty = MonitoredRule.LEIOS_SUBTX_EXUNITS.property();
+    System.clearProperty(exUnitsProperty);
 
     ExecutorService exec =
         Executors.newSingleThreadExecutor(
@@ -476,18 +472,50 @@ final class Regression_z_p2decl_exunits_cap_and_spent_inputs_before_cek {
               return t;
             });
     try {
-      Future<?> subOnlyFuture =
-          exec.submit(() -> assertDoesNotThrow(() -> enforcing.check(10L, subOnlyBlock)));
+      // A copied UTxO: a successful check spends inputs the later refusals still need.
+      BlockValidator counted = w42Validator(new HashMap<>(view));
+      Future<Boolean> countedFuture =
+          exec.submit(() -> assertDoesNotThrow(() -> counted.check(10L, subOnlyBlock)));
       try {
-        subOnlyFuture.get(3, TimeUnit.SECONDS);
+        countedFuture.get(3, TimeUnit.SECONDS);
       } catch (TimeoutException spunInCek) {
-        subOnlyFuture.cancel(true);
+        countedFuture.cancel(true);
         throw new AssertionError(
-            "BlockValidator.check spun in CEK on sub-only huge redeemer in W41 hierarchy",
+            "BlockValidator.check spun in CEK on a sub-transaction redeemer over maxTxExUnits",
             spunInCek);
       } catch (ExecutionException e) {
         throw new AssertionError(
-            "Unexpected exception from sub-only W41 hierarchy check", e.getCause());
+            "Unexpected exception from sub-transaction ExUnits check", e.getCause());
+      }
+      assertEquals(1L, counted.monitoredJudged(MonitoredRule.LEIOS_SUBTX_EXUNITS));
+      assertEquals(1L, counted.monitoredDivergenceCount(MonitoredRule.LEIOS_SUBTX_EXUNITS));
+
+      System.setProperty(exUnitsProperty, "true");
+      try {
+        BlockValidator enforcedSubtx = w42Validator(new HashMap<>(view));
+        Future<ValidationException> subOnlyFuture =
+            exec.submit(
+                () ->
+                    assertThrows(
+                        ValidationException.class, () -> enforcedSubtx.check(10L, subOnlyBlock)));
+        ValidationException subOnlyRejected;
+        try {
+          subOnlyRejected = subOnlyFuture.get(3, TimeUnit.SECONDS);
+        } catch (TimeoutException spunInCek) {
+          subOnlyFuture.cancel(true);
+          throw new AssertionError(
+              "BlockValidator.check spun in CEK on a sub-transaction redeemer over maxTxExUnits",
+              spunInCek);
+        } catch (ExecutionException e) {
+          throw new AssertionError(
+              "Unexpected exception from enforced sub-transaction ExUnits check", e.getCause());
+        }
+        assertTrue(
+            subOnlyRejected.getMessage().contains("ExUnitsTooBigUTxO"),
+            "an enforced sub-transaction total still refuses with ExUnitsTooBigUTxO, got: "
+                + subOnlyRejected.getMessage());
+      } finally {
+        System.clearProperty(exUnitsProperty);
       }
 
       Future<ValidationException> future =
@@ -530,8 +558,22 @@ final class Regression_z_p2decl_exunits_cap_and_spent_inputs_before_cek {
           "Expected ExUnitsTooBigUTxO from Phase-1 on single-level tx but got: "
               + singleRejected.getMessage());
     } finally {
+      System.clearProperty(MonitoredRule.LEIOS_SUBTX_EXUNITS.property());
       exec.shutdownNow();
     }
+  }
+
+  private static BlockValidator w42Validator(Map<Transaction.Input, UtxoEntry> utxo)
+      throws Exception {
+    BlockValidator validator = new BlockValidator(utxo, PPARAMS, -1, true);
+    var setLeios =
+        BlockValidator.class.getDeclaredMethod("setLeiosPrototype", LeiosPrototype.class);
+    setLeios.setAccessible(true);
+    setLeios.invoke(validator, LeiosPrototype.W42);
+    validator.setEnactedProtocolMajor(() -> 12);
+    validator.setSlotTime(SlotTime.of(1_782_864_000_000L, 0));
+    validator.setPhase2Enforce(true);
+    return validator;
   }
 
   private static byte[] omegaHugeRedeemerWitnessSet(byte[] bodyId) {

@@ -16,13 +16,16 @@
  */
 package com.zw3rk.bean.node.localclient;
 
+import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoView;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Tip;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.LongFunction;
 import java.util.function.Supplier;
 
 /**
@@ -46,9 +49,10 @@ import java.util.function.Supplier;
  * pool-params} (tag 17) serve the true value via {@link LedgerStakeQueries} — the byte-identical
  * encoding the snapshot path uses. Until a ledger is bound (early boot, or a node not tracking the
  * ledger) they answer {@code null} → the dispatcher emits the empty form, exactly as an unsynced
- * node did (the UTxO / tip path is unaffected). The deposit-sizing (tag 22), stake-distribution
- * (tag 37) and pool-state (GetCBOR 19/20) queries stay empty here — they additionally need served
- * pparams / maxLovelaceSupply, not available snapshot- less; the snapshot path serves those.
+ * node did (the UTxO / tip path is unaffected). Stake-distribution (tag 37) is served from the same
+ * ledger once {@link #setMaxLovelaceSupply} has the network's supply: the ratio denominator is
+ * {@code maxLovelaceSupply − reserves}. Deposit-sizing (tag 22) and pool-state (GetCBOR 19/20)
+ * stay empty here.
  */
 public final class ChainNodeQueryState implements NodeQueryState {
 
@@ -84,6 +88,15 @@ public final class ChainNodeQueryState implements NodeQueryState {
   // setting
   // the network id BEFORE binding the ledger.
   private volatile int networkId;
+
+  // Circulation denominator for GetStakeDistribution2. 45e15 until boot sets the shelley-genesis
+  // value. Read at query time; set before bindLedgerState so a query cannot observe the default
+  // against a ledger whose reserves were seeded from a different supply.
+  private volatile long maxLovelaceSupply = 45_000_000_000_000_000L;
+
+  // Same W42-8-R1 bind as SnapshotNodeQueryState. The from-genesis path has a ledger too.
+  private volatile LongFunction<LeiosParams> leiosParamsForEpoch;
+  private volatile long leiosMaxKeyAgeEpochs;
 
   /** Tip from the chain, no UTxO overlay — {@code query utxo} serves the empty default. */
   public ChainNodeQueryState(ChainReader reader) {
@@ -133,6 +146,23 @@ public final class ChainNodeQueryState implements NodeQueryState {
     this.networkId = networkId;
   }
 
+  /**
+   * The network's {@code maxLovelaceSupply}. {@code GetStakeDistribution2} divides each pool's
+   * active stake by {@code maxLovelaceSupply − reserves}. Call before {@link #bindLedgerState}.
+   */
+  public void setMaxLovelaceSupply(long maxLovelaceSupply) {
+    this.maxLovelaceSupply = maxLovelaceSupply;
+  }
+
+  /**
+   * Bind the per-epoch Leios parameters and the key-age bound used to answer tags 40 and 41.
+   * Unbound, those queries are refused.
+   */
+  public void bindLeiosCommittee(LongFunction<LeiosParams> paramsForEpoch, long maxKeyAgeEpochs) {
+    this.leiosParamsForEpoch = paramsForEpoch;
+    this.leiosMaxKeyAgeEpochs = maxKeyAgeEpochs;
+  }
+
   @Override
   public Optional<Tip> tip() {
     Tip tip = reader.tip();
@@ -176,6 +206,47 @@ public final class ChainNodeQueryState implements NodeQueryState {
     }
     int net = networkId;
     return gate.read(ls -> LedgerStakeQueries.poolParams(ls, poolIdSetCbor, net));
+  }
+
+  @Override
+  public byte[] stakeDistributionCbor() {
+    return stakeDistributionCbor(false);
+  }
+
+  @Override
+  public byte[] stakeDistributionCbor(boolean dijkstra) {
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null;
+    }
+    long supply = maxLovelaceSupply;
+    return gate.read(ls -> LedgerStakeQueries.stakeDistribution(ls, supply, dijkstra));
+  }
+
+  @Override
+  public byte[] stakePoolStateCbor(byte[] maybePoolIdSetCbor, boolean includeDelegators) {
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null;
+    }
+    int net = networkId;
+    List<W42StakingQueries.StakePoolRow> rows =
+        gate.read(
+            ls -> W42LedgerQueries.stakePoolRows(ls, maybePoolIdSetCbor, includeDelegators, net));
+    return rows == null ? null : W42StakingQueries.encodeStakePoolState(rows);
+  }
+
+  @Override
+  public byte[] leiosCommitteeCbor() {
+    LedgerReadGate gate = ledgerGate;
+    LongFunction<LeiosParams> params = leiosParamsForEpoch;
+    long maxKeyAge = leiosMaxKeyAgeEpochs;
+    if (gate == null || params == null || maxKeyAge <= 0) {
+      return null;
+    }
+    W42StakingQueries.Committee committee =
+        gate.read(ls -> W42LedgerQueries.committee(ls, params, maxKeyAge));
+    return committee == null ? null : W42StakingQueries.encodeCommittee(committee);
   }
 
   /**

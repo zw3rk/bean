@@ -23,6 +23,8 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
 import com.zw3rk.bean.crypto.Vrf;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
@@ -31,7 +33,9 @@ import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.function.LongFunction;
+import java.util.function.LongUnaryOperator;
 
 /**
  * Praos block-header validation — the verify side that pairs with {@link BlockForge}. Given a
@@ -600,9 +604,17 @@ public final class HeaderValidator {
    * @param failure why the header is refused, or {@code null} when it passed (or was not judged)
    * @param detail the numbers behind a refusal, empty otherwise
    * @param next the state this header leaves for its successor once applied
+   * @param crossEpochDetail the W42 epoch-clear text when a certificate's announcement is in an
+   *     earlier epoch, or {@code null}. Set even when {@link #leiosBlockPathChecks} then falls
+   *     through to the W41 verdict.
    */
   public record LeiosHeaderVerdict(
-      LeiosHeaderFailure failure, String detail, LeiosPredecessor next) {
+      LeiosHeaderFailure failure, String detail, LeiosPredecessor next, String crossEpochDetail) {
+
+    /** A verdict with no cross-epoch observation. */
+    public LeiosHeaderVerdict(LeiosHeaderFailure failure, String detail, LeiosPredecessor next) {
+      this(failure, detail, next, null);
+    }
 
     /** Whether the header is refused. */
     public boolean refused() {
@@ -623,7 +635,13 @@ public final class HeaderValidator {
    *       maxEndorserBlockReferencesSize} of the ledger view forecast for the header's own slot
    *       ({@code Praos2.hs:153-154}); equal is allowed.
    *   <li>{@code LeiosCertWithoutAnnouncement} ({@code leiosHeaderChecks}, {@code :741-762}): the
-   *       cert bit is set and the predecessor's state holds no announcement, or is at Origin.
+   *       cert bit is set and the predecessor's state holds no announcement, or is at Origin. Under
+   *       armed W42 the epoch tick has the same effect: ouroboros-consensus {@code 840e789b} {@code
+   *       PolyPraos.hs:584-585} clears {@code praosStateLeiosAnnouncement} on the way into a new
+   *       epoch, so an announcement from the previous epoch is not certifiable ({@code
+   *       prop_crossingEpochMakesAnnouncementUncertifiable}, epoch size 5). W41 keeps the
+   *       announcement across that boundary. The three-argument form has no epoch function, so it
+   *       keeps the W41 verdict; the header monitors pass {@code epochs::epochOf}.
    *   <li>{@code LeiosCertTooYoung} ({@code :743-757}): the cert bit is set and the header's slot
    *       is below {@code minCertificationSlot} of the predecessor's slot, {@code announcingSlot +
    *       ceil((3·announcement + vote + diffusion) / slotLength)} in milliseconds ({@code
@@ -650,6 +668,23 @@ public final class HeaderValidator {
    */
   public static LeiosHeaderVerdict leiosHeaderChecks(
       BlockHeader header, LeiosPredecessor predecessor, LongFunction<LeiosParams> paramsAtSlot) {
+    return leiosHeaderChecks(header, predecessor, paramsAtSlot, null);
+  }
+
+  /**
+   * {@link #leiosHeaderChecks(BlockHeader, LeiosPredecessor, LongFunction)} with the slot-to-epoch
+   * map. While {@link LeiosPrototype#active()} is at least {@link LeiosPrototype#W42}, an
+   * announcement whose slot falls in an earlier epoch than the header has been cleared by the epoch
+   * tick, and a certificate of it is {@link LeiosHeaderFailure#CERT_WITHOUT_ANNOUNCEMENT}. A null
+   * map, or a process that has not armed W42, keeps the W41 verdict. This is the rule itself. The
+   * block path applies D2 through {@link #leiosBlockPathChecks}: count by default, enforce only
+   * when {@link MonitoredRule#LEIOS_CERT_CROSS_EPOCH} is configured.
+   */
+  public static LeiosHeaderVerdict leiosHeaderChecks(
+      BlockHeader header,
+      LeiosPredecessor predecessor,
+      LongFunction<LeiosParams> paramsAtSlot,
+      LongUnaryOperator epochOfSlot) {
     if (!leiosHeaderChecksApply(header)) {
       return new LeiosHeaderVerdict(null, "", leiosPredecessorAfter(header));
     }
@@ -686,12 +721,21 @@ public final class HeaderValidator {
     if (!h.leiosCertified() || !predecessor.known()) {
       return new LeiosHeaderVerdict(null, "", next);
     }
-    // 2. LeiosCertWithoutAnnouncement: the predecessor announced nothing (Origin is the same).
-    if (!predecessor.announced()) {
+    // 2. LeiosCertWithoutAnnouncement. Origin and a header that announced nothing are the W41
+    // case. Armed W42 also clears an announcement that the epoch tick has passed
+    // (PolyPraos.hs:584-585), before the age check, so a crossing is this failure.
+    String cleared = announcementClearedByEpoch(epochOfSlot, predecessor.slot(), h.slot());
+    // An announcement the predecessor did make, cleared only because the epoch ticked. The block
+    // path counts this unless LEIOS_CERT_CROSS_EPOCH is enforced. A predecessor that announced
+    // nothing is the W41 failure and is not this observation.
+    String crossEpoch = cleared != null && predecessor.announced() ? cleared : null;
+    if (!predecessor.announced() || cleared != null) {
+      String detail =
+          cleared != null
+              ? cleared
+              : "the predecessor at slot " + predecessor.slot() + " announced no endorser block";
       return new LeiosHeaderVerdict(
-          LeiosHeaderFailure.CERT_WITHOUT_ANNOUNCEMENT,
-          "the predecessor at slot " + predecessor.slot() + " announced no endorser block",
-          next);
+          LeiosHeaderFailure.CERT_WITHOUT_ANNOUNCEMENT, detail, next, crossEpoch);
     }
     // 3. LeiosCertTooYoung: `when (slot < earliestAllowed)`.
     long gap = params.minCertificationGap();
@@ -712,6 +756,30 @@ public final class HeaderValidator {
   }
 
   /**
+   * The header block path's view of {@link #leiosHeaderChecks}. A cross-epoch certificate is {@link
+   * MonitoredRule#LEIOS_CERT_CROSS_EPOCH}: counted, then re-judged with a null epoch map so the W41
+   * age check still decides, unless {@code -Dcardano.bean.leiosCertCrossEpoch.blockEnforce=true},
+   * which keeps today's refusal. {@code onCount} receives the observation text only in count mode.
+   * The forge does not call this.
+   */
+  public static LeiosHeaderVerdict leiosBlockPathChecks(
+      BlockHeader header,
+      LeiosPredecessor predecessor,
+      LongFunction<LeiosParams> paramsAtSlot,
+      LongUnaryOperator epochOfSlot,
+      Consumer<String> onCount) {
+    LeiosHeaderVerdict verdict = leiosHeaderChecks(header, predecessor, paramsAtSlot, epochOfSlot);
+    if (verdict.crossEpochDetail() == null
+        || MonitoredRule.LEIOS_CERT_CROSS_EPOCH.enforcementConfigured()) {
+      return verdict;
+    }
+    if (onCount != null) {
+      onCount.accept(verdict.crossEpochDetail());
+    }
+    return leiosHeaderChecks(header, predecessor, paramsAtSlot, null);
+  }
+
+  /**
    * The state {@code header} leaves for its successor once applied, without judging it: for a
    * trusted header (a fast-forward over the stored chain). Outside the rc-2026w41 Dijkstra headers
    * the announcement is never read, and the state says none.
@@ -728,6 +796,31 @@ public final class HeaderValidator {
     } catch (CborException e) {
       return LeiosPredecessor.after(header.slot(), false);
     }
+  }
+
+  /**
+   * Armed W42 has ticked into a new epoch between the announcing slot and this header, which clears
+   * the announcement. Returns the refusal detail, or {@code null} when the announcement still
+   * stands. A missing epoch map does not invent a boundary.
+   */
+  private static String announcementClearedByEpoch(
+      LongUnaryOperator epochOfSlot, long announcedSlot, long headerSlot) {
+    if (epochOfSlot == null || !LeiosPrototype.active().atLeast(LeiosPrototype.W42)) {
+      return null;
+    }
+    long announcedEpoch = epochOfSlot.applyAsLong(announcedSlot);
+    long headerEpoch = epochOfSlot.applyAsLong(headerSlot);
+    if (announcedEpoch == headerEpoch) {
+      return null;
+    }
+    return "the announcement at slot "
+        + announcedSlot
+        + " is in epoch "
+        + announcedEpoch
+        + " and the header at slot "
+        + headerSlot
+        + " is in epoch "
+        + headerEpoch;
   }
 
   /** Whether the Leios header checks judge {@code header}: Dijkstra, under the w41 rules. */

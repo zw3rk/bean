@@ -517,7 +517,8 @@ final class Regression_x67_time_translation_past_horizon {
    * (X67-LEIOS, W4-S304-3) {@link ForecastHorizon.EraParams#LEIOS} and {@link
    * SlotTime#forNetwork(String)} for {@code "leios"} match {@code leios-164-shelley-genesis.json}
    * ({@code epochLength = 21600}, {@code securityParam = 108}, {@code activeSlotsCoeff = 0.05} ->
-   * {@code 3k/f = 6480}, {@code systemStart = 2026-09-07T00:00:00Z = 1_788_739_200_000L}).
+   * {@code 3k/f = 6480}, {@code systemStart = 2026-10-18T00:00:00Z = 1_792_281_600_000L}). The
+   * 2026-09-07 start {@code 1_788_739_200_000L} is the abandoned chain.
    */
   @Test
   void leiosGenesisParametersAndSystemStartMatchMagic164Genesis() {
@@ -527,9 +528,9 @@ final class Regression_x67_time_translation_past_horizon {
     assertEquals(
         leios, ForecastHorizon.EraParams.fromSecurityParam(0L, 0L, 21_600L, 108L, Ratio.of(1, 20)));
     assertEquals(leios, SlotTime.forNetwork("leios").eraParams());
-    // 2026-09-07T00:00:00Z
-    assertEquals(1_788_739_200_000L, SlotTime.forNetwork("leios").systemStartMs());
-    assertEquals(1_788_739_201_000L, SlotTime.forNetwork("leios").posixMillis(1));
+    // 2026-10-18T00:00:00Z
+    assertEquals(1_792_281_600_000L, SlotTime.forNetwork("leios").systemStartMs());
+    assertEquals(1_792_281_601_000L, SlotTime.forNetwork("leios").posixMillis(1));
 
     // At slot 1,000 (1,001 + 6,480 = 7,481 <= 21,600): horizon is epoch 1 (21,600).
     assertEquals(21_600L, ForecastHorizon.unscheduled(leios, OptionalLong.of(1_000L)).endSlot());

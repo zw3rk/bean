@@ -152,7 +152,7 @@ final class Regression_c3_vote_size_follows_the_mark {
     LongFunction<LeiosParams> paramsFor = epoch -> epoch >= E ? ENACTED : MARK;
     LeiosBlsStakeDistribution dist = stakes();
     LeiosProducerService vote = refreshed(E, dist, paramsFor);
-    LeiosCommittee cert = certCommittee(E, dist, paramsFor, LeiosPrototype.W35);
+    LeiosCommittee cert = certCommittee(E, dist, paramsFor, LeiosPrototype.NONE);
     assertEquals(4, vote.committeeSize(), "coverage seats every pool; the enacted size is not read");
     assertEquals(cert.size(), vote.committeeSize());
     assertSeated(vote, cert);

@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -118,6 +120,81 @@ final class BlockPackerTest {
     assertEquals(List.of(first, later), packed.selected());
     assertEquals(limit, packed.bodySize());
     assertEquals(1, packed.droppedForSize());
+  }
+
+  /**
+   * A projection that reports one extra redeemer drops a transaction whose top alone fits the
+   * block cap. With the projection unarmed, the same transaction is packed.
+   */
+  @Test
+  void subTransactionRedeemersCountTowardTheBlockExUnitsLimit() {
+    TxLevelProjection.resetForTesting();
+    RawTx tx = tx(uintItem(1), redeemerWitness(4, 1));
+    WitnessSet.Redeemer extra =
+        new WitnessSet.Redeemer(
+            WitnessSet.Redeemer.Tag.SPEND, 0, new byte[0], new byte[] {0x00}, 3L, 0L);
+    TxLevelProjection.arm(
+        new TxLevelProjection() {
+          @Override
+          public boolean isHierarchy(byte[] rawBody) {
+            return false;
+          }
+
+          @Override
+          public List<TxLevelProjection.TxLevel> levelsOf(byte[] rawBody) {
+            return List.of();
+          }
+
+          @Override
+          public List<WitnessSet.Redeemer> subTransactionRedeemers(byte[] rawBody) {
+            return List.of(extra);
+          }
+        });
+    try {
+      BlockPacker.Packed<RawTx> packed =
+          BlockPacker.packRaw(List.of(tx), new BlockPacker.Limits(1_000_000, 6, 10));
+      assertEquals(List.of(), packed.selected());
+      assertEquals(1, packed.droppedForExUnits());
+    } finally {
+      TxLevelProjection.resetForTesting();
+    }
+
+    BlockPacker.Packed<RawTx> unarmed =
+        BlockPacker.packRaw(List.of(tx), new BlockPacker.Limits(1_000_000, 6, 10));
+    assertEquals(List.of(tx), unarmed.selected());
+    assertEquals(0, unarmed.droppedForExUnits());
+  }
+
+  /** A projection that cannot read the body drops the transaction instead of wedging the forge. */
+  @Test
+  void anUnreadableSubTransactionDropsTheCandidate() {
+    TxLevelProjection.resetForTesting();
+    RawTx tx = tx(uintItem(1), redeemerWitness(1, 1));
+    TxLevelProjection.arm(
+        new TxLevelProjection() {
+          @Override
+          public boolean isHierarchy(byte[] rawBody) {
+            return false;
+          }
+
+          @Override
+          public List<TxLevelProjection.TxLevel> levelsOf(byte[] rawBody) {
+            return List.of();
+          }
+
+          @Override
+          public List<WitnessSet.Redeemer> subTransactionRedeemers(byte[] rawBody) {
+            throw new IllegalStateException("undecodable sub-transaction");
+          }
+        });
+    try {
+      BlockPacker.Packed<RawTx> packed =
+          BlockPacker.packRaw(List.of(tx), new BlockPacker.Limits(1_000_000, 0, 0));
+      assertEquals(List.of(), packed.selected());
+      assertEquals(1, packed.droppedForExUnits());
+    } finally {
+      TxLevelProjection.resetForTesting();
+    }
   }
 
   private static RawTx tx(byte[] body, byte[] witnessSet) {

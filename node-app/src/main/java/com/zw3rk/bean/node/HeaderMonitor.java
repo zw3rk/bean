@@ -255,8 +255,10 @@ public final class HeaderMonitor {
 
   // LF4 (rc-2026w41, step 6): the Leios parameters in force per epoch for the Leios header checks
   // (HeaderValidator.leiosHeaderChecks); see setLeiosParams. Read only for a Dijkstra header under
-  // the rc-2026w41 rules.
+  // the rc-2026w41 rules. A missing schedule is this node's configuration (W42-DEV-2): logged once,
+  // not counted as a header divergence.
   private LongFunction<LeiosParams> leiosParams;
+  private boolean loggedMissingLeiosParams;
 
   // The state the last folded header leaves for the Leios header checks of the next one
   // (upstream's praosStateLastSlot + praosStateLeiosAnnouncement); part of every checkpoint, so a
@@ -266,6 +268,9 @@ public final class HeaderMonitor {
       HeaderValidator.LeiosPredecessor.UNKNOWN;
 
   private long leiosHeaderViolations; // headers that failed a Leios header check (LF4)
+
+  // W42-4b D2: cross-epoch certificates counted while LEIOS_CERT_CROSS_EPOCH is not enforced.
+  private long leiosCertCrossEpochCount;
 
   /**
    * Cap on tracked divergent header hashes — a healthy chain records none; bounds a pathological
@@ -595,6 +600,14 @@ public final class HeaderMonitor {
     this.leiosParams = paramsForEpoch;
   }
 
+  /**
+   * The schedule {@link #setLeiosParams} installed, or null when this monitor cannot judge a W41
+   * Dijkstra header. {@link NodeFollower#follow} refuses to dial in that case.
+   */
+  LongFunction<LeiosParams> leiosParamsOrNull() {
+    return leiosParams;
+  }
+
   /** The Leios parameters in force at {@code slot}, or {@code null} when none can be had. */
   private LeiosParams leiosParamsAt(long slot) {
     LongFunction<LeiosParams> source = leiosParams;
@@ -757,24 +770,67 @@ public final class HeaderMonitor {
     // LeiosCertWithoutAnnouncement / LeiosCertTooYoung against the predecessor this monitor folded
     // — before the KES and VRF checks, as upstream runs them (ouroboros-consensus 5cc95f4c
     // PolyPraos.hs:608-615). Dijkstra headers under the rc-2026w41 rules only; every other header
-    // passes unjudged. Before the tick, so the enforce refusal has nothing to unwind. Monitor mode
-    // logs, flags and folds it (the block is adopted anyway); the verdict is false either way, so a
-    // candidate branch carrying such a header is refused (validateCandidate).
+    // passes unjudged. Armed W42 observes a certificate whose announcement is in an earlier epoch
+    // (the epoch tick clears it). D2 counts and logs that case, then keeps the W41 verdict, unless
+    // -Dcardano.bean.leiosCertCrossEpoch.blockEnforce=true, which refuses it. Before the tick, so
+    // an enforce refusal has nothing to unwind. Monitor mode logs, flags and folds a real refusal
+    // (the block is adopted anyway); the verdict is false either way, so a candidate branch
+    // carrying such a header is refused (validateCandidate).
+    String issuerForCrossEpoch = HexFormat.of().formatHex(header.issuerVkeyHash());
     HeaderValidator.LeiosHeaderVerdict leios =
-        HeaderValidator.leiosHeaderChecks(header, leiosPredecessor, this::leiosParamsAt);
+        HeaderValidator.leiosBlockPathChecks(
+            header,
+            leiosPredecessor,
+            this::leiosParamsAt,
+            epochs::epochOf,
+            detail -> {
+              leiosCertCrossEpochCount++;
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  String.format(
+                      "[hdrmon] LEIOS_CERT_CROSS_EPOCH: header at slot %d issuer %s — %s"
+                          + " (D2, count only; -Dcardano.bean.leiosCertCrossEpoch.blockEnforce=true"
+                          + " refuses)",
+                      slot, issuerForCrossEpoch, detail));
+            });
     if (leios.refused()) {
-      leiosHeaderViolations++;
-      flagDivergentHeader(raw);
-      LOG.log(
-          System.Logger.Level.WARNING,
-          String.format(
-              "[hdrmon] DIVERGENCE (Leios header check %s): header at slot %d — %s (LF4)",
-              leios.failure().upstreamName(), slot, leios.detail()));
-      if (enforce) {
-        throw new HeaderValidationException(
-            slot,
-            raw,
-            "Leios header check " + leios.failure().upstreamName() + ": " + leios.detail());
+      if (leios.failure() == HeaderValidator.LeiosHeaderFailure.PARAMETERS_UNKNOWN) {
+        // W42-DEV-2: our schedule is missing. Do not flag a divergence and do not count a Leios
+        // violation. Enforce still refuses the header so it is not adopted; monitor mode keeps
+        // following the adopted chain (the nonce fold below) and reports the header unjudged.
+        if (!loggedMissingLeiosParams) {
+          loggedMissingLeiosParams = true;
+          LOG.log(
+              System.Logger.Level.ERROR,
+              String.format(
+                  "[hdrmon] no Leios parameters for slot %d — the header is not judged. This is"
+                      + " bean's schedule, not a peer divergence (%s)",
+                  slot, leios.detail()));
+        }
+        if (enforce) {
+          throw new HeaderValidationException(
+              slot,
+              raw,
+              "no Leios parameters for slot "
+                  + slot
+                  + " ("
+                  + leios.detail()
+                  + "); bean's schedule is missing");
+        }
+      } else {
+        leiosHeaderViolations++;
+        flagDivergentHeader(raw);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[hdrmon] DIVERGENCE (Leios header check %s): header at slot %d — %s (LF4)",
+                leios.failure().upstreamName(), slot, leios.detail()));
+        if (enforce) {
+          throw new HeaderValidationException(
+              slot,
+              raw,
+              "Leios header check " + leios.failure().upstreamName() + ": " + leios.detail());
+        }
       }
     }
 
@@ -1387,6 +1443,15 @@ public final class HeaderMonitor {
    */
   public long leiosHeaderViolationCount() {
     return leiosHeaderViolations;
+  }
+
+  /**
+   * Cross-epoch certificates observed while {@code LEIOS_CERT_CROSS_EPOCH} is count-only (D2). Zero
+   * on a chain that never certifies across an epoch, and zero while W42 is unarmed. The enforcing
+   * property does not increment this; those headers are {@link #leiosHeaderViolationCount()}.
+   */
+  public long leiosCertCrossEpochCount() {
+    return leiosCertCrossEpochCount;
   }
 
   /** The highest protocol major version seen on the followed chain (CONS-10; -1 before any). */

@@ -25,14 +25,14 @@ import java.util.List;
 
 /**
  * Assembles the Endorser Block (and its RB-header announcement) a VRF-elected producer forges in
- * Linear Leios (CIP-0164; M8.4) — the freeze-independent half of "forge RB+EB". Given the producer's
- * mempool transaction references and the {@code S_EB-tx} byte budget, it greedily packs references
- * (in mempool order, keeping dependent txs ordered) until the next would exceed the budget, then
- * announces the resulting EB via {@link LeiosRbFields} (its hash + structure size).
+ * Linear Leios (CIP-0164; M8.4) — the freeze-independent half of "forge RB+EB". Given the
+ * producer's mempool transaction references and the {@code S_EB-tx} byte budget, it greedily packs
+ * references (in mempool order, keeping dependent txs ordered) until the next would exceed the
+ * budget, then announces the resulting EB via {@link LeiosRbFields} (its hash + structure size).
  *
- * <p>This is the EB/announcement assembly only; the surrounding RB block-body assembly + KES signing
- * over the Dijkstra header is the gated, byte-exact part (M8.4 live, on the testnet CDDL). The
- * referenced transactions are diffused/served separately ({@code LeiosFetch}).
+ * <p>This is the EB/announcement assembly only; the surrounding RB block-body assembly + KES
+ * signing over the Dijkstra header is the gated, byte-exact part (M8.4 live, on the testnet CDDL).
+ * The referenced transactions are diffused/served separately ({@code LeiosFetch}).
  */
 public final class EbForge {
 
@@ -43,8 +43,8 @@ public final class EbForge {
 
   /**
    * Forge an EB from {@code candidates} (in priority order) within {@code maxEbTxBytes}, and the RB
-   * fields announcing it. {@code certifiesPrevious} sets the {@code certified_eb} bit (true when this
-   * RB also embeds a certificate for an earlier EB).
+   * fields announcing it. {@code certifiesPrevious} sets the {@code certified_eb} bit (true when
+   * this RB also embeds a certificate for an earlier EB).
    */
   public static ForgeResult forge(
       List<EndorserBlock.TxRef> candidates, long maxEbTxBytes, boolean certifiesPrevious) {
@@ -98,7 +98,7 @@ public final class EbForge {
       long maxEbTxBytes,
       long maxReferencesBytes,
       boolean certifiesPrevious) {
-    if (wire != WireGeneration.W41) {
+    if (!wire.atLeast(WireGeneration.W41)) {
       return forge(candidates, maxEbTxBytes, certifiesPrevious);
     }
     if (maxEbTxBytes < 0) {

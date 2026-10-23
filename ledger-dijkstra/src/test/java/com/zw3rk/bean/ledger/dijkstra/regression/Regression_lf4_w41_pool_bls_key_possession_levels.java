@@ -72,7 +72,7 @@ final class Regression_lf4_w41_pool_bls_key_possession_levels {
   void w41RefusesASingleLevelRegistrationWithABadProof() {
     ValidationException refused =
         assertThrows(
-            ValidationException.class, () -> judge(LeiosPrototype.W41, singleLevel(BAD_POP)));
+            ValidationException.class, () -> judge(LeiosPrototype.W42, singleLevel(BAD_POP)));
     assertTrue(
         refused.getMessage().contains("BlsKeyInvalidProofOfPossession"), refused.getMessage());
   }
@@ -81,7 +81,7 @@ final class Regression_lf4_w41_pool_bls_key_possession_levels {
   @Test
   void w41RefusesASubLevelRegistrationWithABadProof() {
     ValidationException refused =
-        assertThrows(ValidationException.class, () -> judge(LeiosPrototype.W41, subLevel(BAD_POP)));
+        assertThrows(ValidationException.class, () -> judge(LeiosPrototype.W42, subLevel(BAD_POP)));
     assertTrue(
         refused.getMessage().contains("BlsKeyInvalidProofOfPossession"), refused.getMessage());
   }
@@ -89,8 +89,8 @@ final class Regression_lf4_w41_pool_bls_key_possession_levels {
   /** (+) W41: a verifying proof registers, at either level. */
   @Test
   void w41AcceptsAVerifyingProofAtEitherLevel() {
-    assertDoesNotThrow(() -> judge(LeiosPrototype.W41, singleLevel(GOOD_POP)));
-    assertDoesNotThrow(() -> judge(LeiosPrototype.W41, subLevel(GOOD_POP)));
+    assertDoesNotThrow(() -> judge(LeiosPrototype.W42, singleLevel(GOOD_POP)));
+    assertDoesNotThrow(() -> judge(LeiosPrototype.W42, subLevel(GOOD_POP)));
   }
 
   /** (+) W36 is unchanged: its POOL rule stores the key unverified. */

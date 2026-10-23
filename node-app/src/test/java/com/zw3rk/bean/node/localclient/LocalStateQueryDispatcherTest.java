@@ -456,8 +456,8 @@ final class LocalStateQueryDispatcherTest {
 
   @Test
   void stakeDistributionEmptyForUnsyncedNode() {
-    // era 6 → GetStakeDistribution2 [37]; unsynced → PoolDistr [{}, 0] → wrapped 81 82 a0 00.
-    assertArrayEquals(hex("81 82 a0 00"), preview.answer(hex("82 00 82 00 82 06 81 18 25")));
+    // era 6 → GetStakeDistribution2 [37]; unsynced → PoolDistr [{}, 1] (NonZero) → 81 82 a0 01.
+    assertArrayEquals(hex("81 82 a0 01"), preview.answer(hex("82 00 82 00 82 06 81 18 25")));
   }
 
   @Test

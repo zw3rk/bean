@@ -1868,10 +1868,10 @@ final class GovernanceBoot {
 
   /**
    * Bind the live ledger + governance state into the N2C query states: the serialized
-   * LedgerReadGate over the staking tracker (network id + MAX_LOVELACE_SUPPLY set BEFORE the bind),
-   * then the vote-delegation (tag 28) and snapshot-proposals (tag 31) binds from the
-   * GovernanceTracker. Extracted verbatim from the boot sequence (GOD-2); behaviour-identical —
-   * statement order preserved.
+   * LedgerReadGate over the staking tracker (network id, and on the snapshot path
+   * MAX_LOVELACE_SUPPLY, set BEFORE the bind), then the vote-delegation (tag 28) and
+   * snapshot-proposals (tag 31) binds from the GovernanceTracker. {@code chainMaxLovelaceSupply}
+   * is the shelley-genesis supply for the from-genesis GetStakeDistribution2 denominator.
    */
   static void bindLiveLedgerIntoQueries(
       SnapshotNodeQueryState snapshotQueryState,
@@ -1879,7 +1879,8 @@ final class GovernanceBoot {
       LedgerStateTracker ledgerStateTracker,
       GovernanceTracker governanceTracker,
       int networkId,
-      byte[] snapshotStateBytes) {
+      byte[] snapshotStateBytes,
+      long chainMaxLovelaceSupply) {
     // Wire the live staking ledger into the N2C query state so GetStakePools /
     // Delegations+Rewards
     // / StakeDelegDeposits (`query stake-pools`, `query stake-address-info`, the `transaction
@@ -1915,10 +1916,12 @@ final class GovernanceBoot {
       // it from shelley-genesis and ticks each boundary), but ChainNodeQueryState was never wired
       // to read it — so `query stake-address-info` (tag 10) read unregistered/0 on magic-164 even
       // though the tracker held the true balance. Bind the same synchronized read handle the
-      // snapshot path uses, enabling tags 10/16/17. (Deposit/distribution/pool-state queries need
-      // served pparams/maxLovelaceSupply not available snapshot-less, so they stay empty here.)
+      // snapshot path uses, enabling tags 10/16/17 and GetStakeDistribution2 (37). The supply is
+      // the shelley-genesis value the pots were seeded with, so circulation = supply − reserves
+      // matches the ledger. Deposit and pool-state queries stay empty on this path.
       final LedgerStateTracker lstForQueries = ledgerStateTracker;
       chainQueryState.setNetworkId(networkId);
+      chainQueryState.setMaxLovelaceSupply(chainMaxLovelaceSupply);
       chainQueryState.bindLedgerState(
           LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState));
     }

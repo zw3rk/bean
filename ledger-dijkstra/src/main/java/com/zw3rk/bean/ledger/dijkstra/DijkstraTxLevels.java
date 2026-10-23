@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -103,6 +104,30 @@ public final class DijkstraTxLevels implements TxLevelProjection {
   }
 
   /**
+   * At W42, the redeemers of each sub-transaction, in wire order. Below W42, and for a body that
+   * is not a hierarchy, empty: {@code getTotalExUnits} sums the top only until then ({@code
+   * 9df9f98c} {@code Dijkstra/Tx.hs:417-422}). A hierarchy this generation cannot decode throws.
+   */
+  @Override
+  public List<WitnessSet.Redeemer> subTransactionRedeemers(byte[] rawBody) {
+    if (rawBody == null
+        || !generation().atLeast(LeiosPrototype.W42)
+        || !DijkstraTx.hasSubTransactions(rawBody)) {
+      return List.of();
+    }
+    DijkstraTransaction body = DijkstraTx.decodeBody(rawBody, generation());
+    List<WitnessSet.Redeemer> out = new ArrayList<>();
+    for (SubTransaction sub : body.subTransactionsDecoded().orElse(List.of())) {
+      WitnessSet typed =
+          sub.witnessSet()
+              .orElseGet(
+                  () -> DijkstraPhase2.Witnesses.of(sub.rawWitnessSet(), generation()).typed());
+      out.addAll(typed.redeemers());
+    }
+    return List.copyOf(out);
+  }
+
+  /**
    * True when the fold must use {@link #levelsOf} rather than {@link
    * com.zw3rk.bean.ledger.conway.ConwayTx#decodeBody}: a hierarchy (key 23), or a single-level
    * body carrying key 24, 25, 26 or 27. Key 14 stays on the Conway path. A key at 28 or above is
@@ -149,7 +174,7 @@ public final class DijkstraTxLevels implements TxLevelProjection {
     if (foldsAsLevels(rawBody)) {
       return true;
     }
-    return witnessNoveltyClaim(rawBody, rawWitnessSet, LeiosPrototype.W41);
+    return witnessNoveltyClaim(rawBody, rawWitnessSet, LeiosPrototype.W42);
   }
 
   /**
@@ -217,7 +242,7 @@ public final class DijkstraTxLevels implements TxLevelProjection {
   private static boolean witnessKeysThisGenerationReads(
       byte[] rawWitnessSet, LeiosPrototype generation) {
     long last =
-        generation.atLeast(LeiosPrototype.W41) ? PLUTUS_V4_WITNESS_KEY : LAST_CONWAY_WITNESS_KEY;
+        generation.atLeast(LeiosPrototype.W42) ? PLUTUS_V4_WITNESS_KEY : LAST_CONWAY_WITNESS_KEY;
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(rawWitnessSet));
       long n = r.readMapHeader();

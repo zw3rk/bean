@@ -65,17 +65,20 @@ final class EpochScheduleTest {
 
   @Test
   void leiosTestnetIsAFromGenesisSchedule() {
-    // The magic-164 Leios testnet is a from-genesis Praos testnet: no Byron prefix, 86400-slot epochs
-    // from slot 0 (its shelley-genesis epochLength = 86400), so its named schedule is byte-identical
-    // to fromGenesis(86400). Restored after the B3 refactor dropped the "leios" case — the drop
-    // crashed the from-genesis producer, which builds a LeadershipScheduleProvider via
-    // forNetwork(network) (ProducerWiring:677) with an unbounded "unknown network: leios".
+    // The named "leios" case stays so a genesis-absent forNetwork("leios") does not throw (the B3
+    // drop crashed unconditional callers with "unknown network: leios"). Its length is the current
+    // Musashi shelley genesis, epochLength 21600, the same number as
+    // ForecastHorizon.EraParams.LEIOS.
+    // 86400 was the pre-respin table: slot 21600 is epoch 1 here and was epoch 0 on that table.
+    // A boot that loaded a genesis must use fromGenesis. The 2026-10-18 respin kept 21600.
     EpochSchedule leios = EpochSchedule.forNetwork("leios");
-    assertEquals(EpochSchedule.fromGenesis(86_400), leios, "leios ≡ fromGenesis(86400)");
+    assertEquals(EpochSchedule.fromGenesis(21_600), leios, "leios ≡ fromGenesis(21600)");
     assertFalse(leios.hasByronPrefix(), "no Byron prefix (Praos from genesis)");
     assertEquals(0, leios.epochOf(0));
-    assertEquals(0, leios.epochOf(86_399));
-    assertEquals(1, leios.epochOf(86_400), "86400-slot epochs from genesis");
+    assertEquals(0, leios.epochOf(21_599));
+    assertEquals(1, leios.epochOf(21_600), "21600-slot epochs from genesis");
+    assertEquals(3, leios.epochOf(86_399));
+    assertEquals(4, leios.epochOf(86_400), "86400 is four epochs here, not one");
   }
 
   @Test

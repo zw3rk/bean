@@ -23,6 +23,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -150,9 +151,9 @@ public final class DijkstraTx {
    * transaction ENVELOPE is unchanged between the two generations: {@code mempool_transaction} is
    * still the 3-element form plus the deprecated 4-element {@code is_valid == true} form
    * (cardano-ledger {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
-   * eras/dijkstra/impl/cddl/data/dijkstra.cddl:11-24}). The w36 4-element {@code
-   * block_transaction} is a BLOCK shape, never a mempool one, and is read by {@code
-   * ConwayBlockBody.decodeNonSegregated}.
+   * eras/dijkstra/impl/cddl/data/dijkstra.cddl:11-24}). The w36 4-element {@code block_transaction}
+   * is a BLOCK shape, never a mempool one, and is read by {@link
+   * ConwayBlockBody#decodeBlockTransaction}. A closure entry uses {@link #decodeClosureEntry}.
    */
   public static DecodedTransaction decodeTransaction(byte[] txCbor, LeiosPrototype prototype) {
     TxEnvelope.Parts envelope = envelope(txCbor);
@@ -173,6 +174,36 @@ public final class DijkstraTx {
         envelope.witnessSet(),
         envelope.auxiliaryData(),
         true); // is_valid normalized to true (Dijkstra strips it at block inclusion)
+  }
+
+  /**
+   * One Endorser-Block closure entry. Under W42 the entry is a 4-element {@code block_transaction}
+   * and {@link ConwayBlockBody#decodeBlockTransaction} reads it; {@link DecodedTransaction#valid()}
+   * is that entry's {@code is_valid}, so a {@code false} entry is the collateral-only arm. Below
+   * W42 the entry is still the mempool envelope and {@link #decodeTransaction} reads it.
+   */
+  public static DecodedTransaction decodeClosureEntry(byte[] txCbor) {
+    return decodeClosureEntry(txCbor, LeiosPrototype.active());
+  }
+
+  /**
+   * {@link #decodeClosureEntry(byte[])} under an explicit generation. The generation selects the
+   * body keys and, at W42, the block-transaction reader. It does not admit a block transaction into
+   * the mempool.
+   */
+  public static DecodedTransaction decodeClosureEntry(byte[] txCbor, LeiosPrototype prototype) {
+    if (prototype.atLeast(LeiosPrototype.W42)) {
+      ConwayBlockBody.BlockTransaction block =
+          ConwayBlockBody.decodeBlockTransaction(txCbor, DijkstraTxLevels.of(prototype));
+      return new DecodedTransaction(
+          decodeBody(block.bodyBytes(), prototype),
+          typeWitnessSet(block.witnessBytes(), prototype),
+          block.bodyBytes(),
+          block.witnessBytes(),
+          block.auxBytes(),
+          block.valid());
+    }
+    return decodeTransaction(txCbor, prototype);
   }
 
   /**
@@ -213,14 +244,14 @@ public final class DijkstraTx {
    *
    * <p>The catch is narrowed twice over. {@link IllegalStateException} and {@link CborException}
    * are the decoders' two malformed-input signals, so a genuine programming error still surfaces;
-   * and a failure with
-   * <em>no recognised Dijkstra novelty</em> ({@link DijkstraWitnessSet#recognise} returning {@link
-   * DijkstraWitnessSet.Novelty#NONE}) is re-thrown rather than reported as "a Dijkstra novelty".
-   * Otherwise a genuinely malformed witness set — an unknown witness-set key, a wrong-length vkey, a
-   * duplicate witness key, trailing bytes — decoded "successfully" with {@code witnessSet = empty}
-   * and was later rejected with the misleading reason "unsupported witness-set construct", which
-   * reads as a deferred feature rather than the decode error it is. The accept/reject verdict is
-   * unchanged (both paths reject); only the diagnosis is now truthful.
+   * and a failure with <em>no recognised Dijkstra novelty</em> ({@link
+   * DijkstraWitnessSet#recognise} returning {@link DijkstraWitnessSet.Novelty#NONE}) is re-thrown
+   * rather than reported as "a Dijkstra novelty". Otherwise a genuinely malformed witness set — an
+   * unknown witness-set key, a wrong-length vkey, a duplicate witness key, trailing bytes — decoded
+   * "successfully" with {@code witnessSet = empty} and was later rejected with the misleading
+   * reason "unsupported witness-set construct", which reads as a deferred feature rather than the
+   * decode error it is. The accept/reject verdict is unchanged (both paths reject); only the
+   * diagnosis is now truthful.
    *
    * <p>Under the process's {@link LeiosPrototype#active()} generation; see {@link
    * #typeWitnessSet(byte[], LeiosPrototype)}.
@@ -264,8 +295,8 @@ public final class DijkstraTx {
   /**
    * PV 12: a present redeemer container that is not a map is refused. cardano-ledger {@code
    * a8202cd7f3}, {@code Alonzo/TxWits.hs}: anything other than a map fails with {@code List
-   * encoding of redeemers not supported starting with PV 12}. No catch: a witness set that
-   * is not a map throws {@link CborException} and does not pass.
+   * encoding of redeemers not supported starting with PV 12}. No catch: a witness set that is not a
+   * map throws {@link CborException} and does not pass.
    */
   static void refuseListRedeemers(byte[] rawWitnessSet) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawWitnessSet));
@@ -433,13 +464,16 @@ public final class DijkstraTx {
     CborWriter sharedPairs = new CborWriter();
     int sharedCount = 0;
 
-    // A-HIGH-10: the node's transaction_body is a SparseKeyed map — a key it has already consumed is
+    // A-HIGH-10: the node's transaction_body is a SparseKeyed map — a key it has already consumed
+    // is
     // NOT overwritten, it is a decode failure (cardano-ledger Coders.hs). The Conway-shared keys
     // inherit that from ConwayTx.decodeBody (whose loop uses forEachMapEntryNoDuplicateKeys), but
     // the five Dijkstra-owned keys are decoded here and were last-wins: `{…,14:guardsA,14:guardsB}`
     // silently dropped guardsA's witness obligations, and `{…,23:subsA,23:subsB}` dropped subsA's
-    // sub-transactions from validation entirely — while the txid still covers the ORIGINAL bytes, so
-    // bean validated and accepted a transaction the network rejects as malformed. Reject a repeat of
+    // sub-transactions from validation entirely — while the txid still covers the ORIGINAL bytes,
+    // so
+    // bean validated and accepted a transaction the network rejects as malformed. Reject a repeat
+    // of
     // ANY key here (the shared ones would be rejected a step later by ConwayTx; failing at the same
     // place for every key keeps the level-aware decode's rule set uniform).
     Set<Integer> seen = new HashSet<>();
@@ -512,7 +546,8 @@ public final class DijkstraTx {
           }
           startingAccountBalanceIntervals = Optional.of(CborSegments.bytes(r.readRawItem()));
         }
-        case KEY_DIRECT_DEPOSITS -> directDeposits = Optional.of(CborSegments.bytes(r.readRawItem()));
+        case KEY_DIRECT_DEPOSITS ->
+            directDeposits = Optional.of(CborSegments.bytes(r.readRawItem()));
         case KEY_ACCOUNT_BALANCE_INTERVALS ->
             accountBalanceIntervals = Optional.of(CborSegments.bytes(r.readRawItem()));
         case KEY_CERTIFICATES -> {
@@ -537,7 +572,8 @@ public final class DijkstraTx {
     // it.
     // D-BODYREQ: the required-field list is level-aware upstream —
     // `STopTx -> [(0,"inputs"),(1,"outputs"),(2,"fee")]`, `SSubTx -> [(0,"inputs"),(1,"outputs")]`
-    // (cardano-ledger a8202cd7f3, eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:469-471).
+    // (cardano-ledger a8202cd7f3,
+    // eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:469-471).
     // A sub_transaction_body is forbidden the fee key by presence a few lines above, so it must not
     // be held to it here either.
     Transaction conway =

@@ -215,6 +215,6 @@ final class Regression_q21_account_balance_intervals_wrong_network {
             validator(0)
                 .validate(
                     DijkstraTx.decodeTransaction(
-                        singleLevel(credentialIntervals()), LeiosPrototype.W35)));
+                        singleLevel(credentialIntervals()), LeiosPrototype.NONE)));
   }
 }

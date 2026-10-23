@@ -103,6 +103,18 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   private final EpochSchedule epochScheduleOverride;
 
   /**
+   * Forecast-horizon {@code safeFromTip} ({@code ceiling(3k/f)}) for a magic the named tables do
+   * not cover. {@code null} keeps the historical preview constant {@code 25_920}.
+   */
+  private final Long safeFromTipSlots;
+
+  /**
+   * Shelley-onward slot length in milliseconds for that same magic. {@code null} keeps {@code
+   * 1_000}.
+   */
+  private final Long shelleySlotLengthMs;
+
+  /**
    * The Leios generation of the network, read only for a parameter array whose shape exists in one
    * generation alone: the 54-entry rc-2026w41 Dijkstra array is served in its stock form only from
    * {@link LeiosPrototype#W41} ({@link #protocolParameters()}). Defaults to the armed generation.
@@ -169,6 +181,30 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   }
 
   /**
+   * As above, with the genesis forecast-horizon {@code safeFromTip} and Shelley slot length for a
+   * magic the named tables do not cover. Either {@code null} keeps the historical constant ({@code
+   * 25_920} slots, {@code 1_000} ms).
+   */
+  public LocalStateQueryDispatcher(
+      long networkMagic,
+      NodeQueryState state,
+      Supplier<Era> currentEra,
+      Long systemStartMs,
+      EpochSchedule epochScheduleOverride,
+      Long safeFromTipSlots,
+      Long shelleySlotLengthMs) {
+    this(
+        networkMagic,
+        state,
+        currentEra,
+        systemStartMs,
+        epochScheduleOverride,
+        LeiosPrototype::active,
+        safeFromTipSlots,
+        shelleySlotLengthMs);
+  }
+
+  /**
    * As above, with the Leios {@code generation} given rather than read from {@link
    * LeiosPrototype#active()}: package-private, for tests of the generation-selected replies.
    */
@@ -179,12 +215,34 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       Long systemStartMs,
       EpochSchedule epochScheduleOverride,
       Supplier<LeiosPrototype> generation) {
+    this(
+        networkMagic,
+        state,
+        currentEra,
+        systemStartMs,
+        epochScheduleOverride,
+        generation,
+        null,
+        null);
+  }
+
+  private LocalStateQueryDispatcher(
+      long networkMagic,
+      NodeQueryState state,
+      Supplier<Era> currentEra,
+      Long systemStartMs,
+      EpochSchedule epochScheduleOverride,
+      Supplier<LeiosPrototype> generation,
+      Long safeFromTipSlots,
+      Long shelleySlotLengthMs) {
     this.networkMagic = networkMagic;
     this.state = state;
     this.currentEra = currentEra;
     this.systemStartMs = systemStartMs;
     this.epochScheduleOverride = epochScheduleOverride;
     this.generation = generation;
+    this.safeFromTipSlots = safeFromTipSlots;
+    this.shelleySlotLengthMs = shelleySlotLengthMs;
   }
 
   /** The epoch schedule this dispatcher derives GetEpochNo/GetGenesisConfig/GetEraHistory from. */
@@ -230,11 +288,13 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * GetStakeDistribution2 / {@code [2, 28, creds]} GetFilteredVoteDelegatees / {@code [2, 31,
    * gids]} GetProposals / {@code [2, 9, inner]} GetCBOR (wrapping {@code GetPoolState} 19 / {@code
    * GetStakeSnapshots} 20 / {@code DebugChainDepState} 13) / {@code [1, 3]} GetCurrentPParams /
-   * {@code [1, 1]} GetEpochNo / {@code [1, 11]} GetGenesisConfig. Results carry the current-era
-   * success envelope {@code [1, result]} (encodeEitherMismatch Right with the HardFork enabled).
-   * Conway (index 6) and Dijkstra (index 7) are served — Dijkstra reuses the Conway query surface
-   * (#99); any other era is rejected (a clear failure — the server ends the connection, per {@code
-   * LocalStateQueryServer}'s class javadoc — not a wrong answer).
+   * {@code [1, 1]} GetEpochNo / {@code [1, 11]} GetGenesisConfig / {@code [3, 40, maybeSet, bool]}
+   * GetStakePoolState and {@code [1, 41]} GetLeiosCommittee, the last two only while the armed
+   * generation is at least W42. Results carry the current-era success envelope {@code [1, result]}
+   * (encodeEitherMismatch Right with the HardFork enabled). Conway (index 6) and Dijkstra (index 7)
+   * are served — Dijkstra reuses the Conway query surface (#99); any other era is rejected (a clear
+   * failure — the server ends the connection, per {@code LocalStateQueryServer}'s class javadoc —
+   * not a wrong answer).
    */
   private byte[] queryIfCurrent(CborReader r) {
     r.readArrayHeader(); // [eraIndex, innerEraQuery]  (encodeNS)
@@ -265,7 +325,33 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     }
     long innerLen = r.readArrayHeader(); // inner Shelley query: [tag] or [tag, arg]
     long tag = r.readUInt();
-    byte[] arg = innerLen >= 2 ? r.readRawItem().toArray(ValueLayout.JAVA_BYTE) : null;
+    // Tags 40 and 41 exist on the V23 query surface (ouroboros-consensus 840e789b
+    // Shelley/Ledger/Query.hs:332-341, :833-836, :917-921). blockQueryIsSupportedOnVersion is
+    // const True for both at that pin (:528-531): the prototype only negotiates
+    // ShelleyNodeToClientVersion15. This dispatcher has no per-session version, and bean already
+    // offers NodeToClient V23. A generation below W42 keeps the old refusal.
+    if (((int) tag == 40 || (int) tag == 41) && !generation.get().atLeast(LeiosPrototype.W42)) {
+      throw new UnsupportedOperationException(
+          "Conway query tag " + tag + " needs a loaded ledger (not yet served)");
+    }
+    byte[] arg;
+    boolean includeDelegators = false;
+    if ((int) tag == 40) {
+      if (innerLen != 3) {
+        throw new UnsupportedOperationException(
+            "GetStakePoolState is [40, maybe-set, bool], not length " + innerLen);
+      }
+      arg = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      includeDelegators = r.readBool();
+    } else if ((int) tag == 41) {
+      if (innerLen != 1) {
+        throw new UnsupportedOperationException(
+            "GetLeiosCommittee is [41], not length " + innerLen);
+      }
+      arg = null;
+    } else {
+      arg = innerLen >= 2 ? r.readRawItem().toArray(ValueLayout.JAVA_BYTE) : null;
+    }
     byte[] result =
         switch ((int) tag) {
           case 3 -> protocolParameters(); // GetCurrentPParams
@@ -299,11 +385,10 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           // GetStakePoolParams — `query pool-params`. Result is map<poolId, StakePoolParams>.
           case 17 -> poolParamsOrEmpty(state.poolParamsCbor(arg));
           // GetStakeDistribution2 — `query stake-distribution` (modern; tag 5 deprecated). Result
-          // is
-          // PoolDistr = [map<poolId, IndividualPoolStake>, totalActiveStake]. WS87: each
-          // IndividualPoolStake carries a trailing BLS-key field at decoder version >= 12
-          // (Dijkstra) — eraIndex is this query's OWN envelope arm (not the tracked tip era),
-          // exactly the signal cardano-ledger's own per-era encoder is selected by.
+          // is core PoolDistr = [map<poolId, IndividualPoolStake>, totalActiveStake]. At Dijkstra,
+          // SJust is 4 fields and SNothing is 3 (9df9f98c and d93c6546 PoolDistr.hs). eraIndex is
+          // this query's own envelope arm. Tag 36 (GetPoolDistr2, the API form that writes 4
+          // fields at version >= 12, including 80 for SNothing) is not served.
           case 37 -> poolDistrOrEmpty(state.stakeDistributionCbor(eraIndex == DIJKSTRA_ERA_INDEX));
           // GetFilteredVoteDelegatees — the 3rd query `query stake-address-info` fires (Conway).
           // The
@@ -318,6 +403,12 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           // GovActionState, so it answers the empty sequence — a shape-correct reply the cli
           // accepts.
           case 31 -> proposalsOrEmpty(state.proposalsCbor(arg));
+          // GetStakePoolState (40) and GetLeiosCommittee (41). Refused above unless the armed
+          // generation is at least W42. A null reader answer is the same refusal as an unsupported
+          // tag: bean has not read a committee or a pool row, and an empty map would tell the
+          // client that the committee and the pools are empty.
+          case 40 -> requireLedgerAnswer(state.stakePoolStateCbor(arg, includeDelegators), tag);
+          case 41 -> requireLedgerAnswer(state.leiosCommitteeCbor(), tag);
           // GetCBOR — `query pool-state` (19) / `query stake-snapshot` (20) are wrapped in GetCBOR;
           // the inner query is the arg, and the result is a CBOR bytestring (mkSerialised).
           case 9 -> getCbor(arg);
@@ -382,9 +473,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * totalActiveStake]}. An unsynced node answers the empty distribution {@code [{}, 0]}.
    */
   private static byte[] poolDistrOrEmpty(byte[] distr) {
-    return distr != null
-        ? distr
-        : new CborWriter().writeArrayHeader(2).writeMapHeader(0).writeUInt(0).toByteArray();
+    // Unsynced / no distribution: the 9df9f98c empty PoolDistr, total NonZero 1, not Coin 0.
+    return distr != null ? distr : StakingQueryCodec.encodePoolDistr(java.util.List.of(), 1);
   }
 
   /**
@@ -405,6 +495,19 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   private static byte[] proposalsOrEmpty(byte[] proposals) {
     return proposals != null ? proposals : new CborWriter().writeArrayHeader(0).toByteArray();
+  }
+
+  /**
+   * Tags 40 and 41 refuse when the reader has no answer. The sentence is the unsupported-tag
+   * refusal, so a client cannot tell a missing committee from a query this node does not serve, and
+   * it cannot mistake either for an empty one.
+   */
+  private static byte[] requireLedgerAnswer(byte[] state, long tag) {
+    if (state == null) {
+      throw new UnsupportedOperationException(
+          "Conway query tag " + tag + " needs a loaded ledger (not yet served)");
+    }
+    return state;
   }
 
   /**
@@ -493,7 +596,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       return com.zw3rk.bean.ledger.conway.StockShapes.protocolParameters(held);
     }
     if (!com.zw3rk.bean.ledger.conway.StockShapes.isProtocolParameters(
-        held, LeiosPrototype.W41)) {
+        held, LeiosPrototype.W42)) {
       return held; // no stock form at any generation: served as held, as before
     }
     LeiosPrototype armed = generation.get();
@@ -874,10 +977,12 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   private byte[] interpreter() {
     EpochSchedule s = epochSchedule();
     CborWriter w = new CborWriter();
+    long safeFromTip = safeFromTipSlots != null ? safeFromTipSlots : 25_920L;
+    long shelleySlotMs = shelleySlotLengthMs != null ? shelleySlotLengthMs : 1_000L;
     if (!s.hasByronPrefix()) {
-      // Preview: a single open-ended Praos era from genesis.
+      // Preview, or a from-genesis devnet: a single open-ended Praos era from genesis.
       w.writeArrayHeader(1);
-      writeEraSummary(w, 0, 0, 0, null, s.shelleyEpochLength(), 1_000);
+      writeEraSummary(w, 0, 0, 0, null, s.shelleyEpochLength(), shelleySlotMs, safeFromTip);
       return w.toByteArray();
     }
     // PreProd / Mainnet: Byron prefix, then the Shelley-onward era. Byron slots are 20 s, so the
@@ -885,7 +990,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     long boundaryTimeSec = s.shelleyFirstSlot() * 20L;
     long[] boundary = {boundaryTimeSec, s.shelleyFirstSlot(), s.shelleyFirstEpoch()};
     w.writeArrayHeader(2);
-    writeEraSummary(w, 0, 0, 0, boundary, s.byronSlotsPerEpoch(), 20_000); // Byron
+    writeEraSummary(w, 0, 0, 0, boundary, s.byronSlotsPerEpoch(), 20_000, 25_920L); // Byron
     writeEraSummary(
         w,
         boundaryTimeSec,
@@ -893,7 +998,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
         s.shelleyFirstEpoch(),
         null,
         s.shelleyEpochLength(),
-        1_000); // Shelley+
+        1_000,
+        25_920L); // Shelley+
     return w.toByteArray();
   }
 
@@ -925,7 +1031,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       long startEpoch,
       long[] end,
       long epochSize,
-      long slotLengthMs) {
+      long slotLengthMs,
+      long safeFromTip) {
     w.writeArrayHeader(3) // EraSummary [start, end, params]
         .writeArrayHeader(3); // start Bound [time, slot, epoch]
     writeBoundTimeSeconds(w, startTime); // RelativeTime — picoseconds on the wire
@@ -942,7 +1049,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
         .writeUInt(slotLengthMs)
         .writeArrayHeader(3) // SafeZone = StandardSafeZone
         .writeUInt(0)
-        .writeUInt(25_920)
+        .writeUInt(safeFromTip)
         .writeArrayHeader(1)
         .writeUInt(0) // encodeSafeBeforeEpoch (legacy compat)
         .writeUInt(129_600); // genesisWindow

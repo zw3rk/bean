@@ -82,7 +82,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * --voter-id} are owner-gated — see {@code lode/plan/leios-participation.md}.) Usage:
  *
  * <pre>gradle :node-app:leiosFollow -PleiosArgs="[--host H] [--port P] [--magic N] [--db DIR] \
- *     [--listen PORT] [--pool-id HEX --voter-id N] [--committee-pool-ids HEX,HEX,…] \
+ *     [--listen PORT] [--wire w36|w42] [--pool-id HEX --voter-id N] [--committee-pool-ids HEX,HEX,…] \
  *     [--vote-key DIR --voter-id N]"
  * </pre>
  *
@@ -104,6 +104,7 @@ public final class LeiosFollowMain {
    * bound is 20× too loose. It is a diagnostic follower, never a producing node.
    */
   private static final int SECURITY_PARAM_K = ConsensusConstants.MAINNET_SECURITY_PARAM_K;
+
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
 
   /**
@@ -111,6 +112,15 @@ public final class LeiosFollowMain {
    */
   private static final java.util.concurrent.atomic.AtomicBoolean EB_TX_DUMPED =
       new java.util.concurrent.atomic.AtomicBoolean();
+
+  /** {@code --wire w36} or {@code --wire w42}. Anything else is an operator error. */
+  private static WireGeneration wireArg(String raw) {
+    return switch (raw) {
+      case "w36" -> WireGeneration.W36;
+      case "w42" -> WireGeneration.W42;
+      default -> throw new IllegalArgumentException("--wire must be w36 or w42, not '" + raw + "'");
+    };
+  }
 
   public static void main(String[] args) throws Exception {
     String host = "leios-node.play.dev.cardano.org";
@@ -122,6 +132,9 @@ public final class LeiosFollowMain {
     byte[] poolId = null; // our pool id (cold-key hash) — vote key is DERIVED from it (prototype)
     int voterId = 0; // our committee index (word16) — owner-supplied until the stake snapshot lands
     java.util.List<byte[]> committeePoolIds = new java.util.ArrayList<>(); // verify live votes
+    // This diagnostic follower reads no genesis. It speaks W36 unless the operator names the
+    // generation. The live testnet is W36; a w42 peer needs --wire w42.
+    WireGeneration wire = WireGeneration.W36;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--host" -> host = args[++i];
@@ -139,6 +152,7 @@ public final class LeiosFollowMain {
             }
           }
         }
+        case "--wire" -> wire = wireArg(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -208,12 +222,13 @@ public final class LeiosFollowMain {
     if (listenPort > 0) {
       RelayServer relay =
           new RelayServer(listenPort, magic, new ChainDbChainReader(chainDb))
-              .leiosRelay(relayStore);
+              .leiosRelay(relayStore, wire);
       relay.start();
       Runtime.getRuntime().addShutdownHook(new Thread(relay::close, "leios-relay-shutdown"));
       LOG.log(
           System.Logger.Level.INFO,
-          String.format("📡 serving as a Leios relay on port %d (RB chain + EB layer)", relay.port()));
+          String.format(
+              "📡 serving as a Leios relay on port %d (RB chain + EB layer)", relay.port()));
     }
 
     while (running.get()) {
@@ -236,7 +251,7 @@ public final class LeiosFollowMain {
           // followRbChain establishes chain-sync first, then starts the EB layer (the relay
           // appears to
           // offer LeiosNotify only once ChainSync is established — the order the focused IT used).
-          followRbChain(mux, chainDb, relayStore, voteCaster, voteVerifier, running);
+          followRbChain(mux, chainDb, relayStore, voteCaster, voteVerifier, running, wire);
         }
       } catch (PeerConnectionException refused) {
         // A refused handshake is fatal for this tool (unlike a routine disconnect below) — stop
@@ -262,7 +277,8 @@ public final class LeiosFollowMain {
       LeiosRelayStore relayStore,
       LeiosVoteCaster voteCaster,
       LeiosVoteVerifier voteVerifier,
-      AtomicBoolean running) {
+      AtomicBoolean running,
+      WireGeneration wire) {
     ChainSyncClient cs = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
     BlockFetchClient bf = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
 
@@ -294,10 +310,9 @@ public final class LeiosFollowMain {
     // Now that chain-sync is established, start the EB-layer consumers (LeiosNotify/Fetch),
     // depositing each verified EB/txs/vote into the relay store for onward serving (Level 1) and,
     // when a voting key is configured, casting + diffusing our own committee vote (Level 2).
-    // This diagnostic follower reads no genesis, so it has no armed Leios generation: it speaks the
-    // w36-line LeiosNotify the live testnet runs. rc-2026w41 reaches it with the generation itself.
-    startEbLayer(
-        mux, relayStore, voteCaster, voteVerifier, rbHashBySlot, running, WireGeneration.W36);
+    // This diagnostic follower reads no genesis. --wire selects the generation; the default is the
+    // w36-line LeiosNotify the live testnet runs.
+    startEbLayer(mux, relayStore, voteCaster, voteVerifier, rbHashBySlot, running, wire);
 
     while (running.get()) {
       ChainSyncMessage msg = cs.requestNext();
@@ -403,8 +418,8 @@ public final class LeiosFollowMain {
                     continue;
                   }
                   DemoPoint p = job.point();
-                  fetch.send(new DemoLeiosFetch.BlockRequest(p).encode());
-                  if (!(DemoLeiosFetch.decode(fetch.receiveItem())
+                  fetch.send(new DemoLeiosFetch.BlockRequest(p).encode(wire));
+                  if (!(DemoLeiosFetch.decode(fetch.receiveItem(), wire)
                       instanceof DemoLeiosFetch.Block eb)) {
                     continue;
                   }
@@ -455,8 +470,8 @@ public final class LeiosFollowMain {
                   if (job.wantTxs() && want > 0) {
                     fetch.send(
                         new DemoLeiosFetch.BlockTxsRequest(p, DemoLeiosFetch.selectFirst(want))
-                            .encode());
-                    if (DemoLeiosFetch.decode(fetch.receiveItem())
+                            .encode(wire));
+                    if (DemoLeiosFetch.decode(fetch.receiveItem(), wire)
                         instanceof DemoLeiosFetch.BlockTxs txs) {
                       long bytes = txs.txs().stream().mapToLong(t -> t.length).sum();
                       // Verify-before-apply: each tx hashes (Blake2b256 of its full bytes — IOG's

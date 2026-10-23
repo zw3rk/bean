@@ -158,8 +158,11 @@ final class RelayClientWiring {
                             // SW-2 (#172): push each forged block over this authenticated duplex
                             // (flag-gated).
                             pushSource,
-                            // PLAN-RELAY-leios-carriage.md §A8: votes-only Leios layer (flag-gated).
-                            leiosVotes)));
+                            // PLAN-RELAY-leios-carriage.md §A8: votes-only Leios layer
+                            // (flag-gated).
+                            leiosVotes),
+                        LeiosBootWiring.wireOf(
+                            com.zw3rk.bean.ledger.conway.LeiosPrototype.active())));
         LOG.log(
             System.Logger.Level.INFO,
             String.format("📤 topology (i): dialing relay %s — serving our chain", relay));

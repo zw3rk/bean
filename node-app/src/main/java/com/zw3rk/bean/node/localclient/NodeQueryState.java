@@ -132,6 +132,30 @@ public interface NodeQueryState {
   }
 
   /**
+   * The {@code GetStakePoolState} result (query tag 40), a {@code map<poolId,
+   * QueryResultStakePoolState>} in the 14-field shape, or {@code null} for the empty map. Served
+   * only while the armed generation is at least W42. {@code maybePoolIdSetCbor} is the list-encoded
+   * {@code Maybe (Set poolId)} filter, and {@code includeDelegators} is the query's bool.
+   *
+   * <p>{@code null} means the reader cannot answer from retained state. The dispatcher refuses the
+   * query. It does not substitute an empty map. A reader that has read the ledger and found no
+   * matching pools returns the empty map itself.
+   */
+  default byte[] stakePoolStateCbor(byte[] maybePoolIdSetCbor, boolean includeDelegators) {
+    return null;
+  }
+
+  /**
+   * The {@code GetLeiosCommittee} result (query tag 41), {@code [current, StrictMaybe future]}.
+   * Served only while the armed generation is at least W42. {@code null} means the reader has not
+   * built the committee from the ledger (no snapshots, no governed size). The dispatcher refuses
+   * the query. It does not substitute an empty set/mark committee.
+   */
+  default byte[] leiosCommitteeCbor() {
+    return null;
+  }
+
+  /**
    * The {@code GetStakeSnapshots} result — the GetCBOR-wrapped {@code StakeSnapshots} (a CBOR byte
    * string holding {@code [perPoolMarkSetGo, markTotal, setTotal, goTotal]}), or {@code null} for
    * the empty form. {@code maybePoolIdSetCbor} is the inner {@code Maybe(set<poolId>)} filter

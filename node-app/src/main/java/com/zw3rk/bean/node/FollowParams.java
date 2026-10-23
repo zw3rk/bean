@@ -21,6 +21,7 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.node.leios.LeiosFollowSink;
 import com.zw3rk.bean.storage.ChainDb;
@@ -103,7 +104,9 @@ public record FollowParams(
     Optional<LeiosHeaderFormatDetector> leiosHeaderDetector,
     Optional<EbFoldingBlockSink.ClosurePrefetcher> closurePrefetcher,
     Path dumpDir,
-    Optional<java.util.concurrent.atomic.AtomicReference<RejectedBlockForensics>> forensicsRef) {
+    Optional<java.util.concurrent.atomic.AtomicReference<RejectedBlockForensics>> forensicsRef,
+    WireGeneration demoWire,
+    java.util.function.LongUnaryOperator maxEbTxBytesAt) {
 
   /** The required references and every {@link Optional} container must be non-null. */
   public FollowParams {
@@ -125,6 +128,8 @@ public record FollowParams(
     Objects.requireNonNull(closurePrefetcher, "closurePrefetcher");
     Objects.requireNonNull(dumpDir, "dumpDir");
     Objects.requireNonNull(forensicsRef, "forensicsRef");
+    Objects.requireNonNull(demoWire, "demoWire");
+    // maxEbTxBytesAt is null on the W36 wire: the follower does not apply the later closure bound.
   }
 
   /**
@@ -170,6 +175,8 @@ public record FollowParams(
     private Path dumpDir = Path.of("db");
     private Optional<java.util.concurrent.atomic.AtomicReference<RejectedBlockForensics>>
         forensicsRef = Optional.empty();
+    private WireGeneration demoWire = WireGeneration.W36;
+    private java.util.function.LongUnaryOperator maxEbTxBytesAt;
 
     private Builder(
         String host,
@@ -278,6 +285,25 @@ public record FollowParams(
       return this;
     }
 
+    /**
+     * The demo LeiosNotify / LeiosFetch generation this follow speaks when the demo wire is opened
+     * on the bearer. Defaults to {@link WireGeneration#W36}, the generation every caller spoke
+     * before the armed generation was threaded through.
+     */
+    public Builder withDemoWire(WireGeneration demoWire) {
+      this.demoWire = demoWire == null ? WireGeneration.W36 : demoWire;
+      return this;
+    }
+
+    /**
+     * {@code maxEndorserBlockTxsSize} at an EB's slot, for a demo wire past W36. Null (the default)
+     * is the W36 follower: no closure bound is applied.
+     */
+    public Builder withMaxEbTxBytesAt(java.util.function.LongUnaryOperator maxEbTxBytesAt) {
+      this.maxEbTxBytesAt = maxEbTxBytesAt;
+      return this;
+    }
+
     public FollowParams build() {
       return new FollowParams(
           host,
@@ -300,7 +326,9 @@ public record FollowParams(
           leiosHeaderDetector,
           closurePrefetcher,
           dumpDir,
-          forensicsRef);
+          forensicsRef,
+          demoWire,
+          maxEbTxBytesAt);
     }
   }
 }

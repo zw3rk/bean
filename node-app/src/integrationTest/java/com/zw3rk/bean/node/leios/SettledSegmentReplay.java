@@ -21,8 +21,11 @@ import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.consensus.leios.LeiosEbApplicator;
 import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
@@ -53,30 +56,30 @@ import java.util.Set;
 /**
  * The <b>real captured settled magic-164 segment loader</b> for the M9.2 divergence gate ({@code
  * lode/plan/m9.2-authoritative-leios-eb-validation.md} §3.4, §9). It reads a segment the live Leios
- * node persists under its {@code --db-dir} — the {@code ImmutableDB} RB chain ({@code <dir>/immutable})
- * plus the durable EB-closure sidecar ({@code <dir>/eb-txs}, {@link EbTxStore}, #193) — walks the
- * ranking-block chain root→tip, and replays <b>every certified Endorser Block's transaction closure
- * through the identical production validating path</b> the live P2 wiring installs ({@link
- * LeiosEbApplicator#applyEb} over a forkable {@link LedgerHandle} with the authoritative {@link
- * LedgerHandleTxApplier} → {@code DijkstraLedgerValidator}). It asserts <b>zero false-reject</b> of
- * settled/certified history: settled history is canonical, so a reject of it is a bean divergence
- * (the gate the synthetic soak also proves, but here over real bytes).
+ * node persists under its {@code --db-dir} — the {@code ImmutableDB} RB chain ({@code
+ * <dir>/immutable}) plus the durable EB-closure sidecar ({@code <dir>/eb-txs}, {@link EbTxStore},
+ * #193) — walks the ranking-block chain root→tip, and replays <b>every certified Endorser Block's
+ * transaction closure through the identical production validating path</b> the live P2 wiring
+ * installs ({@link LeiosEbApplicator#applyEb} over a forkable {@link LedgerHandle} with the
+ * authoritative {@link LedgerHandleTxApplier} → {@code DijkstraLedgerValidator}). It asserts
+ * <b>zero false-reject</b> of settled/certified history: settled history is canonical, so a reject
+ * of it is a bean divergence (the gate the synthetic soak also proves, but here over real bytes).
  *
  * <h2>The base-UTxO fidelity boundary (owner-gated live residue)</h2>
  *
  * The loader folds a base UTxO forward from the segment: each ranking block's own body transactions
  * and each certified EB's closure. When the segment is <b>from genesis</b> ({@link
- * ImmutableDb#holdsGenesis()}) this base is <b>complete</b> — every input an EB references was created
- * earlier in the segment — so every certified EB is strictly validated and the zero-false-reject
- * assertion is exact. A <b>mid-chain</b> segment references pre-segment UTxOs that no from-segment fold
- * can supply; a faithful base there needs a <b>real Leios ledger UTxO snapshot</b>, which does not yet
- * exist (§11). Rather than mislabel such a case a bean false-reject, the loader detects an EB whose
- * inputs are not all resolvable in the folded base and counts it as an <b>unresolved-base residue</b>
- * (see {@link Report#unresolvedBaseInputTxs()}) — the owner-gated part, distinct from a genuine
- * divergence. Closure entries that do not decode as standalone Dijkstra transactions (the prototype's
- * synthetic load / our own bare-body forge payloads) are best-effort <b>skipped</b> exactly as the
- * live fold and {@link LeiosEbValidatingGate} skip them — they change no UTxO, so skipping is never a
- * false-reject.
+ * ImmutableDb#holdsGenesis()}) this base is <b>complete</b> — every input an EB references was
+ * created earlier in the segment — so every certified EB is strictly validated and the
+ * zero-false-reject assertion is exact. A <b>mid-chain</b> segment references pre-segment UTxOs
+ * that no from-segment fold can supply; a faithful base there needs a <b>real Leios ledger UTxO
+ * snapshot</b>, which does not yet exist (§11). Rather than mislabel such a case a bean
+ * false-reject, the loader detects an EB whose inputs are not all resolvable in the folded base and
+ * counts it as an <b>unresolved-base residue</b> (see {@link Report#unresolvedBaseInputTxs()}) —
+ * the owner-gated part, distinct from a genuine divergence. Closure entries that do not decode as
+ * standalone Dijkstra transactions (the prototype's synthetic load / our own bare-body forge
+ * payloads) are best-effort <b>skipped</b> exactly as the live fold and {@link
+ * LeiosEbValidatingGate} skip them — they change no UTxO, so skipping is never a false-reject.
  *
  * <p>This is a pure, side-effect-free replay over an immutable on-disk segment (a fresh temp base
  * store, deleted on completion); it never writes the captured segment.
@@ -84,21 +87,22 @@ import java.util.Set;
  * <h2>Bounded heap — the periodic settle (mirrors {@link
  * com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm}'s overlay bound)</h2>
  *
- * The fold accumulates one immutable {@link LedgerHandle} overlay layer <b>per applied transaction</b>
- * ({@link LedgerHandleTxApplier} stamps a layer for every EB tx; {@link #foldRbBody} / {@link
- * #foldClosureUnvalidated} one per RB body / closure). On a real from-genesis magic-164 segment
- * (thousands of txs per certified EB over tens of thousands of ranking blocks) that on-heap chain
- * grows to millions of layers and OOMs the JVM. The live node never hits this because its live UTxO
- * ({@code SnapshotUtxoLsm}) periodically <b>settles</b> the volatile prefix into durable, off-heap /
- * on-disk {@link LsmUtxoStore} runs via {@link LedgerHandle#foldThrough} — bounding the on-heap chain
- * to the rollback window. This loader reuses that <em>identical</em> production machinery: every {@code
- * settleEveryLayers} applied layers it calls {@link LedgerHandle#foldThrough} (through the current
- * ranking block's slot, which is ≥ every applied layer's slot, so the whole volatile chain folds into
- * the LSM backing with no survivors) and {@link LsmUtxoStore#compactOnce()} — exactly as {@code
- * SnapshotUtxoLsm.apply} folds + compacts on its flush cadence. Settling only <b>relocates</b>
- * already-applied state from the on-heap chain into the LSM runs a {@link LedgerHandle#lookup} falls
- * through to, so reads — and thus the resolvability / validation / false-reject classification — are
- * byte-for-byte identical to an unbounded fold; only the peak heap changes.
+ * The fold accumulates one immutable {@link LedgerHandle} overlay layer <b>per applied
+ * transaction</b> ({@link LedgerHandleTxApplier} stamps a layer for every EB tx; {@link
+ * #foldRbBody} / {@link #foldClosureUnvalidated} one per RB body / closure). On a real from-genesis
+ * magic-164 segment (thousands of txs per certified EB over tens of thousands of ranking blocks)
+ * that on-heap chain grows to millions of layers and OOMs the JVM. The live node never hits this
+ * because its live UTxO ({@code SnapshotUtxoLsm}) periodically <b>settles</b> the volatile prefix
+ * into durable, off-heap / on-disk {@link LsmUtxoStore} runs via {@link LedgerHandle#foldThrough} —
+ * bounding the on-heap chain to the rollback window. This loader reuses that <em>identical</em>
+ * production machinery: every {@code settleEveryLayers} applied layers it calls {@link
+ * LedgerHandle#foldThrough} (through the current ranking block's slot, which is ≥ every applied
+ * layer's slot, so the whole volatile chain folds into the LSM backing with no survivors) and
+ * {@link LsmUtxoStore#compactOnce()} — exactly as {@code SnapshotUtxoLsm.apply} folds + compacts on
+ * its flush cadence. Settling only <b>relocates</b> already-applied state from the on-heap chain
+ * into the LSM runs a {@link LedgerHandle#lookup} falls through to, so reads — and thus the
+ * resolvability / validation / false-reject classification — are byte-for-byte identical to an
+ * unbounded fold; only the peak heap changes.
  */
 public final class SettledSegmentReplay {
 
@@ -152,9 +156,9 @@ public final class SettledSegmentReplay {
 
   /**
    * Replay the captured segment at {@code segmentDir} at the default settle cadence ({@link
-   * #DEFAULT_SETTLE_EVERY_LAYERS}). Accepts either a node {@code --db-dir} (whose {@code immutable} /
-   * {@code eb-txs} subdirectories are used) or the {@code immutable} directory itself (then {@code
-   * eb-txs} is looked for as its sibling).
+   * #DEFAULT_SETTLE_EVERY_LAYERS}). Accepts either a node {@code --db-dir} (whose {@code immutable}
+   * / {@code eb-txs} subdirectories are used) or the {@code immutable} directory itself (then
+   * {@code eb-txs} is looked for as its sibling).
    */
   public static Report replay(Path segmentDir) {
     return replay(segmentDir, DEFAULT_SETTLE_EVERY_LAYERS);
@@ -162,8 +166,8 @@ public final class SettledSegmentReplay {
 
   /**
    * As {@link #replay(Path)}, but with an explicit volatile-layer budget between settles — the knob
-   * the multi-window settle test drives low to force several {@link LedgerHandle#foldThrough} passes
-   * over a small synthetic segment.
+   * the multi-window settle test drives low to force several {@link LedgerHandle#foldThrough}
+   * passes over a small synthetic segment.
    */
   public static Report replay(Path segmentDir, long settleEveryLayers) {
     Path immutableDir = resolveSub(segmentDir, "immutable");
@@ -241,7 +245,8 @@ public final class SettledSegmentReplay {
       // Periodic settle: once the on-heap volatile chain hits the budget, fold ALL of it into the
       // durable LSM backing (the current RB's slot is ≥ every applied layer's slot, so nothing
       // survives) and compact — the same fold+compact cadence SnapshotUtxoLsm.apply runs. This
-      // relocates already-applied state to off-heap runs; reads (hence the classification below) are
+      // relocates already-applied state to off-heap runs; reads (hence the classification below)
+      // are
       // unchanged, only the peak heap shrinks.
       if (pendingLayers >= settleEveryLayers) {
         base = base.foldThrough(sb.slotNo());
@@ -287,8 +292,8 @@ public final class SettledSegmentReplay {
   /**
    * Resolve a certifying RB's EB closure and drive it through the production validating path,
    * returning the advanced base plus the report deltas. Factored out of the walk so the walk's
-   * per-block settle check runs uniformly (a {@code continue}-riddled loop would skip it); the logic
-   * itself is unchanged from the inline form.
+   * per-block settle check runs uniformly (a {@code continue}-riddled loop would skip it); the
+   * logic itself is unchanged from the inline form.
    */
   private static CertOutcome applyCertifiedEb(
       LedgerHandle base,
@@ -302,7 +307,8 @@ public final class SettledSegmentReplay {
             ? null
             : announcers.get(HexFormat.of().formatHex(facts.prevHash()));
     if (parent == null) {
-      return CertOutcome.none(base, 0); // an orphan cert with no announcing parent — never fabricate
+      return CertOutcome.none(
+          base, 0); // an orphan cert with no announcing parent — never fabricate
     }
     Optional<List<byte[]>> closure = ebTxs.get(parent.announceSlot(), parent.ebHash());
     if (closure.isEmpty() || closure.get().isEmpty()) {
@@ -359,7 +365,8 @@ public final class SettledSegmentReplay {
             + falseReject.getMessage());
   }
 
-  // ---- header facts (mirrors EbFoldingBlockSink.leiosHeaderFacts) --------------------------------
+  // ---- header facts (mirrors EbFoldingBlockSink.leiosHeaderFacts)
+  // --------------------------------
 
   private record LeiosFacts(Announced announced, boolean certified, byte[] prevHash) {}
 
@@ -372,8 +379,7 @@ public final class SettledSegmentReplay {
       PraosHeader header = PraosHeader.decode(view.headerCbor());
       Announced announced = null;
       if (header.leiosAnnouncement().isPresent()) {
-        CborReader ann =
-            new CborReader(MemorySegment.ofArray(header.leiosAnnouncement().get()));
+        CborReader ann = new CborReader(MemorySegment.ofArray(header.leiosAnnouncement().get()));
         ann.readArrayHeader();
         announced =
             new Announced(
@@ -386,24 +392,35 @@ public final class SettledSegmentReplay {
     }
   }
 
-  // ---- base folding --------------------------------------------------------------------------------
+  // ---- base folding
+  // --------------------------------------------------------------------------------
 
-  /** Fold a ranking block's own body transactions into the base (best-effort — a real RB carries txs). */
-  private static LedgerHandle foldRbBody(LedgerHandle base, ImmutableDb.StoredBlock sb, LeiosFacts facts) {
+  /**
+   * Fold a ranking block's own body transactions into the base (best-effort — a real RB carries
+   * txs).
+   */
+  private static LedgerHandle foldRbBody(
+      LedgerHandle base, ImmutableDb.StoredBlock sb, LeiosFacts facts) {
     if (facts == null) {
       return base; // non-Dijkstra body — skip (the CI self-test's RBs are Dijkstra + empty-bodied)
     }
     try {
       Map<UtxoKey, UtxoLookup> diff =
-          UtxoBlockDiff.of(com.zw3rk.bean.consensus.runtime.ConwayShapedBody.of(BlockView.decode(sb.body())));
+          UtxoBlockDiff.of(
+              com.zw3rk.bean.consensus.runtime.ConwayShapedBody.of(
+                  BlockView.decode(sb.body())));
       return diff.isEmpty() ? base : base.apply(diff, sb.slotNo());
     } catch (RuntimeException notFoldable) {
       return base; // a body we cannot shape as Conway txs contributes no UTxO here
     }
   }
 
-  /** Fold a certified EB's closure into the base without validation (residue / post-false-reject path). */
-  private static LedgerHandle foldClosureUnvalidated(LedgerHandle base, List<byte[]> ebTxBytes, long slot) {
+  /**
+   * Fold a certified EB's closure into the base without validation (residue / post-false-reject
+   * path).
+   */
+  private static LedgerHandle foldClosureUnvalidated(
+      LedgerHandle base, List<byte[]> ebTxBytes, long slot) {
     Map<UtxoKey, UtxoLookup> diff = new LinkedHashMap<>();
     for (byte[] tx : ebTxBytes) {
       Decoded d = decode(tx);
@@ -413,6 +430,15 @@ public final class SettledSegmentReplay {
       for (Transaction.Input in : d.inputs()) {
         diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
       }
+      if (!d.phase2Valid()) {
+        byte[] ret = ConwayTx.rawCollateralReturn(d.rawBody());
+        if (ret != null) {
+          diff.put(
+              new UtxoKey(d.txId(), ConwayTx.rawOutputs(d.rawBody()).size()),
+              new UtxoLookup.Present(ret));
+        }
+        continue;
+      }
       List<byte[]> outs = ConwayTx.rawOutputs(d.rawBody());
       for (int i = 0; i < outs.size(); i++) {
         diff.put(new UtxoKey(d.txId(), i), new UtxoLookup.Present(outs.get(i)));
@@ -421,15 +447,17 @@ public final class SettledSegmentReplay {
     return diff.isEmpty() ? base : base.apply(diff, slot);
   }
 
-  // ---- resolvability + decode helpers ------------------------------------------------------------
+  // ---- resolvability + decode helpers
+  // ------------------------------------------------------------
 
   private record Resolvability(boolean strictlyValidatable, int decodable, int undecodable) {}
 
   /**
-   * Whether every standalone tx in the closure has all inputs resolvable in the folded base plus the
-   * EB's own (in-order) created outputs — the precondition for a strict {@code applyEb} (all inputs
-   * present ⇒ any throw is a false-reject). A closure with a bare-body / undecodable entry cannot go
-   * through {@code applyEb} (it decodes only standalone txs), so it is not strictly validatable.
+   * Whether every standalone tx in the closure has all inputs resolvable in the folded base plus
+   * the EB's own (in-order) created outputs — the precondition for a strict {@code applyEb} (all
+   * inputs present ⇒ any throw is a false-reject). A closure with a bare-body / undecodable entry
+   * cannot go through {@code applyEb} (it decodes only standalone txs), so it is not strictly
+   * validatable.
    */
   private static Resolvability resolvability(List<byte[]> ebTxBytes, LedgerHandle base) {
     Set<UtxoKey> scratch = new HashSet<>(); // EB-created outputs visible to later sibling txs
@@ -456,28 +484,58 @@ public final class SettledSegmentReplay {
       }
       addOutputs(scratch, d);
     }
-    return new Resolvability(allStandalone && allResolvable && decodable > 0, decodable, undecodable);
+    return new Resolvability(
+        allStandalone && allResolvable && decodable > 0, decodable, undecodable);
   }
 
   private static void addOutputs(Set<UtxoKey> scratch, Decoded d) {
+    if (!d.phase2Valid()) {
+      if (ConwayTx.rawCollateralReturn(d.rawBody()) != null) {
+        scratch.add(new UtxoKey(d.txId(), ConwayTx.rawOutputs(d.rawBody()).size()));
+      }
+      return;
+    }
     int n = ConwayTx.rawOutputs(d.rawBody()).size();
     for (int i = 0; i < n; i++) {
       scratch.add(new UtxoKey(d.txId(), i));
     }
   }
 
-  /** A decoded closure tx: whether it is a standalone (array) tx, its body bytes, id and inputs. */
-  private record Decoded(boolean standalone, byte[] rawBody, byte[] txId, List<Transaction.Input> inputs) {}
+  /**
+   * A decoded closure tx. {@code phase2Valid} is false only for a W42 {@code block_transaction}
+   * whose {@code is_valid} is false; then {@code inputs} are the collateral inputs.
+   */
+  private record Decoded(
+      boolean standalone,
+      byte[] rawBody,
+      byte[] txId,
+      List<Transaction.Input> inputs,
+      boolean phase2Valid) {}
 
   private static Decoded decode(byte[] tx) {
     try {
+      if (LeiosPrototype.active().atLeast(LeiosPrototype.W42) && isCborArray(tx)) {
+        ConwayBlockBody.BlockTransaction block =
+            ConwayBlockBody.decodeBlockTransaction(tx, TxLevelProjection.active());
+        if (!block.decoded()) {
+          return null;
+        }
+        byte[] rawBody = block.bodyBytes();
+        byte[] txId = ConwayTx.txId(rawBody);
+        if (!block.valid()) {
+          Transaction.Collateral collateral = block.tx().collateral();
+          List<Transaction.Input> inputs = collateral == null ? List.of() : collateral.inputs();
+          return new Decoded(true, rawBody, txId, inputs, false);
+        }
+        return new Decoded(true, rawBody, txId, block.tx().inputs(), true);
+      }
       if (isCborArray(tx)) {
         ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(tx);
         byte[] rawBody = decoded.rawBody();
-        return new Decoded(true, rawBody, ConwayTx.txId(rawBody), decoded.body().inputs());
+        return new Decoded(true, rawBody, ConwayTx.txId(rawBody), decoded.body().inputs(), true);
       }
       Transaction body = ConwayTx.decodeBody(tx);
-      return new Decoded(false, tx, ConwayTx.txId(tx), body.inputs());
+      return new Decoded(false, tx, ConwayTx.txId(tx), body.inputs(), true);
     } catch (RuntimeException undecodable) {
       return null;
     }
@@ -504,7 +562,8 @@ public final class SettledSegmentReplay {
     return m;
   }
 
-  // ---- path + filesystem helpers -----------------------------------------------------------------
+  // ---- path + filesystem helpers
+  // -----------------------------------------------------------------
 
   private static Path resolveSub(Path segmentDir, String sub) {
     Path child = segmentDir.resolve(sub);
@@ -512,7 +571,8 @@ public final class SettledSegmentReplay {
       return child;
     }
     // segmentDir may already BE the immutable dir; then eb-txs is its sibling.
-    if (segmentDir.getFileName() != null && segmentDir.getFileName().toString().equals("immutable")) {
+    if (segmentDir.getFileName() != null
+        && segmentDir.getFileName().toString().equals("immutable")) {
       Path sibling = segmentDir.resolveSibling(sub);
       if (Files.isDirectory(sibling) || sub.equals("immutable")) {
         return sub.equals("immutable") ? segmentDir : sibling;

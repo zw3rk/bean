@@ -133,7 +133,7 @@ final class DijkstraW41ParametersTest {
         DijkstraW41Parameters.appendTo(
             StockShapesW41Test.array(StockShapesW41Test.W36_GOLDEN),
             values(90, Ratio.of(1, 2), 15, 800, OptionalLong.of(0), Ratio.of(1, 20), 0, 0));
-    assertArrayEquals(w41, StockShapes.protocolParameters(w41, LeiosPrototype.W41));
+    assertArrayEquals(w41, StockShapes.protocolParameters(w41, LeiosPrototype.W42));
   }
 
   /** (-) Only a 46-entry w36 Dijkstra array is widened. */

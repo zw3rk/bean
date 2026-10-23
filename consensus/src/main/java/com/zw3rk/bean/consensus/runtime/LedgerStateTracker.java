@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
@@ -710,7 +711,11 @@ public final class LedgerStateTracker
           decisionLog.sigmaClosure(point, endorserBlockTxBodies); // WS95: the settled σ checks it
         }
         for (byte[] ebBody : endorserBlockTxBodies) {
-          applyTxBody(ebBody, "EB tx", authority);
+          if (LeiosPrototype.active().atLeast(LeiosPrototype.W42)) {
+            foldW42ClosureEntry(point, ebBody, authority);
+          } else {
+            applyTxBody(ebBody, "EB tx", authority);
+          }
         }
       }
       advanceEpochTo(point.slot(), block.isDijkstra());
@@ -801,15 +806,16 @@ public final class LedgerStateTracker
    * <b>map</b> is a bare body (always valid). {@code applyTransaction} keys on the body, so the
    * fold is identical once the body is recovered.
    *
-   * <p><b>A standalone entry with {@code is_valid = false} is refused, not folded as collateral
-   * (WS44).</b> No Dijkstra rule admits it: {@code decodeDijkstraTopTx} fails with "Value `false`
-   * not allowed for `isPhase2Valid`" (cardano-ledger {@code a8202cd7f3} {@code
+   * <p><b>Below W42, a standalone entry with {@code is_valid = false} is refused, not folded as
+   * collateral (WS44).</b> No below-W42 Dijkstra rule admits it: {@code decodeDijkstraTopTx} fails
+   * with "Value `false` not allowed for `isPhase2Valid`" (cardano-ledger {@code a8202cd7f3} {@code
    * Dijkstra/Tx.hs:154}); phase-2 invalidity is a block-level {@code invalid_transactions} set,
    * which reaches σ through {@link #applyInvalidCollateral} instead. The UTxO fold refuses the same
-   * entry ({@code UtxoBlockDiff.applyEndorserTx}, P2b) and governance does not table it, so σ skips
-   * it and counts the skip, as it already did for a Dijkstra hierarchy with the same flag. Folding
-   * its collateral consumed stake the UTxO sink left unspent and accrued {@code total_collateral}
-   * the ledger never collected.
+   * entry below W42 ({@code UtxoBlockDiff.applyEndorserTx}, P2b) and governance does not table it,
+   * so σ skips it and counts the skip. Under W42 this method is not the closure path: {@link
+   * #foldW42ClosureEntry} folds {@code is_valid = false} as the parent's collateral, and the fee is
+   * the UTxO sink's record. Folding that collateral below W42 consumed stake the UTxO sink left
+   * unspent and accrued {@code total_collateral} the ledger never collected.
    *
    * <p><b>Atomic + counted, not silent.</b> A failure is caught and the transaction is skipped — it
    * must never propagate out and stall the follow loop (cf. {@link GovernanceTracker}; a synthetic
@@ -825,6 +831,22 @@ public final class LedgerStateTracker
    */
   synchronized void applyTxBody(byte[] bodyBytes) {
     applyTxBody(bodyBytes, "tx", FoldAuthority.LOCAL);
+  }
+
+  /**
+   * One W42 closure entry. It is a 4-element {@code block_transaction}. {@code is_valid = false}
+   * folds the parent's collateral, the same path a ranking block uses, and does not apply outputs,
+   * certificates, or withdrawals. A 3-element or bare entry throws, and the block frame rolls back:
+   * the closure is not applied in part. Below W42 {@link #applyTxBody} still opens the mempool
+   * envelope.
+   */
+  private void foldW42ClosureEntry(LedgerPoint point, byte[] entry, FoldAuthority authority) {
+    ConwayBlockBody.BlockTransaction bt = ConwayBlockBody.decodeBlockTransaction(entry, txLevels());
+    if (bt.valid()) {
+      applyTxBody(bt.bodyBytes(), "EB tx", authority);
+    } else {
+      applyInvalidCollateral(point, bt.bodyBytes(), authority);
+    }
   }
 
   /**
@@ -1849,6 +1871,33 @@ public final class LedgerStateTracker
    */
   public synchronized Optional<String> poolVrfKeyHashOwner(String vrfHex, String excludePoolIdHex) {
     return ledgerState.poolVrfKeyHashOwner(vrfHex, excludePoolIdHex);
+  }
+
+  /**
+   * W42-7-R1: {@link LedgerState#poolVrfKeyHashOccurrences}, under this tracker's lock. The ledger
+   * itself is unsynchronized.
+   */
+  public synchronized int poolVrfKeyHashOccurrences(
+      String vrfHex, java.util.Set<String> excludePoolIds) {
+    return ledgerState.poolVrfKeyHashOccurrences(vrfHex, excludePoolIds);
+  }
+
+  /**
+   * The live VRF source for admission, forge, and the block path. {@code owner} is the pre-W42
+   * query; {@code occurrencesExcluding} is the W42 count. Both run under this tracker's lock.
+   */
+  public synchronized LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource() {
+    return new LedgerValidator.PoolVrfKeyHashSource() {
+      @Override
+      public Optional<String> owner(String vrfHex, String excludePoolIdHex) {
+        return poolVrfKeyHashOwner(vrfHex, excludePoolIdHex);
+      }
+
+      @Override
+      public int occurrencesExcluding(String vrfHex, java.util.Set<String> excludePoolIds) {
+        return poolVrfKeyHashOccurrences(vrfHex, excludePoolIds);
+      }
+    };
   }
 
   /** The point of the last applied block — for the multi-peer tracker/chainDb consistency check. */

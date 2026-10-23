@@ -44,7 +44,7 @@ final class DijkstraWitnessRecordsTest {
   private static int redeemersOfSubTransaction(String witnessSet) {
     var subs =
         SubTransaction.decodeOrderedSet(
-            hex("81 83 ", SUB_BODY, " ", witnessSet, " f6"), LeiosPrototype.W35);
+            hex("81 83 ", SUB_BODY, " ", witnessSet, " f6"), LeiosPrototype.NONE);
     return subs.get(0).witnessSet().orElseThrow().redeemers().size();
   }
 

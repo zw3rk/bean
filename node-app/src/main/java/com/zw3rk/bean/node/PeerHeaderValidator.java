@@ -45,6 +45,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.LongFunction;
 
 /**
@@ -341,14 +342,23 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   // LF4 (rc-2026w41, step 6): the Leios parameters in force per epoch, for the Leios header checks
   // (HeaderValidator.leiosHeaderChecks). Unwired (null) under rc-2026w41 refuses every Dijkstra
   // header (PARAMETERS_UNKNOWN), so a boot that forgets the wiring cannot admit headers unjudged.
-  // Read only for a Dijkstra header under the rc-2026w41 rules; W35/W36 never read it.
+  // That refusal is this node's missing schedule, not the issuer's header: it is logged once and
+  // not recorded as HEADER_CRYPTO (W42-DEV-2). Read only for a Dijkstra header under the
+  // rc-2026w41 rules; W35/W36 never read it.
   private LongFunction<LeiosParams> leiosParams;
+  private boolean loggedMissingLeiosParams;
 
   // The state the last applied header leaves for the Leios header checks of the next one
   // (upstream's praosStateLastSlot + praosStateLeiosAnnouncement). UNKNOWN until this validator
   // applies (or fast-forwards through) a header; restored on rollback from the undo journal.
   private HeaderValidator.LeiosPredecessor leiosPredecessor =
       HeaderValidator.LeiosPredecessor.UNKNOWN;
+
+  // W42-4b D2: cross-epoch certificates counted on this candidate while the rule is count-only.
+  private long leiosCertCrossEpochCount;
+
+  /** Every candidate's count, so /metrics can read it without holding each validator. */
+  private static final LongAdder LEIOS_CERT_CROSS_EPOCH = new LongAdder();
 
   /**
    * Wire the Leios parameters in force per epoch (LF4, w41 step 6): {@code paramsForEpoch} answers
@@ -357,6 +367,19 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
    */
   public void setLeiosParams(LongFunction<LeiosParams> paramsForEpoch) {
     this.leiosParams = paramsForEpoch;
+  }
+
+  /**
+   * Cross-epoch certificates this candidate counted while {@code LEIOS_CERT_CROSS_EPOCH} is
+   * count-only (D2).
+   */
+  public long leiosCertCrossEpochCount() {
+    return leiosCertCrossEpochCount;
+  }
+
+  /** The sum of {@link #leiosCertCrossEpochCount()} across every candidate in this process. */
+  public static long leiosCertCrossEpochObservations() {
+    return LEIOS_CERT_CROSS_EPOCH.sum();
   }
 
   /** The Leios parameters in force at {@code slot}, or {@code null} when none can be had. */
@@ -571,16 +594,49 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // LeiosCertWithoutAnnouncement / LeiosCertTooYoung against the predecessor this validator
     // applied — before the KES and VRF checks, as upstream runs them (ouroboros-consensus 5cc95f4c
     // PolyPraos.hs:608-615). Dijkstra headers under the rc-2026w41 rules only; every other header
-    // passes unjudged. Before the tick, so a refusal has nothing to undo. A re-delivered header
-    // (at or before the last folded slot, see foldBlock) is not this state's successor: its
-    // predecessor is not known here, and it leaves the state as it is.
+    // passes unjudged. Armed W42 observes a certificate whose announcement is in an earlier epoch
+    // (the epoch tick clears it). D2 counts and logs that case, then keeps the W41 verdict, unless
+    // -Dcardano.bean.leiosCertCrossEpoch.blockEnforce=true, which refuses it. Before the tick, so
+    // a refusal has nothing to undo. A re-delivered header (at or before the last folded slot, see
+    // foldBlock) is not this state's successor: its predecessor is not known here, and it leaves
+    // the state as it is.
     boolean redelivered = slot <= lastFoldedSlot;
     HeaderValidator.LeiosHeaderVerdict leios =
-        HeaderValidator.leiosHeaderChecks(
+        HeaderValidator.leiosBlockPathChecks(
             header,
             redelivered ? HeaderValidator.LeiosPredecessor.UNKNOWN : leiosPredecessor,
-            this::leiosParamsAt);
+            this::leiosParamsAt,
+            epochs::epochOf,
+            detail -> {
+              leiosCertCrossEpochCount++;
+              LEIOS_CERT_CROSS_EPOCH.increment();
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  String.format(
+                      "[multipeer] LEIOS_CERT_CROSS_EPOCH: header at slot %d issuer %s — %s"
+                          + " (D2, count only; -Dcardano.bean.leiosCertCrossEpoch.blockEnforce=true"
+                          + " refuses)",
+                      slot, issuerHex, detail));
+            });
     if (leios.refused()) {
+      // W42-DEV-2: PARAMETERS_UNKNOWN means this validator was given no schedule. The issuer did
+      // not fail a Leios check we could run. Refuse the header (never admit it unjudged) and log
+      // once. Do not record HEADER_CRYPTO: that bucket de-peers the issuer and the mux then
+      // reconnects on our own configuration. LeiosEbTooBig, LeiosCertTooYoung and
+      // LeiosCertWithoutAnnouncement stay peer violations.
+      if (leios.failure() == HeaderValidator.LeiosHeaderFailure.PARAMETERS_UNKNOWN) {
+        if (!loggedMissingLeiosParams) {
+          loggedMissingLeiosParams = true;
+          LOG.log(
+              System.Logger.Level.ERROR,
+              String.format(
+                  "[multipeer] no Leios parameters for slot %d — refusing the header without"
+                      + " recording HEADER_CRYPTO. This node's schedule is missing, not the"
+                      + " issuer's header (%s)",
+                  slot, leios.detail()));
+        }
+        return false;
+      }
       violations.record(
           new ProtocolViolation(
               "issuer:" + issuerHex,

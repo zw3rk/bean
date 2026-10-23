@@ -58,7 +58,7 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
    * The single generation switch for Dijkstra mempool admission. Lowering or raising this constant
    * switches another generation on or off in one place.
    */
-  public static final LeiosPrototype EARLIEST_ADMISSION_GENERATION = LeiosPrototype.W41;
+  public static final LeiosPrototype EARLIEST_ADMISSION_GENERATION = LeiosPrototype.W42;
 
   /** Process-wide instance reading {@link LeiosPrototype#active()} at each call. */
   public static final DijkstraTxAdmission INSTANCE = new DijkstraTxAdmission(null);

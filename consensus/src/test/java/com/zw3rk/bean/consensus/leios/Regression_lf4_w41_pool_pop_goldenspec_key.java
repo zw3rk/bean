@@ -68,26 +68,26 @@ final class Regression_lf4_w41_pool_pop_goldenspec_key {
 
   private static final LeiosKeyRegistrationRule.PossessionProofVerifier W41_VERIFIER =
       (vk, pop) ->
-          BlsVote.verifyPossessionProof(vk, pop, LeiosPopDst.forPrototype(LeiosPrototype.W41));
+          BlsVote.verifyPossessionProof(vk, pop, LeiosPopDst.forPrototype(LeiosPrototype.W42));
 
   /** (+) The GoldenSpec key with its own w41 proof registers. */
   @Test
   void theGoldenSpecKeyWithItsProofRegisters() {
     BigInteger sk = BlsVote.secretKeyFromIetfKeygen(new byte[32]);
     assertArrayEquals(GOLDEN_VK, BlsVote.publicKey(sk), "the GoldenSpec key from 32 zero bytes");
-    byte[] pop = BlsVote.possessionProof(sk, LeiosPopDst.forPrototype(LeiosPrototype.W41));
+    byte[] pop = BlsVote.possessionProof(sk, LeiosPopDst.forPrototype(LeiosPrototype.W42));
 
     assertDoesNotThrow(
         () ->
             LedgerValidator.requirePoolBlsKeyPossession(
-                LeiosPrototype.W41, registration(), body(GOLDEN_VK, pop), W41_VERIFIER));
+                LeiosPrototype.W42, registration(), body(GOLDEN_VK, pop), W41_VERIFIER));
   }
 
   /** (−) The same key with a corrupted proof is refused. */
   @Test
   void aCorruptedProofIsRefused() {
     BigInteger sk = BlsVote.secretKeyFromIetfKeygen(new byte[32]);
-    byte[] pop = BlsVote.possessionProof(sk, LeiosPopDst.forPrototype(LeiosPrototype.W41));
+    byte[] pop = BlsVote.possessionProof(sk, LeiosPopDst.forPrototype(LeiosPrototype.W42));
     // the proof of the SIGNING tag: a valid G1 point over the same key, under the wrong domain
     byte[] wrongTag = BlsVote.possessionProof(sk, BlsVote.PopDst.SIGNING_SUITE);
     // and one bit of the real proof flipped
@@ -100,7 +100,7 @@ final class Regression_lf4_w41_pool_pop_goldenspec_key {
               ValidationException.class,
               () ->
                   LedgerValidator.requirePoolBlsKeyPossession(
-                      LeiosPrototype.W41,
+                      LeiosPrototype.W42,
                       registration(),
                       body(GOLDEN_VK, corrupted),
                       W41_VERIFIER));

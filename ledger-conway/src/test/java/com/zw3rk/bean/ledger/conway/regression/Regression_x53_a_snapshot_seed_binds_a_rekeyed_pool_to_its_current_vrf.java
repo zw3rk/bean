@@ -125,7 +125,7 @@ final class Regression_x53_a_snapshot_seed_binds_a_rekeyed_pool_to_its_current_v
 
   private static LedgerState seeded(boolean psStakePoolsFirst) {
     LedgerState s = new LedgerState();
-    s.setLeiosPrototype(LeiosPrototype.W35);
+    s.setLeiosPrototype(LeiosPrototype.NONE);
     StakeSnapshot frozen = frozenBeforeTheRekey();
     s.seedSnapshots(frozen, frozen, frozen, SEED_EPOCH);
     if (psStakePoolsFirst) {

@@ -76,13 +76,13 @@ final class Regression_w36_possession_proof_pop_dst {
 
   @Test
   void theGenerationPicksTheTag() {
-    assertSame(PopDst.SIGNING_SUITE, LeiosPopDst.forPrototype(LeiosPrototype.W35, null));
+    assertSame(PopDst.SIGNING_SUITE, LeiosPopDst.forPrototype(LeiosPrototype.NONE, null));
     assertSame(PopDst.POP_SUITE, LeiosPopDst.forPrototype(LeiosPrototype.W36, null));
   }
 
   @Test
   void anExplicitOperatorOverrideOutranksTheGeneration() {
-    assertSame(PopDst.POP_SUITE, LeiosPopDst.forPrototype(LeiosPrototype.W35, "pop"));
+    assertSame(PopDst.POP_SUITE, LeiosPopDst.forPrototype(LeiosPrototype.NONE, "pop"));
     assertSame(PopDst.SIGNING_SUITE, LeiosPopDst.forPrototype(LeiosPrototype.W36, "sig"));
     assertSame(
         PopDst.POP_SUITE,

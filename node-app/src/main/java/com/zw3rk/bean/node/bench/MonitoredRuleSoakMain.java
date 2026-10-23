@@ -458,6 +458,19 @@ public final class MonitoredRuleSoakMain {
     root.put("scriptPlanCount", ScriptPurposePlan.countConfigured());
     List<Object> rules = new ArrayList<>();
     for (MonitoredRule rule : MonitoredRule.values()) {
+      if (rule == MonitoredRule.LEIOS_CERT_CROSS_EPOCH) {
+        rules.add(
+            ruleRow(
+                rule.name(),
+                "header",
+                0,
+                0,
+                java.util.List.of(
+                    "not judged by this ledger soak; HeaderMonitor.leiosCertCrossEpochCount"
+                        + " and PeerHeaderValidator.leiosCertCrossEpochObservations, published as"
+                        + " bean_leios_cert_cross_epoch_total")));
+        continue;
+      }
       rules.add(
           ruleRow(
               rule.name(),

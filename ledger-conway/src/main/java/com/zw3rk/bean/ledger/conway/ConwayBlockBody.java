@@ -643,6 +643,62 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
   }
 
   /**
+   * One W42 closure entry, which is a {@code block_transaction}: {@code [transaction_body,
+   * transaction_witness_set, auxiliary_data / nil, bool]}. A definite header must be 4. An
+   * indefinite array must carry those four items and then the break. A bare body, a 3-element
+   * mempool transaction, and a legacy 4-element mempool form (the flag before the auxiliary data)
+   * are refused. The component bytes stay verbatim; {@link #pairAtMajor} types them at protocol
+   * major 12.
+   *
+   * <p>ouroboros-consensus {@code 840e789b} {@code deserializeTxForLeios} / {@code
+   * decodeDijkstraTopTxInBlock} ({@code LeiosDemoTypes.hs:1239-1246}). Below W42 the closure is
+   * still a mempool envelope and is not read here.
+   */
+  public static BlockTransaction decodeBlockTransaction(
+      byte[] encoded, TxLevelProjection dijkstra) {
+    Objects.requireNonNull(encoded, "encoded");
+    Objects.requireNonNull(dijkstra, "dijkstra");
+    if (encoded.length == 0 || (encoded[0] & 0xE0) != 0x80) {
+      throw new IllegalStateException(
+          "W42 block_transaction must be a 4-element array"
+              + " [body, witness_set, auxiliary_data/nil, is_valid]");
+    }
+    CborReader r = new CborReader(MemorySegment.ofArray(encoded));
+    long parts = r.readArrayHeader();
+    boolean indefinite = parts < 0;
+    if (!indefinite && parts != W36_TRANSACTION_FIELDS) {
+      throw new IllegalStateException(
+          "W42 block_transaction must have " + W36_TRANSACTION_FIELDS + " elements, got " + parts);
+    }
+    byte[] bodyBytes = TxPartGrammar.readPart(r, Part.BODY, DIJKSTRA_DECODER_VERSION);
+    byte[] witnessBytes = TxPartGrammar.readPart(r, Part.WITNESS_SET, DIJKSTRA_DECODER_VERSION);
+    byte[] auxBytes = null;
+    if (r.peekMajorType() == 7) {
+      int simple = encoded[(int) r.position()] & 0xFF;
+      // CBOR_NULL is a signed byte (0xF6). Compare it unsigned, or nil never matches.
+      if (simple != (CBOR_NULL & 0xFF)) {
+        throw new IllegalStateException(
+            "W42 block_transaction auxiliary_data must be auxiliary data or nil");
+      }
+      r.readNull();
+    } else {
+      auxBytes = TxPartGrammar.readPart(r, Part.AUXILIARY_DATA, DIJKSTRA_DECODER_VERSION);
+    }
+    if (!r.atBool()) {
+      throw new IllegalStateException("W42 block_transaction must end with is_valid");
+    }
+    boolean valid = r.readBool();
+    if (indefinite && !r.tryReadBreak()) {
+      throw new IllegalStateException(
+          "W42 block_transaction carries more than " + W36_TRANSACTION_FIELDS + " elements");
+    }
+    if (r.hasRemaining()) {
+      throw new IllegalStateException("trailing bytes after W42 block_transaction");
+    }
+    return pairAtMajor(bodyBytes, witnessBytes, auxBytes, valid, 12, dijkstra);
+  }
+
+  /**
    * D-IDXRANGE: every w35 {@code invalid_transactions} index must name a transaction this body
    * actually carries. Without this the loop above asked only {@code invalid.contains((long) i)} for
    * {@code i ∈ [0, txCount)}, so an index past the last transaction named nothing and was silently

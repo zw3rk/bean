@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.consensus.runtime.StandaloneTxEnvelope;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.storage.UtxoKey;
@@ -85,8 +86,8 @@ public final class UtxoBlockDiff {
    * The net forward diff of a Leios <b>Ranking Block</b> ({@code rbBody}, its four Conway-shaped
    * body segments) <b>together with the transactions of the Endorser Block it applies</b> ({@code
    * endorserBlockTxBodies} — the raw Conway-shaped tx bodies the RB's announced/certified {@link
-   * com.zw3rk.bean.network.protocols.leios.EndorserBlock} references, fetched by hash over
-   * the Leios protocol; see {@link com.zw3rk.bean.consensus.leios.LeiosEbApplicator}).
+   * com.zw3rk.bean.network.protocols.leios.EndorserBlock} references, fetched by hash over the
+   * Leios protocol; see {@link com.zw3rk.bean.consensus.leios.LeiosEbApplicator}).
    *
    * <p><b>Why this exists (the from-genesis UTxO Leios gap, #129).</b> On a Linear-Leios net
    * (magic-164) most transactions are carried by <em>Endorser Blocks</em>, not by the ranking
@@ -106,9 +107,14 @@ public final class UtxoBlockDiff {
    * reference order), all newest-wins into one net diff — so an output created by the RB and spent
    * by an EB tx (or vice versa) nets to a {@code Tombstone}, exactly as the layered lookup resolves
    * it. Each EB transaction arrives in its standalone wire form, which is also what our own forge
-   * publishes (N27); {@link #applyEndorserTx} still reads a bare body too (the #129 unit vectors)
-   * and, per the Dijkstra {@code transaction_mempool} rule, rejects a 4-element entry whose {@code
-   * is_valid} is {@code false} (P2b).
+   * publishes (N27); {@link #applyEndorserTx} still reads a bare body too (the #129 unit vectors).
+   * Below W42 a 4-element entry whose {@code is_valid} is {@code false} is rejected (P2b). Under
+   * W42 that entry is a {@code block_transaction} and the flag takes the collateral path. A
+   * CertRB's wire body is empty (ouroboros-consensus {@code 840e789b} {@code Forker.hs:632-633}):
+   * the closure is applied to the unticked parent before {@code tickThenApply}. {@code
+   * CollateralFeeRecorder} prices collateral in this sink's order (ranking-block transactions, then
+   * closure entries). In MONITOR a non-empty CertRB is folded RB-first, the accepted count-first
+   * trade-off.
    *
    * <p><b>#172-B — best-effort per EB tx.</b> A single EB payload that fails to decode/apply (the
    * magic-164 prototype diffuses synthetic load that hash-verifies but is not a Conway transaction)
@@ -129,13 +135,31 @@ public final class UtxoBlockDiff {
    */
   public static Map<UtxoKey, UtxoLookup> of(
       ConwayBlockBody rbBody, List<byte[]> endorserBlockTxBodies, TxLevelProjection levels) {
+    return of(rbBody, endorserBlockTxBodies, levels, LeiosPrototype.active());
+  }
+
+  /**
+   * {@link #of(ConwayBlockBody, List, TxLevelProjection)} under an explicit generation. Under W42
+   * each closure entry is a {@code block_transaction}, and a refusal propagates: the closure is not
+   * applied in part. Below W42 a payload that does not decode is still skipped (#172-B).
+   */
+  public static Map<UtxoKey, UtxoLookup> of(
+      ConwayBlockBody rbBody,
+      List<byte[]> endorserBlockTxBodies,
+      TxLevelProjection levels,
+      LeiosPrototype prototype) {
     Map<UtxoKey, UtxoLookup> diff = new LinkedHashMap<>();
     for (ConwayBlockBody.BlockTransaction bt : rbBody.transactions()) {
       applyTx(bt, diff, levels);
     }
+    boolean w42 = prototype.atLeast(LeiosPrototype.W42);
     for (byte[] ebTx : endorserBlockTxBodies) {
+      if (w42) {
+        applyEndorserTx(ebTx, diff, levels, prototype);
+        continue;
+      }
       try {
-        applyEndorserTx(ebTx, diff, levels);
+        applyEndorserTx(ebTx, diff, levels, prototype);
       } catch (RuntimeException notApplicable) {
         // #172-B: a synthetic / non-Conway EB payload (the magic-164 Leios prototype injects
         // load transactions that hash-verify against the EB references but never parse as Conway)
@@ -169,19 +193,21 @@ public final class UtxoBlockDiff {
    * cases (the canonical key its outputs use), so a later spend of an EB-created output tombstones
    * correctly.
    *
-   * <p><b>P2b — the Dijkstra decode contract</b> ({@code lode/plan/leios-fork-recovery.md}). An EB
-   * closure entry is a Dijkstra {@code transaction_mempool}: either the 3-element {@code
-   * transaction}, or the backwards-compatible 4-element form whose {@code is_valid} is the
-   * <b>literal {@code true}</b>. {@code false} appears in no Dijkstra rule — phase-2 invalidity
-   * moved to the block-level {@code invalid_transactions} index set — so an entry carrying {@code
-   * is_valid = false} is not a Dijkstra transaction at all and is <b>rejected</b> here (the caller's
-   * #172-B best-effort skip then logs it). Applying Conway's collateral-spend + collateral-return
-   * rule to it, as this used to, both diverged the state and made the fold disagree with Gate B
-   * (which decodes with {@code DijkstraTx} and rejects the form) — see {@code
+   * <p><b>P2b — the below-W42 Dijkstra decode contract</b> ({@code
+   * lode/plan/leios-fork-recovery.md}). Below W42 an EB closure entry is a Dijkstra {@code
+   * transaction_mempool}: either the 3-element {@code transaction}, or the backwards-compatible
+   * 4-element form whose {@code is_valid} is the <b>literal {@code true}</b>. {@code false} appears
+   * in no below-W42 Dijkstra rule — phase-2 invalidity moved to the block-level {@code
+   * invalid_transactions} index set — so an entry carrying {@code is_valid = false} is not a
+   * Dijkstra transaction at all and is <b>rejected</b> by the arm below the W42 return (the
+   * caller's #172-B best-effort skip then logs it). Under W42 the generation overload returns first
+   * and applies the 4-element {@code block_transaction}, including {@code is_valid = false}, as
+   * collateral. Applying Conway's collateral rule below W42, as this used to, both diverged the
+   * state and made the fold disagree with Gate B — see {@code
    * lode/research/leios/eb-park-cascade.md} hole 1. Package-visible for the diff test.
    */
   static void applyEndorserTx(byte[] ebTx, Map<UtxoKey, UtxoLookup> diff) {
-    applyEndorserTx(ebTx, diff, TxLevelProjection.active());
+    applyEndorserTx(ebTx, diff, TxLevelProjection.active(), LeiosPrototype.active());
   }
 
   /**
@@ -192,6 +218,24 @@ public final class UtxoBlockDiff {
    */
   static void applyEndorserTx(
       byte[] ebTx, Map<UtxoKey, UtxoLookup> diff, TxLevelProjection levels) {
+    applyEndorserTx(ebTx, diff, levels, LeiosPrototype.active());
+  }
+
+  /**
+   * {@link #applyEndorserTx(byte[], Map, TxLevelProjection)} under an explicit generation. Under
+   * W42 the entry is a 4-element {@code block_transaction} and {@code is_valid = false} takes the
+   * same collateral path as a ranking-block transaction. Below W42 the mempool envelope is
+   * unchanged, and {@code is_valid = false} is still refused.
+   */
+  static void applyEndorserTx(
+      byte[] ebTx,
+      Map<UtxoKey, UtxoLookup> diff,
+      TxLevelProjection levels,
+      LeiosPrototype prototype) {
+    if (prototype.atLeast(LeiosPrototype.W42)) {
+      applyTx(ConwayBlockBody.decodeBlockTransaction(ebTx, levels), diff, levels);
+      return;
+    }
     // A Dijkstra sub_transactions hierarchy cannot be routed through ConwayTx.decodeTransaction /
     // decodeBody at all — the Conway decoder refuses body key 23 — so the envelope is opened
     // STRUCTURALLY first and the hierarchy branch taken before any Conway body decode. On
@@ -212,7 +256,8 @@ public final class UtxoBlockDiff {
     byte[] rawBody;
     if (isCborArray(ebTx)) {
       // Standalone transaction wire form — decode it and recover the body bytes. A 4-element form
-      // must carry is_valid == true (Dijkstra transaction_mempool); anything else is not admissible.
+      // must carry is_valid == true (Dijkstra transaction_mempool); anything else is not
+      // admissible.
       ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(ebTx);
       if (!decoded.valid()) {
         throw new IllegalStateException(
@@ -253,8 +298,8 @@ public final class UtxoBlockDiff {
    * decoding the body</b> — the only way to see a body this era's Conway decoder refuses. An array
    * is the standalone form (a boolean after the witness set is the deprecated {@code is_valid};
    * Dijkstra moved validity to block level, so its 3-element form has none), a map is a bare body
-   * and is always valid. A malformed envelope throws, and the caller's
-   * #172-B best-effort skip logs it, exactly as it would have logged the decode failure.
+   * and is always valid. A malformed envelope throws, and the caller's #172-B best-effort skip logs
+   * it, exactly as it would have logged the decode failure.
    */
   private static Envelope openEnvelope(byte[] ebTx) {
     // Same record-size rules as StandaloneTxEnvelope.open (decodeRecordNamed): a definite 4-array
@@ -304,12 +349,12 @@ public final class UtxoBlockDiff {
    * <p><b>Why this exists.</b> {@link #ofValidTx} takes one id, one input list and one output list,
    * so a caller holding a Dijkstra {@code sub_transactions} hierarchy can only pass the
    * <em>parent's</em>: the sub levels' spends stay unspent and their outputs uncreated. The live
-   * fold has never done that — it calls {@link #applyLevels}, which files each level's outputs under
-   * <b>that level's</b> id ({@code Rules/SubUtxo.hs:268} → {@code txouts}). A decide path that
-   * applies parent-only while validating the whole hierarchy accepts a double-spend the network
-   * rejects (a later transaction re-spends an input a sub level already spent) and false-rejects a
-   * valid chain (a later transaction spends a sub level's output). This factory routes both through
-   * the same {@link #applyLevels}, so decide and fold cannot drift.
+   * fold has never done that — it calls {@link #applyLevels}, which files each level's outputs
+   * under <b>that level's</b> id ({@code Rules/SubUtxo.hs:268} → {@code txouts}). A decide path
+   * that applies parent-only while validating the whole hierarchy accepts a double-spend the
+   * network rejects (a later transaction re-spends an input a sub level already spent) and
+   * false-rejects a valid chain (a later transaction spends a sub level's output). This factory
+   * routes both through the same {@link #applyLevels}, so decide and fold cannot drift.
    *
    * <p>A single-level transaction projects to exactly one level and the result is identical to
    * {@link #ofValidTx} over the same body — spends first, then creates, in a deterministic-order
@@ -319,8 +364,17 @@ public final class UtxoBlockDiff {
    * reference the levels' {@code rawOutputs} entries (not copied) — treat them as read-only.
    */
   public static Map<UtxoKey, UtxoLookup> ofValidLevels(List<TxLevelProjection.TxLevel> levels) {
+    return ofLevels(levels, true);
+  }
+
+  /**
+   * {@link #ofValidLevels} when {@code valid} is true. When {@code valid} is false, only the
+   * parent's collateral moves, which is the diff a W42 closure folds for {@code is_valid = false}.
+   */
+  public static Map<UtxoKey, UtxoLookup> ofLevels(
+      List<TxLevelProjection.TxLevel> levels, boolean valid) {
     Map<UtxoKey, UtxoLookup> diff = new LinkedHashMap<>();
-    applyLevels(levels, true, diff);
+    applyLevels(levels, valid, diff);
     return diff;
   }
 

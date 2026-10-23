@@ -17,10 +17,13 @@
 package com.zw3rk.bean.node;
 
 import static com.zw3rk.bean.node.FullNodeMain.GENESIS_POINT;
+import static com.zw3rk.bean.node.FullNodeMain.genesisClockOverridesNamedTable;
 import static com.zw3rk.bean.node.FullNodeMain.networkSystemStart;
 import static com.zw3rk.bean.node.FullNodeMain.seedMempoolProtocolMajor;
+import static com.zw3rk.bean.node.FullNodeMain.slotTimeFromGenesis;
 
 import com.zw3rk.bean.consensus.SlotClock;
+import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
@@ -36,6 +39,7 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.CollateralFeeStore;
@@ -49,6 +53,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.LongFunction;
 
 /**
  * Snapshot and overlay boot for {@link FullNodeMain}: loading and verifying the snapshot bundle,
@@ -406,6 +411,8 @@ final class SnapshotBoot {
         networkId,
         scratchDir,
         null,
+        null,
+        null,
         null);
   }
 
@@ -429,7 +436,10 @@ final class SnapshotBoot {
       int networkId,
       Path scratchDir,
       GovernanceTracker governance,
-      RatifyMonitor monitor) {
+      RatifyMonitor monitor,
+      java.util.function.LongFunction<com.zw3rk.bean.consensus.leios.LeiosParams>
+          leiosParamsForEpoch,
+      com.zw3rk.bean.consensus.runtime.EpochSchedule leiosEpochs) {
     final BlockSink fold =
         FromGenesisCertStateReplay.stateFold(ledgerStateTracker, governance, monitor);
     // #193: fold EB-carried certs the RB-only replay would miss, resolved from the durable
@@ -500,14 +510,14 @@ final class SnapshotBoot {
                     com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
                         .TARGETED_REPLY_TIMEOUT_NANOS,
                     (source, point, replyTimeoutNanos) ->
-                        com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
-                            .fetchClosure(
-                                source.host(),
-                                source.port(),
-                                source.magic(),
+                        LeiosBootWiring.fetchClosureAt(
+                                source,
                                 point,
                                 bootFetchStore,
-                                replyTimeoutNanos));
+                                replyTimeoutNanos,
+                                leiosParamsForEpoch,
+                                leiosEpochs)
+                            .held());
               } catch (RuntimeException never) {
                 // ClosureFetcher contract: NEVER throws. fetchClosure already swallows
                 // connection/protocol
@@ -734,13 +744,21 @@ final class SnapshotBoot {
       LedgerPoint basePoint,
       NetworkTarget target,
       PraosParams praos,
-      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding) {
+      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      LongFunction<LeiosParams> leiosParamsForEpoch) {
     HeaderMonitor headerMonitor = null;
     ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
+    // A respun Musashi (--network leios, or an unnamed create-testnet-data net) takes its clock,
+    // epoch length and forecast-horizon era parameters from the loaded genesis. Named public
+    // networks keep the per-magic table, Byron prefix included.
+    boolean genesisClock =
+        shelleyGenesis.isPresent() && genesisClockOverridesNamedTable(network);
+    SlotTime slotTime =
+        genesisClock ? slotTimeFromGenesis(shelleyGenesis.get()) : SlotTime.forNetwork(network);
     // Wire the network SlotTime so the mempool's phase-2 builds validRange in POSIX (the ledger's
     // unit), not raw slots — else a time-locked tx falsely fails phase-2 and is wrongly rejected.
-    mempool.setFullValidation(
-        snapshotUtxo.liveView(), pparams, networkId, SlotTime.forNetwork(network));
+    mempool.setFullValidation(snapshotUtxo.liveView(), pparams, networkId, slotTime);
     // BEAN-AR2-26: and the snapshot's enacted protocol major (served pparams index 12).
     try {
       seedMempoolProtocolMajor(
@@ -765,22 +783,28 @@ final class SnapshotBoot {
     blockValidator.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
     // Phase-2: convert validity-interval slots → POSIX time in the ScriptContext (the ledger's
     // unit) so time-checking validators agree with the network.
-    blockValidator.setSlotTime(SlotTime.forNetwork(network));
+    blockValidator.setSlotTime(slotTime);
     // L-PRET: the POOL rule bounds a pool_retirement certificate's epoch against the CURRENT epoch
     // (cepoch < e <= cepoch + eMax), the one piece of chain context neither rule sequence already
     // had. Both the follow path and admission resolve it from the slot they already judge at. An
     // unnamed network leaves both inert — the bound must accept when its context is unknown, never
     // reject (#156).
+    EpochSchedule snapshotEpochs = null;
     try {
-      EpochSchedule retirementEpochs = EpochSchedule.forNetwork(network);
-      blockValidator.setEpochOfSlot(retirementEpochs::epochOf);
-      mempool.setEpochOfSlot(retirementEpochs::epochOf);
+      snapshotEpochs =
+          genesisClock
+              ? EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength())
+              : EpochSchedule.forNetwork(network);
     } catch (IllegalArgumentException unknownNetwork) {
       LOG.log(
           System.Logger.Level.INFO,
           "pool-retirement epoch bound: no epoch schedule for network '"
               + network
               + "' — the POOL eMax bound stays off");
+    }
+    if (snapshotEpochs != null) {
+      blockValidator.setEpochOfSlot(snapshotEpochs::epochOf);
+      mempool.setEpochOfSlot(snapshotEpochs::epochOf);
     }
     // HE-C6 flip (2026-06-27): phase-2 block-path enforce now FOLLOWS the enforce posture by
     // default (alongside header + phase-1). HE-C5 is discharged — per-epoch deployed cost models
@@ -807,9 +831,14 @@ final class SnapshotBoot {
     // reporting the absolute slot for Preview (Shelley-from-genesis) and Preprod (its 86,400-slot
     // Byron prefix folded into the anchor); mainnet's 208 Byron epochs are too large to fold, so
     // there we leave the tip-slot fallback (setWallClockSlot not called).
-    Optional<Instant> systemStart = networkSystemStart(target.magic());
+    Optional<Instant> systemStart =
+        genesisClock
+            ? networkSystemStart(target.magic(), shelleyGenesis)
+            : networkSystemStart(target.magic());
     if (systemStart.isPresent()) {
-      SlotClock slotClock = new SlotClock(systemStart.get(), Duration.ofSeconds(1));
+      long slotSeconds =
+          genesisClock ? shelleyGenesis.get().slotLengthSeconds() : 1L;
+      SlotClock slotClock = new SlotClock(systemStart.get(), Duration.ofSeconds(slotSeconds));
       mempool.setWallClockSlot(() -> slotClock.currentSlot(Clock.systemUTC()));
     }
     // CONS-1 (first increment): Praos header validation in MONITOR mode — validate each followed
@@ -821,13 +850,13 @@ final class SnapshotBoot {
     // Gated to Preview/Preprod (where f = 1/20 and the linear epoch schedule hold). Defensive:
     // any
     // decode failure disables the monitor, never the node.
-    if (systemStart.isPresent()) {
+    if (systemStart.isPresent() && snapshotEpochs != null) {
       try {
         headerMonitor =
             new HeaderMonitor(
                 SnapshotLoader.loadNonces(snapshotStateBytes),
                 SnapshotLoader.loadEpoch(snapshotStateBytes),
-                EpochSchedule.forNetwork(network),
+                snapshotEpochs,
                 SnapshotLoader.loadPoolDistr(snapshotStateBytes),
                 SnapshotLoader.loadOcertCounters(snapshotStateBytes),
                 // K-FPARAM / C-KESGEN: the genesis f, ⌈4k/f⌉ and KES bounds — the same instance
@@ -840,6 +869,9 @@ final class SnapshotBoot {
         // Praos verify or an opcert-counter violation), rather than only logging the divergence.
         headerMonitor.setEnforce(enforceValidation);
         headerMonitor.setVrfKeyBinding(vrfKeyBinding); // #202: resolved once at boot
+        if (leiosParamsForEpoch != null) {
+          headerMonitor.setLeiosParams(leiosParamsForEpoch);
+        }
         LOG.log(
             System.Logger.Level.INFO,
             String.format(

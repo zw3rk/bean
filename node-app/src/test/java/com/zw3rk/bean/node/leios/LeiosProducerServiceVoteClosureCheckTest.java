@@ -18,6 +18,8 @@ package com.zw3rk.bean.node.leios;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.leios.LeiosParams;
@@ -27,6 +29,11 @@ import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosAnnounce;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
+import com.zw3rk.bean.storage.LedgerHandle;
+import com.zw3rk.bean.storage.SettledStore;
+import com.zw3rk.bean.storage.UtxoLookup;
+import com.zw3rk.bean.storage.UtxoRun;
+import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
@@ -103,15 +110,54 @@ final class LeiosProducerServiceVoteClosureCheckTest {
     }
   }
 
-  /** A closure check whose outcome and mode are fixed by the test; every call is counted. */
+  /**
+   * A settled backing with no entries. The marker handle only has to be non-null so capture stores
+   * it; the fixed check never reads it.
+   */
+  private static final class EmptySettled implements SettledStore {
+    @Override
+    public UtxoLookup lookup(byte[] txId, long ix) {
+      return UtxoLookup.ABSENT;
+    }
+
+    @Override
+    public void put(byte[] txId, long ix, byte[] value, long slot) {}
+
+    @Override
+    public void delete(byte[] txId, long ix, long slot) {}
+
+    @Override
+    public UtxoRun flush(long slot) throws IOException {
+      return null;
+    }
+
+    @Override
+    public long highestFlushedSlot() {
+      return 0;
+    }
+  }
+
+  private static final LedgerHandle MARKER_LEDGER = LedgerHandle.base(new EmptySettled());
+
+  /**
+   * A closure check whose outcome and mode are fixed by the test; every call is counted. By default
+   * it offers {@link #MARKER_LEDGER}, so a MONITOR sweep still has an announcer snapshot and runs
+   * the check. {@code captureLedger=false} is the missed-capture case.
+   */
   private static final class FixedCheck implements LeiosVoteClosureCheck {
     private final Mode mode;
     private final Outcome outcome;
+    private final boolean captureLedger;
     final AtomicInteger calls = new AtomicInteger();
 
     FixedCheck(Mode mode, Outcome outcome) {
+      this(mode, outcome, true);
+    }
+
+    FixedCheck(Mode mode, Outcome outcome, boolean captureLedger) {
       this.mode = mode;
       this.outcome = outcome;
+      this.captureLedger = captureLedger;
     }
 
     @Override
@@ -120,9 +166,31 @@ final class LeiosProducerServiceVoteClosureCheckTest {
     }
 
     @Override
+    public LedgerHandle announcerLedger() {
+      return captureLedger ? MARKER_LEDGER : null;
+    }
+
+    @Override
     public Outcome check(long announceSlot, byte[] ebHash, List<byte[]> closure) {
       calls.incrementAndGet();
       return outcome;
+    }
+  }
+
+  /** Records closure-check reasons, so the not-judged path is observable without the log. */
+  private static final class ReasonAccounting implements LeiosVoteAccounting {
+    final List<LeiosVoteClosureCheck.Status> statuses = new CopyOnWriteArrayList<>();
+    final List<String> reasons = new CopyOnWriteArrayList<>();
+
+    @Override
+    public void onClosureCheck(
+        byte[] rbHash,
+        LeiosVoteClosureCheck.Status status,
+        boolean enforced,
+        String reason,
+        long micros) {
+      statuses.add(status);
+      reasons.add(reason);
     }
   }
 
@@ -217,7 +285,8 @@ final class LeiosProducerServiceVoteClosureCheckTest {
     assertFalse(h.svc.status().contains("vote-validate:"), h.svc.status());
 
     FixedCheck check =
-        new FixedCheck(LeiosVoteClosureCheck.Mode.MONITOR, LeiosVoteClosureCheck.Outcome.invalid("x"));
+        new FixedCheck(
+            LeiosVoteClosureCheck.Mode.MONITOR, LeiosVoteClosureCheck.Outcome.invalid("x"));
     h.svc.setVoteClosureCheck(check);
     byte[] rbHash = rb(5);
     h.announceWithClosure(rbHash, 5000);
@@ -323,6 +392,98 @@ final class LeiosProducerServiceVoteClosureCheckTest {
                 "certified EB abc123 (announce slot 42) carries a tx that fails phase-1: input not"
                     + " found in UTxO: ff00#0",
                 "entry=17/2400 missing=1 checked=1 spent=1 never=0 live=0")));
+  }
+
+  @Test
+  void aNotJudgedOutcomeDoesNotSayWouldRefuse() {
+    LeiosVoteClosureCheck.Outcome notJudged =
+        LeiosVoteClosureCheck.Outcome.unavailable("not judged: announcer ledger not captured");
+    assertEquals("NOT JUDGED", LeiosProducerService.closureCheckVerb(false, notJudged));
+    assertEquals("REFUSED", LeiosProducerService.closureCheckVerb(true, notJudged));
+    assertEquals(
+        "WOULD REFUSE",
+        LeiosProducerService.closureCheckVerb(
+            false, LeiosVoteClosureCheck.Outcome.unavailable("closure not held at check time")));
+    assertEquals(
+        "WOULD REFUSE",
+        LeiosProducerService.closureCheckVerb(
+            false, LeiosVoteClosureCheck.Outcome.invalid("boom")));
+  }
+
+  @Test
+  void monitorWithoutACapturedAnnouncerLedgerIsNotJudged() {
+    Harness h = new Harness();
+    ReasonAccounting accounting = new ReasonAccounting();
+    h.svc.setVoteAccounting(accounting);
+    FixedCheck check =
+        new FixedCheck(
+            LeiosVoteClosureCheck.Mode.MONITOR,
+            LeiosVoteClosureCheck.Outcome.invalid("must-not-run"),
+            false);
+    h.svc.setVoteClosureCheck(check);
+    byte[] rbHash = rb(9);
+    h.announceWithClosure(rbHash, 2000);
+    h.tip = Optional.of(rbHash);
+
+    h.svc.onVoteTick(2003); // in window: the vote leaves; capture finds no ledger
+    assertEquals(1, h.diffused.size(), "MONITOR still casts when no announcer ledger was captured");
+    assertEquals(0, check.calls.get(), "the check has not run at cast time");
+    assertNull(h.svc.contextFor(rbHash).voteLedger);
+
+    h.svc.onVoteTick(2008); // window closed; the sweep must not fall back to the moved tip
+    assertEquals(0, check.calls.get(), "a missing announcer ledger is not judged");
+    String status = h.svc.status();
+    assertTrue(status.contains("checked=1"), status);
+    assertTrue(status.contains("invalid=0"), status);
+    assertTrue(status.contains("unavailable=1"), status);
+    assertEquals(List.of(LeiosVoteClosureCheck.Status.UNAVAILABLE), accounting.statuses);
+    assertEquals(1, accounting.reasons.size());
+    assertTrue(accounting.reasons.get(0).startsWith("not judged"), accounting.reasons.get(0));
+  }
+
+  @Test
+  void enforceWithoutACapturedAnnouncerLedgerStillRunsTheCheck() {
+    Harness h = new Harness();
+    FixedCheck check =
+        new FixedCheck(
+            LeiosVoteClosureCheck.Mode.ENFORCE,
+            LeiosVoteClosureCheck.Outcome.invalid("bad-witness"),
+            false);
+    h.svc.setVoteClosureCheck(check);
+    byte[] rbHash = rb(10);
+    h.announceWithClosure(rbHash, 2000);
+    h.tip = Optional.of(rbHash);
+
+    h.svc.onVoteTick(2003);
+    assertEquals(1, check.calls.get(), "ENFORCE still checks inside the window");
+    assertEquals(0, h.diffused.size(), "ENFORCE + INVALID still withholds the vote");
+    assertTrue(h.svc.status().contains("invalid=1"), h.svc.status());
+  }
+
+  @Test
+  void announcerLedgerIsReleasedWhenTheContextIsPruned() {
+    Harness h = new Harness();
+    FixedCheck check =
+        new FixedCheck(
+            LeiosVoteClosureCheck.Mode.MONITOR, LeiosVoteClosureCheck.Outcome.VALID_OUTCOME);
+    h.svc.setVoteClosureCheck(check);
+    byte[] rbHash = rb(11);
+    h.announceWithClosure(rbHash, 2000);
+    h.tip = Optional.of(rbHash);
+
+    h.svc.onVoteTick(2003);
+    LeiosProducerService.RbContext ctx = h.svc.contextFor(rbHash);
+    assertNotNull(ctx);
+    assertNotNull(ctx.voteLedger, "the in-window tick captured the announcer ledger");
+
+    // Retention is announceSlot + 600, dropped only once now is strictly past that.
+    h.svc.onVoteTick(2600);
+    assertNotNull(h.svc.contextFor(rbHash), "the context is still held at announce+600");
+    assertNotNull(ctx.voteLedger);
+
+    h.svc.onVoteTick(2601);
+    assertNull(h.svc.contextFor(rbHash), "prune drops the context past announce+600");
+    assertNull(ctx.voteLedger, "prune releases the announcer handle with the context");
   }
 
   @Test

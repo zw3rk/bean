@@ -77,7 +77,7 @@ final class Regression_lf4_w41_forge_header_shape {
 
   @Test
   void aW41DijkstraForgeWritesTwelveFieldsWhateverTheDetectorSays() throws IOException {
-    ForgeLoop loop = loop("auto", DIJKSTRA_MAJOR, LeiosHeaderMode.AUTO, LeiosPrototype.W41);
+    ForgeLoop loop = loop("auto", DIJKSTRA_MAJOR, LeiosHeaderMode.AUTO, LeiosPrototype.W42);
     assertEquals(12, fieldCount(forge(loop)), "an empty detector is not consulted under w41");
   }
 
@@ -89,13 +89,13 @@ final class Regression_lf4_w41_forge_header_shape {
 
   @Test
   void aW41ConwayForgeWritesTenFieldsEvenWithV2() throws IOException {
-    ForgeLoop loop = loop("conway", CONWAY_MAJOR, LeiosHeaderMode.V2, LeiosPrototype.W41);
+    ForgeLoop loop = loop("conway", CONWAY_MAJOR, LeiosHeaderMode.V2, LeiosPrototype.W42);
     assertEquals(10, fieldCount(forge(loop)), "Praos.Header has exactly 10 fields");
   }
 
   @Test
   void aV1OverrideIsRefusedByAW41DijkstraForge() throws IOException {
-    ForgeLoop loop = loop("v1", DIJKSTRA_MAJOR, LeiosHeaderMode.V1, LeiosPrototype.W41);
+    ForgeLoop loop = loop("v1", DIJKSTRA_MAJOR, LeiosHeaderMode.V1, LeiosPrototype.W42);
     IllegalStateException e = assertThrows(IllegalStateException.class, () -> forge(loop));
     assertTrue(e.getMessage().contains("--leios-header-mode v1"), e.getMessage());
   }
@@ -108,7 +108,7 @@ final class Regression_lf4_w41_forge_header_shape {
 
   @Test
   void aW41ForgedDijkstraHeaderVerifiesUnderTheW41Codec() throws IOException {
-    ForgeLoop loop = loop("verify", DIJKSTRA_MAJOR, LeiosHeaderMode.AUTO, LeiosPrototype.W41);
+    ForgeLoop loop = loop("verify", DIJKSTRA_MAJOR, LeiosHeaderMode.AUTO, LeiosPrototype.W42);
     byte[] header = forge(loop);
     PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.W41);
     assertTrue(
@@ -123,7 +123,7 @@ final class Regression_lf4_w41_forge_header_shape {
     IllegalArgumentException e =
         assertThrows(
             IllegalArgumentException.class,
-            () -> LeiosHeaderMode.V1.requireConsistentWith(LeiosPrototype.W41));
+            () -> LeiosHeaderMode.V1.requireConsistentWith(LeiosPrototype.W42));
     assertTrue(e.getMessage().contains("--leios-header-mode v1"), e.getMessage());
   }
 
@@ -131,7 +131,7 @@ final class Regression_lf4_w41_forge_header_shape {
   void theBootAcceptsEveryOtherCombination() {
     for (LeiosPrototype g : LeiosPrototype.values()) {
       for (LeiosHeaderMode m : LeiosHeaderMode.values()) {
-        if (g == LeiosPrototype.W41 && m == LeiosHeaderMode.V1) {
+        if (g.atLeast(LeiosPrototype.W42) && m == LeiosHeaderMode.V1) {
           continue;
         }
         assertDoesNotThrow(() -> m.requireConsistentWith(g), m + " under " + g);

@@ -102,7 +102,7 @@ final class Regression_lcertfollow_ledger_committee_verifies_certificates {
 
   private static LeiosLedgerCertVerifier.EpochCommittee committeeOf(List<PoolStake> pools) {
     return LeiosLedgerCertVerifier.fromLedger(
-            () -> 0, e -> Optional.of(LeiosTestStake.keyed(pools)), e -> PARAMS, LeiosPrototype.W35)
+            () -> 0, e -> Optional.of(LeiosTestStake.keyed(pools)), e -> PARAMS, LeiosPrototype.NONE)
         .apply(0)
         .orElseThrow();
   }
@@ -419,14 +419,14 @@ final class Regression_lcertfollow_ledger_committee_verifies_certificates {
     LeiosBlsStakeDistribution dist = LeiosTestStake.keyed(POOLS);
     LongFunction<Optional<LeiosLedgerCertVerifier.EpochCommittee>> ledger =
         LeiosLedgerCertVerifier.fromLedger(
-            () -> 5, e -> Optional.of(dist), e -> PARAMS, LeiosPrototype.W35);
+            () -> 5, e -> Optional.of(dist), e -> PARAMS, LeiosPrototype.NONE);
 
     assertTrue(ledger.apply(4).isEmpty(), "a past epoch is not served");
     assertTrue(ledger.apply(6).isEmpty(), "the next epoch (the mark) is not served");
     assertTrue(ledger.apply(5).isPresent());
     assertTrue(
         LeiosLedgerCertVerifier.fromLedger(
-                () -> 5, e -> Optional.empty(), e -> PARAMS, LeiosPrototype.W35)
+                () -> 5, e -> Optional.empty(), e -> PARAMS, LeiosPrototype.NONE)
             .apply(5)
             .isEmpty(),
         "a failed leios_key join builds nothing");

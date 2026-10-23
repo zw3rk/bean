@@ -85,10 +85,25 @@ import java.util.Optional;
  * silently treating an unread sidecar as "no funds" is the exact failure mode this class exists to
  * prevent.
  *
- * <p>Only the {@code vrf} field of a genesis pool's parameters is consumed (the VRF key hash that
- * keeps the pool in {@code StakeSnapshots.distributionOf}); every other field is ignored, so the
- * {@code "leiosKey": null} that upstream now emits on {@code stakePools} entries — and any future
- * optional field — is carried harmlessly.
+ * <p>{@link #parse} consumes only the {@code vrf} field of a genesis pool (the VRF key hash that
+ * keeps the pool in {@code StakeSnapshots.distributionOf}). {@link #stakePoolParameters} also reads
+ * {@code blsKey} when it is an object {@code {"blsPubKey": hex, "blsPossessionProof": hex}} and
+ * stores the registration slot {@code [bstr96, bstr48]}. That object is {@code instance ToJSON
+ * BlsKey} at cardano-ledger {@code 9df9f98c} {@code
+ * libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:505-515}. The same instance is at
+ * the w41 pin {@code 505fa722} {@code StakePool.hs:490-500}. {@code StakePoolParams}'s {@code
+ * ToJSON} writes it under {@code "blsKey"} ({@code 9df9f98c} {@code :594}; {@code FromJSON} is
+ * {@code obj .:? "blsKey" .!= SNothing} at {@code :612}; w41 {@code :579} and {@code :597}). An
+ * absent or JSON {@code null} {@code blsKey} stays empty, upstream's {@code SNothing}. Any other
+ * optional field is ignored.
+ *
+ * <p>No pinned revision emits {@code leiosKey}. ouroboros-leios {@code
+ * demo/proto-devnet/config/genesis/shelley-genesis.json} at {@code 1ec0d368} (rc-2026w41) and
+ * {@code 49f7c4a2} (rc-2026w42) uses {@code staking.pools.&lt;id&gt;.blsKey}. The names {@code
+ * leiosKey}, {@code leiosPubKey} and {@code leiosPossessionProof} were bean's: {@code
+ * W42Dev3GenesisLeiosKeyTest} (9616f7cff) invented them while copying pubkey bytes from that
+ * proto-devnet file, and the differential run mirrored Haskell's {@code blsKey} into a sibling
+ * {@code leiosKey} on the genesis that run loaded. This reader does not accept that sibling.
  *
  * @param initialFunds {@code addressHex → coin}, in genesis order (the raw {@code serialiseAddr}
  *     hex, the key {@code GenesisUtxo.fromShelleyInitialFunds} hashes into the pseudo TxIn)
@@ -141,6 +156,13 @@ public record ShelleyGenesisInjection(
    * Shelley/Genesis.hs} {@code sgsPools :: ListMap (KeyHash StakePool) StakePoolParams}; the w38a
    * oracle's epoch-0 {@code stakePoolsSnapShot}). Without them {@code RewardsCalculator} skips the
    * pool and its members.
+   *
+   * <p>A present {@code blsKey} object is that pool's BLS verification key and proof of possession,
+   * stored as {@link PoolParameters#rawLeiosKey()}. The JSON shape is {@code instance ToJSON
+   * BlsKey} at cardano-ledger {@code 9df9f98c} {@code StakePool.hs:505-515}: string members {@code
+   * blsPubKey} and {@code blsPossessionProof}. Absent or JSON {@code null} leaves the slot empty. A
+   * present value with the wrong shape or the wrong lengths throws: dropping it would seat the pool
+   * with no key. {@code leiosKey} is not read. No pinned revision emits it.
    *
    * <p>Lenient per pool: an entry without a readable {@code pledge}, {@code cost}, {@code margin}
    * and reward account ({@code accountAddress}, or the older {@code rewardAccount}, each {@code
@@ -211,7 +233,31 @@ public record ShelleyGenesisInjection(
             List.of(),
             Optional.empty(),
             Optional.empty(),
-            Optional.empty()));
+            blsKeyOf(params.get("blsKey"))));
+  }
+
+  /**
+   * The genesis {@code blsKey} object as the on-chain slot {@code [bstr96, bstr48]}, or empty when
+   * the field is absent or JSON {@code null}.
+   *
+   * <p>Shape: {@code instance ToJSON BlsKey} at cardano-ledger {@code 9df9f98c} {@code
+   * StakePool.hs:505-515} ({@code blsPubKey}, {@code blsPossessionProof}).
+   */
+  private static Optional<byte[]> blsKeyOf(Object blsKey) {
+    if (blsKey == null) {
+      return Optional.empty();
+    }
+    if (!(blsKey instanceof Map<?, ?> key)) {
+      throw new IllegalArgumentException("shelley-genesis: blsKey must be an object or null");
+    }
+    if (!(key.get("blsPubKey") instanceof String pubHex)
+        || !(key.get("blsPossessionProof") instanceof String proofHex)) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: blsKey needs string blsPubKey and blsPossessionProof");
+    }
+    return Optional.of(
+        PoolParameters.encodeLeiosKey(
+            HexFormat.of().parseHex(pubHex), HexFormat.of().parseHex(proofHex)));
   }
 
   /** {@code {credential: {keyHash: hex}}} (or the spaced / script spellings), else empty. */
@@ -308,7 +354,7 @@ public record ShelleyGenesisInjection(
    * {@code poolIdHex → vrfKeyHashHex}. A genesis pool without a readable {@code vrf} cannot be
    * leader-validated and would be dropped from the distribution — silently losing its σ — so it is
    * rejected here instead (upstream's {@code StakePoolParams} likewise requires the field). Every
-   * other field, {@code leiosKey} included, is optional and ignored.
+   * other field is ignored here. {@link #stakePoolParameters} reads {@code blsKey}.
    */
   private static Map<String, String> vrfKeyHashes(Map<?, ?> pools) {
     Map<String, String> out = new LinkedHashMap<>(pools.size());

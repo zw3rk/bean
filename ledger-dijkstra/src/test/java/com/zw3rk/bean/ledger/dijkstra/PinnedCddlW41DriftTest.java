@@ -88,9 +88,9 @@ final class PinnedCddlW41DriftTest {
     assertEquals(
         945, new String(cddl, StandardCharsets.UTF_8).split("\n", -1).length - 1, "945 lines");
     assertEquals(UPSTREAM_W41_CDDL_SHA256, PinnedCddl.W41_CDDL_SHA256);
-    assertEquals(PinnedCddl.W41_CDDL_SHA256, PinnedCddl.cddlSha256(LeiosPrototype.W41));
-    assertEquals("505fa72260632fca6df33e18e18719730bf9a460", PinnedCddl.commit(LeiosPrototype.W41));
-    assertTrue(PinnedCddl.matchesCddl(cddl, LeiosPrototype.W41));
+    assertEquals(PinnedCddl.W41_CDDL_SHA256, PinnedCddl.cddlSha256(LeiosPrototype.W42));
+    assertEquals("505fa72260632fca6df33e18e18719730bf9a460", PinnedCddl.commit(LeiosPrototype.W42));
+    assertTrue(PinnedCddl.matchesCddl(cddl, LeiosPrototype.W42));
   }
 
   /** (−) Each generation's pin refuses the other generation's CDDL, and a drifted W41 file. */
@@ -98,20 +98,20 @@ final class PinnedCddlW41DriftTest {
   void eachPinRefusesTheOtherGenerationsCddl() {
     byte[] w36 = resource("/golden/dijkstra.cddl");
     byte[] w41 = resource("/golden/dijkstra-w41.cddl");
-    assertFalse(PinnedCddl.matchesCddl(w36, LeiosPrototype.W41), "w36 CDDL under the W41 pin");
+    assertFalse(PinnedCddl.matchesCddl(w36, LeiosPrototype.W42), "w36 CDDL under the W41 pin");
     assertFalse(PinnedCddl.matchesCddl(w41, LeiosPrototype.W36), "W41 CDDL under the w36 pin");
-    assertFalse(PinnedCddl.matchesCddl(w41, LeiosPrototype.W35), "W41 CDDL under the w35 pin");
+    assertFalse(PinnedCddl.matchesCddl(w41, LeiosPrototype.NONE), "W41 CDDL under the w35 pin");
     assertFalse(PinnedCddl.matchesCddl(w41), "the one-argument form is the w36 pin");
     byte[] mutated = w41.clone();
     mutated[mutated.length / 2] ^= 0x01;
-    assertFalse(PinnedCddl.matchesCddl(mutated, LeiosPrototype.W41), "drift is detected");
+    assertFalse(PinnedCddl.matchesCddl(mutated, LeiosPrototype.W42), "drift is detected");
   }
 
   /** (+) W35 and W36 keep the pin they had, through both forms. */
   @Test
   void w35AndW36KeepTheirPin() {
     byte[] w36 = resource("/golden/dijkstra.cddl");
-    for (LeiosPrototype p : List.of(LeiosPrototype.W35, LeiosPrototype.W36)) {
+    for (LeiosPrototype p : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
       assertEquals(PinnedCddl.CDDL_SHA256, PinnedCddl.cddlSha256(p));
       assertEquals(PinnedCddl.GOLDEN_TX_SHA256, PinnedCddl.goldenTxSha256(p));
       assertEquals(PinnedCddl.COMMIT, PinnedCddl.commit(p));
@@ -125,8 +125,8 @@ final class PinnedCddlW41DriftTest {
   void theVendoredW41GoldenTxIsTheW41Pin() {
     byte[] tx = resource("/golden/dijkstra-tx-w41.cbor");
     assertEquals(UPSTREAM_W41_GOLDEN_TX_SHA256, sha256(tx), "the vendored file is upstream's");
-    assertEquals(PinnedCddl.W41_GOLDEN_TX_SHA256, PinnedCddl.goldenTxSha256(LeiosPrototype.W41));
-    assertEquals(sha256(tx), PinnedCddl.goldenTxSha256(LeiosPrototype.W41));
+    assertEquals(PinnedCddl.W41_GOLDEN_TX_SHA256, PinnedCddl.goldenTxSha256(LeiosPrototype.W42));
+    assertEquals(sha256(tx), PinnedCddl.goldenTxSha256(LeiosPrototype.W42));
     assertNotEquals(PinnedCddl.GOLDEN_TX_SHA256, PinnedCddl.W41_GOLDEN_TX_SHA256);
   }
 

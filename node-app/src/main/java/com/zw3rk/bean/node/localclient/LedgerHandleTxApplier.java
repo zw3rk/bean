@@ -41,7 +41,8 @@ import java.util.List;
  * D1 task ({@code lode/plan/multi-fork-leios-handoff.md}). One {@code apply(state, txBytes)} step:
  *
  * <ol>
- *   <li><b>decode</b> the standalone Dijkstra transaction ({@link DijkstraTx#decodeTransaction});
+ *   <li><b>decode</b> the closure entry ({@link DijkstraTx#decodeClosureEntry}): under W42 a
+ *       4-element {@code block_transaction}, and below W42 the mempool envelope;
  *   <li><b>validate</b> it phase-1 against the handle's UTxO view, as of this applier's {@code
  *       slot} — {@link DijkstraLedgerValidator} resolves each input through a {@link
  *       DijkstraLedgerValidator.UtxoView} adapted from {@link LedgerHandle#lookup} (raw Conway
@@ -173,11 +174,11 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
    * account and the second is an {@code IncompleteWithdrawals} failure for the whole EB. The
    * snapshot supplies atomicity, the overlay sequencing; both are required.
    *
-   * <p>Entries that do not decode as standalone Dijkstra transactions contribute nothing to the
-   * union: {@link #apply} <em>throws</em> the same decode class on them, and the caller driving the
-   * closure ({@code LeiosEbValidatingGate}) catches that and skips the entry, so such an entry
-   * never withdraws anything. A no-op when no view is wired: the rule then fails closed per
-   * transaction, as always.
+   * <p>Entries that do not decode as closure transactions contribute nothing to the union: {@link
+   * #apply} <em>throws</em> the same decode class on them, and the caller driving the closure
+   * ({@code LeiosEbValidatingGate}) catches that and skips the entry, so such an entry never
+   * withdraws anything. A no-op when no view is wired: the rule then fails closed per transaction,
+   * as always.
    *
    * <p>Pair with {@link #endAccountsPass()} in a {@code finally}.
    */
@@ -192,12 +193,12 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
         // Every level: from prototype-2026w36 on a sub-transaction withdraws too (E16), and an
         // account the union omits is a caller bug the overlay reports, never a verdict.
         projected.addAll(
-            DijkstraLedgerValidator.levelProjections(DijkstraTx.decodeTransaction(txBytes)));
+            DijkstraLedgerValidator.levelProjections(DijkstraTx.decodeClosureEntry(txBytes)));
       } catch (CborException
           | IllegalStateException
           | IllegalArgumentException
           | IndexOutOfBoundsException undecodable) {
-        // Not a standalone Dijkstra transaction — the exact set apply() skips, so it withdraws
+        // Not a closure transaction — the exact set apply() skips, so it withdraws
         // nothing and belongs in no union. Any other throwable propagates, as it does there.
       }
     }
@@ -216,7 +217,7 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
    */
   @Override
   public LedgerHandle apply(LedgerHandle state, byte[] txBytes) {
-    DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(txBytes);
+    DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeClosureEntry(txBytes);
 
     // (2) Validate first — throws on any phase-1 failure, BEFORE the handle is touched.
     DijkstraLedgerValidator validator =
@@ -265,9 +266,9 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // ever judged at the certifying RB's slot.
     validator.validate(decoded, slot);
 
-    // (3) Success: extend the handle with this tx's forward diff (a standalone Dijkstra tx is
-    // always phase-1 valid, so it spends its inputs and creates all its outputs) — LEVEL BY LEVEL,
-    // through the very UtxoBlockDiff.applyLevels the live fold uses.
+    // (3) Success: extend the handle with this tx's forward diff, level by level, through the
+    // UtxoBlockDiff the live fold uses. A W42 entry with is_valid=false moves only the parent's
+    // collateral. Below W42 the mempool envelope is valid and spends its inputs.
     //
     // L-GB: this used to be UtxoBlockDiff.ofValidTx over decoded.body()'s id / inputs / raw outputs
     // — the PARENT only — while the validation a few lines above judged the WHOLE hierarchy. On a
@@ -279,7 +280,8 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // run one code path; a hierarchy that projection refuses (a w35 sub-level withdrawal, or w35
     // sub-level certificates/governance) throws here exactly as the live fold refuses to fold it.
     List<TxLevelProjection.TxLevel> levels = DijkstraLedgerValidator.conwayLevels(decoded);
-    var diff = UtxoBlockDiff.ofValidLevels(levels);
+    boolean phase2Valid = decoded.valid();
+    var diff = UtxoBlockDiff.ofLevels(levels, phase2Valid);
 
     // Carry certificate/governance effects through the closure just like UTxO and rewards. The
     // next transaction must validate against earlier accepted entries in the same EB.
@@ -305,6 +307,11 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     LedgerHandle next = state.apply(diff, slot);
     CertState nextCertState = certState;
     GovState nextGovState = govState;
+    // is_valid=false folds collateral only. Certificates, withdrawals and governance stay put,
+    // matching LedgerStateTracker.foldW42ClosureEntry and GovernanceTracker.
+    if (!phase2Valid) {
+      return next;
+    }
     for (TxLevelProjection.TxLevel level : levels) {
       Transaction projected = level.tx();
       if (nextCertState != null && pparams != null && !projected.certificates().isEmpty()) {

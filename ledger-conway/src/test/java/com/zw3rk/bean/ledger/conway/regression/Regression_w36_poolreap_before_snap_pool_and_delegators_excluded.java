@@ -180,7 +180,7 @@ final class Regression_w36_poolreap_before_snap_pool_and_delegators_excluded {
    */
   @Test
   void aW35MarkFrozenAtTheReapBoundaryStillCountsBoth() {
-    LedgerState s = scenario(LeiosPrototype.W35);
+    LedgerState s = scenario(LeiosPrototype.NONE);
 
     s.tickEpoch(); // 300 -> 301: SNAP, THEN POOLREAP
 

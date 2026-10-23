@@ -96,15 +96,15 @@ final class DijkstraGenesisW41Test {
 
   // ---- red: the w41 shape is recognised, never read as W36 -----------------------------------
 
-  /** (−) A genesis with all nine Leios keys and all eight w41 keys declares W41, not W36. */
+  /** (−) A genesis with all nine Leios keys and all eight w41 keys declares W42, not W36. */
   @Test
-  void aW41GenesisIsRecognisedAsW41() throws IOException {
+  void a24KeyGenesisIsRecognisedAsW42() throws IOException {
     DijkstraGenesis g = DijkstraGenesis.parse(w41());
-    assertEquals("W41", g.prototype().name(), "a w41 genesis must not be read as W36");
+    assertEquals("W42", g.prototype().name(), "a 24-key genesis must not be read as W36");
     assertEquals(
-        "W41",
+        "W42",
         DijkstraGenesis.recognisedPrototype(w41()).orElseThrow().name(),
-        "the registration tool's positive recognition names W41 too");
+        "the registration tool's positive recognition names W42 too");
   }
 
   /** (−) Seven of the eight w41 keys: refused, naming the missing one. */
@@ -153,35 +153,36 @@ final class DijkstraGenesisW41Test {
 
   // ---- the valid neighbours: w36 and w35 are read exactly as before ------------------------
 
-  /** (+) The live w40a shape (16 keys, {@code maxPledgeLeverage: null}) is still W36. */
+  /** (+) The live w40a shape (16 keys, {@code maxPledgeLeverage: null}) is W36. */
   @Test
   void theW40aShapeIsStillW36() throws IOException {
-    String w40a =
-        fixture("synthetic-dijkstra-genesis-w36.json")
-            .replace(
-                "\"minPoolMargin\": 0,", "\"maxPledgeLeverage\": null,\n  \"minPoolMargin\": 0,");
+    String w40a = fixture("synthetic-dijkstra-genesis-w36.json");
     assertTrue(w40a.contains("maxPledgeLeverage"));
-    assertEquals("W36", DijkstraGenesis.parse(w40a).prototype().name());
+    DijkstraGenesis parsed = DijkstraGenesis.parse(w40a);
+    assertEquals(16, parsed.topLevelKeys());
+    assertEquals("W36", parsed.prototype().name());
   }
 
-  /** (+) The four ref-script keys alone are still W35. */
+  /** (−) The four ref-script keys are not a Leios generation. */
   @Test
-  void theFourRefScriptKeysAreStillW35() throws IOException {
-    assertEquals(
-        "W35",
-        DijkstraGenesis.parse(fixture("leios-164-dijkstra-genesis-w35.json")).prototype().name());
+  void theFourRefScriptKeysAreNotALeiosGeneration() throws IOException {
+    String json = fixture("leios-164-dijkstra-genesis-w35.json");
+    DijkstraGenesis parsed = DijkstraGenesis.parse(json);
+    assertEquals(4, parsed.topLevelKeys());
+    assertThrows(IllegalArgumentException.class, parsed::prototype);
+    assertTrue(DijkstraGenesis.recognisedPrototype(json).isEmpty());
   }
 
   // ---- the upstream files, where their checkout is present ---------------------------------
 
-  /** (−) The rc-2026w41 proto-devnet genesis, read from the upstream checkout: W41. */
+  /** (−) The 24-key proto-devnet genesis, read from the upstream checkout: W42. */
   @Test
-  void theUpstreamW41ProtoDevnetGenesisIsW41() throws IOException {
+  void theUpstream24KeyProtoDevnetGenesisIsW42() throws IOException {
     Path file =
         UPSTREAM.resolve(
             "ouroboros-leios-rc-2026w41/demo/proto-devnet/config/genesis/dijkstra-genesis.json");
     assumeTrue(Files.isReadable(file), "no upstream checkout at " + file);
-    assertEquals("W41", DijkstraGenesis.parse(Files.readString(file)).prototype().name());
+    assertEquals("W42", DijkstraGenesis.parse(Files.readString(file)).prototype().name());
   }
 
   /** (+) The live w40a testnet genesis, read from the upstream checkout: W36. */

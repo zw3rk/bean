@@ -295,7 +295,7 @@ public final class StockShapes {
    * cardano-ledger-conway-1.22.1.0} have no key past 48.
    */
   public static Shape pparamsUpdate(LeiosPrototype generation) {
-    return generation.atLeast(LeiosPrototype.W41) ? PPARAMS_UPDATE_W41 : PPARAMS_UPDATE;
+    return generation.atLeast(LeiosPrototype.W42) ? PPARAMS_UPDATE_W41 : PPARAMS_UPDATE;
   }
 
   /**
@@ -322,7 +322,7 @@ public final class StockShapes {
     if (n == DIJKSTRA_PPARAMS.length) {
       return DIJKSTRA_PPARAMS;
     }
-    if (n == DIJKSTRA_W41_PPARAMS.length && generation.atLeast(LeiosPrototype.W41)) {
+    if (n == DIJKSTRA_W41_PPARAMS.length && generation.atLeast(LeiosPrototype.W42)) {
       return DIJKSTRA_W41_PPARAMS;
     }
     return null;
@@ -371,7 +371,7 @@ public final class StockShapes {
           "protocol parameters of "
               + n
               + " fields (Conway 31, Dijkstra 46"
-              + (generation.atLeast(LeiosPrototype.W41) ? ", rc-2026w41 Dijkstra 54)" : ")"));
+              + (generation.atLeast(LeiosPrototype.W42) ? ", rc-2026w41 Dijkstra 54)" : ")"));
     }
     return StockCbor.reencode(rec(fields), held);
   }

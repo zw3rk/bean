@@ -22,6 +22,7 @@ import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
@@ -489,12 +490,37 @@ final class BranchClosures {
    * </ul>
    *
    * <p>One kind of entry is folded and not Conway-judged here: a body {@link
-   * TxLevelProjection#foldsAsLevels} routes (a {@code sub_transactions} hierarchy, or a single-level
-   * body carrying key 24, 25, 26 or 27). The Conway decoder refuses it, and decoding it here only
-   * logs the probe. {@link BlockHierarchyJudge} claims the same body through {@link
+   * TxLevelProjection#foldsAsLevels} routes (a {@code sub_transactions} hierarchy, or a
+   * single-level body carrying key 24, 25, 26 or 27). The Conway decoder refuses it, and decoding
+   * it here only logs the probe. {@link BlockHierarchyJudge} claims the same body through {@link
    * TxLevelProjection#claimsRawParts} and validates its levels.
    */
   static ConwayBlockBody judgedTransactions(List<byte[]> closure) {
+    return judgedTransactions(closure, LeiosPrototype.active());
+  }
+
+  /**
+   * {@link #judgedTransactions(List)} under an explicit generation. Under W42 each entry is a
+   * 4-element {@code block_transaction} and its {@code is_valid} is kept, including {@code false}.
+   * A 3-element entry, a bare body, and any other refusal throw: the closure is not judged as a
+   * shorter valid list. Below W42 the mempool-envelope split is unchanged.
+   */
+  static ConwayBlockBody judgedTransactions(List<byte[]> closure, LeiosPrototype prototype) {
+    if (prototype.atLeast(LeiosPrototype.W42)) {
+      TxLevelProjection levels = TxLevelProjection.active();
+      List<ConwayBlockBody.BlockTransaction> transactions = new ArrayList<>(closure.size());
+      for (byte[] entry : closure) {
+        transactions.add(ConwayBlockBody.decodeBlockTransaction(entry, levels));
+      }
+      return new ConwayBlockBody(transactions);
+    }
+    return judgedMempoolClosure(closure);
+  }
+
+  /**
+   * The pre-W42 closure: a mempool envelope or a bare body. {@code is_valid = false} is left out.
+   */
+  private static ConwayBlockBody judgedMempoolClosure(List<byte[]> closure) {
     TxLevelProjection levels = TxLevelProjection.active();
     WitnessSet noWitnesses = null;
     List<ConwayBlockBody.BlockTransaction> transactions = new ArrayList<>(closure.size());

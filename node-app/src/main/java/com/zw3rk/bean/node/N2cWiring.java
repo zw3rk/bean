@@ -97,6 +97,32 @@ final class N2cWiring {
       ChainDb chainDb,
       Long systemStartMs,
       EpochSchedule epochSchedule) {
+    return buildQueryDispatch(
+        snapshotStateBytes,
+        snapshotUtxo,
+        reader,
+        magic,
+        chainDb,
+        systemStartMs,
+        epochSchedule,
+        null,
+        null);
+  }
+
+  /**
+   * As above, with the genesis forecast-horizon {@code safeFromTip} and Shelley slot length for a
+   * magic the named tables do not cover ({@link BootServices#n2cSafeFromTip}).
+   */
+  static QueryDispatch buildQueryDispatch(
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      ChainDbChainReader reader,
+      long magic,
+      ChainDb chainDb,
+      Long systemStartMs,
+      EpochSchedule epochSchedule,
+      Long safeFromTipSlots,
+      Long shelleySlotLengthMs) {
     SnapshotNodeQueryState snapshotQueryState =
         snapshotStateBytes != null
             ? new SnapshotNodeQueryState(snapshotStateBytes, snapshotUtxo, reader)
@@ -131,7 +157,9 @@ final class N2cWiring {
             systemStartMs,
             // WS91: likewise the genesis-derived epoch schedule for a magic EpochSchedule's table
             // does not name; null for the named public networks.
-            epochSchedule);
+            epochSchedule,
+            safeFromTipSlots,
+            shelleySlotLengthMs);
     return new QueryDispatch(snapshotQueryState, chainQueryState, queries);
   }
 }

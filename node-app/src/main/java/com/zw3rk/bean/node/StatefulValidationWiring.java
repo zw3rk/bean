@@ -206,8 +206,10 @@ public final class StatefulValidationWiring {
             }
           };
       mempool.setDRepDelegatorIndex(delegators);
-      // WS47: VRFKeyHashAlreadyRegistered — enforced at admission/forge, monitored on blocks.
-      mempool.setPoolVrfKeyHashSource(ledgerStateTracker::poolVrfKeyHashOwner);
+      // WS47 / W42-7-R1: VRFKeyHashAlreadyRegistered. The source counts occurrences so a key held
+      // by more than one pool is visible. Enforced at admission and forge, monitored on blocks.
+      LedgerValidator.PoolVrfKeyHashSource poolVrfKeys = ledgerStateTracker.poolVrfKeyHashSource();
+      mempool.setPoolVrfKeyHashSource(poolVrfKeys);
       if (blockValidator != null) {
         blockValidator.setTreasury(ledgerStateTracker::treasuryInEpoch);
         blockValidator.setDRepDelegatorIndex(delegators);
@@ -221,7 +223,7 @@ public final class StatefulValidationWiring {
         blockValidator.setValidationCertStateSource(ledgerStateTracker::certStateForValidation);
         blockValidator.setCertHistory(ledgerStateTracker::certStateAt);
         blockValidator.requireValidationCertState();
-        blockValidator.setPoolVrfKeyHashSource(ledgerStateTracker::poolVrfKeyHashOwner);
+        blockValidator.setPoolVrfKeyHashSource(poolVrfKeys);
         // FS-J2: the first block of an epoch is judged against the state after the transition into
         // that epoch, which this tracker applies only while it folds that block.
         blockValidator.setTickedLedger(ledgerStateTracker);

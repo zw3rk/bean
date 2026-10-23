@@ -63,7 +63,7 @@ final class Regression_w35_partial_withdrawal_still_rejected {
                 validator(
                         fundedUtxo(INPUT),
                         registeredAccounts(Map.of(keyRewardCredential(), BALANCE)))
-                    .validate(decode(tx, LeiosPrototype.W35)),
+                    .validate(decode(tx, LeiosPrototype.NONE)),
             "w35 has no ENTITIES rule and no legacy mode — exact drain is unconditional");
     assertInstanceOf(
         ConwayApplyTxErr.IncompleteWithdrawals.class,

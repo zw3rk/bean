@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
@@ -208,8 +209,21 @@ public final class LedgerState implements RewardAccountView {
    * <p>Checkpointed since format v10 ({@link Snapshot#poolRegistrationEpochs()}). A v2–v9
    * checkpoint restores it empty, and {@link #leiosKeyStampFor} then answers "unknown"; callers
    * treat unknown as "not expired". Journalled like the rest of the fold, so a reorg restores it.
+   *
+   * <p>Under W42 the set is still the snapshot-relative lookup ({@link #leiosKeyStampFor} returns
+   * the latest stamp at or before the freeze). A same-key re-registration does not add an entry, so
+   * the original epoch stays the one expiry reads. The live pair is {@link #w42BlsStamps}.
    */
   private final Map<String, java.util.TreeSet<Long>> poolRegistrationEpochs = new HashMap<>();
+
+  /**
+   * W42 live {@code BlsKeyState}: pool id hex → {@code (key, bksRegisteredIn)}. Written when a pool
+   * registration's voting key is adopted, and kept when POOLREAP adopts the same key again ({@code
+   * registerBlsKey} at cardano-ledger {@code 9df9f98c} {@code StakePool.hs}). Empty below W42.
+   * Checkpointed since format v14. A v2–v13 restore leaves it empty and the v10 epoch set keeps the
+   * pre-W42 stamps.
+   */
+  private final Map<String, W42BlsStamp> w42BlsStamps = new HashMap<>();
 
   /**
    * WS11: credentialed DRep → the stake credentials in its {@code drepDelegs}. Checkpointed since
@@ -580,7 +594,16 @@ public final class LedgerState implements RewardAccountView {
           String poolIdHex = HEX.formatHex(p.poolId());
           boolean reRegistration = registeredPools.containsKey(poolIdHex);
           // C2: a new registration takes effect now, a re-registration at the next boundary.
-          stampPoolRegistration(poolIdHex, reRegistration ? currentEpoch() + 1 : currentEpoch());
+          // W42 stamps the voting key at adoption (POOLREAP), not at certificate time, and only
+          // when the adopted key differs from the active one. Below W42 every registration still
+          // adds its effective epoch here.
+          if (w42BlsStampRule()) {
+            if (!reRegistration) {
+              adoptW42BlsKey(poolIdHex, Optional.empty(), p.params().rawLeiosKey(), currentEpoch());
+            }
+          } else {
+            stampPoolRegistration(poolIdHex, reRegistration ? currentEpoch() + 1 : currentEpoch());
+          }
           if (reRegistration) {
             // WS40 (WS37 H2+H3): cardano-ledger a8202cd7f3 Shelley/Rules/Pool.hs:277-306, the POOL
             // rule of every era. A re-registration writes only psFutureStakePoolParams (Map.insert:
@@ -1277,6 +1300,92 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * The live W42 {@code BlsKeyState} for {@code poolIdHex}, or empty when this fold is below W42 or
+   * the pool has no adopted voting key. This is the registration epoch tag 40 reports. A committee
+   * seated from an older snapshot still uses {@link #leiosKeyStampFor}, which can be an earlier
+   * epoch of a key that has since rotated.
+   */
+  public Optional<W42BlsStamp> w42BlsStamp(String poolIdHex) {
+    return Optional.ofNullable(w42BlsStamps.get(poolIdHex));
+  }
+
+  /**
+   * One pool's adopted voting key and the epoch that adoption recorded ({@code bksRegisteredIn}).
+   * The bytes are the pool certificate's raw {@code leios_key}.
+   */
+  public record W42BlsStamp(byte[] rawKey, long registeredIn) {
+    public W42BlsStamp {
+      rawKey = rawKey == null ? new byte[0] : rawKey.clone();
+      if (registeredIn < 0) {
+        throw new IllegalArgumentException("bksRegisteredIn must be >= 0, got " + registeredIn);
+      }
+    }
+
+    @Override
+    public byte[] rawKey() {
+      return rawKey.clone();
+    }
+  }
+
+  /** Armed W42, or a test that folded this state as W42. Below that, stamps stay the W36 rule. */
+  private boolean w42BlsStampRule() {
+    return leiosPrototype().atLeast(LeiosPrototype.W42);
+  }
+
+  /**
+   * {@code registerBlsKey} ({@code 9df9f98c} {@code StakePool.hs}). The same key keeps its live
+   * stamp. With no live stamp, a historical floor is copied and an absent floor stays unknown. A
+   * different key, or a key where the pool had none, starts a lifetime at {@code epoch}. Dropping
+   * the key clears the live pair. {@code epoch} is {@code cEpoch} for a new registration and the
+   * epoch POOLREAP is entering for a re-registration.
+   */
+  private void adoptW42BlsKey(
+      String poolIdHex, Optional<byte[]> activeKey, Optional<byte[]> adoptedKey, long epoch) {
+    if (epoch < 0) {
+      return;
+    }
+    if (adoptedKey.isEmpty()) {
+      clearW42BlsStamp(poolIdHex);
+      return;
+    }
+    byte[] adopted = adoptedKey.get();
+    if (activeKey.isPresent() && Arrays.equals(activeKey.get(), adopted)) {
+      // W42-7-N1: a missing live stamp copies the historical floor. An absent floor stays unknown
+      // (tag 40 refuses). The POOLREAP epoch is not written in its place.
+      if (!w42BlsStamps.containsKey(poolIdHex)) {
+        leiosKeyStampFor(poolIdHex, epoch + 1)
+            .ifPresent(registered -> putW42BlsStamp(poolIdHex, adopted, registered));
+      }
+      return;
+    }
+    stampPoolRegistration(poolIdHex, epoch);
+    putW42BlsStamp(poolIdHex, adopted, epoch);
+  }
+
+  private void putW42BlsStamp(String poolIdHex, byte[] rawKey, long epoch) {
+    W42BlsStamp prior = w42BlsStamps.get(poolIdHex);
+    if (prior != null && prior.registeredIn() == epoch && Arrays.equals(prior.rawKey(), rawKey)) {
+      return;
+    }
+    recordUndo(
+        () -> {
+          if (prior == null) {
+            w42BlsStamps.remove(poolIdHex);
+          } else {
+            w42BlsStamps.put(poolIdHex, prior);
+          }
+        });
+    w42BlsStamps.put(poolIdHex, new W42BlsStamp(rawKey, epoch));
+  }
+
+  private void clearW42BlsStamp(String poolIdHex) {
+    W42BlsStamp prior = w42BlsStamps.remove(poolIdHex);
+    if (prior != null) {
+      recordUndo(() -> w42BlsStamps.put(poolIdHex, prior));
+    }
+  }
+
+  /**
    * L-CERTFOLLOW C2: the pool parameters frozen into the {@code set} snapshot, i.e. the
    * registration state at the freeze that seats the CURRENT epoch's Leios committee (upstream's
    * {@code ssStakePoolsSnapShot} of the mark rotated into the set). {@code frozen} is {@code false}
@@ -1345,7 +1454,7 @@ public final class LedgerState implements RewardAccountView {
    * replacing {@link #currentPoolParams} leaves both untouched. The undo of the clear is recorded
    * first, so a rollback restores the per-pool parameters and then the map.
    */
-  private void activateFutureStakePools() {
+  private void activateFutureStakePools(long adoptionEpoch) {
     if (futureStakePools.isEmpty()) {
       return;
     }
@@ -1362,8 +1471,16 @@ public final class LedgerState implements RewardAccountView {
         continue;
       }
       FutureStakePool future = entry.getValue();
+      Optional<byte[]> activeKey =
+          Optional.ofNullable(currentPoolParams.get(hex)).flatMap(PoolParameters::rawLeiosKey);
       putPool(hex, future.vrfKeyHash());
       putPoolParams(hex, future.params());
+      // 9df9f98c PoolReap passes the current BlsKeyState into mkStakePoolState. The comparison is
+      // against the key that is still active at this boundary, so a drop and a restore inside the
+      // same epoch keep the original stamp.
+      if (w42BlsStampRule()) {
+        adoptW42BlsKey(hex, activeKey, future.params().rawLeiosKey(), adoptionEpoch);
+      }
     }
   }
 
@@ -1378,7 +1495,7 @@ public final class LedgerState implements RewardAccountView {
    * retires refunds to the reward account in the future parameters.
    */
   private void reapRetiredPools(long newEpoch) {
-    activateFutureStakePools();
+    activateFutureStakePools(newEpoch);
     List<String> due = new ArrayList<>();
     for (Map.Entry<String, Long> e : pendingRetirements.entrySet()) {
       if (e.getValue() <= newEpoch) {
@@ -1421,6 +1538,7 @@ public final class LedgerState implements RewardAccountView {
       // the key; retirement is not. Confirm against the merged PoolReap.hs at the release pin —
       // plan §8-U5.)
       LeiosKeyState priorLeiosKey = poolLeiosKeys.remove(hex);
+      W42BlsStamp priorW42Stamp = w42BlsStamps.remove(hex);
       recordUndo(
           () -> {
             if (priorVrf != null) {
@@ -1438,6 +1556,9 @@ public final class LedgerState implements RewardAccountView {
             }
             if (priorLeiosKey != null) {
               poolLeiosKeys.put(hex, priorLeiosKey);
+            }
+            if (priorW42Stamp != null) {
+              w42BlsStamps.put(hex, priorW42Stamp);
             }
             if (priorDeposit != null) {
               poolDeposits.put(hex, priorDeposit);
@@ -1986,6 +2107,26 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * Live stake credentials delegating to each pool, keyed by lowercase pool-id hex. One pass over
+   * the delegation map. A pool that nobody delegates to is absent: this map is the folded
+   * delegation state, so absence means an empty set, not an unknown one. The lists are copies; the
+   * map is safe to read after the caller's ledger lock is released.
+   */
+  public Map<String, List<Credential>> stakeDelegatorsByPool() {
+    Map<String, List<Credential>> out = new HashMap<>();
+    for (Map.Entry<Credential, byte[]> entry : delegations.entrySet()) {
+      byte[] pool = entry.getValue();
+      if (pool == null || entry.getKey() == null) {
+        continue;
+      }
+      out.computeIfAbsent(HEX.formatHex(pool), k -> new ArrayList<>()).add(entry.getKey());
+    }
+    Map<String, List<Credential>> frozen = HashMap.newHashMap(out.size());
+    out.forEach((pool, members) -> frozen.put(pool, List.copyOf(members)));
+    return Map.copyOf(frozen);
+  }
+
+  /**
    * The live total <b>active</b> stake (UTxO-controlled + reward balance) delegated to {@code
    * poolIdHex} — what {@link #freezeLiveSnapshot} would freeze for this pool right now. σ-drift
    * instrumentation (#35). A positive value with {@link #isPoolRegistered} false is the σ=0 symptom
@@ -2133,6 +2274,10 @@ public final class LedgerState implements RewardAccountView {
    * once this rule is enforced (every registration/re-registration is checked against it), so the
    * gap only matters for real chain history that already contained a duplicate before the network's
    * own crossing — unverifiable here without that live history (WS47 report).
+   *
+   * <p>W42 ({@code 9df9f98c} {@code Pool.hs:176-186,265-274}) counts every reference. {@link
+   * #poolVrfKeyHashOccurrences} is that count. This method stays the single-owner query the pre-W42
+   * rule uses.
    */
   public java.util.Optional<String> poolVrfKeyHashOwner(String vrfHex, String excludePoolIdHex) {
     for (java.util.Map.Entry<String, byte[]> e : registeredPools.entrySet()) {
@@ -2147,6 +2292,40 @@ public final class LedgerState implements RewardAccountView {
       }
     }
     return java.util.Optional.empty();
+  }
+
+  /**
+   * References to {@code vrfHex} held by registered pools outside {@code excludePoolIds}. One for
+   * each active key, plus one for a future key that differs from that pool's active key ({@code
+   * 9df9f98c} {@code Dijkstra/Rules/Pool.hs:176-186}). A future on a pool that is not registered
+   * does not count. POOLREAP releases a superseded active key by replacing it and clearing the
+   * future row, so this scan follows that release without a separate map.
+   */
+  public int poolVrfKeyHashOccurrences(String vrfHex, Set<String> excludePoolIds) {
+    Set<String> excluded = excludePoolIds == null ? Set.of() : excludePoolIds;
+    int n = 0;
+    for (Map.Entry<String, byte[]> e : registeredPools.entrySet()) {
+      if (excluded.contains(e.getKey()) || e.getValue() == null) {
+        continue;
+      }
+      if (HEX.formatHex(e.getValue()).equals(vrfHex)) {
+        n++;
+      }
+    }
+    for (Map.Entry<String, FutureStakePool> e : futureStakePools.entrySet()) {
+      if (excluded.contains(e.getKey()) || !registeredPools.containsKey(e.getKey())) {
+        continue;
+      }
+      byte[] active = registeredPools.get(e.getKey());
+      byte[] future = e.getValue().vrfKeyHash();
+      if (future == null || (active != null && Arrays.equals(active, future))) {
+        continue;
+      }
+      if (HEX.formatHex(future).equals(vrfHex)) {
+        n++;
+      }
+    }
+    return n;
   }
 
   /**
@@ -2185,6 +2364,14 @@ public final class LedgerState implements RewardAccountView {
    */
   public long poolDeposit() {
     return poolDeposit;
+  }
+
+  /**
+   * The deposit recorded for {@code poolIdHex}, or the current protocol {@link #poolDeposit()} when
+   * this pool has no stored deposit. Same fallback {@code GetPoolState} already serves.
+   */
+  public long poolDepositOf(String poolIdHex) {
+    return poolDeposits.getOrDefault(poolIdHex, poolDeposit);
   }
 
   /**
@@ -4155,7 +4342,10 @@ public final class LedgerState implements RewardAccountView {
       // X38 (v13): the keyDeposit parameter a tag-0 registration records. -1 (unknown) in every
       // checkpoint written before v13: a resumed σ then records nothing at a tag-0 registration
       // and the refund falls back to the parameter of the day, the pre-bump behaviour.
-      long keyDeposit) {
+      long keyDeposit,
+      // W42-7 (v14): the live (key, bksRegisteredIn) pair. Empty before v14, and whenever this
+      // fold is below W42. The v10 epoch set stays the snapshot-relative lookup.
+      Map<String, W42BlsStamp> w42BlsStamps) {
 
     /**
      * Without the key deposit — the v12 shape. Kept so every construction site written for it still
@@ -4215,7 +4405,8 @@ public final class LedgerState implements RewardAccountView {
           drepDelegators,
           futureStakePools,
           poolDeposits,
-          -1L);
+          -1L,
+          Map.of());
     }
 
     /**
@@ -4497,6 +4688,7 @@ public final class LedgerState implements RewardAccountView {
       drepDelegators = canonicalDrepDelegators(drepDelegators);
       futureStakePools = futureStakePools == null ? Map.of() : Map.copyOf(futureStakePools);
       poolDeposits = poolDeposits == null ? Map.of() : Map.copyOf(poolDeposits);
+      w42BlsStamps = w42BlsStamps == null ? Map.of() : Map.copyOf(w42BlsStamps);
     }
   }
 
@@ -4541,7 +4733,13 @@ public final class LedgerState implements RewardAccountView {
         drepDelegatorsForSnapshot(),
         futureStakePools,
         poolDeposits,
-        keyDeposit);
+        keyDeposit,
+        w42BlsStampsForSnapshot());
+  }
+
+  /** Live W42 voting-key stamps, for {@link Snapshot#w42BlsStamps()}. */
+  private Map<String, W42BlsStamp> w42BlsStampsForSnapshot() {
+    return new HashMap<>(w42BlsStamps);
   }
 
   /** Pool id hex → ascending registration epochs, for {@link Snapshot#poolRegistrationEpochs()}. */
@@ -4658,6 +4856,17 @@ public final class LedgerState implements RewardAccountView {
               if (!epochs.isEmpty()) {
                 poolRegistrationEpochs.put(pool, new java.util.TreeSet<>(epochs));
               }
+            });
+    // v14 (W42-7). Empty from an older checkpoint: no live BlsKeyState, and the v10 epoch set
+    // remains the pre-W42 lookup.
+    w42BlsStamps.clear();
+    snap.w42BlsStamps()
+        .forEach(
+            (pool, stamp) -> {
+              w42BlsStamps.put(pool, stamp);
+              poolRegistrationEpochs
+                  .computeIfAbsent(pool, k -> new java.util.TreeSet<>())
+                  .add(stamp.registeredIn());
             });
     // v10 delegators. A pre-v10 snapshot carries none: the map stays empty, which is unknown, and
     // clearedDrepDelegation stays empty, so this is not "nobody delegates". stakeDRep is the

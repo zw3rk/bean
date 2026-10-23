@@ -84,7 +84,7 @@ final class LeiosW41EbReferencesWireLimitTest {
   @Test
   @DisplayName("(-) W41: an enacted maxEndorserBlockReferencesSize of 600,001 is refused")
   void w41RefusesAnEnactedValueAboveTheWireCeiling() {
-    LeiosParamsSchedule s = new LeiosParamsSchedule(FILE, 1_000, 90_112, LeiosPrototype.W41);
+    LeiosParamsSchedule s = new LeiosParamsSchedule(FILE, 1_000, 90_112, LeiosPrototype.W42);
     assertThrows(IllegalArgumentException.class, () -> s.enact(5, List.of(REFS_600_001)));
     assertEquals(100_000, s.paramsFor(5).sizeEb(), "the parameters in force are kept");
   }
@@ -92,7 +92,7 @@ final class LeiosW41EbReferencesWireLimitTest {
   @Test
   @DisplayName("(+) W41: an enacted maxEndorserBlockReferencesSize of 600,000 is in force")
   void w41AcceptsTheWireCeiling() {
-    LeiosParamsSchedule s = new LeiosParamsSchedule(FILE, 1_000, 90_112, LeiosPrototype.W41);
+    LeiosParamsSchedule s = new LeiosParamsSchedule(FILE, 1_000, 90_112, LeiosPrototype.W42);
     s.enact(5, List.of(REFS_600_000));
     assertEquals(600_000, s.paramsFor(5).sizeEb());
     assertEquals(100_000, s.paramsFor(4).sizeEb());
@@ -111,14 +111,14 @@ final class LeiosW41EbReferencesWireLimitTest {
   void w41BootRefusesAGenesisValueAboveTheWireCeiling() throws IOException {
     String json = genesis("w41", 600_001);
     IllegalArgumentException refused =
-        assertThrows(IllegalArgumentException.class, () -> bootSchedule(LeiosPrototype.W41, json));
+        assertThrows(IllegalArgumentException.class, () -> bootSchedule(LeiosPrototype.W42, json));
     assertTrue(refused.getMessage().contains("600001"), refused.getMessage());
   }
 
   @Test
   @DisplayName("(+) W41 boot: a genesis value of 600,000 builds the schedule")
   void w41BootAcceptsTheWireCeiling() throws IOException {
-    LeiosParamsSchedule s = bootSchedule(LeiosPrototype.W41, genesis("w41", 600_000));
+    LeiosParamsSchedule s = bootSchedule(LeiosPrototype.W42, genesis("w41", 600_000));
     assertNotNull(s);
     assertEquals(600_000, s.paramsFor(0).sizeEb());
   }

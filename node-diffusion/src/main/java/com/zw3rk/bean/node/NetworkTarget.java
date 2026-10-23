@@ -54,8 +54,9 @@ public record NetworkTarget(String host, int port, long magic) {
       case "preview" -> new NetworkTarget("preview-node.play.dev.cardano.org", 3001, 2L);
       case "preprod" -> new NetworkTarget("preprod-node.play.dev.cardano.org", 3001, 1L);
       case "mainnet" -> new NetworkTarget("backbone.cardano.iog.io", 3001, 764824073L);
-      // magic-164 Leios test network. A --target host:port:164 spec overrides host/port,
-      // but --network leios must still resolve (the B3 refactor dropped it, crashing the launch).
+      // magic-164 Leios test network. The 2026-10-18 respin kept this relay and magic. A --target
+      // host:port:164 spec overrides host/port, but --network leios must still resolve (the B3
+      // refactor dropped it, crashing the launch).
       case "leios" -> new NetworkTarget("leios-node.play.dev.cardano.org", 3001, 164L);
       default -> throw new IllegalArgumentException("unknown network: " + network);
     };

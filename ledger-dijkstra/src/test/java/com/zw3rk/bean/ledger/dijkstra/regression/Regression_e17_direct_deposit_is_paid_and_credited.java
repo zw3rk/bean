@@ -273,7 +273,7 @@ final class Regression_e17_direct_deposit_is_paid_and_credited {
   @Test
   void theW35GenerationNeitherChargesNorCredits() {
     DijkstraTx.DecodedTransaction w35 =
-        DijkstraTx.decodeTransaction(unpaidDeposit(), LeiosPrototype.W35);
+        DijkstraTx.decodeTransaction(unpaidDeposit(), LeiosPrototype.NONE);
     assertDoesNotThrow(() -> HierarchyWire.validator(utxo()).validate(w35));
     LedgerState state = new LedgerState();
     state.seedRegisteredStake(List.of(account()));

@@ -20,6 +20,7 @@ import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
@@ -39,8 +40,7 @@ import java.util.function.BooleanSupplier;
  */
 public final class DemoLeiosFetchServer {
 
-  private static final System.Logger LOG =
-      System.getLogger(DemoLeiosFetchServer.class.getName());
+  private static final System.Logger LOG = System.getLogger(DemoLeiosFetchServer.class.getName());
 
   /** Supplies the EB bodies + transactions this relay can serve. */
   public interface Store {
@@ -55,6 +55,14 @@ public final class DemoLeiosFetchServer {
   private final Store store;
   private final String peer;
   private final ProtocolViolationLog violations;
+  private final WireGeneration wire;
+
+  /**
+   * Used only when {@code store} is not the node's {@link LeiosRelayStore}. A connection-local
+   * registry cannot see replies learned on another link, so those servers stay on the tag pin until
+   * this connection itself is observed.
+   */
+  private LeiosFetchReplyShapes localShapes;
 
   public DemoLeiosFetchServer(MuxChannel channel, Store store) {
     this(channel, store, "?", ProtocolViolationLog.shared());
@@ -68,10 +76,42 @@ public final class DemoLeiosFetchServer {
    */
   public DemoLeiosFetchServer(
       MuxChannel channel, Store store, String peer, ProtocolViolationLog violations) {
+    this(channel, store, peer, violations, WireGeneration.W36);
+  }
+
+  /** As above, speaking {@code wire}'s LeiosFetch table. */
+  public DemoLeiosFetchServer(
+      MuxChannel channel,
+      Store store,
+      String peer,
+      ProtocolViolationLog violations,
+      WireGeneration wire) {
     this.channel = channel;
     this.store = store;
     this.peer = peer;
     this.violations = violations;
+    this.wire = java.util.Objects.requireNonNull(wire, "wire");
+  }
+
+  /** The generation this server speaks. */
+  public WireGeneration wire() {
+    return wire;
+  }
+
+  /**
+   * The registry this server answers from. The node's {@link LeiosRelayStore} shares one instance
+   * with the follower. Any other store gets a registry that lives only on this server.
+   */
+  LeiosFetchReplyShapes replyShapes() {
+    if (store instanceof LeiosRelayStore relay) {
+      return relay.replyShapes();
+    }
+    LeiosFetchReplyShapes local = localShapes;
+    if (local == null) {
+      local = new LeiosFetchReplyShapes();
+      localShapes = local;
+    }
+    return local;
   }
 
   /**
@@ -81,7 +121,7 @@ public final class DemoLeiosFetchServer {
   public void serve(BooleanSupplier running) {
     try {
       while (running.getAsBoolean()) {
-        switch (DemoLeiosFetch.decode(channel.receiveItem())) {
+        switch (DemoLeiosFetch.decode(channel.receiveItem(), wire)) {
           case DemoLeiosFetch.BlockRequest req -> {
             // #126 resilience: a missing EB body must NEVER kill this serve thread. An uncaught
             // IllegalStateException here (the store lacks the requested body — e.g. a point was
@@ -93,7 +133,7 @@ public final class DemoLeiosFetchServer {
             // offered point normally has its body.
             Optional<DemoLeiosFetch.Block> eb = store.block(req.point());
             if (eb.isPresent()) {
-              channel.send(eb.get().encode());
+              channel.send(eb.get().encode(wire));
             } else {
               LOG.log(
                   System.Logger.Level.WARNING,
@@ -102,11 +142,19 @@ public final class DemoLeiosFetchServer {
                       + " — skipping (offered without a retained body); serve stays alive");
             }
           }
-          case DemoLeiosFetch.BlockTxsRequest req ->
-              channel.send(
-                  new DemoLeiosFetch.BlockTxs(
-                          req.point(), req.bitmaps(), store.txs(req.point(), req.bitmaps()))
-                      .encode());
+          case DemoLeiosFetch.BlockTxsRequest req -> {
+            // The request bytes are the same at be822b1f and 840e789b, so they do not say which
+            // reply shape this peer decodes. Answer in the shape its host has used, or the tag
+            // pin until then. The node's LeiosRelayStore holds that registry.
+            DemoLeiosFetch.BlockTxsShape shape =
+                wire == WireGeneration.W42
+                    ? replyShapes().answer(peer, channel.mux().peerLabel())
+                    : DemoLeiosFetch.BlockTxsShape.PUBLISHED;
+            channel.send(
+                new DemoLeiosFetch.BlockTxs(
+                        req.point(), req.bitmaps(), store.txs(req.point(), req.bitmaps()), shape)
+                    .encode(wire));
+          }
           case DemoLeiosFetch.Done ignored -> {
             return;
           }
@@ -119,7 +167,8 @@ public final class DemoLeiosFetchServer {
     } catch (RuntimeException violation) {
       // An untrusted peer sent something this codec refuses: DemoLeiosFetch.decode throws on any
       // unknown key, and the default branch above throws on a server-only message. Attribute it to
-      // the peer (the owner directive: adversary actions are logged + counted per type) and END ONLY
+      // the peer (the owner directive: adversary actions are logged + counted per type) and END
+      // ONLY
       // THIS mini-protocol. The Leios layer is best-effort and shares its bearer with the
       // consensus-critical ChainSync/BlockFetch, so one malformed Leios message must never collapse
       // the connection — the supervisor therefore starts this responder NON-FATALLY (see

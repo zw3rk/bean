@@ -145,19 +145,19 @@ final class Regression_lf4_w41_witness_key_8_decodes {
     byte[] body = parentBody();
     byte[] witnesses = witnessSet(body, new Field(8, scriptSet(V4_SCRIPT)));
     DijkstraTx.DecodedTransaction decoded =
-        DijkstraTx.decodeTransaction(transaction(body, witnesses, null), LeiosPrototype.W41);
+        DijkstraTx.decodeTransaction(transaction(body, witnesses, null), LeiosPrototype.W42);
     assertTrue(decoded.witnessSet().isEmpty(), "deferred: the Conway decoder has no key 8");
     assertArrayEquals(witnesses, decoded.rawWitnessSet(), "the witness-set bytes are kept");
     assertEquals(
         DijkstraWitnessSet.Novelty.PLUTUS_V4_SCRIPTS,
-        DijkstraWitnessSet.recognise(decoded.rawWitnessSet(), LeiosPrototype.W41));
+        DijkstraWitnessSet.recognise(decoded.rawWitnessSet(), LeiosPrototype.W42));
   }
 
   /** (+) W41: a sub-transaction's key 8 decodes; only that level is deferred. */
   @Test
   void w41DecodesKey8InASubTransaction() {
     DijkstraTx.DecodedTransaction decoded =
-        DijkstraTx.decodeTransaction(subWithKey8(), LeiosPrototype.W41);
+        DijkstraTx.decodeTransaction(subWithKey8(), LeiosPrototype.W42);
     assertTrue(decoded.witnessSet().isPresent(), "the parent has no key 8 and is typed");
     List<SubTransaction> subs = decoded.body().subTransactionsDecoded().orElseThrow();
     assertEquals(1, subs.size());
@@ -165,14 +165,14 @@ final class Regression_lf4_w41_witness_key_8_decodes {
     assertTrue(hasKey(subs.get(0).rawWitnessSet(), 8), "and keeps its key 8");
     assertEquals(
         DijkstraWitnessSet.Novelty.PLUTUS_V4_SCRIPTS,
-        DijkstraWitnessSet.recognise(subs.get(0).rawWitnessSet(), LeiosPrototype.W41));
+        DijkstraWitnessSet.recognise(subs.get(0).rawWitnessSet(), LeiosPrototype.W42));
   }
 
   /** (+) W41: upstream's rc-2026w41 golden, key 8 at both levels, decodes. */
   @Test
   void w41DecodesTheUpstreamGolden() {
     DijkstraTx.DecodedTransaction decoded =
-        DijkstraTx.decodeTransaction(resource("/golden/dijkstra-tx-w41.cbor"), LeiosPrototype.W41);
+        DijkstraTx.decodeTransaction(resource("/golden/dijkstra-tx-w41.cbor"), LeiosPrototype.W42);
     assertTrue(decoded.witnessSet().isEmpty(), "deferred: a guarding redeemer and key 8");
     List<SubTransaction> subs = decoded.body().subTransactionsDecoded().orElseThrow();
     assertEquals(1, subs.size());
@@ -180,14 +180,14 @@ final class Regression_lf4_w41_witness_key_8_decodes {
     for (byte[] witnesses : List.of(decoded.rawWitnessSet(), subs.get(0).rawWitnessSet())) {
       assertTrue(hasKey(witnesses, 8), "the golden carries key 8 at this level");
       // key 8 is read by the W41 rule at both levels (the guarding redeemer is recognised first)
-      DijkstraWitnessSet.requireFixedSizes(witnesses, LeiosPrototype.W41);
+      DijkstraWitnessSet.requireFixedSizes(witnesses, LeiosPrototype.W42);
     }
   }
 
   /** (−) W35 and W36: key 8 is an unknown witness-set key at both levels, as at d93c6546. */
   @Test
   void beforeW41Key8IsAnUnknownKeyAtBothLevels() {
-    for (LeiosPrototype before : List.of(LeiosPrototype.W35, LeiosPrototype.W36)) {
+    for (LeiosPrototype before : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
       for (byte[] tx : List.of(withKey8(scriptSet(V4_SCRIPT)), subWithKey8())) {
         RuntimeException refused =
             assertThrows(RuntimeException.class, () -> decodeBothLevels(tx, before));
@@ -208,7 +208,7 @@ final class Regression_lf4_w41_witness_key_8_decodes {
     for (byte[] key8 : List.of(scriptSet(), scriptSet(V4_SCRIPT, V4_SCRIPT))) {
       byte[] tx = withKey8(key8);
       assertThrows(
-          RuntimeException.class, () -> DijkstraTx.decodeTransaction(tx, LeiosPrototype.W41));
+          RuntimeException.class, () -> DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42));
     }
   }
 
@@ -224,7 +224,7 @@ final class Regression_lf4_w41_witness_key_8_decodes {
             ValidationException.class,
             () ->
                 validator(utxo())
-                    .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W41), -1L, true));
+                    .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42), -1L, true));
     assertExtraneousV4Script(refused);
 
     ValidationException subRefused =
@@ -233,7 +233,7 @@ final class Regression_lf4_w41_witness_key_8_decodes {
             () ->
                 validator(utxo())
                     .validate(
-                        DijkstraTx.decodeTransaction(subWithKey8(), LeiosPrototype.W41),
+                        DijkstraTx.decodeTransaction(subWithKey8(), LeiosPrototype.W42),
                         -1L,
                         true));
     assertExtraneousV4Script(subRefused);

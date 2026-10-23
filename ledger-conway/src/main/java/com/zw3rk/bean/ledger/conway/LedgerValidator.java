@@ -304,6 +304,25 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * Fold counts another validator accumulated for {@code rule} into this one's. The Dijkstra
+   * hierarchy judge builds a short-lived validator per transaction; without this fold the leg's
+   * validator, which {@code BlockValidator} reads, would not see them. Counts only: the caller has
+   * already enforced or not.
+   */
+  public void foldMonitored(
+      MonitoredRule rule, long judged, long divergences, List<String> details) {
+    if (judged != 0) {
+      monitoredJudged.merge(rule, judged, Long::sum);
+    }
+    if (divergences != 0) {
+      monitoredDivergences.merge(rule, divergences, Long::sum);
+    }
+    if (!details.isEmpty()) {
+      monitoredDetails.computeIfAbsent(rule, ignored -> new ArrayList<>()).addAll(details);
+    }
+  }
+
+  /**
    * WS64: which individually-enforced rule most recently rejected a transaction in the block pass
    * now in progress — a {@link MonitoredRule#name()}, {@link #SCRIPT_INTEGRITY_CAUSE}, or {@code
    * null} when none has (yet). Reset at {@link #beginBlock}.
@@ -534,6 +553,16 @@ public final class LedgerValidator implements AdmissionRules {
      * holds it.
      */
     Optional<String> owner(String vrfHex, String excludePoolIdHex);
+
+    /**
+     * How many references to {@code vrfHex} pools outside {@code excludePoolIds} hold: one for each
+     * registered pool's active key, plus one for a future key that differs from that pool's active
+     * key. {@code -1} when this source cannot count. The W42 rule then falls back to {@link
+     * #owner}, which can see only one other holder.
+     */
+    default int occurrencesExcluding(String vrfHex, Set<String> excludePoolIds) {
+      return -1;
+    }
   }
 
   /** null => {@link #requirePoolVrfKeyNotDuplicated} is not judged (unknown is not a mismatch). */
@@ -566,9 +595,11 @@ public final class LedgerValidator implements AdmissionRules {
 
   /**
    * The Leios prototype generation whose WITHDRAWAL semantics this validator applies. Default
-   * {@link LeiosPrototype#W35} — i.e. Conway's unconditional exact drain — so every construction
-   * site that does not arm it stays byte-identical to before, and the Conway era can never acquire
-   * the Dijkstra rule by accident.
+   * {@link LeiosPrototype#NONE} — not a Leios generation, so {@code !atLeast(W36)} and therefore
+   * Conway's unconditional exact drain. Every construction site that does not arm it stays
+   * byte-identical to the previous W35 default, and the Conway era can never acquire the Dijkstra
+   * rule by accident. A decoded Dijkstra body still passes {@link LeiosPrototype#W35} or a later
+   * generation explicitly.
    *
    * <p>Captured here rather than read from {@link LeiosPrototype#active()} because the
    * authoritative source is the DECODED BODY's own generation ({@code
@@ -577,11 +608,11 @@ public final class LedgerValidator implements AdmissionRules {
    * that have no decoded Dijkstra body in hand (the mempool, the dry run, the phase-1 follow
    * monitor) fall back to the armed value, exactly as the decoders do in {@code decode(byte[])}.
    */
-  private LeiosPrototype withdrawalPrototype = LeiosPrototype.W35;
+  private LeiosPrototype withdrawalPrototype = LeiosPrototype.NONE;
 
   /** Arm this validator with {@code prototype}'s withdrawal semantics (see the field javadoc). */
   public void setWithdrawalPrototype(LeiosPrototype prototype) {
-    this.withdrawalPrototype = prototype == null ? LeiosPrototype.W35 : prototype;
+    this.withdrawalPrototype = prototype == null ? LeiosPrototype.NONE : prototype;
   }
 
   /**
@@ -1175,10 +1206,11 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void requireLevelStateRules(Transaction tx) {
     if (tx.certificates().poolRegistration()) {
-      // WS47: re-check VRF uniqueness too — incremental mempool revalidation and the forge-subset
-      // re-check reach this through requireParentStateRules, and DijkstraLedgerValidator's
-      // per-level path calls it directly (its levels' certificates never reach applyTransaction).
-      requirePoolVrfKeyNotDuplicated(tx);
+      // WS47 / W42-7-R1: re-check VRF uniqueness. Incremental mempool revalidation and the
+      // forge-subset re-check reach this through requireParentStateRules, and
+      // DijkstraLedgerValidator's per-level path calls it directly (its levels' certificates never
+      // reach applyTransaction). Under W42 the check is the occurrence count.
+      requirePoolVrfKey(tx);
     }
     // The registration rules an armed validator judges (the mempool, the forge re-check): the tip
     // may have gained or lost the DRep a held certificate names. Inert on every other validator.
@@ -1224,7 +1256,17 @@ public final class LedgerValidator implements AdmissionRules {
    */
   @Override
   public void requireTransactionCaps(Transaction tx, WitnessSet witnessSet) {
-    requireExUnits(tx, witnessSet);
+    requireTransactionCaps(tx, witnessSet == null ? List.of() : witnessSet.redeemers());
+  }
+
+  /**
+   * {@link #requireTransactionCaps(Transaction, WitnessSet)} over an explicit redeemer list. At
+   * W42 a hierarchy passes the top's redeemers plus every sub-transaction's, so {@code
+   * ExUnitsTooBigUTxO} reports that total. The collateral-input count and the reference-script cap
+   * stay the level's own.
+   */
+  public void requireTransactionCaps(Transaction tx, List<WitnessSet.Redeemer> redeemers) {
+    requireExUnits(tx, redeemers);
     requireCollateralInputs(tx);
     // RUL-03. Reached from the Dijkstra hierarchy driver's top level as well as Conway.
     //
@@ -1539,7 +1581,10 @@ public final class LedgerValidator implements AdmissionRules {
     requireExUnits(tx, blockTx.witnessSet()); // ExUnitsTooBigUTxO
     // feesOK is unconditional — the min-fee binds even when invalid (M-4). L-FEE: the witness set
     // is passed so the execution-unit term (txscriptfee) is charged on the block path too.
-    requireMinFee(tx, blockTx.size(), blockTx.witnessSet());
+    requireMinFee(
+        tx,
+        blockTx.size(),
+        blockTx.witnessSet() == null ? List.of() : blockTx.witnessSet().redeemers());
     // TX-8: the UTXO-rule size/budget limits hold regardless of the phase-2 outcome.
     //
     // As on the admission path, the AdmissionRules members are spelled out here rather than
@@ -1567,8 +1612,14 @@ public final class LedgerValidator implements AdmissionRules {
       // WS47: POOL Sum 6 VRFKeyHashAlreadyRegistered — count-and-log on the follow path, like every
       // other newly-added rule pending soak evidence (MonitoredRule); a canonical block the network
       // already accepted must never be rejected here. Enforced unconditionally at admission/forge
-      // (applyTransaction, requireParentStateRules) instead.
-      blockMonitored(MonitoredRule.POOL_VRF_DUPLICATE, () -> requirePoolVrfKeyNotDuplicated(tx));
+      // (applyTransaction, requireParentStateRules) instead. Under W42 the occurrence count is a
+      // separate monitored rule (W42-7-R1, D2); the pre-W42 exemption stays on POOL_VRF_DUPLICATE.
+      if (withdrawalPrototype.atLeast(LeiosPrototype.W42)) {
+        blockMonitored(
+            MonitoredRule.LEIOS_POOL_VRF_OCCURRENCE, () -> requireW42PoolVrfOccurrence(tx));
+      } else {
+        blockMonitored(MonitoredRule.POOL_VRF_DUPLICATE, () -> requirePoolVrfKeyNotDuplicated(tx));
+      }
     }
     // requireExUnits (ExUnitsTooBigUTxO) used to sit here; L-EXU hoisted it above requireMinFee.
     //
@@ -2357,7 +2408,7 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void requireFeeAndSize(Transaction tx, long size) {
     requireMaxTxSize(size);
-    requireMinFee(tx, size, null);
+    requireMinFee(tx, size, List.of());
   }
 
   /**
@@ -2367,8 +2418,16 @@ public final class LedgerValidator implements AdmissionRules {
    * transaction of the same size — which the network does not accept.
    */
   public void requireFeeAndSize(Transaction tx, WitnessSet witnessSet, long size) {
+    requireFeeAndSize(tx, witnessSet == null ? List.of() : witnessSet.redeemers(), size);
+  }
+
+  /**
+   * As above, pricing {@code redeemers}. At W42 a hierarchy passes the top's redeemers plus every
+   * sub-transaction's ({@code getTotalExUnits}). A null list prices no script term.
+   */
+  public void requireFeeAndSize(Transaction tx, List<WitnessSet.Redeemer> redeemers, long size) {
     requireMaxTxSize(size);
-    requireMinFee(tx, size, witnessSet);
+    requireMinFee(tx, size, redeemers == null ? List.of() : redeemers);
   }
 
   /**
@@ -2386,7 +2445,7 @@ public final class LedgerValidator implements AdmissionRules {
     requireValidityInterval(tx, OptionalLong.of(slot));
   }
 
-  private void requireMinFee(Transaction tx, long size, WitnessSet witnessSet) {
+  private void requireMinFee(Transaction tx, long size, List<WitnessSet.Redeemer> redeemers) {
     if (pparams == null) {
       return;
     }
@@ -2413,8 +2472,8 @@ public final class LedgerValidator implements AdmissionRules {
     // supplied (a caller with no redeemers to price).
     BigInteger exUnitsMem = BigInteger.ZERO;
     BigInteger exUnitsSteps = BigInteger.ZERO;
-    if (witnessSet != null) {
-      for (WitnessSet.Redeemer redeemer : witnessSet.redeemers()) {
+    if (redeemers != null) {
+      for (WitnessSet.Redeemer redeemer : redeemers) {
         exUnitsMem = exUnitsMem.add(BigInteger.valueOf(redeemer.exUnitsMem()));
         exUnitsSteps = exUnitsSteps.add(BigInteger.valueOf(redeemer.exUnitsSteps()));
       }
@@ -3035,14 +3094,23 @@ public final class LedgerValidator implements AdmissionRules {
    * 1}. A limit of zero still means none here.
    */
   public void requireExUnits(Transaction tx, WitnessSet witnessSet) {
-    if (witnessSet.redeemers().isEmpty()) {
+    requireExUnits(tx, witnessSet == null ? List.of() : witnessSet.redeemers());
+  }
+
+  /**
+   * {@link #requireExUnits(Transaction, WitnessSet)} over an explicit redeemer list. At W42 a
+   * hierarchy passes the top's redeemers plus every sub-transaction's. An empty list is the
+   * non-Plutus case and is not a failure.
+   */
+  public void requireExUnits(Transaction tx, List<WitnessSet.Redeemer> redeemers) {
+    if (redeemers == null || redeemers.isEmpty()) {
       return;
     }
     long mem = 0;
     long steps = 0;
     boolean memBeyondWord = false;
     boolean stepsBeyondWord = false;
-    for (WitnessSet.Redeemer rd : witnessSet.redeemers()) {
+    for (WitnessSet.Redeemer rd : redeemers) {
       if (rd.exUnitsMem() < 0 || rd.exUnitsSteps() < 0) {
         throw new ValidationException(
             "tx execution units must be non-negative ("
@@ -3773,7 +3841,7 @@ public final class LedgerValidator implements AdmissionRules {
     requireCertificateDeposits(tx);
     requireStakeRegistrations(tx); // DELEG membership at the tip; armed validators only
     requireDRepRegistrations(tx); // GOVCERT membership at the tip; armed validators only
-    requirePoolVrfKeyNotDuplicated(tx); // WS47: POOL Sum 6 VRFKeyHashAlreadyRegistered
+    requirePoolVrfKey(tx); // WS47 / W42-7-R1: POOL Sum 6 VRFKeyHashAlreadyRegistered
     requirePoolRewardAccountNetwork(tx); // POOL Sum 4 WrongNetworkPOOL
     requirePoolMetadataHash(tx); // POOL Sum 5 PoolMedataHashTooBig
     requireLeiosKeyRegistrations(tx, true); // D-POP: CERT tag-19 rule (both halves)
@@ -4480,7 +4548,7 @@ public final class LedgerValidator implements AdmissionRules {
       Transaction tx,
       byte[] rawBody,
       LeiosKeyRegistrationRule.PossessionProofVerifier verifier) {
-    if (!generation.atLeast(LeiosPrototype.W41)
+    if (!generation.atLeast(LeiosPrototype.W42)
         || rawBody == null
         || tx.certificates().certs().stream().noneMatch(Cert.PoolRegister.class::isInstance)) {
       return;
@@ -4547,7 +4615,19 @@ public final class LedgerValidator implements AdmissionRules {
    * <p>Fail-open like every other gate in this class: inert below the threshold, with no
    * certificates, and when {@link #setPoolVrfKeyHashSource} is not wired (a bare unit-test
    * validator, or one built without a live ledger state) — never a false reject.
+   *
+   * <p>Under W42 {@link #requirePoolVrfKey} dispatches to {@link #requireW42PoolVrfOccurrence}.
+   * That rule counts occurrences and refuses a pool re-registering a key another pool also holds
+   * ({@code 9df9f98c} {@code Dijkstra/Rules/Pool.hs:265-274}). This method stays the pre-W42 rule.
    */
+  private void requirePoolVrfKey(Transaction tx) {
+    if (withdrawalPrototype.atLeast(LeiosPrototype.W42)) {
+      requireW42PoolVrfOccurrence(tx);
+    } else {
+      requirePoolVrfKeyNotDuplicated(tx);
+    }
+  }
+
   private void requirePoolVrfKeyNotDuplicated(Transaction tx) {
     if (poolVrfKeyHashSource == null
         || protocolMajor < VRF_DUPLICATE_DISALLOWED_MAJOR
@@ -4595,6 +4675,102 @@ public final class LedgerValidator implements AdmissionRules {
         futureVrf.put(poolIdHex, vrfHex);
       }
     }
+  }
+
+  /**
+   * W42-7-R1 ({@code 9df9f98c} {@code Dijkstra/Rules/Pool.hs:265-274}). A re-registration whose VRF
+   * is this pool's active or future key must occur exactly once. Every other VRF must be absent.
+   * One reference is the active key of a registered pool, plus one more when that pool's future key
+   * differs ({@code Pool.hs:176-186}). The pass-local maps are the authority for the pools they
+   * contain; {@link PoolVrfKeyHashSource#occurrencesExcluding} counts everyone else. A source that
+   * only answers {@link PoolVrfKeyHashSource#owner} contributes one outside holder when that holder
+   * is not already in the pass-local set.
+   */
+  private void requireW42PoolVrfOccurrence(Transaction tx) {
+    if (poolVrfKeyHashSource == null
+        || protocolMajor < VRF_DUPLICATE_DISALLOWED_MAJOR
+        || tx.certificates().certs().isEmpty()) {
+      return;
+    }
+    Map<String, String> activeVrf =
+        certState == null ? new HashMap<>() : new HashMap<>(certState.poolVrfKeyHashes());
+    Map<String, String> futureVrf =
+        certState == null ? new HashMap<>() : new HashMap<>(certState.poolFutureVrfKeyHashes());
+    for (Cert c : tx.certificates().certs()) {
+      if (!(c instanceof Cert.PoolRegister reg)) {
+        continue;
+      }
+      String poolIdHex = HEX.formatHex(reg.poolId());
+      String vrfHex = HEX.formatHex(reg.vrfKeyHash());
+      String myActiveVrf = activeVrf.get(poolIdHex);
+      int occurrences = w42VrfOccurrences(vrfHex, poolIdHex, activeVrf, futureVrf);
+      boolean own = vrfHex.equals(myActiveVrf) || vrfHex.equals(futureVrf.get(poolIdHex));
+      int expected = own ? 1 : 0;
+      if (occurrences != expected) {
+        throw new ValidationException(
+            "pool "
+                + poolIdHex
+                + " VRF key hash "
+                + vrfHex
+                + " occurs "
+                + occurrences
+                + " times, expected "
+                + expected
+                + " (VRFKeyHashAlreadyRegistered) in tx "
+                + id(tx),
+            new ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered(reg.poolId(), reg.vrfKeyHash()));
+      }
+      // Same post-guard update as requirePoolVrfKeyNotDuplicated: a new pool claims its active
+      // key, and a re-registration replaces its future key, releasing the previous future reference
+      // for the next certificate in this fold.
+      if (myActiveVrf == null) {
+        activeVrf.put(poolIdHex, vrfHex);
+      } else {
+        futureVrf.put(poolIdHex, vrfHex);
+      }
+    }
+  }
+
+  private int w42VrfOccurrences(
+      String vrfHex,
+      String poolIdHex,
+      Map<String, String> activeVrf,
+      Map<String, String> futureVrf) {
+    Set<String> local = new HashSet<>();
+    local.addAll(activeVrf.keySet());
+    local.addAll(futureVrf.keySet());
+    int outside = poolVrfKeyHashSource.occurrencesExcluding(vrfHex, local);
+    if (outside < 0) {
+      outside = 0;
+      Optional<String> owner = poolVrfKeyHashSource.owner(vrfHex, poolIdHex);
+      if (owner.isPresent() && !local.contains(owner.get())) {
+        outside = 1;
+      }
+    }
+    return outside + w42LocalOccurrences(vrfHex, activeVrf, futureVrf);
+  }
+
+  /**
+   * Active references, plus a future reference only when it differs from that pool's active key.
+   */
+  private static int w42LocalOccurrences(
+      String vrfHex, Map<String, String> activeVrf, Map<String, String> futureVrf) {
+    int n = 0;
+    for (Map.Entry<String, String> e : activeVrf.entrySet()) {
+      if (vrfHex.equals(e.getValue())) {
+        n++;
+      }
+    }
+    for (Map.Entry<String, String> e : futureVrf.entrySet()) {
+      String active = activeVrf.get(e.getKey());
+      if (active == null || active.equals(e.getValue())) {
+        continue;
+      }
+      if (vrfHex.equals(e.getValue())) {
+        n++;
+      }
+    }
+    return n;
   }
 
   /**

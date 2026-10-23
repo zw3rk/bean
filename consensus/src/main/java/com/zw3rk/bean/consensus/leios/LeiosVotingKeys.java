@@ -47,7 +47,10 @@ import java.util.Optional;
  * NEWEPOCH also expires keys older than {@code maxKeyAgeEpochs}. That bound is <b>derived, not
  * governed</b> — see {@link #maxKeyAgeEpochs}. On musashi it is 374 epochs (~93 days), so it is not
  * a Water 2 operational concern; it is modelled here because a state that only half-tracks a
- * lifecycle is worse than one that tracks it, and it costs one comparison.
+ * lifecycle is worse than one that tracks it, and it costs one comparison. W42's {@code
+ * registerBlsKey} keeps {@code registeredEpoch} when a pool re-registers the same key, so {@link
+ * #activeFor} expires that key on the original schedule. A rotated key arrives as a new state whose
+ * epoch is the POOLREAP adoption epoch.
  *
  * <p><b>[inferred]</b> The exact inclusivity of both bounds ({@code >= registered + 2}, {@code age
  * < maxKeyAgeEpochs}) is read from the #6047/#6048 prose rather than from merged rule code, and

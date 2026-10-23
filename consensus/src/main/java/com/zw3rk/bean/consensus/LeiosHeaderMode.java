@@ -89,7 +89,7 @@ public enum LeiosHeaderMode {
    */
   public boolean dijkstraForgeIsTwelveFields(
       LeiosPrototype generation, java.util.function.BooleanSupplier autoVerdict) {
-    if (generation.atLeast(LeiosPrototype.W41)) {
+    if (generation.atLeast(LeiosPrototype.W42)) {
       if (this == V1) {
         throw new IllegalStateException(v1ContradictsW41());
       }
@@ -111,7 +111,7 @@ public enum LeiosHeaderMode {
    * @throws IllegalArgumentException for {@link #V1} under w41
    */
   public void requireConsistentWith(LeiosPrototype generation) {
-    if (this == V1 && generation.atLeast(LeiosPrototype.W41)) {
+    if (this == V1 && generation.atLeast(LeiosPrototype.W42)) {
       throw new IllegalArgumentException(v1ContradictsW41());
     }
   }

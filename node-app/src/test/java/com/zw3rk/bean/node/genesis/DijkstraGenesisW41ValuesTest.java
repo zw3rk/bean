@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.genesis;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -61,7 +62,7 @@ final class DijkstraGenesisW41ValuesTest {
   @Test
   void readsTheProtoDevnetValues() throws IOException {
     DijkstraGenesis g = DijkstraGenesis.parse(w41());
-    assertEquals(LeiosPrototype.W41, g.prototype());
+    assertEquals(LeiosPrototype.W42, g.prototype());
     DijkstraGenesis.W41GenesisParams p = g.w41().orElseThrow();
     assertEquals(0, p.perasMinCandidateBlockAge());
     assertEquals(Ratio.ONE, p.perasHealingFactor());
@@ -145,11 +146,11 @@ final class DijkstraGenesisW41ValuesTest {
     assertEquals(Ratio.ONE, p.perasQuorumThresholdSafetyMargin());
   }
 
-  /** The operator banner names the generation. */
+  /** The operator banner names a 24-key document rc-2026w42. */
   @Test
-  void theBannerNamesRc2026w41() throws IOException {
-    assertTrue(
-        DijkstraGenesis.parse(w41()).describe(1000, 90_112).startsWith("rc-2026w41"),
-        DijkstraGenesis.parse(w41()).describe(1000, 90_112));
+  void theBannerNamesRc2026w42() throws IOException {
+    String banner = DijkstraGenesis.parse(w41()).describe(1000, 90_112);
+    assertTrue(banner.startsWith("rc-2026w42"), banner);
+    assertFalse(banner.startsWith("rc-2026w41"), banner);
   }
 }

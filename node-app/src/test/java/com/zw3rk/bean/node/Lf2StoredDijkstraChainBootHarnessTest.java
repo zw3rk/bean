@@ -162,6 +162,7 @@ final class Lf2StoredDijkstraChainBootHarnessTest {
             "/genesis/leios-164-shelley-genesis.json")) {
       Files.write(genesis, in.readAllBytes());
     }
+    W36LeiosSibling.writeBeside(genesis);
     return genesis;
   }
 

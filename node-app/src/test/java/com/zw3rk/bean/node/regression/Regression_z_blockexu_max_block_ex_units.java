@@ -294,11 +294,10 @@ final class Regression_z_blockexu_max_block_ex_units {
   }
 
   @Test
-  void dijkstraBlockCountsOnlyTopLevelRedeemersTowardMaxBlockExUnitsUnderW41() throws Exception {
+  void dijkstraBlockCountsSubTransactionRedeemersTowardMaxBlockExUnitsAtW42() throws Exception {
     Map<Transaction.Input, UtxoEntry> view = baseView();
-    // IF-BLOCKEXU-1: Top tx declares 7M mem / 7B steps; sub-tx declares 7M mem / 7B steps.
-    // Upstream totExUnits (Alonzo/TxWits.hs:450-452, Bbody.hs:166) sums only top-level
-    // tx ^. witsTxL . rdmrsTxWitsL (7M / 7B <= 12M / 12B maxBlockExUnits).
+    // Top declares 7M mem / 7M steps; the sub-transaction declares 7M mem / 7B steps.
+    // At W42 getTotalExUnits sums both: 14M mem exceeds the 12M block cap.
     byte[] subBody =
         DijkstraSubTxWire.subTransactionBody(
             INPUT_1.txId(), INPUT_1.index(), keyAddress(), 5_000_000L);
@@ -340,28 +339,25 @@ final class Regression_z_blockexu_max_block_ex_units {
     var setLeios =
         BlockValidator.class.getDeclaredMethod("setLeiosPrototype", LeiosPrototype.class);
     setLeios.setAccessible(true);
-    setLeios.invoke(validator, LeiosPrototype.W41);
+    setLeios.invoke(validator, LeiosPrototype.W42);
     validator.setEnactedProtocolMajor(() -> 12);
 
     validator.divergences(10L, singleHierarchyBlock);
     assertEquals(
-        0L,
+        1L,
         validator.monitoredDivergenceCount(MonitoredRule.BLOCK_EX_UNITS),
-        "Sub-transaction redeemers must not be summed into maxBlockExUnits");
+        "top 7M plus the sub-transaction's 7M is 14M, over the 12M block cap");
 
-    // In phase2DivergencesOver, the same top-level-only sum (7M / 7B) leaves room for a second
-    // transaction declaring 1M / 1B (total 8M / 8B <= 12M / 12B); if sub-tx redeemers were summed
-    // (15M / 15B > 12M / 12B), blockExUnitsExceeded would skip evaluating the second transaction.
+    // The same sum is over the block cap, so the second transaction is not phase-2 evaluated.
     ConwayBlockBody.BlockTransaction secondTx =
         plutusSpendTx(new byte[] {0x42}, input3, COLLATERAL_2, 1_000_000L, 1_000_000_000L, false);
     ConwayBlockBody hierarchyThenPlutusBlock =
         new ConwayBlockBody(List.of(singleHierarchyBlock.transactions().getFirst(), secondTx));
     List<String> phase2OnSecondTx = validator.phase2Divergences(hierarchyThenPlutusBlock);
-    assertTrue(
+    assertFalse(
         phase2OnSecondTx.stream()
             .anyMatch(d -> d.contains("bean phase-2 VALID but is_valid=false")),
-        "Expected second tx to be phase-2 evaluated because sub-tx redeemers are not summed into"
-            + " maxBlockExUnits, got: "
+        "the block is already over maxBlockExUnits, so the second transaction is not evaluated: "
             + phase2OnSecondTx);
 
     // Two top-level hierarchy transactions each declaring 7M mem / 7B steps at the top level
@@ -389,6 +385,70 @@ final class Regression_z_blockexu_max_block_ex_units {
         twoTxDivergences.stream().anyMatch(d -> d.contains("TooManyExUnits")),
         "Expected TooManyExUnits when two top-level hierarchy txs exceed maxBlockExUnits, got: "
             + twoTxDivergences);
+  }
+
+  /**
+   * The same hierarchy under W36 stays top-only: 7M mem is inside the 12M block cap, and the
+   * following Plutus transaction is still phase-2 evaluated.
+   */
+  @Test
+  void dijkstraBlockUnderW36CountsOnlyTheTopTowardMaxBlockExUnits() throws Exception {
+    Map<Transaction.Input, UtxoEntry> view = baseView();
+    byte[] subBody =
+        DijkstraSubTxWire.subTransactionBody(
+            INPUT_1.txId(), INPUT_1.index(), keyAddress(), 5_000_000L);
+    byte[] subTx =
+        DijkstraSubTxWire.tx3(
+            subBody, witnessSetWithRedeemer(Blake2b.hash256(subBody), 7_000_000L, 7_000_000_000L));
+    Map<Integer, byte[]> topFields = new TreeMap<>();
+    topFields.put(0, DijkstraSubTxWire.inputSet(INPUT_2.txId(), INPUT_2.index()));
+    topFields.put(1, DijkstraSubTxWire.outputs(DijkstraSubTxWire.txOut(keyAddress(), 4_800_000L)));
+    topFields.put(2, new CborWriter().writeUInt(200_000L).toByteArray());
+    topFields.put(13, DijkstraSubTxWire.inputSet(COLLATERAL_2.txId(), COLLATERAL_2.index()));
+    topFields.put(23, DijkstraSubTxWire.subTransactionSet(List.of(subTx)));
+    byte[] topBody = DijkstraSubTxWire.body(topFields);
+    byte[] hierarchyTx =
+        DijkstraSubTxWire.tx3(
+            topBody, witnessSetWithRedeemer(Blake2b.hash256(topBody), 7_000_000L, 7_000_000L));
+    ConwayBlockBody singleHierarchyBlock =
+        ConwayBlockBody.decodeNonSegregated(
+            new CborWriter()
+                .writeArrayHeader(4)
+                .writeNull()
+                .writeArrayHeader(1)
+                .writeEncoded(hierarchyTx)
+                .writeNull()
+                .writeNull()
+                .toByteArray(),
+            12,
+            DijkstraTxLevels.INSTANCE);
+
+    System.setProperty(MonitoredRule.BLOCK_EX_UNITS.property(), "true");
+    Transaction.Input input3 = new Transaction.Input(filled(32, 0x0E), 0);
+    view.put(
+        input3,
+        new UtxoEntry(
+            5_000_000L, Credential.scriptHash(VALIDATOR_V3.scriptHash()), MultiAsset.EMPTY));
+    BlockValidator validator = new BlockValidator(view, PPARAMS, -1, true);
+    validator.setSlotTime(new SlotTime(0L, 0L, 1000L, 100_000L));
+    var setLeios =
+        BlockValidator.class.getDeclaredMethod("setLeiosPrototype", LeiosPrototype.class);
+    setLeios.setAccessible(true);
+    setLeios.invoke(validator, LeiosPrototype.W36);
+    validator.setEnactedProtocolMajor(() -> 12);
+
+    validator.divergences(10L, singleHierarchyBlock);
+    assertEquals(0L, validator.monitoredDivergenceCount(MonitoredRule.BLOCK_EX_UNITS));
+
+    ConwayBlockBody.BlockTransaction secondTx =
+        plutusSpendTx(new byte[] {0x42}, input3, COLLATERAL_2, 1_000_000L, 1_000_000_000L, false);
+    List<String> phase2OnSecondTx =
+        validator.phase2Divergences(
+            new ConwayBlockBody(List.of(singleHierarchyBlock.transactions().getFirst(), secondTx)));
+    assertTrue(
+        phase2OnSecondTx.stream()
+            .anyMatch(d -> d.contains("bean phase-2 VALID but is_valid=false")),
+        () -> phase2OnSecondTx.toString());
   }
 
   @Test

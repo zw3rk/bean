@@ -69,7 +69,7 @@ final class Regression_lf4_w41_bbody_rules {
   @Test
   void w41RefusesAHeaderMajorOneBelowTheLedgerMajor() throws Exception {
     BlockView view = genuine();
-    BlockValidator validator = enforcing(LeiosPrototype.W41, view.header().protocolMajor() + 1);
+    BlockValidator validator = enforcing(LeiosPrototype.W42, view.header().protocolMajor() + 1);
 
     ProtocolException refused =
         assertThrows(
@@ -126,7 +126,7 @@ final class Regression_lf4_w41_bbody_rules {
   @Test
   void w41AcceptsAHeaderMajorEqualToTheLedgerMajor() throws Exception {
     BlockView view = genuine();
-    BlockValidator validator = enforcing(LeiosPrototype.W41, view.header().protocolMajor());
+    BlockValidator validator = enforcing(LeiosPrototype.W42, view.header().protocolMajor());
 
     assertDoesNotThrow(() -> validator.judgeBlockBodySize(view, pointOf(view)));
   }
@@ -135,7 +135,7 @@ final class Regression_lf4_w41_bbody_rules {
   @Test
   void w41RefusesABlockCarryingAPerasCertificate() throws Exception {
     BlockView view = withPerasCertificate(genuine());
-    BlockValidator validator = enforcing(LeiosPrototype.W41, view.header().protocolMajor());
+    BlockValidator validator = enforcing(LeiosPrototype.W42, view.header().protocolMajor());
 
     ProtocolException refused =
         assertThrows(
@@ -160,7 +160,7 @@ final class Regression_lf4_w41_bbody_rules {
   void aMonitoringValidatorDoesNotReject() throws Exception {
     BlockView view = withPerasCertificate(genuine());
     BlockValidator validator = new BlockValidator(null, null, -1, false);
-    validator.setLeiosPrototype(LeiosPrototype.W41);
+    validator.setLeiosPrototype(LeiosPrototype.W42);
     long major = view.header().protocolMajor() + 1;
     validator.setEnactedProtocolMajor(() -> (int) major);
 

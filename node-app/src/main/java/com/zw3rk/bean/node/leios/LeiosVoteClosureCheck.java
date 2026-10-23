@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.leios;
 
+import com.zw3rk.bean.storage.LedgerHandle;
 import java.util.List;
 
 /**
@@ -93,7 +94,26 @@ public interface LeiosVoteClosureCheck {
   Mode mode();
 
   /**
-   * Phase-1-validate {@code closure} for the EB {@code rbHash} announced at {@code announceSlot}.
+   * Phase-1-validate {@code closure} for the EB {@code ebHash} announced at {@code announceSlot}.
+   * Uses whatever base the implementation already holds.
    */
   Outcome check(long announceSlot, byte[] ebHash, List<byte[]> closure);
+
+  /**
+   * The selected-fork ledger while the tip is the announcing RB, or null when this check has no
+   * ledger to pin. The producer keeps the first non-null result and passes it back to {@link
+   * #check(long, byte[], List, LedgerHandle)}.
+   */
+  default LedgerHandle announcerLedger() {
+    return null;
+  }
+
+  /**
+   * Phase-1-validate {@code closure} against {@code announcerLedger} when that handle is non-null.
+   * A null handle delegates to {@link #check(long, byte[], List)}.
+   */
+  default Outcome check(
+      long announceSlot, byte[] ebHash, List<byte[]> closure, LedgerHandle announcerLedger) {
+    return check(announceSlot, ebHash, closure);
+  }
 }

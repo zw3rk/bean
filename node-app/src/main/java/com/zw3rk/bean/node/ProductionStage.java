@@ -21,16 +21,21 @@ import static com.zw3rk.bean.node.BootServices.startTipEventSinks;
 import static com.zw3rk.bean.node.FullNodeMain.followEpochSchedule;
 import static com.zw3rk.bean.node.LeiosBootWiring.buildLeiosProducerService;
 import static com.zw3rk.bean.node.LeiosBootWiring.leiosMaxKeyAgeEpochs;
+import static com.zw3rk.bean.node.LeiosBootWiring.maxEbTxBytesAt;
 import static com.zw3rk.bean.node.LeiosBootWiring.startDemoLeiosWire;
 import static com.zw3rk.bean.node.LeiosBootWiring.startLeiosCommitteeRefresher;
 import static com.zw3rk.bean.node.LeiosBootWiring.wireEbTxObservers;
+import static com.zw3rk.bean.node.LeiosBootWiring.wireOf;
 import static com.zw3rk.bean.node.LeiosBootWiring.wireVoteClosureCheck;
 
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosServable;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
@@ -39,6 +44,7 @@ import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
+import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.EbTxStore;
@@ -49,10 +55,10 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Boot stage 10 of {@link FullNodeMain#run}: the producer side — the live epoch nonce and tip
- * event bus, the restart and provenance records, the Leios producer service with its reference
- * script cap, vote ledger, vote-closure check and committee refresher, the demo Leios store and
- * wire, and (in producer mode) the block producer.
+ * Boot stage 10 of {@link FullNodeMain#run}: the producer side — the live epoch nonce and tip event
+ * bus, the restart and provenance records, the Leios producer service with its reference script
+ * cap, vote ledger, vote-closure check and committee refresher, the demo Leios store and wire, and
+ * (in producer mode) the block producer.
  *
  * <p>ARCH-GOD: moved verbatim out of {@code FullNodeMain.run}. The logger keeps {@code
  * FullNodeMain}'s name so the log lines are unchanged.
@@ -72,8 +78,8 @@ final class ProductionStage {
       TipEvents tipEvents) {}
 
   /**
-   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
-   * the threads they start and the lines they log are unchanged.
+   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
+   * threads they start and the lines they log are unchanged.
    */
   static Production start(
       BootConfigStage.BootConfig bootConfig,
@@ -137,6 +143,17 @@ final class ProductionStage {
     final Optional<ShelleyGenesis> shelleyGenesis = bootConfig.shelleyGenesis();
     final SinglePeerForkReorg singlePeerForkReorg = followSinks.singlePeerForkReorg();
     final SnapshotNodeQueryState snapshotQueryState = localServices.snapshotQueryState();
+    // W42-8-R1: tags 40/41 read this schedule. Unbound, the dispatcher refuses them.
+    if (leiosParamsForEpoch != null) {
+      long maxKeyAge = leiosMaxKeyAgeEpochs(shelleyGenesis);
+      if (snapshotQueryState != null) {
+        snapshotQueryState.bindLeiosCommittee(leiosParamsForEpoch, maxKeyAge);
+      }
+      ChainNodeQueryState chainQueryState = localServices.chainQueryState();
+      if (chainQueryState != null) {
+        chainQueryState.bindLeiosCommittee(leiosParamsForEpoch, maxKeyAge);
+      }
+    }
     final byte[] snapshotStateBytes = bootStorage.snapshotStateBytes();
     final NetworkTarget target = bootConfig.target();
     // G7: optional block production (--producer), on a virtual thread alongside the follow.
@@ -155,8 +172,7 @@ final class ProductionStage {
     // pure-relay path (it publishes with no awaiter).
     TipEvents tipEvents = new TipEvents();
     startTipEventSinks(cfg, producerMode, poolKeysDirs, network, tipEvents, running);
-    LatencyStats latency =
-        new LatencyStats(); // realtime-path telemetry (forge/adopt/serve + lag)
+    LatencyStats latency = new LatencyStats(); // realtime-path telemetry (forge/adopt/serve + lag)
     // #61: self-annotate this (re)start + build version into forge-restarts-<network>.csv (the
     // sibling of forge-metrics-<network>.csv) so the forge PDF marks restart/version events
     // automatically — previously appended by hand in the deploy swap script. Gated on producer
@@ -173,6 +189,12 @@ final class ProductionStage {
     // is built from the live per-pool stake distribution; gated on the ledger-state tracker being
     // available (the σ source — present on the from-genesis devnet path). Defensive: any build
     // failure disables Leios production, never the node.
+    final EpochSchedule leiosEpochs =
+        followEpochSchedule(
+            snapshotStateBytes == null && shelleyGenesis.isPresent(), shelleyGenesis, network);
+    final WireGeneration demoWire = wireOf(LeiosPrototype.active());
+    final java.util.function.LongUnaryOperator maxEbTxBytes =
+        maxEbTxBytesAt(demoWire, leiosParamsForEpoch, leiosEpochs);
     final LeiosProducerService leiosProducer =
         (cfg.leiosProduce() && producerMode)
             ? buildLeiosProducerService(
@@ -183,10 +205,7 @@ final class ProductionStage {
                 // The SAME seam the follow path resolves its schedule through (and the same shape
                 // ProducerWiring's forgeEpochs uses), so the Leios committee's epoch boundaries
                 // cannot drift from the chain the node follows and forges.
-                followEpochSchedule(
-                    snapshotStateBytes == null && shelleyGenesis.isPresent(),
-                    shelleyGenesis,
-                    network),
+                leiosEpochs,
                 leiosMaxKeyAgeEpochs(shelleyGenesis),
                 leiosParamsForEpoch)
             : null;
@@ -229,8 +248,7 @@ final class ProductionStage {
             : null;
     if (voteLedger != null) {
       leiosProducer.setVoteAccounting(voteLedger);
-      LOG.log(
-          System.Logger.Level.INFO, "🗳 vote-ledger: per-announced-EB vote accounting ENABLED");
+      LOG.log(System.Logger.Level.INFO, "🗳 vote-ledger: per-announced-EB vote accounting ENABLED");
     }
     wireVoteClosureCheck(leiosProducer, concreteEbGate);
     // #116 committee freeze fix: refresh the Leios committee from the LIVE tracker as the follow
@@ -307,7 +325,9 @@ final class ProductionStage {
         target,
         relay,
         listenPort,
-        running);
+        running,
+        demoWire,
+        maxEbTxBytes);
 
     if (producerMode) {
       // FORGE-6: the single --target path wires () -> Long.MIN_VALUE tip signals, so every
@@ -319,130 +339,146 @@ final class ProductionStage {
           .ifPresent(System.err::println);
       ProducerWiring.startBlockProducer(
           new ProducerWiring.ProducerSpec(
-          poolKeysDirs,
-          producerProtocolMajor,
-          network,
-          target,
-          chainDb,
-          ledgerStateTracker,
-          // The G3 tip-divergence gate consults the HeaderMonitor; under multi-peer the per-peer
-          // validators already enforce-validate every adopted header, so pass null (the gate then
-          // skips — see startBlockProducer's mayForge) and feed η via liveEpochNonce instead.
-          peers.isEmpty() ? headerMonitor : null,
-          snapshotStateBytes,
-          shelleyGenesis, // T1.5 (#51): from-genesis consensus seed on a snapshot-less devnet
-          praos, // K-FPARAM / C-KESGEN: the one f/window/KES bounds the validators also use
-          snapshotQueryState != null ? snapshotQueryState::protocolParametersCbor : null,
-          mempool,
-          localAdoptionSink,
-          enforceValidation,
-          // η override source: on the from-genesis path, the real network nonce folded from the
-          // local chain (#119) — overrides both the neutral single-peer self-seed and the neutral
-          // multi-peer LiveEpochNonce seed; otherwise the multi-peer LiveEpochNonce (null ⇒
-          // single-peer + snapshot uses the HeaderMonitor).
-          fromGenesisEpochNonce != null ? fromGenesisEpochNonce.followSource() : liveEpochNonce,
-          // Network-tip source for the caught-up gate: the best tip peers announce (published on
-          // liveEpochNonce). Null bridge (single-peer) ⇒ unknown ⇒ the gate stays open
-          // (fail-open).
-          liveEpochNonce != null ? liveEpochNonce::networkTipSlot : () -> Long.MIN_VALUE,
-          // #68 liveness: wall-clock millis of the last peer announcement; an old stamp ⇒ the
-          // follow is blind, so the gate's wall-clock backstop engages. Long.MIN_VALUE on the
-          // single-peer path ⇒ "fresh" (backstop disabled — a sole producer must keep forging).
-          liveEpochNonce != null
-              ? liveEpochNonce::networkTipObservedAtMillis
-              : () -> Long.MIN_VALUE,
-          // #71: precise slot-boundary wakeup (sleep-then-spin) — off by default; cuts the
-          // Thread.sleep overshoot out of forge `wake`. Tunable pre-boundary window.
-          cfg.forgeSpinToBoundary(),
-          cfg.forgeSpinPreBoundaryMillis(),
-          latency,
-          diffusion,
-          // #114: the per-forge network adoption verdict — onForged registers each block we
-          // forge;
-          // its follow-sink half (composed above) resolves ADOPTED/ORPHANED. Null ⇒ verdict off.
-          forgeAdoption,
-          forgeAdoptionLedger,
-          forgePoisonBench,
-          // #101 fork-choice gate: the highest validated cross-peer candidate height (via the
-          // follower, populated once the multi-peer follow starts). mayForge skips when bean's
-          // tip
-          // is behind it. Null-safe ⇒ the single-peer path fails the gate open. #104: adoption is
-          // continuous on the follower's selection ticker — NOT triggered from the forge thread.
-          () -> {
-            MultiPeerFollower f = followerRef.get();
-            return f != null ? f.bestCandidateBlockNo() : Long.MIN_VALUE;
-          },
-          // P1.1 (#143): the VRF-aware fork-gate snapshot — the best validated candidate's tip
-          // view
-          // + hash, published TOGETHER by the follower (torn-free) so the gate can VRF-tiebreak
-          // an
-          // equal-height fork. Null on the single-peer path (no follower) ⇒ the gate fails open.
-          () -> {
-            MultiPeerFollower f = followerRef.get();
-            return f != null ? f.bestCandidateView() : null;
-          },
-          // feat/partition-forge-veto: the follower's partition signal for the leader-only forge
-          // veto (behind -Dcardano.bean.forge.partitionVeto). HEALTHY when no follower exists yet
-          // or on the single-peer path (no MultiPeerFollower) ⇒ never vetoes there (guardrail 5).
-          () -> {
-            MultiPeerFollower f = followerRef.get();
-            return f != null ? f.partitionState() : MultiPeerFollower.PartitionState.HEALTHY;
-          },
-          // P1.1 (#143): the equal-height self-abandon policy
-          // (NodeConfig#abandonOwnForkAtEqualHeight
-          // — the no-relay multi-peer producer, e.g. leios). Only under it does the gate's
-          // equal-height VRF tiebreak arm; a relayed producer keeps the strict height-only forge.
-          cfg.abandonOwnForkAtEqualHeight(),
-          // #171: the single-peer reorg shared with the --target follow (null on multi-peer). The
-          // producer only READS it (forgeShouldDeferToNetworkBranch) to skip a forge onto a
-          // known-losing private fork — it never reorgs (the follow loop owns all sink mutation).
-          singlePeerForkReorg,
-          // #137 event-driven forge veto: the shared tip bus + rollout mode + tunables K/W.
-          tipEvents,
-          cfg.forgeVetoMode(),
-          cfg.forgeMaxSlotsBehind(),
-          cfg.forgeLateSpinMillis(),
-          // leios-512 fix #1: the independent ahead-fork veto mode + the follower-sourced,
-          // self-forge-excluding delivery-drought signal (stamp + net density). Null / 0.0 when
-          // the
-          // multi-peer follow isn't up yet ⇒ the veto fails open, exactly like the partition
-          // watch.
-          cfg.aheadForkVetoMode(),
-          () -> {
-            MultiPeerFollower f = followerRef.get();
-            return f != null ? f.lastNetworkDeliveryStamp() : null;
-          },
-          () -> {
-            MultiPeerFollower f = followerRef.get();
-            return f != null ? f.activeSlotsPerSecond() : 0.0;
-          },
-          relayHealthReady::get,
-          leiosProducer, // M9 T2: EB forge on each RB + the on-chain cert source (null ⇒ off)
-          // #168 (LX2): --leios-header-mode (auto|v1|v2) + the shared network-format detector.
-          // AUTO (default) ⇒ the forge auto-switches 10→12-field once the detector confirms the
-          // network moved (byte-identical to today until then); v1/v2 force it.
-          cfg.leiosHeaderMode(),
-          leiosHeaderDetector,
-          // #169 (Lat-1): the shared opportunistic-announce buffer each pool's ForgeLoop
-          // publishes
-          // its forged block into, so the serve path rolls the header forward at forge-time.
-          announceBuffer,
-          // #172 (SW-2): the trusted block-push sink each pool's ForgeLoop offers its forged
-          // block
-          // to, so the authenticated relay-push client diffuses it at forge-time (flag-gated).
-          blockPushFeed,
-          running::get,
-          // WS76 F5: the forging slot's epoch rules; null without a block validator (from genesis).
-          bootStorage.blockValidator() == null
-              ? null
-              : bootStorage.blockValidator()::rulesForSlot));
+              poolKeysDirs,
+              producerProtocolMajor,
+              network,
+              target,
+              chainDb,
+              ledgerStateTracker,
+              // The G3 tip-divergence gate consults the HeaderMonitor; under multi-peer the
+              // per-peer
+              // validators already enforce-validate every adopted header, so pass null (the gate
+              // then
+              // skips — see startBlockProducer's mayForge) and feed η via liveEpochNonce instead.
+              peers.isEmpty() ? headerMonitor : null,
+              snapshotStateBytes,
+              shelleyGenesis, // T1.5 (#51): from-genesis consensus seed on a snapshot-less devnet
+              praos, // K-FPARAM / C-KESGEN: the one f/window/KES bounds the validators also use
+              snapshotQueryState != null ? snapshotQueryState::protocolParametersCbor : null,
+              mempool,
+              localAdoptionSink,
+              enforceValidation,
+              // η override source: on the from-genesis path, the real network nonce folded from the
+              // local chain (#119) — overrides both the neutral single-peer self-seed and the
+              // neutral
+              // multi-peer LiveEpochNonce seed; otherwise the multi-peer LiveEpochNonce (null ⇒
+              // single-peer + snapshot uses the HeaderMonitor).
+              fromGenesisEpochNonce != null ? fromGenesisEpochNonce.followSource() : liveEpochNonce,
+              // Network-tip source for the caught-up gate: the best tip peers announce (published
+              // on
+              // liveEpochNonce). Null bridge (single-peer) ⇒ unknown ⇒ the gate stays open
+              // (fail-open).
+              liveEpochNonce != null ? liveEpochNonce::networkTipSlot : () -> Long.MIN_VALUE,
+              // #68 liveness: wall-clock millis of the last peer announcement; an old stamp ⇒ the
+              // follow is blind, so the gate's wall-clock backstop engages. Long.MIN_VALUE on the
+              // single-peer path ⇒ "fresh" (backstop disabled — a sole producer must keep forging).
+              liveEpochNonce != null
+                  ? liveEpochNonce::networkTipObservedAtMillis
+                  : () -> Long.MIN_VALUE,
+              // #71: precise slot-boundary wakeup (sleep-then-spin) — off by default; cuts the
+              // Thread.sleep overshoot out of forge `wake`. Tunable pre-boundary window.
+              cfg.forgeSpinToBoundary(),
+              cfg.forgeSpinPreBoundaryMillis(),
+              latency,
+              diffusion,
+              // #114: the per-forge network adoption verdict — onForged registers each block we
+              // forge;
+              // its follow-sink half (composed above) resolves ADOPTED/ORPHANED. Null ⇒ verdict
+              // off.
+              forgeAdoption,
+              forgeAdoptionLedger,
+              forgePoisonBench,
+              // #101 fork-choice gate: the highest validated cross-peer candidate height (via the
+              // follower, populated once the multi-peer follow starts). mayForge skips when bean's
+              // tip
+              // is behind it. Null-safe ⇒ the single-peer path fails the gate open. #104: adoption
+              // is
+              // continuous on the follower's selection ticker — NOT triggered from the forge
+              // thread.
+              () -> {
+                MultiPeerFollower f = followerRef.get();
+                return f != null ? f.bestCandidateBlockNo() : Long.MIN_VALUE;
+              },
+              // P1.1 (#143): the VRF-aware fork-gate snapshot — the best validated candidate's tip
+              // view
+              // + hash, published TOGETHER by the follower (torn-free) so the gate can VRF-tiebreak
+              // an
+              // equal-height fork. Null on the single-peer path (no follower) ⇒ the gate fails
+              // open.
+              () -> {
+                MultiPeerFollower f = followerRef.get();
+                return f != null ? f.bestCandidateView() : null;
+              },
+              // feat/partition-forge-veto: the follower's partition signal for the leader-only
+              // forge
+              // veto (behind -Dcardano.bean.forge.partitionVeto). HEALTHY when no follower exists
+              // yet
+              // or on the single-peer path (no MultiPeerFollower) ⇒ never vetoes there (guardrail
+              // 5).
+              () -> {
+                MultiPeerFollower f = followerRef.get();
+                return f != null ? f.partitionState() : MultiPeerFollower.PartitionState.HEALTHY;
+              },
+              // P1.1 (#143): the equal-height self-abandon policy
+              // (NodeConfig#abandonOwnForkAtEqualHeight
+              // — the no-relay multi-peer producer, e.g. leios). Only under it does the gate's
+              // equal-height VRF tiebreak arm; a relayed producer keeps the strict height-only
+              // forge.
+              cfg.abandonOwnForkAtEqualHeight(),
+              // #171: the single-peer reorg shared with the --target follow (null on multi-peer).
+              // The
+              // producer only READS it (forgeShouldDeferToNetworkBranch) to skip a forge onto a
+              // known-losing private fork — it never reorgs (the follow loop owns all sink
+              // mutation).
+              singlePeerForkReorg,
+              // #137 event-driven forge veto: the shared tip bus + rollout mode + tunables K/W.
+              tipEvents,
+              cfg.forgeVetoMode(),
+              cfg.forgeMaxSlotsBehind(),
+              cfg.forgeLateSpinMillis(),
+              // leios-512 fix #1: the independent ahead-fork veto mode + the follower-sourced,
+              // self-forge-excluding delivery-drought signal (stamp + net density). Null / 0.0 when
+              // the
+              // multi-peer follow isn't up yet ⇒ the veto fails open, exactly like the partition
+              // watch.
+              cfg.aheadForkVetoMode(),
+              () -> {
+                MultiPeerFollower f = followerRef.get();
+                return f != null ? f.lastNetworkDeliveryStamp() : null;
+              },
+              () -> {
+                MultiPeerFollower f = followerRef.get();
+                return f != null ? f.activeSlotsPerSecond() : 0.0;
+              },
+              relayHealthReady::get,
+              leiosProducer, // M9 T2: EB forge on each RB + the on-chain cert source (null ⇒ off)
+              // #168 (LX2): --leios-header-mode (auto|v1|v2) + the shared network-format detector.
+              // AUTO (default) ⇒ the forge auto-switches 10→12-field once the detector confirms the
+              // network moved (byte-identical to today until then); v1/v2 force it.
+              cfg.leiosHeaderMode(),
+              leiosHeaderDetector,
+              // #169 (Lat-1): the shared opportunistic-announce buffer each pool's ForgeLoop
+              // publishes
+              // its forged block into, so the serve path rolls the header forward at forge-time.
+              announceBuffer,
+              // #172 (SW-2): the trusted block-push sink each pool's ForgeLoop offers its forged
+              // block
+              // to, so the authenticated relay-push client diffuses it at forge-time (flag-gated).
+              blockPushFeed,
+              running::get,
+              // WS76 F5: the forging slot's epoch rules; null without a block validator (from
+              // genesis).
+              bootStorage.blockValidator() == null
+                  ? null
+                  : bootStorage.blockValidator()::rulesForSlot));
     }
     return new Production(demoLeiosStore, leiosProducer, liveEpochNonce, tipEvents);
   }
 
   /**
    * WS93: the producer's evidence source over {@code book}, counting a certificate once its block
-   * is in the immutable store (k deep). Empty for every committee when {@code book} is {@code null}.
+   * is in the immutable store (k deep). Empty for every committee when {@code book} is {@code
+   * null}.
    */
   static LeiosProducerService.SeatEvidenceSource seatEvidenceSource(
       com.zw3rk.bean.node.leios.LeiosSeatEvidenceBook book, ChainDb chainDb) {

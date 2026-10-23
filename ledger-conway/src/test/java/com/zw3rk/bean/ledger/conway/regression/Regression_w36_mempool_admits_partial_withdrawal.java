@@ -85,7 +85,7 @@ final class Regression_w36_mempool_admits_partial_withdrawal {
 
   @Test
   void aW35MempoolStillRefusesThatSameTransaction() {
-    LeiosPrototype.arm(LeiosPrototype.W35);
+    LeiosPrototype.arm(LeiosPrototype.NONE);
     LedgerState ls = stateWith(ACCOUNT, FUNDED);
     Mempool mempool = armedMempool(ls, input(0x01));
 

@@ -40,10 +40,10 @@ import com.zw3rk.bean.ledger.conway.LeiosPrototype;
  *
  * <p><b>Release pin chain</b> (verified in the L-POPDST crypto review, 2026-09-26), so nobody has
  * to re-derive it: ouroboros-leios {@code prototype-2026w36} {@code flake.lock} → cardano-node
- * {@code afa091b4} → its {@code cabal.project} pins cardano-base {@code fbfb3f05}. The W38 and
- * W38a releases resolve to the same cardano-base. The earlier node {@code leios-prototype} pin,
- * cardano-base {@code 9c6078d9}, is pre-#695 ({@code Internal.hs:129-130} {@code minSigPoPDST},
- * the {@code BLS_SIG_} tag) — the W35 generation.
+ * {@code afa091b4} → its {@code cabal.project} pins cardano-base {@code fbfb3f05}. The W38 and W38a
+ * releases resolve to the same cardano-base. The earlier node {@code leios-prototype} pin,
+ * cardano-base {@code 9c6078d9}, is pre-#695 ({@code Internal.hs:129-130} {@code minSigPoPDST}, the
+ * {@code BLS_SIG_} tag) — the W35 generation.
  *
  * <p>The <em>signing</em> tag is byte-identical across the change ({@code signatureDST}, {@code
  * :247-251}), so votes and certificate signatures are unaffected. <b>Only PoPs break</b> — and they
@@ -75,11 +75,11 @@ public final class LeiosPopDst {
       return BlsVote.resolvePopDst(override);
     }
     return switch (prototype) {
-      case W35 -> BlsVote.PopDst.SIGNING_SUITE;
-      // rc-2026w41 keeps the w36 tag: cardano-base c1e1ed8d Internal.hs:267-269 builds it as
-      // "BLS_POP_" <> curveSchemeName <> "_XMD:SHA-256_SSWU_RO_POP_", and :254-258 names the same
-      // two curve spellings fbfb3f05's popDST (:255-259) spells out.
-      case W36, W41 -> BlsVote.PopDst.POP_SUITE;
+      // NONE is the public-network fallback and keeps the tag an unarmed reader used.
+      case NONE -> BlsVote.PopDst.SIGNING_SUITE;
+      // W42 keeps the w36 tag: cardano-base builds "BLS_POP_" <> curveSchemeName <>
+      // "_XMD:SHA-256_SSWU_RO_POP_".
+      case W36, W42 -> BlsVote.PopDst.POP_SUITE;
     };
   }
 }

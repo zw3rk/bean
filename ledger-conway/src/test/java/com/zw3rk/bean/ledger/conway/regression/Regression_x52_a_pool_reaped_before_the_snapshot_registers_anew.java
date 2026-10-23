@@ -123,7 +123,7 @@ final class Regression_x52_a_pool_reaped_before_the_snapshot_registers_anew {
   private static LedgerState seededFromTheSnapshot() {
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
     LedgerState s = new LedgerState();
-    s.setLeiosPrototype(LeiosPrototype.W35);
+    s.setLeiosPrototype(LeiosPrototype.NONE);
     s.seedSnapshots(empty, empty, empty, SEED_EPOCH);
     s.seedPoolVrf(
         new PoolDistribution(

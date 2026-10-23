@@ -854,8 +854,10 @@ public final class TxPartGrammar {
      * types it while the body is decoded ({@link PParamUpdateGrammar}): a map, known keys of the
      * era's list only, no key twice, every value in its type. The era is the walk's decoder
      * version: the Conway key set and integer ratio terms below 12, the Dijkstra key set and {@code
-     * Word64} terms from 12. Keys 19, 20, 21 and 47 hold records framed {@code RecD} below 12,
-     * which {@link #record} reads and edits. {@link #normalize} never refuses.
+     * Word64} terms from 12. Keys 49–56 are read only when {@link
+     * PParamUpdateGrammar#widerUpdateKeys()} is set, and a Conway decoder still refuses them. Keys
+     * 19, 20, 21 and 47 hold records framed {@code RecD} below 12, which {@link #record} reads and
+     * edits. {@link #normalize} never refuses.
      */
     private void typedParameterUpdate() {
       if (any()) {
@@ -864,7 +866,8 @@ public final class TxPartGrammar {
       }
       PParamUpdateGrammar.read(
           r,
-          PParamUpdateGrammar.Rules.forDecoderVersion(version),
+          PParamUpdateGrammar.Rules.forDecoderVersion(
+              version, PParamUpdateGrammar.widerUpdateKeys()),
           new PParamUpdateGrammar.Sink() {
             @Override
             public void record(CborReader reader, long key, Runnable first, Runnable second) {

@@ -59,7 +59,11 @@ final class Regression_follow_epoch_schedule_from_shelley_genesis {
   /** The respun magic-164 devnet's epoch length. The stale table entry said 86400. */
   private static final long RESPUN_EPOCH_LENGTH = 21_600L;
 
-  /** The pre-respin length, which {@code EpochSchedule.forNetwork("leios")} still hard-codes. */
+  /**
+   * The pre-respin length. {@code followEpochSchedule} must return it when the genesis declares it,
+   * which is how this test shows the seam reads the file rather than a constant. The named {@code
+   * "leios"} fallback is the current Musashi length, 21600, not this value.
+   */
   private static final long PRE_RESPIN_EPOCH_LENGTH = 86_400L;
 
   /** The first slot of epoch 1 on the respun net — the slot every header was rejected at. */

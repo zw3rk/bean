@@ -3,6 +3,7 @@
   "maxRefScriptSizePerTx": 204800,
   "refScriptCostMultiplier": 1.2,
   "refScriptCostStride": 25600,
+  "maxPledgeLeverage": null,
   "minPoolMargin": 0,
   "plutusV4CostModel": [0, 0, 0],
   "leiosAnnouncementPeriodLength": 1000,

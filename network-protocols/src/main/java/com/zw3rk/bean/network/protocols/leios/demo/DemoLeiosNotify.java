@@ -300,7 +300,7 @@ public sealed interface DemoLeiosNotify {
           // [eraIdx, #6.24(header)] item, and the header bytes inside are hashed (the votes' rb
           // hash), so they must not be re-encoded.
           w.writeEncoded(m.rbHeader());
-        } else if (wire == WireGeneration.W41) {
+        } else if (wire.atLeast(WireGeneration.W41)) {
           throw new IllegalArgumentException(
               "LeiosNotify announcement: the pre-w32 [ebHash, ebSize] pair has no W41 encoding");
         } else {
@@ -354,7 +354,7 @@ public sealed interface DemoLeiosNotify {
             case Canceled ignored ->
                 throw new IllegalArgumentException("LeiosNotify MsgCanceled has no W36 encoding");
           };
-      case W41 ->
+      case W41, W42 ->
           switch (m) {
             case Done ignored -> 0;
             case Quit ignored -> 1;
@@ -387,7 +387,7 @@ public sealed interface DemoLeiosNotify {
   static DemoLeiosNotify decode(DemoCbor r, WireGeneration wire) {
     return switch (wire) {
       case W36 -> decodeW36(r);
-      case W41 -> decodeW41(r);
+      case W41, W42 -> decodeW41(r);
     };
   }
 

@@ -24,6 +24,7 @@ import static com.zw3rk.bean.node.GovernanceBoot.enactedProtocolMajor;
 
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SlotClock;
+import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
@@ -39,6 +40,7 @@ import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
@@ -47,6 +49,7 @@ import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
+import java.util.function.LongFunction;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.HashMap;
@@ -144,6 +147,40 @@ final class MultiPeerFollowBoot {
       PoolDistributionSource liveDistribution,
       SnapshotNodeQueryState snapshotQueryStateForOcert,
       com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding) {
+    return validatorFactory(
+        seedNonces,
+        seedEpoch,
+        seedOcert,
+        leadershipGateEpoch,
+        poolDistr,
+        epochs,
+        praos,
+        liveDistribution,
+        snapshotQueryStateForOcert,
+        vrfKeyBinding,
+        null);
+  }
+
+  /**
+   * As above, with the Leios parameters in force per epoch. A null schedule leaves {@code
+   * leiosParamsAt} null. Under the W41 header rules {@link #followMultiPeer} refuses to dial, and
+   * a header that still reaches {@code verify} is refused without a {@code HEADER_CRYPTO} record
+   * ({@code PARAMETERS_UNKNOWN} is this node's missing schedule). Production passes {@code
+   * BootConfig.leiosParamsForEpoch()}, the schedule {@link LeiosBootWiring#leiosScheduleFor} built
+   * from {@code dijkstra-genesis.json}.
+   */
+  static java.util.function.Supplier<PeerHeaderValidator> validatorFactory(
+      PraosNonces seedNonces,
+      long seedEpoch,
+      Map<String, Long> seedOcert,
+      long leadershipGateEpoch,
+      PoolDistribution poolDistr,
+      EpochSchedule epochs,
+      PraosParams praos,
+      PoolDistributionSource liveDistribution,
+      SnapshotNodeQueryState snapshotQueryStateForOcert,
+      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding,
+      LongFunction<LeiosParams> leiosParamsForEpoch) {
     return () -> {
       PeerHeaderValidator v =
           PeerHeaderValidator.forSnapshot(
@@ -158,6 +195,9 @@ final class MultiPeerFollowBoot {
       v.setLiveDistribution(liveDistribution); // G1b: leadership σ past the seed epoch
       if (snapshotQueryStateForOcert != null) { // K-OBSOLETE: upstream's ObsoleteNode check
         v.setEnactedProtocolMajor(enactedProtocolMajor(snapshotQueryStateForOcert));
+      }
+      if (leiosParamsForEpoch != null) {
+        v.setLeiosParams(leiosParamsForEpoch);
       }
       return v;
     };
@@ -418,6 +458,24 @@ final class MultiPeerFollowBoot {
   }
 
   /**
+   * W42-DEV-2. The W41 header rules judge every Dijkstra header. With no Leios schedule that
+   * judgment is {@code PARAMETERS_UNKNOWN}, which is this node's missing configuration, and {@link
+   * PeerHeaderValidator} then refuses every such header. Returning false from {@code verify} ends
+   * the ChainSync consume cycle, so the mux reconnects on our own boot. Refuse here, before any
+   * peer is dialled. {@link PraosHeaderCodec.Rules#UP_TO_W36} does not run those checks, so a null
+   * schedule stays the historical behaviour, including the live W36 producer.
+   */
+  static void requireLeiosScheduleWhenW41HeadersAreJudged(
+      LongFunction<LeiosParams> leiosParamsForEpoch) {
+    if (leiosParamsForEpoch == null && PraosHeaderCodec.rules() == PraosHeaderCodec.Rules.W41) {
+      throw new IllegalStateException(
+          "W41 Leios header rules are armed, but this follow has no Leios parameter schedule."
+              + " That is this node's configuration, not a peer's header. Refusing to dial."
+              + " Pass BootConfig.leiosParamsForEpoch() from dijkstra-genesis.json.");
+    }
+  }
+
+  /**
    * Experimental multi-peer follow ({@code --peers}): run bean's own Praos fork choice across N
    * peers' candidate chains via {@link MultiPeerFollower}, each peer's headers enforce-validated by
    * its own {@link PeerHeaderValidator} seeded from the snapshot. Requires a snapshot (the
@@ -511,7 +569,11 @@ final class MultiPeerFollowBoot {
       com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding,
       // Fast-sync plan W0: the per-phase timers of the catch-up path (off unless
       // -Dcardano.bean.sync.timers=true).
-      com.zw3rk.bean.node.sync.SyncTimers syncTimers) {
+      com.zw3rk.bean.node.sync.SyncTimers syncTimers,
+      // LF4: the genesis-derived Leios schedule. Null under the W41 header rules refuses this
+      // follow before any peer is dialled (W42-DEV-2). UP_TO_W36 does not judge those checks.
+      LongFunction<LeiosParams> leiosParamsForEpoch) {
+    requireLeiosScheduleWhenW41HeadersAreJudged(leiosParamsForEpoch);
     // The per-peer validator seed — from the snapshot (the common case) or, on a snapshot-less net
     // (magic-164/leios), from the producer's own from-genesis nonce fold + live distribution.
     final PraosNonces seedNonces;
@@ -663,7 +725,8 @@ final class MultiPeerFollowBoot {
             praos,
             liveDistribution,
             snapshotQueryStateForOcert,
-            vrfKeyBinding);
+            vrfKeyBinding,
+            leiosParamsForEpoch);
     if (nonceCheckpointer != null) {
       Thread.ofVirtual()
           .name("nonce-checkpoint")

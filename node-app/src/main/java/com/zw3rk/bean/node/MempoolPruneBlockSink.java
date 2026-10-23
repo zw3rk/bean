@@ -25,8 +25,10 @@ import com.zw3rk.bean.consensus.runtime.StandaloneTxEnvelope;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
@@ -442,11 +444,16 @@ public final class MempoolPruneBlockSink implements BlockSink {
    * mempool kept the certified transactions, and a full-validation mempool dropped them through
    * revalidation only, with no re-admit record, so a rollback of the CertRB could not return them.
    *
-   * <p>The body is taken through {@link StandaloneTxEnvelope}, the seam the UTxO, σ and governance
-   * folds open a closure entry with, so the drain and the folds agree on what an entry's body is.
-   * It does not decode the body. An array that is not a transaction record throws.
+   * <p>Under W42 the entry is a 4-element {@code block_transaction}. {@link
+   * DijkstraTx#decodeClosureEntry} opens it, and the id is the hash of the body. Below W42 the body
+   * is taken through {@link StandaloneTxEnvelope}, the seam the pre-W42 folds open. An array that
+   * is not a transaction record throws. {@code is_valid} does not change the id: a collateral-only
+   * entry is still drained.
    */
   private static byte[] closureEntryTxId(byte[] entry) {
+    if (LeiosPrototype.active().atLeast(LeiosPrototype.W42)) {
+      return ConwayTx.txId(DijkstraTx.decodeClosureEntry(entry).rawBody());
+    }
     return ConwayTx.txId(StandaloneTxEnvelope.open(entry).rawBody());
   }
 
