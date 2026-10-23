@@ -137,6 +137,24 @@ public final class Secp256k1 {
   }
 
   /**
+   * Validate a 33-byte compressed secp256k1 public key (upstream {@code secp256k1_ec_pubkey_parse}:
+   * the prefix must be {@code 0x02}/{@code 0x03} and the x-coordinate must decompress to a valid
+   * curve point).
+   *
+   * @param publicKey the 33-byte compressed public key
+   * @throws IllegalArgumentException if the key is not a valid compressed secp256k1 point
+   */
+  public static void validateCompressedPublicKey(byte[] publicKey) {
+    if (publicKey == null
+        || publicKey.length != 33
+        || (publicKey[0] != 0x02 && publicKey[0] != 0x03)) {
+      throw new IllegalArgumentException("Invalid compressed secp256k1 public key");
+    }
+    // Throws IllegalArgumentException when the x-coordinate is not on the curve.
+    DOMAIN.getCurve().decodePoint(publicKey);
+  }
+
+  /**
    * Verify with full validation — throws on malformed inputs.
    *
    * <p><b>Non-Cardano semantics:</b> like {@link #verify}, this accepts high-S and DER and does not

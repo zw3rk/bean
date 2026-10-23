@@ -134,7 +134,8 @@ final class BuiltinCrypto {
     // lode/research/crypto/ecdsa-verify-zero-sig-rca.md.
     // Upstream pins the ECDSA verification key to exactly SECP256K1_ECDSA_PUBKEY_BYTES = 33:
     // rawDeserialiseVerKeyDSIGN checks that width, so any other length — notably the 65-byte
-    // uncompressed 0x04‖x‖y form, which BouncyCastle decodes happily — fails to deserialise and is a
+    // uncompressed 0x04‖x‖y form, which BouncyCastle decodes happily — fails to deserialise and is
+    // a
     // script error. Without this check a valid uncompressed key with a matching low-S signature
     // evaluated to True here and phase-2-failed on every other node.
     if (publicKey.length != 33)
@@ -145,6 +146,15 @@ final class BuiltinCrypto {
     if (signature.length != 64)
       throw new CekMachine.CekException(
           "verifyEcdsaSecp256k1Signature: signature must be 64 bytes");
+    // Upstream (PlutusCore/Crypto/Secp256k1.hs) parses and validates the public key FIRST
+    // (EvaluationFailure on a bad key) and only afterwards inspects the signature: a bad key
+    // must abort even when the signature would otherwise evaluate to False (out-of-range or
+    // high-S).
+    try {
+      com.zw3rk.bean.crypto.Secp256k1.validateCompressedPublicKey(publicKey);
+    } catch (IllegalArgumentException e) {
+      throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: invalid public key");
+    }
     java.math.BigInteger r =
         new java.math.BigInteger(1, java.util.Arrays.copyOfRange(signature, 0, 32));
     java.math.BigInteger s =
