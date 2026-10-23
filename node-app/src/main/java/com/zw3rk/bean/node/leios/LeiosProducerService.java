@@ -585,9 +585,41 @@ public final class LeiosProducerService {
   private final Set<Long> demoClosureCountedSlots = ConcurrentHashMap.newKeySet();
 
   /**
+   * CON2-2 bound on the two announce-slot dedup sets below. 8,192 slots is far above any
+   * announce→certify working set the dedup needs (a vote window is a handful of slots), while
+   * keeping a multi-week producer's footprint flat. Slots increase monotonically, so evicting the
+   * smallest slot first is oldest-first: losing a very old entry can at worst double-count one
+   * gauge tick on a pathological re-announce, never break voting.
+   */
+  static final int MAX_TRACKED_ANNOUNCE_SLOTS = 8_192;
+
+  /**
+   * Record {@code slot} in a dedup set, evicting the oldest (smallest) slots first when the CON2-2
+   * bound is exceeded. Returns whether {@code slot} was newly added (the {@link Set#add} contract),
+   * so call sites keep their exact counting semantics.
+   */
+  private static boolean trackAnnounceSlot(Set<Long> slots, long slot) {
+    boolean added = slots.add(slot);
+    int over = slots.size() - MAX_TRACKED_ANNOUNCE_SLOTS;
+    for (int i = 0; i < over; i++) {
+      Long oldest = null;
+      for (Long s : slots) {
+        if (oldest == null || s < oldest) {
+          oldest = s;
+        }
+      }
+      if (oldest == null) {
+        break;
+      }
+      slots.remove(oldest);
+    }
+    return added;
+  }
+
+  /**
    * Announce slots of EBs bean forged itself and mirrored into the demo store ({@link
-   * #mirrorForgedEbToDemo}) — their {@code putTxs} must not count as "received". Bounded by the
-   * (rare, overflow-only) local EB forge rate.
+   * #mirrorForgedEbToDemo}) — their {@code putTxs} must not count as "received". Bounded by {@link
+   * #MAX_TRACKED_ANNOUNCE_SLOTS} (CON2-2), oldest slots evicted first.
    */
   private final Set<Long> selfForgedAnnounceSlots = ConcurrentHashMap.newKeySet();
 
@@ -2215,7 +2247,8 @@ public final class LeiosProducerService {
    */
   private EbTxSlotObserver countingDemoObserver(EbTxSlotObserver next) {
     return (slot, ebHash, txs) -> {
-      if (!selfForgedAnnounceSlots.contains(slot) && demoClosureCountedSlots.add(slot)) {
+      if (!selfForgedAnnounceSlots.contains(slot)
+          && trackAnnounceSlot(demoClosureCountedSlots, slot)) {
         ebsReceived.incrementAndGet();
       }
       next.onEbTxs(slot, ebHash, txs);
@@ -3912,7 +3945,7 @@ public final class LeiosProducerService {
       return;
     }
     // Record BEFORE putTxs so the counting observer never counts our own mirror as "received".
-    selfForgedAnnounceSlots.add(slot);
+    trackAnnounceSlot(selfForgedAnnounceSlots, slot);
     DemoLeiosFetch.Block demoBlock = toDemoBlock(eb);
     DemoPoint point = new DemoPoint(slot, demoBlock.computeEbHash());
     ds.putEb(point, demoBlock);

@@ -892,7 +892,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **CON2-2. [low] [security] `LeiosProducerService.demoClosureCountedSlots` and `selfForgedAnnounceSlots` grow without bound over process lifetime**
+- [x] **CON2-2. [low] [security] `LeiosProducerService.demoClosureCountedSlots` and `selfForgedAnnounceSlots` grow without bound over process lifetime**
   - Status: Confirmed
   - Shard: `node-leios`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosProducerService.java:585,592,2216-2222`
@@ -904,9 +904,9 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Verifier `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosProducerService.java:585,592,2216-2222`: Confirmed neither `demoClosureCountedSlots` nor `selfForgedAnnounceSlots` is ever pruned or cleared in `LeiosProducerService.java`.
   - Reason: Pruning slot entries older than a sliding horizon (or capping the set size) bounds memory while keeping recent-slot deduplication intact.
   - Work:
-    - [ ] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **CON2-3. [low] [security] `LeiosProducerStore.ebs` retains every forged Endorser Block and its cloned transaction bodies without eviction**
   - Status: Confirmed
