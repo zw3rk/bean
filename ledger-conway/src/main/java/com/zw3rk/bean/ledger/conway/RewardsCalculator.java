@@ -238,7 +238,13 @@ public final class RewardsCalculator {
       Ratio apparent = Rewards.apparentPerformance(blocksRatio, activeStake, stake, rp.d());
       BigInteger optimal =
           Rewards.optimalRewardExact(
-              availableRewards, rp.a0(), rp.nOpt(), pp.pledge(), stake, totalStake);
+              availableRewards,
+              rp.a0(),
+              rp.nOpt(),
+              pp.pledge(),
+              stake,
+              totalStake,
+              rp.maxPledgeLeverage());
       BigInteger pot = Rewards.poolPotExact(pp.pledge(), ownerStake, apparent, optimal);
       long leader =
           Rewards.leaderRewardExact(pot, pp.cost(), pp.margin(), stake, ownerStake, totalStake);

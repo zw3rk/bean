@@ -143,10 +143,10 @@ final class BuiltinBls {
    * Unlift argument {@code idx} as a <b>tagged</b> {@code bls12_381_G1_element}.
    *
    * <p>AR2-07: a raw {@code bytestring} is NOT accepted. Upstream unlifts every BLS argument
-   * through the tagged {@code DefaultUni} type, and {@code readKnownConstant}
-   * ({@code IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4},
-   * {@code plutus-core/plutus-core/src/PlutusCore/Builtin/KnownType.hs:310-323}) compares the
-   * expected tag with the actual one and fails the evaluation when they differ:
+   * through the tagged {@code DefaultUni} type, and {@code readKnownConstant} ({@code
+   * IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4}, {@code
+   * plutus-core/plutus-core/src/PlutusCore/Builtin/KnownType.hs:310-323}) compares the expected tag
+   * with the actual one and fails the evaluation when they differ:
    *
    * <pre>
    *   case uniExp `geqL` uniAct of
@@ -156,9 +156,9 @@ final class BuiltinBls {
    * </pre>
    *
    * The only way to obtain a G1/G2 element on-chain is {@code bls12_381_G*_uncompress}, which
-   * validates the encoding, curve membership AND subgroup membership; upstream additionally
-   * refuses to flat-decode a G1/G2 constant at all ({@code PlutusCore/Crypto/BLS12_381/G1.hs:75-79}
-   * — {@code decode = fail "Flat decoding is not supported for objects of type
+   * validates the encoding, curve membership AND subgroup membership; upstream additionally refuses
+   * to flat-decode a G1/G2 constant at all ({@code PlutusCore/Crypto/BLS12_381/G1.hs:75-79} —
+   * {@code decode = fail "Flat decoding is not supported for objects of type
    * bls12_381_G1_element…"}). Accepting a bytestring here let a crafted script hand 48/96 raw bytes
    * straight to blst and skip that gate — accept-invalid at every protocol version from PV9 on
    * (bean's own {@code builtins-introduced-in.txt} puts the BLS family in PlutusV3 from Chang).
@@ -255,14 +255,23 @@ final class BuiltinBls {
     var points =
         Builtins.getProtoListOf(
             args, 1, UplcAst.Type.BLS12_381_G1_ELEMENT, "bls12_381_G1_multiScalarMul");
-    // CIP-133: iterate over min(len) pairs (extra entries in the longer list are
-    // ignored); empty input yields the identity (handled downstream).
+    // Upstream plutus-core (PlutusCore/Crypto/BLS12_381/G1.hs) evaluates `any
+    // msmScalarOutOfBounds ss` over the WHOLE scalar list before zipping: an out-of-range scalar
+    // fails even when it has no point to pair with. So every scalar is bounds-checked and every
+    // point is untagged up front; only then is the input truncated to min(len) pairs (extra
+    // entries of the longer list are ignored) — empty input yields the identity downstream.
+    for (UplcAst.Const c : scalars.elements()) {
+      checkMsmScalarBound(
+          constInteger(c, "bls12_381_G1_multiScalarMul"), "bls12_381_G1_multiScalarMul");
+    }
+    for (UplcAst.Const c : points.elements()) {
+      constG1(c, "bls12_381_G1_multiScalarMul");
+    }
     int n = Math.min(scalars.elements().size(), points.elements().size());
     BigInteger[] s = new BigInteger[n];
     byte[][] p = new byte[n][];
     for (int i = 0; i < n; i++) {
       s[i] = constInteger(scalars.elements().get(i), "bls12_381_G1_multiScalarMul");
-      checkMsmScalarBound(s[i], "bls12_381_G1_multiScalarMul");
       p[i] = constG1(points.elements().get(i), "bls12_381_G1_multiScalarMul");
     }
     return new UplcAst.Const.Bls12_381_G1_Element(Bls12381.g1MultiScalarMul(s, p));
@@ -276,12 +285,20 @@ final class BuiltinBls {
     var points =
         Builtins.getProtoListOf(
             args, 1, UplcAst.Type.BLS12_381_G2_ELEMENT, "bls12_381_G2_multiScalarMul");
+    // As for G1: the scalar bound is checked over the whole scalar list before zipping
+    // (PlutusCore/Crypto/BLS12_381/G2.hs), and every point is untagged up front.
+    for (UplcAst.Const c : scalars.elements()) {
+      checkMsmScalarBound(
+          constInteger(c, "bls12_381_G2_multiScalarMul"), "bls12_381_G2_multiScalarMul");
+    }
+    for (UplcAst.Const c : points.elements()) {
+      constG2(c, "bls12_381_G2_multiScalarMul");
+    }
     int n = Math.min(scalars.elements().size(), points.elements().size());
     BigInteger[] s = new BigInteger[n];
     byte[][] p = new byte[n][];
     for (int i = 0; i < n; i++) {
       s[i] = constInteger(scalars.elements().get(i), "bls12_381_G2_multiScalarMul");
-      checkMsmScalarBound(s[i], "bls12_381_G2_multiScalarMul");
       p[i] = constG2(points.elements().get(i), "bls12_381_G2_multiScalarMul");
     }
     return new UplcAst.Const.Bls12_381_G2_Element(Bls12381.g2MultiScalarMul(s, p));

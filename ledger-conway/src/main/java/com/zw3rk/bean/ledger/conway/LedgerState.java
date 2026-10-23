@@ -2911,7 +2911,9 @@ public final class LedgerState implements RewardAccountView {
    * <p>X38, {@code keyDeposit} (update key 5, {@code conway.cddl:667}): the amount a stake
    * registration stores is the LEDGER environment's {@code ppKeyDeposit} ({@code
    * Conway/Rules/Deleg.hs:202, :242, :304}), so a tag-0 registration from {@code epochInForce} on
-   * records the enacted value ({@link #keyDeposit}).
+   * records the enacted value ({@link #keyDeposit}). Likewise {@code poolDeposit} (update key 6): a
+   * pool registered from {@code epochInForce} on records the enacted deposit ({@link
+   * #rememberPoolDeposit}), which POOLREAP later refunds.
    *
    * <p>Journaled on the open block frame (the boundary tick's), so a rollback across the boundary
    * restores the previous lifetime, key deposit and unstages the parameters. An update this cannot
@@ -2941,6 +2943,7 @@ public final class LedgerState implements RewardAccountView {
       }
       fields.govActionLifetime().ifPresent(this::adoptGovActionLifetime);
       fields.keyDeposit().ifPresent(this::adoptKeyDeposit);
+      fields.poolDeposit().ifPresent(this::adoptPoolDeposit);
       if (staged != null && fields.touchesRewardParams()) {
         staged = fields.overlay(staged);
         rewardParamsChanged = true;
@@ -2967,6 +2970,20 @@ public final class LedgerState implements RewardAccountView {
     long prior = keyDeposit;
     recordUndoOnNewestFrame(() -> keyDeposit = prior);
     keyDeposit = deposit;
+  }
+
+  /**
+   * Adopt an enacted {@code poolDeposit} (update key 6): the amount a pool registration from {@code
+   * epochInForce} on records ({@link #rememberPoolDeposit}) and POOLREAP refunds. Without this a
+   * governance change to the deposit kept refunding the bootstrap value.
+   */
+  private void adoptPoolDeposit(long deposit) {
+    if (deposit == poolDeposit) {
+      return;
+    }
+    long prior = poolDeposit;
+    recordUndoOnNewestFrame(() -> poolDeposit = prior);
+    poolDeposit = deposit;
   }
 
   /**

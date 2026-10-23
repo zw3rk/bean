@@ -176,8 +176,31 @@ public final class Rewards {
    * {@code long}-returning {@link #optimalReward} overload preserves the byte-exact API for callers
    * that know their inputs are in range.
    */
+  /**
+   * {@code maxPool} without a pledge-leverage cap — the Conway shape, delegating with an unset
+   * ({@code null}) leverage.
+   */
   public static BigInteger optimalRewardExact(
       long availableRewards, Ratio a0, long nOpt, long pledge, long poolStake, long totalStake) {
+    return optimalRewardExact(availableRewards, a0, nOpt, pledge, poolStake, totalStake, null);
+  }
+
+  /**
+   * The optimal (saturated) pool reward with the Dijkstra CIP-50 pledge-leverage cap: {@code
+   * sigma'} is additionally capped at {@code maxPledgeLeverage * pR} when {@code maxPledgeLeverage}
+   * is set (cardano-ledger {@code a8202cd7f3}, {@code State/SnapShots.hs:141-166}, {@code
+   * Shelley/Rewards.hs:361,385}), and the floored reward is clamped at {@code 0} so a leverage
+   * below one (upstream {@code UPSTREAM-LEDGER-1}, which pays a negative pool reward into {@code
+   * compactCoinOrError}) can never produce a negative {@code maxPool} here.
+   */
+  public static BigInteger optimalRewardExact(
+      long availableRewards,
+      Ratio a0,
+      long nOpt,
+      long pledge,
+      long poolStake,
+      long totalStake,
+      Ratio maxPledgeLeverage) {
     // Relative stake / pledge (σ = poolStake/totalStake, capped at z0) are only defined for a
     // positive totalStake. On a well-formed ledger totalStake = maxSupply − reserves > 0 always, so
     // this guard is a no-op (byte-exact). It only bites when bean's from-genesis approximate
@@ -202,12 +225,23 @@ public final class Rewards {
     // 2^64−1 pledge is −1 and yields a small negative p' instead of saturating at z0.
     Ratio cappedPledge = z0.min(new Ratio(pledgeExact(pledge), BigInteger.valueOf(totalStake)));
     Ratio cappedStake = z0.min(Ratio.of(poolStake, totalStake));
+    // CIP-50 (Dijkstra key 38): sigma' = min(sigma, z0, maxPledgeLeverage * pR). The pR here is the
+    // already z0-capped pledge share, which coincides with the raw pledge share whenever the cap
+    // binds (a saturated pledge caps sigma' at z0 either way for every leverage >= 1).
+    Ratio sigmaPrime = cappedStake;
+    if (maxPledgeLeverage != null) {
+      sigmaPrime = sigmaPrime.min(maxPledgeLeverage.multiply(cappedPledge));
+    }
     Ratio left = Ratio.ofLong(availableRewards).divide(Ratio.ONE.add(a0));
     // z0Factor = (s' − p'·(z0 − s')/z0) / z0
     Ratio z0Factor =
-        cappedStake.subtract(cappedPledge.multiply(z0.subtract(cappedStake)).divide(z0)).divide(z0);
-    Ratio right = cappedStake.add(cappedPledge.multiply(a0).multiply(z0Factor));
-    return left.multiply(right).floor();
+        sigmaPrime.subtract(cappedPledge.multiply(z0.subtract(sigmaPrime)).divide(z0)).divide(z0);
+    Ratio right = sigmaPrime.add(cappedPledge.multiply(a0).multiply(z0Factor));
+    BigInteger floored = left.multiply(right).floor();
+    // A saturated pledge with almost no stake (or a leverage below one) makes the bracket
+    // negative; the ledger never pays a negative maxPool (UPSTREAM-LEDGER-1 crashes upstream's
+    // compactCoinOrError on exactly this). Clamp at zero.
+    return floored.signum() < 0 ? BigInteger.ZERO : floored;
   }
 
   /**
@@ -218,6 +252,24 @@ public final class Rewards {
   public static long optimalReward(
       long availableRewards, Ratio a0, long nOpt, long pledge, long poolStake, long totalStake) {
     return optimalRewardExact(availableRewards, a0, nOpt, pledge, poolStake, totalStake)
+        .longValueExact();
+  }
+
+  /**
+   * {@code maxPool} narrowed to a {@code long} with the Dijkstra CIP-50 pledge-leverage cap (key
+   * 38, {@code null} when unset) — the byte-exact API for direct callers whose inputs are in range.
+   * Delegates to {@link #optimalRewardExact(long, Ratio, long, long, long, long, Ratio)}.
+   */
+  public static long optimalReward(
+      long availableRewards,
+      Ratio a0,
+      long nOpt,
+      long pledge,
+      long poolStake,
+      long totalStake,
+      Ratio maxPledgeLeverage) {
+    return optimalRewardExact(
+            availableRewards, a0, nOpt, pledge, poolStake, totalStake, maxPledgeLeverage)
         .longValueExact();
   }
 

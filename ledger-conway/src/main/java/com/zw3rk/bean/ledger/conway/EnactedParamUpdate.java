@@ -42,6 +42,9 @@ import java.util.OptionalLong;
  * @param tau update key 11
  * @param govActionLifetime update key 29
  * @param keyDeposit update key 5, the raw 64 bits of the coin
+ * @param poolDeposit update key 6, the raw 64 bits of the coin
+ * @param maxPledgeLeverage update key 38, the Dijkstra CIP-50 cap ({@code null} ratio when the
+ *     update carries a CBOR null, i.e. explicitly unset)
  */
 public record EnactedParamUpdate(
     OptionalLong nOpt,
@@ -49,10 +52,15 @@ public record EnactedParamUpdate(
     Optional<Ratio> rho,
     Optional<Ratio> tau,
     OptionalLong govActionLifetime,
-    OptionalLong keyDeposit) {
+    OptionalLong keyDeposit,
+    OptionalLong poolDeposit,
+    Optional<Ratio> maxPledgeLeverage) {
 
   /** CDDL key 5: {@code coin ; key deposit}. */
   static final int KEY_DEPOSIT_KEY = 5;
+
+  /** CDDL key 6: {@code coin ; pool deposit}. */
+  static final int POOL_DEPOSIT_KEY = 6;
 
   static final int N_OPT_KEY = 8;
   static final int A0_KEY = 9;
@@ -61,6 +69,9 @@ public record EnactedParamUpdate(
 
   /** CDDL key 29: {@code epoch_interval ; governance action validity period}. */
   static final int GOV_ACTION_LIFETIME_KEY = 29;
+
+  /** Dijkstra key 38: {@code StrictMaybe NonNegativeInterval ; max pledge leverage (CIP-50)}. */
+  static final int MAX_PLEDGE_LEVERAGE_KEY = 38;
 
   /** Without the key deposit — the shape before X38: an update that does not set key 5. */
   public EnactedParamUpdate(
@@ -72,9 +83,24 @@ public record EnactedParamUpdate(
     this(nOpt, a0, rho, tau, govActionLifetime, OptionalLong.empty());
   }
 
+  /** Without the pool deposit and the pledge-leverage cap — the shape before PLT4-1/PLT4-2. */
+  public EnactedParamUpdate(
+      OptionalLong nOpt,
+      Optional<Ratio> a0,
+      Optional<Ratio> rho,
+      Optional<Ratio> tau,
+      OptionalLong govActionLifetime,
+      OptionalLong keyDeposit) {
+    this(nOpt, a0, rho, tau, govActionLifetime, keyDeposit, OptionalLong.empty(), Optional.empty());
+  }
+
   /** Whether this update sets any of the reward-formula parameters. */
   public boolean touchesRewardParams() {
-    return nOpt.isPresent() || a0.isPresent() || rho.isPresent() || tau.isPresent();
+    return nOpt.isPresent()
+        || a0.isPresent()
+        || rho.isPresent()
+        || tau.isPresent()
+        || maxPledgeLeverage.isPresent();
   }
 
   /** {@code base} with every reward-formula parameter this update sets replaced. */
@@ -84,7 +110,8 @@ public record EnactedParamUpdate(
         tau.orElse(base.tau()),
         a0.orElse(base.a0()),
         nOpt.orElse(base.nOpt()),
-        base.d());
+        base.d(),
+        maxPledgeLeverage.orElse(base.maxPledgeLeverage()));
   }
 
   /**
@@ -110,7 +137,14 @@ public record EnactedParamUpdate(
     Collector fields = new Collector();
     PParamUpdateGrammar.read(r, PParamUpdateGrammar.storedRules(), fields);
     return new EnactedParamUpdate(
-        fields.nOpt, fields.a0, fields.rho, fields.tau, fields.lifetime, fields.keyDeposit);
+        fields.nOpt,
+        fields.a0,
+        fields.rho,
+        fields.tau,
+        fields.lifetime,
+        fields.keyDeposit,
+        fields.poolDeposit,
+        fields.maxPledgeLeverage);
   }
 
   /** Keeps the σ keys the typed reader reports. */
@@ -121,6 +155,8 @@ public record EnactedParamUpdate(
     Optional<Ratio> tau = Optional.empty();
     OptionalLong lifetime = OptionalLong.empty();
     OptionalLong keyDeposit = OptionalLong.empty();
+    OptionalLong poolDeposit = OptionalLong.empty();
+    Optional<Ratio> maxPledgeLeverage = Optional.empty();
 
     @Override
     public void word(long key, long value) {
@@ -130,6 +166,8 @@ public record EnactedParamUpdate(
         lifetime = OptionalLong.of(value);
       } else if (key == KEY_DEPOSIT_KEY) {
         keyDeposit = OptionalLong.of(value);
+      } else if (key == POOL_DEPOSIT_KEY) {
+        poolDeposit = OptionalLong.of(value);
       }
     }
 
@@ -145,6 +183,10 @@ public record EnactedParamUpdate(
         } else {
           tau = Optional.of(value);
         }
+      } else if (key == MAX_PLEDGE_LEVERAGE_KEY) {
+        // Key 38 arrives here only as a real ratio: the grammar consumes a CBOR null itself
+        // (StrictMaybe SNothing) and reports nothing, which decodes as unset, like an absent key.
+        maxPledgeLeverage = Optional.of(new Ratio(numerator, denominator));
       }
     }
   }
