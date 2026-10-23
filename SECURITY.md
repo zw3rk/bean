@@ -1575,7 +1575,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **NET5-4. [medium] [security] `BlockFetchServer.serveRange` bypasses `paceFor` on `CapExceeded`/`NotOnChain` after walking up to 4,096 headers and emits unthrottled `INFO` logs**
+- [x] **NET5-4. [medium] [security] `BlockFetchServer.serveRange` bypasses `paceFor` on `CapExceeded`/`NotOnChain` after walking up to 4,096 headers and emits unthrottled `INFO` logs**
   - Status: Open — Confirmed
   - Shard: `network-protocols`
   - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/blockfetch/BlockFetchServer.java:233-316`
@@ -1588,8 +1588,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Recording the number of headers inspected in `NotOnChain` and `CapExceeded`, charging a synthetic byte cost (`Math.max(1024L, headersWalked * 1024L)`) to `paceFor(...)` when `preflight` returns `NotOnChain` or `CapExceeded`, and rate-limiting repeated `CapExceeded` `INFO` logs per `BlockFetchServer` instance closes the unpaced preflight walk and log amplification.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **STO5-1. [medium] [security] `SnapshotNodeQueryState.poolState` serves current `poolDeposit` protocol parameter instead of historical paid deposit from `LedgerState.poolDepositOf`**
   - Status: Open — Confirmed
