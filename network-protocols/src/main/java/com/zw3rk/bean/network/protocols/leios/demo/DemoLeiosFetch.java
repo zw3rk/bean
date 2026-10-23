@@ -510,7 +510,7 @@ public sealed interface DemoLeiosFetch {
       case 1 -> new BlockRequest(DemoPoint.decode(r));
       case 2 -> readBlock(r, WireGeneration.W41);
       case 3 -> new BlockTxsRequest(DemoPoint.decode(r), decodeBitmaps(r, WireGeneration.W41));
-      case 4 -> readBlockTxs(r, WireGeneration.W41);
+      case 4 -> readPublishedBlockTxs(r, WireGeneration.W41);
       default -> throw new IllegalStateException("unexpected LeiosFetch key " + key);
     };
   }
@@ -526,7 +526,7 @@ public sealed interface DemoLeiosFetch {
     long key = r.readUInt();
     if (key == 4) {
       if (length == 4) {
-        return readPublishedBlockTxs(r);
+        return readPublishedBlockTxs(r, WireGeneration.W42);
       }
       if (length != 2) {
         throw new IllegalStateException(
@@ -586,8 +586,8 @@ public sealed interface DemoLeiosFetch {
    * here: that change ({@code c1d3fb83} {@code LeiosDemoTypes.hs:1220-1222}) landed on the length-2
    * reply.
    */
-  private static BlockTxs readPublishedBlockTxs(DemoCbor r) {
-    BlockTxs txs = readBlockTxs(r, WireGeneration.W42);
+  private static BlockTxs readPublishedBlockTxs(DemoCbor r, WireGeneration wire) {
+    BlockTxs txs = readBlockTxs(r, wire);
     int bits = selectedIndices(txs.bitmaps()).size();
     if (txs.txs().size() != bits) {
       throw new IllegalStateException(
@@ -644,6 +644,10 @@ public sealed interface DemoLeiosFetch {
             "LeiosFetch transaction id must be exactly 32 bytes, got " + hash.length);
       }
       long size = r.readUInt();
+      if (size < 0 || size > 0xFFFF_FFFFL) {
+        throw new IllegalStateException(
+            "LeiosFetch EB reference size out of Word32 range: " + size);
+      }
       refs.add(new TxRef(hash, size));
     }
     return new Block(refs, r.slice(ebStart, r.position()));

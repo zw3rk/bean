@@ -401,7 +401,7 @@ public sealed interface DemoLeiosNotify {
       case 2 -> {
         DemoPoint p = DemoPoint.decode(r);
         long sz = r.readUInt();
-        yield new BlockOffer(p, sz);
+        yield new BlockOffer(p, requireWord32EbSize(sz));
       }
       case 3 -> new BlockTxsOffer(DemoPoint.decode(r));
       case 4 -> readVotes(r);
@@ -430,7 +430,7 @@ public sealed interface DemoLeiosNotify {
       case 5 -> {
         DemoPoint p = DemoPoint.decode(r);
         long sz = r.readUInt();
-        yield new BlockOffer(p, sz);
+        yield new BlockOffer(p, requireWord32EbSize(sz));
       }
       case 6 -> new BlockTxsOffer(DemoPoint.decode(r));
       case 7 -> readVotes(r);
@@ -486,11 +486,27 @@ public sealed interface DemoLeiosNotify {
     long n = requireDeclaredCount(r.readArrayLen(), MAX_VOTES, "LeiosNotify vote");
     List<Vote> votes = new ArrayList<>((int) n);
     for (long i = 0; i < n; i++) {
-      r.readArrayLen(); // 3: [rbHash, voterId, signature]
+      long arity = r.readArrayLen();
+      if (arity != 3) {
+        throw new IllegalStateException(
+            "LeiosNotify vote expected array of length 3, got " + arity);
+      }
       byte[] rbHash = r.readBytes();
-      int voterId = Math.toIntExact(r.readUInt());
+      if (rbHash.length != 32) {
+        throw new IllegalStateException(
+            "LeiosNotify vote rbHash must be 32 bytes, got " + rbHash.length);
+      }
+      long rawVoterId = r.readUInt();
+      if (rawVoterId < 0 || rawVoterId > 0xFFFFL) {
+        throw new IllegalStateException(
+            "LeiosNotify vote voterId out of Word16 range: " + rawVoterId);
+      }
       byte[] sig = r.readBytes();
-      votes.add(new Vote(rbHash, voterId, sig));
+      if (sig.length != 48) {
+        throw new IllegalStateException(
+            "LeiosNotify vote signature must be 48 bytes, got " + sig.length);
+      }
+      votes.add(new Vote(rbHash, (int) rawVoterId, sig));
     }
     return new Votes(votes);
   }
@@ -557,5 +573,13 @@ public sealed interface DemoLeiosNotify {
       throw new IllegalStateException(label + " limit exceeded: " + count + " > " + max);
     }
     return count;
+  }
+
+  /** A {@code MsgLeiosBlockOffer} byte size is a Word32 on the wire. */
+  private static long requireWord32EbSize(long size) {
+    if (size < 0 || size > 0xFFFF_FFFFL) {
+      throw new IllegalStateException("LeiosNotify BlockOffer size out of Word32 range: " + size);
+    }
+    return size;
   }
 }
