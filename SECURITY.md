@@ -1167,7 +1167,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **STO3-1. [medium] [security] `PinnedHttpsTransport` allows unbounded `1xx` interim responses and unbounded chunked trailer headers**
+- [x] **STO3-1. [medium] [security] `PinnedHttpsTransport` allows unbounded `1xx` interim responses and unbounded chunked trailer headers**
   - Status: Open — Confirmed
   - Shard: `node-mithril`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/mithril/PinnedHttpsTransport.java:251-264,475-488`
@@ -1180,5 +1180,5 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Bounding `readHead` by cumulative `headerBytes <= MAX_HEADER_BYTES` and `headerLines <= MAX_HEADER_LINES` across all `1xx` interim responses (plus a small `MAX_INTERIM_RESPONSES` cap, e.g. 8) and enforcing `MAX_HEADER_LINES` and `MAX_HEADER_BYTES` on chunked trailers in `ChunkedInput.nextChunk` closes both unbounded header-parsing loops.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
