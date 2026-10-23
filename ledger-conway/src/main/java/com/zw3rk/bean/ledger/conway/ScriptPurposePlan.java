@@ -565,7 +565,7 @@ public final class ScriptPurposePlan {
 
   /**
    * The script needs of {@code tx} as this plan computes them — upstream {@code
-   * getConwayScriptsNeeded} — in the plan's order: spending, minting, certifying, withdrawing,
+   * getConwayScriptsNeeded} — in the plan's order: spending, withdrawing, certifying, minting,
    * voting, proposing. Dijkstra phase 2 reads them for a Dijkstra body's Conway projection and adds
    * the guarding needs ({@code getDijkstraScriptsNeeded = getConwayScriptsNeeded <> guarding},
    * cardano-ledger {@code 505fa722} {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/
@@ -709,11 +709,18 @@ public final class ScriptPurposePlan {
       }
     }
 
-    // Cardano.Ledger.Alonzo.Tx.rdptr indexes the minted ScriptHash Set. Consume the same shared
-    // order that ScriptContextBuilder uses instead of reconstructing it here.
-    List<byte[]> policies = ScriptContextBuilder.sortedMintPolicies(tx);
-    for (int i = 0; i < policies.size(); i++) {
-      needs.add(new Need(new Pointer(WitnessSet.Redeemer.Tag.MINT, i), policies.get(i), null));
+    // PLT6-3: withdrawals come second, immediately after spending, before certifying and
+    // minting: SPEND -> REWARD -> CERT -> MINT -> VOTE -> PROPOSE -> GUARD, matching
+    // getConwayScriptsNeeded (Conway/UTxO.hs:67-73) and getDijkstraScriptsNeeded
+    // (Dijkstra/UTxO.hs:191-198). rdptr indexes the Withdrawals Map; ScriptContextBuilder owns the
+    // exact RewardAccount Ord.
+    List<Credential> withdrawals = ScriptContextBuilder.sortedWithdrawalCredentials(tx);
+    for (int i = 0; i < withdrawals.size(); i++) {
+      Credential credential = withdrawals.get(i);
+      if (credential.isScript()) {
+        needs.add(
+            new Need(new Pointer(WitnessSet.Redeemer.Tag.REWARD, i), credential.hash(), null));
+      }
     }
 
     List<Cert> certs = tx.certificates().certs();
