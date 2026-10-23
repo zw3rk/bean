@@ -3053,7 +3053,7 @@ public final class LedgerValidator implements AdmissionRules {
    * here would <em>introduce</em> the reject-valid window, not close one.
    */
   private void requireMinUtxo(Transaction tx) {
-    if (pparams == null || pparams.coinsPerUtxoByte() <= 0) {
+    if (pparams == null || pparams.coinsPerUtxoByte() == 0) {
       return;
     }
     for (Transaction.Output output : tx.outputs()) {
@@ -3064,24 +3064,26 @@ public final class LedgerValidator implements AdmissionRules {
     }
   }
 
-  /** One member of {@code allSizedOutputs} against its minimum coin (see above). */
+  /**
+   * One member of {@code allSizedOutputs} against its minimum coin (see above). Both sides are
+   * unsigned {@code Word64} compared exactly: the price is one even with bit 63 set, the product is
+   * one even past {@code Long.MAX_VALUE}, and an output coin with bit 63 set outranks a small
+   * minimum. The structured minimum narrows only when it fits 64 bits ({@code -1} past that, the
+   * raw bits no coin can carry).
+   */
   private void requireMinUtxo(Transaction tx, Transaction.Output output, String what) {
-    long minCoin = pparams.minUtxo(output.serializedSize());
-    if (output.value().coin() < minCoin) {
+    BigInteger minCoinExact = pparams.minUtxoExact(output.serializedSize());
+    BigInteger outCoinExact = ProtocolParams.unsignedWord64(output.value().coin());
+    if (outCoinExact.compareTo(minCoinExact) < 0) {
       // BabbageOutputTooSmallUTxO (UTXO Sum 21): the offending output + its minimum required
       // value (#102).
+      long minCoinReported = minCoinExact.bitLength() <= 64 ? minCoinExact.longValue() : -1L;
       throw new ValidationException(
-          what
-              + " below min-UTxO ("
-              + output.value().coin()
-              + " < "
-              + minCoin
-              + ") in tx "
-              + id(tx),
+          what + " below min-UTxO (" + outCoinExact + " < " + minCoinExact + ") in tx " + id(tx),
           new ConwayApplyTxErr.BabbageOutputTooSmall(
               List.of(
                   new ConwayApplyTxErr.BabbageOutputTooSmall.Entry(
-                      structuredOutput(output), minCoin))));
+                      structuredOutput(output), minCoinReported))));
     }
   }
 
