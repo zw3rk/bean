@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PParamsScalars;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.StakeSnapshots;
@@ -537,7 +538,8 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
       return null; // unsynced → wrapped empty struct
     }
     Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
-    StakeSnapshotsView view = gate.read(ls -> stakeSnapshots(ls, filter));
+    int pv = protocolMajor();
+    StakeSnapshotsView view = gate.read(ls -> stakeSnapshots(ls, filter, pv));
     if (view == null) {
       return null;
     }
@@ -554,7 +556,42 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
    * reads could straddle the rotation and serve a torn triple as authoritative stake (A-MED-24).
    * Encoding happens after the monitor is released (Z-FOLDLOCK).
    */
+  /**
+   * The served protocol major for {@link #stakeSnapshotsCbor}: the major of the currently-served
+   * PParams array, falling back to {@code 10} when no pparams are served or the array does not
+   * parse (pre-Conway behaviour).
+   */
+  private int protocolMajor() {
+    byte[] raw = this.rawPParams;
+    if (raw == null) {
+      return 10;
+    }
+    try {
+      long major = PParamsScalars.decode(raw).protocolMajor();
+      return major > 0 && major <= Integer.MAX_VALUE ? (int) major : 10;
+    } catch (RuntimeException e) {
+      return 10;
+    }
+  }
+
+  /**
+   * The {@code GetStakeSnapshots} (20) projection with the pre-Conway membership rule (every
+   * requested pool is answered, even at zero stake). Kept so reflective callers keep working;
+   * {@link #stakeSnapshotsCbor} uses the protocol-versioned overload below.
+   */
   private static StakeSnapshotsView stakeSnapshots(LedgerState ls, Set<String> filter) {
+    return stakeSnapshots(ls, filter, 10);
+  }
+
+  /**
+   * The {@code GetStakeSnapshots} (20) projection with protocol-versioned membership ({@code
+   * Cardano.Ledger.Api.State.Query}, {@code getStakeSnapshots}: before protocol version 11 the
+   * explicit filter is the output domain — requested pools absent from every snapshot are answered
+   * with {@code [0, 0, 0]}; from version 11 on only pools with positive stake are retained). Totals
+   * are always the sums over the full snapshot maps.
+   */
+  private static StakeSnapshotsView stakeSnapshots(
+      LedgerState ls, Set<String> filter, int protocolMajor) {
     if (ls == null) {
       return null; // unsynced → wrapped empty struct
     }
@@ -569,19 +606,27 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
 
     // Union of all pools that appear in any of the three snapshots (intersected with the filter).
     Set<String> pools = new LinkedHashSet<>();
-    pools.addAll(mark.keySet());
-    pools.addAll(set.keySet());
-    pools.addAll(go.keySet());
-    if (filter != null) {
-      pools.retainAll(filter);
+    if (protocolMajor < 11 && filter != null) {
+      // Pre-11: the explicit filter is the output domain, including requested pools absent from
+      // mark/set/go (answered with [0, 0, 0] below).
+      pools.addAll(filter);
+    } else {
+      pools.addAll(mark.keySet());
+      pools.addAll(set.keySet());
+      pools.addAll(go.keySet());
+      if (filter != null) {
+        pools.retainAll(filter);
+      }
     }
     Map<byte[], long[]> perPool = new LinkedHashMap<>();
     for (String hex : pools) {
-      perPool.put(
-          HEX.parseHex(hex),
-          new long[] {
-            mark.getOrDefault(hex, 0L), set.getOrDefault(hex, 0L), go.getOrDefault(hex, 0L)
-          });
+      long m = mark.getOrDefault(hex, 0L);
+      long s = set.getOrDefault(hex, 0L);
+      long g = go.getOrDefault(hex, 0L);
+      if (protocolMajor >= 11 && !(m > 0 || s > 0 || g > 0)) {
+        continue; // from PV 11 on, only pools with positive stake are retained
+      }
+      perPool.put(HEX.parseHex(hex), new long[] {m, s, g});
     }
     long markTotal = sum(mark.values());
     long setTotal = sum(set.values());
