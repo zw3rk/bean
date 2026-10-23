@@ -28,6 +28,14 @@ import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
  */
 public final class ChainSyncServer {
 
+  /**
+   * Idle timeout while the peer holds agency (upstream {@code defaultChainSyncIdleTimeout = 3373}):
+   * see {@link ChainSyncResponder#DEFAULT_IDLE_TIMEOUT_MILLIS}. Overridable via {@code
+   * -Dcardano.bean.chainsync.serverIdleTimeoutMillis}; {@code <= 0} means untimed.
+   */
+  public static final long DEFAULT_IDLE_TIMEOUT_MILLIS =
+      ChainSyncResponder.DEFAULT_IDLE_TIMEOUT_MILLIS;
+
   private final ChainSyncResponder responder;
 
   public ChainSyncServer(MuxChannel channel, ChainReader reader) {
@@ -43,8 +51,32 @@ public final class ChainSyncServer {
   public ChainSyncServer(
       MuxChannel channel, ChainReader reader, String peer, ProtocolViolationLog violations) {
     this.responder =
+        new ChainSyncResponder(channel, reader, ChainReader.ServedHeader::header, peer, violations);
+  }
+
+  /**
+   * As above, with an explicit agency idle timeout in milliseconds ({@code <= 0} means untimed:
+   * block without a deadline).
+   */
+  public ChainSyncServer(MuxChannel channel, ChainReader reader, long idleTimeoutMillis) {
+    this.responder =
         new ChainSyncResponder(
-            channel, reader, ChainReader.ServedHeader::header, peer, violations);
+            channel, reader, ChainReader.ServedHeader::header, idleTimeoutMillis);
+  }
+
+  /**
+   * As above, attributing any peer protocol violation to {@code peer} and routing it through {@code
+   * violations}, with an explicit agency idle timeout in milliseconds ({@code <= 0} means untimed).
+   */
+  public ChainSyncServer(
+      MuxChannel channel,
+      ChainReader reader,
+      String peer,
+      ProtocolViolationLog violations,
+      long idleTimeoutMillis) {
+    this.responder =
+        new ChainSyncResponder(
+            channel, reader, ChainReader.ServedHeader::header, peer, violations, idleTimeoutMillis);
   }
 
   /** Serve requests until the peer is done or the channel closes. */
