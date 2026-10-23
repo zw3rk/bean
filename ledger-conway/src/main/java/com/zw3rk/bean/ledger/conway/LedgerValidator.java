@@ -213,14 +213,16 @@ public final class LedgerValidator implements AdmissionRules {
    */
   ScriptPurposePlan.Plan followScriptPlan(Transaction tx, WitnessSet witnesses) {
     if (scriptPlanEnforce) {
-      return ScriptPurposePlan.enforce(tx, witnesses, utxo, true, protocolMajor, Set.of(), guards);
+      return ScriptPurposePlan.enforce(
+          tx, witnesses, utxo, true, protocolMajor, Set.of(), guards, orderedGuards);
     }
     if (!ScriptPurposePlan.countConfigured()) {
       return null;
     }
     scriptPlanJudged++;
     try {
-      ScriptPurposePlan.build(tx, witnesses, utxo, protocolMajor, Set.of(), guards);
+      ScriptPurposePlan.build(
+          tx, witnesses, utxo, protocolMajor, Set.of(), guards, orderedGuards);
     } catch (ValidationException violation) {
       scriptPlanDivergences++;
       scriptPlanDetails.add(violation.getMessage());
@@ -772,6 +774,19 @@ public final class LedgerValidator implements AdmissionRules {
   public void setGuards(Set<Credential> guards) {
     this.guards = guards == null ? Set.of() : Set.copyOf(guards);
     witnesses.setGuards(this.guards);
+  }
+
+  /** See {@link #setOrderedGuards}. */
+  private List<Credential> orderedGuards = List.of();
+
+  /**
+   * PLT-3: the same guards as {@link #setGuards}, in credential order (key-hash guards counted),
+   * so {@link ScriptPurposePlan} can index GUARD script needs — and GUARD redeemers — the way
+   * {@code dijkstraRedeemerPointerInverse} does. Unset, the plan covers no guarding needs, as for
+   * every Conway transaction.
+   */
+  public void setOrderedGuards(List<Credential> orderedGuards) {
+    this.orderedGuards = orderedGuards == null ? List.of() : List.copyOf(orderedGuards);
   }
 
   /**
@@ -3836,7 +3851,7 @@ public final class LedgerValidator implements AdmissionRules {
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SCRIPT_PLAN);
     ScriptPurposePlan.enforce(
-        tx, witnessSet, utxo, scriptPlanEnforce, protocolMajor, Set.of(), guards);
+        tx, witnessSet, utxo, scriptPlanEnforce, protocolMajor, Set.of(), guards, orderedGuards);
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
     witnesses.requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
     witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
@@ -3941,7 +3956,8 @@ public final class LedgerValidator implements AdmissionRules {
         scriptPlanEnforce,
         protocolMajor,
         hierarchySupplementalDatumHashes,
-        guards);
+        guards,
+        orderedGuards);
     if (!witnesses.judgesHierarchyLevel()) {
       // A19: a hierarchy level leaves both to requireHierarchyScriptWitnesses
       // (setHierarchyScripts).

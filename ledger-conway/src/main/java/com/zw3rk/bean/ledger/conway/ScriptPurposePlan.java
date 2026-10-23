@@ -190,8 +190,27 @@ public final class ScriptPurposePlan {
       int protocolMajor,
       Set<String> extraSupplementalDatumHashes,
       Set<Credential> guards) {
+    return enforce(
+        tx, witnesses, utxo, enforce, protocolMajor, extraSupplementalDatumHashes, guards, null);
+  }
+
+  /**
+   * {@link #enforce(Transaction, WitnessSet, Map, boolean, int, Set, Set)} with the guards in
+   * credential order: the plan covers the guarding script needs, so a guarded transaction keeps
+   * full phase-1 redeemer/datum-set enforcement (PLT-3).
+   */
+  public static Plan enforce(
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      boolean enforce,
+      int protocolMajor,
+      Set<String> extraSupplementalDatumHashes,
+      Set<Credential> guards,
+      List<Credential> orderedGuards) {
     return enforce
-        ? build(tx, witnesses, utxo, protocolMajor, extraSupplementalDatumHashes, guards)
+        ? build(
+            tx, witnesses, utxo, protocolMajor, extraSupplementalDatumHashes, guards, orderedGuards)
         : null;
   }
 
@@ -247,6 +266,23 @@ public final class ScriptPurposePlan {
       int protocolMajor,
       Set<String> extraSupplementalDatumHashes,
       Set<Credential> guards) {
+    return build(tx, witnesses, utxo, protocolMajor, extraSupplementalDatumHashes, guards, null);
+  }
+
+  /**
+   * {@link #build(Transaction, WitnessSet, Map, int, Set, Set)} with the guards in credential
+   * order ({@code orderedGuards}), so the plan also covers the guarding script needs ({@code
+   * getDijkstraScriptsNeeded = getConwayScriptsNeeded <> guarding}, {@code Dijkstra/UTxO.hs}).
+   * {@code null} (or empty) is every Conway transaction: no GUARD needs, exactly as before.
+   */
+  public static Plan build(
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      int protocolMajor,
+      Set<String> extraSupplementalDatumHashes,
+      Set<Credential> guards,
+      List<Credential> orderedGuards) {
     requireDisjointInputs(tx, protocolMajor);
 
     // WS74-B: every pass below reads only the read set, so resolve it once (see readSet) instead
@@ -254,7 +290,7 @@ public final class ScriptPurposePlan {
     Map<Transaction.Input, UtxoEntry> resolved = readSet(tx, utxo);
     LinkedHashMap<String, Provider> supplied = suppliedScripts(tx, witnesses, resolved);
     Set<String> referenceHashes = referenceScriptHashes(tx, resolved);
-    List<Need> needs = scriptNeeds(tx, resolved);
+    List<Need> needs = scriptNeeds(tx, resolved, orderedGuards);
     Set<String> neededHashes = new LinkedHashSet<>();
     for (Need need : needs) {
       neededHashes.add(HEX.formatHex(need.hash()));
@@ -392,6 +428,12 @@ public final class ScriptPurposePlan {
    */
   private static void deferPlutusV4Runs(Transaction tx, List<Purpose> purposes) {
     for (Purpose purpose : purposes) {
+      // PLT-3: guarding purposes are exempt. Only the Dijkstra phase-2 path judges them
+      // (DijkstraPhase2 builds V4 guard ScriptContexts from rc-2026w41 on), so deferring them
+      // here would refuse every guarded V4 transaction at phase 1 instead of judging it.
+      if (purpose.tag() == WitnessSet.Redeemer.Tag.GUARD) {
+        continue;
+      }
       if (purpose.isPlutus()
           && purpose.provider().plutus().language() == WitnessSet.PlutusScript.Language.V4) {
         throw new ValidationException(
@@ -464,7 +506,7 @@ public final class ScriptPurposePlan {
   public static List<ScriptNeed> scriptsNeeded(
       Transaction tx, Map<Transaction.Input, UtxoEntry> utxo) {
     List<ScriptNeed> out = new ArrayList<>();
-    for (Need need : scriptNeeds(tx, utxo)) {
+    for (Need need : scriptNeeds(tx, utxo, null)) {
       out.add(new ScriptNeed(need.pointer().tag(), need.pointer().index(), need.hash()));
     }
     return List.copyOf(out);
@@ -578,7 +620,8 @@ public final class ScriptPurposePlan {
     }
   }
 
-  private static List<Need> scriptNeeds(Transaction tx, Map<Transaction.Input, UtxoEntry> utxo) {
+  private static List<Need> scriptNeeds(
+      Transaction tx, Map<Transaction.Input, UtxoEntry> utxo, List<Credential> orderedGuards) {
     List<Need> needs = new ArrayList<>();
     List<Transaction.Input> inputs = ScriptContextBuilder.sortedInputs(tx.inputs());
     for (int i = 0; i < inputs.size(); i++) {
@@ -629,6 +672,21 @@ public final class ScriptPurposePlan {
       byte[] hash = proposalGuardrailHash(proposals.get(i));
       if (hash != null) {
         needs.add(new Need(new Pointer(WitnessSet.Redeemer.Tag.PROPOSE, i), hash, null));
+      }
+    }
+
+    // PLT-3: the guarding needs (getDijkstraScriptsNeeded = getConwayScriptsNeeded <>
+    // guarding, Dijkstra/UTxO.hs:188-199): one GUARD need per script-hash guard, indexed by
+    // the credential's position with key-hash guards counted — the same index
+    // dijkstraRedeemerPointerInverse assigns GUARD redeemers (DijkstraPhase2 reads the same
+    // order). A key-hash guard is a required signer, not a script need. Null (every Conway
+    // transaction) adds nothing.
+    if (orderedGuards != null) {
+      for (int ix = 0; ix < orderedGuards.size(); ix++) {
+        Credential guard = orderedGuards.get(ix);
+        if (guard != null && guard.isScript()) {
+          needs.add(new Need(new Pointer(WitnessSet.Redeemer.Tag.GUARD, ix), guard.hash(), null));
+        }
       }
     }
     return needs;

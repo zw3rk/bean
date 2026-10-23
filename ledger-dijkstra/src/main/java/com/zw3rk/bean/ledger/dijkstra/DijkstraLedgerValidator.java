@@ -976,7 +976,8 @@ public final class DijkstraLedgerValidator {
         conwayValidator.setGuards(guardCredentials(body)); // T14
         conwayValidator.setPlutusV4WitnessScripts(
             DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), body.prototype()));
-        disableScriptPlanIfGuarded(conwayValidator, body, witnessSet);
+        // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
+        conwayValidator.setOrderedGuards(orderedGuardCredentials(body));
         conwayValidator.requireValidityInterval(conway, slot);
         conwayValidator.requireFeeAndSize(conway, witnessSet, canonicalStandaloneSize(decoded));
         conwayValidator.requireInputsAndWitnesses(
@@ -1013,7 +1014,8 @@ public final class DijkstraLedgerValidator {
       // J4: the PlutusV4 witness scripts of key 8 (rc-2026w41; none before), for TX-10.
       conwayValidator.setPlutusV4WitnessScripts(
           DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), body.prototype()));
-      disableScriptPlanIfGuarded(conwayValidator, body, witnessSet);
+      // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
+      conwayValidator.setOrderedGuards(orderedGuardCredentials(body));
       // UTXO Sum 2 — inInterval (SlotOf Γ) (ValidIntervalOf tx). Ahead of the fee rule, as
       // dijkstraUtxoTransition runs it (Utxo.hs:374, before validateFeeTooSmallUTxO at :396).
       // applyTransaction below never runs it: its only caller with a slot is the BLOCK path
@@ -1344,7 +1346,8 @@ public final class DijkstraLedgerValidator {
         conwayValidator(parentResolved, parent.prototype(), parentState);
     parentValidator.setGuards(guardCredentials(parent)); // T14
     parentValidator.setHierarchyScripts(hierarchyScripts);
-    disableScriptPlanIfGuarded(parentValidator, parent, parentWits);
+    // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
+    parentValidator.setOrderedGuards(orderedGuardCredentials(parent));
     // UTXO Sum 2 at the top level, ahead of the fee rule exactly as dijkstraUtxoTransition orders
     // them (Utxo.hs:374 then :396). Each sub level gets its own, below.
     parentValidator.requireValidityInterval(parentConway, slot);
@@ -1433,7 +1436,8 @@ public final class DijkstraLedgerValidator {
       LedgerValidator subValidator = conwayValidator(subResolved, parent.prototype(), subState);
       subValidator.setGuards(guardCredentials(sub.body())); // T14: the level's own guards
       subValidator.setHierarchyScripts(hierarchyScripts);
-      disableScriptPlanIfGuarded(subValidator, sub.body(), subWits);
+      // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
+      subValidator.setOrderedGuards(orderedGuardCredentials(sub.body()));
       // SUBUTXO Sum 2 — dijkstraSubUtxoTransition's FIRST check (SubUtxo.hs:232 @ 1587f21a, :238 @
       // 9edd1c66): every sub level's own [invalid_before, invalid_hereafter) is judged against the
       // SAME environment slot as the parent's, and a violation is SubOutsideValidityIntervalUTxO.
@@ -2834,15 +2838,15 @@ public final class DijkstraLedgerValidator {
     return body.guardsDecoded().map(guards -> Set.copyOf(guards.credentials())).orElse(Set.of());
   }
 
-  private static void disableScriptPlanIfGuarded(
-      LedgerValidator validator, DijkstraTransaction levelBody, WitnessSet levelWits) {
-    boolean hasScriptGuard =
-        !levelBody.guardsDecoded().map(g -> g.scriptHashes().isEmpty()).orElse(true);
-    boolean hasGuardRedeemer =
-        levelWits.redeemers().stream().anyMatch(r -> r.tag() == WitnessSet.Redeemer.Tag.GUARD);
-    if (hasScriptGuard || hasGuardRedeemer) {
-      validator.setScriptPlanEnforce(false);
-    }
+  /**
+   * PLT-3: the level body's guards in credential order (key-hash guards counted), so the
+   * script-purpose plan keeps enforcing the phase-1 redeemer checks on guarded transactions
+   * instead of being disabled for them. The GUARD need index is the credential's position —
+   * the same index {@code dijkstraRedeemerPointerInverse} assigns GUARD redeemers.
+   */
+  private static List<com.zw3rk.bean.ledger.conway.Credential> orderedGuardCredentials(
+      DijkstraTransaction body) {
+    return body.guardsDecoded().map(g -> List.copyOf(g.credentials())).orElse(List.of());
   }
 
   /**
