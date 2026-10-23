@@ -299,9 +299,18 @@ public final class CekMachine {
    * model must be fresh (zero budget, counting mode).
    */
   public static EvalResult evaluateWithBudget(UplcAst.Term term, CostModel cost) {
-    cost.chargeStartup(); // one-time CEK machine startup cost
-    CekValue val = evaluate(term, CekEnvironment.EMPTY, cost);
-    return new EvalResult(val, cost.total());
+    // PLT-6: counting mode still measures with no ceiling (that is its purpose), but it no
+    // longer runs on the caller's stack: recursive Data builtins recurse over attacker-shaped
+    // Data up to MAX_DATA_DEPTH, which overflows a default platform stack. The worker thread
+    // below is the same depth-safe stack the budgeted path uses; the measured budget is
+    // unchanged.
+    return DeepStack.run(
+        "uplc-eval",
+        () -> {
+          cost.chargeStartup(); // one-time CEK machine startup cost
+          CekValue val = evaluate(term, CekEnvironment.EMPTY, cost);
+          return new EvalResult(val, cost.total());
+        });
   }
 
   /**
