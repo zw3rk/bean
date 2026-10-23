@@ -21,6 +21,7 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.ledger.byron.ByronTx;
 import com.zw3rk.bean.ledger.conway.Addresses;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
@@ -54,6 +55,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Supplier;
 
@@ -397,8 +399,17 @@ public final class GenesisStakingReplay {
     if (block.blockArm() >= 7) {
       return; // Conway+: the `update` mechanism is gone (replaced by governance actions)
     }
-    for (byte[] body : block.transactionBodies()) {
-      PreConwayPParamUpdate.decode(body)
+    // Phase-2-invalid transactions never ran their scripts, so the ledger drops them before the
+    // PPUP rule ever sees them — their `update` proposals must not join the quorum tally.
+    List<byte[]> segments = block.segments();
+    Set<Integer> invalid =
+        segments.size() > 3 ? ConwayTx.decodeInvalidTransactions(segments.get(3)) : Set.of();
+    List<byte[]> bodies = block.transactionBodies();
+    for (int i = 0; i < bodies.size(); i++) {
+      if (invalid.contains(i)) {
+        continue;
+      }
+      PreConwayPParamUpdate.decode(bodies.get(i))
           .ifPresent(
               p ->
                   pendingPreConwayUpdates
