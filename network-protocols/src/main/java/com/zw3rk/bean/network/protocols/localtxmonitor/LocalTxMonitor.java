@@ -140,6 +140,13 @@ public final class LocalTxMonitor {
   }
 
   private static LocalTxMonitorMessage decodeRest(CborReader r, long len, long tag) {
+    // NET5-1: validate the 64-bit tag before narrowing: a tag >= 2^32 whose low 32 bits alias a
+    // valid message must not truncate into dispatch. This covers both decode() and
+    // decodeClientAgency(), which both funnel here.
+    if (tag < 0 || tag > Integer.MAX_VALUE) {
+      throw new ProtocolException(
+          "unknown LocalTxMonitor message tag " + Long.toUnsignedString(tag));
+    }
     return switch ((int) tag) {
       case 0 -> {
         if (len != 1) throw new ProtocolException("Done expected arity 1, got " + len);

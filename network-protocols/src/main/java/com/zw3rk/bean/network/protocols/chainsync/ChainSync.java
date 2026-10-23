@@ -149,6 +149,11 @@ public final class ChainSync {
   public static ChainSyncRequest decodeRequest(CborReader r) {
     long arity = r.readArrayHeader();
     long tag = r.readUInt();
+    // NET5-1: validate the 64-bit tag before narrowing: a tag >= 2^32 whose low 32 bits alias a
+    // valid message must not truncate into dispatch.
+    if (tag < 0 || tag > Integer.MAX_VALUE) {
+      throw new ProtocolException("unexpected ChainSync request tag " + Long.toUnsignedString(tag));
+    }
     return switch ((int) tag) {
       case MSG_REQUEST_NEXT -> {
         if (arity != 1) throw new ProtocolException("RequestNext: expected arity 1, got " + arity);
@@ -193,6 +198,10 @@ public final class ChainSync {
   public static ChainSyncMessage decode(CborReader r) {
     long arity = r.readArrayHeader();
     long tag = r.readUInt();
+    // NET5-1: validate the 64-bit tag before narrowing (see decodeRequest).
+    if (tag < 0 || tag > Integer.MAX_VALUE) {
+      throw new ProtocolException("unexpected ChainSync message tag " + Long.toUnsignedString(tag));
+    }
     return switch ((int) tag) {
       case MSG_AWAIT_REPLY -> {
         if (arity != 1) throw new ProtocolException("AwaitReply: expected arity 1, got " + arity);

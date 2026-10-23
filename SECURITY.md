@@ -1527,7 +1527,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [ ] Fix the defect
     - [ ] Add a failing test and a passing test
 
-- [ ] **NET5-1. [medium] [security] `ChainSync`, `BlockFetch`, `LocalTxSubmission`, and `LocalTxMonitor` narrow 64-bit CBOR message tags to `int` before dispatch**
+- [x] **NET5-1. [medium] [security] `ChainSync`, `BlockFetch`, `LocalTxSubmission`, and `LocalTxMonitor` narrow 64-bit CBOR message tags to `int` before dispatch**
   - Status: Open — Confirmed
   - Shard: `network-protocols`
   - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/ChainSync.java:151-152,195-196`, `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/blockfetch/BlockFetch.java:90-91,106-107`, `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxsubmission/LocalTxSubmission.java:52-53`, `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxmonitor/LocalTxMonitor.java:142-143`
@@ -1540,8 +1540,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Checking `if (tag < 0 || tag > Integer.MAX_VALUE)` (or the exact protocol tag range) before narrowing `tag` to `int` in `ChainSync`, `BlockFetch`, `LocalTxSubmission`, and `LocalTxMonitor` rejects 64-bit truncated message tags with `ProtocolException`.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **NET5-2. [medium] [security] `MempoolTxMonitor.snapshot()` captures transactions and byte size non-atomically and `LocalTxMonitorServer` omits `StIdle`/`StAcquired` state guards**
   - Status: Open — Confirmed

@@ -88,6 +88,12 @@ public final class BlockFetch {
   public static BlockFetchRequest decodeRequest(CborReader r) {
     long arity = r.readArrayHeader();
     long tag = r.readUInt();
+    // NET5-1: validate the 64-bit tag before narrowing: a tag >= 2^32 whose low 32 bits alias a
+    // valid message must not truncate into dispatch.
+    if (tag < 0 || tag > Integer.MAX_VALUE) {
+      throw new ProtocolException(
+          "unexpected BlockFetch request tag " + Long.toUnsignedString(tag));
+    }
     return switch ((int) tag) {
       case MSG_REQUEST_RANGE -> {
         if (arity != 3) throw new ProtocolException("RequestRange: expected arity 3, got " + arity);
@@ -104,6 +110,11 @@ public final class BlockFetch {
   public static BlockFetchMessage decode(CborReader r) {
     long arity = r.readArrayHeader();
     long tag = r.readUInt();
+    // NET5-1: validate the 64-bit tag before narrowing (see decodeRequest).
+    if (tag < 0 || tag > Integer.MAX_VALUE) {
+      throw new ProtocolException(
+          "unexpected BlockFetch message tag " + Long.toUnsignedString(tag));
+    }
     return switch ((int) tag) {
       case MSG_START_BATCH -> {
         if (arity != 1) throw new ProtocolException("StartBatch: expected arity 1, got " + arity);
