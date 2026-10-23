@@ -126,6 +126,16 @@ final class LedgerAccountingGovernanceState {
   private final GovState govState;
   private final VoteDelegationState voteDelegation;
   private final GovRelation relation;
+
+  /**
+   * LED12-1: the snapshot's completed {@code RatifyState} ({@code DRComplete}), decoded from {@code
+   * ConwayGovState[6]} at seed time. The first post-snapshot boundary adopts its verdict instead of
+   * re-tallying the pulser with the snapshot point's live committee authorizations and pool reward
+   * accounts ({@code DRepPulser.hs:468-516}). One-shot: {@code null} on every non-snapshot state
+   * and on every state past its first boundary.
+   */
+  private final SnapshotGovStateLoader.DecodedRatifyState snapshotRatify;
+
   private final boolean supplementalAvailable;
   private final boolean committeePresent;
   private final Ratio committeeThreshold;
@@ -181,9 +191,40 @@ final class LedgerAccountingGovernanceState {
       Map<GovActionId, Long> proposalExpiry,
       GovState frozenProposals,
       Pulser pulser) {
+    this(
+        govState,
+        voteDelegation,
+        relation,
+        null,
+        supplementalAvailable,
+        committeePresent,
+        committeeThreshold,
+        committeeMembers,
+        pendingAuthorizations,
+        currentEpoch,
+        proposalExpiry,
+        frozenProposals,
+        pulser);
+  }
+
+  private LedgerAccountingGovernanceState(
+      GovState govState,
+      VoteDelegationState voteDelegation,
+      GovRelation relation,
+      SnapshotGovStateLoader.DecodedRatifyState snapshotRatify,
+      boolean supplementalAvailable,
+      boolean committeePresent,
+      Ratio committeeThreshold,
+      Map<Credential, Member> committeeMembers,
+      Map<Credential, Optional<Credential>> pendingAuthorizations,
+      long currentEpoch,
+      Map<GovActionId, Long> proposalExpiry,
+      GovState frozenProposals,
+      Pulser pulser) {
     this.govState = Objects.requireNonNull(govState, "govState");
     this.voteDelegation = Objects.requireNonNull(voteDelegation, "voteDelegation");
     this.relation = Objects.requireNonNull(relation, "relation");
+    this.snapshotRatify = snapshotRatify;
     this.supplementalAvailable = supplementalAvailable;
     this.committeePresent = committeePresent;
     this.committeeThreshold = Objects.requireNonNull(committeeThreshold, "committeeThreshold");
@@ -368,6 +409,35 @@ final class LedgerAccountingGovernanceState {
       DRepActivity drepActivity,
       GovState pulserProposals,
       Function<Credential, Optional<Credential>> poolRewardAccount) {
+    return fromSnapshot(
+        snapshot,
+        snapshotVoteDelegation,
+        committeeAuthorizations,
+        currentEpoch,
+        drepActivity,
+        pulserProposals,
+        poolRewardAccount,
+        null);
+  }
+
+  /**
+   * As the 7-arg {@link #fromSnapshot}, additionally adopting the snapshot's completed {@code
+   * RatifyState} ({@code DRComplete}, {@code null} when the snapshot carries none decodable, e.g. a
+   * synthetic hand-built fixture): the first post-snapshot boundary enacts exactly its {@code
+   * enacted}/{@code expired} verdict instead of re-tallying.
+   *
+   * @param snapshotRatify the decoded {@code RatifyState} to adopt at the first boundary, or {@code
+   *     null} to re-tally the pulser as before
+   */
+  static LedgerAccountingGovernanceState fromSnapshot(
+      SnapshotGovStateLoader.SnapshotGovState snapshot,
+      VoteDelegationState snapshotVoteDelegation,
+      Map<Credential, Optional<Credential>> committeeAuthorizations,
+      long currentEpoch,
+      DRepActivity drepActivity,
+      GovState pulserProposals,
+      Function<Credential, Optional<Credential>> poolRewardAccount,
+      SnapshotGovStateLoader.DecodedRatifyState snapshotRatify) {
     Objects.requireNonNull(snapshot, "snapshot");
     Objects.requireNonNull(snapshotVoteDelegation, "snapshotVoteDelegation");
     Objects.requireNonNull(committeeAuthorizations, "committeeAuthorizations");
@@ -402,6 +472,7 @@ final class LedgerAccountingGovernanceState {
         snapshot.govState().withDRepActivity(drepActivity),
         snapshotVoteDelegation,
         snapshot.govRelation(),
+        snapshotRatify,
         true,
         // T20: elected is the snapshot committee's StrictMaybe tag (isElectedCommittee = isSJust
         // ensCommittee, cardano-ledger a8202cd7f3 Conway/Governance/Internal.hs:371, :502). An
@@ -683,15 +754,30 @@ final class LedgerAccountingGovernanceState {
     if (ratifyTreasury < 0) {
       throw new IllegalArgumentException("ratifyTreasury must be non-negative");
     }
-    Inputs inputs = pulserInputs(rawProtocol, enteredEpoch - 1, ratifyTreasury);
-    // T5: RATIFY tallies the proposals and votes frozen at the last boundary (upstream's pulser,
-    // dpProposals, cardano-ledger a8202cd7f3 Conway/Governance.hs:510), and its verdict is then
-    // applied to the live proposals below (Conway/Rules/Epoch.hs:300-319, the note above
-    // proposalsApplyEnactment). This used to tally the live proposals, so an action tabled and
-    // voted during the epoch just completed, or a vote cast during it, counted one boundary early.
-    RatifyLoop.Outcome outcome =
-        GovernanceEnactment.enactForEpoch(
-            frozenProposals, rawProtocol, relation, enteredEpoch, inputs);
+    // LED12-1: a snapshot-seeded state adopts the completed RatifyState the snapshot carries
+    // (DRComplete) at its first boundary instead of re-tallying: the chain already ran RATIFY at
+    // the boundary into the snapshot's epoch, and re-running it against the snapshot point's live
+    // VState committee authorizations and PState pool reward accounts can flip its verdict.
+    RatifyLoop.Outcome outcome;
+    if (snapshotRatify != null) {
+      outcome =
+          new RatifyLoop.Outcome(
+              snapshotRatify.curPParams(),
+              snapshotRatify.prevGovActionIds(),
+              snapshotRatify.enacted(),
+              snapshotRatify.expired());
+    } else {
+      Inputs inputs = pulserInputs(rawProtocol, enteredEpoch - 1, ratifyTreasury);
+      // T5: RATIFY tallies the proposals and votes frozen at the last boundary (upstream's pulser,
+      // dpProposals, cardano-ledger a8202cd7f3 Conway/Governance.hs:510), and its verdict is then
+      // applied to the live proposals below (Conway/Rules/Epoch.hs:300-319, the note above
+      // proposalsApplyEnactment). This used to tally the live proposals, so an action tabled and
+      // voted during the epoch just completed, or a vote cast during it, counted one boundary
+      // early.
+      outcome =
+          GovernanceEnactment.enactForEpoch(
+              frozenProposals, rawProtocol, relation, enteredEpoch, inputs);
+    }
 
     // L-GOVPRUNE: the whole removal set upstream returns deposits for and drops from the tabled
     // set at this boundary — the enacted ids, the expired ids, and (for a chaining purpose) the
@@ -709,9 +795,13 @@ final class LedgerAccountingGovernanceState {
     // the proposals are removed below, because this is the last point at which the enacted ids can
     // still be resolved back to their actions.
     for (GovActionId id : outcome.enactedIds()) {
-      Governance.ProposalProcedure proposal = frozenProposals.tabledProposals().get(id);
-      if (proposal != null
-          && proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals w) {
+      // LED12-1: an adopted snapshot verdict resolves even when a test populates govState with the
+      // snapshot's ratified set while frozenProposals holds the pulser's subset.
+      Optional<Governance.ProposalProcedure> proposal =
+          frozenProposals.proposal(id).or(() -> govState.proposal(id));
+      if (proposal.isPresent()
+          && proposal.orElseThrow().action()
+              instanceof Governance.GovAction.TreasuryWithdrawals w) {
         ledger.applyEnactedTreasuryWithdrawals(w.rewardAccounts(), w.coins());
       }
     }
@@ -753,6 +843,8 @@ final class LedgerAccountingGovernanceState {
             nextGov,
             nextDelegation,
             outcome.enacted(),
+            // LED12-1: the one-shot is consumed — subsequent boundaries tally the fresh pulser.
+            null,
             true,
             committee.present(),
             committee.threshold(),
@@ -856,9 +948,14 @@ final class LedgerAccountingGovernanceState {
     CborWriter writer = new CborWriter();
     // LED8-1: while no authorization pends, the checkpoint keeps the exact 15-element
     // FORMAT_VERSION = 4 array, byte-identical to every pre-existing encoding. Otherwise a 16th
-    // element carries the pending authorizations.
+    // element carries the pending authorizations. LED12-1: while no snapshot verdict is held, the
+    // same holds; otherwise a 17th element carries it (with the 16th always present so the
+    // positions stay fixed).
     writer
-        .writeArrayHeader(pendingAuthorizations.isEmpty() ? TOP_ARITY : TOP_ARITY + 1)
+        .writeArrayHeader(
+            snapshotRatify != null
+                ? TOP_ARITY + 2
+                : pendingAuthorizations.isEmpty() ? TOP_ARITY : TOP_ARITY + 1)
         .writeText(MAGIC)
         .writeUInt(FORMAT_VERSION)
         .writeBool(supplementalAvailable)
@@ -873,10 +970,59 @@ final class LedgerAccountingGovernanceState {
     writer.writeBytes(GovStateCheckpointCodec.encode(frozenProposals, VoteDelegationState.EMPTY));
     writeOptionalPools(writer, pulser.pools());
     writeMembers(writer, pulser.committee());
-    if (!pendingAuthorizations.isEmpty()) {
+    if (!pendingAuthorizations.isEmpty() || snapshotRatify != null) {
       writePendingAuthorizations(writer, pendingAuthorizations);
     }
+    if (snapshotRatify != null) {
+      writeSnapshotRatify(writer, snapshotRatify);
+    }
     return writer.toByteArray();
+  }
+
+  /**
+   * LED12-1: the adopted snapshot verdict: {@code [curPParams, treasury, prevGovActionIds, enacted,
+   * expired, delayed]}.
+   */
+  private static void writeSnapshotRatify(
+      CborWriter writer, SnapshotGovStateLoader.DecodedRatifyState ratify) {
+    writer.writeArrayHeader(6);
+    writer.writeBytes(ratify.curPParams());
+    writer.writeUInt(ratify.treasury());
+    writeRelation(writer, ratify.prevGovActionIds());
+    List<GovActionId> enacted = new ArrayList<>(ratify.enacted());
+    enacted.sort(ACTION_ORDER);
+    writer.writeArrayHeader(enacted.size());
+    for (GovActionId id : enacted) {
+      writeAction(writer, id);
+    }
+    List<GovActionId> expired = new ArrayList<>(ratify.expired());
+    expired.sort(ACTION_ORDER);
+    writer.writeArrayHeader(expired.size());
+    for (GovActionId id : expired) {
+      writeAction(writer, id);
+    }
+    writer.writeBool(ratify.delayed());
+  }
+
+  /** LED12-1: read back {@link #writeSnapshotRatify}. */
+  private static SnapshotGovStateLoader.DecodedRatifyState readSnapshotRatify(CborReader reader) {
+    requireArray(reader, 6, "snapshot ratify state");
+    byte[] curPParams = readBytes(reader);
+    long treasury = reader.readUInt();
+    GovRelation relation = readRelation(reader);
+    long enactedCount = requireDefiniteArray(reader, "snapshot enacted actions");
+    List<GovActionId> enacted = new ArrayList<>(capacity(enactedCount));
+    for (long index = 0; index < enactedCount; index++) {
+      enacted.add(readAction(reader));
+    }
+    long expiredCount = requireDefiniteArray(reader, "snapshot expired actions");
+    List<GovActionId> expired = new ArrayList<>(capacity(expiredCount));
+    for (long index = 0; index < expiredCount; index++) {
+      expired.add(readAction(reader));
+    }
+    boolean delayed = reader.readBool();
+    return new SnapshotGovStateLoader.DecodedRatifyState(
+        curPParams, treasury, relation, enacted, expired, delayed);
   }
 
   static LedgerAccountingGovernanceState decode(byte[] bytes) {
@@ -924,13 +1070,16 @@ final class LedgerAccountingGovernanceState {
       throw new IllegalStateException("unsupported accounting governance version: " + version);
     }
     // LED8-1: arity 15 carries no pending authorizations (every pre-existing checkpoint);
-    // arity 16 appends them as the 16th element.
-    if (arity != TOP_ARITY && arity != TOP_ARITY + 1) {
+    // arity 16 appends them as the 16th element. LED12-1: arity 17 appends the adopted snapshot
+    // verdict as the 17th element (with the 16th always present).
+    if (arity != TOP_ARITY && arity != TOP_ARITY + 1 && arity != TOP_ARITY + 2) {
       throw new IllegalStateException(
           "accounting governance state expected "
               + TOP_ARITY
-              + " or "
+              + ", "
               + (TOP_ARITY + 1)
+              + " or "
+              + (TOP_ARITY + 2)
               + " items, got "
               + arity);
     }
@@ -949,13 +1098,16 @@ final class LedgerAccountingGovernanceState {
     List<SpoStake> pools = readOptionalPools(reader);
     Map<Credential, Member> pulserCommittee = readMembers(reader);
     Map<Credential, Optional<Credential>> pending =
-        arity == TOP_ARITY + 1 ? readPendingAuthorizations(reader) : Map.of();
+        arity >= TOP_ARITY + 1 ? readPendingAuthorizations(reader) : Map.of();
+    SnapshotGovStateLoader.DecodedRatifyState ratify =
+        arity == TOP_ARITY + 2 ? readSnapshotRatify(reader) : null;
     requireConsumed(reader);
     LedgerAccountingGovernanceState decoded =
         new LedgerAccountingGovernanceState(
             checkpoint.gov(),
             checkpoint.voteDelegation(),
             relation,
+            ratify,
             available,
             committeePresent,
             threshold,
@@ -1224,7 +1376,9 @@ final class LedgerAccountingGovernanceState {
     Ratio threshold = committeeThreshold;
     Map<Credential, Member> members = new LinkedHashMap<>(committeeMembers);
     for (GovActionId id : enacted) {
-      GovAction action = frozenProposals.proposal(id).orElseThrow().action();
+      // LED12-1: resolve an adopted snapshot verdict against the live proposals too.
+      GovAction action =
+          frozenProposals.proposal(id).or(() -> govState.proposal(id)).orElseThrow().action();
       if (action instanceof GovAction.NoConfidence) {
         present = false;
         threshold = Ratio.ZERO;
