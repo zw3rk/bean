@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepActivity;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
+import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -77,7 +78,14 @@ final class LedgerAccountingSnapshotSeed {
     ledger.seedPoolParams(SnapshotLoader.loadPoolParameters(state, 2));
     ledger.seedPots(SnapshotLoader.loadPots(state));
     ledger.seedLiveFeePot(SnapshotLoader.loadUtxosFees(state));
-    ledger.seedRewardParams(SnapshotLoader.loadRewardParams(state));
+    // LED12-2: the reward update at the next boundary rewards epoch E - 1, so it reads the
+    // previous-epoch parameters (cgsPrevPParams, field 4); the current ones (field 3) are staged
+    // at the snapshot epoch for the boundary after. Staging is a no-op when both are equal, so
+    // snapshots with cgsCurPParams == cgsPrevPParams seed byte-identical checkpoints.
+    RewardParams curRewardParams = SnapshotLoader.loadRewardParams(state);
+    RewardParams prevRewardParams = SnapshotLoader.loadPreviousRewardParams(state, curRewardParams);
+    ledger.seedRewardParams(prevRewardParams);
+    ledger.stageRewardParams(epoch, curRewardParams);
     ledger.seedBlocksPrevEpoch(SnapshotLoader.loadBlocks(state, true));
     ledger.seedBlocksThisEpoch(SnapshotLoader.loadBlocks(state, false));
 

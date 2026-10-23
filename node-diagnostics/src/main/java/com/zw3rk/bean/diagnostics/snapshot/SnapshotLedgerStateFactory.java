@@ -23,6 +23,7 @@ import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.SnapshotGovState;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
@@ -236,7 +237,13 @@ public final class SnapshotLedgerStateFactory {
       ls.seedPots(SnapshotLoader.loadPots(snapshotStateBytes));
       // ssFee stays the reward-update input; the live pot is utxosFees (preview e1431).
       ls.seedLiveFeePot(SnapshotLoader.loadUtxosFees(snapshotStateBytes));
-      ls.seedRewardParams(SnapshotLoader.loadRewardParams(snapshotStateBytes));
+      // LED12-2: seed the previous-epoch parameters (cgsPrevPParams) for the next reward update
+      // and stage the current ones at the snapshot epoch (a no-op when both are equal).
+      RewardParams curRewardParams = SnapshotLoader.loadRewardParams(snapshotStateBytes);
+      RewardParams prevRewardParams =
+          SnapshotLoader.loadPreviousRewardParams(snapshotStateBytes, curRewardParams);
+      ls.seedRewardParams(prevRewardParams);
+      ls.stageRewardParams(snapshotEpoch, curRewardParams);
       ls.seedPoolDeposit(SnapshotLoader.loadProtocolParams(snapshotStateBytes).poolDeposit());
       // X38: the keyDeposit in force at the snapshot point, which a tag-0 registration records as
       // its account's deposit from here on (σ follows an enacted change, and the checkpoint keeps
