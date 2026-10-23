@@ -1299,7 +1299,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [ ] Fix the defect
     - [ ] Add a failing test and a passing test
 
-- [ ] **NET4-1. [medium] [security] `Handshake` 32-bit integer narrowing on tag, version, refuse code, and `peerSharing`**
+- [x] **NET4-1. [medium] [security] `Handshake` 32-bit integer narrowing on tag, version, refuse code, and `peerSharing`**
   - Status: Open — Confirmed
   - Shard: `network-protocols`
   - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/handshake/Handshake.java:286-348`
@@ -1312,8 +1312,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Validating `long` bounds before narrowing to `int` in `Handshake.decodeResponse` (`tag` in `0..2`, `version` fitting in positive `int`), `decodeVersionData` (`peerSharing` in `0..1` on N2N), and `decodeRefuseReason` (`code` in `0..2`, version numbers fitting in `int`) and throwing `HandshakeException` on out-of-range values prevents silent 32-bit truncation.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **NET4-2. [medium] [security] `TxSubmission2Client` allows repeated `MsgRequestTxs` for already-served unacknowledged TxIds and unannounced TxIds**
   - Status: Open — Confirmed

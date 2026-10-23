@@ -286,11 +286,16 @@ public final class Handshake {
   public static HandshakeResult decodeResponse(CborReader r) {
     long arity = r.readArrayHeader(); // outer array; the count depends on the tag below
     long tag = r.readUInt();
+    // NET4-1: the tag is a 64-bit uint on the wire; narrowing it before the range check would
+    // accept 2^32+k whenever k names a known tag. Only the tags we handle (0..3) narrow safely;
+    // anything else (including uints >= 2^63, which read back negative) is malformed.
+    if (tag < 0 || tag > 3) {
+      throw new HandshakeException("handshake message tag out of range: " + tag);
+    }
     return switch ((int) tag) {
       case TAG_ACCEPT -> {
         expectArity(arity, 3, "MsgAcceptVersion [1, version, data]");
-        int version = (int) r.readUInt();
-        yield new HandshakeResult.Accepted(version, decodeVersionData(r));
+        yield new HandshakeResult.Accepted(checkedVersion(r.readUInt()), decodeVersionData(r));
       }
       case TAG_REFUSE -> {
         expectArity(arity, 2, "MsgRefuse [2, reason]");
@@ -327,7 +332,12 @@ public final class Handshake {
     int peerSharing = 0;
     boolean query = false;
     if (arity >= 4) {
-      peerSharing = (int) r.readUInt();
+      // NET4-1: peerSharing is a 0/1 flag; a wider uint narrowing onto 0/1 is malformed.
+      long peerSharingWire = r.readUInt();
+      if (peerSharingWire < 0 || peerSharingWire > 1) {
+        throw new HandshakeException("peerSharing out of range: " + peerSharingWire);
+      }
+      peerSharing = (int) peerSharingWire;
       query = r.readBool();
       for (long i = 4; i < arity; i++) {
         r.skipValue(); // unknown trailing extension field
@@ -339,12 +349,28 @@ public final class Handshake {
   private static String decodeRefuseReason(CborReader r) {
     r.readArrayHeader();
     long code = r.readUInt();
+    // NET4-1: the refuse code is 0..2; a wider uint narrowing onto one of them is malformed.
+    if (code < 0 || code > 2) {
+      throw new HandshakeException("refuse code out of range: " + code);
+    }
     return switch ((int) code) {
       case 0 -> "VersionMismatch; peer supports " + readVersionList(r);
-      case 1 -> "HandshakeDecodeError(v" + r.readUInt() + "): " + r.readTextString();
-      case 2 -> "Refused(v" + r.readUInt() + "): " + r.readTextString();
-      default -> "unknown refuse code " + code;
+      case 1 ->
+          "HandshakeDecodeError(v" + checkedVersion(r.readUInt()) + "): " + r.readTextString();
+      case 2 -> "Refused(v" + checkedVersion(r.readUInt()) + "): " + r.readTextString();
+      default -> throw new HandshakeException("refuse code out of range: " + code);
     };
+  }
+
+  /**
+   * NET4-1: a version number is a positive {@code int} on the wire; anything wider is malformed
+   * rather than truncated.
+   */
+  private static int checkedVersion(long version) {
+    if (version < 0 || version > Integer.MAX_VALUE) {
+      throw new HandshakeException("version number out of range: " + version);
+    }
+    return (int) version;
   }
 
   private static String readVersionList(CborReader r) {
@@ -356,7 +382,7 @@ public final class Handshake {
         if (!first) {
           sb.append(',');
         }
-        sb.append(r.readUInt());
+        sb.append(checkedVersion(r.readUInt()));
         first = false;
       }
     } else {
@@ -364,7 +390,7 @@ public final class Handshake {
         if (i > 0) {
           sb.append(',');
         }
-        sb.append(r.readUInt());
+        sb.append(checkedVersion(r.readUInt()));
       }
     }
     return sb.append(']').toString();
