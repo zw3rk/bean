@@ -118,8 +118,9 @@ public final class FaEbCertifier {
     if (fraction.isEmpty()) {
       return false; // not a non-persistent candidate (persistent / zero-stake / unknown)
     }
+    int nonPersistentVoters = registry.committeeSize() - registry.persistentCount();
     if (!LeiosSortition.isEligible(
-        registry.committeeSize(), fraction.get(), np.eligibilitySignature())) {
+        nonPersistentVoters, fraction.get(), np.eligibilitySignature())) {
       return false; // did not win sortition
     }
     if (nonPersistent.containsKey(pool)) {
