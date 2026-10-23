@@ -203,6 +203,11 @@ public final class TxEnvelope {
       long start = r.position();
       try {
         TxAuxDataGrammar.read(r, tx, decoderVersion);
+      } catch (CborUnderflowException underflow) {
+        // CBOR2-1: an incomplete buffer truncated at or inside auxiliary_data is not a
+        // grammar violation — it must propagate as CborUnderflowException, exactly as the
+        // body and witness-set slots do, preserving CborDecoder's incomplete-prefix contract.
+        throw underflow;
       } catch (CborException notAuxData) {
         throw new Malformed(
             Defect.AUX_NOT_DATA,

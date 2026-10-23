@@ -860,7 +860,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **CBOR2-1. [low] [security] `TxEnvelope.read` wraps `CborUnderflowException` at the `auxiliary_data` slot into `Malformed(Defect.AUX_NOT_DATA)`**
+- [x] **CBOR2-1. [low] [security] `TxEnvelope.read` wraps `CborUnderflowException` at the `auxiliary_data` slot into `Malformed(Defect.AUX_NOT_DATA)`**
   - Status: Confirmed
   - Shard: `cbor`
   - Location: `cbor/src/main/java/com/zw3rk/bean/cbor/TxEnvelope.java:203-211`
@@ -872,9 +872,9 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Verifier `cbor/src/main/java/com/zw3rk/bean/cbor/TxEnvelope.java:203-211`: `CborUnderflowException extends CborException`, and lines 204–211 catch `CborException notAuxData` directly and throw `new Malformed(Defect.AUX_NOT_DATA, notAuxData.getMessage(), notAuxData)`.
   - Reason: Rethrowing `CborUnderflowException` before `catch (CborException notAuxData)` preserves the incomplete-input contract across all four transaction envelope slots.
   - Work:
-    - [ ] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **CON2-1. [low] [security] `FromGenesisEpochNonce.nextEpochNonce()` returns an unfrozen or hole-vetoed η to the `--leadership-ical` emitter**
   - Status: Confirmed
