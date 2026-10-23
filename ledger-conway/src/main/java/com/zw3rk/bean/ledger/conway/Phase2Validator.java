@@ -1077,19 +1077,19 @@ public final class Phase2Validator {
           // The validator's hash is the withdrawn reward-account's (script) credential. The
           // redeemer
           // index points into the ledger's sorted withdrawals (ScriptContextBuilder.rewardCred).
-          resolveByCredentialOrFallback(
+          resolveByScriptCredential(
               ScriptContextBuilder.rewardCred(redeemer, tx), allScripts, tx, utxo);
       case CERT -> {
         // The validator's hash is the (script) credential of the cert at the redeemer's index (the
         // ledger creates a CERT redeemer only for script-credential certs, in tx order).
         List<Cert> certs = tx.certificates().certs();
         Credential c = certScriptCredential(certs.get(redeemer.index()));
-        yield resolveByCredentialOrFallback(c, allScripts, tx, utxo);
+        yield resolveByScriptCredential(c, allScripts, tx, utxo);
       }
       case VOTE ->
           // The validator's hash is the (script) credential of the voter at the redeemer's index
           // (DRep-script or committee-hot-script voters; ScriptContextBuilder.voteCred).
-          resolveByCredentialOrFallback(
+          resolveByScriptCredential(
               ScriptContextBuilder.voteCred(redeemer, tx), allScripts, tx, utxo);
       case PROPOSE ->
           // The validator's hash is the GUARDRAIL script hash of the proposal at the redeemer's
@@ -1139,22 +1139,24 @@ public final class Phase2Validator {
   }
 
   /**
-   * Resolve the validator from a script credential's hash (witness OR reference scripts); fall back
-   * to the lone witness script when the credential is absent/key-based and the choice is
-   * unambiguous.
+   * Resolve the validator from a script credential's hash (witness OR reference scripts).
+   *
+   * <p>PLT-4: no lone-witness-script fallback. When the credential is key-based (or absent, as for
+   * key-only certificates) no script can satisfy the purpose, and when it is script-based but the
+   * script is not supplied, the script is missing: evaluating the transaction's single unrelated
+   * witness script against the mismatched purpose both runs the wrong validator and masks the
+   * missing/extraneous script. Returning {@code null} fails the redeemer closed ({@code no Plutus
+   * script found}).
    */
-  private static WitnessSet.PlutusScript resolveByCredentialOrFallback(
+  private static WitnessSet.PlutusScript resolveByScriptCredential(
       Credential c,
       List<WitnessSet.PlutusScript> allScripts,
       Transaction tx,
       Map<Transaction.Input, UtxoEntry> utxo) {
     if (c != null && c.isScript()) {
-      WitnessSet.PlutusScript s = resolveByHash(c.hash(), allScripts, tx, utxo);
-      if (s != null) {
-        return s;
-      }
+      return resolveByHash(c.hash(), allScripts, tx, utxo);
     }
-    return allScripts.size() == 1 ? allScripts.getFirst() : null;
+    return null;
   }
 
   /**
