@@ -139,6 +139,18 @@ public final class LocalTxMonitor {
     return decodeRest(r, len, tag);
   }
 
+  /**
+   * Read a {@code Word32} field ({@code 0..0xFFFF_FFFFL}): mempool sizes are 32-bit counters and a
+   * wider value is a protocol violation, not a silently truncated count.
+   */
+  private static long readWord32(CborReader r, String fieldName) {
+    long v = r.readUInt();
+    if (Long.compareUnsigned(v, 0xFFFF_FFFFL) > 0) {
+      throw new ProtocolException(fieldName + " out of Word32 range: " + Long.toUnsignedString(v));
+    }
+    return v;
+  }
+
   private static LocalTxMonitorMessage decodeRest(CborReader r, long len, long tag) {
     // NET5-1: validate the 64-bit tag before narrowing: a tag >= 2^32 whose low 32 bits alias a
     // valid message must not truncate into dispatch. This covers both decode() and
@@ -189,8 +201,15 @@ public final class LocalTxMonitor {
       }
       case 10 -> {
         if (len != 2) throw new ProtocolException("ReplyGetSizes expected arity 2, got " + len);
-        r.readArrayHeader(); // [capacity, size, numberOfTxs]
-        yield new LocalTxMonitorMessage.ReplyGetSizes(r.readUInt(), r.readUInt(), r.readUInt());
+        long tupleLen = r.readArrayHeader(); // [capacity, size, numberOfTxs]
+        if (tupleLen != 3) {
+          throw new ProtocolException(
+              "ReplyGetSizes expected 3-element sizes tuple, got " + tupleLen);
+        }
+        yield new LocalTxMonitorMessage.ReplyGetSizes(
+            readWord32(r, "ReplyGetSizes.capacity"),
+            readWord32(r, "ReplyGetSizes.size"),
+            readWord32(r, "ReplyGetSizes.numberOfTxs"));
       }
       case 11 -> {
         if (len != 1) throw new ProtocolException("GetMeasures expected arity 1, got " + len);
@@ -198,13 +217,17 @@ public final class LocalTxMonitor {
       }
       case 12 -> {
         if (len != 3) throw new ProtocolException("ReplyGetMeasures expected arity 3, got " + len);
-        long txCount = r.readUInt();
+        long txCount = readWord32(r, "ReplyGetMeasures.txCount");
         long n = r.readMapHeader();
         boolean indef = n < 0;
         List<LocalTxMonitorMessage.Measure> measures = new ArrayList<>();
         for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
           String name = r.readTextString();
-          r.readArrayHeader(); // [size, capacity]
+          long pairLen = r.readArrayHeader(); // [size, capacity]
+          if (pairLen != 2) {
+            throw new ProtocolException(
+                "ReplyGetMeasures expected 2-element sizeAndCapacity tuple, got " + pairLen);
+          }
           measures.add(new LocalTxMonitorMessage.Measure(name, r.readUInt(), r.readUInt()));
         }
         yield new LocalTxMonitorMessage.ReplyGetMeasures(txCount, measures);
