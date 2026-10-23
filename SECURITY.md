@@ -1023,7 +1023,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [ ] Fix the defect
     - [ ] Add a failing test and a passing test
 
-- [ ] **PLT3-3. [medium] [security] `ScriptDataBuilder.thresholdsData`, `pricesData`, and `exUnitsData` fail to consume closing `0xff` break byte on indefinite-length CBOR arrays**
+- [x] **PLT3-3. [medium] [security] `ScriptDataBuilder.thresholdsData`, `pricesData`, and `exUnitsData` fail to consume closing `0xff` break byte on indefinite-length CBOR arrays**
   - Status: Open — Confirmed
   - Shard: `ledger-conway`
   - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ScriptDataBuilder.java:444-455,538-557,574-585`
@@ -1036,10 +1036,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Checking `long n = r.readArrayHeader();` in `pricesData`, `exUnitsData`, and `thresholdsData` and consuming the closing break (`if (n < 0 && !r.tryReadBreak()) throw new CborException(...);`) matches `PParamUpdateGrammar` and prevents stream desynchronization or map truncation.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **PLT3-4. [medium] [security] `ScriptDataBuilder.changedParameters` and `costModelsData` preserve wire key order and `paramValue` omits Peras keys 50, 53, 54**
+- [x] **PLT3-4. [medium] [security] `ScriptDataBuilder.changedParameters` and `costModelsData` preserve wire key order and `paramValue` omits Peras keys 50, 53, 54**
   - Status: Open — Confirmed
   - Shard: `ledger-conway`
   - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ScriptDataBuilder.java:444-503,560-571`
@@ -1052,10 +1052,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Sorting `entries` by ascending parameter tag in `changedParameters`, sorting `langs` by ascending language key in `costModelsData`, and handling keys `50` and `54` via `ratioListData(r)` and key `53` (`null` -> `Constr 1 []` / `None` or `uint` -> `iBig` as appropriate for `StrictMaybe Word32` `ToData`) aligns `ScriptDataBuilder` with `cardano-ledger`.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **PLT3-5. [high] [security] `DijkstraLedgerValidator.requireAggregateConservation` skips exact ADA conservation when any sub-transaction registers a pool**
+- [x] **PLT3-5. [high] [security] `DijkstraLedgerValidator.requireAggregateConservation` skips exact ADA conservation when any sub-transaction registers a pool**
   - Status: Open — Confirmed
   - Shard: `ledger-dijkstra`
   - Location: `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraLedgerValidator.java:2095-2156`
@@ -1068,10 +1068,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Computing `newPoolDeposits` across `allLevels(parent, subs)` sequentially (tracking newly registered pool hashes across levels so a pool first registered in an earlier level is treated as a re-registration in a later level, matching `produced` in `Cardano/Ledger/Dijkstra/UTxO.hs:166-195`) and setting `poolDepositsPriced = certState != null && pparams != null` enforces exact `consumed.equals(produced)` conservation across all levels.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **PLT3-6. [high] [security] `DijkstraLedgerValidator` omits `requireCollateralInputsResolve` when neither parent nor sub-transactions carry redeemers**
+- [x] **PLT3-6. [high] [security] `DijkstraLedgerValidator` omits `requireCollateralInputsResolve` when neither parent nor sub-transactions carry redeemers**
   - Status: Open — Confirmed
   - Shard: `ledger-dijkstra`
   - Location: `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraLedgerValidator.java:985-1007,1408-1410,2480-2482`
@@ -1084,8 +1084,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Exposing `requireCollateralInputsResolve` on `LedgerValidator` and invoking it in `DijkstraLedgerValidator` whenever `topLevel` does not run `requireCollateralRules` (i.e. on the single-level `!phase2Valid` path when `witnessSet.redeemers().isEmpty()`, and in `validateWithSubTransactions` when `parentWits.redeemers().isEmpty() && !anySubTransactionHasRedeemers(subs)`) closes the `BadInputsUTxO` gap without changing precedence when `requireCollateralRules` runs.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **CON3-1. [high] [security] `NonSegregatedBlockBody.decode` and `ConwayBlockBody.decodeNonSegregated` reject valid indefinite-length 3/4-element CBOR block bodies**
   - Status: Open — Confirmed
