@@ -956,7 +956,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [ ] Fix the defect
     - [ ] Add a failing test and a passing test
 
-- [ ] **STO2-1. [low] [security] `MithrilArchive.extractTarZst` does not charge tar/PAX header metadata bytes against `ExtractLimits` and retains all entry names in heap**
+- [x] **STO2-1. [low] [security] `MithrilArchive.extractTarZst` does not charge tar/PAX header metadata bytes against `ExtractLimits` and retains all entry names in heap**
   - Status: Confirmed
   - Shard: `node-mithril`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/mithril/MithrilArchive.java:131-175,268-311`
@@ -968,9 +968,9 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Verifier `node-app/src/main/java/com/zw3rk/bean/node/mithril/MithrilArchive.java:131-175,268-311`: Confirmed `totalOut` is never incremented for tar header/name metadata and `entry.getName()` has no length cap.
   - Reason: Enforcing a reasonable entry name length limit (e.g. 1,024 chars) and charging per-entry header/name metadata bytes into `totalOut` (including the compression-ratio and `maxTotalBytes` checks) closes the zero-byte/PAX-header bypass.
   - Work:
-    - [ ] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **STO2-2. [low] [security] `MithrilCdnClient.fetch` uses the 16 GiB default `maxEntryBytes` limit before calling `Files.readAllBytes`**
   - Status: Confirmed

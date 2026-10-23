@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
+
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -41,7 +43,10 @@ import org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStre
  *
  * <ul>
  *   <li>path-traversal entry names (a {@code ../}-escape writing outside the target),
- *   <li>a total decompressed size, per-entry size or entry count above {@link ExtractLimits},
+ *   <li>an entry name longer than {@link #MAX_ENTRY_NAME_CHARS} characters,
+ *   <li>a total decompressed size, per-entry size or entry count above {@link ExtractLimits} (every
+ *       entry's tar/PAX header metadata is charged toward the total and ratio budgets, so zero-byte
+ *       and directory entries cannot slip past them),
  *   <li>a decompression ratio (decompressed:compressed) above {@link ExtractLimits} — a
  *       decompression-bomb guard that fires long before the absolute caps.
  * </ul>
@@ -145,7 +150,22 @@ public final class MithrilArchive {
           throw new IOException(
               "archive exceeds the entry-count budget (" + limits.maxEntries() + ")");
         }
-        Path out = resolveWithinBase(base, entry.getName());
+        String entryName = entry.getName();
+        if (entryName.length() > MAX_ENTRY_NAME_CHARS) {
+          throw new IOException(
+              "archive entry name exceeds the entry-name budget ("
+                  + MAX_ENTRY_NAME_CHARS
+                  + " characters): "
+                  + entryName.length()
+                  + " characters");
+        }
+        // STO2-1: every entry carries tar/PAX header metadata (a 512-byte header block plus the
+        // name bytes, which for long names ride in PAX extended-header records), yet directories
+        // and zero-byte files stream no payload through boundedCopy below. Without this charge a
+        // hostile archive of millions of empty entries never moves totalOut toward the ratio
+        // floor or the total cap.
+        totalOut = chargeEntryMetadata(entryName, totalOut, counting, limits);
+        Path out = resolveWithinBase(base, entryName);
         if (entry.isDirectory()) {
           Files.createDirectories(out);
           continue;
@@ -160,19 +180,26 @@ public final class MithrilArchive {
         // outside the extraction root. Refuse to write through a symlink, and remove any existing
         // one so the create lands on a fresh regular file we control.
         if (Files.isSymbolicLink(out)) {
-          throw new IOException(
-              "refusing to extract " + entry.getName() + " over a symlink at " + out);
+          throw new IOException("refusing to extract " + entryName + " over a symlink at " + out);
         }
         Files.deleteIfExists(out);
         try (var os =
             Files.newOutputStream(out, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-          totalOut = boundedCopy(tar, os, entry.getName(), totalOut, counting, limits);
+          totalOut = boundedCopy(tar, os, entryName, totalOut, counting, limits);
         }
-        written.add(entry.getName());
+        written.add(entryName);
       }
     }
     return written;
   }
+
+  /**
+   * Maximum accepted tar entry-name length, in chars (STO2-1). Entry names arrive on the wire and
+   * are retained in the returned list, so an unbounded name is a heap-exhaustion vector on its own;
+   * long names additionally ride in PAX extended-header records whose bytes {@link #boundedCopy}
+   * never sees.
+   */
+  public static final int MAX_ENTRY_NAME_CHARS = 1024;
 
   /** Default cap (64 MiB) for {@link #extractSingleTarZst(InputStream)} in-memory buffering. */
   public static final long DEFAULT_MAX_SINGLE_ENTRY_BYTES = 64L * 1024 * 1024;
@@ -278,7 +305,6 @@ public final class MithrilArchive {
     int n;
     while ((n = tar.read(buf)) != -1) {
       entryOut += n;
-      total += n;
       if (entryOut > limits.maxEntryBytes()) {
         throw new IOException(
             "archive entry '"
@@ -287,24 +313,48 @@ public final class MithrilArchive {
                 + limits.maxEntryBytes()
                 + " bytes)");
       }
-      if (total > limits.maxTotalBytes()) {
-        throw new IOException(
-            "archive exceeds the total decompressed budget (" + limits.maxTotalBytes() + " bytes)");
-      }
-      // Ratio guard: once we have produced a non-trivial amount, a decompressed:compressed ratio
-      // above the cap means a decompression bomb — reject before writing more.
-      long compressed = counting.count();
-      if (total >= limits.ratioFloorBytes()
-          && compressed > 0
-          && exceedsRatio(total, compressed, limits.maxRatio())) {
-        throw new IOException(
-            "archive decompression ratio "
-                + (total / Math.max(1, compressed))
-                + "x exceeds the budget ("
-                + limits.maxRatio()
-                + "x) — refusing a likely decompression bomb");
-      }
+      total = addAccountedBytes(total, n, counting, limits);
       os.write(buf, 0, n);
+    }
+    return total;
+  }
+
+  /**
+   * Tar/PAX header bytes accounted for one entry: one 512-byte header block plus the entry-name
+   * bytes (STO2-1). Returns the new running total, enforcing the total cap and the
+   * decompression-ratio guard exactly as payload bytes are enforced.
+   */
+  private static long chargeEntryMetadata(
+      String name, long totalSoFar, CountingInputStream counting, ExtractLimits limits)
+      throws IOException {
+    return addAccountedBytes(totalSoFar, 512L + name.getBytes(UTF_8).length, counting, limits);
+  }
+
+  /**
+   * Add {@code delta} accounted bytes (entry payload or header metadata) to the running total,
+   * enforcing the total cap and the decompression-ratio guard. Returns the new running total.
+   * Throws (before the caller writes anything further) on any breach.
+   */
+  private static long addAccountedBytes(
+      long totalSoFar, long delta, CountingInputStream counting, ExtractLimits limits)
+      throws IOException {
+    long total = totalSoFar + delta;
+    if (total > limits.maxTotalBytes()) {
+      throw new IOException(
+          "archive exceeds the total decompressed budget (" + limits.maxTotalBytes() + " bytes)");
+    }
+    // Ratio guard: once we have produced a non-trivial amount, a decompressed:compressed ratio
+    // above the cap means a decompression bomb — reject before writing more.
+    long compressed = counting.count();
+    if (total >= limits.ratioFloorBytes()
+        && compressed > 0
+        && exceedsRatio(total, compressed, limits.maxRatio())) {
+      throw new IOException(
+          "archive decompression ratio "
+              + (total / Math.max(1, compressed))
+              + "x exceeds the budget ("
+              + limits.maxRatio()
+              + "x) — refusing a likely decompression bomb");
     }
     return total;
   }
