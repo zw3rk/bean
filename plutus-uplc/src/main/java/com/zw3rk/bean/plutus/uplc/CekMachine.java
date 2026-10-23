@@ -155,7 +155,13 @@ public final class CekMachine {
 
     /**
      * Collecting constructor arguments left-to-right. {@code collected} are already-evaluated field
-     * values, {@code remaining} are the unevaluated field terms.
+     * values, {@code remaining} are the unevaluated field terms, head first.
+     *
+     * <p>PLT-5: both lists are single-owner and mutated in place along the frame chain (each frame
+     * is popped before its successor is pushed, so no frame is ever revisited). {@code collected}
+     * must be a privately-owned growable list (production passes a fresh {@code ArrayList});
+     * {@code remaining} must support O(1) head removal (production passes a {@code LinkedList}).
+     * A frame built with any other list kinds still evaluates correctly, just not in linear time.
      */
     record ConstrArg(
         CekEnvironment env,
@@ -489,9 +495,11 @@ public final class CekMachine {
             if (fields.isEmpty()) {
               yield new CekState.Returning(new CekValue.ConstrApp(tag, List.of()));
             }
-            var remaining = new ArrayList<>(fields);
+            // PLT-5: one O(n) copy into a queue with O(1) head removal; every later step
+            // below is O(1) amortized, so an n-field Constr costs O(n) list work, not O(n^2).
+            var remaining = new java.util.LinkedList<>(fields);
             var first = remaining.removeFirst();
-            stack.add(new CekFrame.ConstrArg(env, tag, List.of(), remaining));
+            stack.add(new CekFrame.ConstrArg(env, tag, new ArrayList<>(), remaining));
             yield new CekState.Computing(first, env);
           }
           case UplcAst.Term.Case(var scrutinee, var branches) -> {
@@ -589,14 +597,20 @@ public final class CekMachine {
               java.math.BigInteger tag,
               List<CekValue> collected,
               List<UplcAst.Term> remaining) -> {
-        var newCollected = new ArrayList<>(collected);
+        // PLT-5: append in place on the single-owner list (production always passes a private
+        // ArrayList); copy only for a foreign immutable list, which stays correct but not linear.
+        List<CekValue> newCollected =
+            collected instanceof ArrayList<CekValue> owned
+                ? owned
+                : new ArrayList<>(collected);
         newCollected.add(value);
         if (remaining.isEmpty()) {
           yield new CekState.Returning(new CekValue.ConstrApp(tag, newCollected));
         }
-        var newRemaining = new ArrayList<>(remaining);
-        var next = newRemaining.removeFirst();
-        stack.add(new CekFrame.ConstrArg(env, tag, newCollected, newRemaining));
+        // O(1) head removal on the production LinkedList (dynamic dispatch reaches
+        // Deque.removeFirst); any other list kind stays correct with its own removal cost.
+        var next = remaining.removeFirst();
+        stack.add(new CekFrame.ConstrArg(env, tag, newCollected, remaining));
         yield new CekState.Computing(next, env);
       }
 
