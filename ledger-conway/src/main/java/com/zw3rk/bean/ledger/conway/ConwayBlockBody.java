@@ -521,11 +521,16 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
     Objects.requireNonNull(dijkstra, "dijkstra");
     CborReader r = new CborReader(MemorySegment.ofArray(blockBody));
     long fields = r.readArrayHeader();
-    // An indefinite outer array carries no arity, and the two grammars differ ONLY in their arity:
-    // guessing between them is precisely the silent misparse this decoder exists to prevent. No
-    // encoder emits one (upstream's BlockBody/Internal.hs and bean's own forge both use a definite
-    // encodeListLen), and the header's block_body_hash has already pinned these exact bytes, so a
-    // refusal here can only ever mean a genuinely new shape.
+    // CON3-1: an indefinite outer array (0x9F ... 0xFF) carries no arity, and the two grammars
+    // differ ONLY in their arity — so the arity is recovered by counting, not guessed: split the
+    // items, require 3 (w36) or 4 (w35) plus the closing break, and decode the definite
+    // re-framing below (verbatim splices, never a re-encode of a part). Upstream's
+    // decodeRecordNamed and FetchedBlockVerifier accept this form, and the header's
+    // block_body_hash has already pinned these exact bytes.
+    if (fields < 0) {
+      r = new CborReader(MemorySegment.ofArray(definiteOuter(r)));
+      fields = r.readArrayHeader();
+    }
     if (fields != W35_BODY_FIELDS && fields != W36_BODY_FIELDS) {
       throw new IllegalStateException(
           "Dijkstra block_body must be a definite "
@@ -785,5 +790,38 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
 
   private static boolean isNull(byte[] rawItem) {
     return rawItem.length == 1 && rawItem[0] == CBOR_NULL;
+  }
+
+  /**
+   * Re-frame an indefinite-length outer {@code block_body} (the {@code 0x9F ... 0xFF} form) as a
+   * definite-length array of the same items, so the arity-branched decoder above reads it exactly
+   * as it reads the definite form. Requires 3 (w36) or 4 (w35) items and a closing break — any
+   * other count, a missing break, or a fifth item is refused, never silently truncated.
+   */
+  private static byte[] definiteOuter(CborReader r) {
+    List<byte[]> items = new ArrayList<>(W35_BODY_FIELDS);
+    while (!r.tryReadBreak()) {
+      if (items.size() >= W35_BODY_FIELDS) {
+        throw new IllegalStateException(
+            "Dijkstra block_body indefinite-length array carries more than "
+                + W35_BODY_FIELDS
+                + " elements");
+      }
+      items.add(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    }
+    if (items.size() != W35_BODY_FIELDS && items.size() != W36_BODY_FIELDS) {
+      throw new IllegalStateException(
+          "Dijkstra block_body indefinite-length array must carry "
+              + W36_BODY_FIELDS
+              + "-element (prototype-2026w36) or "
+              + W35_BODY_FIELDS
+              + "-element (prototype-2026w35) elements, got "
+              + items.size());
+    }
+    CborWriter w = new CborWriter().writeArrayHeader(items.size());
+    for (byte[] item : items) {
+      w.writeEncoded(item);
+    }
+    return w.toByteArray();
   }
 }

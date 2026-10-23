@@ -140,12 +140,17 @@ final class Regression_cbd_header_admission {
     PraosNonces seed =
         new PraosNonces(
             new Nonce(NONCE), Nonce.NEUTRAL, Nonce.NEUTRAL, Nonce.NEUTRAL, Nonce.NEUTRAL);
+    // CON3-3: an explicitly supplied EMPTY snapshot distribution is settled and in force, so it
+    // would refuse every header here by issuer-absence. This test's subject is CBOR decode
+    // parity (canonical vs non-canonical framing), not leadership — so no snapshot epoch is
+    // wired (-1L): the header epoch never matches, leadership is skipped exactly as before,
+    // and only the decoder plus the sigma-independent chain judge.
     PeerHeaderValidator v =
         PeerHeaderValidator.forSnapshot(
             seed,
             0L,
             Map.of(),
-            0L,
+            -1L,
             new PoolDistribution(List.of(), 0L),
             EpochSchedule.fromGenesis(21_600L),
             praos);

@@ -112,14 +112,19 @@ final class Regression_k_obsolete_enacted_major_beyond_support_halts {
     return m;
   }
 
-  /** A multi-peer validator whose Praos crypto always passes. */
+  /**
+   * A multi-peer validator whose Praos crypto always passes. CON3-3: an explicitly supplied EMPTY
+   * snapshot map is settled and in force, so this ceiling test — whose subject is the obsolescence
+   * gate, not leadership — wires no snapshot epoch (-1L): leadership is skipped exactly as before,
+   * and only the major gate judges.
+   */
   private static PeerHeaderValidator peerValidator(long enactedMajor) {
     PeerHeaderValidator v =
         new PeerHeaderValidator(
             nonces(),
             0L,
             Map.of(),
-            0L,
+            -1L,
             Map.of(),
             EpochSchedule.forNetwork("preview"),
             HeaderMonitor.randomnessStabilisationWindow(432),

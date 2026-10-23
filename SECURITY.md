@@ -1087,7 +1087,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **CON3-1. [high] [security] `NonSegregatedBlockBody.decode` and `ConwayBlockBody.decodeNonSegregated` reject valid indefinite-length 3/4-element CBOR block bodies**
+- [x] **CON3-1. [high] [security] `NonSegregatedBlockBody.decode` and `ConwayBlockBody.decodeNonSegregated` reject valid indefinite-length 3/4-element CBOR block bodies**
   - Status: Open — Confirmed
   - Shard: `consensus`
   - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/NonSegregatedBlockBody.java:53-112`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayBlockBody.java:638-675`
@@ -1100,10 +1100,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Accepting indefinite-length outer `block_body` arrays (`arity < 0`) in both `NonSegregatedBlockBody.decode` and `ConwayBlockBody.decodeNonSegregated` when they contain 3 or 4 valid elements followed by a closing break (`r.tryReadBreak()`) aligns `cardano-bean` with `decodeRecordNamed` in `cardano-ledger-binary` and `FetchedBlockVerifier`.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **CON3-2. [medium] [security] `BlockPacker` treats enacted zero `maxBlockExUnitsMem` or `maxBlockExUnitsSteps` as unbounded**
+- [x] **CON3-2. [medium] [security] `BlockPacker` treats enacted zero `maxBlockExUnitsMem` or `maxBlockExUnitsSteps` as unbounded**
   - Status: Open — Confirmed
   - Shard: `consensus`
   - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/BlockPacker.java:44-71,197-205`
@@ -1116,10 +1116,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Using `-1L` (`< 0`) as the unbounded sentinel in `BlockPacker.Limits.UNBOUNDED` (while clamping negative explicit constructor arguments to `-1L` and keeping `>= 0` as an active limit in `hasExUnitLimit` / `exceedsExUnits`, with `new Limits(maxBodyBytes, 0, 0)` in the 1-arg constructor using `-1L` for exUnits so legacy size-only callers remain unbounded on exUnits) ensures enacted `0` block execution unit budgets from `Limits.from(ProtocolParams)` or explicit 3-arg `Limits` reject positive-exUnit transactions.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **CON3-3. [medium] [security] `PeerHeaderValidator.verifyAndApply` treats a settled empty `PoolDistribution` as unavailable**
+- [x] **CON3-3. [medium] [security] `PeerHeaderValidator.verifyAndApply` treats a settled empty `PoolDistribution` as unavailable**
   - Status: Open — Confirmed
   - Shard: `node-validation`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/PeerHeaderValidator.java:740-747`
@@ -1132,8 +1132,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Distinguishing an unconfigured `PoolDistribution.EMPTY` sentinel (`pd != PoolDistribution.EMPTY`) or settled epoch distribution from an actually supplied empty `new PoolDistribution(Map.of(), BigInteger.ZERO)` ensures `distributionInForce` remains `true` when an empty pool distribution is explicitly supplied/settled while keeping unseeded tests (`PoolDistribution.EMPTY`) working.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **NET3-1. [high] [security] `Mux` node-wide `MuxIngressBudget` never releases bytes when `MuxChannel.compact()` drains a channel without a new inbound SDU**
   - Status: Open — Confirmed

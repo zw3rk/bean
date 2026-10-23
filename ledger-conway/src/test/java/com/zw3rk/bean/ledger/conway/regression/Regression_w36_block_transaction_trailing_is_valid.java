@@ -50,6 +50,10 @@ import org.junit.jupiter.api.Test;
  * 3-element transactions, 3 body fields ⇒ w36 grammar with 4-element transactions. Any other shape
  * — including a w35 body carrying w36 transactions, the exact mismatch that produced the bug — is a
  * loud refusal naming what was expected and what arrived.
+ *
+ * <p>CON3-1 extends the same rule to the indefinite-length outer framing ({@code 0x9F ... 0xFF}),
+ * which upstream accepts: the item count stands in for the missing arity (4 ⇒ w35, 3 ⇒ w36), and
+ * any other count is refused by name.
  */
 final class Regression_w36_block_transaction_trailing_is_valid {
 
@@ -212,8 +216,15 @@ final class Regression_w36_block_transaction_trailing_is_valid {
 
   @Test
   void aBodyOfAnUnknownArityIsRefusedByName() {
-    byte[] body = new CborWriter().writeArrayHeader(5).writeNull().writeArrayHeader(0)
-        .writeNull().writeNull().writeNull().toByteArray();
+    byte[] body =
+        new CborWriter()
+            .writeArrayHeader(5)
+            .writeNull()
+            .writeArrayHeader(0)
+            .writeNull()
+            .writeNull()
+            .writeNull()
+            .toByteArray();
 
     IllegalStateException e =
         assertThrows(IllegalStateException.class, () -> ConwayBlockBody.decodeNonSegregated(body));
@@ -221,10 +232,28 @@ final class Regression_w36_block_transaction_trailing_is_valid {
     assertTrue(e.getMessage().contains("5"), e.getMessage());
   }
 
+  /**
+   * CON3-1: an indefinite outer array ({@code 0x9F ... 0xFF}) is no longer refused — upstream's
+   * {@code decodeRecordNamed} accepts it, so its arity is recovered by counting: 4 items decode as
+   * w35, 3 as w36. This is the empty w35 body in indefinite framing.
+   */
   @Test
-  void anIndefiniteBodyArrayIsRefusedRatherThanGuessedAt() {
+  void anIndefiniteW35BodyArrayDecodesLikeTheDefiniteOne() {
     CborWriter w = new CborWriter();
     w.beginIndefiniteArray().writeNull().writeArrayHeader(0).writeNull().writeNull().writeBreak();
+
+    ConwayBlockBody bb = ConwayBlockBody.decodeNonSegregated(w.toByteArray());
+    assertTrue(bb.transactions().isEmpty());
+  }
+
+  /**
+   * CON3-1: the "refused rather than guessed at" rule survives for counts that are NEITHER grammar:
+   * a 2-item indefinite outer array names the expected arities instead of silently picking one.
+   */
+  @Test
+  void anIndefiniteBodyArrayOfAnUnknownArityIsRefusedByName() {
+    CborWriter w = new CborWriter();
+    w.beginIndefiniteArray().writeNull().writeNull().writeBreak();
 
     IllegalStateException e =
         assertThrows(

@@ -144,6 +144,15 @@ public record NonSegregatedBlockBody(
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(blockBody));
       long fields = r.readArrayHeader();
+      if (fields < 0) {
+        // CON3-1: an indefinite-length outer array (0x9F ... 0xFF) carries no arity, but
+        // upstream's decodeRecordNamed accepts the indefinite form too — and
+        // FetchedBlockVerifier already pins these exact bytes. Split the items, require 3
+        // (w36) or 4 (w35), and decode the definite re-framing below. The record still keeps
+        // the VERBATIM wire bytes (the hash preimage), never the re-encode.
+        r = new CborReader(MemorySegment.ofArray(definiteOuter(r)));
+        fields = r.readArrayHeader();
+      }
       if (fields != BODY_FIELDS && fields != W36_BODY_FIELDS) {
         throw new IllegalArgumentException(
             "Dijkstra block_body must be a "
@@ -286,6 +295,39 @@ public record NonSegregatedBlockBody(
       w.writeUInt(index);
     }
     return Optional.of(w.toByteArray());
+  }
+
+  /**
+   * Re-frame an indefinite-length outer {@code block_body} (the {@code 0x9F ... 0xFF} form) as a
+   * definite-length array of the same items, so the arity-branched decoder below reads it exactly
+   * as it reads the definite form. Requires 3 (w36) or 4 (w35) items and a closing break — any
+   * other count, a missing break, or a fifth item is refused, never silently truncated.
+   */
+  private static byte[] definiteOuter(CborReader r) {
+    List<byte[]> items = new ArrayList<>(BODY_FIELDS);
+    while (!r.tryReadBreak()) {
+      if (items.size() >= BODY_FIELDS) {
+        throw new IllegalArgumentException(
+            "Dijkstra block_body indefinite-length array carries more than "
+                + BODY_FIELDS
+                + " elements");
+      }
+      items.add(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    }
+    if (items.size() != BODY_FIELDS && items.size() != W36_BODY_FIELDS) {
+      throw new IllegalArgumentException(
+          "Dijkstra block_body indefinite-length array must carry "
+              + W36_BODY_FIELDS
+              + "-element (prototype-2026w36) or "
+              + BODY_FIELDS
+              + "-element (prototype-2026w35) elements, got "
+              + items.size());
+    }
+    CborWriter w = new CborWriter().writeArrayHeader(items.size());
+    for (byte[] item : items) {
+      w.writeEncoded(item);
+    }
+    return w.toByteArray();
   }
 
   /**

@@ -739,11 +739,18 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     Optional<PoolDistribution> livePd =
         liveDistribution.flatMap(src -> src.poolDistributionForEpoch(currentEpoch));
     if (livePd.isPresent()) {
-      distributionInForce = !livePd.get().pools().isEmpty();
+      // CON3-3: a live source that ANSWERS supplies the settled distribution for this epoch —
+      // even when its pool list is empty (zero active pools). Only an unanswered epoch
+      // (Optional.empty()) means "unavailable". An empty-but-present distribution keeps
+      // leadership in force, so a header from an unregistered pool is refused (VRFKeyUnknown)
+      // instead of skipping both the absent-issuer and leadership checks.
+      distributionInForce = true;
       stake = livePd.get().poolForId(issuerHex);
     } else if (currentEpoch == snapshotEpoch) {
+      // CON3-3: the snapshot-epoch fallback reads the explicitly supplied snapshot map — an
+      // empty snapshot is a settled empty distribution, not an unavailable one.
       stake = stakeByPoolId.get(issuerHex);
-      distributionInForce = !stakeByPoolId.isEmpty();
+      distributionInForce = true;
     }
     // #149: assert the leader-stake threshold only when this epoch's σ is SETTLED + immutable. The
     // header-first follow can reach an epoch's headers before the ledger settles that epoch's stake

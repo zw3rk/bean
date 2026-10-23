@@ -42,7 +42,23 @@ public final class BlockPacker {
   private BlockPacker() {}
 
   public record Limits(long maxBlockBodySize, long maxBlockExUnitsMem, long maxBlockExUnitsSteps) {
-    public static final Limits UNBOUNDED = new Limits(0, 0, 0);
+    /**
+     * CON3-2: {@code -1L} is the unbounded sentinel for each execution-unit dimension (the ledger
+     * itself uses a negative {@code MAX_BLOCK_EX_UNITS_UNSET} for absent caps, and an explicit
+     * {@code 0} rejects any nonzero block total). Only {@code -1L} is the sentinel — any other
+     * negative {@code long} stays a 64-bit unsigned-word limit (A21), so a huge enacted cap is
+     * still enforced point-wise unsigned.
+     */
+    public static final Limits UNBOUNDED = new Limits(0, -1L, -1L);
+
+    /**
+     * A size-only limit: the body cap applies, both execution-unit dimensions are unbounded
+     * (CON3-2). This is the spelling for legacy size-only callers that used {@code (size, 0, 0)} to
+     * mean "no ex-unit limit" — under the new contract an explicit {@code 0} is a zero budget.
+     */
+    public Limits(long maxBlockBodySize) {
+      this(maxBlockBodySize, -1L, -1L);
+    }
 
     public static Limits from(ProtocolParams pparams) {
       return pparams == null
@@ -54,7 +70,7 @@ public final class BlockPacker {
     }
 
     public static Limits emptyBlockOnly() {
-      return new Limits(BlockForge.body(List.of()).size(), 0, 0);
+      return new Limits(BlockForge.body(List.of()).size());
     }
 
     boolean hasBodyLimit() {
@@ -62,11 +78,12 @@ public final class BlockPacker {
     }
 
     /**
-     * A21: each execution-unit limit is a 64-bit unsigned word (one at or above {@code 2^63} is a
-     * negative {@code long}); zero means none.
+     * A21 + CON3-2: each execution-unit limit is a 64-bit unsigned word (one at or above {@code
+     * 2^63} is a negative {@code long}), except the {@code -1L} unbounded sentinel. An enacted
+     * {@code 0} is therefore an active zero budget, not "no limit".
      */
     boolean hasExUnitLimit() {
-      return maxBlockExUnitsMem != 0 || maxBlockExUnitsSteps != 0;
+      return maxBlockExUnitsMem != -1L || maxBlockExUnitsSteps != -1L;
     }
   }
 
@@ -198,17 +215,17 @@ public final class BlockPacker {
     if (!limits.hasExUnitLimit()) {
       return false;
     }
-    return (limits.maxBlockExUnitsMem() != 0
+    return (limits.maxBlockExUnitsMem() != -1L
             && Long.compareUnsigned(mem, limits.maxBlockExUnitsMem()) > 0)
-        || (limits.maxBlockExUnitsSteps() != 0
+        || (limits.maxBlockExUnitsSteps() != -1L
             && Long.compareUnsigned(steps, limits.maxBlockExUnitsSteps()) > 0);
   }
 
   /**
    * The units a transaction's redeemers declare, summed as 64-bit unsigned words. The top witness
    * set is read as before. At W42 the armed projection adds each sub-transaction's redeemers
-   * ({@code getTotalExUnits}). A projection that cannot read the body drops the transaction
-   * ({@code beyondWord}), so a bad hierarchy cannot wedge the forge.
+   * ({@code getTotalExUnits}). A projection that cannot read the body drops the transaction ({@code
+   * beyondWord}), so a bad hierarchy cannot wedge the forge.
    */
   private static ExUnits declaredExUnits(RawTx tx) {
     ExUnits top;

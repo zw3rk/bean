@@ -272,13 +272,16 @@ final class Regression_c26_absent_issuer_is_refused_by_its_own_check {
     assertEquals(List.of(false), off.leadershipSeen);
     assertEquals(0L, offValidator.monitorWouldRejectCount());
 
-    // No distribution in force: nothing to look the issuer up in, so absence is no verdict (#149).
+    // CON3-3: an explicitly supplied EMPTY snapshot distribution is settled and in force — it is
+    // not "unavailable". Every issuer is absent from it, so ENFORCE refuses (VRFKeyUnknown).
+    // Only a genuinely unanswered source (no live distribution and a header past the snapshot
+    // epoch) still skips as "no distribution in force" (#149).
     PeerHeaderValidator none =
         overTheDouble(
             new EveryLeaderValuePasses(),
             new PoolDistribution(List.of(), 0L),
             LeadershipMode.ENFORCE);
-    assertTrue(none.verify(HEADER), "no distribution in force: not judged");
+    assertFalse(none.verify(HEADER), "a settled empty distribution refuses the absent issuer");
 
     // A live distribution that is not settled for the header's epoch: not judged either (#149).
     PeerHeaderValidator unsettled =
