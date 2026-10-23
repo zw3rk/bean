@@ -232,7 +232,7 @@ public final class EbCertVerifier {
 
     // Non-persistent signers: key + candidate + sortition. nonPersPks/sigmaEids stay aligned (one
     // pass) so verifyCertFa's eligibility leg pairs each sigma_eid with the right transformed key.
-    int voters = registry.committeeSize();
+    int voters = registry.committeeSize() - registry.persistentCount();
     List<byte[]> nonPersPks = new ArrayList<>(nonPersistent.size());
     List<byte[]> sigmaEids = new ArrayList<>(nonPersistent.size());
     for (LeiosCertificate.NonPersistentSigner s : nonPersistent) {
