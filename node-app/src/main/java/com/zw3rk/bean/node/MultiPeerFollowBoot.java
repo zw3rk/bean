@@ -104,6 +104,32 @@ final class MultiPeerFollowBoot {
   }
 
   /**
+   * CON12-2: the slot-aware receive-side body-size ceiling for the multi-peer follow: the {@code
+   * maxBlockBodySize} bound in force at the candidate block's slot (like single-peer {@code
+   * NodeFollower}'s {@code maxBlockBodySizeAt}), so a block in a new epoch after an enacted {@code
+   * maxBlockBodySize} increase is checked against the new bound. Falls back to the live tip's bound
+   * when no validator is wired or it reports no bound ({@code <= 0}).
+   */
+  static java.util.function.LongUnaryOperator maxBlockBodySizeForSlotSource(
+      SnapshotNodeQueryState qs, BlockValidator blockValidator) {
+    java.util.function.LongSupplier tip = maxBlockBodySizeSource(qs);
+    return slot -> {
+      if (blockValidator != null) {
+        long atSlot;
+        try {
+          atSlot = blockValidator.maxBlockBodySizeAt(slot);
+        } catch (RuntimeException unreadable) {
+          atSlot = 0; // unparsable ⇒ do not enforce a half-read bound (never wedge the follow)
+        }
+        if (atSlot > 0) {
+          return atSlot;
+        }
+      }
+      return tip.getAsLong();
+    };
+  }
+
+  /**
    * The per-peer header validator exactly as a follow validator is built: {@link
    * PeerHeaderValidator#forSnapshot} over the seed, with the live distribution and, when the N2C
    * query state is bound, the enacted protocol major. One construction site for the follower and
@@ -995,6 +1021,9 @@ final class MultiPeerFollowBoot {
     // per-block cost is a reference compare. 0 (unwired query state) leaves the ceiling disabled.
     if (snapshotQueryStateForOcert != null) {
       follower.setMaxBlockBodySize(maxBlockBodySizeSource(snapshotQueryStateForOcert));
+      // CON12-2: the per-slot bound in force at each candidate block's slot.
+      follower.setMaxBlockBodySizeForSlot(
+          maxBlockBodySizeForSlotSource(snapshotQueryStateForOcert, branchBlockValidator));
     }
     // #177 (recalibrated to peer-ahead-by-height): the follow loop's FAST stall watchdog now keys
     // on a peer being ahead BY HEIGHT (a validated candidate chain higher than our frozen tip) —

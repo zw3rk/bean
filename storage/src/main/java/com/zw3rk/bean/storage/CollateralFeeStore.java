@@ -112,6 +112,8 @@ public final class CollateralFeeStore implements AutoCloseable {
   private long writeOffset; // guarded by this
   private volatile boolean complete;
   private volatile boolean closed;
+  // STO13-1: whether the last scan truncated a torn tail. Read in open() before any append.
+  private boolean truncatedLastScan;
 
   private CollateralFeeStore(Path dir) {
     this.dir = dir;
@@ -127,9 +129,19 @@ public final class CollateralFeeStore implements AutoCloseable {
     CollateralFeeStore store = new CollateralFeeStore(dir);
     try {
       Files.createDirectories(dir);
-      store.channel = openChannel(dir.resolve(DATA_FILE));
+      // STO13-1: a stale complete-from-genesis marker must not survive a missing or torn data
+      // file, or the startup collateral-fee backfill would be skipped on incomplete history.
+      Path dataFile = dir.resolve(DATA_FILE);
+      boolean dataExisted = Files.isRegularFile(dataFile, LinkOption.NOFOLLOW_LINKS);
+      store.channel = openChannel(dataFile);
       store.writeOffset = store.scan();
-      store.complete = Files.exists(dir.resolve(COMPLETE_FILE), LinkOption.NOFOLLOW_LINKS);
+      Path marker = dir.resolve(COMPLETE_FILE);
+      if (!dataExisted || store.truncatedLastScan) {
+        Files.deleteIfExists(marker);
+        store.complete = false;
+      } else {
+        store.complete = Files.exists(marker, LinkOption.NOFOLLOW_LINKS);
+      }
     } catch (IOException e) {
       throw new StorageException("opening CollateralFeeStore at " + dir + " failed", e);
     }
@@ -180,7 +192,9 @@ public final class CollateralFeeStore implements AutoCloseable {
         // Reopen once, re-deriving the cursor from what is durably on disk, and retry.
         try {
           channel = openChannel(dir.resolve(DATA_FILE));
-          writeOffset = scanTail();
+          // STO13-1: rebuild the whole index, not just the tail — entries recorded before the
+          // channel died are otherwise lost from memory while durable on disk.
+          writeOffset = scan();
           append(bytes);
         } catch (IOException stillBroken) {
           stillBroken.addSuppressed(channelDied);
@@ -352,7 +366,8 @@ public final class CollateralFeeStore implements AutoCloseable {
       byBlock.put(HexFormat.of().formatHex(hash), Map.copyOf(entry));
       good = all.position();
     }
-    if (good < size) {
+    truncatedLastScan = good < size;
+    if (truncatedLastScan) {
       LOG.log(
           System.Logger.Level.WARNING,
           "collateral-fee store "

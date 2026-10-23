@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
@@ -38,6 +39,7 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.Point;
+import java.lang.foreign.MemorySegment;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -181,6 +183,54 @@ public final class RatifyMonitor implements BlockSink {
 
   /** WS49: {@code committee_min_size}, for {@link GovernanceBoot#committeeStateFrom}. */
   private long committeeMinSize;
+
+  /**
+   * CON12-1: {@code committeeMinSize} (index 24 of the Conway {@code PParams} CBOR array, compared
+   * as unsigned {@code Word64}) from the parameter array in force ({@code cardano-ledger} {@code
+   * Conway/Governance/Internal.hs:439,467}). Falls back to {@code fallback} (the boot scalar) when
+   * {@code pp} is null, empty, shorter than 25 elements, or not a CBOR array.
+   */
+  static long committeeMinSizeOf(byte[] pp, long fallback) {
+    if (pp == null || pp.length == 0) {
+      return fallback;
+    }
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(pp));
+      long arity = r.readArrayHeader();
+      if (arity >= 0 && arity <= 24) {
+        return fallback;
+      }
+      for (int i = 0; i < 24; i++) {
+        r.skipValue();
+      }
+      return r.readUInt();
+    } catch (RuntimeException unreadable) {
+      return fallback;
+    }
+  }
+
+  /**
+   * CON12-1: {@code state} with its health re-derived against {@code effectiveMinSize} (the bound
+   * in force, not the boot scalar): healthy iff elected and the active seat count meets the bound
+   * as an unsigned {@code Word64} comparison.
+   */
+  private static GovernanceEnactment.CommitteeState healthyAgainst(
+      GovernanceEnactment.CommitteeState state, long effectiveMinSize) {
+    if (state == null) {
+      return null;
+    }
+    long active = 0;
+    for (GovernanceEnactment.CommitteeMember seat : state.members()) {
+      if (seat.active()) {
+        active++;
+      }
+    }
+    boolean healthy = state.elected() && Long.compareUnsigned(active, effectiveMinSize) >= 0;
+    return healthy == state.healthy()
+        ? state
+        : new GovernanceEnactment.CommitteeState(
+            state.members(), state.quorum(), state.elected(), healthy);
+  }
 
   /**
    * WS57 L1: the committee hot-key prune {@link #applyBlock} must still run on a boundary whose
@@ -1522,9 +1572,13 @@ public final class RatifyMonitor implements BlockSink {
     CommitteeMembership membership = stored.committee();
     CommitteeMembership fresh = currentCommittee(); // WS48: post this boundary's enactment
     if (fresh != null) {
+      // CON12-1: the bound in force is the enacted array's, not the boot scalar's.
+      long effectiveMinSize = committeeMinSizeOf(pp, committeeMinSize);
       committee =
-          GovernanceBoot.committeeStateFrom(
-              fresh, preBlockCommitteeHotKeys(epoch), committeeMinSize, epoch + 1);
+          healthyAgainst(
+              GovernanceBoot.committeeStateFrom(
+                  fresh, preBlockCommitteeHotKeys(epoch), effectiveMinSize, epoch + 1),
+              effectiveMinSize);
       membership = fresh;
     }
     Inputs inputs =
@@ -1627,6 +1681,9 @@ public final class RatifyMonitor implements BlockSink {
             live.treasury(),
             exact ? GovernanceEnactment.DRepYesProof.ALWAYS : base.dRepYesProof());
     byte[] pp = currentPParams.get();
+    // CON12-1: the freeze stored here is re-judged in freezePrunedProposals/postEnact against the
+    // enacted array before any boundary tallies it, so the best-effort committee verdict above is
+    // left untouched (its synthetic healthy-while-unelected shapes must survive verbatim).
     return new PulserFreeze(gov, live, pp == null ? null : pp.clone(), relation, membership);
   }
 

@@ -43,8 +43,8 @@ public record ConsensusHeaderProjection(
   public static final int MAX_HEADER_BYTES = HeaderFacts.MAX_HEADER_BYTES;
 
   /**
-   * Praos-family eras understood by the immutable projection. A JDK-only mirror, by name, of
-   * {@link HeaderFacts.Era}, which itself projects the canonical era registry; {@code
+   * Praos-family eras understood by the immutable projection. A JDK-only mirror, by name, of {@link
+   * HeaderFacts.Era}, which itself projects the canonical era registry; {@code
    * Regression_a_era_single_era_identity} fails if the constant sets drift (A-ERA).
    */
   public enum Era {
@@ -113,10 +113,17 @@ public record ConsensusHeaderProjection(
     headerHash = exactBytes(headerHash, 32, "header hash");
     blockBodyHash = exactBytes(blockBodyHash, 32, "block body hash");
     issuerPoolId = exactBytes(issuerPoolId, 28, "issuer pool id");
-    if (protocolMajor < 0 || protocolMinor < 0) {
-      throw new IllegalArgumentException("protocol version must be non-negative");
+    // CON13-2: protocolMinor is the unsigned Word32 bit pattern (values in
+    // 0x8000_0000..0xFFFF_FFFF read as negative ints); only the major is signed-checked.
+    if (protocolMajor < 0) {
+      throw new IllegalArgumentException("protocol major version must be non-negative");
     }
     praosCrypto = Objects.requireNonNull(praosCrypto, "praosCrypto");
+  }
+
+  /** The protocol minor as the unsigned {@code Word32} value, 0 .. 2<sup>32</sup>-1 (CON13-2). */
+  public long protocolMinorWord32() {
+    return Integer.toUnsignedLong(protocolMinor);
   }
 
   /** Decode a header using the era arm already established by its enclosing block. */
