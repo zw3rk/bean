@@ -127,22 +127,29 @@ public final class PreConwayPParamUpdate {
         new CborReader(
             MemorySegment.ofArray(TxPartGrammar.normalize(txBodyBytes, TxPartGrammar.Part.BODY)));
     long n = r.readMapHeader();
-    for (long i = 0; i < n; i++) {
+    // LED16-2: the body map may be indefinite-length (n < 0) — iterate to the break instead.
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
       long key = r.readUInt();
       if (key != UPDATE_KEY) {
         r.skipValue();
         continue;
       }
-      r.readArrayHeader(); // [ proposals, epoch ]
+      long updateArity = r.readArrayHeader(); // [ proposals, epoch ]
+      boolean updateIndef = updateArity < 0;
       long proposers = r.readMapHeader();
+      boolean proposersIndef = proposers < 0;
       Map<String, byte[]> byKey = new LinkedHashMap<>();
-      for (long j = 0; j < proposers; j++) {
+      for (long j = 0; proposersIndef ? !r.tryReadBreak() : j < proposers; j++) {
         byte[] genesisKey = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
         byte[] ppupdate =
             r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // raw, for quorum grouping
         byKey.put(HEX.formatHex(genesisKey), ppupdate);
       }
       long voteEpoch = r.readUInt();
+      if (updateIndef) {
+        r.tryReadBreak();
+      }
       return Optional.of(new Proposals(byKey, voteEpoch));
     }
     return Optional.empty();
@@ -266,7 +273,9 @@ public final class PreConwayPParamUpdate {
     CborReader r = new CborReader(MemorySegment.ofArray(ppupdate));
     long n = r.readMapHeader();
     Map<String, Long> delta = new LinkedHashMap<>();
-    for (long i = 0; i < n; i++) {
+    // LED16-2: the ppupdate map may be indefinite-length (n < 0) — iterate to the break instead.
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
       int index = (int) r.readUInt();
       String key = indexToKey.get(index);
       if (key != null && r.peekMajorType() == 0) { // major type 0 = unsigned int (a scalar)

@@ -112,11 +112,9 @@ final class MithrilTestVectors {
 
   private static double doubleOf(Map<String, Object> o, String key) {
     Object v = o.get(key);
-    if (v instanceof Double d) {
-      return d;
-    }
-    if (v instanceof Long l) {
-      return (double) l;
+    // GEN14-1: DiagnosticsJson.number() returns BigDecimal for fractional JSON numbers.
+    if (v instanceof Number n) {
+      return n.doubleValue();
     }
     throw new IllegalArgumentException("expected a numeric field \"" + key + "\", got " + v);
   }

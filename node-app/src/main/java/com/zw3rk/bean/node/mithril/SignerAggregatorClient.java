@@ -460,19 +460,18 @@ interface SignerAggregatorClient {
     if (o instanceof Long l) {
       return l;
     }
-    if (o instanceof Double d && d == Math.floor(d)) {
-      return (long) (double) d;
+    // GEN14-1: DiagnosticsJson.number() returns BigDecimal for fractional JSON numbers.
+    if (o instanceof Number n && n.doubleValue() == Math.floor(n.doubleValue())) {
+      return n.longValue();
     }
     throw new IllegalArgumentException(
         "epoch-settings field '" + field + "' is not an integer: " + o);
   }
 
   private static double asDouble(Object o, String field) {
-    if (o instanceof Double d) {
-      return d;
-    }
-    if (o instanceof Long l) {
-      return (double) l;
+    // GEN14-1: DiagnosticsJson.number() returns BigDecimal for fractional JSON numbers.
+    if (o instanceof Number n) {
+      return n.doubleValue();
     }
     throw new IllegalArgumentException(
         "epoch-settings field '" + field + "' is not a number: " + o);
