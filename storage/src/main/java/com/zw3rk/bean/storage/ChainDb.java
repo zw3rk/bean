@@ -1666,10 +1666,35 @@ public final class ChainDb implements AutoCloseable {
       Optional<StoredBlock> settledFirst = immutable.next(null);
       return settledFirst.isPresent() ? settledFirst : Optional.ofNullable(front);
     }
-    // Resolve afterHash's block number from the index alone — never materialise its body just to
-    // learn its number (PERF-6). Only the successor (which we actually return) is read from disk.
-    java.util.OptionalLong fromNo = blockNumberOf(afterHash);
-    return fromNo.isEmpty() ? Optional.empty() : atNumber(fromNo.getAsLong() + 1);
+    // STO14-2: resolve the volatile successor under a single acquisition. Resolving afterHash's
+    // number and then reading the successor in two separate acquisitions lets a concurrent
+    // switchToFork pair afterHash on the old branch with the new branch's block at fromNo + 1.
+    // A settled afterHash (not in the fragment) keeps the old two-step path: settled blocks are
+    // never displaced by a switch, so their successor is well-defined. Number resolution stays
+    // index-only — never materialise a body just to learn a number (PERF-6).
+    java.util.Objects.requireNonNull(afterHash, "afterHash");
+    long nextImmutableNo;
+    synchronized (this) {
+      StoredBlock v = fragment.byHash(afterHash);
+      if (v != null) {
+        long nextNo = v.blockNo() + 1;
+        long immutableTip = immutable.tipNumber().orElse(Long.MIN_VALUE);
+        if (nextNo > immutableTip) {
+          return Optional.ofNullable(fragment.byNumber(nextNo));
+        }
+        nextImmutableNo = nextNo;
+      } else {
+        nextImmutableNo = Long.MIN_VALUE;
+      }
+    }
+    if (nextImmutableNo != Long.MIN_VALUE) {
+      return atNumber(nextImmutableNo);
+    }
+    java.util.OptionalLong fromNo = immutable.blockNo(afterHash);
+    if (fromNo.isEmpty()) {
+      return Optional.empty();
+    }
+    return atNumber(fromNo.getAsLong() + 1);
   }
 
   /**
@@ -1693,8 +1718,29 @@ public final class ChainDb implements AutoCloseable {
           ? settledFirst
           : Optional.ofNullable(front).map(ChainDb::headerOf);
     }
-    java.util.OptionalLong fromNo = blockNumberOf(afterHash);
-    return fromNo.isEmpty() ? Optional.empty() : atNumberHeader(fromNo.getAsLong() + 1);
+    java.util.Objects.requireNonNull(afterHash, "afterHash");
+    long nextImmutableNo;
+    synchronized (this) {
+      StoredBlock v = fragment.byHash(afterHash);
+      if (v != null) {
+        long nextNo = v.blockNo() + 1;
+        long immutableTip = immutable.tipNumber().orElse(Long.MIN_VALUE);
+        if (nextNo > immutableTip) {
+          return Optional.ofNullable(fragment.byNumber(nextNo)).map(ChainDb::headerOf);
+        }
+        nextImmutableNo = nextNo;
+      } else {
+        nextImmutableNo = Long.MIN_VALUE;
+      }
+    }
+    if (nextImmutableNo != Long.MIN_VALUE) {
+      return atNumberHeader(nextImmutableNo);
+    }
+    java.util.OptionalLong fromNo = immutable.blockNo(afterHash);
+    if (fromNo.isEmpty()) {
+      return Optional.empty();
+    }
+    return atNumberHeader(fromNo.getAsLong() + 1);
   }
 
   /** Install (or clear, with {@code null}) the {@link #firstBlockOverlapHookForTest} seam. */
