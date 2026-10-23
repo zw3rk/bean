@@ -24,12 +24,14 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Set;
 
 /**
  * Assembles a Plutus {@code ScriptContext} ({@code Data}) for a redeemer and applies it to a script
@@ -150,7 +152,15 @@ public final class ScriptContextBuilder {
        * Alonzo/Plutus/TxInfo.hs:173, 211}, {@code Babbage/TxInfo.hs:306-307}, {@code
        * Conway/TxInfo.hs:249-250}).
        */
-      TIME_TRANSLATION_PAST_HORIZON("TimeTranslationPastHorizon");
+      TIME_TRANSLATION_PAST_HORIZON("TimeTranslationPastHorizon"),
+      /**
+       * Conway tag 15 — at {@code protocolMajor >= 11} a PlutusV3 context whose transaction spends
+       * an input that is also a reference input fails translation ({@code
+       * checkReferenceInputsNotDisjointFromInputs}, cardano-ledger {@code
+       * eras/conway/impl/src/Cardano/Ledger/Conway/TxInfo.hs:510-512,825-836}; unconditionally in
+       * Dijkstra, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxInfo.hs:447-449}).
+       */
+      REFERENCE_INPUTS_NOT_DISJOINT_FROM_INPUTS("ReferenceInputsNotDisjointFromInputs");
 
       private final String upstreamName;
 
@@ -170,13 +180,14 @@ public final class ScriptContextBuilder {
     private final int sourceOutputIndex;
     private final WitnessSet.Redeemer.Tag redeemerTag;
     private final int redeemerIndex;
+    private final List<Transaction.Input> nonDisjointRefInputs;
 
     ContextError(Reason reason, String message) {
-      this(reason, message, message, null, -1, null, 0);
+      this(reason, message, message, null, -1, null, 0, List.of());
     }
 
     ContextError(Reason reason, String message, String detail) {
-      this(reason, message, detail, null, -1, null, 0);
+      this(reason, message, detail, null, -1, null, 0, List.of());
     }
 
     ContextError(
@@ -187,6 +198,26 @@ public final class ScriptContextBuilder {
         int sourceOutputIndex,
         WitnessSet.Redeemer.Tag redeemerTag,
         int redeemerIndex) {
+      this(
+          reason,
+          message,
+          detail,
+          sourceInput,
+          sourceOutputIndex,
+          redeemerTag,
+          redeemerIndex,
+          List.of());
+    }
+
+    ContextError(
+        Reason reason,
+        String message,
+        String detail,
+        Transaction.Input sourceInput,
+        int sourceOutputIndex,
+        WitnessSet.Redeemer.Tag redeemerTag,
+        int redeemerIndex,
+        List<Transaction.Input> nonDisjointRefInputs) {
       super(message);
       this.reason = reason;
       this.detail = detail;
@@ -194,6 +225,7 @@ public final class ScriptContextBuilder {
       this.sourceOutputIndex = sourceOutputIndex;
       this.redeemerTag = redeemerTag;
       this.redeemerIndex = redeemerIndex;
+      this.nonDisjointRefInputs = List.copyOf(nonDisjointRefInputs);
     }
 
     /** The upstream {@code ContextError} arm this failure corresponds to. */
@@ -227,6 +259,14 @@ public final class ScriptContextBuilder {
     }
 
     /**
+     * The overlapping inputs for {@link Reason#REFERENCE_INPUTS_NOT_DISJOINT_FROM_INPUTS}, in
+     * canonical {@code TxIn} order; empty for every other reason.
+     */
+    public List<Transaction.Input> nonDisjointRefInputs() {
+      return nonDisjointRefInputs;
+    }
+
+    /**
      * A {@link ContextError} for {@code RedeemerPointerPointsToNothing (tag, index)} when a
      * redeemer pointer does not resolve to an entry in the transaction body.
      */
@@ -241,6 +281,36 @@ public final class ScriptContextBuilder {
           -1,
           tag,
           index);
+    }
+
+    /**
+     * A {@link ContextError} for {@code ReferenceInputsNotDisjointFromInputs} (Conway tag 15) when
+     * {@code intersection} — the transaction's spent inputs that are also reference inputs, in
+     * canonical {@code TxIn} order — is non-empty. The detail renders each input as {@code
+     * txIdHex#index} so the message form decodes back to the same inputs.
+     */
+    public static ContextError referenceInputsNotDisjointFromInputs(
+        List<Transaction.Input> intersection) {
+      StringBuilder rendered = new StringBuilder();
+      for (Transaction.Input in : intersection) {
+        if (rendered.length() > 0) {
+          rendered.append(", ");
+        }
+        rendered
+            .append(HexFormat.of().formatHex(in.txId()))
+            .append('#')
+            .append(Long.toUnsignedString(in.index()));
+      }
+      String detail = rendered.toString();
+      return new ContextError(
+          Reason.REFERENCE_INPUTS_NOT_DISJOINT_FROM_INPUTS,
+          Reason.REFERENCE_INPUTS_NOT_DISJOINT_FROM_INPUTS.upstreamName() + ": " + detail,
+          detail,
+          null,
+          -1,
+          null,
+          0,
+          intersection);
     }
   }
 
@@ -271,6 +341,11 @@ public final class ScriptContextBuilder {
   /** Upstream's {@code TxOutSource}: the spent input a translated {@code TxOut} came from. */
   private static String fromInput(Transaction.Input in) {
     return "TxOutFromInput " + HexFormat.of().formatHex(in.txId()) + "#" + in.index();
+  }
+
+  /** Content key of a transaction input (the record's equality is reference-based). */
+  private static String txInKey(Transaction.Input in) {
+    return HexFormat.of().formatHex(in.txId()) + '#' + in.index();
   }
 
   /**
@@ -1288,12 +1363,37 @@ public final class ScriptContextBuilder {
       List<Transaction.Input> sortedRefInputs,
       SlotTime slotTime,
       int protocolMajor) {
+    // Upstream evaluation order is preserved: transValidityInterval first (a past-horizon bound
+    // wins over a missing input on every version), then the inputs, then the reference inputs.
     byte[] validRange = validityInterval(tx.validityInterval(), slotTime, protocolMajor);
+    List<byte[]> resolvedInputs = inputsV2(sortedInputs, utxo, false);
+    List<byte[]> resolvedRefInputs = inputsV2(sortedRefInputs, utxo, false);
+    // checkReferenceInputsNotDisjointFromInputs (Conway/TxInfo.hs:510-512,825-836): from PV 11 a
+    // spent input that is also a reference input fails V3 context translation with
+    // ReferenceInputsNotDisjointFromInputs (Conway ContextError tag 15), even though phase 1
+    // accepts the overlap (BabbageNonDisjointRefInputs is PV 9 and 10 only). Both lists arrive in
+    // canonical TxIn order, so the intersection is reported in that order.
+    if (protocolMajor >= 11 && !sortedInputs.isEmpty() && !sortedRefInputs.isEmpty()) {
+      Set<String> spent = new HashSet<>(sortedInputs.size() * 2);
+      for (Transaction.Input in : sortedInputs) {
+        spent.add(txInKey(in));
+      }
+      Set<String> seen = new HashSet<>();
+      List<Transaction.Input> overlap = new ArrayList<>();
+      for (Transaction.Input in : sortedRefInputs) {
+        if (spent.contains(txInKey(in)) && seen.add(txInKey(in))) {
+          overlap.add(in);
+        }
+      }
+      if (!overlap.isEmpty()) {
+        throw ContextError.referenceInputsNotDisjointFromInputs(overlap);
+      }
+    }
     return constr(
         0,
         List.of(
-            list(inputsV2(sortedInputs, utxo, false)),
-            list(inputsV2(sortedRefInputs, utxo, false)), // V3: bare TxId
+            list(resolvedInputs),
+            list(resolvedRefInputs), // V3: bare TxId
             list(outputsV2(tx)),
             iBig(ValueConservation.u64(tx.fee())), // fee is bare Lovelace in V3
             mintValueV3(tx.mint()), // no ada entry

@@ -767,6 +767,9 @@ public final class DijkstraPhase2 {
       if (refusal.isPresent()) {
         throw new LegacyRefused(refusal.get());
       }
+      // A top-level PlutusV3 script always translates at PV 12 or later, so
+      // checkReferenceInputsNotDisjointFromInputs fires unconditionally in Dijkstra
+      // (Dijkstra/TxInfo.hs:447-449), even when the surrounding block reports an older major.
       return Phase2Validator.legacyArguments(
           language,
           redeemer,
@@ -774,7 +777,7 @@ public final class DijkstraPhase2 {
           batch.topWitnesses().typed(),
           utxo,
           slotTime,
-          protocolMajor);
+          Math.max(protocolMajor, 12));
     }
 
     /** The top level's V4 {@code Level}: its body, redeemers and witness datums, no index. */
@@ -1313,6 +1316,24 @@ public final class DijkstraPhase2 {
               .writeUInt(legacyTx.donation())
               .toByteArray();
       case TIME_TRANSLATION_PAST_HORIZON -> encodeTimeTranslationPastHorizon16(detail);
+      case REFERENCE_INPUTS_NOT_DISJOINT_FROM_INPUTS -> {
+        // DijkstraContextError's ConwayContextError constructor (tag 16) around the Conway
+        // ContextError tag 15 ([16, [15, nonEmptySet<TxIn>]]).
+        List<Transaction.Input> refs = ScriptContextBuilder.sortedInputs(e.nonDisjointRefInputs());
+        CborWriter w =
+            new CborWriter()
+                .writeArrayHeader(2)
+                .writeUInt(16)
+                .writeArrayHeader(2)
+                .writeUInt(15)
+                .writeTag(SET_TAG);
+        boolean indef = beginColl(w, refs.size());
+        for (Transaction.Input in : refs) {
+          w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());
+        }
+        endColl(w, indef);
+        yield w.toByteArray();
+      }
     };
   }
 

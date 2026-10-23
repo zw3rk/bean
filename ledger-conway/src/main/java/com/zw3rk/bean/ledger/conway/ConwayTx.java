@@ -18,12 +18,13 @@ package com.zw3rk.bean.ledger.conway;
 
 import static com.zw3rk.bean.cbor.CborSegments.bytes;
 import static com.zw3rk.bean.cbor.StrictCborReader.forEachItem;
-import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntryNoDuplicateKeys;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachSetItem;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.cbor.TxPartGrammar;
@@ -144,6 +145,9 @@ public final class ConwayTx {
 
   private static DecodedTransaction decode(
       int protocolMajor, TxEnvelope.Parts envelope, int rulesVersion) {
+    // The auxiliary-data slot is judged at the tip's major: unknown #6.259 keys are refused at
+    // every version, key 5 (plutus_v4_scripts) needs PV 12, and from PV 12 no key repeats.
+    requireValidMetadata(envelope.auxiliaryData(), protocolMajor);
     return new DecodedTransaction(
         decodeBody(
             envelope.body(),
@@ -235,6 +239,19 @@ public final class ConwayTx {
    * rules ({@code Alonzo/TxAuxData.hs:220-223, :237-248}; {@code Metadata.hs:124-183}).
    */
   public static void requireValidMetadata(byte[] rawAux) {
+    requireValidMetadata(rawAux, 0);
+  }
+
+  /**
+   * As {@link #requireValidMetadata(byte[])}, judging the {@code #6.259} auxiliary-data map keys at
+   * {@code protocolMajor}: upstream {@code auxDataMapDecoder} ({@code
+   * Alonzo/TxAuxData.hs:226,258-301}) is {@code decodeSparseKeyed "AuxiliaryData"}, which rejects
+   * any key outside {@code 0..5}, guards key {@code 5} ({@code plutus_v4_scripts}) on PlutusV4 (PV
+   * {@code >= 12}), and rejects a repeated key at PV {@code >= 12} (below it the last value is
+   * kept). A {@code protocolMajor} of {@code 0} (the 1-arg overload) applies only the
+   * version-independent key-domain check.
+   */
+  public static void requireValidMetadata(byte[] rawAux, int protocolMajor) {
     if (rawAux == null) {
       return;
     }
@@ -253,15 +270,7 @@ public final class ConwayTx {
           throw new IllegalStateException(
               "auxiliary_data under tag 259 is not a map (major type " + r.peekMajorType() + ")");
         }
-        forEachMapEntry(
-            r,
-            key -> {
-              if (key == 0) {
-                walkMetadata(r); // the metadata map — size-bounded
-              } else {
-                r.skipValue(); // native/Plutus scripts — not size-bounded
-              }
-            });
+        requireValidAuxMap(r, protocolMajor);
       }
       case 5 -> walkMetadata(r); // Shelley: the bare metadata map
       case 4 -> { // Allegra/Mary: [ metadata, [* native_script] ]
@@ -275,6 +284,45 @@ public final class ConwayTx {
               "auxiliary_data is neither a map, a list nor a tag (major type "
                   + r.peekMajorType()
                   + ")");
+    }
+  }
+
+  /**
+   * Walk the {@code #6.259} auxiliary-data map, enforcing the key domain at {@code protocolMajor}:
+   * keys are {@code 0..5} ({@code 0} metadata, {@code 1} native scripts, {@code 2..5} Plutus
+   * scripts), key {@code 5} needs protocol major {@code 12}, and from {@code 12} no key repeats.
+   * Only the metadata map (key {@code 0}) is size-bounded ({@link #walkMetadata}); the
+   * native/Plutus scripts carry legitimately larger byte strings and are skipped.
+   */
+  private static void requireValidAuxMap(CborReader r, int protocolMajor) {
+    Set<Long> seenKeys = protocolMajor >= 12 ? new HashSet<>() : null;
+    long n = r.readMapHeader();
+    boolean indef = n < 0;
+    for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+      long key;
+      int head = r.peekMajorType();
+      if (head == 0) {
+        key = r.readUInt();
+      } else if (head == 1) {
+        key = r.readInt();
+      } else {
+        throw new CborException("unknown auxiliary_data map key (major type " + head + ")");
+      }
+      if (key < 0 || key > 5) {
+        throw new CborException("unknown auxiliary_data map key " + key);
+      }
+      if (key == 5 && protocolMajor > 0 && protocolMajor < 12) {
+        throw new CborException(
+            "auxiliary_data key 5 (plutus_v4_scripts) is not supported before protocol major 12");
+      }
+      if (seenKeys != null && !seenKeys.add(key)) {
+        throw new CborException("duplicate auxiliary_data map key " + key);
+      }
+      if (key == 0) {
+        walkMetadata(r); // the metadata map — size-bounded
+      } else {
+        r.skipValue(); // native/Plutus scripts — not size-bounded
+      }
     }
   }
 
@@ -2259,22 +2307,46 @@ public final class ConwayTx {
               requireNonEmptyField(protocolMajor, vkeyWitnesses.isEmpty(), "vkey witnesses");
             }
             case 1 -> { // native_scripts
+              // From PV 12 a native-script field holds no script twice: nativeScriptsDecoder is
+              // noDuplicateNonEmptySetAsMapDecoderAnn keyed by hashScript (Alonzo/TxWits.hs:700-715
+              // at 505fa722). The scripts hash by their canonical definite-length encoding, so a
+              // script framed definitely and the same script framed indefinitely are one element.
+              Set<String> seenNativeScriptHashes = protocolMajor >= 12 ? new HashSet<>() : null;
               forEachSetItem(
                   r,
                   () -> {
                     byte[] raw = bytes(r.readRawItem());
+                    NativeScript decoded = NativeScript.decodeChecked(raw, protocolMajor);
+                    if (seenNativeScriptHashes != null
+                        && !seenNativeScriptHashes.add(
+                            HexFormat.of()
+                                .formatHex(NativeScript.hashOf(canonicalNativeScript(decoded))))) {
+                      throw new CborException("duplicate native_script in witness_set key 1");
+                    }
                     nativeScripts.add(
-                        new WitnessSet.NativeScriptWitness(
-                            NativeScript.hashOf(raw),
-                            NativeScript.decodeChecked(raw, protocolMajor),
-                            raw));
+                        new WitnessSet.NativeScriptWitness(NativeScript.hashOf(raw), decoded, raw));
                   });
               requireNonEmptyField(protocolMajor, nativeScripts.isEmpty(), "native scripts");
             }
             case 2 -> { // bootstrap_witness (set): every item decodes, or the set does not
               bootstrapWitnessesPresent[0] = true;
+              // From PV 12 the key-2 reader enforces no duplicates by address root
+              // (addrWitsSetDecoder, Alonzo/TxWits.hs:630-658 at 505fa722): two witnesses are one
+              // element when the Byron address root their vkey, chain code and attributes rebuild
+              // is equal, whatever their wire framing.
+              Set<String> seenRoots = protocolMajor >= 12 ? new HashSet<>() : null;
               forEachSetItem(
-                  r, () -> bootstrapWitnesses.add(decodeBootstrapWitness(bytes(r.readRawItem()))));
+                  r,
+                  () -> {
+                    WitnessSet.BootstrapWitness bw =
+                        decodeBootstrapWitness(bytes(r.readRawItem()), protocolMajor);
+                    if (seenRoots != null
+                        && bw instanceof WitnessSet.BootstrapWitness.Valid v
+                        && !seenRoots.add(HexFormat.of().formatHex(v.addressRoot()))) {
+                      throw new CborException("duplicate bootstrap_witness address root");
+                    }
+                    bootstrapWitnesses.add(bw);
+                  });
               requireNonEmptyField(
                   protocolMajor, bootstrapWitnesses.isEmpty(), "bootstrap witnesses");
             }
@@ -2395,6 +2467,10 @@ public final class ConwayTx {
    * refuses the block; the exception now propagates.
    */
   private static WitnessSet.BootstrapWitness decodeBootstrapWitness(byte[] raw) {
+    return decodeBootstrapWitness(raw, 0);
+  }
+
+  private static WitnessSet.BootstrapWitness decodeBootstrapWitness(byte[] raw, int protocolMajor) {
     CborReader witness = new CborReader(MemorySegment.ofArray(raw));
     // decodeRecordNamed "BootstrapWitness" (const 4) (Keys/Bootstrap.hs:109-113, a8202cd7f3),
     // either spelling; a wrong arity throws.
@@ -2403,8 +2479,12 @@ public final class ConwayTx {
     byte[] vkey = bytes(witness.readByteString());
     byte[] signature = bytes(witness.readByteString());
     byte[] chainCode = bytes(witness.readByteString());
-    // At the pinned pre-PV12 decoder version, ChainCode accepts any byte-string length and the
-    // exact bytes enter bootstrapWitKeyHash. A future PV>=12 decoder must add the 32-byte check.
+    // From PV 12 DecCBOR ChainCode enforces a 32-byte chain code (Keys/Bootstrap.hs:79-85 at
+    // 505fa722); below it any byte-string length enters bootstrapWitKeyHash verbatim.
+    if (protocolMajor >= 12 && chainCode.length != 32) {
+      throw new CborException(
+          "bootstrap_witness chain_code must be 32 bytes, got " + chainCode.length);
+    }
     byte[] attributes = bytes(witness.readByteString());
     sr.readRecordEnd(indef);
     if (witness.hasRemaining()) {
@@ -2419,6 +2499,56 @@ public final class ConwayTx {
           "bootstrap witness signature must be 64 bytes, got " + signature.length);
     }
     return new WitnessSet.BootstrapWitness.Valid(vkey, signature, chainCode, attributes);
+  }
+
+  /**
+   * The canonical definite-length encoding of a decoded native script, for duplicate detection
+   * only: two scripts that differ only in wire framing (a definite array header versus an
+   * indefinite one, nested or not) encode identically, so from PV 12 they are one set element. The
+   * stored witness keeps the verbatim bytes (and their hash); this never leaves the decoder.
+   */
+  private static byte[] canonicalNativeScript(NativeScript script) {
+    CborWriter w = new CborWriter();
+    writeCanonicalNativeScript(w, script);
+    return w.toByteArray();
+  }
+
+  private static void writeCanonicalNativeScript(CborWriter w, NativeScript script) {
+    switch (script) {
+      case NativeScript.Signature s -> w.writeArrayHeader(2).writeUInt(0).writeBytes(s.keyHash());
+      case NativeScript.All a -> {
+        w.writeArrayHeader(2).writeUInt(1);
+        w.writeArrayHeader(a.scripts().size());
+        for (NativeScript sub : a.scripts()) {
+          writeCanonicalNativeScript(w, sub);
+        }
+      }
+      case NativeScript.Any a -> {
+        w.writeArrayHeader(2).writeUInt(2);
+        w.writeArrayHeader(a.scripts().size());
+        for (NativeScript sub : a.scripts()) {
+          writeCanonicalNativeScript(w, sub);
+        }
+      }
+      case NativeScript.MOf m -> {
+        w.writeArrayHeader(3).writeUInt(3).writeInt(m.required());
+        w.writeArrayHeader(m.scripts().size());
+        for (NativeScript sub : m.scripts()) {
+          writeCanonicalNativeScript(w, sub);
+        }
+      }
+      case NativeScript.InvalidBefore b -> w.writeArrayHeader(2).writeUInt(4).writeUInt(b.slot());
+      case NativeScript.InvalidHereafter h ->
+          w.writeArrayHeader(2).writeUInt(5).writeUInt(h.slot());
+      case NativeScript.RequireGuard g -> {
+        Credential c = g.credential();
+        w.writeArrayHeader(2)
+            .writeUInt(6)
+            .writeArrayHeader(2)
+            .writeUInt(c.isScript() ? 1 : 0)
+            .writeBytes(c.hash());
+      }
+    }
   }
 
   /**
