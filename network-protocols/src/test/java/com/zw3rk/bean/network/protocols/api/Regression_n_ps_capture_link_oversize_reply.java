@@ -90,6 +90,7 @@ final class Regression_n_ps_capture_link_oversize_reply {
               Duration.ofSeconds(5),
               32,
               2,
+              true,
               List.of());
       PeerDeliveryObserver.Peer source =
           new PeerDeliveryObserver.Peer(new byte[] {127, 0, 0, 1}, listener.getLocalPort());
