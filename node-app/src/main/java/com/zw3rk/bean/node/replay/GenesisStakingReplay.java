@@ -24,6 +24,7 @@ import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
+import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
@@ -141,6 +142,15 @@ public final class GenesisStakingReplay {
   // then-current govActionLifetime), so a later lifetime change does not retroactively move the
   // expiry of already-tabled proposals. Pruned alongside tablingEpoch. First-seen wins.
   private final Map<GovActionId, Long> proposalExpiresAfter = new HashMap<>();
+
+  // LED16-1: the proposal/vote set frozen at the previous epoch boundary — the DRep-pulser
+  // snapshot upstream RATIFY judges (Conway/Rules/Epoch.hs:308-318,376, DRepPulser.hs:417). A
+  // proposal tabled, or a vote cast, during the epoch that just ended is NOT ratified until the
+  // next boundary. Snapshotted at the end of each boundary iteration in {@link #advanceEpochTo};
+  // null until the first boundary is crossed (a direct runEnactment call before any boundary, or
+  // the first boundary after seedGenesis, falls back to the live tracker).
+  private GovState frozenProposals = null;
+  private long frozenProposalsEpoch = -1L;
 
   // Recurring-enactment tracking (#42, the flip's behavior): when enabled, every epoch boundary
   // runs RATIFY and APPLIES the result, threading the served pparams + the per-purpose enacted-id
@@ -668,6 +678,10 @@ public final class GenesisStakingReplay {
       if (servedPParams != null && ledgerState.currentEpoch() >= firstRatifyEpoch) {
         runEnactment(ledgerState.currentEpoch());
       }
+      // LED16-1: freeze the post-boundary proposal/vote set (after runEnactment pruned what this
+      // boundary enacted/expired from the live tracker) for the NEXT boundary's RATIFY.
+      frozenProposals = governance.govState();
+      frozenProposalsEpoch = ledgerState.currentEpoch();
     }
   }
 
@@ -1104,11 +1118,30 @@ public final class GenesisStakingReplay {
             base.committee(),
             base.expiresAfter(),
             base.treasury());
+    // LED16-1: RATIFY judges the proposals and votes frozen at the PREVIOUS boundary (the DRep
+    // pulser upstream creates at the boundary into epoch - 1 and consumes one boundary later), not
+    // the live tracker — which already holds what was tabled and voted during the epoch that just
+    // ended. Without a frozen snapshot (the first boundary after seedGenesis, or a direct unit-test
+    // call) fall back to the live state. Either way, exclude proposals tabled during epoch - 1 or
+    // later: they are not ratified until the next boundary, and stay tabled for it.
+    GovState tallyGov = governance.govState();
+    if (frozenProposals != null && frozenProposalsEpoch == epoch - 1) {
+      tallyGov = frozenProposals;
+    }
+    List<GovActionId> justTabled = new ArrayList<>();
+    for (Map.Entry<GovActionId, Long> e : tablingEpoch.entrySet()) {
+      if (e.getValue() >= epoch - 1) {
+        justTabled.add(e.getKey());
+      }
+    }
+    if (!justTabled.isEmpty()) {
+      tallyGov = tallyGov.removeProposals(justTabled);
+    }
     // Diagnostic (-Dcardano.bean.ratify.explain): print per-tabled-proposal which RATIFY gate fails
     // (DRep / SPO / committee ratio vs threshold, prev-action chain) — to pin down why a
     // chain-ratified
     // proposal is not ratified by bean. Read-only; off unless the flag is set.
-    if (RATIFY_EXPLAIN && !governance.govState().tabledProposals().isEmpty()) {
+    if (RATIFY_EXPLAIN && !tallyGov.tabledProposals().isEmpty()) {
       System.out.printf(
           "[ratify-explain] epoch %d delegations=%d registeredDReps=%d dRepDist=%d"
               + " totalDRepStake=%d%n",
@@ -1118,7 +1151,7 @@ public final class GenesisStakingReplay {
           live.dRepDistribution().perDRep().size(),
           live.dRepDistribution().perDRep().values().stream().mapToLong(Long::longValue).sum());
       for (GovernanceEnactment.ProposalDiagnostic d :
-          GovernanceEnactment.explain(governance.govState(), servedPParams, enactRelation, live)) {
+          GovernanceEnactment.explain(tallyGov, servedPParams, enactRelation, live)) {
         System.out.printf(
             "[ratify-explain] epoch %d %s%s accept=%b prev=%b dRepVotes=%d/yes=%d dRep=%s(%b)"
                 + " spo=%s(%b) cc=%s(%b)%n",
@@ -1138,8 +1171,7 @@ public final class GenesisStakingReplay {
       }
     }
     RatifyLoop.Outcome outcome =
-        GovernanceEnactment.enactForEpoch(
-            governance.govState(), servedPParams, enactRelation, epoch, live);
+        GovernanceEnactment.enactForEpoch(tallyGov, servedPParams, enactRelation, epoch, live);
     servedPParams = outcome.pparams();
     if (!outcome.enactedIds().isEmpty()) {
       seedFinalized = true; // an enacted action changed the served value: never re-derive over it
