@@ -27,7 +27,8 @@ import java.util.Set;
 
 /**
  * The decoded Dijkstra {@code guards} (transaction_body key 14) — the new Dijkstra witness source
- * that replaces Conway's {@code required_signers}. Per the pinned CDDL (@ {@link PinnedCddl#COMMIT}):
+ * that replaces Conway's {@code required_signers}. Per the pinned CDDL (@ {@link
+ * PinnedCddl#COMMIT}):
  *
  * <pre>
  *   guards     = nonempty_set&lt;addr_keyhash&gt; / nonempty_oset&lt;credential&gt;
@@ -40,11 +41,11 @@ import java.util.Set;
  * Credential} preserving wire order — a bare {@code addr_keyhash} becomes {@link
  * Credential#keyHash(byte[])}.
  *
- * <p><b>Witness mapping</b> (cardano-ledger Dijkstra {@code TxBody.hs} {@code reqSignerHashesTxBodyG}
- * + {@code UTxO.hs} {@code getDijkstraScriptsNeeded}): a <em>key-hash</em> guard is a required vkey
- * witness ({@code insertKeyHash (KeyHashObj kh) = Set.insert kh}); a <em>script-hash</em> guard is a
- * guarding-script need ({@code GuardingPurpose}, {@code credScriptHash cred}). The validator
- * ({@link DijkstraLedgerValidator}) routes each accordingly.
+ * <p><b>Witness mapping</b> (cardano-ledger Dijkstra {@code TxBody.hs} {@code
+ * reqSignerHashesTxBodyG} + {@code UTxO.hs} {@code getDijkstraScriptsNeeded}): a <em>key-hash</em>
+ * guard is a required vkey witness ({@code insertKeyHash (KeyHashObj kh) = Set.insert kh}); a
+ * <em>script-hash</em> guard is a guarding-script need ({@code GuardingPurpose}, {@code
+ * credScriptHash cred}). The validator ({@link DijkstraLedgerValidator}) routes each accordingly.
  */
 public record DijkstraGuards(List<Credential> credentials) {
 
@@ -64,7 +65,9 @@ public record DijkstraGuards(List<Credential> credentials) {
     return out;
   }
 
-  /** The script-hash guard credentials — each a guarding-script need (a {@code GuardingPurpose}). */
+  /**
+   * The script-hash guard credentials — each a guarding-script need (a {@code GuardingPurpose}).
+   */
   public List<byte[]> scriptHashes() {
     List<byte[]> out = new ArrayList<>();
     for (Credential c : credentials) {
@@ -80,18 +83,21 @@ public record DijkstraGuards(List<Credential> credentials) {
    * preserves) into the typed form. Accepts either wire shape; an optional {@code 258} set tag is
    * tolerated on both. A bare 28-byte {@code addr_keyhash} element is a key-hash credential; a
    * 2-element {@code [type, hash]} array is a {@code credential} (type 0 = key-hash, 1 = script).
-   * The set is non-empty on the wire (the CDDL {@code nonempty_*}); an empty one is rejected so a
-   * malformed body cannot slip through as "no guards". The raw item must be consumed in full — a
-   * trailing byte means the preserved value was not one well-formed {@code guards}.
+   * An empty set is accepted (decoding to an empty credential list): upstream {@code
+   * Cardano/Ledger/Dijkstra/TxBody.hs:399-401} decodes body key 14 via {@code decodeGuards} ({@code
+   * decodeOSet} -&gt; {@code decodeSetLikeEnforceNoDuplicates}) without {@code failOnNull} ({@code
+   * conformance/catalogue/15-cddl-vs-code.md} CDL-06, {@code MUST-INHERIT}). The raw item must be
+   * consumed in full — a trailing byte means the preserved value was not one well-formed {@code
+   * guards}.
    *
    * <p>A <b>repeated</b> element is rejected. Both CDDL alternatives are distinctness-bearing —
    * {@code guards = nonempty_set<addr_keyhash> / nonempty_oset<credential>} — and upstream decodes
    * either shape into one {@code OSet (Credential Guard)} (cardano-ledger {@link
    * PinnedCddl#COMMIT}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs}:1371-1387,
    * {@code decodeGuards … decodeOSet decodeElement}), whose decoder is {@code
-   * decodeSetLikeEnforceNoDuplicates} — a repeat is a decode FAILURE, not a silent collapse
-   * ({@code libs/cardano-data/src/Data/OSet/Strict.hs}:109-110). Accepting one left bean deciding a
-   * body the network rejects as malformed, while the txid still covered the original bytes.
+   * decodeSetLikeEnforceNoDuplicates} — a repeat is a decode FAILURE, not a silent collapse ({@code
+   * libs/cardano-data/src/Data/OSet/Strict.hs}:109-110). Accepting one left bean deciding a body
+   * the network rejects as malformed, while the txid still covered the original bytes.
    */
   public static DijkstraGuards decode(byte[] rawGuards) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawGuards));
@@ -125,7 +131,9 @@ public record DijkstraGuards(List<Credential> credentials) {
       } else if (elementsAreCredentialArrays == isBareKeyHash) {
         throw new IllegalStateException(
             "guards (body key 14) mixes both CDDL alternatives: the first element fixes the set as "
-                + (elementsAreCredentialArrays ? "nonempty_oset<credential>" : "nonempty_set<addr_keyhash>")
+                + (elementsAreCredentialArrays
+                    ? "nonempty_oset<credential>"
+                    : "nonempty_set<addr_keyhash>")
                 + ", so every element must use that shape");
       }
       Credential credential;
@@ -140,9 +148,6 @@ public record DijkstraGuards(List<Credential> credentials) {
                 + " distinct");
       }
       credentials.add(credential);
-    }
-    if (credentials.isEmpty()) {
-      throw new IllegalStateException("guards (body key 14) must be a non-empty set");
     }
     if (r.hasRemaining()) {
       throw new IllegalStateException("trailing bytes after guards (body key 14)");
