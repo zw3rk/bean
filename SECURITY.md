@@ -1283,7 +1283,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **CON4-4. [medium] [security] `BlockHierarchyJudge.validatorFor` drops `epochOfSlot` context required for `PoolRetirement` epoch-bound validation**
+- [x] **CON4-4. [medium] [security] `BlockHierarchyJudge.validatorFor` drops `epochOfSlot` context required for `PoolRetirement` epoch-bound validation**
   - Status: Open — Confirmed
   - Shard: `node-validation`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/BlockHierarchyJudge.java:439-463`, `node-app/src/main/java/com/zw3rk/bean/node/BlockValidator.java:1671-1673`
@@ -1296,8 +1296,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Threading `LongUnaryOperator epochOfSlot` into `BlockHierarchyJudge` (preserving existing constructors by delegating with `null` and wiring `epochOfSlot` from `BlockValidator`) and calling `validator.setEpochOfSlot(epochOfSlot)` and `dijkstra.setEpochOfSlot(epochOfSlot)` in `BlockHierarchyJudge.validatorFor` restores `PoolRetirement` epoch-bound validation on the Dijkstra hierarchy block path.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **NET4-1. [medium] [security] `Handshake` 32-bit integer narrowing on tag, version, refuse code, and `peerSharing`**
   - Status: Open — Confirmed
