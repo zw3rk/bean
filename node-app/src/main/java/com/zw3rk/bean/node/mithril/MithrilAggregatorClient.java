@@ -18,27 +18,34 @@ package com.zw3rk.bean.node.mithril;
 
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import com.zw3rk.bean.diagnostics.mithril.MithrilCertificate;
+import com.zw3rk.bean.node.mithril.MithrilFetchPolicy.HostResolver;
+import com.zw3rk.bean.node.mithril.MithrilFetchPolicy.ValidatedFetch;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetAddress;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 /**
- * A minimal REST client for a Mithril aggregator (ADR-0014), over the JDK {@code
- * java.net.http.HttpClient} — no new dependency. Fetches the cardano-database artifact (with its
- * archive locations), walks the certificate chain to genesis, and opens archive streams for
- * download. Responses are parsed with the existing {@link DiagnosticsJson}.
+ * A minimal REST client for a Mithril aggregator (ADR-0014) — no new dependency. Fetches the
+ * cardano-database artifact (with its archive locations), walks the certificate chain to genesis,
+ * and opens archive streams for download. Responses are parsed with the existing {@link
+ * DiagnosticsJson}.
  *
  * <p>Everything fetched here is <b>untrusted</b>: bean re-verifies the certificate chain + the
  * IOG-signed ancillary manifest + the cardano-database Merkle root fail-closed, so a hostile or
  * buggy aggregator degrades to a failed boot, never to trusting bad state.
+ *
+ * <p>Each hop is validated against {@link MithrilFetchPolicy} (HTTPS-only + no loopback/private/
+ * link-local resolved address — SSRF) and then dialled pinned to a validated address, so a low-TTL
+ * DNS flip between the check and the connect cannot steer the socket (CON-19). Every body
+ * additionally carries byte caps (CON-21): metadata/cert bodies are buffered bounded, the chain
+ * walk is bounded per certificate and in total, and archive streams abort after a stall budget
+ * without progress.
  */
 public final class MithrilAggregatorClient {
 
@@ -46,29 +53,40 @@ public final class MithrilAggregatorClient {
   // operator can loosen a bound without a code change; the defaults suit the live Mithril network.
   private static final Duration CONNECT_TIMEOUT =
       Duration.ofSeconds(longProp("cardano.bean.mithril.http.connectTimeoutSeconds", 30));
-  private static final Duration META_REQUEST_TIMEOUT =
+  private static final Duration META_STALL =
       Duration.ofSeconds(longProp("cardano.bean.mithril.http.metaTimeoutSeconds", 120));
-  private static final Duration ARCHIVE_RESPONSE_TIMEOUT =
-      Duration.ofSeconds(longProp("cardano.bean.mithril.http.archiveResponseTimeoutSeconds", 300));
+  private static final Duration ARCHIVE_STALL =
+      Duration.ofSeconds(longProp("cardano.bean.mithril.http.archiveStallSeconds", 120));
   // Metadata/cert JSON bodies are small; cap the buffered read so a hostile aggregator cannot OOM
-  // us with an unbounded ofByteArray response.
+  // us with an unbounded response.
   private static final long META_MAX_BYTES =
       longProp("cardano.bean.mithril.http.metaMaxBytes", 64L * 1024 * 1024);
+  // Certificates are ~100 KiB on mainnet; 8 MiB (CON-21) leaves ~65x headroom while bounding the
+  // per-link download of the chain walk.
+  static final long CERT_MAX_BYTES =
+      longProp("cardano.bean.mithril.http.certMaxBytes", 8L * 1024 * 1024);
+  // The boot path re-verifies the persisted chain from a file capped at the same 64 MiB
+  // (MithrilSnapshotVerification.maxMetadataBytes): a longer download could never boot, so refuse
+  // it during the walk instead of after ~1 TiB (20,000 links x 64 MiB).
+  static final long CHAIN_MAX_BYTES =
+      longProp("cardano.bean.mithril.http.chainMaxBytes", 64L * 1024 * 1024);
   private static final int MAX_REDIRECTS =
       (int) longProp("cardano.bean.mithril.http.maxRedirects", 5);
 
   private final String aggregator;
-  private final HttpClient http;
+  private final PinnedTransport transport;
+  private final HostResolver resolver;
 
   public MithrilAggregatorClient(String aggregatorBaseUrl) {
+    this(aggregatorBaseUrl, new PinnedHttpsTransport(), MithrilFetchPolicy.systemResolver());
+  }
+
+  /** Tests: a fake transport and resolver to drive redirect/rebinding/cap cases hermetically. */
+  MithrilAggregatorClient(
+      String aggregatorBaseUrl, PinnedTransport transport, HostResolver resolver) {
     this.aggregator = aggregatorBaseUrl.replaceAll("/+$", "");
-    // Follow redirects MANUALLY (NEVER here) so the outbound-fetch policy validates every hop —
-    // an auto-followed redirect could land on an internal address (SSRF).
-    this.http =
-        HttpClient.newBuilder()
-            .followRedirects(HttpClient.Redirect.NEVER)
-            .connectTimeout(CONNECT_TIMEOUT)
-            .build();
+    this.transport = transport;
+    this.resolver = resolver;
   }
 
   private static long longProp(String key, long fallback) {
@@ -77,7 +95,8 @@ public final class MithrilAggregatorClient {
       return fallback;
     }
     try {
-      return Long.parseLong(v.trim());
+      long parsed = Long.parseLong(v.trim());
+      return parsed > 0 ? parsed : fallback;
     } catch (NumberFormatException e) {
       return fallback;
     }
@@ -105,12 +124,20 @@ public final class MithrilAggregatorClient {
    */
   public List<byte[]> certificateChainRaw(String tipHash) throws IOException {
     List<byte[]> chain = new ArrayList<>();
+    long chainBytes = 0;
     String hash = tipHash;
     while (hash != null && !hash.isEmpty()) {
       if (chain.size() >= 20_000) {
         throw new IOException("certificate chain exceeds 20000 — refusing to walk further");
       }
       byte[] raw = certificateRaw(hash);
+      chainBytes += raw.length;
+      if (chainBytes > CHAIN_MAX_BYTES) {
+        throw new IOException(
+            "certificate chain exceeds the "
+                + CHAIN_MAX_BYTES
+                + "-byte download budget — refusing to walk further");
+      }
       chain.add(raw);
       MithrilCertificate cert = MithrilCertificate.parse(raw);
       if (cert.isGenesis()) {
@@ -123,7 +150,7 @@ public final class MithrilAggregatorClient {
 
   /** Fetch a single certificate's raw JSON bytes by hash. */
   public byte[] certificateRaw(String hash) throws IOException {
-    return getBytes(aggregator + "/certificate/" + hash);
+    return getBytes(aggregator + "/certificate/" + hash, CERT_MAX_BYTES);
   }
 
   /** Fetch + parse a single certificate by hash. */
@@ -173,50 +200,50 @@ public final class MithrilAggregatorClient {
   // --- HTTP -------------------------------------------------------------------------------------
 
   Object getJson(String url) throws IOException {
-    return DiagnosticsJson.parse(new String(getBytes(url), java.nio.charset.StandardCharsets.UTF_8));
+    return DiagnosticsJson.parse(
+        new String(getBytes(url), java.nio.charset.StandardCharsets.UTF_8));
   }
 
-  /** Fetch a small metadata/cert body, bounded to {@link #META_MAX_BYTES} (no unbounded buffer). */
+  /** Fetch a small metadata body, bounded to {@link #META_MAX_BYTES} (no unbounded buffer). */
   byte[] getBytes(String url) throws IOException {
-    try (InputStream body = getStream(url, META_REQUEST_TIMEOUT)) {
-      return readBounded(body, META_MAX_BYTES, url);
+    return getBytes(url, META_MAX_BYTES);
+  }
+
+  /** Fetch a small body, bounded to {@code max} bytes (CON-21 per-kind caps). */
+  byte[] getBytes(String url, long max) throws IOException {
+    try (InputStream body = getStream(url, META_STALL)) {
+      return readBounded(body, max, url);
     }
   }
 
   /** Open the (large, streamed) archive body — the extractor bounds it byte/entry/ratio-wise. */
   InputStream getStream(String url) throws IOException {
-    return getStream(url, ARCHIVE_RESPONSE_TIMEOUT);
+    return getStream(url, ARCHIVE_STALL);
   }
 
   /**
    * GET {@code url}, following redirects manually and validating each hop against {@link
-   * MithrilFetchPolicy} (HTTPS-only + no loopback/private/link-local resolved address — SSRF). The
-   * {@code responseTimeout} bounds time-to-response-headers; the caller owns closing the stream.
+   * MithrilFetchPolicy} (HTTPS-only + no loopback/private/link-local resolved address — SSRF), then
+   * dialling a validated address literally (CON-19: no re-resolution at connect). {@code stall}
+   * bounds each hop's connect plus the body's no-progress budget (CON-21); the caller owns closing
+   * the stream.
    */
-  private InputStream getStream(String url, Duration responseTimeout) throws IOException {
+  private InputStream getStream(String url, Duration stall) throws IOException {
     URI uri = URI.create(url);
     int hops = 0;
     while (true) {
-      MithrilFetchPolicy.checkUri(uri); // per-hop: the initial URL and every redirect target
-      HttpResponse<InputStream> r;
-      try {
-        HttpRequest.Builder req = HttpRequest.newBuilder(uri).GET();
-        if (responseTimeout != null) {
-          req.timeout(responseTimeout);
-        }
-        r = http.send(req.build(), HttpResponse.BodyHandlers.ofInputStream());
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        throw new IOException("interrupted fetching " + uri, e);
-      }
-      int sc = r.statusCode();
+      // Per-hop, single resolution: validate and dial the SAME addresses — never resolve again
+      // at connect, or a DNS flip between the two lookups re-opens the rebinding window.
+      ValidatedFetch target = MithrilFetchPolicy.validate(uri, resolver);
+      PinnedTransport.Response response = openPinned(target, stall);
+      int sc = response.statusCode();
       if (sc == 200) {
-        return r.body();
+        return new StallTimeoutInputStream(response.body(), stall.toMillis());
       }
       // Manual redirect handling (3xx with a Location): validate the next hop before dialing it.
       if (sc == 301 || sc == 302 || sc == 303 || sc == 307 || sc == 308) {
-        r.body().close();
-        String location = r.headers().firstValue("location").orElse(null);
+        response.body().close();
+        String location = firstHeader(response.headers(), "location");
         if (location == null || location.isBlank()) {
           throw new IOException("redirect (HTTP " + sc + ") without a Location from " + uri);
         }
@@ -226,9 +253,45 @@ public final class MithrilAggregatorClient {
         uri = uri.resolve(location);
         continue;
       }
-      r.body().close();
+      response.body().close();
       throw new IOException("GET " + uri + " -> HTTP " + sc);
     }
+  }
+
+  /** Open one validated hop, trying its addresses in order (each was policy-checked). */
+  private PinnedTransport.Response openPinned(ValidatedFetch target, Duration stall)
+      throws IOException {
+    IOException last = null;
+    for (InetAddress dial : target.addresses()) {
+      try {
+        // The socket read timeout backs the stall wrapper below it: the wrapper checks before
+        // each read, so a read blocked forever needs the socket itself to time out first.
+        return transport.open(target, dial, CONNECT_TIMEOUT, stall);
+      } catch (IOException e) {
+        last = e;
+      }
+    }
+    throw new IOException(
+        "all "
+            + target.addresses().size()
+            + " address(es) "
+            + target.addresses()
+            + " refused "
+            + target.uri(),
+        last);
+  }
+
+  private static String firstHeader(Map<String, List<String>> headers, String name) {
+    if (headers == null) {
+      return null;
+    }
+    for (Map.Entry<String, List<String>> e : headers.entrySet()) {
+      if (e.getKey() != null && e.getKey().equalsIgnoreCase(name)) {
+        List<String> values = e.getValue();
+        return values == null || values.isEmpty() ? null : values.get(0);
+      }
+    }
+    return null;
   }
 
   /** Read {@code in} fully into a byte[], failing closed if it exceeds {@code max} bytes. */

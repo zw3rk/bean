@@ -62,6 +62,34 @@ public final class MithrilFetchPolicy {
    * {@link IOException} on any violation; returns normally if the URI is safe to fetch.
    */
   public static void checkUri(URI uri, HostResolver resolver) throws IOException {
+    validate(uri, resolver);
+  }
+
+  /**
+   * A fetch URI validated against the policy, carrying the exact addresses it was checked at
+   * (CON-19). Callers must dial one of {@link #addresses} literally — re-resolving the host at
+   * connect time re-opens the DNS-rebinding TOCTOU this record closes (the checker's public
+   * address, the connector's internal one).
+   *
+   * @param uri the original (https) URI, for path/query and redirect resolution
+   * @param host the original hostname, for SNI, the Host header and hostname verification
+   * @param port the effective port (the URI port, or 443)
+   * @param addresses the validated resolved addresses, in resolver order
+   */
+  public record ValidatedFetch(
+      URI uri, String host, int port, java.util.List<InetAddress> addresses) {
+    public ValidatedFetch {
+      if (addresses == null || addresses.isEmpty()) {
+        throw new IllegalArgumentException("a validated fetch carries at least one address");
+      }
+    }
+  }
+
+  /**
+   * Validate {@code uri} against the policy, resolving its host once with {@code resolver}, and
+   * return the checked addresses for a pinned dial. Throws {@link IOException} on any violation.
+   */
+  public static ValidatedFetch validate(URI uri, HostResolver resolver) throws IOException {
     if (uri == null) {
       throw new IOException("refusing to fetch a null URI");
     }
@@ -92,6 +120,13 @@ public final class MithrilFetchPolicy {
                 + "') — possible SSRF");
       }
     }
+    int port = uri.getPort() == -1 ? 443 : uri.getPort();
+    return new ValidatedFetch(uri, host, port, java.util.List.of(addresses));
+  }
+
+  /** The system DNS resolver, for production callers that validate-then-dial in one step. */
+  static HostResolver systemResolver() {
+    return SYSTEM_RESOLVER;
   }
 
   /**
