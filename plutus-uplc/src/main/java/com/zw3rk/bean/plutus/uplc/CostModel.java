@@ -243,9 +243,14 @@ public final class CostModel {
     charge(delta);
   }
 
-  /** Add the cost of a saturated builtin application from its argument sizes. */
+  /**
+   * Add the cost of a saturated builtin application from its argument sizes, measured under this
+   * model's builtin-semantics variant (so pre-vanRossem string builtins are costed by character
+   * count — see {@link BuiltinCostModel#cost(UplcAst.BuiltinFunction, List,
+   * CostModelFromFlat.CostModelTemplate)}).
+   */
   public void addBuiltinCost(UplcAst.BuiltinFunction builtin, List<UplcAst.Const> args) {
-    ExBudget delta = builtins.cost(builtin, args);
+    ExBudget delta = builtins.cost(builtin, args, variant);
     if (tally != null) {
       tally("BBuiltinApp " + builtin, delta);
     }

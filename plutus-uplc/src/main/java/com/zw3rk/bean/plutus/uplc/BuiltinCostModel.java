@@ -87,14 +87,29 @@ public final class BuiltinCostModel {
 
     /**
      * The execution budget of one saturated builtin application, given its
-     * (already-forced) constant arguments.
+     * (already-forced) constant arguments — measured under the post-vanRossem
+     * string measure ({@code VARIANT_D}).
      */
     ExBudget cost(UplcAst.BuiltinFunction fn, List<UplcAst.Const> args) {
+        return cost(fn, args, CostModelFromFlat.CostModelTemplate.VARIANT_D);
+    }
+
+    /**
+     * As {@link #cost(UplcAst.BuiltinFunction, List)}, but measuring string
+     * arguments under {@code variant}: upstream costs {@code appendString},
+     * {@code equalsString} and {@code encodeUtf8} by character count in
+     * {@code VARIANT_A..VARIANT_C} and by {@code TextCostedByByteLength} from
+     * {@code VARIANT_D} on (see {@link ExMemory#stringWords}).
+     */
+    ExBudget cost(
+            UplcAst.BuiltinFunction fn,
+            List<UplcAst.Const> args,
+            CostModelFromFlat.CostModelTemplate variant) {
         Entry e = entries.get(fn);
         if (e == null) {
             throw new CekMachine.CekException("missing cost model entry for builtin " + fn);
         }
-        long[] sizes = argSizes(fn, args, e.argMask());
+        long[] sizes = argSizes(fn, args, e.argMask(), variant);
         return costFromSizes(fn, sizes);
     }
 
@@ -143,14 +158,17 @@ public final class BuiltinCostModel {
      * discards the thunk unforced.
      */
     private static long[] argSizes(
-            UplcAst.BuiltinFunction fn, List<UplcAst.Const> args, int argMask) {
+            UplcAst.BuiltinFunction fn,
+            List<UplcAst.Const> args,
+            int argMask,
+            CostModelFromFlat.CostModelTemplate variant) {
         long[] sizes = new long[args.size()];
         if (argMask == 0) {
             return sizes; // no cost function reads any size: measure nothing at all
         }
         for (int i = 0; i < args.size(); i++) {
             if ((argMask & (1 << i)) != 0) {
-                sizes[i] = ExMemory.memUsage(args.get(i));
+                sizes[i] = ExMemory.memUsage(args.get(i), variant);
             }
         }
         // RCA-only diagnostic (work/classA-rca): dump byte lengths + computed word-sizes for the

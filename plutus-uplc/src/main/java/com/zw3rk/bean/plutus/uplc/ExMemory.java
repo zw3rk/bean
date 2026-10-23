@@ -77,6 +77,21 @@ final class ExMemory {
     return clampToLong(words);
   }
 
+  /**
+   * The memory usage of a string, in abstract words: the character count under the pre-vanRossem
+   * variants ({@code VARIANT_A..VARIANT_C}, upstream {@code ExMemoryUsage Text}) and {@code
+   * TextCostedByByteLength} ({@code utf8ByteLength `quot` 4}, plain truncating division, which is 0
+   * for inputs shorter than 4 bytes) from {@code VARIANT_D} on. This is the measure {@code
+   * equalsString}/{@code appendString}/{@code encodeUtf8} are costed by (the only string-argument
+   * builtins); a {@code (con string …)} constant never feeds a cost function any other way.
+   */
+  static long stringWords(String s, CostModelFromFlat.CostModelTemplate variant) {
+    return switch (variant) {
+      case VARIANT_A, VARIANT_B, VARIANT_C -> (long) s.codePointCount(0, s.length());
+      default -> s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length / 4L;
+    };
+  }
+
   /** {@code IntegerCostedLiterally}: {@code |n|} (the literal magnitude), saturating. */
   static long integerLiterally(BigInteger n) {
     return clampToLong(n.abs());
@@ -94,17 +109,26 @@ final class ExMemory {
 
   // ── Default per-constant measure ──────────────────────────────────────────
 
-  /** The default memory usage of a constant value. */
+  /**
+   * The default memory usage of a constant value (the post-vanRossem measure: string arguments are
+   * costed by {@code TextCostedByByteLength}).
+   */
   static long memUsage(UplcAst.Const c) {
+    return memUsage(c, CostModelFromFlat.CostModelTemplate.VARIANT_D);
+  }
+
+  /**
+   * The memory usage of a constant value under a builtin-semantics {@code variant}. Only the string
+   * measure is variant-sensitive: upstream {@code PlutusCore/Default/Builtins.hs:1519-1605} costs
+   * {@code appendString}, {@code equalsString} and {@code encodeUtf8} by {@code ExMemoryUsage Text}
+   * (the character count) in {@code VARIANT_A..VARIANT_C} and by {@code TextCostedByByteLength}
+   * ({@code utf8ByteLength `quot` 4}) only from {@code VARIANT_D} on.
+   */
+  static long memUsage(UplcAst.Const c, CostModelFromFlat.CostModelTemplate variant) {
     return switch (c) {
       case UplcAst.Const.IntegerValue(var n) -> memInteger(n);
       case UplcAst.Const.ByteStringValue(var b) -> byteStringWords(b.length);
-      // TextCostedByByteLength: the UTF-8 byte length truncated by 4. This
-      // is the measure equalsString/appendString/encodeUtf8 are costed by
-      // (the only string-argument builtins); a `(con string …)` constant
-      // never feeds a cost function any other way.
-      case UplcAst.Const.StringValue(var s) ->
-          s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length / 4L;
+      case UplcAst.Const.StringValue(var s) -> stringWords(s, variant);
       case UplcAst.Const.UnitValue() -> 1;
       case UplcAst.Const.BoolValue(var ignored) -> 1;
       case UplcAst.Const.DataValue(var cbor) -> dataSize(cbor);
