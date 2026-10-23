@@ -2269,6 +2269,14 @@ Independent double-verified findings from the Round 8 `GPT-6-Astra` (`xhigh`) 3-
   - **Impact**: Malformed JSON-hex protocol keys or signatures containing fractional numbers or non-numeric elements are either silently truncated to integers or throw `ClassCastException` instead of `IllegalArgumentException`.
   - **Remediation**: In both `AncillaryManifest.decodeProtocolKeyHex` and `MithrilCertificateChain.decodeProtocolKeyHex`, verify `elem instanceof Long || elem instanceof Integer` before extracting the integral value and checking `0..255`, throwing `IllegalArgumentException` otherwise.
 
+---
+
+## 20. Round 22 Findings (`codex` GPT-6-Astra Conformance & Defensive Security Pass — 2026-10-24)
+
+- [ ] `GOV22-1` (**HIGH** / `ledger-conway`): `LedgerValidator.requireGovernanceProposals` (`LedgerValidator.java:3458-3569`) validates `TreasuryWithdrawals` (`ZeroTreasuryWithdrawals`, `TreasuryWithdrawalsNetworkIdMismatch`) at lines 3536–3567, but has no branch for `Governance.GovAction.UpdateCommittee(prev, removed, added, quorum)` to check that the intersection of `removed` (`List<Credential>`) and `added` (`List<CommitteeMember>`, each carrying `CommitteeMember.coldCredential()`) is empty, diverging from upstream `cardano-ledger-505fa722` `Cardano/Ledger/Conway/Rules/Gov.hs:551-553` (`let conflicting = Set.intersection (Map.keysSet membersToAdd) membersToRemove in failOnNonEmptySet conflicting (injectFailure . ConflictingCommitteeUpdate)`).
+  - **Impact**: A Conway or Dijkstra transaction proposing an `UpdateCommittee` that both removes and adds the same cold credential is accepted by `LedgerValidator.requireGovernanceProposals` (mempool admission, block forging, and block application) without raising `ConwayApplyTxErr.ConflictingCommitteeUpdate`, whereas upstream `cardano-node` unconditionally rejects it at proposal time (`GOV-34`, `GOV-69`).
+  - **Remediation**: In `LedgerValidator.requireGovernanceProposals` (`LedgerValidator.java:3567`), add an `else if (proposal.action() instanceof Governance.GovAction.UpdateCommittee updateCommittee)` branch that computes the intersection of `updateCommittee.removed()` and `updateCommittee.added()` (`CommitteeMember::coldCredential`), orders any conflicting credentials by the ledger's `Ord Credential` (`ScriptHashObj` before `KeyHashObj`, then unsigned 28-byte hash), maps them via `wireCredential`, and throws `ValidationException` carrying `new ConwayApplyTxErr.ConflictingCommitteeUpdate(members)`.
+
 
 
 
