@@ -16,8 +16,11 @@
  */
 package com.zw3rk.bean.ledger.conway.api;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -48,9 +51,12 @@ public final class LedgerStateEventProjection {
     Objects.requireNonNull(transaction, "transaction");
     if (!transaction.decoded()) {
       // "Trusted decoded" is this method's contract. A transaction the block-body decoder CONTAINED
-      // (ConwayBlockBody#pair) has no decoded content, and an empty event set is not the truth about
-      // it — it would read as "this transaction changed no ledger state". Fail closed, as the sister
-      // projections do; the follow path's containment is a follow-path posture, not a projection one.
+      // (ConwayBlockBody#pair) has no decoded content, and an empty event set is not the truth
+      // about
+      // it — it would read as "this transaction changed no ledger state". Fail closed, as the
+      // sister
+      // projections do; the follow path's containment is a follow-path posture, not a projection
+      // one.
       throw transaction.decodeFailure();
     }
     return transaction.valid() ? fromTransaction(transaction.tx()) : Events.EMPTY;
@@ -94,7 +100,7 @@ public final class LedgerStateEventProjection {
   public static Events fromStandalone(byte[] standaloneCbor) {
     byte[] snapshot = Objects.requireNonNull(standaloneCbor, "standaloneCbor").clone();
     LedgerTransactionProjection.fromStandalone(snapshot);
-    ConwayTx.DecodedTransaction transaction = ConwayTx.decodeTransaction(snapshot);
+    ConwayTx.DecodedTransaction transaction = ConwayTx.decodeConwayTransaction(snapshot);
     return transaction.valid() ? fromTransaction(transaction.body()) : Events.EMPTY;
   }
 
@@ -207,8 +213,23 @@ public final class LedgerStateEventProjection {
   }
 
   private static void requireSingleCborItem(byte[] bytes, String label) {
+    // LED13-1: frame the body as the node's Conway decoder (version 9) does, so a pre-PV12
+    // header-first RecD record (9f ff f1 … fk) is accepted exactly as LedgerTransactionProjection
+    // accepts it. A structural readRawItem ends such a record at the break and misreads its
+    // fields as trailing bytes. When the grammar refuses a historical shape (e.g. a Shelley
+    // empty update), fall back to the structural framing so the body reaches the format's own
+    // decoder and fails there with its own verdict, as before.
     CborReader reader = new CborReader(MemorySegment.ofArray(bytes));
-    reader.readRawItem();
+    try {
+      TxPartGrammar.read(reader, TxPartGrammar.Part.BODY, ConwayBlockBody.CONWAY_DECODER_VERSION);
+    } catch (CborException ignored) {
+      CborReader structural = new CborReader(MemorySegment.ofArray(bytes));
+      structural.readRawItem();
+      if (structural.hasRemaining()) {
+        throw new IllegalArgumentException(label + " has trailing bytes");
+      }
+      return;
+    }
     if (reader.hasRemaining()) {
       throw new IllegalArgumentException(label + " has trailing bytes");
     }

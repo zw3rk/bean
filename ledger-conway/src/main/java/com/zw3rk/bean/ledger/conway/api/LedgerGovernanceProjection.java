@@ -16,7 +16,10 @@
  */
 package com.zw3rk.bean.ledger.conway.api;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -210,8 +213,22 @@ public final class LedgerGovernanceProjection {
   }
 
   private static void requireSingleCborItem(byte[] bytes, String label) {
+    // LED13-1: frame the body as the node's Conway decoder (version 9) does, so a pre-PV12
+    // header-first RecD record (9f ff f1 … fk) is accepted exactly as LedgerTransactionProjection
+    // accepts it. A structural readRawItem ends such a record at the break and misreads its
+    // fields as trailing bytes. When the grammar refuses a historical shape, fall back to the
+    // structural framing so the body reaches the format's own decoder, as before.
     CborReader reader = new CborReader(MemorySegment.ofArray(bytes));
-    reader.readRawItem();
+    try {
+      TxPartGrammar.read(reader, TxPartGrammar.Part.BODY, ConwayBlockBody.CONWAY_DECODER_VERSION);
+    } catch (CborException ignored) {
+      CborReader structural = new CborReader(MemorySegment.ofArray(bytes));
+      structural.readRawItem();
+      if (structural.hasRemaining()) {
+        throw new IllegalArgumentException(label + " has trailing bytes");
+      }
+      return;
+    }
     if (reader.hasRemaining()) {
       throw new IllegalArgumentException(label + " has trailing bytes");
     }
