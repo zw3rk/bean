@@ -273,13 +273,30 @@ final class BuiltinBitwise {
     return new UplcAst.Const.IntegerValue(BigInteger.valueOf(-1));
   }
 
+  /**
+   * Upstream {@code PlutusCore/Crypto/ExpMod.hs:17-50} {@code sizeLimit = 2 ^ (8191 :: Int) - 1}
+   * (1024 bytes minus 1 bit): the base, exponent and modulus must each lie in {@code [-2^8191,
+   * 2^8191 - 1]}, enforced in upstream order.
+   */
+  private static final BigInteger EXP_MOD_MAX =
+      BigInteger.ONE.shiftLeft(8191).subtract(BigInteger.ONE);
+
+  private static final BigInteger EXP_MOD_MIN = BigInteger.ONE.shiftLeft(8191).negate();
+
   static UplcAst.Const expModInteger(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("expModInteger"), args, 3);
     BigInteger base = Builtins.getInteger(args, 0, "expModInteger");
     BigInteger exp = Builtins.getInteger(args, 1, "expModInteger");
     BigInteger mod = Builtins.getInteger(args, 2, "expModInteger");
-    if (mod.signum() <= 0)
-      throw new CekMachine.CekException("expModInteger: modulus must be positive");
+    if (mod.signum() <= 0 || mod.compareTo(EXP_MOD_MAX) > 0)
+      throw new CekMachine.CekException("expModInteger: modulus out of bounds");
+    if (mod.equals(BigInteger.ONE)) return new UplcAst.Const.IntegerValue(BigInteger.ZERO);
+    if (base.signum() == 0 && exp.signum() < 0)
+      throw new CekMachine.CekException("expModInteger: negative exponent with zero base");
+    if (base.compareTo(EXP_MOD_MIN) < 0 || base.compareTo(EXP_MOD_MAX) > 0)
+      throw new CekMachine.CekException("expModInteger: base out of bounds");
+    if (exp.compareTo(EXP_MOD_MIN) < 0 || exp.compareTo(EXP_MOD_MAX) > 0)
+      throw new CekMachine.CekException("expModInteger: exponent out of bounds");
     if (exp.signum() < 0) {
       // Negative exponent: compute modular inverse
       BigInteger invBase = base.modInverse(mod);
