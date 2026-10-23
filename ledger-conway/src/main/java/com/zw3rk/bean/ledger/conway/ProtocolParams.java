@@ -81,6 +81,16 @@ public record ProtocolParams(
   public static final long MAX_REF_SCRIPT_SIZE_PER_BLOCK_UNSET = -1L;
 
   /**
+   * {@link #maxBlockExUnitsMem}/{@link #maxBlockExUnitsSteps} when the constructor form does not
+   * carry block-level execution-unit caps (every form short of the 19-arg canonical, which is what
+   * the full snapshot load uses). A negative cap means absent/unbounded — the block ExUnits check
+   * is skipped for that dimension — while an explicit {@code 0} cap rejects any nonzero block
+   * total (PLT-1 fail-closed). Pre-Alonzo chains never serve the fields and never carry redeemers,
+   * so absence is era-safe.
+   */
+  public static final long MAX_BLOCK_EX_UNITS_UNSET = -1L;
+
+  /**
    * Compat overload: the pre-FORGE-REFSCRIPT-BUDGET 22-arg canonical signature (no {@code
    * maxRefScriptSizePerBlock}). The field is {@link #MAX_REF_SCRIPT_SIZE_PER_BLOCK_UNSET}: only a
    * Dijkstra-shaped served array carries it (positional index 31, update key 34).
@@ -420,7 +430,8 @@ public record ProtocolParams(
   /**
    * The 14-field form with the deployed cost models but without the execution-unit prices (idx 16)
    * or block limits — defaults {@code priceMem}/{@code priceSteps} to {@link Ratio#ZERO} (no
-   * execution-price info) and block limits to 0 (no check). The full snapshot load uses the 19-arg
+   * execution-price info) and block execution-unit caps to {@link #MAX_BLOCK_EX_UNITS_UNSET}
+   * (absent/unbounded). The full snapshot load uses the 19-arg
    * canonical constructor ({@code SnapshotLoader.decodePParamsArray}) so the served pparams carry
    * the chain's execution prices and block limits.
    */
@@ -457,13 +468,14 @@ public record ProtocolParams(
         Ratio.ZERO,
         Ratio.ZERO,
         0,
-        0,
-        0);
+        MAX_BLOCK_EX_UNITS_UNSET,
+        MAX_BLOCK_EX_UNITS_UNSET);
   }
 
   /**
-   * Back-compatible full form before FAD-17 added block-level packing limits. Defaults block limits
-   * to 0 (no check) for tests and old callers that only validate individual transactions.
+   * Back-compatible full form before FAD-17 added block-level packing limits. Defaults block
+   * execution-unit caps to {@link #MAX_BLOCK_EX_UNITS_UNSET} (absent/unbounded) for tests and old
+   * callers that only validate individual transactions.
    */
   public ProtocolParams(
       long minFeeA,
@@ -500,8 +512,8 @@ public record ProtocolParams(
         priceMem,
         priceSteps,
         0,
-        0,
-        0);
+        MAX_BLOCK_EX_UNITS_UNSET,
+        MAX_BLOCK_EX_UNITS_UNSET);
   }
 
   /** Minimum fee for a transaction of {@code txSizeBytes} with no reference scripts. */

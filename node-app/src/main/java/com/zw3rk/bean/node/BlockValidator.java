@@ -3130,9 +3130,12 @@ public final class BlockValidator {
    */
   private static String checkBlockExUnits(
       ProtocolParams params, ConwayBlockBody body, LeiosPrototype generation) {
-    if (params == null
-        || body == null
-        || (params.maxBlockExUnitsMem() <= 0 && params.maxBlockExUnitsSteps() <= 0)) {
+    // PLT-1: no early skip on non-positive maxima. An explicit zero cap is a real budget —
+    // upstream rejects any redeeming block against it — so the totals are always accumulated
+    // and judged by {@link #exceedsMaxBlockExUnits}. A negative cap (absent/unbounded,
+    // ProtocolParams.MAX_BLOCK_EX_UNITS_UNSET) skips that dimension, which keeps pre-Alonzo
+    // eras and legacy constructor forms (which carry no maxima) green.
+    if (params == null || body == null) {
       return null;
     }
     long[] totals = new long[2];
@@ -3174,15 +3177,19 @@ public final class BlockValidator {
 
   private static boolean exceedsMaxBlockExUnits(
       ProtocolParams params, long totalMem, long totalSteps, boolean overflow) {
-    if (params == null
-        || (params.maxBlockExUnitsMem() <= 0 && params.maxBlockExUnitsSteps() <= 0)) {
+    if (params == null) {
       return false;
     }
     if (overflow) {
       return true;
     }
-    return (params.maxBlockExUnitsMem() > 0 && totalMem > params.maxBlockExUnitsMem())
-        || (params.maxBlockExUnitsSteps() > 0 && totalSteps > params.maxBlockExUnitsSteps());
+    // PLT-1: an explicit zero cap is zero budget, not "no rule": any positive total exceeds it.
+    // (Upstream's pointwise (<=) against maxBlockExUnits rejects the same way.) A negative cap
+    // means the params form does not carry block-level caps
+    // (ProtocolParams.MAX_BLOCK_EX_UNITS_UNSET) — that dimension is unbounded.
+    long memCap = params.maxBlockExUnitsMem();
+    long stepsCap = params.maxBlockExUnitsSteps();
+    return (memCap >= 0 && totalMem > memCap) || (stepsCap >= 0 && totalSteps > stepsCap);
   }
 
   private static List<WitnessSet.Redeemer> redeemersOf(
