@@ -1559,7 +1559,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **NET5-3. [medium] [security] `Mux.noteDrained` and `Mux.ingressLoop` compute `bufferedIngressBytes()` outside `sharedLock`, allowing stale drain snapshots to overwrite `MuxIngressBudget`**
+- [x] **NET5-3. [medium] [security] `Mux.noteDrained` and `Mux.ingressLoop` compute `bufferedIngressBytes()` outside `sharedLock`, allowing stale drain snapshots to overwrite `MuxIngressBudget`**
   - Status: Open — Confirmed
   - Shard: `network-mux`
   - Location: `network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java:408-418,809-818`
@@ -1572,8 +1572,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Computing `long buffered = bufferedIngressBytes();` *inside* `synchronized (sharedLock)` in both `Mux.noteDrained` and `Mux.ingressLoop` makes the per-connection buffered byte snapshot and `shared.report(sharedReported, buffered)` update mutually atomic.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **NET5-4. [medium] [security] `BlockFetchServer.serveRange` bypasses `paceFor` on `CapExceeded`/`NotOnChain` after walking up to 4,096 headers and emits unthrottled `INFO` logs**
   - Status: Open — Confirmed
