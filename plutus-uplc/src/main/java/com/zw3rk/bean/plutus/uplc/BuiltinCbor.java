@@ -884,11 +884,25 @@ final class BuiltinCbor {
             skipCborValue(data, posRef, depth + 1);
             pos = posRef[0];
           }
-          if (pos < data.length && (data[pos] & 0xFF) == 0xFF) {
-            pos++; // skip break
+          // PLT-7: an indefinite string that ends without its break is truncated CBOR,
+          // not an empty tail: fail closed instead of silently stopping.
+          if (pos >= data.length) {
+            throw new IllegalArgumentException(
+                "skipCborValue: truncated indefinite-length string");
           }
+          pos++; // skip break
           posRef[0] = pos;
         } else {
+          // PLT-7: the 64-bit length is attacker-controlled: reject a short header, a
+          // negative (>= 2^63) length, and any length past the end of the buffer, instead
+          // of narrowing to int and pointing past (or before) the data.
+          if (pos + sizeOfAdditional(additional) > data.length) {
+            throw new IllegalArgumentException("skipCborValue: truncated string header");
+          }
+          if (len < 0 || len > data.length - posHeaderEnd(pos, additional)) {
+            throw new IllegalArgumentException(
+                "skipCborValue: string length out of bounds: " + len);
+          }
           posRef[0] = posHeaderEnd(pos, additional) + (int) len;
         }
       }
@@ -902,16 +916,24 @@ final class BuiltinCbor {
             skipCborValue(data, posRef, depth + 1);
             pos = posRef[0];
           }
-          if (pos < data.length && (data[pos] & 0xFF) == 0xFF) {
-            pos++; // skip break
+          // PLT-7: a missing break is truncated CBOR, not a complete array.
+          if (pos >= data.length) {
+            throw new IllegalArgumentException(
+                "skipCborValue: truncated indefinite-length array");
           }
+          pos++; // skip break
           posRef[0] = pos;
         } else {
           if (len < 0 || len > data.length - pos) {
             throw new IllegalArgumentException("CBOR array length out of bounds: " + len);
           }
           posRef[0] = pos;
-          for (long i = 0; i < len && posRef[0] < data.length; i++) {
+          for (long i = 0; i < len; i++) {
+            // PLT-7: running out of bytes mid-array is truncated CBOR, not a short
+            // array: fail closed instead of silently stopping (AR2-24 pattern).
+            if (posRef[0] >= data.length) {
+              throw new IllegalArgumentException("skipCborValue: truncated definite array");
+            }
             skipCborValue(data, posRef, depth + 1);
           }
         }
@@ -926,17 +948,27 @@ final class BuiltinCbor {
             skipCborValue(data, posRef, depth + 1); // value
             pos = posRef[0];
           }
-          if (pos < data.length && (data[pos] & 0xFF) == 0xFF) {
-            pos++;
+          // PLT-7: a missing break is truncated CBOR, not a complete map.
+          if (pos >= data.length) {
+            throw new IllegalArgumentException(
+                "skipCborValue: truncated indefinite-length map");
           }
+          pos++; // skip break
           posRef[0] = pos;
         } else {
           if (len < 0 || len > data.length - pos) {
             throw new IllegalArgumentException("CBOR map length out of bounds: " + len);
           }
           posRef[0] = pos;
-          for (long i = 0; i < len && posRef[0] < data.length; i++) {
+          for (long i = 0; i < len; i++) {
+            // PLT-7: running out of bytes mid-map is truncated CBOR, not a short map.
+            if (posRef[0] >= data.length) {
+              throw new IllegalArgumentException("skipCborValue: truncated definite map");
+            }
             skipCborValue(data, posRef, depth + 1); // key
+            if (posRef[0] >= data.length) {
+              throw new IllegalArgumentException("skipCborValue: truncated definite map");
+            }
             skipCborValue(data, posRef, depth + 1); // value
           }
         }
@@ -961,14 +993,16 @@ final class BuiltinCbor {
           // undefined
           posRef[0] = posHeaderEnd(pos, additional);
         } else if (additional == 25) {
-          // half-precision float (2 bytes)
-          posRef[0] = posHeaderEnd(pos, additional) + 2;
+          // half-precision float (2 bytes follow the one-byte header, not a length).
+          // (The old posHeaderEnd + 2 overshot by the phantom length bytes even on valid
+          // input; the PLT-7 backstop below now rejects the overshoot.)
+          posRef[0] = pos + 2;
         } else if (additional == 26) {
-          // single-precision float (4 bytes)
-          posRef[0] = posHeaderEnd(pos, additional) + 4;
+          // single-precision float (4 bytes follow the one-byte header).
+          posRef[0] = pos + 4;
         } else if (additional == 27) {
-          // double-precision float (8 bytes)
-          posRef[0] = posHeaderEnd(pos, additional) + 8;
+          // double-precision float (8 bytes follow the one-byte header).
+          posRef[0] = pos + 8;
         } else if (additional == 31) {
           // break
           posRef[0] = posHeaderEnd(pos, additional);
@@ -977,6 +1011,11 @@ final class BuiltinCbor {
           posRef[0] = posHeaderEnd(pos, additional);
         }
       }
+    }
+    // PLT-7 backstop: no branch may leave the cursor past the end of the buffer (a
+    // truncated header or float tail overshoots its bytes); valid CBOR never does.
+    if (posRef[0] > data.length) {
+      throw new IllegalArgumentException("skipCborValue: cursor past end of data");
     }
   }
 
