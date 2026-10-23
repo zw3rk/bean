@@ -92,10 +92,9 @@ final class NodeBootstrap {
       long networkMagic,
       boolean insecureSnapshot,
       boolean allowInsecurePublicSnapshot,
-      boolean enforcePublicFollowerRoots) {
+      boolean pinnedRoots) {
     boolean protectedPublicSnapshot =
-        NetworkTarget.isPublicCardanoMagic(networkMagic)
-            && (producerMode || enforcePublicFollowerRoots);
+        NetworkTarget.isPublicCardanoMagic(networkMagic) && (producerMode || pinnedRoots);
     if (insecureSnapshot) {
       if (protectedPublicSnapshot && !allowInsecurePublicSnapshot) {
         throw new IllegalStateException(
@@ -113,7 +112,16 @@ final class NodeBootstrap {
       }
       return VerificationPolicy.INSECURE_DEV_OVERRIDE;
     }
-    return protectedPublicSnapshot ? VerificationPolicy.STRICT : VerificationPolicy.WARN_ONLY;
+    // CON-10: STRICT authenticates the snapshot against Bean's bundled Mithril roots. Without the
+    // pin the same code self-authenticates against the snapshot directory's own key files while
+    // still reporting a STRICT pass (TOFU: full ledger-state substitution). A protected node
+    // without the pin therefore resolves WARN_ONLY — the honest label, with the banner row naming
+    // "roots not pinned" — never STRICT-unpinned. (The --insecure-snapshot refusal above still
+    // keys on the protected role, pin or not.)
+    if (protectedPublicSnapshot && pinnedRoots) {
+      return VerificationPolicy.STRICT;
+    }
+    return VerificationPolicy.WARN_ONLY;
   }
 
   static String pinnedSnapshotNetwork(long networkMagic, boolean enforcePinnedRoots) {
@@ -229,10 +237,10 @@ final class NodeBootstrap {
   /**
    * As above, recording each block's forfeited collateral into {@code collateralFees} (WS44). The
    * UTxO slot records every phase-2-invalid transaction's collateral balance against {@code utxo}
-   * (the query view the UTxO sink publishes, i.e. the block's parent) before the block applies,
-   * and records it after ({@link #recordingUtxoSlot}). The σ tracker further down the fan-out
-   * reads that record for the same block. {@code null} records nothing; a σ tracker that then
-   * meets a forfeited collateral quarantines instead of guessing.
+   * (the query view the UTxO sink publishes, i.e. the block's parent) before the block applies, and
+   * records it after ({@link #recordingUtxoSlot}). The σ tracker further down the fan-out reads
+   * that record for the same block. {@code null} records nothing; a σ tracker that then meets a
+   * forfeited collateral quarantines instead of guessing.
    *
    * <p>This composite is also the boot replay's sink (serial and parallel, the TRUST replay) and
    * the deep re-anchor's re-derive sink, so they all record through the same wrapper.
@@ -374,10 +382,10 @@ final class NodeBootstrap {
    * <p>A certified closure is applied by {@link EbFoldingBlockSink} to its delegate, at the
    * certifying ranking block. A CertRB body is empty, so a recorder wrapped around the folder
    * prices nothing and σ quarantines. The recorder therefore sits inside the folder. A raw sink,
-   * the non-Leios and WS44 shape, is still wrapped on the outside. A second call on the same
-   * folder is a no-op, so the live follow and the settled-replay wrap share one recorder and a
-   * plain invalid ranking block is not recorded twice. {@code SnapshotBoot}'s from-genesis
-   * backfill already puts the folder outside a recorder and does not use this helper.
+   * the non-Leios and WS44 shape, is still wrapped on the outside. A second call on the same folder
+   * is a no-op, so the live follow and the settled-replay wrap share one recorder and a plain
+   * invalid ranking block is not recorded twice. {@code SnapshotBoot}'s from-genesis backfill
+   * already puts the folder outside a recorder and does not use this helper.
    */
   static BlockSink recordingUtxoSlot(
       BlockSink utxoSink, LiveUtxo utxo, com.zw3rk.bean.storage.CollateralFeeStore store) {
