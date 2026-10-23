@@ -245,6 +245,137 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     this.shelleySlotLengthMs = shelleySlotLengthMs;
   }
 
+  /**
+   * NET3-2: freeze this dispatcher's acquired view for one {@code Acquired} session. The returned
+   * dispatcher answers every query of the session from the tip (and tip era) captured <em>now</em>
+   * — so repeated {@code GetChainPoint}/{@code GetChainBlockNo}/{@code GetEpochNo} (and the
+   * era-gated envelopes) stay mutually consistent while the node adopts blocks or rolls back —
+   * while every other query reads the live state as before. A new per-session instance, so the
+   * shared dispatcher behind concurrent N2C connections keeps no session state. The server
+   * refreshes it on {@code ReAcquire} and drops it on {@code Release}/{@code Done}.
+   */
+  @Override
+  public LocalStateQueryHandler snapshotForSession() {
+    Era pinnedEra = currentEra.get();
+    return new LocalStateQueryDispatcher(
+        networkMagic,
+        new PinnedTipState(state, state.tip()),
+        () -> pinnedEra,
+        systemStartMs,
+        epochScheduleOverride,
+        generation,
+        safeFromTipSlots,
+        shelleySlotLengthMs);
+  }
+
+  /**
+   * NET3-2: a {@link NodeQueryState} with the acquired tip frozen — every other query delegates to
+   * the live state. Pinning the whole ledger (UTxO overlays, live {@code LedgerState}) is
+   * infeasible — those are mutated in place by the follow loop — so only the tip-derived answers
+   * (point, block number, epoch number, current era) are session-stable; content queries (UTxO,
+   * stake, pools) still read the live state, exactly as a node that re-resolves them per query
+   * would.
+   */
+  private static final class PinnedTipState implements NodeQueryState {
+    private final NodeQueryState live;
+    private final Optional<Tip> pinnedTip;
+
+    PinnedTipState(NodeQueryState live, Optional<Tip> pinnedTip) {
+      this.live = live;
+      this.pinnedTip = pinnedTip;
+    }
+
+    @Override
+    public Optional<Tip> tip() {
+      return pinnedTip;
+    }
+
+    @Override
+    public byte[] protocolParametersCbor() {
+      return live.protocolParametersCbor();
+    }
+
+    @Override
+    public byte[] utxoByAddressCbor(byte[] addressSetCbor) {
+      return live.utxoByAddressCbor(addressSetCbor);
+    }
+
+    @Override
+    public byte[] utxoByTxInCbor(byte[] txInSetCbor) {
+      return live.utxoByTxInCbor(txInSetCbor);
+    }
+
+    @Override
+    public byte[] utxoWholeCbor() {
+      return live.utxoWholeCbor();
+    }
+
+    @Override
+    public byte[] delegationsAndRewardsCbor(byte[] stakeCredSetCbor) {
+      return live.delegationsAndRewardsCbor(stakeCredSetCbor);
+    }
+
+    @Override
+    public byte[] stakePoolsCbor() {
+      return live.stakePoolsCbor();
+    }
+
+    @Override
+    public byte[] stakeDelegDepositsCbor(byte[] stakeCredSetCbor) {
+      return live.stakeDelegDepositsCbor(stakeCredSetCbor);
+    }
+
+    @Override
+    public byte[] poolParamsCbor(byte[] poolIdSetCbor) {
+      return live.poolParamsCbor(poolIdSetCbor);
+    }
+
+    @Override
+    public byte[] poolStateCbor(byte[] maybePoolIdSetCbor) {
+      return live.poolStateCbor(maybePoolIdSetCbor);
+    }
+
+    @Override
+    public byte[] stakePoolStateCbor(byte[] maybePoolIdSetCbor, boolean includeDelegators) {
+      return live.stakePoolStateCbor(maybePoolIdSetCbor, includeDelegators);
+    }
+
+    @Override
+    public byte[] leiosCommitteeCbor() {
+      return live.leiosCommitteeCbor();
+    }
+
+    @Override
+    public byte[] stakeSnapshotsCbor(byte[] maybePoolIdSetCbor) {
+      return live.stakeSnapshotsCbor(maybePoolIdSetCbor);
+    }
+
+    @Override
+    public byte[] stakeDistributionCbor() {
+      return live.stakeDistributionCbor();
+    }
+
+    @Override
+    public byte[] stakeDistributionCbor(boolean dijkstra) {
+      return live.stakeDistributionCbor(dijkstra);
+    }
+
+    @Override
+    public byte[] voteDelegateesCbor(byte[] stakeCredSetCbor) {
+      return live.voteDelegateesCbor(stakeCredSetCbor);
+    }
+
+    @Override
+    public byte[] proposalsCbor(byte[] govActionIdSetCbor) {
+      return live.proposalsCbor(govActionIdSetCbor);
+    }
+
+    @Override
+    public byte[] ocertCountersCbor() {
+      return live.ocertCountersCbor();
+    }
+  }
+
   /** The epoch schedule this dispatcher derives GetEpochNo/GetGenesisConfig/GetEraHistory from. */
   private EpochSchedule epochSchedule() {
     return epochScheduleOverride != null

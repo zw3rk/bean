@@ -1151,7 +1151,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **NET3-2. [medium] [security] `LocalStateQueryServer` and `LocalStateQueryDispatcher` do not retain an acquired ledger snapshot across queries**
+- [x] **NET3-2. [medium] [security] `LocalStateQueryServer` and `LocalStateQueryDispatcher` do not retain an acquired ledger snapshot across queries**
   - Status: Open — Confirmed
   - Shard: `network-protocols`
   - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localstatequery/LocalStateQueryServer.java:82-163`, `node-app/src/main/java/com/zw3rk/bean/node/localclient/LocalStateQueryDispatcher.java:901-942`
@@ -1164,8 +1164,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Capturing a per-session pinned `NodeQueryState` snapshot (or session-scoped `LocalStateQueryDispatcher` / `QueryHandler` bound at `Acquire` and refreshed only on `ReAcquire`, cleared on `Release`/`Done`,including when `AcquireVolatileTip` / `AcquireImmutableTip` is used) ensures all queries within a single `Acquired` session observe a consistent point and ledger view.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **STO3-1. [medium] [security] `PinnedHttpsTransport` allows unbounded `1xx` interim responses and unbounded chunked trailer headers**
   - Status: Open — Confirmed
