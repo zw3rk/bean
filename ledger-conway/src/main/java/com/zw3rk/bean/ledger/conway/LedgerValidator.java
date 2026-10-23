@@ -3956,6 +3956,20 @@ public final class LedgerValidator implements AdmissionRules {
     return utxo.containsKey(input);
   }
 
+  /**
+   * PLT-2: the read-only phase-1 checks the mempool runs BEFORE any phase-2 CEK evaluation: UTxO
+   * input presence ({@code BadInputsUTxO}/{@code InputSetEmptyUTxO}), output and withdrawal
+   * network, and the UTXOW witness rule (required-witness presence, signature validity against
+   * the preverified cache, native-script satisfaction). Pure reads over the transaction and this
+   * validator's UTxO view — no overlay mutation — so running these here and again inside {@link
+   * #applyTransaction} changes no verdict, only its cost order.
+   */
+  public void requirePrePhase2Checks(Transaction tx, WitnessSet witnessSet) {
+    requireInputs(tx);
+    requireNetwork(tx);
+    witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
+  }
+
   public int utxoSize() {
     return utxo.size();
   }

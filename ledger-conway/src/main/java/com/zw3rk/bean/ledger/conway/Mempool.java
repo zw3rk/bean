@@ -6773,6 +6773,43 @@ public final class Mempool {
     if (tx.witnessSet().vkeyWitnesses().size() > MAX_WITNESSES) {
       return Optional.of(Reject.text("too many vkey witnesses (> " + MAX_WITNESSES + ")"));
     }
+    TxAdmissionSeam seam = activeTxAdmissionSeam();
+    boolean seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
+    // PLT-2: cheap phase-1 checks BEFORE any CEK evaluation. A submission with an expired
+    // validity interval, an underpaying fee, inputs absent from the UTxO, or no usable
+    // witnesses is rejected here, before its scripts can consume up to maxTxExUnits of CEK
+    // CPU at zero fee or collateral cost to the sender. Every check below is a pure read
+    // (no overlay mutation), so running it here and again on the apply path changes no
+    // verdict, only its cost order.
+    if (!seamClaimed && validator != null) {
+      try {
+        validator.requireValidityInterval(tx.transaction(), effectiveSlot());
+        validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
+        validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody());
+        if (tx.rawBody() != null) {
+          long minFeeSize =
+              new ConwayBlockBody.BlockTransaction(
+                      tx.transaction(),
+                      tx.rawBody(),
+                      tx.witnessSet(),
+                      tx.rawWitnessSet(),
+                      tx.rawAuxiliaryData(),
+                      tx.valid())
+                  .size();
+          validator.requireFeeAndSize(tx.transaction(), tx.witnessSet(), minFeeSize);
+        }
+        // The UTxO/witness reads below touch the working view: run them only when phase-2
+        // could execute at all (a declared redeemer exists), so redeemer-free transactions keep
+        // byte-for-byte the old admission cost (the at-cap shed bound pins this). The
+        // validity/fee rules above are pure transaction reads and stay unconditional.
+        if (!tx.witnessSet().redeemers().isEmpty()) {
+          validator.requirePrePhase2Checks(tx.transaction(), tx.witnessSet());
+        }
+      } catch (ValidationException rejected) {
+        registrationRefusals.note(rejected);
+        return Optional.of(Reject.of(rejected));
+      }
+    }
     // TX-1 / M5: a Plutus (phase-2) transaction. When phase-2 enforcement is enabled and we have a
     // resolved UTxO to build the ScriptContext against (full-validation mode), evaluate the scripts
     // and admit only if they pass — so bean does not diffuse/forge a tx the network's phase-2 would
@@ -6801,8 +6838,9 @@ public final class Mempool {
         List<WitnessSet.Redeemer> redeemers = new ArrayList<>(tx.witnessSet().redeemers());
         try {
           redeemers.addAll(TxLevelProjection.active().subTransactionRedeemers(tx.rawBody()));
-        } catch (RuntimeException seam) {
-          return Optional.of(Reject.text("sub-transaction execution units: " + seam.getMessage()));
+        } catch (RuntimeException subTxUnits) {
+          return Optional.of(
+              Reject.text("sub-transaction execution units: " + subTxUnits.getMessage()));
         }
         try {
           validator.requireExUnits(tx.transaction(), redeemers);
@@ -6842,50 +6880,6 @@ public final class Mempool {
       return Witnessing.vkeyWitnessesValid(tx.transaction(), tx.witnessSet())
           ? Optional.empty()
           : Optional.of(Reject.text("invalid vkey witness"));
-    }
-    TxAdmissionSeam seam = activeTxAdmissionSeam();
-    boolean seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
-    if (!seamClaimed && validator != null) {
-      try {
-        // TX-4: the tx's validity interval must contain the current slot (the network's mempool
-        // checks this against the wall-clock slot; otherwise we admit and diffuse
-        // expired/not-yet-valid
-        // txs). Side-effect-free, so run before applyTransaction mutates the working UTxO.
-        validator.requireValidityInterval(tx.transaction(), effectiveSlot());
-        // L-PRET: a pool_retirement certificate's epoch must lie in (cepoch, cepoch + eMax]. Bound
-        // here as well as on the follow path, or bean admits, diffuses and packs a certificate the
-        // network refuses — and reaps the pool locally at the next boundary, taking every
-        // delegation
-        // to it out of bean's own σ denominator. Side-effect-free, so it runs beside TX-4.
-        validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
-        // LF4: rc-2026w41's POOL proof-of-possession rule reads the key from the certificate bytes,
-        // which only this path holds. Inert before W41; stateless, so admission is the only check.
-        validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody());
-        // The min-fee and max-size rules bind in the mempool too — otherwise we admit a transaction
-        // the network will reject (and then never prune). applyTransaction omits them; enforce them
-        // here, sized over the block-transaction (3-element min-fee) form, BEFORE applyTransaction
-        // mutates the working UTxO (so a rejection leaves the mempool state untouched). Only when
-        // the
-        // raw bytes are present to compute that size (validation-only txs carry no fee context).
-        if (tx.rawBody() != null) {
-          long minFeeSize =
-              new ConwayBlockBody.BlockTransaction(
-                      tx.transaction(),
-                      tx.rawBody(),
-                      tx.witnessSet(),
-                      tx.rawWitnessSet(),
-                      tx.rawAuxiliaryData(),
-                      tx.valid())
-                  .size();
-          // L-FEE: pass the witness set so the redeemers' execution units are priced into the
-          // minimum (txscriptfee). Without it the mempool admits an underpriced script transaction
-          // and diffuses it, and the producer packs it — the network charges the script fee.
-          validator.requireFeeAndSize(tx.transaction(), tx.witnessSet(), minFeeSize);
-        }
-      } catch (ValidationException rejected) {
-        registrationRefusals.note(rejected);
-        return Optional.of(Reject.of(rejected));
-      }
     }
     boolean stateful = false;
     boolean registrations = false;
