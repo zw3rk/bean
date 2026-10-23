@@ -1098,6 +1098,19 @@ public final class MultiPeerFollower {
     this.maxBlockBodySize = source == null ? () -> 0 : source;
   }
 
+  /**
+   * CON12-2: the slot-aware receive-side ceiling. Defaults to the live tip's bound for every slot
+   * (byte-identical to before); wired to the per-slot bound in force at the candidate block's slot
+   * (like single-peer {@code NodeFollower}'s {@code maxBlockBodySizeAt}).
+   */
+  private volatile java.util.function.LongUnaryOperator maxBlockBodySizeForSlot =
+      slot -> maxBlockBodySize.getAsLong();
+
+  /** CON12-2: wire the slot-aware ceiling source ({@code null} ⇒ the live tip's bound). */
+  public void setMaxBlockBodySizeForSlot(java.util.function.LongUnaryOperator source) {
+    this.maxBlockBodySizeForSlot = source == null ? slot -> maxBlockBodySize.getAsLong() : source;
+  }
+
   // D-BSIZE: the per-block body-size judge (BlockValidator::judgeBlockBodySize). No-op until wired,
   // so tests and unwired paths are unchanged.
   private volatile BiConsumer<BlockView, Point> blockBodySizeJudge = (view, point) -> {};
@@ -5723,8 +5736,11 @@ public final class MultiPeerFollower {
   /** WS81: the per-connection role a fetched body that fails its check is counted under. */
   static final String FETCHED_BODY_CHECK_ROLE = "fetched-body-check";
 
-  /** WS81: what one budgeted fetch brought back, checked on the per-connection fetch task. */
-  private sealed interface CheckedFetch {
+  /**
+   * WS81: what one budgeted fetch brought back, checked on the per-connection fetch task.
+   * Package-visible so a regression test reads the fetch-task check outcome (CON12-2).
+   */
+  sealed interface CheckedFetch {
     /** The peer returned {@code got} bodies for a different number of headers. */
     record Short(int got) implements CheckedFetch {}
 
@@ -5758,8 +5774,9 @@ public final class MultiPeerFollower {
    * bodies reach the chain store only through the {@link ReorgCoordinator} afterwards.
    *
    * @param bodies what {@link PeerSession#fetchRange} returned ({@code null} ⇒ a failed fetch)
+   *     <p>Package-visible so a regression test drives the fetch-task check (CON12-2).
    */
-  private Optional<CheckedFetch> checkOnFetchTask(
+  Optional<CheckedFetch> checkOnFetchTask(
       PeerSession session, List<BlockHeader> headers, List<byte[]> bodies) {
     if (bodies == null) {
       return Optional.empty();
@@ -5777,7 +5794,8 @@ public final class MultiPeerFollower {
             verifyFetchedForkBlock(
                 bodies.get(i),
                 h,
-                maxBlockBodySize.getAsLong(), // AR4-02: receive-side body-size ceiling
+                // CON12-2: the bound in force at the candidate block's slot, not the live tip's.
+                maxBlockBodySizeForSlot.applyAsLong(h.slot()),
                 blockBodySizeJudge,
                 StrictWireValidation.enforcementConfigured()));
         timers.stop(SyncTimers.Phase.FOLLOW_BODY_CHECK, bodyCheck, 1);
