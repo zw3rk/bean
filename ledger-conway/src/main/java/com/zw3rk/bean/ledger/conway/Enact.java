@@ -127,6 +127,13 @@ public final class Enact {
     if (key >= 16 && key <= MAX_UPDATE_KEY) {
       return (int) key - 3; // shift past the 12–15 gap (idx 12 = protocolVersion)
     }
+    // W42 (cardano-ledger 505fa722 Dijkstra/PParams.hs:1008-1121): the Dijkstra Peras and
+    // reference-input-cost parameters (keys 49..56) extend the served 54-element array at indices
+    // 46..53 (updateKey - 3), but only while LeiosPrototype.W42 is armed. Disarmed (or W36) they
+    // stay non-updatable, preserving the W41 behaviour.
+    if (key >= 49 && key <= 56 && LeiosPrototype.active().atLeast(LeiosPrototype.W42)) {
+      return (int) key - 3;
+    }
     return -1;
   }
 

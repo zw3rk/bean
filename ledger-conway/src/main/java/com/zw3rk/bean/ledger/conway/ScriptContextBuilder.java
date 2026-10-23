@@ -674,7 +674,8 @@ public final class ScriptContextBuilder {
       // Pool register: DCertPoolRegister (PubKeyHash poolId) (PubKeyHash vrfKeyHash).
       case Cert.PoolRegister p -> constr(3, List.of(b(p.poolId()), b(p.vrfKeyHash())));
       // Pool retire: DCertPoolRetire (PubKeyHash poolId) (Integer epoch).
-      case Cert.PoolRetire p -> constr(4, List.of(b(p.poolId()), i(p.epoch())));
+      case Cert.PoolRetire p ->
+          constr(4, List.of(b(p.poolId()), iBig(ValueConservation.u64(p.epoch()))));
       // Conway-only certs with no legacy DCert representation — the node errors (Left), so do we.
       case Cert.RegDeleg ignored -> throw certNotSupported("combined register+delegate (RegDeleg)");
       case Cert.RegDRep ignored -> throw certNotSupported("DRep registration");
@@ -1036,7 +1037,7 @@ public final class ScriptContextBuilder {
     return constr(
         0,
         List.of(
-            i(p.deposit()),
+            iBig(ValueConservation.u64(p.deposit())),
             credential(accountCredential(p.rewardAccount())),
             governanceAction(p.action())));
   }
@@ -1157,7 +1158,8 @@ public final class ScriptContextBuilder {
         Comparator.comparing(Governance.CommitteeMember::coldCredential, LEDGER_CREDENTIAL_ORDER));
     List<byte[][]> out = new ArrayList<>(sorted.size());
     for (Governance.CommitteeMember m : sorted) {
-      out.add(new byte[][] {credential(m.coldCredential()), i(m.epoch())});
+      out.add(
+          new byte[][] {credential(m.coldCredential()), iBig(ValueConservation.u64(m.epoch()))});
     }
     return out;
   }
@@ -1293,7 +1295,7 @@ public final class ScriptContextBuilder {
             list(inputsV2(sortedInputs, utxo, false)),
             list(inputsV2(sortedRefInputs, utxo, false)), // V3: bare TxId
             list(outputsV2(tx)),
-            i(tx.fee()), // fee is bare Lovelace in V3
+            iBig(ValueConservation.u64(tx.fee())), // fee is bare Lovelace in V3
             mintValueV3(tx.mint()), // no ada entry
             list(certsV3(tx, protocolMajor)), // txCerts: [TxCert]
             map(withdrawalsV3(tx)), // wdrl: Map Credential Lovelace
@@ -1311,7 +1313,7 @@ public final class ScriptContextBuilder {
             tx.currentTreasuryValuePresent()
                 ? just(iBig(ValueConservation.u64(tx.currentTreasuryValue())))
                 : nothing(),
-            tx.donation() == 0 ? nothing() : just(i(tx.donation()))));
+            tx.donation() == 0 ? nothing() : just(iBig(ValueConservation.u64(tx.donation())))));
   }
 
   // ---- withdrawals (B3) ----------------------------------------------------
@@ -1371,7 +1373,7 @@ public final class ScriptContextBuilder {
   private static List<byte[]> withdrawalsV1(Transaction tx) {
     List<byte[]> out = new ArrayList<>();
     for (Wdrl w : sortedWithdrawals(tx, true)) { // V1: Plutus StakingCredential Ord (key-first)
-      out.add(constr(0, List.of(stakingHash(w.cred()), i(w.coin()))));
+      out.add(constr(0, List.of(stakingHash(w.cred()), iBig(ValueConservation.u64(w.coin())))));
     }
     return out;
   }
@@ -1380,7 +1382,7 @@ public final class ScriptContextBuilder {
   private static List<byte[][]> withdrawalsV2(Transaction tx) {
     List<byte[][]> out = new ArrayList<>();
     for (Wdrl w : sortedWithdrawals(tx, true)) { // V2: Plutus StakingCredential Ord (key-first)
-      out.add(new byte[][] {stakingHash(w.cred()), i(w.coin())});
+      out.add(new byte[][] {stakingHash(w.cred()), iBig(ValueConservation.u64(w.coin()))});
     }
     return out;
   }
@@ -1392,7 +1394,7 @@ public final class ScriptContextBuilder {
     // ScriptHashObj < KeyHashObj, i.e. script-first), NOT the Plutus StakingCredential Ord that
     // V1/V2 re-sort to. Verified vs the cardano-ledger translation golden.
     for (Wdrl w : sortedWithdrawals(tx, false)) { // V3 wdrl: script-first (ledger Credential Ord)
-      out.add(new byte[][] {credential(w.cred()), i(w.coin())});
+      out.add(new byte[][] {credential(w.cred()), iBig(ValueConservation.u64(w.coin()))});
     }
     return out;
   }
@@ -1460,12 +1462,20 @@ public final class ScriptContextBuilder {
       case Cert.DelegStaking d ->
           constr(2, List.of(credential(d.stake()), delegatee(d.delegatee())));
       case Cert.RegDeleg d ->
-          constr(3, List.of(credential(d.stake()), delegatee(d.delegatee()), i(d.deposit())));
-      case Cert.RegDRep d -> constr(4, List.of(credential(d.drep()), i(d.deposit())));
+          constr(
+              3,
+              List.of(
+                  credential(d.stake()),
+                  delegatee(d.delegatee()),
+                  iBig(ValueConservation.u64(d.deposit()))));
+      case Cert.RegDRep d ->
+          constr(4, List.of(credential(d.drep()), iBig(ValueConservation.u64(d.deposit()))));
       case Cert.UpdateDRep d -> constr(5, List.of(credential(d.drep())));
-      case Cert.UnRegDRep d -> constr(6, List.of(credential(d.drep()), i(d.refund())));
+      case Cert.UnRegDRep d ->
+          constr(6, List.of(credential(d.drep()), iBig(ValueConservation.u64(d.refund()))));
       case Cert.PoolRegister p -> constr(7, List.of(b(p.poolId()), b(p.vrfKeyHash())));
-      case Cert.PoolRetire p -> constr(8, List.of(b(p.poolId()), i(p.epoch())));
+      case Cert.PoolRetire p ->
+          constr(8, List.of(b(p.poolId()), iBig(ValueConservation.u64(p.epoch()))));
       case Cert.AuthHotCommittee a -> constr(9, List.of(credential(a.cold()), credential(a.hot())));
       case Cert.ResignColdCommittee a -> constr(10, List.of(credential(a.cold())));
       // The Dijkstra Leios key registration (tag 19) has NO settled Plutus representation. Its
@@ -1499,7 +1509,9 @@ public final class ScriptContextBuilder {
    * transTxCert} (see {@link #txCertV3}).
    */
   private static byte[] maybeDeposit(java.util.OptionalLong coin, boolean bootstrap) {
-    return coin.isPresent() && !bootstrap ? just(i(coin.getAsLong())) : nothing();
+    return coin.isPresent() && !bootstrap
+        ? just(iBig(ValueConservation.u64(coin.getAsLong())))
+        : nothing();
   }
 
   /**

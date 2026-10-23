@@ -63,14 +63,15 @@ import java.util.Set;
  *
  * <h2>Phase-1 semantics — grounded in cardano-ledger</h2>
  *
- * The balance-bound itself is <b>state-dependent and not yet enforced even by the reference
- * ledger</b>: {@code account_balance_intervals} appears in <em>no</em> UTXO / SubUtxo / Utxos rule
- * at the pinned commit — its only consumer is {@code guardDijkstraFeaturesForPlutusV1toV3} ({@code
- * Dijkstra/TxInfo.hs}), which merely forbids a non-empty intervals map under a PlutusV1-V3 script
- * context ({@code AccountBalanceIntervalsNotSupported}). There is no {@code TransitionRule} that
- * compares an account's resulting balance against the interval. bean therefore enforces only the
- * <b>structural</b> validity (this {@code decode}) and <b>defers the balance-bound check</b>: it
- * would require the account / reward state bean does not track. See {@link
+ * The balance-bound itself has <b>no consumer in the reference ledger</b> at the pinned commit:
+ * {@code account_balance_intervals} appears in <em>no</em> UTXO / SubUtxo / Utxos rule — its only
+ * consumer is {@code guardDijkstraFeaturesForPlutusV1toV3} ({@code Dijkstra/TxInfo.hs}), which
+ * merely forbids a non-empty intervals map under a PlutusV1-V3 script context ({@code
+ * AccountBalanceIntervalsNotSupported}). Bean nevertheless enforces the bound (PLT5-9): an interval
+ * the transaction declares but its own balances violate is an accept-what-upstream-rejects hazard
+ * the moment any downstream consumer trusts the declaration. The bound is judged wherever the
+ * account state is wired (a pass overlay or an explicit reward view), and skipped where no account
+ * state is wired at all — bare structural unit tests stay untouched. See {@link
  * DijkstraLedgerValidator}.
  *
  * <p>This record preserves wire order in a list of {@link Entry}.
@@ -158,18 +159,20 @@ public record AccountBalanceIntervals(List<Entry> entries) {
     /**
      * Whether a candidate resulting account balance satisfies this interval — {@code lower <=
      * balance < upper} for the present bounds, or {@code balance == coin} for the exact form.
-     * Provided for completeness so a future increment that tracks account state can enforce the
-     * bound; it is <em>not</em> called by the current validator (the balance-bound check is
-     * deferred — see the class Javadoc).
+     * Balances and bounds are unsigned 64-bit magnitudes held in signed {@code long}s, so every
+     * comparison is unsigned (PLT5-9): a signed check would accept a small balance against a lower
+     * bound ≥ 2^63 and reject a huge balance against a small exclusive upper bound.
      */
     public boolean contains(long balance) {
       if (exactBalance.isPresent()) {
         return balance == exactBalance.getAsLong();
       }
-      if (inclusiveLowerBound.isPresent() && balance < inclusiveLowerBound.getAsLong()) {
+      if (inclusiveLowerBound.isPresent()
+          && Long.compareUnsigned(balance, inclusiveLowerBound.getAsLong()) < 0) {
         return false;
       }
-      return exclusiveUpperBound.isEmpty() || balance < exclusiveUpperBound.getAsLong();
+      return exclusiveUpperBound.isEmpty()
+          || Long.compareUnsigned(balance, exclusiveUpperBound.getAsLong()) < 0;
     }
   }
 

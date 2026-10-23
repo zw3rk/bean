@@ -941,9 +941,10 @@ public final class DijkstraLedgerValidator {
         decoded.rawBody(), decoded.rawAuxiliaryData(), DIJKSTRA_PROTOCOL_MAJOR);
     // P17: the top-level body's own required_top_level_guards (key 24, admitted at this level under
     // prototype-2026w36). UTXOW judges that map on the top transaction whether or not it carries
-    // sub-transactions (Utxow.hs:317 at a8202cd7f3), so it is read here, ahead of the branch, and
-    // each sub-transaction body's map in the sub loop.
-    validateRequiredTopLevelGuardDatums(body, true);
+    // sub-transactions (Utxow.hs:317 at a8202cd7f3). The datum rule needs the provided-scripts
+    // map, which is computed per branch below (single-level here, hierarchy-wide in
+    // validateWithSubTransactions), so the top-level body is judged there — and each
+    // sub-transaction body's map in the sub loop.
 
     // Fold the Dijkstra guards (body key 14) into the embedded Conway transaction as witness
     // obligations, then reuse Conway's UTXOW unchanged. The Conway txId on the embedded transaction
@@ -966,6 +967,14 @@ public final class DijkstraLedgerValidator {
           resolved,
           dijkstraProvidedPlutusScripts(
               decoded, conway, witnessSet, resolved, List.of(), List.of(), List.of(), resolved));
+      // PLT5-8: the single-level hierarchy provides exactly its own scripts.
+      validateRequiredTopLevelGuardDatums(
+          body,
+          true,
+          LedgerValidator.providedNativeScripts(conway, witnessSet, resolved).keySet(),
+          dijkstraProvidedPlutusScripts(
+                  decoded, conway, witnessSet, resolved, List.of(), List.of(), List.of(), resolved)
+              .keySet());
       if (!phase2Valid) {
         // Z-DJINVALID: in cardano-ledger (Dijkstra/Rules/Ledger.hs:400-467), ENTITIES (withdrawals,
         // CERTS, direct deposits), GOV, and account/cert/gov state folds are gated on `tx ^.
@@ -1045,6 +1054,8 @@ public final class DijkstraLedgerValidator {
       // overlay.
       requireNoPointerInCollateralReturn(conway);
       requireDirectDepositAccounts(conway, List.of());
+      // PLT5-9: the single level's own key 26/27 against its pre-effect accounts.
+      requireAccountBalanceIntervals(decoded.body(), List.of(), conway, List.of());
       conwayValidator.applyTransaction(conway, witnessSet);
       return;
     }
@@ -1349,6 +1360,9 @@ public final class DijkstraLedgerValidator {
         decoded.rawWitnessSet(),
         parentResolved,
         providedPlutusScripts);
+    // PLT5-8: the parent's own key 24 against the hierarchy-wide provided sets.
+    validateRequiredTopLevelGuardDatums(
+        parent, true, hierarchyScripts.keySet(), providedPlutusScripts.keySet());
     LedgerValidator parentValidator =
         conwayValidator(parentResolved, parent.prototype(), parentState);
     parentValidator.setGuards(guardCredentials(parent)); // T14
@@ -1433,9 +1447,10 @@ public final class DijkstraLedgerValidator {
       // a sub-tx body's 25/26 are validated per level (network check + structural interval),
       // exactly like the top-level body (cardano-ledger applies these rules to every level)
       validateDirectDepositsAndIntervals(sub.body(), phase2Valid);
-      // a sub-tx body's 24 (required_top_level_guards) gets the SubMalformedGuardDatums subset bean
-      // can decide with no state (a key-hash guard credential must carry a nil datum).
-      validateRequiredTopLevelGuardDatums(sub.body(), false);
+      // a sub-tx body's 24 (required_top_level_guards) gets the SubMalformedGuardDatums subset:
+      // key-hash credentials need no state, script credentials the hierarchy-wide provided sets.
+      validateRequiredTopLevelGuardDatums(
+          sub.body(), false, hierarchyScripts.keySet(), providedPlutusScripts.keySet());
       WitnessSet subWits = subWitnessSets.get(i);
       Transaction subConway = subLevels.get(i);
       LevelState subState = levelStates.get(i);
@@ -1556,6 +1571,10 @@ public final class DijkstraLedgerValidator {
     if (phase2Valid) {
       requireDirectDepositAccounts(parentConway, subConways);
       requireHierarchyStakeRegistrations(parentConway, subConways, parent.prototype());
+      // PLT5-9: key-26 intervals per level against the accounts as the earlier levels leave them
+      // (the top level against the current pre-effect accounts), key-27 against the original
+      // pre-sub-transaction accounts.
+      requireAccountBalanceIntervals(parent, subs, parentConway, subConways);
     }
     // X42: the refusal conwayLevels makes of a w35 sub level's certificates or governance, made
     // here too, after every rule and before the fold below, so validate and the level projection
@@ -1745,6 +1764,122 @@ public final class DijkstraLedgerValidator {
                   + " MissingAccountsInDirectDeposits) in tx "
                   + idHex(parentConway.txId()));
         }
+      }
+    }
+  }
+
+  /**
+   * PLT5-9: the account-balance bound (body key 26) and the starting bound (key 27). For every
+   * level, in wire order, each interval's account must be registered and its balance must satisfy
+   * the interval — each sub-transaction level against the accounts as the earlier levels leave them
+   * (the level's own effects fold only after its intervals are judged), the top level against the
+   * current pre-effect accounts, and the starting bound (key 27) against the original
+   * pre-sub-transaction accounts. Key-26/27 credentials resolve like direct-deposit payees: a w35
+   * credential key names the credential, a w36 reward-account key resolves through {@link
+   * com.zw3rk.bean.ledger.conway.Addresses#rewardAccountCredential}.
+   *
+   * <p>Judged only when the account state is wired (a pass overlay or an explicit reward view), on
+   * the phase-2-valid arm of a W36+ hierarchy — matching {@link #requireDirectDepositAccounts}, so
+   * bare structural unit tests without wired accounts stay untouched. Skipped entirely below W36
+   * and whenever neither account source is wired.
+   */
+  private void requireAccountBalanceIntervals(
+      DijkstraTransaction parent,
+      List<SubTransaction> subs,
+      Transaction parentConway,
+      List<Transaction> subConways) {
+    if (!parent.prototype().atLeast(LeiosPrototype.W36)) {
+      return;
+    }
+    if (pinnedAccounts == null && rewardAccounts == null) {
+      return;
+    }
+    Set<com.zw3rk.bean.ledger.conway.Credential> union = new java.util.LinkedHashSet<>();
+    List<Optional<AccountBalanceIntervals>> subBounds = new ArrayList<>(subs.size());
+    for (SubTransaction sub : subs) {
+      Optional<AccountBalanceIntervals> bounds = sub.body().accountBalanceIntervalsDecoded();
+      subBounds.add(bounds);
+      bounds.ifPresent(b -> collectIntervalCredentials(b, union));
+      sub.body()
+          .startingAccountBalanceIntervalsDecoded()
+          .ifPresent(b -> collectIntervalCredentials(b, union));
+    }
+    Optional<AccountBalanceIntervals> parentBounds = parent.accountBalanceIntervalsDecoded();
+    Optional<AccountBalanceIntervals> parentStarting =
+        parent.startingAccountBalanceIntervalsDecoded();
+    parentBounds.ifPresent(b -> collectIntervalCredentials(b, union));
+    parentStarting.ifPresent(b -> collectIntervalCredentials(b, union));
+    if (union.isEmpty()) {
+      return;
+    }
+    RewardAccountView.AccountFacts base =
+        pinnedAccounts != null ? pinnedAccounts : rewardAccounts.lookup(union);
+    if (base == null) {
+      return;
+    }
+    RewardAccountView.Overlay current = new RewardAccountView.Overlay(base);
+    current.setWithdrawalPrototype(LeiosPrototype.W36);
+    for (int i = 0; i < subs.size(); i++) {
+      checkIntervalBalances(subBounds.get(i), current, parentConway, "sub-tx");
+      current.applyValidated(subConways.get(i));
+    }
+    checkIntervalBalances(parentBounds, current, parentConway, "tx");
+    checkIntervalBalances(parentStarting, base, parentConway, "tx");
+  }
+
+  private static void collectIntervalCredentials(
+      AccountBalanceIntervals intervals, Set<com.zw3rk.bean.ledger.conway.Credential> union) {
+    for (AccountBalanceIntervals.Entry e : intervals.entries()) {
+      com.zw3rk.bean.ledger.conway.Credential c = intervalCredential(e.account());
+      if (c != null) {
+        union.add(c);
+      }
+    }
+  }
+
+  private static com.zw3rk.bean.ledger.conway.Credential intervalCredential(
+      AccountBalanceIntervals.Account account) {
+    if (account instanceof AccountBalanceIntervals.CredentialKey key) {
+      return key.credential();
+    }
+    if (account instanceof AccountBalanceIntervals.RewardAccountKey key) {
+      return com.zw3rk.bean.ledger.conway.Addresses.rewardAccountCredential(key.address());
+    }
+    return null;
+  }
+
+  private void checkIntervalBalances(
+      Optional<AccountBalanceIntervals> intervals,
+      RewardAccountView.AccountFacts facts,
+      Transaction parentConway,
+      String level) {
+    if (intervals.isEmpty()) {
+      return;
+    }
+    for (AccountBalanceIntervals.Entry e : intervals.get().entries()) {
+      com.zw3rk.bean.ledger.conway.Credential c = intervalCredential(e.account());
+      if (c == null) {
+        continue;
+      }
+      if (!facts.isRegistered(c)) {
+        throw new ValidationException(
+            "account_balance_intervals binds an unregistered account ("
+                + level
+                + " key 26/27) in"
+                + " tx "
+                + idHex(parentConway.txId()));
+      }
+      long balance = facts.balanceOf(c);
+      if (!e.interval().contains(balance)) {
+        throw new ValidationException(
+            "account_balance_intervals bound violated ("
+                + level
+                + " key 26/27): balance "
+                + com.zw3rk.bean.ledger.conway.ValueConservation.u64(balance)
+                + " outside "
+                + e.interval()
+                + " in tx "
+                + idHex(parentConway.txId()));
       }
     }
   }
@@ -3143,19 +3278,27 @@ public final class DijkstraLedgerValidator {
    * extend this to the full {@code validateGuardDatums} (native-script ⇒ nil, Plutus-script ⇒
    * datum) by resolving each script-hash credential's language from the provided scripts.
    */
-  private void validateRequiredTopLevelGuardDatums(DijkstraTransaction body, boolean topLevel) {
+  private void validateRequiredTopLevelGuardDatums(
+      DijkstraTransaction body,
+      boolean topLevel,
+      Set<String> nativeScriptHashes,
+      Set<String> plutusScriptHashes) {
     body.requiredTopLevelGuardsDecoded()
         .ifPresent(
             guards -> {
               List<com.zw3rk.bean.ledger.conway.Credential> bad =
                   guards.malformedKeyHashGuardDatums();
-              if (!bad.isEmpty()) {
+              List<RequiredTopLevelGuards.Entry> badScripts =
+                  guards.malformedScriptGuardDatums(nativeScriptHashes, plutusScriptHashes);
+              if (!bad.isEmpty() || !badScripts.isEmpty()) {
                 throw new ValidationException(
-                    "required_top_level_guards key-hash credential carries a forbidden datum ("
+                    "required_top_level_guards credential carries a forbidden datum state ("
                         + (topLevel ? "MalformedGuardDatums" : "SubMalformedGuardDatums")
                         + "; "
                         + bad.size()
-                        + " offending credential(s)) in "
+                        + " offending key-hash credential(s), "
+                        + badScripts.size()
+                        + " offending script credential(s)) in "
                         + (topLevel ? "tx " : "sub-tx ")
                         + idHex(body));
               }

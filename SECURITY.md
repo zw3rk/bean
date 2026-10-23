@@ -1351,7 +1351,7 @@ A confirmed item was checked against the cited source by an independent reader. 
 
 ## Round 5 Audit Findings (2026-10-23, Codex Sol & Astra `xhigh` + Kimi K2.6)
 
-- [ ] **PLT5-1. [high] [security] W42 protocol parameter keys `49–56` missing from `PParamGroups.modifiedGroups` and `Enact.arrayIndexForUpdateKey` when `LeiosPrototype.W42` is armed**
+- [x] **PLT5-1. [high] [security] W42 protocol parameter keys `49–56` missing from `PParamGroups.modifiedGroups` and `Enact.arrayIndexForUpdateKey` when `LeiosPrototype.W42` is armed**
   - Status: Open — Confirmed
   - Shard: `ledger-conway`
   - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/PParamGroups.java:62-65,135-150`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Enact.java:87-88,123-131,149`
@@ -1364,8 +1364,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Gating keys `49..56` on `LeiosPrototype.active().atLeast(LeiosPrototype.W42)` in `PParamGroups.modifiedGroups` (`49..54` -> `NETWORK` + `SECURITY`, `55..56` -> `ECONOMIC` + `SECURITY`) and in `Enact.arrayIndexForUpdateKey` (`49..56` -> `updateKey - 3`, i.e. indices `46..53`, while `Enact.applyPParamUpdatesToArray` applies indices `< result.size()`) aligns W42 `Ratify`/`Enact` with `cardano-ledger-505fa722` while preserving all W41/`NONE` assertions in `DijkstraLeiosPParamKeysTest` and `EnactTest`.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [x] **PLT5-2. [high] [security] `ExMemory` and `BuiltinCostModel` use Variant D–G UTF-8 byte-length measure for Variant A/B/C string builtins**
   - Status: Open — Confirmed
@@ -1431,7 +1431,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **PLT5-6. [high] [security] `ScriptContextBuilder` and `ScriptDataBuilder` encode unsigned 64-bit coins and epochs (`>= 2^63`) as negative `Data` integers in V1/V2/V3 script contexts**
+- [x] **PLT5-6. [high] [security] `ScriptContextBuilder` and `ScriptDataBuilder` encode unsigned 64-bit coins and epochs (`>= 2^63`) as negative `Data` integers in V1/V2/V3 script contexts**
   - Status: Open — Confirmed
   - Shard: `ledger-conway`
   - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ScriptContextBuilder.java:1039,1160,1296,1314,1374,1383,1395,1463-1468,1502`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ScriptDataBuilder.java:219-221,419`
@@ -1444,10 +1444,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Converting all unsigned 64-bit coin and epoch fields in `ScriptContextBuilder` (`tx.fee()`, `tx.donation()`, `PoolRetire.epoch`, certificate deposits/refunds, withdrawal amounts, `p.deposit()`, `m.epoch()`, `constitutionGovAction`, `parameterChangeGovAction`) via `iBig(ValueConservation.u64(...))` and using `ValueConservation.u64(coin)` in `ScriptDataBuilder.value` ensures unsigned `Word64` values in `[2^63, 2^64 - 1]` are encoded as positive `Data.I` integers across all Plutus versions.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **PLT5-7. [high] [security] `DijkstraTxAdmission.claims(Mempool.Tx)` retains previous transaction's `CachedDecode.decoded()` on cache miss**
+- [x] **PLT5-7. [high] [security] `DijkstraTxAdmission.claims(Mempool.Tx)` retains previous transaction's `CachedDecode.decoded()` on cache miss**
   - Status: Open — Confirmed
   - Shard: `ledger-dijkstra`
   - Location: `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraTxAdmission.java:155-165,454-467`
@@ -1460,10 +1460,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Preserving `cached.decoded()` in `claims(Mempool.Tx)` only when `cached` actually matches the same transaction (`cached != null && cached.generation() == gen && cached.rawBody() == rawBody && cached.rawWitnessSet() == rawWitnessSet`, otherwise `null`) prevents cross-transaction cache pollution.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **PLT5-8. [medium] [security] `DijkstraLedgerValidator.validateRequiredTopLevelGuardDatums` omits provided native-script and Plutus-script guard datum checks**
+- [x] **PLT5-8. [medium] [security] `DijkstraLedgerValidator.validateRequiredTopLevelGuardDatums` omits provided native-script and Plutus-script guard datum checks**
   - Status: Open — Confirmed
   - Shard: `ledger-dijkstra`
   - Location: `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraLedgerValidator.java:946,1336-1350,1438,3146-3163`, `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/RequiredTopLevelGuards.java:84-92`
@@ -1476,10 +1476,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Collecting the hierarchy-wide `ScriptsProvided` native-script and Plutus-script hash sets (`nativeScriptHashes` and `plutusScriptHashes`) in `DijkstraLedgerValidator` and checking in `validateRequiredTopLevelGuardDatums` (for both top-level and sub-transaction bodies) that (a) key-hash entries have `!entry.hasDatum()`, (b) script-hash entries present in `nativeScriptHashes` have `!entry.hasDatum()`, and (c) script-hash entries present in `plutusScriptHashes` have `entry.hasDatum()` aligns `validateRequiredTopLevelGuardDatums` with `Utxow.hs:461-495`.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **PLT5-9. [medium] [security] `DijkstraLedgerValidator` skips account registration and balance checks on `account_balance_intervals` (key 26) and `starting_account_balance_intervals` (key 27) when account state is wired**
+- [x] **PLT5-9. [medium] [security] `DijkstraLedgerValidator` skips account registration and balance checks on `account_balance_intervals` (key 26) and `starting_account_balance_intervals` (key 27) when account state is wired**
   - Status: Open — Confirmed
   - Shard: `ledger-dijkstra`
   - Location: `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraLedgerValidator.java:927,1047,1435,1701-1750,3039-3086`, `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/AccountBalanceIntervals.java:165-173`
@@ -1492,8 +1492,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Updating `AccountBalanceIntervals.Interval.contains(long)` to use `Long.compareUnsigned`, and in `DijkstraLedgerValidator` — when `phase2Valid && body.prototype().atLeast(LeiosPrototype.W36) && (pinnedAccounts != null || rewardAccounts != null)` (so unit tests without a wired account view remain unaffected, matching `requireDirectDepositAccounts`) — resolving any key-26/key-27 credentials and enforcing account registration and `interval.contains(balance)` for key 26 at each sub-transaction level (before applying that level's account effects) and at the top level (against current accounts before top-level effects), and for key 27 at the top level against the original pre-sub-transaction accounts, aligns `DijkstraLedgerValidator` with `Entities.hs:287-288,462-517` and `SubEntities.hs:260`.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [x] **PLT5-10. [medium] [security] `ExBudget.addSaturating` saturates negative overflow to `+Long.MAX_VALUE` instead of `-Long.MAX_VALUE`**
   - Status: Open — Confirmed
