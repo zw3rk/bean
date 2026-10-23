@@ -36,6 +36,15 @@ interface CostingFun {
     /** Compute the cost for argument sizes {@code sizes[i] = size(arg_i)}. */
     long cost(long[] sizes);
 
+    /**
+     * Saturating {@code Int64} addition — Plutus's {@code CostingInteger =
+     * SatInt}: positive overflow saturates at {@code +Long.MAX_VALUE} (see
+     * {@link Sat}) and negative overflow at {@code -Long.MAX_VALUE}.
+     */
+    static long satAdd(long a, long b) {
+        return Sat.add(a, b);
+    }
+
     /** Build a costing function from a parsed JSON {@code {"type":…, "arguments":…}} model. */
     static CostingFun fromJson(Object modelObj) {
         return parse(modelObj).fn();

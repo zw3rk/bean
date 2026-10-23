@@ -34,12 +34,12 @@ public record ExBudget(long cpu, long memory) {
         return new ExBudget(newCpu, newMem);
     }
 
+    /**
+     * Saturating addition, delegating to {@link CostingFun#satAdd} (Plutus
+     * {@code SatInt}): a negative overflow clamps at {@code -Long.MAX_VALUE},
+     * not {@code +Long.MAX_VALUE}.
+     */
     private static long addSaturating(long a, long b) {
-        long sum = a + b;
-        // If signs match but result sign differs → overflow
-        if (((a ^ sum) & (b ^ sum)) < 0) {
-            return Long.MAX_VALUE;
-        }
-        return sum;
+        return CostingFun.satAdd(a, b);
     }
 }
