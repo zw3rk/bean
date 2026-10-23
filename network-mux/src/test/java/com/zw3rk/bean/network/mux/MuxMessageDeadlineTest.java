@@ -91,6 +91,34 @@ final class MuxMessageDeadlineTest {
 
   @Test
   @Timeout(value = 20, unit = TimeUnit.SECONDS)
+  void dribbledLowMessageIsCutOffByTheMessageDeadline() {
+    // NET-7: TxSubmission2 ReplyTxs is LOW (yields the egress slot per chunk) and used to arm
+    // only the per-chunk watchdog — a peer draining one chunk per window stretched the message
+    // across chunks x window with no whole-message bound. Now the LOW path carries the same
+    // message deadline as HIGH: this 10-chunk dribble must be cut off near its ~700 ms budget,
+    // not run the full 4 s.
+    SlowBearer link = new SlowBearer(400); // each chunk inside the 600 ms window
+    Mux mux = new Mux(link, 600);
+    long t0 = System.nanoTime();
+    assertThrows(
+        MuxException.class,
+        () -> mux.writeSdu(MiniProtocolId.TX_SUBMISSION2.number(), true, BODY, 0, BODY.length));
+    long ms = (System.nanoTime() - t0) / 1_000_000;
+    assertTrue(ms < 3_000, "LOW message must be cut off near its budget, took " + ms + " ms");
+    assertTrue(link.writes.get() < CHUNKS, "LOW message must not complete");
+  }
+
+  @Test
+  @Timeout(value = 20, unit = TimeUnit.SECONDS)
+  void promptlyDrainedLowMessageCompletes() {
+    SlowBearer link = new SlowBearer(0);
+    Mux mux = new Mux(link, 600);
+    mux.writeSdu(MiniProtocolId.TX_SUBMISSION2.number(), true, BODY, 0, BODY.length);
+    assertEquals(CHUNKS, link.writes.get());
+  }
+
+  @Test
+  @Timeout(value = 20, unit = TimeUnit.SECONDS)
   void promptlyDrainedHighMessageCompletes() {
     SlowBearer bearer = new SlowBearer(0);
     Mux mux = new Mux(bearer, 600);

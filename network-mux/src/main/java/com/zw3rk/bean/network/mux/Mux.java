@@ -160,6 +160,14 @@ public final class Mux implements AutoCloseable {
   // N-SINK: the direction(s) this side serves, and the bearer-wide un-decoded-byte ceiling.
   private volatile ServedRole servedRole = ServedRole.BOTH;
   private volatile long maxIngressBufferedBytes = DEFAULT_MAX_INGRESS_BUFFERED_BYTES;
+  // NET-1: the node-wide budget this connection reports to (null = standalone, production
+  // RelayServer
+  // always sets one). Guarded by sharedLock with sharedReported: the ingress loop reports and
+  // close() withdraws, and the lock keeps a racing close from dropping a contribution the loop
+  // then re-adds (or vice versa).
+  private volatile MuxIngressBudget sharedIngress;
+  private final Object sharedLock = new Object();
+  private long sharedReported;
   // N-SDU: the deadline for one SDU, from its first header byte to its last payload byte.
   private volatile int sduReadTimeoutMillis = DEFAULT_SDU_READ_TIMEOUT_MILLIS;
   // The scheduler that arms that deadline. Production uses WRITE_WATCHDOG; tests inject one that
@@ -310,6 +318,17 @@ public final class Mux implements AutoCloseable {
    */
   public Mux maxIngressBufferedBytes(long bytes) {
     this.maxIngressBufferedBytes = bytes;
+    return this;
+  }
+
+  /**
+   * NET-1 — report this bearer's buffered backlog to the listener-wide {@link MuxIngressBudget}.
+   * The connection that pushes the node-wide reported total over the budget is torn down, so 256
+   * parked bearers cannot sum to 8 GiB against a 3 GiB heap. Set it before {@link #start()}; the
+   * default ({@code null}) is the standalone behaviour — per-connection aggregate only.
+   */
+  public Mux sharedIngressBudget(MuxIngressBudget budget) {
+    this.sharedIngress = budget;
     return this;
   }
 
@@ -681,8 +700,9 @@ public final class Mux implements AutoCloseable {
         // a peer arrives on its own address or (as every inbound peer does behind the reverse-SSH
         // forward) on 127.0.0.1. Like every other reassembly overrun this is fatal for the bearer.
         long budget = maxIngressBufferedBytes;
+        long buffered = -1;
         if (budget > 0) {
-          long buffered = bufferedIngressBytes();
+          buffered = bufferedIngressBytes();
           if (buffered > budget) {
             throw new MuxException(
                 "bearer ingress backlog "
@@ -692,6 +712,30 @@ public final class Mux implements AutoCloseable {
                     + " channels exceeds the "
                     + budget
                     + "-byte aggregate; closing (undrained mini-protocol channels)");
+          }
+          // NET-1: the node-wide backlog bound. The per-connection aggregate above grants
+          // every connection the same 32 MiB, and hundreds of parked connections sum past the
+          // heap; this trips on the cross-connection total first, tearing down the connection
+          // that pushed the node-wide total over. Like every other reassembly overrun this is
+          // fatal for the connection.
+          MuxIngressBudget shared = sharedIngress;
+          if (shared != null) {
+            if (buffered < 0) {
+              buffered = bufferedIngressBytes();
+            }
+            long total;
+            synchronized (sharedLock) {
+              total = shared.report(sharedReported, buffered);
+              sharedReported = buffered;
+            }
+            if (total > shared.capBytes()) {
+              throw new MuxException(
+                  "node-wide ingress backlog "
+                      + total
+                      + " bytes exceeds the "
+                      + shared.capBytes()
+                      + "-byte budget; closing");
+            }
           }
         }
       }
@@ -737,6 +781,19 @@ public final class Mux implements AutoCloseable {
       // so
       // a LOW writer waiting behind HIGH (or any writer waiting for the slot) must not hang.
       egress.shutdown();
+      // NET-1: retract this connection's contribution from the node-wide budget (if any),
+      // so a dead connection stops counting against the survivors. The ingress loop's
+      // termination and close() race here under sharedLock: exactly one of them observes the
+      // nonzero contribution and withdraws it.
+      MuxIngressBudget sharedOnClose = sharedIngress;
+      if (sharedOnClose != null) {
+        synchronized (sharedLock) {
+          if (sharedReported != 0) {
+            sharedOnClose.withdraw(sharedReported);
+            sharedReported = 0;
+          }
+        }
+      }
       channels.values().forEach(MuxChannel::closeChannel);
       bearer.close();
       failIngressWatch();
@@ -1010,22 +1067,55 @@ public final class Mux implements AutoCloseable {
    */
   private static final int DRAIN_ALLOWANCE_DIV = 60;
 
-  /** LOW path (Track A.2): a fresh egress hold per chunk, so a waiting HIGH can jump in between. */
+  /**
+   * LOW path (Track A.2): a fresh egress hold per chunk, so a waiting HIGH can jump in between.
+   *
+   * <p>NET-7: the per-chunk watchdog alone is not a message bound — a peer draining one 12 KiB
+   * chunk just inside each 60 s window stretches a multi-megabyte LOW reply across {@code chunks ×
+   * window} while pinning the responder thread and the outbound buffer. So the LOW path carries the
+   * same whole-message drain deadline as {@link #writeChunksAtomic}: one watchdog spans all chunks
+   * and closes the connection on expiry. Yielding is unaffected (the deadline only fires on
+   * expiry); a HIGH writer still jumps in between chunks.
+   */
   private void writeChunksYielding(
       int protocolId, boolean responder, byte[] payload, int off, int len) {
-    int pos = off;
-    int remaining = len;
-    do {
-      int chunk = Math.min(remaining, MAX_SDU_PAYLOAD);
-      egress.begin(EgressPriority.LOW);
-      try {
-        writeFramedChunk(protocolId, responder, payload, pos, chunk);
-      } finally {
-        egress.end();
+    int chunks = (len + MAX_SDU_PAYLOAD - 1) / MAX_SDU_PAYLOAD;
+    ScheduledFuture<?> messageWatchdog = null;
+    AtomicBoolean messageSettled = new AtomicBoolean(false);
+    if (writeTimeoutMillis > 0 && chunks > 1) {
+      long budget =
+          writeTimeoutMillis
+              + (long) chunks * Math.max(1L, writeTimeoutMillis / DRAIN_ALLOWANCE_DIV);
+      messageWatchdog =
+          WRITE_WATCHDOG.schedule(
+              () -> {
+                if (messageSettled.compareAndSet(false, true)) {
+                  closedLocally = true;
+                  bearer.close(); // message exceeded its drain budget: peer dribbling
+                }
+              },
+              budget,
+              TimeUnit.MILLISECONDS);
+    }
+    try {
+      int pos = off;
+      int remaining = len;
+      do {
+        int chunk = Math.min(remaining, MAX_SDU_PAYLOAD);
+        egress.begin(EgressPriority.LOW);
+        try {
+          writeFramedChunk(protocolId, responder, payload, pos, chunk);
+        } finally {
+          egress.end();
+        }
+        pos += chunk;
+        remaining -= chunk;
+      } while (remaining > 0);
+    } finally {
+      if (messageWatchdog != null && messageSettled.compareAndSet(false, true)) {
+        messageWatchdog.cancel(false);
       }
-      pos += chunk;
-      remaining -= chunk;
-    } while (remaining > 0);
+    }
   }
 
   /**
@@ -1091,6 +1181,19 @@ public final class Mux implements AutoCloseable {
       bearer.close();
     } catch (RuntimeException ignored) {
       // best-effort
+    }
+    // NET-1: retract this connection's contribution from the node-wide budget (if any),
+    // so a dead connection stops counting against the survivors. The ingress loop's
+    // termination and close() race here under sharedLock: exactly one of them observes the
+    // nonzero contribution and withdraws it.
+    MuxIngressBudget sharedOnClose = sharedIngress;
+    if (sharedOnClose != null) {
+      synchronized (sharedLock) {
+        if (sharedReported != 0) {
+          sharedOnClose.withdraw(sharedReported);
+          sharedReported = 0;
+        }
+      }
     }
     channels.values().forEach(MuxChannel::closeChannel);
     failIngressWatch();
