@@ -780,11 +780,42 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     // chain. Empty for a forward extension and for an ancestor below the settled tip, which the
     // store refuses (see displacedAbove). On a trusted deep re-anchor the displaced suffix can be
     // the whole volatile backlog, so this list is as long as that backlog.
-    List<StoredBlock> displaced = displacedAbove(ancestorHash, ancestorBlockNo, bootstrap);
+    // CON-17: re-check the FOLLOW-5 commit guard and snapshot the displaced suffix atomically
+    // with the store switch (see `ReorgCoordinator.reorgReportingGuarded`): a locally forged
+    // block landing between the pre-commit guard above and the switch below is otherwise rolled
+    // back without the equal-height VRF tie-break, or omitted from `displaced` and dropped by
+    // `restoreDisplaced`. A guard that now fails aborts to KEPT with nothing mutated.
     SyncTimers.Span reorgSpan = timers.start();
-    ReorgCoordinator.SwitchResult result =
-        coordinator.reorgReporting(ancestorHash, ancestorPoint, chunk, allowDeepRollback);
+    // Several locals are reassigned along this method's paths, so snapshot the commit inputs
+    // into finals for the guarded call.
+    final byte[] commitAncestorHash = ancestorHash;
+    final LedgerPoint commitAncestorPoint = ancestorPoint;
+    final List<ReorgCoordinator.ForkBlock> commitChunk = chunk;
+    final long displacedBase = ancestorBlockNo;
+    final boolean displacedBootstrap = bootstrap;
+    ReorgCoordinator.GuardedSwitch guarded =
+        coordinator.reorgReportingGuarded(
+            commitAncestorHash,
+            commitAncestorPoint,
+            commitChunk,
+            allowDeepRollback,
+            commitGuard,
+            () -> displacedAbove(commitAncestorHash, displacedBase, displacedBootstrap));
     timers.stop(SyncTimers.Phase.FOLLOW_REORG, reorgSpan, chunk.size());
+    if (guarded.guardAborted()) {
+      return new ExecReport(
+          ChainSelection.Outcome.KEPT,
+          tipBlockNo,
+          ancestorBlockNo,
+          !bootstrap,
+          rollbackDepth,
+          suffixBlocks,
+          chunkBlocks,
+          chunkBytes,
+          true);
+    }
+    List<StoredBlock> displaced = guarded.displaced();
+    ReorgCoordinator.SwitchResult result = guarded.result();
     if (result.rejected() != null) {
       restoreDisplaced(ancestorHash, ancestorPoint, displaced, result.rejected());
       if (allowDeepRollback && deepReanchorGuard != null && ancestorPoint != null) {

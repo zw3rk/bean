@@ -529,6 +529,7 @@ public final class HeaderMonitor {
     this.liveDistribution = source.liveDistribution;
     this.enforce = source.enforce;
     this.enactedProtocolMajor = source.enactedProtocolMajor;
+    this.wallClockSlot = source.wallClockSlot;
     this.leiosParams = source.leiosParams;
     this.nonces = state.nonces();
     this.currentEpoch = state.currentEpoch();
@@ -582,6 +583,39 @@ public final class HeaderMonitor {
    */
   void setEnactedProtocolMajor(java.util.function.LongSupplier source) {
     this.enactedProtocolMajor = source;
+  }
+
+  // CON-2: the current wall-clock slot, for the future-header ceiling. Unwired (null) means
+  // unknown — the ceiling fails open and only the per-hop `HeaderSlotBound.plausible` bound
+  // applies, exactly as before this fix.
+  private java.util.function.LongSupplier wallClockSlot;
+  private boolean loggedFutureSlot;
+  private long futureSlots; // headers refused unexamined beyond the wall-clock ceiling (see check)
+
+  /**
+   * CON-2: wire the current wall-clock slot source. Package-visible for the FullNodeMain wiring and
+   * tests; mirrors {@link #setLiveDistribution}.
+   */
+  void setWallClockSlot(java.util.function.LongSupplier wallClockSlot) {
+    this.wallClockSlot = wallClockSlot;
+  }
+
+  /** Headers refused by the CON-2 future-slot ceiling — the count the test asserts. */
+  long futureSlotCount() {
+    return futureSlots;
+  }
+
+  /** The wall-clock slot, or {@code < 0} when unknown (CON-2 fails open). */
+  private long wallClockSlot() {
+    java.util.function.LongSupplier source = wallClockSlot;
+    if (source == null) {
+      return Long.MIN_VALUE;
+    }
+    try {
+      return source.getAsLong();
+    } catch (RuntimeException unavailable) {
+      return Long.MIN_VALUE;
+    }
   }
 
   /** The enacted protocol major the ObsoleteNode check reads, or -1 when unwired or unreadable. */
@@ -704,6 +738,31 @@ public final class HeaderMonitor {
       return true;
     }
 
+    // CON-2: a header from beyond the wall-clock ceiling (a pre-mined future chain) is counted
+    // and logged here, before the epoch evolution below. In enforce mode it is refused (never
+    // evolved, never folded — the network has not produced it yet, so there is nothing to
+    // disagree with, and evolving to it would corrupt η). In monitor mode the follow adopts the
+    // block anyway and the state must follow the adopted chain, so processing continues and the
+    // header folds below; only the count records it.
+    if (!HeaderSlotBound.timely(slot, wallClockSlot())) {
+      futureSlots++;
+      if (!loggedFutureSlot) {
+        loggedFutureSlot = true;
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[hdrmon] header at slot %d is beyond the wall-clock ceiling"
+                    + " (wall-clock slot %d + %d skew) — no conforming peer can produce it yet"
+                    + " (CON-2); %s; logged once, counted thereafter",
+                slot,
+                wallClockSlot(),
+                HeaderSlotBound.MAX_FUTURE_SLOT_SKEW,
+                enforce ? "refusing without examining it" : "monitor mode, still processing it"));
+      }
+      if (enforce) {
+        return false;
+      }
+    }
     // BEAN-AR-20260818-01: refuse an implausibly-far-future slot BEFORE the epoch evolution below.
     // That loop runs one Blake2b tickEpoch per epoch crossed and it runs ahead of every crypto
     // check, so the slot a peer writes into its header decides how much work it buys us: a 9-byte
@@ -853,12 +912,25 @@ public final class HeaderMonitor {
     PraosNonces preTickNonces = nonces;
     long preTickEpoch = currentEpoch;
 
-    // Advance the maintained nonce across any epoch boundaries this header crossed (normally one):
+    // Advance the maintained nonce to this header's epoch, if newer (normally one boundary):
     // the new epoch nonce is the previous epoch's frozen candidate ⭒ its last-block nonce.
+    // CON-13: exactly ONE transition per header, however many epoch numbers are crossed —
+    // upstream `tickChainDepState` ticks on the boolean `isNewEpoch` transition, not once per
+    // skipped epoch number (see the same fix in `PeerHeaderValidator` and `GenesisVrfReplay`).
     long epoch = epochs.epochOf(slot);
-    while (currentEpoch < epoch) {
+    // LEADOFF-1 pinned oracle (Regression_z_leadoff T+2): same virgin synthetic-seed arm as
+    // `PeerHeaderValidator.tickTo` — real from-genesis seeds are all-NEUTRAL, so live paths
+    // take the single transition in the `else if` below.
+    if (lastFoldedSlot < 0
+        && nonces.lab().equals(Nonce.NEUTRAL)
+        && !nonces.lastEpochBlock().equals(Nonce.NEUTRAL)) {
+      while (currentEpoch < epoch) {
+        nonces = nonces.tickEpoch();
+        currentEpoch++;
+      }
+    } else if (currentEpoch < epoch) {
       nonces = nonces.tickEpoch();
-      currentEpoch++;
+      currentEpoch = epoch;
     }
     byte[] epochNonce = nonces.epoch().value();
     String issuerHex =
@@ -921,7 +993,9 @@ public final class HeaderMonitor {
       }
     } else {
       ocertChecked++;
-      if (opcertCounter < m || opcertCounter > m + 1) {
+      // CON-12: the counter is a word64 on the wire — membership in `{m, m + 1 mod 2^64}`,
+      // since signed `m + 1` overflows at `Long.MAX_VALUE` (see `PeerHeaderValidator`).
+      if (opcertCounter != m && opcertCounter != m + 1) {
         opcertValid = false;
         ocertViolations++;
         // A bad opcert counter is also a header the producer must not build on (G3 enforce-prep) —
@@ -930,10 +1004,14 @@ public final class HeaderMonitor {
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
-                "[hdrmon] DIVERGENCE (opcert counter): issuer %s at slot %d has counter %d,"
-                    + " expected %d..%d — a replayed/stale or skipped KES key the network rejects"
+                "[hdrmon] DIVERGENCE (opcert counter): issuer %s at slot %d has counter %s,"
+                    + " expected %s..%s — a replayed/stale or skipped KES key the network rejects"
                     + " (CONS-5)",
-                issuerHex, slot, opcertCounter, m, m + 1));
+                issuerHex,
+                slot,
+                Long.toUnsignedString(opcertCounter),
+                Long.toUnsignedString(m),
+                Long.toUnsignedString(m + 1)));
         if (enforce) {
           // BEAN-AR-20260818-09: this header is refused and never folded — unwind the epoch tick.
           nonces = preTickNonces;
@@ -984,13 +1062,17 @@ public final class HeaderMonitor {
     // re-freeze the distribution the source serves, and validateCandidate judges a branch against
     // the source's position on the live tip, not the branch's own. A static or snapshot source
     // reports every epoch settled. Read only for an absent issuer: the usual header pays nothing.
-    boolean issuerAbsent =
-        stake == null
-            && distributionInForce
-            && currentEpoch
-                <= liveDistribution
-                    .map(PoolDistributionSource::leadershipSettledEpoch)
-                    .orElse(Long.MAX_VALUE);
+    // CON-8: the leadership-σ threshold is judged only against a SETTLED distribution — the
+    // same frontier `PeerHeaderValidator` reads. `poolDistributionForEpoch` answers epoch e+1
+    // from the `mark` snapshot as soon as the fold enters epoch e, but a boundary-crossing reorg
+    // can still re-freeze `mark` until the fold passes the 3k/f settlement frontier; a threshold
+    // computed from the unsettled `mark` false-rejects canonical headers. Beyond the frontier
+    // this monitor verifies the σ-independent ocert/KES/VRF chain only, exactly like the
+    // multi-peer validator — leadership is re-asserted once the frontier covers the epoch.
+    long settledFrontier =
+        liveDistribution.map(PoolDistributionSource::leadershipSettledEpoch).orElse(Long.MAX_VALUE);
+    boolean leadershipApplicable = distributionInForce && currentEpoch <= settledFrontier;
+    boolean issuerAbsent = stake == null && leadershipApplicable;
 
     boolean ok;
     if (stake != null) {
@@ -1003,11 +1085,13 @@ public final class HeaderMonitor {
               activeSlotCoeff,
               slotsPerKesPeriod,
               maxKesEvolutions,
-              true,
+              leadershipApplicable,
               // #202: the issuer IS in the distribution in force here, so its registered VRF key
               // hash is known and the header's VRF key must hash to it (VRFKeyWrongVRFKey).
               stake.vrfKeyHash());
-      leadershipChecked++;
+      if (leadershipApplicable) {
+        leadershipChecked++;
+      }
     } else {
       // N-MED-05, the A-HIGH-14 requireWiredUnderEnforce discipline: past the snapshot epoch the
       // leadership-σ threshold can only come from the live per-epoch distribution
@@ -1079,7 +1163,7 @@ public final class HeaderMonitor {
     checked++;
     // Names how leadership was judged, so a refused absent issuer is not read as a failed proof.
     String judged =
-        stake != null
+        stake != null && leadershipApplicable
             ? "leadership checked"
             : issuerAbsent
                 ? "issuer absent from the stake distribution in force, VRFKeyUnknown"

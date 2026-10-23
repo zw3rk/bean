@@ -38,14 +38,14 @@ import java.util.function.LongFunction;
  * into the nonces ({@link PraosNonces#applyBlock}) — exactly as a follower derives them from the
  * header — so η evolves correctly into the next epoch.
  *
- * <p><b>Two η sources.</b> Self-maintained nonces fold only the blocks THIS producer forges —
- * exact for a sole-producer chain (a private devnet, every block bean's), but on a multi-producer
- * network (Preview/mainnet) bean forges a tiny fraction, so a self-evolved η diverges from the
- * chain past an epoch boundary. There the producer must read the FOLLOW's live η ({@link
- * FollowEpochNonce} — the network's, maintained from every followed block); supply one and the
- * producer forges with it instead of maintaining its own. {@code sigmaForEpoch} supplies this
- * pool's relative active stake σ for an epoch (the live ledger tracker on a real network, or a
- * fixed value on a sole-pool devnet); σ = 0 ⇒ leads nothing.
+ * <p><b>Two η sources.</b> Self-maintained nonces fold only the blocks THIS producer forges — exact
+ * for a sole-producer chain (a private devnet, every block bean's), but on a multi-producer network
+ * (Preview/mainnet) bean forges a tiny fraction, so a self-evolved η diverges from the chain past
+ * an epoch boundary. There the producer must read the FOLLOW's live η ({@link FollowEpochNonce} —
+ * the network's, maintained from every followed block); supply one and the producer forges with it
+ * instead of maintaining its own. {@code sigmaForEpoch} supplies this pool's relative active stake
+ * σ for an epoch (the live ledger tracker on a real network, or a fixed value on a sole-pool
+ * devnet); σ = 0 ⇒ leads nothing.
  *
  * <p>Single-owner (the node's producer thread); {@code produce} is {@code synchronized} as a guard.
  */
@@ -175,10 +175,14 @@ public final class BlockProducer {
       }
       currentEpoch = epoch; // track for σ lookup; the follow owns η maintenance in this mode
     } else {
-      while (currentEpoch < epoch) {
+      // CON-13: exactly ONE transition per slot, however many epoch numbers are crossed —
+      // upstream `tickChainDepState` ticks on the boolean `isNewEpoch` transition, not once per
+      // skipped epoch number (see the same fix in `PeerHeaderValidator`, `HeaderMonitor` and
+      // `GenesisVrfReplay`). Identical for every forge at most one boundary ahead (all traffic).
+      if (currentEpoch < epoch) {
         nonces =
             nonces.tickEpoch(); // η_{E+1} = candidate ⭒ lastEpochBlock; candidate/evolving carry
-        currentEpoch++;
+        currentEpoch = epoch;
       }
       epochNonce = nonces.epoch().value();
     }

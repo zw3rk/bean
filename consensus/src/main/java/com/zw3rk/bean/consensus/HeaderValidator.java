@@ -258,22 +258,13 @@ public final class HeaderValidator {
     }
     PraosHeaderCodec.Header d = decoded.get();
 
-    // 1. The cold key authorized the hot KES key.
     OperationalCert ocert =
         new OperationalCert(d.hotVkey(), d.counter(), d.kesPeriod(), d.ocertSigma());
-    if (!ocert.verify(d.issuerVkey())) {
-      if (DIAG) {
-        LOG.log(
-            System.Logger.Level.WARNING,
-            String.format(
-                "[hdr-diag] REJECT slot %d OCERT (cold key did not authorize the hot KES key)",
-                d.slot()));
-      }
-      return false;
-    }
-    // 2. KES period window + signature over the header_body. floorDiv (not /) to match ForgeLoop's
-    // period math — identical for slot >= 0, but consistent at the boundary if a slot were
-    // negative.
+    // 1. KES period window (CON-11: pure integer arithmetic on decoded fields, so it runs BEFORE
+    // the Ed25519 cold-key verification below — a header already outside its opcert window is
+    // refused without public-key work; verdicts unchanged, only the order moves). floorDiv (not
+    // /) to match ForgeLoop's period math — identical for slot >= 0, but consistent at the
+    // boundary if a slot were negative.
     long blockKesPeriod = Math.floorDiv(d.slot(), slotsPerKesPeriod);
     if (!ocert.withinWindow(blockKesPeriod, Math.min(maxKesEvolutions, Sum6Kes.PERIODS))) {
       if (DIAG) {
@@ -286,6 +277,17 @@ public final class HeaderValidator {
                 blockKesPeriod,
                 d.kesPeriod(),
                 Math.min(maxKesEvolutions, Sum6Kes.PERIODS)));
+      }
+      return false;
+    }
+    // 2. The cold key authorized the hot KES key.
+    if (!ocert.verify(d.issuerVkey())) {
+      if (DIAG) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[hdr-diag] REJECT slot %d OCERT (cold key did not authorize the hot KES key)",
+                d.slot()));
       }
       return false;
     }

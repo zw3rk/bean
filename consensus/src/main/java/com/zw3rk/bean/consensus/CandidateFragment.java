@@ -138,9 +138,9 @@ public final class CandidateFragment {
 
   /**
    * Construct a fragment with an authoritative anchor position. {@code enforceExactChainExtensions}
-   * is the owner gate on <em>slot progression</em> only; exact block-number succession is
-   * unconditional wherever the parent's position is known (see {@link #extend}), which for a
-   * positioned anchor is every admitted header.
+   * is retained for compatibility and no longer affects admission: both exact block-number
+   * succession and slot progression are unconditional wherever the parent's position is known (see
+   * {@link #extend}), which for a positioned anchor is every admitted header.
    */
   public CandidateFragment(
       ChainExtension.Parent anchorParent,
@@ -180,10 +180,12 @@ public final class CandidateFragment {
    * honest Praos header satisfies, so it is enforced here whenever the parent's position is known —
    * always for a header extending an in-fragment tip (the tip header IS the authority), and at the
    * anchor whenever the caller supplied a positioned {@link ChainExtension.Parent}. A hash-only
-   * anchor ({@link ChainExtension.Parent#hashOnly}) carries no block number to succeed, so those
-   * legacy/snapshot-start callers keep their hash-link-only admission for the FIRST header off the
-   * anchor and are held to exact succession from the second header on. Slot progression stays on
-   * the owner gate ({@code enforceExactChainExtensions}) — that posture is unchanged here.
+   * anchor ({@link ChainExtension.Parent#hashOnly}) carries no block number or slot to succeed, so
+   * those legacy/snapshot-start callers keep their hash-link-only admission for the FIRST header
+   * off the anchor and are held to exact succession from the second header on. Slot progression is
+   * unconditional wherever the parent is positioned (CON-6); the owner gate ({@code
+   * enforceExactChainExtensions}) is retained on the constructor for compatibility but no longer
+   * affects admission.
    *
    * <p><b>The far-future-slot bound is NOT owner-gated either</b> (BEAN-AR-20260818-01). The header
    * validator wired in as the verifier evolves its epoch nonce up to the header's epoch
@@ -201,12 +203,18 @@ public final class CandidateFragment {
     if (!plausiblySlotted(header.slot(), parent)) {
       return false; // implausibly-far-future slot — refused before any pre-crypto epoch evolution
     }
+    // CON-6: slot succession is NOT owner-gated. A slot-regressing header admitted here would
+    // skip its epoch-nonce fold downstream (it reads as a redelivery) while still extending the
+    // candidate and winning selection, failing only later at ChainDb admission — so the later
+    // slot is required wherever the parent's position is authoritative, exactly like the block
+    // number above. Every honest Praos header satisfies this; the owner gate
+    // (`enforceExactChainExtensions`) no longer affects admission.
     if (!ChainExtension.isExtension(
         parent,
         header.blockNo(),
         header.slot(),
         header.prevHash(),
-        enforceExactChainExtensions,
+        /* requireLaterSlot= */ parent.positioned(),
         /* requireExactBlockNo= */ parent.positioned())) {
       return false; // does not contextually extend the candidate tip
     }

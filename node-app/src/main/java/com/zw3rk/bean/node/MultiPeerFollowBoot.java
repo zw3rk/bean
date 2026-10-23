@@ -49,13 +49,13 @@ import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
-import java.util.function.LongFunction;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.LongFunction;
 
 /**
  * The multi-peer follow stage of {@link FullNodeMain}: builds and runs the {@link
@@ -163,8 +163,8 @@ final class MultiPeerFollowBoot {
 
   /**
    * As above, with the Leios parameters in force per epoch. A null schedule leaves {@code
-   * leiosParamsAt} null. Under the W41 header rules {@link #followMultiPeer} refuses to dial, and
-   * a header that still reaches {@code verify} is refused without a {@code HEADER_CRYPTO} record
+   * leiosParamsAt} null. Under the W41 header rules {@link #followMultiPeer} refuses to dial, and a
+   * header that still reaches {@code verify} is refused without a {@code HEADER_CRYPTO} record
    * ({@code PARAMETERS_UNKNOWN} is this node's missing schedule). Production passes {@code
    * BootConfig.leiosParamsForEpoch()}, the schedule {@link LeiosBootWiring#leiosScheduleFor} built
    * from {@code dijkstra-genesis.json}.
@@ -902,6 +902,16 @@ final class MultiPeerFollowBoot {
             .wallClockSlot(followWallClockSlot)
             .staleForkReanchor(staleForkReanchorMode)
             .build();
+    // CON-2: the same wall-clock slot ceilings every per-peer header validator — a pre-mined
+    // future chain is refused before it can enter a candidate fragment (or evolve its nonce).
+    // Unknown clock (no systemStart) fails open inside the validator, as before this fix.
+    java.util.function.Supplier<PeerHeaderValidator> unclockedFactory = validatorFactory;
+    validatorFactory =
+        () -> {
+          PeerHeaderValidator v = unclockedFactory.get();
+          v.setWallClockSlot(followWallClockSlot);
+          return v;
+        };
     MultiPeerFollower follower =
         new MultiPeerFollower(
             chainDb,

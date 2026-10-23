@@ -76,8 +76,7 @@ public final class SnapshotLedgerStateFactory {
           SnapshotGovStateLoader.decodeCommitteeAuthorizations(
               SnapshotLoader.rawVState(snapshotStateBytes));
       long bootstrapEpoch = SnapshotLoader.loadEpoch(snapshotStateBytes);
-      long committeeMinSize =
-          SnapshotLoader.loadCommitteeMinSize(protocolParametersCbor);
+      long committeeMinSize = SnapshotLoader.loadCommitteeMinSize(protocolParametersCbor);
       EpochSchedule epochs = EpochSchedule.forNetwork(network);
       if (basePoint == null || !epochs.agreesWith(basePoint.slot(), bootstrapEpoch)) {
         System.err.printf(
@@ -143,13 +142,18 @@ public final class SnapshotLedgerStateFactory {
             "↻ #157 TRUST resume: ledger-state tracker restored from the checkpoint at slot %d"
                 + " (epoch %d) — incremental stake re-derived from the resumed overlay%n",
             resume.get().settledPoint().slot(), ls.currentEpoch());
-        return new LedgerStateTracker(
-            ls,
-            epochs,
-            snapshotSlotCoeffInverse,
-            epochs.shelleyEpochLength(),
-            snapshotMaxLovelaceSupply,
-            undoDepthK);
+        LedgerStateTracker tracker =
+            new LedgerStateTracker(
+                ls,
+                epochs,
+                snapshotSlotCoeffInverse,
+                epochs.shelleyEpochLength(),
+                snapshotMaxLovelaceSupply,
+                undoDepthK);
+        // CON-15: the same k that bounded the store — the leadership-settlement window
+        // is `ceil(3k/f)` from the genesis Praos parameters, not `3/10 · epochLength`.
+        tracker.setSecurityParamK(undoDepthK);
+        return tracker;
       } catch (RuntimeException e) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -169,13 +173,18 @@ public final class SnapshotLedgerStateFactory {
                 + "(%d pool(s) with σ>0, reward-bearing maxSupply=%d)%n",
             ls.poolDistributionForEpoch(0L).map(pd -> pd.pools().size()).orElse(0),
             bootstrap.maxLovelaceSupply());
-        return new LedgerStateTracker(
-            ls,
-            epochs,
-            bootstrap.slotCoeffInverse(),
-            bootstrap.epochLength(),
-            bootstrap.maxLovelaceSupply(),
-            undoDepthK);
+        LedgerStateTracker tracker =
+            new LedgerStateTracker(
+                ls,
+                epochs,
+                bootstrap.slotCoeffInverse(),
+                bootstrap.epochLength(),
+                bootstrap.maxLovelaceSupply(),
+                undoDepthK);
+        // CON-15: the same k that bounded the store — the leadership-settlement window
+        // is `ceil(3k/f)` from the genesis Praos parameters, not `3/10 · epochLength`.
+        tracker.setSecurityParamK(undoDepthK);
+        return tracker;
       } catch (RuntimeException e) {
         // Fail closed: --shelley-genesis was supplied, so a seed failure is a boot failure, not a
         // silently degraded node. The old `return null` here was reachable on a warm boot only —
@@ -297,13 +306,18 @@ public final class SnapshotLedgerStateFactory {
       }
       snapshotUtxo.forEachLiveOutput(ls::seedUtxo);
       System.out.printf("📊 live ledger-state tracker seeded at epoch %d%n", snapshotEpoch);
-      return new LedgerStateTracker(
-          ls,
-          epochs,
-          snapshotSlotCoeffInverse,
-          epochs.shelleyEpochLength(),
-          snapshotMaxLovelaceSupply,
-          undoDepthK);
+      LedgerStateTracker tracker =
+          new LedgerStateTracker(
+              ls,
+              epochs,
+              snapshotSlotCoeffInverse,
+              epochs.shelleyEpochLength(),
+              snapshotMaxLovelaceSupply,
+              undoDepthK);
+      // CON-15: the same k that bounded the store — the leadership-settlement window
+      // is `ceil(3k/f)` from the genesis Praos parameters, not `3/10 · epochLength`.
+      tracker.setSecurityParamK(undoDepthK);
+      return tracker;
     } catch (RuntimeException e) {
       LOG.log(System.Logger.Level.WARNING, "live ledger-state tracker disabled: " + e);
       return null;
