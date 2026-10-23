@@ -59,22 +59,22 @@ import java.util.Set;
  * follow failure (the reconnect path) must not double-table a proposal or double-record a vote.
  *
  * <p><b>Precise rollback (Stage B2), delta-based (#28).</b> We keep a bounded history (the last
- * {@code maxHistory} blocks, ≥ {@code k}) of <em>undo deltas</em> — not full {@link GovState}/{@link
- * VoteDelegationState} snapshots. An earlier revision assumed a per-block checkpoint was "just a
- * pair of references — cheap", which missed that both types copy-on-write their outer maps in full
- * on every fold that touches them, so retaining {@code k} full snapshots pinned {@code k} full
- * copies of the state: a live mainnet heap histogram showed exactly this — 2160 checkpoints
- * (correctly bounded to {@code k}) but 50.6M retained {@code LinkedHashMap$Entry} (~2GB), growing
- * with the governance/delegation state forever. See {@link Checkpoint} for the fix. A reorg's {@link
- * #rollbackTo} replays the deltas above the target newest→oldest to reconstruct the exact state at
- * (or just before) the common ancestor, so a reorg reverts governance state precisely — the gap that
- * previously blocked serving from this state across a reorg (plan {@code
- * lode/plan/chain-selection-multi-peer.md} §B2). A rollback below the bounded history (a &gt; {@code
- * k} reorg, which the {@code ChainDb}/{@code ReorgCoordinator} already refuse) restores the seed
- * state. The DRep-stake and committee <em>membership</em> inputs to enactment come from
+ * {@code maxHistory} blocks, ≥ {@code k}) of <em>undo deltas</em> — not full {@link
+ * GovState}/{@link VoteDelegationState} snapshots. An earlier revision assumed a per-block
+ * checkpoint was "just a pair of references — cheap", which missed that both types copy-on-write
+ * their outer maps in full on every fold that touches them, so retaining {@code k} full snapshots
+ * pinned {@code k} full copies of the state: a live mainnet heap histogram showed exactly this —
+ * 2160 checkpoints (correctly bounded to {@code k}) but 50.6M retained {@code LinkedHashMap$Entry}
+ * (~2GB), growing with the governance/delegation state forever. See {@link Checkpoint} for the fix.
+ * A reorg's {@link #rollbackTo} replays the deltas above the target newest→oldest to reconstruct
+ * the exact state at (or just before) the common ancestor, so a reorg reverts governance state
+ * precisely — the gap that previously blocked serving from this state across a reorg (plan {@code
+ * lode/plan/chain-selection-multi-peer.md} §B2). A rollback below the bounded history (a &gt;
+ * {@code k} reorg, which the {@code ChainDb}/{@code ReorgCoordinator} already refuse) restores the
+ * seed state. The DRep-stake and committee <em>membership</em> inputs to enactment come from
  * elsewhere (a snapshot's pulser, or the Conway genesis); this tracker owns the governance,
- * vote-delegation and committee hot-key accumulators — everything RATIFY needs that is folded
- * off the chain.
+ * vote-delegation and committee hot-key accumulators — everything RATIFY needs that is folded off
+ * the chain.
  */
 public final class GovernanceTracker implements BlockSink {
 
@@ -88,18 +88,19 @@ public final class GovernanceTracker implements BlockSink {
   /**
    * One checkpoint's <b>undo delta</b> (#28): for every governance id / staker / DRep credential
    * touched by the folds since the previous checkpoint, the value it held immediately before. This
-   * is the undo-log idiom already used elsewhere for precise-but-bounded rollback — the nonce engine
-   * ({@code FromGenesisEpochNonce.Step}) and the UTxO single-peer below-frontier rollback ({@code
-   * SnapshotUtxoLsm.FoldUndo}) — applied here in place of retaining the full post-fold {@link
-   * GovState}/{@link VoteDelegationState}. A delta only needs the keys TOUCHED by its block(s), so
-   * retention is bounded by governance/delegation TRAFFIC across the retained window, not by state
-   * size × {@code maxHistory} (see the class Javadoc for the mainnet evidence this fixes).
+   * is the undo-log idiom already used elsewhere for precise-but-bounded rollback — the nonce
+   * engine ({@code FromGenesisEpochNonce.Step}) and the UTxO single-peer below-frontier rollback
+   * ({@code SnapshotUtxoLsm.FoldUndo}) — applied here in place of retaining the full post-fold
+   * {@link GovState}/{@link VoteDelegationState}. A delta only needs the keys TOUCHED by its
+   * block(s), so retention is bounded by governance/delegation TRAFFIC across the retained window,
+   * not by state size × {@code maxHistory} (see the class Javadoc for the mainnet evidence this
+   * fixes).
    *
    * <p>{@code Optional.empty()} for a touched id/staker/DRep means it did not exist immediately
-   * before this checkpoint's folds (undo ⇒ remove it); {@code Optional.of(v)} means undo restores it
-   * to {@code v}. Votes use an already-copied, immutable {@code Map<Voter,Vote>} directly — an empty
-   * map is the "did not exist" case, mirroring {@link GovState#votesFor} (which returns {@code
-   * Map.of()} for an action with no votes).
+   * before this checkpoint's folds (undo ⇒ remove it); {@code Optional.of(v)} means undo restores
+   * it to {@code v}. Votes use an already-copied, immutable {@code Map<Voter,Vote>} directly — an
+   * empty map is the "did not exist" case, mirroring {@link GovState#votesFor} (which returns
+   * {@code Map.of()} for an action with no votes).
    */
   private record Checkpoint(
       LedgerPoint point,
@@ -135,14 +136,15 @@ public final class GovernanceTracker implements BlockSink {
   /**
    * The point of the newest checkpoint dropped off the front of {@link #history}, or null while
    * none has been dropped since the state was last the seed. The oldest retained undo delta holds
-   * the values its block replaced, so undoing every retained delta gives the state at this point:
-   * a rollback is exact down to it (N11: on mainnet the block exactly {@code k} below the tip,
-   * which the chain store still allows) and no further.
+   * the values its block replaced, so undoing every retained delta gives the state at this point: a
+   * rollback is exact down to it (N11: on mainnet the block exactly {@code k} below the tip, which
+   * the chain store still allows) and no further.
    */
   private LedgerPoint historyFloor;
 
   // ---- Pending undo delta, accumulated since the last commitCheckpoint (#28) --------------------
-  // First touch wins (computeIfAbsent): the captured value is the one as of the LAST checkpoint even
+  // First touch wins (computeIfAbsent): the captured value is the one as of the LAST checkpoint
+  // even
   // when several applyBlock/applyTxBody folds land before the next commitCheckpoint — exactly the
   // fold-then-commit rhythm the unit tests below drive (several applyTxBody calls, one
   // commitCheckpoint), and within one applyBlock, one block's worth of transactions.
@@ -165,9 +167,9 @@ public final class GovernanceTracker implements BlockSink {
       new java.util.LinkedHashMap<>();
 
   /**
-   * K-ENACTSEED: the live committee <b>cold → hot</b> authorizations folded off the chain (tags 14 /
-   * 15). A snapshot boot seeds these from the snapshot's {@code VState}; a from-genesis boot has no
-   * snapshot, and RATIFY counts a committee member's vote only through its hot credential — so
+   * K-ENACTSEED: the live committee <b>cold → hot</b> authorizations folded off the chain (tags 14
+   * / 15). A snapshot boot seeds these from the snapshot's {@code VState}; a from-genesis boot has
+   * no snapshot, and RATIFY counts a committee member's vote only through its hot credential — so
    * without this fold every genesis committee member is permanently "no hot credential", the
    * committee can never accept, and no committee-gated action can be ratified. Absent = the member
    * has not authorized a hot key (or has resigned its cold credential).
@@ -367,14 +369,16 @@ public final class GovernanceTracker implements BlockSink {
    * fact survives, so any caller — a health check, a diagnostic, a human — can ask "has this
    * tracker's view ever been degraded?" instead of just trusting a clean-looking {@link GovState}.
    * Deliberately NOT rolled back on reorg (mirrors {@code SigmaFoldCensus}, the sibling fix for the
-   * identical swallow shape in {@code LedgerStateTracker}): a decode failure is evidence of a bug in
-   * this tracker's own decode path, which stays true even if the specific block that triggered it is
-   * later rolled back.
+   * identical swallow shape in {@code LedgerStateTracker}): a decode failure is evidence of a bug
+   * in this tracker's own decode path, which stays true even if the specific block that triggered
+   * it is later rolled back.
    */
   private final java.util.concurrent.atomic.AtomicLong droppedTxCount =
       new java.util.concurrent.atomic.AtomicLong();
 
-  /** The most recently dropped transaction's cause ({@code ""} while {@link #droppedTxCount} is 0). */
+  /**
+   * The most recently dropped transaction's cause ({@code ""} while {@link #droppedTxCount} is 0).
+   */
   private volatile String lastDropReason = "";
 
   /**
@@ -405,10 +409,10 @@ public final class GovernanceTracker implements BlockSink {
   private LedgerPoint currentPoint;
 
   /**
-   * The snapshot's forced {@code RatifyState}, for the one boundary after the snapshot. Not
-   * updated from followed blocks. A from-genesis boot leaves this null: freezing epoch 0 before
-   * its first block would change {@code Regression_kenactseed_from_genesis_returns_enacted_deposit},
-   * which is an existing test and is not edited here.
+   * The snapshot's forced {@code RatifyState}, for the one boundary after the snapshot. Not updated
+   * from followed blocks. A from-genesis boot leaves this null: freezing epoch 0 before its first
+   * block would change {@code Regression_kenactseed_from_genesis_returns_enacted_deposit}, which is
+   * an existing test and is not edited here.
    */
   private com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.DecodedRatifyState
       snapshotRatify;
@@ -499,9 +503,9 @@ public final class GovernanceTracker implements BlockSink {
   }
 
   /**
-   * Seed the committee cold→hot authorizations a boot already knows (the snapshot's {@code VState});
-   * the fold then adds every later {@code auth_committee_hot} / removes every
-   * {@code resign_committee_cold} on top. A from-genesis boot seeds nothing and folds everything.
+   * Seed the committee cold→hot authorizations a boot already knows (the snapshot's {@code
+   * VState}); the fold then adds every later {@code auth_committee_hot} / removes every {@code
+   * resign_committee_cold} on top. A from-genesis boot seeds nothing and folds everything.
    *
    * <p>Call before the first {@link #applyBlock}: this is a seed, not a fold, so it takes no undo
    * delta and a rollback below the retained history restores the empty map rather than this seed.
@@ -533,11 +537,11 @@ public final class GovernanceTracker implements BlockSink {
   /**
    * Fold a ranking block's governance <b>together with the transaction closure of the Endorser
    * Block it anchors</b> (Linear Leios) — the governance twin of the UTxO and σ EB folds (#167).
-   * The EB entries are folded INSIDE the same checkpoint as the RB's own transactions — before
-   * them and before the block's epoch tick, in the parent's epoch (WS94, WS95; {@link
-   * #foldAtTick}) — so {@link #rollbackTo} unwinds a block's RB-tabled and EB-tabled
-   * governance as one unit, exactly as the UTxO sink's undo frame does. Empty off the Leios path,
-   * so this is the RB-only fold there.
+   * The EB entries are folded INSIDE the same checkpoint as the RB's own transactions — before them
+   * and before the block's epoch tick, in the parent's epoch (WS94, WS95; {@link #foldAtTick}) — so
+   * {@link #rollbackTo} unwinds a block's RB-tabled and EB-tabled governance as one unit, exactly
+   * as the UTxO sink's undo frame does. Empty off the Leios path, so this is the RB-only fold
+   * there.
    *
    * <p>The default {@link BlockSink#applyCertifiedBlock} routes a quorum-certified closure here
    * unchanged, which is right for this sink: the governance fold owns no local verdict that could
@@ -660,6 +664,27 @@ public final class GovernanceTracker implements BlockSink {
       return;
     }
     ConwayBlockBody body = ConwayShapedBody.of(block);
+    try {
+      foldChecked(point, body, endorserBlockTxBodies, atTick);
+    } catch (Throwable t) {
+      // CON5-1: a fold that dies before commitCheckpoint must not leave its uncommitted
+      // mutations behind — unwind the open window and rethrow, so the compensating
+      // rollbackTo(parent) finds a clean parent state.
+      unwindPendingChanges();
+      throw t;
+    }
+  }
+
+  /**
+   * CON5-1: the post-guard half of {@link #fold} — the EB closure, the tick, and the RB body —
+   * folded into the open undo window and committed as one checkpoint. Anything this throws before
+   * {@link #commitCheckpoint} completes is unwound by the caller.
+   */
+  private void foldChecked(
+      LedgerPoint point,
+      ConwayBlockBody body,
+      java.util.List<byte[]> endorserBlockTxBodies,
+      Runnable atTick) {
     if (onConwayTranslation != null && conwayEntry == null) {
       enterConway(point); // X18: before the closure and the tick, like the translation upstream
     }
@@ -751,6 +776,55 @@ public final class GovernanceTracker implements BlockSink {
     }
     foldPending(govs, dels, acts, cleanups, activityEpoch(point.slot()), activityParam);
     commitCheckpoint(point);
+  }
+
+  /**
+   * CON5-1: apply the uncommitted {@code pending*} undo delta, restoring {@link #govState}, {@link
+   * #delegationState}, {@link #committeeHotKeys}, and {@link #protocolMajor} to their pre-window
+   * values and clearing the window. The merge is the same newest-first absolute assignment {@link
+   * #rollbackTo} uses for committed checkpoints — only the source differs (the open window instead
+   * of retained history). A no-op with no open window.
+   */
+  private void unwindPendingChanges() {
+    if (pendingTabled.isEmpty()
+        && pendingMeta.isEmpty()
+        && pendingVotes.isEmpty()
+        && pendingDelegations.isEmpty()
+        && pendingRegistered.isEmpty()
+        && pendingDrepDelegs.isEmpty()
+        && pendingCommitteeHot.isEmpty()
+        && pendingMajor == null
+        && pendingDRepActivity == null) {
+      return;
+    }
+    govState =
+        reconstructGovState(govState, pendingTabled, pendingMeta, pendingVotes)
+            .withDRepActivity(
+                pendingDRepActivity != null ? pendingDRepActivity : govState.drepActivity());
+    delegationState =
+        reconstructDelegationState(pendingDelegations, pendingRegistered, pendingDrepDelegs);
+    pendingCommitteeHot.forEach(
+        (cold, hot) -> {
+          if (hot.isPresent()) {
+            committeeHotKeys.put(cold, hot.get());
+          } else {
+            committeeHotKeys.remove(cold);
+          }
+        });
+    if (pendingMajor != null) {
+      protocolMajor = pendingMajor;
+      delegationState = delegationState.withEnactedMajor(pendingMajor);
+    }
+    pendingTabled = new java.util.LinkedHashMap<>();
+    pendingMeta = new java.util.LinkedHashMap<>();
+    pendingVotes = new java.util.LinkedHashMap<>();
+    pendingDelegations = new java.util.LinkedHashMap<>();
+    pendingRegistered = new java.util.LinkedHashMap<>();
+    pendingDrepDelegs = new java.util.LinkedHashMap<>();
+    pendingCommitteeHot = new java.util.LinkedHashMap<>();
+    pendingMajor = null;
+    pendingDRepActivity = null;
+    activityHole = false;
   }
 
   /**
@@ -1265,9 +1339,7 @@ public final class GovernanceTracker implements BlockSink {
     }
     for (Credential staker : d.stakeDeregistrations()) {
       pendingDelegations.computeIfAbsent(staker, delegationState::delegationOf);
-      delegationState
-          .delegationOf(staker)
-          .ifPresent(drep -> touchDrepSet(credentialOf(drep)));
+      delegationState.delegationOf(staker).ifPresent(drep -> touchDrepSet(credentialOf(drep)));
     }
     for (DelegationCerts.CommitteeCert c : d.committeeCerts()) {
       pendingCommitteeHot.computeIfAbsent(
@@ -1436,8 +1508,8 @@ public final class GovernanceTracker implements BlockSink {
 
   /**
    * Fold one transaction's committee certificates into {@link #committeeHotKeys}, in certificate
-   * order: an {@code auth_committee_hot} binds (or rebinds) the cold credential's hot key, a
-   * {@code resign_committee_cold} removes it.
+   * order: an {@code auth_committee_hot} binds (or rebinds) the cold credential's hot key, a {@code
+   * resign_committee_cold} removes it.
    */
   private void applyCommitteeCerts(DelegationCerts.TxDelegations d) {
     for (DelegationCerts.CommitteeCert c : d.committeeCerts()) {
@@ -1571,13 +1643,20 @@ public final class GovernanceTracker implements BlockSink {
     if (point == null) {
       return;
     }
+    // CON5-1: an open (uncommitted) window is newer than every retained checkpoint — unwind it
+    // first, before the early return (a rollback onto the current point is exactly the
+    // CompositeBlockSink compensation for a failed fold) and before the checkpoint merge below
+    // (whose absolute assignments would otherwise land on still-mutated state and whose clear
+    // would drop the window's undo).
+    unwindPendingChanges();
     // Not a real rewind (forward / idempotent): leave the state and history as they are.
     if (currentPoint != null && point.slot() >= currentPoint.slot()) {
       return;
     }
     // Merge every checkpoint above the target (#28: newest→oldest) into one set of overrides. Later
     // puts in this loop (older checkpoints) overwrite earlier ones, so the surviving value per
-    // touched id/staker/DRep is from the OLDEST undone checkpoint — the value immediately before the
+    // touched id/staker/DRep is from the OLDEST undone checkpoint — the value immediately before
+    // the
     // WHOLE undone range, i.e. exactly the state at the rollback target. Mirrors
     // SnapshotUtxoLsm#restoreSettledBelowFrontier's newest→oldest undo-log replay.
     java.util.Map<Governance.GovActionId, java.util.Optional<Governance.ProposalProcedure>>

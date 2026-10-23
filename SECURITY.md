@@ -1511,7 +1511,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **CON5-1. [high] [security] `GovernanceTracker` leaves uncommitted pre-tick EB closure mutations applied when `fold` fails before `commitCheckpoint` or `rollbackTo(currentPoint)` runs**
+- [x] **CON5-1. [high] [security] `GovernanceTracker` leaves uncommitted pre-tick EB closure mutations applied when `fold` fails before `commitCheckpoint` or `rollbackTo(currentPoint)` runs**
   - Status: Open — Confirmed
   - Shard: `consensus`
   - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/runtime/GovernanceTracker.java:679-705,752-753,1570-1680`
@@ -1524,8 +1524,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Adding a helper `unwindPendingChanges()` in `GovernanceTracker` that applies the uncommitted `pending*` undo overrides (restoring `govState`, `delegationState`, `committeeHotKeys`, `pendingEnactments`, `enactedParamUpdates`, `lastObservedMajorVersion`, and `lastEnactedMajorVersion` to their pre-block state and clearing `pending*`), invoking `unwindPendingChanges()` in a `catch (Throwable t)` block in `fold` if an exception occurs before `commitCheckpoint(point)` completes, and invoking `unwindPendingChanges()` at the start of `rollbackTo` before the `point.slot() >= currentPoint.slot()` early return guarantees atomic rollback of uncommitted governance mutations.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **NET5-1. [medium] [security] `ChainSync`, `BlockFetch`, `LocalTxSubmission`, and `LocalTxMonitor` narrow 64-bit CBOR message tags to `int` before dispatch**
   - Status: Open — Confirmed
@@ -1591,7 +1591,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [ ] Fix the defect
     - [ ] Add a failing test and a passing test
 
-- [ ] **STO5-1. [medium] [security] `SnapshotNodeQueryState.poolState` serves current `poolDeposit` protocol parameter instead of historical paid deposit from `LedgerState.poolDepositOf`**
+- [x] **STO5-1. [medium] [security] `SnapshotNodeQueryState.poolState` serves current `poolDeposit` protocol parameter instead of historical paid deposit from `LedgerState.poolDepositOf`**
   - Status: Open — Confirmed
   - Shard: `node-localclient`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/localclient/SnapshotNodeQueryState.java:449-450,484-494`
@@ -1604,10 +1604,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Querying `long paid = ls.poolDepositOf(hex); deposits.put(p.poolId(), paid >= 0 ? paid : poolDeposit);` inside the `ledgerGate.read` block in `SnapshotNodeQueryState.poolState` returns each pool's actual recorded deposit while preserving `poolDeposit` fallback when `poolDeposits` is unseeded.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **STO5-2. [medium] [security] `MultiForkUtxo.foldThrough` rebuilds separate `OverlayLayer` chains per fork, breaking `minCommonSettledSlot` object-identity sharing after partial `settleTo`**
+- [x] **STO5-2. [medium] [security] `MultiForkUtxo.foldThrough` rebuilds separate `OverlayLayer` chains per fork, breaking `minCommonSettledSlot` object-identity sharing after partial `settleTo`**
   - Status: Open — Confirmed
   - Shard: `storage`
   - Location: `storage/src/main/java/com/zw3rk/bean/storage/MultiForkUtxo.java:149-157,176-233`, `storage/src/main/java/com/zw3rk/bean/storage/LedgerHandle.java:99-137,180-198`
@@ -1620,5 +1620,5 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Sharing rebuilt `OverlayLayer` instances across `selected` and all sibling forks in `MultiForkUtxo.foldThrough(long settledSlot)` via a shared `IdentityHashMap<OverlayLayer, OverlayLayer>` (mapping each surviving old `OverlayLayer` reference to a single rebuilt `OverlayLayer` chain) preserves `==` reference identity across forks for all surviving shared-prefix layers.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test

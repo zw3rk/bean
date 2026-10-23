@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -97,6 +98,18 @@ public final class LedgerHandle {
    * so reads are unchanged. O(folded diffs + surviving layers).
    */
   public LedgerHandle foldThrough(long settledSlot) {
+    return foldThrough(settledSlot, new IdentityHashMap<>());
+  }
+
+  /**
+   * STO5-2: the {@link MultiForkUtxo#foldThrough} overload. The caller settles the selected fork
+   * first and re-anchors every sibling through the SAME {@code shared} memo, so surviving layers
+   * that were one object before the settle are one object after it — the common-prefix {@code ==}
+   * identity {@link MultiForkUtxo#minCommonSettledSlot} reads is preserved across partial settles.
+   * A layer's whole ancestry is shared with the layer itself (a fork shares its parent's chain by
+   * reference), so rebuilding oldest→newest through the memo is deterministic per old instance.
+   */
+  LedgerHandle foldThrough(long settledSlot, IdentityHashMap<OverlayLayer, OverlayLayer> shared) {
     List<OverlayLayer> survivors = new ArrayList<>(); // newest→oldest
     Map<UtxoKey, UtxoLookup> folded = new HashMap<>(); // newest-wins (first seen walking down)
     boolean anySettled = false;
@@ -128,12 +141,8 @@ public final class LedgerHandle {
       throw new UncheckedIOException("folding settled UTxO layers failed", e);
     }
     // Rebuild the surviving (volatile) layers oldest→newest, re-anchored (the bottom's parent
-    // null).
-    OverlayLayer rebuilt = null;
-    for (int i = survivors.size() - 1; i >= 0; i--) {
-      rebuilt = new OverlayLayer(rebuilt, survivors.get(i).slot(), survivors.get(i).diffs());
-    }
-    return new LedgerHandle(rebuilt, settled);
+    // null), sharing rebuilt instances through the caller's memo (STO5-2).
+    return new LedgerHandle(rebuildShared(survivors, shared), settled);
   }
 
   /**
@@ -178,6 +187,16 @@ public final class LedgerHandle {
    * the now-redundant prefix. The dropped layers are GC-reclaimed. O(surviving layers).
    */
   public LedgerHandle dropSettledPrefix(long settledSlot) {
+    return dropSettledPrefix(settledSlot, new IdentityHashMap<>());
+  }
+
+  /**
+   * STO5-2: the {@link MultiForkUtxo#foldThrough} overload — re-anchor past {@code settledSlot}
+   * through the shared memo, so a surviving layer shared with the selected fork reuses the selected
+   * fork's rebuilt instance (see {@link #foldThrough(long, IdentityHashMap)}).
+   */
+  LedgerHandle dropSettledPrefix(
+      long settledSlot, IdentityHashMap<OverlayLayer, OverlayLayer> shared) {
     List<OverlayLayer> survivors = new ArrayList<>(); // newest→oldest
     boolean anyDropped = false;
     for (OverlayLayer l = head; l != null; l = l.parent()) {
@@ -190,11 +209,29 @@ public final class LedgerHandle {
     if (!anyDropped) {
       return this;
     }
+    return new LedgerHandle(rebuildShared(survivors, shared), settled);
+  }
+
+  /**
+   * STO5-2: rebuild {@code survivors} (newest→oldest) oldest→newest with a {@code null} bottom
+   * parent, mapping each surviving old {@link OverlayLayer} to a single rebuilt instance in {@code
+   * shared}. The first fork processed populates the memo; every sibling fork reuses it for the
+   * layers it shares, so the common prefix keeps {@code ==} identity.
+   */
+  private static OverlayLayer rebuildShared(
+      List<OverlayLayer> survivors, IdentityHashMap<OverlayLayer, OverlayLayer> shared) {
     OverlayLayer rebuilt = null;
     for (int i = survivors.size() - 1; i >= 0; i--) {
-      rebuilt = new OverlayLayer(rebuilt, survivors.get(i).slot(), survivors.get(i).diffs());
+      OverlayLayer old = survivors.get(i);
+      OverlayLayer memo = shared.get(old);
+      if (memo != null) {
+        rebuilt = memo;
+      } else {
+        rebuilt = new OverlayLayer(rebuilt, old.slot(), old.diffs());
+        shared.put(old, rebuilt);
+      }
     }
-    return new LedgerHandle(rebuilt, settled);
+    return rebuilt;
   }
 
   /** The number of volatile layers above the settled backing (the fork-window depth). */

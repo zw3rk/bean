@@ -19,6 +19,7 @@ package com.zw3rk.bean.storage;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -147,11 +148,15 @@ public final class MultiForkUtxo {
    * follow path that already guarantees the slot is common.
    */
   public void foldThrough(long settledSlot) {
+    // STO5-2: one memo shared by the selected fork and every sibling, so the surviving layers
+    // above settledSlot that were one object before the settle are one object after it.
+    IdentityHashMap<OverlayLayer, OverlayLayer> shared = new IdentityHashMap<>();
     forks.put(
-        selectedId, forks.get(selectedId).foldThrough(settledSlot)); // settle once + re-anchor
+        selectedId,
+        forks.get(selectedId).foldThrough(settledSlot, shared)); // settle once + re-anchor
     for (Map.Entry<Object, LedgerHandle> e : forks.entrySet()) {
       if (!e.getKey().equals(selectedId)) {
-        e.setValue(e.getValue().dropSettledPrefix(settledSlot)); // re-anchor, no re-settle
+        e.setValue(e.getValue().dropSettledPrefix(settledSlot, shared)); // re-anchor, no re-settle
       }
     }
   }
