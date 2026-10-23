@@ -40,4 +40,9 @@
 # when -Dcardano.bean.mithril.metrics.timers.enabled=true (S3a). It is a command-line program's own
 # result output, like the existing result lines in the same main. The progress line goes through an
 # injected Consumer<String> and adds no call site. No library code gained a site.
-118
+#
+# Raised 118 -> 141 on 2026-10-23: the fast-sync CLI mains under node-app (bench/CatchUpParityMain 6,
+# replay/ImportFoldSpanMain 10, sync/FromGenesisSyncMain +4, sync/TurboChunkSyncMain +3) print their
+# parity verdict, span phase timings, and certified-chunk end summaries to stdout/stderr — each is a
+# standalone command-line program's own result output. No library code gained a site.
+141

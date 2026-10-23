@@ -6,6 +6,7 @@ node-app/src/integrationTest/resources/devnet/dev2bean/shelley-genesis.json:gene
 node-app/src/integrationTest/resources/devnet/dev2bean/shelley-genesis.json:generic-api-key:76	f0d35325f60c6f07625567d132bfbe6b439d11355ac62943673117baf3cbf803
 node-app/src/test/resources/genesis/leios-164-shelley-genesis.json:generic-api-key:21	f2cf5bbed9ca81c273e406fe8f481e150ed48cc0a702c6d781d94756e54d9184
 node-app/src/test/resources/genesis/leios-164-shelley-genesis-2026-09-07.json:generic-api-key:21	805b2cc33167f7b018783486839d2f9fdb5d5a191c3c7178fc749333d6d1b003
+ledger-conway/src/test/resources/genesis-real/leios-164-shelley-genesis.json:generic-api-key:21	805b2cc33167f7b018783486839d2f9fdb5d5a191c3c7178fc749333d6d1b003
 node-app/src/test/java/com/zw3rk/bean/node/NodeConfigTest.java:uuid-api-key-in-context:586	8c284055dbb54b7f053a2dc612c3727c7aa36354361055f2110f4903ea8ee29c
 conformance/MANIFEST.json:generic-api-key:16993	34a69c63a92d97a392a0988518c5eb8141899befbcbe4cba74f1fbdb17ee85d5
 conformance/catalogue/09-praos-vrf-nonces-opcert.md:generic-api-key:730	e0c5a8f512327b642ad71916ad232ed12673a472265f563c9dd16a8c50f8a015
