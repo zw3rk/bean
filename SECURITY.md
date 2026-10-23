@@ -1367,7 +1367,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [ ] Fix the defect
     - [ ] Add a failing test and a passing test
 
-- [ ] **PLT5-2. [high] [security] `ExMemory` and `BuiltinCostModel` use Variant D–G UTF-8 byte-length measure for Variant A/B/C string builtins**
+- [x] **PLT5-2. [high] [security] `ExMemory` and `BuiltinCostModel` use Variant D–G UTF-8 byte-length measure for Variant A/B/C string builtins**
   - Status: Open — Confirmed
   - Shard: `plutus-uplc`
   - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/ExMemory.java:102-107`, `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinCostModel.java:92-98,145-154`, `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/CostModel.java:247-252`
@@ -1380,10 +1380,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Threading `SemanticsVariant` from `CostModel.addBuiltinCost` into `BuiltinCostModel.cost(DefaultFun, Term[], SemanticsVariant)` -> `argSize(DefaultFun, Term, SemanticsVariant)` (preserving the 2-arg `BuiltinCostModel.cost(DefaultFun, Term[])` overload as delegating to `SemanticsVariant.VARIANT_D`) so `StringValue` uses `s.codePointCount(0, s.length())` for `VARIANT_A`, `VARIANT_B`, and `VARIANT_C` and `Math.max(1L, utf8.length / 4)` for `VARIANT_D` and above restores exact parity with `PlutusCore/Default/Builtins.hs:1519-1605`.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **PLT5-3. [high] [security] `BuiltinValue.valueData` omits `plutus-core` `valueDataMaxSize = 40_000` total-asset-count limit**
+- [x] **PLT5-3. [high] [security] `BuiltinValue.valueData` omits `plutus-core` `valueDataMaxSize = 40_000` total-asset-count limit**
   - Status: Open — Confirmed
   - Shard: `plutus-uplc`
   - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinValue.java:168-187`
@@ -1396,10 +1396,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Summing `inner.size()` across `v.value().values()` in `BuiltinValue.valueData` and throwing `new CekException("valueData: total size exceeds 40000")` when the total exceeds `40_000` matches `PlutusCore/Value.hs:585-598`.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **PLT5-4. [high] [security] `BuiltinBitwise.expModInteger` omits `plutus-core` `2^8191 - 1` bounds on base, exponent, and modulus**
+- [x] **PLT5-4. [high] [security] `BuiltinBitwise.expModInteger` omits `plutus-core` `2^8191 - 1` bounds on base, exponent, and modulus**
   - Status: Open — Confirmed
   - Shard: `plutus-uplc`
   - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinBitwise.java:276-289`
@@ -1412,10 +1412,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Enforcing the exact `PlutusCore/Crypto/ExpMod.hs:17-50` bounds and ordering (`m <= 0 || m > EXP_MOD_MAX` -> throw `CekException`; `m == 1` -> return `0`; `b == 0 && e < 0` -> throw `CekException`; `b < EXP_MOD_MIN || b > EXP_MOD_MAX` -> throw `CekException`; `e < EXP_MOD_MIN || e > EXP_MOD_MAX` -> throw `CekException`, where `EXP_MOD_MAX = (1 << 8191) - 1` and `EXP_MOD_MIN = -(1 << 8191)`) aligns `BuiltinBitwise.expModInteger` with `plutus-core`.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **PLT5-5. [high] [security] `BuiltinCrypto.verifyEcdsaSecp256k1Signature` returns `false` on out-of-range or high-S signature before validating compressed public key**
+- [x] **PLT5-5. [high] [security] `BuiltinCrypto.verifyEcdsaSecp256k1Signature` returns `false` on out-of-range or high-S signature before validating compressed public key**
   - Status: Open — Confirmed
   - Shard: `plutus-uplc`
   - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinCrypto.java:140-165`
@@ -1428,8 +1428,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Validating the 33-byte compressed secp256k1 public key point first (throwing `CekException` if the prefix is not `0x02`/`0x03` or the x-coordinate does not decompress to a valid curve point) before returning `BoolValue(false)` on out-of-range `r`/`s` or `s > SECP256K1_HALF_N` matches `PlutusCore/Crypto/Secp256k1.hs:53-62`.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **PLT5-6. [high] [security] `ScriptContextBuilder` and `ScriptDataBuilder` encode unsigned 64-bit coins and epochs (`>= 2^63`) as negative `Data` integers in V1/V2/V3 script contexts**
   - Status: Open — Confirmed
@@ -1495,7 +1495,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [ ] Fix the defect
     - [ ] Add a failing test and a passing test
 
-- [ ] **PLT5-10. [medium] [security] `ExBudget.addSaturating` saturates negative overflow to `+Long.MAX_VALUE` instead of `-Long.MAX_VALUE`**
+- [x] **PLT5-10. [medium] [security] `ExBudget.addSaturating` saturates negative overflow to `+Long.MAX_VALUE` instead of `-Long.MAX_VALUE`**
   - Status: Open — Confirmed
   - Shard: `plutus-uplc`
   - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/ExBudget.java:30-44`
@@ -1508,8 +1508,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Delegating `ExBudget.addSaturating(a, b)` to `CostingFun.satAdd(a, b)` (which saturates positive overflow to `Long.MAX_VALUE` and negative overflow / `Long.MIN_VALUE` to `-Long.MAX_VALUE`) makes `ExBudget` saturation symmetric and consistent with `CostingFun`.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **CON5-1. [high] [security] `GovernanceTracker` leaves uncommitted pre-tick EB closure mutations applied when `fold` fails before `commitCheckpoint` or `rollbackTo(currentPoint)` runs**
   - Status: Open — Confirmed
