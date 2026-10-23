@@ -134,9 +134,9 @@ public final class UplcFlatDecoder {
   static final int MAX_CONSTR_FIELDS = 1024;
 
   /**
-   * {@code mbHeader} from {@link #VAN_ROSSEM_PV}: the largest {@code defaultUniSize} of a constant's
-   * type. {@code defaultUniSize} counts one per type constructor plus one per application, which is
-   * exactly the number of 4-bit tags in the flat type list.
+   * {@code mbHeader} from {@link #VAN_ROSSEM_PV}: the largest {@code defaultUniSize} of a
+   * constant's type. {@code defaultUniSize} counts one per type constructor plus one per
+   * application, which is exactly the number of 4-bit tags in the flat type list.
    */
   static final int MAX_CONSTANT_TYPE_SIZE = 32;
 
@@ -285,11 +285,11 @@ public final class UplcFlatDecoder {
      * <p><b>No width cap</b> (P-FLAT, owner decision 2026-09-26). Upstream decodes an {@code
      * Integer} or {@code Natural} with {@code dUnsigned}, whose only bound is {@code bitSizeMaybe}
      * — {@code Nothing} for these types — so any literal the script's bytes can hold is legal. The
-     * former 4096-bit cap refused such literals. What the cap really guarded against (C-HIGH-02) was
-     * work, not size: the old loop multiplied a growing {@code BigInteger} per chunk, O(n^2). This
-     * one collects the chunks and builds the value once, O(n), and every chunk consumes 8 input bits,
-     * so both work and memory are bounded by the script's own length — itself bounded by the
-     * transaction size, as upstream's is. Fixed-width fields narrow afterwards ({@link
+     * former 4096-bit cap refused such literals. What the cap really guarded against (C-HIGH-02)
+     * was work, not size: the old loop multiplied a growing {@code BigInteger} per chunk, O(n^2).
+     * This one collects the chunks and builds the value once, O(n), and every chunk consumes 8
+     * input bits, so both work and memory are bounded by the script's own length — itself bounded
+     * by the transaction size, as upstream's is. Fixed-width fields narrow afterwards ({@link
      * #readNaturalWord64}, {@link #readNaturalLong}).
      */
     BigInteger readNatural() {
@@ -767,18 +767,13 @@ public final class UplcFlatDecoder {
   // ---- Builtin --------------------------------------------------------------
 
   private static int decodeBuiltinIndex(FlatReader r) {
-    // Builtins: first 7 bits. If all 1s (127), followed by more data.
+    // Builtins: exactly 7 bits, no escape. Upstream plutus-core decodes the tag with
+    // `decodeBuiltin = dBEBits8 builtinTagWidth` (`builtinTagWidth = 7`), so tag 127 is a decode
+    // failure there — while the removed `127 + r.readNaturalLong()` escape additionally overflowed
+    // signed 64-bit `long` (a 63-bit natural `N = 2^63 - 127 + k` wrapped to `Long.MIN_VALUE + k`
+    // and narrowed to a valid index `k`). Resolve the raw 7-bit tag directly.
     int tag = r.readBits(7);
-    long wide = tag < 127 ? tag : 127 + r.readNaturalLong();
-    // Bound BEFORE narrowing. `(int) (127 + natural)` wraps: an escape-encoded natural of
-    // 2^32 - 127 makes the sum 2^32, which narrows to 0 and resolves addInteger — from a tag the
-    // canonical decoder rejects outright (upstream `decodeBuiltin = dBEBits8 builtinTagWidth` reads
-    // exactly 7 bits, with no escape at all, so `go 127` is a decode failure). Failing closed here
-    // keeps a wrapped index from ever becoming a valid builtin.
-    if (wide > Integer.MAX_VALUE) {
-      throw new IllegalArgumentException("flat: builtin index too large: " + wide);
-    }
-    int idx = (int) wide;
+    int idx = tag;
     // U-3: reject a builtin tag that is not a canonical DefaultFun at DECODE (cardano-node rejects
     // an unknown/unavailable builtin tag at script deserialization). This throws for the
     // non-canonical sentinel-tagged *_AGGREGATE helpers (≥200) and any unassigned tag, so a flat

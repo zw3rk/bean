@@ -991,7 +991,7 @@ A confirmed item was checked against the cited source by an independent reader. 
 
 ### Round 3 Security Audit Additions (2026-10-23, `Codex Sol + Astra`)
 
-- [ ] **PLT3-1. [high] [security] `UplcFlatDecoder.decodeBuiltinIndex` non-canonical `tag == 127` natural escape overflows signed 64-bit `long` and resolves to valid builtin indices**
+- [x] **PLT3-1. [high] [security] `UplcFlatDecoder.decodeBuiltinIndex` non-canonical `tag == 127` natural escape overflows signed 64-bit `long` and resolves to valid builtin indices**
   - Status: Open — Confirmed
   - Shard: `plutus-uplc`
   - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/UplcFlatDecoder.java:342-352,769-786`
@@ -1004,8 +1004,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Removing the non-canonical `tag == 127` natural escape in `decodeBuiltinIndex` (reading only the 7-bit tag `r.readBits(7)` and rejecting any unknown index via `BuiltinFunction.byIndex(tag)`) matches upstream `plutus-core` and eliminates both the non-canonical encoding acceptance and the signed `long` overflow.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **PLT3-2. [high] [security] `BuiltinData` and `BuiltinCbor` constant-cost `Data` constructors eagerly copy child CBOR bytes (`O(2^n)` heap OOM and `int` overflow)**
   - Status: Open — Confirmed
