@@ -108,6 +108,20 @@ public final class MithrilStmVerifier {
   static final java.util.concurrent.atomic.AtomicLong LOTTERY_CALLS =
       new java.util.concurrent.atomic.AtomicLong();
 
+  /**
+   * The maximum total lottery-index evaluations across all signers of one certificate (CON-9). Each
+   * claimed index costs a dense-mapping evaluation plus a Taylor-series lottery check, and the
+   * per-signer {@code indexes.length <= m + 1} bound does not bound their sum: a hostile
+   * certificate inside the 64 MiB input cap could otherwise demand millions of evaluations during
+   * boot. 1,000,000 is ~500× above the largest measured mainnet certificate (1,956 indexes over 58
+   * signers at {@code m = 16948}), and is overridable with {@code
+   * -Dcardano.bean.mithril.stm.maxTotalIndexes} for an emergency.
+   */
+  static long maxTotalLotteryIndexes() {
+    long configured = Long.getLong("cardano.bean.mithril.stm.maxTotalIndexes", 1_000_000L);
+    return configured > 0 ? configured : 1_000_000L;
+  }
+
   private static boolean verifyChecked(MithrilCertificate cert) {
     VERIFY_CALLS.incrementAndGet();
     MithrilCertificate.Parameters params = cert.parameters();
@@ -129,6 +143,7 @@ public final class MithrilStmVerifier {
     // msgp = the signed message bytes ‖ the AVK root (concatenate_with_message).
     byte[] msg = cert.signedMessage().getBytes(StandardCharsets.US_ASCII);
     byte[] msgp = concat(msg, avk.root());
+    long maxTotalIndexes = maxTotalLotteryIndexes(); // resolved once, not per claimed index
 
     Set<Long> uniqueIndices = new HashSet<>();
     Set<java.nio.ByteBuffer> uniqueSigners = new HashSet<>();
@@ -164,7 +179,9 @@ public final class MithrilStmVerifier {
         if (!uniqueIndices.add(index)) {
           return false; // indices must be globally unique (checked before Taylor lottery loop)
         }
-        nrIndices++;
+        if (++nrIndices > maxTotalIndexes) {
+          return false; // CON-9: bound total lottery work before the Merkle + lottery loops
+        }
       }
       leaves.add(concat(s.pk(), beU64(s.stake()))); // Merkle leaf = pk96 ‖ stake_be64
       vks.add(s.pk());

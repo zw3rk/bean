@@ -244,8 +244,7 @@ public final class MithrilArchive {
     byte[] buffer = new byte[64 * 1024];
     var bytes = new java.io.ByteArrayOutputStream((int) Math.min(maximum, buffer.length));
     long observed = 0;
-    try (InputStream input =
-        Files.newInputStream(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+    try (InputStream input = Files.newInputStream(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
       while (observed <= maximum) {
         int wanted = (int) Math.min(buffer.length, maximum + 1 - observed);
         int read = input.read(buffer, 0, wanted);
@@ -297,7 +296,7 @@ public final class MithrilArchive {
       long compressed = counting.count();
       if (total >= limits.ratioFloorBytes()
           && compressed > 0
-          && total > compressed * limits.maxRatio()) {
+          && exceedsRatio(total, compressed, limits.maxRatio())) {
         throw new IOException(
             "archive decompression ratio "
                 + (total / Math.max(1, compressed))
@@ -308,6 +307,25 @@ public final class MithrilArchive {
       os.write(buf, 0, n);
     }
     return total;
+  }
+
+  /**
+   * Whether {@code total} decompressed bytes from {@code compressed} wire bytes exceeds the {@code
+   * maxRatio} budget. {@code compressed * maxRatio} is evaluated saturating (CON-20): {@code
+   * maxRatio} arrives via the {@code -Dcardano.bean.mithril.extract.maxRatio} operator override,
+   * validated only as {@code > 0}, so a huge override overflows the signed 64-bit product negative
+   * and corrupts the check — a legitimate archive is then refused (or the guard misfires). A true
+   * bound past {@link Long#MAX_VALUE} exceeds every observable total, so the guard stays silent and
+   * the absolute per-entry/total caps still bound the archive.
+   */
+  private static boolean exceedsRatio(long total, long compressed, long maxRatio) {
+    final long bound;
+    try {
+      bound = Math.multiplyExact(compressed, maxRatio);
+    } catch (ArithmeticException overflow) {
+      return false;
+    }
+    return total > bound;
   }
 
   /**
