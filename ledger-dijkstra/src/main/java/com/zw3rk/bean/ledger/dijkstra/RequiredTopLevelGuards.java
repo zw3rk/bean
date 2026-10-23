@@ -24,6 +24,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -49,13 +50,12 @@ import java.util.Set;
  * structural check on this map: a <em>key-hash</em> credential or a <em>native-script</em>
  * credential must carry <b>no</b> datum ({@code SNothing}); a <em>Plutus-script</em> credential
  * must carry a datum ({@code SJust}). Distinguishing native-script from Plutus-script needs the
- * provided-scripts map, which a guarding-script (Plutus) sub-transaction supplies and which bean
- * <em>defers</em> (recognise → guarding redeemer / Plutus). The one branch bean can decide with no
- * state is the <b>key-hash</b> credential: its datum must be nil. {@link
+ * provided-scripts map: the <b>key-hash</b> branch needs no state (its datum must be nil), and the
+ * script branches are decided whenever the hierarchy-wide provided sets know the script hash
+ * (PLT5-8) — a hash in neither set stays deferred with the rest of the Plutus guard path. {@link
  * #malformedKeyHashGuardDatums()} surfaces the key-hash credentials that violate it (a non-nil
- * datum), so {@link DijkstraLedgerValidator} raises the {@code SubMalformedGuardDatums} subset bean
- * can enforce; the script-credential branch (native-vs-Plutus) remains deferred with the rest of
- * the Plutus guard path.
+ * datum); {@link #malformedScriptGuardDatums} surfaces the script-hash credentials whose datum
+ * state contradicts the provided sets.
  */
 public record RequiredTopLevelGuards(List<Entry> entries) {
 
@@ -82,10 +82,43 @@ public record RequiredTopLevelGuards(List<Entry> entries) {
    * when every key-hash entry is well-formed.
    */
   public List<Credential> malformedKeyHashGuardDatums() {
+    return malformedKeyHashGuardDatums(this.entries);
+  }
+
+  private static List<Credential> malformedKeyHashGuardDatums(List<Entry> entries) {
     List<Credential> bad = new ArrayList<>();
     for (Entry e : entries) {
       if (!e.credential().isScript() && e.datum().isPresent()) {
         bad.add(e.credential());
+      }
+    }
+    return bad;
+  }
+
+  /**
+   * The script-hash guard entries whose datum state contradicts the hierarchy-wide provided-scripts
+   * map (PLT5-8): a script hash the map knows as <em>native</em> must carry no datum, one it knows
+   * as <em>Plutus</em> must carry a datum. Hashes are lowercase hex, matching the provided-maps'
+   * keys. A script hash in neither set is undecidable without the providing witness and is skipped
+   * (still deferred). Empty when every decidable script entry is well-formed.
+   */
+  public List<Entry> malformedScriptGuardDatums(
+      Set<String> nativeScriptHashes, Set<String> plutusScriptHashes) {
+    List<Entry> bad = new ArrayList<>();
+    HexFormat hex = HexFormat.of();
+    for (Entry e : entries) {
+      if (!e.credential().isScript()) {
+        continue; // key-hash branch: malformedKeyHashGuardDatums
+      }
+      String hash = hex.formatHex(e.credential().hash());
+      if (nativeScriptHashes.contains(hash)) {
+        if (e.datum().isPresent()) {
+          bad.add(e);
+        }
+      } else if (plutusScriptHashes.contains(hash)) {
+        if (e.datum().isEmpty()) {
+          bad.add(e);
+        }
       }
     }
     return bad;
