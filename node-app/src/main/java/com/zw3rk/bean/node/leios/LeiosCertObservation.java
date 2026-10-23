@@ -42,10 +42,13 @@ public final class LeiosCertObservation {
   /** Certifying blocks whose verdict is remembered; far more than any rollback depth in flight. */
   private static final int REMEMBERED = 512;
 
-  private final Map<String, CertVerdict> byBlock =
+  /** A cached verdict together with the slot of the block that carried it. */
+  private record Observation(long slot, CertVerdict verdict) {}
+
+  private final Map<String, Observation> byBlock =
       new LinkedHashMap<>(64, 0.75f, false) {
         @Override
-        protected boolean removeEldestEntry(Map.Entry<String, CertVerdict> eldest) {
+        protected boolean removeEldestEntry(Map.Entry<String, Observation> eldest) {
           return size() > REMEMBERED;
         }
       };
@@ -61,10 +64,24 @@ public final class LeiosCertObservation {
    * first time this block is seen, counted then, and returned from the cache afterwards.
    */
   public CertVerdict observe(String certBlockHex, Supplier<CertVerdict> verify) {
+    return observe(certBlockHex, Long.MAX_VALUE, verify);
+  }
+
+  /**
+   * As {@link #observe(String, Supplier)}, also recording the certifying block's {@code slot} so a
+   * later {@link #rollbackAbove} past this block evicts the entry. Eviction matters because the
+   * cached verdict skips {@code verify}, whose VALID arm records seat evidence: a rolled-back
+   * {@code CertRB} re-adopted within the cache would otherwise never re-record its evidence.
+   *
+   * <p>Without a slot (the two-argument form) the entry is evicted by every {@link #rollbackAbove},
+   * so it is re-verified rather than served stale. The fold path always knows the certifying slot
+   * and uses this form.
+   */
+  public CertVerdict observe(String certBlockHex, long slot, Supplier<CertVerdict> verify) {
     synchronized (byBlock) {
-      CertVerdict known = byBlock.get(certBlockHex);
+      Observation known = byBlock.get(certBlockHex);
       if (known != null) {
-        return known;
+        return known.verdict();
       }
     }
     CertVerdict verdict;
@@ -84,14 +101,14 @@ public final class LeiosCertObservation {
                 shortHex(certBlockHex), failed, statusLine()));
       }
       synchronized (byBlock) {
-        byBlock.putIfAbsent(certBlockHex, CertVerdict.UNVERIFIABLE);
+        byBlock.putIfAbsent(certBlockHex, new Observation(slot, CertVerdict.UNVERIFIABLE));
       }
       return CertVerdict.UNVERIFIABLE;
     }
     synchronized (byBlock) {
-      CertVerdict raced = byBlock.putIfAbsent(certBlockHex, verdict);
+      Observation raced = byBlock.putIfAbsent(certBlockHex, new Observation(slot, verdict));
       if (raced != null) {
-        return raced; // another sink got here first and already counted it
+        return raced.verdict(); // another sink got here first and already counted it
       }
     }
     long n =
@@ -116,6 +133,24 @@ public final class LeiosCertObservation {
   }
 
   /**
+   * Forget every cached verdict for a block after {@code slot}, so a rolled-back {@code CertRB}
+   * re-adopted later re-runs verification (and re-records its seat evidence). Malformed entries
+   * carry no slot and survive: they record a structural fact, not a skipped verification.
+   */
+  public void rollbackAbove(long slot) {
+    synchronized (byBlock) {
+      byBlock.entrySet().removeIf(e -> e.getValue().slot() > slot);
+    }
+  }
+
+  /** Forget every cached verdict, as for a rollback to genesis. */
+  public void clear() {
+    synchronized (byBlock) {
+      byBlock.clear();
+    }
+  }
+
+  /**
    * A structurally inconsistent block: {@code leios_certified} disagrees with the body's
    * certificate segment, or a certifying block has no parent. Counted once per block.
    *
@@ -123,7 +158,9 @@ public final class LeiosCertObservation {
    */
   public boolean malformed(String certBlockHex, String what) {
     synchronized (byBlock) {
-      if (byBlock.putIfAbsent("malformed/" + certBlockHex, CertVerdict.INVALID) != null) {
+      if (byBlock.putIfAbsent(
+              "malformed/" + certBlockHex, new Observation(Long.MIN_VALUE, CertVerdict.INVALID))
+          != null) {
         return false;
       }
     }

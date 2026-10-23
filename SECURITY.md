@@ -1235,7 +1235,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [ ] Fix the defect
     - [ ] Add a failing test and a passing test
 
-- [ ] **CON4-1. [medium] [security] `EbFoldingBlockSink.observeCertificate` does not restore `LeiosSeatEvidenceBook` when a rolled-back `CertRB` is re-adopted within the `LeiosCertObservation` cache**
+- [x] **CON4-1. [medium] [security] `EbFoldingBlockSink.observeCertificate` does not restore `LeiosSeatEvidenceBook` when a rolled-back `CertRB` is re-adopted within the `LeiosCertObservation` cache**
   - Status: Open — Confirmed
   - Shard: `node-leios`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/EbFoldingBlockSink.java:994-1002,1268-1272`, `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosCertObservation.java:42-68`, `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosLedgerCertVerifier.java:154-163,180-184`
@@ -1248,8 +1248,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Adding `rollbackAbove(long slot)` (and `clear()` on `GenesisPoint`) to `LeiosCertObservation` to evict cached entries with `key.slot() > slot` and calling it from `EbFoldingBlockSink.rollbackTo` ensures re-adopted `CertRB` blocks re-run `certVerifier.verify` and restore their `LeiosSeatEvidenceBook` entries.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **CON4-2. [medium] [security] `LeiosProducerService.RbContext` does not retry certificate assembly when immutable seat evidence advances after quorum votes arrive**
   - Status: Open — Confirmed
