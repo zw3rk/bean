@@ -4912,6 +4912,7 @@ public final class Mempool {
       Transaction levelTx = levels.get(0).conway();
       try {
         validator.requireValidityInterval(levelTx, now);
+        validator.requirePoolRetirementEpoch(levelTx, now);
       } catch (ValidationException expired) {
         return expired.getMessage();
       }
@@ -4944,6 +4945,7 @@ public final class Mempool {
           validator.setGovState(levelGov);
           try {
             validator.requireValidityInterval(levelTx, now);
+            validator.requirePoolRetirementEpoch(levelTx, now);
           } catch (ValidationException expired) {
             return expired.getMessage();
           }
