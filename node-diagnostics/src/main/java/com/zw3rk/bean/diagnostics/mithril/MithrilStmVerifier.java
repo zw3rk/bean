@@ -263,7 +263,11 @@ public final class MithrilStmVerifier {
     List<?> arr = (List<?>) jsonArray;
     byte[] out = new byte[arr.size()];
     for (int i = 0; i < out.length; i++) {
-      out[i] = (byte) asLong(arr.get(i));
+      long b = asLong(arr.get(i));
+      if (b < 0 || b > 255) {
+        throw new IllegalArgumentException("JSON byte out of range 0..255: " + b);
+      }
+      out[i] = (byte) b;
     }
     return out;
   }
@@ -276,8 +280,16 @@ public final class MithrilStmVerifier {
     return out;
   }
 
+  /**
+   * CON8-1: a JSON number is integral only when the parser kept it a {@link Long}. A fractional
+   * {@link Double} (or any non-number) used to silently truncate via {@code longValue()}, so {@code
+   * 237.9} verified as {@code 237} and {@code 256} as byte {@code 0}.
+   */
   private static long asLong(Object n) {
-    return ((Number) n).longValue();
+    if (!(n instanceof Long l)) {
+      throw new IllegalArgumentException("expected integral JSON number, got " + n);
+    }
+    return l;
   }
 
   private static byte[] beU64(long v) {
